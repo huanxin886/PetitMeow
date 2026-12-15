@@ -154,6 +154,7 @@ object VirtualDisplayManager {
     private val config = AtomicReference(DisplayConfig())
     private val displayId = AtomicInteger(DISPLAY_NONE)
     private val flagTier = AtomicInteger(FLAG_TIER_NONE)
+    private val lastRequestedFlags = AtomicInteger(0)
     private val virtualDisplay = AtomicReference<VirtualDisplay?>()
     private val generationTracker = DisplayGenerationTracker()
     private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
@@ -408,7 +409,7 @@ object VirtualDisplayManager {
 
     fun getLastImePolicyWarning(): String? = lastConfirmation.get()?.imePolicyWarning
 
-    /** 0 为完整权限，大于 0 是兼容档；没建屏返回 [FLAG_TIER_NONE] */
+    /** 0 为当前 API 级别最高能力首档（API 30+ 含 TRUSTED），大于 0 为降级兼容档；没建屏返回 [FLAG_TIER_NONE] */
     fun getFlagTier(): Int = flagTier.get()
 
     /**
@@ -636,6 +637,7 @@ object VirtualDisplayManager {
         NativeBridgeLib.releaseNativeCapturer()
         displayId.set(DISPLAY_NONE)
         flagTier.set(FLAG_TIER_NONE)
+        lastRequestedFlags.set(0)
         lastRuntimeDiagnostics.set(null)
         InputControlUtils.onVirtualDisplayReset()
     }
@@ -679,6 +681,7 @@ object VirtualDisplayManager {
         }
 
         flagTier.set(tier)
+        lastRequestedFlags.set(flags)
         virtualDisplay.set(vd)
         displayId.set(vdId)
         generationTracker.commitActive(generation, vdId)
@@ -772,6 +775,7 @@ object VirtualDisplayManager {
             effectiveFlags = finalFlags,
             strictMatch = strictMatch,
             imePolicyWarning = imeOutcome.warningCode,
+            requestedFlags = flags,
         )
     }
 
@@ -802,6 +806,7 @@ object VirtualDisplayManager {
             effectiveFlags = flags,
             strictMatch = strictMatch,
             imePolicyWarning = lastConfirmation.get()?.imePolicyWarning,
+            requestedFlags = lastRequestedFlags.get(),
         )
     }
 
@@ -818,8 +823,9 @@ object VirtualDisplayManager {
         effectiveFlags: Int,
         strictMatch: Boolean,
         imePolicyWarning: String?,
+        requestedFlags: Int = 0,
     ): DisplayConfirmationResult {
-        val flagsDesc = describeDisplayFlags(effectiveFlags)
+        val flagsDesc = describeDisplayFlags(effectiveFlags, requestedFlags)
         if (displayId <= Display.DEFAULT_DISPLAY || displayGeneration <= 0L) {
             return DisplayConfirmationResult(
                 ok = false,
@@ -974,26 +980,58 @@ object VirtualDisplayManager {
                 ", createPath=${runtimeDiag.creationPath}" +
                 ", reqHz=${runtimeDiag.requestedRefreshRate}" +
                 ", renderHz=${runtimeDiag.renderFrameRate}" +
-                ", flags=${describeDisplayFlags(displayFlags)}",
+                ", flags=${describeDisplayFlags(displayFlags, requested)}",
         )
         if (requested and VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP != 0 && groupId == 0) {
             Ln.w("VD requested OWN_DISPLAY_GROUP but landed in group 0, it will follow the main screen power state")
         }
     }
 
-    /** Display 的隐藏位，13～17 未变 */
-    internal fun describeDisplayFlags(flags: Int): String = listOf(
-        1 shl 7 to "TRUSTED",
-        1 shl 8 to "OWN_DISPLAY_GROUP",
-        1 shl 9 to "ALWAYS_UNLOCKED",
-        1 shl 10 to "TOUCH_FEEDBACK_DISABLED",
-        1 shl 11 to "OWN_FOCUS",
-        1 shl 12 to "STEAL_TOP_FOCUS_DISABLED",
-    ).filter { (bit, _) -> flags and bit != 0 }
-        .joinToString(prefix = "[", postfix = "]") { it.second }
+    /**
+     * 格式化虚拟屏标志位描述：
+     * - 当传入建屏请求位 [requestedFlags]（`DisplayManager.VIRTUAL_DISPLAY_FLAG_*`）时，同步输出 `baseFlags()`
+     *   对应的基础能力名称（`PUBLIC`/`OWN_CONTENT_ONLY`/`SUPPORTS_TOUCH`/`DESTROY_CONTENT_ON_REMOVAL` 等），
+     *   避免 API 30 兼容屏因这些基础位不映射至 `Display.FLAG_*` 而误导显示为 `[]`；
+     * - 同时解码 `android.view.Display.FLAG_*` 的基础位（0..6）与隐藏位（7..12），按稳定顺序去重输出。
+     */
+    internal fun describeDisplayFlags(flags: Int, requestedFlags: Int = 0): String {
+        val names = LinkedHashSet<String>()
+        if (requestedFlags != 0) {
+            if (requestedFlags and VIRTUAL_DISPLAY_FLAG_PUBLIC != 0) names += "PUBLIC"
+            if (requestedFlags and VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY != 0) names += "OWN_CONTENT_ONLY"
+            if (requestedFlags and VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH != 0) names += "SUPPORTS_TOUCH"
+            if (requestedFlags and VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL != 0) {
+                names += "DESTROY_CONTENT_ON_REMOVAL"
+            }
+            if (requestedFlags and VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS != 0) {
+                names += "SHOULD_SHOW_SYSTEM_DECORATIONS"
+            }
+        }
+        val displayBits = listOf(
+            1 shl 0 to "SUPPORTS_PROTECTED_BUFFERS",
+            1 shl 1 to "SECURE",
+            1 shl 2 to "PRIVATE",
+            1 shl 3 to "PRESENTATION",
+            1 shl 4 to "ROUND",
+            1 shl 5 to "CAN_SHOW_WITH_INSECURE_KEYGUARD",
+            1 shl 6 to "SHOULD_SHOW_SYSTEM_DECORATIONS",
+            1 shl 7 to "TRUSTED",
+            1 shl 8 to "OWN_DISPLAY_GROUP",
+            1 shl 9 to "ALWAYS_UNLOCKED",
+            1 shl 10 to "TOUCH_FEEDBACK_DISABLED",
+            1 shl 11 to "OWN_FOCUS",
+            1 shl 12 to "STEAL_TOP_FOCUS_DISABLED",
+        )
+        for ((bit, name) in displayBits) {
+            if (flags and bit != 0) {
+                names += name
+            }
+        }
+        return names.joinToString(prefix = "[", postfix = "]")
+    }
 
     /** 不加 PRESENTATION：会被别的应用当成投屏目标 */
-    private fun baseFlags(): Int {
+    internal fun baseFlags(): Int {
         var flags = (VIRTUAL_DISPLAY_FLAG_PUBLIC
                 or VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                 or VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH)
@@ -1095,6 +1133,13 @@ object VirtualDisplayManager {
                 VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
             ),
             intArrayOf(VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED),
+        )
+
+        // Android 11-12（API 30-32）已支持 VIRTUAL_DISPLAY_FLAG_TRUSTED，首档尝试申请以缓解非受信任辅屏白屏/丢焦点，
+        // 遇 SecurityException 自动回退至仅基础标志的 intArrayOf() 兼容档。
+        sdkInt >= AndroidVersions.API_30_ANDROID_11 -> arrayOf(
+            intArrayOf(VIRTUAL_DISPLAY_FLAG_TRUSTED),
+            intArrayOf(),
         )
 
         else -> arrayOf(intArrayOf())

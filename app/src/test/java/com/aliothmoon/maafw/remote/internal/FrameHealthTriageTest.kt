@@ -380,4 +380,101 @@ class FrameHealthTriageTest {
         assertTrue(StaleFrameGuard.isWithinColdStartAppLaunchWindow(35_000L))
         assertFalse(StaleFrameGuard.isWithinColdStartAppLaunchWindow(40_000L))
     }
+
+    @Test
+    fun `冷启动窗口内第 3 步静态帧龄享受冷启动宽限，8s 至 20s 不早熔断，超过 28s 仍可靠熔断`() {
+        val triage = FrameHealthTriage(
+            FrameHealthPolicy(
+                staleFrameTimeoutMs = 8_000L,
+                coldStartStaleFrameTimeoutMs = 28_000L,
+                coldStartSolidWhitePersistMs = 28_000L,
+                maxRecoveryAttempts = 1,
+            ),
+        )
+
+        // 首帧到达（模拟 API 30 进游前 10s 产出 213 帧纯白后停滞）
+        val baseline = triage.evaluate(
+            baseSample(
+                nowMs = 10_000L,
+                producedSeq = 213L,
+                lastNewFrameMs = 10_000L,
+                readCount = 1L,
+                solidWhite = true,
+                lumaMin = 255,
+                lumaMax = 255,
+                lumaMean = 255,
+                inColdStartWindow = true,
+            ),
+        )
+        assertEquals(FrameHealthStatus.SINGLE_SOLID_TOLERATED, baseline.status)
+        assertEquals(RecoveryAction.NONE, baseline.recoveryAction)
+
+        // 停滞 9.6s 与 20s 仍在冷启动 28s 宽限内，绝不在 8s 早触发 CAPTURE_STALE
+        val at9600ms = triage.evaluate(
+            baseSample(
+                nowMs = 19_600L,
+                producedSeq = 213L,
+                lastNewFrameMs = 10_000L,
+                readCount = 12L,
+                solidWhite = true,
+                lumaMin = 255,
+                lumaMax = 255,
+                lumaMean = 255,
+                inColdStartWindow = true,
+            ),
+        )
+        assertEquals(FrameHealthStatus.SINGLE_SOLID_TOLERATED, at9600ms.status)
+        assertNull(at9600ms.errorCode)
+        assertEquals(RecoveryAction.NONE, at9600ms.recoveryAction)
+
+        val at20s = triage.evaluate(
+            baseSample(
+                nowMs = 30_000L,
+                producedSeq = 213L,
+                lastNewFrameMs = 10_000L,
+                readCount = 24L,
+                solidWhite = true,
+                lumaMin = 255,
+                lumaMax = 255,
+                lumaMean = 255,
+                inColdStartWindow = true,
+            ),
+        )
+        assertEquals(FrameHealthStatus.SINGLE_SOLID_TOLERATED, at20s.status)
+        assertEquals(RecoveryAction.NONE, at20s.recoveryAction)
+
+        // 超过冷启动 28s 宽限后，先发 CONTROLLED_RECOVER 再发 STOP_AND_DIAGNOSE 可靠熔断
+        val recover = triage.evaluate(
+            baseSample(
+                nowMs = 38_500L,
+                producedSeq = 213L,
+                lastNewFrameMs = 10_000L,
+                readCount = 35L,
+                solidWhite = true,
+                lumaMin = 255,
+                lumaMax = 255,
+                lumaMean = 255,
+                inColdStartWindow = true,
+            ),
+        )
+        assertEquals(FrameHealthStatus.CAPTURE_STALE, recover.status)
+        assertEquals(DisplayErrorCodes.CAPTURE_STALE, recover.errorCode)
+        assertEquals(RecoveryAction.CONTROLLED_RECOVER, recover.recoveryAction)
+
+        val stop = triage.evaluate(
+            baseSample(
+                nowMs = 39_000L,
+                producedSeq = 213L,
+                lastNewFrameMs = 10_000L,
+                readCount = 36L,
+                solidWhite = true,
+                lumaMin = 255,
+                lumaMax = 255,
+                lumaMean = 255,
+                inColdStartWindow = true,
+            ),
+        )
+        assertEquals(FrameHealthStatus.CAPTURE_STALE, stop.status)
+        assertEquals(RecoveryAction.STOP_AND_DIAGNOSE, stop.recoveryAction)
+    }
 }

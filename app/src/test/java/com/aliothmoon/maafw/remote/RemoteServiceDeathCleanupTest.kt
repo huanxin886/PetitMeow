@@ -159,12 +159,15 @@ class RemoteServiceDeathCleanupTest {
 
         assertTrue(errors.isEmpty())
         val watchdogIdx = order.indexOf("watchdog")
+        val runnerStopIdx = order.indexOf("runner_stop")
+        val staleFrameIdx = order.indexOf("stale_frame")
         val touchesIdx = order.indexOf("cancel_touches")
         val xmsfIdx = order.indexOf("xmsf")
         val screenIdx = order.indexOf("screen_size")
         val virtualDisplayIdx = order.indexOf("virtual_display")
         val runnerDestroyIdx = order.indexOf("runner_destroy")
 
+        assertTrue("runner must stop before stale frame guard stops", runnerStopIdx in 0 until staleFrameIdx)
         assertTrue("watchdog must stop before virtual display teardown", watchdogIdx in 0 until virtualDisplayIdx)
         assertTrue("touches must be cancelled before virtual display teardown", touchesIdx in 0 until virtualDisplayIdx)
         assertTrue("screen size must restore before virtual display teardown", screenIdx in 0 until virtualDisplayIdx)

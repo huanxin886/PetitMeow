@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.AppWatchdog
+import com.aliothmoon.maafw.remote.internal.FrameHealthStatus
 import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
 import com.aliothmoon.maafw.remote.internal.InputLeaseManager
@@ -75,6 +76,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 特权进程的入口对象：由 Shizuku 或 root starter 反射实例化，实例化即完成进程内初始化
@@ -123,6 +125,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
         Thread(runnable, "preview-detach-debounce").apply { isDaemon = true }
     }
     private val staleFrameGuardActive = AtomicBoolean(false)
+    // 当前运行轮期望的虚拟屏代次：受控恢复重建 VD 后可同步更新，避免下一拍误判 DISPLAY_GENERATION_STALE
+    private val activeExpectedDisplayGen = AtomicLong(0L)
+    private val staleRecoveryInProgress = AtomicBoolean(false)
+    private val lastControlledRecoveryOutcome = AtomicReference<ControlledRecoveryOutcome?>(null)
     // 记录已发起停止请求：在 MaaTaskerPostStop 至 Agent 物理退出的窗口期阻断 shellFallback touchUp 补发点击
     private val automationStopRequested = AtomicBoolean(false)
     // 08-F：预览 / 工具 / 自动任务触控槽位租约隔离，禁止跨归属踩踏与运行中静默抢占
@@ -930,10 +936,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
             },
             startWatchdog = { AppWatchdog.startWatching(runner::isRunning) },
             startStaleFrameGuard = {
+                activeExpectedDisplayGen.set(expectedDisplayGen)
+                lastControlledRecoveryOutcome.set(null)
                 staleFrameGuardActive.set(true)
                 StaleFrameGuard.start(
                     isRunActive = runner::isRunning,
-                    expectedDisplayGeneration = { expectedDisplayGen },
+                    expectedDisplayGeneration = { activeExpectedDisplayGen.get() },
                     targetPackageProvider = { AppWatchdog.targetPackage },
                     isColdStartActive = { runner.isColdStartTaskActive() },
                     onVerdict = ::handleStaleFrameVerdict,
@@ -945,38 +953,70 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun handleStaleFrameVerdict(verdict: FrameHealthVerdict) {
-        if (verdict.allowBusinessInput) return
-        // 过期帧/错屏/持续白屏阻断业务输入时，仅释放自动化触控槽防卡键（不强杀活跃 PREVIEW 租约）；超恢复上限则业务熔断停机
-        runCatching { releaseAutomationTouches(runId = null, displayId = activeVirtualDisplayId()) }
-        if (verdict.recoveryAction == RecoveryAction.STOP_AND_DIAGNOSE && runner.isRunning()) {
-            automationStopRequested.set(true)
-            DriverClass.abortPendingAutomationAttempts()
-            runner.stopForFailure(
-                errorCode = verdict.errorCode ?: com.aliothmoon.maafw.runner.DisplayErrorCodes.CAPTURE_STALE,
-                reason = verdict.detail,
-            )
+        val outcome = executeStaleFrameVerdict(
+            verdict = verdict,
+            releaseAutomationTouches = {
+                runCatching { releaseAutomationTouches(runId = null, displayId = activeVirtualDisplayId()) }
+            },
+            recoveryInProgress = staleRecoveryInProgress,
+            isDestroyed = { destroyed.get() },
+            isBackgroundMode = { virtualDisplayMode.get() == DisplayMode.BACKGROUND },
+            isRunnerRunning = { runner.isRunning() },
+            activeVirtualDisplayId = ::activeVirtualDisplayId,
+            currentDisplayGeneration = VirtualDisplayManager::getDisplayGeneration,
+            resolveTargetPackage = ::resolveActiveVirtualDisplayPackage,
+            isTargetOnDisplay = { pkg, vdId ->
+                ActivityUtils.verifyTargetWindow(pkg, vdId, includeDumpsysFallback = true).matched ||
+                    ActivityUtils.isAppOnDisplay(pkg, vdId)
+            },
+            ensureDisplayAwake = PowerController::ensureDisplayAwake,
+            refreshDisplayReadback = { VirtualDisplayManager.refreshReadback(strictMatch = false)?.ok == true },
+            repinAppToDisplay = ActivityUtils::repinAppToDisplay,
+            recreateVirtualDisplay = {
+                synchronized(DisplayLifecycle.lock) {
+                    VirtualDisplayManager.restart()
+                    VirtualDisplayManager.getDisplayId() to VirtualDisplayManager.getDisplayGeneration()
+                }
+            },
+            onDisplayGenerationUpdated = { newGen -> activeExpectedDisplayGen.set(newGen) },
+            reapplyFocusBoost = { vdId -> VirtualDisplayManager.applyFocusBoostIfEnabled(vdId) },
+            syncKeepAlive = ::syncUserActivityKeepAlive,
+            onStopForFailure = { errorCode, reason ->
+                automationStopRequested.set(true)
+                DriverClass.abortPendingAutomationAttempts()
+                runner.stopForFailure(errorCode = errorCode, reason = reason)
+            },
+        )
+        if (outcome != null) {
+            lastControlledRecoveryOutcome.set(outcome)
         }
     }
 
-    override fun stopRun(): Boolean {
-        automationStopRequested.set(true)
-        DriverClass.abortPendingAutomationAttempts()
-        previewShellTracker.invalidateAll()
-        stopDisplayWatchers()
-        return runner.stop()
-    }
+    override fun stopRun(): Boolean = executeStopRun(
+        onBeforeRunnerStop = {
+            automationStopRequested.set(true)
+            DriverClass.abortPendingAutomationAttempts()
+            previewShellTracker.invalidateAll()
+        },
+        stopRunner = { runner.stop() },
+        stopWatchers = ::stopDisplayWatchers,
+    )
 
-    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean {
-        automationStopRequested.set(true)
-        DriverClass.abortPendingAutomationAttempts()
-        previewShellTracker.invalidateAll()
-        stopDisplayWatchers()
-        return runner.stopForFailure(
-            errorCode = errorCode?.takeIf(String::isNotBlank)
-                ?: com.aliothmoon.maafw.runner.RunErrorCode.FRAMEWORK_TASK_FAILED,
-            reason = reason.orEmpty(),
-        )
-    }
+    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean = executeStopRun(
+        onBeforeRunnerStop = {
+            automationStopRequested.set(true)
+            DriverClass.abortPendingAutomationAttempts()
+            previewShellTracker.invalidateAll()
+        },
+        stopRunner = {
+            runner.stopForFailure(
+                errorCode = errorCode?.takeIf(String::isNotBlank)
+                    ?: com.aliothmoon.maafw.runner.RunErrorCode.FRAMEWORK_TASK_FAILED,
+                reason = reason.orEmpty(),
+            )
+        },
+        stopWatchers = ::stopDisplayWatchers,
+    )
 
     private fun stopDisplayWatchers() {
         staleFrameGuardActive.set(false)
@@ -1952,8 +1992,9 @@ internal fun executeRemoteDestroyCleanup(
     }
     runStep("death link", unlinkClientDeath)
     runStep("watchdog", stopWatchdog)
-    runStep("stale frame", stopStaleFrameGuard)
+    // 先停 runner 再撤 StaleFrameGuard，避免撤卫早于停控出现后台业务输入放行竞态窗口
     runStep("runner stop", stopRunner)
+    runStep("stale frame", stopStaleFrameGuard)
     runStep("cancel touches", cancelTouches)
     runStep("touch callback", clearTouchCallback)
     runStep("text sink", clearTextSink)
@@ -2090,6 +2131,206 @@ internal fun executeStartRun(
         syncBgrConsumerOnReject()
     }
     return started
+}
+
+/**
+ * 停机顺序约束（纯 JVM 可测）：
+ * 必须先阻断在途自动化触控并调用 [stopRunner] 下发停控信号，再在 finally 中调用 [stopWatchers] 撤除
+ * `StaleFrameGuard` / `AppWatchdog`，防止先撤卫使 `isBusinessInputAllowed()` 提前变 `true`。
+ */
+internal fun executeStopRun(
+    onBeforeRunnerStop: () -> Unit = {},
+    stopRunner: () -> Boolean,
+    stopWatchers: () -> Unit,
+): Boolean {
+    onBeforeRunnerStop()
+    return try {
+        stopRunner()
+    } finally {
+        stopWatchers()
+    }
+}
+
+internal data class ControlledRecoveryOutcome(
+    val attempted: Boolean,
+    val executed: Boolean,
+    val action: String,
+    val detail: String,
+    val fromGeneration: Long,
+    val toGeneration: Long,
+)
+
+/**
+ * VD-01 `StaleFrameGuard` 分诊处置执行器（纯 JVM 可测）：
+ * - 阻断输入时先释放自动化触控（绝不强杀活跃 `PREVIEW` 租约）；
+ * - 收到 `CONTROLLED_RECOVER` 时执行真实受控恢复并如实记录 [ControlledRecoveryOutcome.executed]：
+ *   1. 先唤醒虚拟屏、刷新只读几何回读并核验目标应用仍在目标虚拟屏，必要时触发 `repin` 拉回或促发重绘；
+ *   2. 若虚拟屏已休眠不可唤醒、回读失效或原地 `repin` 无法恢复，则受控重建 VD 并递增更新期望代次后再 `repin`；
+ *   3. 绝不空转记账，也绝不循环强杀目标应用；
+ * - 收到 `STOP_AND_DIAGNOSE` 时直接调用 [onStopForFailure] 业务熔断停机。
+ */
+internal fun executeStaleFrameVerdict(
+    verdict: FrameHealthVerdict,
+    releaseAutomationTouches: () -> Unit,
+    recoveryInProgress: AtomicBoolean,
+    isDestroyed: () -> Boolean,
+    isBackgroundMode: () -> Boolean,
+    isRunnerRunning: () -> Boolean,
+    activeVirtualDisplayId: () -> Int,
+    currentDisplayGeneration: () -> Long,
+    resolveTargetPackage: (Int) -> String?,
+    isTargetOnDisplay: (packageName: String, displayId: Int) -> Boolean,
+    ensureDisplayAwake: (Int) -> Boolean,
+    refreshDisplayReadback: () -> Boolean,
+    repinAppToDisplay: (packageName: String, displayId: Int) -> Boolean,
+    recreateVirtualDisplay: () -> Pair<Int, Long>,
+    onDisplayGenerationUpdated: (Long) -> Unit,
+    reapplyFocusBoost: (Int) -> Unit = {},
+    syncKeepAlive: () -> Unit = {},
+    onStopForFailure: (errorCode: String, reason: String) -> Unit,
+    logInfo: (String) -> Unit = Ln::i,
+    logWarn: (String) -> Unit = Ln::w,
+): ControlledRecoveryOutcome? {
+    if (verdict.allowBusinessInput) return null
+    releaseAutomationTouches()
+
+    when (verdict.recoveryAction) {
+        RecoveryAction.NONE -> return null
+
+        RecoveryAction.STOP_AND_DIAGNOSE -> {
+            if (isRunnerRunning()) {
+                onStopForFailure(
+                    verdict.errorCode ?: DisplayErrorCodes.CAPTURE_STALE,
+                    verdict.detail,
+                )
+            }
+            return null
+        }
+
+        RecoveryAction.CONTROLLED_RECOVER -> {
+            val fromGen = currentDisplayGeneration()
+            if (isDestroyed() || !isBackgroundMode() || !isRunnerRunning()) {
+                val skipped = ControlledRecoveryOutcome(
+                    attempted = true,
+                    executed = false,
+                    action = "skipped_inactive",
+                    detail = "destroyed=${isDestroyed()} bg=${isBackgroundMode()} running=${isRunnerRunning()}",
+                    fromGeneration = fromGen,
+                    toGeneration = fromGen,
+                )
+                logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: ${skipped.action} (${skipped.detail})")
+                return skipped
+            }
+            if (!recoveryInProgress.compareAndSet(false, true)) {
+                val busy = ControlledRecoveryOutcome(
+                    attempted = false,
+                    executed = false,
+                    action = "skipped_in_progress",
+                    detail = "another controlled recovery is already running",
+                    fromGeneration = fromGen,
+                    toGeneration = fromGen,
+                )
+                logInfo("${RemoteServiceImpl.TAG}: controlled recovery skipped: already in progress")
+                return busy
+            }
+            return try {
+                val vdId = activeVirtualDisplayId()
+                if (vdId <= Display.DEFAULT_DISPLAY) {
+                    val noVd = ControlledRecoveryOutcome(
+                        attempted = true,
+                        executed = false,
+                        action = "skipped_no_virtual_display",
+                        detail = "activeVirtualDisplayId=$vdId",
+                        fromGeneration = fromGen,
+                        toGeneration = fromGen,
+                    )
+                    logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: no active virtual display ($vdId)")
+                    return noVd
+                }
+
+                val awake = runCatching { ensureDisplayAwake(vdId) }.getOrDefault(false)
+                val readbackOk = runCatching { refreshDisplayReadback() }.getOrDefault(false)
+                val targetPkg = runCatching { resolveTargetPackage(vdId) }.getOrNull()?.takeIf(String::isNotBlank)
+                val onDisplayBefore = if (targetPkg != null) {
+                    runCatching { isTargetOnDisplay(targetPkg, vdId) }.getOrDefault(false)
+                } else {
+                    false
+                }
+
+                var repinOk = false
+                if (targetPkg != null && awake && readbackOk) {
+                    repinOk = runCatching { repinAppToDisplay(targetPkg, vdId) }.getOrDefault(false)
+                    if (repinOk) {
+                        reapplyFocusBoost(vdId)
+                        syncKeepAlive()
+                        val action = if (onDisplayBefore) "repin_refresh" else "repin_redrift"
+                        val outcome = ControlledRecoveryOutcome(
+                            attempted = true,
+                            executed = true,
+                            action = action,
+                            detail = "status=${verdict.status} vd=$vdId pkg=$targetPkg onDisplayBefore=$onDisplayBefore",
+                            fromGeneration = fromGen,
+                            toGeneration = currentDisplayGeneration(),
+                        )
+                        logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed: $outcome")
+                        return outcome
+                    }
+                }
+
+                val shouldRecreate = !awake ||
+                    !readbackOk ||
+                    verdict.status == FrameHealthStatus.CAPTURE_STALE ||
+                    verdict.status == FrameHealthStatus.FRAME_WHITE_PERSISTENT
+                if (shouldRecreate) {
+                    val (newVdId, newGen) = runCatching { recreateVirtualDisplay() }
+                        .getOrDefault(DefaultDisplayConfig.DISPLAY_NONE to 0L)
+                    if (newVdId > Display.DEFAULT_DISPLAY && newGen > 0L) {
+                        onDisplayGenerationUpdated(newGen)
+                        val repinnedAfterRecreate = if (targetPkg != null) {
+                            runCatching { repinAppToDisplay(targetPkg, newVdId) }.getOrDefault(false)
+                        } else {
+                            false
+                        }
+                        reapplyFocusBoost(newVdId)
+                        syncKeepAlive()
+                        val outcome = ControlledRecoveryOutcome(
+                            attempted = true,
+                            executed = true,
+                            action = "recreate_vd",
+                            detail = "status=${verdict.status} vd=$vdId->$newVdId gen=$fromGen->$newGen pkg=$targetPkg repin=$repinnedAfterRecreate",
+                            fromGeneration = fromGen,
+                            toGeneration = newGen,
+                        )
+                        logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed: $outcome")
+                        return outcome
+                    }
+                    val failedRecreate = ControlledRecoveryOutcome(
+                        attempted = true,
+                        executed = false,
+                        action = "recreate_vd_failed",
+                        detail = "status=${verdict.status} vd=$vdId newVd=$newVdId gen=$fromGen->$newGen pkg=$targetPkg",
+                        fromGeneration = fromGen,
+                        toGeneration = currentDisplayGeneration(),
+                    )
+                    logWarn("${RemoteServiceImpl.TAG}: controlled recovery failed: $failedRecreate")
+                    return failedRecreate
+                }
+
+                val notExecuted = ControlledRecoveryOutcome(
+                    attempted = true,
+                    executed = false,
+                    action = "repin_failed",
+                    detail = "status=${verdict.status} vd=$vdId pkg=$targetPkg awake=$awake readbackOk=$readbackOk repinOk=$repinOk",
+                    fromGeneration = fromGen,
+                    toGeneration = currentDisplayGeneration(),
+                )
+                logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: $notExecuted")
+                notExecuted
+            } finally {
+                recoveryInProgress.set(false)
+            }
+        }
+    }
 }
 
 /**

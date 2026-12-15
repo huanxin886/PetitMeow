@@ -3,8 +3,15 @@ package com.aliothmoon.maafw.remote
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.DisplayMode
 import com.aliothmoon.maafw.privileged.FakePrivilegedService
+import com.aliothmoon.maafw.remote.internal.FrameHealthStatus
+import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict
+import com.aliothmoon.maafw.remote.internal.RecoveryAction
+import com.aliothmoon.maafw.runner.DisplayErrorCodes
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -442,5 +449,172 @@ class RemoteServicePrimaryIsolationTest {
         lease.clear()
         assertFalse(lease.isActive(32_500L))
         assertEquals(0L, lease.expiresAtMs)
+    }
+
+    @Test
+    fun `executeStopRun 先停 runner 再停 StaleFrameGuard 守卫，即使 runner 抛异常亦完成撤卫`() {
+        val order = mutableListOf<String>()
+        val result = executeStopRun(
+            onBeforeRunnerStop = { order += "abort_touches" },
+            stopRunner = {
+                order += "runner_stop"
+                true
+            },
+            stopWatchers = { order += "stop_watchers" },
+        )
+        assertTrue(result)
+        assertEquals(listOf("abort_touches", "runner_stop", "stop_watchers"), order)
+
+        val errOrder = mutableListOf<String>()
+        val thrown = runCatching {
+            executeStopRun(
+                onBeforeRunnerStop = { errOrder += "abort_touches" },
+                stopRunner = {
+                    errOrder += "runner_stop"
+                    throw IllegalStateException("stop boom")
+                },
+                stopWatchers = { errOrder += "stop_watchers" },
+            )
+        }.exceptionOrNull()
+        assertTrue(thrown is IllegalStateException)
+        assertEquals(listOf("abort_touches", "runner_stop", "stop_watchers"), errOrder)
+    }
+
+    @Test
+    fun `executeStaleFrameVerdict 真实落地 CONTROLLED_RECOVER（先 repin，必要时重建 VD 并更新期望代次）`() {
+        val recoverVerdict = FrameHealthVerdict(
+            status = FrameHealthStatus.CAPTURE_STALE,
+            errorCode = DisplayErrorCodes.CAPTURE_STALE,
+            allowBusinessInput = false,
+            recoveryAction = RecoveryAction.CONTROLLED_RECOVER,
+            recoveryAttempts = 1,
+            recoveryBudget = 1,
+            producedFrameSeq = 213L,
+            frameAgeMs = 29_000L,
+            bufferReadCount = 30L,
+            detail = "stalled",
+        )
+
+        // 1. 虚拟屏正常存活且 repin 成功 -> 执行原地 repin 恢复，不触发重建也不触发熔断
+        val events1 = mutableListOf<String>()
+        val outcome1 = executeStaleFrameVerdict(
+            verdict = recoverVerdict,
+            releaseAutomationTouches = { events1 += "release_auto_touches" },
+            recoveryInProgress = AtomicBoolean(false),
+            isDestroyed = { false },
+            isBackgroundMode = { true },
+            isRunnerRunning = { true },
+            activeVirtualDisplayId = { 2 },
+            currentDisplayGeneration = { 1L },
+            resolveTargetPackage = { "com.miHoYo.Planet" },
+            isTargetOnDisplay = { _, _ -> true },
+            ensureDisplayAwake = { true },
+            refreshDisplayReadback = { true },
+            repinAppToDisplay = { pkg, vd ->
+                events1 += "repin:$pkg@$vd"
+                true
+            },
+            recreateVirtualDisplay = { throw AssertionError("in-place repin succeeded; must not recreate VD") },
+            onDisplayGenerationUpdated = { events1 += "gen:$it" },
+            reapplyFocusBoost = { events1 += "focus:$it" },
+            syncKeepAlive = { events1 += "keepalive" },
+            onStopForFailure = { _, _ -> throw AssertionError("CONTROLLED_RECOVER must not immediately stop runner") },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertNotNull(outcome1)
+        assertTrue(outcome1!!.executed)
+        assertEquals("repin_refresh", outcome1.action)
+        assertEquals(listOf("release_auto_touches", "repin:com.miHoYo.Planet@2", "focus:2", "keepalive"), events1)
+
+        // 2. 原地 repin 失败 -> 受控重建虚拟屏、更新期望代次并重新 repin 至新屏
+        val events2 = mutableListOf<String>()
+        val outcome2 = executeStaleFrameVerdict(
+            verdict = recoverVerdict,
+            releaseAutomationTouches = { events2 += "release_auto_touches" },
+            recoveryInProgress = AtomicBoolean(false),
+            isDestroyed = { false },
+            isBackgroundMode = { true },
+            isRunnerRunning = { true },
+            activeVirtualDisplayId = { 2 },
+            currentDisplayGeneration = { 1L },
+            resolveTargetPackage = { "com.miHoYo.Planet" },
+            isTargetOnDisplay = { _, _ -> false },
+            ensureDisplayAwake = { true },
+            refreshDisplayReadback = { true },
+            repinAppToDisplay = { pkg, vd ->
+                events2 += "repin:$pkg@$vd"
+                vd == 3
+            },
+            recreateVirtualDisplay = {
+                events2 += "recreate_vd"
+                3 to 2L
+            },
+            onDisplayGenerationUpdated = { events2 += "gen:$it" },
+            reapplyFocusBoost = { events2 += "focus:$it" },
+            syncKeepAlive = { events2 += "keepalive" },
+            onStopForFailure = { _, _ -> throw AssertionError("CONTROLLED_RECOVER must not stop runner") },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertNotNull(outcome2)
+        assertTrue(outcome2!!.executed)
+        assertEquals("recreate_vd", outcome2.action)
+        assertEquals(1L, outcome2.fromGeneration)
+        assertEquals(2L, outcome2.toGeneration)
+        assertEquals(
+            listOf("release_auto_touches", "repin:com.miHoYo.Planet@2", "recreate_vd", "gen:2", "repin:com.miHoYo.Planet@3", "focus:3", "keepalive"),
+            events2,
+        )
+
+        // 3. 无活跃虚拟屏时如实记录 executed=false（不再空转假装已恢复）
+        val outcome3 = executeStaleFrameVerdict(
+            verdict = recoverVerdict,
+            releaseAutomationTouches = {},
+            recoveryInProgress = AtomicBoolean(false),
+            isDestroyed = { false },
+            isBackgroundMode = { true },
+            isRunnerRunning = { true },
+            activeVirtualDisplayId = { DefaultDisplayConfig.DISPLAY_NONE },
+            currentDisplayGeneration = { 0L },
+            resolveTargetPackage = { null },
+            isTargetOnDisplay = { _, _ -> false },
+            ensureDisplayAwake = { false },
+            refreshDisplayReadback = { false },
+            repinAppToDisplay = { _, _ -> false },
+            recreateVirtualDisplay = { -1 to 0L },
+            onDisplayGenerationUpdated = {},
+            onStopForFailure = { _, _ -> },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertNotNull(outcome3)
+        assertFalse(outcome3!!.executed)
+        assertEquals("skipped_no_virtual_display", outcome3.action)
+
+        // 4. STOP_AND_DIAGNOSE 正常触发业务熔断停机
+        val stopped = mutableListOf<Pair<String, String>>()
+        val stopOutcome = executeStaleFrameVerdict(
+            verdict = recoverVerdict.copy(recoveryAction = RecoveryAction.STOP_AND_DIAGNOSE),
+            releaseAutomationTouches = {},
+            recoveryInProgress = AtomicBoolean(false),
+            isDestroyed = { false },
+            isBackgroundMode = { true },
+            isRunnerRunning = { true },
+            activeVirtualDisplayId = { 2 },
+            currentDisplayGeneration = { 2L },
+            resolveTargetPackage = { null },
+            isTargetOnDisplay = { _, _ -> false },
+            ensureDisplayAwake = { true },
+            refreshDisplayReadback = { true },
+            repinAppToDisplay = { _, _ -> false },
+            recreateVirtualDisplay = { -1 to 0L },
+            onDisplayGenerationUpdated = {},
+            onStopForFailure = { code, reason -> stopped += code to reason },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertNull(stopOutcome)
+        assertEquals(listOf(DisplayErrorCodes.CAPTURE_STALE to "stalled"), stopped)
     }
 }

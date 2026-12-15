@@ -138,6 +138,8 @@ data class FrameHealthPolicy(
     val staticLoadingThresholdMs: Long = 8_000L,
     /** 首版受控恢复预算上限（最多 1 次） */
     val maxRecoveryAttempts: Int = 1,
+    /** 冷启动开屏阶段原生生产帧号停滞宽限阈值（覆盖 API 30 等设备游戏开屏静态过场，防 8s 即早熔断） */
+    val coldStartStaleFrameTimeoutMs: Long = 28_000L,
 ) {
     companion object {
         /** API 29 云手机冷启动与首帧渲染更慢，放宽首帧超时至 30s 防误杀正常输入。 */
@@ -306,7 +308,13 @@ class FrameHealthTriage(
         lastProducedSeq = sample.producedFrameSeq
 
         // 3. 生产帧号未推进且帧龄超限 -> CAPTURE_STALE（优先于纯白判定，防止把旧缓存白图误判为持续白帧）
-        if (!isNewFrame && computedAgeMs != null && computedAgeMs >= policy.staleFrameTimeoutMs) {
+        // 冷启动开屏阶段游戏可能静帧停留在开屏白底/加载页而不持续提交新帧，使用独立冷启动宽限阈值防 8s 早熔断
+        val effectiveStaleTimeoutMs = if (sample.inColdStartWindow) {
+            maxOf(policy.staleFrameTimeoutMs, policy.coldStartStaleFrameTimeoutMs)
+        } else {
+            policy.staleFrameTimeoutMs
+        }
+        if (!isNewFrame && computedAgeMs != null && computedAgeMs >= effectiveStaleTimeoutMs) {
             return verdict(
                 status = FrameHealthStatus.CAPTURE_STALE,
                 errorCode = DisplayErrorCodes.CAPTURE_STALE,
@@ -314,7 +322,8 @@ class FrameHealthTriage(
                 action = allocateRecovery(),
                 sample = sample,
                 ageMs = computedAgeMs,
-                detail = "producedFrameSeq=${sample.producedFrameSeq} stalled for ${computedAgeMs}ms (reads=${sample.bufferReadCount})",
+                detail = "producedFrameSeq=${sample.producedFrameSeq} stalled for ${computedAgeMs}ms " +
+                    "(threshold=${effectiveStaleTimeoutMs}ms, coldStart=${sample.inColdStartWindow}, reads=${sample.bufferReadCount})",
             )
         }
 
