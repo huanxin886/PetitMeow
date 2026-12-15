@@ -1209,6 +1209,44 @@ class SessionViewModelTest {
         }
 
     @Test
+    fun `NET-03 revokes persisted historical telemetry consent when active project has no trusted DSN`() =
+        runTest(mainDispatcher) {
+            val withTelemetry = definition.copy(
+                telemetry = com.aliothmoon.maafw.domain.TelemetryDefinition(
+                    dsn = "https://pmk_0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1",
+                    tracing = false,
+                    tracesSampleRate = 0.0,
+                    failureAttachmentsSampleRate = 0.0,
+                    environment = "production",
+                ),
+            )
+            // 模拟历史 DataStore 已开启主遥测与二级优化开关
+            val settings = FakeAppSettingsGateway().apply {
+                loaded.value = true
+                telemetryEnabled.value = true
+                telemetryAttachScreenshots.value = true
+            }
+            val project = FakeProjectRepository(ProjectState.Ready(definition.copy(telemetry = null), emptyList()))
+            val (vm, _, _) = createVm(project = project, settings = settings)
+            backgroundScope.launch { vm.uiState.collect {} }
+            advanceUntilIdle()
+
+            // 无受信任 DSN 时必须真实撤回持久化同意，而不仅是 UI 遮蔽
+            assertFalse(vm.uiState.value.telemetryDeclared)
+            assertFalse(vm.uiState.value.telemetryEnabled)
+            assertFalse("NET-03: persisted telemetryEnabled must be revoked", settings.telemetryEnabled.value)
+            assertFalse("NET-03: persisted telemetryAttachScreenshots must be revoked", settings.telemetryAttachScreenshots.value)
+
+            // 切回带合法 DSN 的项目后绝不静默复燃，须用户重新明确开启
+            project.emit(ProjectState.Ready(withTelemetry, emptyList()))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.telemetryDeclared)
+            assertFalse("Must not silently re-enable telemetry after switching back to DSN pack", settings.telemetryEnabled.value)
+            assertFalse(vm.uiState.value.telemetryEnabled)
+            assertFalse(vm.uiState.value.telemetryAttachScreenshots)
+        }
+
+    @Test
     fun `preview touch bypasses blocked main intent channel without losing DOWN or UP`() =
         runTest(mainDispatcher) {
             val gate = CompletableDeferred<Unit>()

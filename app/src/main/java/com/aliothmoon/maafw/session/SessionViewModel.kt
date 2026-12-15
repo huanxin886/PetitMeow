@@ -353,6 +353,25 @@ class SessionViewModel(
         viewModelScope.launch {
             if (piInstall.ensureInstalled()) projectRepository.ensureLoaded()
         }
+        // NET-03: 当前已加载资源包未配置受信任 DSN 时，真实撤回 DataStore 历史同意（不再只做 UI 遮蔽），
+        // 避免后续切回有 DSN 的资源包时未重新确认即静默复燃
+        viewModelScope.launch {
+            combine(
+                projectRepository.state,
+                appSettings.loaded,
+                appSettings.telemetryEnabled,
+                appSettings.telemetryAttachScreenshots,
+            ) { project, loaded, enabled, attach ->
+                loaded &&
+                    project is ProjectState.Ready &&
+                    !TelemetryPolicy.isDeclared(project.definition.telemetry) &&
+                    (enabled || attach)
+            }.distinctUntilChanged().collect { shouldRevoke ->
+                if (shouldRevoke) {
+                    appSettings.setTelemetryEnabled(false)
+                }
+            }
+        }
         viewModelScope.launch {
             for (intent in intents) {
                 // 单个 intent 失败（写盘 IOException、解析异常）不能终止消费循环：
@@ -525,7 +544,7 @@ class SessionViewModel(
         return base.copy(
             projectMetadata = metadata,
             telemetryDeclared = telemetryDeclared,
-            // 未配置受信任 DSN 时非破坏性回落为 false（不抹除旧 DataStore 值），设置页置灰显示关闭
+            // NET-03: 未配置受信任 DSN 时已同步撤回 DataStore 历史同意，此处再按声明态兜底门控
             telemetryEnabled = telemetryDeclared && settings.quick.telemetryEnabled,
             telemetryAttachScreenshots = telemetryDeclared &&
                 settings.quick.telemetryEnabled &&

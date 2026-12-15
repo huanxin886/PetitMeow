@@ -18,6 +18,7 @@ import io.sentry.logger.SentryLogParameters
 import io.sentry.protocol.User
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /** 结构化遥测采集端元数据（三条通道共享完整 `ingestKey` 与 `baseUrl`，严禁剥离 `pmk_` 前缀） */
 internal data class TelemetryEndpoint(
@@ -71,7 +72,24 @@ internal object TelemetryCacheDir {
 
     fun prepare(cacheRoot: File): File {
         sweepLegacyUuidDirs(cacheRoot)
-        return File(cacheRoot, SUBDIR_NAME).apply { mkdirs() }
+        val dir = File(cacheRoot, SUBDIR_NAME).apply { mkdirs() }
+        // NET-02: 启动初始化前清理上一次异常退出可能遗留的未带代次离线信封，防止重连后重放旧含图缓存
+        purgeOfflineEnvelopes(cacheRoot)
+        return dir
+    }
+
+    /** 仅清空固定缓存目录中的离线信封文件（保留目录本身，供运行期关闭二级开关时安全清理） */
+    fun purgeOfflineEnvelopes(cacheRoot: File): Int {
+        sweepLegacyUuidDirs(cacheRoot)
+        val dir = File(cacheRoot, SUBDIR_NAME)
+        if (!dir.isDirectory) return 0
+        var removed = 0
+        dir.listFiles().orEmpty().forEach { child ->
+            if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                removed++
+            }
+        }
+        return removed
     }
 
     fun cleanup(cacheRoot: File) {
@@ -263,6 +281,9 @@ internal interface TelemetryRuntime {
     /** [M-01] 动态切换二级优化采集授权态，绝不关闭或重启主 Sentry SDK */
     fun setSecondaryCaptureEnabled(enabled: Boolean) = Unit
 
+    /** [NET-02] 主动清理残留的 Sentry 离线磁盘信封缓存（含冷启动禁用态兜底） */
+    fun purgeOfflineCache() = Unit
+
     fun endSessionAndClose()
     fun startTransaction(name: String, op: String): ISpan
     fun setTag(key: String, value: String)
@@ -277,6 +298,8 @@ internal class SentryTelemetryRuntime(
 ) : TelemetryRuntime {
 
     private val hardware by lazy { TelemetryHardware.collect(context) }
+    private val consentGeneration = AtomicLong(0L)
+    private val secondaryConsentGeneration = AtomicLong(0L)
 
     @Volatile
     private var allowSecondaryCapture: Boolean = false
@@ -288,6 +311,8 @@ internal class SentryTelemetryRuntime(
         buildType: String,
         secretsProvider: () -> List<String>,
     ) {
+        val sessionGen = consentGeneration.incrementAndGet()
+        secondaryConsentGeneration.incrementAndGet()
         allowSecondaryCapture = telemetry.attachMaskedScreenshot
         val cacheDir = TelemetryCacheDir.prepare(context.cacheDir)
         SentryAndroid.init(context) { options ->
@@ -307,21 +332,30 @@ internal class SentryTelemetryRuntime(
             options.isEnableUserInteractionTracing = false
             options.isEnableAutoActivityLifecycleTracing = false
 
-            // 保留崩溃、ANR、原生 tombstone 与基础界面生命周期面包屑
+            // 保留崩溃、ANR 摘要、原生 tombstone 解析与基础界面生命周期面包屑；
+            // NET-01: 显式关闭 ANR ThreadDump 与 Raw Tombstone 独立文件附件，保证仅开主遥测时零文件附件
             options.isEnableAutoSessionTracking = true
             options.isAnrEnabled = true
-            options.isAttachAnrThreadDump = true
+            options.isAttachAnrThreadDump = false
             options.isTombstoneEnabled = true
+            options.isAttachRawTombstone = false
             options.isEnableActivityLifecycleBreadcrumbs = true
 
             // Sentry Logs 仅承载任务失败脱敏尾部日志；GlitchTip 会忽略未知信封项并读取 event.contexts / extras / breadcrumbs
             options.logs.isEnabled = true
             options.logs.beforeSend = SentryOptions.Logs.BeforeSendLogCallback { logEvent ->
-                TelemetryScrubber.scrubLogEvent(logEvent, secretsProvider()).apply { bindDiagnosticTrace() }
+                if (consentGeneration.get() != sessionGen) {
+                    null
+                } else {
+                    TelemetryScrubber.scrubLogEvent(logEvent, secretsProvider()).apply { bindDiagnosticTrace() }
+                }
             }
 
-            // 读取动态 @Volatile 授权态，使二级开关撤回即时生效而无需重启主 SDK
+            // 读取动态 @Volatile 授权态与同意代次，使主/二级撤回即时生效而无需重启主 SDK
             options.beforeSend = SentryOptions.BeforeSendCallback { event, hint ->
+                if (consentGeneration.get() != sessionGen) {
+                    return@BeforeSendCallback null
+                }
                 if (allowSecondaryCapture) {
                     TelemetryScrubber.sanitizeAttachments(hint, allowMaskedSnapshot = true)
                 } else {
@@ -333,7 +367,7 @@ internal class SentryTelemetryRuntime(
                 TelemetryScrubber.scrubBreadcrumb(breadcrumb, secretsProvider())
             }
             options.beforeSendTransaction = SentryOptions.BeforeSendTransactionCallback { tx, _ ->
-                if (!telemetry.tracing || telemetry.tracesSampleRate <= 0.0) {
+                if (consentGeneration.get() != sessionGen || !telemetry.tracing || telemetry.tracesSampleRate <= 0.0) {
                     null
                 } else {
                     TelemetryScrubber.scrubTransaction(tx, secretsProvider())
@@ -352,7 +386,16 @@ internal class SentryTelemetryRuntime(
 
     override fun setSecondaryCaptureEnabled(enabled: Boolean) {
         allowSecondaryCapture = enabled
+        secondaryConsentGeneration.incrementAndGet()
         applySecondaryTags(enabled)
+        if (!enabled) {
+            // NET-02: 关闭二级开关时立即清空离线磁盘信封缓存，禁止重连时重放旧含图信封
+            TelemetryCacheDir.purgeOfflineEnvelopes(context.cacheDir)
+        }
+    }
+
+    override fun purgeOfflineCache() {
+        TelemetryCacheDir.cleanup(context.cacheDir)
     }
 
     private fun applySecondaryTags(enabled: Boolean) {
@@ -362,6 +405,10 @@ internal class SentryTelemetryRuntime(
 
     override fun endSessionAndClose() {
         allowSecondaryCapture = false
+        consentGeneration.incrementAndGet()
+        secondaryConsentGeneration.incrementAndGet()
+        // NET-02: 先作废同意代次并清空离线信封缓存，再 close()，最后清理整个缓存目录
+        TelemetryCacheDir.purgeOfflineEnvelopes(context.cacheDir)
         Sentry.endSession()
         Sentry.close()
         TelemetryCacheDir.cleanup(context.cacheDir)

@@ -41,6 +41,7 @@ class TelemetryPolicyAndControllerTest {
         val inits = mutableListOf<ActiveTelemetry>()
         val secondaryStates = mutableListOf<Boolean>()
         var closes = 0
+        var offlinePurges = 0
         val events = mutableListOf<SentryEvent>()
         val breadcrumbs = mutableListOf<Breadcrumb>()
 
@@ -56,6 +57,10 @@ class TelemetryPolicyAndControllerTest {
 
         override fun setSecondaryCaptureEnabled(enabled: Boolean) {
             secondaryStates += enabled
+        }
+
+        override fun purgeOfflineCache() {
+            offlinePurges++
         }
 
         override fun endSessionAndClose() {
@@ -177,6 +182,7 @@ class TelemetryPolicyAndControllerTest {
 
             assertTrue(runtime.inits.isEmpty())
             assertEquals(0, runtime.closes)
+            assertTrue("NET-02: cold start while disabled should purge any stale offline cache", runtime.offlinePurges >= 1)
             assertNull(controller.currentActive())
         }
 
@@ -338,6 +344,21 @@ class TelemetryPolicyAndControllerTest {
             assertEquals(d1.absolutePath, d2.absolutePath)
             assertEquals(TelemetryCacheDir.SUBDIR_NAME, d1.name)
             assertFalse("Legacy UUID dir must be swept", legacy.exists())
+
+            // NET-02: 模拟离线信封缓存文件；purgeOfflineEnvelopes 清空信封且保留目录本身
+            val staleEnv = File(d1, "envelope.bin").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val outboxDir = File(d1, "outbox").apply { mkdirs() }
+            File(outboxDir, "cached_img.envelope").writeBytes(byteArrayOf(4, 5, 6))
+            assertTrue(staleEnv.isFile)
+            val purged = TelemetryCacheDir.purgeOfflineEnvelopes(fakeCacheRoot)
+            assertTrue("Expected purged offline envelope entries >= 2, got $purged", purged >= 2)
+            assertTrue("Fixed cache dir stays usable while Sentry remains open", d1.isDirectory)
+            assertTrue("No offline envelope files may remain after purge", d1.listFiles().orEmpty().isEmpty())
+
+            // NET-02: 再次 prepare（模拟异常崩溃重启）也会先清掉任何遗留离线信封，禁止重放旧含图信封
+            File(d1, "stale_from_crash.envelope").writeBytes(byteArrayOf(7, 8))
+            TelemetryCacheDir.prepare(fakeCacheRoot)
+            assertTrue("prepare() must purge stale envelopes before Sentry init", d1.listFiles().orEmpty().isEmpty())
 
             File(d1, "envelope.bin").writeBytes(byteArrayOf(1, 2, 3))
             val childrenBeforeClose = fakeCacheRoot.listFiles()?.map { it.name }.orEmpty()

@@ -44,6 +44,8 @@ import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -154,6 +156,10 @@ class TelemetryController internal constructor(
 
     private val lock = Any()
     private var active: ActiveTelemetry? = null
+    private var consentGeneration: Long = 0L
+    private var secondaryConsentGeneration: Long = 0L
+    private var secondaryConsentGrantedAtMs: Long = 0L
+    private var agentExitSnapshotWorkers: Job = SupervisorJob()
     private var tracerMetricsOverride: RunTelemetryMetrics? = null
 
     private val runsReporter: RunsTelemetryReporter? = httpClient?.let { client ->
@@ -330,8 +336,24 @@ class TelemetryController internal constructor(
         secrets = ::loadAndCacheSecrets,
         send = ::sendFailure,
         screenshotProvider = { failure ->
-            val allowed = synchronized(lock) { active?.attachMaskedScreenshot == true }
-            if (!allowed) null else maskedScreenshotProvider(failure)
+            val (allowed, capturedSecGen, consentAt) = synchronized(lock) {
+                Triple(
+                    active?.attachMaskedScreenshot == true,
+                    secondaryConsentGeneration,
+                    secondaryConsentGrantedAtMs,
+                )
+            }
+            // NET-04: 无匹配 runId、缺少有效起点或未在二级同意生效后产生时，直接降级纯文本
+            if (!allowed || failure.runId.isBlank() || failure.startedAtMs <= 0L || consentAt <= 0L) {
+                null
+            } else {
+                val bounded = failure.copy(startedAtMs = maxOf(failure.startedAtMs, consentAt))
+                val bytes = maskedScreenshotProvider(bounded)
+                val stillAuthorized = synchronized(lock) {
+                    active?.attachMaskedScreenshot == true && secondaryConsentGeneration == capturedSecGen
+                }
+                if (stillAuthorized) bytes else null
+            }
         },
     )
 
@@ -978,23 +1000,46 @@ class TelemetryController internal constructor(
         )
     }
 
+    private data class AgentExitSnapshotContext(
+        val active: ActiveTelemetry,
+        val consentGen: Long,
+        val secondaryGen: Long,
+        val runId: String,
+        val startedAtMs: Long,
+        val consentGrantedAtMs: Long,
+        val workerParent: Job,
+    )
+
     private fun sendAgentExit(event: SentryEvent) {
-        val current = synchronized(lock) { active } ?: return
+        val ctx = synchronized(lock) {
+            val current = active ?: return
+            val tagRunId = event.getTag("run.id")?.trim().orEmpty()
+            val matchedStartedAt = localRun?.takeIf { it.runId == tagRunId }?.startedAtMs ?: 0L
+            AgentExitSnapshotContext(
+                active = current,
+                consentGen = consentGeneration,
+                secondaryGen = secondaryConsentGeneration,
+                runId = tagRunId,
+                startedAtMs = matchedStartedAt,
+                consentGrantedAtMs = secondaryConsentGrantedAtMs,
+                workerParent = agentExitSnapshotWorkers,
+            )
+        }
         val metrics = synchronized(lock) { buildCurrentRunTelemetryMetrics() }
         event.setRunMetricsContext(metrics)
         val scrubbed = TelemetryScrubber.scrubEvent(event, cachedSecrets)
-        if (!current.attachMaskedScreenshot) {
+        // NET-04: 无有效同轮 runId、无有效运行起点或未在二次同意生效后产生时，直接降级纯文本，严禁传 0L 捞取旧图
+        if (!ctx.active.attachMaskedScreenshot || ctx.runId.isBlank() || ctx.startedAtMs <= 0L || ctx.consentGrantedAtMs <= 0L) {
+            scrubbed.setExtra("attachment.status", ATTACHMENT_STATUS_DISABLED)
             val eventId = runtime.captureEvent(scrubbed)
             Timber.i("[telemetry] agent exit event_id=%s %s", eventId, scrubbed.message?.formatted)
             return
         }
-        val runId = scrubbed.getTag("run.id").orEmpty()
-        val startedAt = synchronized(lock) { localRun?.startedAtMs ?: 0L }
         val syntheticFailure = TaskFailure(
-            runId = runId,
+            runId = ctx.runId,
             task = "agent_exit",
             taskId = null,
-            startedAtMs = startedAt,
+            startedAtMs = maxOf(ctx.startedAtMs, ctx.consentGrantedAtMs),
             durationMs = 0L,
             failedNodes = 0,
             root = null,
@@ -1003,11 +1048,17 @@ class TelemetryController internal constructor(
             tags = emptyMap(),
             span = NoOpSpan.getInstance(),
         )
-        scope.launch(ioDispatcher) {
+        scope.launch(ctx.workerParent + ioDispatcher) {
             val jpeg = runCatching { maskedScreenshotProvider(syntheticFailure) }.getOrNull()
                 ?.takeIf { it.isNotEmpty() && it.size <= RunDiagnosticsStore.MAX_SCREENSHOT_BYTES }
-            val stillActive = synchronized(lock) { active } ?: return@launch
-            val attached = stillActive.attachMaskedScreenshot && jpeg != null
+            val (mainSameGen, secondarySameGen) = synchronized(lock) {
+                val act = active
+                val mainOk = act != null && consentGeneration == ctx.consentGen
+                val secOk = mainOk && act!!.attachMaskedScreenshot && secondaryConsentGeneration == ctx.secondaryGen
+                mainOk to secOk
+            }
+            if (!mainSameGen) return@launch
+            val attached = secondarySameGen && jpeg != null
             scrubbed.setExtra(
                 "attachment.status",
                 if (attached) ATTACHMENT_STATUS_MASKED_SNAPSHOT else ATTACHMENT_STATUS_DISABLED,
@@ -1025,7 +1076,22 @@ class TelemetryController internal constructor(
         val current = synchronized(lock) { active }
         // [M-01] 仅切换二级开关（主 DSN/采样率/环境未变）时，绝不关闭或重启主 Sentry SDK
         if (current != null && telemetry != null && current.sameCoreSessionAs(telemetry)) {
-            synchronized(lock) { active = telemetry }
+            val workerToCancel = synchronized(lock) {
+                active = telemetry
+                if (telemetry.attachMaskedScreenshot != current.attachMaskedScreenshot) {
+                    secondaryConsentGeneration++
+                    if (telemetry.attachMaskedScreenshot) {
+                        secondaryConsentGrantedAtMs = clock().coerceAtLeast(1L)
+                        null
+                    } else {
+                        secondaryConsentGrantedAtMs = 0L
+                        agentExitSnapshotWorkers.also { agentExitSnapshotWorkers = SupervisorJob() }
+                    }
+                } else {
+                    null
+                }
+            }
+            workerToCancel?.cancel()
             runsReporter?.activate(telemetry)
             runCatching { runtime.setSecondaryCaptureEnabled(telemetry.attachMaskedScreenshot) }
                 .onFailure { Timber.w(it, "Failed to update secondary capture state") }
@@ -1043,16 +1109,25 @@ class TelemetryController internal constructor(
         DatasetCaptureBus.revokeAndClearQueue()
         runsReporter?.deactivateAndClear()
 
-        val previous = synchronized(lock) {
+        val (previous, workersToCancel) = synchronized(lock) {
+            consentGeneration++
+            secondaryConsentGeneration++
+            secondaryConsentGrantedAtMs = 0L
             tracer.reset()
             reporter.cancelAll()
             agentExits.cancelAll()
-            active.also { active = null }
+            val oldWorkers = agentExitSnapshotWorkers.also { agentExitSnapshotWorkers = SupervisorJob() }
+            active.also { active = null } to oldWorkers
         }
+        workersToCancel.cancel()
         if (previous != null) {
             runCatching { runtime.endSessionAndClose() }
                 .onFailure { Timber.w(it, "Failed to close telemetry runtime") }
             cachedSecrets = emptyList()
+        } else if (telemetry == null && settings.loaded.value) {
+            // NET-02: 冷启动处于禁用态时同样清扫残留离线信封缓存，防止旧缓存重放
+            runCatching { runtime.purgeOfflineCache() }
+                .onFailure { Timber.w(it, "Failed to purge offline telemetry cache") }
         }
         if (telemetry == null) return
 
@@ -1068,7 +1143,16 @@ class TelemetryController internal constructor(
         }
             .onFailure { Timber.w(it, "Failed to init telemetry") }
             .onSuccess {
-                synchronized(lock) { active = telemetry }
+                synchronized(lock) {
+                    active = telemetry
+                    consentGeneration++
+                    secondaryConsentGeneration++
+                    secondaryConsentGrantedAtMs = if (telemetry.attachMaskedScreenshot) {
+                        clock().coerceAtLeast(1L)
+                    } else {
+                        0L
+                    }
+                }
                 runsReporter?.activate(telemetry)
                 if (telemetry.attachMaskedScreenshot) {
                     optimizeImageUploader?.activate(telemetry)

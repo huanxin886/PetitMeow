@@ -210,21 +210,27 @@ class RunDiagnosticsAndTelemetryTest {
         val secondValidBytes = ByteArray(512) { 0x24 }
         val oversizedBytes = ByteArray(RunDiagnosticsStore.MAX_SCREENSHOT_BYTES + 1) { 0x11 }
 
-        // Toggle OFF -> strips all attachments including valid masked snapshot
+        // Toggle OFF -> strips all attachments including valid masked snapshot, threadDump & tombstone (NET-01)
         val offHint = Hint().apply {
             screenshot = Attachment(validBytes, "auto.png", "image/png")
             viewHierarchy = Attachment(validBytes, "vh.json", "application/json")
+            threadDump = Attachment(validBytes, "thread-dump.txt", "text/plain")
+            tombstone = Attachment(validBytes, "tombstone.bin", "application/octet-stream")
             addAttachment(Attachment(validBytes, RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, "image/jpeg"))
         }
         TelemetryScrubber.sanitizeAttachments(offHint, allowMaskedSnapshot = false)
         assertNull(offHint.screenshot)
         assertNull(offHint.viewHierarchy)
+        assertNull(offHint.threadDump)
+        assertNull(offHint.tombstone)
         assertTrue(offHint.attachments.isEmpty())
 
-        // Toggle ON -> drops auto screenshot, viewHierarchy, non-jpeg, wrong name, oversized, and extra copies
+        // Toggle ON -> drops auto screenshot, viewHierarchy, threadDump, tombstone, non-jpeg, wrong name, oversized, and extra copies
         val onHint = Hint().apply {
             screenshot = Attachment(validBytes, "auto.png", "image/png")
             viewHierarchy = Attachment(validBytes, "vh.json", "application/json")
+            threadDump = Attachment(validBytes, "thread-dump.txt", "text/plain")
+            tombstone = Attachment(validBytes, "tombstone.bin", "application/octet-stream")
             addAttachment(Attachment(validBytes, "raw_error.png", "image/png"))
             addAttachment(Attachment(oversizedBytes, RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, "image/jpeg"))
             addAttachment(Attachment(validBytes, RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, "image/jpeg"))
@@ -233,6 +239,8 @@ class RunDiagnosticsAndTelemetryTest {
         TelemetryScrubber.sanitizeAttachments(onHint, allowMaskedSnapshot = true)
         assertNull(onHint.screenshot)
         assertNull(onHint.viewHierarchy)
+        assertNull(onHint.threadDump)
+        assertNull(onHint.tombstone)
         assertEquals(1, onHint.attachments.size)
         val kept = onHint.attachments.single()
         assertEquals(RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, kept.filename)
@@ -872,5 +880,127 @@ class RunDiagnosticsAndTelemetryTest {
             assertTrue(report.tasks.all { it.taskInstanceId == instance && it.taskId == task })
             assertEquals(1050.0, report.tasks[0].routeTimingCounters["navigation_ms"]!!, 1e-6)
             assertEquals(1100.0, report.tasks[1].routeTimingCounters["navigation_ms"]!!, 1e-6)
+        }
+
+    @Test
+    fun `NET-04 fault snapshot lookup forbids cross-run fallback, zero timestamp, and pre-consent snapshots`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val runsDir = File(tempRoot, "net04/runs")
+            val logDir = File(tempRoot, "net04/log")
+            val store = RunDiagnosticsStore(runsDir)
+
+            // 轮次 A 与全局 on_error/ 均有最新快照，但轮次 B 没有
+            File(runsDir, "run-A/err_a.jpg").apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(1, 2, 3))
+                setLastModified(50_000L)
+            }
+            File(logDir, "on_error/global_err.png").apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(4, 5, 6))
+                setLastModified(90_000L)
+            }
+
+            // 1) 轮次 B 无图 -> 必须返回 null，严禁回退到轮次 A 或全局 on_error/
+            assertNull(
+                store.selectMatchedFaultSnapshot(
+                    logDir = logDir,
+                    runId = "run-B",
+                    minTimestampMs = 40_000L,
+                    consentGrantedAtMs = 40_000L,
+                ),
+            )
+            // 2) 空 runId 或 minTimestampMs == 0L -> 必须返回 null
+            assertNull(
+                store.selectMatchedFaultSnapshot(
+                    logDir = logDir,
+                    runId = "",
+                    minTimestampMs = 40_000L,
+                    consentGrantedAtMs = 40_000L,
+                ),
+            )
+            assertNull(
+                store.selectMatchedFaultSnapshot(
+                    logDir = logDir,
+                    runId = "run-A",
+                    minTimestampMs = 0L,
+                    consentGrantedAtMs = 1_000L,
+                ),
+            )
+            // 3) 同轮次但生成时间早于二级同意时间 -> 必须返回 null（绝不追认同意前旧图）
+            assertNull(
+                store.selectMatchedFaultSnapshot(
+                    logDir = logDir,
+                    runId = "run-A",
+                    minTimestampMs = 45_000L,
+                    consentGrantedAtMs = 60_000L,
+                ),
+            )
+            // 4) 同轮次且不早于运行起点与同意时间 -> 精准命中
+            val matched = store.selectMatchedFaultSnapshot(
+                logDir = logDir,
+                runId = "run-A",
+                minTimestampMs = 45_000L,
+                consentGrantedAtMs = 50_000L,
+            )
+            assertNotNull(matched)
+            assertEquals("run-A", matched!!.runId)
+            assertEquals("err_a.jpg", matched.name)
+
+            // 5) TelemetryController.sendAgentExit 查不到匹配 localRun 时绝不传 0L，直接降级纯文本
+            val eventsFlow = MutableSharedFlow<RunnerEventEnvelope>()
+            val settings = FakeAppSettingsGateway().apply {
+                loaded.value = true
+                telemetryEnabled.value = true
+                telemetryAttachScreenshots.value = true
+            }
+            val runtime = CapturingRuntime()
+            val providerCalls = AtomicInteger(0)
+            val controller = TelemetryController(
+                projectState = MutableStateFlow<ProjectState>(sampleProject()),
+                settings = settings,
+                runnerEvents = eventsFlow,
+                scope = backgroundScope,
+                secrets = { emptyList() },
+                runtime = runtime,
+                logSources = { emptyList() },
+                crashDir = { File(tempRoot, "net04/crash") },
+                collectRunTags = { emptyMap() },
+                attachScreenshotsFlow = settings.telemetryAttachScreenshots,
+                maskedScreenshotProvider = {
+                    providerCalls.incrementAndGet()
+                    ByteArray(128) { 0x55 }
+                },
+                clock = { 100_000L },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            controller.setup()
+            advanceUntilIdle()
+
+            // 先完成一轮使 "run-finished" 进入 finishedLocalReports 且 localRun == null，
+            // 再到达延迟的 AgentExited（此时查不到活跃 localRun，绝不传 0L 捞取旧图，直接降级纯文本）
+            eventsFlow.emit(RunnerEventEnvelope("run-finished", "Wood", RunnerEvent.Progress("PetitAutoWoodcutting", 0, 1)))
+            eventsFlow.emit(RunnerEventEnvelope("run-finished", "Wood", RunnerEvent.TaskFinished(0, success = true)))
+            eventsFlow.emit(RunnerEventEnvelope("run-finished", "Wood", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+            advanceUntilIdle()
+
+            eventsFlow.emit(
+                RunnerEventEnvelope(
+                    executionId = "run-finished",
+                    taskLabel = "Wood",
+                    event = RunnerEvent.AgentExited(
+                        index = 0,
+                        exec = "petit-agent",
+                        exitCode = 1,
+                        name = "petit-agent",
+                    ),
+                ),
+            )
+            advanceUntilIdle()
+            runtime.awaitEvents(1)
+            assertEquals(1, runtime.events.size)
+            assertEquals("AgentExited without matching active localRun must downgrade to text-only without calling provider with 0L", 0, providerCalls.get())
+            assertNull(runtime.maskedAttachments[0])
+            assertEquals(ATTACHMENT_STATUS_DISABLED, runtime.events[0].getExtra("attachment.status"))
         }
 }
