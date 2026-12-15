@@ -438,8 +438,6 @@ CoastalMicroConfig CoastalMicroConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("desired_offset_px_720"); v != nullptr && v->is_number()) {
         cfg.desired_offset_px_720 = std::clamp(v->as_double(55.0), 25.0, 280.0);
-    } else if (const auto* v2 = obj.find("contour_offset_px_720"); v2 != nullptr && v2->is_number()) {
-        cfg.desired_offset_px_720 = std::clamp(v2->as_double(55.0), 25.0, 280.0);
     }
     if (const auto* v = obj.find("use_contour_2d"); v != nullptr && v->is_bool()) {
         cfg.use_contour_2d = v->as_bool(true);

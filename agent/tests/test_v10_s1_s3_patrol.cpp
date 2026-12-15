@@ -207,15 +207,17 @@ PETIT_TEST(v10_s1_sha256_and_canonical_15key_semantic_hash_golden) {
     EXPECT_EQ(v_off.semantic_hash, expected_hash_off);
     EXPECT_EQ(v_off.semantic_hash, sha256_hex_lower(expected_golden_off));
 
-    // 验证自定义双零不限归 86400s，以及 single_pass / current 枚举规范化。
+    // 验证自定义双零不限归 86400s，以及 one_way / legacy_1d 正式枚举解析；已删旧别名被严格拒绝。
     const auto v2 = parse_and_validate_patrol_fishing_config(
-        R"({"patrol_only":true,"use_map":true,"custom_stop":true,"custom_target_catches":0,"custom_max_duration_minutes":0,"patrol_mode":"single_pass","shore_mode":"current"})");
+        R"({"patrol_only":true,"use_map":true,"custom_stop":true,"custom_target_catches":0,"custom_max_duration_minutes":0,"patrol_mode":"one_way","shore_mode":"legacy_1d"})");
     EXPECT_TRUE(v2.ok);
     EXPECT_EQ(v2.config.effective_patrol_seconds(), 86400);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("continuous_sprint":true)") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("patrol_mode":"one_way")") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("shore_mode":"legacy_1d")") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("effective_patrol_seconds":86400)") != std::string::npos);
+    EXPECT_FALSE(parse_and_validate_patrol_fishing_config(R"({"patrol_mode":"single_pass"})").ok);
+    EXPECT_FALSE(parse_and_validate_patrol_fishing_config(R"({"shore_mode":"current"})").ok);
 
     // 验证 target_quality="gold_priority" 通过 S1 严格枚举校验且不破坏默认 v034_classic 抛竿策略。
     const auto v_gp = parse_and_validate_patrol_fishing_config(

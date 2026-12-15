@@ -4407,7 +4407,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             ? ((cfg.custom_max_duration_minutes > 0.0) ? cfg.custom_max_duration_minutes : kUnboundedStopMinutes)
             : cfg.patrol_minutes;
     const double deadline = start_t + std::max(1.0, eff_patrol_minutes * 60.0);
-    const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
+    const bool one_way = (cfg.patrol_mode == "one_way");
     const bool use_contour_2d = (cfg.shore_mode != "legacy_1d");
     // S3 紧贴海边基准：2D 模式默认从 55px 收紧至 50px（对齐 tight_shore），并消除下游辅助函数残留的 165px 内陆偏移。
     const double base_contour_offset =
@@ -9661,7 +9661,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     bool river_startup_fp_checked = false;
     double last_river_fp_poll_t = -1e9;
     const double deadline = start_t + std::max(1.0, cfg.patrol_minutes * 60.0);
-    const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
+    const bool one_way = (cfg.patrol_mode == "one_way");
     double last_hb_t = start_t;
     double last_call_check_t = -1e9;
     double last_friend_popup_t = -1e9;

@@ -2268,8 +2268,7 @@ std::optional<int> read_stamp_int_field(const JsonValue& stamp, std::string_view
 JsonValue build_patrol_semantic_values_obj(const PatrolFishingConfig& cfg, std::string_view action_name) {
     const std::string eff_action =
         action_name.empty() ? std::string("PetitCoastalFishing") : std::string(action_name);
-    const std::string norm_patrol_mode =
-        (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass") ? "one_way" : "loop";
+    const std::string norm_patrol_mode = (cfg.patrol_mode == "one_way") ? "one_way" : "loop";
     const std::string norm_shore_mode = (cfg.shore_mode == "legacy_1d") ? "legacy_1d" : "contour_2d";
     const int eff_max_catches = cfg.effective_max_catches();
 
@@ -2337,19 +2336,8 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("patrol_mode"); v && v->is_string() && !v->as_string().empty()) {
         cfg.patrol_mode = v->as_string();
     }
-    auto normalize_shore = [](std::string_view raw) -> std::string {
-        if (raw == "legacy_1d" || raw == "current" || raw == "no_sprint" ||
-            raw == "v0118" || raw == "v0117") {
-            return "legacy_1d";
-        }
-        return "contour_2d";
-    };
     if (const auto* v = obj.find("shore_mode"); v && v->is_string() && !v->as_string().empty()) {
-        cfg.shore_mode = normalize_shore(v->as_string());
-    } else if (const auto* v2 = obj.find("contour_mode"); v2 && v2->is_string() && !v2->as_string().empty()) {
-        cfg.shore_mode = normalize_shore(v2->as_string());
-    } else if (const auto* v3 = obj.find("patrol_profile"); v3 && v3->is_string() && !v3->as_string().empty()) {
-        cfg.shore_mode = normalize_shore(v3->as_string());
+        cfg.shore_mode = (v->as_string() == "legacy_1d") ? "legacy_1d" : "contour_2d";
     }
     if (const auto* v = obj.find("contour_offset_px"); v && v->is_number()) {
         cfg.contour_offset_px_720 = std::clamp(v->as_double(55.0), 45.0, 220.0);
@@ -2414,7 +2402,6 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
-    // 历史配置可能残留 enable_menu_unstuck 字段，静默忽略且绝不再触发设置菜单脱卡。
     if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
     if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
     return cfg;
@@ -2557,7 +2544,6 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("continuous_sprint", res.config.continuous_sprint) ||
         !read_strict_bool("use_cached_map", res.config.use_cached_map) ||
         !read_strict_bool("auto_nav_to_coast", res.config.auto_nav_to_coast) ||
-        // 历史配置残留的 enable_menu_unstuck 静默忽略，绝不因升级触发 strict parse error。
         !read_strict_bool("enable_visit_unstuck", res.config.enable_visit_unstuck)) {
         return reject(res.reject_code, res.reject_reason);
     }
@@ -2582,40 +2568,23 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
             return reject("CONFIG_TYPE_MISMATCH", "字段 patrol_mode 必须为字符串");
         }
         const std::string& m = v->as_string();
-        if (m == "loop") {
-            res.config.patrol_mode = "loop";
-        } else if (m == "one_way" || m == "single_pass") {
-            res.config.patrol_mode = "one_way";
+        if (m == "loop" || m == "one_way") {
+            res.config.patrol_mode = m;
         } else {
             return reject("CONFIG_INVALID_ENUM", "未知 patrol_mode=" + m);
         }
     }
 
-    auto parse_shore_enum = [&](std::string_view key, const JsonValue* v) -> bool {
+    if (const JsonValue* v = obj.find("shore_mode"); v != nullptr) {
         if (!v->is_string()) {
-            res.reject_code = "CONFIG_TYPE_MISMATCH";
-            res.reject_reason = "字段 " + std::string(key) + " 必须为字符串";
-            return false;
+            return reject("CONFIG_TYPE_MISMATCH", "字段 shore_mode 必须为字符串");
         }
         const std::string& raw = v->as_string();
-        if (raw == "contour_2d" || raw == "contour_2d_walk") {
-            res.config.shore_mode = "contour_2d";
-            return true;
+        if (raw == "contour_2d" || raw == "legacy_1d") {
+            res.config.shore_mode = raw;
+        } else {
+            return reject("CONFIG_INVALID_ENUM", "未知 shore_mode=" + raw);
         }
-        if (raw == "legacy_1d" || raw == "current" || raw == "no_sprint" || raw == "v0118" || raw == "v0117") {
-            res.config.shore_mode = "legacy_1d";
-            return true;
-        }
-        res.reject_code = "CONFIG_INVALID_ENUM";
-        res.reject_reason = "未知 " + std::string(key) + "=" + raw;
-        return false;
-    };
-    if (const JsonValue* v = obj.find("shore_mode"); v != nullptr) {
-        if (!parse_shore_enum("shore_mode", v)) return reject(res.reject_code, res.reject_reason);
-    } else if (const JsonValue* v2 = obj.find("contour_mode"); v2 != nullptr) {
-        if (!parse_shore_enum("contour_mode", v2)) return reject(res.reject_code, res.reject_reason);
-    } else if (const JsonValue* v3 = obj.find("patrol_profile"); v3 != nullptr) {
-        if (!parse_shore_enum("patrol_profile", v3)) return reject(res.reject_code, res.reject_reason);
     }
 
     if (const JsonValue* v = obj.find("target_quality"); v != nullptr) {
