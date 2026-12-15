@@ -1980,7 +1980,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 funnel.record_catch();
                             } else if (reel == detail::PondReelOutcome::Miss) {
                                 if (escaped > esc_before) {
-                                    funnel.record_pre_bite_escape();
+                                    funnel.record_hooked_lost();
                                 } else if (timeouts > to_before) {
                                     funnel.record_empty_cast();
                                 } else {

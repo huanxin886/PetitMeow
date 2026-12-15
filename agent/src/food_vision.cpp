@@ -50,6 +50,8 @@ const std::vector<std::string_view>& reject_cast_keywords() {
 const std::vector<std::string_view>& line_snap_keywords() {
     static const std::vector<std::string_view> kList = {
         "鱼线断了", "鱼线崩断", "断线", "鱼跑了", "逃走了", "脱钩",
+        "线断了", "拉断", "鱼儿跑了", "跑掉了", "溜走了", "挣脱",
+        "钓鱼失败", "没钓到", "太可惜",
     };
     return kList;
 }

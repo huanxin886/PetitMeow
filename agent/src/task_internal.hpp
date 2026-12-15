@@ -652,27 +652,106 @@ inline void sleep_until_deadline(IClock* clock, double next_deadline_s) {
     }
 }
 
-// 直接在给定帧（如收竿结束当帧 ReelResult::end_frame）核查中央「鱼线断了/鱼跑了」提示，避免 sleep 期间提示淡出漏检（Issue #3）。
-inline bool is_line_snap_in_frame(TaskContext& ctx, const ImageView& fv) {
-    if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
-    std::vector<std::string> texts;
-    for (const auto& h : ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"))) {
-        if (!h.text.empty()) texts.push_back(h.text);
-    }
-    return is_line_snap_texts(texts);
+// 扩展断线提示 ROI：并集原 center_toast 与 TopCenter(-400, 95, 800, 360)（720p 下 y=95..455），
+// 兼容 16:10 平板（如小米平板 6 Max 1152x720）居中偏下横幅防底边裁切。
+inline Rect line_snap_roi(const CoordMapper& mapper) {
+    const Rect primary = mapper.roi("center_toast");
+    const Rect ext = mapper.map_roi(RoiSpec{Anchor::TopCenter, -400.0, 95.0, 800.0, 360.0});
+    if (primary.empty()) return ext;
+    if (ext.empty()) return primary;
+    const int x0 = std::min(primary.x, ext.x);
+    const int y0 = std::min(primary.y, ext.y);
+    const int x1 = std::max(primary.right(), ext.right());
+    const int y1 = std::max(primary.bottom(), ext.bottom());
+    return Rect{x0, y0, x1 - x0, y1 - y0}.clamped(mapper.frame_width(), mapper.frame_height());
 }
 
-// 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示。
+// 直接在给定帧或扩展 center_toast 裁剪区核查中央「鱼线断了/鱼跑了/挣脱」提示，避免 sleep 期间提示淡出漏检（Issue #3 / #16）。
+inline bool is_line_snap_in_frame(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
+    const Rect expanded = line_snap_roi(*ctx.mapper);
+    const bool is_cropped = (fv.width() < ctx.mapper->frame_width() || fv.height() < ctx.mapper->frame_height());
+    if (is_cropped) {
+        std::vector<std::string> texts;
+        for (const auto& h : ocr_roi(ctx, fv, Rect{0, 0, fv.width(), fv.height()})) {
+            if (!h.text.empty()) texts.push_back(h.text);
+        }
+        return is_line_snap_texts(texts);
+    }
+    const Rect exp_clamped = expanded.clamped(fv.width(), fv.height());
+    std::vector<std::string> texts;
+    for (const auto& h : ocr_roi(ctx, fv, exp_clamped)) {
+        if (!h.text.empty()) texts.push_back(h.text);
+    }
+    if (is_line_snap_texts(texts)) {
+        return true;
+    }
+    // 兼容仅对原始 center_toast 精确 ROI 响应的离线桩件或覆盖配置。
+    const Rect primary = ctx.mapper->roi("center_toast").clamped(fv.width(), fv.height());
+    if (texts.empty() && !(primary == exp_clamped)) {
+        for (const auto& h : ocr_roi(ctx, fv, primary)) {
+            if (!h.text.empty()) texts.push_back(h.text);
+        }
+        return is_line_snap_texts(texts);
+    }
+    return false;
+}
+
+// 批量扫描收竿过渡裁剪帧（pre_idle / idle_streak==1 / end_frame），任一帧命中扩展断线词即返回 true。
+inline bool is_line_snap_in_frames(TaskContext& ctx, const std::vector<Image>& frames) {
+    if (!ctx.ocr || !ctx.mapper || frames.empty()) return false;
+    for (const auto& f : frames) {
+        if (!f.empty() && is_line_snap_in_frame(ctx, f.view())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 收线后未见真实渔获提示时，检查屏幕中央扩展区是否出现断线/脱钩提示。
 inline bool is_line_snap_after_reel(TaskContext& ctx) {
     if (!ctx.frames || !ctx.ocr || !ctx.mapper) return false;
     auto cap = ctx.frames->capture();
     if (!cap.ok() || cap.value.empty()) return false;
-    std::vector<std::string> texts;
-    for (const auto& h : ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("center_toast"))) {
-        if (!h.text.empty()) texts.push_back(h.text);
-    }
-    return is_line_snap_texts(texts);
+    return is_line_snap_in_frame(ctx, cap.value.view());
 }
+
+// 左侧渔获提示暗底白字零 OCR 视觉打分（供 run_reel_loop 与 settle_reel_outcome 共享）。
+double score_catch_toast_visual(const ImageView& fv, const CoordMapper& mapper);
+
+// 统一收竿结算器（Issue #16）：收口全部 5+2 条钓鱼链路，废除空证默认上鱼（Opt-Out）与断线误记「未知渔获」。
+enum class SettledReelOutcome {
+    Caught,
+    Escaped,
+    Stopped,
+};
+
+struct SettleReelOptions {
+    bool ocr_catch_name = true;
+    bool radiant_screenshot = false;
+    bool strict_pond_result = false;
+    bool dismiss_new_catch_dialogue = true;
+    int max_dialogue_dismiss_clicks = 6;
+    double dialogue_dismiss_sleep_s = 0.40;
+    double max_post_wait_s = 1.20;
+    double post_wait_poll_s = 0.15;
+    double deadline_s = 1e18;
+    std::function<bool()> can_continue;
+};
+
+struct SettleReelResult {
+    SettledReelOutcome outcome = SettledReelOutcome::Escaped;
+    bool is_new_catch = false;
+    bool is_radiant = false;
+    bool confirmed_by_line_snap_ocr = false;
+    bool confirmed_by_visual_toast = false;
+    std::optional<std::string> fish_name;
+    Image radiant_live_frame;
+};
+
+SettleReelResult settle_reel_outcome(TaskContext& ctx,
+                                     const ReelResult& rr,
+                                     const SettleReelOptions& opts);
 
 // 钓鱼空闲边界检测右上角「络米足迹」橙色礼物角标并顺手领奖（纯触控适配移动端）。
 struct HudFootprintsClaimState {

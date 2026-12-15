@@ -97,11 +97,42 @@ std::string trim_ascii_ws(std::string_view s) {
     return std::string(s.substr(a, b - a));
 }
 
+bool has_progress_ratio_pattern(std::string_view raw) {
+    // 屏蔽左栏备忘录/任务追踪进度模式（如 "(0/1)"、"0/3"、"（2/5）"），防止被 wide_roi 误读为鱼名。
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        std::size_t sep_len = 0;
+        if (raw[i] == '/') {
+            sep_len = 1u;
+        } else if (i + 2 < raw.size() &&
+                   static_cast<unsigned char>(raw[i]) == 0xEF &&
+                   static_cast<unsigned char>(raw[i + 1]) == 0xBC &&
+                   static_cast<unsigned char>(raw[i + 2]) == 0x8F) {
+            sep_len = 3u; // 全角 '／'
+        }
+        if (sep_len == 0) continue;
+        std::size_t l = i;
+        while (l > 0 && (raw[l - 1] == ' ' || raw[l - 1] == '\t')) --l;
+        std::size_t r = i + sep_len;
+        while (r < raw.size() && (raw[r] == ' ' || raw[r] == '\t')) ++r;
+        const bool left_digit = (l > 0 && raw[l - 1] >= '0' && raw[l - 1] <= '9');
+        const bool right_digit = (r < raw.size() && raw[r] >= '0' && raw[r] <= '9');
+        if (left_digit && right_digit) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool has_harvest_ignore_substring(const std::string& candidate) {
     static const std::vector<std::string_view> kIgnore = {
         "点击", "继续", "屏幕", "空白", "背包", "力气", "工具", "食物",
         "烹饪", "摇树", "新纪录", "新记录", "尺寸", "厘米", "图鉴", "足迹",
         "经验", "首次", "第一次",
+        // 屏蔽左栏备忘录/任务追踪噪声与断线提示文案（Issue #16）
+        "与友邻", "今日收获", "拍摄照片", "每日当季", "赶海生物", "闲聊",
+        "暂无追踪", "查看备忘", "备忘录", "任务追踪",
+        "鱼线断", "线断了", "断线", "鱼跑了", "鱼儿跑了", "跑掉了", "逃走了",
+        "溜走了", "脱钩", "挣脱", "钓鱼失败", "没钓到", "太可惜",
     };
     for (std::string_view bad : kIgnore) {
         if (candidate.find(bad) != std::string::npos) {
@@ -376,6 +407,9 @@ std::optional<std::string> extract_catch_name(const std::vector<std::string>& te
 
     // 2. 逐行剥离前缀与数量后缀。
     for (const std::string& raw : lines) {
+        if (has_progress_ratio_pattern(raw)) {
+            continue;
+        }
         bool had_prefix = false;
         std::string cleaned = strip_leading_catch_prefix(raw, had_prefix);
         if (dialogue_only && !had_prefix) {

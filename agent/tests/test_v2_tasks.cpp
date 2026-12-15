@@ -1350,7 +1350,10 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
                 }
                 return img;
             }
-            img.set_bgr(0, 0, 0, 0, 1); // 收线后恢复空闲 HUD -> 上鱼
+            img.set_bgr(0, 0, 0, 0, 1); // 收线后恢复空闲 HUD 并弹出左侧渔获横幅 -> 上鱼
+            const petit::Rect tr = mapper.roi("catch_toast");
+            img.fill_rect_bgr(tr, 28, 32, 38);
+            img.fill_rect_bgr({tr.x + 12, tr.y + tr.h / 3, tr.w / 2, tr.h / 4}, 242, 244, 248);
             return img;
         }};
         petit::TaskContext ctx{};

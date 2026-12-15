@@ -605,7 +605,15 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 const auto rr = run_reel_loop(ctx, fcfg, illum);
                 fish_btn_watcher.reset();
                 if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
-                    ++res.fish_caught;
+                    detail::SettleReelOptions sopts{};
+                    sopts.ocr_catch_name = (ctx.ocr != nullptr);
+                    sopts.radiant_screenshot = false;
+                    sopts.strict_pond_result = false;
+                    sopts.deadline_s = deadline;
+                    const detail::SettleReelResult settled = detail::settle_reel_outcome(ctx, rr, sopts);
+                    if (settled.outcome == detail::SettledReelOutcome::Caught) {
+                        ++res.fish_caught;
+                    }
                 }
                 last_fish_t = ctx.clock->now_s();
                 continue;

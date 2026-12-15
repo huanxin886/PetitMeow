@@ -326,6 +326,9 @@ struct ReelResult {
     Image end_frame;
     Image best_toast_full_frame; // 仅在开启焕彩鱼获自动截图时记录高分弹窗对应的全帧，默认为空零开销
     std::vector<CatchToastFrame> catch_toast_frames;
+    bool saw_toast_visual_pop_in = false; // 相对起竿基线新弹出左侧暗底白字战利品横幅（区分 recent_reel_frames 盲兜底）
+    bool ended_near_red_tension = false;  // 退出前 1.2s 内存在红线紧绷或高张力脉冲区间
+    std::vector<Image> snap_check_crops;  // 最多 3 帧扩展 center_toast 裁剪（idle_streak==1 / end_frame / pre_idle）
 };
 
 struct FixedFishingResult {
