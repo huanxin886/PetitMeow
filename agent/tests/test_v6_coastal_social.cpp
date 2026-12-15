@@ -2539,7 +2539,7 @@ PETIT_TEST(V6NpcChatReacquireHudTrackShortCircuitAndRoi) {
 }
 
 PETIT_TEST(V6NpcChatRounds150AndInfiniteStop) {
-    // 1. 默认值与 8 档次数解析（1/5/10/20/50/100/150/0）、负数归零、超界钳位 150 与 max_rounds 兼容。
+    // 1. 默认值与 8 档次数解析（1/5/10/20/50/100/150/0）、负数归零、超界钳位 150。
     const auto def_cfg = petit::NpcChatConfig::from_json("{}");
     EXPECT_EQ(def_cfg.rounds, 5);
     EXPECT_FALSE(def_cfg.prefer_gold_choice);
@@ -2553,9 +2553,6 @@ PETIT_TEST(V6NpcChatRounds150AndInfiniteStop) {
     EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":"-8"})").rounds, 0);
     EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":151})").rounds, 150);
     EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":"999"})").rounds, 150);
-    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"max_rounds":120})").rounds, 120);
-    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"max_rounds":-3})").rounds, 0);
-    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"max_rounds":300})").rounds, 150);
 
     // 2. 无限模式（rounds=0）：完成 2 轮后收到手动停止信号应返回 ok=true 且精确统计 2 轮。
     petit::CoordMapper mapper(1280, 720);

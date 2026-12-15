@@ -379,17 +379,17 @@ PETIT_TEST(AutoCookConfigJsonParsingAndLegacyCompat) {
         EXPECT_EQ(cfg.effective_max_rounds(), 0);
     }
 
-    // 旧配置仅传 max_dishes 时向后兼容
+    // 仅传 max_dishes 时各字段独立生效（不做跨字段旧兼容回退）
     {
-        const auto legacy = petit::AutoCookTaskConfig::from_json(R"({
+        const auto dishes_only = petit::AutoCookTaskConfig::from_json(R"({
             "max_dishes": 12,
             "skip_animation": false,
             "auto_confirm": true
         })");
-        EXPECT_EQ(legacy.mode, petit::CookMode::AutoCook);
-        EXPECT_EQ(legacy.effective_max_rounds(), 12);
-        EXPECT_EQ(legacy.effective_assist_max_dishes(), 12);
-        EXPECT_FALSE(legacy.skip_animation);
+        EXPECT_EQ(dishes_only.mode, petit::CookMode::AutoCook);
+        EXPECT_EQ(dishes_only.effective_max_rounds(), 0);
+        EXPECT_EQ(dishes_only.effective_assist_max_dishes(), 12);
+        EXPECT_FALSE(dishes_only.skip_animation);
     }
 
     // assist.json 合并后同时包含 max_rounds=0 与 max_dishes=20：auto_cook 以 max_rounds 为准，assist_only 以 max_dishes 为准

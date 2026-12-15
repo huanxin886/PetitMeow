@@ -258,30 +258,21 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     gb("enable_footprints", cfg.enable_footprints);
     gb("enable_encyclopedia", cfg.enable_encyclopedia);
     gb("allow_pick", cfg.pickup_allow_pick);
-    gb("pickup_allow_pick", cfg.pickup_allow_pick);
     gb("allow_harvest", cfg.pickup_allow_harvest);
-    gb("pickup_allow_harvest", cfg.pickup_allow_harvest);
     gb("allow_open", cfg.pickup_allow_open);
-    gb("pickup_allow_open", cfg.pickup_allow_open);
-    // 雪球开关兼容：优先 allow_snowball / pickup_allow_snowball，向后兼容旧 block_snowball。
+    // 雪球开关：同时支持活跃配置键 allow_snowball 与 block_snowball。
     if (const auto* v = o.find("allow_snowball"); v && v->is_bool()) {
         cfg.pickup_allow_snowball = v->as_bool();
         cfg.block_snowball = !cfg.pickup_allow_snowball;
-    } else if (const auto* v2 = o.find("pickup_allow_snowball"); v2 && v2->is_bool()) {
-        cfg.pickup_allow_snowball = v2->as_bool();
-        cfg.block_snowball = !cfg.pickup_allow_snowball;
-    } else if (const auto* v3 = o.find("block_snowball"); v3 && v3->is_bool()) {
-        cfg.block_snowball = v3->as_bool();
+    } else if (const auto* v2 = o.find("block_snowball"); v2 && v2->is_bool()) {
+        cfg.block_snowball = v2->as_bool();
         cfg.pickup_allow_snowball = !cfg.block_snowball;
     }
     if (const auto* v = o.find("pickup_mode"); v && v->is_string()) {
         cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v->as_string()));
-    } else if (const auto* v2 = o.find("mode"); v2 && v2->is_string()) {
-        cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v2->as_string()));
     }
     gb("pause_on_choice", cfg.pause_on_choice);
     gb("dialogue_skip_npc_menu", cfg.dialogue_skip_npc_menu);
-    gb("skip_npc_menu", cfg.dialogue_skip_npc_menu);
     if (const auto* v = o.find("dialogue_choice_blacklist"); v && v->is_string()) {
         cfg.dialogue_choice_blacklist = v->as_string();
     }
@@ -993,8 +984,6 @@ AutoPickupConfig AutoPickupConfig::from_json(std::string_view json_text) {
     const auto& o = parsed.value;
     if (const auto* v = o.find("pickup_mode"); v && v->is_string()) {
         cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v->as_string()));
-    } else if (const auto* v2 = o.find("mode"); v2 && v2->is_string()) {
-        cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v2->as_string()));
     }
     if (const auto* v = o.find("allow_pick"); v && v->is_bool()) cfg.allow_pick = v->as_bool();
     if (const auto* v = o.find("allow_harvest"); v && v->is_bool()) cfg.allow_harvest = v->as_bool();

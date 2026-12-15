@@ -33,8 +33,6 @@ AssistCraftingConfig AssistCraftingConfig::from_json(std::string_view json_text)
     }
     if (const auto* v = o.find("auto_max_batch"); v && v->is_bool()) {
         cfg.auto_max_batch = v->as_bool();
-    } else if (const auto* v2 = o.find("max_batch"); v2 && v2->is_bool()) {
-        cfg.auto_max_batch = v2->as_bool();
     }
     if (const auto* v = o.find("max_rounds"); v) {
         if (v->is_number()) {
@@ -60,8 +58,6 @@ AssistCraftingConfig AssistCraftingConfig::from_json(std::string_view json_text)
     }
     if (const auto* v = o.find("prefer_accept"); v && v->is_bool()) {
         cfg.prefer_accept = v->as_bool();
-    } else if (const auto* v2 = o.find("complete_button"); v2 && v2->is_string()) {
-        cfg.prefer_accept = (v2->as_string() == "accept");
     }
     if (const auto* v = o.find("idle_timeout_s"); v && v->is_number()) {
         cfg.idle_timeout_s = std::clamp(v->as_double(0.0), 0.0, 3600.0);

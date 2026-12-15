@@ -1438,22 +1438,10 @@ NpcChatConfig NpcChatConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("target_name"); v && v->is_string()) {
         explicit_target = trim_ascii_ws(v->as_string());
     }
-    if (explicit_target.empty()) {
-        if (const auto* v2 = obj.find("custom_name"); v2 && v2->is_string()) {
-            explicit_target = trim_ascii_ws(v2->as_string());
-        }
-    }
-    if (explicit_target.empty()) {
-        if (const auto* v3 = obj.find("npc_name"); v3 && v3->is_string()) {
-            explicit_target = trim_ascii_ws(v3->as_string());
-        }
-    }
     cfg.target_name = !explicit_target.empty() ? explicit_target : cfg.target_preset;
 
     int parsed_rounds = cfg.rounds;
     if (parse_int_from_json_value(obj.find("rounds"), parsed_rounds)) {
-        cfg.rounds = (parsed_rounds <= 0) ? 0 : std::min(parsed_rounds, 150);
-    } else if (parse_int_from_json_value(obj.find("max_rounds"), parsed_rounds)) {
         cfg.rounds = (parsed_rounds <= 0) ? 0 : std::min(parsed_rounds, 150);
     }
     if (const auto* v = obj.find("prefer_gold_choice"); v && v->is_bool()) {

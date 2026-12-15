@@ -549,8 +549,6 @@ AutoDialogueConfig AutoDialogueConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("choice_blacklist"); v && v->is_string()) {
         cfg.choice_blacklist = v->as_string();
-    } else if (const auto* v2 = obj.find("blacklist"); v2 && v2->is_string()) {
-        cfg.choice_blacklist = v2->as_string();
     }
     if (const auto* v = obj.find("max_steps"); v && v->is_number()) {
         cfg.max_steps = std::clamp(v->as_int(400), 1, 5000);
@@ -570,18 +568,12 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("cast_hold_ms"); v && v->is_number()) {
         cfg.cast_hold_s = std::clamp(v->as_double() / 1000.0, 0.08, 1.5);
-    } else if (const auto* v2 = obj.find("cast_hold"); v2 && v2->is_number()) {
-        cfg.cast_hold_s = std::clamp(v2->as_double(), 0.08, 1.5);
     }
     if (const auto* v = obj.find("bite_timeout_s"); v && v->is_number()) {
         cfg.bite_timeout_s = std::clamp(v->as_double(), 8.0, 40.0);
-    } else if (const auto* v2 = obj.find("bite_timeout"); v2 && v2->is_number()) {
-        cfg.bite_timeout_s = std::clamp(v2->as_double(), 8.0, 40.0);
     }
     if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) {
         cfg.reel_timeout_s = std::clamp(v->as_double(), 15.0, 60.0);
-    } else if (const auto* v2 = obj.find("reel_timeout"); v2 && v2->is_number()) {
-        cfg.reel_timeout_s = std::clamp(v2->as_double(), 15.0, 60.0);
     }
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) {
         cfg.auto_eat = v->as_bool();

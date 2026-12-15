@@ -509,8 +509,6 @@ StartGameConfig StartGameConfig::from_json(std::string_view json_text) {
     const double default_timeout = cfg.probe_only ? 3.0 : 300.0;
     if (const auto* v = obj.find("timeout_s"); v && v->is_number()) {
         cfg.timeout_s = std::clamp(v->as_double(default_timeout), min_timeout, max_timeout);
-    } else if (const auto* v2 = obj.find("timeout"); v2 && v2->is_number()) {
-        cfg.timeout_s = std::clamp(v2->as_double(default_timeout), min_timeout, max_timeout);
     } else if (cfg.probe_only) {
         cfg.timeout_s = default_timeout;
     }
