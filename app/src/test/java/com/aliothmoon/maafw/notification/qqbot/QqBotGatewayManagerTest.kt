@@ -29,9 +29,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 覆盖 QQ Bot WebSocket Gateway 零静默联网红线、Identify/READY/Heartbeat/ACK/Reconnect->Resume、
@@ -297,6 +302,218 @@ class QqBotGatewayManagerTest {
             R.string.qqbot_gateway_err_bot_banned,
             (manager.state.value.lastError as UiText.Resource).resId,
         )
+
+        manager.shutdownRuntime()
+    }
+
+    @Test
+    fun startForegroundSeesConnectingPhaseAndPreservesFgsActiveCallback() = runTest {
+        val settingsFlow = MutableStateFlow(
+            NotificationSettings(
+                enabledProviders = "QQBot",
+                qqBotAppId = "102101",
+                qqBotCommandListenerEnabled = "true",
+            ),
+        )
+        val settingsManager = mockk<NotificationSettingsManager> {
+            every { settings } returns settingsFlow
+            coEvery { current() } answers { settingsFlow.value }
+        }
+        val secretStore = QqBotSecretStore(InMemoryQqBotKeyValueStore(), FakeSecretCipher()).apply {
+            setAppSecret("sec_fgs_order")
+        }
+        val http = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") -> 200 to """{"access_token":"tok_fgs","expires_in":7200}"""
+                call.url.endsWith("/gateway") -> 200 to """{"url":"wss://api.bot.qq.com/websocket/"}"""
+                else -> 404 to "{}"
+            }
+        }
+        val ws = FakeWebSocketConnector()
+        val fgs = FakeForegroundBridge(allowStart = true)
+        val manager = createManager(settingsManager, secretStore, http, ws, fgs, backgroundScope)
+
+        val sawStayAlive = AtomicBoolean(false)
+        val sawConnectingPhase = AtomicBoolean(false)
+        fgs.onStartCallback = {
+            // 模拟 QqBotGatewayService.onCreate() 立即校验 shouldServiceStayAlive() 并回调 fgsActive=true
+            sawStayAlive.set(manager.shouldServiceStayAlive())
+            sawConnectingPhase.set(manager.state.value.phase == QqBotGatewayPhase.CONNECTING)
+            manager.onForegroundServiceStateChanged(active = true, degraded = false)
+        }
+
+        manager.syncNow()
+
+        assertTrue("startForeground must observe shouldServiceStayAlive()==true", sawStayAlive.get())
+        assertTrue("startForeground must observe CONNECTING phase", sawConnectingPhase.get())
+        assertTrue("reconcile must not clobber fgsActive=true", manager.state.value.fgsActive)
+        assertFalse(manager.state.value.fgsDegraded)
+
+        manager.shutdownRuntime()
+    }
+
+    @Test
+    fun cancellingInFlightHttpRequestPreservesDisabledStateWithoutReconnectingOverwrite() = runTest {
+        val settingsFlow = MutableStateFlow(
+            NotificationSettings(
+                enabledProviders = "QQBot",
+                qqBotAppId = "102102",
+                qqBotCommandListenerEnabled = "true",
+            ),
+        )
+        val settingsManager = mockk<NotificationSettingsManager> {
+            every { settings } returns settingsFlow
+            coEvery { current() } answers { settingsFlow.value }
+        }
+        val secretStore = QqBotSecretStore(InMemoryQqBotKeyValueStore(), FakeSecretCipher()).apply {
+            setAppSecret("sec_cancel_inflight")
+        }
+        val enteredGateway = CountDownLatch(1)
+        val releaseGateway = CountDownLatch(1)
+        val http = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") -> 200 to """{"access_token":"tok_cancel","expires_in":7200}"""
+                call.url.endsWith("/gateway") -> {
+                    enteredGateway.countDown()
+                    releaseGateway.await(3, TimeUnit.SECONDS)
+                    500 to """{"code":500,"message":"simulated slow failure"}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        val ws = FakeWebSocketConnector()
+        val fgs = FakeForegroundBridge()
+        val manager = createManager(settingsManager, secretStore, http, ws, fgs, backgroundScope)
+
+        manager.syncNow()
+        assertTrue(enteredGateway.await(3, TimeUnit.SECONDS))
+
+        // 在途 HTTP 期间用户关闭开关 -> 取消连接并置 DISABLED
+        settingsFlow.value = settingsFlow.value.copy(qqBotCommandListenerEnabled = "false")
+        manager.syncNow()
+        releaseGateway.countDown()
+
+        withContext(Dispatchers.Default) { delay(80L) }
+        assertEquals(QqBotGatewayPhase.DISABLED, manager.state.value.phase)
+        assertNull(manager.state.value.lastError)
+        assertTrue(ws.sessions.isEmpty())
+
+        manager.shutdownRuntime()
+    }
+
+    @Test
+    fun switchingCredentialsDoesNotCloseNewlyCreatedWebSocketAcrossGenerations() = runTest {
+        val settingsFlow = MutableStateFlow(
+            NotificationSettings(
+                enabledProviders = "QQBot",
+                qqBotAppId = "102103",
+                qqBotCommandListenerEnabled = "true",
+            ),
+        )
+        val settingsManager = mockk<NotificationSettingsManager> {
+            every { settings } returns settingsFlow
+            coEvery { current() } answers { settingsFlow.value }
+        }
+        val secretStore = QqBotSecretStore(InMemoryQqBotKeyValueStore(), FakeSecretCipher()).apply {
+            setAppSecret("sec_gen_1")
+        }
+        val http = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") -> 200 to """{"access_token":"tok_gen","expires_in":7200}"""
+                call.url.endsWith("/gateway") -> 200 to """{"url":"wss://api.bot.qq.com/websocket/"}"""
+                else -> 404 to "{}"
+            }
+        }
+        val ws = FakeWebSocketConnector()
+        val fgs = FakeForegroundBridge()
+        val manager = createManager(settingsManager, secretStore, http, ws, fgs, backgroundScope)
+
+        manager.syncNow()
+        awaitUntil { ws.sessions.size == 1 }
+        val oldSession = ws.sessions[0]
+        oldSession.emitOpen()
+        oldSession.emitServerMessage("""{"op":10,"d":{"heartbeat_interval":60000}}""")
+        oldSession.emitServerMessage("""{"op":0,"s":1,"t":"READY","d":{"session_id":"sess_old"}}""")
+        awaitUntil { manager.state.value.phase == QqBotGatewayPhase.CONNECTED }
+
+        // 切换 AppID 触发新一代连接：旧协程清理绝不能误关新 Socket
+        settingsFlow.value = settingsFlow.value.copy(qqBotAppId = "102104")
+        manager.syncNow()
+        awaitUntil { ws.sessions.size == 2 }
+        val newSession = ws.sessions[1]
+        newSession.emitOpen()
+        newSession.emitServerMessage("""{"op":10,"d":{"heartbeat_interval":60000}}""")
+        newSession.emitServerMessage("""{"op":0,"s":1,"t":"READY","d":{"session_id":"sess_new"}}""")
+        awaitUntil { manager.state.value.phase == QqBotGatewayPhase.CONNECTED }
+
+        withContext(Dispatchers.Default) { delay(60L) }
+        assertTrue("Old session should be closed on credential switch", oldSession.closeEvents.isNotEmpty())
+        assertTrue("New session must never be closed by old generation finally", newSession.closeEvents.isEmpty())
+        assertEquals(QqBotGatewayPhase.CONNECTED, manager.state.value.phase)
+
+        manager.shutdownRuntime()
+    }
+
+    @Test
+    fun synchronousHelloDuringConnectStillSendsIdentifyAndCancellingLeaksZeroHeartbeats() = runTest {
+        val settingsFlow = MutableStateFlow(
+            NotificationSettings(
+                enabledProviders = "QQBot",
+                qqBotAppId = "102105",
+                qqBotCommandListenerEnabled = "true",
+            ),
+        )
+        val settingsManager = mockk<NotificationSettingsManager> {
+            every { settings } returns settingsFlow
+            coEvery { current() } answers { settingsFlow.value }
+        }
+        val secretStore = QqBotSecretStore(InMemoryQqBotKeyValueStore(), FakeSecretCipher()).apply {
+            setAppSecret("sec_sync_hello")
+        }
+        val http = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") -> 200 to """{"access_token":"tok_sync_hello","expires_in":7200}"""
+                call.url.endsWith("/gateway") -> 200 to """{"url":"wss://api.bot.qq.com/websocket/"}"""
+                else -> 404 to "{}"
+            }
+        }
+        // 在 connect() 返回之前同步投递 onOpen + HELLO，压测 socketRef 竞态窗口
+        val ws = FakeWebSocketConnector { session ->
+            session.emitOpen()
+            session.emitServerMessage("""{"op":10,"d":{"heartbeat_interval":50}}""")
+        }
+        val fgs = FakeForegroundBridge()
+        val manager = createManager(
+            settingsManager = settingsManager,
+            secretStore = secretStore,
+            http = http,
+            ws = ws,
+            fgs = fgs,
+            scope = backgroundScope,
+            delayFn = { delay(20L) },
+        )
+
+        manager.syncNow()
+        awaitUntil { ws.sessions.size == 1 }
+        val session = ws.sessions[0]
+        awaitUntil {
+            session.sentFrames.any { frame ->
+                val obj = qqBotJson.parseToJsonElement(frame).jsonObject
+                obj["op"]?.jsonPrimitive?.int == QqBotWsOpcode.IDENTIFY
+            }
+        }
+
+        // 等至少发出 1 次心跳后关闭监听，随后等待超过 4 个心跳周期验证零心跳残留
+        awaitUntil { session.sentFrames.any { it.contains("\"op\":1") } }
+        settingsFlow.value = settingsFlow.value.copy(qqBotCommandListenerEnabled = "false")
+        manager.syncNow()
+        withContext(Dispatchers.Default) { delay(30L) }
+        val heartbeatsAfterStop = session.sentFrames.count { it.contains("\"op\":1") }
+        withContext(Dispatchers.Default) { delay(120L) }
+        val heartbeatsLater = session.sentFrames.count { it.contains("\"op\":1") }
+
+        assertEquals("No leaked heartbeat coroutine may send frames after stop", heartbeatsAfterStop, heartbeatsLater)
+        assertEquals(QqBotGatewayPhase.DISABLED, manager.state.value.phase)
 
         manager.shutdownRuntime()
     }

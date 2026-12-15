@@ -117,12 +117,14 @@ internal class FakeWebSocketConnector(
 
 internal class FakeForegroundBridge(
     var allowStart: Boolean = true,
+    var onStartCallback: (() -> Unit)? = null,
 ) : QqBotGatewayForegroundBridge {
     val startCount = AtomicInteger(0)
     val stopCount = AtomicInteger(0)
 
     override fun startForeground(): Boolean {
         startCount.incrementAndGet()
+        onStartCallback?.invoke()
         return allowStart
     }
 

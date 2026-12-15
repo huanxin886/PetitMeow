@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.notification.qqbot.QqBotRenderedMessage
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
 import com.aliothmoon.maafw.notification.qqbot.QqBotSendResult
 import com.aliothmoon.maafw.notification.toPrefBoolean
+import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 
 /**
@@ -86,7 +87,7 @@ class QqBotProvider(
         val mode = QqBotMarkdownMode.fromWire(settings.qqBotMarkdownMode)
         val sandbox = settings.qqBotSandbox.toPrefBoolean()
 
-        return runCatching {
+        return try {
             when (
                 val result = apiClient.sendC2CMessage(
                     credentials = credentials,
@@ -103,7 +104,9 @@ class QqBotProvider(
                 is QqBotSendResult.Failed -> NotificationSendResult.Failed(result.message)
                 is QqBotSendResult.Transient -> NotificationSendResult.Transient(result.message)
             }
-        }.getOrElse { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
             Timber.e(err, "QqBotProvider send threw")
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }

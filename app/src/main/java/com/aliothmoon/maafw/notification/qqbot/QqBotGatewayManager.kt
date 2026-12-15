@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** QQ Bot WebSocket Gateway 生命周期阶段。 */
 enum class QqBotGatewayPhase {
@@ -175,6 +177,9 @@ class QqBotGatewayManager(
     private val runtimeStopped = AtomicBoolean(false)
     private val lifecycleMutex = Mutex()
     private val commandCounter = AtomicLong(0L)
+    /** 单调连接代次：隔离跨代重连/关闭，防止旧连接协程覆写新状态或误关新 Socket。 */
+    private val connectionGen = AtomicLong(0L)
+    private val activeSocketRef = AtomicReference<QqBotWebSocketSession?>(null)
 
     @Volatile
     private var observeJob: Job? = null
@@ -184,9 +189,6 @@ class QqBotGatewayManager(
 
     @Volatile
     private var activeKey: ConnectionKey? = null
-
-    @Volatile
-    private var activeSocket: QqBotWebSocketSession? = null
 
     @Volatile
     private var latestSettings: NotificationSettings = NotificationSettings()
@@ -281,14 +283,14 @@ class QqBotGatewayManager(
      */
     fun shutdownRuntime() {
         runtimeStopped.set(true)
+        connectionGen.incrementAndGet()
         observeJob?.cancel()
         observeJob = null
         started.set(false)
         connectionJob?.cancel()
         connectionJob = null
         activeKey = null
-        val sock = activeSocket
-        activeSocket = null
+        val sock = activeSocketRef.getAndSet(null)
         runCatching { sock?.close(1000, "app_shutdown") }
         runCatching { foregroundBridge.stopForeground() }
         _state.update {
@@ -346,204 +348,216 @@ class QqBotGatewayManager(
 
             stopConnectionLocked()
             activeKey = desiredKey
+            val gen = connectionGen.incrementAndGet()
 
-            val fgsRequested = runCatching { foregroundBridge.startForeground() }.getOrDefault(false)
+            // 先置 CONNECTING 再启动 FGS，避免 QqBotGatewayService.onCreate() 校验 shouldServiceStayAlive() 时读到旧 DISABLED 自杀
             _state.value = QqBotGatewayState(
                 phase = QqBotGatewayPhase.CONNECTING,
-                fgsActive = _state.value.fgsActive && fgsRequested,
-                fgsDegraded = !fgsRequested,
+                fgsActive = _state.value.fgsActive,
+                fgsDegraded = false,
                 lastError = null,
                 closeCode = null,
                 receivedCommands = commandCounter.get(),
             )
+            val fgsRequested = runCatching { foregroundBridge.startForeground() }.getOrDefault(false)
+            if (!fgsRequested) {
+                _state.update { it.copy(fgsActive = false, fgsDegraded = true) }
+            }
+
+            if (runtimeStopped.get() || isAppShuttingDown() || connectionGen.get() != gen) {
+                runCatching { foregroundBridge.stopForeground() }
+                return@withLock
+            }
 
             connectionJob = appScope.launch(ioDispatcher) {
-                runConnectionLoop(desiredKey)
+                runConnectionLoop(desiredKey, gen)
             }
         }
     }
 
     private fun stopConnectionLocked() {
+        connectionGen.incrementAndGet()
         connectionJob?.cancel()
         connectionJob = null
-        val sock = activeSocket
-        activeSocket = null
+        val sock = activeSocketRef.getAndSet(null)
         runCatching { sock?.close(1000, "reconcile_stop") }
     }
 
-    private suspend fun runConnectionLoop(key: ConnectionKey) {
+    private suspend fun runConnectionLoop(key: ConnectionKey, gen: Long) {
         var sessionId: String? = null
         var lastSeq: Long? = null
         var shouldResume = false
         var backoffIndex = 0
 
-        try {
-            while (coroutineContextActive() && !runtimeStopped.get() && !isAppShuttingDown()) {
-                val appSecret = secretStore.readAppSecretOrNull()?.trim().orEmpty()
-                if (appSecret.isEmpty()) {
-                    enterFatalStop(uiTextOf(R.string.notification_err_qqbot_secret_empty), closeCode = null)
-                    return
-                }
-                val credentials = QqBotCredentials(
-                    appId = key.appId,
-                    appSecret = appSecret,
-                    secretFingerprint = key.secretFingerprint,
-                )
+        while (isGenerationActive(gen)) {
+            val appSecret = secretStore.readAppSecretOrNull()?.trim().orEmpty()
+            if (appSecret.isEmpty()) {
+                enterFatalStop(gen, uiTextOf(R.string.notification_err_qqbot_secret_empty), closeCode = null)
+                return
+            }
+            val credentials = QqBotCredentials(
+                appId = key.appId,
+                appSecret = appSecret,
+                secretFingerprint = key.secretFingerprint,
+            )
 
-                val tokenRes = tokenManager.getAccessToken(credentials)
-                val accessToken = when (tokenRes) {
-                    is QqBotTokenResult.Success -> tokenRes.accessToken
-                    is QqBotTokenResult.Failed -> {
-                        enterFatalStop(tokenRes.message, closeCode = tokenRes.errCode)
-                        return
-                    }
-
-                    is QqBotTokenResult.Transient -> {
-                        val waitMs = nextBackoffMs(backoffIndex++)
-                        updateReconnecting(tokenRes.message, closeCode = tokenRes.errCode)
-                        delayFn(waitMs)
-                        continue
-                    }
-                }
-
-                val gatewayRes = apiClient.getGatewayUrl(credentials, sandbox = key.sandbox)
-                val wsUrl = when (gatewayRes) {
-                    is QqBotGatewayUrlResult.Success -> gatewayRes.url
-                    is QqBotGatewayUrlResult.Failed -> {
-                        enterFatalStop(gatewayRes.message, closeCode = gatewayRes.errCode)
-                        return
-                    }
-
-                    is QqBotGatewayUrlResult.Transient -> {
-                        val waitMs = nextBackoffMs(backoffIndex++)
-                        updateReconnecting(gatewayRes.message, closeCode = gatewayRes.errCode)
-                        delayFn(waitMs)
-                        continue
-                    }
-                }
-
-                val outcome = runSingleWebSocketSession(
-                    wsUrl = wsUrl,
-                    accessToken = accessToken,
-                    credentials = credentials,
-                    initialSessionId = if (shouldResume) sessionId else null,
-                    initialSeq = if (shouldResume) lastSeq else null,
-                    onReady = { newSessionId ->
-                        sessionId = newSessionId
-                        shouldResume = false
-                        backoffIndex = 0
-                        _state.update {
-                            it.copy(
-                                phase = QqBotGatewayPhase.CONNECTED,
-                                lastError = null,
-                                closeCode = null,
-                            )
-                        }
-                    },
-                    onResumed = {
-                        shouldResume = false
-                        backoffIndex = 0
-                        _state.update {
-                            it.copy(
-                                phase = QqBotGatewayPhase.CONNECTED,
-                                lastError = null,
-                                closeCode = null,
-                            )
-                        }
-                    },
-                    onSeqAdvanced = { seq -> lastSeq = seq },
-                )
-
-                if (!coroutineContextActive() || runtimeStopped.get() || isAppShuttingDown()) {
+            val tokenRes = tokenManager.getAccessToken(credentials)
+            if (!isGenerationActive(gen)) return
+            val accessToken = when (tokenRes) {
+                is QqBotTokenResult.Success -> tokenRes.accessToken
+                is QqBotTokenResult.Failed -> {
+                    enterFatalStop(gen, tokenRes.message, closeCode = tokenRes.errCode)
                     return
                 }
 
-                when (outcome) {
-                    SessionEndSignal.ReconnectResume -> {
+                is QqBotTokenResult.Transient -> {
+                    val waitMs = nextBackoffMs(backoffIndex++)
+                    updateReconnecting(gen, tokenRes.message, closeCode = tokenRes.errCode)
+                    delayFn(waitMs)
+                    continue
+                }
+            }
+
+            val gatewayRes = apiClient.getGatewayUrl(credentials, sandbox = key.sandbox)
+            if (!isGenerationActive(gen)) return
+            val wsUrl = when (gatewayRes) {
+                is QqBotGatewayUrlResult.Success -> gatewayRes.url
+                is QqBotGatewayUrlResult.Failed -> {
+                    enterFatalStop(gen, gatewayRes.message, closeCode = gatewayRes.errCode)
+                    return
+                }
+
+                is QqBotGatewayUrlResult.Transient -> {
+                    val waitMs = nextBackoffMs(backoffIndex++)
+                    updateReconnecting(gen, gatewayRes.message, closeCode = gatewayRes.errCode)
+                    delayFn(waitMs)
+                    continue
+                }
+            }
+
+            val outcome = runSingleWebSocketSession(
+                gen = gen,
+                wsUrl = wsUrl,
+                accessToken = accessToken,
+                credentials = credentials,
+                initialSessionId = if (shouldResume) sessionId else null,
+                initialSeq = if (shouldResume) lastSeq else null,
+                onReady = { newSessionId ->
+                    if (connectionGen.get() != gen) return@runSingleWebSocketSession
+                    sessionId = newSessionId
+                    shouldResume = false
+                    backoffIndex = 0
+                    _state.update {
+                        if (connectionGen.get() != gen) it
+                        else it.copy(
+                            phase = QqBotGatewayPhase.CONNECTED,
+                            lastError = null,
+                            closeCode = null,
+                        )
+                    }
+                },
+                onResumed = {
+                    if (connectionGen.get() != gen) return@runSingleWebSocketSession
+                    shouldResume = false
+                    backoffIndex = 0
+                    _state.update {
+                        if (connectionGen.get() != gen) it
+                        else it.copy(
+                            phase = QqBotGatewayPhase.CONNECTED,
+                            lastError = null,
+                            closeCode = null,
+                        )
+                    }
+                },
+                onSeqAdvanced = { seq ->
+                    if (connectionGen.get() == gen) lastSeq = seq
+                },
+            )
+
+            if (!isGenerationActive(gen)) {
+                return
+            }
+
+            when (outcome) {
+                SessionEndSignal.ReconnectResume -> {
+                    shouldResume = sessionId != null && lastSeq != null
+                    updateReconnecting(gen, null, closeCode = null)
+                    delayFn(RESUME_SHORT_DELAY_MS)
+                }
+
+                is SessionEndSignal.InvalidSession -> {
+                    if (!outcome.resumable) {
+                        sessionId = null
+                        lastSeq = null
+                        shouldResume = false
+                        tokenManager.invalidate(accessToken)
+                    } else {
                         shouldResume = sessionId != null && lastSeq != null
-                        updateReconnecting(null, closeCode = null)
-                        delayFn(RESUME_SHORT_DELAY_MS)
                     }
+                    val waitMs = nextBackoffMs(backoffIndex++)
+                    updateReconnecting(gen, null, closeCode = null)
+                    delayFn(waitMs)
+                }
 
-                    is SessionEndSignal.InvalidSession -> {
-                        if (!outcome.resumable) {
+                SessionEndSignal.HeartbeatTimeout -> {
+                    shouldResume = sessionId != null && lastSeq != null
+                    val waitMs = nextBackoffMs(backoffIndex++)
+                    updateReconnecting(gen, uiTextOf(R.string.notification_err_network), closeCode = null)
+                    delayFn(waitMs)
+                }
+
+                is SessionEndSignal.Closed -> {
+                    val code = outcome.code
+                    if (code in QqBotWsCloseCode.FATAL_NON_RECOVERABLE) {
+                        enterFatalStop(gen, mapFatalCloseCode(code), closeCode = code)
+                        return
+                    }
+                    when (code) {
+                        QqBotWsCloseCode.SESSION_EXPIRED -> {
+                            shouldResume = sessionId != null && lastSeq != null
+                            updateReconnecting(gen, null, closeCode = code)
+                            delayFn(RESUME_SHORT_DELAY_MS)
+                        }
+
+                        QqBotWsCloseCode.INVALID_SESSION_ID,
+                        QqBotWsCloseCode.INVALID_SEQ,
+                        -> {
                             sessionId = null
                             lastSeq = null
                             shouldResume = false
-                            tokenManager.invalidate(accessToken)
-                        } else {
+                            val waitMs = nextBackoffMs(backoffIndex++)
+                            updateReconnecting(gen, null, closeCode = code)
+                            delayFn(waitMs)
+                        }
+
+                        QqBotWsCloseCode.RATE_LIMITED -> {
+                            shouldResume = false
+                            val waitMs = maxOf(RATE_LIMIT_MIN_BACKOFF_MS, nextBackoffMs(backoffIndex++))
+                            updateReconnecting(gen, uiTextOf(R.string.notification_err_qqbot_rate_limited), closeCode = code)
+                            delayFn(waitMs)
+                        }
+
+                        else -> {
                             shouldResume = sessionId != null && lastSeq != null
+                            val waitMs = nextBackoffMs(backoffIndex++)
+                            updateReconnecting(gen, null, closeCode = code)
+                            delayFn(waitMs)
                         }
-                        val waitMs = nextBackoffMs(backoffIndex++)
-                        updateReconnecting(null, closeCode = null)
-                        delayFn(waitMs)
-                    }
-
-                    SessionEndSignal.HeartbeatTimeout -> {
-                        shouldResume = sessionId != null && lastSeq != null
-                        val waitMs = nextBackoffMs(backoffIndex++)
-                        updateReconnecting(uiTextOf(R.string.notification_err_network), closeCode = null)
-                        delayFn(waitMs)
-                    }
-
-                    is SessionEndSignal.Closed -> {
-                        val code = outcome.code
-                        if (code in QqBotWsCloseCode.FATAL_NON_RECOVERABLE) {
-                            enterFatalStop(mapFatalCloseCode(code), closeCode = code)
-                            return
-                        }
-                        when (code) {
-                            QqBotWsCloseCode.SESSION_EXPIRED -> {
-                                shouldResume = sessionId != null && lastSeq != null
-                                updateReconnecting(null, closeCode = code)
-                                delayFn(RESUME_SHORT_DELAY_MS)
-                            }
-
-                            QqBotWsCloseCode.INVALID_SESSION_ID,
-                            QqBotWsCloseCode.INVALID_SEQ,
-                            -> {
-                                sessionId = null
-                                lastSeq = null
-                                shouldResume = false
-                                val waitMs = nextBackoffMs(backoffIndex++)
-                                updateReconnecting(null, closeCode = code)
-                                delayFn(waitMs)
-                            }
-
-                            QqBotWsCloseCode.RATE_LIMITED -> {
-                                shouldResume = false
-                                val waitMs = maxOf(RATE_LIMIT_MIN_BACKOFF_MS, nextBackoffMs(backoffIndex++))
-                                updateReconnecting(uiTextOf(R.string.notification_err_qqbot_rate_limited), closeCode = code)
-                                delayFn(waitMs)
-                            }
-
-                            else -> {
-                                shouldResume = sessionId != null && lastSeq != null
-                                val waitMs = nextBackoffMs(backoffIndex++)
-                                updateReconnecting(null, closeCode = code)
-                                delayFn(waitMs)
-                            }
-                        }
-                    }
-
-                    is SessionEndSignal.Failure -> {
-                        shouldResume = sessionId != null && lastSeq != null
-                        val waitMs = nextBackoffMs(backoffIndex++)
-                        updateReconnecting(uiTextOf(R.string.notification_err_network), closeCode = outcome.httpCode)
-                        delayFn(waitMs)
                     }
                 }
+
+                is SessionEndSignal.Failure -> {
+                    shouldResume = sessionId != null && lastSeq != null
+                    val waitMs = nextBackoffMs(backoffIndex++)
+                    updateReconnecting(gen, uiTextOf(R.string.notification_err_network), closeCode = outcome.httpCode)
+                    delayFn(waitMs)
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } finally {
-            val sock = activeSocket
-            activeSocket = null
-            runCatching { sock?.close(1000, "loop_exit") }
         }
     }
 
     private suspend fun runSingleWebSocketSession(
+        gen: Long,
         wsUrl: String,
         accessToken: String,
         credentials: QqBotCredentials,
@@ -552,12 +566,43 @@ class QqBotGatewayManager(
         onReady: (String) -> Unit,
         onResumed: () -> Unit,
         onSeqAdvanced: (Long) -> Unit,
-    ): SessionEndSignal {
+    ): SessionEndSignal = coroutineScope {
+        val sessionScope = this
         val endSignal = CompletableDeferred<SessionEndSignal>()
         val pendingAcks = AtomicInteger(0)
         val seqRef = AtomicLong(initialSeq ?: -1L)
-        var heartbeatJob: Job? = null
-        var socketRef: QqBotWebSocketSession? = null
+        val sessionRef = AtomicReference<QqBotWebSocketSession?>(null)
+        val sessionDeferred = CompletableDeferred<QqBotWebSocketSession>()
+        val heartbeatJobRef = AtomicReference<Job?>(null)
+        val sessionClosed = AtomicBoolean(false)
+
+        fun sendFrame(frame: String) {
+            if (sessionClosed.get() || endSignal.isCompleted || connectionGen.get() != gen) return
+            val immediate = sessionRef.get()
+            if (immediate != null) {
+                immediate.send(frame)
+            } else {
+                // 处理同步/极速回调在 connect() 返回前到达的场景，避免握手帧静默丢失
+                sessionScope.launch(ioDispatcher) {
+                    val bound = runCatching { sessionDeferred.await() }.getOrNull() ?: return@launch
+                    if (!sessionClosed.get() && !endSignal.isCompleted && connectionGen.get() == gen) {
+                        bound.send(frame)
+                    }
+                }
+            }
+        }
+
+        fun closeSessionGracefully(code: Int, reason: String) {
+            val immediate = sessionRef.get()
+            if (immediate != null) {
+                runCatching { immediate.close(code, reason) }
+            } else {
+                sessionScope.launch(ioDispatcher) {
+                    val bound = runCatching { sessionDeferred.await() }.getOrNull() ?: return@launch
+                    runCatching { bound.close(code, reason) }
+                }
+            }
+        }
 
         val listener = object : QqBotWebSocketListener {
             override fun onOpen() {
@@ -565,6 +610,7 @@ class QqBotGatewayManager(
             }
 
             override fun onMessage(text: String) {
+                if (sessionClosed.get() || connectionGen.get() != gen) return
                 val payload = runCatching { qqBotJson.decodeFromString<QqBotWsPayload>(text) }.getOrNull() ?: return
                 payload.s?.let { seq ->
                     seqRef.set(seq)
@@ -576,19 +622,29 @@ class QqBotGatewayManager(
                         val intervalMs = helloObj?.readFlexibleLong("heartbeat_interval")
                             ?.coerceIn(MIN_HEARTBEAT_INTERVAL_MS, MAX_HEARTBEAT_INTERVAL_MS)
                             ?: DEFAULT_HEARTBEAT_INTERVAL_MS
-                        heartbeatJob?.cancel()
-                        heartbeatJob = appScope.launch(ioDispatcher) {
-                            while (isActive && !endSignal.isCompleted) {
-                                delayFn(intervalMs)
-                                if (endSignal.isCompleted) break
-                                if (pendingAcks.incrementAndGet() > MAX_MISSED_HEARTBEAT_ACKS) {
-                                    Timber.w("QqBotGatewayManager: heartbeat ACK timeout, reconnecting")
-                                    endSignal.complete(SessionEndSignal.HeartbeatTimeout)
-                                    runCatching { socketRef?.close(4000, "heartbeat_timeout") }
-                                    break
+                        if (!sessionClosed.get() && !endSignal.isCompleted && connectionGen.get() == gen) {
+                            val newJob = sessionScope.launch(ioDispatcher) {
+                                while (isActive && !sessionClosed.get() && !endSignal.isCompleted && connectionGen.get() == gen) {
+                                    delayFn(intervalMs)
+                                    if (sessionClosed.get() || endSignal.isCompleted || connectionGen.get() != gen) break
+                                    if (pendingAcks.incrementAndGet() > MAX_MISSED_HEARTBEAT_ACKS) {
+                                        Timber.w("QqBotGatewayManager: heartbeat ACK timeout, reconnecting")
+                                        endSignal.complete(SessionEndSignal.HeartbeatTimeout)
+                                        closeSessionGracefully(4000, "heartbeat_timeout")
+                                        break
+                                    }
+                                    val seqValue = seqRef.get().takeIf { it >= 0L }
+                                    sendFrame(buildHeartbeatPayload(seqValue))
                                 }
-                                val seqValue = seqRef.get().takeIf { it >= 0L }
-                                socketRef?.send(buildHeartbeatPayload(seqValue))
+                            }
+                            heartbeatJobRef.getAndSet(newJob)?.cancel()
+                            // 双检消除与 finally 并发交错导致的心跳协程泄漏
+                            if (sessionClosed.get() || endSignal.isCompleted || connectionGen.get() != gen) {
+                                if (heartbeatJobRef.compareAndSet(newJob, null)) {
+                                    newJob.cancel()
+                                } else {
+                                    newJob.cancel()
+                                }
                             }
                         }
 
@@ -601,12 +657,12 @@ class QqBotGatewayManager(
                         } else {
                             buildIdentifyPayload(accessToken = accessToken)
                         }
-                        socketRef?.send(handshake)
+                        sendFrame(handshake)
                     }
 
                     QqBotWsOpcode.HEARTBEAT -> {
                         val seqValue = seqRef.get().takeIf { it >= 0L }
-                        socketRef?.send(buildHeartbeatPayload(seqValue))
+                        sendFrame(buildHeartbeatPayload(seqValue))
                     }
 
                     QqBotWsOpcode.HEARTBEAT_ACK -> {
@@ -615,17 +671,18 @@ class QqBotGatewayManager(
 
                     QqBotWsOpcode.RECONNECT -> {
                         endSignal.complete(SessionEndSignal.ReconnectResume)
-                        runCatching { socketRef?.close(1000, "server_reconnect") }
+                        closeSessionGracefully(1000, "server_reconnect")
                     }
 
                     QqBotWsOpcode.INVALID_SESSION -> {
                         val resumable = (payload.d as? JsonPrimitive)?.booleanOrNull ?: false
                         endSignal.complete(SessionEndSignal.InvalidSession(resumable))
-                        runCatching { socketRef?.close(1000, "invalid_session") }
+                        closeSessionGracefully(1000, "invalid_session")
                     }
 
                     QqBotWsOpcode.DISPATCH -> {
                         handleDispatch(
+                            gen = gen,
                             eventType = payload.t,
                             data = payload.d,
                             credentials = credentials,
@@ -649,30 +706,52 @@ class QqBotGatewayManager(
             }
         }
 
-        val session = wsConnector.connect(wsUrl, listener)
-        socketRef = session
-        activeSocket = session
+        val session = try {
+            wsConnector.connect(wsUrl, listener)
+        } catch (e: CancellationException) {
+            sessionClosed.set(true)
+            sessionDeferred.cancel()
+            throw e
+        } catch (t: Throwable) {
+            sessionClosed.set(true)
+            sessionDeferred.cancel()
+            return@coroutineScope SessionEndSignal.Failure(t, httpCode = null)
+        }
 
-        return try {
+        sessionRef.set(session)
+        sessionDeferred.complete(session)
+        activeSocketRef.set(session)
+
+        // 双检：若 connect 期间已切代或停机，立即回收自身 session 且绝不触碰新代 session
+        if (connectionGen.get() != gen || runtimeStopped.get() || isAppShuttingDown()) {
+            sessionClosed.set(true)
+            heartbeatJobRef.getAndSet(null)?.cancel()
+            activeSocketRef.compareAndSet(session, null)
+            runCatching { session.close(1000, "stale_generation") }
+            return@coroutineScope SessionEndSignal.Closed(1000, "stale_generation")
+        }
+
+        try {
             endSignal.await()
         } catch (e: CancellationException) {
             runCatching { session.close(1000, "cancelled") }
             throw e
         } finally {
-            heartbeatJob?.cancel()
-            if (activeSocket === session) {
-                activeSocket = null
-            }
+            sessionClosed.set(true)
+            heartbeatJobRef.getAndSet(null)?.cancel()
+            activeSocketRef.compareAndSet(session, null)
         }
     }
 
     private fun handleDispatch(
+        gen: Long,
         eventType: String?,
         data: kotlinx.serialization.json.JsonElement?,
         credentials: QqBotCredentials,
         onReady: (String) -> Unit,
         onResumed: () -> Unit,
     ) {
+        if (connectionGen.get() != gen) return
         when (eventType) {
             "READY" -> {
                 val sid = (data as? JsonObject)?.readString("session_id").orEmpty()
@@ -692,11 +771,15 @@ class QqBotGatewayManager(
                 }.getOrNull() ?: return
                 val snapshotSettings = latestSettings
                 appScope.launch(ioDispatcher) {
-                    val outcome = runCatching {
+                    if (connectionGen.get() != gen || runtimeStopped.get() || isAppShuttingDown()) return@launch
+                    val outcome = try {
                         commandHandler.handleEvent(event, snapshotSettings, credentials)
-                    }.onFailure { err ->
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (err: Throwable) {
                         Timber.w(err, "QqBotGatewayManager: command dispatch failed")
-                    }.getOrNull()
+                        null
+                    }
                     if (outcome == QqBotCommandOutcome.REPLIED_INFO ||
                         outcome == QqBotCommandOutcome.REPLIED_STATUS ||
                         outcome == QqBotCommandOutcome.REPLIED_HELP
@@ -709,26 +792,41 @@ class QqBotGatewayManager(
         }
     }
 
-    private fun enterFatalStop(error: UiText, closeCode: Int?) {
+    private suspend fun isGenerationActive(gen: Long): Boolean =
+        connectionGen.get() == gen && coroutineContextActive() && !runtimeStopped.get() && !isAppShuttingDown()
+
+    private fun enterFatalStop(gen: Long, error: UiText, closeCode: Int?) {
+        if (connectionGen.get() != gen || runtimeStopped.get() || isAppShuttingDown()) return
         Timber.w("QqBotGatewayManager: fatal gateway error (closeCode=%s), stopping auto-reconnect", closeCode)
         runCatching { foregroundBridge.stopForeground() }
-        _state.value = QqBotGatewayState(
-            phase = QqBotGatewayPhase.ERROR_STOPPED,
-            fgsActive = false,
-            fgsDegraded = false,
-            lastError = error,
-            closeCode = closeCode,
-            receivedCommands = commandCounter.get(),
-        )
+        _state.update { current ->
+            if (connectionGen.get() != gen || runtimeStopped.get() || isAppShuttingDown()) {
+                current
+            } else {
+                QqBotGatewayState(
+                    phase = QqBotGatewayPhase.ERROR_STOPPED,
+                    fgsActive = false,
+                    fgsDegraded = false,
+                    lastError = error,
+                    closeCode = closeCode,
+                    receivedCommands = commandCounter.get(),
+                )
+            }
+        }
     }
 
-    private fun updateReconnecting(error: UiText?, closeCode: Int?) {
-        _state.update {
-            it.copy(
-                phase = QqBotGatewayPhase.RECONNECTING,
-                lastError = error,
-                closeCode = closeCode,
-            )
+    private fun updateReconnecting(gen: Long, error: UiText?, closeCode: Int?) {
+        if (connectionGen.get() != gen || runtimeStopped.get() || isAppShuttingDown()) return
+        _state.update { current ->
+            if (connectionGen.get() != gen || runtimeStopped.get() || isAppShuttingDown()) {
+                current
+            } else {
+                current.copy(
+                    phase = QqBotGatewayPhase.RECONNECTING,
+                    lastError = error,
+                    closeCode = closeCode,
+                )
+            }
         }
     }
 

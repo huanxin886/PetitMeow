@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.readBody
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -131,6 +132,8 @@ class QqBotTokenManager(
         val payload = qqBotJson.encodeToString(QqBotTokenRequest(appId = appId, clientSecret = appSecret))
         val response = try {
             httpClient.post(url = tokenUrl, body = payload)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             Timber.w("QqBotTokenManager: network error fetching access token (%s)", e.javaClass.simpleName)
             return QqBotTokenResult.Transient(
@@ -146,7 +149,13 @@ class QqBotTokenManager(
         }
 
         val httpCode = response.code
-        val rawBody = runCatching { response.readBody() }.getOrDefault("")
+        val rawBody = try {
+            response.readBody()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ""
+        }
         val parsedObj = runCatching { qqBotJson.parseToJsonElement(rawBody) as? JsonObject }.getOrNull()
 
         val errCode = parsedObj?.readInt("code")

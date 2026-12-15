@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.readBody
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
@@ -250,6 +251,8 @@ class QqBotApiClient(
                 url = url,
                 headers = mapOf("Authorization" to "QQBot $accessToken"),
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             return QqBotGatewayUrlResult.Transient(
                 message = uiTextOf(R.string.notification_err_network),
@@ -263,7 +266,13 @@ class QqBotApiClient(
         }
 
         val httpCode = response.code
-        val rawBody = runCatching { response.readBody() }.getOrDefault("")
+        val rawBody = try {
+            response.readBody()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ""
+        }
         val parsed = runCatching { qqBotJson.parseToJsonElement(rawBody) as? JsonObject }.getOrNull()
         val errCode = parsed?.readInt("err_code") ?: parsed?.readInt("code")
         val errMsg = parsed?.readString("message") ?: parsed?.readString("msg")
@@ -451,6 +460,8 @@ class QqBotApiClient(
                 body = bodyJson,
                 headers = mapOf("Authorization" to "QQBot $accessToken"),
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             return AttemptOutcome.Error(
                 httpCode = 0,
@@ -470,7 +481,13 @@ class QqBotApiClient(
         }
 
         val httpCode = response.code
-        val rawBody = runCatching { response.readBody() }.getOrDefault("")
+        val rawBody = try {
+            response.readBody()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ""
+        }
         val parsed = runCatching { qqBotJson.parseToJsonElement(rawBody) as? JsonObject }.getOrNull()
         val errCode = parsed?.readInt("err_code") ?: parsed?.readInt("code")
         val errMsg = parsed?.readString("message") ?: parsed?.readString("msg")
