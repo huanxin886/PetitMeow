@@ -16,6 +16,25 @@ namespace petit {
 
 namespace {
 
+// 统一记录日常循环截屏失败状态，防止循环内 break 后沿用 ClaimTaskResult::ok 默认 true 假报成功。
+void mark_routine_capture_failed(ClaimTaskResult& res, std::string_view stage, std::string_view err) {
+    res.ok = false;
+    res.message = std::string(stage) + "截屏失败" + (err.empty() ? std::string{} : (": " + std::string(err)));
+}
+
+bool click_target_checked(TaskContext& ctx, const std::optional<OcrHit>& hit, const Point& fallback) {
+    if (!ctx.touch || ctx.should_stop()) return false;
+    const Point pt = (hit.has_value() && !hit->box.empty()) ? hit->box.center() : fallback;
+    return ctx.touch->click(pt.x, pt.y);
+}
+
+bool has_reward_popup_overlay(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
+    const auto p_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
+    const auto t_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_title"));
+    return ClaimVision::is_reward_popup_prompt(p_hits) || ClaimVision::is_reward_popup_title(t_hits);
+}
+
 // 日常任务外层异常/超时边界统一断线守卫：0=无断线，1=已自动重连恢复，-1=致命止损或已停止。
 int check_routine_network_boundary(TaskContext& ctx,
                                    NetworkReconnectGuard& guard,
@@ -153,7 +172,10 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
             return res;
         }
         auto pc = ctx.frames->capture();
-        if (!pc.ok()) { res.ok = false; return res; }
+        if (!pc.ok() || pc.value.empty()) {
+            mark_routine_capture_failed(res, "飞件箱手机菜单", pc.error);
+            return res;
+        }
         Point mail_pt = detail::map_pt_720(*ctx.mapper, 436, 653);
         if (ctx.vision) {
             if (auto found = ctx.vision->claim.find_phone_mail(pc.value.view(), *ctx.mapper, 0.74); found) {
@@ -196,57 +218,124 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
     constexpr TabSpec kTabs[2] = {{"日常飞件", 122, 98}, {"系统飞件", 350, 98}};
 
     for (const auto& tab : kTabs) {
-        if (ctx.should_stop()) break;
+        if (ctx.should_stop() || !res.ok) break;
         auto fc = ctx.frames->capture();
-        if (!fc.ok()) break;
+        if (!fc.ok() || fc.value.empty()) {
+            mark_routine_capture_failed(res, "飞件箱切页", fc.error);
+            break;
+        }
+        // 关键点击前核验弹窗与页面状态，防止被残留奖励弹窗挡住或脱离飞件箱时误点。
+        if (has_reward_popup_overlay(ctx, fc.value.view())) {
+            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            if (ctx.should_stop()) break;
+            fc = ctx.frames->capture();
+            if (!fc.ok() || fc.value.empty()) {
+                mark_routine_capture_failed(res, "飞件箱清弹窗复核", fc.error);
+                break;
+            }
+        }
+        if (!in_mail(fc.value.view())) {
+            break;
+        }
         const auto th = detail::find_ocr_roi(ctx, fc.value.view(), tabs_roi, {tab.label});
-        detail::click_hit_or(ctx, th, detail::map_pt_720(*ctx.mapper, tab.fx, tab.fy));
+        if (!click_target_checked(ctx, th, detail::map_pt_720(*ctx.mapper, tab.fx, tab.fy))) {
+            break;
+        }
         ++res.tabs_visited;
         ctx.clock->sleep_s(0.5);
+        if (ctx.should_stop()) break;
 
         auto mc = ctx.frames->capture();
-        if (!mc.ok()) break;
+        if (!mc.ok() || mc.value.empty()) {
+            mark_routine_capture_failed(res, "飞件箱领取扫描", mc.error);
+            break;
+        }
+        if (has_reward_popup_overlay(ctx, mc.value.view())) {
+            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            if (ctx.should_stop()) break;
+            mc = ctx.frames->capture();
+            if (!mc.ok() || mc.value.empty()) {
+                mark_routine_capture_failed(res, "飞件箱领取前复核", mc.error);
+                break;
+            }
+        }
+        if (!in_mail(mc.value.view())) {
+            break;
+        }
         const auto ch = detail::find_ocr_roi(ctx, mc.value.view(), claim_roi, {"领取全部", "一键领取"});
         if (ch.has_value()) {
-            detail::click_hit_or(ctx, ch, detail::map_pt_720(*ctx.mapper, 326, 661));
-            ++res.claimed_count;
-            ctx.clock->sleep_s(0.55);
-            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            const Image before_sig = ClaimVision::header_signature(mc.value.view(), claim_roi);
+            if (click_target_checked(ctx, ch, detail::map_pt_720(*ctx.mapper, 326, 661))) {
+                ctx.clock->sleep_s(0.55);
+                const int popped = detail::dismiss_reward_popup(ctx, 4);
+                res.popups_dismissed += popped;
+                if (popped > 0) {
+                    ++res.claimed_count;
+                } else if (!ctx.should_stop()) {
+                    auto post_c = ctx.frames->capture();
+                    if (!post_c.ok() || post_c.value.empty()) {
+                        mark_routine_capture_failed(res, "飞件箱领后确认", post_c.error);
+                        break;
+                    }
+                    const bool btn_gone =
+                        !detail::find_ocr_roi(ctx, post_c.value.view(), claim_roi, {"领取全部", "一键领取"})
+                             .has_value();
+                    const bool roi_changed =
+                        !ClaimVision::is_same_header(
+                            before_sig.view(),
+                            ClaimVision::header_signature(post_c.value.view(), claim_roi).view());
+                    if (btn_gone || roi_changed) {
+                        ++res.claimed_count;
+                    } else {
+                        res.claim_unverified = true;
+                        detail::emit_warn(ctx, "飞件箱点击领取后无奖励弹窗且按钮未变化，未计入领取成功");
+                    }
+                }
+            }
         }
 
-        if (cfg.delete_read_mail && !ctx.should_stop()) {
+        if (cfg.delete_read_mail && !ctx.should_stop() && res.ok) {
             auto dc = ctx.frames->capture();
-            if (dc.ok() && !ctx.should_stop()) {
+            if (!dc.ok() || dc.value.empty()) {
+                mark_routine_capture_failed(res, "飞件箱删除已读", dc.error);
+                break;
+            }
+            if (!ctx.should_stop() && in_mail(dc.value.view())) {
                 const auto dh = detail::find_ocr_roi(ctx, dc.value.view(), del_roi, {"删除已读"});
                 if (dh.has_value() && !ctx.should_stop()) {
-                    detail::click_hit_or(ctx, dh, detail::map_pt_720(*ctx.mapper, 125, 661));
-                    ctx.clock->sleep_s(0.45);
-                    if (!ctx.should_stop()) {
-                        auto cc = ctx.frames->capture();
-                        if (cc.ok() && !ctx.should_stop()) {
-                            const Rect del_dlg_roi = detail::map_720(*ctx.mapper, 320, 180, 640, 400);
-                            const bool is_delete_confirm =
-                                detail::find_ocr_roi(ctx, cc.value.view(), del_dlg_roi,
-                                                     {"删除", "已读", "飞件", "邮件"})
-                                    .has_value();
-                            const auto confirm_hits = detail::ocr_roi(ctx, cc.value.view(), confirm_roi);
-                            auto ok_btn = detail::find_ocr_any(confirm_hits, {"确认", "确定"}, /*exact=*/true);
-                            if (!ok_btn.has_value()) {
-                                // 兼容带轻微标点/空格的确认按钮，但排除长标题（如「确认删除已读飞件吗」）。
-                                for (const auto& h : confirm_hits) {
-                                    if (!h.box.empty() && h.text.size() <= 12u &&
-                                        (h.text.find("确认") != std::string::npos ||
-                                         h.text.find("确定") != std::string::npos)) {
-                                        ok_btn = h;
-                                        break;
+                    if (click_target_checked(ctx, dh, detail::map_pt_720(*ctx.mapper, 125, 661))) {
+                        ctx.clock->sleep_s(0.45);
+                        if (!ctx.should_stop()) {
+                            auto cc = ctx.frames->capture();
+                            if (!cc.ok() || cc.value.empty()) {
+                                mark_routine_capture_failed(res, "飞件箱删除确认", cc.error);
+                                break;
+                            }
+                            if (!ctx.should_stop()) {
+                                const Rect del_dlg_roi = detail::map_720(*ctx.mapper, 320, 180, 640, 400);
+                                const bool is_delete_confirm =
+                                    detail::find_ocr_roi(ctx, cc.value.view(), del_dlg_roi,
+                                                         {"删除", "已读", "飞件", "邮件"})
+                                        .has_value();
+                                const auto confirm_hits = detail::ocr_roi(ctx, cc.value.view(), confirm_roi);
+                                auto ok_btn = detail::find_ocr_any(confirm_hits, {"确认", "确定"}, /*exact=*/true);
+                                if (!ok_btn.has_value()) {
+                                    // 兼容带轻微标点/空格的确认按钮，但排除长标题（如「确认删除已读飞件吗」）。
+                                    for (const auto& h : confirm_hits) {
+                                        if (!h.box.empty() && h.text.size() <= 12u &&
+                                            (h.text.find("确认") != std::string::npos ||
+                                             h.text.find("确定") != std::string::npos)) {
+                                            ok_btn = h;
+                                            break;
+                                        }
                                     }
                                 }
-                            }
-                            if (is_delete_confirm && ok_btn.has_value() && !ok_btn->box.empty() &&
-                                !ctx.should_stop()) {
-                                const Point cpt = ok_btn->box.center();
-                                (void)ctx.touch->click(cpt.x, cpt.y);
-                                ctx.clock->sleep_s(0.45);
+                                if (is_delete_confirm && ok_btn.has_value() && !ok_btn->box.empty() &&
+                                    !ctx.should_stop()) {
+                                    const Point cpt = ok_btn->box.center();
+                                    (void)ctx.touch->click(cpt.x, cpt.y);
+                                    ctx.clock->sleep_s(0.45);
+                                }
                             }
                         }
                     }
@@ -255,13 +344,15 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         }
     }
 
-    if (!ctx.should_stop()) {
+    if (res.ok && !ctx.should_stop()) {
         if (auto endc = ctx.frames->capture(); endc.ok() && !ctx.should_stop() && in_mail(endc.value.view())) {
             detail::click_close_x_or_fallback(ctx, endc.value.view());
             ctx.clock->sleep_s(0.4);
         }
     }
-    if (ctx.should_stop()) {
+    if (!res.ok) {
+        if (res.message.empty()) res.message = "飞件箱领取失败";
+    } else if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止";
     } else {
@@ -326,11 +417,25 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
     const int max_rounds = std::clamp(cfg.max_rounds, 1, 30);
 
     for (const Point& cat_pt : cats) {
-        if (ctx.should_stop()) break;
-        (void)ctx.touch->click(cat_pt.x, cat_pt.y);
+        if (ctx.should_stop() || !res.ok) break;
+        if (!ctx.touch->click(cat_pt.x, cat_pt.y)) break;
         ctx.clock->sleep_s(0.45);
+        if (ctx.should_stop()) break;
         auto fc = ctx.frames->capture();
-        if (!fc.ok()) break;
+        if (!fc.ok() || fc.value.empty()) {
+            mark_routine_capture_failed(res, "活动中心分类扫描", fc.error);
+            break;
+        }
+        if (has_reward_popup_overlay(ctx, fc.value.view())) {
+            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            if (ctx.should_stop()) break;
+            fc = ctx.frames->capture();
+            if (!fc.ok() || fc.value.empty()) {
+                mark_routine_capture_failed(res, "活动中心分类清弹窗复核", fc.error);
+                break;
+            }
+        }
+        if (!in_events(fc.value.view())) break;
 
         auto pills = detail::ocr_roi(ctx, fc.value.view(), pills_roi);
         std::sort(pills.begin(), pills.end(), [](const OcrHit& a, const OcrHit& b) {
@@ -345,38 +450,87 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
         }
 
         for (const auto& pill : dedup) {
-            if (ctx.should_stop()) break;
+            if (ctx.should_stop() || !res.ok) break;
             const bool special = detail::find_ocr_any({pill}, {"七日", "七盏茶", "成长礼", "签到"}).has_value();
             const bool red_dot = ClaimVision::has_red_dot(fc.value.view(), pill.box, s);
             if (!special && !red_dot) continue;
 
-            detail::click_hit_or(ctx, pill, pill.box.center());
+            if (!click_target_checked(ctx, pill, pill.box.center())) break;
             ++res.tabs_visited;
             detail::emit_info(ctx, "巡检活动页签：「" + pill.text + "」");
             ctx.clock->sleep_s(0.5);
+            if (ctx.should_stop()) break;
 
-            // 七日七盏茶：跳过已领卡片，点击首个未领卡并清弹窗即止。
+            // 七日七盏茶：跳过已领卡片，点击首个未领卡并清弹窗/核验已领状态后计入成功。
             if (pill.text.find("七日") != std::string::npos || pill.text.find("七盏茶") != std::string::npos) {
                 auto sc = ctx.frames->capture();
-                if (sc.ok()) {
+                if (!sc.ok() || sc.value.empty()) {
+                    mark_routine_capture_failed(res, "活动七日签扫描", sc.error);
+                    break;
+                }
+                if (has_reward_popup_overlay(ctx, sc.value.view())) {
+                    res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+                    if (ctx.should_stop()) break;
+                    sc = ctx.frames->capture();
+                    if (!sc.ok() || sc.value.empty()) {
+                        mark_routine_capture_failed(res, "活动七日签清弹窗复核", sc.error);
+                        break;
+                    }
+                }
+                if (in_events(sc.value.view())) {
                     for (const Point& p720 : ClaimVision::seven_day_card_points_720()) {
                         const Point cpt = detail::map_pt_720(*ctx.mapper, p720.x, p720.y);
                         if (!ClaimVision::is_seven_day_card_claimed(sc.value.view(), cpt, s)) {
-                            (void)ctx.touch->click(cpt.x, cpt.y);
-                            ++res.claimed_count;
-                            ctx.clock->sleep_s(0.5);
-                            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+                            const int card_half = std::max(16, static_cast<int>(std::lround(36.0 * s)));
+                            const Rect card_box = Rect{cpt.x - card_half, cpt.y - card_half,
+                                                       card_half * 2, card_half * 2}
+                                                      .clamped(sc.value.width(), sc.value.height());
+                            const Image before_card = ClaimVision::header_signature(sc.value.view(), card_box);
+                            if (ctx.touch->click(cpt.x, cpt.y)) {
+                                ctx.clock->sleep_s(0.5);
+                                const int popped = detail::dismiss_reward_popup(ctx, 4);
+                                res.popups_dismissed += popped;
+                                if (popped > 0) {
+                                    ++res.claimed_count;
+                                } else if (!ctx.should_stop()) {
+                                    auto post_sc = ctx.frames->capture();
+                                    if (!post_sc.ok() || post_sc.value.empty()) {
+                                        mark_routine_capture_failed(res, "活动七日签领后确认", post_sc.error);
+                                        break;
+                                    }
+                                    const bool now_claimed =
+                                        ClaimVision::is_seven_day_card_claimed(post_sc.value.view(), cpt, s);
+                                    const bool card_changed =
+                                        !ClaimVision::is_same_header(
+                                            before_card.view(),
+                                            ClaimVision::header_signature(post_sc.value.view(), card_box).view());
+                                    if (now_claimed || card_changed) {
+                                        ++res.claimed_count;
+                                    } else {
+                                        res.claim_unverified = true;
+                                    }
+                                }
+                            }
                             break;
                         }
                     }
                 }
             }
+            if (!res.ok || ctx.should_stop()) break;
 
             // 通用安全领奖循环（严排 购买/充值/前往/去完成/解锁/兑换/抽取/祈愿）。
             for (int round = 0; round < max_rounds; ++round) {
-                if (ctx.should_stop()) break;
+                if (ctx.should_stop() || !res.ok) break;
                 auto cc = ctx.frames->capture();
-                if (!cc.ok()) break;
+                if (!cc.ok() || cc.value.empty()) {
+                    mark_routine_capture_failed(res, "活动中心领奖扫描", cc.error);
+                    break;
+                }
+                if (has_reward_popup_overlay(ctx, cc.value.view())) {
+                    res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+                    continue;
+                }
+                if (!in_events(cc.value.view())) break;
                 const auto btns = detail::ocr_roi(ctx, cc.value.view(), content_roi);
                 std::optional<OcrHit> chosen;
                 for (const auto& b : btns) {
@@ -393,20 +547,56 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
                     }
                 }
                 if (!chosen.has_value()) break;
-                detail::click_hit_or(ctx, chosen, chosen->box.center());
-                ++res.claimed_count;
-                detail::emit_ok(ctx, "活动「" + pill.text + "」点击「" + chosen->text + "」（累计 " +
-                                         std::to_string(res.claimed_count) + "）");
+                const Image before_content = ClaimVision::header_signature(cc.value.view(), content_roi);
+                const Point chosen_pt = chosen->box.center();
+                if (!click_target_checked(ctx, chosen, chosen_pt)) break;
                 ctx.clock->sleep_s(0.5);
-                res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+                const int popped = detail::dismiss_reward_popup(ctx, 4);
+                res.popups_dismissed += popped;
+                bool confirmed = (popped > 0);
+                if (!confirmed && !ctx.should_stop()) {
+                    auto post_cc = ctx.frames->capture();
+                    if (!post_cc.ok() || post_cc.value.empty()) {
+                        mark_routine_capture_failed(res, "活动中心领后确认", post_cc.error);
+                        break;
+                    }
+                    const int tol = std::max(12, static_cast<int>(std::lround(28.0 * s)));
+                    bool same_btn_remains = false;
+                    for (const auto& nb : detail::ocr_roi(ctx, post_cc.value.view(), content_roi)) {
+                        if (nb.text == chosen->text &&
+                            std::abs(nb.box.center().x - chosen_pt.x) <= tol &&
+                            std::abs(nb.box.center().y - chosen_pt.y) <= tol) {
+                            same_btn_remains = true;
+                            break;
+                        }
+                    }
+                    const bool content_changed = !ClaimVision::is_same_header(
+                        before_content.view(),
+                        ClaimVision::header_signature(post_cc.value.view(), content_roi).view());
+                    confirmed = (!same_btn_remains || content_changed);
+                }
+                if (confirmed) {
+                    ++res.claimed_count;
+                    detail::emit_ok(ctx, "活动「" + pill.text + "」点击「" + chosen->text + "」（累计 " +
+                                             std::to_string(res.claimed_count) + "）");
+                } else {
+                    res.claim_unverified = true;
+                    detail::emit_warn(ctx, "活动「" + pill.text + "」点击「" + chosen->text +
+                                               "」后无弹窗且状态未变化，停止重复点击并按未确认处理");
+                    break;
+                }
             }
         }
     }
 
-    if (auto ec = ctx.frames->capture(); ec.ok() && in_events(ec.value.view())) {
-        detail::click_close_x_or_fallback(ctx, ec.value.view());
+    if (res.ok && !ctx.should_stop()) {
+        if (auto ec = ctx.frames->capture(); ec.ok() && in_events(ec.value.view())) {
+            detail::click_close_x_or_fallback(ctx, ec.value.view());
+        }
     }
-    if (ctx.should_stop()) {
+    if (!res.ok) {
+        if (res.message.empty()) res.message = "活动中心安全领奖失败";
+    } else if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止";
     } else {
@@ -473,7 +663,10 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
 
     NetworkReconnectGuard net_guard{};
     auto cap = ctx.frames->capture();
-    if (!cap.ok()) { res.ok = false; return res; }
+    if (!cap.ok() || cap.value.empty()) {
+        mark_routine_capture_failed(res, "络米足迹入口", cap.error);
+        return res;
+    }
     for (int enter_try = 0; enter_try < 2 && !in_fp(cap.value.view()); ++enter_try) {
         auto hud_hit = detail::find_ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("top_right_hud"), {"络米足迹"});
         const double enter_t0 = ctx.clock->now_s();
@@ -588,9 +781,12 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
             std::vector<Point> visited_sidebar;
             const int max_rounds = std::clamp(cfg.max_rounds, 1, 40);
             for (int round = 0; round < max_rounds; ++round) {
-                if (ctx.should_stop()) break;
+                if (ctx.should_stop() || !res.ok) break;
                 auto fc = ctx.frames->capture();
-                if (!fc.ok() || fc.value.empty()) break;
+                if (!fc.ok() || fc.value.empty()) {
+                    mark_routine_capture_failed(res, "络米足迹常驻页", fc.error);
+                    break;
+                }
                 const ImageView fv = fc.value.view();
                 if (!in_fp(fv)) break;
 
@@ -850,6 +1046,8 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 const Rect reward_roi = detail::map_720(*ctx.mapper, 830, 385, 425, 265);
 
                 // 每 0.8s 动态轮询等待灌注动画落稳，并同时确认「礼盒角标 + 黄色可点击奖励泡」双重就绪。
+                bool daily_cap_failed = false;
+                std::string daily_cap_err;
                 auto wait_daily_double_confirmed = [&](Image& prev_ref,
                                                        Image& out_frame,
                                                        DailyRewardReadyStatus& out_ready) -> bool {
@@ -858,7 +1056,11 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                     for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
                         ctx.clock->sleep_s(poll_s);
                         auto cf = ctx.frames->capture();
-                        if (!cf.ok() || cf.value.empty()) return false;
+                        if (!cf.ok() || cf.value.empty()) {
+                            daily_cap_failed = true;
+                            daily_cap_err = cf.error;
+                            return false;
+                        }
                         const ImageView fv = cf.value.view();
                         if (!on_daily_page(fv)) {
                             prev_ref = Image{};
@@ -892,15 +1094,20 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 };
 
                 int stall_count = 0;
-                for (int r = 0; r < 8 && !ctx.should_stop(); ++r) {
+                for (int r = 0; r < 8 && !ctx.should_stop() && res.ok; ++r) {
                     Image settled_frame;
                     DailyRewardReadyStatus ready_before{};
                     if (!wait_daily_double_confirmed(prev_daily_frame, settled_frame, ready_before)) {
+                        if (daily_cap_failed) {
+                            mark_routine_capture_failed(res, "络米足迹每日页", daily_cap_err);
+                        }
                         break;
                     }
                     const Point tp = *ready_before.click_point;
                     const bool had_daily_tab_badge = has_orange_gift_cue(settled_frame.view(), daily_tab_badge_roi);
-                    (void)ctx.touch->click(tp.x, tp.y);
+                    if (!ctx.touch->click(tp.x, tp.y)) {
+                        break;
+                    }
 
                     // 领后复核确认已领取（每 0.8s 轮询，最多 4 轮）：
                     // 确认礼盒角标消失 + 黄色可点态消失 / 顶栏每日角标消失 / 非阻塞领奖 Toast 命中且状态改变 / 弹窗清除。
@@ -913,7 +1120,10 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                         const int pop_now = detail::dismiss_reward_popup(ctx, 2);
                         dismissed += pop_now;
                         auto after_c = ctx.frames->capture();
-                        if (!after_c.ok() || after_c.value.empty()) break;
+                        if (!after_c.ok() || after_c.value.empty()) {
+                            mark_routine_capture_failed(res, "络米足迹每日领后确认", after_c.error);
+                            break;
+                        }
                         const ImageView afv = after_c.value.view();
                         if (!in_fp(afv)) {
                             if (pop_now > 0) {
@@ -1007,7 +1217,9 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         }
     }
 
-    if (ctx.should_stop()) {
+    if (!res.ok) {
+        if (res.message.empty()) res.message = "络米足迹手册领取失败";
+    } else if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止";
     } else if (res.claim_unverified && res.claimed_count == 0) {
@@ -1709,10 +1921,18 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
     for (int step = 0; step < step_limit && !ctx.should_stop(); ++step) {
         if (step > 0) {
             auto nc = ctx.frames->capture();
-            if (!nc.ok()) break;
+            if (!nc.ok() || nc.value.empty()) {
+                mark_routine_capture_failed(res, "万象收藏值子页", nc.error);
+                return false;
+            }
             frame = std::move(nc.value);
         }
-        if (frame.empty()) break;
+        if (frame.empty()) {
+            if (!ctx.should_stop()) {
+                mark_routine_capture_failed(res, "万象收藏值子页入场", "");
+            }
+            return false;
+        }
         const ImageView fv = frame.view();
         if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
             !nr.ok_to_continue()) {
@@ -1770,11 +1990,36 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
 
         auto claim = detail::find_ocr_roi(ctx, fv, claim_area, {"一键领取", "全部领取", "领取全部", "领取奖励", "领取"}, /*exact=*/true);
         if (claim.has_value() && !ClaimVision::is_forbidden_claim_text(claim->text)) {
-            detail::click_hit_or(ctx, claim, claim->box.center());
-            ++res.claimed_count;
-            ++claimed_here;
+            const Image before_sig = ClaimVision::header_signature(fv, claim_area);
+            const Point claim_pt = claim->box.center();
+            if (!click_target_checked(ctx, claim, claim_pt)) break;
             ctx.clock->sleep_s(0.55);
-            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            const int popped = detail::dismiss_reward_popup(ctx, 4);
+            res.popups_dismissed += popped;
+            bool verified = (popped > 0);
+            if (!verified && !ctx.should_stop()) {
+                auto pc = ctx.frames->capture();
+                if (!pc.ok() || pc.value.empty()) {
+                    mark_routine_capture_failed(res, "万象收藏值领后确认", pc.error);
+                    return false;
+                }
+                const auto after_btn = detail::find_ocr_roi(
+                    ctx, pc.value.view(), claim_area, {"一键领取", "全部领取", "领取全部", "领取奖励", "领取"}, /*exact=*/true);
+                const bool btn_gone = !after_btn.has_value() ||
+                                      std::hypot(static_cast<double>(after_btn->box.center().x - claim_pt.x),
+                                                 static_cast<double>(after_btn->box.center().y - claim_pt.y)) > 28.0 * s;
+                const bool area_changed = !ClaimVision::is_same_header(
+                    before_sig.view(),
+                    ClaimVision::header_signature(pc.value.view(), claim_area).view());
+                verified = (btn_gone || area_changed);
+            }
+            if (verified) {
+                ++res.claimed_count;
+                ++claimed_here;
+            } else {
+                res.claim_unverified = true;
+                break;
+            }
             post_claim_settle_left = 2;
             quiet_empty_polls = 0;
             prev_frame = frame.clone();
@@ -1784,12 +2029,41 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
             const auto bs = ctx.vision->claim.find_gift_badges(fv, badge_area, s);
             if (!bs.empty()) {
                 const Point b = bs.front().center;
-                (void)ctx.touch->click(std::max(static_cast<int>(60 * s), b.x - static_cast<int>(24 * s)),
-                                       std::min(static_cast<int>(685 * s), b.y + static_cast<int>(20 * s)));
-                ++res.claimed_count;
-                ++claimed_here;
+                const Image before_sig = ClaimVision::header_signature(fv, badge_area);
+                if (!ctx.touch->click(std::max(static_cast<int>(60 * s), b.x - static_cast<int>(24 * s)),
+                                      std::min(static_cast<int>(685 * s), b.y + static_cast<int>(20 * s)))) {
+                    break;
+                }
                 ctx.clock->sleep_s(0.55);
-                res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+                const int popped = detail::dismiss_reward_popup(ctx, 4);
+                res.popups_dismissed += popped;
+                bool verified = (popped > 0);
+                if (!verified && !ctx.should_stop()) {
+                    auto pc = ctx.frames->capture();
+                    if (!pc.ok() || pc.value.empty()) {
+                        mark_routine_capture_failed(res, "万象收藏值角标领后确认", pc.error);
+                        return false;
+                    }
+                    bool badge_remains = false;
+                    for (const auto& ab : ctx.vision->claim.find_gift_badges(pc.value.view(), badge_area, s)) {
+                        if (std::hypot(static_cast<double>(ab.center.x - b.x),
+                                       static_cast<double>(ab.center.y - b.y)) <= 24.0 * s) {
+                            badge_remains = true;
+                            break;
+                        }
+                    }
+                    const bool area_changed = !ClaimVision::is_same_header(
+                        before_sig.view(),
+                        ClaimVision::header_signature(pc.value.view(), badge_area).view());
+                    verified = (!badge_remains || area_changed);
+                }
+                if (verified) {
+                    ++res.claimed_count;
+                    ++claimed_here;
+                } else {
+                    res.claim_unverified = true;
+                    break;
+                }
                 post_claim_settle_left = 2;
                 quiet_empty_polls = 0;
                 prev_frame = frame.clone();
@@ -1869,7 +2143,10 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
     const int step_limit = std::clamp(max_steps, 4, 60);
     for (int step = 0; step < step_limit && !ctx.should_stop(); ++step) {
         auto fc = ctx.frames->capture();
-        if (!fc.ok()) break;
+        if (!fc.ok() || fc.value.empty()) {
+            mark_routine_capture_failed(res, "万象收藏分类页", fc.error);
+            return false;
+        }
         const ImageView fv = fc.value.view();
         if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
             !nr.ok_to_continue()) {
@@ -1895,9 +2172,38 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                 const auto ms = ctx.vision->claim.find_gift_badges(fv, milestone_roi, s);
                 if (!ms.empty()) {
                     const Point b = ms.front().center;
-                    (void)ctx.touch->click(std::max(static_cast<int>(80 * s), b.x - static_cast<int>(24 * s)),
-                                           std::min(static_cast<int>(690 * s), b.y + static_cast<int>(20 * s)));
-                    ++res.claimed_count;
+                    const Image before_ms = ClaimVision::header_signature(fv, milestone_roi);
+                    if (ctx.touch->click(std::max(static_cast<int>(80 * s), b.x - static_cast<int>(24 * s)),
+                                         std::min(static_cast<int>(690 * s), b.y + static_cast<int>(20 * s)))) {
+                        ctx.clock->sleep_s(0.45);
+                        const int popped = detail::dismiss_reward_popup(ctx, 4);
+                        res.popups_dismissed += popped;
+                        bool verified = (popped > 0);
+                        if (!verified && !ctx.should_stop()) {
+                            auto pc = ctx.frames->capture();
+                            if (!pc.ok() || pc.value.empty()) {
+                                mark_routine_capture_failed(res, "万象收藏里程碑领后确认", pc.error);
+                                return false;
+                            }
+                            bool still_there = false;
+                            for (const auto& ab : ctx.vision->claim.find_gift_badges(pc.value.view(), milestone_roi, s)) {
+                                if (std::hypot(static_cast<double>(ab.center.x - b.x),
+                                               static_cast<double>(ab.center.y - b.y)) <= 22.0 * s) {
+                                    still_there = true;
+                                    break;
+                                }
+                            }
+                            verified = (!still_there ||
+                                        !ClaimVision::is_same_header(
+                                            before_ms.view(),
+                                            ClaimVision::header_signature(pc.value.view(), milestone_roi).view()));
+                        }
+                        if (verified) {
+                            ++res.claimed_count;
+                        } else {
+                            res.claim_unverified = true;
+                        }
+                    }
                     acted = true;
                 }
             } else if (!ctx.vision->claim.find_gift_badges(fv, capsule_roi, s).empty()) {
@@ -1912,23 +2218,52 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                 for (const auto& b : content_badges) {
                     if (point_in_tried(b.center, tried_content_badges, 18.0 * s)) continue;
                     tried_content_badges.push_back(b.center);
-                    (void)ctx.touch->click(std::max(static_cast<int>(70 * s), b.center.x - static_cast<int>(16 * s)),
-                                           std::min(static_cast<int>(605 * s), b.center.y + static_cast<int>(16 * s)));
+                    const Image before_content_sig = ClaimVision::header_signature(fv, content_gift_roi);
+                    if (!ctx.touch->click(std::max(static_cast<int>(70 * s), b.center.x - static_cast<int>(16 * s)),
+                                          std::min(static_cast<int>(605 * s), b.center.y + static_cast<int>(16 * s)))) {
+                        acted = true;
+                        break;
+                    }
                     ctx.clock->sleep_s(0.45);
-                    if (detail::dismiss_reward_popup(ctx, 4) == 0) {
-                        if (auto pc = ctx.frames->capture(); pc.ok()) {
-                            auto cb = detail::find_ocr_roi(ctx, pc.value.view(), claim_popup_roi,
-                                                           {"一键领取", "领取奖励", "领取"}, /*exact=*/true);
-                            if (cb.has_value() && !ClaimVision::is_forbidden_claim_text(cb->text)) {
-                                detail::click_hit_or(ctx, cb, cb->box.center());
+                    const int first_pop = detail::dismiss_reward_popup(ctx, 4);
+                    bool verified = false;
+                    if (first_pop > 0) {
+                        res.popups_dismissed += first_pop;
+                        verified = true;
+                    } else if (!ctx.should_stop()) {
+                        auto pc = ctx.frames->capture();
+                        if (!pc.ok() || pc.value.empty()) {
+                            mark_routine_capture_failed(res, "万象收藏角标领后确认", pc.error);
+                            return false;
+                        }
+                        auto cb = detail::find_ocr_roi(ctx, pc.value.view(), claim_popup_roi,
+                                                       {"一键领取", "领取奖励", "领取"}, /*exact=*/true);
+                        if (cb.has_value() && !ClaimVision::is_forbidden_claim_text(cb->text)) {
+                            if (click_target_checked(ctx, cb, cb->box.center())) {
                                 ctx.clock->sleep_s(0.45);
                                 res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+                                verified = true;
                             }
+                        } else {
+                            bool still_there = false;
+                            for (const auto& ab : ctx.vision->claim.find_gift_badges(pc.value.view(), content_gift_roi, s)) {
+                                if (std::hypot(static_cast<double>(ab.center.x - b.center.x),
+                                               static_cast<double>(ab.center.y - b.center.y)) <= 18.0 * s) {
+                                    still_there = true;
+                                    break;
+                                }
+                            }
+                            verified = (!still_there ||
+                                        !ClaimVision::is_same_header(
+                                            before_content_sig.view(),
+                                            ClaimVision::header_signature(pc.value.view(), content_gift_roi).view()));
                         }
-                    } else {
-                        ++res.popups_dismissed;
                     }
-                    ++res.claimed_count;
+                    if (verified) {
+                        ++res.claimed_count;
+                    } else {
+                        res.claim_unverified = true;
+                    }
                     acted = true;
                     break;
                 }
@@ -1940,7 +2275,11 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                 for (const auto& g : group_gifts) {
                     if (point_in_tried(g.center, tried_group_gifts, 22.0 * s)) continue;
                     const Image before_scroll_sig = ClaimVision::header_signature(fv, scroll_diff_roi);
-                    (void)ctx.touch->click(g.center.x, g.center.y);
+                    if (!ctx.touch->click(g.center.x, g.center.y)) {
+                        tried_group_gifts.push_back(g.center);
+                        acted = true;
+                        break;
+                    }
                     ctx.clock->sleep_s(0.55);
                     const int dismissed = detail::dismiss_reward_popup(ctx, 4);
                     if (dismissed > 0) {
@@ -1952,10 +2291,9 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                         break;
                     }
                     auto pc = ctx.frames->capture();
-                    if (!pc.ok()) {
-                        tried_group_gifts.push_back(g.center);
-                        acted = true;
-                        break;
+                    if (!pc.ok() || pc.value.empty()) {
+                        mark_routine_capture_failed(res, "万象收藏礼盒领后确认", pc.error);
+                        return false;
                     }
                     const ImageView pfv = pc.value.view();
                     auto cb = detail::find_ocr_roi(ctx, pfv, claim_popup_roi,
@@ -2238,7 +2576,10 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
     const int max_rounds = std::clamp(cfg.max_rounds, 1, 100);
 
     auto cap = ctx.frames->capture();
-    if (!cap.ok()) { res.ok = false; return res; }
+    if (!cap.ok() || cap.value.empty()) {
+        mark_routine_capture_failed(res, "万象收藏入口", cap.error);
+        return res;
+    }
     const ImageView init_fv = cap.value.view();
     const bool in_main = is_encyclopedia_main_desk_frame(ctx, init_fv);
     const bool in_value = !in_main && is_encyclopedia_value_header_frame(ctx, init_fv);
@@ -2266,9 +2607,12 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
     // 主桌路由：扫 gift_badge 映射到 7 个入口并分别完成领取（每个入口至多进入一次，防死循环）。
     std::set<std::string> tried_main_targets;
     const int main_loops = std::min(max_rounds, 8);
-    for (int round = 0; round < main_loops && !ctx.should_stop(); ++round) {
+    for (int round = 0; round < main_loops && !ctx.should_stop() && res.ok; ++round) {
         auto fc = ctx.frames->capture();
-        if (!fc.ok()) break;
+        if (!fc.ok() || fc.value.empty()) {
+            mark_routine_capture_failed(res, "万象收藏主桌", fc.error);
+            break;
+        }
         const ImageView fv = fc.value.view();
         if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
             !nr.ok_to_continue()) {
@@ -2276,6 +2620,10 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return res;
         } else if (nr.recovered()) {
+            continue;
+        }
+        if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
+            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
             continue;
         }
         if (!is_encyclopedia_main_desk_frame(ctx, fv)) {
@@ -2304,7 +2652,7 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
             }
         }
         if (!tgt.has_value()) break;
-        (void)ctx.touch->click(tgt->click_pt.x, tgt->click_pt.y);
+        if (!ctx.touch->click(tgt->click_pt.x, tgt->click_pt.y)) break;
         ++res.tabs_visited;
         ctx.clock->sleep_s(0.65);
         if (tgt->name == "当前收藏值") {
@@ -2314,12 +2662,14 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         }
     }
 
-    if (!ctx.should_stop()) {
+    if (res.ok && !ctx.should_stop()) {
         if (auto ec = ctx.frames->capture(); ec.ok() && is_encyclopedia_main_desk_frame(ctx, ec.value.view())) {
             detail::click_close_x_or_fallback(ctx, ec.value.view());
         }
     }
-    if (ctx.should_stop()) {
+    if (!res.ok) {
+        if (res.message.empty()) res.message = "万象收藏领取失败";
+    } else if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止";
     } else {
@@ -2342,7 +2692,10 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
 
     NetworkReconnectGuard net_guard{};
     auto cap = ctx.frames->capture();
-    if (!cap.ok()) { res.ok = false; return res; }
+    if (!cap.ok() || cap.value.empty()) {
+        mark_routine_capture_failed(res, "星空街市入口", cap.error);
+        return res;
+    }
     bool in_guide = detail::find_ocr_roi(ctx, cap.value.view(), header_roi, {"街市导览", "每日交游"}).has_value();
     for (int enter_try = 0; enter_try < 2 && !in_guide; ++enter_try) {
         // 若上一任务残留手机菜单，先关闭回到 3D 主世界再检测「街市导览」。
@@ -2426,19 +2779,57 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
     ++res.tabs_visited;
     ctx.clock->sleep_s(0.45);
 
+    const double s = std::max(0.25, ctx.mapper->scale());
     const int max_rounds = std::clamp(cfg.max_rounds, 1, 40);
-    for (int i = 0; i < max_rounds && !ctx.should_stop(); ++i) {
+    for (int i = 0; i < max_rounds && !ctx.should_stop() && res.ok; ++i) {
         auto fc = ctx.frames->capture();
-        if (!fc.ok()) break;
-        auto hit = detail::find_ocr_roi(ctx, fc.value.view(), cards_roi, {"领取"}, /*exact=*/true);
+        if (!fc.ok() || fc.value.empty()) {
+            mark_routine_capture_failed(res, "星空街市每日交游", fc.error);
+            break;
+        }
+        const ImageView fv = fc.value.view();
+        // 关键点击前核验是否弹出残留奖励弹窗或已离开街市导览页，防误点。
+        if (has_reward_popup_overlay(ctx, fv)) {
+            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            continue;
+        }
+        if (!detail::find_ocr_roi(ctx, fv, header_roi, {"街市导览", "每日交游"}).has_value()) {
+            break;
+        }
+        auto hit = detail::find_ocr_roi(ctx, fv, cards_roi, {"领取"}, /*exact=*/true);
         if (!hit.has_value()) break;
-        detail::click_hit_or(ctx, hit, hit->box.center());
-        ++res.claimed_count;
+        const Image before_cards = ClaimVision::header_signature(fv, cards_roi);
+        const Point hit_pt = hit->box.center();
+        if (!click_target_checked(ctx, hit, hit_pt)) break;
         ctx.clock->sleep_s(0.45);
-        res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+        const int popped = detail::dismiss_reward_popup(ctx, 4);
+        res.popups_dismissed += popped;
+        bool confirmed = (popped > 0);
+        if (!confirmed && !ctx.should_stop()) {
+            auto post_c = ctx.frames->capture();
+            if (!post_c.ok() || post_c.value.empty()) {
+                mark_routine_capture_failed(res, "星空街市领后确认", post_c.error);
+                break;
+            }
+            const auto after_hit = detail::find_ocr_roi(ctx, post_c.value.view(), cards_roi, {"领取"}, /*exact=*/true);
+            const bool btn_gone = !after_hit.has_value() ||
+                                  std::hypot(static_cast<double>(after_hit->box.center().x - hit_pt.x),
+                                             static_cast<double>(after_hit->box.center().y - hit_pt.y)) > 28.0 * s;
+            const bool cards_changed = !ClaimVision::is_same_header(
+                before_cards.view(),
+                ClaimVision::header_signature(post_c.value.view(), cards_roi).view());
+            confirmed = (btn_gone || cards_changed);
+        }
+        if (confirmed) {
+            ++res.claimed_count;
+        } else {
+            res.claim_unverified = true;
+            detail::emit_warn(ctx, "星空街市点击领取后无弹窗且卡片未变化，停止重复点击并按未确认处理");
+            break;
+        }
     }
 
-    if (!ctx.should_stop()) {
+    if (res.ok && !ctx.should_stop()) {
         if (auto ec = ctx.frames->capture(); ec.ok()) {
             if (auto ch = detail::find_ocr_roi(ctx, ec.value.view(), cap_roi, {"上限"}); ch.has_value()) {
                 detail::emit_info(ctx, "星空街市交游进度：" + ch->text);
@@ -2446,7 +2837,9 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
             detail::click_close_x_or_fallback(ctx, ec.value.view(), 0.75);
         }
     }
-    if (ctx.should_stop()) {
+    if (!res.ok) {
+        if (res.message.empty()) res.message = "星空街市每日交游领取失败";
+    } else if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止";
     } else {

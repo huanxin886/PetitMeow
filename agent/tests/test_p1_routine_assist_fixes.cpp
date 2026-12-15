@@ -905,6 +905,226 @@ PETIT_TEST(Astra0208RedeemSkipBlindSubmitAndUnknownRetry) {
     }
 }
 
+// ============================================================================
+// Astra 02-20：邮件/活动/收藏/街市循环内 !capture.ok() 必须设置 res.ok=false 并附
+// 可定位原因（严禁假报成功）；关键点击前须核验弹窗与页面状态，点后须核验弹窗/变化。
+// ============================================================================
+PETIT_TEST(Astra0220RoutineCaptureFailureAndNextFrameVerify) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 飞件箱：循环内第 2 次截屏失败必报 ok=false；静态按钮无弹窗无变化绝不误计数；
+    //    点击前遇到奖励弹窗先清弹窗再领取，确认弹窗或按钮消失后准确计数。
+    {
+        // (1a) 切页后领取扫描阶段截屏失败 -> res.ok == false 且含原因。
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int idx) {
+            if (idx <= 1) return petit::Result<petit::Image>::success(make_solid_frame());
+            return petit::Result<petit::Image>::failure("mail cap lost");
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 100 && roi.x < 100) return {{"飞件箱", {40, 30, 80, 30}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        const auto res = petit::run_claim_mail(ctx, petit::ClaimMailConfig{false});
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.message.find("截屏失败") != std::string::npos);
+        EXPECT_TRUE(res.message.find("mail cap lost") != std::string::npos);
+    }
+    {
+        // (1b) 点击「领取全部」后既无奖励弹窗、按钮也原封不动 -> 绝不计入 claimed_count。
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int) { return petit::Result<petit::Image>::success(make_solid_frame()); });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 100 && roi.x < 100) return {{"飞件箱", {40, 30, 80, 30}, 0.99}};
+            if (roi.y >= 600 && roi.x >= 200) return {{"领取全部", {280, 645, 90, 32}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        const auto res = petit::run_claim_mail(ctx, petit::ClaimMailConfig{false});
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.claimed_count, 0);
+        EXPECT_TRUE(res.claim_unverified);
+    }
+    {
+        // (1c) 点击前有阻塞奖励弹窗 -> 先清弹窗防误点，再点领取并确认奖励弹窗 -> claimed_count=1。
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        bool popup_visible = true;
+        bool mail_claimed = false;
+        int claim_clicks = 0;
+        touch_be.on_click = [&](int x, int y) {
+            if (popup_visible && std::abs(x - 640) <= 40 && std::abs(y - 675) <= 40) {
+                popup_visible = false;
+            } else if (!popup_visible && y >= 615 && x >= 240 && x <= 500) {
+                ++claim_clicks;
+                mail_claimed = true;
+                popup_visible = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int) { return petit::Result<petit::Image>::success(make_solid_frame()); });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (popup_visible && roi == mapper.roi("reward_prompt")) {
+                return {{"点击空白处继续", {540, 620, 200, 32}, 0.99}};
+            }
+            if (roi.y < 100 && roi.x < 100) return {{"飞件箱", {40, 30, 80, 30}, 0.99}};
+            if (!mail_claimed && roi.y >= 600 && roi.x >= 200) {
+                return {{"领取全部", {280, 645, 90, 32}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        const auto res = petit::run_claim_mail(ctx, petit::ClaimMailConfig{false});
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(claim_clicks, 1);
+        EXPECT_EQ(res.claimed_count, 1);
+        EXPECT_TRUE(res.popups_dismissed >= 2);
+    }
+
+    // 2. 活动中心：循环内截屏失败报 ok=false；静态按钮原位不变绝不无限重刷误计数。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int idx) {
+            if (idx <= 1) return petit::Result<petit::Image>::success(make_solid_frame());
+            return petit::Result<petit::Image>::failure("events cap lost");
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x < 100 && roi.y < 100) return {{"活动中心", {40, 30, 100, 30}, 0.99}};
+            if (roi.x < 100 && roi.y >= 120) return {{"每日签到", {60, 180, 110, 32}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        const auto res = petit::run_claim_events(ctx, petit::ClaimEventsConfig{3});
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.message.find("截屏失败") != std::string::npos);
+        EXPECT_TRUE(res.message.find("events cap lost") != std::string::npos);
+    }
+    {
+        // 活动按钮点击后始终原地不变且无弹窗 -> 不计数并立即停止该页签循环。
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int) { return petit::Result<petit::Image>::success(make_solid_frame()); });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x < 100 && roi.y < 100) return {{"活动中心", {40, 30, 100, 30}, 0.99}};
+            if (roi.x < 100 && roi.y >= 120) return {{"每日签到", {60, 180, 110, 32}, 0.99}};
+            if (roi.x >= 270 && roi.y < 200) return {{"一键领取", {920, 520, 100, 36}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        const auto res = petit::run_claim_events(ctx, petit::ClaimEventsConfig{5});
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.claimed_count, 0);
+        EXPECT_TRUE(res.claim_unverified);
+    }
+
+    // 3. 万象收藏：主桌循环内截屏失败必报 ok=false 并附原因。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        ScriptResultFrames frames([](int idx) {
+            if (idx == 0) return petit::Result<petit::Image>::success(make_solid_frame());
+            return petit::Result<petit::Image>::failure("enc cap lost");
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x == 20 && roi.y == 15 && roi.w == 220) return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{10});
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.message.find("截屏失败") != std::string::npos);
+        EXPECT_TRUE(res.message.find("enc cap lost") != std::string::npos);
+    }
+
+    // 4. 星空街市每日交游：循环内截屏失败报 ok=false；静态按钮原位不变绝不误计数；点击失败不计数。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int idx) {
+            if (idx == 0) return petit::Result<petit::Image>::success(make_solid_frame());
+            return petit::Result<petit::Image>::failure("bazaar cap lost");
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x == 20 && roi.y == 15) return {{"街市导览", {60, 25, 110, 30}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        const auto res = petit::run_claim_bazaar_daily(ctx, petit::ClaimBazaarDailyConfig{6});
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.message.find("截屏失败") != std::string::npos);
+        EXPECT_TRUE(res.message.find("bazaar cap lost") != std::string::npos);
+    }
+    {
+        // 点击「领取」返回失败或按钮原位不动 -> claimed_count 必须为 0。
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int) { return petit::Result<petit::Image>::success(make_solid_frame()); });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x == 20 && roi.y == 15) return {{"街市导览", {60, 25, 110, 30}, 0.99}};
+            if (roi.x == 160 && roi.y == 320) return {{"领取", {500, 440, 80, 32}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        const auto res = petit::run_claim_bazaar_daily(ctx, petit::ClaimBazaarDailyConfig{6});
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.claimed_count, 0);
+        EXPECT_TRUE(res.claim_unverified);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
