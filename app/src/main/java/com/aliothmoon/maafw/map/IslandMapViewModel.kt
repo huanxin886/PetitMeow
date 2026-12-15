@@ -831,11 +831,17 @@ class IslandMapViewModel(
         )
     }
 
-    fun exportCurrentIslandZip(output: OutputStream) {
-        val islandId = _uiState.value.selectedIslandId ?: return
+    /** 按发起导出时冻结的 [islandId] 在 IO 协程内统一开流、写入与 `.use` 关流，防止异步切岛或主线程开流泄漏。 */
+    fun exportIslandZip(islandId: String, openOutput: () -> OutputStream) {
         viewModelScope.launch {
             val result = withContext(ioDispatcher) {
-                runCatching { repository.exportIslandZip(islandId, output) }
+                runCatching {
+                    val dir = repository.islandDirOrNull(islandId)
+                    if (dir == null || !dir.isDirectory) return@runCatching 0
+                    openOutput().use { output ->
+                        repository.exportIslandZip(islandId, output)
+                    }
+                }
             }
             result.onSuccess { count ->
                 if (count > 0) {
@@ -850,10 +856,42 @@ class IslandMapViewModel(
         }
     }
 
-    fun importIslandZip(input: InputStream) {
+    fun exportCurrentIslandZip(output: OutputStream) {
+        val islandId = _uiState.value.selectedIslandId
+        if (islandId == null) {
+            runCatching { output.close() }
+            return
+        }
         viewModelScope.launch {
             val result = withContext(ioDispatcher) {
-                runCatching { repository.importIslandZip(input) }
+                runCatching {
+                    output.use { out ->
+                        repository.exportIslandZip(islandId, out)
+                    }
+                }
+            }
+            result.onSuccess { count ->
+                if (count > 0) {
+                    postMessage(R.string.map_msg_export_ok, listOf(count))
+                } else {
+                    postMessage(R.string.map_msg_export_empty, isError = true)
+                }
+            }.onFailure { err ->
+                Timber.w(err, "Failed to export island zip: %s", islandId)
+                postMessage(R.string.map_msg_export_failed, isError = true)
+            }
+        }
+    }
+
+    /** 在 IO 协程内统一打开、读取并 `.use` 关闭 SAF 输入流，避免主线程阻塞或提前异常泄漏流句柄。 */
+    fun importIslandZip(openInput: () -> InputStream) {
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                runCatching {
+                    openInput().use { input ->
+                        repository.importIslandZip(input)
+                    }
+                }
             }
             result.onSuccess { imported ->
                 postMessage(R.string.map_msg_import_ok, listOf(imported.islandId, imported.importedFiles.size))
@@ -863,6 +901,10 @@ class IslandMapViewModel(
                 postMessage(R.string.map_msg_import_failed, isError = true)
             }
         }
+    }
+
+    fun importIslandZip(input: InputStream) {
+        importIslandZip { input }
     }
 
     private fun canMutateCurrentIsland(state: IslandMapUiState): Boolean =

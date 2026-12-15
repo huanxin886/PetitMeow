@@ -493,16 +493,16 @@ class IslandMapRepository(
         throw lastConflict ?: IOException("Failed to persist overrides for island $islandId")
     }
 
-    /** 离线导出单个岛屿缓存为 `.zip`（仅打包 [ALLOWED_ISLAND_FILES] 白名单文件）。 */
+    /** 离线导出单个岛屿缓存为 `.zip`（仅打包 [ALLOWED_ISLAND_FILES] 白名单文件，所有早退/异常路径统一 `.use` 关流）。 */
     @Throws(IOException::class)
-    fun exportIslandZip(islandId: String, output: OutputStream): Int {
+    fun exportIslandZip(islandId: String, output: OutputStream): Int = output.use { out ->
         require(isSafeIslandId(islandId)) { "Unsafe island_id rejected: $islandId" }
         val dir = islandDirOrNull(islandId)
             ?: throw IOException("PI root directory is not initialized")
-        if (!dir.isDirectory) return 0
+        if (!dir.isDirectory) return@use 0
         val buffer = ByteArray(IO_BUFFER_SIZE)
         var count = 0
-        ZipOutputStream(output).use { zip ->
+        ZipOutputStream(out).use { zip ->
             for (name in ALLOWED_ISLAND_FILES.sorted()) {
                 val file = File(dir, name)
                 if (!file.isFile) continue
@@ -524,7 +524,7 @@ class IslandMapRepository(
                 count++
             }
         }
-        return count
+        count
     }
 
     /**
@@ -547,7 +547,7 @@ class IslandMapRepository(
         input: InputStream,
         targetIslandIdOverride: String? = null,
         writeFile: (File, ByteArray) -> Unit = ::atomicWriteBytes,
-    ): ImportedIslandResult {
+    ): ImportedIslandResult = input.use { stream ->
         if (targetIslandIdOverride != null && !isSafeIslandId(targetIslandIdOverride)) {
             throw IllegalArgumentException("Unsafe target island_id rejected: $targetIslandIdOverride")
         }
@@ -564,7 +564,7 @@ class IslandMapRepository(
         var totalBytes = 0L
 
         try {
-            ZipInputStream(input).use { zip ->
+            ZipInputStream(stream).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     entryCount++
@@ -701,7 +701,7 @@ class IslandMapRepository(
                     }
                 }
             }
-            return ImportedIslandResult(islandId = resolvedId, importedFiles = imported)
+            return@use ImportedIslandResult(islandId = resolvedId, importedFiles = imported)
         } finally {
             staging.deleteRecursively()
         }

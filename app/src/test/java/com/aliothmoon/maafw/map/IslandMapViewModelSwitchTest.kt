@@ -17,7 +17,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterOutputStream
+import java.util.zip.ZipInputStream
 
 /**
  * Regression tests for U01:
@@ -216,6 +219,57 @@ class IslandMapViewModelSwitchTest {
             assertEquals(2, afterConflictUndo.includeZones.size)
             assertEquals(3L, vm.uiState.value.lastSavedRevision)
             assertEquals(2, vm.uiState.value.overrides.includeZones.size)
+            assertTrue(vm.uiState.value.statusMessage?.isError == true)
+        }
+
+    @Test
+    fun `U06 exportIslandZip honors frozen islandId across island switch and always closes stream in IO`() =
+        runTest(mainDispatcher) {
+            val piRoot = temp.newFolder("pi-u06-export")
+            seedIsland(piRoot, "island_a", "Island A", "tree_a1")
+            seedIsland(piRoot, "island_b", "Island B", "tree_b1")
+            val repo = IslandMapRepository(piRoot)
+            val vm = IslandMapViewModel(repo, ioDispatcher = mainDispatcher)
+            advanceUntilIdle()
+            assertEquals("island_a", vm.uiState.value.selectedIslandId)
+
+            // 模拟打开 SAF 选择器前快照了 island_a，期间编辑器切到了 island_b
+            val frozenExportId = vm.uiState.value.selectedIslandId!!
+            vm.selectIsland("island_b")
+            advanceUntilIdle()
+            assertEquals("island_b", vm.uiState.value.selectedIslandId)
+
+            val rawBuf = ByteArrayOutputStream()
+            var streamClosed = false
+            val trackingOut = object : FilterOutputStream(rawBuf) {
+                override fun close() {
+                    streamClosed = true
+                    super.close()
+                }
+            }
+            vm.exportIslandZip(frozenExportId) { trackingOut }
+            advanceUntilIdle()
+
+            assertTrue("Export output stream must be closed via .use", streamClosed)
+            val entryNames = mutableListOf<String>()
+            ZipInputStream(rawBuf.toByteArray().inputStream()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entryNames += entry.name
+                    zis.closeEntry()
+                }
+            }
+            assertTrue("Expected island_a entries, got $entryNames", entryNames.any { it.startsWith("island_a/") })
+            assertTrue("Must not drift to island_b: $entryNames", entryNames.none { it.startsWith("island_b/") })
+
+            // 缺失岛屿时提前拒绝，不触发 SAF 开流
+            var openedForMissing = false
+            vm.exportIslandZip("island_missing") {
+                openedForMissing = true
+                ByteArrayOutputStream()
+            }
+            advanceUntilIdle()
+            assertFalse("Missing island should not open SAF stream", openedForMissing)
             assertTrue(vm.uiState.value.statusMessage?.isError == true)
         }
 }

@@ -938,13 +938,15 @@ fun AppRoot(
                     FishingStatsScreen(onBack = { navController.popBackStack() })
                 }
                 subPage(Routes.ISLAND_MAP_EDITOR) {
+                    // 快照发起 SAF 导出时的目标 islandId，防选择器期间异步换岛或重建后写错岛
+                    var pendingExportIslandId by rememberSaveable { mutableStateOf<String?>(null) }
                     val exportMapLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.CreateDocument("application/zip"),
                     ) { uri ->
+                        val targetIslandId = pendingExportIslandId
+                        pendingExportIslandId = null
                         if (uri == null) return@rememberLauncherForActivityResult
-                        if (islandMapViewModel.uiState.value.selectedIslandId == null) return@rememberLauncherForActivityResult
-                        val output = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
-                        if (output == null) {
+                        if (targetIslandId.isNullOrBlank()) {
                             Toast.makeText(
                                 context,
                                 context.getString(R.string.map_msg_export_failed),
@@ -952,22 +954,21 @@ fun AppRoot(
                             ).show()
                             return@rememberLauncherForActivityResult
                         }
-                        islandMapViewModel.exportCurrentIslandZip(output)
+                        val resolver = context.contentResolver
+                        islandMapViewModel.exportIslandZip(targetIslandId) {
+                            resolver.openOutputStream(uri, "wt")
+                                ?: throw java.io.IOException("ContentResolver returned null OutputStream")
+                        }
                     }
                     val importMapLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.OpenDocument(),
                     ) { uri ->
                         if (uri == null) return@rememberLauncherForActivityResult
-                        val input = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
-                        if (input == null) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.map_msg_import_failed),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            return@rememberLauncherForActivityResult
+                        val resolver = context.contentResolver
+                        islandMapViewModel.importIslandZip {
+                            resolver.openInputStream(uri)
+                                ?: throw java.io.IOException("ContentResolver returned null InputStream")
                         }
-                        islandMapViewModel.importIslandZip(input)
                     }
                     IslandMapEditorScreen(
                         viewModel = islandMapViewModel,
@@ -978,9 +979,11 @@ fun AppRoot(
                         onRunInitMap = { runMapTask(TASK_ISLAND_MAP_INIT) },
                         onRunUpdateMap = { runMapTask(TASK_ISLAND_MAP_UPDATE) },
                         onRequestExportZip = { islandId ->
+                            pendingExportIslandId = islandId
                             try {
                                 exportMapLauncher.launch("petitmeow_island_${islandId}.zip")
                             } catch (_: ActivityNotFoundException) {
+                                pendingExportIslandId = null
                                 Toast.makeText(
                                     context,
                                     context.getString(R.string.config_picker_unavailable),

@@ -84,6 +84,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
@@ -134,10 +137,25 @@ fun IslandMapEditorScreen(
 
     val isAccessibility = backendMode.trim().lowercase(Locale.ROOT) == "accessibility"
     val canFloat = FloatingMinimapController.canEnableFloatingMinimap(backendMode, activeVirtualDisplayId)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(viewModel) {
-        viewModel.startLivePolling()
-        onDispose { viewModel.stopLivePolling() }
+    // 随页面 ON_START / ON_STOP 启停轮询，打开 SAF 选择器等退到后台时自动暂停，防异步换岛漂移
+    DisposableEffect(lifecycleOwner, viewModel) {
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            viewModel.startLivePolling()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.startLivePolling()
+                Lifecycle.Event.ON_STOP -> viewModel.stopLivePolling()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopLivePolling()
+        }
     }
 
     LaunchedEffect(state.selectedIslandId, state.publishedGeneration) {
