@@ -13,6 +13,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/task_recovery.hpp"
+#include "petit/touch_guard.hpp"
 
 namespace petit {
 namespace {
@@ -77,11 +78,17 @@ SplashFrameStats sample_splash_stats(const ImageView& fv) {
 }
 
 std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView& fv) {
+    if (ctx.should_stop()) {
+        return std::nullopt;
+    }
     // 手机菜单展开态不是干净的主世界 HUD，先排除防探针误放行。
-    if (detail::is_phone_menu_open(ctx, fv)) {
+    if (detail::is_phone_menu_open(ctx, fv) || ctx.should_stop()) {
         return std::nullopt;
     }
     const auto tr = detail::ocr_roi(ctx, fv, ctx.mapper->roi("top_right_hud"));
+    if (ctx.should_stop()) {
+        return std::nullopt;
+    }
     if (const auto h = detail::find_ocr_any(tr, {"活动中心", "星海唤舟", "星湾", "络米足迹", "背包", "街市导览"});
         h.has_value()) {
         return "右上角主界面(" + h->text + ")";
@@ -152,7 +159,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
                                      StartGameResult& res,
                                      double& last_action_at,
                                      StartBroadcastGuard& bcast_guard) {
-    if (!ctx.mapper || !ctx.touch || !ctx.clock || fv.empty()) {
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || fv.empty() || ctx.should_stop()) {
         return false;
     }
 
@@ -163,31 +170,43 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
 
     // 0. 引导/赛季遮罩角落「跳过」按钮（如沐雪季引导遮罩右下角 (1155,650)）：即使右上角 HUD 透出也必须先点跳过。
     if (const auto skip_pt = find_corner_skip_button(ctx, fv); skip_pt.has_value()) {
+        if (ctx.should_stop()) return false;
         res.last_stage = StartGameStage::PostEntryPopup;
-        (void)ctx.touch->click(skip_pt->x, skip_pt->y);
+        if (!ctx.touch->click(skip_pt->x, skip_pt->y)) {
+            return false;
+        }
         ++res.popups_dismissed;
         detail::emit_info(ctx, "检测到引导/赛季遮罩「跳过」按钮，已点击跳过 (" +
                                    std::to_string(skip_pt->x) + "," + std::to_string(skip_pt->y) +
                                    "，累计 " + std::to_string(res.popups_dismissed) + " 个)");
-        ctx.clock->sleep_s(0.60);
+        if (!ctx.should_stop()) {
+            ctx.clock->sleep_s(0.60);
+        }
         last_action_at = ctx.clock->now_s();
         return true;
     }
+    if (ctx.should_stop()) return false;
 
     // 1. 优先用底部播报 OCR 关键词确认（「每日星光播报 / 星光播报 / 每日播报 / 嗒啦」，已排除付费禁词）。
     if (has_broadcast_ocr_keyword(ctx, fv)) {
+        if (ctx.should_stop()) return false;
         bcast_guard.pure_visual_clicks = 0;
         bcast_guard.last_visual_gray = {};
         bcast_guard.tripped = false;
         res.last_stage = StartGameStage::PostEntryPopup;
-        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        if (!ctx.touch->click(advance_pt.x, advance_pt.y)) {
+            return false;
+        }
         ++res.popups_dismissed;
         detail::emit_info(ctx, "检测到「每日星光播报」播报文本，已点击跳过（累计 " +
                                    std::to_string(res.popups_dismissed) + " 个）");
-        ctx.clock->sleep_s(0.55);
+        if (!ctx.should_stop()) {
+            ctx.clock->sleep_s(0.55);
+        }
         last_action_at = ctx.clock->now_s();
         return true;
     }
+    if (ctx.should_stop()) return false;
 
     // 2. 纯视觉底部暗色半透明「每日星光播报」框：
     //    - 若主世界空闲 HUD (is_idle_hud) 已可见但无上方 OCR 播报关键词佐证，不凭纯视觉阻断进服；
@@ -203,20 +222,26 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
                                        std::to_string(bcast_guard.pure_visual_clicks) +
                                        " 次），停止阻断进服判定");
         } else {
+            if (ctx.should_stop()) return false;
             bcast_guard.last_visual_gray = std::move(cur_gray);
             ++bcast_guard.pure_visual_clicks;
             res.last_stage = StartGameStage::PostEntryPopup;
-            (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+            if (!ctx.touch->click(advance_pt.x, advance_pt.y)) {
+                return false;
+            }
             ++res.popups_dismissed;
             detail::emit_info(ctx, "检测到主世界底部「每日星光播报」暗色框，已点击跳过（累计 " +
                                        std::to_string(res.popups_dismissed) + " 个）");
-            ctx.clock->sleep_s(0.55);
+            if (!ctx.should_stop()) {
+                ctx.clock->sleep_s(0.55);
+            }
             last_action_at = ctx.clock->now_s();
             return true;
         }
     }
 
     // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗（含每日播报「鹊可」奶油气泡，预算 15s 一次点完多段台词）。
+    if (ctx.should_stop()) return false;
     const bool has_dialogue =
         DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
         (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
@@ -232,6 +257,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     }
 
     // 4. 安全奖励/月卡遮挡弹窗（自动拦截付费禁词）。
+    if (ctx.should_stop()) return false;
     std::string overlay_kind;
     if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &overlay_kind)) {
         res.last_stage = StartGameStage::PostEntryPopup;
@@ -241,7 +267,9 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
                                       std::to_string(res.popups_dismissed) + " 个）")
                                    : ("关闭进游奖励/播报弹窗（累计 " +
                                       std::to_string(res.popups_dismissed) + " 个）"));
-        ctx.clock->sleep_s(0.35);
+        if (!ctx.should_stop()) {
+            ctx.clock->sleep_s(0.35);
+        }
         last_action_at = ctx.clock->now_s();
         return true;
     }
@@ -249,19 +277,74 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     return false;
 }
 
+std::optional<OcrHit> find_title_start_button(const std::vector<OcrHit>& hits) {
+    return detail::find_ocr_button_label(
+        hits, {"开始游戏", "開始遊戲", "点击开始", "點擊開始", "点击开始游戏", "點擊開始遊戲", "Start Game"});
+}
+
+std::optional<OcrHit> find_title_enter_button(const std::vector<OcrHit>& hits) {
+    return detail::find_ocr_button_label(
+        hits, {"进入游戏", "進入遊戲", "点击进入", "點擊進入", "点击屏幕进入", "点击任意位置进入", "Tap to Enter"});
+}
+
+// 区分标题页角落常驻小徽标「适龄提示」（实测 720p 下约 33x10px）与整页健康游戏忠告/适龄详情弹窗：
+// 角落小徽标且无正文说明词、或同帧已出现精确标题按钮时，不应作为加载页提前拦截标题点击。
+bool is_age_rating_splash_blocking(const ImageView& fv, const std::vector<OcrHit>& hits) {
+    bool has_age_rating = false;
+    bool has_large_non_badge = false;
+    const int short_side = std::max(1, std::min(fv.width(), fv.height()));
+    const int max_badge_w = std::max(96, static_cast<int>(std::lround(static_cast<double>(short_side) * 0.16)));
+    const int max_badge_h = std::max(24, static_cast<int>(std::lround(static_cast<double>(short_side) * 0.036)));
+
+    for (const auto& h : hits) {
+        if (h.text.find("适龄提示") == std::string::npos && h.text.find("適齡提示") == std::string::npos) {
+            continue;
+        }
+        has_age_rating = true;
+        const bool small_badge = !h.box.empty() && h.box.w <= max_badge_w && h.box.h <= max_badge_h;
+        if (!small_badge) {
+            has_large_non_badge = true;
+        }
+    }
+    if (!has_age_rating) {
+        return false;
+    }
+    static constexpr std::initializer_list<std::string_view> kAgeDetailKeywords = {
+        "年满", "周岁", "本游戏", "家长监护", "适合", "忠告", "抵制",
+    };
+    if (detail::find_ocr_any(hits, kAgeDetailKeywords).has_value()) {
+        return true;
+    }
+    if (find_title_start_button(hits).has_value() || find_title_enter_button(hits).has_value()) {
+        return false;
+    }
+    return has_large_non_badge;
+}
+
 bool is_start_loading_screen(TaskContext& ctx,
                              const ImageView& fv,
                              const std::vector<OcrHit>& dlg_hits) {
     static constexpr std::initializer_list<std::string_view> kLoadingKeywords = {
-        "健康游戏忠告", "抵制不良游戏", "健康遊戲忠告", "适龄提示",
+        "健康游戏忠告", "抵制不良游戏", "健康遊戲忠告",
         "正在进入", "正在進入", "加载中", "加載中", "正在加载",
-        "数据加载", "资源校验", "编译着色器", "着色器编译",
+        "数据加载", "资源校验", "校验版本信息", "校验版本", "版本校验",
+        "文件下载中", "资源下载中", "正在下载", "下载中",
+        "编译着色器", "着色器编译",
     };
-    if (detail::find_ocr_any(dlg_hits, kLoadingKeywords).has_value()) {
+    if (detail::find_ocr_any(dlg_hits, kLoadingKeywords).has_value() ||
+        is_age_rating_splash_blocking(fv, dlg_hits)) {
         return true;
     }
+    if (ctx.should_stop()) {
+        return false;
+    }
     const Rect loading_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
-    return detail::find_ocr_roi(ctx, fv, loading_roi, kLoadingKeywords).has_value();
+    const auto loading_hits = detail::ocr_roi(ctx, fv, loading_roi);
+    if (ctx.should_stop()) {
+        return false;
+    }
+    return detail::find_ocr_any(loading_hits, kLoadingKeywords).has_value() ||
+           is_age_rating_splash_blocking(fv, loading_hits);
 }
 
 bool is_guide_modal_button_text(std::string_view raw) {
@@ -437,9 +520,15 @@ WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, cons
 
     const Rect dlg_roi = ctx.mapper->roi("center_dialog");
     const auto dlg_hits = detail::ocr_roi(ctx, fv, dlg_roi);
+    if (ctx.should_stop()) {
+        return out;
+    }
     if (is_start_loading_screen(ctx, fv, dlg_hits)) {
         out.verdict = WorldProbeVerdict::LoadingScreen;
         out.detail = "loading_keywords";
+        return out;
+    }
+    if (ctx.should_stop()) {
         return out;
     }
 
@@ -582,6 +671,17 @@ StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) 
         consecutive_cap_err = 0;
         const ImageView fv = cap.value.view();
         const auto probe = detail::classify_world_ready_probe_frame(ctx, fv);
+        if (ctx.should_stop()) {
+            res.success = false;
+            res.world_ready = false;
+            res.hud_confirmed = false;
+            res.last_stage = StartGameStage::Stopped;
+            res.last_observed_stage = StartGameStage::Stopped;
+            res.elapsed_s = ctx.clock->now_s() - started;
+            res.error_code = "TASK_CANCELLED";
+            res.message = "主世界就绪检查被停止";
+            return res;
+        }
         if (probe.verdict == detail::WorldProbeVerdict::ReadyOcrHud ||
             probe.verdict == detail::WorldProbeVerdict::ReadyIconHud) {
             ++hud_streak;
@@ -642,6 +742,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         return res;
     }
 
+    // 装配局部触控发前准入守卫：外部停控到达后，包括子恢复链路在内严禁发出任何新触控。
+    const TouchCommandScope touch_gate(*ctx.touch, [&] { return !ctx.should_stop(); });
+
     const double started = ctx.clock->now_s();
     const double deadline = started + std::max(1.0, cfg.timeout_s);
     const int needed_hud = std::max(1, cfg.hud_confirm_frames);
@@ -681,18 +784,26 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         }
     };
 
+    const auto abort_if_stopped = [&]() -> bool {
+        if (!ctx.should_stop()) return false;
+        apply_stop_attribution(res, "启动等待被用户停止");
+        ctx.post_stop();
+        res.stop_requested = true;
+        return true;
+    };
+
     ctx.emit_log("正在等待《星布谷地》启动、点击开始游戏并加载进入主世界（超时 " +
                  std::to_string(static_cast<int>(cfg.timeout_s)) + "s）……");
 
     while (ctx.clock->now_s() < deadline) {
-        if (ctx.should_stop()) {
-            apply_stop_attribution(res, "启动等待被用户停止");
-            ctx.post_stop();
-            res.stop_requested = true;
+        if (abort_if_stopped()) {
             return res;
         }
 
         auto cap = ctx.frames->capture();
+        if (abort_if_stopped()) {
+            return res;
+        }
         if (!cap.ok() || cap.value.empty()) {
             ++consecutive_cap_err;
             hud_streak = 0;
@@ -720,9 +831,15 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         const bool is_blank_splash = (stats.white_ratio >= 0.72 || stats.black_ratio >= 0.72);
         const Rect dlg_roi = ctx.mapper->roi("center_dialog");
         const auto dlg_hits = detail::ocr_roi(ctx, fv, dlg_roi);
+        if (abort_if_stopped()) {
+            return res;
+        }
 
         // 0. 开屏健康忠告 / 加载过场明确拦截：绝不在加载过程中误判已进服。
         const bool is_loading_text = is_start_loading_screen(ctx, fv, dlg_hits);
+        if (abort_if_stopped()) {
+            return res;
+        }
         if (is_loading_text) {
             hud_streak = 0;
             if (!loading_hint_logged) {
@@ -735,8 +852,16 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
 
         // 1. 优先用 OCR 确认真实主世界 HUD（连续 2 帧才算进服成功；
         //    返回 ReadyHud 前必先拦截底部「每日星光播报」暗色框、对话气泡、选项胶囊与安全奖励弹窗）。
-        if (const auto hud_reason = detect_ocr_main_hud(ctx, fv); hud_reason.has_value()) {
-            if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
+        const auto hud_reason = detect_ocr_main_hud(ctx, fv);
+        if (abort_if_stopped()) {
+            return res;
+        }
+        if (hud_reason.has_value()) {
+            const bool dismissed = try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard);
+            if (abort_if_stopped()) {
+                return res;
+            }
+            if (dismissed) {
                 hud_streak = 0;
                 continue;
             }
@@ -764,9 +889,15 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         //     - 手动登录弹窗（验证码/密码登录/扫码登录，含自带隐私勾选小字的登录页）：零点击等待人工登录；
         //     - 隐私政策/用户协议弹窗：严禁代用户勾选或自动点「同意」（亦彻底消除子串误命中「不同意」与空框盲点）。
         const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
-        const bool is_login_modal =
-            detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value() &&
-            !detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+        bool is_login_modal = false;
+        if (detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value()) {
+            const bool has_welcome_toast =
+                detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+            if (abort_if_stopped()) {
+                return res;
+            }
+            is_login_modal = !has_welcome_toast;
+        }
         if (is_login_modal) {
             hud_streak = 0;
             res.last_stage = StartGameStage::ManualLoginGuard;
@@ -791,37 +922,51 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 2. 标题界面第 1/2 步：先查精准 title_btn，未命中且尚未点进入时再扩搜下半屏，兼容移动端按钮上下偏移。
+        // 2. 标题界面第 1/2 步：先查精准 title_btn，未命中时再扩搜下半屏，兼容移动端按钮上下偏移；
+        //    一律采用严格短按钮标签精确匹配，杜绝配置说明或日志长句被子串命中造成前台自点。
         const Rect title_roi = ctx.mapper->roi("title_btn");
         auto title_hits = detail::ocr_roi(ctx, fv, title_roi);
-        const std::initializer_list<std::string_view> kStartKeywords = {
-            "开始游戏", "開始遊戲", "点击开始", "Start Game",
-        };
-        const std::initializer_list<std::string_view> kEnterKeywords = {
-            "进入游戏", "進入遊戲", "点击进入", "點擊進入", "点击屏幕进入", "点击任意位置进入", "Tap to Enter",
-        };
-        auto sh = detail::find_ocr_any(title_hits, kStartKeywords);
-        auto eh = detail::find_ocr_any(title_hits, kEnterKeywords);
+        if (abort_if_stopped()) {
+            return res;
+        }
+        auto sh = find_title_start_button(title_hits);
+        auto eh = find_title_enter_button(title_hits);
         if (!sh.has_value() && !eh.has_value() && !is_blank_splash) {
             const Rect wide_title_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -490.0, -340.0, 980.0, 320.0});
             const auto wide_hits = detail::ocr_roi(ctx, fv, wide_title_roi);
-            sh = detail::find_ocr_any(wide_hits, kStartKeywords);
-            eh = detail::find_ocr_any(wide_hits, kEnterKeywords);
+            if (abort_if_stopped()) {
+                return res;
+            }
+            sh = find_title_start_button(wide_hits);
+            eh = find_title_enter_button(wide_hits);
         }
 
         if (sh.has_value()) {
             hud_streak = 0;
             res.last_stage = StartGameStage::TitleStart;
             if (now - last_action_at >= 2.2) {
+                if (abort_if_stopped()) {
+                    return res;
+                }
                 if (!clicked_start) {
                     ctx.emit_log("检测到标题界面「" + sh->text + "」，正在点击……");
-                    first_start_click_at = now;
                 }
-                clicked_start = true;
-                detail::click_hit_or(ctx, sh, ctx.mapper->point("title_start_button"));
-                ++res.start_clicks;
-                ctx.clock->sleep_s(1.6);
-                last_action_at = ctx.clock->now_s();
+                if (detail::click_hit_or(ctx, sh, ctx.mapper->point("title_start_button"))) {
+                    if (!clicked_start) {
+                        first_start_click_at = now;
+                    }
+                    clicked_start = true;
+                    ++res.start_clicks;
+                    if (abort_if_stopped()) {
+                        return res;
+                    }
+                    ctx.clock->sleep_s(1.6);
+                    last_action_at = ctx.clock->now_s();
+                } else if (abort_if_stopped()) {
+                    return res;
+                } else {
+                    ctx.clock->sleep_s(0.5);
+                }
             } else {
                 ctx.clock->sleep_s(0.5);
             }
@@ -832,14 +977,25 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             hud_streak = 0;
             res.last_stage = StartGameStage::TitleEnter;
             if (now - last_action_at >= 2.2) {
+                if (abort_if_stopped()) {
+                    return res;
+                }
                 if (!clicked_enter) {
                     ctx.emit_log("检测到「" + eh->text + "」，正在点击进入主世界……");
                 }
-                clicked_enter = true;
-                detail::click_hit_or(ctx, eh, ctx.mapper->point("title_start_button"));
-                ++res.enter_clicks;
-                ctx.clock->sleep_s(2.0);
-                last_action_at = ctx.clock->now_s();
+                if (detail::click_hit_or(ctx, eh, ctx.mapper->point("title_start_button"))) {
+                    clicked_enter = true;
+                    ++res.enter_clicks;
+                    if (abort_if_stopped()) {
+                        return res;
+                    }
+                    ctx.clock->sleep_s(2.0);
+                    last_action_at = ctx.clock->now_s();
+                } else if (abort_if_stopped()) {
+                    return res;
+                } else {
+                    ctx.clock->sleep_s(0.5);
+                }
             } else {
                 ctx.clock->sleep_s(0.5);
             }
@@ -852,7 +1008,14 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                                     (clicked_enter || (now - started) >= 8.0);
         if (allow_icon_hud && !detail::is_phone_menu_open(ctx, fv) &&
             ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
-            if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
+            if (abort_if_stopped()) {
+                return res;
+            }
+            const bool dismissed = try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard);
+            if (abort_if_stopped()) {
+                return res;
+            }
+            if (dismissed) {
                 hud_streak = 0;
                 continue;
             }
@@ -872,6 +1035,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             ctx.clock->sleep_s(std::min(0.80, poll_s));
             continue;
         }
+        if (abort_if_stopped()) {
+            return res;
+        }
         hud_streak = 0;
 
         if (is_blank_splash && !splash_hint_logged) {
@@ -879,26 +1045,37 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             ctx.emit_log("检测到纯白/纯黑开屏画面，等待游戏加载出标题按钮……");
         }
 
-        // 4. 更新完成重启弹窗（须先于普通更新检测，避免误判）。
+        // 4. 更新完成重启弹窗（须先于普通更新检测，避免误判；按钮强制严格短标签匹配，杜绝配置说明自点）。
         if (detail::find_ocr_any(dlg_hits, {"重新启动", "重启游戏", "需要重启", "请重启"}).has_value()) {
             res.last_stage = StartGameStage::RestartDialog;
-            const auto btn = detail::find_ocr_any(dlg_hits, {"确认", "确定", "重启"});
+            const auto btn = detail::find_ocr_button_label(dlg_hits, {"确认", "确定", "重启"});
             if (btn.has_value() && now - last_action_at >= 2.0) {
-                ctx.emit_log("检测到资源更新完成重启提示，已点击确认。");
-                detail::click_hit_or(ctx, btn, dlg_roi.center());
-                ++res.restart_confirms;
-                clicked_start = false;
-                clicked_enter = false;
-                last_action_at = ctx.clock->now_s();
-                if (cfg.auto_relaunch && ctx.app_launcher != nullptr && !cfg.package.empty()) {
-                    ctx.clock->sleep_s(3.0);
-                    if (!ctx.should_stop() && ctx.app_launcher->start_app(cfg.package)) {
-                        ++res.relaunches;
-                        ctx.emit_log("已重新拉起游戏包体: " + cfg.package + "，继续等待进服……");
-                    }
+                if (abort_if_stopped()) {
+                    return res;
+                }
+                if (detail::click_hit_or(ctx, btn, dlg_roi.center())) {
+                    ctx.emit_log("检测到资源更新完成重启提示，已点击确认。");
+                    ++res.restart_confirms;
+                    clicked_start = false;
+                    clicked_enter = false;
                     last_action_at = ctx.clock->now_s();
+                    if (cfg.auto_relaunch && ctx.app_launcher != nullptr && !cfg.package.empty()) {
+                        ctx.clock->sleep_s(3.0);
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        if (ctx.app_launcher->start_app(cfg.package)) {
+                            ++res.relaunches;
+                            ctx.emit_log("已重新拉起游戏包体: " + cfg.package + "，继续等待进服……");
+                        }
+                        last_action_at = ctx.clock->now_s();
+                    } else {
+                        ctx.clock->sleep_s(1.0);
+                    }
+                } else if (abort_if_stopped()) {
+                    return res;
                 } else {
-                    ctx.clock->sleep_s(1.0);
+                    ctx.clock->sleep_s(poll_s);
                 }
             } else {
                 ctx.clock->sleep_s(poll_s);
@@ -906,16 +1083,27 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 5. 热更新下载确认弹窗。
+        // 5. 热更新下载确认弹窗（按钮强制严格短标签匹配）。
         if (detail::find_ocr_any(dlg_hits, {"发现新版本", "资源更新", "需要更新", "下载更新", "更新资源"}).has_value()) {
             res.last_stage = StartGameStage::HotUpdate;
-            const auto btn = detail::find_ocr_any(dlg_hits, {"确认", "确定", "立即更新", "开始下载"});
+            const auto btn = detail::find_ocr_button_label(dlg_hits, {"确认", "确定", "立即更新", "开始下载"});
             if (btn.has_value() && now - last_action_at >= 3.0) {
-                ctx.emit_log("检测到游戏内资源更新提示，已点击确认下载。");
-                detail::click_hit_or(ctx, btn, dlg_roi.center());
-                ++res.update_confirms;
-                ctx.clock->sleep_s(1.5);
-                last_action_at = ctx.clock->now_s();
+                if (abort_if_stopped()) {
+                    return res;
+                }
+                if (detail::click_hit_or(ctx, btn, dlg_roi.center())) {
+                    ctx.emit_log("检测到游戏内资源更新提示，已点击确认下载。");
+                    ++res.update_confirms;
+                    if (abort_if_stopped()) {
+                        return res;
+                    }
+                    ctx.clock->sleep_s(1.5);
+                    last_action_at = ctx.clock->now_s();
+                } else if (abort_if_stopped()) {
+                    return res;
+                } else {
+                    ctx.clock->sleep_s(1.5);
+                }
             } else {
                 ctx.clock->sleep_s(1.5);
             }
@@ -925,7 +1113,11 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         // 7. 进服后弹窗/游戏内公告/种星月卡每日福利/每日星光播报清理：
         //    即使启动任务时游戏已停留在「每日主播/鹊可」播报页（未经历点击开始/进入），也立即清理对话与播报遮挡。
         if (!is_blank_splash && now - last_action_at >= 0.35) {
-            if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
+            const bool dismissed = try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard);
+            if (abort_if_stopped()) {
+                return res;
+            }
+            if (dismissed) {
                 hud_streak = 0;
                 continue;
             }
@@ -933,6 +1125,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         const bool check_popups = clicked_enter || (clicked_start && (now - first_start_click_at) >= 5.0);
         if (check_popups && now - last_action_at >= 1.2) {
             const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
+            if (abort_if_stopped()) {
+                return res;
+            }
             std::vector<std::string> combined_texts;
             combined_texts.reserve(prompt_hits.size() + dlg_hits.size());
             for (const auto& h : prompt_hits) {
@@ -960,18 +1155,27 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                     cont = detail::find_ocr_any(prompt_hits, {"跳过", "知道了", "不再提示"});
                 }
                 if (cont.has_value() || has_strict_monthly_title) {
-                    res.last_stage = StartGameStage::PostEntryPopup;
-                    detail::click_hit_or(ctx, cont, ctx.mapper->point("reward_dismiss"));
-                    ++res.popups_dismissed;
-                    if (is_monthly_card) {
-                        detail::emit_info(ctx, "检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
-                                                   std::to_string(res.popups_dismissed) + " 个）");
-                    } else {
-                        detail::emit_info(ctx, "关闭进游弹窗（" + cont->text + "，累计 " +
-                                                   std::to_string(res.popups_dismissed) + " 个）");
+                    if (abort_if_stopped()) {
+                        return res;
                     }
-                    ctx.clock->sleep_s(0.8);
-                    last_action_at = ctx.clock->now_s();
+                    res.last_stage = StartGameStage::PostEntryPopup;
+                    if (detail::click_hit_or(ctx, cont, ctx.mapper->point("reward_dismiss"))) {
+                        ++res.popups_dismissed;
+                        if (is_monthly_card) {
+                            detail::emit_info(ctx, "检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
+                                                       std::to_string(res.popups_dismissed) + " 个）");
+                        } else {
+                            detail::emit_info(ctx, "关闭进游弹窗（" + cont->text + "，累计 " +
+                                                       std::to_string(res.popups_dismissed) + " 个）");
+                        }
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        ctx.clock->sleep_s(0.8);
+                        last_action_at = ctx.clock->now_s();
+                    } else if (abort_if_stopped()) {
+                        return res;
+                    }
                     continue;
                 }
                 std::string overlay_kind;
@@ -983,20 +1187,35 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                                                   std::to_string(res.popups_dismissed) + " 个）")
                                                : ("关闭进游奖励弹窗（累计 " +
                                                   std::to_string(res.popups_dismissed) + " 个）"));
+                    if (abort_if_stopped()) {
+                        return res;
+                    }
                     ctx.clock->sleep_s(0.35);
                     last_action_at = ctx.clock->now_s();
                     continue;
                 }
+                if (abort_if_stopped()) {
+                    return res;
+                }
             }
             if (!is_blank_splash && ctx.vision) {
                 if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
+                    if (abort_if_stopped()) {
+                        return res;
+                    }
                     res.last_stage = StartGameStage::PostEntryPopup;
-                    (void)ctx.touch->click(cx->x, cx->y);
-                    ++res.popups_dismissed;
-                    detail::emit_info(ctx, "点击关闭 X 清理进游弹窗（累计 " +
-                                               std::to_string(res.popups_dismissed) + " 个）");
-                    ctx.clock->sleep_s(0.8);
-                    last_action_at = ctx.clock->now_s();
+                    if (ctx.touch->click(cx->x, cx->y)) {
+                        ++res.popups_dismissed;
+                        detail::emit_info(ctx, "点击关闭 X 清理进游弹窗（累计 " +
+                                                   std::to_string(res.popups_dismissed) + " 个）");
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        ctx.clock->sleep_s(0.8);
+                        last_action_at = ctx.clock->now_s();
+                    } else if (abort_if_stopped()) {
+                        return res;
+                    }
                     continue;
                 }
             }
