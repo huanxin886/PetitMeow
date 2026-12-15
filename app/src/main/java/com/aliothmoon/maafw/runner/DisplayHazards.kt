@@ -282,7 +282,9 @@ class DisplayHazardNoticeHook(
 
     override suspend fun engage(ctx: RunContext): EngageResult {
         val hazards = probe.read()
-        hazards.virtualDisplaySummary?.let(journal::updateDisplaySummary)
+        if (ctx.runMode == RunMode.BACKGROUND) {
+            hazards.virtualDisplaySummary?.let(journal::updateDisplaySummary)
+        }
         val smartResolution = hazards.smartResolution && ctx.runMode == RunMode.BACKGROUND
         val compatDisplay = hazards.virtualDisplayCompat && ctx.runMode == RunMode.BACKGROUND
         if (!hazards.adbInputRestricted && !smartResolution && hazards.eyeProtectionSource == null && !compatDisplay) {

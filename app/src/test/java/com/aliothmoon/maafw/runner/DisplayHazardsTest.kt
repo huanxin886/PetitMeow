@@ -245,4 +245,36 @@ class DisplayHazardsTest {
         assertEquals("config_builder_60hz", afterTeardown.displaySummary?.creationPath)
         assertEquals("[TOUCH_FEEDBACK_DISABLED]", afterTeardown.displaySummary?.effectiveFlags)
     }
+
+    @Test
+    fun `foreground mode never writes stale virtual display summary in notice or session hooks`() = runTest {
+        val staleSummary = DisplaySnapshotSummary(
+            displayId = 13,
+            flagTier = 4,
+            displayGroupId = 0,
+            creationPath = "config_builder_60hz",
+            effectiveFlags = "[TOUCH_FEEDBACK_DISABLED]",
+        )
+        val journal = RecordingRunJournal()
+        val noticeHook = DisplayHazardNoticeHook(
+            probe = { DisplayHazards(virtualDisplayCompat = true, virtualDisplaySummary = staleSummary) },
+            journal = journal,
+        )
+        noticeHook.engage(context(RunMode.FOREGROUND, journal = journal))
+        assertTrue("Foreground notice hook must not persist stale VD summary", journal.displaySummaries.isEmpty())
+
+        var sessionProbeCalled = false
+        val sessionHook = SessionLogHook(journal) {
+            sessionProbeCalled = true
+            staleSummary
+        }
+        val engaged = sessionHook.engage(context(RunMode.FOREGROUND, journal = journal)) as EngageResult.Engaged
+        engaged.release(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+        assertFalse("Foreground session release must not query VD summary", sessionProbeCalled)
+        assertTrue("Foreground session release must not persist stale VD summary", journal.displaySummaries.isEmpty())
+
+        // 当虚拟屏已释放（displayId=-1、flagTier=-1 且不含残留 effectiveFlags）时解析结果必须为 null
+        val idleInfo = """{"displayId":-1,"width":1280,"height":720,"dpi":240,"flagTier":-1,"mode":1,"displayGeneration":0}"""
+        assertEquals(null, parseDisplaySnapshotSummary(virtualDisplayInfoJson = idleInfo))
+    }
 }

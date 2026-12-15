@@ -6092,6 +6092,12 @@ PETIT_TEST(StartGameStopAttributionDistinguishesGuardFailureFromUserCancel) {
         const auto tmp_dir = std::filesystem::temp_directory_path() / "petit_stop_signal_test";
         std::error_code ec;
         std::filesystem::create_directories(tmp_dir, ec);
+        // 空 executionId 的旧 stop_signal.json 在存在明确 expected_execution_id 时必须被拒绝
+        {
+            std::ofstream ofs(tmp_dir / "stop_signal.json", std::ios::binary | std::ios::trunc);
+            ofs << R"({"schemaVersion":1,"executionId":"","stopOrigin":"USER_CANCEL","errorCode":"TASK_CANCELLED","reason":""})";
+        }
+        EXPECT_FALSE(petit::read_stop_signal(tmp_dir, "exec-white-1").has_value());
         {
             std::ofstream ofs(tmp_dir / "stop_signal.json", std::ios::binary | std::ios::trunc);
             ofs << R"({"schemaVersion":1,"executionId":"exec-white-1","stopOrigin":"BUSINESS_FAILURE","errorCode":"FRAME_WHITE_PERSISTENT","reason":"persistent solid white"})";

@@ -638,8 +638,10 @@ class LogExportService(
                 )
                 val logcatBudgetBytes = minOf(MAX_UNIFIED_LOGCAT_BYTES, (maxZipBytes / 3L).coerceAtLeast(16L * 1024L))
                 var logcatPackedBytes = 0L
+                val usedLogcatEntries = HashSet<String>()
                 for (file in logcatFiles) {
-                    val entryName = LogExportCollector.debugLogcatEntryPath(file)
+                    val baseEntryName = LogExportCollector.debugLogcatEntryPath(file)
+                    val entryName = allocateUniqueZipEntryPath(baseEntryName, usedLogcatEntries)
                     val boundedRawSize = minOf(file.length(), LogExportCollector.DEFAULT_DEBUG_LOGCAT_PER_FILE_MAX_BYTES.toLong())
                     val estimated = (boundedRawSize * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong().coerceAtLeast(1L)
                     if (logcatPackedBytes + estimated > logcatBudgetBytes || counter.count + estimated > maxZipBytes) {
@@ -976,6 +978,21 @@ class LogExportService(
         private val INDEX_JSON = Json {
             prettyPrint = true
             prettyPrintIndent = "  "
+        }
+
+        internal fun allocateUniqueZipEntryPath(basePath: String, used: MutableSet<String>): String {
+            if (used.add(basePath)) return basePath
+            val lastSlash = basePath.lastIndexOf('/')
+            val lastDot = basePath.lastIndexOf('.')
+            val hasExt = lastDot > lastSlash
+            val stem = if (hasExt) basePath.substring(0, lastDot) else basePath
+            val ext = if (hasExt) basePath.substring(lastDot) else ""
+            var suffix = 2
+            while (true) {
+                val candidate = "${stem}_${suffix}$ext"
+                if (used.add(candidate)) return candidate
+                suffix++
+            }
         }
 
         internal fun bootDiagnosticEventToStructured(raw: BootDiagnosticEvent): StructuredLogEvent {

@@ -310,17 +310,24 @@ class MaaRunner(
     /** 幂等：未在跑时也返回 true，避免 app 侧为了停止先查状态 */
     fun stop(): Boolean {
         val lib = MaaFrameworkLoader.library ?: return false
+        return stopWithLibrary(lib)
+    }
+
+    internal fun stopWithLibrary(lib: MaaFrameworkLibrary): Boolean {
         synchronized(lifecycleLock) {
             if (!running) return true
             userStopRequested = true
             activeCoordinator?.markUserStopRequested()
-            val execId = activeCoordinator?.executionId.orEmpty()
-            activeResultChannel.get()?.writeStopSignal(
-                executionId = execId,
-                stopOrigin = StopOrigin.USER_CANCEL.name,
-                errorCode = "TASK_CANCELLED",
-                reason = "",
-            )
+            // 首因已锁定 BUSINESS_FAILURE 时，迟到的用户 stop() 绝不覆写 stop_signal.json，防止 Agent 误报为用户取消
+            if (!failureStopRequested) {
+                val execId = activeCoordinator?.executionId.orEmpty()
+                activeResultChannel.get()?.writeStopSignal(
+                    executionId = execId,
+                    stopOrigin = StopOrigin.USER_CANCEL.name,
+                    errorCode = "TASK_CANCELLED",
+                    reason = "",
+                )
+            }
             tasker?.let(lib::MaaTaskerPostStop)
         }
         return true
@@ -330,9 +337,17 @@ class MaaRunner(
      * 业务/配置硬拒收熔断停机：锁定 BUSINESS_FAILURE 与首因错误码，严禁调用 markUserStopRequested()。
      */
     fun stopForFailure(errorCode: String, reason: String = ""): Boolean {
+        val lib = MaaFrameworkLoader.library ?: return false
+        return stopForFailureWithLibrary(lib, errorCode, reason)
+    }
+
+    internal fun stopForFailureWithLibrary(
+        lib: MaaFrameworkLibrary,
+        errorCode: String,
+        reason: String = "",
+    ): Boolean {
         val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
         val normalizedReason = reason.trim()
-        val lib = MaaFrameworkLoader.library ?: return false
         synchronized(lifecycleLock) {
             if (!running) return true
             failureStopRequested = true
@@ -359,6 +374,23 @@ class MaaRunner(
             tasker?.let(lib::MaaTaskerPostStop)
         }
         return true
+    }
+
+    internal fun attachRunningContextForTest(
+        coordinator: RunDispatchCoordinator,
+        resultChannel: AgentResultChannel,
+        taskerHandle: Pointer? = null,
+    ) {
+        synchronized(lifecycleLock) {
+            running = true
+            userStopRequested = false
+            failureStopRequested = false
+            failureStopCode = null
+            failureStopReason = null
+            activeCoordinator = coordinator
+            tasker = taskerHandle
+            activeResultChannel.set(resultChannel)
+        }
     }
 
     fun destroy() {

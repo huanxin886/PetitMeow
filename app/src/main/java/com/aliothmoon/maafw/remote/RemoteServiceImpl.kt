@@ -1096,7 +1096,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
             put("height", cfg.height)
             put("dpi", cfg.dpi)
             put("flagTier", tier)
-            confirm?.effectiveFlagsDesc?.let { put("effectiveFlags", it) }
+            if (id > 0 && confirm?.displayId == id) {
+                confirm.effectiveFlagsDesc.let { put("effectiveFlags", it) }
+            }
             put("mode", mode)
             put("displayGeneration", gen)
             put("actualWidth", confirm?.actualWidth ?: 0)

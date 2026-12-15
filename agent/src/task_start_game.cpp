@@ -1086,7 +1086,7 @@ std::optional<TaskStopAttribution> read_stop_signal(const std::filesystem::path&
     if (const auto* v = obj.find("executionId"); v && v->is_string()) {
         exec_id = v->as_string();
     }
-    if (!expected_execution_id.empty() && !exec_id.empty() && exec_id != expected_execution_id) {
+    if (!expected_execution_id.empty() && exec_id != expected_execution_id) {
         return std::nullopt;
     }
     TaskStopAttribution attr{};

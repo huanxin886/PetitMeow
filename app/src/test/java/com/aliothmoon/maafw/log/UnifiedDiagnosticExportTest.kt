@@ -393,6 +393,60 @@ class UnifiedDiagnosticExportTest {
             }
         }
 
+    @Test
+    fun `unified zip disambiguates duplicate relative debug logcat paths across multiple roots without ZipException`() =
+        runTest {
+            val nowMs = 1_765_526_900_000L
+            val agg = RunProgressAggregator("app-logcat-dedupe", clock = { nowMs })
+            agg.beginRun(
+                executionId = "run-dedupe-1",
+                plannedTasks = listOf(PlannedTaskSpec("start-1", "PetitStartApp", "Start Game")),
+                startedAtEpochMs = nowMs - 30_000L,
+            )
+            val snap = agg.endRun("run-dedupe-1", SessionOutcome.COMPLETED, endedAtEpochMs = nowMs - 5_000L)
+
+            val rootA = File(base, "rootA").apply { mkdirs() }
+            val rootB = File(base, "rootB").apply { mkdirs() }
+            File(rootA, "logcat/core/shared.log").apply {
+                parentFile!!.mkdirs()
+                writeText("rootA core logcat line\n")
+                setLastModified(nowMs - 10_000L)
+            }
+            File(rootB, "logcat/core/shared.log").apply {
+                parentFile!!.mkdirs()
+                writeText("rootB core logcat line\n")
+                setLastModified(nowMs - 12_000L)
+            }
+
+            val service = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(rootA, rootB) },
+                debugMode = { true },
+                deviceInfo = { "model=TestDevice" },
+                authoritativeSnapshotProvider = { snap },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = { nowMs },
+            )
+
+            val zip = service.exportDiagnosticBundle(scope = DiagnosticExportScope.CurrentRun)
+            assertNotNull(zip)
+
+            ZipFile(zip!!).use { archive ->
+                val names = archive.entries().toList().map { it.name }.toSet()
+                assertTrue("Expected primary deduped entry in $names", "debug/logcat/core/shared.log" in names)
+                assertTrue("Expected disambiguated entry in $names", "debug/logcat/core/shared_2.log" in names)
+                val contents = setOf(
+                    archive.readUtf8("debug/logcat/core/shared.log").trim(),
+                    archive.readUtf8("debug/logcat/core/shared_2.log").trim(),
+                )
+                assertEquals(setOf("rootA core logcat line", "rootB core logcat line"), contents)
+                val manifest = json.decodeFromString(DiagnosticExportManifest.serializer(), archive.readUtf8("manifest.json"))
+                assertEquals(0, manifest.droppedCounts.skippedUnreadableFiles)
+            }
+        }
+
     private fun ZipFile.readUtf8(entryName: String): String =
         getInputStream(getEntry(entryName)).readBytes().decodeToString()
 }

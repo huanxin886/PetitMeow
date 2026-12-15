@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.uiTextOf
 import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 
@@ -31,9 +32,11 @@ class SessionLogHook(
             journal.warn(ctx.executionId, uiTextOf(R.string.run_log_task_skipped, it.label, it.reason))
         }
         return EngageResult.Engaged { reason ->
-            runCatching { captureDisplaySummary?.invoke(ctx.executionId) }
-                .getOrNull()
-                ?.let(journal::updateDisplaySummary)
+            if (ctx.runMode == RunMode.BACKGROUND) {
+                runCatching { captureDisplaySummary?.invoke(ctx.executionId) }
+                    .getOrNull()
+                    ?.let(journal::updateDisplaySummary)
+            }
             journal.end(ctx.executionId, reason)
         }
     }
