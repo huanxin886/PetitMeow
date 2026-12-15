@@ -1829,7 +1829,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     auto aim = aim_and_cast_reticle_guarded(
                         ctx, center(tracked), 0.2, std::min(5.5, deadline - ctx.clock->now_s()),
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
-                        cfg.fishing.cast_strategy, {}, authorize);
+                        cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
                     // #578 瞄准取消后原地单次切换另一条安全鱼影（屏蔽原目标 65px 半径，防盲目重瞄死循环）。
                     if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed &&
@@ -1853,7 +1853,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             aim = aim_and_cast_reticle_guarded(
                                 ctx, center(tracked), 0.2, std::min(5.5, deadline - ctx.clock->now_s()),
                                 true, true, OceanSide::None, false, {}, live, std::nullopt,
-                                cfg.fishing.cast_strategy, {}, authorize);
+                                cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
                         }
                     }
                     fishing_last_tick = true;

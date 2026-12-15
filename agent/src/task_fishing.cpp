@@ -1670,7 +1670,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                             cfg.cast_hold_s, /*timeout_s=*/4.5,
                             /*strict_hit=*/false, /*cancel_down=*/true,
                             OceanSide::None, /*guard_competitor=*/false, {},
-                            fixed_live_fish_fn, init_vel, cfg.cast_strategy, fixed_local_fish_fn);
+                            fixed_live_fish_fn, init_vel, cfg.cast_strategy, fixed_local_fish_fn,
+                            {}, cfg.use_onnx);
                         if (ctx.should_stop() || ar.status == AimCastStatus::Stopped) {
                             res.reason = FishingStopReason::Stopped;
                             break;
