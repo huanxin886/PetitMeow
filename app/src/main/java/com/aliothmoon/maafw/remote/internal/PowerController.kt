@@ -261,6 +261,23 @@ object PowerController {
     fun ensureDisplayAwake(displayId: Int): Boolean =
         ensureDisplayAwake(displayId, Build.VERSION.SDK_INT)
 
+    /**
+     * 只读查询虚拟屏唤醒状态（不唤醒屏幕、绝不触碰 Display #0）：
+     * 无法观测时如实返回 null，绝不伪造唤醒状态。
+     */
+    fun queryDisplayAwakeState(displayId: Int, sdkInt: Int = Build.VERSION.SDK_INT): String? {
+        if (displayId <= Display.DEFAULT_DISPLAY || sdkInt < AndroidVersions.API_34_ANDROID_14) return null
+        val on = runCatching { powerManager().isScreenOnOrNull(displayId) }.getOrNull() ?: return null
+        return if (on) "awake" else "asleep"
+    }
+
+    fun queryDisplayAwakeUnknownReason(displayId: Int, sdkInt: Int = Build.VERSION.SDK_INT): String? = when {
+        displayId <= Display.DEFAULT_DISPLAY -> "no_active_virtual_display"
+        sdkInt < AndroidVersions.API_34_ANDROID_14 -> "api_below_34_per_display_power_unavailable"
+        queryDisplayAwakeState(displayId, sdkInt) == null -> "power_manager_state_unavailable"
+        else -> null
+    }
+
     @VisibleForTesting
     internal fun ensureDisplayAwake(displayId: Int, sdkInt: Int): Boolean {
         if (sdkInt < AndroidVersions.API_34_ANDROID_14 || !hasOwnPowerGroup(displayId)) return true

@@ -473,6 +473,31 @@ data class DisplayDiagnosticsSnapshot(
     val unknownReason: String = DisplayErrorCodes.ENGINE_NOT_OBSERVABLE,
     val readyForBusinessInput: Boolean = false,
     val blockingReasons: List<String> = emptyList(),
+    // ── 全链路触控 / 帧率 / 保活 / 焦点 / 身份实测遥测（未观测一律为 null 并附原因，绝不伪造） ──
+    val creationPath: String? = null,
+    val requestedRefreshRate: Double? = null,
+    val displayGroupId: Int? = null,
+    val renderFrameRate: Double? = null,
+    val fpsSource: String? = null,
+    val fpsSourceDetail: String? = null,
+    val observedFps: Double? = null,
+    val keepAliveMode: String? = null,
+    val displayAwakeState: String? = null,
+    val touchBackend: String? = null,
+    val touchInjectDropCount: Long? = null,
+    val touchSecurityExceptionCount: Long? = null,
+    val touchConsecutiveFailureCount: Int? = null,
+    val touchLastRejectionReason: String? = null,
+    val touchShellFallbackCount: Long? = null,
+    val touchShellFallbackSuccessCount: Long? = null,
+    val remoteUid: Int? = null,
+    val remoteRole: String? = null,
+    val actualDisplaySize: DisplaySizeInfo? = null,
+    val actualRotation: Int? = null,
+    val geometryMismatchReason: String? = null,
+    val focusBoostEnabled: Boolean? = null,
+    val focusBoostState: String? = null,
+    val telemetryUnknownReasons: Map<String, String> = emptyMap(),
 )
 
 /** 统一生成 display.json 与判定 readyForBusinessInput（显示放行门控，不替代 HUD 业务就绪） */
@@ -488,6 +513,21 @@ object DisplayDiagnosticsBuilder {
     fun encodeToJson(snapshot: DisplayDiagnosticsSnapshot): String = wireJson.encodeToString(snapshot)
 
     fun decodeFromJson(raw: String): DisplayDiagnosticsSnapshot = wireJson.decodeFromString(raw)
+
+    /** 将系统特权进程 UID 映射为可读角色标识；未知返回 null。 */
+    fun remoteRoleForUid(uid: Int?): String? = when (uid) {
+        null -> null
+        0 -> "root"
+        2000 -> "shell"
+        else -> "app"
+    }
+
+    /** 统一帧率来源口径为 `SF` / `CAP` / `null`（未观测绝不伪造）。 */
+    fun normalizeFpsSource(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+        "sf", "task_fps" -> "SF"
+        "cap", "frame_count" -> "CAP"
+        else -> null
+    }
 
     fun build(
         executionId: String?,
@@ -505,6 +545,28 @@ object DisplayDiagnosticsBuilder {
         touchMappingVerifiedOverride: Boolean? = null,
         touchInputSpace: String = CoordinateSpace.CACHED_IMAGE.wire,
         touchScaledBy: String = "MaaFramework",
+        creationPath: String? = null,
+        requestedRefreshRate: Double? = null,
+        displayGroupId: Int? = null,
+        renderFrameRate: Double? = null,
+        fpsSource: String? = null,
+        fpsSourceDetail: String? = null,
+        observedFps: Double? = null,
+        keepAliveMode: String? = null,
+        displayAwakeState: String? = null,
+        touchBackend: String? = null,
+        touchInjectDropCount: Long? = null,
+        touchSecurityExceptionCount: Long? = null,
+        touchConsecutiveFailureCount: Int? = null,
+        touchLastRejectionReason: String? = null,
+        touchShellFallbackCount: Long? = null,
+        touchShellFallbackSuccessCount: Long? = null,
+        remoteUid: Int? = null,
+        remoteRole: String? = null,
+        geometryMismatchReason: String? = null,
+        focusBoostEnabled: Boolean? = null,
+        focusBoostState: String? = null,
+        telemetryUnknownReasons: Map<String, String> = emptyMap(),
     ): DisplayDiagnosticsSnapshot {
         // 缺失或非活跃代次统一归为 null，绝不写 0 冒充有效代次
         val normalizedGen = displayGeneration?.takeIf { it > 0L }
@@ -606,6 +668,30 @@ object DisplayDiagnosticsBuilder {
         }
 
         val distinctBlockers = blockers.distinct()
+        val normalizedReqHz = requestedRefreshRate?.takeIf { it.isFinite() && it > 0.0 }
+        val normalizedRenderHz = renderFrameRate?.takeIf { it.isFinite() && it > 0.0 }
+        val normalizedObservedFps = observedFps?.takeIf { it.isFinite() && it >= 0.0 }
+        val normalizedGroupId = displayGroupId?.takeIf { it >= 0 }
+        val normalizedFpsSource = normalizeFpsSource(fpsSource)
+        val normalizedActualSize = display?.let { DisplaySizeInfo(it.width, it.height) }
+        val normalizedActualRot = display?.rotation
+        val normalizedRole = remoteRole?.takeIf { it.isNotBlank() } ?: remoteRoleForUid(remoteUid)
+        val unknownReasons = linkedMapOf<String, String>().apply {
+            putAll(telemetryUnknownReasons)
+            if (creationPath.isNullOrBlank()) putIfAbsent("creationPath", "runtime_creation_path_unobserved")
+            if (normalizedReqHz == null) putIfAbsent("requestedRefreshRate", "requested_refresh_rate_unobserved")
+            if (normalizedGroupId == null) putIfAbsent("displayGroupId", "display_group_id_unobserved")
+            if (normalizedRenderHz == null) putIfAbsent("renderFrameRate", "render_frame_rate_unobserved")
+            if (normalizedFpsSource == null) putIfAbsent("fpsSource", "fps_monitor_inactive_or_unobserved")
+            if (keepAliveMode.isNullOrBlank()) putIfAbsent("keepAliveMode", "keep_alive_mode_unobserved")
+            if (displayAwakeState.isNullOrBlank()) putIfAbsent("displayAwakeState", "display_awake_state_unobserved")
+            if (touchBackend.isNullOrBlank()) putIfAbsent("touchBackend", "touch_backend_unobserved")
+            if (remoteUid == null) putIfAbsent("remoteUid", "remote_uid_unobserved")
+            if (normalizedRole == null) putIfAbsent("remoteRole", "remote_role_unobserved")
+            if (normalizedActualSize == null) putIfAbsent("actualDisplaySize", "actual_display_size_unobserved")
+            if (normalizedActualRot == null) putIfAbsent("actualRotation", "actual_rotation_unobserved")
+        }
+
         return DisplayDiagnosticsSnapshot(
             schemaVersion = 1,
             executionId = executionId?.takeIf { it.isNotBlank() },
@@ -623,6 +709,30 @@ object DisplayDiagnosticsBuilder {
             unknownReason = DisplayErrorCodes.ENGINE_NOT_OBSERVABLE,
             readyForBusinessInput = distinctBlockers.isEmpty(),
             blockingReasons = distinctBlockers,
+            creationPath = creationPath?.takeIf { it.isNotBlank() },
+            requestedRefreshRate = normalizedReqHz,
+            displayGroupId = normalizedGroupId,
+            renderFrameRate = normalizedRenderHz,
+            fpsSource = normalizedFpsSource,
+            fpsSourceDetail = fpsSourceDetail?.takeIf { it.isNotBlank() },
+            observedFps = normalizedObservedFps,
+            keepAliveMode = keepAliveMode?.takeIf { it.isNotBlank() },
+            displayAwakeState = displayAwakeState?.takeIf { it.isNotBlank() },
+            touchBackend = touchBackend?.takeIf { it.isNotBlank() },
+            touchInjectDropCount = touchInjectDropCount,
+            touchSecurityExceptionCount = touchSecurityExceptionCount,
+            touchConsecutiveFailureCount = touchConsecutiveFailureCount,
+            touchLastRejectionReason = touchLastRejectionReason?.takeIf { it.isNotBlank() },
+            touchShellFallbackCount = touchShellFallbackCount,
+            touchShellFallbackSuccessCount = touchShellFallbackSuccessCount,
+            remoteUid = remoteUid,
+            remoteRole = normalizedRole,
+            actualDisplaySize = normalizedActualSize,
+            actualRotation = normalizedActualRot,
+            geometryMismatchReason = geometryMismatchReason?.takeIf { it.isNotBlank() },
+            focusBoostEnabled = focusBoostEnabled,
+            focusBoostState = focusBoostState?.takeIf { it.isNotBlank() },
+            telemetryUnknownReasons = unknownReasons,
         )
     }
 }

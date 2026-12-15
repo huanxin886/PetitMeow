@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.remote.internal
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Build
+import android.os.Process
 import android.view.Display
 import android.view.Surface
 import com.aliothmoon.maafw.bridge.InputControlUtils
@@ -506,6 +507,36 @@ object VirtualDisplayManager {
             imePolicyWarning = confirm?.imePolicyWarning,
         )
 
+        val runtimeDiag = lastRuntimeDiagnostics.get()
+        val fpsSnapshot = GameFpsMonitor.currentSnapshot()
+        val keepAliveMode = PowerController.activeKeepAliveMode()
+        val awakeState = PowerController.queryDisplayAwakeState(activeId)
+        val touchDiag = InputControlUtils.getDiagnostics()
+        val remoteUid = runCatching { Process.myUid() }.getOrNull()
+        val unknownReasons = linkedMapOf<String, String>()
+        if (runtimeDiag == null) {
+            unknownReasons["creationPath"] = "no_active_virtual_display"
+            unknownReasons["requestedRefreshRate"] = "no_active_virtual_display"
+            unknownReasons["displayGroupId"] = "no_active_virtual_display"
+            unknownReasons["renderFrameRate"] = "no_active_virtual_display"
+        } else {
+            if (runtimeDiag.requestedRefreshRate <= 0f) {
+                unknownReasons["requestedRefreshRate"] = runtimeDiag.fallbackReason ?: "legacy_path_no_refresh_rate"
+            }
+            if (runtimeDiag.displayGroupId < 0) {
+                unknownReasons["displayGroupId"] = "display_group_id_unavailable"
+            }
+            if (runtimeDiag.renderFrameRate <= 0f) {
+                unknownReasons["renderFrameRate"] = "render_frame_rate_unavailable"
+            }
+        }
+        if (DisplayDiagnosticsBuilder.normalizeFpsSource(fpsSnapshot.sourceKind.wire) == null) {
+            unknownReasons["fpsSource"] = fpsSnapshot.fallbackReason ?: "fps_monitor_inactive"
+        }
+        PowerController.queryDisplayAwakeUnknownReason(activeId)?.let {
+            unknownReasons["displayAwakeState"] = it
+        }
+
         return DisplayDiagnosticsBuilder.build(
             executionId = executionId,
             mode = mode,
@@ -520,6 +551,28 @@ object VirtualDisplayManager {
             frameHealth = frameHealthInfo,
             strictMatchRequested = strictMatchRequested,
             touchMappingVerifiedOverride = touchMappingVerifiedOverride,
+            creationPath = runtimeDiag?.creationPath,
+            requestedRefreshRate = runtimeDiag?.requestedRefreshRate?.toDouble(),
+            displayGroupId = runtimeDiag?.displayGroupId,
+            renderFrameRate = runtimeDiag?.renderFrameRate?.toDouble(),
+            fpsSource = fpsSnapshot.sourceKind.wire,
+            fpsSourceDetail = fpsSnapshot.sourceDetail,
+            observedFps = fpsSnapshot.fps.takeIf { it >= 0f && it.isFinite() }?.toDouble(),
+            keepAliveMode = keepAliveMode,
+            displayAwakeState = awakeState,
+            touchBackend = touchDiag.backend,
+            touchInjectDropCount = touchDiag.injectDropCount,
+            touchSecurityExceptionCount = touchDiag.securityExceptionCount,
+            touchConsecutiveFailureCount = touchDiag.consecutiveFailureCount,
+            touchLastRejectionReason = touchDiag.lastRejectionReason,
+            touchShellFallbackCount = touchDiag.shellFallbackAttemptCount,
+            touchShellFallbackSuccessCount = touchDiag.shellFallbackSuccessCount,
+            remoteUid = remoteUid,
+            remoteRole = DisplayDiagnosticsBuilder.remoteRoleForUid(remoteUid),
+            geometryMismatchReason = confirm?.geometryMismatchReason,
+            focusBoostEnabled = isFocusBoostEnabled(),
+            focusBoostState = getFocusBoostState(),
+            telemetryUnknownReasons = unknownReasons,
         )
     }
 

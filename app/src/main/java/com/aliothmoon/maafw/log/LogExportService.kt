@@ -573,6 +573,56 @@ class LogExportService(
                 }
             }
 
+            // current_run / latest_failure 诊断包在存在时附带最近运行摘要报告与脱敏 app.log 尾部关键事件
+            if (scope == DiagnosticExportScope.CurrentRun || scope == DiagnosticExportScope.LatestFailure) {
+                val rootDirs = roots()
+                val runReport = LogExportCollector.collectLatestRunReport(rootDirs, snapshot.executionId)
+                if (runReport != null) {
+                    val entryName = "runs/report.json"
+                    val estimated = (runReport.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                    } else {
+                        runCatching {
+                            val raw = runReport.readText(Charsets.UTF_8)
+                            val clean = ObservabilityRedactor.redactText(
+                                SecretRedaction.redact(raw, dynamicSecrets),
+                                dynamicSecrets,
+                            )
+                            putTextEntry(entryName, clean, "run_summary")
+                        }.onFailure {
+                            skippedUnreadableCount++
+                            missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                        }
+                    }
+                }
+                val appLog = LogExportCollector.collectAppLogFile(rootDirs)
+                if (appLog != null) {
+                    val entryName = "app/app_tail.log"
+                    val tailSize = minOf(appLog.length(), LogExportCollector.DEFAULT_APP_LOG_TAIL_MAX_BYTES.toLong())
+                    val estimated = (tailSize * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                    } else {
+                        runCatching {
+                            val rawTail = LogExportCollector.readBoundedTail(appLog)
+                            val cleanTail = ObservabilityRedactor.redactText(
+                                SecretRedaction.redact(rawTail, dynamicSecrets),
+                                dynamicSecrets,
+                            )
+                            if (cleanTail.isNotEmpty()) {
+                                putTextEntry(entryName, cleanTail, "app_log_tail")
+                            }
+                        }.onFailure {
+                            skippedUnreadableCount++
+                            missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                        }
+                    }
+                }
+            }
+
             // 可选时间窗框架日志（maafw.log 与轮转 maafw.bak.*.log）
             if (includeFrameworkLogs) {
                 val frameworkFiles = LogExportCollector.collectTimeWindowedFrameworkLogs(

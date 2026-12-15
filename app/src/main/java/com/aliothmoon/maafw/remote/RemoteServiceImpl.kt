@@ -1091,10 +1091,21 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 put("renderFrameRate", diag.renderFrameRate.toDouble())
                 diag.fallbackReason?.let { put("creationFallbackReason", it) }
             }
-            put("fpsSource", fpsSnapshot.sourceKind.wire)
+            put("fpsSource", snapshot.fpsSource ?: fpsSnapshot.sourceKind.wire)
             put("fpsSourceDetail", fpsSnapshot.sourceDetail)
             fpsSnapshot.fallbackReason?.let { put("fpsFallbackReason", it) }
             put("keepAliveMode", PowerController.activeKeepAliveMode())
+            snapshot.displayAwakeState?.let { put("displayAwakeState", it) }
+            snapshot.touchBackend?.let { put("touchBackend", it) }
+            snapshot.touchInjectDropCount?.let { put("touchInjectDropCount", it) }
+            snapshot.touchSecurityExceptionCount?.let { put("touchSecurityExceptionCount", it) }
+            snapshot.touchLastRejectionReason?.let { put("touchLastRejectionReason", it) }
+            snapshot.touchShellFallbackCount?.let { put("touchShellFallbackCount", it) }
+            snapshot.touchShellFallbackSuccessCount?.let { put("touchShellFallbackSuccessCount", it) }
+            snapshot.remoteUid?.let { put("remoteUid", it) }
+            snapshot.remoteRole?.let { put("remoteRole", it) }
+            put("focusBoostEnabled", VirtualDisplayManager.isFocusBoostEnabled())
+            put("focusBoostState", VirtualDisplayManager.getFocusBoostState())
         }.toString()
     }
 
