@@ -36,6 +36,7 @@ data class NotificationRunPermit(
     val initialSettings: NotificationSettings,
     val initialImageAuthorized: Boolean,
     val initialRecipients: Map<String, ProviderSnapshot>,
+    val secretFingerprintProvider: ((String) -> String)? = null,
 ) {
     /**
      * 计算 `start ∩ current` 允许投递的渠道快照（保持启动时的发送顺序）。
@@ -46,7 +47,7 @@ data class NotificationRunPermit(
         val currentAutoIds = current.autoPushProviderIds().toSet()
         return initialRecipients.values.filter { snap ->
             snap.id in currentAutoIds &&
-                snap.destinationFingerprint == destinationFingerprint(snap.id, current)
+                snap.destinationFingerprint == destinationFingerprint(snap.id, current, secretFingerprintProvider)
         }
     }
 
@@ -66,7 +67,7 @@ data class NotificationRunPermit(
         val snap = initialRecipients[providerId] ?: return false
         if (!snap.supportsImage) return false
         return providerId in current.autoPushProviderIds() &&
-            snap.destinationFingerprint == destinationFingerprint(providerId, current)
+            snap.destinationFingerprint == destinationFingerprint(providerId, current, secretFingerprintProvider)
     }
 
     override fun toString(): String =
@@ -79,7 +80,11 @@ data class NotificationRunPermit(
          * 为指定渠道生成目标端点/凭据的不可逆 SHA-256 指纹。
          * 任何目标地址、收件人、Token、群号或路由开关变更都会产生不同指纹。
          */
-        fun destinationFingerprint(providerId: String, settings: NotificationSettings): String {
+        fun destinationFingerprint(
+            providerId: String,
+            settings: NotificationSettings,
+            secretFingerprintProvider: ((String) -> String)? = null,
+        ): String {
             val parts = when (providerId) {
                 "ServerChan" -> listOf(providerId, settings.serverChanSendKey.trim())
                 "Telegram" -> listOf(
@@ -143,6 +148,15 @@ data class NotificationRunPermit(
                     settings.customWebhookUrl.trim(),
                     settings.customWebhookHeaders.trim(),
                     settings.customWebhookBody.trim(),
+                )
+                "QQBot" -> listOf(
+                    providerId,
+                    settings.qqBotAppId.trim(),
+                    settings.qqBotOwnerOpenId.trim(),
+                    settings.qqBotSandbox.toPrefBoolean().toString(),
+                    settings.qqBotMarkdownMode.trim().lowercase(),
+                    settings.qqBotMarkdownTemplateId.trim(),
+                    secretFingerprintProvider?.invoke(providerId).orEmpty(),
                 )
                 else -> listOf(providerId)
             }

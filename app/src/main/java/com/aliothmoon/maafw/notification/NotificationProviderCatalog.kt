@@ -16,4 +16,5 @@ val NOTIFICATION_PROVIDER_ORDER: List<String> = listOf(
     "QmsgV3",
     "Gotify",
     "CustomWebhook",
+    "QQBot",
 )

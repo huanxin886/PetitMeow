@@ -2509,4 +2509,18 @@
     <string name="settings_vd_focus_boost_desc">针对部分 120Hz 高刷屏在后台虚拟屏降频锁 15 帧的问题，尝试提升虚拟屏焦点与刷新率并在退出时自动还原主屏焦点</string>
     <string name="settings_vd_focus_boost_requires_privileged">仅在 Shizuku 或 Root 后台虚拟屏模式下生效</string>
     <string name="search_keywords_vd_focus_boost">虚拟屏 15帧 降帧 锁帧 焦点 增强 高刷 ColorOS HyperOS LTPO VRR</string>
+
+    <!-- QQ Official Bot -->
+    <string name="qqbot_brand_name">PetitMeow Bot</string>
+    <string name="notification_provider_qq_bot">QQ 官方 Bot</string>
+    <string name="notification_err_qqbot_appid_empty">请先填写 QQ 机器人 AppID</string>
+    <string name="notification_err_qqbot_secret_empty">请先保存 QQ 机器人 AppSecret</string>
+    <string name="notification_err_qqbot_openid_empty">请先填写绑定接收者 OpenID（可开启私聊指令监听后向机器人发送 /信息 获取）</string>
+    <string name="notification_err_qqbot_auth_failed">QQ Bot 鉴权失败，请检查 AppID 与 AppSecret 是否正确</string>
+    <string name="notification_err_qqbot_ip_whitelist">当前网络出口 IP 不在 QQ 开放平台白名单中，请前往后台清空【服务器 IP 白名单】</string>
+    <string name="notification_err_qqbot_proactive_rejected">接收者拒绝主动消息或缺少主动推送权限，请在 QQ 机器人资料卡开启【允许主动发送】</string>
+    <string name="notification_err_qqbot_not_friend">接收者与机器人尚未建立好友关系，请先添加机器人好友</string>
+    <string name="notification_err_qqbot_rate_limited">QQ Bot 请求触发频率限制，请稍后重试</string>
+    <string name="notification_err_qqbot_gateway_invalid">QQ Bot 网关地址无效，请检查网络或配置</string>
+    <string name="notification_err_qqbot_api_error">QQ Bot 接口错误（%1$s）：%2$s</string>
 </resources>

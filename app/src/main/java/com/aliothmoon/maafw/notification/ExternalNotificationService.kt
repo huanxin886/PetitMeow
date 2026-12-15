@@ -27,6 +27,7 @@ class ExternalNotificationService(
     private val settingsManager: NotificationSettingsManager,
     providerList: List<NotificationProvider>,
     private val scope: CoroutineScope,
+    private val secretFingerprintProvider: ((String) -> String)? = null,
 ) {
 
     private val providers = providerList.associateBy(NotificationProvider::id)
@@ -60,7 +61,7 @@ class ExternalNotificationService(
             val provider = providers[id] ?: continue
             snapshots[id] = ProviderSnapshot(
                 id = id,
-                destinationFingerprint = NotificationRunPermit.destinationFingerprint(id, settings),
+                destinationFingerprint = NotificationRunPermit.destinationFingerprint(id, settings, secretFingerprintProvider),
                 frozenSettings = settings,
                 supportsImage = provider.supportsImage,
             )
@@ -74,6 +75,7 @@ class ExternalNotificationService(
             initialSettings = settings,
             initialImageAuthorized = imageAuthorized,
             initialRecipients = snapshots,
+            secretFingerprintProvider = secretFingerprintProvider,
         )
     }
 

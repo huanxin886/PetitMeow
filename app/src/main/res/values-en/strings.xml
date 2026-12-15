@@ -2523,4 +2523,18 @@
     <string name="settings_vd_focus_boost_desc">Mitigates 15 FPS background throttling on some 120Hz VRR panels by lifting virtual display focus and refresh rate, restoring main screen focus on exit</string>
     <string name="settings_vd_focus_boost_requires_privileged">Available only in Shizuku or Root virtual display mode</string>
     <string name="search_keywords_vd_focus_boost">virtual display 15fps fps throttle focus boost refresh rate LTPO VRR</string>
+
+    <!-- QQ Official Bot -->
+    <string name="qqbot_brand_name">PetitMeow Bot</string>
+    <string name="notification_provider_qq_bot">QQ Official Bot</string>
+    <string name="notification_err_qqbot_appid_empty">Please enter the QQ Bot AppID first</string>
+    <string name="notification_err_qqbot_secret_empty">Please save the QQ Bot AppSecret first</string>
+    <string name="notification_err_qqbot_openid_empty">Please enter the Bound Receiver OpenID (enable DM command listener and send /info to your bot)</string>
+    <string name="notification_err_qqbot_auth_failed">QQ Bot authentication failed. Check your AppID and AppSecret</string>
+    <string name="notification_err_qqbot_ip_whitelist">Source IP blocked by QQ Open Platform IP allowlist. Clear the Server IP Allowlist for mobile direct use</string>
+    <string name="notification_err_qqbot_proactive_rejected">Receiver rejected proactive messages or permission is missing. Enable proactive messages on the bot profile</string>
+    <string name="notification_err_qqbot_not_friend">Receiver is not friends with the bot yet. Add the bot as a friend first</string>
+    <string name="notification_err_qqbot_rate_limited">QQ Bot rate limit reached. Please try again later</string>
+    <string name="notification_err_qqbot_gateway_invalid">Invalid QQ Bot gateway URL returned. Check network and credentials</string>
+    <string name="notification_err_qqbot_api_error">QQ Bot API error (%1$s): %2$s</string>
 </resources>
