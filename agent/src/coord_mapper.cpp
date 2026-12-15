@@ -245,13 +245,75 @@ Insets CoordMapper::detect_pillarbox_insets(const ImageView& frame_bgr, Insets b
     }
     const int fw = frame_bgr.width();
     const int fh = frame_bgr.height();
-    if (fw < 64 || fh < 36 || static_cast<double>(fw) / static_cast<double>(fh) <= 1.80) {
+    if (fw < 36 || fh < 36) {
         return base;
     }
-    // 全黑/近黑启动幕或虚拟屏 blankIfVacant 刷黑帧绝不能当左右黑边处理，必须原样保留 base 安全区。
+    const double aspect = static_cast<double>(fw) / static_cast<double>(fh);
+    const bool is_ultrawide_landscape = (fw >= 64 && aspect > 1.80);
+    // 竖屏内嵌横屏（如前台 720x1584 / 720x1280 尚未旋屏时的上下黑边 letterbox）同样需要剥离纯黑上下边。
+    const bool is_portrait_container = (fh >= 64 && static_cast<double>(fh) / static_cast<double>(fw) >= 1.20);
+    if (!is_ultrawide_landscape && !is_portrait_container) {
+        return base;
+    }
+    // 全黑/近黑启动幕或虚拟屏 blankIfVacant 刷黑帧绝不能当黑边处理，必须原样保留 base 安全区。
     if (!has_visible_central_content(frame_bgr)) {
         return base;
     }
+
+    const int ch = frame_bgr.channels();
+    if (is_portrait_container) {
+        const int min_content_h = std::max(36, static_cast<int>(std::lround(static_cast<double>(fw) * 0.40)));
+        if (fh <= min_content_h + 16) {
+            return base;
+        }
+        const int max_bar = std::max(0, fh - min_content_h);
+        // 采样 x∈[14%..86%]，避开左右侧曲面/悬浮贴边控件。
+        const int x0 = std::clamp(fw * 14 / 100, 0, fw - 1);
+        const int x1 = std::clamp(fw * 86 / 100, x0 + 1, fw);
+        const int x_step = std::max(1, (x1 - x0) / 96);
+        std::vector<std::uint8_t> row_max;
+        row_max.reserve(static_cast<std::size_t>((x1 - x0) / x_step + 2));
+
+        auto is_black_letterbox_row = [&](int y) -> bool {
+            row_max.clear();
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = x0; x < x1; x += x_step) {
+                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                row_max.push_back(std::max({p[0], p[1], p[2]}));
+            }
+            if (row_max.empty()) return false;
+            const std::size_t idx95 = std::min(row_max.size() - 1u, (row_max.size() * 95u) / 100u);
+            std::nth_element(row_max.begin(), row_max.begin() + static_cast<std::ptrdiff_t>(idx95), row_max.end());
+            return row_max[idx95] <= 16u;
+        };
+
+        int det_top = 0;
+        while (det_top < max_bar && is_black_letterbox_row(det_top)) {
+            ++det_top;
+        }
+        int det_bottom = 0;
+        while (det_bottom < max_bar - det_top && is_black_letterbox_row(fh - 1 - det_bottom)) {
+            ++det_bottom;
+        }
+        if (det_top < 8 && det_bottom < 8) {
+            return base;
+        }
+        const int eff_top = std::max(base.top, det_top);
+        const int eff_bottom = std::max(base.bottom, det_bottom);
+        const int eff_w = std::max(1, fw - base.left - base.right);
+        const int eff_h = fh - eff_top - eff_bottom;
+        if (eff_h < min_content_h) {
+            return base;
+        }
+        // 仅当裁剪后内容区明确呈横屏视口（宽/高 ∈ [1.15, 2.50]）时才认定为竖屏内嵌横屏，
+        // 避免把仅含顶部状态栏/底部导航栏黑条的普通竖屏界面误判为 letterbox。
+        const double content_aspect = static_cast<double>(eff_w) / static_cast<double>(eff_h);
+        if (content_aspect < 1.15 || content_aspect > 2.50) {
+            return base;
+        }
+        return Insets{base.left, eff_top, base.right, eff_bottom};
+    }
+
     const int target_16_9_w = static_cast<int>(std::lround(static_cast<double>(fh) * (16.0 / 9.0)));
     const int max_bar = std::clamp((fw - target_16_9_w) / 2 + 24, 0, fw / 3);
     if (max_bar < 8) {
@@ -262,7 +324,6 @@ Insets CoordMapper::detect_pillarbox_insets(const ImageView& frame_bgr, Insets b
     const int y0 = std::clamp(fh * 14 / 100, 0, fh - 1);
     const int y1 = std::clamp(fh * 86 / 100, y0 + 1, fh);
     const int y_step = std::max(1, (y1 - y0) / 96);
-    const int ch = frame_bgr.channels();
     std::vector<std::uint8_t> col_max;
     col_max.reserve(static_cast<std::size_t>((y1 - y0) / y_step + 2));
 
@@ -604,18 +665,45 @@ bool ViewportGeometrySettler::observe_frame(const ImageView& frame_bgr,
                                             bool* out_scale_changed) {
     if (out_size_changed != nullptr) *out_size_changed = false;
     if (out_scale_changed != nullptr) *out_scale_changed = false;
-    if (settled || frame_bgr.empty() || frame_bgr.width() <= 0 || frame_bgr.height() <= 0) {
+    if (frame_bgr.empty() || frame_bgr.width() <= 0 || frame_bgr.height() <= 0) {
         return false;
     }
     const int fw = frame_bgr.width();
     const int fh = frame_bgr.height();
+    const bool size_changed = (mapper.frame_width() != fw || mapper.frame_height() != fh);
+    const bool is_portrait = (fh > fw);
+
+    // 帧宽高或横竖屏方向发生变化（例如竖屏启动页旋转进入横屏游戏）时，必须立即解除旧定标锁定并重定标。
+    if (size_changed) {
+        settled = false;
+    }
+
     const bool visible = CoordMapper::has_visible_central_content(frame_bgr);
     const Insets scaled = CoordMapper::scale_safe_insets(base_safe_insets, fw, fh, ref_short_side);
     const Insets eff = visible ? CoordMapper::detect_pillarbox_insets(frame_bgr, scaled) : scaled;
-    if (visible) {
+
+    // 已稳定且尺寸未变时：忽略全黑过场与细微边缘波动；仅当内容区黑边发生显著跃迁（>=24px）时触发重定标。
+    if (settled && !size_changed) {
+        if (!visible) {
+            return false;
+        }
+        const Insets cur = mapper.safe_insets();
+        const int max_delta = std::max({
+            std::abs(eff.left - cur.left),
+            std::abs(eff.top - cur.top),
+            std::abs(eff.right - cur.right),
+            std::abs(eff.bottom - cur.bottom),
+        });
+        if (max_delta < 24) {
+            return false;
+        }
+    }
+
+    // 仅在横屏有效可见帧到达后才锁定 settled；竖屏首帧保持未锁定，防止旋转进横屏前提前注销帧观察器。
+    if (visible && !is_portrait) {
         settled = true;
     }
-    const bool size_changed = (mapper.frame_width() != fw || mapper.frame_height() != fh);
+
     const bool insets_changed = !(mapper.safe_insets() == eff);
     if (!size_changed && !insets_changed) {
         return false;

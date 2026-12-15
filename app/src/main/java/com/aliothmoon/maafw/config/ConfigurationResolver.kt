@@ -53,6 +53,28 @@ object ConfigurationResolver {
         OPTION_COASTAL_CONTINUOUS_SPRINT,
     )
 
+    /**
+     * 受保护的路线与检测器控制选项（按任务 entry 索引）：
+     * 严禁在自动清理时静默删除失效值并回落默认路线，必须原样保留供 [RunPlanBuilder] 显式报错拦截，
+     * 防止旧路线被静默回退为全部砍伐、错误材质或错误检测后端。
+     */
+    fun protectedRouteControlsForEntry(taskEntry: String): List<Pair<String, String>> = when (taskEntry) {
+        "PetitAutoWoodcutting" -> listOf(
+            "Wood_SpeciesMode" to "species_mode",
+            "TreeChopping_LineDetector" to "line_detector",
+        )
+        "PetitInlandLakeFishing" -> listOf(
+            "PondFish_RouteMaterial" to "route_material",
+        )
+        else -> emptyList()
+    }
+
+    private val ALL_PROTECTED_ROUTE_OPTION_NAMES: Set<String> = setOf(
+        "Wood_SpeciesMode",
+        "TreeChopping_LineDetector",
+        "PondFish_RouteMaterial",
+    )
+
     fun resolve(definition: ProjectDefinition, config: UserConfiguration): ResolvedProjectSession {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -508,6 +530,7 @@ object ConfigurationResolver {
      * 1. 递归收集各作用域（全局 / 资源 / 控制器 / 各任务）可达的全部选项定义（含未激活条件分支下的子选项），
      *    仅移除已不在对应可达集合中的废弃选项键，绝不误删开关暂时关闭时用户预设好的合法子选项、输入值或密码字段；
      * 2. 对 `Choice` 选项：若已存值类型不匹配或 `case` 已不在当前 `option.cases` 中，自动移除该失效条目（回落默认）；
+     *    但受保护路线/检测器控制选项（见 [protectedRouteControlsForEntry]）必须原样保留失效值，交由 [RunPlanBuilder] 显式报错，绝不静默回退默认路线；
      *    对 `Checkbox` 选项：自动过滤已失效的 `case`，过滤后不满足数量约束则移除回落默认；
      *    对 `Input` 选项：保留用户输入与密码字段标记，仅剔除类型不匹配的脏值；
      * 3. 若未发生任何变更直接返回原 [config] 引用，调用方可按 `cleaned != config` 严格避免重复写盘。
@@ -549,9 +572,15 @@ object ConfigurationResolver {
 
         val prunedConfigurations = config.configurations.map { runConfig ->
             val prunedTasks = runConfig.tasks.map { task ->
+                val taskDef = definition.task(task.taskName)
                 // 任务定义缺失时保留 ConfiguredTask 本身供 UI 提示，但仍按全局 options 集合清理已彻底删除的废弃键
                 val allowed = allowedForTask(task.taskName) ?: definition.options.keys
-                val sanitized = pruneOptionMap(definition, task.optionValues, allowed)
+                val preservedInvalidKeys = if (taskDef != null) {
+                    protectedRouteControlsForEntry(taskDef.entry).mapTo(HashSet()) { it.first }
+                } else {
+                    ALL_PROTECTED_ROUTE_OPTION_NAMES
+                }
+                val sanitized = pruneOptionMap(definition, task.optionValues, allowed, preservedInvalidKeys)
                 if (sanitized == task.optionValues) task else task.copy(optionValues = sanitized)
             }
             if (prunedTasks == runConfig.tasks) runConfig else runConfig.copy(tasks = prunedTasks)
@@ -559,8 +588,10 @@ object ConfigurationResolver {
 
         val prunedRemembered = buildMap {
             for ((taskName, optMap) in config.rememberedTaskOptions) {
+                val taskDef = definition.task(taskName) ?: continue
                 val allowed = allowedForTask(taskName) ?: continue
-                val sanitized = pruneOptionMap(definition, optMap, allowed)
+                val preservedInvalidKeys = protectedRouteControlsForEntry(taskDef.entry).mapTo(HashSet()) { it.first }
+                val sanitized = pruneOptionMap(definition, optMap, allowed, preservedInvalidKeys)
                 if (sanitized.isNotEmpty()) put(taskName, sanitized)
             }
         }
@@ -605,22 +636,37 @@ object ConfigurationResolver {
         definition: ProjectDefinition,
         values: Map<String, OptionValue>,
         allowedOptionNames: Set<String>,
+        preservedInvalidOptionNames: Set<String> = emptySet(),
     ): Map<String, OptionValue> {
         if (values.isEmpty()) return values
         var changed = false
         val result = LinkedHashMap<String, OptionValue>(values.size)
         for ((optionName, rawValue) in values) {
+            val preserveInvalid = optionName in preservedInvalidOptionNames
             if (optionName !in allowedOptionNames) {
+                if (preserveInvalid) {
+                    result[optionName] = rawValue
+                    continue
+                }
                 changed = true
                 continue
             }
             val option = definition.options[optionName]
             if (option == null) {
+                if (preserveInvalid) {
+                    result[optionName] = rawValue
+                    continue
+                }
                 changed = true
                 continue
             }
             val sanitized = sanitizeOptionValue(option, rawValue)
             if (sanitized == null) {
+                if (preserveInvalid) {
+                    // AR-041：原样保留失效路线/检测器值，阻止清理重载后静默回退默认路线。
+                    result[optionName] = rawValue
+                    continue
+                }
                 changed = true
                 continue
             }

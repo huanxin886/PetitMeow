@@ -126,10 +126,74 @@ inline std::string join_codes_preview(const std::vector<std::string>& items, std
 }
 
 inline std::vector<OcrHit> ocr_roi(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
-    if (ctx.ocr == nullptr || frame.empty() || roi.empty()) {
+    if (ctx.ocr == nullptr || frame.empty() || roi.empty() || ctx.should_stop()) {
         return {};
     }
     return ctx.ocr->recognize(frame, roi.clamped(frame.width(), frame.height()));
+}
+
+inline std::size_t utf8_codepoint_count(std::string_view sv) {
+    std::size_t count = 0;
+    for (unsigned char c : sv) {
+        if ((c & 0xC0u) != 0x80u) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+inline std::string_view trim_ascii_ws(std::string_view sv) {
+    while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+// 严格匹配按钮短标签：默认要求去首尾空白后与关键词完全一致；
+// 即使显式放宽 max_extra_codepoints > 0，也严禁命中含句子标点的配置说明或日志长句，防止前台自点。
+inline std::optional<OcrHit> find_ocr_button_label(const std::vector<OcrHit>& hits,
+                                                   std::initializer_list<std::string_view> keywords,
+                                                   std::size_t max_extra_codepoints = 0) {
+    auto has_sentence_punct = [](std::string_view s) {
+        static constexpr std::string_view kSentencePuncts[] = {
+            "。", "，", "；", "：", "、", "？", "！", "（", "）", "「", "」", "【", "】",
+            ".", ",", ";", ":", "?", "!", "(", ")", "[", "]",
+        };
+        for (const auto p : kSentencePuncts) {
+            if (s.find(p) != std::string_view::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const auto kw : keywords) {
+        if (kw.empty()) continue;
+        for (const auto& h : hits) {
+            if (trim_ascii_ws(h.text) == kw) {
+                return h;
+            }
+        }
+    }
+    if (max_extra_codepoints == 0) {
+        return std::nullopt;
+    }
+    for (const auto kw : keywords) {
+        if (kw.empty()) continue;
+        const std::size_t kw_cp = utf8_codepoint_count(kw);
+        for (const auto& h : hits) {
+            const std::string_view trimmed = trim_ascii_ws(h.text);
+            if (trimmed.empty() || has_sentence_punct(trimmed)) continue;
+            if (trimmed.find(kw) == std::string_view::npos) continue;
+            if (utf8_codepoint_count(trimmed) <= kw_cp + max_extra_codepoints) {
+                return h;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 inline std::optional<OcrHit> find_ocr_any(const std::vector<OcrHit>& hits,
@@ -175,10 +239,10 @@ inline Rect dialogue_speaker_roi(const CoordMapper& mapper) {
 // 检查主世界左上角 HUD 是否已显示「正在寻找 <目标友邻>」（定义于 task_patrol_pickup.cpp）。
 bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::string_view target_name);
 
-inline void click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, const Point& fallback) {
-    if (!ctx.touch) return;
+inline bool click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, const Point& fallback) {
+    if (!ctx.touch || ctx.should_stop()) return false;
     const Point pt = (hit.has_value() && !hit->box.empty()) ? hit->box.center() : fallback;
-    (void)ctx.touch->click(pt.x, pt.y);
+    return ctx.touch->click(pt.x, pt.y);
 }
 
 // 手机端赶海钳/捕虫网瞬点 (1136,546) 无法触发挥夹，需长按 ~0.42s 潜行蓄力再松手捕获；

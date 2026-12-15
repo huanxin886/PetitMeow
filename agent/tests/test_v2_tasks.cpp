@@ -7051,3 +7051,217 @@ PETIT_TEST(ReticleSolidDashedGateBlocksFalseFishDashedBlindCastAndAllowsRealSoli
         EXPECT_EQ(guard.active_count(), 0);
     }
 }
+
+// 停后防误触 + 前台防自点 + 版本校验/文件下载加载拦截 + 角落「适龄提示」徽标区分回归测试。
+PETIT_TEST(StartGameStopSafetyAndForegroundSelfClickGuards) {
+    // (a) 慢 OCR 返回期间收到外部停止信号：后续 OCR 短路、严禁再点击标题按钮，且归因为 Stopped。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stopping = false;
+        int ocr_calls = 0;
+
+        ScriptFrameSource frames{[](int) { return blank_frame(80, 120, 150); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            // 在慢 OCR（title_btn）返回瞬间模拟外部触发 MaaTaskerPostStop
+            if (roi == mapper.roi("title_btn")) {
+                stopping = true;
+                return {{"开始游戏", {580, 560, 120, 36}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stopping; };
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 15.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::Stopped);
+        EXPECT_EQ(res.start_clicks, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(ocr_calls <= 5);
+    }
+
+    // (b) 前台 App 自身配置说明长句与「需要重启」说明文案绝不被误认为标题按钮或重启按钮，零点击零重拉。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        RecordingLauncher launcher;
+
+        ScriptFrameSource frames{[](int) { return blank_frame(90, 110, 130); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("center_dialog")) {
+                return {
+                    {"编辑配置", {400, 200, 120, 28}, 0.99},
+                    {"修改后端配置后需要重启应用生效", {410, 260, 380, 28}, 0.99},
+                };
+            }
+            const petit::Rect wide_roi = mapper.map_roi({petit::Anchor::BottomCenter, -490.0, -340.0, 980.0, 320.0});
+            if (roi == wide_roi) {
+                return {
+                    {"等待点击「开始游戏进入游戏」并确认进入主世界HUD的最长秒数", {360, 450, 620, 26}, 0.99},
+                };
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.app_launcher = &launcher;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 6.0;
+        cfg.package = "com.miHoYo.Planet";
+        cfg.auto_relaunch = true;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.start_clicks, 0);
+        EXPECT_EQ(res.enter_clicks, 0);
+        EXPECT_EQ(res.restart_confirms, 0);
+        EXPECT_EQ(res.relaunches, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(launcher.launched.empty());
+    }
+
+    // (c) 「校验版本信息」「文件下载中」触发启动加载态拦截，不点击任何标题或弹窗。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        int seq = 0;
+
+        ScriptFrameSource frames{[&](int) {
+            ++seq;
+            return blank_frame(90, 110, 130);
+        }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            const petit::Rect loading_roi = mapper.map_roi({petit::Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
+            if (roi == loading_roi) {
+                if (seq % 2 == 1) {
+                    return {{"校验版本信息 0%", {520, 620, 180, 26}, 0.99}};
+                }
+                return {{"文件下载中0B/530.4MB 0B/s 0%", {460, 620, 320, 26}, 0.99}};
+            }
+            if (roi == mapper.roi("title_btn")) {
+                return {{"开始游戏", {580, 560, 120, 36}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 6.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.start_clicks, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+    }
+
+    // (d) 标题页左下角小徽标「适龄提示」(33x10) 与「开始游戏」共存不得误拦截，
+    //     而整页适龄提示详情（大字号或含年满/周岁说明）仍须拦截零点击。
+    {
+        FakeClock clock;
+        bool clicked_start = false;
+        struct BadgeTouch final : public petit::ITouchBackend {
+            bool& clicked;
+            explicit BadgeTouch(bool& c) : clicked(c) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override {
+                clicked = true;
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } touch_be(clicked_start);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        ScriptFrameSource frames{[](int) { return blank_frame(95, 130, 155); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!clicked_start && roi == mapper.roi("center_dialog")) {
+                return {
+                    {"适龄提示", {330, 520, 33, 10}, 0.82},
+                    {"开始游戏", {580, 500, 120, 32}, 0.99},
+                };
+            }
+            if (!clicked_start && roi == mapper.roi("title_btn")) {
+                return {{"开始游戏", {580, 560, 120, 36}, 0.99}};
+            }
+            if (clicked_start && roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 20.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(res.success);
+        EXPECT_EQ(res.start_clicks, 1);
+    }
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        ScriptFrameSource frames{[](int) { return blank_frame(95, 130, 155); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("center_dialog")) {
+                return {
+                    {"适龄提示", {540, 200, 180, 44}, 0.99},
+                    {"本游戏适合年满12周岁以上的玩家", {420, 280, 380, 28}, 0.99},
+                };
+            }
+            if (roi == mapper.roi("title_btn")) {
+                return {{"开始游戏", {580, 560, 120, 36}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 6.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.start_clicks, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+    }
+}

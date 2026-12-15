@@ -560,3 +560,76 @@ PETIT_TEST(Astra0222ApplyProfileJsonAtomicRollbackOnPartialFailure) {
     EXPECT_NEAR(mapper.profile_ref_height(), 1080.0, 1e-9);
     EXPECT_EQ(mapper.point("cast_button"), (petit::Point{100, 100}));
 }
+
+// 竖屏内嵌横屏（720x1584）上下黑边自动适配 + 竖屏启动页旋转横屏/同尺寸黑边跃迁解除永久锁死。
+PETIT_TEST(CoordMapperPortraitLetterboxAndRotationResettling) {
+    // 1. 720x1584 竖屏内嵌 16:9 横屏游戏画面（居中 720x406，上下各 589px 黑边）：
+    //    detect_pillarbox_insets 必须剥离上下纯黑边，使 title_btn 落在内容区而非下方黑边。
+    {
+        petit::Image portrait_letterbox(720, 1584, petit::PixelFormat::BGR24, 0);
+        portrait_letterbox.fill_rect_bgr({0, 589, 720, 406}, 90, 140, 110);
+        const auto ins = petit::CoordMapper::detect_pillarbox_insets(portrait_letterbox.view());
+        EXPECT_EQ(ins, (petit::Insets{0, 589, 0, 589}));
+
+        petit::CoordMapper mapper(720, 1584, ins);
+        EXPECT_EQ(mapper.safe_rect(), (petit::Rect{0, 589, 720, 406}));
+        const petit::Rect title_roi = mapper.roi("title_btn");
+        EXPECT_TRUE(title_roi.y >= 589 && title_roi.bottom() <= 995);
+    }
+
+    // 2. 普通竖屏页面（仅顶部 36px 黑色状态栏，内容区仍是竖屏比例）：绝不误裁 letterbox。
+    {
+        petit::Image normal_portrait(720, 1584, petit::PixelFormat::BGR24, 0);
+        normal_portrait.fill_rect_bgr({0, 36, 720, 1548}, 220, 224, 228);
+        EXPECT_EQ(petit::CoordMapper::detect_pillarbox_insets(normal_portrait.view()), (petit::Insets{0, 0, 0, 0}));
+    }
+
+    // 3. 竖屏启动页首帧（中央非黑）-> 竖屏内嵌横屏 -> 旋转进入 1600x720 带 160px 左右黑边横屏：
+    //    首帧绝不永久锁死 settled，旋屏与内容区跃迁均必须正确重定标。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::ViewportGeometrySettler settler{};
+        bool size_changed = false;
+        bool scale_changed = false;
+
+        petit::Image portrait_splash(720, 1584, petit::PixelFormat::BGR24, 0);
+        portrait_splash.fill_bgr(240, 240, 240);
+        EXPECT_TRUE(settler.observe_frame(portrait_splash.view(), mapper, &size_changed, &scale_changed));
+        EXPECT_TRUE(size_changed);
+        EXPECT_FALSE(settler.settled); // 竖屏首帧严禁锁死
+        EXPECT_EQ(mapper.frame_width(), 720);
+        EXPECT_EQ(mapper.frame_height(), 1584);
+
+        petit::Image portrait_game(720, 1584, petit::PixelFormat::BGR24, 0);
+        portrait_game.fill_rect_bgr({0, 589, 720, 406}, 80, 130, 100);
+        EXPECT_TRUE(settler.observe_frame(portrait_game.view(), mapper, &size_changed, &scale_changed));
+        EXPECT_FALSE(size_changed);
+        EXPECT_TRUE(scale_changed);
+        EXPECT_FALSE(settler.settled);
+        EXPECT_EQ(mapper.safe_insets(), (petit::Insets{0, 589, 0, 589}));
+
+        petit::Image landscape_pillar(1600, 720, petit::PixelFormat::BGR24, 0);
+        landscape_pillar.fill_rect_bgr({160, 0, 1280, 720}, 85, 130, 70);
+        EXPECT_TRUE(settler.observe_frame(landscape_pillar.view(), mapper, &size_changed, &scale_changed));
+        EXPECT_TRUE(size_changed);
+        EXPECT_TRUE(scale_changed);
+        EXPECT_TRUE(settler.settled);
+        EXPECT_EQ(mapper.frame_width(), 1600);
+        EXPECT_EQ(mapper.frame_height(), 720);
+        EXPECT_EQ(mapper.safe_insets(), (petit::Insets{160, 0, 160, 0}));
+        EXPECT_EQ(mapper.safe_rect(), (petit::Rect{160, 0, 1280, 720}));
+
+        // 稳定态下瞬时全黑过场不得清空或抖动几何。
+        petit::Image black_cut(1600, 720, petit::PixelFormat::BGR24, 0);
+        EXPECT_FALSE(settler.observe_frame(black_cut.view(), mapper, &size_changed, &scale_changed));
+        EXPECT_EQ(mapper.safe_insets(), (petit::Insets{160, 0, 160, 0}));
+
+        // 同尺寸从带黑边过场跃迁为全宽横屏画面（内容区显著变化 >= 24px）必须重定标。
+        petit::Image landscape_full(1600, 720, petit::PixelFormat::BGR24, 0);
+        landscape_full.fill_bgr(70, 125, 95);
+        EXPECT_TRUE(settler.observe_frame(landscape_full.view(), mapper, &size_changed, &scale_changed));
+        EXPECT_FALSE(size_changed);
+        EXPECT_EQ(mapper.safe_insets(), (petit::Insets{0, 0, 0, 0}));
+        EXPECT_EQ(mapper.safe_rect(), (petit::Rect{0, 0, 1600, 720}));
+    }
+}

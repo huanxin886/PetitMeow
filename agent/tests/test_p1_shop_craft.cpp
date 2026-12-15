@@ -1087,6 +1087,36 @@ PETIT_TEST(exploration_assist_craft_and_cook_no_double_click_and_dialogue_guard)
     }
 }
 
+// N-68：商店确认弹窗必须执行精确目录项匹配，禁止编辑距离 1 近似词或子串误买错误商品。
+PETIT_TEST(N68ShopPurchaseModalRequiresExactCatalogItemMatch) {
+    // 1. 精确目录匹配函数：允许繁简折叠与英文基础别名，拒绝 1 字近似商品与前后缀子串。
+    EXPECT_TRUE(petit::shop_item_name_exact_matches("黄雏菊种子", "黄雏菊种子"));
+    EXPECT_TRUE(petit::shop_item_name_exact_matches("黃雏菊种子", "黄雏菊种子"));
+    EXPECT_TRUE(petit::shop_item_name_exact_matches("meat", "肉"));
+    EXPECT_FALSE(petit::shop_item_name_exact_matches("红雏菊种子", "黄雏菊种子"));
+    EXPECT_FALSE(petit::shop_item_name_exact_matches("蓝色拼花资浴缸", "蓝色拼花瓷浴缸"));
+    EXPECT_FALSE(petit::shop_item_name_exact_matches("高级黄雏菊种子", "黄雏菊种子"));
+    EXPECT_FALSE(petit::shop_item_name_exact_matches("红烧肉", "肉"));
+
+    // 2. validate_modal_ocr 校验闸门：同长 1 字差商品与子串商品均必须拒收为 ItemNameMismatch。
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image modal_max = make_mobile_shop_modal_frame(/*slider_max=*/true);
+    const auto modal = petit::ShopVision::detect_purchase_modal(modal_max.view(), mapper);
+    EXPECT_TRUE(modal.has_value());
+
+    const auto exact_hits = make_modal_ocr_hits("黃雏菊种子", "100");
+    const auto v_exact = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, exact_hits, "黄雏菊种子", 999);
+    EXPECT_TRUE(v_exact.status == petit::ShopModalCheckStatus::Valid);
+
+    const auto near_hits = make_modal_ocr_hits("红雏菊种子", "100");
+    const auto v_near = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, near_hits, "黄雏菊种子", 999);
+    EXPECT_TRUE(v_near.status == petit::ShopModalCheckStatus::ItemNameMismatch);
+
+    const auto substr_hits = make_modal_ocr_hits("特级色彩罐头", "100");
+    const auto v_substr = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, substr_hits, "色彩罐头", 999);
+    EXPECT_TRUE(v_substr.status == petit::ShopModalCheckStatus::ItemNameMismatch);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

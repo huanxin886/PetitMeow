@@ -641,12 +641,14 @@ class RunLogRecorder(
                 }
                 val eventId = event.eventId?.takeIf(String::isNotBlank)
                     ?: "tf-${envelope.executionId}-$instanceId-${event.taskAttempt}-$nowMs"
+                val stage = if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task"
                 val snap = progressAggregator.onTaskSettled(
                     executionId = envelope.executionId,
                     taskInstanceId = instanceId,
                     taskAttempt = event.taskAttempt,
                     status = status,
                     eventId = eventId,
+                    stage = stage,
                     errorCode = effectiveErrorCode,
                     causeEventId = event.causeEventId,
                     wallTime = formatWallTime(nowMs),
@@ -665,7 +667,7 @@ class RunLogRecorder(
                         sourceSeq = StructuredLogEvent.positiveOrNull(event.sourceSeq),
                         wallTime = formatWallTime(nowMs),
                         wallTimeEpochMs = nowMs,
-                        stage = if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task",
+                        stage = stage,
                         event = when {
                             event.late -> "late_callback"
                             status == TaskLifecycleStatus.BLOCKED -> "task_blocked"
@@ -712,13 +714,14 @@ class RunLogRecorder(
                     taskResult.outcome == TaskOutcome.BLOCKED -> ObservabilityErrorCode.DEPENDENCY_NOT_READY
                     else -> null
                 }
+                val fallbackStage = if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task"
                 progressAggregator.onTaskSettled(
                     executionId = executionId,
                     taskInstanceId = instanceId,
                     taskAttempt = taskResult.taskAttempt,
                     status = status,
                     eventId = taskResult.eventId ?: "res-$executionId-$instanceId-${taskResult.taskAttempt}",
-                    stage = taskResult.lastStage?.takeIf(String::isNotBlank) ?: "dispatch",
+                    stage = taskResult.lastStage?.takeIf(String::isNotBlank) ?: fallbackStage,
                     errorCode = effectiveErrorCode,
                     causeEventId = taskResult.causeEventId,
                     evidence = taskResult.evidence,

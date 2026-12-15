@@ -844,4 +844,154 @@ class RunOutcomeAndDependencyGateTest {
         assertEquals("巡海一", instanceLabels["id-fish-1"])
         assertEquals("巡海二", instanceLabels["id-fish-2"])
     }
+
+    @Test
+    fun `AR-067 recordLiveWorldProbeResult rechecks user and business stop flags after probe returns success`() {
+        val spec = DispatchTaskSpec(
+            index = 0,
+            taskName = "PetitCoastalFishing",
+            entry = "PetitCoastalFishing",
+            taskInstanceId = "fish-1",
+            taskAttempt = 1,
+            providesWorldReady = false,
+            requiresWorldReady = true,
+            taskCategory = TaskCategory.BUSINESS,
+        )
+
+        // 1. 探针挂起期间用户取消，即使探针恰好返回成功也不得放行 ExecuteTask。
+        val userStopCoord = RunDispatchCoordinator("exec-ar067-user", frozenDisplayGeneration = 3L, strictDisplayGeneration = true)
+        assertEquals(DispatchDecision.RequireLiveWorldProbe, userStopCoord.evaluateBeforeDispatch(spec, 3L))
+        userStopCoord.markUserStopRequested()
+        val okReceiptUser = AgentTaskResultWire(
+            executionId = "exec-ar067-user",
+            taskInstanceId = "exec-ar067-user:world_probe:0",
+            taskAttempt = 1,
+            displayGeneration = 3L,
+            action = "PetitStartGame",
+            success = true,
+            worldReady = true,
+            outcome = "SUCCEEDED",
+            hudConfirmed = true,
+        )
+        val userDecision = userStopCoord.recordLiveWorldProbeResult(
+            task = spec,
+            probeTaskInstanceId = "exec-ar067-user:world_probe:0",
+            frameworkStatus = MaaStatus.SUCCEEDED,
+            receipt = okReceiptUser,
+            currentDisplayGeneration = 3L,
+        )
+        assertEquals(DispatchDecision.CancelRun, userDecision)
+
+        // 2. 探针挂起期间触发业务失败熔断，即使探针返回成功也必须阻断并沿用首因错误码。
+        val failureStopCoord = RunDispatchCoordinator("exec-ar067-fail", frozenDisplayGeneration = 3L, strictDisplayGeneration = true)
+        assertEquals(DispatchDecision.RequireLiveWorldProbe, failureStopCoord.evaluateBeforeDispatch(spec, 3L))
+        failureStopCoord.markBusinessFailureStopRequested(
+            errorCode = "CAPTURE_STALE",
+            reason = "capture stalled during probe",
+            origin = StopOrigin.BUSINESS_FAILURE,
+        )
+        val okReceiptFail = AgentTaskResultWire(
+            executionId = "exec-ar067-fail",
+            taskInstanceId = "exec-ar067-fail:world_probe:0",
+            taskAttempt = 1,
+            displayGeneration = 3L,
+            action = "PetitStartGame",
+            success = true,
+            worldReady = true,
+            outcome = "SUCCEEDED",
+            hudConfirmed = true,
+        )
+        val failDecision = failureStopCoord.recordLiveWorldProbeResult(
+            task = spec,
+            probeTaskInstanceId = "exec-ar067-fail:world_probe:0",
+            frameworkStatus = MaaStatus.SUCCEEDED,
+            receipt = okReceiptFail,
+            currentDisplayGeneration = 3L,
+        )
+        assertTrue("Expected BlockTask on failureStopRequested, got $failDecision", failDecision is DispatchDecision.BlockTask)
+        val blocked = failDecision as DispatchDecision.BlockTask
+        assertTrue(blocked.needTouchCleanup)
+        assertEquals(TaskOutcome.BLOCKED.name, blocked.outcome.outcome)
+        assertEquals("CAPTURE_STALE", blocked.outcome.errorCode)
+    }
+
+    @Test
+    fun `AR-067 accessibility executeTaskLoop halts before business task when user stops during world probe`() {
+        val resultDir = temp.newFolder("ar067-acc-probe")
+        val postedEntries = mutableListOf<String>()
+        val postStopCount = AtomicInteger(0)
+        val localPort = localAccessibilityPort()
+        val plan = RunPlan(
+            projectName = "PetitMeow",
+            projectVersion = "0.3.7",
+            controller = ControllerDefinition(),
+            resource = ResourceDefinition("default", listOf("./resource")),
+            runConfigurationId = RunConfigurationId("cfg-probe"),
+            tasks = listOf(
+                RuntimeTask(
+                    taskName = "PetitCoastalFishing",
+                    entry = "PetitCoastalFishing",
+                    pipelineOverrides = emptyList(),
+                    label = "海岸巡海钓鱼",
+                    taskInstanceId = "fish-inst-1",
+                    taskAttempt = 1,
+                    providesWorldReady = false,
+                    requiresWorldReady = true,
+                    taskCategory = TaskCategory.BUSINESS,
+                ),
+            ),
+        )
+        val runState = localPort.tryAcquireRun(plan, "exec-ar067-acc")!!
+        val coordinator = RunDispatchCoordinator("exec-ar067-acc", frozenDisplayGeneration = 0L, strictDisplayGeneration = false)
+        val channel = AgentResultChannel(resultDir)
+
+        val lib = mockk<MaaFrameworkLibrary>(relaxed = true) {
+            var nextId = 1L
+            every { MaaTaskerPostTask(dummyTasker, any(), any()) } answers {
+                val entry = secondArg<String>()
+                postedEntries += entry
+                if (entry == "PetitStartGame") {
+                    writeAtomicReceipt(
+                        resultDir,
+                        AgentTaskResultWire(
+                            executionId = "exec-ar067-acc",
+                            taskInstanceId = "exec-ar067-acc:world_probe:0",
+                            taskAttempt = 1,
+                            displayGeneration = 0L,
+                            action = "PetitStartGame",
+                            success = true,
+                            worldReady = true,
+                            outcome = "SUCCEEDED",
+                            hudConfirmed = true,
+                        ),
+                    )
+                }
+                nextId++
+            }
+            every { MaaTaskerWait(dummyTasker, any()) } answers {
+                // 模拟在世界探针阻塞期间用户点击停止
+                runState.stopRequested.set(true)
+                MaaStatus.SUCCEEDED
+            }
+            every { MaaTaskerPostStop(dummyTasker) } answers {
+                postStopCount.incrementAndGet()
+                1L
+            }
+        }
+
+        val result = localPort.executeTaskLoop(
+            lib = lib,
+            tasker = dummyTasker,
+            plan = plan,
+            coordinator = coordinator,
+            resultChannel = channel,
+            hasAgents = true,
+            receiptWaitMs = 20L,
+            runState = runState,
+        )
+
+        assertEquals(listOf("PetitStartGame"), postedEntries)
+        assertTrue(result is ExecutionResult.Cancelled)
+        assertTrue(postStopCount.get() >= 1)
+    }
 }

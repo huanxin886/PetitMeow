@@ -61,16 +61,21 @@ enum class ModalSafetyVerdict {
     Safe,
     RiskStopped,
     DeferToNetworkGuard,
+    UnverifiedNoOcr,
 };
 
 // 对暖白/居中模态框做任何点击前必须先排除顶号/风控/支付/纯退出/断线弹窗，
-// 严禁把「退出游戏」当普通文本输入弹窗取消按钮点击，也严禁落入 (500, 485) 兜底盲点。
+// 无 OCR 能力时严禁放行 Safe，防止在无法核验文本的情况下误点「退出游戏」或未知按钮。
 ModalSafetyVerdict evaluate_modal_safety_before_click(TaskContext& ctx,
                                                       const ImageView& fv,
                                                       VirtualJoystick* stick,
                                                       const std::vector<OcrHit>& extra_hits) {
-    if (!ctx.mapper || fv.empty() || !ctx.ocr) {
-        return ModalSafetyVerdict::Safe;
+    if (!ctx.mapper || fv.empty()) {
+        return ModalSafetyVerdict::UnverifiedNoOcr;
+    }
+    if (!ctx.ocr) {
+        detail::emit_warn(ctx, "检测到暖白居中模态弹窗但无 OCR 能力，无法排除风控/支付/退出弹窗，严禁盲点并安全退出自愈");
+        return ModalSafetyVerdict::UnverifiedNoOcr;
     }
     std::vector<OcrHit> combined = detail::ocr_roi(ctx, fv, network_modal_scan_roi(*ctx.mapper));
     if (ctx.should_stop()) {
@@ -1381,13 +1386,12 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
     const Point photo_exit_pt = detail::map_pt_720(*ctx.mapper, 1228.0, 38.0);
     const Point right_panel_close_pt = detail::map_pt_720(*ctx.mapper, 1212.0, 54.0);
     const Rect modal_btns_roi = detail::map_720(*ctx.mapper, 360.0, 400.0, 560.0, 150.0);
-    const Point modal_cancel_fb = detail::map_pt_720(*ctx.mapper, 500.0, 485.0);
 
     int absent_streak = 0;
     int photo_exit_clicks = 0;
     int phone_menu_clicks = 0;
     int panel_close_clicks = 0;
-    int modal_fallback_clicks = 0;
+    int modal_unrecognized_retries = 0;
     int pure_visual_cream_clicks = 0;
     int pure_visual_broadcast_clicks = 0;
     Image prev_broadcast_gray;
@@ -1550,15 +1554,21 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                 res.recovered = false;
                 break;
             }
-            if (cancel_hit.has_value()) {
-                detail::click_hit_or(ctx, cancel_hit, modal_cancel_fb);
-                ++res.actions_taken;
-            } else if (modal_fallback_clicks < 3) {
-                ++modal_fallback_clicks;
-                (void)ctx.touch->click(modal_cancel_fb.x, modal_cancel_fb.y);
-                ++res.actions_taken;
+            if (cancel_hit.has_value() && !cancel_hit->box.empty()) {
+                modal_unrecognized_retries = 0;
+                if (ctx.should_stop()) break;
+                const Point pt = cancel_hit->box.center();
+                if (ctx.touch->click(pt.x, pt.y)) {
+                    ++res.actions_taken;
+                }
+            } else if (modal_unrecognized_retries < 1) {
+                // 仅允许零点击等待 1 帧重检以容忍模态弹出过渡态，严禁对未知暖白模态盲点固定兜底坐标。
+                ++modal_unrecognized_retries;
+                ctx.clock->sleep_s(0.35);
+                continue;
             } else {
-                detail::emit_warn(ctx, "暖白弹窗无 OCR 退出词且兜底点击已达上限（3 次），触发防误报熔断退出");
+                detail::emit_warn(ctx, "暖白弹窗无 OCR 结果或缺少明确取消按钮，严禁盲点兜底坐标，安全退出自愈");
+                res.recovered = false;
                 break;
             }
             ctx.clock->sleep_s(0.38);
