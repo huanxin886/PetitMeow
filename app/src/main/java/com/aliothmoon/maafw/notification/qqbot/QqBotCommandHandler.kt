@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.notification.toPrefBoolean
+import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -21,7 +22,8 @@ class C2CMessageDeduplicator(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
 ) {
     private val lock = Any()
-    private val seen = LinkedHashMap<String, Long>(64, 0.75f, true)
+    // 按插入顺序维护时间戳递增，确保 pruneExpiredLocked 的早停不变量严格成立（NT-01）
+    private val seen = LinkedHashMap<String, Long>(64, 0.75f, false)
 
     /** 首次见到该 [msgId] 返回 `true` 并记录；有效期内重复投递返回 `false`。 */
     fun markIfNew(msgId: String): Boolean {
@@ -184,16 +186,23 @@ class QqBotCommandHandler(
         replyToMsgId: String,
         rendered: QqBotRenderedMessage,
     ) {
-        val result = apiClient.sendC2CMessage(
-            credentials = credentials,
-            targetOpenId = targetOpenId,
-            markdownContent = rendered.markdown,
-            plainContent = rendered.plainText,
-            markdownMode = QqBotMarkdownMode.fromWire(settings.qqBotMarkdownMode),
-            templateId = settings.qqBotMarkdownTemplateId,
-            sandbox = settings.qqBotSandbox.toPrefBoolean(),
-            replyToMsgId = replyToMsgId,
-        )
+        val result = try {
+            apiClient.sendC2CMessage(
+                credentials = credentials,
+                targetOpenId = targetOpenId,
+                markdownContent = rendered.markdown,
+                plainContent = rendered.plainText,
+                markdownMode = QqBotMarkdownMode.fromWire(settings.qqBotMarkdownMode),
+                templateId = settings.qqBotMarkdownTemplateId,
+                sandbox = settings.qqBotSandbox.toPrefBoolean(),
+                replyToMsgId = replyToMsgId,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("QqBotCommandHandler: reply threw %s", t.javaClass.simpleName)
+            return
+        }
         when (result) {
             is QqBotSendResult.Success -> Timber.d(
                 "QqBotCommandHandler: reply delivered (degraded=%s)",

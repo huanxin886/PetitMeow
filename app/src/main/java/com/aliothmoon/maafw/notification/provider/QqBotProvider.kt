@@ -107,7 +107,7 @@ class QqBotProvider(
         } catch (e: CancellationException) {
             throw e
         } catch (err: Throwable) {
-            Timber.e(err, "QqBotProvider send threw")
+            Timber.w("QqBotProvider send threw: %s", err.javaClass.simpleName)
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
     }

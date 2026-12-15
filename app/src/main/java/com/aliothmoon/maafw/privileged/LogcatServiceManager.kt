@@ -26,30 +26,43 @@ object LogcatServiceManager {
         RemoteBackend.ROOT to LogcatConnector(RemoteBackend.ROOT, SuSpawner),
     )
 
+    private val lock = Any()
+
     @Volatile
     private var boundBackend: RemoteBackend? = null
 
     private val callbacks = object : RemoteServiceConnectorBackend.Callbacks {
         override fun onConnected(backend: RemoteBackend, binder: IBinder) {
-            if (boundBackend != backend) {
+            val accepted = synchronized(lock) {
+                if (boundBackend != backend) {
+                    false
+                } else {
+                    _service.value = ILogcatService.Stub.asInterface(binder)
+                    true
+                }
+            }
+            if (!accepted) {
                 // 没人认领的进程不收就成了孤儿
                 runCatching { ILogcatService.Stub.asInterface(binder).destroy() }
                 return
             }
             Timber.i("LogcatService connected via %s", backend)
-            _service.value = ILogcatService.Stub.asInterface(binder)
         }
 
         override fun onDisconnected(backend: RemoteBackend) {
-            if (boundBackend != backend) return
+            synchronized(lock) {
+                if (boundBackend != backend) return
+                _service.value = null
+            }
             Timber.w("LogcatService process died, clearing binder")
-            _service.value = null
         }
 
         override fun onError(backend: RemoteBackend, throwable: Throwable) {
-            if (boundBackend != backend) return
-            // 失败只记日志，_service 保持 null 由 startCapture 超时兜底
-            boundBackend = null
+            synchronized(lock) {
+                if (boundBackend != backend) return
+                // 失败只记日志，_service 保持 null 由 startCapture 超时兜底
+                boundBackend = null
+            }
             Timber.e(throwable, "bind LogcatService via %s failed", backend)
             ServiceBootLogger.event(
                 "LOGCAT_BIND_ERROR",
@@ -63,33 +76,42 @@ object LogcatServiceManager {
     }
 
     fun bind(backend: RemoteBackend) {
-        val existing = _service.value
-        if (existing != null) {
-            // 死 binder 不能当已绑定，否则永远早退
-            if (existing.asBinder()?.isBinderAlive == true) return
-            Timber.i("LogcatService binder is dead, rebinding")
-            _service.value = null
-        }
-        val connector = connectors.getValue(backend)
-        // 拉起是异步的，进行中别重复起进程
-        if (boundBackend == backend && connector.isConnecting) return
-        if (boundBackend != null && boundBackend != backend) unbind()
+        val connector = connectors[backend] ?: return
+        synchronized(lock) {
+            val existing = _service.value
+            if (existing != null) {
+                // 死 binder 不能当已绑定，否则永远早退
+                if (existing.asBinder()?.isBinderAlive == true) return
+                Timber.i("LogcatService binder is dead, rebinding")
+                _service.value = null
+            }
+            // 拉起是异步的，进行中别重复起进程
+            if (boundBackend == backend && connector.isConnecting) return
+            if (boundBackend != null && boundBackend != backend) unbindLocked()
 
-        boundBackend = backend
-        ServiceBootLogger.event("LOGCAT_BIND_CALL", "backend=$backend")
-        connector.connect(callbacks)
+            boundBackend = backend
+            ServiceBootLogger.event("LOGCAT_BIND_CALL", "backend=$backend")
+            connector.connect(callbacks)
+        }
     }
 
     fun unbind() {
+        synchronized(lock) {
+            unbindLocked()
+        }
+    }
+
+    private fun unbindLocked() {
         val backend = boundBackend ?: return
         boundBackend = null
-        connectors.getValue(backend).disconnect(_service.value?.asBinder())
+        connectors[backend]?.disconnect(_service.value?.asBinder())
         _service.value = null
     }
 
     suspend fun startCapture(appPid: Int, servicePid: Int, userDir: String) {
         val backend = boundBackend ?: RemoteAccessCoordinator.configuredBackend()
-        val waitMs = connectors.getValue(backend).worstCaseConnectMs + CONNECT_WAIT_GRACE_MS
+        val connector = connectors[backend] ?: return
+        val waitMs = connector.worstCaseConnectMs + CONNECT_WAIT_GRACE_MS
         withTimeout(waitMs) {
             _service.first { it != null }
         }?.startCapture(appPid, servicePid, userDir)

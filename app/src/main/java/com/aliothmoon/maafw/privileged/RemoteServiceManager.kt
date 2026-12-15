@@ -473,7 +473,7 @@ object RemoteServiceManager : PrivilegedServicePort {
     }
 
     private fun fallbackTimeoutMs(backend: RemoteBackend): Long =
-        connectors.getValue(backend).worstCaseConnectMs + CONNECT_TIMEOUT_GRACE_MS
+        (connectors[backend]?.worstCaseConnectMs ?: 10_000L) + CONNECT_TIMEOUT_GRACE_MS
 
     /** [timeoutMs] 为 null 时按当前后端推算默认等待 */
     private fun defaultWaitMs(backend: RemoteBackend): Long =
@@ -481,7 +481,7 @@ object RemoteServiceManager : PrivilegedServicePort {
 
     private fun unbindLocked() {
         val backend = boundBackend ?: return
-        connectors.getValue(backend).disconnect(currentBinder.get())
+        connectors[backend]?.disconnect(currentBinder.get())
         clearCurrentBinderLocked()
         boundBackend = null
     }

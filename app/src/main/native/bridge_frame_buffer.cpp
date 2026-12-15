@@ -576,8 +576,9 @@ static bool ConvertHardwareBufferToFrameLocked(
     AHardwareBuffer_describe(buffer, &desc);
     if (desc.width < static_cast<uint32_t>(target->width) ||
         desc.height < static_cast<uint32_t>(target->height) ||
-        desc.stride < static_cast<uint32_t>(target->width)) {
-        LOGW("ConvertHardwareBufferToFrameLocked: buffer %ux%u(stride=%u) smaller than target %dx%d",
+        desc.stride < static_cast<uint32_t>(target->width) ||
+        desc.stride > static_cast<uint32_t>(INT_MAX / 4)) {
+        LOGW("ConvertHardwareBufferToFrameLocked: buffer %ux%u(stride=%u) invalid for target %dx%d",
              desc.width, desc.height, desc.stride, target->width, target->height);
         MarkBufferFree(target);
         return false;
@@ -902,7 +903,10 @@ static jobject BuildArgb8888BitmapFromBgr(JNIEnv *env, const uint8_t *bgr, int w
     }
 
     AndroidBitmapInfo info;
-    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.width < static_cast<uint32_t>(width) ||
+        info.height < static_cast<uint32_t>(height) ||
+        info.stride < static_cast<uint32_t>(width) * 4u) {
         AndroidBitmap_unlockPixels(env, bitmap);
         return nullptr;
     }
@@ -925,7 +929,9 @@ static jobject BuildArgb8888BitmapFromBgr(JNIEnv *env, const uint8_t *bgr, int w
 
 jobject CreateFrameBufferBitmap(JNIEnv *env) {
     FrameInfo frame = GetLockedPixels();
-    if (!frame.data || frame.width == 0 || frame.height == 0 || frame.length == 0) {
+    const uint64_t expectedLen = static_cast<uint64_t>(frame.width) * static_cast<uint64_t>(frame.height) * 3ULL;
+    if (!frame.data || frame.width == 0 || frame.height == 0 || frame.length == 0 ||
+        static_cast<uint64_t>(frame.length) < expectedLen) {
         UnlockPixels(frame);
         return nullptr;
     }

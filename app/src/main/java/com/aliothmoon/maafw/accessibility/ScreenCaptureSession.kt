@@ -119,8 +119,10 @@ object ScreenCaptureSession {
             Timber.w("MediaProjection consent rejected resultCode=%d", resultCode)
             return
         }
-        pendingConsent.set(ConsentToken(resultCode, Intent(data)))
-        _hasConsent.value = true
+        synchronized(lock) {
+            pendingConsent.set(ConsentToken(resultCode, Intent(data)))
+            _hasConsent.value = true
+        }
     }
 
     /** 当前是否已持有有效 MediaProjection 实例或待消费令牌 */

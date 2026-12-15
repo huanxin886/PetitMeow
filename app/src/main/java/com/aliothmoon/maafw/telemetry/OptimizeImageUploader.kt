@@ -383,6 +383,8 @@ internal class OptimizeImageUploader(
         )
 
         private val NON_RETRYABLE_STATUSES = setOf(400, 401, 403, 413)
+        private val IPV4_REGEX = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}\b""")
+        private val IPV6_REGEX = Regex("""\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b|(?<![0-9a-fA-F:])::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}\b""")
 
         fun defaultHttpTransport(
             httpClient: HttpClientHelper,
@@ -398,7 +400,7 @@ internal class OptimizeImageUploader(
                 }
             }
 
-        /** 对可选文本请求头先经 [TelemetryScrubber.scrubText] 脱敏再过滤为纯安全可打印 ASCII，杜绝 OkHttp 校验异常或敏感泄漏。 */
+        /** 对可选文本请求头先经 [TelemetryScrubber.scrubText] 脱敏并清除原始 IPv4/IPv6，再过滤为纯安全可打印 ASCII，杜绝 OkHttp 校验异常或敏感泄漏。 */
         internal fun sanitizeHeaderValue(
             raw: String?,
             maxLen: Int,
@@ -406,6 +408,8 @@ internal class OptimizeImageUploader(
         ): String? {
             val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
             val scrubbed = TelemetryScrubber.scrubText(trimmed, dynamicSecrets)
+                .replace(IPV4_REGEX, "[ip]")
+                .replace(IPV6_REGEX, "[ip]")
             val ascii = buildString(scrubbed.length) {
                 for (ch in scrubbed) {
                     if (ch in ' '..'~') append(ch)

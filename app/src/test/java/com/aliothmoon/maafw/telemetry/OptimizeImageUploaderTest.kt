@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -342,4 +343,17 @@ class OptimizeImageUploaderTest {
                 server.close()
             }
         }
+
+    @Test
+    fun `sanitizeHeaderValue strips raw IPv4 and IPv6 addresses`() {
+        val v4 = OptimizeImageUploader.sanitizeHeaderValue("host=192.168.1.42:8080 ok", 64)
+        assertNotNull(v4)
+        assertFalse("IPv4 must be redacted: $v4", v4!!.contains("192.168.1.42"))
+        assertTrue("Expected [ip] marker: $v4", v4.contains("[ip]"))
+
+        val v6 = OptimizeImageUploader.sanitizeHeaderValue("peer 2001:db8:85a3::8a2e:370:7334 end", 64)
+        assertNotNull(v6)
+        assertFalse("IPv6 must be redacted: $v6", v6!!.contains("2001:db8"))
+        assertTrue("Expected [ip] marker: $v6", v6.contains("[ip]"))
+    }
 }

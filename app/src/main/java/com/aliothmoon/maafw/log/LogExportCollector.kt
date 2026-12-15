@@ -276,68 +276,75 @@ object LogExportCollector {
 
     /**
      * 有界读取 logcat 文件：未超上限时全量读；超上限时保留首部（含 VD created/effective 建屏日志）+ 尾部（含故障现场）。
+     * 在打开 [java.io.RandomAccessFile] 后以句柄实测长度为准，避免并发日志轮转截断时触发 `EOFException`（AR-045）。
      */
     fun readBoundedHeadAndTail(
         file: File,
         maxBytes: Int = DEFAULT_DEBUG_LOGCAT_PER_FILE_MAX_BYTES,
         headBytes: Int = DEFAULT_DEBUG_LOGCAT_HEAD_BYTES,
     ): String {
-        val length = file.length()
-        if (length <= 0L) return ""
         val cap = maxBytes.coerceAtLeast(1024)
-        if (length <= cap.toLong()) {
-            return file.readText(Charsets.UTF_8)
-        }
-        val safeHead = headBytes.coerceIn(512, cap / 2)
-        val safeTail = (cap - safeHead).coerceAtLeast(512)
-        val headBuf = ByteArray(safeHead)
-        val tailBuf = ByteArray(safeTail)
-        java.io.RandomAccessFile(file, "r").use { raf ->
+        return java.io.RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            if (length <= 0L) return@use ""
+            if (length <= cap.toLong()) {
+                val all = ByteArray(length.toInt())
+                val n = raf.read(all)
+                return@use if (n <= 0) "" else String(all, 0, n, Charsets.UTF_8)
+            }
+            val safeHead = headBytes.coerceIn(512, cap / 2).coerceAtMost(length.toInt())
+            val safeTail = (cap - safeHead).coerceAtLeast(512).coerceAtMost(length.toInt())
+            val headBuf = ByteArray(safeHead)
+            val tailBuf = ByteArray(safeTail)
             raf.seek(0L)
-            raf.readFully(headBuf)
-            raf.seek((length - safeTail).coerceAtLeast(0L))
-            raf.readFully(tailBuf)
-        }
-        val headLines = headBuf.toString(Charsets.UTF_8).lines().let {
-            if (it.size > 1) it.dropLast(1) else it
-        }
-        val tailLines = tailBuf.toString(Charsets.UTF_8).lines().let {
-            if (it.size > 1) it.drop(1) else it
-        }
-        val omitted = (length - safeHead - safeTail).coerceAtLeast(0L)
-        return buildString {
-            append(headLines.joinToString("\n"))
-            append("\n... [truncated ").append(omitted).append(" bytes] ...\n")
-            append(tailLines.joinToString("\n"))
+            val headRead = raf.read(headBuf).coerceAtLeast(0)
+            val tailStart = (length - safeTail).coerceAtLeast(0L)
+            raf.seek(tailStart)
+            val tailRead = raf.read(tailBuf).coerceAtLeast(0)
+            val headLines = String(headBuf, 0, headRead, Charsets.UTF_8).lines().let {
+                if (it.size > 1) it.dropLast(1) else it
+            }
+            val tailLines = String(tailBuf, 0, tailRead, Charsets.UTF_8).lines().let {
+                if (it.size > 1) it.drop(1) else it
+            }
+            val omitted = (length - headRead - tailRead).coerceAtLeast(0L)
+            buildString {
+                append(headLines.joinToString("\n"))
+                append("\n... [truncated ").append(omitted).append(" bytes] ...\n")
+                append(tailLines.joinToString("\n"))
+            }
         }
     }
 
     /**
      * 有界读取日志文件尾部（最多 [maxBytes] 字节与 [maxLines] 行），防止大日志文件撑爆内存或导出包体积。
+     * 在打开句柄后以实测长度读取，防止并发截断引发 `EOFException`（AR-045）。
      */
     fun readBoundedTail(
         file: File,
         maxLines: Int = DEFAULT_APP_LOG_TAIL_LINES,
         maxBytes: Int = DEFAULT_APP_LOG_TAIL_MAX_BYTES,
     ): String {
-        val length = file.length()
-        if (length <= 0L) return ""
-        val bytesToRead = minOf(length, maxBytes.toLong()).toInt()
-        val rawBytes = ByteArray(bytesToRead)
-        java.io.RandomAccessFile(file, "r").use { raf ->
+        val cap = maxBytes.coerceAtLeast(1)
+        return java.io.RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            if (length <= 0L) return@use ""
+            val bytesToRead = minOf(length, cap.toLong()).toInt()
+            val rawBytes = ByteArray(bytesToRead)
             val startOffset = (length - bytesToRead).coerceAtLeast(0L)
             raf.seek(startOffset)
-            raf.readFully(rawBytes)
+            val n = raf.read(rawBytes)
+            if (n <= 0) return@use ""
+            val text = String(rawBytes, 0, n, Charsets.UTF_8)
+            val lines = text.lines()
+            val trimmed = if (startOffset > 0L && lines.size > 1) {
+                // 从中间截断的首行可能不完整（含半个多字节字符），丢弃首片避免乱码
+                lines.drop(1)
+            } else {
+                lines
+            }
+            trimmed.takeLast(maxLines.coerceAtLeast(1)).joinToString("\n")
         }
-        val text = rawBytes.toString(Charsets.UTF_8)
-        val lines = text.lines()
-        val trimmed = if (length > bytesToRead && lines.size > 1) {
-            // 从中间截断的首行可能不完整（含半个多字节字符），丢弃首片避免乱码
-            lines.drop(1)
-        } else {
-            lines
-        }
-        return trimmed.takeLast(maxLines.coerceAtLeast(1)).joinToString("\n")
     }
 
     private fun isFrameworkLogFile(file: File): Boolean {

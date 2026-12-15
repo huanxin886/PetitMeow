@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import timber.log.Timber
@@ -96,7 +97,7 @@ class DiscordProvider(
                 return NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
         val url = "https://discord.com/api/v9/channels/$channelId/messages"
-        return runCatching {
+        return try {
             if (image == null) {
                 // Embed 必须走 JSON body，postForm 不支持 embeds 数组
                 httpClient.post(url, payloadJson, headers = discordHeaders(botToken))
@@ -106,14 +107,22 @@ class DiscordProvider(
                 if (response.isSuccessful) {
                     NotificationSendResult.Success
                 } else {
-                    Timber.w("Discord rejected: HTTP %d, body=%s", response.code, response.body.string())
-                    NotificationSendResult.Failed(
-                        uiTextOf(R.string.notification_err_http_status, response.code),
-                    )
+                    Timber.w("Discord rejected embed: HTTP %d", response.code)
+                    if (response.code == 429 || response.code in 500..599) {
+                        NotificationSendResult.Transient(
+                            uiTextOf(R.string.notification_err_http_status, response.code),
+                        )
+                    } else {
+                        NotificationSendResult.Failed(
+                            uiTextOf(R.string.notification_err_http_status, response.code),
+                        )
+                    }
                 }
             }
-        }.getOrElse {
-            Timber.e(it, "Discord send failed")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("Discord send failed: %s", t.javaClass.simpleName)
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
     }
@@ -144,7 +153,7 @@ class DiscordProvider(
 
         val url = "https://discord.com/api/v9/channels/$channelId/messages"
         val text = "$title\n$content".fitChars(MAX_CONTENT_LENGTH)
-        return runCatching {
+        return try {
             if (image == null) {
                 httpClient.postForm(url, mapOf("content" to text), discordHeaders(botToken))
             } else {
@@ -153,14 +162,22 @@ class DiscordProvider(
                 if (response.isSuccessful) {
                     NotificationSendResult.Success
                 } else {
-                    Timber.w("Discord rejected: HTTP %d, body=%s", response.code, response.body.string())
-                    NotificationSendResult.Failed(
-                        uiTextOf(R.string.notification_err_http_status, response.code),
-                    )
+                    Timber.w("Discord rejected legacy: HTTP %d", response.code)
+                    if (response.code == 429 || response.code in 500..599) {
+                        NotificationSendResult.Transient(
+                            uiTextOf(R.string.notification_err_http_status, response.code),
+                        )
+                    } else {
+                        NotificationSendResult.Failed(
+                            uiTextOf(R.string.notification_err_http_status, response.code),
+                        )
+                    }
                 }
             }
-        }.getOrElse {
-            Timber.e(it, "Discord send failed")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("Discord send failed: %s", t.javaClass.simpleName)
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
     }
@@ -168,20 +185,28 @@ class DiscordProvider(
     private suspend fun createDmChannel(botToken: String, userId: String): DmChannelResult {
         val body = providerJson.encodeToString(DiscordCreateChannelRequest(recipientId = userId))
 
-        return runCatching {
+        return try {
             httpClient.post(
                 url = "https://discord.com/api/v9/users/@me/channels",
                 body = body,
                 headers = discordHeaders(botToken),
             ).use { response ->
-                if (!response.isSuccessful) return@use DmChannelResult.Rejected
+                if (!response.isSuccessful) {
+                    return@use if (response.code == 429 || response.code in 500..599) {
+                        DmChannelResult.NetworkError
+                    } else {
+                        DmChannelResult.Rejected
+                    }
+                }
 
                 val id = providerJson
                     .decodeFromString<DiscordCreateChannelResponse>(response.body.string()).id
                 if (id != null) DmChannelResult.Success(id) else DmChannelResult.Rejected
             }
-        }.getOrElse {
-            Timber.e(it, "Discord create DM channel failed")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Timber.w("Discord create DM channel failed: %s", t.javaClass.simpleName)
             DmChannelResult.NetworkError
         }
     }

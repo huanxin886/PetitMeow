@@ -123,7 +123,7 @@ class LogExportService(
             Timber.w("no log files to export, packing device info only")
         }
         runCatching {
-            val dir = File(baseDir(), "$LOG_DIR_NAME/${LogExportCollector.EXPORT_DIR_NAME}")
+            val dir = File(baseDir(), LogExportCollector.EXPORT_DIR_NAME)
                 .apply { mkdirs() }
             // 只留最新一份：旧包对用户没用，留着纯占空间
             dir.listFiles()?.forEach { it.delete() }
@@ -183,7 +183,7 @@ class LogExportService(
             val progressJson = DiagnosticExportFormatter.encodeProgressJson(resolved.snapshot)
             val configJson = DiagnosticExportFormatter.encodeConfigJson(redactedConfig)
 
-            val dir = File(baseDir(), "$LOG_DIR_NAME/${LogExportCollector.EXPORT_DIR_NAME}")
+            val dir = File(baseDir(), LogExportCollector.EXPORT_DIR_NAME)
                 .apply { mkdirs() }
             val zip = File(dir, "petit_diag_${scope.label}_${STAMP.format(Date(nowMs))}.zip")
 

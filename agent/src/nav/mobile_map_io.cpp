@@ -170,7 +170,9 @@ void scroll_phone_grid_down(TaskContext& ctx) {
                                                     static_cast<double>(s_to.x - s_from.x) * t));
         const int my = static_cast<int>(std::lround(static_cast<double>(s_from.y) +
                                                     static_cast<double>(s_to.y - s_from.y) * t));
-        (void)ctx.touch->move(0, mx, my);
+        if (!ctx.touch->move(0, mx, my)) {
+            break;
+        }
         ctx.clock->sleep_s(0.026);
     }
     if (!ctx.should_stop()) {

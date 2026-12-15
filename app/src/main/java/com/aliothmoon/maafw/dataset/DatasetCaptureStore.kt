@@ -198,8 +198,8 @@ class DatasetCaptureStore(
             }
         }
 
-        val finalTarget = target ?: return null
-        val finalBytes = compressedBytes ?: return null
+        val finalTarget = target
+        val finalBytes = compressedBytes
         val scrubbedStage = scrubCaptureText(shot.stage, dynamicSecrets)
         val scrubbedTag = scrubCaptureText(shot.tag, dynamicSecrets)
         appendMetadata(safeRun, canonicalEvent, finalTarget, shot, scrubbedStage, scrubbedTag, now, dynamicSecrets)

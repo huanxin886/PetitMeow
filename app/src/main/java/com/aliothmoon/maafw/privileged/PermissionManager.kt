@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -223,9 +224,9 @@ class PermissionManager internal constructor(
                     }
                 }
         }
-        // 特权进程一上线就代授，省掉用户逐个点系统页；存活稳定后清零自动重连计数
+        // 特权进程一上线就代授，省掉用户逐个点系统页；存活稳定后清零自动重连计数（collectLatest 防止重连被旧 10s 休眠阻塞）
         scope.launch {
-            serviceConnected.filter { it }.collect {
+            serviceConnected.filter { it }.collectLatest {
                 grantViaPrivileged(PrivilegedGrant.ALL)
                 enableXiaomiAdbInputIfRoot()
                 delay(10_000L)

@@ -44,6 +44,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.runner.ConfirmToken
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.session.PendingScreenCaptureStart
@@ -86,7 +90,9 @@ internal fun RunnerToggleButton(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var activeCaptureRequest by remember { mutableStateOf<PendingScreenCaptureStart?>(null) }
+    var activeCaptureRequest by rememberSaveable(stateSaver = PendingScreenCaptureStartSaver) {
+        mutableStateOf<PendingScreenCaptureStart?>(null)
+    }
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -431,3 +437,36 @@ private fun SettingToggleRow(
         }
     }
 }
+
+/** 跨 Activity 重建保存录屏授权前的待续跑上下文，避免旋转或系统切屏后丢失起跑参数（UI-028）。 */
+private val PendingScreenCaptureStartSaver: Saver<PendingScreenCaptureStart?, Any> = listSaver(
+    save = { pending ->
+        if (pending == null) {
+            emptyList<Any?>()
+        } else {
+            listOf(
+                pending.requestId,
+                pending.acknowledged.map { it.value },
+                pending.startFromInstanceId,
+                pending.bypassDeviceConfigWarning,
+            )
+        }
+    },
+    restore = { saved ->
+        if (saved.size < 4) {
+            null
+        } else {
+            val requestId = saved[0] as? Long ?: return@listSaver null
+            val ackRaw = saved[1] as? List<*> ?: emptyList<Any?>()
+            val acknowledged = ackRaw.mapNotNull { (it as? String)?.let(::ConfirmToken) }.toSet()
+            val startFromInstanceId = saved[2] as? String
+            val bypass = saved[3] as? Boolean ?: true
+            PendingScreenCaptureStart(
+                requestId = requestId,
+                acknowledged = acknowledged,
+                startFromInstanceId = startFromInstanceId,
+                bypassDeviceConfigWarning = bypass,
+            )
+        }
+    },
+)

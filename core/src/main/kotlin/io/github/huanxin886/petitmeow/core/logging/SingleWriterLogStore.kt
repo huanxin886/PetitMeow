@@ -58,6 +58,8 @@ class SingleWriterLogStore(
 
     private val writerLane: CoroutineDispatcher = baseDispatcher.limitedParallelism(1)
     private val ringLock = Any()
+    /** 串行保护底层 SQLite 句柄关闭与 writerLane 读写，杜绝并发 close() 触发 use-after-close（AR-024）。 */
+    private val backendLock = Any()
     private val recentRing = ArrayDeque<LogEvent>(inMemoryRingCapacity)
     private val structuredRing = ArrayDeque<StructuredLogEvent>(inMemoryRingCapacity)
     /** 关键事件（终态/首因/停止/授权失败）独立有界内存环，避免被高频非关键指标冲刷淘汰。 */
@@ -104,18 +106,24 @@ class SingleWriterLogStore(
     private var backendDegraded = false
 
     @Volatile
+    private var closed = false
+
+    @Volatile
     private var degradeReason: String? = null
 
     fun currentHealth(): DiagnosticsHealth = _health.value
 
     suspend fun ensureInitialized() {
-        if (schemaReady || backendDegraded) return
+        if (closed || schemaReady || backendDegraded) return
         withContext(writerLane) {
-            ensureInitializedLocked()
+            synchronized(backendLock) {
+                ensureInitializedLocked()
+            }
         }
     }
 
     private fun ensureInitializedLocked(): Boolean {
+        if (closed) return false
         if (schemaReady) return true
         if (backendDegraded) return false
         return try {
@@ -146,14 +154,18 @@ class SingleWriterLogStore(
             _liveEvents.tryEmit(event)
         }
         withContext(writerLane) {
-            if (!ensureInitializedLocked()) return@withContext
-            try {
-                backend.insertBatch(events)
-                if (backend.countAll() > maxPersistedRows) {
-                    backend.pruneOldestBeyond(maxPersistedRows)
+            synchronized(backendLock) {
+                if (!ensureInitializedLocked()) return@withContext
+                try {
+                    backend.insertBatch(events)
+                    if (backend.countAll() > maxPersistedRows) {
+                        backend.pruneOldestBeyond(maxPersistedRows)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    markDegraded("sqlite_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
                 }
-            } catch (t: Throwable) {
-                markDegraded("sqlite_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
             }
         }
     }
@@ -268,19 +280,21 @@ class SingleWriterLogStore(
             _liveStructuredEvents.tryEmit(stamped)
 
             val persistedToDb = withContext(writerLane) {
-                try {
-                    if (!ensureInitializedLocked()) return@withContext false
-                    val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext false
-                    structuredBackend.insertStructuredBatch(listOf(stamped))
-                    if (structuredBackend.countStructured() > maxPersistedRows) {
-                        structuredBackend.pruneStructuredBeyond(maxPersistedRows)
+                synchronized(backendLock) {
+                    try {
+                        if (!ensureInitializedLocked()) return@withContext false
+                        val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext false
+                        structuredBackend.insertStructuredBatch(listOf(stamped))
+                        if (structuredBackend.countStructured() > maxPersistedRows) {
+                            structuredBackend.pruneStructuredBeyond(maxPersistedRows)
+                        }
+                        true
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        markDegraded("sqlite_structured_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                        false
                     }
-                    true
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    markDegraded("sqlite_structured_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
-                    false
                 }
             }
 
@@ -323,14 +337,16 @@ class SingleWriterLogStore(
                 latest != null && snapshot.snapshotRevision < latest.snapshotRevision
             }
             if (superseded) return@withContext
-            if (!ensureInitializedLocked()) return@withContext
-            val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext
-            try {
-                structuredBackend.upsertSessionSnapshot(snapshot)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                markDegraded("sqlite_snapshot_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            synchronized(backendLock) {
+                if (!ensureInitializedLocked()) return@withContext
+                val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext
+                try {
+                    structuredBackend.upsertSessionSnapshot(snapshot)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    markDegraded("sqlite_snapshot_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                }
             }
         }
     }
@@ -679,7 +695,11 @@ class SingleWriterLogStore(
     }
 
     override fun close() {
-        runCatching { backend.close() }
+        synchronized(backendLock) {
+            if (closed) return
+            closed = true
+            runCatching { backend.close() }
+        }
     }
 
     companion object {
