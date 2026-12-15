@@ -153,20 +153,39 @@ std::vector<ShopBuyItemTarget> default_grocery_items() {
     };
 }
 
-bool cancel_modal_if_safe(TaskContext& ctx, const ImageView& frame) {
+bool cancel_modal_if_safe(TaskContext& ctx,
+                          const ImageView& frame,
+                          NetworkReconnectGuard* guard = nullptr,
+                          bool* out_net_aborted = nullptr,
+                          NetworkRecoveryResult* out_net_res = nullptr) {
+    if (out_net_aborted != nullptr) *out_net_aborted = false;
     if (frame.empty() || !ctx.touch || !ctx.mapper) return false;
-    if (const auto modal = ShopVision::detect_purchase_modal(frame, *ctx.mapper); modal.has_value()) {
+    const auto modal = ShopVision::detect_purchase_modal(frame, *ctx.mapper);
+    const auto cancel_pt =
+        modal.has_value() ? std::optional<Point>{} : ShopVision::detect_unexpected_dialog_cancel(frame, *ctx.mapper);
+    if (!modal.has_value() && (!cancel_pt.has_value() || cancel_pt->x < 0)) {
+        return false;
+    }
+    // 即将点击模态框左侧取消/关闭位（在顶号弹窗上恰好是「退出游戏」）前，强制非节流复核顶号/断线守卫。
+    NetworkReconnectGuard local_guard{};
+    NetworkReconnectGuard& active_guard = (guard != nullptr) ? *guard : local_guard;
+    const auto nr = active_guard.check_and_recover(ctx, frame, nullptr, /*require_visual_hint=*/false);
+    if (!nr.ok_to_continue()) {
+        if (out_net_aborted != nullptr) *out_net_aborted = true;
+        if (out_net_res != nullptr) *out_net_res = nr;
+        return false;
+    }
+    if (nr.recovered()) {
+        return true;
+    }
+    if (modal.has_value()) {
         (void)ctx.touch->click(modal->cancel_xy.x, modal->cancel_xy.y);
         ctx.clock->sleep_s(0.35);
         return true;
     }
-    if (const auto cancel_pt = ShopVision::detect_unexpected_dialog_cancel(frame, *ctx.mapper);
-        cancel_pt.has_value() && cancel_pt->x >= 0) {
-        (void)ctx.touch->click(cancel_pt->x, cancel_pt->y);
-        ctx.clock->sleep_s(0.35);
-        return true;
-    }
-    return false;
+    (void)ctx.touch->click(cancel_pt->x, cancel_pt->y);
+    ctx.clock->sleep_s(0.35);
+    return true;
 }
 
 bool is_reward_visible(TaskContext& ctx, const ImageView& frame) {
@@ -539,9 +558,16 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
         return ctx.hud_probe == nullptr;
     };
 
-    // 若弹窗残留，先取消回到商店主界面。
+    // 若弹窗残留，先非节流核验顶号/断线后再取消回到商店主界面。
     if (auto cap = ctx.frames->capture(); cap.ok()) {
-        (void)cancel_modal_if_safe(ctx, cap.value.view());
+        NetworkReconnectGuard exit_guard{};
+        bool net_aborted = false;
+        NetworkRecoveryResult net_res{};
+        (void)cancel_modal_if_safe(ctx, cap.value.view(), &exit_guard, &net_aborted, &net_res);
+        if (net_aborted) {
+            out.stop_reason = net_res.is_fatal() ? "network_fatal" : "stopped";
+            return out;
+        }
     }
 
     // Step 1: 点击商店右上角关闭 X (1219, 46)
@@ -724,7 +750,26 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
             cur_frame = std::move(next_cap.value);
             continue;
         }
-        if (cancel_modal_if_safe(ctx, cur_frame.view())) {
+        bool net_aborted = false;
+        NetworkRecoveryResult net_res{};
+        const bool cancelled =
+            cancel_modal_if_safe(ctx, cur_frame.view(), &net_guard, &net_aborted, &net_res);
+        if (net_aborted) {
+            res.ok = false;
+            res.error_code = net_res.error_code;
+            if (net_res.is_fatal()) {
+                fatal_abort = "network_fatal";
+                res.stop_reason = "network_fatal";
+                res.interrupt_reason = "network_fatal";
+            } else {
+                fatal_abort = "manual_stop";
+                res.stop_reason = "manual_stop";
+            }
+            res.message =
+                net_res.error_code.empty() ? net_res.message : ("[" + net_res.error_code + "] " + net_res.message);
+            return res;
+        }
+        if (cancelled) {
             auto next_cap = ctx.frames->capture();
             if (!next_cap.ok()) {
                 res.ok = false;
@@ -864,6 +909,12 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                 }
                 if (auto ucancel = ShopVision::detect_unexpected_dialog_cancel(chk.view(), *ctx.mapper);
                     ucancel.has_value()) {
+                    // 即将点击非预期弹窗左侧按钮前必须走非节流复核，杜绝 2.0s 节流窗内误点顶号弹窗「退出游戏」。
+                    if (const int net_rc = check_shop_net(chk.view(), /*require_visual_hint=*/false); net_rc < 0) {
+                        break;
+                    } else if (net_rc > 0) {
+                        continue;
+                    }
                     if (ucancel->x >= 0) {
                         (void)ctx.touch->click(ucancel->x, ucancel->y);
                         ctx.clock->sleep_s(0.35);
@@ -960,7 +1011,12 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                 }
                 if (!fatal_abort.empty() || ctx.should_stop()) break;
                 if (!slider_ok) {
-                    (void)cancel_modal_if_safe(ctx, post_slider_frame.view());
+                    if (const int net_rc = check_shop_net(post_slider_frame.view(), /*require_visual_hint=*/false);
+                        net_rc < 0) {
+                        break;
+                    } else if (net_rc == 0) {
+                        (void)cancel_modal_if_safe(ctx, post_slider_frame.view(), &net_guard);
+                    }
                     detail::emit_warn(ctx, "「" + target.name + "」未能确认滑块拉满，已取消并跳过该商品");
                     break;
                 }
@@ -1001,6 +1057,9 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                     break;
                 }
                 Image chk = std::move(bcap.value);
+                if (const int net_rc = check_shop_net(chk.view(), /*require_visual_hint=*/true); net_rc < 0) {
+                    break;
+                }
                 if (is_reward_visible(ctx, chk.view())) {
                     saw_reward = true;
                     break;
@@ -1025,6 +1084,12 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                 } else {
                     if (auto uc = ShopVision::detect_unexpected_dialog_cancel(chk.view(), *ctx.mapper);
                         uc.has_value()) {
+                        // 点击购买发起服务端交易后最易触发顶号踢下线，点击左侧取消前必须非节流复核顶号/断线守卫。
+                        if (const int net_rc = check_shop_net(chk.view(), /*require_visual_hint=*/false);
+                            net_rc != 0) {
+                            buy_rejected = (net_rc > 0);
+                            break;
+                        }
                         if (uc->x >= 0) {
                             (void)ctx.touch->click(uc->x, uc->y);
                             ctx.clock->sleep_s(0.35);

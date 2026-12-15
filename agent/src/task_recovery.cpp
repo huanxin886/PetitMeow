@@ -1531,8 +1531,10 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                 break;
             }
             std::optional<OcrHit> cancel_hit;
+            bool saw_game_exit = false;
             for (const auto& h : modal_hits) {
                 if (is_game_exit_button_text(h.text)) {
+                    saw_game_exit = true;
                     cancel_hit.reset();
                     break;
                 }
@@ -1542,6 +1544,11 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                         break;
                     }
                 }
+            }
+            if (saw_game_exit) {
+                res.was_blocked = false;
+                res.recovered = false;
+                break;
             }
             if (cancel_hit.has_value()) {
                 detail::click_hit_or(ctx, cancel_hit, modal_cancel_fb);

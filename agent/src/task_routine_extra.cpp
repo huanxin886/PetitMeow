@@ -1419,6 +1419,10 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
 
             const auto dlg_hits = detail::ocr_roi(ctx, fv, result_dlg_roi);
             if (detail::find_ocr_any(dlg_hits, {"兑换提示", "确认", "确定", "兑换成功"}).has_value()) {
+                // 提交兑换码后的首次结果轮询可能落入 2.0s 节流窗内；点击确认前必须非节流复核顶号/断线弹窗。
+                if (const int net_rc = check_redeem_net(fv, /*require_visual_hint=*/false); net_rc != 0) {
+                    break;
+                }
                 std::string combined;
                 for (const auto& h : detail::ocr_roi(ctx, fv, result_txt_roi)) {
                     combined += h.text;
@@ -2428,6 +2432,14 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         const auto nres = nav.active() ? run_auto_navigate_with_nav(ctx, ncfg, &nav)
                                        : run_auto_navigate(ctx, ncfg);
         reset_round_deadlines(ctx.clock->now_s()); // 寻路耗时不挤占单轮对话超时
+        if (nres.interrupt_reason == "network_fatal") {
+            network_fatal_triggered = true;
+            res.ok = false;
+            res.error_code = nres.error_code;
+            res.interrupt_reason = nres.interrupt_reason;
+            res.message = nres.message;
+            break;
+        }
         if (!nres.arrived) {
             if (!ctx.should_stop()) {
                 if (auto fcap = ctx.frames->capture(); fcap.ok() && frame_has_dialogue_or_modal(fcap.value.view())) {

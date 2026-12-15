@@ -1497,3 +1497,250 @@ PETIT_TEST(AuxiliaryTasksKickoutCircuitBreaker) {
         EXPECT_TRUE(has_risk_log_line(logs));
     }
 }
+
+PETIT_TEST(KickoutThrottleWindowShopRedeemAndSubtaskPropagation) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image world = make_textured_world_frame(1280, 720);
+    // 构造既满足 ShopVision::detect_unexpected_dialog_cancel（暖米白大框 + 左右深色胶囊）又满足顶号弹窗的帧。
+    petit::Image shop_kickout_modal = make_centered_prompt_modal_frame(1280, 720, /*draw_right_pill=*/true);
+    // 确保 detect_unexpected_dialog_cancel 真实命中（否则测不到防误点「退出游戏」路径）。
+    const auto ucancel_probe = petit::ShopVision::detect_unexpected_dialog_cancel(shop_kickout_modal.view(), mapper);
+    EXPECT_TRUE(ucancel_probe.has_value());
+    EXPECT_TRUE(ucancel_probe->x > 0);
+
+    // 1. 商店 2.0s 节流窗穿透防护：首帧奖励遮罩刷新 last_visual_check_s_，仅 0.45s 后弹出顶号弹窗，
+    //    cancel_modal_if_safe 必须走非节流复核并 0 弹窗点击直接 MANUAL_LOGIN_REQUIRED 熔断。
+    {
+        NetFakeClock clock;
+        clock.t = 300.0;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            return (cap_cnt == 1) ? world.clone() : shop_kickout_modal.clone();
+        });
+        NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (cap_cnt == 1) {
+                // 首帧为「获得物品」结算画面（奖励覆盖层），触发底部关闭并使时钟仅推进 0.45s（< 2.0s 节流窗）。
+                if (roi.h >= 500) {
+                    return {
+                        {"获得物品", {560, 140, 160, 40}, 0.99},
+                        {"点击任意处继续", {520, 620, 240, 36}, 0.99},
+                    };
+                }
+                return {};
+            }
+            if (roi.y >= 120 && roi.y <= 220) {
+                return {
+                    {"您的账号在别处登录，请重新登录", {410, 300, 460, 40}, 0.99},
+                    {"退出游戏", {460, 438, 120, 36}, 0.99},
+                    {"重新登录", {690, 438, 120, 36}, 0.99},
+                };
+            }
+            return {};
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        const auto scfg = petit::ShopBulkBuyConfig::from_json("");
+        const auto res = petit::run_shop_bulk_buy(ctx, scfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(has_risk_log_line(logs));
+        // 仅允许首帧关奖励的 1 次底部安全点击（y>=600），严禁点击顶号弹窗左侧「退出游戏」（y<550）。
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{1});
+        EXPECT_TRUE(touch_be.clicks[0].y >= 600);
+        EXPECT_TRUE((clock.now_s() - 300.0) < 2.0);
+    }
+
+    // 2. exit_shop_safely 遇顶号弹窗：非节流核验立即中止，0 点击（既不点「退出游戏」也不点右上关闭 X）。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetScriptFrames frames([&](int) { return shop_kickout_modal.clone(); });
+        NetScriptOcr ocr([](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 120) return {};
+            return {
+                {"您的账号已在其他设备登录", {410, 300, 460, 40}, 0.99},
+                {"退出游戏", {460, 438, 120, 36}, 0.99},
+                {"确定", {690, 438, 120, 36}, 0.99},
+            };
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        const auto ex = petit::exit_shop_safely(ctx);
+        EXPECT_FALSE(ex.exited);
+        EXPECT_EQ(ex.stop_reason, std::string("network_fatal"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
+    }
+
+    // 3. run_redeem_codes 提交兑换码后 2.0s 节流窗内结果轮询遇顶号弹窗（带「确定」诱饵按钮）：
+    //    绝不把顶号弹窗「确定」当兑换结果点击，立即 MANUAL_LOGIN_REQUIRED 熔断。
+    {
+        class MockTextInput final : public petit::IInputTextProvider {
+        public:
+            bool input_text(std::string_view) override { return true; }
+        } text_input;
+
+        NetFakeClock clock;
+        clock.t = 400.0;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        bool submitted = false;
+        std::size_t clicks_at_submit = 0;
+        NetScriptFrames frames([&](int) {
+            return submitted ? shop_kickout_modal.clone() : world.clone();
+        });
+        NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!submitted) {
+                // 兑换码输入弹窗就绪 + 提交按钮「兑换」可见。
+                if (roi.y >= 130 && roi.y <= 155 && roi.h <= 120) {
+                    return {{"请输入兑换码", {540, 175, 200, 36}, 0.99}};
+                }
+                if (roi.y >= 395 && roi.y <= 415 && roi.h <= 110) {
+                    return {{"兑换", {600, 440, 80, 36}, 0.99}};
+                }
+                return {};
+            }
+            // 提交后立刻在 0.35s 首次结果轮询（<2.0s 节流窗）出现顶号弹窗 + 「确定」诱饵。
+            if (roi.y >= 130 && roi.y <= 200) {
+                return {
+                    {"您的账号已在其他设备登录", {420, 300, 440, 40}, 0.99},
+                    {"确定", {600, 440, 80, 36}, 0.99},
+                };
+            }
+            return {};
+        });
+        // 通过重写 touch click 捕获「点击提交兑换」的精确时刻。
+        class RedeemHookTouch final : public petit::ITouchBackend {
+        public:
+            bool& submitted_ref;
+            std::size_t& clicks_at_submit_ref;
+            std::vector<petit::Point> clicks;
+            RedeemHookTouch(bool& s, std::size_t& c) : submitted_ref(s), clicks_at_submit_ref(c) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                clicks.push_back({x, y});
+                // 提交按钮中心 (640, 458)
+                if (!submitted_ref && std::abs(x - 640) <= 40 && std::abs(y - 458) <= 30) {
+                    submitted_ref = true;
+                    clicks_at_submit_ref = clicks.size();
+                }
+                return true;
+            }
+        } hook_touch_be(submitted, clicks_at_submit);
+        petit::TouchGuard hook_touch(hook_touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &hook_touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &text_input;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::RedeemCodesConfig rcfg{};
+        rcfg.use_builtin = false;
+        rcfg.custom_codes = "TESTCODE123";
+        const auto res = petit::run_redeem_codes(ctx, rcfg);
+        EXPECT_TRUE(submitted);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(has_risk_log_line(logs));
+        // 提交点击后严禁再产生任何点击（绝不误点顶号弹窗的「确定」按钮）。
+        EXPECT_EQ(hook_touch_be.clicks.size(), clicks_at_submit);
+    }
+
+    // 4. run_npc_chat（rounds=0 无限模式）在委托 run_auto_navigate 寻路期间触发顶号熔断：
+    //    必须透传 network_fatal / MANUAL_LOGIN_REQUIRED，绝不被覆写为 ok=true 或「已手动停止」。
+    {
+        NetFakeClock clock;
+        clock.t = 500.0;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            if (cap_cnt <= 2) {
+                return world.clone(); // 第 1~2 帧处于主世界且未见交互胶囊，进入 run_auto_navigate
+            }
+            clock.sleep_s(1.5);
+            return shop_kickout_modal.clone(); // 寻路子任务内弹出顶号弹窗
+        });
+        NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            // 左上 HUD 假装已有追踪横幅，跳过开地图直接进入 run_auto_navigate。
+            if (cap_cnt <= 2 && roi.x < 100 && roi.y < 160) {
+                return {{"正在寻找 绵朵莉", {30, 80, 180, 32}, 0.99}};
+            }
+            if (cap_cnt >= 3 && roi.y >= 120 && roi.y <= 220) {
+                return {
+                    {"您的账号在别处登录，请重新登录", {410, 300, 460, 40}, 0.99},
+                    {"退出游戏", {460, 438, 120, 36}, 0.99},
+                    {"重新登录", {690, 438, 120, 36}, 0.99},
+                };
+            }
+            return {};
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::NpcChatConfig ncfg{};
+        ncfg.target_name = "绵朵莉";
+        ncfg.rounds = 0;
+        ncfg.nav_mode = "auto";
+        ncfg.use_cached_map = false;
+        ncfg.reacquire_wait_s = 0.0;
+        const auto res = petit::run_npc_chat(ctx, ncfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(res.message.find("已手动停止"), std::string::npos);
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(has_risk_log_line(logs));
+    }
+}

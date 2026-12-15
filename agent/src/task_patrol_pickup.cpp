@@ -1409,11 +1409,22 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
     nav::NavSession nav;
     bool auto_map_init_tried = false;
     bool already_checked_probe = false;
+    NetworkReconnectGuard entry_net_guard{};
 
     if (!trimmed_target.empty() && !ctx.should_stop()) {
         if (auto probe_cap = ctx.frames->capture(); probe_cap.ok()) {
             already_checked_probe = true;
             const ImageView pfv = probe_cap.value.view();
+            if (const auto nr = entry_net_guard.check_and_recover(ctx, pfv, nullptr, /*require_visual_hint=*/true);
+                !nr.ok_to_continue()) {
+                res.ok = false;
+                res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    res.interrupt_reason = "network_fatal";
+                }
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                return res;
+            }
             const ArrivalCheck arr = check_arrival_state(ctx, pfv, trimmed_target);
             if (arr == ArrivalCheck::Arrived) {
                 res.arrived = true;
@@ -1442,6 +1453,16 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
     if (!trimmed_target.empty() && cfg.auto_open_map_track && !ctx.should_stop()) {
         if (auto probe_cap = ctx.frames->capture(); probe_cap.ok()) {
             const ImageView pfv = probe_cap.value.view();
+            if (const auto nr = entry_net_guard.check_and_recover(ctx, pfv, nullptr, /*require_visual_hint=*/true);
+                !nr.ok_to_continue()) {
+                res.ok = false;
+                res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    res.interrupt_reason = "network_fatal";
+                }
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                return res;
+            }
             const ArrivalCheck arr = check_arrival_state(ctx, pfv, trimmed_target);
             if (arr == ArrivalCheck::Arrived) {
                 res.arrived = true;
