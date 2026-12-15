@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -29,6 +30,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.IOException
 import java.io.InputStream
 import java.time.DayOfWeek
 import java.time.LocalTime
@@ -162,5 +164,67 @@ class ConfigBackupServiceTest {
     @Test
     fun `粘贴的内容认不出就报无法识别`() = runTest {
         assertEquals(ConfigReadResult.Failed(ConfigImportError.Unrecognized), service.parseText("随便一段文字"))
+    }
+
+    @Test
+    fun `三表全部落盘成功后再统一切换闹钟`() = runTest {
+        assertEquals(ConfigApplyResult.Applied, service.apply(restoreImport()))
+
+        coVerifyOrder {
+            scheduleStore.replaceAll(emptyList())
+            appSettings.importPortableSettings(emptyMap())
+            alarms.forget("old")
+            alarms.rescheduleAll(emptyList())
+        }
+    }
+
+    @Test
+    fun `定时写盘失败时不撤旧闹钟并回滚配置`() = runTest {
+        coEvery { scheduleStore.replaceAll(any()) } throws IOException("schedule disk full")
+
+        assertEquals(ConfigApplyResult.Failed, service.apply(restoreImport()))
+        assertEquals(initial, store.current)
+        verify(exactly = 0) { alarms.forget(any()) }
+        verify(exactly = 0) { alarms.rescheduleAll(any()) }
+        coVerify(exactly = 0) { appSettings.importPortableSettings(any()) }
+    }
+
+    @Test
+    fun `便携设置写盘失败时不撤旧闹钟并回滚定时与配置`() = runTest {
+        val currentSchedules = MutableStateFlow(listOf(oldSchedule))
+        every { scheduleStore.strategies } returns currentSchedules
+        coEvery { scheduleStore.replaceAll(any()) } answers {
+            currentSchedules.value = firstArg()
+        }
+        coEvery { appSettings.portableSettings() } returns mapOf("theme" to "dark")
+        coEvery { appSettings.importPortableSettings(any()) } throws IOException("settings disk full")
+
+        assertEquals(ConfigApplyResult.Failed, service.apply(restoreImport()))
+        assertEquals(initial, store.current)
+        assertEquals(listOf(oldSchedule), currentSchedules.value)
+        verify(exactly = 0) { alarms.forget(any()) }
+        verify(exactly = 0) { alarms.rescheduleAll(any()) }
+    }
+
+    @Test
+    fun `切换闹钟失败时回滚全部三表并恢复旧闹钟`() = runTest {
+        val currentSchedules = MutableStateFlow(listOf(oldSchedule))
+        every { scheduleStore.strategies } returns currentSchedules
+        coEvery { scheduleStore.replaceAll(any()) } answers {
+            currentSchedules.value = firstArg()
+        }
+        val prevPortable = mapOf("theme" to "dark")
+        var storedSettings = prevPortable
+        coEvery { appSettings.portableSettings() } answers { storedSettings }
+        coEvery { appSettings.importPortableSettings(any()) } answers {
+            storedSettings = firstArg()
+        }
+        every { alarms.rescheduleAll(emptyList()) } throws IllegalStateException("alarm manager unavailable")
+
+        assertEquals(ConfigApplyResult.Failed, service.apply(restoreImport()))
+        assertEquals(initial, store.current)
+        assertEquals(listOf(oldSchedule), currentSchedules.value)
+        assertEquals(prevPortable, storedSettings)
+        verify { alarms.rescheduleAll(listOf(oldSchedule)) }
     }
 }
