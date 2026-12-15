@@ -25,7 +25,8 @@ internal const val TEST_MAX_PARALLEL_FORKS_PROPERTY = "petit.testMaxParallelFork
 internal object UnitTestParallelism {
     /**
      * 计算 JVM 单元测试并发进程数：支持 `-Ppetit.testMaxParallelForks=<N>` 显式覆盖；
-     * 默认按可用逻辑核数的一半并钳位在 [2, 10]，兼顾 2–4 核 CI 稳定性与高核数开发机吞吐。
+     * 默认按可用逻辑核数的一半并钳位在 [2, 8]，兼顾 2–4 核 CI 稳定性与高核数开发机吞吐，
+     * 同时避免 10+ 进程在宿主机高负载下争抢真实 IO 协程线程导致时序抖动。
      */
     fun resolveMaxParallelForks(
         availableProcessors: Int,
@@ -39,7 +40,7 @@ internal object UnitTestParallelism {
             }
             return parsed
         }
-        return (availableProcessors / 2).coerceIn(2, 10)
+        return (availableProcessors / 2).coerceIn(2, 8)
     }
 }
 
@@ -73,7 +74,11 @@ internal fun Project.configureAndroidCommon(extension: CommonExtension) {
         forkEvery = 0
         minHeapSize = "256m"
         maxHeapSize = "1024m"
-        jvmArgs("-XX:+UseParallelGC")
+        // 限制每个并行 TestWorker 的 GC 线程数，避免多进程 × 高核宿主机引发上百 GC 线程抢核拖慢真实 IO 协程调度。
+        jvmArgs(
+            "-XX:+UseParallelGC",
+            "-XX:ParallelGCThreads=2",
+        )
         val taskTmpDir = layout.buildDirectory.dir("tmp/$name/java-tmp").get().asFile
         systemProperty("java.io.tmpdir", taskTmpDir.absolutePath)
         doFirst {
