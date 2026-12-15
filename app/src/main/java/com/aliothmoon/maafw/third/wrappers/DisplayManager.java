@@ -32,6 +32,8 @@ public final class DisplayManager {
     public static final String VD_CREATE_PATH_CONFIG_BUILDER_60HZ = "config_builder_60hz";
     public static final String VD_CREATE_PATH_LEGACY_6ARG_FALLBACK = "legacy_6arg_fallback";
     public static final float VD_REQUESTED_REFRESH_RATE_HZ = 60f;
+    public static final float VD_MAX_BOOST_REFRESH_RATE_HZ = 120f;
+    private static final float HIGH_REFRESH_PANEL_MIN_HZ = 90f;
     private static final String VIRTUAL_DISPLAY_CONFIG_CLASS = "android.hardware.display.VirtualDisplayConfig";
     private static final String VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS =
             "android.hardware.display.VirtualDisplayConfig$Builder";
@@ -269,9 +271,24 @@ public final class DisplayManager {
     }
 
     /**
-     * API 34+ 优先通过 VirtualDisplayConfig.Builder 显式申报 60Hz 刷新率，规避旧 6 参接口
-     * `supportedRefreshRates=[]` 触发 OEM 省电降半频（30 -> 15 FPS）；任意反射/链接/安全/运行期异常
-     * 安全回退旧 6 参接口（若旧接口同样抛 SecurityException 则继续向上传播以触发 flagTier 降级）。
+     * 根据主屏刷新率与焦点增强开关推导 API 34+ VirtualDisplayConfig.Builder 请求刷新率：
+     * - 默认关闭增强时固定请求 60Hz（稳定省电）；
+     * - 开启焦点增强且主屏为 >=90Hz 高刷 LTPO 屏时，按主屏能力请求上限 120Hz，避免 VRR 后台降分频锁 15 帧。
+     */
+    public static float resolveRequestedRefreshRate(float primaryRefreshRateHz, boolean focusBoostEnabled) {
+        if (!focusBoostEnabled) {
+            return VD_REQUESTED_REFRESH_RATE_HZ;
+        }
+        if (Float.isFinite(primaryRefreshRateHz) && primaryRefreshRateHz >= HIGH_REFRESH_PANEL_MIN_HZ) {
+            return Math.min(primaryRefreshRateHz, VD_MAX_BOOST_REFRESH_RATE_HZ);
+        }
+        return VD_REQUESTED_REFRESH_RATE_HZ;
+    }
+
+    /**
+     * API 34+ 优先通过 VirtualDisplayConfig.Builder 显式申报刷新率（默认 60Hz，高刷焦点增强下可安全请求更高刷新率），
+     * 规避旧 6 参接口 `supportedRefreshRates=[]` 触发 OEM 省电降半频（30 -> 15 FPS）；任意反射/链接/安全/运行期异常
+     * 安全回退 60Hz 或旧 6 参接口（若旧接口同样抛 SecurityException 则继续向上传播以触发 flagTier 降级）。
      */
     public VirtualDisplayCreationResult createNewVirtualDisplayWithDiagnostics(
             String name,
@@ -280,24 +297,61 @@ public final class DisplayManager {
             int dpi,
             Surface surface,
             int flags) throws Exception {
+        return createNewVirtualDisplayWithDiagnostics(
+                name, width, height, dpi, surface, flags, VD_REQUESTED_REFRESH_RATE_HZ);
+    }
+
+    public VirtualDisplayCreationResult createNewVirtualDisplayWithDiagnostics(
+            String name,
+            int width,
+            int height,
+            int dpi,
+            Surface surface,
+            int flags,
+            float requestedRefreshRate) throws Exception {
         Constructor<android.hardware.display.DisplayManager> ctor =
                 android.hardware.display.DisplayManager.class.getDeclaredConstructor(Context.class);
         ctor.setAccessible(true);
         android.hardware.display.DisplayManager dm = ctor.newInstance(FakeContext.get());
+        float safeRate = (Float.isFinite(requestedRefreshRate) && requestedRefreshRate > 0f)
+                ? requestedRefreshRate
+                : VD_REQUESTED_REFRESH_RATE_HZ;
         return createVirtualDisplayWithRefreshRateFallback(
                 Build.VERSION.SDK_INT,
-                VD_REQUESTED_REFRESH_RATE_HZ,
-                () -> createVirtualDisplayViaConfigReflection(
-                        dm,
-                        VIRTUAL_DISPLAY_CONFIG_CLASS,
-                        VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
-                        name,
-                        width,
-                        height,
-                        dpi,
-                        surface,
-                        flags,
-                        VD_REQUESTED_REFRESH_RATE_HZ),
+                safeRate,
+                () -> {
+                    try {
+                        return createVirtualDisplayViaConfigReflection(
+                                dm,
+                                VIRTUAL_DISPLAY_CONFIG_CLASS,
+                                VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
+                                name,
+                                width,
+                                height,
+                                dpi,
+                                surface,
+                                flags,
+                                safeRate);
+                    } catch (Throwable highRateError) {
+                        if (safeRate > VD_REQUESTED_REFRESH_RATE_HZ) {
+                            Ln.w("VirtualDisplayConfig.Builder(" + safeRate + "Hz) failed ("
+                                    + formatFailureReason(unwrapInvocationTarget(highRateError))
+                                    + "), retrying 60Hz");
+                            return createVirtualDisplayViaConfigReflection(
+                                    dm,
+                                    VIRTUAL_DISPLAY_CONFIG_CLASS,
+                                    VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
+                                    name,
+                                    width,
+                                    height,
+                                    dpi,
+                                    surface,
+                                    flags,
+                                    VD_REQUESTED_REFRESH_RATE_HZ);
+                        }
+                        throw highRateError;
+                    }
+                },
                 () -> dm.createVirtualDisplay(name, width, height, dpi, surface, flags));
     }
 
@@ -340,9 +394,12 @@ public final class DisplayManager {
             try {
                 VirtualDisplay vd = configCreator.create();
                 if (vd != null) {
+                    String createPath = Math.round(requestedRefreshRate) == Math.round(VD_REQUESTED_REFRESH_RATE_HZ)
+                            ? VD_CREATE_PATH_CONFIG_BUILDER_60HZ
+                            : ("config_builder_" + Math.round(requestedRefreshRate) + "hz");
                     return new VirtualDisplayCreationResult(
                             vd,
-                            VD_CREATE_PATH_CONFIG_BUILDER_60HZ,
+                            createPath,
                             requestedRefreshRate,
                             null);
                 }

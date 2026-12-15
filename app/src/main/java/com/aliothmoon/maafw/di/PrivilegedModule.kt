@@ -9,6 +9,7 @@ import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
 import com.aliothmoon.maafw.privileged.RemoteAccessPort
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.privileged.RootRemoteServiceConnector
+import com.aliothmoon.maafw.root.RootServiceBootstrapRegistry
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
@@ -20,6 +21,7 @@ val privilegedModule = module {
     single {
         val settings = get<AppSettingsManager>()
         RootRemoteServiceConnector.preserveRootProvider = { settings.preserveRootPrivilege.value }
+        RootServiceBootstrapRegistry.virtualDisplayFocusBoostProvider = { settings.virtualDisplayFocusBoost.value }
         PermissionManager(androidContext(), settings, get(), get())
     }
     single<PermissionGateway> { get<PermissionManager>() }

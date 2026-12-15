@@ -2502,4 +2502,8 @@
     <string name="settings_preserve_root_privilege_desc">开启后 Root 后端保留 uid=0 启动特权进程，解决部分云手机拦截 shell(uid=2000) 触控注入的问题；常规真机建议保持关闭</string>
     <string name="settings_preserve_root_privilege_requires_root">仅在提权后端选择 Root 时生效</string>
     <string name="search_keywords_preserve_root">云手机 Root 保权 uid 0 触控 点击 无效 INJECT_EVENTS</string>
+    <string name="settings_vd_focus_boost">虚拟屏防降帧焦点增强（试验）</string>
+    <string name="settings_vd_focus_boost_desc">针对部分 120Hz 高刷屏在后台虚拟屏降频锁 15 帧的问题，尝试提升虚拟屏焦点与刷新率并在退出时自动还原主屏焦点</string>
+    <string name="settings_vd_focus_boost_requires_privileged">仅在 Shizuku 或 Root 后台虚拟屏模式下生效</string>
+    <string name="search_keywords_vd_focus_boost">虚拟屏 15帧 降帧 锁帧 焦点 增强 高刷 ColorOS HyperOS LTPO VRR</string>
 </resources>

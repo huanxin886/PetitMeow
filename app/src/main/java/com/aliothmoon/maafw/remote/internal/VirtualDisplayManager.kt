@@ -158,6 +158,63 @@ object VirtualDisplayManager {
     private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
     private val lastRuntimeDiagnostics = AtomicReference<VirtualDisplayRuntimeDiagnostics?>()
     private val imeUntrustedWarnedOnce = AtomicBoolean(false)
+    private val focusBoostEnabled = AtomicBoolean(false)
+    private val focusBoostApplied = AtomicBoolean(false)
+    private val focusBoostState = AtomicReference("off")
+
+    fun setFocusBoostEnabled(enabled: Boolean) {
+        val changed = focusBoostEnabled.getAndSet(enabled) != enabled
+        if (!enabled) {
+            restoreMainDisplayFocusIfNeeded()
+            focusBoostState.set("off")
+        } else if (focusBoostState.get() == "off") {
+            focusBoostState.set("armed")
+        }
+        if (changed) {
+            Ln.i("VirtualDisplayManager focusBoostEnabled=$enabled")
+        }
+    }
+
+    fun isFocusBoostEnabled(): Boolean = focusBoostEnabled.get()
+
+    fun getFocusBoostState(): String = focusBoostState.get()
+
+    /**
+     * 开启实验性「虚拟屏防降帧焦点增强」时，安全尝试将窗口/输入焦点临时切至活跃虚拟屏（仅 vdId > 0）；
+     * 全异常捕获回退，绝不抛异常阻断建屏或起跑。
+     */
+    fun applyFocusBoostIfEnabled(
+        vdId: Int,
+        setWindowFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getWindowManager().setFocusedDisplay(id) }.getOrDefault(false) },
+        setInputFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getInputManager().setFocusedDisplay(id) }.getOrDefault(false) },
+    ): Boolean {
+        if (!focusBoostEnabled.get() || vdId <= Display.DEFAULT_DISPLAY) {
+            return false
+        }
+        val wmOk = runCatching { setWindowFocus(vdId) }.getOrDefault(false)
+        val imOk = runCatching { setInputFocus(vdId) }.getOrDefault(false)
+        focusBoostApplied.set(true)
+        focusBoostState.set(if (wmOk || imOk) "focused_vd" else "flags_only")
+        Ln.i("VD focus boost applied displayId=$vdId wmOk=$wmOk imOk=$imOk state=${focusBoostState.get()}")
+        return wmOk || imOk
+    }
+
+    /**
+     * 退屏、任务结束、切主屏或虚拟屏销毁时无条件把焦点归还物理主屏 Display #0，杜绝主屏失焦死锁。
+     */
+    fun restoreMainDisplayFocusIfNeeded(
+        setWindowFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getWindowManager().setFocusedDisplay(id) }.getOrDefault(false) },
+        setInputFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getInputManager().setFocusedDisplay(id) }.getOrDefault(false) },
+    ): Boolean {
+        if (!focusBoostApplied.compareAndSet(true, false)) {
+            return false
+        }
+        val wmOk = runCatching { setWindowFocus(Display.DEFAULT_DISPLAY) }.getOrDefault(false)
+        val imOk = runCatching { setInputFocus(Display.DEFAULT_DISPLAY) }.getOrDefault(false)
+        focusBoostState.set(if (focusBoostEnabled.get()) "restored_main" else "off")
+        Ln.i("VD focus restored to main Display #0 wmOk=$wmOk imOk=$imOk")
+        return wmOk || imOk
+    }
 
     private fun notifyNativeGeneration(generation: Long) {
         if (!NativeBridgeLib.LOADED) return
@@ -514,7 +571,8 @@ object VirtualDisplayManager {
     }
 
     private fun releaseResources() {
-        // 先让代次失效，拦截并发到达的过期触控与帧读数
+        // 先还原主屏焦点并让代次失效，避免退屏/拆屏后主屏失焦或残留过期触控
+        restoreMainDisplayFocusIfNeeded()
         generationTracker.deactivate()
         notifyNativeGeneration(0L)
         virtualDisplay.getAndSet(null)?.release()
@@ -536,10 +594,22 @@ object VirtualDisplayManager {
         val physicalRotation = runCatching { wm.rotation }.getOrDefault(-1)
         Ln.i("Physical display rotation: $physicalRotation")
 
+        val boost = focusBoostEnabled.get()
+        val primaryHz = runCatching { dm.getDisplayRenderFrameRate(Display.DEFAULT_DISPLAY) }.getOrDefault(-1f)
+        val requestedRefreshRate = com.aliothmoon.maafw.third.wrappers.DisplayManager
+            .resolveRequestedRefreshRate(primaryHz, boost)
         val base = baseFlags()
-        val tiers = flagTiers(Build.VERSION.SDK_INT).map { tier -> tier.fold(base, Int::or) }
+        val tiers = flagTiers(Build.VERSION.SDK_INT, boost).map { tier -> tier.fold(base, Int::or) }
         val (tier, creation) = createWithFallback(tiers) { flags ->
-            dm.createNewVirtualDisplayWithDiagnostics(VD_NAME, cfg.width, cfg.height, cfg.dpi, surface, flags)
+            dm.createNewVirtualDisplayWithDiagnostics(
+                VD_NAME,
+                cfg.width,
+                cfg.height,
+                cfg.dpi,
+                surface,
+                flags,
+                requestedRefreshRate,
+            )
         }
         val vd = creation.virtualDisplay
         val flags = tiers[tier]
@@ -882,9 +952,32 @@ object VirtualDisplayManager {
 
     /**
      * 只在 SecurityException 时降档。末档给 Shell 缺 ADD_TRUSTED_DISPLAY 的 15 QPR2（MuMu 15、redroid 15）：
-     * 留在 group 0，熄屏锁屏随主屏停，注入会抢主屏焦点
+     * 留在 group 0，熄屏锁屏随主屏停，注入会抢主屏焦点。
+     * 开启 [focusBoost] 时，API 34+ 首档尝试省略 `STEAL_TOP_FOCUS_DISABLED` 以规避 ColorOS/HyperOS VRR 后台降频，
+     * 被系统拒绝时自动回退至带 `STEAL_TOP_FOCUS_DISABLED` 的安全档位。
      */
-    internal fun flagTiers(sdkInt: Int): Array<IntArray> = when {
+    internal fun flagTiers(sdkInt: Int, focusBoost: Boolean = false): Array<IntArray> = when {
+        sdkInt >= AndroidVersions.API_34_ANDROID_14 && focusBoost -> arrayOf(
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_OWN_FOCUS,
+                VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP,
+            ),
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_OWN_FOCUS,
+                VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
+            ),
+            intArrayOf(VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED),
+        )
+
         sdkInt >= AndroidVersions.API_34_ANDROID_14 -> arrayOf(
             intArrayOf(
                 VIRTUAL_DISPLAY_FLAG_TRUSTED,

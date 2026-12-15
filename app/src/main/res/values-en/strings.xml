@@ -2516,4 +2516,8 @@
     <string name="settings_preserve_root_privilege_desc">Keep uid=0 in the privileged process under Root backend to bypass INJECT_EVENTS blocks on shell(uid=2000) in some cloudphones; keep off on normal devices</string>
     <string name="settings_preserve_root_privilege_requires_root">Available only when the Root backend is selected</string>
     <string name="search_keywords_preserve_root">cloudphone root preserve uid 0 touch inject INJECT_EVENTS</string>
+    <string name="settings_vd_focus_boost">Virtual Display Focus Boost (Experimental)</string>
+    <string name="settings_vd_focus_boost_desc">Mitigates 15 FPS background throttling on some 120Hz VRR panels by lifting virtual display focus and refresh rate, restoring main screen focus on exit</string>
+    <string name="settings_vd_focus_boost_requires_privileged">Available only in Shizuku or Root virtual display mode</string>
+    <string name="search_keywords_vd_focus_boost">virtual display 15fps fps throttle focus boost refresh rate LTPO VRR</string>
 </resources>

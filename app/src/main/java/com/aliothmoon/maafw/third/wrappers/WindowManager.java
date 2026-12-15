@@ -483,4 +483,40 @@ public final class WindowManager {
             return false;
         }
     }
+
+    private Method focusDisplayMethod;
+    private boolean focusDisplayProbed;
+
+    /**
+     * 实验性虚拟屏焦点切换（防 ColorOS/HyperOS VRR 后台降分频锁 15 帧）：
+     * 依次探测 IWindowManager.moveDisplayToTop(int) / setFocusedDisplay(int)，全异常安全回退 false，绝不阻塞或崩溃。
+     */
+    public boolean setFocusedDisplay(int displayId) {
+        if (displayId < 0) {
+            return false;
+        }
+        try {
+            if (!focusDisplayProbed) {
+                focusDisplayProbed = true;
+                Class<?> cls = manager.getClass();
+                try {
+                    focusDisplayMethod = cls.getMethod("moveDisplayToTop", int.class);
+                } catch (NoSuchMethodException e) {
+                    try {
+                        focusDisplayMethod = cls.getMethod("setFocusedDisplay", int.class);
+                    } catch (NoSuchMethodException ignored) {
+                        focusDisplayMethod = null;
+                    }
+                }
+            }
+            if (focusDisplayMethod == null) {
+                return false;
+            }
+            focusDisplayMethod.invoke(manager, displayId);
+            return true;
+        } catch (Throwable t) {
+            Ln.w("WindowManager.setFocusedDisplay(" + displayId + ") downgraded: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
 }

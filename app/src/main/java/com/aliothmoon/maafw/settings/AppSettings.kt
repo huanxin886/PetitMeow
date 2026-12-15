@@ -287,4 +287,13 @@ data class AppSettings(
      */
     @PrefKey(default = "false")
     val preserveRootPrivilege: String = "false",
+
+    /**
+     * 实验性「虚拟屏防降帧焦点增强」开关（默认关闭）：
+     * 针对 ColorOS / HyperOS 等 120Hz LTPO VRR 机型后台降分频锁 15 帧，开启后创建虚拟屏时尝试省略
+     * `STEAL_TOP_FOCUS_DISABLED`、请求更高刷新率并在活跃期切焦点至虚拟屏（退屏/停机必归还主屏 Display #0）。
+     * 属于本机 ROM 兼容项，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "false")
+    val virtualDisplayFocusBoost: String = "false",
 )

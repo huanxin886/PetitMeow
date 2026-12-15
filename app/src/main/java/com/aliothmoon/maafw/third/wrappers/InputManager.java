@@ -47,6 +47,8 @@ public final class InputManager {
     private static Method setActionButtonMethod;
     private static Method addUniqueIdAssociationByPortMethod;
     private static Method removeUniqueIdAssociationByPortMethod;
+    private static Method setFocusedDisplayMethod;
+    private static boolean setFocusedDisplayProbed;
 
     static InputManager create() {
         android.hardware.input.InputManager manager = (android.hardware.input.InputManager) FakeContext.get()
@@ -257,6 +259,34 @@ public final class InputManager {
             method.invoke(manager, inputPort);
         } catch (ReflectiveOperationException e) {
             Ln.e("Cannot remove unique id association by port", e);
+        }
+    }
+
+    /**
+     * 安全反射尝试设置输入焦点屏（部分 ROM 需配合 WindowManager 恢复主屏 Display #0 焦点），全异常回退 false。
+     */
+    public boolean setFocusedDisplay(int displayId) {
+        if (displayId < 0 || manager == null) {
+            return false;
+        }
+        try {
+            if (!setFocusedDisplayProbed) {
+                setFocusedDisplayProbed = true;
+                try {
+                    setFocusedDisplayMethod = android.hardware.input.InputManager.class
+                            .getMethod("setFocusedDisplay", int.class);
+                } catch (NoSuchMethodException ignored) {
+                    setFocusedDisplayMethod = null;
+                }
+            }
+            if (setFocusedDisplayMethod == null) {
+                return false;
+            }
+            setFocusedDisplayMethod.invoke(manager, displayId);
+            return true;
+        } catch (Throwable t) {
+            Ln.w("InputManager.setFocusedDisplay(" + displayId + ") downgraded: " + t.getClass().getSimpleName());
+            return false;
         }
     }
 }

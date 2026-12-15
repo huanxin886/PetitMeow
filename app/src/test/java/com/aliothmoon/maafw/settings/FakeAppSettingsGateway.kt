@@ -248,4 +248,10 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override suspend fun setPreserveRootPrivilege(enabled: Boolean) {
         preserveRootPrivilege.value = enabled
     }
+
+    override val virtualDisplayFocusBoost = MutableStateFlow(false)
+
+    override suspend fun setVirtualDisplayFocusBoost(enabled: Boolean) {
+        virtualDisplayFocusBoost.value = enabled
+    }
 }

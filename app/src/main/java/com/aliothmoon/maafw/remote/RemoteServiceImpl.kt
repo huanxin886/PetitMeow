@@ -68,6 +68,9 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -109,7 +112,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // 主屏真实触摸会占满全局 userActivity 节流，预览或任务期间单独给虚拟屏续命
     private val keepAliveLock = Any()
     private var previewKeepAlive = false
+    private var previewSurfaceAttached = false
+    private var ownGroupDetachGraceUntilMs = 0L
+    private var previewDetachSeq = 0L
+    private var pendingDetachFuture: ScheduledFuture<*>? = null
     private val compatManualKeepAliveLease = CompatManualKeepAliveLease()
+    private val previewDetachExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "preview-detach-debounce").apply { isDaemon = true }
+    }
     private val staleFrameGuardActive = AtomicBoolean(false)
     // 08-F：预览 / 工具 / 自动任务触控槽位租约隔离，禁止跨归属踩踏与运行中静默抢占
     private val inputLease = InputLeaseManager(isAutomationRunning = ::isTaskKeepAlive)
@@ -427,14 +437,25 @@ class RemoteServiceImpl : RemoteService.Stub() {
         previewShellTracker.clear()
         inputLease.releaseAll()
         synchronized(keepAliveLock) {
+            previewDetachSeq++
+            pendingDetachFuture?.cancel(false)
+            pendingDetachFuture = null
+            previewSurfaceAttached = false
+            previewKeepAlive = false
+            ownGroupDetachGraceUntilMs = 0L
             compatManualKeepAliveLease.clear()
             syncUserActivityKeepAliveLocked()
         }
+        VirtualDisplayManager.restoreMainDisplayFocusIfNeeded()
         NativeBridgeLib.setBgrConsumerActive(true)
     }
 
     private fun onRunnerFinished() {
         stopDisplayWatchers()
+        val keepPreviewFocus = synchronized(keepAliveLock) { previewSurfaceAttached }
+        if (!keepPreviewFocus) {
+            VirtualDisplayManager.restoreMainDisplayFocusIfNeeded()
+        }
         syncUserActivityKeepAlive()
         syncBgrConsumerActive()
     }
@@ -477,6 +498,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             previewKeepAlive = previewKeepAlive,
             manualControlActive = leaseActive,
             manualLeaseExpiresAtMs = leaseExpiry,
+            detachGraceExpiresAtMs = ownGroupDetachGraceUntilMs,
         )
         if (decision != null) {
             PowerController.startUserActivityKeepAlive(
@@ -597,24 +619,83 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val attached = surface != null
         Ln.i("$TAG: setMonitorSurface($attached)")
         NativeBridgeLib.setPreviewSurface(surface)
-        synchronized(keepAliveLock) {
-            previewKeepAlive = attached
-            if (previewKeepAlive) {
+        if (attached) {
+            val activeVdId: Int?
+            synchronized(keepAliveLock) {
+                previewSurfaceAttached = true
+                previewDetachSeq++
+                pendingDetachFuture?.cancel(false)
+                pendingDetachFuture = null
+                ownGroupDetachGraceUntilMs = 0L
+                previewKeepAlive = true
                 compatManualKeepAliveLease.grant(SystemClock.elapsedRealtime())
-                backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
+                activeVdId = backgroundDisplayId()
+                activeVdId?.let { PowerController.ensureDisplayAwake(it) }
+                syncUserActivityKeepAliveLocked()
+            }
+            activeVdId?.let { VirtualDisplayManager.applyFocusBoostIfEnabled(it) }
+            // 锁外同步 BGR 转码开关与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
+            syncBgrConsumerActive()
+            syncPreviewFpsMonitor(
+                previewAttached = true,
+                isTaskRunning = isTaskKeepAlive(),
+                activeBackgroundDisplayId = activeVdId,
+                resolveTargetPackage = ::resolveActiveVirtualDisplayPackage,
+                ensureFpsStarted = GameFpsMonitor::ensureStarted,
+                stopFps = GameFpsMonitor::stop,
+            )
+            return
+        }
+
+        // 预览 detach 时先立刻释放滞留触控；对保活与 FPS 施加短时防抖，消除全屏/小窗 SurfaceView 重建抖动
+        releaseStrandedPreviewTouches()
+        val detachToken = synchronized(keepAliveLock) {
+            previewSurfaceAttached = false
+            pendingDetachFuture?.cancel(false)
+            val nextSeq = ++previewDetachSeq
+            if (!destroyed.get()) {
+                pendingDetachFuture = runCatching {
+                    previewDetachExecutor.schedule(
+                        { commitDebouncedPreviewDetach(nextSeq) },
+                        PREVIEW_DETACH_DEBOUNCE_MS,
+                        TimeUnit.MILLISECONDS,
+                    )
+                }.getOrNull()
+            }
+            nextSeq
+        }
+        if (destroyed.get()) {
+            commitDebouncedPreviewDetach(detachToken)
+        }
+    }
+
+    private fun commitDebouncedPreviewDetach(expectedSeq: Long) {
+        val vdId = backgroundDisplayId()
+        val hasLiveGameOnOwnGroup = vdId != null &&
+            !isTaskKeepAlive() &&
+            PowerController.hasOwnPowerGroup(vdId) &&
+            resolveActiveVirtualDisplayPackage(vdId) != null
+        val committed = synchronized(keepAliveLock) {
+            if (previewDetachSeq != expectedSeq || previewSurfaceAttached) {
+                return@synchronized false
+            }
+            pendingDetachFuture = null
+            previewKeepAlive = false
+            compatManualKeepAliveLease.clear()
+            ownGroupDetachGraceUntilMs = if (hasLiveGameOnOwnGroup && !destroyed.get()) {
+                SystemClock.elapsedRealtime() + OWN_GROUP_DETACH_GRACE_MS
             } else {
-                // 预览断开/退出前台立刻清租约并停保活，绝不后台空转耗电
-                compatManualKeepAliveLease.clear()
+                0L
             }
             syncUserActivityKeepAliveLocked()
+            true
         }
-        if (!attached) {
-            releaseStrandedPreviewTouches()
-        }
-        // 锁外同步 BGR 转码开关与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
+        if (!committed) return
+        // 确认离开预览后立即归还物理主屏 Display #0 焦点，绝不造成主屏失焦死锁
+        VirtualDisplayManager.restoreMainDisplayFocusIfNeeded()
         syncBgrConsumerActive()
         syncPreviewFpsMonitor(
-            previewAttached = attached,
+            previewAttached = false,
             isTaskRunning = isTaskKeepAlive(),
             activeBackgroundDisplayId = backgroundDisplayId(),
             resolveTargetPackage = ::resolveActiveVirtualDisplayPackage,
@@ -777,6 +858,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
         return executeStartRun(
             displayMode = virtualDisplayMode.get(),
             setBgrConsumerActive = NativeBridgeLib::setBgrConsumerActive,
+            ensureDisplayAwake = {
+                backgroundDisplayId()?.let { vdId ->
+                    if (!PowerController.ensureDisplayAwake(vdId)) {
+                        Ln.w("$TAG: startRun found sleeping VD $vdId that could not be woken in-place")
+                    }
+                    VirtualDisplayManager.applyFocusBoostIfEnabled(vdId)
+                }
+            },
             blankIfVacant = StaleFrameGuard::blankIfVacant,
             startRunner = {
                 // 起跑前吊销并释放任何残留的预览/工具触控租约，避免自动任务继承悬空按下状态
@@ -1497,6 +1586,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
      */
     private fun shutdownPreview() {
         previewShellTracker.clear()
+        synchronized(keepAliveLock) {
+            previewDetachSeq++
+            pendingDetachFuture?.cancel(false)
+            pendingDetachFuture = null
+            ownGroupDetachGraceUntilMs = 0L
+        }
+        runCatching { previewDetachExecutor.shutdownNow() }
         runCatching { previewShellExecutor.shutdownNow() }
         if (!NativeBridgeLib.LOADED) return
         val worker = Thread { NativeBridgeLib.shutdownPreview() }.apply {
@@ -1539,6 +1635,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         private const val MCP_CAPTURES_DIR = "mcp_captures"
         private const val MAX_TOUCH_CONTACT = 15
         internal const val MAX_TOUCH_DURATION_MS = 10_000
+        internal const val PREVIEW_DETACH_DEBOUNCE_MS = 3_000L
+        internal const val OWN_GROUP_DETACH_GRACE_MS = 120_000L
         /**
          * 蓄力按住截帧拖拽前默认静止时长（ms）：
          * 实机标定确认游戏抛竿长按蓄力门槛约 250ms；若 DOWN 后仅等 15ms 即拖动会被误判为滑屏转镜。
@@ -1859,10 +1957,12 @@ internal fun executeStartRun(
     startStaleFrameGuard: () -> Unit,
     syncKeepAlive: () -> Unit,
     syncBgrConsumerOnReject: () -> Unit,
+    ensureDisplayAwake: () -> Unit = {},
 ): Boolean {
     val isBackground = displayMode == DisplayMode.BACKGROUND
     setBgrConsumerActive(true)
     if (isBackground) {
+        ensureDisplayAwake()
         blankIfVacant()
     }
     val started = startRunner()
@@ -2062,8 +2162,46 @@ internal class CompatManualKeepAliveLease(
     }
 
     companion object {
-        const val DEFAULT_LEASE_DURATION_MS = 30_000L
+        const val DEFAULT_LEASE_DURATION_MS = 60_000L
         const val DEFAULT_TOUCH_RENEW_THROTTLE_MS = 1_000L
+    }
+}
+
+/**
+ * 预览 Surface 短时 detach 防抖状态机（纯 JVM 可测）：
+ * 消除全屏/小窗切换或切 Tab 瞬间的 SurfaceView 销毁重建抖动，真正退屏满防抖窗口后才回收预览态。
+ */
+internal class PreviewDetachDebouncer(
+    private val debounceMs: Long = RemoteServiceImpl.PREVIEW_DETACH_DEBOUNCE_MS,
+) {
+    private var attached = false
+    private var seq = 0L
+    private var pendingCommitAtMs: Long? = null
+
+    fun onAttach(): Long {
+        attached = true
+        pendingCommitAtMs = null
+        return ++seq
+    }
+
+    fun onDetach(nowMs: Long): Long {
+        attached = false
+        val token = ++seq
+        pendingCommitAtMs = nowMs + debounceMs
+        return token
+    }
+
+    fun shouldCommit(token: Long, nowMs: Long): Boolean {
+        val deadline = pendingCommitAtMs ?: return false
+        if (attached || token != seq || nowMs < deadline) return false
+        pendingCommitAtMs = null
+        return true
+    }
+
+    fun cancelAndReset() {
+        attached = false
+        pendingCommitAtMs = null
+        seq++
     }
 }
 

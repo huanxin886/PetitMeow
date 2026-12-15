@@ -844,6 +844,21 @@ private fun OtherSection(
                 onCheckedChange = { onSettingsIntent(SettingsIntent.SetPreserveRootPrivilege(it)) },
             )
         }
+        SettingSearchTarget(SettingAnchors.VIRTUAL_DISPLAY_FOCUS_BOOST) {
+            val isPrivilegedBackend = settingsState.remoteAccess.configuredBackend != RemoteBackend.ACCESSIBILITY
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_vd_focus_boost),
+                icon = MaaIcons.Privileged,
+                description = if (isPrivilegedBackend) {
+                    stringResource(R.string.settings_vd_focus_boost_desc)
+                } else {
+                    stringResource(R.string.settings_vd_focus_boost_requires_privileged)
+                },
+                checked = settingsState.virtualDisplayFocusBoost,
+                enabled = !locked && isPrivilegedBackend,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetVirtualDisplayFocusBoost(it)) },
+            )
+        }
         SettingSearchTarget(SettingAnchors.TELEMETRY) {
             val attachScreenshots = state.telemetryAttachScreenshots
             var screenshotConsentVisible by remember { mutableStateOf(false) }
