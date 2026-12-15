@@ -197,21 +197,27 @@ bool retract_cast_and_wait(TaskContext& ctx) {
 
 std::string strip_radiant_markers(std::string_view raw) {
     std::string s(raw);
-    static constexpr std::array<std::string_view, 12> kMarkers = {
-        "的焕彩个体", "焕彩个体", "（焕彩）", "(焕彩)", "【焕彩】", "[焕彩]",
-        "（焕彩", "(焕彩", "【焕彩", "[焕彩", "·焕彩", "•焕彩",
-    };
-    std::size_t cut = s.size();
-    for (std::string_view mk : kMarkers) {
-        if (const std::size_t pos = s.find(mk); pos != std::string::npos && pos < cut) {
-            cut = pos;
+    auto erase_all = [&](std::string_view mk) {
+        std::size_t pos = 0;
+        while ((pos = s.find(mk, pos)) != std::string::npos) {
+            s.erase(pos, mk.size());
         }
+    };
+    // 精准擦除前缀/中缀/后缀焕彩标签，禁止 resize(cut) 误砍前缀【焕彩】之后的鱼名，且绝不触碰「炫彩」。
+    static constexpr std::array<std::string_view, 16> kTagMarkers = {
+        "（焕彩个体）", "(焕彩个体)", "【焕彩个体】", "[焕彩个体]",
+        "（焕彩）", "(焕彩)", "【焕彩】", "[焕彩]",
+        "·焕彩", "•焕彩",
+        "（焕彩", "(焕彩", "【焕彩", "[焕彩",
+        "的焕彩个体", "焕彩个体",
+    };
+    for (std::string_view mk : kTagMarkers) {
+        erase_all(mk);
     }
-    // 兜底剥离尾部裸「焕彩」（如 "青鱼 焕彩" / "青鱼焕彩"），但绝不触碰「炫彩」。
-    if (const std::size_t pos = s.find("焕彩"); pos != std::string::npos && pos < cut) {
-        cut = pos;
+    erase_all("焕彩");
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
+        s.erase(s.begin());
     }
-    s.resize(cut);
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
         s.pop_back();
     }
@@ -853,11 +859,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
         double t_s = 0.0;
         CatchToastFrame frame;
     };
+    constexpr double kToastWindowS = 6.0;      // 长拉锯期仅保留最近 6s 候选帧，防前期浪花噪点占死 3 槽
+    constexpr double kToastFreshCutoffS = 4.0; // 若 3 槽均老于 4s，仍附加末段 recent_reel_frames 兜底
     std::vector<ToastCand> toast_buf;
     toast_buf.reserve(4);
     std::vector<std::pair<double, CatchToastFrame>> recent_reel_frames;
     recent_reel_frames.reserve(6);
     double best_toast_full_score = 0.0;
+    double best_toast_full_t_s = -1e9;
     Image best_toast_full_frame;
     const bool track_catch_toasts = cfg.ocr_catch_name || cfg.radiant_screenshot.enabled;
     // 基线捕获：记录起竿初期（无渔获弹窗期）的 catch_toast 视觉状态，避免把常驻左栏备忘录当成新弹出战利品横幅。
@@ -891,18 +900,26 @@ ReelResult run_reel_loop(TaskContext& ctx,
     };
     double last_recent_reel_t = start_s - 1.0;
     auto finalize_toasts = [&]() {
+        const double end_t = ctx.clock->now_s();
+        toast_buf.erase(
+            std::remove_if(toast_buf.begin(), toast_buf.end(),
+                           [&](const ToastCand& tc) { return (end_t - tc.t_s) > kToastWindowS; }),
+            toast_buf.end());
         std::sort(toast_buf.begin(), toast_buf.end(),
                   [](const ToastCand& a, const ToastCand& b) { return a.score > b.score; });
         const double best_ts = toast_buf.empty() ? 0.0 : toast_buf.front().score;
         (void)best_ts;
+        bool has_fresh_toast = false;
         res.catch_toast_frames.clear();
         for (auto& tc : toast_buf) {
+            if ((end_t - tc.t_s) <= kToastFreshCutoffS) {
+                has_fresh_toast = true;
+            }
             res.catch_toast_frames.push_back(std::move(tc.frame));
         }
-        // 兜底：若高分弹窗帧为空（例如极快上鱼或亮背景压低暗底占比），补 1 帧收尾前 ~1.4s 历史帧供 OCR 兜底；
+        // 兜底：若高分弹窗帧为空或全部早于 4s（长拉锯前期背景残留），补 1 帧收尾前 ~1.4s 历史帧供 OCR 兜底；
         // 注意：此盲兜底帧绝不置位 saw_toast_visual_pop_in，确保下游严格区分真弹出与盲历史帧（Issue #16）。
-        if (res.catch_toast_frames.empty() && !recent_reel_frames.empty()) {
-            const double end_t = ctx.clock->now_s();
+        if ((res.catch_toast_frames.empty() || !has_fresh_toast) && !recent_reel_frames.empty()) {
             const double target_t = end_t - 1.4;
             std::size_t best_idx = 0;
             double best_dt = 1e9;
@@ -950,6 +967,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             ensure_release();
         }
 
+        const double pre_cap_s = ctx.clock->now_s();
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             ensure_release();
@@ -959,6 +977,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
         const ImageView fv = cap.value.view();
         const double post_cap_s = ctx.clock->now_s();
+        const double cap_cost_s = std::clamp(post_cap_s - pre_cap_s, 0.0, 0.08);
         const double post_elapsed = post_cap_s - start_s;
 
         // 起竿首帧记录左栏 catch_toast 视觉基线（排除已有常驻备忘录；若配置 idle_confirm_min_s==0 且首帧已回空闲则不污染基线）。
@@ -988,8 +1007,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     }
                 }
                 if (ts > 0.0) {
-                    if (cfg.radiant_screenshot.enabled && ts > best_toast_full_score) {
+                    toast_buf.erase(
+                        std::remove_if(toast_buf.begin(), toast_buf.end(),
+                                       [&](const ToastCand& tc) { return (post_cap_s - tc.t_s) > kToastWindowS; }),
+                        toast_buf.end());
+                    if (cfg.radiant_screenshot.enabled &&
+                        (ts > best_toast_full_score || (post_cap_s - best_toast_full_t_s) > kToastWindowS)) {
                         best_toast_full_score = ts;
+                        best_toast_full_t_s = post_cap_s;
                         best_toast_full_frame = cap.value.clone();
                     }
                     bool merged_recent = false;
@@ -1208,16 +1233,32 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ensure_hold();
             } else if (act == PulseAction::ReleaseAndWait) {
                 ensure_release();
+                // 仍在红线脉冲松手冷却窗口内时按精确剩余时长唤醒，避免叠睡整帧 38.46ms 拉低占空比。
+                if (pulser.in_red_mode() && pulser.clear_streak() == 0) {
+                    const double remain_s = pulser.next_tap_at() - ctx.clock->now_s();
+                    if (remain_s > 0.0) {
+                        const double wait_s = std::clamp(
+                            remain_s - cap_cost_s, 0.005, base_frame_interval_s(ActivityPhase::Reel));
+                        ctx.clock->sleep_s(wait_s);
+                        continue;
+                    }
+                }
             } else if (act == PulseAction::PulseTapNow) {
                 // 高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
-                // 按住时长直接取自后端能力，不再用 max() 另调下限：
-                // 保持状态机周期与实际执行时长一致。
+                // 按住时长与松线冷却直接取自后端能力并跳过尾部多余的 base_frame_interval_s(Reel) (~38.46ms) 叠加休眠：
+                // 严格保留 should_be_released_for_capture() 与 red_release_s 防断线松手下限，恢复设计占空比。
                 const double steady_pull_s = pulser.pulse_duration_s();
                 ensure_hold();
                 ctx.clock->sleep_s(steady_pull_s);
                 ensure_release();
-                pulser.mark_pulse_finished(ctx.clock->now_s());
+                const double finish_t = ctx.clock->now_s();
+                pulser.mark_pulse_finished(finish_t);
                 ++res.pulse_taps;
+                const double pre_release_wait_s = std::max(0.0, pulser.release_duration_s() - cap_cost_s);
+                if (pre_release_wait_s > 0.0) {
+                    ctx.clock->sleep_s(pre_release_wait_s);
+                }
+                continue;
             }
         } else {
             ensure_hold();
@@ -1280,8 +1321,22 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
     if (verified.empty()) {
         return info;
     }
-    info.name = extract_catch_name(verified, roi, dialogue);
-    info.is_radiant = info.name.has_value() && is_radiant_catch_text(texts);
+    // 复用与 catch_ocr_hit_usable 一致的边界过滤后，统一交由 extract_catch_info 剥离【焕彩】与形容词修饰句。
+    std::vector<std::string> usable_texts;
+    usable_texts.reserve(verified.size());
+    for (const auto& h : verified) {
+        if (roi.w > 0 && roi.h > 0) {
+            if (h.box.w >= roi.w * 9 / 10 && h.box.h >= roi.h * 9 / 10) continue;
+            if (h.box.x - roi.x <= 4) continue;
+        }
+        usable_texts.push_back(h.text);
+    }
+    if (usable_texts.empty()) {
+        return info;
+    }
+    const CatchOcrInfo parsed = extract_catch_info(usable_texts, dialogue);
+    info.name = parsed.name;
+    info.is_radiant = info.name.has_value() && (parsed.is_radiant || is_radiant_catch_text(texts));
     return info;
 }
 

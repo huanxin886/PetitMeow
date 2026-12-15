@@ -488,4 +488,23 @@ class FishingStatsTest {
         assertEquals(FishingSessionRecord.STATUS_INTERRUPTED, legacyRec.status)
         assertNull(legacyRec.interruptReason)
     }
+
+    @Test
+    fun stingrayEightSpeciesEightConfusableCharsNormalizeToCanonical() {
+        val stems = listOf("赤", "花尾燕", "豹纹", "鞭尾", "黑斑条尾", "蓝斑条尾", "多鳞沙粒", "满天星黑白")
+        val tails = listOf("红", "虹", "缸", "杠", "扛", "肛", "江", "工")
+        for (stem in stems) {
+            val expected = "${stem}魟"
+            for (tail in tails) {
+                val noisy = "$stem$tail"
+                assertEquals(expected, FishRarityCatalog.normalizeFishName(noisy))
+                assertEquals(expected, FishRarityCatalog.OCR_FISH_ALIASES[noisy])
+            }
+        }
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("花尾燕缸"))
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("花尾燕虹"))
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("花尾燕杠"))
+        assertEquals("红衫鱼", FishRarityCatalog.normalizeFishName("红衫鱼"))
+        assertEquals("红绿灯鱼", FishRarityCatalog.normalizeFishName("红绿灯鱼"))
+    }
 }

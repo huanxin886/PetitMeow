@@ -1734,3 +1734,188 @@ PETIT_TEST(FishingTimeoutSplit20s60sAndPatrolS1HashInvariance) {
     EXPECT_FALSE(bad_type.ok);
     EXPECT_EQ(bad_type.reject_code, std::string("CONFIG_TYPE_MISMATCH"));
 }
+
+PETIT_TEST(StingrayAliasesRadiantStripToastWindowAndRedPulseDuty) {
+    // 1. 全部 8 种魟鱼 × 8 类形近尾字（64 组）全部精确归一化，且不误改非魟鱼名。
+    static constexpr const char* kStems[] = {
+        "赤", "花尾燕", "豹纹", "鞭尾", "黑斑条尾", "蓝斑条尾", "多鳞沙粒", "满天星黑白",
+    };
+    static constexpr const char* kTails[] = {
+        "红", "虹", "缸", "杠", "扛", "肛", "江", "工",
+    };
+    for (const char* stem : kStems) {
+        const std::string expected = std::string(stem) + "魟";
+        for (const char* tail : kTails) {
+            const std::string noisy = std::string(stem) + tail;
+            EXPECT_EQ(petit::normalize_fish_name(noisy), expected);
+        }
+    }
+    EXPECT_EQ(petit::normalize_fish_name("红衫鱼"), std::string("红衫鱼"));
+    EXPECT_EQ(petit::normalize_fish_name("红绿灯鱼"), std::string("红绿灯鱼"));
+    EXPECT_EQ(petit::normalize_fish_name("玫瑰鿕"), std::string("玫瑰鿕"));
+
+    // 2. extract_catch_name 跳过括号内纯【焕彩】标记，直接保留真实鱼名。
+    EXPECT_EQ(petit::extract_catch_name({"【焕彩】花尾燕缸"}, /*dialogue_only=*/false).value_or(""),
+              std::string("花尾燕魟"));
+    EXPECT_EQ(petit::extract_catch_name({"钓到了【焕彩】花尾燕虹"}, /*dialogue_only=*/true).value_or(""),
+              std::string("花尾燕魟"));
+    EXPECT_FALSE(petit::extract_catch_name({"【焕彩】"}, /*dialogue_only=*/false).has_value());
+
+    // 3. 长拉锯 25s 中前期 3 次高分暗礁浪花噪点必须被 6s 近窗淘汰，末段弹窗帧不被占死且能被读取。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        FakeClock clk;
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        TagHudProbe hud;
+        petit::IlluminantCache illum(1.0);
+
+        const petit::Rect tr = mapper.roi("catch_toast");
+        auto make_toast_img = [&](bool idle, bool draw_toast, std::uint8_t marker_b) {
+            auto img = make_tagged_sea(idle);
+            if (draw_toast) {
+                img.fill_rect_bgr(tr, 20, 20, 20);
+                img.fill_rect_bgr({tr.x + 12, tr.y + tr.h / 3, std::max(24, tr.w / 2), std::max(10, tr.h / 4)},
+                                  245, 245, 245);
+                img.set_bgr(tr.x + 2, tr.y + 2, marker_b, 20, 20);
+            }
+            return img;
+        };
+
+        const double t0 = clk.now_s();
+        LambdaFrameSource frames([&]() {
+            const double dt = clk.now_s() - t0;
+            // 前期 2s/5s/8s 出现 3 次极高分历史背景噪声（marker=111）
+            if ((dt >= 2.0 && dt < 2.2) || (dt >= 5.0 && dt < 5.2) || (dt >= 8.0 && dt < 8.2)) {
+                return petit::Result<petit::Image>::success(make_toast_img(false, true, 111));
+            }
+            // 末段 22.0..23.2s 弹出真鱼获浮条（marker=222），23.4s 回到空闲 HUD
+            if (dt >= 22.0 && dt < 23.4) {
+                return petit::Result<petit::Image>::success(make_toast_img(false, true, 222));
+            }
+            if (dt >= 23.4) {
+                return petit::Result<petit::Image>::success(make_toast_img(true, false, 0));
+            }
+            return petit::Result<petit::Image>::success(make_toast_img(false, false, 0));
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        petit::FixedFishingConfig cfg{};
+        cfg.reel_timeout_s = 60.0;
+        cfg.ocr_catch_name = true;
+        cfg.gentle_redline = false;
+        const auto rr = petit::run_reel_loop(ctx, cfg, illum);
+        EXPECT_EQ(rr.outcome, petit::ReelOutcome::Caught);
+        EXPECT_FALSE(rr.catch_toast_frames.empty());
+        bool saw_late_real_toast = false;
+        bool saw_stale_noise = false;
+        for (const auto& cf : rr.catch_toast_frames) {
+            const int lx = tr.x + 2 - cf.origin.x;
+            const int ly = tr.y + 2 - cf.origin.y;
+            if (lx >= 0 && lx < cf.img.width() && ly >= 0 && ly < cf.img.height()) {
+                const std::uint8_t b = cf.img.ptr(lx, ly)[0];
+                if (b == 222) saw_late_real_toast = true;
+                if (b == 111) saw_stale_noise = true;
+            }
+        }
+        EXPECT_TRUE(saw_late_real_toast);
+        EXPECT_FALSE(saw_stale_noise);
+    }
+
+    // 4. 红线 PulseTapNow 去除尾部多余 38.46ms 叠加休眠：模拟 15ms 真机截屏下 Accessibility 有效占空比恢复至 ~71%（原 ~58%），
+    //    且抓帧全程保持松手、实际松手间隔严格 >= red_release_s 防断线下限。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        FakeClock clk;
+        struct DutyTouchBackend final : public petit::ITouchBackend {
+            FakeClock* clk = nullptr;
+            bool held = false;
+            double down_at = 0.0;
+            double up_at = -1.0;
+            double red_phase_start = -1.0;
+            double red_pulse_hold_s = 0.0;
+            double min_release_gap_s = 1e9;
+
+            bool touch_down(int contact, int, int, int) override {
+                if (contact == 0 && !held) {
+                    held = true;
+                    down_at = clk->now_s();
+                    if (red_phase_start >= 0.0 && up_at >= red_phase_start) {
+                        min_release_gap_s = std::min(min_release_gap_s, down_at - up_at);
+                    }
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int contact) override {
+                if (contact == 0 && held) {
+                    held = false;
+                    up_at = clk->now_s();
+                    if (red_phase_start >= 0.0 && down_at >= red_phase_start) {
+                        red_pulse_hold_s += (up_at - down_at);
+                    }
+                }
+                return true;
+            }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } tb;
+        tb.clk = &clk;
+        const auto a11y_cap = petit::capability_for_backend(petit::BackendMode::Accessibility);
+        petit::TouchGuard guard(tb, a11y_cap);
+        TagHudProbe hud;
+        petit::IlluminantCache illum(1.0);
+
+        bool capture_held_violation = false;
+        double red_phase_end = -1.0;
+        const double t0 = clk.now_s();
+
+        LambdaFrameSource frames([&]() {
+            // 模拟 15ms 真机截屏耗时：旧逻辑 38.46ms + 15ms < 60ms 必撞二次空等整帧（占空比跌至 ~58%）。
+            clk.sleep_s(0.015);
+            const double dt = clk.now_s() - t0;
+            if (dt >= 1.25 && dt < 3.60) {
+                if (tb.red_phase_start < 0.0) {
+                    tb.red_phase_start = clk.now_s();
+                } else if (tb.held) {
+                    capture_held_violation = true;
+                }
+                red_phase_end = clk.now_s();
+                auto img = make_tagged_sea(false);
+                draw_red_line(img);
+                return petit::Result<petit::Image>::success(std::move(img));
+            }
+            if (dt >= 3.60) {
+                return petit::Result<petit::Image>::success(make_tagged_sea(true));
+            }
+            return petit::Result<petit::Image>::success(make_tagged_sea(false));
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        petit::FixedFishingConfig cfg{};
+        cfg.reel_timeout_s = 10.0;
+        cfg.ocr_catch_name = false;
+        cfg.gentle_redline = true;
+        const auto rr = petit::run_reel_loop(ctx, cfg, illum);
+        EXPECT_EQ(rr.outcome, petit::ReelOutcome::Caught);
+        EXPECT_TRUE(rr.red_events >= 1);
+        EXPECT_TRUE(rr.pulse_taps >= 10);
+        EXPECT_FALSE(capture_held_violation);
+        EXPECT_TRUE(tb.min_release_gap_s + 1e-6 >= a11y_cap.red_release_s);
+        const double red_span_s = std::max(0.1, red_phase_end - tb.red_phase_start);
+        const double eff_duty = tb.red_pulse_hold_s / red_span_s;
+        EXPECT_TRUE(eff_duty >= 0.65);
+    }
+}
