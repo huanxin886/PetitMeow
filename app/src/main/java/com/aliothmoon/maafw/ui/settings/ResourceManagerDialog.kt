@@ -41,6 +41,7 @@ import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ResourceInspectionReport
 import com.aliothmoon.maafw.project.ResourcePackManager
 import com.aliothmoon.maafw.project.ResourceSource
+import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaButton
@@ -72,6 +73,7 @@ internal fun ResourceManagerDialog(
     val piCoordinator: PiInstallCoordinator = koinInject()
     val projectRepository: ProjectRepository = koinInject()
     val ocrEngine: OfflineOcrEngine = koinInject()
+    val runLauncher: RunLauncher = koinInject()
 
     var report by remember { mutableStateOf<ResourceInspectionReport?>(null) }
     var scanning by remember { mutableStateOf(false) }
@@ -143,44 +145,53 @@ internal fun ResourceManagerDialog(
         if (uri == null || !writeEnabled) return@rememberLauncherForActivityResult
         working = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val baseSha = resourceManager.bundledManifestSha256OrNull()
-                    ResourcePackManager.importFromUri(
-                        context = context,
-                        uri = uri,
-                        versionCode = BuildConfig.VERSION_CODE,
-                        bundledManifestSha256 = baseSha,
-                    )
+            try {
+                // 持 RunLauncher.whenIdle 投递闸门完成资源替换与重载，防止并发起跑读到半替换目录
+                val result = runLauncher.whenIdle {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val baseSha = resourceManager.bundledManifestSha256OrNull()
+                            ResourcePackManager.importFromUri(
+                                context = context,
+                                uri = uri,
+                                versionCode = BuildConfig.VERSION_CODE,
+                                bundledManifestSha256 = baseSha,
+                            )
+                        }
+                    }.also { outcome ->
+                        if (outcome.isSuccess) {
+                            piCoordinator.notifyCustomImported()
+                            projectRepository.reload()
+                            ocrEngine.invalidate()
+                        }
+                    }
                 }
+                result.fold(
+                    onSuccess = { info ->
+                        val next = withContext(Dispatchers.IO) {
+                            runCatching { resourceManager.inspect(verifyHashes = true) }.getOrNull()
+                        }
+                        if (next != null) {
+                            report = next
+                            onReportChanged(next)
+                        }
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_respack_import_success, info.fileCount),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_respack_import_failed, err.message.orEmpty()),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                )
+            } finally {
+                working = false
             }
-            result.fold(
-                onSuccess = { info ->
-                    piCoordinator.notifyCustomImported()
-                    projectRepository.reload()
-                    ocrEngine.invalidate()
-                    val next = withContext(Dispatchers.IO) {
-                        runCatching { resourceManager.inspect(verifyHashes = true) }.getOrNull()
-                    }
-                    if (next != null) {
-                        report = next
-                        onReportChanged(next)
-                    }
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.settings_respack_import_success, info.fileCount),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                },
-                onFailure = { err ->
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.settings_respack_import_failed, err.message.orEmpty()),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                },
-            )
-            working = false
         }
     }
 
@@ -285,33 +296,37 @@ internal fun ResourceManagerDialog(
                                 if (!writeEnabled) return@MaaButton
                                 working = true
                                 scope.launch {
-                                    val result = withContext(Dispatchers.IO) {
-                                        runCatching { resourceManager.syncBundled(forceAll = false) }
+                                    try {
+                                        val result = runLauncher.whenIdle {
+                                            withContext(Dispatchers.IO) {
+                                                runCatching { resourceManager.syncBundled(forceAll = false) }
+                                            }.also { if (it.isSuccess) refreshAfterMutation() }
+                                        }
+                                        result.fold(
+                                            onSuccess = { op ->
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(
+                                                        R.string.resmgr_toast_sync_done,
+                                                        op.writtenFiles,
+                                                        op.skippedUnchangedFiles,
+                                                        op.deletedObsoleteFiles,
+                                                        op.deletedTempEntries,
+                                                    ),
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            },
+                                            onFailure = { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.resmgr_toast_action_failed, err.message.orEmpty()),
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            },
+                                        )
+                                    } finally {
+                                        working = false
                                     }
-                                    result.fold(
-                                        onSuccess = { op ->
-                                            refreshAfterMutation()
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(
-                                                    R.string.resmgr_toast_sync_done,
-                                                    op.writtenFiles,
-                                                    op.skippedUnchangedFiles,
-                                                    op.deletedObsoleteFiles,
-                                                    op.deletedTempEntries,
-                                                ),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        },
-                                        onFailure = { err ->
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.resmgr_toast_action_failed, err.message.orEmpty()),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        },
-                                    )
-                                    working = false
                                 }
                             },
                             enabled = writeEnabled,
@@ -326,34 +341,38 @@ internal fun ResourceManagerDialog(
                                     if (!writeEnabled) return@MaaOutlinedButton
                                     working = true
                                     scope.launch {
-                                        val result = withContext(Dispatchers.IO) {
-                                            runCatching { resourceManager.mergeBundledMissing() }
+                                        try {
+                                            val result = runLauncher.whenIdle {
+                                                withContext(Dispatchers.IO) {
+                                                    runCatching { resourceManager.mergeBundledMissing() }
+                                                }.also { if (it.isSuccess) refreshAfterMutation() }
+                                            }
+                                            result.fold(
+                                                onSuccess = { op ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(
+                                                            R.string.resmgr_toast_merge_done,
+                                                            op.writtenFiles,
+                                                            op.deletedTempEntries,
+                                                        ),
+                                                        Toast.LENGTH_LONG,
+                                                    ).show()
+                                                },
+                                                onFailure = { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(
+                                                            R.string.resmgr_toast_action_failed,
+                                                            err.message.orEmpty(),
+                                                        ),
+                                                        Toast.LENGTH_LONG,
+                                                    ).show()
+                                                },
+                                            )
+                                        } finally {
+                                            working = false
                                         }
-                                        result.fold(
-                                            onSuccess = { op ->
-                                                refreshAfterMutation()
-                                                Toast.makeText(
-                                                    context,
-                                                    context.getString(
-                                                        R.string.resmgr_toast_merge_done,
-                                                        op.writtenFiles,
-                                                        op.deletedTempEntries,
-                                                    ),
-                                                    Toast.LENGTH_LONG,
-                                                ).show()
-                                            },
-                                            onFailure = { err ->
-                                                Toast.makeText(
-                                                    context,
-                                                    context.getString(
-                                                        R.string.resmgr_toast_action_failed,
-                                                        err.message.orEmpty(),
-                                                    ),
-                                                    Toast.LENGTH_LONG,
-                                                ).show()
-                                            },
-                                        )
-                                        working = false
                                     }
                                 },
                                 enabled = writeEnabled,
@@ -368,33 +387,37 @@ internal fun ResourceManagerDialog(
                                 if (!writeEnabled) return@MaaOutlinedButton
                                 working = true
                                 scope.launch {
-                                    val result = withContext(Dispatchers.IO) {
-                                        runCatching { resourceManager.cleanupObsolete() }
+                                    try {
+                                        val result = runLauncher.whenIdle {
+                                            withContext(Dispatchers.IO) {
+                                                runCatching { resourceManager.cleanupObsolete() }
+                                            }.also { if (it.isSuccess) refreshAfterMutation() }
+                                        }
+                                        result.fold(
+                                            onSuccess = { op ->
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(
+                                                        R.string.resmgr_toast_cleanup_done,
+                                                        op.deletedObsoleteFiles,
+                                                        op.deletedTempEntries,
+                                                        op.prunedEmptyDirs,
+                                                        formatResourceBytes(op.freedBytes),
+                                                    ),
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            },
+                                            onFailure = { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.resmgr_toast_action_failed, err.message.orEmpty()),
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            },
+                                        )
+                                    } finally {
+                                        working = false
                                     }
-                                    result.fold(
-                                        onSuccess = { op ->
-                                            refreshAfterMutation()
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(
-                                                    R.string.resmgr_toast_cleanup_done,
-                                                    op.deletedObsoleteFiles,
-                                                    op.deletedTempEntries,
-                                                    op.prunedEmptyDirs,
-                                                    formatResourceBytes(op.freedBytes),
-                                                ),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        },
-                                        onFailure = { err ->
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.resmgr_toast_action_failed, err.message.orEmpty()),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        },
-                                    )
-                                    working = false
                                 }
                             },
                             enabled = writeEnabled,
