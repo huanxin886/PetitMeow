@@ -165,13 +165,21 @@ jobs:
         include:
           - abi: arm64-v8a
             label: arm64-v8a
+            bundle_models: true
             primary: true
           - abi: x86_64
             label: x86_64
+            bundle_models: true
             primary: false
           # 两条腿都编，出一个不带 ABI 标记的通用包：universal 安装包只认这种资产名
           - abi: arm64-v8a,x86_64
             label: universal
+            bundle_models: true
+            primary: false
+          # 无模型精简版（-PbundleModels=false）：仅发 arm64-v8a，避免第二个无 ABI 标记包破坏旧客户端 universal 更新匹配
+          - abi: arm64-v8a
+            label: arm64-v8a-nomodel
+            bundle_models: false
             primary: false
     uses: ./.github/workflows/_build-and-check.yml
     permissions:
@@ -188,6 +196,7 @@ jobs:
       checkout_ref: ${{ needs.prepare.outputs.head_sha }}
       release_abi: ${{ matrix.abi }}
       apk_label: ${{ matrix.label }}
+      bundle_models: ${{ matrix.bundle_models }}
       # 正式 Tag Release 彻底禁止临时签名，必须使用仓库正式 Release Keystore Secrets
       allow_ephemeral_signing: false
     secrets: inherit
@@ -247,6 +256,16 @@ jobs:
             echo "::error::未找到可发布的构建产物（release-assets/ 为空）"
             exit 1
           fi
+          # 拆分标准资产与无模型精简包：先上传标准包再追加 nomodel，确保标准 arm64-v8a 在 API assets 列表中始终靠前
+          std_files=()
+          nomodel_files=()
+          for f in "${files[@]}"; do
+            if [[ "$(basename "${f}")" == *-nomodel.apk* ]]; then
+              nomodel_files+=("${f}")
+            else
+              std_files+=("${f}")
+            fi
+          done
           notes="${RUNNER_TEMP}/release-notes.md"
           {
             echo "## PetitMeow ${TAG}"
@@ -264,17 +283,20 @@ jobs:
               case "${apk}" in
                 *-universal.apk)
                   desc='多 ABI 通用包（`arm64-v8a` + `x86_64`，真机与模拟器都装这个也行，体积更大）' ;;
+                *-arm64-v8a-nomodel.apk)
+                  desc='Android `arm64-v8a` 无模型精简包（不含内置 ONNX 模型，极致小包体，需按需导入资源/模型包）' ;;
                 *-arm64-v8a.apk)
-                  desc='Android `arm64-v8a` 安装包（真机首选，内置完整资源、模型与 `libpetit_agent.so`）' ;;
+                  desc='Android `arm64-v8a` 安装包（真机首选，内置主力 INT8 视觉 + FP16-B OCR 与 `libpetit_agent.so`）' ;;
                 *-x86_64.apk)
-                  desc='Android `x86_64` 安装包（模拟器用，内置完整资源、模型与 `libpetit_agent.so`）' ;;
+                  desc='Android `x86_64` 安装包（模拟器用，内置主力 INT8 视觉 + FP16-B OCR 与 `libpetit_agent.so`）' ;;
                 *)
                   desc='Android 安装包' ;;
               esac
               echo "| \`$(basename "${apk}")\` | ${desc} |"
             done < <(LC_ALL=C ls -1 release-assets/*.apk)
-            echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 完整资源包 |"
+            echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 标准资源包（主力 INT8 视觉 + FP16-B OCR） |"
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
+            echo "| \`PetitMeow-models-fp32-v${MANIFEST_VER}.zip\` | 可选高精度 FP32 视觉模型扩展包（按需导入 \`overrides/model/\`） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物 SHA-256 校验值 |"
             echo ""
             echo "> **装哪个包**：应用内「设置 → 更新检查」按已装包的 ABI 自动挑，装 `arm64-v8a` 的只会收到 `arm64-v8a`，装 `universal` 的只会收到 `universal`。同版本号、同签名时换包可直接覆盖安装；跨签名（如临时签名包）才需先卸载。"
@@ -307,7 +329,12 @@ jobs:
               exit 0
             fi
             echo "[INFO] Release ${TAG} 已存在（workflow_dispatch），执行幂等覆盖上传与说明更新。"
-            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
+            if (( ${#std_files[@]} > 0 )); then
+              gh release upload "${TAG}" "${std_files[@]}" --repo "${REPO}" --clobber
+            fi
+            if (( ${#nomodel_files[@]} > 0 )); then
+              gh release upload "${TAG}" "${nomodel_files[@]}" --repo "${REPO}" --clobber
+            fi
             gh release edit "${TAG}" \
               --repo "${REPO}" \
               "${edit_pre_flag[@]}" \
@@ -315,7 +342,12 @@ jobs:
               --notes-file "${notes}"
           elif [[ "${rel_state}" == "draft" ]]; then
             echo "[INFO] 检测到同名草稿 Release ${TAG}，覆盖上传产物并正式发布。"
-            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
+            if (( ${#std_files[@]} > 0 )); then
+              gh release upload "${TAG}" "${std_files[@]}" --repo "${REPO}" --clobber
+            fi
+            if (( ${#nomodel_files[@]} > 0 )); then
+              gh release upload "${TAG}" "${nomodel_files[@]}" --repo "${REPO}" --clobber
+            fi
             gh release edit "${TAG}" \
               --verify-tag \
               --repo "${REPO}" \
@@ -330,7 +362,10 @@ jobs:
               --title "PetitMeow ${TAG}" \
               --notes-file "${notes}" \
               "${pre_flag[@]}" \
-              "${files[@]}"
+              "${std_files[@]}"
+            if (( ${#nomodel_files[@]} > 0 )); then
+              gh release upload "${TAG}" "${nomodel_files[@]}" --repo "${REPO}" --clobber
+            fi
           fi
           echo "published=true" >> "${GITHUB_OUTPUT}"
 

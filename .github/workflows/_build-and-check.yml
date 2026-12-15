@@ -55,6 +55,10 @@ on:
         description: 产物文件名里的 ABI 标签，留空时把 release_abi 的逗号换成 -
         type: string
         default: ''
+      bundle_models:
+        description: 是否将 ONNX 模型打包进 APK（false 时产出无模型精简版 APK）
+        type: boolean
+        default: true
       checkout_ref:
         description: 可选检出 ref/SHA（为空时使用触发事件的默认 ref）
         type: string
@@ -149,10 +153,11 @@ jobs:
         run: |
           & ./scripts/build-resource-pack.ps1 -VerifyOnly
           & ./scripts/build-resource-pack.ps1 -NoModels -VerifyOnly
+          & ./scripts/build-resource-pack.ps1 -ModelsFp32 -VerifyOnly
 
       - name: 运行 CI 版本、MCP 代理、MaaFramework 部署与视觉基准辅助脚本单测
         if: inputs.run_unit_tests
-        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_setup_maa_framework.py scripts/test_build_scripts_guard.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py
+        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_setup_maa_framework.py scripts/test_build_scripts_guard.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py scripts/test_convert_ocr_fp16.py
 
       - name: 安装 C++20 宿主机编译依赖
         if: inputs.run_unit_tests
@@ -453,6 +458,7 @@ jobs:
           SECRET_K_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           RELEASE_ABI: ${{ inputs.release_abi }}
+          BUNDLE_MODELS: ${{ inputs.bundle_models }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew
@@ -473,6 +479,7 @@ jobs:
           fi
           ./gradlew :app:assembleRelease :app:verifyReleaseR8Keeps \
             "-Pbuild.releaseAbi=${RELEASE_ABI}" \
+            "-PbundleModels=${BUNDLE_MODELS}" \
             --stacktrace --console=plain
 
       - name: 清理临时签名密钥
@@ -488,6 +495,7 @@ jobs:
           RESOLVED_VERSION: ${{ steps.meta.outputs.resolved_version }}
           RELEASE_ABI: ${{ inputs.release_abi }}
           APK_LABEL: ${{ inputs.apk_label }}
+          BUNDLE_MODELS: ${{ inputs.bundle_models }}
           SIGNING_MODE: ${{ steps.sign.outputs.signing_mode }}
         run: |
           set -euo pipefail
@@ -528,7 +536,20 @@ jobs:
               echo "::error::多 ABI 包（${apk_abis}）的标签必须是 universal，而不是 ${label}"
               exit 1
             fi
-            apk_name="PetitMeow-${RESOLVED_VERSION}-${label}.apk"
+            if [[ "${BUNDLE_MODELS}" == "false" ]]; then
+              pi_tmp="${RUNNER_TEMP}/pi-nomodel-check.zip"
+              rm -f "${pi_tmp}"
+              unzip -p "${src_apk}" assets/pi.zip > "${pi_tmp}"
+              onnx_in_pi=$(unzip -Z1 "${pi_tmp}" | grep -E '\.onnx$' || true)
+              rm -f "${pi_tmp}"
+              if [[ -n "${onnx_in_pi}" ]]; then
+                echo "::error::bundle_models=false 时 assets/pi.zip 不得包含任何 .onnx 模型，实际检出：${onnx_in_pi}"
+                exit 1
+              fi
+              apk_name="PetitMeow-v${RESOLVED_VERSION}-${label}.apk"
+            else
+              apk_name="PetitMeow-${RESOLVED_VERSION}-${label}.apk"
+            fi
             cp "${src_apk}" "ci-dist/${apk_name}"
             (cd ci-dist && sha256sum "${apk_name}" > "${apk_name}.sha256")
             echo "[OK] ${apk_name}  ABI: ${apk_abis}"
@@ -556,6 +577,7 @@ jobs:
           if [[ "${BUILD_PACKS}" == "true" ]]; then
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -OutDir ci-dist
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels -OutDir ci-dist
+            pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelsFp32 -OutDir ci-dist
           fi
 
           # SHA256SUMS.txt 不在这里生成：多 ABI 是多个并行 job，各写一份只会在合并时互相覆盖
