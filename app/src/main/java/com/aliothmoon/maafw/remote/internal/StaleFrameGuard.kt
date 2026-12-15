@@ -1,8 +1,10 @@
 package com.aliothmoon.maafw.remote.internal
 
+import android.os.Build
 import android.os.SystemClock
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
+import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.remote.internal.ActivityUtils.DisplayOccupancy
 import com.aliothmoon.maafw.remote.internal.StaleFrameDetector.Observation
@@ -102,7 +104,7 @@ object StaleFrameGuard {
             isRunActive = isRunActive,
             expectedDisplayGeneration = { capturedGeneration },
             targetPackageProvider = { AppWatchdog.targetPackage },
-            policy = FrameHealthPolicy(),
+            policy = FrameHealthPolicy.forSdk(Build.VERSION.SDK_INT),
             onVerdict = null,
         )
     }
@@ -112,7 +114,7 @@ object StaleFrameGuard {
         isRunActive: () -> Boolean,
         expectedDisplayGeneration: () -> Long,
         targetPackageProvider: () -> String?,
-        policy: FrameHealthPolicy = FrameHealthPolicy(),
+        policy: FrameHealthPolicy = FrameHealthPolicy.forSdk(Build.VERSION.SDK_INT),
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
     ) {
         val sessionToken = activeSessionSeq.incrementAndGet()
@@ -230,7 +232,12 @@ object StaleFrameGuard {
                 displayId = displayId,
                 expectedDisplayGeneration = expectedGen,
                 observedDisplayGeneration = observedGen,
-                targetOnExpectedDisplay = windowCheck?.matched,
+                targetOnExpectedDisplay = resolveTargetOnExpectedDisplay(
+                    verification = windowCheck,
+                    sdkInt = Build.VERSION.SDK_INT,
+                    producedFrameSeq = metrics.producedFrameSeq,
+                    isBlankSeeded = metrics.isBlankSeeded,
+                ),
                 targetObservedDisplayId = windowCheck?.observedDisplayId,
                 producedFrameSeq = metrics.producedFrameSeq,
                 lastNewFrameElapsedMs = lastFrameMs,
@@ -335,5 +342,30 @@ object StaleFrameGuard {
                 FrameSettleDetector.State.WAITING -> Unit
             }
         }
+    }
+
+    /**
+     * 将 [ActivityUtils.TargetWindowVerification] 安全映射为帧健康分诊的 `targetOnExpectedDisplay`：
+     * - 仅当确实观测到错屏或不可见（`mismatchReason != null`）时才返回 `false`；
+     * - 当 `verifyTargetWindow` 在受限 ROM / 云手机 API 29 上能力受限（`mismatchReason == null && !matched`）时
+     *   返回 `null`（未知），绝不误杀正常业务输入；
+     * - 若仅返回 `MISMATCH_TARGET_NOT_FOUND`（无主屏/他屏归属实锤）且处于 API <= 29 或虚拟屏已有真实活跃帧，
+     *   同样降级为 `null` 防误杀。
+     */
+    internal fun resolveTargetOnExpectedDisplay(
+        verification: ActivityUtils.TargetWindowVerification?,
+        sdkInt: Int,
+        producedFrameSeq: Long,
+        isBlankSeeded: Boolean,
+    ): Boolean? {
+        if (verification == null) return null
+        if (verification.matched) return true
+        val mismatch = verification.mismatchReason ?: return null
+        if (mismatch == ActivityUtils.MISMATCH_TARGET_NOT_FOUND &&
+            (sdkInt <= AndroidVersions.API_29_ANDROID_10 || (producedFrameSeq > 0L && !isBlankSeeded))
+        ) {
+            return null
+        }
+        return false
     }
 }

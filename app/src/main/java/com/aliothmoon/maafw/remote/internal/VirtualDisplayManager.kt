@@ -137,6 +137,7 @@ object VirtualDisplayManager {
         val failureDetail: String? = null,
         val imePolicyWarning: String? = null,
         val reused: Boolean = false,
+        val geometryMismatchReason: String? = null,
     )
 
     /** 虚拟屏建屏路径与刷新率只读运行期诊断元数据（不参与业务决策） */
@@ -600,18 +601,21 @@ object VirtualDisplayManager {
             invokeSetHide = { wm.setDisplayImePolicy(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) },
         )
 
-        if (initialRotation != Surface.ROTATION_0) {
-            // 所有旋转非零的情况都先尝试 freezeRotation
-            runCatching {
-                wm.freezeRotation(vdId, Surface.ROTATION_0)
-                Ln.i("freezeRotation done, post-freeze rotation=${vd.display.rotation}")
-            }.onFailure { e -> Ln.w("freezeRotation failed: ${e.message}") }
+        val orientationSwapped = initialActualW == cfg.height && initialActualH == cfg.width && cfg.width != cfg.height
+        if (initialRotation != Surface.ROTATION_0 || orientationSwapped) {
+            if (initialRotation != Surface.ROTATION_0) {
+                // 所有旋转非零的情况都先尝试 freezeRotation
+                runCatching {
+                    wm.freezeRotation(vdId, Surface.ROTATION_0)
+                    Ln.i("freezeRotation done, post-freeze rotation=${vd.display.rotation}")
+                }.onFailure { e -> Ln.w("freezeRotation failed: ${e.message}") }
+            }
 
-            if (physicalRotation == Surface.ROTATION_0) {
-                // 物理屏处于自然方向（rotation=0）而 VD 却有旋转角（横屏原生设备典型特征）：
-                // 仅对当前独立虚拟屏 vdId 调 setForcedDisplaySize，绝不触碰主屏 0
+            if (orientationSwapped || physicalRotation == Surface.ROTATION_0) {
+                // 竖屏容器强制翻转宽高或横屏原生设备旋转非零时，仅对当前独立虚拟屏 vdId 调 setForcedDisplaySize，绝不触碰主屏 0
                 Ln.w(
-                    "Landscape-native device detected (physRot=0, vdRot=$initialRotation), " +
+                    "VD geometry/orientation anomaly detected (physRot=$physicalRotation, vdRot=$initialRotation, " +
+                        "actual=${initialActualW}x${initialActualH}, req=${cfg.width}x${cfg.height}), " +
                         "applying setForcedDisplaySize on virtual display $vdId",
                 )
                 runCatching {
@@ -710,7 +714,17 @@ object VirtualDisplayManager {
                 imePolicyWarning = imePolicyWarning,
             )
         }
-        val matched = actualWidth == requested.width && actualHeight == requested.height
+        val orientationSwapped =
+            actualWidth == requested.height && actualHeight == requested.width && requested.width != requested.height
+        val sizeMatched = actualWidth == requested.width && actualHeight == requested.height
+        val rotationMatched = rotation == Surface.ROTATION_0
+        val geometryMismatchReason = when {
+            orientationSwapped -> "ORIENTATION_SWAPPED"
+            !sizeMatched -> "SIZE_MISMATCH"
+            !rotationMatched -> "ROTATION_NON_ZERO"
+            else -> null
+        }
+        val matched = geometryMismatchReason == null
         if (strictMatch && !matched) {
             return DisplayConfirmationResult(
                 ok = false,
@@ -728,8 +742,9 @@ object VirtualDisplayManager {
                 effectiveFlagsDesc = flagsDesc,
                 configMatched = false,
                 failureCode = DisplayErrorCodes.DISPLAY_CONFIG_MISMATCH,
-                failureDetail = "requested=${requested.width}x${requested.height}@${requested.dpi}, actual=${actualWidth}x${actualHeight}@${actualDpi}",
+                failureDetail = "reason=$geometryMismatchReason, requested=${requested.width}x${requested.height}@${requested.dpi}, actual=${actualWidth}x${actualHeight}@${actualDpi}, rot=$rotation",
                 imePolicyWarning = imePolicyWarning,
+                geometryMismatchReason = geometryMismatchReason,
             )
         }
         return DisplayConfirmationResult(
@@ -750,6 +765,7 @@ object VirtualDisplayManager {
             failureCode = null,
             failureDetail = null,
             imePolicyWarning = imePolicyWarning,
+            geometryMismatchReason = geometryMismatchReason,
         )
     }
 

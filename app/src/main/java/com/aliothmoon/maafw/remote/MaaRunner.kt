@@ -1181,8 +1181,13 @@ class MaaRunner(
 
             else -> {
                 val vd = VirtualDisplayManager.getConfig()
-                (payload.screenWidth.takeIf { it > 0 } ?: vd.width) to
-                    (payload.screenHeight.takeIf { it > 0 } ?: vd.height)
+                resolveBackgroundControllerResolution(
+                    payloadWidth = payload.screenWidth,
+                    payloadHeight = payload.screenHeight,
+                    configuredWidth = vd.width,
+                    configuredHeight = vd.height,
+                    confirmation = VirtualDisplayManager.getLastConfirmation(),
+                )
             }
         }
         return buildJsonObject {
@@ -1408,3 +1413,31 @@ internal fun awaitAgentConnect(
 
 private const val AGENT_CONNECT_POLL_MILLIS = 50L
 private const val MIN_HANDSHAKE_TIMEOUT_MILLIS = 1_000L
+
+/**
+ * 解析后台虚拟屏控制器分辨率：优先使用 [VirtualDisplayManager.ensureConfiguredDisplay] 实测确认尺寸，
+ * 避免竖屏云手机容器强制翻转宽高时控制器仍按过期请求尺寸向越界坐标发点击。
+ */
+internal fun resolveBackgroundControllerResolution(
+    payloadWidth: Int,
+    payloadHeight: Int,
+    configuredWidth: Int,
+    configuredHeight: Int,
+    confirmation: VirtualDisplayManager.DisplayConfirmationResult?,
+    logWarn: (String) -> Unit = Ln::w,
+): Pair<Int, Int> {
+    val fallbackW = payloadWidth.takeIf { it > 0 } ?: configuredWidth
+    val fallbackH = payloadHeight.takeIf { it > 0 } ?: configuredHeight
+    if (confirmation != null && confirmation.ok && confirmation.actualWidth > 0 && confirmation.actualHeight > 0) {
+        val actual = confirmation.actualWidth to confirmation.actualHeight
+        if (actual.first != fallbackW || actual.second != fallbackH) {
+            logWarn(
+                "MaaRunner: background VD confirmed actual=${actual.first}x${actual.second} " +
+                    "(rot=${confirmation.rotation}, mismatch=${confirmation.geometryMismatchReason}) " +
+                    "differs from requested=${fallbackW}x${fallbackH}; using confirmed actual size",
+            )
+        }
+        return actual
+    }
+    return fallbackW to fallbackH
+}

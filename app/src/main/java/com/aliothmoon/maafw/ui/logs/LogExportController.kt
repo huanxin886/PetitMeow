@@ -76,7 +76,7 @@ fun LogExportController(
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit,
     service: LogExportService = koinInject(),
-    progressAggregator: RunProgressAggregator = koinInject(),
+    @Suppress("UNUSED_PARAMETER") progressAggregator: RunProgressAggregator = koinInject(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,7 +96,7 @@ fun LogExportController(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
+            val exportScope = service.resolveDefaultScope()
             val name = service.exportDiagnosticTo(uri, exportScope)
             busy = false
             onMessage(name?.let { savedFormat.format(it) } ?: failedText)
@@ -117,7 +117,7 @@ fun LogExportController(
                     busy = true
                     onMessage(runningText)
                     scope.launch {
-                        val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
+                        val exportScope = service.resolveDefaultScope()
                         val intent = service.shareDiagnosticIntent(exportScope)
                         busy = false
                         if (intent == null) onMessage(failedText)
@@ -133,9 +133,11 @@ fun LogExportController(
                     if (busy) return@ExportAction
                     busy = true
                     onMessage(runningText)
-                    val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
-                    // 打包推迟到用户选完位置：选一半退出去就白打了
-                    saveLauncher.launch(service.suggestedDiagnosticFileName(exportScope))
+                    scope.launch {
+                        val exportScope = service.resolveDefaultScope()
+                        // 打包推迟到用户选完位置：选一半退出去就白打了
+                        saveLauncher.launch(service.suggestedDiagnosticFileName(exportScope))
+                    }
                 },
             )
         }

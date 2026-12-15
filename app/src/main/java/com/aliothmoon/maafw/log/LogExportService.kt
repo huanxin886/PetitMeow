@@ -219,7 +219,14 @@ class LogExportService(
     suspend fun resolveDefaultScope(): DiagnosticExportScope {
         val live = authoritativeSnapshotProvider()
         if (live != null && !live.executionId.isNullOrBlank()) {
-            return DiagnosticExportScope.CurrentRun
+            return when (live.sessionOutcome) {
+                SessionOutcome.FAILED,
+                SessionOutcome.COMPLETED_WITH_FAILURES,
+                SessionOutcome.INTERRUPTED,
+                -> DiagnosticExportScope.LatestFailure
+
+                else -> DiagnosticExportScope.CurrentRun
+            }
         }
         val store = structuredLogStore()
         if (store != null) {
@@ -279,17 +286,24 @@ class LogExportService(
 
         val targetSnapshot: AuthoritativeRunSnapshot = when (scope) {
             DiagnosticExportScope.CurrentRun -> {
-                liveSnapshot
+                val liveRun = liveSnapshot?.takeIf { !it.executionId.isNullOrBlank() }
+                liveRun
                     ?: store?.queryLatestSnapshot()
+                    ?: liveSnapshot
                     ?: buildAuthOnlySnapshot(bootEvents, combinedHealth, nowMs)
             }
 
             DiagnosticExportScope.LatestFailure -> {
-                val liveFailed = liveSnapshot?.takeIf {
+                val liveFailedRun = liveSnapshot?.takeIf {
+                    !it.executionId.isNullOrBlank() &&
+                        (it.primaryFailure != null || it.sessionOutcome in FAILED_OUTCOMES)
+                }
+                val liveAuthFailed = liveSnapshot?.takeIf {
                     it.primaryFailure != null || it.sessionOutcome in FAILED_OUTCOMES
                 }
-                liveFailed
+                liveFailedRun
                     ?: store?.queryLatestSnapshot(onlyFailed = true)
+                    ?: liveAuthFailed
                     ?: buildAuthOnlySnapshot(bootEvents, combinedHealth, nowMs)
             }
 

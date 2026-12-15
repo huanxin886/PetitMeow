@@ -44,6 +44,7 @@ import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
 import com.aliothmoon.maafw.root.ProcessExit
 import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
+import com.aliothmoon.maafw.runner.DisplayErrorCodes
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.aliothmoon.maafw.third.FakeContext
@@ -388,7 +389,34 @@ class RemoteServiceImpl : RemoteService.Stub() {
             Ln.w("$TAG: display $reused asleep, recreating")
             stopBackgroundDisplay()
         }
-        return VirtualDisplayManager.start().also { syncUserActivityKeepAlive() }
+        val cfg = VirtualDisplayManager.getConfig()
+        var confirm = VirtualDisplayManager.ensureConfiguredDisplay(
+            width = cfg.width,
+            height = cfg.height,
+            dpi = cfg.dpi,
+            strictMatch = true,
+        )
+        if (!confirm.ok && confirm.failureCode == DisplayErrorCodes.DISPLAY_CONFIG_MISMATCH) {
+            Ln.w(
+                "$TAG: strict VD geometry verification failed (${confirm.geometryMismatchReason ?: confirm.failureDetail}), " +
+                    "retrying non-strict start so actual display size/rotation remain observable",
+            )
+            confirm = VirtualDisplayManager.ensureConfiguredDisplay(
+                width = cfg.width,
+                height = cfg.height,
+                dpi = cfg.dpi,
+                strictMatch = false,
+            )
+        }
+        if (confirm.geometryMismatchReason != null) {
+            Ln.w(
+                "$TAG: VD started with geometry mismatch=${confirm.geometryMismatchReason} " +
+                    "req=${confirm.requestedWidth}x${confirm.requestedHeight} " +
+                    "actual=${confirm.actualWidth}x${confirm.actualHeight} rot=${confirm.rotation}",
+            )
+        }
+        syncUserActivityKeepAlive()
+        return confirm.displayId
     }
 
     private fun stopBackgroundDisplay() {
@@ -960,6 +988,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
             put("actualHeight", confirm?.actualHeight ?: 0)
             put("actualDpi", confirm?.actualDpi ?: 0)
             put("rotation", confirm?.rotation ?: 0)
+            put("geometryMatched", confirm?.configMatched ?: false)
+            confirm?.geometryMismatchReason?.let { put("geometryMismatchReason", it) }
             put("readyForBusinessInput", snapshot.readyForBusinessInput)
             confirm?.failureCode?.let { put("failureReason", it) }
             confirm?.imePolicyWarning?.let { put("imePolicyWarning", it) }
