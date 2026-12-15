@@ -854,7 +854,12 @@ class AgentResultChannel(
         runCatching {
             if (!resultDir.isDirectory) resultDir.mkdirs()
             val files = resultDir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".json") && it.name != ACTIVE_TASK_FILE }
+                ?.filter {
+                    it.isFile &&
+                        it.name.endsWith(".json") &&
+                        it.name != ACTIVE_TASK_FILE &&
+                        it.name != STOP_SIGNAL_FILE
+                }
                 ?.sortedByDescending { it.lastModified() }
                 .orEmpty()
             if (files.size > MAX_RETAINED_RESULT_FILES) {
@@ -879,6 +884,7 @@ class AgentResultChannel(
         val fileName = safeResultFileName(executionId, taskInstanceId, taskAttempt)
         val resultFile = resolveSafeChild(fileName) ?: return null
         runCatching { if (resultFile.exists()) resultFile.delete() }
+        clearStopSignal()
 
         val descriptor = ActiveTaskDescriptorWire(
             executionId = executionId,
@@ -900,6 +906,39 @@ class AgentResultChannel(
             }
         }
         return resultFile
+    }
+
+    /** 在 MaaTaskerPostStop 前原子落盘停止来源，避免 Agent 将守护熔断/业务失败误报为用户取消。 */
+    fun writeStopSignal(
+        executionId: String,
+        stopOrigin: String,
+        errorCode: String,
+        reason: String = "",
+    ) {
+        val signal = StopSignalWire(
+            executionId = executionId,
+            stopOrigin = stopOrigin,
+            errorCode = errorCode,
+            reason = reason,
+        )
+        runCatching {
+            if (!resultDir.isDirectory) resultDir.mkdirs()
+            val target = resolveSafeChild(STOP_SIGNAL_FILE) ?: return
+            val tmp = File(resultDir, "$STOP_SIGNAL_FILE.tmp.${System.nanoTime()}")
+            tmp.writeText(runPlanWireJson.encodeToString(signal), Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    /** 清理本轮停止归因文件，防止跨任务/跨轮次残留。 */
+    fun clearStopSignal() {
+        runCatching {
+            val target = resolveSafeChild(STOP_SIGNAL_FILE) ?: return
+            if (target.exists()) target.delete()
+        }
     }
 
     /** 由 Agent stdout 泵线程直接调用，拦截结构化兜底协议行（绝不经 DROP_OLDEST _events）。 */
@@ -977,6 +1016,7 @@ class AgentResultChannel(
     companion object {
         const val ENV_RESULT_DIR = "PETIT_RESULT_DIR"
         const val ACTIVE_TASK_FILE = "active_task.json"
+        const val STOP_SIGNAL_FILE = "stop_signal.json"
         const val TASK_RESULT_PREFIX = "@@PETIT:TASK_RESULT@@"
         const val DEFAULT_RECEIPT_WAIT_MS = 150L
         private const val MAX_RETAINED_RESULT_FILES = 64

@@ -8,9 +8,13 @@ import com.aliothmoon.maafw.runner.AgentResultChannel
 import com.aliothmoon.maafw.runner.RunDispatchCoordinator
 import com.aliothmoon.maafw.runner.RunPlanPayload
 import com.aliothmoon.maafw.runner.RuntimeTaskPayload
+import com.aliothmoon.maafw.runner.StopSignalWire
+import com.aliothmoon.maafw.runner.runPlanWireJson
 import com.sun.jna.Pointer
 import io.mockk.every
 import io.mockk.mockk
+import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -123,5 +127,43 @@ class MaaRunnerTouchCleanupPropagationTest {
             "RemoteServiceImpl must not swallow cancelTouches failures via runCatching",
             src.contains("onReleaseTouches = { runCatching { cancelTouches() } }"),
         )
+    }
+
+    @Test
+    fun `late user stop after stopForFailure must not overwrite stop_signal json`() {
+        val resultDir = temp.newFolder("stop-signal-precedence")
+        val lib = mockk<MaaFrameworkLibrary>(relaxed = true)
+        val runner = MaaRunner(agentHost = mockk(relaxed = true))
+        val coordinator = RunDispatchCoordinator(
+            executionId = "exec-white-lock-1",
+            frozenDisplayGeneration = 1L,
+            strictDisplayGeneration = true,
+        )
+        val channel = AgentResultChannel(resultDir)
+        runner.attachRunningContextForTest(coordinator, channel, dummyTasker)
+
+        assertTrue(runner.stopForFailureWithLibrary(lib, "FRAME_WHITE_PERSISTENT", "persistent solid white"))
+        // 模拟白屏熔断后、C++ 读盘前收到迟到的用户停止调用
+        assertTrue(runner.stopWithLibrary(lib))
+
+        val signalFile = File(resultDir, AgentResultChannel.STOP_SIGNAL_FILE)
+        assertTrue(signalFile.isFile)
+        val parsed = runPlanWireJson.decodeFromString<StopSignalWire>(signalFile.readText(Charsets.UTF_8))
+        assertEquals("exec-white-lock-1", parsed.executionId)
+        assertEquals("BUSINESS_FAILURE", parsed.stopOrigin)
+        assertEquals("FRAME_WHITE_PERSISTENT", parsed.errorCode)
+
+        // 纯用户主动停止（未锁定业务失败）仍正常写入 USER_CANCEL
+        val userDir = temp.newFolder("stop-signal-user-only")
+        val userRunner = MaaRunner(agentHost = mockk(relaxed = true))
+        val userCoord = RunDispatchCoordinator("exec-user-1", 1L, true)
+        userRunner.attachRunningContextForTest(userCoord, AgentResultChannel(userDir), dummyTasker)
+        assertTrue(userRunner.stopWithLibrary(lib))
+        val userSignal = runPlanWireJson.decodeFromString<StopSignalWire>(
+            File(userDir, AgentResultChannel.STOP_SIGNAL_FILE).readText(Charsets.UTF_8),
+        )
+        assertEquals("exec-user-1", userSignal.executionId)
+        assertEquals("USER_CANCEL", userSignal.stopOrigin)
+        assertEquals("TASK_CANCELLED", userSignal.errorCode)
     }
 }

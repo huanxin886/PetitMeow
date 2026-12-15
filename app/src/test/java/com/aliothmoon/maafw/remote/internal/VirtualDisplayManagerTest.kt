@@ -261,4 +261,45 @@ class VirtualDisplayManagerTest {
         assertEquals(120f, VirtualDisplayManager.resolveRenderFrameRate(Float.NaN, 120f), 0.001f)
         assertEquals(-1f, VirtualDisplayManager.resolveRenderFrameRate(0f, -1f), 0.001f)
     }
+
+    @Test
+    fun `Android 14+ flagTiers progressively drop DEVICE_DISPLAY_GROUP and OWN_FOCUS before compat fallback`() {
+        val deviceDisplayGroup = 1 shl 15
+        val stealTopFocusDisabled = 1 shl 16
+
+        val tiers35 = combined(35)
+        assertEquals(5, tiers35.size)
+        // Tier 0: 全量特权（含 DEVICE_DISPLAY_GROUP + OWN_FOCUS + OWN_DISPLAY_GROUP + ALWAYS_UNLOCKED）
+        assertTrue(tiers35[0] and deviceDisplayGroup != 0)
+        assertTrue(tiers35[0] and ownFocus != 0)
+        assertTrue(tiers35[0] and ownDisplayGroup != 0)
+        assertTrue(tiers35[0] and alwaysUnlocked != 0)
+        // Tier 1: 先剥离 DEVICE_DISPLAY_GROUP，仍保留 OWN_FOCUS + OWN_DISPLAY_GROUP + ALWAYS_UNLOCKED
+        assertFalse(tiers35[1] and deviceDisplayGroup != 0)
+        assertTrue(tiers35[1] and ownFocus != 0)
+        assertTrue(tiers35[1] and ownDisplayGroup != 0)
+        assertTrue(tiers35[1] and alwaysUnlocked != 0)
+        // Tier 2: 再剥离 OWN_FOCUS，仍保留 TRUSTED + OWN_DISPLAY_GROUP + ALWAYS_UNLOCKED + STEAL_TOP_FOCUS_DISABLED
+        assertFalse(tiers35[2] and deviceDisplayGroup != 0)
+        assertFalse(tiers35[2] and ownFocus != 0)
+        assertTrue(tiers35[2] and trusted != 0)
+        assertTrue(tiers35[2] and ownDisplayGroup != 0)
+        assertTrue(tiers35[2] and alwaysUnlocked != 0)
+        assertTrue(tiers35[2] and stealTopFocusDisabled != 0)
+        // Tier 3: 最小特权独立组（同 API 33 Tier 0）
+        assertFalse(tiers35[3] and stealTopFocusDisabled != 0)
+        assertTrue(tiers35[3] and ownDisplayGroup != 0)
+        assertTrue(tiers35[3] and alwaysUnlocked != 0)
+        // Tier 4: 兼容末档（无 TRUSTED / OWN_DISPLAY_GROUP / ALWAYS_UNLOCKED）
+        assertFalse(tiers35[4] and trusted != 0)
+        assertFalse(tiers35[4] and ownDisplayGroup != 0)
+        assertFalse(tiers35[4] and alwaysUnlocked != 0)
+
+        // 模拟仅拒绝 DEVICE_DISPLAY_GROUP 的 ROM：createWithFallback 应停在 Tier 1 而非跌落 compat 末档
+        val (selectedTier, _) = VirtualDisplayManager.createWithFallback(tiers35) { flags ->
+            if (flags and deviceDisplayGroup != 0) throw SecurityException("CREATE_VIRTUAL_DEVICE denied")
+            "vd-ok"
+        }
+        assertEquals(1, selectedTier)
+    }
 }

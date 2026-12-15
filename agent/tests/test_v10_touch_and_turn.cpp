@@ -917,3 +917,55 @@ PETIT_TEST(v10_s4_cross_slice_ownership_generation_lease_and_stop_zero_move) {
         EXPECT_EQ(hw.events.size(), after_stop);
     }
 }
+
+PETIT_TEST(Issue17VirtualJoystickReseatEscalatesMoveStartDwellFor15Fps) {
+    S4SimClock clock(1000.0);
+    TimestampRecordingTouchBackend hw(clock);
+    TouchGuard guard(hw, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VirtualJoystick joy(guard, mapper, clock);
+
+    const auto last_down_to_move_gap_ms = [&]() -> double {
+        double down_t = -1.0;
+        double move_t = -1.0;
+        for (const auto& ev : hw.events) {
+            if (ev.contact != VirtualJoystick::kMoveContact) continue;
+            if (ev.op == "down") {
+                down_t = ev.timestamp_s;
+                move_t = -1.0;
+            } else if (ev.op == "move" && down_t >= 0.0 && move_t < 0.0) {
+                move_t = ev.timestamp_s;
+            }
+        }
+        return (down_t >= 0.0 && move_t >= 0.0) ? ((move_t - down_t) * 1000.0) : -1.0;
+    };
+
+    // 1. 首次正常推杆维持既有 18ms 稳态驻留，不破坏高帧手感与旧单测
+    EXPECT_NEAR(joy.effective_move_start_dwell_s(), VirtualJoystick::kMoveStartDwellS, 1e-6);
+    EXPECT_TRUE(joy.push(-VirtualJoystick::kPi * 0.5, 1.0));
+    EXPECT_NEAR(last_down_to_move_gap_ms(), 18.0, 0.5);
+
+    // 2. 首次 reseat（空圈重按自愈）将 DOWN->MOVE 驻留阶梯抬升至 >= 75ms（跨越 15 FPS 66.7ms 帧窗）
+    EXPECT_TRUE(joy.reseat(-VirtualJoystick::kPi * 0.5, 1.0, 0.06));
+    EXPECT_EQ(joy.reseat_dwell_level(), 1);
+    EXPECT_TRUE(joy.effective_move_start_dwell_s() >= 0.075);
+    EXPECT_TRUE(last_down_to_move_gap_ms() >= 75.0 - 0.5);
+
+    // 3. 再次 reseat 抬升至二阶 90ms，后续 drive_cruise 重按亦沿用
+    EXPECT_TRUE(joy.reseat(-VirtualJoystick::kPi * 0.5, 1.0, 0.06));
+    EXPECT_EQ(joy.reseat_dwell_level(), 2);
+    EXPECT_NEAR(last_down_to_move_gap_ms(), 90.0, 0.5);
+
+    // 4. reset_reseat_dwell 恢复默认 18ms；set_move_start_dwell_s 支持显式低帧驻留配置并安全钳位
+    joy.reset_reseat_dwell();
+    EXPECT_NEAR(joy.effective_move_start_dwell_s(), 0.018, 1e-6);
+    joy.set_move_start_dwell_s(0.085);
+    joy.release_move(TouchReleaseReason::NormalHold);
+    EXPECT_TRUE(joy.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0));
+    EXPECT_NEAR(last_down_to_move_gap_ms(), 85.0, 0.5);
+
+    joy.set_move_start_dwell_s(2.0);
+    EXPECT_NEAR(joy.effective_move_start_dwell_s(), VirtualJoystick::kMoveStartDwellMaxS, 1e-6);
+    joy.set_move_start_dwell_s(0.0);
+    EXPECT_NEAR(joy.effective_move_start_dwell_s(), VirtualJoystick::kMoveStartDwellS, 1e-6);
+}

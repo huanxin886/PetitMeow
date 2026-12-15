@@ -652,9 +652,15 @@ struct ActionSession {
         };
         task_ctx.log = log_from_ctx;
         if (!rt.result_dir.empty()) {
+            std::string active_exec_id;
             if (const auto owner = petit::read_active_task_context(rt.result_dir); owner.has_value()) {
+                active_exec_id = owner->execution_id;
                 petit::bind_task_metrics(task_ctx, *owner);
             }
+            const auto result_dir = rt.result_dir;
+            task_ctx.stop_attribution = [result_dir, active_exec_id]() {
+                return petit::read_stop_signal(result_dir, active_exec_id);
+            };
         }
     }
 };
@@ -745,7 +751,8 @@ MaaBool MAA_CALL act_start_game(MaaContext* context, MaaTaskId, const char*, con
                                      "（耗时 " + std::to_string(static_cast<int>(r.elapsed_s)) + "s，点击开始 " +
                                      std::to_string(r.start_clicks) + " / 进入 " + std::to_string(r.enter_clicks) +
                                      " / 关弹窗 " + std::to_string(r.popups_dismissed) + "）：" + r.message;
-            log_user(r.success ? "OK" : (session.task_ctx.should_stop() ? "WARN" : "ERR"), line);
+            const bool is_user_stop = (r.error_code == "TASK_CANCELLED");
+            log_user(r.success ? "OK" : (is_user_stop ? "WARN" : "ERR"), line);
         } else if (!r.success && !session.task_ctx.should_stop()) {
             const std::string line = "主世界就绪检查未通过（耗时 " +
                                      std::to_string(static_cast<int>(r.elapsed_s)) + "s）：" + r.message +

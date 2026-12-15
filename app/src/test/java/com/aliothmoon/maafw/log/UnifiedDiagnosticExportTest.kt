@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.ZipInputStream
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportManifest
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
@@ -286,6 +287,164 @@ class UnifiedDiagnosticExportTest {
                 }
             assertTrue(entries.getValue("summary.txt").contains("AUTH_DENIED"))
             assertTrue(entries.getValue("summary.txt").contains("execution_id: null"))
+        }
+
+    @Test
+    fun `unified zip exports redacted debug logcat and persisted displaySummary metadata under budget`() =
+        runTest {
+            val nowMs = 1_765_526_850_000L
+            val agg = RunProgressAggregator("app-logcat-test", clock = { nowMs })
+            agg.beginRun(
+                executionId = "run-lock-17",
+                plannedTasks = listOf(PlannedTaskSpec("start-1", "PetitStartApp", "Start Game")),
+                startedAtEpochMs = nowMs - 60_000L,
+            )
+            agg.updateDisplaySummary(
+                DisplaySnapshotSummary(
+                    displayId = 13,
+                    displayGeneration = 1L,
+                    requestedSize = "1280x720@240",
+                    actualSize = "1280x720@240",
+                    readyForBusinessInput = true,
+                    flagTier = 4,
+                    displayGroupId = 0,
+                    creationPath = "config_builder_60hz",
+                    effectiveFlags = "[TOUCH_FEEDBACK_DISABLED]",
+                ),
+            )
+            val snap = agg.endRun("run-lock-17", SessionOutcome.CANCELLED, endedAtEpochMs = nowMs - 15_000L)
+
+            val coreLogcat = File(base, "debug/logcat/core/core_20261215.log").apply {
+                parentFile!!.mkdirs()
+                writeText(
+                    "12-15 18:36:23.900 I VirtualDisplayManager: VD effective: displayId=13, group=0, flags=[TOUCH_FEEDBACK_DISABLED]\n" +
+                        "12-15 18:36:24.000 D LeakTest: uid: 102863335 api_key=sk-secret-abc123456789 192.168.1.44:5555\n",
+                )
+                setLastModified(nowMs - 30_000L)
+            }
+            File(base, "debug/logcat/app/app_20261215.log").apply {
+                parentFile!!.mkdirs()
+                writeText("12-15 18:36:25.000 W DisplayHazards: virtualDisplayCompat=true\n")
+                setLastModified(nowMs - 20_000L)
+            }
+
+            val service = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { true },
+                deviceInfo = { "model=Xiaomi2307BRPDCC" },
+                authoritativeSnapshotProvider = { snap },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = { nowMs },
+            )
+
+            val zip = service.exportDiagnosticBundle(scope = DiagnosticExportScope.CurrentRun)
+            assertNotNull(zip)
+
+            ZipFile(zip!!).use { archive ->
+                val names = archive.entries().toList().map { it.name }.toSet()
+                assertTrue("Expected core logcat in $names", "debug/logcat/core/${coreLogcat.name}" in names)
+                assertTrue("Expected app logcat in $names", "debug/logcat/app/app_20261215.log" in names)
+
+                val packedCore = archive.readUtf8("debug/logcat/core/${coreLogcat.name}")
+                assertTrue(packedCore.contains("VD effective: displayId=13, group=0"))
+                assertFalse("logcat must redact player UID", packedCore.contains("102863335"))
+                assertFalse("logcat must redact api_key", packedCore.contains("sk-secret-abc123456789"))
+                assertFalse("logcat must redact IP:port", packedCore.contains("192.168.1.44"))
+
+                val progressJson = archive.readUtf8("progress.json")
+                assertTrue(progressJson.contains(""""flagTier": 4"""))
+                assertTrue(progressJson.contains(""""displayGroupId": 0"""))
+                assertTrue(progressJson.contains(""""creationPath": "config_builder_60hz""""))
+                assertTrue(progressJson.contains(""""effectiveFlags": "[TOUCH_FEEDBACK_DISABLED]""""))
+
+                val fallbackDisplay = archive.readUtf8("display.json")
+                assertTrue(fallbackDisplay.contains(""""flagTier": 4"""))
+                assertTrue(fallbackDisplay.contains(""""displayGroupId": 0"""))
+                assertTrue(fallbackDisplay.contains(""""creationPath": "config_builder_60hz""""))
+
+                val summary = archive.readUtf8("summary.txt")
+                assertTrue(summary.contains("flag_tier: 4"))
+                assertTrue(summary.contains("display_group_id: 0"))
+                assertTrue(summary.contains("creation_path: config_builder_60hz"))
+            }
+
+            // 预算不足时应将 logcat 记入 missingFiles 并保持 ZIP 合法
+            val tinyBudgetService = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { true },
+                deviceInfo = { "model=Xiaomi2307BRPDCC" },
+                maxZipBytes = 1024L,
+                authoritativeSnapshotProvider = { snap },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = { nowMs },
+            )
+            val tinyZip = tinyBudgetService.exportDiagnosticBundle(scope = DiagnosticExportScope.CurrentRun)
+            assertNotNull(tinyZip)
+            ZipFile(tinyZip!!).use { archive ->
+                val manifest = json.decodeFromString(DiagnosticExportManifest.serializer(), archive.readUtf8("manifest.json"))
+                assertTrue(manifest.droppedCounts.overBudgetFiles >= 1)
+                assertTrue(manifest.missingFiles.any { it.path.startsWith("debug/logcat/") })
+            }
+        }
+
+    @Test
+    fun `unified zip disambiguates duplicate relative debug logcat paths across multiple roots without ZipException`() =
+        runTest {
+            val nowMs = 1_765_526_900_000L
+            val agg = RunProgressAggregator("app-logcat-dedupe", clock = { nowMs })
+            agg.beginRun(
+                executionId = "run-dedupe-1",
+                plannedTasks = listOf(PlannedTaskSpec("start-1", "PetitStartApp", "Start Game")),
+                startedAtEpochMs = nowMs - 30_000L,
+            )
+            val snap = agg.endRun("run-dedupe-1", SessionOutcome.COMPLETED, endedAtEpochMs = nowMs - 5_000L)
+
+            val rootA = File(base, "rootA").apply { mkdirs() }
+            val rootB = File(base, "rootB").apply { mkdirs() }
+            File(rootA, "logcat/core/shared.log").apply {
+                parentFile!!.mkdirs()
+                writeText("rootA core logcat line\n")
+                setLastModified(nowMs - 10_000L)
+            }
+            File(rootB, "logcat/core/shared.log").apply {
+                parentFile!!.mkdirs()
+                writeText("rootB core logcat line\n")
+                setLastModified(nowMs - 12_000L)
+            }
+
+            val service = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(rootA, rootB) },
+                debugMode = { true },
+                deviceInfo = { "model=TestDevice" },
+                authoritativeSnapshotProvider = { snap },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = { nowMs },
+            )
+
+            val zip = service.exportDiagnosticBundle(scope = DiagnosticExportScope.CurrentRun)
+            assertNotNull(zip)
+
+            ZipFile(zip!!).use { archive ->
+                val names = archive.entries().toList().map { it.name }.toSet()
+                assertTrue("Expected primary deduped entry in $names", "debug/logcat/core/shared.log" in names)
+                assertTrue("Expected disambiguated entry in $names", "debug/logcat/core/shared_2.log" in names)
+                val contents = setOf(
+                    archive.readUtf8("debug/logcat/core/shared.log").trim(),
+                    archive.readUtf8("debug/logcat/core/shared_2.log").trim(),
+                )
+                assertEquals(setOf("rootA core logcat line", "rootB core logcat line"), contents)
+                val manifest = json.decodeFromString(DiagnosticExportManifest.serializer(), archive.readUtf8("manifest.json"))
+                assertEquals(0, manifest.droppedCounts.skippedUnreadableFiles)
+            }
         }
 
     private fun ZipFile.readUtf8(entryName: String): String =

@@ -117,6 +117,14 @@ private:
     double rod_tpl_scale_ = 1.0;
 };
 
+// 停止归因上下文：区分用户主动停止与画面守护熔断/业务失败停止。
+struct TaskStopAttribution {
+    bool is_user_cancel = false;
+    std::string stop_origin;
+    std::string error_code;
+    std::string reason;
+};
+
 struct TaskContext {
     IFrameSource* frames = nullptr;
     TouchGuard* touch = nullptr;
@@ -137,6 +145,7 @@ struct TaskContext {
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;
+    std::function<std::optional<TaskStopAttribution>()> stop_attribution;
     std::function<void(std::string_view)> log;
 
     bool should_stop() const;

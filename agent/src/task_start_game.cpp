@@ -659,19 +659,34 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     int consecutive_cap_err = 0;
     StartBroadcastGuard bcast_guard{};
 
+    const auto apply_stop_attribution = [&](StartGameResult& out, const char* user_stop_msg) {
+        out.success = false;
+        out.world_ready = false;
+        out.hud_confirmed = false;
+        out.last_observed_stage = out.last_stage;
+        out.last_stage = StartGameStage::Stopped;
+        out.elapsed_s = ctx.clock->now_s() - started;
+        const auto attr = ctx.stop_attribution ? ctx.stop_attribution() : std::nullopt;
+        if (attr.has_value() && !attr->is_user_cancel) {
+            out.error_code = attr->error_code.empty() ? "GUARD_ABORTED" : attr->error_code;
+            if (out.error_code == "FRAME_WHITE_PERSISTENT" || out.error_code == "CAPTURE_STALE" ||
+                out.error_code == "DISPLAY_TARGET_MISMATCH" || out.error_code == "DISPLAY_GENERATION_STALE") {
+                out.message = "启动等待被画面守护熔断（" + out.error_code + "）";
+            } else {
+                out.message = "启动等待因运行异常停止（" + out.error_code + "）";
+            }
+        } else {
+            out.error_code = "TASK_CANCELLED";
+            out.message = user_stop_msg;
+        }
+    };
+
     ctx.emit_log("正在等待《星布谷地》启动、点击开始游戏并加载进入主世界（超时 " +
                  std::to_string(static_cast<int>(cfg.timeout_s)) + "s）……");
 
     while (ctx.clock->now_s() < deadline) {
         if (ctx.should_stop()) {
-            res.success = false;
-            res.world_ready = false;
-            res.hud_confirmed = false;
-            res.last_observed_stage = res.last_stage;
-            res.last_stage = StartGameStage::Stopped;
-            res.elapsed_s = ctx.clock->now_s() - started;
-            res.error_code = "TASK_CANCELLED";
-            res.message = "启动等待被用户停止";
+            apply_stop_attribution(res, "启动等待被用户停止");
             ctx.post_stop();
             res.stop_requested = true;
             return res;
@@ -991,14 +1006,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     }
 
     if (ctx.should_stop()) {
-        res.success = false;
-        res.world_ready = false;
-        res.hud_confirmed = false;
-        res.last_observed_stage = res.last_stage;
-        res.last_stage = StartGameStage::Stopped;
-        res.elapsed_s = ctx.clock->now_s() - started;
-        res.error_code = "TASK_CANCELLED";
-        res.message = "已手动停止等待进游";
+        apply_stop_attribution(res, "已手动停止等待进游");
         return res;
     }
 
@@ -1057,6 +1065,42 @@ std::optional<ActiveTaskContext> read_active_task_context(const std::filesystem:
     if (const auto* v = obj.find("resultFile"); v && v->is_string()) ctx.result_file = v->as_string();
     if (ctx.execution_id.empty() || ctx.task_instance_id.empty()) return std::nullopt;
     return ctx;
+}
+
+std::optional<TaskStopAttribution> read_stop_signal(const std::filesystem::path& result_dir,
+                                                    std::string_view expected_execution_id) {
+    if (result_dir.empty()) return std::nullopt;
+    std::error_code ec;
+    const auto signal_path = result_dir / "stop_signal.json";
+    if (!std::filesystem::is_regular_file(signal_path, ec) || ec) {
+        return std::nullopt;
+    }
+    std::ifstream ifs(signal_path, std::ios::binary);
+    if (!ifs.is_open()) return std::nullopt;
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    auto parsed = parse_json(oss.str());
+    if (!parsed.ok() || !parsed.value.is_object()) return std::nullopt;
+    const auto& obj = parsed.value;
+    std::string exec_id;
+    if (const auto* v = obj.find("executionId"); v && v->is_string()) {
+        exec_id = v->as_string();
+    }
+    if (!expected_execution_id.empty() && exec_id != expected_execution_id) {
+        return std::nullopt;
+    }
+    TaskStopAttribution attr{};
+    if (const auto* v = obj.find("stopOrigin"); v && v->is_string()) {
+        attr.stop_origin = v->as_string();
+    }
+    if (const auto* v = obj.find("errorCode"); v && v->is_string()) {
+        attr.error_code = v->as_string();
+    }
+    if (const auto* v = obj.find("reason"); v && v->is_string()) {
+        attr.reason = v->as_string();
+    }
+    attr.is_user_cancel = (attr.stop_origin == "USER_CANCEL");
+    return attr;
 }
 
 std::string format_start_game_result_json(const StartGameResult& r,

@@ -425,6 +425,8 @@ object VirtualDisplayManager {
         cachedHeight: Int? = null,
         strictMatchRequested: Boolean = true,
         touchMappingVerifiedOverride: Boolean? = null,
+        previewTouchRejectedByLeaseCount: Long? = null,
+        previewTouchLastRejectionReason: String? = null,
     ): DisplayDiagnosticsSnapshot {
         val cfg = getConfig()
         val confirm = refreshReadback(strictMatch = strictMatchRequested) ?: lastConfirmation.get()
@@ -567,6 +569,8 @@ object VirtualDisplayManager {
             touchLastRejectionReason = touchDiag.lastRejectionReason,
             touchShellFallbackCount = touchDiag.shellFallbackAttemptCount,
             touchShellFallbackSuccessCount = touchDiag.shellFallbackSuccessCount,
+            previewTouchRejectedByLeaseCount = previewTouchRejectedByLeaseCount,
+            previewTouchLastRejectionReason = previewTouchLastRejectionReason,
             remoteUid = remoteUid,
             remoteRole = DisplayDiagnosticsBuilder.remoteRoleForUid(remoteUid),
             geometryMismatchReason = confirm?.geometryMismatchReason,
@@ -1004,10 +1008,13 @@ object VirtualDisplayManager {
     }
 
     /**
-     * 只在 SecurityException 时降档。末档给 Shell 缺 ADD_TRUSTED_DISPLAY 的 15 QPR2（MuMu 15、redroid 15）：
-     * 留在 group 0，熄屏锁屏随主屏停，注入会抢主屏焦点。
-     * 开启 [focusBoost] 时，API 34+ 首档尝试省略 `STEAL_TOP_FOCUS_DISABLED` 以规避 ColorOS/HyperOS VRR 后台降频，
-     * 被系统拒绝时自动回退至带 `STEAL_TOP_FOCUS_DISABLED` 的安全档位。
+     * 只在 SecurityException 时逐级降档，不再把 `DEVICE_DISPLAY_GROUP` / `OWN_FOCUS` 与
+     * `OWN_DISPLAY_GROUP` / `ALWAYS_UNLOCKED` 全捆绑于单档一刀切：
+     * - 先保留独立显示组与免锁屏（逐次剥离 `DEVICE_DISPLAY_GROUP` → `OWN_FOCUS` → `STEAL_TOP_FOCUS_DISABLED`），
+     *   挽救仅拒绝 `CREATE_VIRTUAL_DEVICE` 或 `OWN_FOCUS` 的 ROM；
+     * - 末档给 Shell 缺 `ADD_TRUSTED_DISPLAY` 的 Android 15 QPR2+（兼容档）：留在 group 0，熄屏锁屏随主屏停；
+     * - 开启 [focusBoost] 时，API 34+ 首档尝试省略 `STEAL_TOP_FOCUS_DISABLED` 以规避 VRR 后台降频，
+     *   被系统拒绝时先回退至带 `STEAL_TOP_FOCUS_DISABLED` 的安全档位再逐级降档。
      */
     internal fun flagTiers(sdkInt: Int, focusBoost: Boolean = false): Array<IntArray> = when {
         sdkInt >= AndroidVersions.API_34_ANDROID_14 && focusBoost -> arrayOf(
@@ -1028,6 +1035,21 @@ object VirtualDisplayManager {
                 VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP,
                 VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
             ),
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_OWN_FOCUS,
+                VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
+            ),
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
+            ),
             intArrayOf(VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED),
         )
 
@@ -1040,6 +1062,27 @@ object VirtualDisplayManager {
                 VIRTUAL_DISPLAY_FLAG_OWN_FOCUS,
                 VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP,
                 VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
+            ),
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_OWN_FOCUS,
+                VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
+            ),
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
+            ),
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
             ),
             intArrayOf(VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED),
         )

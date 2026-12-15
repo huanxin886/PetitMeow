@@ -29,6 +29,7 @@ import com.aliothmoon.maafw.remote.AgentRuntimeDescriptor
 import com.aliothmoon.maafw.remote.AgentRuntimeEntry
 import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.MaaDispatchers
+import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,6 +95,8 @@ class MaaFrameworkRunnerPort(
     private val inferenceThreadsProvider: () -> Int? = { null },
     /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
     private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },
+    /** 建屏确认后同步写入权威快照显示摘要（flagTier / displayGroupId / creationPath / effectiveFlags）。 */
+    private val onDisplaySummaryCaptured: ((DisplaySnapshotSummary) -> Unit)? = null,
 ) : RunnerPort {
 
     private val _state = MutableStateFlow(RunnerState())
@@ -954,6 +957,21 @@ class MaaFrameworkRunnerPort(
             runCatching { service.getVirtualDisplayInfo() }.getOrNull()
         } else {
             null
+        }
+        if (mode == RunMode.BACKGROUND) {
+            runCatching {
+                val diagJson = if (virtualDisplayInfoJson.isNullOrBlank()) {
+                    runCatching { service.getDisplayDiagnosticsJson(executionId, null) }.getOrNull()
+                } else {
+                    null
+                }
+                val fallbackTier = runCatching { service.virtualDisplayFlagTier }.getOrNull()
+                parseDisplaySnapshotSummary(
+                    virtualDisplayInfoJson = virtualDisplayInfoJson,
+                    diagnosticsJson = diagJson,
+                    fallbackFlagTier = fallbackTier,
+                )?.let { summary -> onDisplaySummaryCaptured?.invoke(summary) }
+            }.onFailure { Timber.w(it, "capture display summary after startVirtualDisplay failed") }
         }
         val frozenDisplayGeneration = parseDisplayGeneration(virtualDisplayInfoJson)
         val effectiveDisplayDpi = if (mode == RunMode.BACKGROUND) {

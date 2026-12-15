@@ -243,6 +243,10 @@ data class DisplaySnapshotSummary(
     val readyForBusinessInput: Boolean? = null,
     val errorCode: String? = null,
     val unknownReason: String? = null,
+    val flagTier: Int? = null,
+    val displayGroupId: Int? = null,
+    val creationPath: String? = null,
+    val effectiveFlags: String? = null,
 )
 
 /** 最近一次授权/启动尝试摘要；即使无任何任务（`executionId == null`）也可独立呈现与导出。 */
@@ -449,9 +453,39 @@ class RunProgressAggregator(
         )
     }
 
-    /** 更新显示与采集摘要；切屏重建不会清除已锁定的失败终态或首因。 */
+    /**
+     * 更新显示与采集摘要；切屏重建不会清除已锁定的失败终态或首因。
+     * 当任务结束时虚拟屏已提前释放（新快照 displayId 为空）或同屏仅刷新帧健康字段时，保留本轮建屏期已落盘的
+     * flagTier / displayGroupId / creationPath / effectiveFlags，避免拆屏后被 null 覆写抹除。
+     */
     fun updateDisplaySummary(summary: DisplaySnapshotSummary): AuthoritativeRunSnapshot = synchronized(lock) {
-        publishLocked(_snapshot.value.copy(displaySummary = summary))
+        val cur = _snapshot.value
+        val prev = cur.displaySummary
+        val preservePrevMeta = prev != null && (
+            summary.displayId == null ||
+                (prev.displayId == summary.displayId &&
+                    (summary.displayGeneration == null || prev.displayGeneration == summary.displayGeneration))
+            )
+        val merged = if (preservePrevMeta) {
+            DisplaySnapshotSummary(
+                displayId = summary.displayId ?: prev.displayId,
+                displayGeneration = summary.displayGeneration ?: prev.displayGeneration,
+                frameId = summary.frameId ?: prev.frameId,
+                frameAgeMs = summary.frameAgeMs ?: prev.frameAgeMs,
+                requestedSize = summary.requestedSize ?: prev.requestedSize,
+                actualSize = summary.actualSize ?: prev.actualSize,
+                readyForBusinessInput = summary.readyForBusinessInput ?: prev.readyForBusinessInput,
+                errorCode = summary.errorCode ?: prev.errorCode,
+                unknownReason = summary.unknownReason ?: prev.unknownReason,
+                flagTier = summary.flagTier ?: prev.flagTier,
+                displayGroupId = summary.displayGroupId ?: prev.displayGroupId,
+                creationPath = summary.creationPath ?: prev.creationPath,
+                effectiveFlags = summary.effectiveFlags ?: prev.effectiveFlags,
+            )
+        } else {
+            summary
+        }
+        publishLocked(cur.copy(displaySummary = merged))
     }
 
     /** 同步日志存储的健康与降级状态（不改变业务结局）。 */

@@ -6082,6 +6082,90 @@ PETIT_TEST(Astra0226PrivacyPolicyGuardNeverClicksAgreeOrDisagree) {
     }
 }
 
+PETIT_TEST(StartGameStopAttributionDistinguishesGuardFailureFromUserCancel) {
+    // (a) 守护熔断（FRAME_WHITE_PERSISTENT）停止不得误报成「启动等待被用户停止」或 TASK_CANCELLED。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(255, 255, 255); }};
+        ScriptOcr ocr{[](const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; }};
+
+        const auto tmp_dir = std::filesystem::temp_directory_path() / "petit_stop_signal_test";
+        std::error_code ec;
+        std::filesystem::create_directories(tmp_dir, ec);
+        // 空 executionId 的旧 stop_signal.json 在存在明确 expected_execution_id 时必须被拒绝
+        {
+            std::ofstream ofs(tmp_dir / "stop_signal.json", std::ios::binary | std::ios::trunc);
+            ofs << R"({"schemaVersion":1,"executionId":"","stopOrigin":"USER_CANCEL","errorCode":"TASK_CANCELLED","reason":""})";
+        }
+        EXPECT_FALSE(petit::read_stop_signal(tmp_dir, "exec-white-1").has_value());
+        {
+            std::ofstream ofs(tmp_dir / "stop_signal.json", std::ios::binary | std::ios::trunc);
+            ofs << R"({"schemaVersion":1,"executionId":"exec-white-1","stopOrigin":"BUSINESS_FAILURE","errorCode":"FRAME_WHITE_PERSISTENT","reason":"persistent solid white"})";
+        }
+        // 跨轮次 executionId 不匹配必须忽略，不串染归因
+        EXPECT_FALSE(petit::read_stop_signal(tmp_dir, "other-exec").has_value());
+        const auto parsed = petit::read_stop_signal(tmp_dir, "exec-white-1");
+        EXPECT_TRUE(parsed.has_value());
+        EXPECT_FALSE(parsed->is_user_cancel);
+        EXPECT_EQ(parsed->error_code, std::string("FRAME_WHITE_PERSISTENT"));
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = []() { return true; };
+        ctx.stop_attribution = [tmp_dir]() { return petit::read_stop_signal(tmp_dir, "exec-white-1"); };
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 10.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::Stopped);
+        EXPECT_EQ(res.error_code, std::string("FRAME_WHITE_PERSISTENT"));
+        EXPECT_TRUE(res.message.find("FRAME_WHITE_PERSISTENT") != std::string::npos);
+        EXPECT_TRUE(res.message.find("用户停止") == std::string::npos);
+        std::filesystem::remove_all(tmp_dir, ec);
+    }
+
+    // (b) 真实用户取消（USER_CANCEL）继续报 TASK_CANCELLED 与用户停止文案。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(255, 255, 255); }};
+        ScriptOcr ocr{[](const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = []() { return true; };
+        ctx.stop_attribution = []() {
+            petit::TaskStopAttribution a{};
+            a.is_user_cancel = true;
+            a.stop_origin = "USER_CANCEL";
+            a.error_code = "TASK_CANCELLED";
+            return std::optional<petit::TaskStopAttribution>(a);
+        };
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 10.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::Stopped);
+        EXPECT_EQ(res.error_code, std::string("TASK_CANCELLED"));
+        EXPECT_EQ(res.message, std::string("启动等待被用户停止"));
+    }
+}
+
 // 02-17：删除已读飞件在 450ms 等待后必须复查 should_stop()、核验删除确认弹窗主题，且停止后禁止再发关窗点击。
 PETIT_TEST(Astra0217DeleteReadMailRespectsStopAndDialogVerification) {
     petit::CoordMapper mapper(1280, 720);

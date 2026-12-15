@@ -130,8 +130,10 @@ data class FrameHealthPolicy(
     val noFirstFrameTimeoutMs: Long = 15_000L,
     /** 连续递增的新帧均为纯白的最小帧数阈值（单张开屏白帧不误杀） */
     val solidWhiteMinFrames: Int = 3,
-    /** 连续纯白新帧持续时长阈值 */
+    /** 连续纯白新帧持续时长阈值（稳态运行期） */
     val solidWhitePersistMs: Long = 5_000L,
+    /** 冷启动开屏阶段连续纯白/纯黑新帧持续时长阈值（避免 5s 误杀 Unity 开屏白屏，超长异常仍熔断） */
+    val coldStartSolidWhitePersistMs: Long = 28_000L,
     /** 新帧非纯色且内容摘要长期近似时归类 LOADING_STATIC */
     val staticLoadingThresholdMs: Long = 8_000L,
     /** 首版受控恢复预算上限（最多 1 次） */
@@ -169,6 +171,8 @@ data class FrameHealthSample(
     val lumaMean: Int,
     val contentHash: Long,
     val targetProcessAlive: Boolean?,
+    /** 是否处于冷启动开屏宽限窗口（PetitStartApp/PetitStartGame 执行期或 start_app 后前 30s） */
+    val inColdStartWindow: Boolean = false,
 )
 
 data class FrameHealthVerdict(
@@ -314,7 +318,12 @@ class FrameHealthTriage(
             )
         }
 
-        // 4. 仅在原生生产帧号递增时累计纯白/纯黑新帧；容忍单张开屏白屏或黑屏过渡
+        // 4. 仅在原生生产帧号递增时累计纯白/纯黑新帧；冷启动开屏阶段使用独立宽限阈值防 5s 误杀 Unity 开屏白屏
+        val effectiveSolidPersistMs = if (sample.inColdStartWindow) {
+            maxOf(policy.solidWhitePersistMs, policy.coldStartSolidWhitePersistMs)
+        } else {
+            policy.solidWhitePersistMs
+        }
         if (sample.isSolidWhite) {
             solidBlackNewFrames = 0
             solidBlackSinceMs = null
@@ -325,7 +334,7 @@ class FrameHealthTriage(
                 solidWhiteNewFrames += 1
             }
             val whiteDurationMs = solidWhiteSinceMs?.let { (sample.nowElapsedMs - it).coerceAtLeast(0L) } ?: 0L
-            return if (solidWhiteNewFrames >= policy.solidWhiteMinFrames && whiteDurationMs >= policy.solidWhitePersistMs) {
+            return if (solidWhiteNewFrames >= policy.solidWhiteMinFrames && whiteDurationMs >= effectiveSolidPersistMs) {
                 verdict(
                     status = FrameHealthStatus.FRAME_WHITE_PERSISTENT,
                     errorCode = DisplayErrorCodes.FRAME_WHITE_PERSISTENT,
@@ -333,7 +342,7 @@ class FrameHealthTriage(
                     action = allocateRecovery(),
                     sample = sample,
                     ageMs = computedAgeMs,
-                    detail = "persistent solid white: newWhiteFrames=$solidWhiteNewFrames duration=${whiteDurationMs}ms seq=${sample.producedFrameSeq}",
+                    detail = "persistent solid white: newWhiteFrames=$solidWhiteNewFrames duration=${whiteDurationMs}ms threshold=${effectiveSolidPersistMs}ms coldStart=${sample.inColdStartWindow} seq=${sample.producedFrameSeq}",
                 )
             } else {
                 verdict(
@@ -343,7 +352,7 @@ class FrameHealthTriage(
                     action = RecoveryAction.NONE,
                     sample = sample,
                     ageMs = computedAgeMs,
-                    detail = "tolerating transient solid white: newWhiteFrames=$solidWhiteNewFrames duration=${whiteDurationMs}ms",
+                    detail = "tolerating transient solid white: newWhiteFrames=$solidWhiteNewFrames duration=${whiteDurationMs}ms threshold=${effectiveSolidPersistMs}ms coldStart=${sample.inColdStartWindow}",
                 )
             }
         } else if (sample.isSolidBlack) {
@@ -356,7 +365,7 @@ class FrameHealthTriage(
                 solidBlackNewFrames += 1
             }
             val blackDurationMs = solidBlackSinceMs?.let { (sample.nowElapsedMs - it).coerceAtLeast(0L) } ?: 0L
-            return if (solidBlackNewFrames >= policy.solidWhiteMinFrames && blackDurationMs >= policy.solidWhitePersistMs) {
+            return if (solidBlackNewFrames >= policy.solidWhiteMinFrames && blackDurationMs >= effectiveSolidPersistMs) {
                 verdict(
                     status = FrameHealthStatus.CAPTURE_STALE,
                     errorCode = DisplayErrorCodes.CAPTURE_STALE,
@@ -364,7 +373,7 @@ class FrameHealthTriage(
                     action = allocateRecovery(),
                     sample = sample,
                     ageMs = computedAgeMs,
-                    detail = "persistent solid black: newBlackFrames=$solidBlackNewFrames duration=${blackDurationMs}ms seq=${sample.producedFrameSeq}",
+                    detail = "persistent solid black: newBlackFrames=$solidBlackNewFrames duration=${blackDurationMs}ms threshold=${effectiveSolidPersistMs}ms coldStart=${sample.inColdStartWindow} seq=${sample.producedFrameSeq}",
                 )
             } else {
                 verdict(
@@ -374,7 +383,7 @@ class FrameHealthTriage(
                     action = RecoveryAction.NONE,
                     sample = sample,
                     ageMs = computedAgeMs,
-                    detail = "tolerating transient solid black: newBlackFrames=$solidBlackNewFrames duration=${blackDurationMs}ms",
+                    detail = "tolerating transient solid black: newBlackFrames=$solidBlackNewFrames duration=${blackDurationMs}ms threshold=${effectiveSolidPersistMs}ms coldStart=${sample.inColdStartWindow}",
                 )
             }
         } else {
