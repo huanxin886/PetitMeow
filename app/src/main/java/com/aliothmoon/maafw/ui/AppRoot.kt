@@ -14,12 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -74,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -137,6 +138,7 @@ import com.aliothmoon.maafw.session.TaskSurface
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsEffect
 import com.aliothmoon.maafw.settings.SettingsViewModel
+import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.LocalWallpaperBackdrop
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaFwTheme
@@ -815,15 +817,44 @@ fun AppRoot(
                 .then(if (onSubPage) Modifier.subPageOverlayInput() else Modifier)
                 .imePadding(),
         ) {
+            val navStyle = MaaTheme.style
+            val reduceMotion = LocalReduceMotion.current
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
                 modifier = Modifier.fillMaxSize(),
-                // 共享轴 X 前进转场，对齐 MaaMeow：推进右进左出、返回左进右出
-                enterTransition = { slideInHorizontally { it } + fadeIn() },
-                exitTransition = { slideOutHorizontally { -it } + fadeOut() },
-                popEnterTransition = { slideInHorizontally { -it } + fadeIn() },
-                popExitTransition = { slideOutHorizontally { it } + fadeOut() },
+                enterTransition = {
+                    when {
+                        reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger ->
+                            slideInHorizontally(tween(220, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
+                                fadeIn(MaaMotion.styleEnter(navStyle))
+                        else -> slideInHorizontally { it } + fadeIn()
+                    }
+                },
+                exitTransition = {
+                    when {
+                        reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger -> fadeOut(MaaMotion.styleExit(navStyle))
+                        else -> slideOutHorizontally { -it } + fadeOut()
+                    }
+                },
+                popEnterTransition = {
+                    when {
+                        reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger -> fadeIn(tween(180, easing = MaaMotion.ArcEaseOut))
+                        else -> slideInHorizontally { -it } + fadeIn()
+                    }
+                },
+                popExitTransition = {
+                    when {
+                        reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger ->
+                            slideOutHorizontally(tween(180, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
+                                fadeOut(MaaMotion.styleExit(navStyle))
+                        else -> slideOutHorizontally { it } + fadeOut()
+                    }
+                },
             ) {
                 // 主 tab 路由空占位：真实内容由上面的 HorizontalPager 渲染
                 composable(Routes.HOME) {}
@@ -1176,6 +1207,9 @@ fun AppRoot(
 private const val TASK_ISLAND_MAP_INIT = "PetitIslandMapInit"
 private const val TASK_ISLAND_MAP_UPDATE = "PetitIslandMapUpdate"
 
+private val ArcRailIndicatorWidth = 20.dp
+private val ArcRailIndicatorHeight = 2.dp
+
 /**
  * 随 [MaaTheme.style.navBarStyle] 切换的底部导航栏：
  * 所有模式均自带 `navigationBarsPadding()`，确保全面屏手势条与横屏下不遮挡内容
@@ -1187,6 +1221,9 @@ private fun MaaBottomNavBar(
 ) {
     val style = MaaTheme.style
     val scheme = MaterialTheme.colorScheme
+    val reduceMotion = LocalReduceMotion.current
+    val isPureBlack = scheme.isPureBlackSurface()
+    val isGlass = LocalWallpaperBackdrop.current != null
 
     when (style.navBarStyle) {
         MaaNavBarStyle.CLASSIC_FLAT -> {
@@ -1239,6 +1276,105 @@ private fun MaaBottomNavBar(
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        MaaNavBarStyle.ARC_RAIL -> {
+            // Arc 精密平铺底栏：0.5dp 极细顶线 + 激活项顶部 2dp×20dp 蓝条（纯 graphicsLayer 缩放零 relayout）
+            val barColor = when {
+                isGlass -> scheme.surface
+                isPureBlack -> Color.Black
+                else -> scheme.background
+            }
+            val dividerColor = if (isPureBlack) scheme.outline else scheme.outline.copy(alpha = 0.85f)
+            Column {
+                HorizontalDivider(
+                    thickness = style.layout.hairlineThickness,
+                    color = dividerColor,
+                )
+                Surface(color = barColor) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .height(BottomBarHeight)
+                            .selectableGroup(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TopDestination.entries.forEachIndexed { index, destination ->
+                            val selected = currentPage == index
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val indicatorProgress by animateFloatAsState(
+                                targetValue = if (selected) 1f else 0f,
+                                animationSpec = if (reduceMotion) {
+                                    MaaMotion.reduceMotionFade()
+                                } else {
+                                    tween(durationMillis = 180, easing = MaaMotion.ArcEaseOut)
+                                },
+                                label = "arcRailIndicator",
+                            )
+                            // onPrimaryContainer 在 ArcLight 为 #304CF0、ArcDark 为 #A6C9F5，均达 AA/AAA 对比度
+                            val tint by animateColorAsState(
+                                targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                animationSpec = if (reduceMotion) {
+                                    MaaMotion.reduceMotionFade()
+                                } else {
+                                    tween(durationMillis = 150, easing = MaaMotion.ArcEaseOut)
+                                },
+                                label = "arcRailTabTint",
+                            )
+                            val label = stringResource(destination.labelRes)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .maaPressScale(interactionSource)
+                                    .selectable(
+                                        selected = selected,
+                                        interactionSource = interactionSource,
+                                        indication = MaaPressIndication(RoundedCornerShape(style.radii.navPill)),
+                                        role = Role.Tab,
+                                        onClick = { onSelectPage(index) },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .width(ArcRailIndicatorWidth)
+                                        .height(ArcRailIndicatorHeight)
+                                        .graphicsLayer {
+                                            scaleX = if (reduceMotion) 1f else indicatorProgress
+                                            alpha = indicatorProgress
+                                        }
+                                        .background(scheme.primary),
+                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = destination.icon(selected),
+                                        contentDescription = label,
+                                        tint = tint,
+                                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                                    )
+                                    Spacer(Modifier.height(MaaDesignTokens.Spacing.xxs))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                        ),
+                                        color = tint,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }

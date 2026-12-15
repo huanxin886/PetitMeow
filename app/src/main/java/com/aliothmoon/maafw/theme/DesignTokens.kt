@@ -175,7 +175,90 @@ object MaaDesignTokens {
 enum class MaaNavBarStyle {
     /** 经典通栏平铺 + 顶部分隔线（DEFAULT） */
     CLASSIC_FLAT,
+    /** Arc 精密底栏：0.5dp 极细顶线 + 激活项顶部 2dp 蓝条指示，无浮层投影 */
+    ARC_RAIL,
 }
+
+/** 布局与表面分层哲学：决定主信息区是经典包卡还是平铺账本 */
+enum class MaaSurfacePhilosophy {
+    /** 经典默认风格：各区块统一用带 0.5dp 描边 + 1dp 投影的卡片包裹 */
+    CLASSIC_CARDS,
+    /** Arc 风格：主数据与列表直接平铺于底色，靠明度差与 0.5dp 横线分层；次级卡片用底色区分不叠描边 */
+    ARC_FLAT_LEDGER,
+}
+
+/** 随 [ThemeStyle] 变化的信息密度与排版节奏 */
+@Immutable
+data class MaaLayoutMetrics(
+    val pageHorizontalPadding: Dp,
+    val sectionSpacing: Dp,
+    val itemSpacing: Dp,
+    val cardPaddingHorizontal: Dp,
+    val cardPaddingVertical: Dp,
+    val hairlineThickness: Dp,
+    val minInlineLabelSp: Float,
+)
+
+/** 随 [ThemeStyle] 变化的克制动效 Token（受控时序 + 临界阻尼零回弹） */
+@Immutable
+data class MaaMotionTokens(
+    val pressScale: Float,
+    val pressDurationMs: Int,
+    val enterDurationMs: Int,
+    val exitDurationMs: Int,
+    val sheetDurationMs: Int,
+    val springDamping: Float,
+    val springStiffness: Float,
+    val gestureSpringDamping: Float,
+    val gestureSpringStiffness: Float,
+    val enableStaggerEntrance: Boolean,
+)
+
+val DefaultLayoutMetrics = MaaLayoutMetrics(
+    pageHorizontalPadding = 16.dp,
+    sectionSpacing = 12.dp,
+    itemSpacing = 8.dp,
+    cardPaddingHorizontal = 16.dp,
+    cardPaddingVertical = 16.dp,
+    hairlineThickness = MaaDesignTokens.Separator.thickness,
+    minInlineLabelSp = 10.5f,
+)
+
+val ArcLayoutMetrics = MaaLayoutMetrics(
+    pageHorizontalPadding = 20.dp,
+    sectionSpacing = 20.dp,
+    itemSpacing = 10.dp,
+    cardPaddingHorizontal = 16.dp,
+    cardPaddingVertical = 14.dp,
+    hairlineThickness = MaaDesignTokens.Separator.thickness,
+    minInlineLabelSp = 12f,
+)
+
+val DefaultMotionTokens = MaaMotionTokens(
+    pressScale = 0.97f,
+    pressDurationMs = 110,
+    enterDurationMs = 300,
+    exitDurationMs = 150,
+    sheetDurationMs = 220,
+    springDamping = 1.0f,
+    springStiffness = 460f,
+    gestureSpringDamping = 1.0f,
+    gestureSpringStiffness = 460f,
+    enableStaggerEntrance = false,
+)
+
+val ArcMotionTokens = MaaMotionTokens(
+    pressScale = 0.975f,
+    pressDurationMs = 100,
+    enterDurationMs = 200,
+    exitDurationMs = 140,
+    sheetDurationMs = 220,
+    springDamping = 1.0f,
+    springStiffness = 460f,
+    gestureSpringDamping = 0.85f,
+    gestureSpringStiffness = 400f,
+    enableStaggerEntrance = false,
+)
 
 /**
  * 随 [ThemeStyle] 变化的圆角档；间距/触控节奏按风格度量放在 [MaaStyleTokens]
@@ -199,6 +282,7 @@ data class MaaRadii(
  * 随 [ThemeStyle] 变化的表面、间距与物理动效度量
  *
  * - DEFAULT：暖石蓝 + 略圆 + 卡片 1dp 轻投影
+ * - ARC：Arc 精密视界（平铺账本 + 0 投影无描边底色分层 + 8/12dp 圆角 + 等宽数字 + 临界阻尼零弹动效）
  */
 @Immutable
 data class MaaStyleTokens(
@@ -207,18 +291,24 @@ data class MaaStyleTokens(
     val dragElevation: Dp = 6.dp,
     val cardInnerPadding: Dp = 16.dp,
     val navBarStyle: MaaNavBarStyle = MaaNavBarStyle.CLASSIC_FLAT,
+    val surfacePhilosophy: MaaSurfacePhilosophy = MaaSurfacePhilosophy.CLASSIC_CARDS,
+    val layout: MaaLayoutMetrics = DefaultLayoutMetrics,
+    val motion: MaaMotionTokens = DefaultMotionTokens,
     val cardBorderWidth: Dp = MaaDesignTokens.Separator.thickness,
     val cardBorderAlpha: Float = 1f,
     val useTonalElevationOnly: Boolean = false,
-    val cardPaddingHorizontal: Dp = cardInnerPadding,
-    val cardPaddingVertical: Dp = cardInnerPadding,
-    val sectionSpacing: Dp = MaaDesignTokens.Spacing.md,
-    val pressScale: Float = 0.97f,
-    val springDamping: Float = 1f,
-    val springStiffness: Float = 460f,
+    val cardPaddingHorizontal: Dp = layout.cardPaddingHorizontal,
+    val cardPaddingVertical: Dp = layout.cardPaddingVertical,
+    val sectionSpacing: Dp = layout.sectionSpacing,
+    val pressScale: Float = motion.pressScale,
+    val springDamping: Float = motion.springDamping,
+    val springStiffness: Float = motion.springStiffness,
     val useTabularFigures: Boolean = false,
     val showSheetHandle: Boolean = false,
-)
+) {
+    val isArcFlatLedger: Boolean
+        get() = surfacePhilosophy == MaaSurfacePhilosophy.ARC_FLAT_LEDGER
+}
 
 val DefaultStyleTokens = MaaStyleTokens(
     radii = MaaRadii(
@@ -231,19 +321,41 @@ val DefaultStyleTokens = MaaStyleTokens(
     ),
     cardElevation = 1.dp,
     navBarStyle = MaaNavBarStyle.CLASSIC_FLAT,
+    surfacePhilosophy = MaaSurfacePhilosophy.CLASSIC_CARDS,
+    layout = DefaultLayoutMetrics,
+    motion = DefaultMotionTokens,
     cardBorderWidth = MaaDesignTokens.Separator.thickness,
     cardBorderAlpha = 1f,
     useTonalElevationOnly = false,
-    cardPaddingHorizontal = 16.dp,
-    cardPaddingVertical = 16.dp,
-    sectionSpacing = MaaDesignTokens.Spacing.md,
-    pressScale = 0.97f,
-    springDamping = 1.0f,
-    springStiffness = 460f,
     useTabularFigures = false,
     showSheetHandle = false,
 )
 
+/** Arc 精密视界风格：工具场景 8/12dp 圆角、0 阴影纯底色分层、20dp 宽松留白、tnum 等宽数字与零回弹物理阻尼 */
+val ArcStyleTokens = MaaStyleTokens(
+    radii = MaaRadii(
+        card = 12.dp,
+        button = 8.dp,
+        inner = 8.dp,
+        segment = 6.dp,
+        large = 12.dp,
+        navPill = 8.dp,
+    ),
+    cardElevation = 0.dp,
+    dragElevation = 4.dp,
+    cardInnerPadding = 16.dp,
+    navBarStyle = MaaNavBarStyle.ARC_RAIL,
+    surfacePhilosophy = MaaSurfacePhilosophy.ARC_FLAT_LEDGER,
+    layout = ArcLayoutMetrics,
+    motion = ArcMotionTokens,
+    cardBorderWidth = 0.dp,
+    cardBorderAlpha = 0f,
+    useTonalElevationOnly = true,
+    useTabularFigures = true,
+    showSheetHandle = true,
+)
+
 fun styleTokensOf(style: ThemeStyle): MaaStyleTokens = when (style) {
     ThemeStyle.DEFAULT -> DefaultStyleTokens
+    ThemeStyle.ARC -> ArcStyleTokens
 }

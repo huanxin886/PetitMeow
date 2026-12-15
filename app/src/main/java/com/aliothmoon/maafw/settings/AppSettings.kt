@@ -92,7 +92,7 @@ data class AppSettings(
     @PrefKey(default = "true")
     val saveOnError: String = "true",
 
-    /** [com.aliothmoon.maafw.theme.ThemeStyle] 的 name；DEFAULT 为经典默认样式 */
+    /** [com.aliothmoon.maafw.theme.ThemeStyle] 的 name；DEFAULT 为经典暖石蓝，ARC 为 Arc 精密视界 */
     @PrefKey(default = "DEFAULT")
     val themeStyle: String = "DEFAULT",
 

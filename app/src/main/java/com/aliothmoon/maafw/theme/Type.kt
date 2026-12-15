@@ -119,7 +119,138 @@ val Typography = Typography(
     ),
 )
 
+private const val TabularFiguresFeature = "tnum"
+
+/**
+ * Arc 精密视界字阶：
+ * - 统一系统默认无衬线族 + 全角色等宽数字（tnum），杜绝在 KPI/计时器滥用第三字体
+ * - 标题偏大偏轻配负字距，正文收束到 15/14/13/12sp 可读台阶（下限 12sp，消除过小微缩字）
+ */
+private val ArcTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Light,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-0.8).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    displayMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Light,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.6).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    displaySmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Light,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.5).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Light,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.6).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
+        fontSize = 24.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.5).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
+        fontSize = 20.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.3).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 20.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.3).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        letterSpacing = (-0.1).sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.1.sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.2.sp,
+        fontFeatureSettings = TabularFiguresFeature,
+    ),
+)
+
 /** 按 [ThemeStyle] 返回缓存字阶；中英文混排均保持舒适字重与行高 */
 fun typographyOf(style: ThemeStyle): Typography = when (style) {
     ThemeStyle.DEFAULT -> Typography
+    ThemeStyle.ARC -> ArcTypography
 }

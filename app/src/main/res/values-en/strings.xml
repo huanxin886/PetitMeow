@@ -1803,13 +1803,15 @@
     <string name="cal_auto_apply_save">Apply &amp; Save</string>
     <string name="cal_auto_msg_applied">Applied 4-corner auto-cal and saved: %1$s</string>
     <!-- UI Theme Style Presets -->
-    <string name="ui_style_picker_hint">Instantly switch palette, corners, border depth, bottom bar, and motion</string>
-    <string name="ui_style_drawer_expanded">Expanded</string>
-    <string name="ui_style_drawer_collapsed">Collapsed</string>
-    <string name="ui_style_search_keywords">Classic theme style appearance</string>
+    <string name="ui_style_picker_hint">Syncs with light/dark mode and applies instantly</string>
+    <string name="ui_style_search_keywords">Classic Arc Studio theme style appearance flat ledger</string>
     <string name="ui_style_active_badge">Active</string>
     <string name="ui_style_default_name">Classic</string>
-    <string name="ui_style_default_desc">Warm stone canvas with balanced cobalt accents</string>
+    <string name="ui_style_default_desc">Warm stone cards · Balanced corners</string>
+    <string name="ui_style_arc_name">Arc Studio</string>
+    <string name="ui_style_arc_desc">Single blue · Flat ledger · Zero bounce</string>
+    <string name="ui_style_preview_metric_label">Today</string>
+    <string name="ui_style_preview_cta">Start</string>
     <!-- Debug Log Console -->
     <string name="log_console_severity_all">All</string>
     <string name="log_console_severity_info">Info %1$d</string>

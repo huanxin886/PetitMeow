@@ -36,13 +36,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaTheme
@@ -77,15 +77,15 @@ fun MaaModalSheet(
     }
     val screenHeightPx = LocalWindowInfo.current.containerSize.height.toFloat()
     val sheetHeightPx = screenHeightPx * heightFraction
-    val context = LocalContext.current
-    val reduceMotion = remember(context) { isReduceMotionEnabled(context) }
+    val reduceMotion = LocalReduceMotion.current
+    val hostStyle = MaaTheme.style
 
     val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
-    LaunchedEffect(reduceMotion) {
+    LaunchedEffect(reduceMotion, hostStyle) {
         if (reduceMotion) {
             progress.snapTo(1f)
         } else {
-            progress.animateTo(1f, MaaMotion.drawerEnter())
+            progress.animateTo(1f, MaaMotion.styleSheetEnter(hostStyle))
         }
     }
 

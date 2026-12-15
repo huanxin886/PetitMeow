@@ -13,9 +13,10 @@ import org.junit.Test
 class ThemeStyleTokensTest {
 
     @Test
-    fun `legacy styles are removed and DEFAULT stays canonical`() {
-        assertEquals(listOf(ThemeStyle.DEFAULT), ThemeStyle.entries)
+    fun `exactly two canonical ThemeStyle entries exist`() {
+        assertEquals(listOf(ThemeStyle.DEFAULT, ThemeStyle.ARC), ThemeStyle.entries)
         assertEquals("DEFAULT", ThemeStyle.DEFAULT.name)
+        assertEquals("ARC", ThemeStyle.ARC.name)
     }
 
     @Test

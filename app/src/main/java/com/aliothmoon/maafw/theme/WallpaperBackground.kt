@@ -1,6 +1,5 @@
 package com.aliothmoon.maafw.theme
 
-import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
@@ -58,7 +56,7 @@ fun WallpaperHost(
     content: @Composable () -> Unit,
 ) {
     val base = MaterialTheme.colorScheme
-    val reduceMotion = rememberReduceMotion()
+    val reduceMotion = LocalReduceMotion.current
     val backdrop: (@Composable () -> Unit)? = image?.let {
         remember(it, settings, base.background, reduceMotion, parallax) {
             @Composable {
@@ -150,16 +148,5 @@ private fun WallpaperLayer(
                     .background(baseColor.copy(alpha = settings.scrim / 100f)),
             )
         }
-    }
-}
-
-/** 系统关了动画（开发者选项把动画时长缩放调成 0）时不做视差 */
-@Composable
-private fun rememberReduceMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        }.getOrDefault(false)
     }
 }

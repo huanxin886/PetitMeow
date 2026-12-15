@@ -122,9 +122,11 @@ private val BlueDark = createDarkColorScheme(
 /**
  * 可选主题风格
  * - DEFAULT：暖石色 + 钴蓝经典卡片布局
+ * - ARC：Arc 精密视界（深色优先 / 浅色同等完整、克制单蓝、平铺账本与零弹动效）
  */
 enum class ThemeStyle {
     DEFAULT,
+    ARC,
 }
 
 /** 盘上是已下线或非法值时无异常回落 [ThemeStyle.DEFAULT] */
@@ -132,6 +134,73 @@ fun parseThemeStyle(raw: String): ThemeStyle {
     val normalized = raw.trim()
     return ThemeStyle.entries.firstOrNull { it.name == normalized } ?: ThemeStyle.DEFAULT
 }
+
+// Arc 精密视界配色（对齐 Arc-DESIGN §5）：全应用只有一种彩色「蓝」，语义色仅限成功/警告/错误及图表
+// ArcLight 浅色同等完整：纯净白底 #FFFFFF + #F5F5F7/#F0F0F2 微差次表面 + #304CF0 唯一主蓝
+private val ArcLight = lightColorScheme(
+    primary = Color(0xFF304CF0),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFEBF0FF),
+    onPrimaryContainer = Color(0xFF304CF0),
+    secondary = Color(0xFF8D9195),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF0F0F2),
+    onSecondaryContainer = Color(0xFF111214),
+    tertiary = Color(0xFF3B82F6),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFEBF0FF),
+    onTertiaryContainer = Color(0xFF304CF0),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF111214),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF111214),
+    surfaceVariant = Color(0xFFF0F0F2),
+    onSurfaceVariant = Color(0xFF5D5E63),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFAFAFA),
+    surfaceContainer = Color(0xFFF5F5F7),
+    surfaceContainerHigh = Color(0xFFF0F0F2),
+    surfaceContainerHighest = Color(0xFFE4E4E7),
+    outline = Color(0xFFE4E4E7),
+    outlineVariant = Color(0xFFEFEFF2),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D),
+)
+
+// ArcDark 深色优先：黑曜底 #050608 + #191919/#232323/#2C2C2C 阶梯表面 + #075BFF 主蓝 + #A6C9F5 高亮字
+private val ArcDark = darkColorScheme(
+    primary = Color(0xFF075BFF),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF253143),
+    onPrimaryContainer = Color(0xFFA6C9F5),
+    secondary = Color(0xFF6C717D),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFF232323),
+    onSecondaryContainer = Color(0xFFF0F0F0),
+    tertiary = Color(0xFF3B82F6),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFF253143),
+    onTertiaryContainer = Color(0xFFA6C9F5),
+    background = Color(0xFF050608),
+    onBackground = Color(0xFFF0F0F0),
+    surface = Color(0xFF232323),
+    onSurface = Color(0xFFF0F0F0),
+    surfaceVariant = Color(0xFF2C2C2C),
+    onSurfaceVariant = Color(0xFF9F9F9F),
+    surfaceContainerLowest = Color(0xFF050608),
+    surfaceContainerLow = Color(0xFF191919),
+    surfaceContainer = Color(0xFF232323),
+    surfaceContainerHigh = Color(0xFF2C2C2C),
+    surfaceContainerHighest = Color(0xFF34363A),
+    outline = Color(0xFF2C2C2C),
+    outlineVariant = Color(0xFF222428),
+    error = Color(0xFFEF4444),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFF3F1518),
+    onErrorContainer = Color(0xFFFECACA),
+)
 
 /** 徽章/状态用的语义配色对：content + container */
 data class MaaTone(val content: Color, val container: Color)
@@ -175,6 +244,25 @@ private val DarkMaaPalette = MaaPalette(
     neutral = MaaTone(Color(0xFF98989D), Color(0xFF2C2C2E)),
     // 暗色下轨道本就深，滑块再压就看不见了；维持 onSurfaceVariant 的亮度
     switchOff = Color(0xFF98989D),
+)
+
+// Arc 语义色：严格守住「只有蓝色 + 语义成功/警告/错误」铁律，violet 收敛为中性石板灰/浅蓝灰避免杂色轰炸
+private val ArcLightMaaPalette = MaaPalette(
+    success = MaaTone(Color(0xFF15803D), Color(0xFFDCFCE7)),
+    warning = MaaTone(Color(0xFFB45309), Color(0xFFFEF3C7)),
+    info = MaaTone(Color(0xFF304CF0), Color(0xFFEBF0FF)),
+    violet = MaaTone(Color(0xFF475569), Color(0xFFE2E8F0)),
+    neutral = MaaTone(Color(0xFF5D5E63), Color(0xFFF0F0F2)),
+    switchOff = Color(0xFFC9CACE),
+)
+
+private val ArcDarkMaaPalette = MaaPalette(
+    success = MaaTone(Color(0xFF22C55E), Color(0xFF102E1C)),
+    warning = MaaTone(Color(0xFFF59E0B), Color(0xFF36250B)),
+    info = MaaTone(Color(0xFF60A5FA), Color(0xFF162640)),
+    violet = MaaTone(Color(0xFFA6C9F5), Color(0xFF253143)),
+    neutral = MaaTone(Color(0xFF9F9F9F), Color(0xFF2C2C2C)),
+    switchOff = Color(0xFF6C717D),
 )
 
 val LocalMaaPalette = staticCompositionLocalOf { LightMaaPalette }
@@ -224,31 +312,43 @@ private fun shapesOf(tokens: MaaStyleTokens): Shapes = Shapes(
 internal fun colorSchemeOf(style: ThemeStyle, dark: Boolean, pureBlack: Boolean = false): ColorScheme {
     val scheme = when (style) {
         ThemeStyle.DEFAULT -> if (dark) BlueDark else BlueLight
+        ThemeStyle.ARC -> if (dark) ArcDark else ArcLight
     }
-    return if (dark && pureBlack) scheme.toPureBlack(pureBlackRaisedOf(style)) else scheme
+    return if (dark && pureBlack) scheme.toPureBlack(style) else scheme
 }
 
 private val PureBlack = Color(0xFF000000)
 private val PureBlackRaised = Color(0xFF121212)
-
-private fun pureBlackRaisedOf(style: ThemeStyle): Color = when (style) {
-    ThemeStyle.DEFAULT -> PureBlackRaised
-}
 
 /**
  * 纯黑（OLED）：页面底、surface、sheet 底压成纯黑以兼容 [PureBlackSchemeTest] 与既有 OLED 约定；
  * `surfaceContainer` / `surfaceVariant` 保留带风格微调的深色抬升层（!= #000000），
  * 配合 `outline` 与 [cardContainerColorOf] / [cardBorderOf] 确保卡片不会糊进纯黑
  */
-private fun ColorScheme.toPureBlack(raised: Color = PureBlackRaised): ColorScheme = copy(
-    background = PureBlack,
-    surface = PureBlack,
-    surfaceDim = PureBlack,
-    surfaceContainerLowest = PureBlack,
-    surfaceContainerLow = PureBlack,
-    surfaceVariant = raised,
-    surfaceContainer = raised,
-)
+private fun ColorScheme.toPureBlack(style: ThemeStyle): ColorScheme = when (style) {
+    ThemeStyle.DEFAULT -> copy(
+        background = PureBlack,
+        surface = PureBlack,
+        surfaceDim = PureBlack,
+        surfaceContainerLowest = PureBlack,
+        surfaceContainerLow = PureBlack,
+        surfaceVariant = PureBlackRaised,
+        surfaceContainer = PureBlackRaised,
+    )
+    ThemeStyle.ARC -> copy(
+        background = PureBlack,
+        surface = PureBlack,
+        surfaceDim = PureBlack,
+        surfaceContainerLowest = PureBlack,
+        surfaceContainerLow = PureBlack,
+        surfaceVariant = Color(0xFF14161A),
+        surfaceContainer = Color(0xFF191B20),
+        surfaceContainerHigh = Color(0xFF21242A),
+        primaryContainer = Color(0xFF1E293B),
+        outline = Color(0xFF3B3C3E),
+        outlineVariant = Color(0xFF2C2C2C),
+    )
+}
 
 /** 当前配色是否处于 OLED 纯黑态（区别于普通暗色与壁纸玻璃态） */
 internal fun ColorScheme.isPureBlackSurface(): Boolean =
@@ -256,11 +356,12 @@ internal fun ColorScheme.isPureBlackSurface(): Boolean =
 
 /**
  * 卡片容器底色单一事实来源：
- * 无框色阶风格（[MaaStyleTokens.useTonalElevationOnly]）在 OLED 纯黑态下改用抬升的
- * `surfaceContainer`（!= #000000），避免卡片与纯黑背景融成一片
+ * - [MaaSurfacePhilosophy.ARC_FLAT_LEDGER]：亮色下用 `surfaceContainer`（#F5F5F7）自然区分 `#FFFFFF` 底色，
+ *   暗色下用 `surfaceContainer`（#232323）区分 `#050608` 底色，OLED 纯黑下抬升至 `#191B20`
+ * - 经典样式保持 `scheme.surface` 不变
  */
 internal fun cardContainerColorOf(scheme: ColorScheme, tokens: MaaStyleTokens): Color =
-    if (tokens.useTonalElevationOnly && scheme.isPureBlackSurface()) {
+    if (tokens.isArcFlatLedger || (tokens.useTonalElevationOnly && scheme.isPureBlackSurface())) {
         scheme.surfaceContainer
     } else {
         scheme.surface
@@ -287,6 +388,7 @@ internal fun cardBorderOf(scheme: ColorScheme, tokens: MaaStyleTokens): BorderSt
 
 internal fun paletteOf(style: ThemeStyle, dark: Boolean): MaaPalette = when (style) {
     ThemeStyle.DEFAULT -> if (dark) DarkMaaPalette else LightMaaPalette
+    ThemeStyle.ARC -> if (dark) ArcDarkMaaPalette else ArcLightMaaPalette
 }
 
 @Composable
@@ -301,12 +403,14 @@ fun MaaFwTheme(
     val colorScheme = colorSchemeOf(themeStyle, darkTheme, pureBlack)
     val palette = paletteOf(themeStyle, darkTheme)
     val typography = typographyOf(themeStyle)
+    val reduceMotion = rememberReduceMotion()
 
     CompositionLocalProvider(
         LocalMaaPalette provides palette,
         LocalMaaStyleTokens provides styleTokens,
         LocalThemeStyle provides themeStyle,
         LocalOpaqueColorScheme provides colorScheme,
+        LocalReduceMotion provides reduceMotion,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
