@@ -38,6 +38,8 @@ inline constexpr double kFpsIdle = 2.5;
 inline constexpr double kFpsDialogue = 2.5;
 inline constexpr double kFpsWaitBite = 18.0;
 inline constexpr double kFpsReel = 26.0;
+// WaitBite 30Hz Deadline 极速轮询步长（保留 kFpsWaitBite=18.0 兼容既有遥测/单测契约）。
+inline constexpr double kWaitBiteFastPollS = 1.0 / 30.0;
 
 inline constexpr double base_fps(ActivityPhase phase) {
     switch (phase) {
@@ -254,7 +256,7 @@ struct FixedFishingConfig {
     double initial_lift_hold_s = 1.10;
     double idle_confirm_min_s = 0.80;
     double cast_confirm_timeout_s = 2.2;
-    double cast_confirm_poll_s = 0.12;
+    double cast_confirm_poll_s = 0.04;
     double bite_cancel_grace_s = 1.8;
 
     static FixedFishingConfig from_json(std::string_view json_text);
@@ -324,6 +326,9 @@ struct ReelResult {
     Image end_frame;
     Image best_toast_full_frame; // 仅在开启焕彩鱼获自动截图时记录高分弹窗对应的全帧，默认为空零开销
     std::vector<CatchToastFrame> catch_toast_frames;
+    bool saw_toast_visual_pop_in = false; // 相对起竿基线新弹出左侧暗底白字战利品横幅（区分 recent_reel_frames 盲兜底）
+    bool ended_near_red_tension = false;  // 退出前 1.2s 内存在红线紧绷或高张力脉冲区间
+    std::vector<Image> snap_check_crops;  // 最多 3 帧扩展 center_toast 裁剪（idle_streak==1 / end_frame / pre_idle）
 };
 
 struct FixedFishingResult {

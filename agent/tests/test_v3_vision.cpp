@@ -429,6 +429,12 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
             bi.set_bgr(0, 0, 0, 0, 0);
             return petit::Result<petit::Image>::success(std::move(bi));
         }
+        if (clock.now_s() >= 2.5) {
+            // 收线末段左侧弹出暗底白字战利品横幅（供 ocr_catch_name=false 真鱼获视觉确认）。
+            const petit::Rect tr = mapper.roi("catch_toast");
+            f.fill_rect_bgr(tr, 28, 32, 38);
+            f.fill_rect_bgr({tr.x + 12, tr.y + tr.h / 3, tr.w / 2, tr.h / 4}, 242, 244, 248);
+        }
         f.set_bgr(0, 0, 0, 0, (clock.now_s() >= 3.0) ? 1 : 0);
         return petit::Result<petit::Image>::success(std::move(f));
     });

@@ -161,7 +161,8 @@ PondReelOutcome reel_pond_cast(TaskContext& ctx,
                                const std::string& session_id,
                                double session_start_s,
                                int& escaped,
-                               int& timeouts);
+                               int& timeouts,
+                               bool already_bitten = false);
 
 } // namespace detail
 } // namespace petit

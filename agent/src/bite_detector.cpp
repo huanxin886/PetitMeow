@@ -12,20 +12,28 @@ namespace petit {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr int kRingOuterSamples = 36;
+constexpr int kRingOuterSamples = 32;
+constexpr int kWaveOuterSamples = 24;
 constexpr int kRingInnerSamples = 18;
 
 struct TrigTables {
-    std::array<double, kRingOuterSamples> cos36{};
-    std::array<double, kRingOuterSamples> sin36{};
+    std::array<double, kRingOuterSamples> cos32{};
+    std::array<double, kRingOuterSamples> sin32{};
+    std::array<double, kWaveOuterSamples> cos24{};
+    std::array<double, kWaveOuterSamples> sin24{};
     std::array<double, kRingInnerSamples> cos18{};
     std::array<double, kRingInnerSamples> sin18{};
 
     TrigTables() {
         for (int i = 0; i < kRingOuterSamples; ++i) {
             const double ang = (2.0 * kPi * i) / kRingOuterSamples;
-            cos36[static_cast<std::size_t>(i)] = std::cos(ang);
-            sin36[static_cast<std::size_t>(i)] = std::sin(ang);
+            cos32[static_cast<std::size_t>(i)] = std::cos(ang);
+            sin32[static_cast<std::size_t>(i)] = std::sin(ang);
+        }
+        for (int i = 0; i < kWaveOuterSamples; ++i) {
+            const double ang = (2.0 * kPi * i) / kWaveOuterSamples;
+            cos24[static_cast<std::size_t>(i)] = std::cos(ang);
+            sin24[static_cast<std::size_t>(i)] = std::sin(ang);
         }
         for (int i = 0; i < kRingInnerSamples; ++i) {
             const double ang = (2.0 * kPi * i) / kRingInnerSamples;
@@ -40,11 +48,28 @@ const TrigTables& ring_trig() {
     return kTables;
 }
 
-inline bool is_bright_gold_bgr(const std::uint8_t* p) {
+// 纯整数暖金 / 暗黄波像素判据：
+// 覆盖明亮金环 (75,211,248)、暗光压暗环 (75,164,174) 与外扩黄波 (78,144,137)，
+// 同时排除纯白水花 ((R+G)/2-B 偏低)、青蓝海水 (R-B < 0) 与暗灰按钮。
+inline bool is_warm_ring_or_wave_bgr(const std::uint8_t* p) noexcept {
     const int b = p[0], g = p[1], r = p[2];
-    // 兼容实机 81_bite_hit (248,211,75) 到 82_bite_hit (213,188,76) 以及黄昏/暗光呼吸收缩帧，
-    // 同时仍严格剔除深蓝水面、纯白浪花、冷灰礁石与常规暗灰按钮。
-    return r >= 182 && g >= 142 && (r - b) >= 70 && (g - b) >= 40;
+    return r >= 132 && g >= 132 &&
+           (r - b) >= 48 && (g - b) >= 42 &&
+           (((r + g) >> 1) - b) >= 52 &&
+           std::abs(r - g) <= 60;
+}
+
+// 收线渔轮白心守卫（纯整数等价 S <= 45 && V >= 185）：用于 WaitBite 排除已入收线态的白轮误触。
+inline bool is_spool_white_bgr(const std::uint8_t* p) noexcept {
+    const int b = p[0], g = p[1], r = p[2];
+    const int mx = std::max({b, g, r});
+    if (mx < 185) return false;
+    const int mn = std::min({b, g, r});
+    return (mx - mn) * 255 <= 45 * mx;
+}
+
+inline int fast_luma_bgr(const std::uint8_t* p) noexcept {
+    return (static_cast<int>(p[0]) + (static_cast<int>(p[1]) << 1) + static_cast<int>(p[2])) >> 2;
 }
 
 inline bool is_gate_gold_hsv(const std::uint8_t* p) {
@@ -58,6 +83,45 @@ inline bool is_gate_gold_hsv(const std::uint8_t* p) {
     return hh >= 12 && hh <= 36 && ss >= 80 && vv >= 155;
 }
 
+struct DeduplicatedCenter {
+    int cx = 0;
+    int cy = 0;
+    bool scan_outer_wave = false;
+};
+
+// 解析并按 2*s 欧氏距离去重主按钮候选圆心：
+// - 始终以 mapper.cast_stick_center() 为首选（全量保留自定义 overrides 优先级）；
+// - 窄屏/16:10 (vertical_scale < 0.999) 追加底锚候选；
+// - include_cast_button_fallback 仅用于静态无状态接口兼容待机 cast_button (1136,546)。
+std::vector<DeduplicatedCenter> resolve_cast_button_centers(const CoordMapper& mapper,
+                                                            bool include_cast_button_fallback) {
+    const double s = std::max(0.25, mapper.scale());
+    const double dedup_sq = (2.0 * s) * (2.0 * s);
+    std::vector<DeduplicatedCenter> out;
+    out.reserve(4);
+    auto push_unique = [&](Point pt, bool scan_wave) {
+        for (auto& existing : out) {
+            const double dx = static_cast<double>(pt.x - existing.cx);
+            const double dy = static_cast<double>(pt.y - existing.cy);
+            if (dx * dx + dy * dy < dedup_sq) {
+                existing.scan_outer_wave = existing.scan_outer_wave || scan_wave;
+                return;
+            }
+        }
+        out.push_back({pt.x, pt.y, scan_wave});
+    };
+
+    push_unique(mapper.cast_stick_center(), true);
+    if (mapper.vertical_scale() < 0.999) {
+        push_unique(mapper.bottom_anchored_point("cast_stick_center"), true);
+        push_unique(mapper.bottom_anchored_point("cast_button"), false);
+    }
+    if (include_cast_button_fallback) {
+        push_unique(mapper.point("cast_button"), false);
+    }
+    return out;
+}
+
 double sample_cast_button_gold_ring(const ImageView& frame_bgr,
                                     const CoordMapper& mapper,
                                     int* out_sampled_pixels) {
@@ -67,52 +131,64 @@ double sample_cast_button_gold_ring(const ImageView& frame_bgr,
     const int w = frame_bgr.width();
     const int h = frame_bgr.height();
     const double s = std::max(0.25, mapper.scale());
-    const Point cast_pt = mapper.point("cast_button");
     const TrigTables& trig = ring_trig();
+    const auto centers = resolve_cast_button_centers(mapper, /*include_cast_button_fallback=*/true);
 
-    // 实机 81_bite_hit/82_bite_hit 测得咬钩脉冲金环圆心位于 (1131.5, 526.0)，与 #712 抛竿摇杆中心 (1132,526) 一致，
-    // 同时兼容待机 cast_button (1136,546) 及自定义校准布局。
-    const Point stick_pt = mapper.cast_stick_center();
-    const std::array<std::pair<double, double>, 3> centers = {{
-        {static_cast<double>(stick_pt.x), static_cast<double>(stick_pt.y)},
-        {cast_pt.x - 4.0 * s, cast_pt.y - 20.0 * s},
-        {static_cast<double>(cast_pt.x), static_cast<double>(cast_pt.y)},
-    }};
-    constexpr std::array<double, 4> kRadii720 = {65.0, 72.0, 78.0, 86.0};
+    constexpr std::array<double, 5> kRingRadii720 = {60.0, 66.0, 72.0, 78.0, 84.0};
+    constexpr std::array<double, 3> kWaveRadii720 = {96.0, 102.0, 108.0};
 
     int sampled = 0;
     double best_ratio = 0.0;
-    for (const auto& [cx, cy] : centers) {
-        // 先核查内圈 r=40*s 非亮金，防止满屏金黄沙滩或实心黄钮误报。
+    for (const auto& c : centers) {
+        const double cx = static_cast<double>(c.cx);
+        const double cy = static_cast<double>(c.cy);
+        // 先核查内圈 r=38*s 非暖金，防止满屏金黄沙滩或实心黄钮误报。
         int inner_gold = 0;
         int inner_valid = 0;
-        const double r_in = 40.0 * s;
+        const double r_in = 38.0 * s;
         for (int i = 0; i < kRingInnerSamples; ++i) {
             const int ix = static_cast<int>(std::lround(cx + r_in * trig.cos18[static_cast<std::size_t>(i)]));
             const int iy = static_cast<int>(std::lround(cy + r_in * trig.sin18[static_cast<std::size_t>(i)]));
             if (ix < 0 || ix >= w || iy < 0 || iy >= h) continue;
             ++inner_valid;
             ++sampled;
-            if (is_bright_gold_bgr(frame_bgr.ptr(ix, iy))) ++inner_gold;
+            if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ix, iy))) ++inner_gold;
         }
         if (inner_valid == 0 ||
             (static_cast<double>(inner_gold) / inner_valid) > BiteDetector::kGoldRingMaxInnerRatio) {
             continue;
         }
 
-        for (double rad_720 : kRadii720) {
+        for (double rad_720 : kRingRadii720) {
             const double rad = rad_720 * s;
             int hits = 0;
             for (int i = 0; i < kRingOuterSamples; ++i) {
-                const int ox = static_cast<int>(std::lround(cx + rad * trig.cos36[static_cast<std::size_t>(i)]));
-                const int oy = static_cast<int>(std::lround(cy + rad * trig.sin36[static_cast<std::size_t>(i)]));
+                const int ox = static_cast<int>(std::lround(cx + rad * trig.cos32[static_cast<std::size_t>(i)]));
+                const int oy = static_cast<int>(std::lround(cy + rad * trig.sin32[static_cast<std::size_t>(i)]));
                 if (ox < 0 || ox >= w || oy < 0 || oy >= h) continue;
                 ++sampled;
-                if (is_bright_gold_bgr(frame_bgr.ptr(ox, oy))) ++hits;
+                if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ox, oy))) ++hits;
             }
             const double ratio = static_cast<double>(hits) / kRingOuterSamples;
             if (ratio > best_ratio) {
                 best_ratio = ratio;
+            }
+        }
+        if (c.scan_outer_wave) {
+            for (double rad_720 : kWaveRadii720) {
+                const double rad = rad_720 * s;
+                int hits = 0;
+                for (int i = 0; i < kWaveOuterSamples; ++i) {
+                    const int ox = static_cast<int>(std::lround(cx + rad * trig.cos24[static_cast<std::size_t>(i)]));
+                    const int oy = static_cast<int>(std::lround(cy + rad * trig.sin24[static_cast<std::size_t>(i)]));
+                    if (ox < 0 || ox >= w || oy < 0 || oy >= h) continue;
+                    ++sampled;
+                    if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ox, oy))) ++hits;
+                }
+                const double ratio = static_cast<double>(hits) / kWaveOuterSamples;
+                if (ratio > best_ratio) {
+                    best_ratio = ratio;
+                }
             }
         }
     }
@@ -547,11 +623,12 @@ BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
             const int act_x = safe.right() - static_cast<int>(std::lround(320.0 * s)); // 1280 - 960 = 320
             const int act_y = safe.bottom() - static_cast<int>(std::lround(200.0 * s)); // 720 - 520 = 200
 
-            // 58x28 网格剔除左下摇杆与右下动作键后约 1490 px，叠加 4 半径金环 <= 1820 px < 2000 px。
+            // 58x28 网格剔除左下摇杆与右下动作键后约 1490 px，叠加去重双环 <= 1920 px < 2000 px。
             const int cols = std::min(band.w, 58);
             const int rows = std::min(band.h, 28);
             const double dx = static_cast<double>(band.w) / static_cast<double>(std::max(1, cols));
             const double dy = static_cast<double>(band.h) / static_cast<double>(std::max(1, rows));
+            int grid_gold_hits = 0;
             for (int r = 0; r < rows && res.sampled_pixels < kGateMaxSampledPixels; ++r) {
                 const int y = std::clamp(band.y + static_cast<int>((r + 0.5) * dy), 0, h - 1);
                 const std::uint8_t* row = frame_bgr.row(y);
@@ -563,15 +640,32 @@ BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
                     ++region_samples;
                     ++res.sampled_pixels;
                     if (is_gate_gold_hsv(row + x * sc)) {
+                        ++grid_gold_hits;
                         ++gold_hits;
+                        // 无 bobber_hint 时对孤立命中补查 4 邻域连通暖金，过滤水面单像素反光噪点，
+                        // 同时保证真实 bite_icon（即便仅落 1 个粗网格点）能稳定跨过 >= 3 门控。
+                        if (gold_hits < 3 && grid_gold_hits <= 4 &&
+                            res.sampled_pixels + 4 <= kGateMaxSampledPixels) {
+                            static constexpr int kNb[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                            for (const auto& d : kNb) {
+                                const int nx = x + d[0];
+                                const int ny = y + d[1];
+                                if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                                ++res.sampled_pixels;
+                                if (is_gate_gold_hsv(frame_bgr.row(ny) + nx * sc)) {
+                                    ++gold_hits;
+                                }
+                            }
+                        }
                     }
                 }
             }
             if (region_samples > 0) {
                 res.bobber_gold_hits = gold_hits;
-                res.bobber_gold_ratio = static_cast<double>(gold_hits) / static_cast<double>(region_samples);
-                // 满屏亮金沙滩 (> 0.40) 不每帧拉起 18Hz 精搜，交给 3Hz safety refine 走 0.5x 金字塔。
-                res.bobber_triggered = (gold_hits >= 1 && res.bobber_gold_ratio <= 0.40);
+                res.bobber_gold_ratio = static_cast<double>(grid_gold_hits) / static_cast<double>(region_samples);
+                // 满屏亮金沙滩 (> 0.40) 不每帧拉起高频精搜，交给 safety refine 走 0.5x 金字塔；
+                // 要求 gold_hits >= 3 防止单点反光高频误拉起全水区模板匹配。
+                res.bobber_triggered = (gold_hits >= 3 && res.bobber_gold_ratio <= 0.40);
             }
         }
     }
@@ -588,6 +682,473 @@ double BiteDetector::cast_button_gold_ring_ratio(const ImageView& frame_bgr, con
 
 bool BiteDetector::detect_cast_button_gold_ring(const ImageView& frame_bgr, const CoordMapper& mapper) {
     return cast_button_gold_ring_ratio(frame_bgr, mapper) >= kGoldRingRatioThreshold;
+}
+
+CastButtonWatcher::CastButtonWatcher(CastButtonWatchConfig cfg) : cfg_(cfg) {}
+
+void CastButtonWatcher::reset() {
+    initialized_ = false;
+    baseline_ready_ = false;
+    start_s_ = 0.0;
+    stable_streak_ = 0;
+    tier2_streak_ = 0;
+    for (auto& lut : luts_) {
+        lut.base_ring_ratio = 0.0;
+        lut.base_wave_ratio = 0.0;
+        lut.base_env_luma = 0;
+    }
+}
+
+int CastButtonWatcher::lut_pixel_count() const {
+    return luts_.empty() ? 0 : luts_.front().total_pixels;
+}
+
+void CastButtonWatcher::ensure_luts(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    const double s = std::max(0.25, mapper.scale());
+    const LutKey key{
+        frame_bgr.width(),
+        frame_bgr.height(),
+        static_cast<std::size_t>(std::max(0, frame_bgr.stride())),
+        frame_bgr.channels(),
+        static_cast<int>(std::lround(s * 1000.0)),
+        static_cast<int>(std::lround(mapper.vertical_scale() * 1000.0)),
+        mapper.cast_stick_center(),
+        mapper.point("cast_button"),
+    };
+    if (key == lut_key_ && !luts_.empty()) {
+        return;
+    }
+    lut_key_ = key;
+    luts_.clear();
+    initialized_ = false;
+    baseline_ready_ = false;
+    start_s_ = 0.0;
+    stable_streak_ = 0;
+    tier2_streak_ = 0;
+
+    const int w = frame_bgr.width();
+    const int h = frame_bgr.height();
+    const std::size_t stride = frame_bgr.stride();
+    const std::size_t ch = static_cast<std::size_t>(frame_bgr.channels());
+    const auto centers = resolve_cast_button_centers(mapper, /*include_cast_button_fallback=*/false);
+
+    constexpr std::array<double, kRingBandCount> kRingRadii720 = {60.0, 66.0, 72.0, 78.0, 84.0};
+    constexpr std::array<double, kWaveBandCount> kWaveRadii720 = {96.0, 102.0, 108.0};
+
+    auto append_ring = [&](std::vector<LutSample>& dst, int cx, int cy, double rad_px, int count) {
+        dst.reserve(static_cast<std::size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            const double ang = (2.0 * kPi * i) / static_cast<double>(count);
+            const int x = static_cast<int>(std::lround(cx + rad_px * std::cos(ang)));
+            const int y = static_cast<int>(std::lround(cy + rad_px * std::sin(ang)));
+            if (x < 0 || x >= w || y < 0 || y >= h) continue;
+            const std::uint8_t quad = static_cast<std::uint8_t>((i * 4) / count) & 3u;
+            dst.push_back({static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * ch, quad});
+        }
+    };
+
+    luts_.reserve(centers.size());
+    for (const auto& c : centers) {
+        CenterLut lut{};
+        lut.cx = c.cx;
+        lut.cy = c.cy;
+
+        // 中心 + r=16*s 12 点 = 13 点渔轮白心守卫（r <= 32*s）。
+        if (c.cx >= 0 && c.cx < w && c.cy >= 0 && c.cy < h) {
+            lut.spool_pts.push_back(
+                {static_cast<std::size_t>(c.cy) * stride + static_cast<std::size_t>(c.cx) * ch, 0});
+        }
+        append_ring(lut.spool_pts, c.cx, c.cy, 16.0 * s, kSpoolCorePts - 1);
+        append_ring(lut.inner_pts, c.cx, c.cy, 38.0 * s, kInnerGuardPts);
+
+        std::size_t ring_total = 0;
+        for (int bi = 0; bi < kRingBandCount; ++bi) {
+            append_ring(lut.ring_bands[static_cast<std::size_t>(bi)],
+                        c.cx, c.cy, kRingRadii720[static_cast<std::size_t>(bi)] * s, kRingPtsPerBand);
+            ring_total += lut.ring_bands[static_cast<std::size_t>(bi)].size();
+        }
+        std::size_t wave_total = 0;
+        for (int wi = 0; wi < kWaveBandCount; ++wi) {
+            append_ring(lut.wave_bands[static_cast<std::size_t>(wi)],
+                        c.cx, c.cy, kWaveRadii720[static_cast<std::size_t>(wi)] * s, kWavePtsPerBand);
+            wave_total += lut.wave_bands[static_cast<std::size_t>(wi)].size();
+        }
+        append_ring(lut.env_pts, c.cx, c.cy, 114.0 * s, kEnvRefPts);
+
+        lut.prev_ring_bgr.assign(ring_total * 3u, 0);
+        lut.base_ring_bgr.assign(ring_total * 3u, 0);
+        lut.prev_wave_bgr.assign(wave_total * 3u, 0);
+        lut.base_wave_bgr.assign(wave_total * 3u, 0);
+        lut.prev_env_bgr.assign(lut.env_pts.size() * 3u, 0);
+        lut.total_pixels = static_cast<int>(lut.spool_pts.size() + lut.inner_pts.size() +
+                                            ring_total + wave_total + lut.env_pts.size());
+        luts_.push_back(std::move(lut));
+    }
+}
+
+CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
+                                              const CoordMapper& mapper,
+                                              double now_s) {
+    const auto t0 = std::chrono::steady_clock::now();
+    CastButtonWatchResult out{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return out;
+    }
+
+    ensure_luts(frame_bgr, mapper);
+    if (luts_.empty()) {
+        return out;
+    }
+
+    const bool first_frame = !initialized_;
+    if (first_frame) {
+        initialized_ = true;
+        start_s_ = now_s;
+    }
+    const double elapsed = std::max(0.0, now_s - start_s_);
+    const std::uint8_t* data = frame_bgr.data();
+
+    struct CenterEval {
+        bool valid = false;
+        bool rejected_spool = false;
+        bool rejected_inner = false;
+        double ring_ratio = 0.0;
+        double wave_ratio = 0.0;
+        double ring_delta_ratio = 0.0;
+        double wave_delta_ratio = 0.0;
+        double inner_gold_ratio = 0.0;
+        double spool_white_ratio = 0.0;
+        double env_warm_ratio = 0.0;
+        double env_frame_l1 = 0.0;
+        double frame_l1 = 0.0;
+        int env_luma = 0;
+        int env_dluma = 0;
+        int ring_quads = 0;
+        int wave_quads = 0;
+        double base_ring_ratio = 0.0;
+    };
+
+    std::vector<CenterEval> evals(luts_.size());
+    double max_frame_l1 = 0.0;
+    bool any_clean_ring_activity = false;
+
+    for (std::size_t li = 0; li < luts_.size(); ++li) {
+        CenterLut& lut = luts_[li];
+        CenterEval& ev = evals[li];
+        ev.valid = true;
+        ev.base_ring_ratio = lut.base_ring_ratio;
+        out.sampled_pixels += lut.total_pixels;
+
+        // 1. 收线白色渔轮核心守卫。
+        int spool_hits = 0;
+        for (const auto& sp : lut.spool_pts) {
+            if (is_spool_white_bgr(data + sp.byte_offset)) ++spool_hits;
+        }
+        ev.spool_white_ratio = lut.spool_pts.empty()
+                                   ? 0.0
+                                   : static_cast<double>(spool_hits) / static_cast<double>(lut.spool_pts.size());
+        ev.rejected_spool = (ev.spool_white_ratio >= cfg_.spool_white_reject_ratio);
+
+        // 2. 内圆守卫环 r=38*s 排错（防满屏金色沙滩或实心黄钮）。
+        int inner_hits = 0;
+        for (const auto& ip : lut.inner_pts) {
+            if (is_warm_ring_or_wave_bgr(data + ip.byte_offset)) ++inner_hits;
+        }
+        ev.inner_gold_ratio = lut.inner_pts.empty()
+                                  ? 1.0
+                                  : static_cast<double>(inner_hits) / static_cast<double>(lut.inner_pts.size());
+        ev.rejected_inner = (ev.inner_gold_ratio > cfg_.max_inner_ratio);
+
+        // 3. 背景参照外环 B_env (r=114*s)：监测全局曝光漂移、整体场景暖黄与镜头平移。
+        int env_luma_sum = 0;
+        int env_warm_hits = 0;
+        int env_l1_sum = 0;
+        for (std::size_t i = 0; i < lut.env_pts.size(); ++i) {
+            const std::uint8_t* p = data + lut.env_pts[i].byte_offset;
+            env_luma_sum += fast_luma_bgr(p);
+            if (is_warm_ring_or_wave_bgr(p)) ++env_warm_hits;
+            const std::size_t o = i * 3u;
+            if (!first_frame) {
+                env_l1_sum += std::abs(static_cast<int>(p[0]) - static_cast<int>(lut.prev_env_bgr[o + 0])) +
+                              std::abs(static_cast<int>(p[1]) - static_cast<int>(lut.prev_env_bgr[o + 1])) +
+                              std::abs(static_cast<int>(p[2]) - static_cast<int>(lut.prev_env_bgr[o + 2]));
+            }
+            lut.prev_env_bgr[o + 0] = p[0];
+            lut.prev_env_bgr[o + 1] = p[1];
+            lut.prev_env_bgr[o + 2] = p[2];
+        }
+        if (!lut.env_pts.empty()) {
+            ev.env_luma = env_luma_sum / static_cast<int>(lut.env_pts.size());
+            ev.env_warm_ratio = static_cast<double>(env_warm_hits) / static_cast<double>(lut.env_pts.size());
+            if (!first_frame) {
+                ev.env_frame_l1 = static_cast<double>(env_l1_sum) / static_cast<double>(lut.env_pts.size() * 3u);
+            }
+        }
+        ev.env_dluma = baseline_ready_ ? (ev.env_luma - lut.base_env_luma) : 0;
+        const int pos_env_dluma = std::max(0, ev.env_dluma);
+
+        // 4. 主金环带 B_ring（5 圈 x 32 点）与外扩黄波带 B_wave（3 圈 x 28 点），全程零浮点像素判据。
+        int l1_sum = 0;
+        int l1_cnt = 0;
+        std::size_t r_cursor = 0;
+        for (int bi = 0; bi < kRingBandCount; ++bi) {
+            const auto& band = lut.ring_bands[static_cast<std::size_t>(bi)];
+            int warm_hits = 0;
+            int delta_hits = 0;
+            int q_warm[4] = {0, 0, 0, 0};
+            for (const auto& sp : band) {
+                const std::uint8_t* p = data + sp.byte_offset;
+                const int b = p[0], g = p[1], r = p[2];
+                if (is_warm_ring_or_wave_bgr(p)) {
+                    ++warm_hits;
+                    ++q_warm[sp.quadrant];
+                }
+                const std::size_t o = r_cursor * 3u;
+                if (baseline_ready_) {
+                    const int raw_db = b - static_cast<int>(lut.base_ring_bgr[o + 0]);
+                    const int raw_dg = g - static_cast<int>(lut.base_ring_bgr[o + 1]);
+                    const int raw_dr = r - static_cast<int>(lut.base_ring_bgr[o + 2]);
+                    const int comp_dr = raw_dr - pos_env_dluma;
+                    const int comp_dg = raw_dg - pos_env_dluma;
+                    const int d_chroma = ((raw_dr + raw_dg) >> 1) - raw_db;
+                    if (comp_dr >= 35 && comp_dg >= 35 && d_chroma >= 30) {
+                        ++delta_hits;
+                    }
+                }
+                if (!first_frame) {
+                    l1_sum += std::abs(b - static_cast<int>(lut.prev_ring_bgr[o + 0])) +
+                              std::abs(g - static_cast<int>(lut.prev_ring_bgr[o + 1])) +
+                              std::abs(r - static_cast<int>(lut.prev_ring_bgr[o + 2]));
+                    ++l1_cnt;
+                }
+                lut.prev_ring_bgr[o + 0] = p[0];
+                lut.prev_ring_bgr[o + 1] = p[1];
+                lut.prev_ring_bgr[o + 2] = p[2];
+                ++r_cursor;
+            }
+            if (!band.empty()) {
+                const double ratio = static_cast<double>(warm_hits) / static_cast<double>(band.size());
+                int quads = 0;
+                for (int q = 0; q < 4; ++q) {
+                    if (q_warm[q] >= 2) ++quads;
+                }
+                if (ratio > ev.ring_ratio || (std::abs(ratio - ev.ring_ratio) <= 1e-6 && quads > ev.ring_quads)) {
+                    ev.ring_ratio = ratio;
+                    ev.ring_quads = quads;
+                }
+                if (baseline_ready_) {
+                    const double dratio = static_cast<double>(delta_hits) / static_cast<double>(band.size());
+                    if (dratio > ev.ring_delta_ratio) {
+                        ev.ring_delta_ratio = dratio;
+                    }
+                }
+            }
+        }
+
+        std::size_t w_cursor = 0;
+        for (int wi = 0; wi < kWaveBandCount; ++wi) {
+            const auto& band = lut.wave_bands[static_cast<std::size_t>(wi)];
+            int warm_hits = 0;
+            int delta_hits = 0;
+            int q_warm[4] = {0, 0, 0, 0};
+            for (const auto& sp : band) {
+                const std::uint8_t* p = data + sp.byte_offset;
+                const int b = p[0], g = p[1], r = p[2];
+                if (is_warm_ring_or_wave_bgr(p)) {
+                    ++warm_hits;
+                    ++q_warm[sp.quadrant];
+                }
+                const std::size_t o = w_cursor * 3u;
+                if (baseline_ready_) {
+                    const int raw_db = b - static_cast<int>(lut.base_wave_bgr[o + 0]);
+                    const int raw_dg = g - static_cast<int>(lut.base_wave_bgr[o + 1]);
+                    const int raw_dr = r - static_cast<int>(lut.base_wave_bgr[o + 2]);
+                    const int comp_dr = raw_dr - pos_env_dluma;
+                    const int comp_dg = raw_dg - pos_env_dluma;
+                    const int d_chroma = ((raw_dr + raw_dg) >> 1) - raw_db;
+                    if (comp_dr >= 35 && comp_dg >= 35 && d_chroma >= 30) {
+                        ++delta_hits;
+                    }
+                }
+                if (!first_frame) {
+                    l1_sum += std::abs(b - static_cast<int>(lut.prev_wave_bgr[o + 0])) +
+                              std::abs(g - static_cast<int>(lut.prev_wave_bgr[o + 1])) +
+                              std::abs(r - static_cast<int>(lut.prev_wave_bgr[o + 2]));
+                    ++l1_cnt;
+                }
+                lut.prev_wave_bgr[o + 0] = p[0];
+                lut.prev_wave_bgr[o + 1] = p[1];
+                lut.prev_wave_bgr[o + 2] = p[2];
+                ++w_cursor;
+            }
+            if (!band.empty()) {
+                const double ratio = static_cast<double>(warm_hits) / static_cast<double>(band.size());
+                int quads = 0;
+                for (int q = 0; q < 4; ++q) {
+                    if (q_warm[q] >= 2) ++quads;
+                }
+                if (ratio > ev.wave_ratio || (std::abs(ratio - ev.wave_ratio) <= 1e-6 && quads > ev.wave_quads)) {
+                    ev.wave_ratio = ratio;
+                    ev.wave_quads = quads;
+                }
+                if (baseline_ready_) {
+                    const double dratio = static_cast<double>(delta_hits) / static_cast<double>(band.size());
+                    if (dratio > ev.wave_delta_ratio) {
+                        ev.wave_delta_ratio = dratio;
+                    }
+                }
+            }
+        }
+
+        if (l1_cnt > 0) {
+            ev.frame_l1 = static_cast<double>(l1_sum) / static_cast<double>(l1_cnt * 3);
+            max_frame_l1 = std::max(max_frame_l1, ev.frame_l1);
+        }
+        if (!ev.rejected_spool && !ev.rejected_inner &&
+            ev.env_warm_ratio < cfg_.env_warm_static_block_ratio &&
+            ((ev.ring_ratio >= cfg_.tier2_min_ratio && ev.ring_quads >= 3) ||
+             (ev.wave_ratio >= cfg_.wave_min_ratio && ev.wave_quads >= 3))) {
+            any_clean_ring_activity = true;
+        }
+    }
+
+    // 5. 动态基线锁存：跳过头 120ms 抛竿过渡窗（且按钮连续稳定 L1 <= 12），不在真咬钩脉冲帧上锁入污染基线。
+    if (!baseline_ready_ && !first_frame) {
+        if (max_frame_l1 <= cfg_.baseline_stable_l1_max) {
+            ++stable_streak_;
+        } else {
+            stable_streak_ = 0;
+        }
+        const bool settled =
+            (elapsed >= cfg_.baseline_settle_min_s && max_frame_l1 <= cfg_.baseline_stable_l1_max) ||
+            (stable_streak_ >= cfg_.baseline_stable_frames && elapsed >= cfg_.baseline_settle_min_s) ||
+            (elapsed >= 0.25 && !any_clean_ring_activity);
+        if (settled && !any_clean_ring_activity) {
+            for (std::size_t li = 0; li < luts_.size(); ++li) {
+                luts_[li].base_ring_bgr = luts_[li].prev_ring_bgr;
+                luts_[li].base_wave_bgr = luts_[li].prev_wave_bgr;
+                luts_[li].base_ring_ratio = evals[li].ring_ratio;
+                luts_[li].base_wave_ratio = evals[li].wave_ratio;
+                luts_[li].base_env_luma = evals[li].env_luma;
+                evals[li].base_ring_ratio = luts_[li].base_ring_ratio;
+            }
+            baseline_ready_ = true;
+        }
+    }
+
+    // 6. 跨候选圆心取最优非拒绝结果并按双挡规则分级（Tier 1 1 帧直通 / Tier 2 2 帧确认）。
+    int best_idx = -1;
+    bool best_tier1 = false;
+    bool best_tier2 = false;
+    double best_rank = -1.0;
+
+    const bool in_transient = (elapsed < cfg_.baseline_settle_min_s) || (!baseline_ready_);
+
+    for (std::size_t li = 0; li < evals.size(); ++li) {
+        const auto& ev = evals[li];
+        if (ev.rejected_spool || ev.rejected_inner) continue;
+
+        const bool base_ring_clean =
+            baseline_ready_ ? (ev.base_ring_ratio < cfg_.base_clean_ring_max)
+                            : (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio);
+        const bool ring_delta_ok = baseline_ready_ && (ev.ring_delta_ratio >= cfg_.delta_warm_min_ratio);
+        const bool wave_delta_ok =
+            baseline_ready_ ? (ev.wave_delta_ratio >= cfg_.wave_delta_warm_min_ratio)
+                            : (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio);
+        const bool env_jump = (ev.env_frame_l1 > cfg_.env_shift_l1_threshold);
+
+        bool is_t1 = false;
+        if (!in_transient) {
+            is_t1 = (ev.ring_ratio >= cfg_.tier1_min_ratio) &&
+                    (ev.ring_quads == 4) &&
+                    (ev.inner_gold_ratio <= cfg_.tier1_max_inner_ratio) &&
+                    (base_ring_clean || ring_delta_ok);
+        } else {
+            // 过渡窗内仅允许全 4 象限高饱和满环且周围非暖沙滩直通，杜绝松手单帧瞬态误提竿。
+            is_t1 = (ev.ring_ratio >= cfg_.tier1_transient_full_ratio) &&
+                    (ev.ring_quads == 4) &&
+                    (ev.inner_gold_ratio <= cfg_.tier1_max_inner_ratio) &&
+                    (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio);
+        }
+        // 镜头/场景剧烈平移且缺乏相对基线正暖跃迁时，强降为 Tier 2 双帧确认，避免奔跑转镜单帧误提。
+        if (env_jump && !ring_delta_ok) {
+            is_t1 = false;
+        }
+
+        const bool ring_t2 = (ev.ring_ratio >= cfg_.tier2_min_ratio) &&
+                             (ev.ring_quads >= 3) &&
+                             (ev.inner_gold_ratio <= cfg_.max_inner_ratio) &&
+                             (base_ring_clean || ring_delta_ok);
+        const bool wave_t2 = (ev.wave_ratio >= cfg_.wave_min_ratio) &&
+                             (ev.wave_quads >= 3) &&
+                             (ev.inner_gold_ratio <= cfg_.max_inner_ratio) &&
+                             wave_delta_ok;
+        const bool is_t2 = !is_t1 && (ring_t2 || wave_t2);
+
+        const double rank = (is_t1 ? 4.0 : (is_t2 ? 2.0 : 0.0)) +
+                            std::max(ev.ring_ratio, ev.wave_ratio);
+        if (rank > best_rank) {
+            best_rank = rank;
+            best_idx = static_cast<int>(li);
+            best_tier1 = is_t1;
+            best_tier2 = is_t2;
+        }
+    }
+
+    out.baseline_ready = baseline_ready_;
+    if (best_idx < 0) {
+        // 全部候选中心均被内圈金或渔轮白心拒绝。
+        tier2_streak_ = 0;
+        const auto& ev = evals.front();
+        out.rejected_by_spool = ev.rejected_spool;
+        out.rejected_by_inner = ev.rejected_inner;
+        out.ring_ratio = ev.ring_ratio;
+        out.wave_ratio = ev.wave_ratio;
+        out.delta_warm_ratio = std::max(ev.ring_delta_ratio, ev.wave_delta_ratio);
+        out.inner_gold_ratio = ev.inner_gold_ratio;
+        out.spool_white_ratio = ev.spool_white_ratio;
+        out.env_warm_ratio = ev.env_warm_ratio;
+        out.env_delta_luma = static_cast<double>(ev.env_dluma);
+        out.ring_quadrants = ev.ring_quads;
+        out.wave_quadrants = ev.wave_quads;
+    } else {
+        const auto& ev = evals[static_cast<std::size_t>(best_idx)];
+        out.ring_ratio = ev.ring_ratio;
+        out.wave_ratio = ev.wave_ratio;
+        out.delta_warm_ratio = std::max(ev.ring_delta_ratio, ev.wave_delta_ratio);
+        out.inner_gold_ratio = ev.inner_gold_ratio;
+        out.spool_white_ratio = ev.spool_white_ratio;
+        out.env_warm_ratio = ev.env_warm_ratio;
+        out.env_delta_luma = static_cast<double>(ev.env_dluma);
+        out.ring_quadrants = ev.ring_quads;
+        out.wave_quadrants = ev.wave_quads;
+
+        if (best_tier1) {
+            tier2_streak_ = 0;
+            out.tier = CastButtonWatchTier::Tier1Instant;
+            out.candidate = true;
+            out.triggered = true;
+        } else if (best_tier2) {
+            ++tier2_streak_;
+            out.candidate = true;
+            if (tier2_streak_ >= std::max(1, cfg_.tier2_confirm_frames)) {
+                out.tier = CastButtonWatchTier::Tier2Confirmed;
+                out.triggered = true;
+            } else {
+                out.tier = CastButtonWatchTier::Tier2Pending;
+                out.triggered = false;
+            }
+        } else {
+            tier2_streak_ = 0;
+            out.tier = CastButtonWatchTier::None;
+            out.candidate = false;
+            out.triggered = false;
+        }
+    }
+
+    const auto t1 = std::chrono::steady_clock::now();
+    out.elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    return out;
 }
 
 } // namespace petit

@@ -1035,37 +1035,6 @@ bool has_no_stamina_toast(TaskContext& ctx, const ImageView& fv, bool allow_ocr 
     return false;
 }
 
-// 鱼塘严验渔获：仅在目标 ROI 内有高置信渔获关键词且无断线词时认可上鱼，不把无关提示误计为渔获。
-CatchOcrInfo strict_pond_catch(TaskContext& ctx, const ImageView& frame, Rect roi, bool dialogue) {
-    if (frame.empty() || !ctx.ocr || ctx.should_stop()) return {};
-    roi = roi.clamped(frame.width(), frame.height());
-    if (roi.empty()) return {};
-    const auto hits = detail::ocr_roi(ctx, frame, roi);
-    std::vector<OcrHit> verified;
-    std::vector<std::string> texts;
-    for (const auto& hit : hits) {
-        if (is_line_snap_texts({hit.text})) return {};
-        if (!std::isfinite(hit.score) || hit.score < 0.70 || hit.box.w < 8 || hit.box.h < 5 ||
-            hit.box.x < roi.x || hit.box.y < roi.y ||
-            hit.box.w > roi.w || hit.box.h > roi.h ||
-            hit.box.x > roi.right() - hit.box.w || hit.box.y > roi.bottom() - hit.box.h) {
-            continue;
-        }
-        const auto& t = hit.text;
-        if (t.find("钓到") == std::string::npos && t.find("钓上") == std::string::npos &&
-            t.find("捕获") == std::string::npos && t.find("获得") == std::string::npos &&
-            !(dialogue && (t.find("「") != std::string::npos || t.find("《") != std::string::npos))) {
-            continue;
-        }
-        verified.push_back(hit);
-        texts.push_back(t);
-    }
-    CatchOcrInfo info{};
-    info.name = extract_catch_name(verified, roi, true);
-    info.is_radiant = info.name.has_value() && is_radiant_catch_text(texts);
-    return info;
-}
-
 CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       const PatrolFishingConfig& cfg,
                                       IlluminantCache& illum_cache,
@@ -1076,7 +1045,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       std::optional<Point> bobber_hint = std::nullopt,
                                       PatrolSessionStats* session_stats = nullptr,
                                       bool is_gold_shadow = false,
-                                      bool strict_pond_result = false) {
+                                      bool strict_pond_result = false,
+                                      bool already_bitten = false) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
     }
@@ -1086,24 +1056,28 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         pond_guard.emplace(*ctx.touch, can_start_pond);
     }
     constexpr int kSafetyRefineStride = 6;
+    constexpr int kIdleCheckStrideAfterGrace = 6;
+    CastButtonWatcher btn_watcher;
     auto bite_timing = RouteMetrics::measure_active(ctx, RoutePhase::BiteWait);
     const double wait_start = ctx.clock->now_s();
     double last_stamina_check_t = wait_start - 1.0;
     double last_stamina_ocr_t = wait_start;
     double last_friend_popup_t = wait_start;
     int wait_frame_idx = 0;
-    bool got_bite = false;
+    bool got_bite = already_bitten;
     bool got_early_dialogue = false;
     bool duration_expired = false;
     Image early_frame;
     int idle_streak = 0;
 
-    while ((ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
+    while (!got_bite && (ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
+        const double iter_start_s = ctx.clock->now_s();
+        const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
         if (ctx.should_stop()) {
             bite_timing.finish(RouteResult::Cancelled);
             return CastReelOutcome::Stopped;
         }
-        if (ctx.clock->now_s() >= deadline_s) {
+        if (iter_start_s >= deadline_s) {
             duration_expired = true;
             break;
         }
@@ -1122,17 +1096,32 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         const ImageView fv = cap.value.view();
         const double now_t = ctx.clock->now_s();
-        const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint);
-        const bool safety_refine = ((wait_frame_idx % kSafetyRefineStride) == 0);
-        ++wait_frame_idx;
-        const bool idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-        // 钓鱼按钮外圈金环亮起且非空闲态时毫秒级短路提竿，严禁先做 350ms 模板匹配或 OCR 拖慢响应。
-        const bool bite_by_ring = gate.ring_confirmed && !idle_now;
-        const bool bite_by_icon =
-            !bite_by_ring && (gate.triggered || safety_refine) && ctx.bite->detect(fv, *ctx.mapper).has_value();
+        const int cur_frame_idx = wait_frame_idx++;
+        const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
+        const CastButtonWatchResult btn = btn_watcher.step(fv, *ctx.mapper, now_t);
+
+        bool idle_checked = false;
+        bool idle_now = false;
+        auto check_idle_once = [&]() -> bool {
+            if (!idle_checked) {
+                idle_checked = true;
+                idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+            }
+            return idle_now;
+        };
+
+        // 按钮小 ROI 极速黄波/金环优先：命中候选时仅按需核查 1 次 !is_idle_hud() 即刻提竿。
+        const bool bite_by_ring = btn.triggered && !check_idle_once();
+        bool bite_by_icon = false;
+        if (!bite_by_ring && ctx.bite->ready()) {
+            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint);
+            if (gate.bobber_triggered || btn.candidate || safety_refine) {
+                bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+            }
+        }
         if (bite_by_ring || bite_by_icon) {
             if (bite_by_ring) {
-                detail::emit_info(ctx, "由主按钮外圈金环极速命中咬钩");
+                detail::emit_info(ctx, "由主按钮小 ROI 黄波极速命中咬钩");
             }
             got_bite = true;
             break;
@@ -1160,37 +1149,42 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             idle_streak = 0;
             continue;
         }
-        if ((now_t - wait_start) >= 1.8 && idle_now) {
-            if (++idle_streak >= 3) {
-                if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
-                    if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
-                    bite_timing.finish(RouteResult::Failed);
-                    return CastReelOutcome::StaminaExhausted;
-                }
-                if (ctx.ocr != nullptr) {
-                    std::vector<std::string> texts;
-                    for (const auto& h : detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"))) {
-                        texts.push_back(h.text);
-                    }
-                    if (is_no_stamina_texts(texts)) {
-                        if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+        if ((now_t - wait_start) >= 1.8) {
+            if (idle_checked || idle_streak > 0 || (cur_frame_idx % kIdleCheckStrideAfterGrace) == 0) {
+                if (check_idle_once()) {
+                    if (++idle_streak >= 3) {
+                        if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
+                            if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                            bite_timing.finish(RouteResult::Failed);
+                            return CastReelOutcome::StaminaExhausted;
+                        }
+                        if (ctx.ocr != nullptr) {
+                            std::vector<std::string> texts;
+                            for (const auto& h : detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"))) {
+                                texts.push_back(h.text);
+                            }
+                            if (is_no_stamina_texts(texts)) {
+                                if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                                bite_timing.finish(RouteResult::Failed);
+                                return CastReelOutcome::StaminaExhausted;
+                            }
+                            if (is_reject_cast_texts(texts)) {
+                                detail::emit_info(ctx, "检测到游戏提示当前位置无法钓鱼/离水面近一点");
+                                bite_timing.finish(RouteResult::Failed);
+                                return CastReelOutcome::CastRejected;
+                            }
+                        }
                         bite_timing.finish(RouteResult::Failed);
-                        return CastReelOutcome::StaminaExhausted;
+                        return CastReelOutcome::Miss;
                     }
-                    if (is_reject_cast_texts(texts)) {
-                        detail::emit_info(ctx, "检测到游戏提示当前位置无法钓鱼/离水面近一点");
-                        bite_timing.finish(RouteResult::Failed);
-                        return CastReelOutcome::CastRejected;
-                    }
+                } else {
+                    idle_streak = 0;
                 }
-                bite_timing.finish(RouteResult::Failed);
-                return CastReelOutcome::Miss;
             }
         } else {
             idle_streak = 0;
         }
-        const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
-        ctx.clock->sleep_s(std::max(0.02, poll_s));
+        detail::sleep_until_deadline(ctx.clock, next_tick_s);
     }
     bite_timing.finish(got_bite || got_early_dialogue ? RouteResult::Ok
                                                       : (ctx.should_stop() ? RouteResult::Cancelled : RouteResult::Timeout));
@@ -1303,202 +1297,52 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         return CastReelOutcome::Miss;
     }
 
-    const bool need_catch_ocr = cfg.ocr_catch_name || cfg.radiant_screenshot.enabled;
-    std::optional<std::string> fish_name;
-    bool caught_radiant = false;
-    Image radiant_live_frame;
+    detail::SettleReelOptions sopts{};
+    sopts.ocr_catch_name = cfg.ocr_catch_name;
+    sopts.radiant_screenshot = cfg.radiant_screenshot.enabled;
+    sopts.strict_pond_result = strict_pond_result;
+    sopts.max_dialogue_dismiss_clicks = 6;
+    sopts.dialogue_dismiss_sleep_s = 0.40;
+    sopts.deadline_s = deadline_s;
     if (strict_pond_result) {
-        const bool dialogue = (rr.outcome == ReelOutcome::NewCatch);
-        const ImageView frame = dialogue ? rr.dialogue_frame.view() : rr.end_frame.view();
-        if (detail::is_line_snap_in_frame(ctx, frame)) {
-            if (session_stats != nullptr) ++session_stats->escaped;
-            detail::emit_warn(ctx, "鱼塘收线结束帧检测到断线/脱钩提示，不计入钓获条数");
-            return CastReelOutcome::Escaped;
-        }
-        CatchOcrInfo verified{};
-        if (dialogue) {
-            verified = strict_pond_catch(ctx, frame, ctx.mapper->bottom_anchored_roi("dialogue_text", 4), true);
-        } else {
-            const auto roi = ctx.mapper->roi("catch_toast");
-            for (const auto& tf : rr.catch_toast_frames) {
-                if (tf.empty() || !can_start_pond()) continue;
-                verified = strict_pond_catch(ctx, tf.img.view(), roi_in_crop(roi, tf.origin), false);
-                if (verified.name) break;
-            }
-            if (!verified.name && can_start_pond()) {
-                verified = strict_pond_catch(ctx, frame, roi, false);
-            }
-        }
-        if (!can_start_pond()) return CastReelOutcome::Stopped;
-        if (!verified.name) {
-            detail::emit_warn(ctx, "鱼塘未识别到可信的渔获提示，不计数也不关闭弹窗");
-            return CastReelOutcome::Miss;
-        }
-        if (cfg.ocr_catch_name) fish_name = verified.name;
-        caught_radiant = verified.is_radiant;
-        ++out.total_catches;
-        if (dialogue) {
-            ++out.new_catches;
-            const auto cont = ctx.mapper->point("dialogue_continue");
-            if (can_start_pond()) (void)ctx.touch->click(cont.x, cont.y);
-        }
-    } else if (rr.outcome == ReelOutcome::NewCatch) {
-        ++out.total_catches;
-        ++out.new_catches;
-        if (need_catch_ocr && !rr.dialogue_frame.empty()) {
-            std::vector<std::string> texts;
-            for (const auto& h : detail::ocr_roi(ctx, rr.dialogue_frame.view(),
-                                                 ctx.mapper->bottom_anchored_roi("dialogue_text", 4))) {
-                texts.push_back(h.text);
-            }
-            const auto info = extract_catch_info(texts, /*dialogue_only=*/true);
-            fish_name = info.name;
-            caught_radiant = caught_radiant || info.is_radiant;
-        }
-        const Point cont = ctx.mapper->point("dialogue_continue");
-        for (int k = 0; k < 6 && !ctx.should_stop(); ++k) {
-            (void)ctx.touch->click(cont.x, cont.y);
-            ctx.clock->sleep_s(0.4);
-            auto c = ctx.frames->capture();
-            if (c.ok() && ctx.hud_probe && ctx.hud_probe->is_idle_hud(c.value.view(), *ctx.mapper)) break;
-        }
-        auto ocr_buffered_toasts = [&]() {
-            const Rect primary_roi = ctx.mapper->roi("catch_toast");
-            const Rect wide_roi{
-                std::max(0, primary_roi.x - primary_roi.w / 6),
-                std::max(0, primary_roi.y - primary_roi.h),
-                primary_roi.w + primary_roi.w / 3,
-                primary_roi.h * 2 + primary_roi.h / 2,
-            };
-            for (const auto& tf : rr.catch_toast_frames) {
-                if (tf.empty()) continue;
-                std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(ctx, tf.img.view(), roi_in_crop(primary_roi, tf.origin))) {
-                    texts.push_back(h.text);
-                }
-                const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value() && !fish_name.has_value()) {
-                    fish_name = info.name;
-                }
-                if (fish_name.has_value() && (!cfg.radiant_screenshot.enabled || caught_radiant)) {
-                    return;
-                }
-            }
-            if (!rr.catch_toast_frames.empty() && !rr.catch_toast_frames.front().empty()) {
-                std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(
-                         ctx,
-                         rr.catch_toast_frames.front().img.view(),
-                         roi_in_crop(wide_roi, rr.catch_toast_frames.front().origin))) {
-                    texts.push_back(h.text);
-                }
-                const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value() && !fish_name.has_value()) {
-                    fish_name = info.name;
-                }
-            }
-        };
-        if (need_catch_ocr && (!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant))) {
-            ocr_buffered_toasts();
-            if (!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant)) {
-                if (auto c = ctx.frames->capture(); c.ok()) {
-                    std::vector<std::string> texts;
-                    for (const auto& h : detail::ocr_roi(ctx, c.value.view(), ctx.mapper->roi("catch_toast"))) {
-                        texts.push_back(h.text);
-                    }
-                    const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                    if (!fish_name.has_value()) fish_name = info.name;
-                    if (info.is_radiant && !caught_radiant) {
-                        radiant_live_frame = std::move(c.value);
-                    }
-                    caught_radiant = caught_radiant || info.is_radiant;
-                }
-            }
-        }
-    } else {
-        if (need_catch_ocr) {
-            const Rect primary_roi = ctx.mapper->roi("catch_toast");
-            const Rect wide_roi{
-                std::max(0, primary_roi.x - primary_roi.w / 6),
-                std::max(0, primary_roi.y - primary_roi.h),
-                primary_roi.w + primary_roi.w / 3,
-                primary_roi.h * 2 + primary_roi.h / 2,
-            };
-            for (const auto& tf : rr.catch_toast_frames) {
-                if (tf.empty()) continue;
-                std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(ctx, tf.img.view(), roi_in_crop(primary_roi, tf.origin))) {
-                    texts.push_back(h.text);
-                }
-                const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value() && !fish_name.has_value()) {
-                    fish_name = info.name;
-                }
-                if (fish_name.has_value() && (!cfg.radiant_screenshot.enabled || caught_radiant)) {
-                    break;
-                }
-            }
-            if ((!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant)) &&
-                !rr.catch_toast_frames.empty() && !rr.catch_toast_frames.front().empty()) {
-                std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(
-                         ctx,
-                         rr.catch_toast_frames.front().img.view(),
-                         roi_in_crop(wide_roi, rr.catch_toast_frames.front().origin))) {
-                    texts.push_back(h.text);
-                }
-                const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value() && !fish_name.has_value()) {
-                    fish_name = info.name;
-                }
-            }
-            if (!fish_name.has_value() && detail::is_line_snap_in_frame(ctx, rr.end_frame.view())) {
-                if (session_stats != nullptr) {
-                    ++session_stats->escaped;
-                }
-                detail::emit_warn(ctx, "收竿结束帧检测到断线/脱钩提示，不计入钓获条数");
-                return CastReelOutcome::Escaped;
-            }
-            // 收线结束帧已经过 idle_hud 双帧确认（距左侧弹窗出现已逾 1.5s），无需再 sleep 0.55s 空等已消散弹窗；
-            // 仅在 buffered toast 未命中且 end_frame 非空时零延时补检一次 end_frame 即可。
-            if ((!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant)) &&
-                !rr.end_frame.empty() && !ctx.should_stop()) {
-                std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(ctx, rr.end_frame.view(), primary_roi)) {
-                    texts.push_back(h.text);
-                }
-                const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                if (!fish_name.has_value()) fish_name = info.name;
-                caught_radiant = caught_radiant || info.is_radiant;
-            }
-        }
-        // 断线/脱钩防误计：未见真实渔获名时核查结束帧与实时中央断线提示。
-        if (!fish_name.has_value() &&
-            (detail::is_line_snap_in_frame(ctx, rr.end_frame.view()) || detail::is_line_snap_after_reel(ctx))) {
-            if (session_stats != nullptr) {
-                ++session_stats->escaped;
-            }
-            detail::emit_warn(ctx, "检测到断线/脱钩提示，不计入钓获条数");
-            return CastReelOutcome::Escaped;
-        }
-        ++out.total_catches;
+        sopts.can_continue = can_start_pond;
     }
-    const std::optional<std::string> recorded_name = cfg.ocr_catch_name ? fish_name : std::nullopt;
+    const detail::SettleReelResult settled = detail::settle_reel_outcome(ctx, rr, sopts);
+    if (settled.outcome == detail::SettledReelOutcome::Stopped || (strict_pond_result && !can_start_pond())) {
+        return CastReelOutcome::Stopped;
+    }
+    if (settled.outcome != detail::SettledReelOutcome::Caught) {
+        if (session_stats != nullptr) {
+            ++session_stats->escaped;
+        }
+        if (strict_pond_result) {
+            detail::emit_warn(ctx, settled.confirmed_by_line_snap_ocr
+                                       ? "鱼塘收线检测到断线/脱钩提示，不计入钓获条数"
+                                       : "鱼塘未识别到可信的渔获提示，按断线/脱钩处理不计数也不关闭弹窗");
+        } else {
+            detail::emit_warn(ctx, settled.confirmed_by_line_snap_ocr
+                                       ? "检测到断线/脱钩提示，不计入钓获条数"
+                                       : "收竿未检测到有效渔获提示，按断线/脱钩处理不计入钓获条数");
+        }
+        return CastReelOutcome::Escaped;
+    }
+
+    ++out.total_catches;
+    if (settled.is_new_catch) {
+        ++out.new_catches;
+    }
+    const std::optional<std::string> recorded_name = cfg.ocr_catch_name ? settled.fish_name : std::nullopt;
     if (recorded_name.has_value()) {
         out.harvest_counts[*recorded_name] += 1;
     }
-    if (caught_radiant) {
+    if (settled.is_radiant) {
         ++out.radiant_catches;
         if (cfg.radiant_screenshot.enabled) {
             const ImageView primary_shot =
-                (rr.outcome == ReelOutcome::NewCatch && !rr.dialogue_frame.empty())
+                (settled.is_new_catch && !rr.dialogue_frame.empty())
                     ? rr.dialogue_frame.view()
-                    : (!radiant_live_frame.empty()
-                           ? radiant_live_frame.view()
+                    : (!settled.radiant_live_frame.empty()
+                           ? settled.radiant_live_frame.view()
                            : (!rr.best_toast_full_frame.empty() ? rr.best_toast_full_frame.view()
                                                                 : rr.end_frame.view()));
             const ImageView fallback_shot =
@@ -1512,10 +1356,13 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 recorded_name.value_or(""), mode_tag);
         }
     }
-    const bool is_new_catch = (rr.outcome == ReelOutcome::NewCatch);
-    detail::emit_ok(ctx, "巡逻上鱼：" + recorded_name.value_or("未知渔获") +
-                             (caught_radiant ? "【焕彩】" : "") +
-                             (is_new_catch ? "（新图鉴！）" : "") +
+    const std::string display_name =
+        recorded_name.has_value()
+            ? *recorded_name
+            : std::string(cfg.ocr_catch_name ? "已上鱼（待图鉴识别）" : "已上鱼（未开启鱼名识别）");
+    detail::emit_ok(ctx, "巡逻上鱼：" + display_name +
+                             (settled.is_radiant ? "【焕彩】" : "") +
+                             (settled.is_new_catch ? "（新图鉴！）" : "") +
                              "｜累计上鱼 " + std::to_string(out.total_catches) +
                              " / 抛竿 " + std::to_string(out.casts_attempted) +
                              " / 鱼影 " + std::to_string(out.fish_sighted) +
@@ -1526,8 +1373,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         cm.mode = session_stats->mode;
         cm.session_id = session_stats->session_id;
         cm.fish_name = recorded_name.value_or("");
-        cm.is_radiant = caught_radiant;
-        cm.is_new = is_new_catch;
+        cm.is_radiant = settled.is_radiant;
+        cm.is_new = settled.is_new_catch;
         cm.is_gold_shadow = is_gold_shadow;
         cm.casts = out.casts_attempted;
         cm.catches = out.total_catches;
@@ -7391,7 +7238,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         const int d_esc = std::max(0, session_stats.escaped - escaped_before);
                         const int d_to = std::max(0, session_stats.timeouts - timeouts_before);
                         if (d_esc > 0) {
-                            for (int i = 0; i < d_esc; ++i) funnel.record_pre_bite_escape();
+                            for (int i = 0; i < d_esc; ++i) funnel.record_hooked_lost();
                         } else if (d_to > 0) {
                             for (int i = 0; i < d_to; ++i) funnel.record_empty_cast();
                         } else if (delta_casts > 0) {
@@ -10359,7 +10206,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                         const int d_esc = std::max(0, session_stats.escaped - r_esc_before);
                         const int d_to = std::max(0, session_stats.timeouts - r_to_before);
                         if (d_esc > 0) {
-                            for (int i = 0; i < d_esc; ++i) funnel.record_pre_bite_escape();
+                            for (int i = 0; i < d_esc; ++i) funnel.record_hooked_lost();
                         } else if (d_to > 0) {
                             for (int i = 0; i < d_to; ++i) funnel.record_empty_cast();
                         } else if (r_delta_casts > 0) {
@@ -10920,10 +10767,11 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                const std::string& session_id,
                                                double session_start_s,
                                                int& escaped,
-                                               int& timeouts) {
+                                               int& timeouts,
+                                               bool already_bitten) {
     PatrolSessionStats stats{"PetitInlandLakeFishing", "pond", session_id, session_start_s, escaped, timeouts};
     const auto outcome = run_one_bite_and_reel(ctx, cfg, illuminant, result, last_call_check_s,
-                                               nullptr, deadline, bobber, &stats, gold, true);
+                                               nullptr, deadline, bobber, &stats, gold, true, already_bitten);
     escaped = stats.escaped;
     timeouts = stats.timeouts;
     switch (outcome) {

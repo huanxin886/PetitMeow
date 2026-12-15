@@ -1880,8 +1880,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
     int radiant_catches = 0;
     int escaped_count = 0;
     int timeout_count = 0;
-    const Point cont_pt = ctx.mapper->point("dialogue_continue");
     constexpr int kSafetyRefineStride = 6;
+    CastButtonWatcher btn_watcher;
     detail::emit_info(ctx, "开始自动提竿收线监听（目标=" +
                                (cfg.max_catches > 0 ? (std::to_string(cfg.max_catches) + " 条") : std::string("持续")) +
                                "，请手动抛竿）");
@@ -1901,12 +1901,14 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         });
 
     while (!ctx.should_stop()) {
+        const double iter_start_s = ctx.clock->now_s();
+        const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
         if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
             res.reason = FishingStopReason::CompletedMaxCasts;
             res.message = "已达目标上鱼数";
             break;
         }
-        const double now_t = ctx.clock->now_s();
+        const double now_t = iter_start_s;
         if (cfg.max_idle_s > 0.0 && (now_t - last_activity) >= cfg.max_idle_s) {
             res.reason = FishingStopReason::Stopped;
             res.message = "长时间未检测到咬钩，空闲自动结束";
@@ -1924,127 +1926,77 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             break;
         }
         const ImageView fv = cap.value.view();
+        const double post_cap_t = ctx.clock->now_s();
         // 咬钩检测优先于补食，避免鱼已上钩时强行点食物槽既吞食又错过提竿；
-        // 与定点/巡海统一：主按钮外圈金环优先毫秒级短路 + HSV 门控精搜。
-        const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
-        const bool safety_refine = ((wait_frame_idx % kSafetyRefineStride) == 0);
-        ++wait_frame_idx;
-        const bool idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-        const bool bite_by_ring = gate.ring_confirmed && !idle_now;
-        const bool bite_by_icon =
-            !bite_by_ring && (gate.triggered || safety_refine) && ctx.bite->detect(fv, *ctx.mapper).has_value();
+        // 与定点/巡海统一：30Hz 按钮小 ROI 黄波极速直通 + 按需 is_idle_hud 校验 + HSV 门控精搜。
+        const int cur_frame_idx = wait_frame_idx++;
+        const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
+        const CastButtonWatchResult btn = btn_watcher.step(fv, *ctx.mapper, post_cap_t);
+        bool idle_checked = false;
+        bool idle_now = false;
+        auto check_idle_once = [&]() -> bool {
+            if (!idle_checked) {
+                idle_checked = true;
+                idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+            }
+            return idle_now;
+        };
+        const bool bite_by_ring = btn.triggered && !check_idle_once();
+        bool bite_by_icon = false;
+        if (!bite_by_ring && ctx.bite->ready()) {
+            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
+            if (gate.bobber_triggered || btn.candidate || safety_refine) {
+                bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+            }
+        }
         if (bite_by_ring || bite_by_icon) {
             ++res.casts_attempted;
             last_activity = ctx.clock->now_s();
             last_hb = last_activity;
-            detail::emit_info(ctx, bite_by_ring ? "主按钮外圈金环命中咬钩！开始自动收线控线……"
+            detail::emit_info(ctx, bite_by_ring ? "主按钮小 ROI 黄波命中咬钩！开始自动收线控线……"
                                                 : "检测到咬钩！开始自动收线控线……");
             FixedFishingConfig fcfg{};
             fcfg.reel_timeout_s = cfg.reel_timeout_s;
             fcfg.gentle_redline = cfg.gentle_redline;
             fcfg.ocr_catch_name = cfg.ocr_catch_name;
             ReelResult rr = run_reel_loop(ctx, fcfg, illum);
+            btn_watcher.reset();
             res.red_events += rr.red_events;
             res.pulse_taps += rr.pulse_taps;
             if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
-                std::optional<std::string> fish_name;
-                bool caught_radiant = false;
-                const bool is_new_catch = (rr.outcome == ReelOutcome::NewCatch);
-                if (is_new_catch) {
-                    ++res.total_catches;
-                    ++res.new_catches;
-                    if (cfg.ocr_catch_name && !rr.dialogue_frame.empty()) {
-                        std::vector<std::string> texts;
-                        for (const auto& h : detail::ocr_roi(ctx,
-                                                             rr.dialogue_frame.view(),
-                                                             ctx.mapper->bottom_anchored_roi("dialogue_text", 4))) {
-                            texts.push_back(h.text);
-                        }
-                        const auto info = extract_catch_info(texts, /*dialogue_only=*/true);
-                        fish_name = info.name;
-                        caught_radiant = caught_radiant || info.is_radiant;
-                    }
-                    for (int k = 0; k < 6 && !ctx.should_stop(); ++k) {
-                        (void)ctx.touch->click(cont_pt.x, cont_pt.y);
-                        ctx.clock->sleep_s(0.4);
-                        auto cc = ctx.frames->capture();
-                        if (cc.ok() && ctx.hud_probe && ctx.hud_probe->is_idle_hud(cc.value.view(), *ctx.mapper)) break;
-                    }
-                    if (cfg.ocr_catch_name && !fish_name.has_value()) {
-                        for (const auto& tf : rr.catch_toast_frames) {
-                            if (tf.empty()) continue;
-                            std::vector<std::string> texts;
-                            for (const auto& h : detail::ocr_roi(
-                                     ctx,
-                                     tf.img.view(),
-                                     roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin))) {
-                                texts.push_back(h.text);
-                            }
-                            const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                            caught_radiant = caught_radiant || info.is_radiant;
-                            if (info.name.has_value()) {
-                                fish_name = info.name;
-                                break;
-                            }
-                        }
-                        if (!fish_name.has_value()) {
-                            if (auto cc = ctx.frames->capture(); cc.ok()) {
-                                std::vector<std::string> texts;
-                                for (const auto& h : detail::ocr_roi(ctx, cc.value.view(), ctx.mapper->roi("catch_toast"))) {
-                                    texts.push_back(h.text);
-                                }
-                                const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                                fish_name = info.name;
-                                caught_radiant = caught_radiant || info.is_radiant;
-                            }
-                        }
-                    }
-                } else {
-                    if (cfg.ocr_catch_name) {
-                        for (const auto& tf : rr.catch_toast_frames) {
-                            if (tf.empty()) continue;
-                            std::vector<std::string> texts;
-                            for (const auto& h : detail::ocr_roi(
-                                     ctx,
-                                     tf.img.view(),
-                                     roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin))) {
-                                texts.push_back(h.text);
-                            }
-                            const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                            caught_radiant = caught_radiant || info.is_radiant;
-                            if (info.name.has_value()) {
-                                fish_name = info.name;
-                                break;
-                            }
-                        }
-                        if (!fish_name.has_value()) {
-                            ctx.clock->sleep_s(0.25);
-                            if (auto cc = ctx.frames->capture(); cc.ok()) {
-                                std::vector<std::string> texts;
-                                for (const auto& h : detail::ocr_roi(ctx, cc.value.view(), ctx.mapper->roi("catch_toast"))) {
-                                    texts.push_back(h.text);
-                                }
-                                const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                                fish_name = info.name;
-                                caught_radiant = caught_radiant || info.is_radiant;
-                            }
-                        }
-                    }
-                    // 断线/脱钩防误计：未见真实渔获名时核查中央断线提示。
-                    if (!fish_name.has_value() && detail::is_line_snap_after_reel(ctx)) {
-                        ++res.reel_timeouts;
-                        ++escaped_count;
-                        detail::emit_warn(ctx, "检测到断线/脱钩提示，不计入钓获条数");
-                        ctx.clock->sleep_s(0.35);
-                        continue;
-                    }
-                    ++res.total_catches;
+                detail::SettleReelOptions sopts{};
+                sopts.ocr_catch_name = cfg.ocr_catch_name;
+                sopts.radiant_screenshot = false;
+                sopts.strict_pond_result = false;
+                sopts.max_dialogue_dismiss_clicks = 6;
+                sopts.dialogue_dismiss_sleep_s = 0.40;
+                const detail::SettleReelResult settled = detail::settle_reel_outcome(ctx, rr, sopts);
+                if (settled.outcome == detail::SettledReelOutcome::Stopped) {
+                    res.reason = FishingStopReason::Stopped;
+                    res.message = "已手动停止";
+                    break;
                 }
+                if (settled.outcome != detail::SettledReelOutcome::Caught) {
+                    ++res.reel_timeouts;
+                    ++escaped_count;
+                    detail::emit_warn(ctx, settled.confirmed_by_line_snap_ocr
+                                               ? "检测到断线/脱钩提示，不计入钓获条数"
+                                               : "收竿未检测到有效渔获提示，按断线/脱钩处理不计入钓获条数");
+                    ctx.clock->sleep_s(0.35);
+                    continue;
+                }
+                ++res.total_catches;
+                if (settled.is_new_catch) ++res.new_catches;
+                const std::optional<std::string> fish_name = cfg.ocr_catch_name ? settled.fish_name : std::nullopt;
                 if (fish_name.has_value()) res.harvest_counts[*fish_name] += 1;
-                if (caught_radiant) ++radiant_catches;
-                detail::emit_ok(ctx, "上鱼：" + fish_name.value_or("未知渔获") +
-                                         (caught_radiant ? "【焕彩】" : "") +
-                                         (is_new_catch ? "（新图鉴！）" : "") +
+                if (settled.is_radiant) ++radiant_catches;
+                const std::string display_name =
+                    fish_name.has_value()
+                        ? *fish_name
+                        : std::string(cfg.ocr_catch_name ? "已上鱼（待图鉴识别）" : "已上鱼（未开启鱼名识别）");
+                detail::emit_ok(ctx, "上鱼：" + display_name +
+                                         (settled.is_radiant ? "【焕彩】" : "") +
+                                         (settled.is_new_catch ? "（新图鉴！）" : "") +
                                          "｜累计 " + std::to_string(res.total_catches) + " 条（红线 " +
                                          std::to_string(res.red_events) + "）");
                 detail::FishCatchMetric cm{};
@@ -2052,8 +2004,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 cm.mode = session_guard.mode();
                 cm.session_id = session_guard.session_id();
                 cm.fish_name = fish_name.value_or("");
-                cm.is_radiant = caught_radiant;
-                cm.is_new = is_new_catch;
+                cm.is_radiant = settled.is_radiant;
+                cm.is_new = settled.is_new_catch;
                 cm.is_gold_shadow = false;
                 cm.casts = res.casts_attempted;
                 cm.catches = res.total_catches;
@@ -2079,7 +2031,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             ctx.clock->sleep_s(0.35);
             continue;
         }
-        if (cfg.auto_eat && ctx.food && is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
+        if (cfg.auto_eat && ctx.food && (cur_frame_idx % kSafetyRefineStride) == 0 &&
+            is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {
                 bool pre_blocked = false;
@@ -2109,8 +2062,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 }
             }
         }
-        const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
-        ctx.clock->sleep_s(std::max(0.02, poll_s));
+        detail::sleep_until_deadline(ctx.clock, next_tick_s);
     }
     if (ctx.should_stop()) {
         res.reason = FishingStopReason::Stopped;

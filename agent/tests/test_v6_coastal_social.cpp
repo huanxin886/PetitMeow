@@ -1248,7 +1248,13 @@ PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
         V6SocialFrames frames([&](int idx) {
             if (idx == 0) return make_tagged_ring(false, false);
             if (idx == 1) return make_tagged_ring(false, true);
-            return make_tagged_ring(clk.now_s() >= 301.2, false);
+            auto img = make_tagged_ring(clk.now_s() >= 301.2, false);
+            if (clk.now_s() >= 300.8) {
+                const petit::Rect tr = mapper.roi("catch_toast");
+                img.fill_rect_bgr(tr, 28, 32, 38);
+                img.fill_rect_bgr({tr.x + 12, tr.y + tr.h / 3, tr.w / 2, tr.h / 4}, 242, 244, 248);
+            }
+            return img;
         });
         petit::TaskContext ctx{};
         ctx.frames = &frames;
@@ -1275,7 +1281,13 @@ PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
         petit::BiteDetector bite;
         V6SocialFrames frames([&](int idx) {
             if (idx == 0) return make_tagged_ring(false, true);
-            return make_tagged_ring(clk.now_s() >= 301.2, false);
+            auto img = make_tagged_ring(clk.now_s() >= 301.2, false);
+            if (clk.now_s() >= 300.8) {
+                const petit::Rect tr = mapper.roi("catch_toast");
+                img.fill_rect_bgr(tr, 28, 32, 38);
+                img.fill_rect_bgr({tr.x + 12, tr.y + tr.h / 3, tr.w / 2, tr.h / 4}, 242, 244, 248);
+            }
+            return img;
         });
         petit::TaskContext ctx{};
         ctx.frames = &frames;
@@ -1329,7 +1341,13 @@ PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
                 stage = 2;
                 return make_tagged_ring(false, true);
             }
-            return make_tagged_ring(clk.now_s() >= 302.0, false);
+            auto img = make_tagged_ring(clk.now_s() >= 302.0, false);
+            if (clk.now_s() >= 301.5) {
+                const petit::Rect tr = mapper.roi("catch_toast");
+                img.fill_rect_bgr(tr, 28, 32, 38);
+                img.fill_rect_bgr({tr.x + 12, tr.y + tr.h / 3, tr.w / 2, tr.h / 4}, 242, 244, 248);
+            }
+            return img;
         });
         petit::TaskContext ctx{};
         ctx.frames = &frames;
@@ -1765,7 +1783,13 @@ PETIT_TEST(V6FishingStatsStructuredMetricEvents) {
         V6SocialFrames frames([&](int idx) {
             if (idx == 0) return make_tagged_ring(false, false);
             if (idx == 1) return make_tagged_ring(false, true);
-            return make_tagged_ring(clk.now_s() >= 301.2, false);
+            auto img = make_tagged_ring(clk.now_s() >= 301.2, false);
+            if (clk.now_s() >= 300.8) {
+                const petit::Rect tr = mapper.roi("catch_toast");
+                img.fill_rect_bgr(tr, 28, 32, 38);
+                img.fill_rect_bgr({tr.x + 12, tr.y + tr.h / 3, tr.w / 2, tr.h / 4}, 242, 244, 248);
+            }
+            return img;
         });
         std::vector<std::string> logs;
         petit::TaskContext ctx{};
