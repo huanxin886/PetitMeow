@@ -247,31 +247,53 @@ class RunLogComposer(
 
             TASK_STARTING -> {
                 taskStartedAt = atMillis
-                val label = context.taskLabel(details)
-                Composed(
-                    RunLogKind.Info,
-                    uiTextOf(R.string.run_log_task_starting, label),
-                    task = RunLogTaskMark(RunLogTaskEdge.Start, label),
-                )
+                if (isImplicitWorldProbe(context, details)) {
+                    Composed(
+                        RunLogKind.Info,
+                        uiTextOf(R.string.run_log_world_probe_starting),
+                    )
+                } else {
+                    val label = context.taskLabel(details)
+                    Composed(
+                        RunLogKind.Info,
+                        uiTextOf(R.string.run_log_task_starting, label),
+                        task = RunLogTaskMark(RunLogTaskEdge.Start, label),
+                    )
+                }
             }
 
             TASK_SUCCEEDED -> {
-                val label = context.taskLabel(details)
-                Composed(
-                    RunLogKind.Success,
-                    withElapsed(uiTextOf(R.string.run_log_task_succeeded, label), atMillis),
-                    task = RunLogTaskMark(RunLogTaskEdge.Succeeded, label),
-                )
+                if (isImplicitWorldProbe(context, details)) {
+                    Composed(
+                        RunLogKind.Info,
+                        withElapsed(uiTextOf(R.string.run_log_world_probe_succeeded), atMillis),
+                    )
+                } else {
+                    val label = context.taskLabel(details)
+                    Composed(
+                        RunLogKind.Success,
+                        withElapsed(uiTextOf(R.string.run_log_task_succeeded, label), atMillis),
+                        task = RunLogTaskMark(RunLogTaskEdge.Succeeded, label),
+                    )
+                }
             }
 
             TASK_FAILED -> {
-                val label = context.taskLabel(details)
-                Composed(
-                    RunLogKind.Error,
-                    withElapsed(uiTextOf(R.string.run_log_task_failed, label), atMillis),
-                    event.details,
-                    RunLogTaskMark(RunLogTaskEdge.Failed, label),
-                )
+                if (isImplicitWorldProbe(context, details)) {
+                    Composed(
+                        RunLogKind.Error,
+                        withElapsed(uiTextOf(R.string.run_log_world_probe_failed), atMillis),
+                        event.details,
+                    )
+                } else {
+                    val label = context.taskLabel(details)
+                    Composed(
+                        RunLogKind.Error,
+                        withElapsed(uiTextOf(R.string.run_log_task_failed, label), atMillis),
+                        event.details,
+                        RunLogTaskMark(RunLogTaskEdge.Failed, label),
+                    )
+                }
             }
 
             else -> null
@@ -322,7 +344,12 @@ class RunLogComposer(
 
         /** MaaFramework `Tasker.cpp` 里 post_stop 的 kStopEntry */
         const val STOP_MARK_ENTRY = "MaaTaskerPostStop"
+        /** 队列无显式启动任务时自动投递的只读主世界探针入口 */
+        const val WORLD_PROBE_ENTRY = "PetitStartGame"
         val TASK_MESSAGES = setOf(TASK_STARTING, TASK_SUCCEEDED, TASK_FAILED)
+
+        fun isImplicitWorldProbe(context: RunLogContext, details: JsonObject?): Boolean =
+            context.currentTaskName.isNullOrBlank() && details.string("entry") == WORLD_PROBE_ENTRY
 
         const val AGENT_FLOOD_WINDOW_MS = 2_000L
         const val AGENT_FLOOD_THRESHOLD = 15

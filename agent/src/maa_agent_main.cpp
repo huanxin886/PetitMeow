@@ -746,6 +746,11 @@ MaaBool MAA_CALL act_start_game(MaaContext* context, MaaTaskId, const char*, con
                                      std::to_string(r.start_clicks) + " / 进入 " + std::to_string(r.enter_clicks) +
                                      " / 关弹窗 " + std::to_string(r.popups_dismissed) + "）：" + r.message;
             log_user(r.success ? "OK" : (session.task_ctx.should_stop() ? "WARN" : "ERR"), line);
+        } else if (!r.success && !session.task_ctx.should_stop()) {
+            const std::string line = "主世界就绪检查未通过（耗时 " +
+                                     std::to_string(static_cast<int>(r.elapsed_s)) + "s）：" + r.message +
+                                     "；请先切回游戏主世界，或在任务队列中勾选「启动游戏」";
+            log_user("WARN", line);
         }
         return r.success ? 1 : 0;
     } catch (const std::exception& e) {

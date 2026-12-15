@@ -423,6 +423,38 @@ class RunLogComposerTest {
         assertNull(second.detail)
     }
 
+    /** 队列无显式启动任务时的隐式主世界探针应展示明确操作指引，而非裸报内部入口名 */
+    @Test
+    fun `implicit world probe renders actionable text without faking a task card`() {
+        val composer = RunLogComposer()
+        val probeContext = RunLogContext(currentTaskName = null)
+        val probeDetails = """{"entry":"PetitStartGame"}"""
+
+        val start = composer.compose(RunnerEvent.Callback("Tasker.Task.Starting", probeDetails), 1, 1_000, probeContext)!!
+        assertEquals(UiText.Resource(R.string.run_log_world_probe_starting), start.text)
+        assertNull(start.task)
+
+        val failed = composer.compose(RunnerEvent.Callback("Tasker.Task.Failed", probeDetails), 2, 5_000, probeContext)!!
+        assertEquals(RunLogKind.Error, failed.kind)
+        assertNull(failed.task)
+        assertEquals(
+            UiText.Resource(
+                R.string.run_log_task_elapsed,
+                listOf(
+                    UiText.Resource(R.string.run_log_world_probe_failed),
+                    UiText.Resource(R.string.run_log_elapsed_s, listOf(4L)),
+                ),
+            ),
+            failed.text,
+        )
+
+        // 显式勾选启动游戏时 currentTaskName 非空，仍走正常任务卡片文案
+        val explicitContext = RunLogContext(currentTaskName = "启动游戏")
+        val explicitFailed = composer.compose(RunnerEvent.Callback("Tasker.Task.Failed", probeDetails), 3, 9_000, explicitContext)!!
+        assertEquals(UiText.Resource(R.string.run_log_task_failed, listOf("启动游戏")), explicitFailed.text)
+        assertEquals(RunLogTaskMark(RunLogTaskEdge.Failed, "启动游戏"), explicitFailed.task)
+    }
+
     private companion object {
         const val AGENT_EXIT_STDERR_LINES = 20
         const val AGENT_THRESHOLD = 15

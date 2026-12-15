@@ -515,7 +515,13 @@ class MaaFrameworkRunnerPort(
                 }
                 RunOutcome.AGENT_LAUNCH_FAILED -> ExecutionResult.Failed(agentLaunchFailure(reason?.toIntOrNull()), results)
                 RunOutcome.PREPARE_FAILED -> ExecutionResult.Failed(withDebugHint(prepareFailureText(reason)), results)
-                else -> ExecutionResult.Failed(if (reason.isNullOrBlank()) uiTextOf(R.string.msg_fail_default) else uiTextFromFramework(reason), results)
+                else -> ExecutionResult.Failed(
+                    reason = if (reason.isNullOrBlank()) uiTextOf(R.string.msg_fail_default) else uiTextFromFramework(reason),
+                    taskResults = results,
+                    errorCode = execution.primaryErrorCode,
+                    causeEventId = execution.primaryCauseEventId,
+                    stopOrigin = execution.stopOrigin.takeIf { it != StopOrigin.NONE } ?: StopOrigin.BUSINESS_FAILURE,
+                )
             }
             emit(RunnerEvent.ExecutionFinished(result))
             _state.update { current ->
