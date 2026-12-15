@@ -873,6 +873,258 @@ PETIT_TEST(PatrolFunnelAttributesEscapedToHookedLost) {
     EXPECT_EQ(funnel.pre_bite_escape(), 0);
 }
 
+// 6. 审计整改回归：正常上鱼零多余 center_toast 同步 OCR（含 ocr_catch_name=true 鱼名直通、ocr_catch_name=false 视觉直通与空帧单次扫）。
+PETIT_TEST(NormalCatchSkipsCenterToastOcrAndNoDuplicateScan) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Rect snap_roi = petit::detail::line_snap_roi(mapper);
+
+    // 6a. is_line_snap_in_frame 空全帧仅执行 1 次扩展 ROI OCR，绝不对 primary 二次重扫。
+    {
+        Issue16Clock clk;
+        int ocr_calls = 0;
+        Issue16Ocr empty_ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.clock = &clk;
+        ctx.ocr = &empty_ocr;
+        petit::Image blank = make_base_frame(1280, 720, true);
+        EXPECT_FALSE(petit::detail::is_line_snap_in_frame(ctx, blank.view()));
+        EXPECT_EQ(ocr_calls, 1);
+    }
+
+    // 6b. 正常上鱼（ocr_catch_name=true，catch_toast_frames 含真实鱼名）：零次调用 center_toast / snap_check_crops OCR。
+    {
+        Issue16Clock clk;
+        int snap_ocr_calls = 0;
+        int toast_ocr_calls = 0;
+        Issue16Ocr ocr([&](const petit::ImageView& view, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (view.width() == snap_roi.w && view.height() == snap_roi.h) {
+                ++snap_ocr_calls;
+                return {};
+            }
+            if (roi.w >= 600) {
+                ++snap_ocr_calls;
+                return {};
+            }
+            ++toast_ocr_calls;
+            return {{"获得 虹鳟鱼 x1", {20, 20, 120, 24}, 0.98}};
+        });
+        petit::TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.clock = &clk;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.end_frame = make_base_frame(1280, 720, true);
+        rr.snap_check_crops.push_back(rr.end_frame.crop(snap_roi));
+        rr.snap_check_crops.push_back(rr.end_frame.crop(snap_roi));
+        const petit::Rect tcrop = petit::catch_toast_capture_roi(mapper.roi("catch_toast"), 1280, 720);
+        rr.catch_toast_frames.push_back({rr.end_frame.crop(tcrop), tcrop});
+
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("虹鳟鱼"));
+        EXPECT_EQ(snap_ocr_calls, 0);
+        EXPECT_TRUE(toast_ocr_calls >= 1);
+    }
+
+    // 6c. 关闭鱼名识别（ocr_catch_name=false, radiant=false, ctx.ocr!=nullptr）+ 已实证视觉弹出且无红线爆张力 -> 全程 0 次 OCR。
+    {
+        Issue16Clock clk;
+        int total_ocr_calls = 0;
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            ++total_ocr_calls;
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.clock = &clk;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.saw_toast_visual_pop_in = true;
+        rr.ended_near_red_tension = false;
+        rr.end_frame = make_base_frame(1280, 720, true);
+        rr.snap_check_crops.push_back(rr.end_frame.crop(snap_roi));
+
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = false;
+        sopts.radiant_screenshot = false;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.confirmed_by_visual_toast);
+        EXPECT_EQ(total_ocr_calls, 0);
+    }
+}
+
+// 7. 审计整改回归：定点钓鱼 auto_aim=true 释竿后遇背包已满仍停留在空闲 HUD -> 0ms 首帧确认窗精准返回 BagFullOrToolBroken。
+PETIT_TEST(FixedFishingAutoAimBagFullStillStopsCleanly) {
+    petit::CoordMapper mapper(1280, 720);
+    Issue16Clock clk;
+    Issue16Touch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::BiteDetector bite;
+    Issue16Hud hud;
+
+    Issue16Frames frames([&](int) {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(195, 125, 18); // 深蓝海水
+        img.fill_rect_bgr({580, 300, 44, 24}, 130, 50, 10); // 暗鱼影触发 auto_aim 瞄准释竿
+        img.set_bgr(0, 0, 0, 0, 1); // 满包导致抛竿未生效，始终保持空闲 HUD
+        return img;
+    });
+    Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        const petit::Rect ct = mapper.roi("center_toast");
+        const bool overlap = std::max(roi.x, ct.x) < std::min(roi.right(), ct.right()) &&
+                             std::max(roi.y, ct.y) < std::min(roi.bottom(), ct.bottom());
+        if (overlap) {
+            return {{"背包已满，无法钓鱼", {480, 210, 260, 34}, 0.98}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.bite = &bite;
+    ctx.hud_probe = &hud;
+    ctx.ocr = &ocr;
+
+    petit::FixedFishingConfig cfg{};
+    cfg.max_casts = 3;
+    cfg.auto_aim = true;
+    cfg.use_onnx = false;
+    cfg.auto_eat = false;
+    cfg.auto_claim_footprints = false;
+    const auto res = petit::run_fixed_fishing(ctx, cfg);
+
+    EXPECT_EQ(res.reason, petit::FishingStopReason::BagFullOrToolBroken);
+    EXPECT_EQ(res.casts_attempted, 0);
+}
+
+// 8. 审计整改回归：高基线备忘录触顶 white_px>=240 钳位时，新弹出鱼获条凭借白字空间分布重构仍准确放行，且静态不变备忘录仍拒判。
+PETIT_TEST(SaturatedBaselineMemoDoesNotBlockRealToastPopIn) {
+    petit::CoordMapper mapper(1280, 720);
+    Issue16Hud hud;
+    const petit::Rect tr = mapper.roi("catch_toast").clamped(1280, 720);
+
+    auto draw_saturated_memo = [&](petit::Image& img) {
+        // 暗底 + 上半区大量白字（步长 2 采样 white_px > 350，触发 score_catch_toast_frame 240 钳位）
+        img.fill_rect_bgr(tr, 24, 28, 34);
+        img.fill_rect_bgr({tr.x + 8, tr.y + 4, tr.w - 20, tr.h / 2 - 4}, 245, 246, 248);
+    };
+    auto draw_new_fish_pill = [&](petit::Image& img) {
+        // 新鱼获条覆盖同一区域，但白字移至下半区且面积略小（cur_score <= base_score，纯靠分值增量会误拒）
+        img.fill_rect_bgr(tr, 32, 36, 44);
+        img.fill_rect_bgr({tr.x + 14, tr.y + tr.h / 2 + 4, tr.w / 2, tr.h / 2 - 8}, 244, 246, 250);
+    };
+
+    auto run_case = [&](bool pop_real_toast) -> int {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite;
+        int stage = 0;
+        double reel_t0 = -1.0;
+
+        Issue16Frames frames([&](int) {
+            if (stage == 0) {
+                if (tb.downs > 0) {
+                    stage = 1;
+                    auto f = make_base_frame(1280, 720, false);
+                    draw_saturated_memo(f);
+                    return f;
+                }
+                auto f = make_base_frame(1280, 720, true);
+                draw_saturated_memo(f);
+                return f;
+            }
+            if (stage == 1) {
+                stage = 2;
+                reel_t0 = clk.now_s();
+                auto f = make_base_frame(1280, 720, false);
+                draw_saturated_memo(f);
+                draw_bite_ring(f, mapper);
+                return f;
+            }
+            const double dt = clk.now_s() - reel_t0;
+            auto f = make_base_frame(1280, 720, dt >= 1.10);
+            if (pop_real_toast && dt >= 0.70) {
+                draw_new_fish_pill(f);
+            } else {
+                draw_saturated_memo(f);
+            }
+            return f;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+
+        petit::FixedFishingConfig cfg{};
+        cfg.max_casts = 1;
+        cfg.auto_aim = false;
+        cfg.auto_eat = false;
+        cfg.ocr_catch_name = false;
+        const auto res = petit::run_fixed_fishing(ctx, cfg);
+        return res.total_catches;
+    };
+
+    EXPECT_EQ(run_case(/*pop_real_toast=*/true), 1);
+    EXPECT_EQ(run_case(/*pop_real_toast=*/false), 0);
+}
+
+// 9. 审计整改回归：ocr_catch_name=false 且 radiant_screenshot=true 且 ctx.ocr!=nullptr 时，
+//    延迟弹出的暗底白字战利品条即使 OCR 未译出鱼名，仍通过独立视觉弹出检查判 Caught（不误杀为 Escaped）。
+PETIT_TEST(DisabledCatchOcrWithRadiantScreenshotStillDetectsDelayedVisualPopIn) {
+    petit::CoordMapper mapper(1280, 720);
+    Issue16Clock clk;
+    Issue16Ocr empty_ocr(nullptr);
+
+    const double t0 = clk.now_s();
+    Issue16Frames frames([&](int) {
+        auto f = make_base_frame(1280, 720, true);
+        if (clk.now_s() - t0 >= 0.30) {
+            draw_catch_toast_visual(f, mapper);
+        }
+        return f;
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.ocr = &empty_ocr;
+
+    petit::ReelResult rr{};
+    rr.outcome = petit::ReelOutcome::Caught;
+    rr.saw_toast_visual_pop_in = false;
+    rr.ended_near_red_tension = false;
+    rr.end_frame = make_base_frame(1280, 720, true);
+
+    petit::detail::SettleReelOptions sopts{};
+    sopts.ocr_catch_name = false;
+    sopts.radiant_screenshot = true;
+    sopts.strict_pond_result = false;
+    const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+
+    EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+    EXPECT_TRUE(settled.confirmed_by_visual_toast);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

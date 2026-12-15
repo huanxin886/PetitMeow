@@ -376,7 +376,8 @@ PETIT_TEST(GuideModalAutoDismissAndEarlyLineSnapGuard) {
             return {{"什么是紧绷红线", {510, 210, 260, 34}, 0.98},
                     {"学会了", {580, 460, 120, 40}, 0.99}};
         }
-        if (roi == mapper.roi("center_toast")) {
+        const petit::Rect ct = mapper.roi("center_toast");
+        if (roi.x <= ct.x && roi.y <= ct.y && roi.right() >= ct.right() && roi.bottom() >= ct.bottom()) {
             return {{"鱼线断了，鱼儿溜走了", {480, 210, 320, 36}, 0.97}};
         }
         return {};

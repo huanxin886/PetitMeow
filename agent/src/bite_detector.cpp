@@ -1070,7 +1070,8 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
                     (ev.inner_gold_ratio <= cfg_.tier1_max_inner_ratio) &&
                     (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio);
         }
-        if (env_jump && ev.ring_quads < 4) {
+        // 镜头/场景剧烈平移且缺乏相对基线正暖跃迁时，强降为 Tier 2 双帧确认，避免奔跑转镜单帧误提。
+        if (env_jump && !ring_delta_ok) {
             is_t1 = false;
         }
 

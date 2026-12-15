@@ -593,27 +593,59 @@ double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper) {
     return static_cast<double>(std::min(white_px, 240)) * (1.0 + dark_ratio);
 }
 
-// 计算两张同尺寸 catch_toast 裁剪图的通道均值 L1 差异，区分静态常驻备忘录与新弹出战利品横幅。
-double catch_toast_crop_mean_l1(const ImageView& a, const ImageView& b) {
-    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
-        a.channels() < 3 || b.channels() < 3) {
-        return 0.0;
+inline bool is_toast_white_bgr(const std::uint8_t* p) noexcept {
+    const int b = p[0], g = p[1], r = p[2];
+    const int mx = std::max({b, g, r});
+    if (mx < 200) return false;
+    const int mn = std::min({b, g, r});
+    return (mx - mn) * 255 <= 65 * mx;
+}
+
+struct CatchToastDiffStats {
+    double mean_l1 = 0.0;
+    int white_xor_px = 0;
+    double white_xor_ratio = 0.0;
+};
+
+// 计算两张同尺寸 catch_toast 裁剪图的通道均值 L1 差异与白字掩膜空间异或比例，
+// 既能排除静态常驻备忘录（白字坐标重合 XOR≈0），也能避免备忘录 white_px 触顶 240 钳位时屏蔽新弹出鱼获条。
+CatchToastDiffStats compare_catch_toast_crops(const ImageView& cur, const ImageView& base) {
+    CatchToastDiffStats out{};
+    if (cur.empty() || base.empty() || cur.width() != base.width() || cur.height() != base.height() ||
+        cur.channels() < 3 || base.channels() < 3) {
+        return out;
     }
-    std::int64_t sum = 0;
-    std::int64_t cnt = 0;
-    for (int y = 0; y < a.height(); y += 2) {
-        const std::uint8_t* ra = a.row(y);
-        const std::uint8_t* rb = b.row(y);
-        for (int x = 0; x < a.width(); x += 2) {
-            const int oa = x * a.channels();
-            const int ob = x * b.channels();
-            sum += std::abs(static_cast<int>(ra[oa + 0]) - static_cast<int>(rb[ob + 0])) +
-                   std::abs(static_cast<int>(ra[oa + 1]) - static_cast<int>(rb[ob + 1])) +
-                   std::abs(static_cast<int>(ra[oa + 2]) - static_cast<int>(rb[ob + 2]));
-            cnt += 3;
+    std::int64_t l1_sum = 0;
+    std::int64_t l1_cnt = 0;
+    int cur_white = 0;
+    int base_white = 0;
+    int xor_white = 0;
+    for (int y = 0; y < cur.height(); y += 2) {
+        const std::uint8_t* ra = cur.row(y);
+        const std::uint8_t* rb = base.row(y);
+        for (int x = 0; x < cur.width(); x += 2) {
+            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * static_cast<std::size_t>(cur.channels());
+            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * static_cast<std::size_t>(base.channels());
+            l1_sum += std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0])) +
+                      std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1])) +
+                      std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]));
+            l1_cnt += 3;
+            const bool wa = is_toast_white_bgr(pa);
+            const bool wb = is_toast_white_bgr(pb);
+            if (wa) ++cur_white;
+            if (wb) ++base_white;
+            if (wa != wb) ++xor_white;
         }
     }
-    return (cnt > 0) ? (static_cast<double>(sum) / static_cast<double>(cnt)) : 0.0;
+    if (l1_cnt > 0) {
+        out.mean_l1 = static_cast<double>(l1_sum) / static_cast<double>(l1_cnt);
+    }
+    out.white_xor_px = xor_white;
+    const int white_denom = cur_white + base_white;
+    if (white_denom > 0) {
+        out.white_xor_ratio = static_cast<double>(xor_white) / static_cast<double>(white_denom);
+    }
+    return out;
 }
 
 bool is_new_catch_toast_pop_in(double cur_score,
@@ -626,10 +658,19 @@ bool is_new_catch_toast_pop_in(double cur_score,
     if (base_score <= 0.0) {
         return true;
     }
-    if (cur_score < base_score + 15.0) {
+    if (base_crop.empty()) {
+        return cur_score >= base_score + 15.0;
+    }
+    const CatchToastDiffStats diff = compare_catch_toast_crops(cur_crop, base_crop);
+    if (diff.mean_l1 < 12.0) {
         return false;
     }
-    return base_crop.empty() || catch_toast_crop_mean_l1(cur_crop, base_crop) >= 12.0;
+    if (cur_score >= base_score + 15.0) {
+        return true;
+    }
+    // 兼容左栏常驻备忘录已触发 white_px >= 240 钳位导致分值增量被压扁的场景：
+    // 若白字像素空间分布显著重构（XOR>=12 且占比>=0.22），仍判定为新弹出鱼获条。
+    return diff.white_xor_px >= 12 && diff.white_xor_ratio >= 0.22;
 }
 
 bool has_explicit_catch_verb_texts(const std::vector<std::string>& texts) {
@@ -1424,17 +1465,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
     }
 
     // ---- ReelOutcome::Caught（收线回空闲 HUD）：正向获鱼证据 + 断线硬否决，彻底废除空证默认上鱼 ----
-    // 1. 优先零延时核查过渡裁剪帧（idle_streak==1 / end_frame / pre_idle）与 end_frame 的扩展断线词。
-    if (ctx.ocr != nullptr) {
-        if (is_line_snap_in_frames(ctx, rr.snap_check_crops) ||
-            (!rr.end_frame.empty() && is_line_snap_in_frame(ctx, rr.end_frame.view()))) {
-            out.outcome = SettledReelOutcome::Escaped;
-            out.confirmed_by_line_snap_ocr = true;
-            return out;
-        }
-    }
-
-    // 2. 扫描收线末段缓存的 catch_toast_frames 与 end_frame。
+    // 1. 先检查快速上鱼证据（已屏蔽左栏备忘录与断线词），避免每条正常鱼串行跑多帧全宽 center_toast 同步 OCR。
     bool saw_explicit_verb = false;
     bool saw_line_snap = false;
     if (need_ocr) {
@@ -1473,12 +1504,24 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         }
     }
 
-    // 3. 关闭鱼名识别或无 OCR 时，若收线期相对基线已实证弹出左栏暗底白字且非红线爆张力退出，零延时放行真鱼获。
+    // 2. 关闭鱼名识别且未开焕彩截图（或无 OCR）时，若收线期已相对基线新弹出左栏暗底白字且非红线爆张力退出，零 OCR 零延时放行真鱼获。
     bool visual_pop_in = rr.saw_toast_visual_pop_in;
     if (!need_ocr && !opts.strict_pond_result && visual_pop_in && !rr.ended_near_red_tension) {
         out.outcome = SettledReelOutcome::Caught;
         out.confirmed_by_visual_toast = true;
         return out;
+    }
+
+    // 3. 未在快速路径确认鱼获：零延时核查过渡裁剪帧（snap_check_crops 已含 end_frame 扩展裁剪，避免重复扫 end_frame）。
+    if (ctx.ocr != nullptr) {
+        const bool snap_hit = !rr.snap_check_crops.empty()
+                                  ? is_line_snap_in_frames(ctx, rr.snap_check_crops)
+                                  : (!rr.end_frame.empty() && is_line_snap_in_frame(ctx, rr.end_frame.view()));
+        if (snap_hit) {
+            out.outcome = SettledReelOutcome::Escaped;
+            out.confirmed_by_line_snap_ocr = true;
+            return out;
+        }
     }
 
     // 4. 尚未见鱼名也未见断线词：进入有界补等窗口（最多 1.2s，每 150ms 轮询一次），
@@ -1511,7 +1554,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
             return settle_as_new_catch_dialogue(lv);
         }
 
-        // 4b. 延迟浮现的中央断线横幅（硬否决）。
+        // 4b. 延迟浮现的中央断线横幅（硬否决，扩展 ROI 单次 OCR）。
         if (ctx.ocr != nullptr && is_line_snap_in_frame(ctx, lv)) {
             out.outcome = SettledReelOutcome::Escaped;
             out.confirmed_by_line_snap_ocr = true;
@@ -1530,23 +1573,29 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
                 return out;
             }
             if (out.is_radiant && !prev_rad) {
-                out.radiant_live_frame = std::move(cap.value);
+                out.radiant_live_frame = cap.value.clone();
             }
-            if (out.fish_name.has_value() || saw_explicit_verb) {
+            if ((out.fish_name.has_value() || saw_explicit_verb) &&
+                (!opts.radiant_screenshot || out.is_radiant)) {
                 out.outcome = SettledReelOutcome::Caught;
                 return out;
             }
-        } else if (!opts.strict_pond_result && !visual_pop_in && !rr.ended_near_red_tension) {
-            // 4d. 关闭鱼名识别/无 OCR 时的延迟暗底白字弹出检测。
+        }
+
+        // 4d. 独立视觉弹出检查：兼容「ocr_catch_name==false 且 radiant_screenshot==true 且 OCR 未译出鱼名」的组合边界。
+        if ((!opts.ocr_catch_name || ctx.ocr == nullptr) && !opts.strict_pond_result &&
+            !visual_pop_in && !rr.ended_near_red_tension) {
             const double live_ts = score_catch_toast_frame(lv, *ctx.mapper);
-            const Rect cr = primary_roi.clamped(cap.value.width(), cap.value.height());
+            const Rect cr = primary_roi.clamped(lv.width(), lv.height());
             if (live_ts > 0.0 && !cr.empty()) {
                 const Image live_crop = cap.value.crop(cr);
                 if (is_new_catch_toast_pop_in(live_ts, live_crop.view(), end_toast_score, end_toast_crop.view())) {
                     visual_pop_in = true;
-                    out.outcome = SettledReelOutcome::Caught;
-                    out.confirmed_by_visual_toast = true;
-                    return out;
+                    if (!need_ocr) {
+                        out.outcome = SettledReelOutcome::Caught;
+                        out.confirmed_by_visual_toast = true;
+                        return out;
+                    }
                 }
             }
         }
@@ -2149,10 +2198,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 (void)ctx.touch->up(0);
             }
 
-            if (aimed_released) {
-                // auto_aim 已确认抛竿松手，直接携带动态基线进入 Stage 2 极速等咬，消除 120ms 前置盲等。
-                cast_confirmed = true;
-            } else {
+            // auto_aim 释竿与直抛统一进入 0ms 首帧先查 !is_idle_hud 的极速确认窗：
+            // 正常离手首帧零盲等、零 OCR 直接进入等咬；若遇满包/断竿/缺体仍停留在空闲态，则精准停机或补食。
+            {
                 const double confirm_start = ctx.clock->now_s();
                 const double confirm_deadline = confirm_start + cfg.cast_confirm_timeout_s;
                 bool need_retry_loop = false;

@@ -667,34 +667,18 @@ inline Rect line_snap_roi(const CoordMapper& mapper) {
 }
 
 // 直接在给定帧或扩展 center_toast 裁剪区核查中央「鱼线断了/鱼跑了/挣脱」提示，避免 sleep 期间提示淡出漏检（Issue #3 / #16）。
+// 扩展 ROI 为原 center_toast 的严格超集，单帧仅执行 1 次 OCR，严禁空结果二次重扫。
 inline bool is_line_snap_in_frame(TaskContext& ctx, const ImageView& fv) {
     if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
     const Rect expanded = line_snap_roi(*ctx.mapper);
     const bool is_cropped = (fv.width() < ctx.mapper->frame_width() || fv.height() < ctx.mapper->frame_height());
-    if (is_cropped) {
-        std::vector<std::string> texts;
-        for (const auto& h : ocr_roi(ctx, fv, Rect{0, 0, fv.width(), fv.height()})) {
-            if (!h.text.empty()) texts.push_back(h.text);
-        }
-        return is_line_snap_texts(texts);
-    }
-    const Rect exp_clamped = expanded.clamped(fv.width(), fv.height());
+    const Rect scan_roi = is_cropped ? Rect{0, 0, fv.width(), fv.height()}
+                                     : expanded.clamped(fv.width(), fv.height());
     std::vector<std::string> texts;
-    for (const auto& h : ocr_roi(ctx, fv, exp_clamped)) {
+    for (const auto& h : ocr_roi(ctx, fv, scan_roi)) {
         if (!h.text.empty()) texts.push_back(h.text);
     }
-    if (is_line_snap_texts(texts)) {
-        return true;
-    }
-    // 兼容仅对原始 center_toast 精确 ROI 响应的离线桩件或覆盖配置。
-    const Rect primary = ctx.mapper->roi("center_toast").clamped(fv.width(), fv.height());
-    if (texts.empty() && !(primary == exp_clamped)) {
-        for (const auto& h : ocr_roi(ctx, fv, primary)) {
-            if (!h.text.empty()) texts.push_back(h.text);
-        }
-        return is_line_snap_texts(texts);
-    }
-    return false;
+    return is_line_snap_texts(texts);
 }
 
 // 批量扫描收竿过渡裁剪帧（pre_idle / idle_streak==1 / end_frame），任一帧命中扩展断线词即返回 true。
