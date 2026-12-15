@@ -1978,9 +1978,24 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
         const fs::path dst = dest_full / input_rels[i];
         const auto sz = fs::file_size(src, ec);
         if (ec) {
-            if (fs::is_regular_file(dst, ec) && previous.find(input_rels[i]) != previous.end()) {
-                current[input_rels[i]] = previous[input_rels[i]];
-                continue;
+            const bool same_source =
+                previous_source.empty() || previous_source == latest.source_root.generic_string();
+            const auto pit = previous.find(input_rels[i]);
+            std::error_code dst_ec;
+            if (same_source && pit != previous.end() && fs::is_regular_file(dst, dst_ec) && !dst_ec) {
+                std::uint64_t dst_sz = 0;
+                auto dst_dig = compute_file_fnv1a64_hex(dst, &dst_sz);
+                const bool size_ok = (pit->second.size > 0 && dst_sz == pit->second.size);
+                const bool digest_ok =
+                    pit->second.fnv1a64.empty() || (dst_dig.ok() && pit->second.fnv1a64 == dst_dig.value);
+                if (dst_dig.ok() && size_ok && digest_ok) {
+                    ManifestEntry reused = pit->second;
+                    if (reused.fnv1a64.empty()) {
+                        reused.fnv1a64 = std::move(dst_dig.value);
+                    }
+                    current[input_rels[i]] = std::move(reused);
+                    continue;
+                }
             }
             StagedSyncFile sf{};
             sf.dst = dst;

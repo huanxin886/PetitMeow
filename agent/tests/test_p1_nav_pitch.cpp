@@ -380,6 +380,102 @@ PETIT_TEST(Nav04AtomicGenerationCommitVerifyAndBackwardCompat) {
     EXPECT_TRUE(repaired_bytes.ok());
     EXPECT_EQ(std::string(repaired_bytes.value.begin(), repaired_bytes.value.end()),
               std::string("NVDB_PAYLOAD_A"));
+
+    // 6. NavSession::poll_overrides 热重载必须先校 generation.json 并同步重读 elevation.bin：
+    //    既不丢失高程与陡崖禁行，也能拦住损坏/半写磁盘重载。
+    {
+        TempDir ov_tmp("nav_poll_overrides_elev");
+        const std::string ov_id = "island_poll_elev";
+        const fs::path ov_dir = ov_tmp.path / "cache" / "islands" / ov_id;
+        fs::create_directories(ov_dir);
+
+        nav::IslandMeta ometa{};
+        ometa.island_id = ov_id;
+        ometa.display_name = "elev_override_test";
+        ometa.tile_size_px = 32.0;
+        ometa.grid_w = 9;
+        ometa.grid_h = 7;
+        ometa.pano_w = 288;
+        ometa.pano_h = 224;
+        ometa.rebuild_tier = "B";
+        ometa.terrain_only = true;
+
+        nav::GridData ogd{};
+        ogd.width = 9;
+        ogd.height = 7;
+        ogd.tile_size_px = 32.0;
+        ogd.cells.assign(63, static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        ogd.elevation.assign(63, 0u);
+        // x=4 整列筑成高程 2 的陡崖墙（|dz|=2 禁行），仅 (4, 1) 留平路缺口（高程 0）。
+        for (int y = 0; y < 7; ++y) {
+            if (y != 1) ogd.set_elevation(4, y, 2u);
+        }
+
+        auto og_bin = nav::encode_grid_bin(ogd, true);
+        auto oe_bin = nav::encode_grid_elevation_bin(ogd);
+        EXPECT_TRUE(og_bin.ok() && oe_bin.ok());
+        std::vector<nav::StagedIslandFile> ogen = {
+            {"pano_meta.json", to_vec(nav::encode_island_meta_json(ometa)), true},
+            {"grid.bin", og_bin.value, true},
+            {"elevation.bin", oe_bin.value, true},
+        };
+        EXPECT_TRUE(nav::commit_island_generation(ov_dir, ov_id, "B", true, ogen).ok());
+
+        nav::NavSessionOptions ov_opt{};
+        ov_opt.pi_root = ov_tmp.path.string();
+        ov_opt.island_id = ov_id;
+        ov_opt.allow_initial_map_open = false;
+
+        nav::NavSession sess_ov;
+        EXPECT_TRUE(sess_ov.try_attach(ctx, "woodcutting", ov_opt));
+        EXPECT_TRUE(sess_ov.grid().has_elevation());
+        EXPECT_EQ(static_cast<int>(sess_ov.grid().elevation_at(4, 3)), 2);
+
+        auto route_avoids_cliff = [](const nav::WeightedTraversableGrid& g) {
+            const auto res = nav::plan_path_astar(g, {1, 3}, {7, 3}, /*allow_diagonal=*/false);
+            if (!res.found) return false;
+            bool passed_gap = false;
+            for (const auto& t : res.waypoints) {
+                if (t.gx == 4 && t.gy != 1) return false; // 绝不能穿越 |dz|=2 陡崖
+                if (t.gx == 4 && t.gy == 1) passed_gap = true;
+            }
+            return passed_gap;
+        };
+        EXPECT_TRUE(route_avoids_cliff(sess_ov.grid()));
+
+        // 触发第一次 user_overrides.json 热重载（revision=1）
+        nav::UserMapOverrides ov{};
+        ov.island_id = ov_id;
+        ov.revision = 1;
+        ov.cell_overrides.push_back(nav::CellOverride{1, 6, "blocked"});
+        EXPECT_TRUE(nav::save_user_overrides(ov_dir / "user_overrides.json", ov).ok());
+        EXPECT_TRUE(sess_ov.poll_overrides());
+        EXPECT_EQ(sess_ov.grid().cell_kind(1, 6), nav::GridCellKind::Blocked);
+        EXPECT_TRUE(sess_ov.grid().has_elevation());
+        EXPECT_EQ(static_cast<int>(sess_ov.grid().elevation_at(4, 3)), 2);
+        EXPECT_TRUE(route_avoids_cliff(sess_ov.grid()));
+
+        // 篡改磁盘 elevation.bin（破坏 generation.json 摘要）并触发第二次热重载（revision=2）：
+        // verify_island_generation 必须拦截损坏重载，保留原完好 base_grid_ 高程并继续生效新覆写！
+        nav::GridData flat_gd = ogd;
+        flat_gd.elevation.assign(63, 0u);
+        auto flat_eb = nav::encode_grid_elevation_bin(flat_gd);
+        EXPECT_TRUE(flat_eb.ok());
+        {
+            std::ofstream ofs(ov_dir / "elevation.bin", std::ios::binary | std::ios::trunc);
+            ofs.write(reinterpret_cast<const char*>(flat_eb.value.data()),
+                      static_cast<std::streamsize>(flat_eb.value.size()));
+        }
+        EXPECT_FALSE(nav::verify_island_generation(ov_dir).ok());
+        ov.revision = 2;
+        ov.cell_overrides.push_back(nav::CellOverride{2, 6, "blocked"});
+        EXPECT_TRUE(nav::save_user_overrides(ov_dir / "user_overrides.json", ov).ok());
+        EXPECT_TRUE(sess_ov.poll_overrides());
+        EXPECT_EQ(sess_ov.grid().cell_kind(2, 6), nav::GridCellKind::Blocked);
+        EXPECT_TRUE(sess_ov.grid().has_elevation());
+        EXPECT_EQ(static_cast<int>(sess_ov.grid().elevation_at(4, 3)), 2);
+        EXPECT_TRUE(route_avoids_cliff(sess_ov.grid()));
+    }
 }
 
 PETIT_TEST(Nav08RevokesEmptyPanoAndSameSizeZeroShiftShortcuts) {
@@ -1039,6 +1135,14 @@ PETIT_TEST(Nav14OfflineBOnlyMapUpdateProtectsVisualIslands) {
     auto vmeta_after = nav::load_island_meta(visual_dir / "pano_meta.json");
     EXPECT_TRUE(vmeta_after.ok());
     EXPECT_FALSE(vmeta_after.value.terrain_only);
+
+    // 5. 未指定 island_id 且回退派生目录恰好含视觉产物时，落盘前终态护栏同样必须硬拒绝！
+    ucfg.island_id.clear();
+    write_bytes(b_island_dir / "pano_rect.png", {0x89, 0x50, 0x4E, 0x47});
+    EXPECT_FALSE(petit::run_island_map_update(ctx, ucfg));
+    EXPECT_EQ(tb.ops, 0);
+    EXPECT_EQ(frames.calls, 0);
+    EXPECT_TRUE(fs::is_regular_file(b_island_dir / "pano_rect.png"));
 }
 
 PETIT_TEST(Nav15DeadlinePropagationZoomCheckAndWideFovFirstOrder) {

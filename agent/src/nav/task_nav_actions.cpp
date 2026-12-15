@@ -1227,6 +1227,19 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
 
 } // namespace nav
 
+namespace {
+
+// 判定岛屿目录是否已存在任意视觉建图产物（用于纯 B 档保护，防止覆盖 A / A+B 视觉岛缓存）。
+bool has_visual_artifacts(const std::filesystem::path& dir) {
+    std::error_code ec;
+    for (const char* name : {"pano_rect.png", "objects.json", "center_thumb.png"}) {
+        if (std::filesystem::exists(dir / name, ec) || ec) return true;
+    }
+    return false;
+}
+
+} // namespace
+
 bool run_island_map_init(TaskContext& ctx) {
     return run_island_map_init(ctx, nav::IslandMapInitConfig{});
 }
@@ -1267,6 +1280,11 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         auto dir_res = island_dir_path(pi_root, island_id);
         if (!dir_res.ok()) {
             petit::detail::emit_err(ctx, dir_res.error);
+            return false;
+        }
+        if (has_visual_artifacts(dir_res.value)) {
+            petit::detail::emit_err(
+                ctx, "纯 B 建图终态保护拒绝覆盖已有视觉岛屿目录（含 pano_rect/objects），请改用 A+B 或 A 档");
             return false;
         }
         auto saved = bpp::save_terrain_only_island(
@@ -1677,14 +1695,6 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
         std::filesystem::path island_dir;
         std::string display_name = "island";
 
-        auto has_visual_artifacts = [](const std::filesystem::path& dir) -> bool {
-            std::error_code ec;
-            for (const char* name : {"pano_rect.png", "objects.json", "center_thumb.png"}) {
-                if (std::filesystem::exists(dir / name, ec) || ec) return true;
-            }
-            return false;
-        };
-
         if (!cfg.island_id.empty()) {
             auto dir_res = island_dir_path(pi_root, cfg.island_id);
             if (!dir_res.ok()) {
@@ -1754,6 +1764,12 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
             }
         }
 
+        // 终态护栏（NAV-03）：无论命中既有目录还是回退派生目录，落盘前均禁止覆盖含视觉产物的岛屿目录。
+        if (has_visual_artifacts(island_dir)) {
+            petit::detail::emit_err(
+                ctx, "纯 B 增量更新终态保护拒绝覆盖已有视觉岛屿目录（含 pano_rect/objects），请改用 A+B 或 A 档");
+            return false;
+        }
         auto saved = bpp::save_terrain_only_island(
             island_dir, bpp_probe.fusion, island_id, display_name, synth_hash, "map_update:terrain_source=b_only");
         if (!saved.ok()) {

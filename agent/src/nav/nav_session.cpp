@@ -389,8 +389,17 @@ double NavSession::effective_deg_per_camera_px(int frame_height) const noexcept 
 
 bool NavSession::poll_overrides() {
     if (!active_ || !poll_overrides_if_updated(island_dir_, override_rev_, overrides_)) return false;
-    if (auto reloaded = load_grid_bin(island_dir_ / "grid.bin"); reloaded.ok() && !reloaded.value.empty()) {
-        base_grid_ = std::move(reloaded.value);
+    // 热重载栅格前先校验整代缓存完整性（NAV-04），避免半写/跨代混读；失败则保留原 base_grid_ 仅重贴覆写。
+    if (auto gen_ok = verify_island_generation(island_dir_); gen_ok.ok()) {
+        if (auto reloaded = load_grid_bin(island_dir_ / "grid.bin");
+            reloaded.ok() && !reloaded.value.empty()) {
+            if (auto elev_res = load_grid_elevation_bin(
+                    island_dir_ / "elevation.bin", reloaded.value.width, reloaded.value.height);
+                elev_res.ok()) {
+                reloaded.value.elevation = std::move(elev_res.value);
+            }
+            base_grid_ = std::move(reloaded.value);
+        }
     }
     grid_ = WeightedTraversableGrid(base_grid_);
     grid_.apply_cell_overrides(overrides_.cell_overrides);
