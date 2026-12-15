@@ -1,9 +1,28 @@
 cmake_minimum_required(VERSION 3.22)
+
+# 自动接入 ccache 跨 worktree 共享编译缓存（未安装或显式关闭时无感降级，零报错）。
+option(PETIT_USE_CCACHE "Use ccache as compiler launcher when available" ON)
+if (PETIT_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+    find_program(CCACHE_PROGRAM ccache)
+    if (CCACHE_PROGRAM)
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+        if (NOT CMAKE_C_COMPILER_LAUNCHER)
+            set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+        endif()
+        message(STATUS "petit_agent: using ccache (${CCACHE_PROGRAM})")
+    endif()
+endif()
+
 project(petit_agent VERSION 0.3.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+if (NOT MSVC)
+    # 规范化源码绝对路径，避免不同 Git worktree 路径污染 __FILE__/调试信息导致 ccache 跨目录失配。
+    add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+endif()
 
 option(PETIT_BUILD_AGENT_BIN "Build libpetit_agent.so executable linked against MaaAgentServer" ON)
 option(PETIT_BUILD_TESTS "Build offline host unit tests" ON)
@@ -221,6 +240,17 @@ endif()
 
 if (PETIT_BUILD_TESTS)
     enable_testing()
+    get_filename_component(PETIT_REPO_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource" ABSOLUTE)
+    get_filename_component(PETIT_REPO_RESOURCE_1080P_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource_1080p" ABSOLUTE)
+
+    # 通过 CTest 运行期环境变量注入资源路径而非编译期宏，防止 worktree 绝对路径破坏 ccache 跨目录复用。
+    function(petit_configure_test_env test_name)
+        set_property(TEST "${test_name}" APPEND PROPERTY ENVIRONMENT
+            "PETIT_REPO_RESOURCE_DIR=${PETIT_REPO_RESOURCE_DIR}"
+            "PETIT_REPO_RESOURCE_1080P_DIR=${PETIT_REPO_RESOURCE_1080P_DIR}"
+        )
+    endfunction()
+
     add_executable(petit_agent_tests
         tests/test_core.cpp
         tests/test_vision.cpp
@@ -259,8 +289,6 @@ if (PETIT_BUILD_TESTS)
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    get_filename_component(PETIT_REPO_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource" ABSOLUTE)
-    target_compile_definitions(petit_agent_tests PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(petit_agent_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -269,6 +297,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(petit_agent_tests PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME petit_agent_tests COMMAND petit_agent_tests)
+    petit_configure_test_env(petit_agent_tests)
 
     # 宿主机离线探针 CLI 包装，便于直接以 `--probe` 命令行实测 PNG 样本（不链接 MaaAgentServer）。
     add_executable(petit_probe tests/probe_main.cpp)
@@ -291,6 +320,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_bp_b0_grid PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_bp_b0_grid COMMAND test_bp_b0_grid)
+    petit_configure_test_env(test_bp_b0_grid)
 
     add_executable(test_bp_b0_snapshot tests/test_bp_b0_snapshot.cpp)
     target_link_libraries(test_bp_b0_snapshot PRIVATE petit_blueprint_b0)
@@ -302,6 +332,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_bp_b0_snapshot PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_bp_b0_snapshot COMMAND test_bp_b0_snapshot)
+    petit_configure_test_env(test_bp_b0_snapshot)
 
     add_executable(test_bp_b0_action tests/test_bp_b0_action.cpp)
     target_link_libraries(test_bp_b0_action PRIVATE petit_blueprint_b0)
@@ -313,6 +344,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_bp_b0_action PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_bp_b0_action COMMAND test_bp_b0_action)
+    petit_configure_test_env(test_bp_b0_action)
 
     # 运行期 6 类脱敏截图节流发射独立离线单测
     add_executable(test_runtime_shot tests/test_runtime_shot.cpp)
@@ -325,6 +357,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_runtime_shot PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_runtime_shot COMMAND test_runtime_shot)
+    petit_configure_test_env(test_runtime_shot)
 
     # 恒定像素速度转镜、DPI 补偿与抛竿扇区闭环独立离线单测
     add_executable(test_cast_yaw_calib tests/test_cast_yaw_calib.cpp)
@@ -337,12 +370,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_cast_yaw_calib PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_cast_yaw_calib COMMAND test_cast_yaw_calib)
+    petit_configure_test_env(test_cast_yaw_calib)
 
     # P1-3 手工制作与商店批量采购离线独立单测
     add_executable(test_p1_shop_craft tests/test_p1_shop_craft.cpp)
     target_link_libraries(test_p1_shop_craft PRIVATE petit_core)
     target_include_directories(test_p1_shop_craft PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_definitions(test_p1_shop_craft PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(test_p1_shop_craft PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -350,12 +383,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_shop_craft PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_shop_craft COMMAND test_p1_shop_craft)
+    petit_configure_test_env(test_p1_shop_craft)
 
     # P1-1 主动 5 连做菜（配置解析、品质/炫彩守卫、5 份拉满、HQ 弹窗、#558 稳定性、奇迹盛宴截图）独立离线单测
     add_executable(test_p1_autocook tests/test_p1_autocook.cpp)
     target_link_libraries(test_p1_autocook PRIVATE petit_core)
     target_include_directories(test_p1_autocook PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_definitions(test_p1_autocook PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(test_p1_autocook PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -363,16 +396,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_autocook PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_autocook COMMAND test_p1_autocook)
+    petit_configure_test_env(test_p1_autocook)
 
     # P1-2 FoodBag 防误开熔断与常驻探索防呆独立离线单测
     add_executable(test_p1_food_explore tests/test_p1_food_explore.cpp)
     target_link_libraries(test_p1_food_explore PRIVATE petit_core)
     target_include_directories(test_p1_food_explore PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    get_filename_component(PETIT_REPO_RESOURCE_1080P_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource_1080p" ABSOLUTE)
-    target_compile_definitions(test_p1_food_explore PRIVATE
-        PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}"
-        PETIT_REPO_RESOURCE_1080P_DIR="${PETIT_REPO_RESOURCE_1080P_DIR}"
-    )
     if (NOT MSVC)
         target_compile_options(test_p1_food_explore PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -380,12 +409,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_food_explore PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_food_explore COMMAND test_p1_food_explore)
+    petit_configure_test_env(test_p1_food_explore)
 
     # P0 白线鱼塘钓鱼根因修复（持续持杆解耦、长服饰桥接、抗误水、弯角重获、防 180° 拉锯、停滞自愈与低核 INT8）独立离线单测
     add_executable(test_p0_pond_whiteline_fix tests/test_p0_pond_whiteline_fix.cpp)
     target_link_libraries(test_p0_pond_whiteline_fix PRIVATE petit_core)
     target_include_directories(test_p0_pond_whiteline_fix PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_definitions(test_p0_pond_whiteline_fix PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(test_p0_pond_whiteline_fix PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -393,12 +422,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p0_pond_whiteline_fix PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p0_pond_whiteline_fix COMMAND test_p0_pond_whiteline_fix)
+    petit_configure_test_env(test_p0_pond_whiteline_fix)
 
     # P1-5 络米足迹动态轮询双确认、细分化足迹调度器与 #563 钓鱼漏斗独立离线单测
     add_executable(test_p1_footprints_and_funnel tests/test_p1_footprints_and_funnel.cpp)
     target_link_libraries(test_p1_footprints_and_funnel PRIVATE petit_core)
     target_include_directories(test_p1_footprints_and_funnel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_definitions(test_p1_footprints_and_funnel PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(test_p1_footprints_and_funnel PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -406,12 +435,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_footprints_and_funnel PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_footprints_and_funnel COMMAND test_p1_footprints_and_funnel)
+    petit_configure_test_env(test_p1_footprints_and_funnel)
 
     # P1-4 抛竿稳定化/持久化/RouteRecast、巡海绕码头与安全停自救、触控回执与 Astra 收口独立离线单测
     add_executable(test_p1_cast_patrol tests/test_p1_cast_patrol.cpp)
     target_link_libraries(test_p1_cast_patrol PRIVATE petit_core)
     target_include_directories(test_p1_cast_patrol PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_definitions(test_p1_cast_patrol PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(test_p1_cast_patrol PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -419,12 +448,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_cast_patrol PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_cast_patrol COMMAND test_p1_cast_patrol)
+    petit_configure_test_env(test_p1_cast_patrol)
 
     # P1-6 自研导航债（elevation/跳跃代价、NAV-04/08/12/14/15）、#414 光流俯仰控制器与 #385 回家自定义步进独立离线单测
     add_executable(test_p1_nav_pitch tests/test_p1_nav_pitch.cpp)
     target_link_libraries(test_p1_nav_pitch PRIVATE petit_core)
     target_include_directories(test_p1_nav_pitch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_definitions(test_p1_nav_pitch PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(test_p1_nav_pitch PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -432,12 +461,12 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_nav_pitch PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_nav_pitch COMMAND test_p1_nav_pitch)
+    petit_configure_test_env(test_p1_nav_pitch)
 
     # P1-7B 日常/辅助 C++ Astra medium 专项修复（02-04/05/08/20/27）独立离线单测
     add_executable(test_p1_routine_assist_fixes tests/test_p1_routine_assist_fixes.cpp)
     target_link_libraries(test_p1_routine_assist_fixes PRIVATE petit_core)
     target_include_directories(test_p1_routine_assist_fixes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_definitions(test_p1_routine_assist_fixes PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
     if (NOT MSVC)
         target_compile_options(test_p1_routine_assist_fixes PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -445,4 +474,5 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_routine_assist_fixes PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_routine_assist_fixes COMMAND test_p1_routine_assist_fixes)
+    petit_configure_test_env(test_p1_routine_assist_fixes)
 endif()
