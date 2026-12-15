@@ -85,6 +85,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg);
 StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg);
 
 std::optional<ActiveTaskContext> read_active_task_context(const std::filesystem::path& result_dir);
+std::optional<TaskStopAttribution> read_stop_signal(const std::filesystem::path& result_dir,
+                                                    std::string_view expected_execution_id = {});
 std::string format_start_game_result_json(const StartGameResult& r,
                                           const ActiveTaskContext& task_ctx,
                                           std::string_view action_name = "PetitStartGame");

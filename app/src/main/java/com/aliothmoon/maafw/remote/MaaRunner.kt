@@ -67,6 +67,8 @@ class MaaRunner(
     private var failureStopCode: String? = null
     private var failureStopReason: String? = null
     private var activeCoordinator: RunDispatchCoordinator? = null
+    @Volatile
+    private var activeColdStartTask: Boolean = false
     private val callbackRef = AtomicReference<IMaaRunnerCallback?>()
 
     /**
@@ -260,6 +262,9 @@ class MaaRunner(
 
     fun isRunning(): Boolean = synchronized(lifecycleLock) { running }
 
+    /** 当前是否正在执行冷启动进游阶段任务（供 StaleFrameGuard 放宽 Unity 开屏白屏宽限期）。 */
+    fun isColdStartTaskActive(): Boolean = activeColdStartTask
+
     /** 供 RemoteService.getLastRunResultJson(107) 同步拉取权威收口结果，兜底 oneway 回调丢失。 */
     fun getLastRunResultJson(executionId: String): String {
         if (executionId.isBlank()) return ""
@@ -309,6 +314,13 @@ class MaaRunner(
             if (!running) return true
             userStopRequested = true
             activeCoordinator?.markUserStopRequested()
+            val execId = activeCoordinator?.executionId.orEmpty()
+            activeResultChannel.get()?.writeStopSignal(
+                executionId = execId,
+                stopOrigin = StopOrigin.USER_CANCEL.name,
+                errorCode = "TASK_CANCELLED",
+                reason = "",
+            )
             tasker?.let(lib::MaaTaskerPostStop)
         }
         return true
@@ -330,10 +342,19 @@ class MaaRunner(
             if (failureStopReason.isNullOrBlank() && normalizedReason.isNotEmpty()) {
                 failureStopReason = normalizedReason
             }
+            val effectiveCode = failureStopCode ?: normalizedCode
+            val effectiveReason = failureStopReason.orEmpty()
             activeCoordinator?.markBusinessFailureStopRequested(
-                errorCode = failureStopCode ?: normalizedCode,
-                reason = failureStopReason.orEmpty(),
+                errorCode = effectiveCode,
+                reason = effectiveReason,
                 origin = StopOrigin.BUSINESS_FAILURE,
+            )
+            val execId = activeCoordinator?.executionId.orEmpty()
+            activeResultChannel.get()?.writeStopSignal(
+                executionId = execId,
+                stopOrigin = StopOrigin.BUSINESS_FAILURE.name,
+                errorCode = effectiveCode,
+                reason = effectiveReason,
             )
             tasker?.let(lib::MaaTaskerPostStop)
         }
@@ -465,7 +486,8 @@ class MaaRunner(
             )
             val summaryJson = runPlanWireJson.encodeToString(finalSummary)
             storeRunSummary(executionId, summaryJson)
-            activeResultChannel.set(null)
+            activeResultChannel.getAndSet(null)?.clearStopSignal()
+            activeColdStartTask = false
             synchronized(lifecycleLock) {
                 running = false
                 userStopRequested = false
@@ -611,8 +633,12 @@ class MaaRunner(
             )
 
             val overrides = JsonArray(task.pipelineOverrides).toString()
+            activeColdStartTask = spec.providesWorldReady ||
+                spec.taskName in COLD_START_TASK_NAMES ||
+                spec.entry in COLD_START_TASK_NAMES
             val taskId = lib.MaaTaskerPostTask(activeTasker, task.entry, overrides)
             if (taskId == INVALID_ID) {
+                activeColdStartTask = false
                 syncStopStateToCoordinator(coordinator)
                 val settled = coordinator.settlePostTaskRejected(
                     spec,
@@ -627,7 +653,11 @@ class MaaRunner(
                 continue
             }
 
-            val status = lib.MaaTaskerWait(activeTasker, taskId)
+            val status = try {
+                lib.MaaTaskerWait(activeTasker, taskId)
+            } finally {
+                activeColdStartTask = false
+            }
             flushAgents()
             val receipt = resultChannel.readReceipt(
                 executionId = executionId,
@@ -1311,6 +1341,7 @@ class MaaRunner(
         const val DEFAULT_RESULT_DIR = "/data/local/tmp/petit-run-results"
         const val MAX_CACHED_SUMMARIES = 8
         const val WORLD_PROBE_ENTRY = "PetitStartGame"
+        private val COLD_START_TASK_NAMES = setOf("PetitStartApp", "PetitStartGame")
         const val WORLD_PROBE_OVERRIDE_JSON =
             """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":3.0,"hud_confirm_frames":1}}}]"""
     }

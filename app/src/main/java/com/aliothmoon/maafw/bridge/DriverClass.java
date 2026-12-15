@@ -8,6 +8,8 @@ import android.view.MotionEvent;
 import com.aliothmoon.maafw.remote.internal.ActivityUtils;
 import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict;
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor;
+import com.aliothmoon.maafw.remote.internal.InputLeaseManager;
+import com.aliothmoon.maafw.remote.internal.InputLeaseToken;
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager;
 import com.aliothmoon.maafw.remote.internal.StaleFrameGuard;
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
@@ -31,6 +33,8 @@ public final class DriverClass {
 
     /** 无障碍写文本前拿它校验焦点输入框属于谁，免得写进别的应用 */
     private static volatile String targetPackage;
+    /** 与 RemoteServiceImpl 共享的按 contact 触控租约表，用于登记自动任务低位槽隔离预览手操 */
+    private static volatile InputLeaseManager inputLeaseManager;
 
     /** Per-contact gesture attempt ledger so dropped DOWN never masquerades as a delivered swipe. */
     private static final class TouchAttempt {
@@ -43,12 +47,18 @@ public final class DriverClass {
         int lastX;
         int lastY;
         int acceptedMoves;
+        InputLeaseToken lease;
     }
 
     private static final ConcurrentHashMap<Integer, TouchAttempt> attempts = new ConcurrentHashMap<>();
 
+    public static void setInputLeaseManager(InputLeaseManager manager) {
+        inputLeaseManager = manager;
+    }
+
     static void resetForTest() {
         attempts.clear();
+        inputLeaseManager = null;
         InputControlUtils.resetForTest();
     }
 
@@ -67,6 +77,7 @@ public final class DriverClass {
             );
         }
         String target = ActivityUtils.packageNameOf(packageName);
+        StaleFrameGuard.INSTANCE.markAppLaunchStarted();
         boolean ret = ActivityUtils.startApp(packageName, displayId, forceStop, true);
         if (ret) {
             // 部分 ROM（如 One UI）会把游戏从虚拟屏挪回主屏，启动后校验并尝试拉回；
@@ -163,11 +174,29 @@ public final class DriverClass {
             attempt.failed = true;
             return false;
         }
+        InputLeaseManager leaseMgr = inputLeaseManager;
+        InputLeaseToken lease = null;
+        if (leaseMgr != null) {
+            lease = leaseMgr.tryAcquireAutomationContact(contact);
+            if (lease == null) {
+                attempt.acceptedDown = false;
+                attempt.failed = true;
+                Ln.w(TAG + String.format(Locale.US,
+                        ": touchDown rejected by InputLease contact=%d owner=%s display=%d",
+                        contact, String.valueOf(leaseMgr.activeOwnerOf(contact)), displayId));
+                return false;
+            }
+            attempt.lease = lease;
+        }
         // 已确认本虚拟屏直注入失效并进入粘性兜底时，单指直接走 shell 兜底，避免每次再白撞一次 IPC 失败
         if (displayId > 0 && contact == 0 && ShellTouchFallback.isStickyForDisplay(displayId)) {
             if (!InputControlUtils.isDisplayPresentForFallback(displayId)) {
                 attempt.acceptedDown = false;
                 attempt.failed = true;
+                if (leaseMgr != null && lease != null) {
+                    leaseMgr.release(lease);
+                    attempt.lease = null;
+                }
                 return false;
             }
             attempt.acceptedDown = true;
@@ -203,6 +232,10 @@ public final class DriverClass {
         }
         attempt.acceptedDown = false;
         attempt.failed = true;
+        if (leaseMgr != null && lease != null) {
+            leaseMgr.release(lease);
+            attempt.lease = null;
+        }
         Ln.w(TAG + String.format(Locale.US,
                 ": touchDown not delivered contact=%d at=(%d,%d) result=%s reason=%s consecutive=%d display=%d",
                 contact, x, y, result.name(),
@@ -252,59 +285,71 @@ public final class DriverClass {
      */
     public static boolean touchUp(int x, int y, int contact, int displayId) {
         TouchAttempt attempt = attempts.remove(contact);
-        if (attempt == null) {
-            // Preserve bare UP compatibility when no prior touchDown attempt exists.
-            InputControlUtils.TouchResult bare = InputControlUtils.upResult(x, y, contact, displayId);
-            return bare == InputControlUtils.TouchResult.DELIVERED || bare == InputControlUtils.TouchResult.NOOP;
-        }
-        if (!attempt.acceptedDown) {
-            return false;
-        }
-        if (attempt.shellFallback) {
-            if (attempt.failed || isBusinessInputBlocked(displayId, "touchUp")) {
-                Ln.w(TAG + String.format(Locale.US,
-                        ": touchUp shell_fallback aborted contact=%d failed=%b display=%d",
-                        contact, attempt.failed, displayId));
+        InputLeaseManager leaseMgr = inputLeaseManager;
+        try {
+            if (attempt == null) {
+                // Preserve bare UP compatibility when no prior touchDown attempt exists.
+                InputControlUtils.TouchResult bare = InputControlUtils.upResult(x, y, contact, displayId);
+                return bare == InputControlUtils.TouchResult.DELIVERED || bare == InputControlUtils.TouchResult.NOOP;
+            }
+            if (!attempt.acceptedDown) {
                 return false;
             }
-            long held = Math.max(0L, SystemClock.uptimeMillis() - attempt.downUptimeMs);
-            VirtualDisplayManager.DisplayConfig cfg = VirtualDisplayManager.INSTANCE.getConfig();
-            VirtualDisplayManager.DisplayConfirmationResult confirm = VirtualDisplayManager.INSTANCE.getLastConfirmation();
-            int maxW = (confirm != null && confirm.getActualWidth() > 0)
-                    ? confirm.getActualWidth()
-                    : (cfg != null ? cfg.getWidth() : 0);
-            int maxH = (confirm != null && confirm.getActualHeight() > 0)
-                    ? confirm.getActualHeight()
-                    : (cfg != null ? cfg.getHeight() : 0);
-            boolean swipe = attempt.acceptedMoves > 0 || attempt.startX != x || attempt.startY != y;
-            boolean delivered = swipe
-                    ? ShellTouchFallback.dispatchSwipe(displayId, attempt.startX, attempt.startY, x, y, held, maxW, maxH)
-                    : ShellTouchFallback.dispatchTap(displayId, x, y, held, maxW, maxH);
-            if (delivered) {
-                int clampedX = ShellTouchFallback.clampCoord(x, maxW);
-                int clampedY = ShellTouchFallback.clampCoord(y, maxH);
-                InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_DOWN, 0);
-                InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_UP, 0);
+            if (attempt.shellFallback) {
+                if (attempt.failed || isBusinessInputBlocked(displayId, "touchUp")) {
+                    Ln.w(TAG + String.format(Locale.US,
+                            ": touchUp shell_fallback aborted contact=%d failed=%b display=%d",
+                            contact, attempt.failed, displayId));
+                    return false;
+                }
+                long held = Math.max(0L, SystemClock.uptimeMillis() - attempt.downUptimeMs);
+                VirtualDisplayManager.DisplayConfig cfg = VirtualDisplayManager.INSTANCE.getConfig();
+                VirtualDisplayManager.DisplayConfirmationResult confirm = VirtualDisplayManager.INSTANCE.getLastConfirmation();
+                int maxW = (confirm != null && confirm.getActualWidth() > 0)
+                        ? confirm.getActualWidth()
+                        : (cfg != null ? cfg.getWidth() : 0);
+                int maxH = (confirm != null && confirm.getActualHeight() > 0)
+                        ? confirm.getActualHeight()
+                        : (cfg != null ? cfg.getHeight() : 0);
+                boolean swipe = attempt.acceptedMoves > 0 || attempt.startX != x || attempt.startY != y;
+                boolean delivered = swipe
+                        ? ShellTouchFallback.dispatchSwipe(displayId, attempt.startX, attempt.startY, x, y, held, maxW, maxH)
+                        : ShellTouchFallback.dispatchTap(displayId, x, y, held, maxW, maxH);
+                if (delivered) {
+                    int clampedX = ShellTouchFallback.clampCoord(x, maxW);
+                    int clampedY = ShellTouchFallback.clampCoord(y, maxH);
+                    InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_DOWN, 0);
+                    InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_UP, 0);
+                }
+                Ln.i(TAG + String.format(Locale.US,
+                        ": touchUp %s backend=shell_fallback contact=%d at=(%d,%d) held=%dms display=%d delivered=%b moves=%d",
+                        swipe ? "swipe" : "tap", contact, x, y, held, displayId, delivered, attempt.acceptedMoves));
+                return delivered && !attempt.failed;
             }
+            long held = SystemClock.uptimeMillis() - attempt.downUptimeMs;
+            float fps = GameFpsMonitor.currentFps();
+            long minHold = TapHoldPolicy.minHoldMs(fps);
+            long pad = TapHoldPolicy.padMs(held, fps);
+            if (pad > 0) {
+                SystemClock.sleep(pad);
+            }
+            InputControlUtils.TouchResult result = InputControlUtils.upResult(x, y, contact, displayId);
+            boolean delivered = result == InputControlUtils.TouchResult.DELIVERED;
+            boolean swipe = attempt.acceptedMoves > 0;
             Ln.i(TAG + String.format(Locale.US,
-                    ": touchUp %s backend=shell_fallback contact=%d at=(%d,%d) held=%dms display=%d delivered=%b moves=%d",
-                    swipe ? "swipe" : "tap", contact, x, y, held, displayId, delivered, attempt.acceptedMoves));
+                    ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d delivered=%b moves=%d",
+                    swipe ? "swipe" : "tap", contact, x, y, held, fps, minHold, pad, displayId, delivered, attempt.acceptedMoves));
             return delivered && !attempt.failed;
+        } finally {
+            if (leaseMgr != null) {
+                if (attempt != null && attempt.lease != null) {
+                    leaseMgr.release(attempt.lease);
+                    attempt.lease = null;
+                } else {
+                    leaseMgr.releaseAutomationContact(contact);
+                }
+            }
         }
-        long held = SystemClock.uptimeMillis() - attempt.downUptimeMs;
-        float fps = GameFpsMonitor.currentFps();
-        long minHold = TapHoldPolicy.minHoldMs(fps);
-        long pad = TapHoldPolicy.padMs(held, fps);
-        if (pad > 0) {
-            SystemClock.sleep(pad);
-        }
-        InputControlUtils.TouchResult result = InputControlUtils.upResult(x, y, contact, displayId);
-        boolean delivered = result == InputControlUtils.TouchResult.DELIVERED;
-        boolean swipe = attempt.acceptedMoves > 0;
-        Ln.i(TAG + String.format(Locale.US,
-                ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d delivered=%b moves=%d",
-                swipe ? "swipe" : "tap", contact, x, y, held, fps, minHold, pad, displayId, delivered, attempt.acceptedMoves));
-        return delivered && !attempt.failed;
     }
 
     public static boolean keyDown(int keyCode, int displayId) {

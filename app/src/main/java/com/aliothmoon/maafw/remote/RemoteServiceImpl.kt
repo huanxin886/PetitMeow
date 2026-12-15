@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.IMaaRunnerCallback
 import com.aliothmoon.maafw.ITextInputSink
 import com.aliothmoon.maafw.ITouchEventCallback
 import com.aliothmoon.maafw.RemoteService
+import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.bridge.ShellTouchFallback
@@ -139,6 +140,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
     init {
         RemoteBootTrace.mark("CTOR_START")
         Workarounds.apply()
+        // 绑定进程级按 contact 租约表，自动任务低位槽登记 AUTOMATION 租约与高位预览手操隔离
+        DriverClass.setInputLeaseManager(inputLease)
         // 正常退出走 ProcessExit 的 halt 不经这里，只兜直接 System.exit 的路径
         Runtime.getRuntime().addShutdownHook(
             Thread { runCatching(::cleanup) }.apply { name = "remote-shutdown-hook" }
@@ -729,7 +732,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 leaseManager = inputLease,
                 contact = contact,
                 onRejected = { owner ->
-                    Ln.w("$TAG: preview touchDown rejected by InputLease contact=$contact owner=$owner")
+                    Ln.w(
+                        "$TAG: preview touchDown rejected by InputLease contact=$contact owner=$owner" +
+                            " reason=${inputLease.previewTouchLastRejectionReason()}" +
+                            " count=${inputLease.previewTouchRejectedByLeaseCount()}",
+                    )
                 },
                 onAccepted = {
                     noteManualTouchInteraction()
@@ -739,6 +746,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                         x = x,
                         y = y,
                         nowUptimeMs = SystemClock.uptimeMillis(),
+                        activePreviewContactCount = inputLease.activeContactCount(InputLeaseOwner.PREVIEW),
                         isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
                         isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
                         directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
@@ -812,7 +820,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         if (destroyed.get()) return
         runCatching {
             previewShellExecutor.execute {
-                if (destroyed.get() || activeVirtualDisplayId() != gesture.displayId || isTaskKeepAlive()) {
+                if (destroyed.get() || activeVirtualDisplayId() != gesture.displayId) {
                     return@execute
                 }
                 val delivered = ShellTouchFallback.dispatchGesture(
@@ -839,13 +847,15 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun releaseStrandedPreviewTouches() {
         previewShellTracker.clear()
-        val stranded = inputLease.releaseByOwner(InputLeaseOwner.PREVIEW)
-        if (stranded.isEmpty() || isTaskKeepAlive()) return
         val displayId = activeVirtualDisplayId()
-        if (displayId <= 0) return
-        for (contact in stranded) {
-            runCatching { InputControlUtils.up(0, 0, contact, displayId) }
-        }
+        executeReleaseStrandedPreviewTouches(
+            leaseManager = inputLease,
+            onUp = { contact ->
+                if (displayId > 0) {
+                    runCatching { InputControlUtils.up(0, 0, contact, displayId) }
+                }
+            },
+        )
     }
 
     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
@@ -893,6 +903,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                     isRunActive = runner::isRunning,
                     expectedDisplayGeneration = { expectedDisplayGen },
                     targetPackageProvider = { AppWatchdog.targetPackage },
+                    isColdStartActive = { runner.isColdStartTaskActive() },
                     onVerdict = ::handleStaleFrameVerdict,
                 )
             },
@@ -1076,6 +1087,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
             executionId = null,
             targetPackage = AppWatchdog.targetPackage,
             mode = if (mode == DisplayMode.PRIMARY) "foreground" else "background",
+            previewTouchRejectedByLeaseCount = inputLease.previewTouchRejectedByLeaseCount(),
+            previewTouchLastRejectionReason = inputLease.previewTouchLastRejectionReason(),
         )
         return buildJsonObject {
             put("displayId", id)
@@ -1114,6 +1127,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
             snapshot.touchLastRejectionReason?.let { put("touchLastRejectionReason", it) }
             snapshot.touchShellFallbackCount?.let { put("touchShellFallbackCount", it) }
             snapshot.touchShellFallbackSuccessCount?.let { put("touchShellFallbackSuccessCount", it) }
+            snapshot.previewTouchRejectedByLeaseCount?.let { put("previewTouchRejectedByLeaseCount", it) }
+            snapshot.previewTouchLastRejectionReason?.let { put("previewTouchLastRejectionReason", it) }
             snapshot.remoteUid?.let { put("remoteUid", it) }
             snapshot.remoteRole?.let { put("remoteRole", it) }
             put("focusBoostEnabled", VirtualDisplayManager.isFocusBoostEnabled())
@@ -1461,6 +1476,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
             executionId = executionId?.takeIf { it.isNotBlank() },
             targetPackage = resolvedPkg,
             mode = modeName,
+            previewTouchRejectedByLeaseCount = inputLease.previewTouchRejectedByLeaseCount(),
+            previewTouchLastRejectionReason = inputLease.previewTouchLastRejectionReason(),
         )
         return DisplayDiagnosticsBuilder.encodeToJson(snapshot)
     }
@@ -2259,7 +2276,7 @@ internal inline fun executePreviewTouchDown(
     return delivered
 }
 
-/** 08-F 预览 MOVE 入口纯调度函数：仅当该槽位归属 PREVIEW 且无自动任务运行时放行。 */
+/** 08-F 预览 MOVE 入口纯调度函数：仅当该槽位归属 PREVIEW 时放行。 */
 internal inline fun executePreviewTouchMove(
     leaseManager: InputLeaseManager,
     contact: Int,
@@ -2281,6 +2298,18 @@ internal inline fun executePreviewTouchUp(
     return true
 }
 
+/** 精准释放残留 PREVIEW 触点：只对 PREVIEW 占用的槽位逐个补发 touchUp，严禁发影响自动任务的全量 ACTION_CANCEL。 */
+internal inline fun executeReleaseStrandedPreviewTouches(
+    leaseManager: InputLeaseManager,
+    onUp: (contact: Int) -> Unit,
+): Set<Int> {
+    val stranded = leaseManager.releaseByOwner(InputLeaseOwner.PREVIEW)
+    for (contact in stranded) {
+        onUp(contact)
+    }
+    return stranded
+}
+
 internal data class CompletedPreviewShellGesture(
     val displayId: Int,
     val startX: Int,
@@ -2294,7 +2323,8 @@ internal data class CompletedPreviewShellGesture(
 /**
  * 预览手动触控单指 shell 兜底状态跟踪器（纯 JVM 可测）：
  * 正常设备直注入 DELIVERED 时不留状态；仅当云手机/受限 ROM 连续 DROPPED 或 INJECT_EVENTS 拒绝时，
- * 接管单指（contact == 0）DOWN→MOVE→UP 轨迹并在 UP 时合成一次受控 `input -d <displayId>` 派发。
+ * 以活跃单指预览触点为跟踪前提（兼容 PreviewPointerSlots 高位 contact=15）接管 DOWN→MOVE→UP 轨迹，
+ * 并在 UP 时合成一次受控 `input -d <displayId>` 派发。
  */
 internal class PreviewShellGestureTracker {
     private data class Pending(
@@ -2315,6 +2345,7 @@ internal class PreviewShellGestureTracker {
         x: Int,
         y: Int,
         nowUptimeMs: Long,
+        activePreviewContactCount: Int = 1,
         isStickyDisplay: (Int) -> Boolean,
         isDisplayPresent: (Int) -> Boolean,
         directDown: (x: Int, y: Int, contact: Int, displayId: Int) -> InputControlUtils.TouchResult,
@@ -2322,7 +2353,8 @@ internal class PreviewShellGestureTracker {
         logFallbackSwitch: (Int) -> Unit = {},
     ): Boolean {
         pending.remove(contact)
-        if (displayId > 0 && contact == 0 && isStickyDisplay(displayId)) {
+        val singleFingerPreview = activePreviewContactCount <= 1 && pending.isEmpty()
+        if (displayId > 0 && singleFingerPreview && isStickyDisplay(displayId)) {
             if (!isDisplayPresent(displayId)) return false
             pending[contact] = Pending(displayId, x, y, x, y, nowUptimeMs)
             return true
@@ -2331,7 +2363,7 @@ internal class PreviewShellGestureTracker {
         if (res == InputControlUtils.TouchResult.DELIVERED) {
             return true
         }
-        if (res == InputControlUtils.TouchResult.DROPPED && contact == 0 && shouldFallback(displayId)) {
+        if (res == InputControlUtils.TouchResult.DROPPED && singleFingerPreview && shouldFallback(displayId)) {
             pending[contact] = Pending(displayId, x, y, x, y, nowUptimeMs)
             logFallbackSwitch(displayId)
             return true

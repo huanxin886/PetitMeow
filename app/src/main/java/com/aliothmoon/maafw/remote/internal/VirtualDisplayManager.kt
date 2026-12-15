@@ -425,6 +425,8 @@ object VirtualDisplayManager {
         cachedHeight: Int? = null,
         strictMatchRequested: Boolean = true,
         touchMappingVerifiedOverride: Boolean? = null,
+        previewTouchRejectedByLeaseCount: Long? = null,
+        previewTouchLastRejectionReason: String? = null,
     ): DisplayDiagnosticsSnapshot {
         val cfg = getConfig()
         val confirm = refreshReadback(strictMatch = strictMatchRequested) ?: lastConfirmation.get()
@@ -567,6 +569,8 @@ object VirtualDisplayManager {
             touchLastRejectionReason = touchDiag.lastRejectionReason,
             touchShellFallbackCount = touchDiag.shellFallbackAttemptCount,
             touchShellFallbackSuccessCount = touchDiag.shellFallbackSuccessCount,
+            previewTouchRejectedByLeaseCount = previewTouchRejectedByLeaseCount,
+            previewTouchLastRejectionReason = previewTouchLastRejectionReason,
             remoteUid = remoteUid,
             remoteRole = DisplayDiagnosticsBuilder.remoteRoleForUid(remoteUid),
             geometryMismatchReason = confirm?.geometryMismatchReason,

@@ -194,22 +194,23 @@ class ShellTouchFallbackTest {
     }
 
     @Test
-    fun `PreviewShellGestureTracker respects InputLease boundary and tracks fallback drag until touchUp`() {
+    fun `PreviewShellGestureTracker respects InputLease boundary and tracks fallback drag for high preview contact 15`() {
         var automationRunning = false
         val leaseManager = InputLeaseManager(isAutomationRunning = { automationRunning })
         val tracker = PreviewShellGestureTracker()
 
-        // 模拟直注入因 INJECT_EVENTS 失败并启用预览 shell 兜底
+        // 模拟 UI PreviewPointerSlots 分配的高位单指 contact=15 在直注入 DROPPED 时切入预览 shell 兜底
         val accepted = executePreviewTouchDown(
             leaseManager = leaseManager,
-            contact = 0,
+            contact = 15,
             onAccepted = {
                 tracker.onDown(
                     displayId = 5,
-                    contact = 0,
+                    contact = 15,
                     x = 120,
                     y = 240,
                     nowUptimeMs = 1_000L,
+                    activePreviewContactCount = leaseManager.activeContactCount(com.aliothmoon.maafw.remote.internal.InputLeaseOwner.PREVIEW),
                     isStickyDisplay = { false },
                     isDisplayPresent = { true },
                     directDown = { _, _, _, _ -> InputControlUtils.TouchResult.DROPPED },
@@ -218,13 +219,28 @@ class ShellTouchFallbackTest {
             },
         )
         assertTrue(accepted)
-        assertTrue(executePreviewTouchMove(leaseManager, 0) { assertTrue(tracker.onMove(0, 320, 240)) })
+        // 多指第二根预览手指（contact=14）不得进入单指 shell 兜底
+        assertFalse(
+            tracker.onDown(
+                displayId = 5,
+                contact = 14,
+                x = 200,
+                y = 240,
+                nowUptimeMs = 1_050L,
+                activePreviewContactCount = 2,
+                isStickyDisplay = { true },
+                isDisplayPresent = { true },
+                directDown = { _, _, _, _ -> InputControlUtils.TouchResult.DROPPED },
+                shouldFallback = { true },
+            ),
+        )
+        assertTrue(executePreviewTouchMove(leaseManager, 15) { assertTrue(tracker.onMove(15, 320, 240)) })
 
         var completedGestureDuration = -1L
         var completedEndX = -1
         assertTrue(
-            executePreviewTouchUp(leaseManager, 0) {
-                val gesture = tracker.onUp(0, 420, 260, 1_350L)
+            executePreviewTouchUp(leaseManager, 15) {
+                val gesture = tracker.onUp(15, 420, 260, 1_350L)
                 assertNotNull(gesture)
                 completedGestureDuration = gesture!!.durationMs
                 completedEndX = gesture.endX
@@ -232,12 +248,13 @@ class ShellTouchFallbackTest {
         )
         assertEquals(350L, completedGestureDuration)
         assertEquals(420, completedEndX)
-        assertNull(leaseManager.activeOwnerOf(0))
+        assertNull(leaseManager.activeOwnerOf(15))
 
-        // 自动任务运行期间，即使虚拟屏处于粘性 shell 兜底，预览触控仍必须被 InputLease 严格拒绝
+        // 自动任务运行期占着 contact=0 时：同槽位 contact=0 被拒绝，但高位 contact=15 仍可在粘性兜底上完成单指手操
         automationRunning = true
+        assertNotNull(leaseManager.tryAcquireAutomationContact(0))
         var directOrFallbackCalled = false
-        val rejectedDuringRun = executePreviewTouchDown(
+        val rejectedSameSlot = executePreviewTouchDown(
             leaseManager = leaseManager,
             contact = 0,
             onAccepted = {
@@ -245,8 +262,35 @@ class ShellTouchFallbackTest {
                 true
             },
         )
-        assertFalse(rejectedDuringRun)
+        assertFalse(rejectedSameSlot)
         assertFalse(directOrFallbackCalled)
+
+        val acceptedHighSlotDuringRun = executePreviewTouchDown(
+            leaseManager = leaseManager,
+            contact = 15,
+            onAccepted = {
+                tracker.onDown(
+                    displayId = 5,
+                    contact = 15,
+                    x = 500,
+                    y = 500,
+                    nowUptimeMs = 2_000L,
+                    activePreviewContactCount = leaseManager.activeContactCount(com.aliothmoon.maafw.remote.internal.InputLeaseOwner.PREVIEW),
+                    isStickyDisplay = { true },
+                    isDisplayPresent = { true },
+                    directDown = { _, _, _, _ -> InputControlUtils.TouchResult.DELIVERED },
+                    shouldFallback = { true },
+                )
+            },
+        )
+        assertTrue(acceptedHighSlotDuringRun)
+        var stickyGestureEndY = -1
+        assertTrue(
+            executePreviewTouchUp(leaseManager, 15) {
+                stickyGestureEndY = tracker.onUp(15, 510, 520, 2_120L)?.endY ?: -1
+            },
+        )
+        assertEquals(520, stickyGestureEndY)
     }
 
     @Test

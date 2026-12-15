@@ -19,23 +19,51 @@ data class InputLeaseToken(
 
 /**
  * 特权服务端内部触控租约管理器（零 AIDL 协议升版侵入）：
- * - 自动任务运行期（[isAutomationRunning] 为 true）：拒绝所有 `PREVIEW` 与 `TOOL` 新租约及后续 `MOVE`；
- * - 工具手势（`tap` / `swipe` / `holdAndSave` / `pinch`）：对涉及的全部 `contacts` 原子申请互斥租约，
- *   任意槽位已被占用即整体拒绝，不发生半指按下；同时允许互不重叠的槽位协同（如摇杆 contact=0 + 跳跃 contact=1）；
- * - 预览手操（`touchDown` / `touchMove` / `touchUp`）：仅允许操作归属 `PREVIEW` 的槽位，绝不误抬/误移 `TOOL` 或自动任务槽位；
- * - `cancelTouches` / `startRun` 前置清理会调用 [releaseAll] 吊销全部旧租约，正在 sleep 的工具线程醒来校验 [isActive] 后立即安全退出。
+ * - 真正按 `contact` 槽位隔离：自动任务登记低位槽 `AUTOMATION` 租约，预览手操使用高位槽（`PreviewPointerSlots` 从 15 倒序），
+ *   任务运行期允许高位预览手操协同（如 `PetitAutoReel` 手动抛竿），仅在同一 `contact` 已被非 `PREVIEW` 占用时拒绝；
+ * - 工具手势（`tap` / `swipe` / `holdAndSave` / `pinch`）：自动任务运行期拒绝新申请并使存量 `TOOL` 租约失效；
+ *   空闲态对涉及的全部 `contacts` 原子申请互斥租约，任意槽位已被占用即整体拒绝；
+ * - 预览手操（`touchDown` / `touchMove` / `touchUp`）：仅允许操作归属 `PREVIEW` 的槽位，绝不误抬/误移 `TOOL` 或 `AUTOMATION` 槽位；
+ * - 记录预览租约拒绝计数与最近拒绝原因，避免 `display.json` 出现遥测全 0 盲区；
+ * - `cancelTouches` / `startRun` 前置清理会调用 [releaseAll] 吊销全部旧租约。
  */
 class InputLeaseManager(
     private val isAutomationRunning: () -> Boolean,
 ) {
     private var nextLeaseId: Long = 1L
     private val contactLeases = LinkedHashMap<Int, InputLeaseToken>()
+    private var previewRejectedCount: Long = 0L
+    private var previewLastRejectionReason: String? = null
+
+    @Synchronized
+    fun tryAcquireAutomationContact(contact: Int): InputLeaseToken? {
+        val existing = contactLeases[contact]
+        if (existing != null && existing.owner != InputLeaseOwner.AUTOMATION) {
+            return null
+        }
+        val token = InputLeaseToken(
+            leaseId = nextLeaseId++,
+            owner = InputLeaseOwner.AUTOMATION,
+            contacts = setOf(contact),
+        )
+        contactLeases[contact] = token
+        return token
+    }
+
+    @Synchronized
+    fun releaseAutomationContact(contact: Int): Boolean {
+        val existing = contactLeases[contact] ?: return false
+        if (existing.owner != InputLeaseOwner.AUTOMATION) return false
+        contactLeases.remove(contact)
+        return true
+    }
 
     @Synchronized
     fun tryAcquirePreviewContact(contact: Int): InputLeaseToken? {
-        if (isAutomationRunning()) return null
         val existing = contactLeases[contact]
         if (existing != null && existing.owner != InputLeaseOwner.PREVIEW) {
+            previewRejectedCount += 1L
+            previewLastRejectionReason = "lease_occupied_by_${existing.owner.name.lowercase()}_contact_$contact"
             return null
         }
         val token = InputLeaseToken(
@@ -48,10 +76,8 @@ class InputLeaseManager(
     }
 
     @Synchronized
-    fun canPreviewMove(contact: Int): Boolean {
-        if (isAutomationRunning()) return false
-        return contactLeases[contact]?.owner == InputLeaseOwner.PREVIEW
-    }
+    fun canPreviewMove(contact: Int): Boolean =
+        contactLeases[contact]?.owner == InputLeaseOwner.PREVIEW
 
     @Synchronized
     fun releasePreviewContact(contact: Int): Boolean {
@@ -83,7 +109,7 @@ class InputLeaseManager(
     /** 校验该租约是否依然有效且未被自动任务或 cancelTouches 吊销。 */
     @Synchronized
     fun isActive(token: InputLeaseToken): Boolean {
-        if (isAutomationRunning()) return false
+        if (token.owner == InputLeaseOwner.TOOL && isAutomationRunning()) return false
         if (token.contacts.isEmpty()) return true
         return token.contacts.all { contact -> contactLeases[contact]?.leaseId == token.leaseId }
     }
@@ -125,6 +151,16 @@ class InputLeaseManager(
         contactLeases.values.any { it.owner != InputLeaseOwner.AUTOMATION }
 
     @Synchronized
+    fun activeContactCount(owner: InputLeaseOwner): Int =
+        contactLeases.values.count { it.owner == owner }
+
+    @Synchronized
     fun activeOwnerOf(contact: Int): InputLeaseOwner? =
-        if (isAutomationRunning()) InputLeaseOwner.AUTOMATION else contactLeases[contact]?.owner
+        contactLeases[contact]?.owner
+
+    @Synchronized
+    fun previewTouchRejectedByLeaseCount(): Long = previewRejectedCount
+
+    @Synchronized
+    fun previewTouchLastRejectionReason(): String? = previewLastRejectionReason
 }

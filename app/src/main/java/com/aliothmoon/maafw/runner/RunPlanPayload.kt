@@ -91,6 +91,19 @@ data class ActiveTaskDescriptorWire(
     val resultFile: String,
 )
 
+/**
+ * Runner 在调用 MaaTaskerPostStop 前原子写入的停止归因信号（$PETIT_RESULT_DIR/stop_signal.json），
+ * 供 C++ Agent 区分「用户主动停止」与「白屏/守护熔断或业务失败停止」。
+ */
+@Serializable
+data class StopSignalWire(
+    val schemaVersion: Int = 1,
+    val executionId: String = "",
+    val stopOrigin: String = "USER_CANCEL",
+    val errorCode: String = "TASK_CANCELLED",
+    val reason: String = "",
+)
+
 /** C++ Agent 在返回 MaaBool 前原子落盘（及 stdout 兜底）的结构化业务结果。 */
 @Serializable
 data class AgentTaskResultWire(

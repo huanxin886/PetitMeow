@@ -34,6 +34,8 @@ object StaleFrameGuard {
     private const val SETTLE_QUIET_MS = 500L
     private const val SETTLE_TIMEOUT_MS = 1_500L
     private const val SETTLE_POLL_MS = 50L
+    /** `start_app` 之后冷启动开屏宽限期（覆盖 Unity 白屏/黑屏开屏阶段）。 */
+    const val COLD_START_APP_LAUNCH_WINDOW_MS = 30_000L
 
     private val scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO.limitedParallelism(1))
 
@@ -41,6 +43,7 @@ object StaleFrameGuard {
     private var livenessCheckedMs = 0L
     // 单调会话令牌：防止旧协程异步取消的 finally 覆写新会话的 guardActive 或写入过期裁决
     private val activeSessionSeq = AtomicLong(0L)
+    private val lastAppLaunchElapsedMs = AtomicLong(0L)
 
     @Volatile
     private var lastVerdict: FrameHealthVerdict? = null
@@ -90,6 +93,20 @@ object StaleFrameGuard {
 
     fun latestMetrics(): NativeFrameHealthMetrics? = lastMetrics
 
+    /** 记录目标应用刚触发拉起，进入冷启动开屏宽限窗口。 */
+    @JvmOverloads
+    fun markAppLaunchStarted(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        lastAppLaunchElapsedMs.set(nowElapsedMs.coerceAtLeast(1L))
+    }
+
+    /** 当前是否处于 `start_app` 后的冷启动开屏宽限窗口内。 */
+    fun isWithinColdStartAppLaunchWindow(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val launchedAt = lastAppLaunchElapsedMs.get()
+        if (launchedAt <= 0L) return false
+        val elapsed = nowElapsedMs - launchedAt
+        return elapsed in 0L until COLD_START_APP_LAUNCH_WINDOW_MS
+    }
+
     /** 最近一次分诊是否允许后台业务输入；未运行或尚未产生异常裁决时不额外拦截 */
     fun isBusinessInputAllowed(): Boolean {
         if (!guardActive) return true
@@ -115,6 +132,7 @@ object StaleFrameGuard {
         expectedDisplayGeneration: () -> Long,
         targetPackageProvider: () -> String?,
         policy: FrameHealthPolicy = FrameHealthPolicy.forSdk(Build.VERSION.SDK_INT),
+        isColdStartActive: () -> Boolean = { false },
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
     ) {
         val sessionToken = activeSessionSeq.incrementAndGet()
@@ -129,7 +147,15 @@ object StaleFrameGuard {
                 while (isActive && activeSessionSeq.get() == sessionToken && isRunActive()) {
                     delay(TICK_MS)
                     if (activeSessionSeq.get() != sessionToken) break
-                    tick(sessionToken, detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
+                    tick(
+                        sessionToken = sessionToken,
+                        detector = detector,
+                        triage = triage,
+                        expectedDisplayGeneration = expectedDisplayGeneration,
+                        targetPackageProvider = targetPackageProvider,
+                        isColdStartActive = isColdStartActive,
+                        onVerdict = onVerdict,
+                    )
                 }
             } finally {
                 // 仅当本协程仍归属当前活跃会话时才关闭守卫，绝不覆盖后续 restart/start 的 guardActive
@@ -144,6 +170,7 @@ object StaleFrameGuard {
     fun stop() {
         activeSessionSeq.incrementAndGet()
         guardActive = false
+        lastAppLaunchElapsedMs.set(0L)
         job?.cancel()
         job = null
     }
@@ -173,6 +200,7 @@ object StaleFrameGuard {
     internal fun resetForTest() {
         activeSessionSeq.incrementAndGet()
         guardActive = false
+        lastAppLaunchElapsedMs.set(0L)
         job?.cancel()
         job = null
         lastVerdict = null
@@ -185,6 +213,7 @@ object StaleFrameGuard {
         triage: FrameHealthTriage,
         expectedDisplayGeneration: () -> Long,
         targetPackageProvider: () -> String?,
+        isColdStartActive: () -> Boolean,
         onVerdict: ((FrameHealthVerdict) -> Unit)?,
     ) {
         val displayId = VirtualDisplayManager.getDisplayId()
@@ -250,6 +279,7 @@ object StaleFrameGuard {
                 lumaMean = metrics.lumaMean,
                 contentHash = metrics.contentHash,
                 targetProcessAlive = alive,
+                inColdStartWindow = isColdStartActive() || isWithinColdStartAppLaunchWindow(nowMs),
             ),
         )
         if (activeSessionSeq.get() != sessionToken) return

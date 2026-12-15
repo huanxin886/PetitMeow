@@ -29,6 +29,7 @@ class FrameHealthTriageTest {
         lumaMean: Int = 128,
         contentHash: Long = 0x1234ABCDL,
         alive: Boolean? = true,
+        inColdStartWindow: Boolean = false,
     ) = FrameHealthSample(
         nowElapsedMs = nowMs,
         displayModeBackground = true,
@@ -48,6 +49,7 @@ class FrameHealthTriageTest {
         lumaMean = lumaMean,
         contentHash = contentHash,
         targetProcessAlive = alive,
+        inColdStartWindow = inColdStartWindow,
     )
 
     @Test
@@ -320,5 +322,62 @@ class FrameHealthTriageTest {
         thirdJob.join()
         assertFalse(StaleFrameGuard.isGuardActiveForTest())
         assertTrue(StaleFrameGuard.isBusinessInputAllowed())
+    }
+
+    @Test
+    fun `冷启动开屏 5s 至 20s 连续白屏不误杀，超长异常白屏仍可靠熔断`() {
+        val triage = FrameHealthTriage(
+            FrameHealthPolicy(
+                solidWhiteMinFrames = 3,
+                solidWhitePersistMs = 5_000L,
+                coldStartSolidWhitePersistMs = 28_000L,
+                maxRecoveryAttempts = 1,
+            ),
+        )
+
+        // 冷启动窗口内：连续纯白新帧持续 5s、12s、20s 均宽限为 SINGLE_SOLID_TOLERATED，不触发熔断
+        val w1 = triage.evaluate(
+            baseSample(nowMs = 1_000L, producedSeq = 1L, lastNewFrameMs = 990L, solidWhite = true, lumaMin = 255, lumaMax = 255, lumaMean = 255, inColdStartWindow = true),
+        )
+        assertEquals(FrameHealthStatus.SINGLE_SOLID_TOLERATED, w1.status)
+        assertEquals(RecoveryAction.NONE, w1.recoveryAction)
+
+        val w2 = triage.evaluate(
+            baseSample(nowMs = 7_000L, producedSeq = 2L, lastNewFrameMs = 6_990L, solidWhite = true, lumaMin = 255, lumaMax = 255, lumaMean = 255, inColdStartWindow = true),
+        )
+        assertEquals(FrameHealthStatus.SINGLE_SOLID_TOLERATED, w2.status)
+        assertEquals(RecoveryAction.NONE, w2.recoveryAction)
+
+        val w3 = triage.evaluate(
+            baseSample(nowMs = 21_000L, producedSeq = 3L, lastNewFrameMs = 20_990L, solidWhite = true, lumaMin = 255, lumaMax = 255, lumaMean = 255, inColdStartWindow = true),
+        )
+        assertEquals(FrameHealthStatus.SINGLE_SOLID_TOLERATED, w3.status)
+        assertNull(w3.errorCode)
+        assertEquals(RecoveryAction.NONE, w3.recoveryAction)
+
+        // 超过冷启动 28s 阈值后仍持续纯白：先受控恢复，再 STOP_AND_DIAGNOSE 可靠熔断
+        val trip1 = triage.evaluate(
+            baseSample(nowMs = 29_500L, producedSeq = 4L, lastNewFrameMs = 29_490L, solidWhite = true, lumaMin = 255, lumaMax = 255, lumaMean = 255, inColdStartWindow = true),
+        )
+        assertEquals(FrameHealthStatus.FRAME_WHITE_PERSISTENT, trip1.status)
+        assertEquals(DisplayErrorCodes.FRAME_WHITE_PERSISTENT, trip1.errorCode)
+        assertEquals(RecoveryAction.CONTROLLED_RECOVER, trip1.recoveryAction)
+
+        val trip2 = triage.evaluate(
+            baseSample(nowMs = 30_000L, producedSeq = 5L, lastNewFrameMs = 29_990L, solidWhite = true, lumaMin = 255, lumaMax = 255, lumaMean = 255, inColdStartWindow = true),
+        )
+        assertEquals(FrameHealthStatus.FRAME_WHITE_PERSISTENT, trip2.status)
+        assertEquals(RecoveryAction.STOP_AND_DIAGNOSE, trip2.recoveryAction)
+    }
+
+    @Test
+    fun `StaleFrameGuard start_app 宽限窗口在 30s 内生效并按时过期`() {
+        StaleFrameGuard.resetForTest()
+        assertFalse(StaleFrameGuard.isWithinColdStartAppLaunchWindow(10_000L))
+
+        StaleFrameGuard.markAppLaunchStarted(10_000L)
+        assertTrue(StaleFrameGuard.isWithinColdStartAppLaunchWindow(10_000L))
+        assertTrue(StaleFrameGuard.isWithinColdStartAppLaunchWindow(35_000L))
+        assertFalse(StaleFrameGuard.isWithinColdStartAppLaunchWindow(40_000L))
     }
 }
