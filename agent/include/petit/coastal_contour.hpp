@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,8 +44,12 @@ struct Contour2DSteerStep {
 // 输入二值障碍掩膜（非 0 为障碍/水域，0 为可通行陆地），返回每像素到最近障碍像素的精确欧氏距离。
 std::vector<float> compute_edt_l2(const ImageView& blocked_mask);
 
+// #382 2D 绿线贴边绕码头默认外扩安全缓冲（720p 基准像素，运行期按掩膜分辨率自动缩放）。
+inline constexpr double kDefaultPierExtraPadPx720 = 52.0;
+
 // 基于 2D 距离场等高线与有向弧长纯追踪计算海岸巡逻目标（兼容 320x180 工作掩膜或 1280x720 全尺寸掩膜）。
 // 自动过滤未触屏边的内陆孤立水洼/蓝礁假海面；若等高线为空自动降级至 0.55*d_target。
+// pier_extra_pad_px_720 指定木码头障碍整体外扩缓冲（默认 52px）；allow_pier_only=true 时在绕码头尖端短暂失海仍沿码头外缘规划。
 std::optional<Contour2DPlan> plan_coastal_contour_2d(
     const ImageView& ocean_mask,
     OceanSide ocean_side,
@@ -53,7 +58,9 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
     double lookahead_px_720 = 165.0,
     double preview_px_720 = 280.0,
     double player_x_720 = 640.0,
-    double player_y_720 = 420.0);
+    double player_y_720 = 420.0,
+    double pier_extra_pad_px_720 = kDefaultPierExtraPadPx720,
+    bool allow_pier_only = false);
 
 // 2D 等高线纯追踪转向律（|b|>55° 原地转向；|b|<=5.5° 死区；抗摆动与持续过弯增益自适应）。
 Contour2DSteerStep contour_2d_steer_step(OceanSide ocean_side,
@@ -174,6 +181,23 @@ double compute_ocean_scan_ratio(const ImageView& bgr_frame,
 
 // 按原始扫海总步数与最佳帧步号计算精确反向回退步数（不依赖 px_per_deg 标定）。
 int compute_rewind_scan_steps(int best_step, int total_steps);
+
+// #468 安全停止前最后一次「后退 1.5s + 俯视/抬头两级 360° 重扫」有界自救控制（每局有界防死循环）。
+inline constexpr double kLostCoastStopRetryBackoffS = 1.5;
+
+struct LostCoastStopRetryResult {
+    bool attempted = false;
+    bool recovered = false;
+    OceanSide side = OceanSide::None;
+    bool used_raised_scan = false;
+};
+
+LostCoastStopRetryResult run_lost_coast_stop_retry(
+    bool& retry_used,
+    const std::function<bool()>& should_abort_fn,
+    const std::function<bool(double backoff_s)>& backoff_fn,
+    const std::function<OceanSide(bool raised)>& scan_fn,
+    double backoff_s = kLostCoastStopRetryBackoffS);
 
 // ---- Tier-1 / Tier-2 防死循环内陆轻绕预算决策 ----
 

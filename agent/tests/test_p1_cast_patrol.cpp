@@ -12,6 +12,7 @@
 #include "petit/cast_calibration.hpp"
 #include "petit/cast_strategy.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/coastal_contour.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
@@ -405,6 +406,136 @@ PETIT_TEST(astra_02_29_use_onnx_false_blocks_reticle_ai_in_bobber_and_aim) {
     // 3. CoastalMicroConfig 默认 use_onnx=false（静态 CV 优先）
     EXPECT_FALSE(petit::coastal::CoastalMicroConfig{}.use_onnx);
     EXPECT_FALSE(petit::coastal::CoastalMicroConfig::from_json(R"({"use_onnx":false})").use_onnx);
+}
+
+PETIT_TEST(patrol_382_pier_extra_pad_52px_scales_and_allows_pier_only) {
+    // 1. 验证默认 pier_extra_pad_px_720 == 52.0 比旧 16.0 推开更宽的绕码头安全弧线，且保持严格左右镜像对称
+    petit::Image ocean_l(320, 180, petit::PixelFormat::Gray8, 0);
+    petit::Image pier_l(320, 180, petit::PixelFormat::Gray8, 0);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 0; x < 100; ++x) ocean_l.row(y)[x] = 255;
+    }
+    for (int y = 40; y < 78; ++y) {
+        for (int x = 60; x < 165; ++x) pier_l.row(y)[x] = 255;
+    }
+    auto flip_h = [](const petit::ImageView& src) {
+        petit::Image dst(src.width(), src.height(), petit::PixelFormat::Gray8, 0);
+        for (int y = 0; y < src.height(); ++y) {
+            for (int x = 0; x < src.width(); ++x) {
+                dst.row(y)[src.width() - 1 - x] = src.row(y)[x];
+            }
+        }
+        return dst;
+    };
+    const petit::Image ocean_r = flip_h(ocean_l.view());
+    const petit::Image pier_r = flip_h(pier_l.view());
+
+    const auto plan_16 = petit::plan_coastal_contour_2d(
+        ocean_l.view(), petit::OceanSide::Left, pier_l.view(), 55.0, 165.0, 280.0, 640.0, 420.0, 16.0, false);
+    const auto plan_52_l = petit::plan_coastal_contour_2d(
+        ocean_l.view(), petit::OceanSide::Left, pier_l.view(), 55.0);
+    const auto plan_52_r = petit::plan_coastal_contour_2d(
+        ocean_r.view(), petit::OceanSide::Right, pier_r.view(), 55.0);
+    EXPECT_TRUE(plan_16.has_value() && plan_52_l.has_value() && plan_52_r.has_value());
+    EXPECT_NEAR(petit::kDefaultPierExtraPadPx720, 52.0, 1e-9);
+    // 52px 外扩把最近障碍显著推向内陆（距角色更近、绕行目标更靠内陆右移）
+    EXPECT_TRUE(plan_52_l->player_ocean_dist_px < plan_16->player_ocean_dist_px - 20.0);
+    EXPECT_TRUE(plan_52_l->target_x_720 > plan_16->target_x_720 + 15.0);
+    // 严格左右镜像对称
+    EXPECT_NEAR(plan_52_l->player_ocean_dist_px, plan_52_r->player_ocean_dist_px, 1e-3);
+    EXPECT_NEAR(plan_52_l->bearing_deg + plan_52_r->bearing_deg, 0.0, 0.5);
+    EXPECT_NEAR(plan_52_l->target_x_720 + plan_52_r->target_x_720, 1280.0, 1.0);
+
+    // 2. 分辨率缩放一致性：全尺寸 1280x720 掩膜与 320x180 降采样掩膜输出一致
+    petit::Image ocean_full = petit::resize(ocean_l.view(), 1280, 720, petit::InterpMode::Nearest);
+    petit::Image pier_full = petit::resize(pier_l.view(), 1280, 720, petit::InterpMode::Nearest);
+    const auto plan_full = petit::plan_coastal_contour_2d(
+        ocean_full.view(), petit::OceanSide::Left, pier_full.view(), 55.0);
+    EXPECT_TRUE(plan_full.has_value());
+    EXPECT_NEAR(plan_full->player_ocean_dist_px, plan_52_l->player_ocean_dist_px, 2.0);
+    EXPECT_NEAR(plan_full->bearing_deg, plan_52_l->bearing_deg, 2.0);
+
+    // 3. allow_pier_only=true 允许绕码头尖端短暂失海时仍沿外扩码头轮廓继续转向
+    petit::Image empty_ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    EXPECT_FALSE(petit::plan_coastal_contour_2d(
+        empty_ocean.view(), petit::OceanSide::Left, pier_l.view(), 55.0, 135.0, 280.0, 640.0, 420.0, 52.0, false).has_value());
+    const auto pier_only = petit::plan_coastal_contour_2d(
+        empty_ocean.view(), petit::OceanSide::Left, pier_l.view(), 55.0, 135.0, 280.0, 640.0, 420.0, 52.0, true);
+    EXPECT_TRUE(pier_only.has_value());
+}
+
+PETIT_TEST(patrol_468_lost_coast_stop_retry_backoff_and_bounded_quota) {
+    EXPECT_NEAR(petit::kLostCoastStopRetryBackoffS, 1.5, 1e-9);
+
+    // Case 1: 后退 1.5s 后俯视扫海命中 -> 返回海侧、只后退一次、不触发抬头扫海
+    {
+        bool used = false;
+        double backed_s = 0.0;
+        std::vector<bool> scans;
+        const auto r = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return false; },
+            [&](double s) { backed_s += s; return true; },
+            [&](bool raised) {
+                scans.push_back(raised);
+                return raised ? petit::OceanSide::None : petit::OceanSide::Left;
+            });
+        EXPECT_TRUE(used);
+        EXPECT_TRUE(r.attempted);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.side, petit::OceanSide::Left);
+        EXPECT_FALSE(r.used_raised_scan);
+        EXPECT_NEAR(backed_s, 1.5, 1e-9);
+        EXPECT_EQ(scans.size(), std::size_t{1});
+        EXPECT_FALSE(scans[0]);
+
+        // 同局第二次调用被有界配额拦截，绝不重复倒退空转
+        const auto r2 = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return false; },
+            [&](double s) { backed_s += s; return true; },
+            [&](bool raised) { scans.push_back(raised); return petit::OceanSide::Right; });
+        EXPECT_FALSE(r2.attempted);
+        EXPECT_FALSE(r2.recovered);
+        EXPECT_NEAR(backed_s, 1.5, 1e-9);
+        EXPECT_EQ(scans.size(), std::size_t{1});
+    }
+
+    // Case 2: 俯视未命中、抬头重扫命中 -> 返回抬头锁定的海侧
+    {
+        bool used = false;
+        std::vector<bool> scans;
+        const auto r = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return false; },
+            [](double) { return true; },
+            [&](bool raised) {
+                scans.push_back(raised);
+                return raised ? petit::OceanSide::Right : petit::OceanSide::None;
+            });
+        EXPECT_TRUE(r.attempted);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.side, petit::OceanSide::Right);
+        EXPECT_TRUE(r.used_raised_scan);
+        EXPECT_EQ(scans.size(), std::size_t{2});
+        EXPECT_FALSE(scans[0]);
+        EXPECT_TRUE(scans[1]);
+    }
+
+    // Case 3: 运行时已停止/超时 -> 零动作且不消耗本次重试配额
+    {
+        bool used = false;
+        int calls = 0;
+        const auto r = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return true; },
+            [&](double) { ++calls; return true; },
+            [&](bool) { ++calls; return petit::OceanSide::Left; });
+        EXPECT_FALSE(used);
+        EXPECT_FALSE(r.attempted);
+        EXPECT_FALSE(r.recovered);
+        EXPECT_EQ(calls, 0);
+    }
 }
 
 int main() {

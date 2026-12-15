@@ -4519,6 +4519,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     double last_side_scan_t = -1e9;
     double unknown_side_first_lost_t = -1e9;
     int unknown_side_scan_fails = 0;
+    bool lost_coast_stop_retry_used = false;
     OceanSide last_known_side = OceanSide::None;
     std::optional<double> prev_ahead_x;
     std::optional<double> smoothed_bearing_deg;
@@ -5008,6 +5009,61 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         }
         detail::emit_warn(ctx, res.message);
         return NoCatchCheckOutcome::StopAbort;
+    };
+
+    // #468 安全停止前最后一次「后退 1.5s + 俯视/抬头两级 360° 重扫」有界自救：
+    // 防止木码头/岩石遮挡把海面切成细条时误判丢海中断整局；每局严格仅 1 次，防死路无限倒退空转。
+    auto try_lost_coast_backoff_rescan = [&]() -> bool {
+        if (lost_coast_stop_retry_used || ctx.should_stop() || (deadline - ctx.clock->now_s()) < 3.0) {
+            return false;
+        }
+        detail::emit_info(ctx, "安全停止前先后退 1.5s 并原地重扫海面，排查是否被木码头/岩石遮挡视野……");
+        const OceanSide fallback_side = (side != OceanSide::None)
+                                            ? side
+                                            : ((last_known_side != OceanSide::None) ? last_known_side : OceanSide::Right);
+        const auto retry = run_lost_coast_stop_retry(
+            lost_coast_stop_retry_used,
+            [&]() { return ctx.should_stop() || ctx.clock->now_s() >= deadline; },
+            [&](double backoff_s) {
+                stick.release_camera(TouchReleaseReason::SharpTurn);
+                stick.release_move(TouchReleaseReason::SharpTurn);
+                const double rem_s = std::max(0.0, deadline - ctx.clock->now_s());
+                const double dur_s = std::min(backoff_s, rem_s);
+                if (dur_s > 0.05) {
+                    (void)walk_coastal_guarded(ctx, stick, nav, VirtualJoystick::kPi * 0.5, dur_s, fallback_side,
+                                               coast_track_offset, false, false, false, false, 0.06, 0.12, 3,
+                                               nullptr, false, seg_ai);
+                }
+                return !ctx.should_stop() && ctx.clock->now_s() < deadline;
+            },
+            [&](bool raised) -> OceanSide {
+                OceanSide probe_side = fallback_side;
+                const bool locked = scan_360_in_place(ctx, stick, nav, deadline, raised, probe_side,
+                                                      coast_track_offset, seg_ai, /*require_turn=*/false,
+                                                      /*deep_confirm_min=*/0.040, nullptr, /*max_sweep_s=*/6.0);
+                return (locked && probe_side != OceanSide::None) ? probe_side : OceanSide::None;
+            },
+            kLostCoastStopRetryBackoffS);
+        if (!retry.recovered || retry.side == OceanSide::None) {
+            return false;
+        }
+        side = retry.side;
+        last_known_side = side;
+        coast_patrol_use_map_nav = false;
+        unknown_side_scan_fails = 0;
+        unknown_side_first_lost_t = -1e9;
+        lost_coast_streak = 0;
+        stall_ticks = 0;
+        quick_stall_streak = 0;
+        place_history.clear();
+        place_warned = false;
+        prev_frame = {};
+        route_recast.reset();
+        coastal_tracker.reset(side);
+        stall_grace_until = ctx.clock->now_s() + 2.0;
+        if (nav.active()) nav_trk.reset(ctx.clock->now_s());
+        detail::emit_info(ctx, std::string("后退 1.5s 重扫成功重新锁定海岸（海面在") + side_cn(side) + "），继续巡逻");
+        return true;
     };
 
     auto do_turn_around = [&](bool force_inland_180 = false) -> bool {
@@ -5694,11 +5750,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             }
             detail::emit_warn(ctx, "掉头未完成（" + format_yaw_note(side) + "），转退让/地图");
             last_turn_t = ctx.clock->now_s();
-            // 失败后不再连续重试同一个无效掉头；优先地图返海，地图不可用时只短暂冷却并保留 stall 历史。
+            // 失败后不再连续重试同一个无效掉头；优先地图返海，再尝试 #468 有界 1.5s 后退重扫自救，防木码头遮挡误停。
             if (!ctx.should_stop() && (deadline - ctx.clock->now_s()) >= 8.0 &&
                 run_map_nav_to_coast("掉头未完成，启用地图寻路返回海边……", /*ignore_cooldown=*/true) !=
                     MapCoastNavOutcome::NotRun) {
                 return false;
+            }
+            if (try_lost_coast_backoff_rescan()) {
+                return true;
             }
             stall_grace_until = ctx.clock->now_s() + 0.8;
             return false;
@@ -6279,6 +6338,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (ctx.clock->now_s() >= deadline) {
                         break;
                     }
+                    if (try_lost_coast_backoff_rescan()) {
+                        continue;
+                    }
                     const auto vr = try_coastal_visit_reset("开局未检测到海岸", /*reset_no_catch_after=*/false);
                     if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
                         continue;
@@ -6381,6 +6443,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 if (ctx.clock->now_s() >= deadline) {
                                     break;
                                 }
+                                if (try_lost_coast_backoff_rescan()) {
+                                    continue;
+                                }
                                 const auto vr = try_coastal_visit_reset(
                                     "巡逻丢海且扫海与地图返海均失败", /*reset_no_catch_after=*/false);
                                 if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
@@ -6416,6 +6481,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             if (ctx.clock->now_s() >= deadline) {
                                 break;
                             }
+                            if (try_lost_coast_backoff_rescan()) {
+                                continue;
+                            }
                             const auto vr = try_coastal_visit_reset(
                                 "巡逻丢海且扫海与地图返海均失败", /*reset_no_catch_after=*/false);
                             if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
@@ -6445,6 +6513,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         if (!use_map_enabled &&
                             (unknown_side_scan_fails >= 4 ||
                              (unknown_side_scan_fails >= 2 && lost_elapsed_s >= 90.0))) {
+                            if (try_lost_coast_backoff_rescan()) {
+                                continue;
+                            }
                             if (!cfg.patrol_only && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
                                 const auto vr = try_coastal_visit_reset(
                                     "纯视觉巡逻连续丢海", /*reset_no_catch_after=*/false);
@@ -7720,12 +7791,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 ? std::min(contour_offset, 55.0)
                 : ((scene.tidal_ratio >= 0.05) ? std::min(contour_offset, 50.0) : contour_offset);
         const bool can_reuse_s3_plan =
-            s3_dec.plan_2d.has_value() && std::abs(eff_contour_offset - s3_dec.recommended_offset_px_720) <= 3.0;
+            s3_dec.plan_2d.has_value() && !pier_state.detected &&
+            std::abs(eff_contour_offset - s3_dec.recommended_offset_px_720) <= 3.0;
         const std::optional<Contour2DPlan> contour_plan =
-            (use_contour_2d && coast.ocean_ratio >= 0.03 && side != OceanSide::None)
+            (use_contour_2d && (coast.ocean_ratio >= 0.03 || pier_state.detected) && side != OceanSide::None)
                 ? (can_reuse_s3_plan
                        ? s3_dec.plan_2d
-                       : plan_coastal_contour_2d(steer_mask_view, side, pier_mask.view(), eff_contour_offset))
+                       : plan_coastal_contour_2d(steer_mask_view, side, pier_mask.view(), eff_contour_offset,
+                                                 pier_state.detected ? 135.0 : 165.0, 280.0, 640.0, 420.0,
+                                                 kDefaultPierExtraPadPx720, /*allow_pier_only=*/pier_state.detected))
                 : std::nullopt;
 
         const auto glide = evaluate_bridge_glide(coast, prev_ahead_x);
