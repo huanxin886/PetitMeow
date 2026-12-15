@@ -191,4 +191,115 @@ class PermissionGrantHelperTest {
             requested,
         )
     }
+
+    @Test
+    fun grantAccessibilityService_alreadyListedUnbound_triggersRebindAndEnablesMasterFlag() {
+        val serviceId = "io.github.huanxin886.petitmeow/com.aliothmoon.maafw.service.AccessibilityHelperService"
+        val otherService = "com.example.other/.Service"
+        var storedServices = "$otherService:$serviceId"
+        var storedEnabled = 0
+        val serviceWrites = mutableListOf<String>()
+        val enabledWrites = mutableListOf<Int>()
+        val delays = mutableListOf<Long>()
+
+        val ok = PermissionGrantHelper.grantAccessibilityService(
+            serviceId = serviceId,
+            readEnabledServices = { storedServices },
+            writeEnabledServices = { value ->
+                serviceWrites += value
+                storedServices = value
+                true
+            },
+            readAccessibilityEnabled = { storedEnabled },
+            writeAccessibilityEnabled = { value ->
+                enabledWrites += value
+                storedEnabled = value
+                true
+            },
+            sleepMs = { delays += it },
+        )
+
+        assertTrue(ok)
+        // 必须先移除再写回触发系统重绑，且将 ACCESSIBILITY_ENABLED 置 1（不得假启用短路直接跳过）
+        assertEquals(listOf(otherService, "$otherService:$serviceId"), serviceWrites)
+        assertEquals(listOf(1), enabledWrites)
+        assertEquals(1, delays.size)
+        assertEquals(1, storedEnabled)
+    }
+
+    @Test
+    fun grantAccessibilityService_readbackFailureReturnsFalse() {
+        val serviceId = "io.github.huanxin886.petitmeow/com.aliothmoon.maafw.service.AccessibilityHelperService"
+        val ok = PermissionGrantHelper.grantAccessibilityService(
+            serviceId = serviceId,
+            readEnabledServices = { "" },
+            writeEnabledServices = { true },
+            readAccessibilityEnabled = { 0 },
+            writeAccessibilityEnabled = { true },
+            sleepMs = {},
+        )
+        assertFalse(ok)
+    }
+
+    @Test
+    fun grantBackgroundUnrestricted_nonZeroExitCodeDoesNotLogFakeSuccessAndReturnsFalse() {
+        val infoLogs = mutableListOf<String>()
+        val warnLogs = mutableListOf<String>()
+        every { Ln.i(any()) } answers { infoLogs += firstArg<String>() }
+        every { Ln.w(any()) } answers { warnLogs += firstArg<String>() }
+
+        val granted = PermissionGrantHelper.grantBackgroundUnrestricted(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            allowBgOps = { _, _ -> true },
+            shellExec = { cmd -> if (cmd.contains("set-bg-restriction-level")) 255 else 0 },
+            disablePhantom = { true },
+        )
+
+        assertFalse(granted)
+        assertTrue(
+            "非 0 退出码时严禁输出假成功日志, got infoLogs=$infoLogs",
+            infoLogs.none { it.contains("Background unrestricted for $pkg") },
+        )
+        assertTrue(
+            "应记录包含退出码的警告日志, got warnLogs=$warnLogs",
+            warnLogs.any { it.contains("set-bg-restriction-level(exit=255)") },
+        )
+    }
+
+    @Test
+    fun grantBackgroundUnrestricted_allZeroAndOpsAllowedLogsSuccess() {
+        val infoLogs = mutableListOf<String>()
+        every { Ln.i(any()) } answers { infoLogs += firstArg<String>() }
+
+        val granted = PermissionGrantHelper.grantBackgroundUnrestricted(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            allowBgOps = { _, _ -> true },
+            shellExec = { 0 },
+            disablePhantom = { true },
+        )
+
+        assertTrue(granted)
+        assertTrue(infoLogs.any { it.contains("Background unrestricted for $pkg") })
+    }
+
+    @Test
+    fun disablePhantomProcessKiller_nonZeroExitReportsIncompleteWithoutFakeSuccessLog() {
+        val infoLogs = mutableListOf<String>()
+        val warnLogs = mutableListOf<String>()
+        every { Ln.i(any()) } answers { infoLogs += firstArg<String>() }
+        every { Ln.w(any()) } answers { warnLogs += firstArg<String>() }
+
+        val ok = PermissionGrantHelper.disablePhantomProcessKiller(
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            shellExec = { cmd -> if (cmd.contains("device_config")) 255 else 0 },
+        )
+
+        assertFalse(ok)
+        assertTrue(infoLogs.none { it.contains("Phantom process killer disabled") })
+        assertTrue(warnLogs.any { it.contains("max_phantom_processes(exit=255)") })
+    }
 }

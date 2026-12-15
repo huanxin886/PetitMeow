@@ -118,6 +118,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private var previewKeepAlive = false
     private var previewSurfaceAttached = false
     private var ownGroupDetachGraceUntilMs = 0L
+    private var compatDetachGraceUntilMs = 0L
     private var previewDetachSeq = 0L
     private var pendingDetachFuture: ScheduledFuture<*>? = null
     private val compatManualKeepAliveLease = CompatManualKeepAliveLease()
@@ -459,6 +460,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             previewSurfaceAttached = false
             previewKeepAlive = false
             ownGroupDetachGraceUntilMs = 0L
+            compatDetachGraceUntilMs = 0L
             compatManualKeepAliveLease.clear()
             syncUserActivityKeepAliveLocked()
         }
@@ -517,6 +519,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             manualControlActive = leaseActive,
             manualLeaseExpiresAtMs = leaseExpiry,
             detachGraceExpiresAtMs = ownGroupDetachGraceUntilMs,
+            compatDetachGraceExpiresAtMs = compatDetachGraceUntilMs,
         )
         if (decision != null) {
             PowerController.startUserActivityKeepAlive(
@@ -645,6 +648,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 pendingDetachFuture?.cancel(false)
                 pendingDetachFuture = null
                 ownGroupDetachGraceUntilMs = 0L
+                compatDetachGraceUntilMs = 0L
                 previewKeepAlive = true
                 compatManualKeepAliveLease.grant(SystemClock.elapsedRealtime())
                 activeVdId = backgroundDisplayId()
@@ -697,10 +701,19 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun commitDebouncedPreviewDetach(expectedSeq: Long) {
         val vdId = backgroundDisplayId()
-        val hasLiveGameOnOwnGroup = vdId != null &&
+        val hasLiveGame = vdId != null &&
             !isTaskKeepAlive() &&
-            PowerController.hasOwnPowerGroup(vdId) &&
             resolveActiveVirtualDisplayPackage(vdId) != null
+        val groupId = if (hasLiveGame && vdId != null) {
+            PowerController.queryDisplayGroupId(vdId)
+        } else {
+            -1
+        }
+        val graceDurationMs = if (hasLiveGame && !destroyed.get()) {
+            VirtualDisplayManager.resolveDetachGraceDurationMs(groupId)
+        } else {
+            0L
+        }
         val committed = synchronized(keepAliveLock) {
             if (previewDetachSeq != expectedSeq || previewSurfaceAttached) {
                 return@synchronized false
@@ -708,12 +721,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
             pendingDetachFuture = null
             previewKeepAlive = false
             compatManualKeepAliveLease.clear()
-            ownGroupDetachGraceUntilMs = if (hasLiveGameOnOwnGroup && !destroyed.get()) {
-                SystemClock.elapsedRealtime() + OWN_GROUP_DETACH_GRACE_MS
-            } else {
-                0L
-            }
-            syncUserActivityKeepAliveLocked()
+            val now = SystemClock.elapsedRealtime()
+            ownGroupDetachGraceUntilMs = if (groupId > 0 && graceDurationMs > 0L) now + graceDurationMs else 0L
+            compatDetachGraceUntilMs = if (groupId == 0 && graceDurationMs > 0L) now + graceDurationMs else 0L
+            syncUserActivityKeepAliveLocked(now)
             true
         }
         if (!committed) return
@@ -1737,6 +1748,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             pendingDetachFuture?.cancel(false)
             pendingDetachFuture = null
             ownGroupDetachGraceUntilMs = 0L
+            compatDetachGraceUntilMs = 0L
         }
         runCatching { previewDetachExecutor.shutdownNow() }
         runCatching { previewShellExecutor.shutdownNow() }
@@ -1782,7 +1794,6 @@ class RemoteServiceImpl : RemoteService.Stub() {
         private const val MAX_TOUCH_CONTACT = 15
         internal const val MAX_TOUCH_DURATION_MS = 10_000
         internal const val PREVIEW_DETACH_DEBOUNCE_MS = 3_000L
-        internal const val OWN_GROUP_DETACH_GRACE_MS = 120_000L
         internal const val PREVIEW_DROP_RETRY_DELAY_MS = 40L
         /**
          * 蓄力按住截帧拖拽前默认静止时长（ms）：

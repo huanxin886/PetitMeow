@@ -103,6 +103,24 @@ object VirtualDisplayManager {
     const val DISPLAY_NONE = -1
     const val FLAG_TIER_NONE = -1
     const val IME_WARNING_UNTRUSTED_SKIPPED = DisplayErrorCodes.IME_POLICY_UNTRUSTED_SKIPPED
+    /** 独立显示组（displayGroupId > 0）退屏保活宽限时长（120s）。 */
+    internal const val OWN_GROUP_DETACH_GRACE_MS = 120_000L
+    /**
+     * 兼容归并组（如 ColorOS 忽略 OWN_DISPLAY_GROUP 强行落入 displayGroupId == 0）的受控退屏宽限时长（30s）：
+     * 仅在 Android 12+（支持按 displayId 发送 userActivity）且主屏亮屏时生效，
+     * 减缓刚退预览即被系统 VRR 压回 15fps，同时避免长期阻断主屏自然息屏。
+     */
+    internal const val COMPAT_GROUP0_DETACH_GRACE_MS = 30_000L
+
+    /** 根据实测 displayGroupId 与系统版本推导退屏保活宽限时长（ms）；不可观测或低版本返回 0。 */
+    internal fun resolveDetachGraceDurationMs(
+        displayGroupId: Int,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Long = when {
+        displayGroupId > 0 -> OWN_GROUP_DETACH_GRACE_MS
+        displayGroupId == 0 && sdkInt >= AndroidVersions.API_31_ANDROID_12 -> COMPAT_GROUP0_DETACH_GRACE_MS
+        else -> 0L
+    }
 
     data class DisplayConfig(
         val width: Int = DefaultDisplayConfig.WIDTH,
@@ -167,8 +185,11 @@ object VirtualDisplayManager {
     fun setFocusBoostEnabled(enabled: Boolean) {
         val changed = focusBoostEnabled.getAndSet(enabled) != enabled
         if (!enabled) {
-            restoreMainDisplayFocusIfNeeded()
-            focusBoostState.set("off")
+            val hadApplied = focusBoostApplied.get()
+            val restored = restoreMainDisplayFocusIfNeeded()
+            if (!hadApplied || restored) {
+                focusBoostState.set("off")
+            }
         } else if (focusBoostState.get() == "off") {
             focusBoostState.set("armed")
         }
@@ -183,7 +204,7 @@ object VirtualDisplayManager {
 
     /**
      * 开启实验性「虚拟屏防降帧焦点增强」时，安全尝试将窗口/输入焦点临时切至活跃虚拟屏（仅 vdId > 0）；
-     * 全异常捕获回退，绝不抛异常阻断建屏或起跑。
+     * 全异常捕获回退，绝不抛异常阻断建屏或起跑；两路均失败时不置 `focusBoostApplied = true`（MIC-02）。
      */
     fun applyFocusBoostIfEnabled(
         vdId: Int,
@@ -195,14 +216,27 @@ object VirtualDisplayManager {
         }
         val wmOk = runCatching { setWindowFocus(vdId) }.getOrDefault(false)
         val imOk = runCatching { setInputFocus(vdId) }.getOrDefault(false)
-        focusBoostApplied.set(true)
-        focusBoostState.set(if (wmOk || imOk) "focused_vd" else "flags_only")
-        Ln.i("VD focus boost applied displayId=$vdId wmOk=$wmOk imOk=$imOk state=${focusBoostState.get()}")
-        return wmOk || imOk
+        val applied = wmOk || imOk
+        if (applied) {
+            focusBoostApplied.set(true)
+        }
+        val nextState = when {
+            wmOk && imOk -> "focused_vd"
+            applied -> "focused_vd_partial"
+            else -> "apply_failed"
+        }
+        focusBoostState.set(nextState)
+        if (applied) {
+            Ln.i("VD focus boost applied displayId=$vdId wmOk=$wmOk imOk=$imOk state=$nextState")
+        } else {
+            Ln.w("VD focus boost apply failed displayId=$vdId wmOk=$wmOk imOk=$imOk state=$nextState")
+        }
+        return applied
     }
 
     /**
-     * 退屏、任务结束、切主屏或虚拟屏销毁时无条件把焦点归还物理主屏 Display #0，杜绝主屏失焦死锁。
+     * 退屏、任务结束、切主屏或虚拟屏销毁时无条件把焦点归还物理主屏 Display #0，杜绝主屏失焦死锁；
+     * 两路归还均失败时如实记录 `restore_failed`，绝不误标 `"restored_main"`（MIC-02）。
      */
     fun restoreMainDisplayFocusIfNeeded(
         setWindowFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getWindowManager().setFocusedDisplay(id) }.getOrDefault(false) },
@@ -213,9 +247,20 @@ object VirtualDisplayManager {
         }
         val wmOk = runCatching { setWindowFocus(Display.DEFAULT_DISPLAY) }.getOrDefault(false)
         val imOk = runCatching { setInputFocus(Display.DEFAULT_DISPLAY) }.getOrDefault(false)
-        focusBoostState.set(if (focusBoostEnabled.get()) "restored_main" else "off")
-        Ln.i("VD focus restored to main Display #0 wmOk=$wmOk imOk=$imOk")
-        return wmOk || imOk
+        val restored = wmOk || imOk
+        val nextState = when {
+            !restored -> "restore_failed"
+            !focusBoostEnabled.get() -> "off"
+            wmOk && imOk -> "restored_main"
+            else -> "restored_main_partial"
+        }
+        focusBoostState.set(nextState)
+        if (restored) {
+            Ln.i("VD focus restored to main Display #0 wmOk=$wmOk imOk=$imOk state=$nextState")
+        } else {
+            Ln.w("VD focus restore to main Display #0 failed wmOk=$wmOk imOk=$imOk state=$nextState")
+        }
+        return restored
     }
 
     private fun notifyNativeGeneration(generation: Long) {

@@ -288,4 +288,119 @@ class Fps15WakeDebounceAndFocusBoostTest {
         )
         assertEquals(60_000L, CompatManualKeepAliveLease.DEFAULT_LEASE_DURATION_MS)
     }
+
+    @Test
+    fun `group 0 compat detach grace grants bounded 30s keepalive on Android 12+ and respects sleep, expiry, API 30 and Display 0`() {
+        assertEquals(
+            VirtualDisplayManager.OWN_GROUP_DETACH_GRACE_MS,
+            VirtualDisplayManager.resolveDetachGraceDurationMs(displayGroupId = 2, sdkInt = AndroidVersions.API_34_ANDROID_14),
+        )
+        assertEquals(
+            VirtualDisplayManager.COMPAT_GROUP0_DETACH_GRACE_MS,
+            VirtualDisplayManager.resolveDetachGraceDurationMs(displayGroupId = 0, sdkInt = AndroidVersions.API_34_ANDROID_14),
+        )
+        assertEquals(
+            0L,
+            VirtualDisplayManager.resolveDetachGraceDurationMs(displayGroupId = 0, sdkInt = AndroidVersions.API_30_ANDROID_11),
+        )
+        assertEquals(
+            0L,
+            VirtualDisplayManager.resolveDetachGraceDurationMs(displayGroupId = -1, sdkInt = AndroidVersions.API_34_ANDROID_14),
+        )
+
+        every { displayManager.getDisplayGroupId(7) } returns 0
+        val decision = PowerController.resolveKeepAliveDecision(
+            displayId = 7,
+            taskKeepAlive = false,
+            previewKeepAlive = false,
+            sdkInt = AndroidVersions.API_35_ANDROID_15,
+            compatDetachGraceExpiresAtMs = nowMs + VirtualDisplayManager.COMPAT_GROUP0_DETACH_GRACE_MS,
+        )
+        assertEquals(7, decision?.displayId)
+        assertEquals(PowerController.KEEP_ALIVE_MODE_COMPAT_DETACH_GRACE, decision?.mode)
+
+        // 主屏熄屏立即停机
+        awake = false
+        assertNull(
+            PowerController.resolveKeepAliveDecision(
+                displayId = 7,
+                taskKeepAlive = false,
+                previewKeepAlive = false,
+                sdkInt = AndroidVersions.API_35_ANDROID_15,
+                compatDetachGraceExpiresAtMs = nowMs + 10_000L,
+            ),
+        )
+        awake = true
+
+        // Android 11 以下、过期或 Display #0 均严格拒绝
+        assertNull(
+            PowerController.resolveKeepAliveDecision(
+                displayId = 7,
+                taskKeepAlive = false,
+                previewKeepAlive = false,
+                sdkInt = AndroidVersions.API_30_ANDROID_11,
+                compatDetachGraceExpiresAtMs = nowMs + 10_000L,
+            ),
+        )
+        assertNull(
+            PowerController.resolveKeepAliveDecision(
+                displayId = 7,
+                taskKeepAlive = false,
+                previewKeepAlive = false,
+                sdkInt = AndroidVersions.API_35_ANDROID_15,
+                compatDetachGraceExpiresAtMs = nowMs,
+            ),
+        )
+        assertNull(
+            PowerController.resolveKeepAliveDecision(
+                displayId = 0,
+                taskKeepAlive = false,
+                previewKeepAlive = false,
+                sdkInt = AndroidVersions.API_35_ANDROID_15,
+                compatDetachGraceExpiresAtMs = nowMs + 10_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `MIC-02 focus boost does not mark applied when both wm and im fail, and does not misreport restored_main on restore failure`() {
+        VirtualDisplayManager.setFocusBoostEnabled(true)
+
+        // 1. wmOk 与 imOk 均为 false -> 返回 false，状态为 apply_failed，且不得伪置 focusBoostApplied=true
+        var restoreCalls = 0
+        assertFalse(
+            VirtualDisplayManager.applyFocusBoostIfEnabled(
+                vdId = 9,
+                setWindowFocus = { false },
+                setInputFocus = { false },
+            ),
+        )
+        assertEquals("apply_failed", VirtualDisplayManager.getFocusBoostState())
+        // 因为从未成功施加，后续 restore 不应重复下发无意义的 Display #0 归还调用
+        assertFalse(
+            VirtualDisplayManager.restoreMainDisplayFocusIfNeeded(
+                setWindowFocus = { restoreCalls++; true },
+                setInputFocus = { restoreCalls++; true },
+            ),
+        )
+        assertEquals(0, restoreCalls)
+
+        // 2. 单路成功 -> 记录 focused_vd_partial；归还两路均失败时必须记录 restore_failed 而非 restored_main
+        assertTrue(
+            VirtualDisplayManager.applyFocusBoostIfEnabled(
+                vdId = 9,
+                setWindowFocus = { true },
+                setInputFocus = { false },
+            ),
+        )
+        assertEquals("focused_vd_partial", VirtualDisplayManager.getFocusBoostState())
+
+        assertFalse(
+            VirtualDisplayManager.restoreMainDisplayFocusIfNeeded(
+                setWindowFocus = { false },
+                setInputFocus = { false },
+            ),
+        )
+        assertEquals("restore_failed", VirtualDisplayManager.getFocusBoostState())
+    }
 }
