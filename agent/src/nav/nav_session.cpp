@@ -254,6 +254,11 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     auto meta_res = load_island_meta(island_dir / "pano_meta.json");
     auto grid_res = load_grid_bin(island_dir / "grid.bin");
     if (!meta_res.ok() || !grid_res.ok() || grid_res.value.empty()) return false;
+    if (auto elev_res = load_grid_elevation_bin(
+            island_dir / "elevation.bin", grid_res.value.width, grid_res.value.height);
+        elev_res.ok()) {
+        grid_res.value.elevation = std::move(elev_res.value);
+    }
 
     // 若本地无 calibration.json 且已知画幅高度，优先使用全域在线标定或 DPI 补偿默认斜率；
     // 若已加载 calibration.json 或无 mapper（离线单测），保留原样清洗逻辑确保完全向后兼容。

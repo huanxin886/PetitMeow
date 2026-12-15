@@ -46,6 +46,20 @@ Result<bool> save_grid_bin(const std::filesystem::path& path,
                            bool compress = true);
 Result<GridData> load_grid_bin(const std::filesystem::path& path);
 
+// elevation.bin 编解码（magic "PMEL", version 1；独立于 grid.bin 以保证 Kotlin 侧 100% 兼容）。
+Result<std::vector<std::uint8_t>> encode_grid_elevation_bin(const GridData& grid,
+                                                            bool compress = true);
+Result<std::vector<std::uint8_t>> decode_grid_elevation_bin(const std::uint8_t* data,
+                                                            std::size_t size,
+                                                            int expected_width = 0,
+                                                            int expected_height = 0);
+Result<bool> save_grid_elevation_bin(const std::filesystem::path& path,
+                                     const GridData& grid,
+                                     bool compress = true);
+Result<std::vector<std::uint8_t>> load_grid_elevation_bin(const std::filesystem::path& path,
+                                                          int expected_width = 0,
+                                                          int expected_height = 0);
+
 // JSON 文件读写（schema 与 Android Kotlin IslandMapModels.kt 严格保持一致）。
 Result<bool> save_island_meta(const std::filesystem::path& path, const IslandMeta& meta);
 Result<IslandMeta> load_island_meta(const std::filesystem::path& path);

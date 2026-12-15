@@ -1539,10 +1539,17 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     (void)save_png_file(island_dir / "center_thumb.png", center_frame.view());
     auto sm = save_island_meta(island_dir / "pano_meta.json", meta);
     auto sg = save_grid_bin(island_dir / "grid.bin", wgrid.data(), true);
+    Result<bool> se = Result<bool>::success(true);
+    if (wgrid.data().has_elevation()) {
+        se = save_grid_elevation_bin(island_dir / "elevation.bin", wgrid.data(), true);
+    } else {
+        std::error_code rm_ec;
+        std::filesystem::remove(island_dir / "elevation.bin", rm_ec);
+    }
     auto so = save_map_objects(island_dir / "objects.json", objects);
     auto sc = save_calibration(island_dir / "calibration.json", calib);
     auto su = save_user_overrides(island_dir / "user_overrides.json", ov);
-    if (!sp.ok() || !sm.ok() || !sg.ok() || !so.ok() || !sc.ok() || !su.ok()) {
+    if (!sp.ok() || !sm.ok() || !sg.ok() || !se.ok() || !so.ok() || !sc.ok() || !su.ok()) {
         petit::detail::emit_err(ctx, "写入岛屿缓存文件失败");
         return false;
     }
@@ -1877,8 +1884,15 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     (void)save_png_file(island_dir / "center_thumb.png", center_frame.view());
     auto sm = save_island_meta(island_dir / "pano_meta.json", meta);
     auto sg = save_grid_bin(island_dir / "grid.bin", wgrid.data(), true);
+    Result<bool> se = Result<bool>::success(true);
+    if (wgrid.data().has_elevation()) {
+        se = save_grid_elevation_bin(island_dir / "elevation.bin", wgrid.data(), true);
+    } else {
+        std::error_code rm_ec;
+        std::filesystem::remove(island_dir / "elevation.bin", rm_ec);
+    }
     auto so = save_map_objects(island_dir / "objects.json", merged);
-    if (!sp.ok() || !sm.ok() || !sg.ok() || !so.ok()) {
+    if (!sp.ok() || !sm.ok() || !sg.ok() || !se.ok() || !so.ok()) {
         petit::detail::emit_err(ctx, "增量更新写盘失败");
         return false;
     }

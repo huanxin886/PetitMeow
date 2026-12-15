@@ -248,11 +248,39 @@ double WeightedTraversableGrid::edge_cost(int x0, int y0, int x1, int y1, bool* 
             return kInfCost;
         }
     }
-    const bool jump = requires_jump(x1, y1);
+    const GridCellKind src_kind = data_.get(x0, y0);
+    const GridCellKind dst_kind = data_.get(x1, y1);
+    const bool bridge_edge = (src_kind == GridCellKind::Bridge || dst_kind == GridCellKind::Bridge);
+    double elev_extra = 0.0;
+    bool elev_jump = false;
+    if (data_.has_elevation() && !bridge_edge) {
+        const std::uint8_t src_e = data_.elevation_at(x0, y0);
+        const std::uint8_t dst_e = data_.elevation_at(x1, y1);
+        if (is_diag) {
+            // 禁止斜向贴角跨越高差 >=2 层的陡崖拐角。
+            const std::uint8_t c1_e = data_.elevation_at(x0 + dx, y0);
+            const std::uint8_t c2_e = data_.elevation_at(x0, y0 + dy);
+            if (std::abs(static_cast<int>(c1_e) - static_cast<int>(src_e)) >= 2 ||
+                std::abs(static_cast<int>(c2_e) - static_cast<int>(src_e)) >= 2 ||
+                std::abs(static_cast<int>(c1_e) - static_cast<int>(dst_e)) >= 2 ||
+                std::abs(static_cast<int>(c2_e) - static_cast<int>(dst_e)) >= 2) {
+                return kInfCost;
+            }
+        }
+        elev_extra = elevation_step_extra_cost(src_e, dst_e, &elev_jump);
+        if (!std::isfinite(elev_extra)) {
+            return kInfCost;
+        }
+        // Cliff1 基础代价已包含 1 层跳跃权重，避免同一 1 层上爬重复叠加高程爬坡代价。
+        if (dst_kind == GridCellKind::Cliff1 && elev_jump) {
+            elev_extra = 0.0;
+        }
+    }
+    const bool jump = requires_jump(x1, y1) || elev_jump;
     if (out_jump != nullptr) {
         *out_jump = jump;
     }
-    return dst_cost * (is_diag ? kSqrt2 : 1.0);
+    return dst_cost * (is_diag ? kSqrt2 : 1.0) + elev_extra;
 }
 
 bool WeightedTraversableGrid::record_jump_failure(const GridEdge& edge) {
@@ -1118,6 +1146,11 @@ std::optional<Vec2d> find_nearest_calibration_spot(const WeightedTraversableGrid
             if (!is_flat_terrain_cell(grid, nx, ny)) continue;
             if (std::abs(nx - seed->x) > rad_limit || std::abs(ny - seed->y) > rad_limit) continue;
             if (grid.is_edge_blacklisted({cur.x, cur.y, nx, ny})) continue;
+            if (grid.has_elevation()) {
+                bool edge_jump = false;
+                const double ec = grid.edge_cost(cur.x, cur.y, nx, ny, &edge_jump);
+                if (!std::isfinite(ec) || edge_jump) continue;
+            }
             const auto nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
                               static_cast<std::size_t>(nx);
             if (vis[nidx] != 0) continue;
@@ -1270,7 +1303,14 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
                 if (grid.is_edge_blacklisted({cx, cy, nx, ny})) {
                     continue;
                 }
-                const double step_cost = grid.cell_cost(nx, ny);
+                double step_cost = grid.cell_cost(nx, ny);
+                if (grid.has_elevation()) {
+                    bool edge_jump = false;
+                    step_cost = grid.edge_cost(cx, cy, nx, ny, &edge_jump);
+                    if (edge_jump) {
+                        continue;
+                    }
+                }
                 if (!std::isfinite(step_cost)) {
                     continue;
                 }

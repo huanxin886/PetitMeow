@@ -35,6 +35,7 @@ namespace fs = std::filesystem;
 
 constexpr std::uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 constexpr std::uint8_t kGridMagic[4] = {'P', 'M', 'G', 'D'};
+constexpr std::uint8_t kElevMagic[4] = {'P', 'M', 'E', 'L'};
 constexpr std::size_t kGridHeaderBytes = 24;
 constexpr std::uint32_t kMaxGridDim = 8192;
 constexpr std::size_t kMaxGridCells = 16u * 1024u * 1024u;
@@ -640,6 +641,103 @@ Result<GridData> load_grid_bin(const fs::path& path) {
         return Result<GridData>::failure(raw.error);
     }
     return decode_grid_bin(raw.value.data(), raw.value.size());
+}
+
+Result<std::vector<std::uint8_t>> encode_grid_elevation_bin(const GridData& grid, bool compress) {
+    if (!grid.has_elevation()) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_grid_elevation_bin: 栅格缺少高程数据");
+    }
+    if (static_cast<std::uint32_t>(grid.width) > kMaxGridDim ||
+        static_cast<std::uint32_t>(grid.height) > kMaxGridDim ||
+        grid.elevation.size() > kMaxGridCells) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_grid_elevation_bin: 高程尺寸超出安全上限");
+    }
+
+    std::uint16_t flags = 0;
+    std::vector<std::uint8_t> payload;
+    if (compress) {
+        auto zres = zlib_compress_buf(grid.elevation.data(), grid.elevation.size());
+        if (!zres.ok()) {
+            return Result<std::vector<std::uint8_t>>::failure(zres.error);
+        }
+        flags |= kGridBinFlagZlib;
+        payload = std::move(zres.value);
+    } else {
+        payload = grid.elevation;
+    }
+
+    std::vector<std::uint8_t> out;
+    out.reserve(kGridHeaderBytes + payload.size());
+    out.insert(out.end(), kElevMagic, kElevMagic + 4);
+    append_le16(out, kGridBinVersion);
+    append_le16(out, flags);
+    append_le32(out, static_cast<std::uint32_t>(grid.width));
+    append_le32(out, static_cast<std::uint32_t>(grid.height));
+    append_le32(out, 0u);
+    append_le32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return Result<std::vector<std::uint8_t>>::success(std::move(out));
+}
+
+Result<std::vector<std::uint8_t>> decode_grid_elevation_bin(const std::uint8_t* data,
+                                                            std::size_t size,
+                                                            int expected_width,
+                                                            int expected_height) {
+    if (data == nullptr || size < kGridHeaderBytes) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 文件头不足 24 字节");
+    }
+    if (std::memcmp(data, kElevMagic, 4) != 0) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: magic 不是 PMEL");
+    }
+    const std::uint16_t ver = read_le16(data + 4);
+    if (ver != kGridBinVersion) {
+        return Result<std::vector<std::uint8_t>>::failure(
+            "decode_grid_elevation_bin: 不支持的版本 " + std::to_string(ver));
+    }
+    const std::uint16_t flags = read_le16(data + 6);
+    const std::uint32_t w = read_le32(data + 8);
+    const std::uint32_t h = read_le32(data + 12);
+    const std::uint32_t payload_sz = read_le32(data + 20);
+    if (w == 0 || h == 0 || w > kMaxGridDim || h > kMaxGridDim) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 高程宽高非法");
+    }
+    if ((expected_width > 0 && static_cast<int>(w) != expected_width) ||
+        (expected_height > 0 && static_cast<int>(h) != expected_height)) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 高程尺寸与栅格不匹配");
+    }
+    const std::size_t expected = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (expected > kMaxGridCells) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 高程总单元数超限");
+    }
+    if (kGridHeaderBytes + static_cast<std::size_t>(payload_sz) != size) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: payload 长度与文件大小不符");
+    }
+    if ((flags & kGridBinFlagZlib) != 0u) {
+        return zlib_decompress_buf(data + kGridHeaderBytes, payload_sz, expected);
+    }
+    if (payload_sz != expected) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 未压缩 payload 长度不匹配");
+    }
+    return Result<std::vector<std::uint8_t>>::success(
+        std::vector<std::uint8_t>(data + kGridHeaderBytes, data + kGridHeaderBytes + payload_sz));
+}
+
+Result<bool> save_grid_elevation_bin(const fs::path& path, const GridData& grid, bool compress) {
+    auto encoded = encode_grid_elevation_bin(grid, compress);
+    if (!encoded.ok()) {
+        return Result<bool>::failure(encoded.error);
+    }
+    return atomic_write_bytes(path, encoded.value.data(), encoded.value.size());
+}
+
+Result<std::vector<std::uint8_t>> load_grid_elevation_bin(const fs::path& path,
+                                                          int expected_width,
+                                                          int expected_height) {
+    auto raw = read_binary_file(path);
+    if (!raw.ok()) {
+        return Result<std::vector<std::uint8_t>>::failure(raw.error);
+    }
+    return decode_grid_elevation_bin(raw.value.data(), raw.value.size(), expected_width, expected_height);
 }
 
 Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {

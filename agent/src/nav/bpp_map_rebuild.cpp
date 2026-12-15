@@ -2697,17 +2697,30 @@ GridData terrain_model_to_grid_data(const TerrainModel& model) {
     out.width = model.cols;
     out.height = model.rows;
     out.tile_size_px = static_cast<double>(model.cell_px);
-    out.cells.assign(static_cast<std::size_t>(model.cols) * static_cast<std::size_t>(model.rows),
-                     0);
+    const std::size_t total =
+        static_cast<std::size_t>(std::max(0, model.cols)) *
+        static_cast<std::size_t>(std::max(0, model.rows));
+    out.cells.assign(total, 0);
     if (model.empty()) return out;
+    const bool has_model_elev = (model.elevation.size() == total);
+    if (has_model_elev) {
+        out.elevation.assign(total, 0u);
+    }
     for (int r = 0; r < model.rows; ++r) {
         for (int c = 0; c < model.cols; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(model.cols) +
+                                    static_cast<std::size_t>(c);
             const int cls = model.at(c, r);
             const int walk = model.walkable_at(c, r);
             const int cliff = model.cliff_at(c, r);
+            const int elev = has_model_elev ? std::clamp(model.elevation[idx], 0, 255) : 0;
+            if (has_model_elev) {
+                out.elevation[idx] = static_cast<std::uint8_t>(elev);
+            }
             GridCellKind kind = GridCellKind::Walkable;
             if (cliff != 0 || cls == static_cast<int>(TerrainClass::CliffWall)) {
-                kind = GridCellKind::CliffHigh;
+                // 可通行低台崖边（elev<=2 且 walk!=0）映射为 Cliff1；其余不可通行崖墙保持 CliffHigh。
+                kind = (walk != 0 && elev <= 2) ? GridCellKind::Cliff1 : GridCellKind::CliffHigh;
             } else if (cls == static_cast<int>(TerrainClass::Obstacle)) {
                 kind = GridCellKind::Building;
             } else if (cls == static_cast<int>(TerrainClass::DeepOcean)) {
@@ -2717,8 +2730,7 @@ GridData terrain_model_to_grid_data(const TerrainModel& model) {
             } else if (cls == static_cast<int>(TerrainClass::Unknown) || walk == 0) {
                 kind = GridCellKind::Blocked;
             }
-            out.cells[static_cast<std::size_t>(r) * static_cast<std::size_t>(model.cols) +
-                      static_cast<std::size_t>(c)] = static_cast<std::uint8_t>(kind);
+            out.cells[idx] = static_cast<std::uint8_t>(kind);
         }
     }
     return out;
@@ -2896,7 +2908,13 @@ void apply_exact_cache_nav_fusion(GridData& base,
     const bool has_vis = (visual != nullptr && !visual->empty() &&
                           visual->width == gw && visual->height == gh);
 
-    // 3. 逐格应用 NVDB (coverage >= 0.19) + BTID 硬可行域与浅滩涉水放行。
+    // 3. 逐格应用 NVDB (coverage >= 0.19) + BTID 硬可行域与浅滩涉水放行，并同步传递 BPP 高程层。
+    if (fusion.model.elevation.size() == total) {
+        base.elevation.resize(total);
+        for (std::size_t i = 0; i < total; ++i) {
+            base.elevation[i] = static_cast<std::uint8_t>(std::clamp(fusion.model.elevation[i], 0, 255));
+        }
+    }
     base.soft_cost.assign(total, 0.0f);
     for (int r = 0; r < gh; ++r) {
         for (int c = 0; c < gw; ++c) {
@@ -4733,9 +4751,13 @@ Result<bool> save_terrain_only_island(const fs::path& island_dir,
     std::error_code ec;
     fs::create_directories(island_dir, ec);
     if (ec) return Result<bool>::failure("创建岛屿目录失败: " + island_dir.string());
-    auto grid_saved = save_grid_bin(island_dir / "grid.bin",
-                                    terrain_model_to_grid_data(fusion.model), true);
+    const GridData terrain_grid = terrain_model_to_grid_data(fusion.model);
+    auto grid_saved = save_grid_bin(island_dir / "grid.bin", terrain_grid, true);
     if (!grid_saved.ok()) return grid_saved;
+    if (terrain_grid.has_elevation()) {
+        auto elev_saved = save_grid_elevation_bin(island_dir / "elevation.bin", terrain_grid, true);
+        if (!elev_saved.ok()) return elev_saved;
+    }
     auto meta_saved = save_island_meta(island_dir / "pano_meta.json", meta);
     if (!meta_saved.ok()) return meta_saved;
     auto sidecar = save_terrain_model_sidecar(
