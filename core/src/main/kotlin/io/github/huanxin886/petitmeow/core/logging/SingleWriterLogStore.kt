@@ -585,9 +585,11 @@ class SingleWriterLogStore(
         when {
             dbSnapshot == null -> memSnapshot
             memSnapshot == null -> dbSnapshot
-            // 同会话下比较 snapshotRevision，避免写盘降级后旧 DB 快照覆盖内存更新版本
-            dbSnapshot.executionId == memSnapshot.executionId &&
-                memSnapshot.snapshotRevision > dbSnapshot.snapshotRevision -> memSnapshot
+            // 同会话按 snapshotRevision 比新旧；跨会话写盘降级时（如 Run 2 仅保留在内存）按更新时间取最新会话
+            dbSnapshot.executionId == memSnapshot.executionId -> {
+                if (memSnapshot.snapshotRevision >= dbSnapshot.snapshotRevision) memSnapshot else dbSnapshot
+            }
+            memSnapshot.updatedAtEpochMs > dbSnapshot.updatedAtEpochMs -> memSnapshot
             else -> dbSnapshot
         }
     }

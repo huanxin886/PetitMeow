@@ -42,7 +42,7 @@ import org.junit.Test
 
 private class InMemoryStructuredBackend(
     private val failOnInit: Boolean = false,
-    private val failOnStructuredWrite: Boolean = false,
+    @Volatile var failOnStructuredWrite: Boolean = false,
     private val blockFirstNonCriticalWrite: CountDownLatch? = null,
     private val releaseBlockedWrite: CountDownLatch? = null,
 ) : StructuredSqliteLogBackend {
@@ -942,6 +942,42 @@ class RunObservabilityCoreTest {
             assertEquals(5L, loaded!!.snapshotRevision)
             assertEquals(SessionLifecyclePhase.ENDED, loaded.sessionPhase)
             assertEquals(SessionOutcome.COMPLETED, loaded.sessionOutcome)
+        }
+
+        // 4. 跨会话 SQLite 写盘降级：Run 1 已落库，Run 2 写库失败仅留内存时，queryLatestSnapshot(null) 必须返回更新的 Run 2
+        val crossSessionBackend = InMemoryStructuredBackend(failOnStructuredWrite = false)
+        val crossSessionStore = SingleWriterLogStore(
+            backend = crossSessionBackend,
+            baseDispatcher = Dispatchers.Default,
+            appSessionId = "app-cross-session",
+        )
+        crossSessionStore.use {
+            val run1Db = AuthoritativeRunSnapshot(
+                snapshotRevision = 2L,
+                appSessionId = "app-cross-session",
+                executionId = "exec-run-1-db",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.COMPLETED,
+                updatedAtEpochMs = 1_000L,
+            )
+            crossSessionStore.saveSnapshot(run1Db)
+
+            crossSessionBackend.failOnStructuredWrite = true
+            val run2Mem = AuthoritativeRunSnapshot(
+                snapshotRevision = 1L,
+                appSessionId = "app-cross-session",
+                executionId = "exec-run-2-mem",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.FAILED,
+                updatedAtEpochMs = 2_000L,
+            )
+            crossSessionStore.saveSnapshot(run2Mem)
+
+            val latestAny = crossSessionStore.queryLatestSnapshot(executionId = null)
+            assertNotNull(latestAny)
+            assertEquals("exec-run-2-mem", latestAny!!.executionId)
+            assertEquals(SessionOutcome.FAILED, latestAny.sessionOutcome)
+            assertEquals(2_000L, latestAny.updatedAtEpochMs)
         }
     }
 }
