@@ -220,6 +220,7 @@ public:
     std::uint64_t move_hold_generation() const noexcept { return move_hold_generation_; }
     double move_full_outer_since_s() const noexcept { return move_full_outer_since_s_; }
     bool is_camera_held() const noexcept { return camera_held_; }
+    double last_camera_up_s() const noexcept { return last_camera_up_s_; }
     bool is_stop_locked() const noexcept { return stop_locked_ || touch_.is_stopped(); }
     double current_angle_rad() const { return current_angle_; }
     double current_magnitude() const { return current_mag_; }
@@ -337,10 +338,10 @@ private:
                       TouchReleaseReason reason = TouchReleaseReason::NormalHold,
                       double expected_yaw_deg = 0.0,
                       double actual_segment_ms = 0.0);
-    void tracked_up(int contact, TouchReleaseReason reason, double actual_segment_ms = 0.0) noexcept;
+    bool tracked_up(int contact, TouchReleaseReason reason, double actual_segment_ms = 0.0) noexcept;
     Rect camera_safe_bounds(double safe_margin_px_720, Point& out_origin) const;
     bool begin_camera_contact(Point origin, double start_dwell_s, double segment_gap_s);
-    void end_camera_contact_for_reset(double end_dwell_s, double seg_ms) noexcept;
+    bool end_camera_contact_for_reset(double end_dwell_s, double seg_ms) noexcept;
 
     TouchGuard& touch_;
     const CoordMapper& mapper_;

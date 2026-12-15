@@ -1,0 +1,1157 @@
+#include "test_framework.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "petit/cast_calibration.hpp"
+#include "petit/cast_strategy.hpp"
+#include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/coastal_contour.hpp"
+#include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/image.hpp"
+#include "petit/pond.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/tasks.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/touch_guard.hpp"
+#include "petit/virtual_joystick.hpp"
+#include "petit/water_vision.hpp"
+
+namespace petit::detail {
+using BobberDetectHookFn =
+    std::function<BobberHit(const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*)>;
+void set_bobber_detect_test_hook(BobberDetectHookFn hook);
+void reset_reticle_aim_calib_for_test(double kx = 2.5, double ky = 2.5, int n = 0);
+std::tuple<double, double, int> get_reticle_aim_calib_for_test();
+int get_flick_overshoots_for_test();
+
+struct PatrolGroundMotionEval {
+    bool had_cam_yaw = false;
+    double curved_prog_px = 0.0;
+    bool genuine_fwd_scroll = false;
+    bool curved_moving = false;
+    bool confirmed_fwd_this_step = false;
+    bool land_stationary = false;
+    bool pure_horiz_yaw_stall = false;
+};
+PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk,
+                                                     bool land_ok,
+                                                     double land_mad,
+                                                     double land_shift,
+                                                     double mot,
+                                                     double sdx,
+                                                     double sdy,
+                                                     double window_yaw_dx,
+                                                     double deg_per_px) noexcept;
+std::uint64_t compute_frame_scene_cache_hash(const ImageView& rf) noexcept;
+std::optional<FishShadow> update_river_fish_confirm_streak(int& streak,
+                                                           std::optional<Point>& last_pt,
+                                                           const std::vector<FishShadow>& fishes,
+                                                           double scale,
+                                                           double max_dist_720 = 160.0);
+std::pair<double, double> estimate_inland_shift_720_for_test(const ImageView& prev_bgr,
+                                                             const ImageView& cur_bgr,
+                                                             OceanSide side);
+} // namespace petit::detail
+
+namespace {
+
+struct ScopedBobberHook {
+    explicit ScopedBobberHook(petit::detail::BobberDetectHookFn fn) {
+        petit::detail::set_bobber_detect_test_hook(std::move(fn));
+    }
+    ~ScopedBobberHook() { petit::detail::set_bobber_detect_test_hook({}); }
+};
+
+struct TempDirGuard {
+    std::filesystem::path dir;
+    explicit TempDirGuard(std::string_view tag) {
+        dir = std::filesystem::temp_directory_path() / ("petit_p14_" + std::string(tag));
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+    }
+    ~TempDirGuard() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+class StepClock final : public petit::IClock {
+public:
+    double t = 10.0;
+    std::vector<double> sleeps;
+    double now_s() const override { return t; }
+    void sleep_s(double s) override {
+        if (s > 0.0) {
+            sleeps.push_back(s);
+            t += s;
+        }
+    }
+};
+
+class LambdaFrames final : public petit::IFrameSource {
+public:
+    std::function<petit::Image(int)> fn;
+    int count = 0;
+    explicit LambdaFrames(std::function<petit::Image(int)> f) : fn(std::move(f)) {}
+    petit::Result<petit::Image> capture() override {
+        return petit::Result<petit::Image>::success(fn(count++));
+    }
+};
+
+class RecordingTouch final : public petit::ITouchBackend {
+public:
+    std::vector<petit::Point> moves;
+    bool touch_down(int, int, int, int) override { return true; }
+    bool touch_move(int, int x, int y, int) override {
+        moves.push_back({x, y});
+        return true;
+    }
+    bool touch_up(int) override { return true; }
+    bool click(int, int, int, int) override { return true; }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+petit::Image make_minimal_tpl() {
+    petit::Image img(16, 16, 3);
+    img.fill_bgr(20, 20, 20);
+    img.fill_rect_bgr({5, 5, 6, 6}, 240, 240, 240);
+    return img;
+}
+
+petit::Image make_blank_frame(int w = 1280, int h = 720) {
+    petit::Image img(w, h, 3);
+    img.fill_bgr(190, 120, 20);
+    return img;
+}
+
+petit::BobberHit make_ai_bobber(petit::BobberState st,
+                                petit::Point pt,
+                                double p_solid = 0.05,
+                                double p_miss = 0.90) {
+    petit::BobberHit bh{};
+    bh.state = st;
+    bh.center = pt;
+    bh.score = 0.88;
+    bh.scale = 1.0;
+    bh.ai_used = true;
+    bh.ai_label = (st == petit::BobberState::Hit) ? petit::ReticleClass::Solid : petit::ReticleClass::Miss;
+    bh.ai_confidence = std::max(p_solid, p_miss);
+    bh.ai_probs[static_cast<std::size_t>(petit::ReticleClass::Solid)] = p_solid;
+    bh.ai_probs[static_cast<std::size_t>(petit::ReticleClass::Miss)] = p_miss;
+    return bh;
+}
+
+} // namespace
+
+PETIT_TEST(cast_calibration_rolling_median_and_8pct_step_clamp) {
+    petit::RollingMedianGainFilter filter;
+    // 5-sample 滚动中位数抵抗单次极端离群值
+    double stable = 5.4;
+    stable = filter.accept(0, 5.4, stable);
+    EXPECT_NEAR(stable, 5.4, 1e-6);
+    stable = filter.accept(0, 5.4, stable);
+    EXPECT_NEAR(stable, 5.4, 1e-6);
+    stable = filter.accept(0, 5.4, stable);
+    EXPECT_NEAR(stable, 5.4, 1e-6);
+    stable = filter.accept(0, 9.9, stable);
+    EXPECT_NEAR(stable, 5.4, 1e-6);
+    EXPECT_EQ(filter.sample_count(0), std::size_t{4});
+
+    // 重启种子后，新样本单次更新严格限幅 <= 8%（5.4 * 1.08 = 5.832）
+    petit::RollingMedianGainFilter seeded(petit::CastGainPair{5.4, std::nullopt});
+    const double stepped = seeded.accept(0, 10.0, 5.4);
+    EXPECT_NEAR(stepped, 5.832, 1e-4);
+
+    // 滚动窗口严格封顶 5 样本，超界/NaN 样本被丢弃
+    for (int i = 0; i < 8; ++i) {
+        (void)seeded.accept(0, 6.0, 5.8);
+    }
+    EXPECT_EQ(seeded.sample_count(0), std::size_t{5});
+    EXPECT_NEAR(seeded.accept(0, 99.0, 5.8), 5.8, 1e-6);
+    EXPECT_NEAR(seeded.accept(0, std::nan(""), 5.8), 5.8, 1e-6);
+}
+
+PETIT_TEST(cast_calibration_trial_isolation_and_atomic_persistence) {
+    TempDirGuard tmp("calib_store");
+    const std::filesystem::path cache_file = tmp.dir / "overrides" / "cast_calibration.json";
+    petit::CastCalibrationStore store(cache_file);
+
+    const auto key_flick_720 = petit::CastCalibrationKey::make(petit::CastStrategy::FlickCast, 1280, 720);
+    const auto key_v034_720 = petit::CastCalibrationKey::make(petit::CastStrategy::V034Classic, 1280, 720);
+    const auto key_flick_1080 = petit::CastCalibrationKey::make(petit::CastStrategy::FlickCast, 1920, 1080);
+
+    // 1. 仅观测 X 轴命中落盘，Y 轴未观测绝不把默认值写盘
+    petit::CastAdaptiveCalibrator cal;
+    cal.begin_cast(key_flick_720, 2.0, 2.0, &store);
+    cal.observe_live_axis(0, 20.0, 60.0); // live_kx = 0.7*2.0 + 0.3*3.0 = 2.3
+    EXPECT_NEAR(cal.live_kx(), 2.3, 1e-4);
+    EXPECT_NEAR(cal.stable_kx(), 2.0, 1e-6); // 未提交前稳定倍率严格隔离
+    EXPECT_TRUE(cal.commit_cast(/*hit_cast_success=*/true, /*stopped=*/false, "", &store));
+    EXPECT_NEAR(cal.stable_kx(), 2.3, 1e-4);
+
+    const auto loaded1 = store.load(key_flick_720);
+    EXPECT_TRUE(loaded1.has_value());
+    EXPECT_TRUE(loaded1->kx.has_value());
+    EXPECT_FALSE(loaded1->ky.has_value());
+    EXPECT_NEAR(*loaded1->kx, 2.3, 1e-4);
+    // 其他策略与分辨率严格隔离
+    EXPECT_FALSE(store.load(key_v034_720).has_value());
+    EXPECT_FALSE(store.load(key_flick_1080).has_value());
+
+    // 2. 失败/超时/停止/回弹/微扫/>3次纠偏 严格丢弃单竿临时倍率且不污染持久化文件
+    for (int mode = 0; mode < 5; ++mode) {
+        cal.begin_cast(key_flick_720, 2.0, 2.0, &store);
+        cal.observe_live_axis(0, 20.0, 120.0);
+        cal.observe_live_axis(1, 20.0, 120.0);
+        if (mode == 0) {
+            EXPECT_FALSE(cal.commit_cast(false, false, "timeout", &store));
+        } else if (mode == 1) {
+            EXPECT_FALSE(cal.commit_cast(true, true, "stopped", &store));
+        } else if (mode == 2) {
+            cal.record_trial_rebound(40.0, 70.0); // 回弹 +30px >= 24px
+            EXPECT_FALSE(cal.commit_cast(true, false, "", &store));
+        } else if (mode == 3) {
+            cal.record_trial_motion(false, true, false); // 微扫探测
+            EXPECT_FALSE(cal.commit_cast(true, false, "", &store));
+        } else {
+            for (int c = 0; c < 4; ++c) {
+                cal.record_trial_motion(false, false, false); // >3 次纠偏
+            }
+            EXPECT_FALSE(cal.commit_cast(true, false, "", &store));
+        }
+        EXPECT_NEAR(cal.stable_kx(), 2.3, 1e-4);
+        EXPECT_NEAR(cal.stable_ky(), 2.0, 1e-4);
+    }
+
+    // 3. 新会话重启后自动恢复 X 轴并补学 Y 轴，保持 X 轴不变
+    petit::CastAdaptiveCalibrator fresh;
+    fresh.begin_cast(key_flick_720, 2.0, 2.0, &store);
+    EXPECT_NEAR(fresh.stable_kx(), 2.3, 1e-4);
+    EXPECT_EQ(fresh.direct_confidence(200.0, 0.0), 1);
+    EXPECT_EQ(fresh.direct_confidence(0.0, 200.0), 0);
+    fresh.observe_live_axis(1, 20.0, 80.0); // live_ky = 0.7*2.0 + 0.3*4.0 = 2.6
+    EXPECT_TRUE(fresh.commit_cast(true, false, "", &store));
+
+    const auto loaded2 = store.load(key_flick_720);
+    EXPECT_TRUE(loaded2.has_value());
+    EXPECT_TRUE(loaded2->kx.has_value());
+    EXPECT_TRUE(loaded2->ky.has_value());
+    EXPECT_NEAR(*loaded2->kx, 2.3, 1e-4);
+    EXPECT_NEAR(*loaded2->ky, 2.6, 1e-4);
+
+    // 4. 损坏 JSON / 非法版本 / bool / NaN / 越界 容错无崩溃
+    const std::vector<std::string> bad_payloads = {
+        "{broken",
+        "[]",
+        R"({"schema_version":99,"entries":{"flick_cast:1280x720":{"kx":2.5}}})",
+        R"({"schema_version":1,"entries":{"flick_cast:1280x720":{"kx":true,"ky":2.5}}})",
+        R"({"schema_version":1,"entries":{"flick_cast:1280x720":{"kx":99.0}}})",
+    };
+    for (const auto& payload : bad_payloads) {
+        std::ofstream ofs(cache_file, std::ios::binary | std::ios::trunc);
+        ofs << payload;
+        ofs.close();
+        EXPECT_FALSE(store.load(key_flick_720).has_value());
+    }
+
+    // 5. TaskContext 路径解析优先 overrides_root，其次 debug_root，均空则退回纯内存
+    petit::TaskContext ctx{};
+    EXPECT_TRUE(petit::CastCalibrationStore::resolve_cache_path(ctx).empty());
+    ctx.debug_root = tmp.dir / "dbg";
+    EXPECT_EQ(petit::CastCalibrationStore::resolve_cache_path(ctx), tmp.dir / "dbg" / "cast_calibration.json");
+    petit::ResourceResolver resolver(tmp.dir / "res", tmp.dir / "ovr");
+    ctx.resolver = &resolver;
+    EXPECT_EQ(petit::CastCalibrationStore::resolve_cache_path(ctx), tmp.dir / "ovr" / "cast_calibration.json");
+}
+
+PETIT_TEST(cast_536_consecutive_two_overshoot_degrades_to_segmented_aim) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vb;
+    vb.bobber.set_templates(make_minimal_tpl(), {});
+    petit::detail::reset_reticle_aim_calib_for_test(2.5, 2.5, 3);
+
+    auto run_flick_cast = [&](bool overshoot_target, std::vector<int>& out_first_dx) {
+        int frame_no = 0;
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&, std::optional<petit::Point>,
+                                  const petit::ReticleClassifierAI*) {
+            // frame 1: Miss at (600, 320), fish at (725, 320) -> dx = +125px
+            // frame 2..3: if overshoot_target, bobber jumps PAST fish to (760, 320) (overshot by +35px > 8px) and stays Miss
+            // frame 4+: Hit at (725, 320)
+            if (frame_no == 1) return make_ai_bobber(petit::BobberState::Miss, {600, 320}, 0.05, 0.90);
+            if (overshoot_target && (frame_no == 2 || frame_no == 3)) {
+                return make_ai_bobber(petit::BobberState::Miss, {760, 320}, 0.05, 0.90);
+            }
+            return make_ai_bobber(petit::BobberState::Hit, {725, 320}, 0.96, 0.02);
+        });
+        StepClock clk;
+        RecordingTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrames frames([&](int) {
+            ++frame_no;
+            return make_blank_frame();
+        });
+        auto live_fish = [](const petit::ImageView&) {
+            petit::FishShadow f{};
+            f.cx = 725;
+            f.cy = 320;
+            return std::vector<petit::FishShadow>{f};
+        };
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {725, 320}, 0.20, 3.0, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, live_fish, std::nullopt, petit::CastStrategy::FlickCast);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_FALSE(tb.moves.empty());
+        out_first_dx.push_back(tb.moves.front().x - mapper.cast_stick_center().x);
+    };
+
+    std::vector<int> first_dxs;
+    // 第 1 竿：满 1.0x 甩指 (125/2.5 = 50dp) 并发生过冲 -> flick_overshoots == 1
+    run_flick_cast(/*overshoot_target=*/true, first_dxs);
+    EXPECT_EQ(first_dxs[0], 50);
+    EXPECT_EQ(petit::detail::get_flick_overshoots_for_test(), 1);
+
+    // 第 2 竿：单次过冲后收紧至 <= 0.90x 并叠加稳定倍率更新（<= 45dp），若再次过冲 -> flick_overshoots == 2
+    run_flick_cast(/*overshoot_target=*/true, first_dxs);
+    EXPECT_TRUE(first_dxs[1] > 24 && first_dxs[1] <= 45 && first_dxs[1] < first_dxs[0]);
+    EXPECT_EQ(petit::detail::get_flick_overshoots_for_test(), 2);
+
+    // 第 3 竿：连续 2 次过冲触发降级保护，退回常规分段瞄准（首步严格 <= 24dp deadbeat 封顶）
+    run_flick_cast(/*overshoot_target=*/false, first_dxs);
+    EXPECT_TRUE(first_dxs[2] <= 24);
+    EXPECT_EQ(petit::detail::get_flick_overshoots_for_test(), 0);
+}
+
+PETIT_TEST(cast_default_strategy_remains_v034_classic_across_all_fishing_tasks) {
+    EXPECT_EQ(petit::FixedFishingConfig{}.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json("{}").cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::PatrolFishingConfig{}.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::PatrolFishingConfig::from_json("{}").cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::PondFishingConfig{}.fishing.cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::PondFishingConfig::from_json("{}").fishing.cast_strategy, petit::CastStrategy::V034Classic);
+}
+
+PETIT_TEST(route_recast_603_tracks_approach_and_expires_bounded) {
+    petit::FishShadow origin{};
+    origin.cx = 760;
+    origin.cy = 240;
+    origin.is_gold = true;
+
+    petit::RouteRecastTracker tracker;
+    EXPECT_FALSE(tracker.active());
+    tracker.arm(origin, /*start_dist_720=*/420.0, /*start_walk_s=*/10.0, /*started_at_s=*/100.0);
+    EXPECT_TRUE(tracker.active());
+    EXPECT_FALSE(tracker.expired(10.5, 101.0));
+
+    auto dist_fn = [](const petit::FishShadow& f) {
+        return std::hypot(static_cast<double>(f.cx - 640), static_cast<double>(f.cy - 420));
+    };
+
+    // 短暂漏检不终止追踪
+    EXPECT_FALSE(tracker.observe({}, 1.0, 10.2, dist_fn).has_value());
+    EXPECT_TRUE(tracker.active());
+
+    // 品质不匹配（非金鱼）不误配
+    petit::FishShadow wrong_quality{};
+    wrong_quality.cx = 740;
+    wrong_quality.cy = 280;
+    wrong_quality.is_gold = false;
+    EXPECT_FALSE(tracker.observe({wrong_quality}, 1.0, 10.3, dist_fn).has_value());
+
+    // 步行不足 0.10s 或距离缩短 <15px 不触发补抛
+    petit::FishShadow barely_closer = origin;
+    barely_closer.cx = 758;
+    barely_closer.cy = 244;
+    EXPECT_FALSE(tracker.observe({barely_closer}, 1.0, 10.05, dist_fn).has_value());
+
+    // 步行 >=0.10s 且靠近 >=15px 时返回补抛目标
+    petit::FishShadow closer{};
+    closer.cx = 720;
+    closer.cy = 310;
+    closer.is_gold = true;
+    const auto ready = tracker.observe({closer}, 1.0, 10.4, dist_fn);
+    EXPECT_TRUE(ready.has_value());
+    EXPECT_EQ(ready->cx, 720);
+    EXPECT_TRUE(tracker.ready());
+
+    // 步行超时 (>=1.6s) 与挂钟超时 (>=4.0s) 均严格过期防死循环
+    EXPECT_TRUE(tracker.expired(11.6, 101.0));
+    EXPECT_TRUE(tracker.expired(10.2, 104.0));
+}
+
+PETIT_TEST(astra_02_29_use_onnx_false_blocks_reticle_ai_in_bobber_and_aim) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vb;
+    vb.bobber.set_templates(make_minimal_tpl(), {});
+
+    // 1. BobberDetector::detect(..., use_onnx=false) 即使通过 set_reticle_classifier 绑定分类器也绝不走 AI
+    petit::CoastalAiBundle ai_bundle;
+    vb.bobber.set_reticle_classifier(&ai_bundle.reticle);
+    const petit::Image blank = make_blank_frame();
+    const petit::BobberHit bh_off = vb.bobber.detect(blank.view(), mapper, std::nullopt, &ai_bundle.reticle, /*use_onnx=*/false);
+    EXPECT_FALSE(bh_off.ai_used);
+
+    // 2. aim_and_cast_reticle_guarded(..., use_onnx=false) 向检测钩子传入的 reticle_ai 必须严格为 nullptr
+    const petit::ReticleClassifierAI* observed_ai_ptr = reinterpret_cast<const petit::ReticleClassifierAI*>(0x1);
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&, std::optional<petit::Point>,
+                              const petit::ReticleClassifierAI* ai_ptr) {
+        observed_ai_ptr = ai_ptr;
+        return make_ai_bobber(petit::BobberState::Hit, {640, 320}, 0.96, 0.02);
+    });
+    StepClock clk;
+    RecordingTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([](int) { return make_blank_frame(); });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+    ctx.coastal_ai = &ai_bundle;
+
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {640, 320}, 0.20, 2.0, /*strict_hit=*/true, /*cancel_down=*/true,
+        petit::OceanSide::None, false, {}, {}, std::nullopt, petit::CastStrategy::V034Classic,
+        {}, {}, /*use_onnx=*/false);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_EQ(observed_ai_ptr, nullptr);
+
+    // 3. CoastalMicroConfig 默认 use_onnx=false（静态 CV 优先）
+    EXPECT_FALSE(petit::coastal::CoastalMicroConfig{}.use_onnx);
+    EXPECT_FALSE(petit::coastal::CoastalMicroConfig::from_json(R"({"use_onnx":false})").use_onnx);
+}
+
+PETIT_TEST(patrol_382_pier_extra_pad_52px_scales_and_allows_pier_only) {
+    // 1. 验证默认 pier_extra_pad_px_720 == 52.0 比旧 16.0 推开更宽的绕码头安全弧线，且保持严格左右镜像对称
+    petit::Image ocean_l(320, 180, petit::PixelFormat::Gray8, 0);
+    petit::Image pier_l(320, 180, petit::PixelFormat::Gray8, 0);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 0; x < 100; ++x) ocean_l.row(y)[x] = 255;
+    }
+    for (int y = 40; y < 78; ++y) {
+        for (int x = 60; x < 165; ++x) pier_l.row(y)[x] = 255;
+    }
+    auto flip_h = [](const petit::ImageView& src) {
+        petit::Image dst(src.width(), src.height(), petit::PixelFormat::Gray8, 0);
+        for (int y = 0; y < src.height(); ++y) {
+            for (int x = 0; x < src.width(); ++x) {
+                dst.row(y)[src.width() - 1 - x] = src.row(y)[x];
+            }
+        }
+        return dst;
+    };
+    const petit::Image ocean_r = flip_h(ocean_l.view());
+    const petit::Image pier_r = flip_h(pier_l.view());
+
+    const auto plan_16 = petit::plan_coastal_contour_2d(
+        ocean_l.view(), petit::OceanSide::Left, pier_l.view(), 55.0, 165.0, 280.0, 640.0, 420.0, 16.0, false);
+    const auto plan_52_l = petit::plan_coastal_contour_2d(
+        ocean_l.view(), petit::OceanSide::Left, pier_l.view(), 55.0);
+    const auto plan_52_r = petit::plan_coastal_contour_2d(
+        ocean_r.view(), petit::OceanSide::Right, pier_r.view(), 55.0);
+    EXPECT_TRUE(plan_16.has_value() && plan_52_l.has_value() && plan_52_r.has_value());
+    EXPECT_NEAR(petit::kDefaultPierExtraPadPx720, 52.0, 1e-9);
+    // 52px 外扩把最近障碍显著推向内陆（距角色更近、绕行目标更靠内陆右移）
+    EXPECT_TRUE(plan_52_l->player_ocean_dist_px < plan_16->player_ocean_dist_px - 20.0);
+    EXPECT_TRUE(plan_52_l->target_x_720 > plan_16->target_x_720 + 15.0);
+    // 严格左右镜像对称
+    EXPECT_NEAR(plan_52_l->player_ocean_dist_px, plan_52_r->player_ocean_dist_px, 1e-3);
+    EXPECT_NEAR(plan_52_l->bearing_deg + plan_52_r->bearing_deg, 0.0, 0.5);
+    EXPECT_NEAR(plan_52_l->target_x_720 + plan_52_r->target_x_720, 1280.0, 1.0);
+
+    // 2. 分辨率缩放一致性：全尺寸 1280x720 掩膜与 320x180 降采样掩膜输出一致
+    petit::Image ocean_full = petit::resize(ocean_l.view(), 1280, 720, petit::InterpMode::Nearest);
+    petit::Image pier_full = petit::resize(pier_l.view(), 1280, 720, petit::InterpMode::Nearest);
+    const auto plan_full = petit::plan_coastal_contour_2d(
+        ocean_full.view(), petit::OceanSide::Left, pier_full.view(), 55.0);
+    EXPECT_TRUE(plan_full.has_value());
+    EXPECT_NEAR(plan_full->player_ocean_dist_px, plan_52_l->player_ocean_dist_px, 2.0);
+    EXPECT_NEAR(plan_full->bearing_deg, plan_52_l->bearing_deg, 2.0);
+
+    // 3. allow_pier_only=true 允许绕码头尖端短暂失海时仍沿外扩码头轮廓继续转向
+    petit::Image empty_ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    EXPECT_FALSE(petit::plan_coastal_contour_2d(
+        empty_ocean.view(), petit::OceanSide::Left, pier_l.view(), 55.0, 135.0, 280.0, 640.0, 420.0, 52.0, false).has_value());
+    const auto pier_only = petit::plan_coastal_contour_2d(
+        empty_ocean.view(), petit::OceanSide::Left, pier_l.view(), 55.0, 135.0, 280.0, 640.0, 420.0, 52.0, true);
+    EXPECT_TRUE(pier_only.has_value());
+}
+
+PETIT_TEST(patrol_468_lost_coast_stop_retry_backoff_and_bounded_quota) {
+    EXPECT_NEAR(petit::kLostCoastStopRetryBackoffS, 1.5, 1e-9);
+
+    // Case 1: 后退 1.5s 后俯视扫海命中 -> 返回海侧、只后退一次、不触发抬头扫海
+    {
+        bool used = false;
+        double backed_s = 0.0;
+        std::vector<bool> scans;
+        const auto r = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return false; },
+            [&](double s) { backed_s += s; return true; },
+            [&](bool raised) {
+                scans.push_back(raised);
+                return raised ? petit::OceanSide::None : petit::OceanSide::Left;
+            });
+        EXPECT_TRUE(used);
+        EXPECT_TRUE(r.attempted);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.side, petit::OceanSide::Left);
+        EXPECT_FALSE(r.used_raised_scan);
+        EXPECT_NEAR(backed_s, 1.5, 1e-9);
+        EXPECT_EQ(scans.size(), std::size_t{1});
+        EXPECT_FALSE(scans[0]);
+
+        // 同局第二次调用被有界配额拦截，绝不重复倒退空转
+        const auto r2 = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return false; },
+            [&](double s) { backed_s += s; return true; },
+            [&](bool raised) { scans.push_back(raised); return petit::OceanSide::Right; });
+        EXPECT_FALSE(r2.attempted);
+        EXPECT_FALSE(r2.recovered);
+        EXPECT_NEAR(backed_s, 1.5, 1e-9);
+        EXPECT_EQ(scans.size(), std::size_t{1});
+    }
+
+    // Case 2: 俯视未命中、抬头重扫命中 -> 返回抬头锁定的海侧
+    {
+        bool used = false;
+        std::vector<bool> scans;
+        const auto r = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return false; },
+            [](double) { return true; },
+            [&](bool raised) {
+                scans.push_back(raised);
+                return raised ? petit::OceanSide::Right : petit::OceanSide::None;
+            });
+        EXPECT_TRUE(r.attempted);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.side, petit::OceanSide::Right);
+        EXPECT_TRUE(r.used_raised_scan);
+        EXPECT_EQ(scans.size(), std::size_t{2});
+        EXPECT_FALSE(scans[0]);
+        EXPECT_TRUE(scans[1]);
+    }
+
+    // Case 3: 运行时已停止/超时 -> 零动作且不消耗本次重试配额
+    {
+        bool used = false;
+        int calls = 0;
+        const auto r = petit::run_lost_coast_stop_retry(
+            used,
+            []() { return true; },
+            [&](double) { ++calls; return true; },
+            [&](bool) { ++calls; return petit::OceanSide::Left; });
+        EXPECT_FALSE(used);
+        EXPECT_FALSE(r.attempted);
+        EXPECT_FALSE(r.recovered);
+        EXPECT_EQ(calls, 0);
+    }
+}
+
+namespace {
+
+class FaultInjectTouchBackend final : public petit::ITouchBackend {
+public:
+    bool fail_down = false;
+    bool fail_move = false;
+    bool fail_up = false;
+    bool fail_click = false;
+    bool fail_swipe = false;
+    int fail_up_contact = -1; // -1=all contacts
+    int down_calls = 0;
+    int move_calls = 0;
+    int up_calls = 0;
+    int click_calls = 0;
+    int swipe_calls = 0;
+    std::vector<int> down_contacts;
+    int last_cam_x = -1;
+    bool cam_moved_horiz_in_seg = false;
+    int cam_horiz_drags = 0;
+
+    bool touch_down(int contact, int x, int, int) override {
+        ++down_calls;
+        down_contacts.push_back(contact);
+        if (contact == petit::VirtualJoystick::kCameraContact) {
+            last_cam_x = x;
+            cam_moved_horiz_in_seg = false;
+        }
+        return !fail_down;
+    }
+    bool touch_move(int contact, int x, int, int) override {
+        ++move_calls;
+        if (contact == petit::VirtualJoystick::kCameraContact && last_cam_x >= 0 && x != last_cam_x) {
+            cam_moved_horiz_in_seg = true;
+            last_cam_x = x;
+        }
+        return !fail_move;
+    }
+    bool touch_up(int contact) override {
+        ++up_calls;
+        if (fail_up && (fail_up_contact < 0 || fail_up_contact == contact)) {
+            return false;
+        }
+        if (contact == petit::VirtualJoystick::kCameraContact) {
+            if (cam_moved_horiz_in_seg) {
+                ++cam_horiz_drags;
+            }
+            cam_moved_horiz_in_seg = false;
+            last_cam_x = -1;
+        }
+        return true;
+    }
+    bool click(int, int, int, int) override {
+        ++click_calls;
+        return !fail_click;
+    }
+    bool swipe(int, int, int, int, int, int, int) override {
+        ++swipe_calls;
+        return !fail_swipe;
+    }
+};
+
+} // namespace
+
+PETIT_TEST(astra_08h_09g_tracked_up_failure_preserves_state_and_blocks_next_gesture) {
+    // 1. 多指模式：contact 1 抬指失败不得提前刷新 last_camera_up_s_、不得伪造 Up 时间线，且必须阻断后续 drag/tap
+    {
+        StepClock clock;
+        clock.t = 100.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        const auto sr = joy.slew_camera(45.0, 0.0, /*keep_contact_held=*/true);
+        EXPECT_TRUE(sr.ok);
+        EXPECT_TRUE(sr.camera_still_held);
+        EXPECT_TRUE(guard.is_pressed(petit::VirtualJoystick::kCameraContact));
+
+        const double up_ts_before = joy.last_camera_up_s();
+        hw.fail_up = true;
+        hw.fail_up_contact = petit::VirtualJoystick::kCameraContact;
+        joy.release_camera(petit::TouchReleaseReason::NormalHold);
+
+        // 08-H: 抬指失败后触点与持指态保持真实按下，冷却时间戳未被提前刷新，且未发出伪造 Up 事件
+        EXPECT_TRUE(guard.is_pressed(petit::VirtualJoystick::kCameraContact));
+        EXPECT_TRUE(joy.is_camera_held());
+        EXPECT_NEAR(joy.last_camera_up_s(), up_ts_before, 1e-9);
+        int cam_up_events = 0;
+        for (const auto& s : joy.timeline_snapshot()) {
+            if (s.contact_id == petit::VirtualJoystick::kCameraContact &&
+                s.event_kind == petit::TouchEventKind::Up) {
+                ++cam_up_events;
+            }
+        }
+        EXPECT_EQ(cam_up_events, 0);
+
+        // 09-G: 镜头指未释放成功时，后续 drag_camera 与 tap_action 均必须被阻断（零新 down/move）
+        const int downs_before = hw.down_calls;
+        const int moves_before = hw.move_calls;
+        EXPECT_FALSE(joy.drag_camera(90.0, 0.0, 4, 0.015, false));
+        EXPECT_FALSE(joy.tap_action({950, 500}, 0.04, true));
+        EXPECT_EQ(hw.down_calls, downs_before);
+        EXPECT_EQ(hw.move_calls, moves_before);
+
+        // 恢复抬指成功后正常释放，后置刷新 last_camera_up_s_ 并发出 1 条真实 Up 时间线
+        hw.fail_up = false;
+        joy.release_camera(petit::TouchReleaseReason::NormalHold);
+        EXPECT_FALSE(guard.is_pressed(petit::VirtualJoystick::kCameraContact));
+        EXPECT_FALSE(joy.is_camera_held());
+        EXPECT_TRUE(joy.last_camera_up_s() >= 100.0);
+        for (const auto& s : joy.timeline_snapshot()) {
+            if (s.contact_id == petit::VirtualJoystick::kCameraContact &&
+                s.event_kind == petit::TouchEventKind::Up) {
+                ++cam_up_events;
+            }
+        }
+        EXPECT_EQ(cam_up_events, 1);
+    }
+
+    // 2. 单指无障碍模式：contact 0 残留且抬指失败时，drag_camera/tap_action 阻断后续 swipe/click；恢复后继续走 contact 0
+    {
+        StepClock clock;
+        clock.t = 200.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Accessibility));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        EXPECT_TRUE(guard.down(petit::VirtualJoystick::kMoveContact, 200, 500));
+        hw.fail_up = true;
+        EXPECT_FALSE(joy.drag_camera(80.0, 0.0, 4, 0.015, false));
+        EXPECT_FALSE(joy.tap_action({900, 500}, 0.04, false));
+        EXPECT_EQ(hw.swipe_calls, 0);
+        EXPECT_EQ(hw.click_calls, 0);
+
+        hw.fail_up = false;
+        EXPECT_TRUE(joy.drag_camera(80.0, 0.0, 4, 0.015, false));
+        EXPECT_TRUE(hw.swipe_calls >= 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(astra_08i_slew_camera_distinguishes_deadband_from_narrow_bounds_and_up_fail) {
+    // 1. <0.5px 合法死区返回 ok=true、零位移
+    {
+        StepClock clock;
+        clock.t = 10.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        const auto db = joy.slew_camera(0.2, 0.0, true);
+        EXPECT_TRUE(db.ok);
+        EXPECT_NEAR(db.applied_dx_720, 0.0, 1e-9);
+        EXPECT_EQ(hw.down_calls, 0);
+    }
+
+    // 2. 安全区塌陷（frac<0.05 于原点直接退出）不得伪报 ok=true；drag_camera 亦返回 false
+    {
+        StepClock clock;
+        clock.t = 20.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper narrow_mapper(1280, 720, petit::Insets{635, 355, 635, 355});
+        petit::VirtualJoystick joy(guard, narrow_mapper, clock);
+
+        const auto blocked = joy.slew_camera(100.0, 0.0, /*keep_contact_held=*/false);
+        EXPECT_FALSE(blocked.ok);
+        EXPECT_NEAR(blocked.applied_dx_720, 0.0, 1e-9);
+        EXPECT_FALSE(joy.drag_camera(100.0, 0.0, 4, 0.015, false));
+        joy.release_all();
+    }
+
+    // 3. 边界重置阶段抬指失败必须中断后续分段并返回 ok=false
+    {
+        StepClock clock;
+        clock.t = 30.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        hw.fail_up = true;
+        hw.fail_up_contact = petit::VirtualJoystick::kCameraContact;
+        // +320px 必触发至少一次边界重置
+        const auto res = joy.slew_camera(320.0, 0.0, /*keep_contact_held=*/true);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(hw.down_calls, 1); // 抬指失败后绝不再开第二段 down
+        hw.fail_up = false;
+        joy.release_all();
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(astra_02_02_smooth_turn_servo_revert_and_drag_failure_zero_yaw) {
+    petit::SmoothTurnConfig cfg{};
+    cfg.min_turn_dx = 600;
+    cfg.max_total_dx = 1200;
+    petit::SmoothTurnServo servo(petit::OceanSide::Left, cfg, /*close_to_rock=*/false);
+
+    // 连续模拟 5 次触控失败并回撤：净偏航与总绝对预算均保持为 0，绝不虚增至 min_turn_dx 提前误锁
+    for (int i = 0; i < 5; ++i) {
+        const auto st = servo.step(1.0 + i * 0.1, petit::OceanSide::Right, 0.25, true, 10.0, 0.05);
+        EXPECT_EQ(st.action, petit::SmoothTurnAction::Yaw);
+        EXPECT_TRUE(st.yaw_dx < 0);
+        servo.revert_unapplied_yaw(st.yaw_dx);
+        EXPECT_EQ(servo.net_yaw_dx(), 0);
+        EXPECT_EQ(servo.total_abs_dx(), 0);
+    }
+
+    // 真实触控成功后正常累计并收敛锁定新侧
+    bool locked = false;
+    for (int i = 0; i < 16; ++i) {
+        const bool past_min = std::abs(servo.net_yaw_dx()) >= cfg.min_turn_dx;
+        const auto st = servo.step(
+            2.0 + i * 0.1,
+            past_min ? petit::OceanSide::Right : petit::OceanSide::Left,
+            0.25,
+            past_min,
+            past_min ? std::optional<double>(15.0) : std::nullopt,
+            0.05);
+        if (st.action == petit::SmoothTurnAction::Locked) {
+            EXPECT_EQ(st.target_side, petit::OceanSide::Right);
+            locked = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(locked);
+    EXPECT_TRUE(std::abs(servo.net_yaw_dx()) >= cfg.min_turn_dx);
+}
+
+PETIT_TEST(astra_02_01_09h_09k_ground_motion_land_ok_signed_sdy_and_yaw_phase) {
+    // 1. 无有效陆地样本 (land_ok=false, 默认返回 10.0) 严禁误判为真实前向推进或静止
+    {
+        const auto ev = petit::detail::evaluate_patrol_ground_motion(
+            /*commanded_walk=*/true, /*land_ok=*/false, /*land_mad=*/10.0,
+            /*land_shift=*/16.0, /*mot=*/5.0, /*sdx=*/0.0, /*sdy=*/16.0,
+            /*window_yaw_dx=*/0.0, /*deg_per_px=*/0.112);
+        EXPECT_FALSE(ev.confirmed_fwd_this_step);
+        EXPECT_FALSE(ev.land_stationary);
+    }
+
+    // 2. 有符号 sdy：负向 sdy=-16（后退/上晃）绝不视作前向滚动；横向摆镜+零纵向滚动 (|sdy|<8) 触发 pure_horiz_yaw_stall
+    {
+        const auto neg = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 5.0, 18.0, 5.0, 12.0, -16.0, 0.0, 0.112);
+        EXPECT_FALSE(neg.genuine_fwd_scroll);
+        EXPECT_FALSE(neg.confirmed_fwd_this_step);
+        EXPECT_FALSE(neg.pure_horiz_yaw_stall);
+
+        const auto horiz = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 5.0, 16.0, 5.0, 16.0, 0.0, 0.0, 0.112);
+        EXPECT_FALSE(horiz.genuine_fwd_scroll);
+        EXPECT_FALSE(horiz.confirmed_fwd_this_step);
+        EXPECT_TRUE(horiz.pure_horiz_yaw_stall);
+    }
+
+    // 3. 正向 sdy=+16 + 有效陆地样本 -> 确认真实前向推进
+    {
+        const auto pos = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 4.5, 16.0, 4.5, 0.0, 16.0, 0.0, 0.112);
+        EXPECT_TRUE(pos.genuine_fwd_scroll);
+        EXPECT_TRUE(pos.confirmed_fwd_this_step);
+        EXPECT_FALSE(pos.land_stationary);
+        EXPECT_FALSE(pos.pure_horiz_yaw_stall);
+    }
+
+    // 4. 09-K 偏航相位对齐：未发转镜命令 (window_yaw_dx=0) 不计 had_cam_yaw；前一拍发出的转镜命令计入本窗
+    {
+        const auto no_yaw = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 1.0, 16.0, 3.0, -40.0, 12.0, 0.0, 0.112);
+        EXPECT_FALSE(no_yaw.had_cam_yaw);
+        EXPECT_NEAR(no_yaw.curved_prog_px, 0.0, 1e-9);
+
+        const auto with_prev_yaw = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 1.0, 42.0, 3.0, -40.0, 12.0, 120.0, 0.112);
+        EXPECT_TRUE(with_prev_yaw.had_cam_yaw);
+        EXPECT_TRUE(with_prev_yaw.genuine_fwd_scroll);
+        EXPECT_TRUE(with_prev_yaw.curved_moving);
+        EXPECT_TRUE(with_prev_yaw.confirmed_fwd_this_step);
+    }
+}
+
+PETIT_TEST(astra_02_31_river_fish_confirm_neighbor_pairing_and_reset) {
+    int streak = 0;
+    std::optional<petit::Point> last_pt;
+
+    auto mk_fish = [](int x, int y, double score = 0.8) {
+        petit::FishShadow f{};
+        f.cx = x;
+        f.cy = y;
+        f.score = score;
+        return f;
+    };
+
+    // 1. 远距离交替噪点 (280,200) -> (860,200) 必须重置 streak=1，绝不合并确认
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(280, 200)}, 1.0).has_value());
+    EXPECT_EQ(streak, 1);
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(860, 200)}, 1.0).has_value());
+    EXPECT_EQ(streak, 1);
+    EXPECT_TRUE(last_pt.has_value() && last_pt->x == 860 && last_pt->y == 200);
+
+    // 2. 同鱼邻域配对（多鱼中挑选距 (860,200) 最近的 (920,230)，dist≈67<=160）确认命中并返回该鱼
+    const auto matched = petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(200, 180), mk_fish(920, 230)}, 1.0);
+    EXPECT_TRUE(matched.has_value());
+    EXPECT_EQ(matched->cx, 920);
+    EXPECT_EQ(matched->cy, 230);
+    EXPECT_EQ(streak, 2);
+
+    // 3. 空帧彻底清零 streak 与坐标
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {}, 1.0).has_value());
+    EXPECT_EQ(streak, 0);
+    EXPECT_FALSE(last_pt.has_value());
+
+    // 4. 1080p (scale=1.5) 邻域半径同步缩放至 240px
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(400, 300)}, 1.5).has_value());
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(660, 300)}, 1.5).has_value()); // 260px > 240px -> 重置
+    EXPECT_EQ(streak, 1);
+    const auto matched_1080 = petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(880, 300)}, 1.5); // 220px <= 240px -> 确认
+    EXPECT_TRUE(matched_1080.has_value());
+    EXPECT_EQ(matched_1080->cx, 880);
+}
+
+PETIT_TEST(astra_09l_frame_scene_cache_hash_immune_to_reused_buffer_pointer) {
+    petit::Image buf(320, 180, 3);
+    const std::uint8_t* fixed_ptr = buf.data();
+
+    // 帧 A：左侧海面 + 右侧沙滩
+    buf.fill_rect_bgr({0, 0, 160, 180}, 190, 120, 30);
+    buf.fill_rect_bgr({160, 0, 160, 180}, 140, 175, 205);
+    const std::uint64_t h_a1 = petit::detail::compute_frame_scene_cache_hash(buf.view());
+    const std::uint64_t h_a2 = petit::detail::compute_frame_scene_cache_hash(buf.view());
+    EXPECT_TRUE(h_a1 != 0u);
+    EXPECT_EQ(h_a1, h_a2);
+
+    // 在完全相同的堆地址原地覆写为帧 B（右侧海面 + 左侧沙滩），摘要必须改变
+    buf.fill_rect_bgr({0, 0, 160, 180}, 140, 175, 205);
+    buf.fill_rect_bgr({160, 0, 160, 180}, 190, 120, 30);
+    EXPECT_EQ(buf.data(), fixed_ptr);
+    const std::uint64_t h_b = petit::detail::compute_frame_scene_cache_hash(buf.view());
+    EXPECT_TRUE(h_b != h_a1);
+}
+
+PETIT_TEST(astra_02_03_09h_empty_frame_servo_guard_and_reseat_preserves_clean_state) {
+    struct AlwaysIdleHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+    } hud;
+
+    // 1. 验证 02-03 纯陆地静止重按路径真实执行，退出零触点残留，且重按当拍不穿入同拍二次卡滞误触发。
+    {
+        StepClock clock;
+        clock.t = 50.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        // 构造带纹理的静态海岸帧（左侧清晰深海 + 右侧干沙滩，且左下非空圈以免先走空圈分支）
+        petit::Image coast_img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = coast_img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                if (x < 460) {
+                    row[x * 3 + 0] = 205;
+                    row[x * 3 + 1] = 148;
+                    row[x * 3 + 2] = 35;
+                } else {
+                    const int tex = ((x / 16 + y / 16) % 2 == 0) ? 10 : -10;
+                    row[x * 3 + 0] = static_cast<std::uint8_t>(142 + tex);
+                    row[x * 3 + 1] = static_cast<std::uint8_t>(178 + tex);
+                    row[x * 3 + 2] = static_cast<std::uint8_t>(208 + tex);
+                }
+            }
+        }
+
+        int cap_count = 0;
+        struct CoastSeqFrames final : public petit::IFrameSource {
+            petit::Image img;
+            int& count;
+            StepClock& clk;
+            CoastSeqFrames(petit::Image im, int& c, StepClock& k) : img(std::move(im)), count(c), clk(k) {}
+            petit::Result<petit::Image> capture() override {
+                ++count;
+                clk.t += 0.25;
+                if (count > 26) {
+                    return petit::Result<petit::Image>::failure("eof");
+                }
+                return petit::Result<petit::Image>::success(img.clone());
+            }
+        } frames(coast_img.clone(), cap_count, clock);
+
+        int pure_land_reseat_logs = 0;
+        int stall_turn_logs_on_reseat_cap = 0;
+        int reseat_cap_mark = -1;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) {
+            if (line.find("检测到连续推杆 1.2s 陆地零位移") != std::string::npos) {
+                ++pure_land_reseat_logs;
+                reseat_cap_mark = cap_count;
+            }
+            if (reseat_cap_mark > 0 && cap_count <= reseat_cap_mark + 1 &&
+                (line.find("触发绕障/掉头") != std::string::npos ||
+                 line.find("执行 S-curve 掉头") != std::string::npos)) {
+                ++stall_turn_logs_on_reseat_cap;
+            }
+        };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_only = true;
+        cfg.use_map = false;
+        cfg.use_onnx = false;
+        cfg.continuous_sprint = false;
+        cfg.patrol_minutes = 5.0;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_FALSE(res.ok); // 最终因模拟截屏 eof 优雅停止
+        EXPECT_EQ(guard.active_count(), 0);
+        EXPECT_TRUE(cap_count > 26);
+        EXPECT_TRUE(pure_land_reseat_logs >= 1);
+        EXPECT_EQ(stall_turn_logs_on_reseat_cap, 0); // 02-03: 重按当拍绝不穿入二次卡滞/掉头
+    }
+
+    // 2. 验证 09-H: 进入 do_turn_around 时若截屏立即失败（iter==0 空帧），绝不盲驱 SmoothTurnServo 发出无观测转镜
+    {
+        StepClock clock;
+        clock.t = 100.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::Image coast_img(1280, 720, 3);
+        coast_img.fill_rect_bgr({0, 0, 460, 720}, 205, 148, 35);
+        coast_img.fill_rect_bgr({460, 0, 820, 720}, 142, 178, 208);
+
+        petit::Image grass_img(1280, 720, 3);
+        grass_img.fill_bgr(48, 148, 56);
+
+        int cap_idx = 0;
+        bool fail_now = false;
+        int horiz_drags_before_fail = 0;
+        struct TurnEmptyFrames final : public petit::IFrameSource {
+            petit::Image coast;
+            petit::Image grass;
+            int& idx;
+            bool& fail;
+            StepClock& clk;
+            TurnEmptyFrames(petit::Image c, petit::Image g, int& i, bool& f, StepClock& k)
+                : coast(std::move(c)), grass(std::move(g)), idx(i), fail(f), clk(k) {}
+            petit::Result<petit::Image> capture() override {
+                ++idx;
+                clk.t += 0.15;
+                if (fail) {
+                    return petit::Result<petit::Image>::failure("empty_turn_frame");
+                }
+                // 第 1 帧给 ensure_in_world，第 2-3 帧锁海岸，第 4 帧起给纯草地诱发无海面掉头
+                return petit::Result<petit::Image>::success(idx <= 3 ? coast.clone() : grass.clone());
+            }
+        } frames(coast_img.clone(), grass_img.clone(), cap_idx, fail_now, clock);
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) {
+            if (line.find("视野内彻底无海面") != std::string::npos) {
+                fail_now = true;
+                horiz_drags_before_fail = hw.cam_horiz_drags;
+            }
+        };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_only = true;
+        cfg.use_map = false;
+        cfg.use_onnx = false;
+        cfg.continuous_sprint = false;
+        cfg.patrol_minutes = 2.0;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(fail_now);
+        EXPECT_EQ(res.turnarounds, 0); // 空帧下绝不伪报掉头成功
+        // 09-H: 截屏失败后 SmoothTurnServo iter==0 立即退出（0 次水平转镜），且 snap.valid=false 禁止盲驱 1600px，
+        // 仅允许后续扫海兜底最多 3 次探步发现截屏失败即中止（修复前会盲发 20+ 次水平转镜）。
+        const int horiz_drags_post = hw.cam_horiz_drags - horiz_drags_before_fail;
+        EXPECT_TRUE(horiz_drags_post <= 3);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(astra_02_01_inland_shift_sprint_range_backward_rejection_and_nyquist) {
+    // 1. 非周期地标地面：高速前滚 +72px (越过旧 ±48px 上限) 正确返回正值；真实后退 -24px 严格返回负值；静止微闪返回 (0,0)
+    auto make_textured_ground = [](int shift_y, int flicker) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        img.fill_rect_bgr({0, 0, 480, 720}, 190, 120, 20);
+        img.fill_rect_bgr({480, 0, 800, 720},
+                          static_cast<std::uint8_t>(145 + flicker),
+                          static_cast<std::uint8_t>(172 + flicker),
+                          static_cast<std::uint8_t>(198 + flicker));
+        for (int row_id = -6; row_id < 20; ++row_id) {
+            const int base_y = row_id * 68 + shift_y;
+            if (base_y < 40 || base_y > 640) continue;
+            for (int col = 0; col < 4; ++col) {
+                const unsigned int h = static_cast<unsigned int>((row_id + 31) * 2654435761u ^ (col + 7) * 977u);
+                const int mx = 680 + col * 92 + static_cast<int>(h % 20u);
+                const int my = base_y + static_cast<int>((h >> 5) % 16u);
+                if (my + 26 > 680 || mx + 32 > 1200) continue;
+                const std::uint8_t v = static_cast<std::uint8_t>(55 + (h >> 12) % 150u);
+                img.fill_rect_bgr({mx, my, 32, 26}, v, static_cast<std::uint8_t>(255 - v / 2), v);
+            }
+        }
+        return img;
+    };
+
+    const petit::Image g0 = make_textured_ground(0, 0);
+    const petit::Image g_fwd = make_textured_ground(72, 0);
+    const petit::Image g_back = make_textured_ground(-24, 0);
+    const petit::Image g_flicker = make_textured_ground(0, 9);
+
+    const auto [fx, fy] = petit::detail::estimate_inland_shift_720_for_test(g0.view(), g_fwd.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(fy >= 64.0 && fy <= 80.0);
+    EXPECT_TRUE(std::abs(fx) <= 8.0);
+
+    const auto [bx, by] = petit::detail::estimate_inland_shift_720_for_test(g0.view(), g_back.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(by <= -16.0);
+    EXPECT_FALSE(petit::detail::evaluate_patrol_ground_motion(true, true, 8.0, std::hypot(bx, by), 8.0, bx, by, 0.0, 0.112)
+                     .genuine_fwd_scroll);
+
+    const auto [sx, sy] = petit::detail::estimate_inland_shift_720_for_test(g0.view(), g_flicker.view(), petit::OceanSide::Left);
+    EXPECT_NEAR(sx, 0.0, 1e-9);
+    EXPECT_NEAR(sy, 0.0, 1e-9);
+
+    // 2. 周期 84px 浅滩波纹：跨半周期 +43px 前进不误选负别名；真实小步后退 -16px 严禁翻正
+    auto make_sine_wave = [](double phase_y) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            const double w = std::sin((static_cast<double>(y) - phase_y) * (2.0 * petit::VirtualJoystick::kPi / 84.0)) * 24.0;
+            const std::uint8_t v = static_cast<std::uint8_t>(std::clamp(150.0 + w, 80.0, 220.0));
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = v;
+                row[x * 3 + 1] = v;
+                row[x * 3 + 2] = 60;
+            }
+        }
+        return img;
+    };
+    const petit::Image w0 = make_sine_wave(0.0);
+    const petit::Image w_half_fwd = make_sine_wave(43.0);
+    const petit::Image w_small_back = make_sine_wave(-16.0);
+
+    const auto [hx, hy] = petit::detail::estimate_inland_shift_720_for_test(w0.view(), w_half_fwd.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(hy >= 40.0 && hy <= 46.0);
+    EXPECT_NEAR(hx, 0.0, 1e-9);
+
+    const auto [nbx, nby] = petit::detail::estimate_inland_shift_720_for_test(w0.view(), w_small_back.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(nby <= -12.0 && nby >= -20.0);
+    EXPECT_NEAR(nbx, 0.0, 1e-9);
+}
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            ++passed;
+            std::cout << "[PASS] " << tc.name << "\n";
+        } catch (const std::exception& e) {
+            ++failed;
+            std::cerr << "[FAIL] " << tc.name << ": " << e.what() << "\n";
+        }
+    }
+    std::cout << "Summary: " << passed << " passed, " << failed << " failed\n";
+    return failed == 0 ? 0 : 1;
+}

@@ -438,8 +438,6 @@ CoastalMicroConfig CoastalMicroConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("desired_offset_px_720"); v != nullptr && v->is_number()) {
         cfg.desired_offset_px_720 = std::clamp(v->as_double(55.0), 25.0, 280.0);
-    } else if (const auto* v2 = obj.find("contour_offset_px_720"); v2 != nullptr && v2->is_number()) {
-        cfg.desired_offset_px_720 = std::clamp(v2->as_double(55.0), 25.0, 280.0);
     }
     if (const auto* v = obj.find("use_contour_2d"); v != nullptr && v->is_bool()) {
         cfg.use_contour_2d = v->as_bool(true);
@@ -909,11 +907,11 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                             if (ctx.vision != nullptr) {
                                 if (auto lcap = ctx.frames->capture(); lcap.ok() && !lcap.value.empty()) {
                                     const ReticleClassifierAI* rai =
-                                        (ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready())
+                                        (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready())
                                             ? &ctx.coastal_ai->reticle
                                             : nullptr;
                                     const BobberHit bh = ctx.vision->bobber.detect(lcap.value.view(), *ctx.mapper,
-                                                                                   std::nullopt, rai);
+                                                                                   std::nullopt, rai, cfg.use_onnx);
                                     b_state = bh.state;
                                     if (bh.ai_used) {
                                         ai_ret = ReticleClassification{bh.ai_label, bh.ai_confidence, bh.ai_probs};

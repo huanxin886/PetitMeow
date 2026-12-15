@@ -616,7 +616,9 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
     double lookahead_px_720,
     double preview_px_720,
     double player_x_720,
-    double player_y_720) {
+    double player_y_720,
+    double pier_extra_pad_px_720,
+    bool allow_pier_only) {
     if (ocean_mask.empty() || ocean_mask.channels() != 1 || ocean_side == OceanSide::None) {
         return std::nullopt;
     }
@@ -650,12 +652,17 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
     // 1. 仅保留面积 >= max(20, 4000*scale^2) 且优先接触屏边的海洋连通域，自动屏蔽内陆孤立水洼。
     const int min_oc_s = std::max(20, static_cast<int>(std::lround(4000.0 * scale * scale)));
     Image blocked_s = filter_ocean_border_components(oc_s, min_oc_s);
-    if (blocked_s.empty()) {
-        return std::nullopt;
+    const bool has_ocean = !blocked_s.empty();
+    if (!has_ocean) {
+        if (!allow_pier_only) {
+            return std::nullopt;
+        }
+        blocked_s = Image(sw, sh, PixelFormat::Gray8, 0);
     }
 
-    // 2. 可选合并木码头障碍并轻微膨胀，使等高线自然沿码头内陆侧平滑弧线绕过；
-    //    先还原被左上 HUD 截断的木坡道，再回填被海面/码头包围的 HUD 挖空区，保证左右对称。
+    // 2. 可选合并木码头障碍并按 pier_extra_pad_px_720（#382 默认 52px@720）按分辨率缩放整体均匀外扩，
+    //    使等高线自然沿码头内陆侧安全外缘平滑弧线绕过；先还原左上 HUD 截断坡道再回填 HUD 挖空区保持左右对称。
+    bool has_pier = false;
     if (!pier_mask.empty() && pier_mask.channels() == 1) {
         Image pr_s = (pier_mask.width() == sw && pier_mask.height() == sh)
                          ? Image::from_view(pier_mask)
@@ -666,10 +673,17 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
         const int min_pr_s = std::max(12, static_cast<int>(std::lround(1200.0 * scale * scale)));
         pr_s = filter_components_by_area(pr_s.view(), min_pr_s);
         if (count_nonzero(pr_s.view()) > 0) {
-            // 加大木码头障碍膨胀外包络（9x9，对应 720p ~16px 外扩安全余量），使 2D 等高线在靠近栈桥前提前平滑外弧绕开。
-            pr_s = dilate_binary(pr_s.view(), make_ellipse_kernel(9, 9).view());
+            has_pier = true;
+            if (std::isfinite(pier_extra_pad_px_720) && pier_extra_pad_px_720 > 0.0) {
+                const int pad_r = std::max(1, static_cast<int>(std::lround(pier_extra_pad_px_720 * scale)));
+                const int k_sz = pad_r * 2 + 1;
+                pr_s = dilate_binary(pr_s.view(), make_ellipse_kernel(k_sz, k_sz).view());
+            }
             blocked_s = water_detail::or_binary(blocked_s.view(), pr_s.view());
         }
+    }
+    if (!has_ocean && !has_pier) {
+        return std::nullopt;
     }
     fill_hud_cutouts_in_blocked(blocked_s);
 
@@ -942,6 +956,17 @@ SmoothTurnServo::SmoothTurnServo(OceanSide old_ocean_side,
       cfg_(cfg),
       stage_(close_to_rock ? SmoothTurnAction::Backoff : SmoothTurnAction::Yaw) {}
 
+void SmoothTurnServo::revert_unapplied_yaw(int failed_dx) noexcept {
+    if (failed_dx == 0) {
+        return;
+    }
+    net_yaw_dx_ -= failed_dx;
+    total_abs_dx_ = std::max(0, total_abs_dx_ - std::abs(failed_dx));
+    if (stage_ == SmoothTurnAction::Yaw && (failed_dx * turn_sign_) < 0 && reverse_adjusts_ > 0) {
+        --reverse_adjusts_;
+    }
+}
+
 SmoothTurnStep SmoothTurnServo::enter_rollback() {
     if (has_best_target_ && best_target_side_ != old_side_ && best_target_side_ != OceanSide::None) {
         rollback_goal_yaw_ = best_target_yaw_;
@@ -1158,6 +1183,43 @@ int compute_rewind_scan_steps(int best_step, int total_steps) {
         return 0;
     }
     return std::max(0, total_steps - std::clamp(best_step, 1, total_steps));
+}
+
+LostCoastStopRetryResult run_lost_coast_stop_retry(
+    bool& retry_used,
+    const std::function<bool()>& should_abort_fn,
+    const std::function<bool(double backoff_s)>& backoff_fn,
+    const std::function<OceanSide(bool raised)>& scan_fn,
+    double backoff_s) {
+    LostCoastStopRetryResult res{};
+    if (retry_used || (should_abort_fn && should_abort_fn())) {
+        return res;
+    }
+    retry_used = true;
+    res.attempted = true;
+
+    const double safe_backoff = (std::isfinite(backoff_s) && backoff_s > 0.0) ? backoff_s : 0.0;
+    if (safe_backoff > 0.0 && backoff_fn) {
+        if (!backoff_fn(safe_backoff) || (should_abort_fn && should_abort_fn())) {
+            return res;
+        }
+    }
+    for (const bool raised : {false, true}) {
+        if (should_abort_fn && should_abort_fn()) {
+            return res;
+        }
+        const OceanSide found = scan_fn ? scan_fn(raised) : OceanSide::None;
+        if (should_abort_fn && should_abort_fn()) {
+            return res;
+        }
+        if (found != OceanSide::None) {
+            res.recovered = true;
+            res.side = found;
+            res.used_raised_scan = raised;
+            return res;
+        }
+    }
+    return res;
 }
 
 // ---- Tier-1 / Tier-2 防死循环内陆轻绕预算决策 ----

@@ -378,7 +378,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt,
     CastStrategy cast_strategy = CastStrategy::V034Classic,
     const LocalFishDetectFn& local_fish_detect_fn = {},
-    const std::function<bool(const ImageView&, Point)>& authorize_release = {});
+    const std::function<bool(const ImageView&, Point)>& authorize_release = {},
+    bool use_onnx = true);
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 
@@ -455,7 +456,7 @@ inline bool try_parse_patrol_sprint_mode(std::string_view raw, PatrolSprintMode&
 struct PatrolFishingConfig {
     int max_catches = 20;              // [1, 200] (0=不限)
     double patrol_minutes = 15.0;      // [1, 180] (单测允许小数)
-    std::string patrol_mode = "loop";  // "loop" | "one_way" | "single_pass"
+    std::string patrol_mode = "loop";  // "loop" | "one_way"
     std::string shore_mode = "contour_2d"; // "contour_2d" (默认 2D 等高线纯追踪) | "legacy_1d"
     CastStrategy cast_strategy = CastStrategy::V034Classic;
     std::string target_quality = "all";
