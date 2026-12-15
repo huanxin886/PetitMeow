@@ -159,6 +159,30 @@ void draw_player_arrow_bgr(petit::Image& img, double cx, double cy) {
     }
 }
 
+petit::Image make_textured_social_map(int w, int h) {
+    petit::Image img(w, h, petit::PixelFormat::BGR24, 0);
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = 0; x < w; ++x) {
+            const double fx = static_cast<double>(x);
+            const double fy = static_cast<double>(y);
+            const double wave = 212.0 + 16.0 * std::sin(fx * 0.043 + fy * 0.029) +
+                                14.0 * std::cos(fx * 0.089 - fy * 0.067) +
+                                10.0 * std::sin((fx + fy) * 0.13);
+            const std::uint32_t cell =
+                static_cast<std::uint32_t>((x / 23) * 73856093u ^ (y / 23) * 19349663u);
+            const double blk = static_cast<double>(cell % 25u) - 12.0;
+            const int r = static_cast<int>(std::clamp(wave - blk * 0.3 - 12.0, 160.0, 232.0));
+            const int g = static_cast<int>(std::clamp(wave + blk * 0.7 + 6.0, 175.0, 248.0));
+            const int b = static_cast<int>(std::clamp(wave - blk * 0.5 - 4.0, 165.0, 240.0));
+            row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::max(g, r + 10));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+        }
+    }
+    return img;
+}
+
 fs::path create_cached_island(const fs::path& pi_root,
                               const std::string& island_id,
                               const nav::GridData& grid) {
@@ -185,6 +209,8 @@ fs::path create_cached_island(const fs::path& pi_root,
     EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", meta).ok());
     EXPECT_TRUE(nav::save_grid_bin(idir / "grid.bin", grid, true).ok());
     EXPECT_TRUE(nav::save_calibration(idir / "calibration.json", calib).ok());
+    const petit::Image synth_pano = make_textured_social_map(meta.pano_w, meta.pano_h);
+    EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", synth_pano.view()).ok());
     nav::MapObject tree{};
     tree.id = "tree_0001";
     tree.species = "plain";
@@ -709,7 +735,7 @@ PETIT_TEST(V6AutoNavigateCoastMobileTrackingAndFishingNavWiring) {
     const std::string island_id = "synth_v6_fish_isle";
     const fs::path idir = create_cached_island(tmp.path, island_id, grid);
 
-    petit::Image map_frame = make_solid_bgr(1280, 720, 225, 225, 225);
+    petit::Image map_frame = make_textured_social_map(1280, 720);
     draw_player_arrow_bgr(map_frame, 6.5 * 32.0, 5.5 * 32.0);
     const petit::Image world_frame = make_solid_bgr(1280, 720, 62, 118, 66);
 

@@ -335,6 +335,30 @@ void blit_bgr(petit::Image& dst, const petit::Image& src, int ox, int oy) {
     }
 }
 
+petit::Image make_textured_map_canvas(int w, int h) {
+    petit::Image img(w, h, petit::PixelFormat::BGR24, 0);
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = 0; x < w; ++x) {
+            const double fx = static_cast<double>(x);
+            const double fy = static_cast<double>(y);
+            const double wave = 212.0 + 16.0 * std::sin(fx * 0.043 + fy * 0.029) +
+                                14.0 * std::cos(fx * 0.089 - fy * 0.067) +
+                                10.0 * std::sin((fx + fy) * 0.13);
+            const std::uint32_t cell =
+                static_cast<std::uint32_t>((x / 23) * 73856093u ^ (y / 23) * 19349663u);
+            const double blk = static_cast<double>(cell % 25u) - 12.0;
+            const int r = static_cast<int>(std::clamp(wave - blk * 0.3 - 12.0, 160.0, 232.0));
+            const int g = static_cast<int>(std::clamp(wave + blk * 0.7 + 6.0, 175.0, 248.0));
+            const int b = static_cast<int>(std::clamp(wave - blk * 0.5 - 4.0, 165.0, 240.0));
+            row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::max(g, r + 10));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+        }
+    }
+    return img;
+}
+
 fs::path create_synthetic_island(const fs::path& pi_root,
                                  const std::string& island_id,
                                  const nav::GridData& grid,
@@ -359,6 +383,8 @@ fs::path create_synthetic_island(const fs::path& pi_root,
     EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", meta).ok());
     EXPECT_TRUE(nav::save_grid_bin(idir / "grid.bin", grid, /*compress=*/false).ok());
     EXPECT_TRUE(nav::save_calibration(idir / "calibration.json", calib).ok());
+    const petit::Image synth_pano = make_textured_map_canvas(meta.pano_w, meta.pano_h);
+    EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", synth_pano.view()).ok());
     if (overrides != nullptr) {
         EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", *overrides).ok());
     }
@@ -516,8 +542,8 @@ PETIT_TEST(M4NavSessionReprobeRateLimitAndAccessibilityGuard) {
     M4MockTouch tb(&clk);
     petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
     petit::CoordMapper mapper(1280, 720);
-    const petit::Image map_blank = make_solid_bgr(1280, 720, 240, 240, 240);
-    petit::Image map_arrow = make_solid_bgr(1280, 720, 240, 240, 240);
+    const petit::Image map_blank = make_textured_map_canvas(1280, 720);
+    petit::Image map_arrow = map_blank.clone();
     draw_player_arrow(map_arrow, 640.0, 360.0, 90.0);
 
     M4ScriptFrames frames([&](int) {
@@ -653,7 +679,7 @@ PETIT_TEST(M4CoastalFishingCachedShoreRecovery) {
     petit::CoordMapper mapper(1280, 720);
 
     // 初始锚定于内陆 (14.5, 8.5)，最近岸边格位于 gx=2（西侧 -x 方向）。
-    petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+    petit::Image map_frame = make_textured_map_canvas(1280, 720);
     draw_player_arrow(map_frame, 14.5 * 32.0, 8.5 * 32.0, 0.0);
     // 内陆亮绿草地：ocean_ratio==0（触发缓存岛图 A* 回岸）；持续步行接近海岸后视野切换为左侧蓝海+右侧陆地，
     // 以满足 coast_navigator 实拍见海确认门控（避免无海面假到位守卫将位姿回弹到静态旧 M 图坐标）。
@@ -746,7 +772,7 @@ PETIT_TEST(M4CoastalPickupZoneFilterAndStallAStar) {
     M4MockTouch tb(&clk);
     petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
     petit::CoordMapper mapper(1280, 720);
-    petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+    petit::Image map_frame = make_textured_map_canvas(1280, 720);
     draw_player_arrow(map_frame, 14.5 * 32.0, 4.5 * 32.0, 0.0);
     const petit::Image land_frame = make_solid_bgr(1280, 720, 45, 165, 55);
     petit::Image coastal_frame = make_solid_bgr(1280, 720, 45, 165, 55);
@@ -860,7 +886,7 @@ PETIT_TEST(M4AutoBugCatchCachedPatrolAvoidsBlockedAndZones) {
     const petit::Image bug_tpl = make_synthetic_yellow_bug_icon();
     vb.yellow_catch.set_bug_template(bug_tpl);
 
-    petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+    petit::Image map_frame = make_textured_map_canvas(1280, 720);
     draw_player_arrow(map_frame, 4.5 * 32.0, 3.5 * 32.0, 0.0);
     const petit::Image plain_world = make_solid_bgr(1280, 720, 50, 85, 50);
     petit::Image bug_world = make_solid_bgr(1280, 720, 50, 85, 50);
@@ -1049,7 +1075,7 @@ PETIT_TEST(M4NpcChatAnchorPreApproachAndZeroPii) {
     petit::CoordMapper mapper(1280, 720);
 
     // 玩家起点位于 (4.5, 8.5)，目标会话锚点位于 (12, 8)（东侧 +7.5 格）。
-    petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+    petit::Image map_frame = make_textured_map_canvas(1280, 720);
     draw_player_arrow(map_frame, 4.5 * 32.0, 8.5 * 32.0, 90.0);
     const petit::Image world_frame = make_solid_bgr(1280, 720, 50, 95, 55);
     petit::Image dlg_frame = make_solid_bgr(1280, 720, 30, 30, 30);
@@ -1271,7 +1297,7 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
         M4FakeClock clk;
         M4MockTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
-        petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+        petit::Image map_frame = make_textured_map_canvas(1280, 720);
         draw_player_arrow(map_frame, 10.5 * 32.0, 10.5 * 32.0, 0.0);
         double min_y_seen = 10.5;
         int caps = 0;
@@ -1329,7 +1355,7 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
         M4FakeClock clk;
         M4MockTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
-        petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+        petit::Image map_frame = make_textured_map_canvas(1280, 720);
         draw_player_arrow(map_frame, 10.5 * 32.0, 10.5 * 32.0, 0.0);
         double min_y_seen = 10.5;
         int caps = 0;
@@ -1389,7 +1415,7 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
         const petit::Image beacon_tpl = make_synthetic_beacon_icon();
         vb.beacon.set_template(beacon_tpl);
 
-        petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+        petit::Image map_frame = make_textured_map_canvas(1280, 720);
         draw_player_arrow(map_frame, 10.5 * 32.0, 12.5 * 32.0, 0.0);
         petit::Image beacon_world = make_solid_bgr(1280, 720, 50, 95, 55);
         blit_bgr(beacon_world, beacon_tpl, 622, 260); // 水平居中 x=640，触发连续 walk_forward
@@ -1674,7 +1700,7 @@ PETIT_TEST(M4SameTickSteerYawNoDoubleCountAndZeroCalib) {
         M4MockTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::VisionBundle vb; // 不加载模板，纯测巡逻卡死跳点
-        petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
+        petit::Image map_frame = make_textured_map_canvas(1280, 720);
         draw_player_arrow(map_frame, 18.5 * 32.0, 14.5 * 32.0, 0.0);
 
         std::vector<std::string> target_order;

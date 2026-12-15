@@ -372,6 +372,86 @@ PETIT_TEST(Nav04AtomicGenerationCommitVerifyAndBackwardCompat) {
               std::string("NVDB_PAYLOAD_A"));
 }
 
+PETIT_TEST(Nav08RevokesEmptyPanoAndSameSizeZeroShiftShortcuts) {
+    namespace nav = petit::nav;
+
+    auto make_world_tex = [](int w, int h) {
+        petit::Image img(w, h, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < w; ++x) {
+                const double fx = static_cast<double>(x);
+                const double fy = static_cast<double>(y);
+                const double wave = 128.0 + 38.0 * std::sin(fx * 0.051 + fy * 0.037) +
+                                    30.0 * std::cos(fx * 0.093 - fy * 0.071);
+                const std::uint32_t cell =
+                    static_cast<std::uint32_t>((x / 19) * 73856093u ^ (y / 19) * 19349663u);
+                const double blk = static_cast<double>(cell % 41u) - 20.0;
+                const int r = static_cast<int>(std::clamp(wave - blk * 0.4 - 12.0, 28.0, 200.0));
+                const int g = static_cast<int>(std::clamp(wave + blk + 14.0, 44.0, 226.0));
+                const int b = static_cast<int>(std::clamp(wave - blk * 0.5 - 4.0, 32.0, 210.0));
+                row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+                row[x * 3 + 1] = static_cast<std::uint8_t>(std::max(g, r + 12));
+                row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+            }
+        }
+        return img;
+    };
+
+    const petit::Image world = make_world_tex(480, 360);
+    const petit::Image pano = world.crop({0, 0, 320, 240});
+    nav::IslandMeta meta{};
+    meta.island_id = "nav08_test";
+    meta.tile_size_px = 32.0;
+    meta.grid_w = 10;
+    meta.grid_h = 8;
+    meta.pano_w = 320;
+    meta.pano_h = 240;
+    meta.use_spherical_unwarp = false;
+    meta.terrain_only = false;
+
+    nav::PlayerArrowHit hit{};
+    hit.foot_px = {140.0, 110.0};
+    hit.centroid_px = {140.0, 106.0};
+    hit.apex_px = {140.0, 96.0};
+    hit.bbox_px = {130, 95, 20, 20};
+    hit.confidence = 0.9;
+
+    // 1. 缺 pano_bgr（即使 terrain_only=false）：必须拒绝投影，绝不假返 NCC=1.0！
+    double ncc_empty = -1.0;
+    const auto proj_empty = nav::project_map_hit_to_pano_px(
+        pano.view(), hit, petit::ImageView{}, meta, std::nullopt, &ncc_empty);
+    EXPECT_FALSE(proj_empty.has_value());
+    EXPECT_NEAR(ncc_empty, 0.0, 1e-9);
+
+    // 2. 同尺寸但无纹理/不相关帧：必须拒绝，绝不短路返回 NCC=1.0！
+    petit::Image blank(320, 240, petit::PixelFormat::BGR24, 0);
+    blank.fill_bgr(120, 140, 120);
+    double ncc_blank = -1.0;
+    EXPECT_FALSE(nav::project_map_hit_to_pano_px(
+                     blank.view(), hit, pano.view(), meta, std::nullopt, &ncc_blank)
+                     .has_value());
+
+    // 3. 同尺寸平移帧（strip 相对 pano 平移 (+36, +24)）：必须检出真实偏移，而非直接返零偏移！
+    const petit::Image shifted = world.crop({36, 24, 320, 240});
+    double ncc_shift = -1.0;
+    const auto proj_shift = nav::project_map_hit_to_pano_px(
+        shifted.view(), hit, pano.view(), meta, std::nullopt, &ncc_shift);
+    EXPECT_TRUE(proj_shift.has_value());
+    EXPECT_TRUE(ncc_shift >= 0.50);
+    EXPECT_NEAR(proj_shift->foot_px.x, 140.0 + 36.0, 2.0);
+    EXPECT_NEAR(proj_shift->foot_px.y, 110.0 + 24.0, 2.0);
+
+    // 4. 同尺寸真实同画布帧：真实配准通过且偏移近似 (0, 0)
+    double ncc_same = -1.0;
+    const auto proj_same = nav::project_map_hit_to_pano_px(
+        pano.view(), hit, pano.view(), meta, std::nullopt, &ncc_same);
+    EXPECT_TRUE(proj_same.has_value());
+    EXPECT_TRUE(ncc_same >= 0.75);
+    EXPECT_NEAR(proj_same->foot_px.x, 140.0, 1.5);
+    EXPECT_NEAR(proj_same->foot_px.y, 110.0, 1.5);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

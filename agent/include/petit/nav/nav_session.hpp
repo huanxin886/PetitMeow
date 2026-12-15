@@ -106,7 +106,7 @@ std::optional<std::pair<std::string, double>> locate_cached_island(
     std::string_view planet_name = {});
 
 // Project a player hit through the fitted grid camera, or the legacy spherical/translation path.
-// 未启用球面展平且尺寸与全景一致（或无全景图）时零偏移直通兼容；落点须通过 is_projected_pt_in_valid_pano 校验。
+// 缺全景图时严格返回 nullopt；同尺寸仍走高通子窗/相位相关真实配准；落点须通过 is_projected_pt_in_valid_pano 校验。
 std::optional<PlayerArrowHit> project_map_hit_to_pano_px(
     const ImageView& frame_bgr,
     const PlayerArrowHit& screen_hit,

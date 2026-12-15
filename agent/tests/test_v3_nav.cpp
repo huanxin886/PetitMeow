@@ -2151,10 +2151,23 @@ PETIT_TEST(Nav09WoodcuttingHotReloadDuringWalkInterruptsAndMergesFalsePositives)
     EXPECT_TRUE(nav::save_map_objects(idir / "objects.json", {tree_a, tree_b}).ok());
     EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", init_ov).ok());
 
-    petit::Image map_frame(640, 384, petit::PixelFormat::BGR24, 0);
-    map_frame.fill_bgr(242, 240, 238);
+    petit::Image pano_bg(640, 384, petit::PixelFormat::BGR24, 0);
+    for (int y = 0; y < pano_bg.height(); ++y) {
+        std::uint8_t* row = pano_bg.row(y);
+        for (int x = 0; x < pano_bg.width(); ++x) {
+            const double wave = 132.0 + 34.0 * std::sin(x * 0.047 + y * 0.031) +
+                                26.0 * std::cos(x * 0.083 - y * 0.071);
+            const int r = static_cast<int>(std::clamp(wave - 12.0, 35.0, 200.0));
+            const int g = static_cast<int>(std::clamp(wave + 16.0, 50.0, 225.0));
+            const int b = static_cast<int>(std::clamp(wave - 4.0, 40.0, 210.0));
+            row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::max(g, r + 12));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+        }
+    }
+    EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", pano_bg.view()).ok());
+    petit::Image map_frame = pano_bg.clone();
     draw_isosceles_triangle(map_frame, 2.5 * 32.0, 6.5 * 32.0, 90.0, 16.0, 8.0, 8.0, 15, 128, 255);
-    EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", map_frame.view()).ok());
 
     // (a) NavSession::record_motion 内部调用 poll_overrides() 推进版本后，
     //     单次 poll_overrides() 返回 false，必须按 planned_rev != nav.override_revision() 捕获 rev=2/3 并重排目标；
