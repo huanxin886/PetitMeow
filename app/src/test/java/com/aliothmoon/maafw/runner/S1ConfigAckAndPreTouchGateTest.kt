@@ -1122,7 +1122,7 @@ class S1ConfigAckAndPreTouchGateTest {
     }
 
     @Test
-    fun threeStateSprintModePassesThroughWithZeroDriftMapsLegacyOnAndHardRejectsInvalidEnumBeforeTouch() = runTest(testDispatcher) {
+    fun threeStateSprintModePassesThroughWithZeroDriftFallsBackStaleOnAndHardRejectsInvalidEnumBeforeTouch() = runTest(testDispatcher) {
         val baseDef = coastalDefinition()
         val smartPatch = Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"smart","continuous_sprint":true}}}""",
@@ -1155,7 +1155,7 @@ class S1ConfigAckAndPreTouchGateTest {
         val scenarios = listOf(
             Triple("smart", "smart", Pair(true, expectedGoldenOn)),
             Triple("always", "always", Pair(true, expectedGoldenOn)),
-            Triple("on", "always", Pair(true, expectedGoldenOn)),
+            Triple("on", "smart", Pair(true, expectedGoldenOn)),
             Triple("off", "off", Pair(false, expectedGoldenOff)),
         )
 
