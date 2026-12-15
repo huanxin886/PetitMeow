@@ -1245,44 +1245,49 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
                 ref_dist = 0.0;
                 ref_origin_valid = true;
             }
+            const double pre_turn_yaw = ref_yaw;
+            const bool pre_turn_yaw_known = ref_yaw_known;
+            const double pre_turn_brg = ref_brg;
+            const double pre_turn_dist = ref_dist;
             if (!joy.drag_camera(turn_dx, 0.0, 8, 0.020, false)) {
                 return std::nullopt;
             }
+            // 相机已实际旋转：立即作废转镜前参考朝向与位移方位角，防止本腿早退或低位移无朝向时把叠加转角污染下一腿。
+            ref_yaw_known = false;
+            ref_dist = 0.0;
             sleep_interruptible(ctx, 0.12);
             double el_t = 0.0;
             const bool st_t = walk_leg_guarded_calib(ctx, joy, 0.80, 1.0, false, el_t);
             joy.release_all();
-            if (el_t > 0.05) {
+            if (st_t || el_t > 0.05) {
                 ref_origin_valid = false;
             }
             if (st_t || el_t < 0.20 || ctx.should_stop()) {
-                ref_dist = 0.0;
+                ref_origin_valid = false;
                 return std::nullopt;
             }
             pred.x = ref_xy.x;
             pred.y = ref_xy.y;
-            pred.yaw_deg = normalize_angle_deg(ref_yaw + turn_dx * dpp_est);
+            pred.yaw_deg = normalize_angle_deg(pre_turn_yaw + turn_dx * dpp_est);
             const auto p_t1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr);
             if (!p_t1.has_value()) {
-                ref_dist = 0.0;
+                ref_origin_valid = false;
                 return std::nullopt;
             }
             const Vec2d xy_t1 = meta.px_to_tile(p_t1->foot_px.x, p_t1->foot_px.y);
             const double dist_t = std::hypot(xy_t1.x - ref_xy.x, xy_t1.y - ref_xy.y);
             const double brg_t = normalize_angle_deg(std::atan2(xy_t1.x - ref_xy.x, -(xy_t1.y - ref_xy.y)) * kRadToDeg);
             std::optional<double> signed_dyaw;
-            if (ref_dist >= 0.60 && dist_t >= 0.60) {
-                signed_dyaw = angle_diff_deg(brg_t, ref_brg);
-            } else if (p_t1->yaw_known && ref_yaw_known) {
-                signed_dyaw = angle_diff_deg(p_t1->yaw_deg, ref_yaw);
+            if (pre_turn_dist >= 0.60 && dist_t >= 0.60) {
+                signed_dyaw = angle_diff_deg(brg_t, pre_turn_brg);
+            } else if (p_t1->yaw_known && pre_turn_yaw_known) {
+                signed_dyaw = angle_diff_deg(p_t1->yaw_deg, pre_turn_yaw);
             }
             ref_xy = xy_t1;
             ref_origin_valid = true;
             if (dist_t >= 0.60) {
                 ref_brg = brg_t;
                 ref_dist = dist_t;
-            } else {
-                ref_dist = 0.0;
             }
             if (p_t1->yaw_known) {
                 ref_yaw = p_t1->yaw_deg;

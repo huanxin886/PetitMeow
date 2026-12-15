@@ -392,6 +392,33 @@ struct CalibrationData {
     std::string self_player_name;
 };
 
+// 按标定参数计算摇杆推幅 move_magnitude∈[0,1] 与冲刺态下的有效移速（tiles/s）：
+// 非冲刺半推（基准 0.45）按实测 v_slow_walk 分段线性插值，满推 (1.0) 精确落至 v_walk；
+// PoseEstimator2D::predict_and_fuse 与 NavSession::record_motion 共享本函数，消除预测位移偏离。
+inline double effective_motion_speed_tiles_s(const CalibrationData& calib,
+                                             double move_magnitude,
+                                             bool sprinting) noexcept {
+    const double mag = std::isfinite(move_magnitude) ? std::clamp(move_magnitude, 0.0, 1.0) : 0.0;
+    if (mag <= 0.0) {
+        return 0.0;
+    }
+    if (sprinting) {
+        const double v_sprint = (std::isfinite(calib.v_sprint) && calib.v_sprint > 0.0) ? calib.v_sprint : 0.0;
+        return v_sprint * mag;
+    }
+    constexpr double kSlowStickMag = 0.45;
+    const double v_walk = (std::isfinite(calib.v_walk) && calib.v_walk > 0.0) ? calib.v_walk : 0.0;
+    const double v_slow = (std::isfinite(calib.v_slow_walk) && calib.v_slow_walk > 0.0 &&
+                           calib.v_slow_walk <= v_walk)
+                              ? calib.v_slow_walk
+                              : (v_walk * kSlowStickMag);
+    if (mag <= kSlowStickMag) {
+        return v_slow * (mag / kSlowStickMag);
+    }
+    const double t = (mag - kSlowStickMag) / (1.0 - kSlowStickMag);
+    return v_slow + (v_walk - v_slow) * t;
+}
+
 // daily_progress.json（按 06:00 UTC+8 服务端日重置）。
 struct DailyProgress {
     std::string game_day;

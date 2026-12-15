@@ -387,6 +387,7 @@ private:
     double reprobe_anchor_yaw_ = 0.0;
     bool reprobe_anchor_yaw_known_ = false;
     double reprobe_walk_s_ = 0.0;
+    double reprobe_slow_walk_s_ = 0.0;
     double reprobe_sprint_s_ = 0.0;
     double reprobe_pred_dist_tiles_ = 0.0;
     double reprobe_pred_dx_tiles_ = 0.0;

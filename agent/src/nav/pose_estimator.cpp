@@ -542,24 +542,7 @@ Pose2D PoseEstimator2D::predict_and_fuse(const MotionCommand& cmd,
     double step_kin = 0.0;
     const double mag = cmd.moving ? std::clamp(cmd.move_magnitude, 0.0, 1.0) : 0.0;
     if (cmd.moving && dt > 0.0 && mag > 0.0) {
-        double eff_speed_tiles_s = 0.0;
-        if (cmd.sprinting) {
-            eff_speed_tiles_s = calib.v_sprint * mag;
-        } else {
-            // 非冲刺半推摇杆（标定基准 mag=0.45）按实测 v_slow_walk 分段线性插值，满推 (mag=1.0) 保持 calib.v_walk。
-            constexpr double kSlowStickMag = 0.45;
-            const double v_walk = std::max(0.0, calib.v_walk);
-            const double v_slow = (std::isfinite(calib.v_slow_walk) && calib.v_slow_walk > 0.0 &&
-                                   calib.v_slow_walk <= v_walk)
-                                      ? calib.v_slow_walk
-                                      : (v_walk * kSlowStickMag);
-            if (mag <= kSlowStickMag) {
-                eff_speed_tiles_s = v_slow * (mag / kSlowStickMag);
-            } else {
-                const double t = (mag - kSlowStickMag) / (1.0 - kSlowStickMag);
-                eff_speed_tiles_s = v_slow + (v_walk - v_slow) * t;
-            }
-        }
+        const double eff_speed_tiles_s = effective_motion_speed_tiles_s(calib, mag, cmd.sprinting);
         const double move_rad = (pose_.yaw_deg + cmd.move_rel_deg) * kDegToRad;
         step_kin = eff_speed_tiles_s * dt;
         // 0° 朝北 (-y)，+90° 朝东 (+x)。

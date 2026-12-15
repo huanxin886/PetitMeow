@@ -177,6 +177,7 @@ void NavSession::reset_reprobe_calib_window(double anchor_x,
     reprobe_anchor_yaw_ = normalize_angle_deg(anchor_yaw_deg);
     reprobe_anchor_yaw_known_ = anchor_yaw_known;
     reprobe_walk_s_ = 0.0;
+    reprobe_slow_walk_s_ = 0.0;
     reprobe_sprint_s_ = 0.0;
     reprobe_pred_dist_tiles_ = 0.0;
     reprobe_pred_dx_tiles_ = 0.0;
@@ -444,18 +445,22 @@ Pose2D NavSession::record_motion(const Image& prev_frame, const Image& cur_frame
                                 vo_obs.texture_score >= 0.15 &&
                                 std::hypot(vo_obs.dx_px, vo_obs.dy_px) < 1.2;
     if (cmd.moving && dt > 0.0 && mag > 0.05 && !stalled_now && !vo_static_tick) {
-        const double speed = std::max(0.0, cmd.sprinting ? calib_.v_sprint : calib_.v_walk);
+        const double eff_speed = effective_motion_speed_tiles_s(calib_, mag, cmd.sprinting);
         const double post_yaw = normalize_angle_deg(prev_yaw + cam_dx * eff_dpp);
         const double rel_deg = std::isfinite(cmd.move_rel_deg) ? cmd.move_rel_deg : 0.0;
         const double move_rad = (post_yaw + rel_deg) * kDegToRad;
-        const double step_kin = speed * mag * dt;
+        const double step_kin = eff_speed * dt;
         reprobe_pred_dx_tiles_ += step_kin * std::sin(move_rad);
         reprobe_pred_dy_tiles_ += -step_kin * std::cos(move_rad);
         reprobe_pred_dist_tiles_ += step_kin;
         if (cmd.sprinting) {
             reprobe_sprint_s_ += dt * mag;
+        } else if (mag >= 0.85) {
+            // 仅满推步行段计入 v_walk 在线标定时长；半推慢走单独记账防止非线性慢走速度污染 calib_.v_walk。
+            const double v_walk = (std::isfinite(calib_.v_walk) && calib_.v_walk > 1e-6) ? calib_.v_walk : 0.0;
+            reprobe_walk_s_ += (v_walk > 0.0) ? ((eff_speed / v_walk) * dt) : (dt * mag);
         } else {
-            reprobe_walk_s_ += dt * mag;
+            reprobe_slow_walk_s_ += dt;
         }
     }
     (void)poll_overrides();
@@ -542,6 +547,7 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
             const bool valid_walk_sample =
                 !had_stall &&
                 reprobe_sprint_s_ <= 0.05 &&
+                reprobe_slow_walk_s_ <= 0.05 &&
                 dist_actual >= 1.0 &&
                 reprobe_walk_s_ >= 0.45 &&
                 straight_path &&
@@ -862,6 +868,7 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         (void)record_motion(f0, f1, mcmd);
         // 前探短步与遇阻转镜仅用于验证相机航向，不得写入在线步行速度或拉镜标定 EMA。
         reprobe_walk_s_ = 0.0;
+        reprobe_slow_walk_s_ = 0.0;
         reprobe_sprint_s_ = 0.0;
         reprobe_cam_drag_dx_ = 0.0;
         reprobe_cam_drag_abs_dx_ = 0.0;
