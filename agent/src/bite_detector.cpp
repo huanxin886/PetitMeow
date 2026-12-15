@@ -543,7 +543,8 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
 
 BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
                                                 const CoordMapper& mapper,
-                                                std::optional<Point> bobber_hint) {
+                                                std::optional<Point> bobber_hint,
+                                                bool sample_cast_ring) {
     const auto t0 = std::chrono::steady_clock::now();
     BiteGateResult res{};
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
@@ -554,10 +555,12 @@ BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
     const int h = frame_bgr.height();
     const double s = std::max(0.25, mapper.scale());
 
-    // 1. Cast button 外圈亮金脉冲环采样（最多 2 * (18 + 3*36) = 252 px）。
-    res.gold_ring_ratio = sample_cast_button_gold_ring(frame_bgr, mapper, &res.sampled_pixels);
-    res.ring_confirmed = (res.gold_ring_ratio >= kGoldRingRatioThreshold);
-    res.ring_triggered = (res.gold_ring_ratio >= kGoldRingGateThreshold);
+    // 1. Cast button 外圈亮金脉冲环采样（最多 2 * (18 + 3*36) = 252 px）；已接入 CastButtonWatcher 时可跳过。
+    if (sample_cast_ring) {
+        res.gold_ring_ratio = sample_cast_button_gold_ring(frame_bgr, mapper, &res.sampled_pixels);
+        res.ring_confirmed = (res.gold_ring_ratio >= kGoldRingRatioThreshold);
+        res.ring_triggered = (res.gold_ring_ratio >= kGoldRingGateThreshold);
+    }
 
     // 2. 紧凑浮标邻域（或无 hint 时避开 HUD 的稀疏网格）HSV 金色/高亮尖峰采样。
     // 硬性预算保证总采样像素严格 < 2,000 px。

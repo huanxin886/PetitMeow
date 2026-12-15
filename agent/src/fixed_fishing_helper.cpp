@@ -247,12 +247,14 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
     const FixedAiHandles ai = resolve_fixed_ai(ctx, use_onnx);
 
     // 优先沿用会话锚点水域，防止钓后偏角瞬间切换错误分割器。
+    bool inland_probed = false;
     if (preferred_kind == FixedWaterKind::BazaarCanal) {
         Image canal_mask;
         if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/false, canal_mask)) {
             return build_bazaar_scene(canal_mask, ctx.mapper);
         }
     } else if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
+        inland_probed = true;
         const InlandWaterSceneSegment inland =
             segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
         if (inland.valid) {
@@ -283,11 +285,13 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
         }
     }
 
-    // Priority C：内陆河流 / 湖泊 / 鱼塘
-    const InlandWaterSceneSegment inland =
-        segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
-    if (inland.valid) {
-        return build_inland_scene(inland, ctx.mapper);
+    // Priority C：内陆河流 / 湖泊 / 鱼塘（已于本帧探测且无效时跳过重复推理）
+    if (!inland_probed) {
+        const InlandWaterSceneSegment inland =
+            segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
+        if (inland.valid) {
+            return build_inland_scene(inland, ctx.mapper);
+        }
     }
 
     return empty_out;
@@ -320,12 +324,14 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
     };
 
     // 优先沿用会话锚点类型，缩短非海面场景单帧检测耗时并保持同源掩膜。
+    bool inland_probed = false;
     if (preferred_kind == FixedWaterKind::BazaarCanal) {
         Image canal_mask;
         if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/false, canal_mask)) {
             return finish_bazaar(canal_mask);
         }
     } else if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
+        inland_probed = true;
         const InlandWaterSceneSegment inland =
             segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
         if (inland.valid) {
@@ -387,11 +393,13 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         }
     }
 
-    // Priority C：内陆河流 / 湖泊 / 鱼塘
-    const InlandWaterSceneSegment inland =
-        segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
-    if (inland.valid) {
-        return finish_inland(inland);
+    // Priority C：内陆河流 / 湖泊 / 鱼塘（已于本帧探测且无效时跳过重复推理）
+    if (!inland_probed) {
+        const InlandWaterSceneSegment inland =
+            segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
+        if (inland.valid) {
+            return finish_inland(inland);
+        }
     }
 
     return out;
@@ -431,9 +439,29 @@ LocalFishDetectFn make_fixed_spot_local_fish_fn(const TaskContext& ctx,
     }
     if (!cached_scene.water_mask_small.empty() &&
         (cached_scene.kind == FixedWaterKind::InlandRiverOrPond || cached_scene.kind == FixedWaterKind::BazaarCanal)) {
-        const double tol = (cached_scene.kind == FixedWaterKind::InlandRiverOrPond) ? 22.0 : 4.0;
+        LocalFishCropFilterOptions opts{};
+        opts.bypass_ocean_cyan_fallback = true;
+        double tol = 22.0;
+        if (cached_scene.kind == FixedWaterKind::BazaarCanal) {
+            opts.conf_fish = 0.28;
+            opts.conf_gold = 0.35;
+            opts.min_y_720 = 100.0;
+            opts.max_y_720 = 600.0;
+            opts.strict_water_inside = true;
+            opts.bazaar_layout = true;
+            opts.player_y_720 = 445.0;
+            tol = 0.0;
+        } else {
+            opts.min_y_720 = 55.0;
+            opts.max_y_720 = 640.0;
+            opts.strict_water_inside = false;
+            opts.bazaar_layout = false;
+            opts.player_y_720 = 410.0;
+            opts.route_exclusion_mask = cached_scene.route_exclusion_mask.view();
+            tol = 22.0;
+        }
         return make_water_mask_local_fish_detect_fn(
-            *ctx.mapper, cached_scene.water_mask_small.view(), ai.fish, target_quality, {}, tol);
+            *ctx.mapper, cached_scene.water_mask_small.view(), ai.fish, target_quality, {}, tol, opts);
     }
     return {};
 }
@@ -1127,12 +1155,13 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
                 tracker, player_pt, cfg.target_quality, s,
                 /*require_confirmed=*/true, /*include_high_conf_first_frame=*/false, avoid_spots, cap2_t);
             if (!confirmed.has_value() && !f2s.empty()) {
-                // 兼容极快游动鱼影在 120ms 内发生 track ID 切换但仍落在 130px 匹配半径内的情况。
+                // 兼容极快游动鱼影在 120ms 内发生 track ID 切换但仍落在 130px 匹配半径内的情况；仍严格遵守暂避点约束。
                 const double match_r = 130.0 * s;
                 const FishShadow* near_f = nullptr;
                 double best_d = match_r + 1.0;
                 for (const auto& f : f2s) {
                     if (!matches_target_quality(f, cfg.target_quality)) continue;
+                    if (is_spot_avoided({f.cx, f.cy}, avoid_spots, cap2_t, s)) continue;
                     const double d = std::hypot(static_cast<double>(f.cx - ref_fish.cx),
                                                 static_cast<double>(f.cy - ref_fish.cy));
                     if (d <= match_r && d < best_d) {
@@ -1155,10 +1184,11 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
                 out.status = FixedWaitStatus::Found;
                 out.scene = det.scene;
                 out.target_track = *confirmed;
+                const bool same_track_id = (confirmed->track_id != 0 && confirmed->track_id == first_cand->track_id);
                 if (cast_prof.predictive_lead) {
-                    if (confirmed->has_reliable_velocity()) {
+                    if (same_track_id && confirmed->has_reliable_velocity()) {
                         out.init_vel = std::make_pair(confirmed->vx, confirmed->vy);
-                    } else if (dt >= 0.04) {
+                    } else if (same_track_id && dt >= 0.04) {
                         const double match_r = 130.0 * s;
                         const double prev_d = std::hypot(
                             static_cast<double>(confirmed->latest.cx - ref_fish.cx),
@@ -1171,6 +1201,9 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
                                 out.init_vel = std::make_pair(vx, vy);
                             }
                         }
+                    } else {
+                        // 跨 ID 切换时清零初速，避免将不同鱼影位移误算成目标速度。
+                        out.init_vel.reset();
                     }
                 }
                 out.confirm_frame = std::move(cap2.value);

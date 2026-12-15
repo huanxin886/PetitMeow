@@ -1057,3 +1057,42 @@ PETIT_TEST(SegmentAndDetectFishSerialFallbackWhenBudgetOne) {
     EXPECT_TRUE(res.fish_search_roi.has_value());
     EXPECT_TRUE(res.seg_ms > 0.0 && res.fish_ms > 0.0 && res.total_ms > 0.0);
 }
+
+// 8. 回归 (10a P01)：关联匹配前按 max_track_age_s 淘汰过期轨迹，且漏检时重置 confirm_streak（不破坏短遮挡 ID 维持）。
+PETIT_TEST(FishShadowTrackerEvictsExpiredBeforeAssociationAndResetsConfirmStreak) {
+    petit::FishTrackerConfig cfg{};
+    cfg.max_miss_frames = 3;
+    cfg.max_track_age_s = 1.0;
+    cfg.min_confirm_streak = 2;
+    petit::FishShadowTracker tracker(cfg);
+
+    auto make_fish = [](int x, int y, double score = 0.45) {
+        petit::FishShadow f{};
+        f.cx = x;
+        f.cy = y;
+        f.box = petit::Rect{x - 10, y - 8, 20, 16};
+        f.area_px_720 = 220;
+        f.score = score;
+        return f;
+    };
+
+    // 连续两帧确认 ID=1。
+    const auto t1 = tracker.update(0.0, {make_fish(500, 300)}, 1.0);
+    EXPECT_EQ(t1.size(), 1u);
+    const int id1 = t1[0].track_id;
+    const auto t2 = tracker.update(0.1, {make_fish(504, 300)}, 1.0);
+    EXPECT_EQ(t2.size(), 1u);
+    EXPECT_EQ(t2[0].track_id, id1);
+    EXPECT_EQ(t2[0].confirm_streak, 2);
+
+    // 漏检 1 帧：轨迹仍在但 confirm_streak 必须归零，防止误被当成连续命中。
+    const auto t3 = tracker.update(0.2, {}, 1.0);
+    EXPECT_EQ(t3.size(), 1u);
+    EXPECT_EQ(t3[0].track_id, id1);
+    EXPECT_EQ(t3[0].confirm_streak, 0);
+
+    // 跨越 max_track_age_s (1.0s) 后同位置再出现鱼影：必须分配新 ID，禁止复活过期旧轨迹。
+    const auto t4 = tracker.update(2.5, {make_fish(504, 300)}, 1.0);
+    EXPECT_EQ(t4.size(), 1u);
+    EXPECT_TRUE(t4[0].track_id != id1);
+}

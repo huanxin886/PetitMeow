@@ -348,13 +348,16 @@ LocalFishDetectFn make_coastal_local_fish_detect_fn(const CoordMapper& mapper,
                                                     const ImageView& pier_mask_small = {},
                                                     double water_tol_px_720 = 6.0);
 
-// 构造通用缓存水域掩膜的瞄准期局部裁窗检测回调（供定点钓鱼运河/内陆河塘零重跑分割复用）。
-LocalFishDetectFn make_water_mask_local_fish_detect_fn(const CoordMapper& mapper,
-                                                       const ImageView& water_mask_small,
-                                                       const FishDetectorOnnx* fish_onnx,
-                                                       std::string_view target_quality = "all",
-                                                       const ImageView& pier_mask_small = {},
-                                                       double water_tol_px_720 = 12.0);
+// 构造通用缓存水域掩膜的瞄准期局部裁窗检测回调（供定点钓鱼运河/内陆河塘零重跑分割复用，
+// 保持原场景过滤参数且严禁触发海面青色补水）。
+LocalFishDetectFn make_water_mask_local_fish_detect_fn(
+    const CoordMapper& mapper,
+    const ImageView& water_mask_small,
+    const FishDetectorOnnx* fish_onnx,
+    std::string_view target_quality = "all",
+    const ImageView& pier_mask_small = {},
+    double water_tol_px_720 = 12.0,
+    const LocalFishCropFilterOptions& filter_opts = {});
 
 // 判断当前上下文是否具备有效浮标瞄准检测能力（真实模板就绪或离线测试注入检测钩子）。
 bool has_effective_bobber_detector(const TaskContext& ctx) noexcept;

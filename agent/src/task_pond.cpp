@@ -552,6 +552,44 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
     const int cap_half = std::max(6, static_cast<int>(std::lround(24.0 * scale)));
     const double player_excl_r = 78.0 * scale;
 
+    // #613 懒采样当前帧水域中位 BGR，仅在存在通过步骤 1~3 的浮漂候选时计算一次。
+    bool water_bgr_ready = false;
+    bool water_bgr_valid = false;
+    int water_med_b = 0;
+    int water_med_g = 0;
+    int water_med_r = 0;
+    auto ensure_water_median_bgr = [&]() -> bool {
+        if (water_bgr_ready) return water_bgr_valid;
+        water_bgr_ready = true;
+        std::vector<int> bs;
+        std::vector<int> gs;
+        std::vector<int> rs;
+        const int stride = std::max(2, static_cast<int>(std::lround(4.0 * scale)));
+        const Rect safe = mapper.safe_rect().clamped(frame.width(), frame.height());
+        for (int y = safe.y; y < safe.bottom(); y += stride) {
+            for (int x = safe.x; x < safe.right(); x += stride) {
+                if (!mask_at(water_mask, frame_sz, {x, y})) continue;
+                const auto* bgr = frame.ptr(x, y);
+                bs.push_back(bgr[0]);
+                gs.push_back(bgr[1]);
+                rs.push_back(bgr[2]);
+            }
+        }
+        if (bs.size() < 24) {
+            water_bgr_valid = false;
+            return false;
+        }
+        const std::size_t mid = bs.size() / 2;
+        std::nth_element(bs.begin(), bs.begin() + static_cast<std::ptrdiff_t>(mid), bs.end());
+        std::nth_element(gs.begin(), gs.begin() + static_cast<std::ptrdiff_t>(mid), gs.end());
+        std::nth_element(rs.begin(), rs.begin() + static_cast<std::ptrdiff_t>(mid), rs.end());
+        water_med_b = bs[mid];
+        water_med_g = gs[mid];
+        water_med_r = rs[mid];
+        water_bgr_valid = true;
+        return true;
+    };
+
     for (const auto& part : connected_components(red_mask.view())) {
         const double area_720 = static_cast<double>(part.area) / scale2;
         if (area_720 < 35.0 || area_720 > 380.0) {
@@ -618,6 +656,60 @@ std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
         const double white_px_720 = static_cast<double>(white_px) / scale2;
         if (white_px_720 < 40.0) {
             continue;
+        }
+
+        // 4. (#613) 113x113 邻域水域颜色一致性校验（剔除中心 12px 浮漂本体），拒绝镜头偏转时岸边衣物误判。
+        if (ensure_water_median_bgr()) {
+            const int nb_half = std::max(8, static_cast<int>(std::lround(56.0 * scale)));
+            const double core_r2 = (12.0 * scale) * (12.0 * scale);
+            const int nb_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
+            int nb_total = 0;
+            int nb_match = 0;
+            int q_total[4] = {0, 0, 0, 0};
+            int q_match[4] = {0, 0, 0, 0};
+            for (int dy = -nb_half; dy <= nb_half; dy += nb_step) {
+                const int sy = p.y + dy;
+                if (sy < 0 || sy >= frame.height()) continue;
+                for (int dx = -nb_half; dx <= nb_half; dx += nb_step) {
+                    const int sx = p.x + dx;
+                    if (sx < 0 || sx >= frame.width()) continue;
+                    if (static_cast<double>(dx * dx + dy * dy) <= core_r2) continue;
+                    const auto* bgr = frame.ptr(sx, sy);
+                    const int l1 = std::abs(static_cast<int>(bgr[0]) - water_med_b) +
+                                   std::abs(static_cast<int>(bgr[1]) - water_med_g) +
+                                   std::abs(static_cast<int>(bgr[2]) - water_med_r);
+                    bool water_like = (l1 <= 95);
+                    if (!water_like) {
+                        std::uint8_t hh = 0, ss = 0, vv = 0;
+                        bgr_to_hsv_pixel(bgr[0], bgr[1], bgr[2], hh, ss, vv);
+                        water_like = (vv <= 90 && ss <= 120);
+                    }
+                    const int qi = (dy >= 0 ? 2 : 0) + (dx >= 0 ? 1 : 0);
+                    ++nb_total;
+                    ++q_total[qi];
+                    if (water_like) {
+                        ++nb_match;
+                        ++q_match[qi];
+                    }
+                }
+            }
+            if (nb_total > 0) {
+                const double overall = static_cast<double>(nb_match) / static_cast<double>(nb_total);
+                int q_ge_50 = 0;
+                bool all_q_ge_22 = true;
+                for (int qi = 0; qi < 4; ++qi) {
+                    if (q_total[qi] == 0) {
+                        all_q_ge_22 = false;
+                        break;
+                    }
+                    const double qr = static_cast<double>(q_match[qi]) / static_cast<double>(q_total[qi]);
+                    if (qr < 0.22) all_q_ge_22 = false;
+                    if (qr >= 0.50) ++q_ge_50;
+                }
+                if (overall < 0.65 || !all_q_ge_22 || q_ge_50 < 3) {
+                    continue;
+                }
+            }
         }
 
         hits.push_back(p);
@@ -1132,6 +1224,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
     PondSprintState sprint_state{};
     detail::PondPivotLockState pivot_lock{};
+    // #646 原地转向退出门限（18°）与 10 帧弯向记忆（TURN_HINT），供丢线/直角弯冲出时定向重获。
+    constexpr double kPondPivotExitDeg = 18.0;
+    constexpr int kPondTurnHintDecayFrames = 10;
+    bool pivot_turn_active = false;
+    int turn_hint_sign = 0;
+    int turn_hint_ttl = 0;
     detail::PondPopupGuardState popup_state{};
     popup_state.last_call_check_s = start_s;
     detail::HudFootprintsClaimState fp_state{};
@@ -1547,8 +1645,21 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             if (route.bend && std::abs(bearing_deg) >= 35.0) {
                 // 移动端鱼塘为 2D 固定俯视摇杆跟线（无 PC 右键视角旋转），此处仅维护单调转向锁 lock_sign 与
                 // 累计偏航预算 cum_dx，供拐弯冲出草地 check_offtrack_reacquire 的 preferred_side_sign 决策复用。
+                pivot_turn_active = true;
                 const double raw_dx = std::clamp(bearing_deg * 4.5, -240.0, 240.0);
                 (void)pivot_lock.resolve_yaw_dx(bearing_deg, raw_dx);
+            } else if (pivot_turn_active && std::abs(bearing_deg) <= kPondPivotExitDeg) {
+                // #646 转正退出门限 PIVOT_EXIT_DEG = 18°：未转正前保持降速跟线，转正后恢复直道巡航。
+                pivot_turn_active = false;
+            }
+            if (pivot_lock.lock_sign != 0) {
+                turn_hint_sign = pivot_lock.lock_sign;
+                turn_hint_ttl = kPondTurnHintDecayFrames;
+            } else if (std::abs(bearing_deg) >= 22.0) {
+                turn_hint_sign = (bearing_deg >= 0.0) ? 1 : -1;
+                turn_hint_ttl = kPondTurnHintDecayFrames;
+            } else if (turn_hint_ttl > 0 && --turn_hint_ttl == 0) {
+                turn_hint_sign = 0;
             }
         } else if (!bypass_step_active && (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
             // 若刚从回线回到 Follow 仅推进 <=3 步（或累计位移 <40px）便再次失线，记录同位拉锯计数，阻断撞树死循环。
@@ -1578,13 +1689,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 reacquire_mask = cv_reacquire_wl.view();
             }
 
-            // #578 拐弯冲出草地脱线重获（独立门控 reacquire_steps < kMaxOfftrackReacquireSteps，
-            // 解除与 kMaxGuideBackSteps 的连坐锁死，确保回线步数用尽时抵达 90° 弯角仍可正常识别重获）。
+            // #578 + #646 拐弯冲出草地脱线重获（独立门控 reacquire_steps < kMaxOfftrackReacquireSteps，
+            // 优先使用 pivot_lock.lock_sign，否则回落 10 帧 TURN_HINT 弯向记忆定向搜索）。
+            const int preferred_turn_sign = (pivot_lock.lock_sign != 0) ? pivot_lock.lock_sign : turn_hint_sign;
+            if (turn_hint_ttl > 0 && --turn_hint_ttl == 0) {
+                turn_hint_sign = 0;
+            }
             if (cfg.route_material == "white_line" && reacquire_steps < kMaxOfftrackReacquireSteps &&
                 !reacquire_mask.empty()) {
                 if (const auto reacquire = check_offtrack_reacquire(
                         reacquire_mask, cur_feet, cur_scale, heading,
-                        pivot_lock.lock_sign, ctx.mapper);
+                        preferred_turn_sign, ctx.mapper);
                     reacquire.has_value() && reacquire->found) {
                     const bool reversal =
                         last_reacquire_angle.has_value() &&
@@ -2153,7 +2268,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         // - enable_sprint 仅控制是否在直道外圈稳态下通过副指 contact 2 点按 sprint_button；
         // - 单指无障碍后端继续降级至 route_step。
         const bool continuous_hold = stick.is_multitouch();
-        const bool gentle_mode = step.bend || guiding_back || canopy_coasting || bypass_step_active;
+        const bool gentle_mode = step.bend || pivot_turn_active || guiding_back || canopy_coasting || bypass_step_active;
         const bool want_sprint = cfg.enable_sprint && continuous_hold && !gentle_mode && dead_end_ticks == 0;
         last_move_angle = step.angle;
         last_move_mag = gentle_mode ? 0.86 : 1.0;

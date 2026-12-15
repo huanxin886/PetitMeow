@@ -2360,6 +2360,78 @@ LineObservation observe_route(const ImageView& frame,
     }
     if (line.empty()) return out;
 
+    // #646 角色装扮/翅膀/手持物排除区（66x168px 720p 归一化）：仅保留跨出侧边 >=16px、
+    // 跨出顶端 >=52px（受 ROI 上界截断时适配顶边）或跨出脚底 >=16px 的真实路线连通分量。
+    if (material == "white_line" && !roi.empty()) {
+        const int half_w = std::max(12, px(66.0 * scale));
+        const int top_h = std::max(24, px(168.0 * scale));
+        const int bot_h = std::max(4, px(12.0 * scale));
+        const int ex0 = std::clamp(out.feet.x - half_w, roi.x, roi.right() - 1);
+        const int ex1 = std::clamp(out.feet.x + half_w, ex0, roi.right() - 1);
+        const int ey0 = std::clamp(out.feet.y - top_h, roi.y, roi.bottom() - 1);
+        const int ey1 = std::clamp(out.feet.y + bot_h, ey0, roi.bottom() - 1);
+        const int lat_ext = std::max(4, px(16.0 * scale));
+        const int top_room = std::max(0, (ey0 - roi.y) - px(4.0 * scale));
+        const int top_ext = (top_room > 0) ? std::min(px(52.0 * scale), top_room) : 0;
+        const int bot_ext = std::max(4, px(16.0 * scale));
+
+        std::vector<std::uint8_t> visited(static_cast<std::size_t>(roi.w) * static_cast<std::size_t>(roi.h), 0);
+        std::vector<Point> queue;
+        std::vector<Point> comp;
+        queue.reserve(512);
+        comp.reserve(512);
+        for (int sy = ey0; sy <= ey1; ++sy) {
+            const std::uint8_t* row = line.row(sy);
+            for (int sx = ex0; sx <= ex1; ++sx) {
+                if (row[sx] == 0) continue;
+                const std::size_t seed_idx =
+                    static_cast<std::size_t>(sy - roi.y) * static_cast<std::size_t>(roi.w) +
+                    static_cast<std::size_t>(sx - roi.x);
+                if (visited[seed_idx] != 0) continue;
+
+                visited[seed_idx] = 1;
+                queue.clear();
+                comp.clear();
+                queue.push_back(Point{sx, sy});
+                int min_x = sx, max_x = sx, min_y = sy, max_y = sy;
+                for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+                    const Point cur = queue[qi];
+                    comp.push_back(cur);
+                    min_x = std::min(min_x, cur.x);
+                    max_x = std::max(max_x, cur.x);
+                    min_y = std::min(min_y, cur.y);
+                    max_y = std::max(max_y, cur.y);
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const int ny = cur.y + dy;
+                        if (ny < roi.y || ny >= roi.bottom()) continue;
+                        const std::uint8_t* nrow = line.row(ny);
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = cur.x + dx;
+                            if (nx < roi.x || nx >= roi.right()) continue;
+                            if (nrow[nx] == 0) continue;
+                            const std::size_t nidx =
+                                static_cast<std::size_t>(ny - roi.y) * static_cast<std::size_t>(roi.w) +
+                                static_cast<std::size_t>(nx - roi.x);
+                            if (visited[nidx] != 0) continue;
+                            visited[nidx] = 1;
+                            queue.push_back(Point{nx, ny});
+                        }
+                    }
+                }
+
+                const bool extends_side = (min_x <= ex0 - lat_ext) || (max_x >= ex1 + lat_ext);
+                const bool extends_top = (top_ext > 0) && (min_y <= ey0 - top_ext);
+                const bool extends_bot = (max_y >= out.feet.y + bot_ext);
+                if (!extends_side && !extends_top && !extends_bot) {
+                    for (const Point& pt : comp) {
+                        line.row(pt.y)[pt.x] = 0;
+                    }
+                }
+            }
+        }
+    }
+
     const Track track(line.view(), roi, out.feet, scale, heading, returning);
     if (track.points.size() < 8) return out;
 

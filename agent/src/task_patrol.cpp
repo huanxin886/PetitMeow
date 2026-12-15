@@ -1117,7 +1117,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         const bool bite_by_ring = btn.triggered && !check_idle_once();
         bool bite_by_icon = false;
         if (!bite_by_ring && ctx.bite->ready()) {
-            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint);
+            const BiteGateResult gate =
+                BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint, /*sample_cast_ring=*/false);
             if (gate.bobber_triggered || btn.candidate || safety_refine) {
                 bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
             }
@@ -1264,12 +1265,12 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         ctx.clock->sleep_s(0.6);
         return CastReelOutcome::Miss;
     } else {
-        // 仅鱼塘严格模式（strict_pond_result == true）：优先双帧复核活动浮漂，若仍处非空闲 HUD 也有界收竿防挂线。
+        // 仅鱼塘严格模式（strict_pond_result == true）：双帧复核非空闲 HUD 即执行有界收竿防挂线，
+        // 避免在 (active_float || non_idle_hud) 等价逻辑下重复跑 2 次无收益的 inland_seg ONNX 推理。
         ++out.bite_timeouts;
         if (session_stats != nullptr) {
             ++session_stats->bite_timeouts;
         }
-        bool active_float = false;
         bool non_idle_hud = false;
         if (ctx.hud_probe && can_start_pond() && ctx.clock->now_s() + 0.70 < deadline_s) {
             auto frame_ok = [&](const Image& f) {
@@ -1279,27 +1280,21 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             auto first = ctx.frames->capture();
             if (first.ok() && frame_ok(first.value)) {
                 const bool first_non_idle = !ctx.hud_probe->is_idle_hud(first.value.view(), *ctx.mapper);
-                const bool first_float =
-                    first_non_idle && bobber_hint.has_value() &&
-                    detail::active_pond_float(ctx, first.value.view(), *bobber_hint);
-                ctx.clock->sleep_s(0.07);
-                if (!can_start_pond()) return CastReelOutcome::Stopped;
-                auto second = ctx.frames->capture();
-                if (second.ok() && frame_ok(second.value)) {
-                    const bool second_non_idle = !ctx.hud_probe->is_idle_hud(second.value.view(), *ctx.mapper);
-                    non_idle_hud = first_non_idle && second_non_idle;
-                    active_float = first_float && second_non_idle && bobber_hint.has_value() &&
-                                   detail::active_pond_float(ctx, second.value.view(), *bobber_hint) &&
-                                   route_frame_changed(first.value.view(), second.value.view());
+                if (first_non_idle) {
+                    ctx.clock->sleep_s(0.07);
+                    if (!can_start_pond()) return CastReelOutcome::Stopped;
+                    auto second = ctx.frames->capture();
+                    if (second.ok() && frame_ok(second.value)) {
+                        non_idle_hud = !ctx.hud_probe->is_idle_hud(second.value.view(), *ctx.mapper);
+                    }
                 }
             }
         }
         if (!can_start_pond()) return CastReelOutcome::Stopped;
-        if ((active_float || non_idle_hud) && ctx.clock->now_s() + 0.60 < deadline_s) {
+        if (non_idle_hud && ctx.clock->now_s() + 0.60 < deadline_s) {
             const Point cp = ctx.mapper->point("cast_button");
             if (ctx.touch->click(cp.x, cp.y)) ctx.clock->sleep_s(0.6);
-            detail::emit_warn(ctx, active_float ? "等咬超时，已复核活动浮漂后收竿"
-                                                : "等咬超时且界面仍处于持线态，执行有界安全收竿");
+            detail::emit_warn(ctx, "等咬超时且界面仍处于持线态，执行有界安全收竿");
         } else {
             detail::emit_warn(ctx, "等咬超时，当前已处于空闲界面，无需补点收竿");
         }
@@ -1829,11 +1824,12 @@ ApproachFishResult approach_fish_in_topdown_view(
                         }
                         break;
                     }
-                    safe_walk_px = std::min(safe_walk_px, std::max(0.0, shore_dist_720 - 18.0));
-                    if (safe_walk_px < 16.0) {
+                    const double shore_limit_px = std::max(0.0, shore_dist_720 - 18.0);
+                    if (shore_limit_px < 32.0 || (shore_limit_px / 285.0) < 0.14) {
                         out.hit_waterline = true;
                         break;
                     }
+                    safe_walk_px = std::min(safe_walk_px, shore_limit_px);
                 }
             }
         }
@@ -1853,7 +1849,10 @@ ApproachFishResult approach_fish_in_topdown_view(
         }
 
         Image prev_step_frame = last_frame;
-        (void)stick.step_move(move_angle, 0.88, step_dur, /*release_after=*/true);
+        if (!stick.step_move(move_angle, 0.88, step_dur, /*release_after=*/true)) {
+            out.stalled = true;
+            break;
+        }
         ++out.steps_taken;
         ctx.clock->sleep_s(0.06);
         if (ctx.should_stop()) break;
@@ -1903,12 +1902,12 @@ ApproachFishResult approach_fish_in_topdown_view(
                 if (++no_progress_streak >= 2) {
                     out.stalled = true;
                     {
-                        // 净拉近不足 15px 连续 2 次：收线/跟影推不动的真"卡住"，训练时最缺这类负样本
+                        // 净拉近不足 15px 连续 2 次：追近跟影推不动的真"卡住"，单独标记为 approach_no_progress
                         JsonValue shot_meta = JsonValue::object();
                         shot_meta.set("best_dist_720", best_seen_dist_720);
                         shot_meta.set("final_dist_720", new_dist_720);
                         shot_meta.set("streak", no_progress_streak);
-                        detail::emit_shot(ctx, "stuck", "reel_no_progress", "reel_no_progress", &shot_meta);
+                        detail::emit_shot(ctx, "stuck", "approach_no_progress", "approach_no_progress", &shot_meta);
                     }
                     break;
                 }
@@ -1971,11 +1970,14 @@ ApproachFishResult approach_fish_in_topdown_view(
             const double df = std::hypot(dx_f, dy_f);
             if (df > 1.0) {
                 const double dur_f = std::clamp((df - ideal_dist_720) / 285.0, 0.16, 0.34);
-                (void)stick.step_move(std::atan2(dy_f, dx_f), 0.88, dur_f, /*release_after=*/true);
-                ++out.steps_taken;
-                ctx.clock->sleep_s(0.06);
-                if (auto cf = ctx.frames->capture(); cf.ok() && !cf.value.empty()) {
-                    (void)try_pick(cf.value.view());
+                if (stick.step_move(std::atan2(dy_f, dx_f), 0.88, dur_f, /*release_after=*/true)) {
+                    ++out.steps_taken;
+                    ctx.clock->sleep_s(0.06);
+                    if (auto cf = ctx.frames->capture(); cf.ok() && !cf.value.empty()) {
+                        (void)try_pick(cf.value.view());
+                    }
+                } else {
+                    out.stalled = true;
                 }
             }
         }
@@ -10124,12 +10126,14 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             }
         }
 
-        // 每 12s 轻压俯角保持清晰河面视野（并发不打断行走）。
+        // 每 12s 轻压俯角保持清晰河面视野（并发不打断行走）；压角成功后立即跳过旧帧重新抓帧分割。
         if (now - last_pitch_t >= 12.0) {
+            last_pitch_t = now;
             if (stick.drag_camera(0.0, 110.0, 3, 0.012, /*resume_move=*/true)) {
                 clear_river_fish_confirm();
+                prev_frame = {};
+                continue;
             }
-            last_pitch_t = now;
         }
 
         const Vec3f* ref_ptr = ema.has_ref() ? &ema.ref_bgr() : nullptr;
@@ -10753,6 +10757,10 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             if (nav.active()) nav.notify_event_completed();
         } else {
             ++misses_at_spot;
+        }
+
+        if ((cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) || ctx.clock->now_s() >= deadline) {
+            break;
         }
 
         if (catches_at_spot >= 8 || misses_at_spot >= 3) {

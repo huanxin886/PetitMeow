@@ -2599,7 +2599,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             BiteGateResult gate{};
             std::optional<BiteHit> bite_hit;
             if (!bite_by_ring && ctx.bite->ready()) {
-                gate = BiteDetector::evaluate_bite_gate(wv, *ctx.mapper, bobber_hint);
+                gate = BiteDetector::evaluate_bite_gate(wv, *ctx.mapper, bobber_hint, /*sample_cast_ring=*/false);
                 if (gate.bobber_triggered || btn.candidate || safety_refine) {
                     bite_hit = ctx.bite->detect(wv, *ctx.mapper);
                 }

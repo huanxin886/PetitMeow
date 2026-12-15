@@ -210,6 +210,11 @@ std::vector<TrackedFish> FishShadowTracker::update(double now_s,
     const double meas_var = (cfg_.meas_pos_std_720 * s) * (cfg_.meas_pos_std_720 * s);
     const double max_speed_px = cfg_.max_speed_720 * s;
 
+    // 0. 关联前先淘汰超时过期轨迹，杜绝超过 max_track_age_s 的旧轨迹借匹配刷新 last_seen_s 复活。
+    std::erase_if(tracks_, [&](const InternalTrack& tr) {
+        return (tr.miss_streak > cfg_.max_miss_frames) || ((now_s - tr.last_seen_s) > cfg_.max_track_age_s);
+    });
+
     // 1. 全体现有轨迹恒速前向预测至 now_s。
     for (auto& tr : tracks_) {
         const double dt = std::clamp(now_s - tr.last_predict_s, 0.0, 1.5);
@@ -333,10 +338,11 @@ std::vector<TrackedFish> FishShadowTracker::update(double now_s,
         tr.near_shore = check_near_shore(tr.kf_x.pos, tr.kf_y.pos, water_mask_small, frame_w, frame_h);
     }
 
-    // 3. 更新漏检轨迹并淘汰超时/连续丢检轨迹。
+    // 3. 更新漏检轨迹并淘汰超时/连续丢检轨迹；漏检期间重置 confirm_streak（保留轨迹 ID 预测维持）。
     for (std::size_t ti = 0; ti < tracks_.size(); ++ti) {
         if (tr_matched[ti] == 0) {
             ++tracks_[ti].miss_streak;
+            tracks_[ti].confirm_streak = 0;
         }
     }
     std::erase_if(tracks_, [&](const InternalTrack& tr) {

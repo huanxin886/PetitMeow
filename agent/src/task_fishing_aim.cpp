@@ -365,14 +365,33 @@ LocalFishDetectFn make_water_mask_local_fish_detect_fn(const CoordMapper& mapper
                                                        const FishDetectorOnnx* fish_onnx,
                                                        std::string_view target_quality,
                                                        const ImageView& pier_mask_small,
-                                                       double water_tol_px_720) {
+                                                       double water_tol_px_720,
+                                                       const LocalFishCropFilterOptions& filter_opts) {
     if (fish_onnx == nullptr || !fish_onnx->ready() || water_mask_small.empty()) {
         return {};
     }
+    const CoordMapper mapper_copy = mapper;
     OceanSegmentResult wrapped{};
     wrapped.mask_small = Image::from_view(water_mask_small);
-    return make_coastal_local_fish_detect_fn(
-        mapper, wrapped, fish_onnx, target_quality, pier_mask_small, water_tol_px_720);
+    Image pier_copy = pier_mask_small.empty() ? Image{} : Image::from_view(pier_mask_small);
+    Image route_excl_copy =
+        filter_opts.route_exclusion_mask.empty() ? Image{} : Image::from_view(filter_opts.route_exclusion_mask);
+    LocalFishCropFilterOptions opts_copy = filter_opts;
+    opts_copy.bypass_ocean_cyan_fallback = true;
+    opts_copy.route_exclusion_mask = {};
+    std::string quality_copy(target_quality);
+    return [mapper_copy, wrapped = std::move(wrapped), fish_onnx, quality_copy = std::move(quality_copy),
+            pier_copy = std::move(pier_copy), route_excl_copy = std::move(route_excl_copy),
+            opts_copy, water_tol_px_720](const ImageView& rf, const Rect& crop_roi) -> std::vector<FishShadow> {
+        LocalFishCropFilterOptions call_opts = opts_copy;
+        if (!route_excl_copy.empty()) {
+            call_opts.route_exclusion_mask = route_excl_copy.view();
+        }
+        return detect_fish_shadows_in_local_crop(
+            rf, mapper_copy, crop_roi, wrapped, *fish_onnx,
+            pier_copy.empty() ? ImageView{} : pier_copy.view(),
+            std::nullopt, quality_copy, water_tol_px_720, &call_opts);
+    };
 }
 
 bool has_effective_bobber_detector(const TaskContext& ctx) noexcept {
@@ -715,6 +734,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     // 轨迹追踪 + 动态拦截预判：首帧即时对齐，随后每 0.12s 同步鱼影并维护滑动轨迹速度/转向加速度，
     // 在帧间与短暂遮挡期持续外推鱼影位置，按浮标距离动态计算截击提前量。
     bool first_live_snap = true;
+    bool ever_saw_real_fish = !has_live_fish_fn;
     double last_fish_sync_t = started - 1.0;
     double last_real_fish_obs_t = started;
     FishTrajectoryTracker tracker;
@@ -781,11 +801,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
             auto second = ctx.frames->capture();
             if (!second.ok()) {
-                (void)ctx.touch->up(0);
-                res.cancelled = true;
-                res.cast_released = false;
-                res.status = ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed;
-                return res;
+                return reject(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed);
             }
             const BobberHit hit = detect_bobber_now(second.value.view(), bobber);
             const double delta = std::hypot(static_cast<double>(hit.center.x) - bobber.x,
@@ -1126,6 +1142,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 res.final_fish = Point{matched_fish.cx, matched_fish.cy};
                 fish_miss_ticks = 0;
                 last_sync_saw_fish = true;
+                ever_saw_real_fish = true;
                 last_real_fish_obs_t = now;
             } else {
                 last_sync_saw_fish = false;
@@ -1133,12 +1150,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 if (prof.predictive_lead) {
                     (void)kalman_tracker.update(now, {}, s);
                 }
-                // 浮标白圈真正盖在鱼身正上方 (<=58px) 且近期 1.6s 内有真实鱼影观测时，视为正常遮挡而非鱼影消失；
-                // 避免 95px 宽容限导致陈旧预测长期不递增 fish_miss_ticks。
+                // 浮标白圈真正盖在鱼身正上方 (<=58px) 且按下后已实际观测到鱼影且近期 1.6s 内有真实鱼影观测时，
+                // 视为正常遮挡而非鱼影消失；按下后全程未见鱼时绝不豁免。
                 const double d_reticle_fish_720 =
                     std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
                                static_cast<double>(bh.center.y) - pred_now_y) / s;
-                if (d_reticle_fish_720 <= 58.0 && (now - last_real_fish_obs_t) <= 1.6) {
+                if (ever_saw_real_fish && d_reticle_fish_720 <= 58.0 && (now - last_real_fish_obs_t) <= 1.6) {
                     fish_miss_ticks = 0;
                 } else {
                     ++fish_miss_ticks;
@@ -1328,6 +1345,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             aim_ty = std::clamp(cur_fy, static_cast<double>(safe_y0), static_cast<double>(safe_y1));
                             fish_miss_ticks = 0;
                             last_sync_saw_fish = true;
+                            ever_saw_real_fish = true;
                             last_real_fish_obs_t = rnow;
                             last_fish_sync_t = rnow;
                             recheck_center_nudged = false;
@@ -1369,6 +1387,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         res.final_fish = Point{nearby->cx, nearby->cy};
                         fish_miss_ticks = 0;
                         last_sync_saw_fish = true;
+                        ever_saw_real_fish = true;
                         last_real_fish_obs_t = rnow;
                         last_fish_sync_t = rnow;
 
@@ -1387,23 +1406,28 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 1.0 / safe_kx, 1.0 / safe_ky,
                                 kCastCenterMaxStepPx720, kMaxStickRadius720);
                             if (std::hypot(aw_step.delta_sx, aw_step.delta_sy) >= 1.5) {
-                                g_reticle_aim_calib.record_trial_motion(/*is_direct=*/false, /*is_probing=*/false, /*is_retry=*/false);
-                                last_sent_dx = aw_step.delta_sx;
-                                last_sent_dy = aw_step.delta_sy;
-                                stick_x = aw_step.next_sx;
-                                stick_y = aw_step.next_sy;
                                 const int nax = std::clamp(
-                                    static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
+                                    static_cast<int>(std::lround(cast_pt.x + aw_step.next_sx * s)), safe_x0, safe_x1);
                                 const int nay = std::clamp(
-                                    static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-                                if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, nax, nay);
-                                cur_ax = nax;
-                                cur_ay = nay;
-                                detail::emit_info(ctx, "落点复核检出偏心 " +
-                                                           std::to_string(static_cast<int>(std::lround(nearby_d_720))) +
-                                                           "px，执行单次柔和居中后重核");
-                                ctx.clock->sleep_s(kCastCenterNudgeSleepS);
-                                continue;
+                                    static_cast<int>(std::lround(cast_pt.y + aw_step.next_sy * s)), safe_y0, safe_y1);
+                                const bool moved = (!authorize_release || !ctx.should_stop()) &&
+                                                   ctx.touch->move(0, nax, nay);
+                                if (moved) {
+                                    g_reticle_aim_calib.record_trial_motion(/*is_direct=*/false, /*is_probing=*/false, /*is_retry=*/false);
+                                    last_sent_dx = aw_step.delta_sx;
+                                    last_sent_dy = aw_step.delta_sy;
+                                    stick_x = aw_step.next_sx;
+                                    stick_y = aw_step.next_sy;
+                                    cur_ax = nax;
+                                    cur_ay = nay;
+                                    detail::emit_info(ctx, "落点复核检出偏心 " +
+                                                               std::to_string(static_cast<int>(std::lround(nearby_d_720))) +
+                                                               "px，执行单次柔和居中后重核");
+                                    ctx.clock->sleep_s(kCastCenterNudgeSleepS);
+                                    continue;
+                                }
+                                last_sent_dx = 0.0;
+                                last_sent_dy = 0.0;
                             }
                         }
                         verified_bobber = rbh.center;
@@ -1421,6 +1445,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         aim_ty = std::clamp(cur_fy, static_cast<double>(safe_y0), static_cast<double>(safe_y1));
                         fish_miss_ticks = 0;
                         last_sync_saw_fish = true;
+                        ever_saw_real_fish = true;
                         last_real_fish_obs_t = rnow;
                         last_fish_sync_t = rnow;
                         last_sent_dx = 0.0;
@@ -1433,8 +1458,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         break;
                     }
 
-                    // 亮圈遮挡鱼影豁免：无 210px 内游离鱼影且落点漂移 <= 40px 且鱼影观测未陈旧时允许放行。
-                    const bool obs_fresh = ((rnow - last_real_fish_obs_t) <= 3.0);
+                    // 亮圈遮挡鱼影豁免：无 210px 内游离鱼影、落点漂移 <= 40px、按下后确实见过鱼影且观测未陈旧时允许放行。
+                    const bool obs_fresh = ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 3.0);
                     if (drift_720 <= kCastRecheckDrift720 && obs_fresh) {
                         verified_bobber = rbh.center;
                         verified_frame = std::move(rcap.value);
@@ -1470,13 +1495,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 // relocated_target=true 时不松手，直接落入下方摇杆追踪立刻推向新锚点。
             } else {
-                // 白圈正盖鱼身 (<=45px) 且 ONNX 实时确认实心命中 (solid>=85%) 时属正常遮挡，
-                // 但须以 <=3.0s 且 <=10 次连续漏检封顶，避免静止误亮无限绕过陈旧鱼影护栏。
-                const bool solid_occluding_fish = should_exempt_solid_occlusion(
+                // 白圈正盖鱼身 (<=45px) 且 ONNX 实时确认实心命中 (solid>=85%) 且按下后确实见过鱼影时属正常遮挡，
+                // 以 <=3.0s 且 <=10 次连续漏检封顶，避免静止误亮或全程未见鱼绕过陈旧鱼影护栏。
+                const bool solid_occluding_fish = ever_saw_real_fish && should_exempt_solid_occlusion(
                     bh.ai_used, p_solid_now, d_body_720, now - last_real_fish_obs_t, fish_miss_ticks);
                 const bool stale_fish_obs =
                     has_live_fish_fn && !solid_occluding_fish &&
-                    ((fish_miss_ticks >= 6) || ((now - last_real_fish_obs_t) > 2.2));
+                    ((!ever_saw_real_fish && fish_miss_ticks >= 2) ||
+                     (fish_miss_ticks >= 6) || ((now - last_real_fish_obs_t) > 2.2));
                 const bool mirage_far_empty =
                     (has_live_fish_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
                 if (!mirage_far_empty) {
@@ -1500,22 +1526,27 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             const double nx = aw_solid.next_sx;
                             const double ny = aw_solid.next_sy;
                             if (std::abs(nx - stick_x) >= 2.0 || std::abs(ny - stick_y) >= 2.0) {
-                                last_sent_dx = nx - stick_x;
-                                last_sent_dy = ny - stick_y;
-                                stick_x = nx;
-                                stick_y = ny;
                                 const int nax = std::clamp(
-                                    static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
+                                    static_cast<int>(std::lround(cast_pt.x + nx * s)), safe_x0, safe_x1);
                                 const int nay = std::clamp(
-                                    static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-                                if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, nax, nay);
-                                cur_ax = nax;
-                                cur_ay = nay;
-                                detail::emit_info(ctx, "抛竿圈已实线但偏心 " +
-                                                           std::to_string(static_cast<int>(std::lround(edge_dist))) +
-                                                           "px，向鱼心滑动收心一次");
-                                ctx.clock->sleep_s(prof.solid_nudge_sleep_s);
-                                continue;
+                                    static_cast<int>(std::lround(cast_pt.y + ny * s)), safe_y0, safe_y1);
+                                const bool moved = (!authorize_release || !ctx.should_stop()) &&
+                                                   ctx.touch->move(0, nax, nay);
+                                if (moved) {
+                                    last_sent_dx = nx - stick_x;
+                                    last_sent_dy = ny - stick_y;
+                                    stick_x = nx;
+                                    stick_y = ny;
+                                    cur_ax = nax;
+                                    cur_ay = nay;
+                                    detail::emit_info(ctx, "抛竿圈已实线但偏心 " +
+                                                               std::to_string(static_cast<int>(std::lround(edge_dist))) +
+                                                               "px，向鱼心滑动收心一次");
+                                    ctx.clock->sleep_s(prof.solid_nudge_sleep_s);
+                                    continue;
+                                }
+                                last_sent_dx = 0.0;
+                                last_sent_dy = 0.0;
                             }
                         }
                     }
@@ -1623,36 +1654,40 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     stick_x, stick_y, ex * direct_frac, ey * direct_frac,
                     g_reticle_aim_calib.live_kx(), g_reticle_aim_calib.live_ky(),
                     /*calibrated=*/true, kMaxStickRadius720);
-                direct_settling = true;
-                direct_settle_samples = 0;
-                direct_settle_prev_pt.reset();
-                direct_settle_prev_gap_720.reset();
-                direct_start_bobber = active_bobber_center;
-                direct_target_pt = Point{
-                    static_cast<int>(std::lround(aim_tx)),
-                    static_cast<int>(std::lround(aim_ty)),
-                };
-                last_step_was_direct = true;
-                last_step_boundary_clipped = flick.boundary_clipped;
-                g_reticle_aim_calib.record_trial_motion(/*is_direct=*/true, /*is_probing=*/false, /*is_retry=*/false);
+                const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + flick.next_sx * s)), safe_x0, safe_x1);
+                const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + flick.next_sy * s)), safe_y0, safe_y1);
+                const bool moved = (!authorize_release || !ctx.should_stop()) &&
+                                   ctx.touch->move(0, ax, ay);
+                if (moved) {
+                    direct_settling = true;
+                    direct_settle_samples = 0;
+                    direct_settle_prev_pt.reset();
+                    direct_settle_prev_gap_720.reset();
+                    direct_start_bobber = active_bobber_center;
+                    direct_target_pt = Point{
+                        static_cast<int>(std::lround(aim_tx)),
+                        static_cast<int>(std::lround(aim_ty)),
+                    };
+                    last_step_was_direct = true;
+                    last_step_boundary_clipped = flick.boundary_clipped;
+                    g_reticle_aim_calib.record_trial_motion(/*is_direct=*/true, /*is_probing=*/false, /*is_retry=*/false);
 
-                last_sent_dx = flick.delta_sx;
-                last_sent_dy = flick.delta_sy;
-                stick_x = flick.next_sx;
-                stick_y = flick.next_sy;
-
-                const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
-                const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-                if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, ax, ay);
-                cur_ax = ax;
-                cur_ay = ay;
-                detail::emit_info(ctx, "甩枪首段直达 [dist=" + std::to_string(static_cast<int>(std::lround(dist))) +
-                                           "px scale=" + std::to_string(static_cast<int>(std::lround(direct_frac * 100.0))) +
-                                           "% stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
-                                           std::to_string(static_cast<int>(std::lround(stick_y))) + ")" +
-                                           (flick.boundary_clipped ? " clipped" : "") + "]");
-                ctx.clock->sleep_s(kCastDirectSettleS);
-                continue;
+                    last_sent_dx = flick.delta_sx;
+                    last_sent_dy = flick.delta_sy;
+                    stick_x = flick.next_sx;
+                    stick_y = flick.next_sy;
+                    cur_ax = ax;
+                    cur_ay = ay;
+                    detail::emit_info(ctx, "甩枪首段直达 [dist=" + std::to_string(static_cast<int>(std::lround(dist))) +
+                                               "px scale=" + std::to_string(static_cast<int>(std::lround(direct_frac * 100.0))) +
+                                               "% stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
+                                               std::to_string(static_cast<int>(std::lround(stick_y))) + ")" +
+                                               (flick.boundary_clipped ? " clipped" : "") + "]");
+                    ctx.clock->sleep_s(kCastDirectSettleS);
+                    continue;
+                }
+                last_sent_dx = 0.0;
+                last_sent_dy = 0.0;
             }
         }
 
@@ -1661,24 +1696,29 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         // 保留 0.3.4 爽快直达节奏同时根治 1080P 过冲与撞界零点漂移。
         if (cast_strategy == CastStrategy::V034Classic && !v034_first_miss_jump_done &&
             bh.state == BobberState::Miss && dist > 95.0) {
-            v034_first_miss_jump_done = true;
             const double safe_kx = std::max(1.0, g_reticle_aim_calib.live_kx());
             const double safe_ky = std::max(1.0, g_reticle_aim_calib.live_ky());
             const AntiWindupStickStep jump = compute_reticle_anti_windup_step(
                 stick_x, stick_y, ex * 0.85, ey * 0.85,
                 1.0 / safe_kx, 1.0 / safe_ky,
                 kMaxStickRadius720 * 0.85, kMaxStickRadius720);
-            last_sent_dx = jump.delta_sx;
-            last_sent_dy = jump.delta_sy;
-            stick_x = jump.next_sx;
-            stick_y = jump.next_sy;
-            const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
-            const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-            if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, ax, ay);
-            cur_ax = ax;
-            cur_ay = ay;
-            ctx.clock->sleep_s(prof.loop_sleep_s);
-            continue;
+            const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + jump.next_sx * s)), safe_x0, safe_x1);
+            const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + jump.next_sy * s)), safe_y0, safe_y1);
+            const bool moved = (!authorize_release || !ctx.should_stop()) &&
+                               ctx.touch->move(0, ax, ay);
+            if (moved) {
+                v034_first_miss_jump_done = true;
+                last_sent_dx = jump.delta_sx;
+                last_sent_dy = jump.delta_sy;
+                stick_x = jump.next_sx;
+                stick_y = jump.next_sy;
+                cur_ax = ax;
+                cur_ay = ay;
+                ctx.clock->sleep_s(prof.loop_sleep_s);
+                continue;
+            }
+            last_sent_dx = 0.0;
+            last_sent_dy = 0.0;
         }
 
         const double near_miss_max_dist = prof.verify_fish_before_release ? 34.0 : 32.0;
@@ -1754,16 +1794,21 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         const double actual_dx = next_sx - stick_x;
         const double actual_dy = next_sy - stick_y;
 
-        stick_x = next_sx;
-        stick_y = next_sy;
-        last_sent_dx = actual_dx;
-        last_sent_dy = actual_dy;
-
-        const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
-        const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-        if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, ax, ay);
-        cur_ax = ax;
-        cur_ay = ay;
+        const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + next_sx * s)), safe_x0, safe_x1);
+        const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + next_sy * s)), safe_y0, safe_y1);
+        const bool moved = (!authorize_release || !ctx.should_stop()) &&
+                           ctx.touch->move(0, ax, ay);
+        if (moved) {
+            stick_x = next_sx;
+            stick_y = next_sy;
+            last_sent_dx = actual_dx;
+            last_sent_dy = actual_dy;
+            cur_ax = ax;
+            cur_ay = ay;
+        } else {
+            last_sent_dx = 0.0;
+            last_sent_dy = 0.0;
+        }
         ctx.clock->sleep_s(prof.loop_sleep_s);
     }
 
@@ -2016,7 +2061,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         const bool bite_by_ring = btn.triggered && !check_idle_once();
         bool bite_by_icon = false;
         if (!bite_by_ring && ctx.bite->ready()) {
-            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
+            const BiteGateResult gate =
+                BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, std::nullopt, /*sample_cast_ring=*/false);
             if (gate.bobber_triggered || btn.candidate || safety_refine) {
                 bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
             }

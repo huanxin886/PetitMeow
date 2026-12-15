@@ -423,7 +423,8 @@ std::vector<FishShadow> detect_fish_shadows_in_local_crop(const ImageView& frame
                                                           const ImageView& pier_mask_small,
                                                           std::optional<Point> exclude_xy,
                                                           std::string_view target_quality,
-                                                          double water_tol_px_720) {
+                                                          double water_tol_px_720,
+                                                          const LocalFishCropFilterOptions* filter_opts) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3 || !fish_onnx.ready()) {
         return {};
     }
@@ -432,9 +433,11 @@ std::vector<FishShadow> detect_fish_shadows_in_local_crop(const ImageView& frame
         return {};
     }
 
+    const LocalFishCropFilterOptions opts = (filter_opts != nullptr) ? *filter_opts : LocalFishCropFilterOptions{};
+
     Image combined_water;
     ImageView water_gate = ocean.mask_small.view();
-    if (!ocean.from_onnx && !ocean.used_tidal_branch) {
+    if (!opts.bypass_ocean_cyan_fallback && !ocean.from_onnx && !ocean.used_tidal_branch) {
         combined_water = segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
         water_gate = combined_water.view();
     }
@@ -450,16 +453,35 @@ std::vector<FishShadow> detect_fish_shadows_in_local_crop(const ImageView& frame
     roi_opts.max_scale_720 = 0.60;
 
     const auto boxes = fish_onnx.detect_in_roi(
-        frame_bgr, roi, /*conf_fish=*/0.18, /*conf_gold=*/0.24, /*nms_iou=*/0.45,
+        frame_bgr, roi, opts.conf_fish, opts.conf_gold, /*nms_iou=*/0.45,
         water_gate, pier_mask_small, roi_opts);
     if (boxes.empty()) {
         return {};
     }
-    return filter_onnx_fish_boxes(frame_bgr, mapper, boxes, water_gate, pier_mask_small,
-                                  exclude_xy, target_quality,
-                                  /*min_y_720=*/55.0, /*max_y_720=*/585.0,
-                                  water_tol_px_720, /*strict_water_inside=*/false,
-                                  /*bazaar_layout=*/false, /*player_y_720=*/410.0);
+    auto out = filter_onnx_fish_boxes(frame_bgr, mapper, boxes, water_gate, pier_mask_small,
+                                      exclude_xy, target_quality,
+                                      opts.min_y_720, opts.max_y_720,
+                                      water_tol_px_720, opts.strict_water_inside,
+                                      opts.bazaar_layout, opts.player_y_720);
+    if (!opts.route_exclusion_mask.empty() && opts.route_exclusion_mask.channels() == 1 && !out.empty()) {
+        const int fw = std::max(1, frame_bgr.width());
+        const int fh = std::max(1, frame_bgr.height());
+        auto sample_mask_at = [&](const ImageView& m, double fx, double fy) -> bool {
+            if (m.empty() || m.channels() != 1) return false;
+            const int mx = std::clamp(
+                static_cast<int>(std::lround(fx * static_cast<double>(m.width()) / static_cast<double>(fw))),
+                0, m.width() - 1);
+            const int my = std::clamp(
+                static_cast<int>(std::lround(fy * static_cast<double>(m.height()) / static_cast<double>(fh))),
+                0, m.height() - 1);
+            return m.row(my)[mx] != 0;
+        };
+        std::erase_if(out, [&](const FishShadow& f) {
+            return sample_mask_at(opts.route_exclusion_mask, f.cx, f.cy) &&
+                   !sample_mask_at(water_gate, f.cx, f.cy);
+        });
+    }
+    return out;
 }
 
 FishQuality classify_fish_quality(const FishShadow& fish) {

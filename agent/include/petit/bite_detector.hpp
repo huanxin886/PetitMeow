@@ -193,10 +193,12 @@ public:
                                   const CoordMapper& mapper,
                                   BiteDetectStats* out_stats = nullptr);
 
-    // WaitBite 超快 HSV 门控：采样主动作钮外圈亮金环 + 紧凑浮标邻域（或无 hint 时稀疏网格），总计 < 2,000 px。
+    // WaitBite 超快 HSV 门控：可选采样主动作钮外圈亮金环 + 紧凑浮标邻域（或无 hint 时稀疏网格），总计 < 2,000 px。
+    // 已由 CastButtonWatcher 单独监控按钮环的 30Hz 等咬主回路可传 sample_cast_ring=false 省去重复 252px 采样。
     static BiteGateResult evaluate_bite_gate(const ImageView& frame_bgr,
                                              const CoordMapper& mapper,
-                                             std::optional<Point> bobber_hint = std::nullopt);
+                                             std::optional<Point> bobber_hint = std::nullopt,
+                                             bool sample_cast_ring = true);
 
     // 手机端等咬钩兜底判据：检测主动作大圆钮外圈亮金脉冲环占比（36 点采样，排除实心亮金铺屏）。
     static double cast_button_gold_ring_ratio(const ImageView& frame_bgr, const CoordMapper& mapper);
@@ -228,8 +230,9 @@ private:
 // 自由函数便捷入口：直接转发至 BiteDetector::evaluate_bite_gate。
 inline BiteGateResult evaluate_bite_gate(const ImageView& frame_bgr,
                                          const CoordMapper& mapper,
-                                         std::optional<Point> bobber_hint = std::nullopt) {
-    return BiteDetector::evaluate_bite_gate(frame_bgr, mapper, bobber_hint);
+                                         std::optional<Point> bobber_hint = std::nullopt,
+                                         bool sample_cast_ring = true) {
+    return BiteDetector::evaluate_bite_gate(frame_bgr, mapper, bobber_hint, sample_cast_ring);
 }
 
 } // namespace petit

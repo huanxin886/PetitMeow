@@ -389,7 +389,20 @@ bool is_point_near_local_crop_edge(Point pt,
                                    double frame_s = 1.0,
                                    double margin_px_720 = 32.0);
 
-// 瞄准期局部裁窗鱼影检测：在 crop_roi 内执行 ROI 推理并严格套用 6px 水域硬门禁映射回原图坐标。
+// 瞄准期局部裁窗过滤参数：允许内陆/街市保留完整场景过滤语义，避免被包装成海面兜底触发青色补水。
+struct LocalFishCropFilterOptions {
+    bool bypass_ocean_cyan_fallback = false;
+    double conf_fish = 0.18;
+    double conf_gold = 0.24;
+    double min_y_720 = 55.0;
+    double max_y_720 = 585.0;
+    bool strict_water_inside = false;
+    bool bazaar_layout = false;
+    double player_y_720 = 410.0;
+    ImageView route_exclusion_mask{};
+};
+
+// 瞄准期局部裁窗鱼影检测：在 crop_roi 内执行 ROI 推理并严格套用水域硬门禁映射回原图坐标。
 std::vector<FishShadow> detect_fish_shadows_in_local_crop(
     const ImageView& frame_bgr,
     const CoordMapper& mapper,
@@ -399,7 +412,8 @@ std::vector<FishShadow> detect_fish_shadows_in_local_crop(
     const ImageView& pier_mask_small = {},
     std::optional<Point> exclude_xy = std::nullopt,
     std::string_view target_quality = "all",
-    double water_tol_px_720 = 6.0);
+    double water_tol_px_720 = 6.0,
+    const LocalFishCropFilterOptions* filter_opts = nullptr);
 
 FishQuality classify_fish_quality(const FishShadow& fish);
 bool matches_target_quality(const FishShadow& fish, std::string_view target_quality);

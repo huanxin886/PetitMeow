@@ -1125,3 +1125,20 @@ PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
         EXPECT_TRUE((bite_lift_t - release_t) <= 0.22);
     }
 }
+
+// 回归 (10c §5.2)：evaluate_bite_gate 支持 sample_cast_ring=false 跳过重复 252px 按钮环采样，同时保留浮标邻域门控。
+PETIT_TEST(EvaluateBiteGateSkipsCastRingSamplingWhenDisabled) {
+    petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+    img.fill_bgr(40, 80, 120);
+    petit::CoordMapper mapper(1280, 720);
+
+    const auto with_ring = petit::BiteDetector::evaluate_bite_gate(
+        img.view(), mapper, petit::Point{640, 320}, /*sample_cast_ring=*/true);
+    const auto without_ring = petit::BiteDetector::evaluate_bite_gate(
+        img.view(), mapper, petit::Point{640, 320}, /*sample_cast_ring=*/false);
+
+    EXPECT_TRUE(with_ring.sampled_pixels > without_ring.sampled_pixels);
+    EXPECT_EQ(without_ring.gold_ring_ratio, 0.0);
+    EXPECT_FALSE(without_ring.ring_confirmed);
+    EXPECT_FALSE(without_ring.ring_triggered);
+}

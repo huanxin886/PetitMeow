@@ -614,7 +614,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             const bool bite_by_ring = btn.triggered && !get_hud_idle();
             bool bite_by_icon = false;
             if (!bite_by_ring && ctx.bite->ready()) {
-                const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
+                const BiteGateResult gate =
+                    BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, std::nullopt, /*sample_cast_ring=*/false);
                 if (gate.bobber_triggered || btn.candidate || safety_refine) {
                     bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
                 }

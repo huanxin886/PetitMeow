@@ -1883,3 +1883,56 @@ PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
         EXPECT_EQ(tensor.size(), 3u * plane);
     }
 }
+
+// 回归 (#613)：红白浮漂邻域颜色一致性门禁保留真水面浮漂，拒绝被草地/岸边衣物包围的伪浮漂。
+PETIT_TEST(PondRedWhiteBobberWaterColorNeighborhoodGate) {
+    CoordMapper mapper(1280, 720);
+    const Point feet = mapper.point("player_feet");
+
+    // 构造蓝绿水域背景 + 全水域掩膜。
+    Image water_mask(1280, 720, PixelFormat::Gray8, 255);
+    auto make_bobber_frame = [&](bool shore_clutter_around_bobber) {
+        Image frame(1280, 720, PixelFormat::BGR24, 0);
+        frame.fill_bgr(165, 130, 50); // 水面蓝绿 BGR
+        const Point bp{820, 320};
+        if (shore_clutter_around_bobber) {
+            // 模拟镜头偏转导致掩膜偏水，但浮漂周围 113x113 实际为亮黄绿岸边草地/服饰。
+            for (int dy = -60; dy <= 60; ++dy) {
+                for (int dx = -60; dx <= 60; ++dx) {
+                    auto* p = frame.ptr(bp.x + dx, bp.y + dy);
+                    p[0] = 40;
+                    p[1] = 210;
+                    p[2] = 195;
+                }
+            }
+        }
+        // 白色浮帽（~120px）+ 红色浮身（~120px）
+        for (int dy = -12; dy <= -2; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                auto* p = frame.ptr(bp.x + dx, bp.y + dy);
+                p[0] = 240;
+                p[1] = 240;
+                p[2] = 245;
+            }
+        }
+        for (int dy = 0; dy <= 10; ++dy) {
+            for (int dx = -5; dx <= 5; ++dx) {
+                auto* p = frame.ptr(bp.x + dx, bp.y + dy);
+                p[0] = 35;
+                p[1] = 40;
+                p[2] = 225;
+            }
+        }
+        return frame;
+    };
+
+    const Image clean_water = make_bobber_frame(false);
+    const auto ok_hits = detail::find_inland_red_white_bobber(
+        clean_water.view(), water_mask.view(), mapper, feet, Point{820, 320}, 120.0);
+    EXPECT_EQ(ok_hits.size(), 1u);
+
+    const Image shore_fake = make_bobber_frame(true);
+    const auto rej_hits = detail::find_inland_red_white_bobber(
+        shore_fake.view(), water_mask.view(), mapper, feet, Point{820, 320}, 120.0);
+    EXPECT_TRUE(rej_hits.empty());
+}
