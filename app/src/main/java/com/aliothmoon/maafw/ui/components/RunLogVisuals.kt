@@ -150,6 +150,23 @@ fun LogChannelBadge(
     compact: Boolean = false,
 ) {
     val tone = runLogChannelTone(channel)
+    if (MaaTheme.style.isArcFlatLedger) {
+        // Arc 模式下取消 8.5sp/9sp 微缩彩框，改用高可读终端前缀 [NAV] / [VISION]
+        Text(
+            text = "[${stringResource(channel.shortLabelRes())}]",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = if (compact) 11.sp else 12.sp,
+                lineHeight = if (compact) 14.sp else 16.sp,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+            color = tone.content,
+            maxLines = 1,
+            modifier = modifier,
+        )
+        return
+    }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(MaaTheme.style.radii.inner.coerceAtMost(4.dp)),

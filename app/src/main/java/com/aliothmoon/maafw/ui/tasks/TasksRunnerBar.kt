@@ -151,19 +151,21 @@ internal fun RunnerToggleButton(
                 Text(stringResource(R.string.runner_start))
             }
         }
-        // 展开时描边与文字一起转 primary，让按钮自己表示面板的开合
-        val accent = if (quickOptionsOpen) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurface
+        val style = MaaTheme.style
+        // 展开时描边与文字一起转 primary，让按钮自己表示面板的开合；ARC 下关闭态降调为中性细线不抢主按钮重心
+        val accent = when {
+            quickOptionsOpen && style.isArcFlatLedger -> MaterialTheme.colorScheme.onPrimaryContainer
+            quickOptionsOpen -> MaterialTheme.colorScheme.primary
+            style.isArcFlatLedger -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.onSurface
         }
         MaaOutlinedButton(
             onClick = onToggleQuickOptions,
             contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
             border = BorderStroke(
-                MaaDesignTokens.Border.selected,
-                if (quickOptionsOpen) accent else MaterialTheme.colorScheme.outline,
+                width = if (style.isArcFlatLedger) style.layout.hairlineThickness else MaaDesignTokens.Border.selected,
+                color = if (quickOptionsOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
             ),
         ) {
             Icon(

@@ -678,11 +678,12 @@ private fun LogConsoleSearchRow(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            val isArc = MaaTheme.style.isArcFlatLedger
             if (regexError) {
                 Text(
                     text = stringResource(R.string.log_console_regex_invalid),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
+                        fontSize = if (isArc) 12.sp else 10.sp,
                         fontWeight = FontWeight.Medium,
                     ),
                     color = scheme.error,
@@ -694,7 +695,7 @@ private fun LogConsoleSearchRow(
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
-                        fontSize = 10.sp,
+                        fontSize = if (isArc) 12.sp else 10.sp,
                     ),
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
@@ -806,7 +807,7 @@ private fun ErrorJumpStepper(
                     fontFamily = FontFamily.Monospace,
                     fontFeatureSettings = "tnum",
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 10.sp,
+                    fontSize = if (MaaTheme.style.isArcFlatLedger) 12.sp else 10.sp,
                 ),
                 color = scheme.onErrorContainer,
                 maxLines = 1,
@@ -846,13 +847,19 @@ private fun ConsoleFilterPill(
     monospace: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(MaaTheme.style.radii.button)
+    val style = MaaTheme.style
+    val isArc = style.isArcFlatLedger
+    val shape = RoundedCornerShape(style.radii.button)
     Surface(
         shape = shape,
         color = if (selected) selectedContainer else Color.Transparent,
         border = BorderStroke(
-            MaaDesignTokens.Separator.thickness,
-            if (selected) selectedBorder else scheme.outline,
+            style.layout.hairlineThickness,
+            when {
+                selected -> selectedBorder
+                isArc -> scheme.outlineVariant
+                else -> scheme.outline
+            },
         ),
         modifier = Modifier
             .alpha(if (muted) 0.5f else 1f)
@@ -864,9 +871,13 @@ private fun ConsoleFilterPill(
                 fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 fontFeatureSettings = "tnum",
-                fontSize = 11.sp,
+                fontSize = if (isArc) 12.sp else 11.sp,
             ),
-            color = if (selected) selectedContent else (accentContent ?: scheme.onSurface),
+            color = when {
+                selected -> selectedContent
+                isArc -> scheme.onSurfaceVariant
+                else -> accentContent ?: scheme.onSurface
+            },
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
@@ -934,7 +945,7 @@ private fun ConsoleIconChip(
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum",
-                        fontSize = 10.5.sp,
+                        fontSize = if (MaaTheme.style.isArcFlatLedger) 12.sp else 10.5.sp,
                     ),
                     color = fg,
                     maxLines = 1,

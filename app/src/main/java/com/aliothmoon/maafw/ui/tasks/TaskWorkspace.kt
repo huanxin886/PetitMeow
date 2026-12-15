@@ -73,7 +73,10 @@ import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.theme.cardBorderOf
+import com.aliothmoon.maafw.theme.cardContainerColorOf
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
+import com.aliothmoon.maafw.ui.components.maaClickable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -391,6 +394,7 @@ internal fun LiveProgressStrip(
 
     val palette = MaaTheme.palette
     val scheme = MaterialTheme.colorScheme
+    val style = MaaTheme.style
     val elapsedMs = when {
         metrics.startedAtMs > 0L && running -> (nowMs - metrics.startedAtMs).coerceAtLeast(0L)
         metrics.startedAtMs > 0L && metrics.updatedAtMs >= metrics.startedAtMs ->
@@ -401,6 +405,146 @@ internal fun LiveProgressStrip(
         ?: metrics.activeTaskLabel?.takeIf(String::isNotBlank)
         ?: metrics.activeTaskName?.takeIf(String::isNotBlank)
         ?: stringResource(R.string.live_metrics_idle_task)
+
+    if (style.isArcFlatLedger) {
+        val hasError = hasErrorHighlight || metrics.errorCode != null
+        val stripShape = RoundedCornerShape(style.radii.card)
+        val stripBorder = when {
+            hasError -> BorderStroke(style.layout.hairlineThickness, scheme.error.copy(alpha = 0.6f))
+            else -> cardBorderOf(scheme, style)
+        }
+        val telemetrySegments = buildList {
+            metrics.phase?.takeIf(String::isNotBlank)?.let { add(it to scheme.onPrimaryContainer) }
+            if (metrics.fps.hasSamples) {
+                add(
+                    stringResource(
+                        R.string.live_metrics_fps_fmt,
+                        formatFps(metrics.fps.current),
+                        formatFps(metrics.fps.p50),
+                        formatFps(metrics.fps.p95),
+                    ) to scheme.onSurfaceVariant,
+                )
+            }
+            val targetsTotal = metrics.targetsTotal
+            if (targetsTotal != null && targetsTotal > 0) {
+                add(
+                    stringResource(
+                        R.string.live_metrics_targets_fmt,
+                        metrics.targetsDone ?: 0,
+                        targetsTotal,
+                    ) to scheme.onSurfaceVariant,
+                )
+            }
+            if (metrics.stepCount > 0) {
+                add(stringResource(R.string.live_metrics_steps_fmt, metrics.stepCount) to scheme.onSurfaceVariant)
+            }
+            metrics.reprobes?.takeIf { it > 0 }?.let { reprobes ->
+                add(stringResource(R.string.live_metrics_reprobes_fmt, reprobes) to palette.warning.content)
+            }
+            metrics.primaryMatchScore()?.let { (key, score) ->
+                add(
+                    stringResource(
+                        R.string.live_metrics_match_fmt,
+                        key,
+                        String.format(Locale.ROOT, "%.2f", score),
+                    ) to scheme.onSurfaceVariant,
+                )
+            }
+            metrics.sigmaXy?.let { sigma ->
+                add("sigma=${String.format(Locale.ROOT, "%.1f", sigma)}" to scheme.onSurfaceVariant)
+            }
+            metrics.errorCode?.let { code ->
+                add(code to scheme.error)
+            }
+        }
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .maaClickable(shape = stripShape, onClick = onOpenDiagnostics),
+            shape = stripShape,
+            color = cardContainerColorOf(scheme, style),
+            border = stripBorder,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(MaaDesignTokens.IconSize.dotSm)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    hasError -> scheme.error
+                                    running -> scheme.primary
+                                    else -> palette.success.content
+                                },
+                            ),
+                    )
+                    Text(
+                        text = if (running && totalCount > 0) {
+                            "$taskTitle (${(completedCount + 1).coerceAtMost(totalCount)}/$totalCount)"
+                        } else {
+                            taskTitle
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (elapsedMs > 0L || running) {
+                        Text(
+                            text = formatExactDurationMs(elapsedMs),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.BugReport,
+                        contentDescription = stringResource(R.string.run_log_diagnose),
+                        tint = if (hasError) scheme.error else scheme.onSurfaceVariant,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                    )
+                }
+
+                if (telemetrySegments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    ) {
+                        telemetrySegments.forEachIndexed { idx, (segment, tint) ->
+                            if (idx > 0) {
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                )
+                            }
+                            Text(
+                                text = segment,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = tint,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     val borderColor = when {
         hasErrorHighlight || metrics.errorCode != null -> scheme.error.copy(alpha = 0.5f)
@@ -758,16 +902,27 @@ private fun CollapsedLogBar(
         it.kind == RunLogKind.Error || it.kind == RunLogKind.AgentError
     }
     if (count == 0 && !running && !hasDiagnosticsAvailable) return
+    val style = MaaTheme.style
+    val scheme = MaterialTheme.colorScheme
+    val barShape = RoundedCornerShape(style.radii.card)
+    val barBorder = when {
+        logHasError -> BorderStroke(MaaDesignTokens.Separator.thickness, scheme.error.copy(alpha = 0.5f))
+        style.isArcFlatLedger -> cardBorderOf(scheme, style)
+        else -> BorderStroke(MaaDesignTokens.Separator.thickness, scheme.outlineVariant)
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(MaaTheme.style.radii.card),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            MaaDesignTokens.Separator.thickness,
-            if (logHasError) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
-        ),
+            .then(
+                if (style.isArcFlatLedger) {
+                    Modifier.maaClickable(shape = barShape, onClick = onOpen)
+                } else {
+                    Modifier.clickable(onClick = onOpen)
+                },
+            ),
+        shape = barShape,
+        color = if (style.isArcFlatLedger) cardContainerColorOf(scheme, style) else scheme.surfaceContainerLow,
+        border = barBorder,
     ) {
         Row(
             modifier = Modifier

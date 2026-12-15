@@ -166,7 +166,7 @@ fun SettingsScreen(
                 Text(
                     text = stringResource(R.string.nav_settings),
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (MaaTheme.style.isArcFlatLedger) null else FontWeight.SemiBold,
                 )
             },
             windowInsets = WindowInsets(0, 0, 0, 0),
@@ -191,8 +191,8 @@ fun SettingsScreen(
                 .maaVerticalScrollbar(scrollState)
                 .verticalScroll(scrollState)
                 .padding(
-                    start = MaaDesignTokens.Spacing.lg,
-                    end = MaaDesignTokens.Spacing.lg,
+                    start = MaaTheme.style.layout.pageHorizontalPadding,
+                    end = MaaTheme.style.layout.pageHorizontalPadding,
                     top = if (compactHeight) 0.dp else MaaDesignTokens.Spacing.sm,
                     bottom = MaaDesignTokens.Spacing.xxl + 88.dp,
                 ),

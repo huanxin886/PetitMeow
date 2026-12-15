@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaTheme
@@ -47,8 +48,15 @@ fun MaaChoiceChip(
 ) {
     val style = MaaTheme.style
     val scheme = MaterialTheme.colorScheme
+    val reduceMotion = LocalReduceMotion.current
     val isPureBlack = scheme.isPureBlackSurface()
-    val isTonalOnly = style.useTonalElevationOnly && !isPureBlack
+    val isGlass = scheme.background == Color.Transparent
+    val isTonalOnly = style.useTonalElevationOnly && !isPureBlack && !isGlass
+    val colorSpec = if (reduceMotion) {
+        MaaMotion.reduceMotionFade<Color>()
+    } else {
+        MaaMotion.stylePress<Color>(style)
+    }
     // 点击修饰符在 Surface 的形状裁剪之外，按下高亮要按同一形状画，否则四角露出方块
     val shape = RoundedCornerShape(style.radii.button)
     val interactionModifier = if (role == null) {
@@ -69,16 +77,17 @@ fun MaaChoiceChip(
     val containerColor by animateColorAsState(
         targetValue = when {
             selected -> scheme.primaryContainer
+            style.isArcFlatLedger && isTonalOnly -> scheme.surfaceContainerHigh
             isTonalOnly -> scheme.surfaceContainerLow
             style.cardBorderWidth >= 1.dp && !isPureBlack -> scheme.surfaceVariant.copy(alpha = 0.4f)
             else -> Color.Transparent
         },
-        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        animationSpec = colorSpec,
         label = "choiceChipBg",
     )
     val labelColor by animateColorAsState(
         targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
-        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        animationSpec = colorSpec,
         label = "choiceChipFg",
     )
     val border = if (isTonalOnly) {
@@ -90,7 +99,7 @@ fun MaaChoiceChip(
             } else {
                 scheme.outline.copy(alpha = if (isPureBlack) 0.8f else style.cardBorderAlpha.coerceAtLeast(0.65f))
             },
-            animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+            animationSpec = colorSpec,
             label = "choiceChipBorder",
         )
         BorderStroke(
@@ -117,10 +126,9 @@ fun MaaChoiceChip(
             leading?.invoke()
             Text(
                 text = label,
-                // chip label：bodySmall(12) 提到 Medium/SemiBold，比 labelLarge(14) 收一档
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                ),
+                // ARC 下使用 labelMedium(13sp) 保持清晰层级；DEFAULT 保持 bodySmall(12sp) 不变
+                style = (if (style.isArcFlatLedger) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall)
+                    .copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
                 color = labelColor,
             )
         }

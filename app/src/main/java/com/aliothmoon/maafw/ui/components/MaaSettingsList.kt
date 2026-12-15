@@ -130,7 +130,11 @@ fun MaaSettingsSection(
                     MaaExpandChevron(expanded)
                 }
                 if (info != null) {
-                    AnimatedVisibility(visible = infoExpanded, enter = CardExpand, exit = CardCollapse) {
+                    AnimatedVisibility(
+                        visible = infoExpanded,
+                        enter = cardExpandTransition(),
+                        exit = cardCollapseTransition(),
+                    ) {
                         Text(
                             text = info,
                             style = MaterialTheme.typography.bodySmall,
@@ -145,10 +149,14 @@ fun MaaSettingsSection(
                         )
                     }
                 }
-                AnimatedVisibility(visible = expanded, enter = CardExpand, exit = CardCollapse) {
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = cardExpandTransition(),
+                    exit = cardCollapseTransition(),
+                ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(
-                            thickness = MaaDesignTokens.Separator.thickness,
+                            thickness = style.layout.hairlineThickness,
                             color = headerDividerColor,
                         )
                         // 竖直内边距收到 xs：行自己带 56dp 高，再给 16dp 首尾就太空

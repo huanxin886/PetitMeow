@@ -300,7 +300,52 @@ internal fun TaskInlineBadge(
     monospace: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    val badgeShape = RoundedCornerShape((MaaTheme.style.radii.inner * 0.75f).coerceIn(3.dp, 10.dp))
+    val style = MaaTheme.style
+    if (style.isArcFlatLedger) {
+        // Arc 模式下淘汰 10.5sp 彩色方块胶囊，改用 12sp tnum 轻量行内元信息（仅可点错误项保留浅底可点态）
+        val chipShape = RoundedCornerShape(style.radii.segment)
+        Row(
+            modifier = modifier
+                .then(
+                    if (onClick != null) {
+                        Modifier
+                            .clip(chipShape)
+                            .background(containerColor.copy(alpha = 0.72f))
+                            .maaClickable(shape = chipShape, onClick = onClick)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    } else {
+                        Modifier.padding(vertical = 1.dp)
+                    },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .size(MaaDesignTokens.IconSize.dotSm)
+                        .clip(CircleShape)
+                        .background(contentColor),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = if (showDot && onClick == null) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    contentColor
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
+    val badgeShape = RoundedCornerShape((style.radii.inner * 0.75f).coerceIn(3.dp, 10.dp))
     Surface(
         modifier = modifier
             .clip(badgeShape)

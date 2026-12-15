@@ -88,11 +88,14 @@ import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaCardSurface
 import com.aliothmoon.maafw.ui.components.MaaExpandChevron
+import com.aliothmoon.maafw.ui.components.MaaFlatLedgerSection
 import java.util.Locale
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSemanticOutlinedButton
 import com.aliothmoon.maafw.ui.components.LocalCardRowBleed
 import com.aliothmoon.maafw.ui.components.MaaCard
+import com.aliothmoon.maafw.ui.components.cardCollapseTransition
+import com.aliothmoon.maafw.ui.components.cardExpandTransition
 import com.aliothmoon.maafw.ui.components.cardRowClickable
 import com.aliothmoon.maafw.ui.components.MaaDiagnosticList
 import com.aliothmoon.maafw.ui.components.MaaInfoRow
@@ -124,6 +127,7 @@ fun HomeScreen(
     val appLabel = remember(context) {
         context.applicationInfo.loadLabel(context.packageManager).toString()
     }
+    val style = MaaTheme.style
     // 标题钉在顶部不随内容滚动
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
@@ -131,7 +135,7 @@ fun HomeScreen(
                 Text(
                     text = appLabel,
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (style.isArcFlatLedger) null else FontWeight.SemiBold,
                 )
             },
             // AppRoot 的 Scaffold 已吃掉状态栏顶部 inset，这里不能再加一次
@@ -148,12 +152,12 @@ fun HomeScreen(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = MaaDesignTokens.Spacing.lg,
-                    end = MaaDesignTokens.Spacing.lg,
+                    start = style.layout.pageHorizontalPadding,
+                    end = style.layout.pageHorizontalPadding,
                     top = MaaDesignTokens.Spacing.sm,
                     bottom = MaaDesignTokens.Spacing.xxl + 72.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
+            verticalArrangement = Arrangement.spacedBy(style.sectionSpacing),
         ) {
             OverviewCard(state, update, onSettingsIntent)
             FishingStatsHomeCard(onClick = onOpenFishingStats)
@@ -196,7 +200,8 @@ private fun OverviewCard(
     val context = LocalContext.current
     val screen = remember(context) { screenSize(context) }
     val abiMismatch = remember(context) { com.aliothmoon.maafw.util.AbiCompatibility.detectMissingX8664ForIoApp(context) }
-    MaaCard(title = stringResource(R.string.home_overview)) {
+    val isArc = MaaTheme.style.isArcFlatLedger
+    val body: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         MaaInfoRow(
             stringResource(R.string.home_display_resolution),
             "${screen.width} × ${screen.height}",
@@ -205,7 +210,11 @@ private fun OverviewCard(
         MaaLabeledControlRow(
             label = stringResource(R.string.home_service_status),
             labelStyle = MaterialTheme.typography.bodyMedium,
-            labelColor = MaterialTheme.colorScheme.onSurface,
+            labelColor = if (isArc) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
             trailing = { ServiceStatusIndicator(status = state.serviceStatus) },
         )
         if (abiMismatch != null) {
@@ -221,6 +230,16 @@ private fun OverviewCard(
             )
         }
         UpdateSection(update, onSettingsIntent)
+    }
+    if (isArc) {
+        MaaFlatLedgerSection(
+            title = stringResource(R.string.home_overview),
+            showTopDivider = true,
+            showBottomDivider = true,
+            content = body,
+        )
+    } else {
+        MaaCard(title = stringResource(R.string.home_overview), content = body)
     }
 }
 
@@ -244,6 +263,154 @@ private fun FishingStatsHomeCard(onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val palette = MaaTheme.palette
     val style = MaaTheme.style
+
+    if (style.isArcFlatLedger) {
+        val linkBlue = scheme.onPrimaryContainer
+        val raritySummary = buildList {
+            add("${stringResource(R.string.fishing_stats_rarity_gold_short)} ${snapshot.goldRarityCatches}")
+            add("${stringResource(R.string.fishing_stats_rarity_purple_short)} ${snapshot.purpleRarityCatches}")
+            add("${stringResource(R.string.fishing_stats_rarity_normal_short)} ${snapshot.normalRarityCatches}")
+            if (snapshot.radiantCatches > 0) {
+                add("${stringResource(R.string.fishing_stats_radiant_label)} ${snapshot.radiantCatches}")
+            }
+        }.joinToString(" · ")
+        MaaFlatLedgerSection(
+            modifier = Modifier.maaClickable(shape = MaterialTheme.shapes.medium, onClick = onClick),
+            showTopDivider = false,
+            showBottomDivider = true,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fishing_stats_home_card_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = scheme.onBackground,
+                    )
+                    if (snapshot.activeSessionId != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(MaaDesignTokens.IconSize.dotSm)
+                                .clip(CircleShape)
+                                .background(palette.success.content),
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fishing_stats_home_view_report),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = linkBlue,
+                    )
+                    Icon(
+                        imageVector = MaaIcons.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = linkBlue,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                    )
+                }
+            }
+
+            if (snapshot.totalSessions == 0) {
+                Text(
+                    text = stringResource(R.string.fishing_stats_home_empty_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
+                ) {
+                    HomeStatColumn(
+                        label = stringResource(R.string.fishing_stats_home_today),
+                        value = todayCatches.toString(),
+                        sub = stringResource(R.string.fishing_stats_home_total_meta, snapshot.totalCatches),
+                        valueColor = scheme.onBackground,
+                        arcLedger = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HomeStatColumn(
+                        label = stringResource(R.string.fishing_stats_home_per_min),
+                        value = String.format(Locale.US, "%.2f", displayCpm),
+                        sub = stringResource(R.string.fishing_stats_rate_per_min_unit),
+                        valueColor = linkBlue,
+                        arcLedger = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HomeStatColumn(
+                        label = stringResource(R.string.fishing_stats_home_est_hour),
+                        value = String.format(Locale.US, "%.1f", displayCph),
+                        sub = "${stringResource(R.string.fishing_stats_unit_fish)}/h",
+                        valueColor = scheme.onBackground,
+                        arcLedger = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (snapshot.totalCatches > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceVariant),
+                        horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        if (snapshot.goldRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.goldRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.warning.content),
+                            )
+                        }
+                        if (snapshot.purpleRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.purpleRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.violet.content),
+                            )
+                        }
+                        if (snapshot.normalRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.normalRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.info.content),
+                            )
+                        }
+                        if (snapshot.unknownRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.unknownRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.neutral.content),
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = raritySummary,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        return
+    }
 
     MaaCardSurface(
         modifier = Modifier
@@ -422,6 +589,7 @@ private fun HomeStatColumn(
     sub: String,
     valueColor: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier,
+    arcLedger: Boolean = false,
 ) {
     Column(
         modifier = modifier,
@@ -435,8 +603,15 @@ private fun HomeStatColumn(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.Bold,
+            style = if (arcLedger) {
+                MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.Light,
+                    fontFeatureSettings = "tnum",
+                )
+            } else {
+                MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum")
+            },
+            fontWeight = if (arcLedger) FontWeight.Light else FontWeight.Bold,
             color = valueColor,
             maxLines = 1,
         )
@@ -486,9 +661,10 @@ private fun HomeRarityBadge(
  */
 @Composable
 private fun ServiceStatusIndicator(status: ServiceStatus) {
+    val isArc = MaaTheme.style.isArcFlatLedger
     val color = when (status.tone) {
-        StatusTone.Primary -> MaterialTheme.colorScheme.primary
-        StatusTone.Warning -> MaterialTheme.colorScheme.tertiary
+        StatusTone.Primary -> if (isArc) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+        StatusTone.Warning -> if (isArc) MaaTheme.palette.warning.content else MaterialTheme.colorScheme.tertiary
         StatusTone.Error -> MaterialTheme.colorScheme.error
         StatusTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -498,9 +674,9 @@ private fun ServiceStatusIndicator(status: ServiceStatus) {
     ) {
         Box(
             modifier = Modifier
-                .size(MaaDesignTokens.IconSize.dotMd)
+                .size(if (isArc) MaaDesignTokens.IconSize.dotSm else MaaDesignTokens.IconSize.dotMd)
                 .clip(CircleShape)
-                .background(color),
+                .background(if (isArc && status.tone == StatusTone.Primary) MaterialTheme.colorScheme.primary else color),
         )
         Text(
             text = status.text.asString(),
@@ -540,7 +716,11 @@ private fun PermissionCard(state: SessionUiState, onIntent: (SessionIntent) -> U
 
         ExpandToggle(expanded = expanded, onToggle = { expanded = !expanded })
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = cardExpandTransition(),
+            exit = cardCollapseTransition(),
+        ) {
             // 行间不再另加间距：每行已经定高 32dp，再叠 8dp 会把五行拉得比卡片其余部分都松
             Column {
                 PermissionRow(
@@ -664,6 +844,12 @@ private fun ExpandToggle(
 private fun ServiceActionButtons(state: SessionUiState, onIntent: (SessionIntent) -> Unit) {
     val context = LocalContext.current
     val backend = state.remoteAccess.configuredBackend
+    val isArc = MaaTheme.style.isArcFlatLedger
+
+    if (isArc) {
+        ArcServiceActionSection(state = state, onIntent = onIntent)
+        return
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md)) {
         if (backend == RemoteBackend.ACCESSIBILITY) {
@@ -819,6 +1005,215 @@ private fun ServiceActionButtons(state: SessionUiState, onIntent: (SessionIntent
     }
 }
 
+/** Arc 模式服务操作区：单区块至多 1 个实心蓝主 CTA，辅助入口收束为中性细线次操作行，消除三连全框按钮墙 */
+@Composable
+private fun ArcServiceActionSection(state: SessionUiState, onIntent: (SessionIntent) -> Unit) {
+    val context = LocalContext.current
+    val backend = state.remoteAccess.configuredBackend
+    val scheme = MaterialTheme.colorScheme
+    val secondaryHeight = 44.dp
+
+    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
+        if (backend == RemoteBackend.ACCESSIBILITY) {
+            val projectionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                    ScreenCaptureSession.storeConsent(result.resultCode, result.data)
+                    RemoteAccessCoordinator.refresh()
+                    onIntent(SessionIntent.RefreshPermissions)
+                    Toast.makeText(context, R.string.accessibility_capture_granted, Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, R.string.msg_backend_accessibility_capture_denied, Toast.LENGTH_SHORT).show()
+                }
+            }
+            Text(
+                text = stringResource(R.string.backend_accessibility_notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            MaaButton(
+                onClick = {
+                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text(
+                    stringResource(
+                        if (state.remoteAccess.accessibilityAvailable) R.string.accessibility_service_ready
+                        else R.string.accessibility_open_settings,
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+            ) {
+                MaaOutlinedButton(
+                    onClick = {
+                        runCatching {
+                            projectionLauncher.launch(ScreenCaptureSession.createConsentIntent(context))
+                        }
+                    },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
+                    contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(secondaryHeight),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ScreenShare,
+                        contentDescription = null,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                    )
+                    Box(Modifier.size(MaaDesignTokens.Spacing.xs))
+                    Text(
+                        stringResource(
+                            if (state.remoteAccess.accessibilityGranted) R.string.accessibility_capture_ready
+                            else R.string.accessibility_grant_capture,
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+                MaaOutlinedButton(
+                    onClick = { CalibrationActivity.launch(context) },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
+                    contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(secondaryHeight),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CropFree,
+                        contentDescription = null,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                    )
+                    Box(Modifier.size(MaaDesignTokens.Spacing.xs))
+                    Text(
+                        stringResource(R.string.settings_calibration_mode),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+            }
+        } else {
+            val connected = state.privilegedServiceConnected
+            val connecting = state.privilegedService == PrivilegedServiceState.Connecting
+            if (connected) {
+                MaaSemanticOutlinedButton(
+                    onClick = { onIntent(SessionIntent.TogglePrivilegedService) },
+                    enabled = !connecting,
+                    semantic = scheme.error,
+                    contentAlpha = 0.9f,
+                    borderAlpha = 0.5f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    if (connecting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                            strokeWidth = MaaDesignTokens.Border.marker,
+                            color = LocalContentColor.current,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.LinkOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                    }
+                    Box(Modifier.size(MaaDesignTokens.Spacing.sm))
+                    Text(
+                        stringResource(R.string.home_service_disconnect),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            } else {
+                MaaButton(
+                    onClick = { onIntent(SessionIntent.TogglePrivilegedService) },
+                    enabled = !connecting,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    if (connecting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                            strokeWidth = MaaDesignTokens.Border.marker,
+                            color = LocalContentColor.current,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Link,
+                            contentDescription = null,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                    }
+                    Box(Modifier.size(MaaDesignTokens.Spacing.sm))
+                    Text(
+                        stringResource(R.string.home_service_connect),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+            ) {
+                if (backend == RemoteBackend.SHIZUKU) {
+                    MaaOutlinedButton(
+                        onClick = { onIntent(SessionIntent.OpenShizuku) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
+                        contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(secondaryHeight),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Build,
+                            contentDescription = null,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                        )
+                        Box(Modifier.size(MaaDesignTokens.Spacing.xs))
+                        Text(
+                            stringResource(R.string.permission_open_shizuku),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                MaaOutlinedButton(
+                    onClick = { CalibrationActivity.launch(context) },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
+                    contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(secondaryHeight),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CropFree,
+                        contentDescription = null,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                    )
+                    Box(Modifier.size(MaaDesignTokens.Spacing.xs))
+                    Text(
+                        stringResource(R.string.settings_calibration_mode),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** 项目加载失败或有诊断时才出现；正常态不占版面 */
 @Composable
 private fun ProjectDiagnosticsCard(state: SessionUiState) {
@@ -866,7 +1261,11 @@ private fun ProjectDiagnosticsCard(state: SessionUiState) {
                     expandLabel = R.string.home_diagnostics_expand,
                     collapseLabel = R.string.home_diagnostics_collapse,
                 )
-                AnimatedVisibility(visible = expanded) {
+                AnimatedVisibility(
+            visible = expanded,
+            enter = cardExpandTransition(),
+            exit = cardCollapseTransition(),
+        ) {
                     MaaDiagnosticList(diagnostics, showSeverity = true)
                 }
             }
