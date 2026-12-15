@@ -282,7 +282,40 @@ public final class InputControlUtils {
 
     /** 整体 CANCEL 并清空槽位；没按着时什么也不发 */
     public static synchronized void cancel(int displayId) {
-        cancelGesture(displayId);
+        cancelWithResult(displayId);
+    }
+
+    /**
+     * 整体 CANCEL 并清空槽位并返回送达结果；无在场触点时视为已清理返回 true。
+     * 仅供特权内部清理与自动化收尾使用，不改变对外 cancelTouches 的虚拟屏安全边界。
+     */
+    public static synchronized boolean cancelWithResult(int displayId) {
+        return cancelGestureWithResult(displayId);
+    }
+
+    /**
+     * 精准抬起指定 contact 对应的在场触点槽，不干扰进程槽位表中其他归属（如活跃 PREVIEW）的在按手指；
+     * 槽位已空时返回 true（幂等无操作），存在活跃槽位时沿其最后坐标补发 UP 并返回是否送达。
+     */
+    public static synchronized boolean releaseContact(int contact, int displayId) {
+        TouchPointerSequence.Pointer active = null;
+        for (TouchPointerSequence.Pointer p : slots) {
+            if (p.getContact() == contact) {
+                active = p;
+                break;
+            }
+        }
+        if (active == null) {
+            return true;
+        }
+        TouchResult result = apply(
+                TouchPointerSequence.Kind.Up,
+                Math.round(active.getX()),
+                Math.round(active.getY()),
+                contact,
+                displayId
+        );
+        return result == TouchResult.DELIVERED || result == TouchResult.NOOP;
     }
 
     private static void notifyTouchCallback(MotionEvent event, int index) {
@@ -393,11 +426,17 @@ public final class InputControlUtils {
     }
 
     private static void cancelGesture(int displayId) {
-        if (!slots.isEmpty()) {
-            MotionEvent cancel = obtainEvent(slots, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, -1);
-            inject(cancel, slots, displayId, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC, 0);
+        cancelGestureWithResult(displayId);
+    }
+
+    private static boolean cancelGestureWithResult(int displayId) {
+        if (slots.isEmpty()) {
+            return true;
         }
+        MotionEvent cancel = obtainEvent(slots, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, -1);
+        TouchResult result = inject(cancel, slots, displayId, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC, 0);
         slots = Collections.emptyList();
+        return result == TouchResult.DELIVERED;
     }
 
     private static TouchResult injectStep(TouchPointerSequence.Step step, int displayId) {

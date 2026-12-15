@@ -33,8 +33,18 @@ class VirtualDisplayManagerTest {
         VirtualDisplayManager.flagTiers(sdkInt).map { tier -> tier.fold(0, Int::or) }
 
     @Test
-    fun `below Android 13 there is a single tier without extra flags`() {
-        assertEquals(listOf(0), combined(32))
+    fun `Android 11 to 12 try TRUSTED first and fall back to base-only tier while API 29 stays single tier`() {
+        for (sdkInt in listOf(30, 31, 32)) {
+            val tiers = combined(sdkInt)
+            assertEquals("sdk=$sdkInt should have TRUSTED + base fallback tiers", listOf(trusted, 0), tiers)
+            // 遇 SecurityException 时自动回退到 intArrayOf() 兼容档
+            val (selectedTier, _) = VirtualDisplayManager.createWithFallback(tiers) { flags ->
+                if (flags and trusted != 0) throw SecurityException("ADD_TRUSTED_DISPLAY denied")
+                "vd-compat"
+            }
+            assertEquals(1, selectedTier)
+        }
+        assertEquals(listOf(0), combined(29))
     }
 
     @Test
@@ -46,7 +56,7 @@ class VirtualDisplayManagerTest {
 
     @Test
     fun `last tier drops every flag that needs a permission removed in Android 15 QPR2`() {
-        for (sdkInt in listOf(33, 34, 35, 36)) {
+        for (sdkInt in listOf(30, 31, 32, 33, 34, 35, 36)) {
             val last = combined(sdkInt).last()
             assertFalse(last and trusted != 0)
             assertFalse(last and ownDisplayGroup != 0)
@@ -80,14 +90,30 @@ class VirtualDisplayManagerTest {
     }
 
     @Test
-    fun `effective display flags are named by their hidden bits`() {
+    fun `effective display flags include baseFlags and display bits without misleading empty brackets`() {
         val flags = (1 shl 2) or (1 shl 7) or (1 shl 8) or (1 shl 9) or (1 shl 10) or (1 shl 11) or (1 shl 12)
         assertEquals(
-            "[TRUSTED, OWN_DISPLAY_GROUP, ALWAYS_UNLOCKED, TOUCH_FEEDBACK_DISABLED, OWN_FOCUS, STEAL_TOP_FOCUS_DISABLED]",
+            "[PRIVATE, TRUSTED, OWN_DISPLAY_GROUP, ALWAYS_UNLOCKED, TOUCH_FEEDBACK_DISABLED, OWN_FOCUS, STEAL_TOP_FOCUS_DISABLED]",
             VirtualDisplayManager.describeDisplayFlags(flags),
         )
         assertEquals("[TOUCH_FEEDBACK_DISABLED]", VirtualDisplayManager.describeDisplayFlags(1 shl 10))
         assertEquals("[]", VirtualDisplayManager.describeDisplayFlags(0))
+
+        // API 30 仅基础位建屏时 Display.flags 为 0，结合 requestedFlags 必须输出 baseFlags 名称而非 []
+        val baseOnlyDesc = VirtualDisplayManager.describeDisplayFlags(0, VirtualDisplayManager.baseFlags())
+        assertEquals(
+            "[PUBLIC, OWN_CONTENT_ONLY, SUPPORTS_TOUCH, DESTROY_CONTENT_ON_REMOVAL]",
+            baseOnlyDesc,
+        )
+        // API 30 拿到 TRUSTED 首档时同时输出 baseFlags 与 TRUSTED
+        val api30TrustedDesc = VirtualDisplayManager.describeDisplayFlags(
+            flags = 1 shl 7,
+            requestedFlags = VirtualDisplayManager.baseFlags() or trusted,
+        )
+        assertEquals(
+            "[PUBLIC, OWN_CONTENT_ONLY, SUPPORTS_TOUCH, DESTROY_CONTENT_ON_REMOVAL, TRUSTED]",
+            api30TrustedDesc,
+        )
     }
 
     @Test

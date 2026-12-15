@@ -23,9 +23,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * 08-F 前半回归单测：
- * - [MaaRunner.releaseTouchesSafely] 在 [onReleaseTouches] 抛出异常时必须捕获并记录 `cleanupError`；
- * - [RemoteServiceImpl] 接线必须直接传递 `::cancelTouches`，严禁套用 `runCatching` 吞掉异常。
+ * 08-F 与 MIC-01 回归单测：
+ * - [MaaRunner.releaseTouchesSafely] 在 [onReleaseTouches] 返回 `false` 或抛出异常时均必须记录 `cleanupError`；
+ * - 主屏 `DisplayMode.PRIMARY` 下向 [onReleaseTouches] 传入 `displayId = 0` 与 `executionId`；
+ * - [RemoteServiceImpl] 接线必须直接传递 `::releaseAutomationTouches`，严禁套用 `runCatching` 吞掉异常，
+ *   且公开 `cancelTouches()` 保持 `displayId > 0` 安全边界不放宽。
  */
 class MaaRunnerTouchCleanupPropagationTest {
 
@@ -59,9 +61,13 @@ class MaaRunnerTouchCleanupPropagationTest {
     fun `onReleaseTouches 抛异常时 MaaRunner 捕获并写入 coordinator cleanupErrors`() {
         val resultDir = temp.newFolder("cleanup-err-propagates")
         val payload = twoTaskPayload("exec-touch-cleanup-throw")
+        val observedCalls = mutableListOf<Pair<String, Int>>()
         val runner = MaaRunner(
             agentHost = mockk(relaxed = true),
-            onReleaseTouches = { throw IllegalStateException("cancelTouches_inject_boom") },
+            onReleaseTouches = { runId, displayId ->
+                observedCalls += runId to displayId
+                throw IllegalStateException("cancelTouches_inject_boom")
+            },
             currentDisplayGeneration = { 1L },
         )
         val coordinator = RunDispatchCoordinator(
@@ -80,6 +86,7 @@ class MaaRunnerTouchCleanupPropagationTest {
             receiptWaitMs = 20L,
         )
 
+        assertEquals(listOf("exec-touch-cleanup-throw" to 0), observedCalls)
         val secondEvidence = summary.taskOutcomes.last().evidence["cleanupErrors"].orEmpty()
         assertTrue(
             "expected cleanupErrors to record cancelTouches failure, got='$secondEvidence'",
@@ -88,12 +95,52 @@ class MaaRunnerTouchCleanupPropagationTest {
     }
 
     @Test
-    fun `若外层用 runCatching 吞掉异常则 cleanupErrors 丢失（反证接线必须透传）`() {
+    fun `onReleaseTouches 返回 false 时 MaaRunner 必须将其记入 coordinator cleanupErrors`() {
+        val resultDir = temp.newFolder("cleanup-err-false")
+        val payload = twoTaskPayload("exec-touch-cleanup-false")
+        val observedCalls = mutableListOf<Pair<String, Int>>()
+        val runner = MaaRunner(
+            agentHost = mockk(relaxed = true),
+            onReleaseTouches = { runId, displayId ->
+                observedCalls += runId to displayId
+                false
+            },
+            currentDisplayGeneration = { 1L },
+        )
+        val coordinator = RunDispatchCoordinator(
+            executionId = payload.executionId,
+            frozenDisplayGeneration = payload.displayGeneration,
+            strictDisplayGeneration = false,
+        )
+
+        val summary = runner.executeTaskQueue(
+            lib = firstFailsSecondSucceedsLib(),
+            currentTasker = dummyTasker,
+            payload = payload,
+            coordinator = coordinator,
+            resultChannel = AgentResultChannel(resultDir),
+            hasAgents = false,
+            receiptWaitMs = 20L,
+        )
+
+        assertEquals(listOf("exec-touch-cleanup-false" to 0), observedCalls)
+        val secondEvidence = summary.taskOutcomes.last().evidence["cleanupErrors"].orEmpty()
+        assertTrue(
+            "expected cleanupErrors to record false return, got='$secondEvidence'",
+            secondEvidence.contains("touchCleanup: returned false (displayId=0)"),
+        )
+    }
+
+    @Test
+    fun `若外层用 runCatching 吞掉异常并返回 true 则 cleanupErrors 丢失（反证接线必须透传）`() {
         val resultDir = temp.newFolder("cleanup-err-swallowed")
         val payload = twoTaskPayload("exec-touch-cleanup-swallow")
         val runner = MaaRunner(
             agentHost = mockk(relaxed = true),
-            onReleaseTouches = { runCatching { throw IllegalStateException("masked_boom") } },
+            onReleaseTouches = { _, _ ->
+                runCatching { throw IllegalStateException("masked_boom") }
+                true
+            },
             currentDisplayGeneration = { 1L },
         )
         val coordinator = RunDispatchCoordinator(
@@ -116,16 +163,20 @@ class MaaRunnerTouchCleanupPropagationTest {
     }
 
     @Test
-    fun `RemoteServiceImpl 直接绑定 cancelTouches 引用给 MaaRunner 不再包裹 runCatching`() {
+    fun `RemoteServiceImpl 直接绑定 releaseAutomationTouches 引用给 MaaRunner 且公开 cancelTouches 保持虚拟屏边界`() {
         val src = TestSources.resolve("src/main/java/com/aliothmoon/maafw/remote/RemoteServiceImpl.kt")
             .readText(Charsets.UTF_8)
         assertTrue(
-            "RemoteServiceImpl must pass ::cancelTouches directly to MaaRunner",
-            src.contains("onReleaseTouches = ::cancelTouches"),
+            "RemoteServiceImpl must pass ::releaseAutomationTouches directly to MaaRunner",
+            src.contains("onReleaseTouches = ::releaseAutomationTouches"),
         )
         assertFalse(
-            "RemoteServiceImpl must not swallow cancelTouches failures via runCatching",
+            "RemoteServiceImpl must not swallow touch cleanup failures via runCatching",
             src.contains("onReleaseTouches = { runCatching { cancelTouches() } }"),
+        )
+        assertTrue(
+            "Public cancelTouches must retain displayId > 0 guard",
+            src.contains("override fun cancelTouches(): Boolean") && src.contains("if (displayId <= 0) return false"),
         )
     }
 
@@ -165,5 +216,67 @@ class MaaRunnerTouchCleanupPropagationTest {
         assertEquals("exec-user-1", userSignal.executionId)
         assertEquals("USER_CANCEL", userSignal.stopOrigin)
         assertEquals("TASK_CANCELLED", userSignal.errorCode)
+    }
+
+    @Test
+    fun `finally 收尾触控清理返回 false 或抛异常时必须传播进最终 RunSummaryWire`() {
+        val resultDir = temp.newFolder("cleanup-err-finally")
+        val payload = twoTaskPayload("exec-finally-cleanup")
+
+        // 1. 正常完赛（双任务均成功，executeTaskQueue 期间未触发清理）但 finally 收尾清理返回 false -> 写入末任务 cleanupErrors
+        val allSucceedLib = mockk<MaaFrameworkLibrary>(relaxed = true) {
+            var nextId = 0L
+            every { MaaTaskerPostTask(dummyTasker, any(), any()) } answers { ++nextId }
+            every { MaaTaskerWait(dummyTasker, any()) } returns MaaStatus.SUCCEEDED
+        }
+        val falseRunner = MaaRunner(
+            agentHost = mockk(relaxed = true),
+            onReleaseTouches = { _, _ -> false },
+            currentDisplayGeneration = { 1L },
+        )
+        val coordFalse = RunDispatchCoordinator(payload.executionId, payload.displayGeneration, false)
+        val rawSummary = falseRunner.executeTaskQueue(
+            lib = allSucceedLib,
+            currentTasker = dummyTasker,
+            payload = payload,
+            coordinator = coordFalse,
+            resultChannel = AgentResultChannel(resultDir),
+            hasAgents = false,
+            receiptWaitMs = 20L,
+        )
+        assertNull(rawSummary.taskOutcomes.last().evidence["cleanupErrors"])
+
+        val finalizedFalse = falseRunner.finalizeRunCleanupAndSummary(
+            payload = payload,
+            coordinator = coordFalse,
+            summary = rawSummary,
+            currentDisplayGen = 1L,
+        )
+        val falseEvidence = finalizedFalse.taskOutcomes.last().evidence["cleanupErrors"].orEmpty()
+        assertTrue(
+            "finally false cleanup must propagate into final summary, got='$falseEvidence'",
+            falseEvidence.contains("touchCleanup: returned false (displayId=0)"),
+        )
+
+        // 2. prepare 失败（无 taskOutcomes）时 finally 抛异常 -> 附入 summary.reason 且保留原失败首因
+        val throwRunner = MaaRunner(
+            agentHost = mockk(relaxed = true),
+            onReleaseTouches = { _, _ -> throw IllegalStateException("finally_touch_boom") },
+            currentDisplayGeneration = { 1L },
+        )
+        val coordPrepare = RunDispatchCoordinator("exec-prepare-fail", 1L, false)
+        val prepareFailSummary = coordPrepare.buildRunSummary(
+            fatalOutcome = com.aliothmoon.maafw.runner.RunOutcome.PREPARE_FAILED,
+            fatalReason = "CAPTURE_NOT_STARTED",
+            currentDisplayGeneration = 1L,
+        )
+        val finalizedThrow = throwRunner.finalizeRunCleanupAndSummary(
+            payload = payload,
+            coordinator = coordPrepare,
+            summary = prepareFailSummary,
+            currentDisplayGen = 1L,
+        )
+        assertTrue(finalizedThrow.reason.contains("CAPTURE_NOT_STARTED"))
+        assertTrue(finalizedThrow.reason.contains("touchCleanup: finally_touch_boom"))
     }
 }

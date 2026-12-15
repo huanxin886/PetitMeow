@@ -353,4 +353,35 @@ class PowerControllerTest {
         assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
         assertNull(poked.poll(100, TimeUnit.MILLISECONDS))
     }
+
+    @Test
+    fun compatDetachGrace_stopsImmediatelyOnSleepOrExpiry() {
+        val poked = LinkedBlockingQueue<Int>()
+        val sleepEntered = LinkedBlockingQueue<CountDownLatch>()
+        val stopped = LinkedBlockingQueue<Unit>()
+        every { powerManager.userActivity(any()) } answers { poked.put(firstArg()) }
+        every { SystemClock.sleep(any()) } answers {
+            val gate = CountDownLatch(1)
+            sleepEntered.put(gate)
+            assertTrue(gate.await(5, TimeUnit.SECONDS))
+        }
+        every { Ln.i(any()) } answers {
+            if (firstArg<String>().contains("userActivity keep-alive stopped")) {
+                stopped.put(Unit)
+            }
+        }
+
+        PowerController.startUserActivityKeepAlive(
+            displayId = 9,
+            mode = PowerController.KEEP_ALIVE_MODE_COMPAT_DETACH_GRACE,
+            expiresAtElapsedMs = nowElapsedMs + 30_000L,
+        )
+        assertEquals(9, poked.poll(2, TimeUnit.SECONDS))
+        assertEquals(PowerController.KEEP_ALIVE_MODE_COMPAT_DETACH_GRACE, PowerController.activeKeepAliveMode())
+        val firstSleep = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+        awake = false
+        firstSleep.countDown()
+        assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+        assertEquals(PowerController.KEEP_ALIVE_MODE_NONE, PowerController.activeKeepAliveMode())
+    }
 }

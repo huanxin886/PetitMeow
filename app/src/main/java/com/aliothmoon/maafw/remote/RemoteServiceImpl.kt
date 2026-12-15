@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.AppWatchdog
+import com.aliothmoon.maafw.remote.internal.FrameHealthStatus
 import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
 import com.aliothmoon.maafw.remote.internal.InputLeaseManager
@@ -74,6 +75,8 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 特权进程的入口对象：由 Shizuku 或 root starter 反射实例化，实例化即完成进程内初始化
@@ -96,8 +99,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         MaaRunner(
             agentHost = agentHost,
             onRunFinished = ::onRunnerFinished,
-            // 直接透传 ::cancelTouches，由 MaaRunner.releaseTouchesSafely 统一捕获并记录 cleanupError
-            onReleaseTouches = ::cancelTouches,
+            // 直接透传 ::releaseAutomationTouches，仅清理自动化槽位且由 MaaRunner.releaseTouchesSafely 传播 false/异常到 cleanupErrors
+            onReleaseTouches = ::releaseAutomationTouches,
             currentDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
         )
     }
@@ -115,6 +118,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private var previewKeepAlive = false
     private var previewSurfaceAttached = false
     private var ownGroupDetachGraceUntilMs = 0L
+    private var compatDetachGraceUntilMs = 0L
     private var previewDetachSeq = 0L
     private var pendingDetachFuture: ScheduledFuture<*>? = null
     private val compatManualKeepAliveLease = CompatManualKeepAliveLease()
@@ -122,6 +126,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
         Thread(runnable, "preview-detach-debounce").apply { isDaemon = true }
     }
     private val staleFrameGuardActive = AtomicBoolean(false)
+    // 原地受控恢复失败后标记下次启动前重建 VD，严禁在 MaaRunner 运行中途静默换新 vdId/代次
+    private val pendingVirtualDisplayRecreate = AtomicBoolean(false)
+    private val staleRecoveryInProgress = AtomicBoolean(false)
+    private val lastControlledRecoveryOutcome = AtomicReference<ControlledRecoveryOutcome?>(null)
+    // 记录已发起停止请求：在 MaaTaskerPostStop 至 Agent 物理退出的窗口期阻断 shellFallback touchUp 补发点击
+    private val automationStopRequested = AtomicBoolean(false)
     // 08-F：预览 / 工具 / 自动任务触控槽位租约隔离，禁止跨归属踩踏与运行中静默抢占
     private val inputLease = InputLeaseManager(isAutomationRunning = ::isTaskKeepAlive)
     private val previewShellTracker = PreviewShellGestureTracker()
@@ -142,6 +152,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
         Workarounds.apply()
         // 绑定进程级按 contact 租约表，自动任务低位槽登记 AUTOMATION 租约与高位预览手操隔离
         DriverClass.setInputLeaseManager(inputLease)
+        DriverClass.setAutomationRunningChecker {
+            !destroyed.get() && isTaskKeepAlive() && !automationStopRequested.get()
+        }
         // 正常退出走 ProcessExit 的 halt 不经这里，只兜直接 System.exit 的路径
         Runtime.getRuntime().addShutdownHook(
             Thread { runCatching(::cleanup) }.apply { name = "remote-shutdown-hook" }
@@ -398,8 +411,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun startBackgroundDisplay(): Int {
         val reused = VirtualDisplayManager.getDisplayId()
-        if (reused != DefaultDisplayConfig.DISPLAY_NONE && !PowerController.ensureDisplayAwake(reused)) {
-            Ln.w("$TAG: display $reused asleep, recreating")
+        val recreateRequested = pendingVirtualDisplayRecreate.getAndSet(false)
+        if (reused != DefaultDisplayConfig.DISPLAY_NONE && (recreateRequested || !PowerController.ensureDisplayAwake(reused))) {
+            Ln.w("$TAG: display $reused requires recreate (flagged=$recreateRequested), recreating")
             stopBackgroundDisplay()
         }
         val cfg = VirtualDisplayManager.getConfig()
@@ -433,11 +447,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun stopBackgroundDisplay() {
+        pendingVirtualDisplayRecreate.set(false)
         staleFrameGuardActive.set(false)
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
         VirtualDisplayManager.stop()
         previewShellTracker.clear()
+        DriverClass.abortPendingAutomationAttempts()
         inputLease.releaseAll()
         synchronized(keepAliveLock) {
             previewDetachSeq++
@@ -446,6 +462,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             previewSurfaceAttached = false
             previewKeepAlive = false
             ownGroupDetachGraceUntilMs = 0L
+            compatDetachGraceUntilMs = 0L
             compatManualKeepAliveLease.clear()
             syncUserActivityKeepAliveLocked()
         }
@@ -454,6 +471,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun onRunnerFinished() {
+        automationStopRequested.set(false)
+        DriverClass.abortPendingAutomationAttempts()
         stopDisplayWatchers()
         val keepPreviewFocus = synchronized(keepAliveLock) { previewSurfaceAttached }
         if (!keepPreviewFocus) {
@@ -502,6 +521,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             manualControlActive = leaseActive,
             manualLeaseExpiresAtMs = leaseExpiry,
             detachGraceExpiresAtMs = ownGroupDetachGraceUntilMs,
+            compatDetachGraceExpiresAtMs = compatDetachGraceUntilMs,
         )
         if (decision != null) {
             PowerController.startUserActivityKeepAlive(
@@ -630,6 +650,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 pendingDetachFuture?.cancel(false)
                 pendingDetachFuture = null
                 ownGroupDetachGraceUntilMs = 0L
+                compatDetachGraceUntilMs = 0L
                 previewKeepAlive = true
                 compatManualKeepAliveLease.grant(SystemClock.elapsedRealtime())
                 activeVdId = backgroundDisplayId()
@@ -682,10 +703,19 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun commitDebouncedPreviewDetach(expectedSeq: Long) {
         val vdId = backgroundDisplayId()
-        val hasLiveGameOnOwnGroup = vdId != null &&
+        val hasLiveGame = vdId != null &&
             !isTaskKeepAlive() &&
-            PowerController.hasOwnPowerGroup(vdId) &&
             resolveActiveVirtualDisplayPackage(vdId) != null
+        val groupId = if (hasLiveGame && vdId != null) {
+            PowerController.queryDisplayGroupId(vdId)
+        } else {
+            -1
+        }
+        val graceDurationMs = if (hasLiveGame && !destroyed.get()) {
+            VirtualDisplayManager.resolveDetachGraceDurationMs(groupId)
+        } else {
+            0L
+        }
         val committed = synchronized(keepAliveLock) {
             if (previewDetachSeq != expectedSeq || previewSurfaceAttached) {
                 return@synchronized false
@@ -693,12 +723,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
             pendingDetachFuture = null
             previewKeepAlive = false
             compatManualKeepAliveLease.clear()
-            ownGroupDetachGraceUntilMs = if (hasLiveGameOnOwnGroup && !destroyed.get()) {
-                SystemClock.elapsedRealtime() + OWN_GROUP_DETACH_GRACE_MS
-            } else {
-                0L
-            }
-            syncUserActivityKeepAliveLocked()
+            val now = SystemClock.elapsedRealtime()
+            ownGroupDetachGraceUntilMs = if (groupId > 0 && graceDurationMs > 0L) now + graceDurationMs else 0L
+            compatDetachGraceUntilMs = if (groupId == 0 && graceDurationMs > 0L) now + graceDurationMs else 0L
+            syncUserActivityKeepAliveLocked(now)
             true
         }
         if (!committed) return
@@ -728,6 +756,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun touchDown(x: Int, y: Int, contact: Int) =
         withVirtualDisplay { displayId ->
             if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
+            val displayGeneration = VirtualDisplayManager.getDisplayGeneration()
+            val startedDuringAutomation = isTaskKeepAlive()
             executePreviewTouchDown(
                 leaseManager = inputLease,
                 contact = contact,
@@ -755,6 +785,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                                 did,
                                 InputControlUtils.wasLastDirectFailureSecurityException(),
                                 InputControlUtils.getConsecutiveDirectFailures(),
+                                ShellTouchFallback.PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD,
                             )
                         },
                         logFallbackSwitch = { did ->
@@ -765,6 +796,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
                                     " consecutive=${diag.consecutiveFailureCount}",
                             )
                         },
+                        isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                        retryDelay = { SystemClock.sleep(PREVIEW_DROP_RETRY_DELAY_MS) },
+                        displayGeneration = displayGeneration,
+                        startedDuringAutomation = startedDuringAutomation,
                     )
                 },
             )
@@ -820,7 +855,21 @@ class RemoteServiceImpl : RemoteService.Stub() {
         if (destroyed.get()) return
         runCatching {
             previewShellExecutor.execute {
-                if (destroyed.get() || activeVirtualDisplayId() != gesture.displayId) {
+                if (!previewShellTracker.isGestureValidForDispatch(
+                        gesture = gesture,
+                        destroyed = destroyed.get(),
+                        isBackgroundMode = virtualDisplayMode.get() == DisplayMode.BACKGROUND,
+                        activeDisplayId = activeVirtualDisplayId(),
+                        activeDisplayGeneration = VirtualDisplayManager.getDisplayGeneration(),
+                        isAutomationRunning = isTaskKeepAlive(),
+                        activeAutomationContacts = inputLease.activeContactCount(InputLeaseOwner.AUTOMATION),
+                    )
+                ) {
+                    Ln.i(
+                        "$TAG: discarded stale preview shell gesture" +
+                            " display=${gesture.displayId} gen=${gesture.displayGeneration}" +
+                            " token=${gesture.previewToken}",
+                    )
                     return@execute
                 }
                 val delivered = ShellTouchFallback.dispatchGesture(
@@ -890,7 +939,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
             },
             blankIfVacant = StaleFrameGuard::blankIfVacant,
             startRunner = {
-                // 起跑前吊销并释放任何残留的预览/工具触控租约，避免自动任务继承悬空按下状态
+                automationStopRequested.set(false)
+                // 起跑前作废排队中的预览 shell 手势（T04），并吊销释放残留预览/工具触控租约
+                previewShellTracker.invalidateAll()
                 if (inputLease.hasActiveNonAutomationLeases()) {
                     runCatching { cancelTouches() }
                 }
@@ -898,6 +949,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             },
             startWatchdog = { AppWatchdog.startWatching(runner::isRunning) },
             startStaleFrameGuard = {
+                lastControlledRecoveryOutcome.set(null)
                 staleFrameGuardActive.set(true)
                 StaleFrameGuard.start(
                     isRunActive = runner::isRunning,
@@ -913,30 +965,64 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun handleStaleFrameVerdict(verdict: FrameHealthVerdict) {
-        if (verdict.allowBusinessInput) return
-        // 过期帧/错屏/持续白屏阻断业务输入时，立即释放已按下触控防卡键；超恢复上限则业务熔断停机
-        runCatching { cancelTouches() }
-        if (verdict.recoveryAction == RecoveryAction.STOP_AND_DIAGNOSE && runner.isRunning()) {
-            runner.stopForFailure(
-                errorCode = verdict.errorCode ?: com.aliothmoon.maafw.runner.DisplayErrorCodes.CAPTURE_STALE,
-                reason = verdict.detail,
-            )
+        val outcome = executeStaleFrameVerdict(
+            verdict = verdict,
+            releaseAutomationTouches = {
+                runCatching { releaseAutomationTouches(runId = null, displayId = activeVirtualDisplayId()) }
+            },
+            recoveryInProgress = staleRecoveryInProgress,
+            isDestroyed = { destroyed.get() },
+            isBackgroundMode = { virtualDisplayMode.get() == DisplayMode.BACKGROUND },
+            isRunnerRunning = { runner.isRunning() },
+            activeVirtualDisplayId = ::activeVirtualDisplayId,
+            currentDisplayGeneration = VirtualDisplayManager::getDisplayGeneration,
+            resolveTargetPackage = ::resolveActiveVirtualDisplayPackage,
+            isTargetOnDisplay = { pkg, vdId ->
+                ActivityUtils.verifyTargetWindow(pkg, vdId, includeDumpsysFallback = true).matched ||
+                    ActivityUtils.isAppOnDisplay(pkg, vdId)
+            },
+            ensureDisplayAwake = PowerController::ensureDisplayAwake,
+            refreshDisplayReadback = { VirtualDisplayManager.refreshReadback(strictMatch = false)?.ok == true },
+            repinAppToDisplay = ActivityUtils::repinAppToDisplay,
+            markVirtualDisplayNeedsRecreate = { pendingVirtualDisplayRecreate.set(true) },
+            reapplyFocusBoost = { vdId -> VirtualDisplayManager.applyFocusBoostIfEnabled(vdId) },
+            syncKeepAlive = ::syncUserActivityKeepAlive,
+            onStopForFailure = { errorCode, reason ->
+                automationStopRequested.set(true)
+                DriverClass.abortPendingAutomationAttempts()
+                runner.stopForFailure(errorCode = errorCode, reason = reason)
+            },
+        )
+        if (outcome != null) {
+            lastControlledRecoveryOutcome.set(outcome)
         }
     }
 
-    override fun stopRun(): Boolean {
-        stopDisplayWatchers()
-        return runner.stop()
-    }
+    override fun stopRun(): Boolean = executeStopRun(
+        onBeforeRunnerStop = {
+            automationStopRequested.set(true)
+            DriverClass.abortPendingAutomationAttempts()
+            previewShellTracker.invalidateAll()
+        },
+        stopRunner = { runner.stop() },
+        stopWatchers = ::stopDisplayWatchers,
+    )
 
-    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean {
-        stopDisplayWatchers()
-        return runner.stopForFailure(
-            errorCode = errorCode?.takeIf(String::isNotBlank)
-                ?: com.aliothmoon.maafw.runner.RunErrorCode.FRAMEWORK_TASK_FAILED,
-            reason = reason.orEmpty(),
-        )
-    }
+    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean = executeStopRun(
+        onBeforeRunnerStop = {
+            automationStopRequested.set(true)
+            DriverClass.abortPendingAutomationAttempts()
+            previewShellTracker.invalidateAll()
+        },
+        stopRunner = {
+            runner.stopForFailure(
+                errorCode = errorCode?.takeIf(String::isNotBlank)
+                    ?: com.aliothmoon.maafw.runner.RunErrorCode.FRAMEWORK_TASK_FAILED,
+                reason = reason.orEmpty(),
+            )
+        },
+        stopWatchers = ::stopDisplayWatchers,
+    )
 
     private fun stopDisplayWatchers() {
         staleFrameGuardActive.set(false)
@@ -1207,12 +1293,35 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun cancelTouches(): Boolean {
         previewShellTracker.clear()
+        DriverClass.abortPendingAutomationAttempts()
         inputLease.releaseAll()
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0) return false
         InputControlUtils.cancel(displayId)
         return true
     }
+
+    /**
+     * 仅供 `MaaRunner.onReleaseTouches` 与自动任务故障收尾调用的内部自动化触控清理：
+     * - 副屏（`displayId > 0`）：仅释放/抬起 `AUTOMATION` 租约持有的触点槽，活跃 `PREVIEW` 租约与手操轨迹不受破坏；
+     *   仅在无非自动化活跃租约且槽位仍有残留时执行全量 `cancelWithResult(displayId)`；
+     * - 主屏（`displayId == 0`，MIC-01）：清理进程共享 `InputControlUtils` 中本次自动化的触点槽，避免跳过导致触点悬挂；
+     * - 对外公开/MCP 暴露的 [cancelTouches] 保持 `displayId > 0` 安全边界绝不放宽。
+     */
+    internal fun releaseAutomationTouches(runId: String?, displayId: Int): Boolean =
+        executeReleaseAutomationTouches(
+            runId = runId,
+            displayId = displayId,
+            leaseManager = inputLease,
+            abortPendingAutomationAttempts = DriverClass::abortPendingAutomationAttempts,
+            hasActiveContacts = InputControlUtils::hasActiveContacts,
+            releaseContact = { contact, targetDisplayId ->
+                InputControlUtils.releaseContact(contact, targetDisplayId)
+            },
+            cancelDisplay = { targetDisplayId ->
+                InputControlUtils.cancelWithResult(targetDisplayId)
+            },
+        )
 
     override fun inputTextOnVirtualDisplay(text: String?): Boolean {
         val displayId = activeVirtualDisplayId()
@@ -1634,6 +1743,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             pendingDetachFuture?.cancel(false)
             pendingDetachFuture = null
             ownGroupDetachGraceUntilMs = 0L
+            compatDetachGraceUntilMs = 0L
         }
         runCatching { previewDetachExecutor.shutdownNow() }
         runCatching { previewShellExecutor.shutdownNow() }
@@ -1679,7 +1789,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         private const val MAX_TOUCH_CONTACT = 15
         internal const val MAX_TOUCH_DURATION_MS = 10_000
         internal const val PREVIEW_DETACH_DEBOUNCE_MS = 3_000L
-        internal const val OWN_GROUP_DETACH_GRACE_MS = 120_000L
+        internal const val PREVIEW_DROP_RETRY_DELAY_MS = 40L
         /**
          * 蓄力按住截帧拖拽前默认静止时长（ms）：
          * 实机标定确认游戏抛竿长按蓄力门槛约 250ms；若 DOWN 后仅等 15ms 即拖动会被误判为滑屏转镜。
@@ -1888,8 +1998,9 @@ internal fun executeRemoteDestroyCleanup(
     }
     runStep("death link", unlinkClientDeath)
     runStep("watchdog", stopWatchdog)
-    runStep("stale frame", stopStaleFrameGuard)
+    // 先停 runner 再撤 StaleFrameGuard，避免撤卫早于停控出现后台业务输入放行竞态窗口
     runStep("runner stop", stopRunner)
+    runStep("stale frame", stopStaleFrameGuard)
     runStep("cancel touches", cancelTouches)
     runStep("touch callback", clearTouchCallback)
     runStep("text sink", clearTextSink)
@@ -2026,6 +2137,184 @@ internal fun executeStartRun(
         syncBgrConsumerOnReject()
     }
     return started
+}
+
+/**
+ * 停机顺序约束（纯 JVM 可测）：
+ * 必须先阻断在途自动化触控并调用 [stopRunner] 下发停控信号，再在 finally 中调用 [stopWatchers] 撤除
+ * `StaleFrameGuard` / `AppWatchdog`，防止先撤卫使 `isBusinessInputAllowed()` 提前变 `true`。
+ */
+internal fun executeStopRun(
+    onBeforeRunnerStop: () -> Unit = {},
+    stopRunner: () -> Boolean,
+    stopWatchers: () -> Unit,
+): Boolean {
+    onBeforeRunnerStop()
+    return try {
+        stopRunner()
+    } finally {
+        stopWatchers()
+    }
+}
+
+internal data class ControlledRecoveryOutcome(
+    val attempted: Boolean,
+    val executed: Boolean,
+    val action: String,
+    val detail: String,
+    val displayGeneration: Long,
+    val scheduledRecreateForNextStart: Boolean = false,
+    val escalatedToStop: Boolean = false,
+)
+
+/**
+ * VD-01 `StaleFrameGuard` 分诊处置执行器（纯 JVM 可测）：
+ * - 阻断输入时先释放自动化触控（绝不强杀活跃 `PREVIEW` 租约）；
+ * - 收到 `CONTROLLED_RECOVER` 时仅执行**严格同代次/同 `vdId` 原地受控恢复**（`wake` + `readback` + `verify` +
+ *   `repin` 聚焦回同一 `vdId`），严禁在 `MaaRunner` 运行中途静默 `restart()` 换新 `vdId`/代次导致原生控制器
+ *   固化旧 `display_id` 或与 `frozenDisplayGeneration` 脱节；
+ * - 若原 `vdId` 失效/休眠不可唤醒/代次漂移或原地 `repin` 失败，诚实记录 `executed = false`，通过
+ *   [markVirtualDisplayNeedsRecreate] 标记下次启动前重建 VD，并安全退化至 [onStopForFailure] 受控停机诊断；
+ * - 收到 `STOP_AND_DIAGNOSE` 时直接调用 [onStopForFailure] 业务熔断停机。
+ */
+internal fun executeStaleFrameVerdict(
+    verdict: FrameHealthVerdict,
+    releaseAutomationTouches: () -> Unit,
+    recoveryInProgress: AtomicBoolean,
+    isDestroyed: () -> Boolean,
+    isBackgroundMode: () -> Boolean,
+    isRunnerRunning: () -> Boolean,
+    activeVirtualDisplayId: () -> Int,
+    currentDisplayGeneration: () -> Long,
+    resolveTargetPackage: (Int) -> String?,
+    isTargetOnDisplay: (packageName: String, displayId: Int) -> Boolean,
+    ensureDisplayAwake: (Int) -> Boolean,
+    refreshDisplayReadback: () -> Boolean,
+    repinAppToDisplay: (packageName: String, displayId: Int) -> Boolean,
+    markVirtualDisplayNeedsRecreate: () -> Unit = {},
+    reapplyFocusBoost: (Int) -> Unit = {},
+    syncKeepAlive: () -> Unit = {},
+    onStopForFailure: (errorCode: String, reason: String) -> Unit,
+    logInfo: (String) -> Unit = Ln::i,
+    logWarn: (String) -> Unit = Ln::w,
+): ControlledRecoveryOutcome? {
+    if (verdict.allowBusinessInput) return null
+    releaseAutomationTouches()
+
+    when (verdict.recoveryAction) {
+        RecoveryAction.NONE -> return null
+
+        RecoveryAction.STOP_AND_DIAGNOSE -> {
+            if (isRunnerRunning()) {
+                onStopForFailure(
+                    verdict.errorCode ?: DisplayErrorCodes.CAPTURE_STALE,
+                    verdict.detail,
+                )
+            }
+            return null
+        }
+
+        RecoveryAction.CONTROLLED_RECOVER -> {
+            val liveGen = currentDisplayGeneration()
+            if (isDestroyed() || !isBackgroundMode() || !isRunnerRunning()) {
+                val skipped = ControlledRecoveryOutcome(
+                    attempted = true,
+                    executed = false,
+                    action = "skipped_inactive",
+                    detail = "destroyed=${isDestroyed()} bg=${isBackgroundMode()} running=${isRunnerRunning()}",
+                    displayGeneration = liveGen,
+                )
+                logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: ${skipped.action} (${skipped.detail})")
+                return skipped
+            }
+            if (!recoveryInProgress.compareAndSet(false, true)) {
+                val busy = ControlledRecoveryOutcome(
+                    attempted = false,
+                    executed = false,
+                    action = "skipped_in_progress",
+                    detail = "another controlled recovery is already running",
+                    displayGeneration = liveGen,
+                )
+                logInfo("${RemoteServiceImpl.TAG}: controlled recovery skipped: already in progress")
+                return busy
+            }
+            return try {
+                val vdId = activeVirtualDisplayId()
+                val errorCode = verdict.errorCode ?: DisplayErrorCodes.CAPTURE_STALE
+                if (vdId <= Display.DEFAULT_DISPLAY || liveGen <= 0L) {
+                    markVirtualDisplayNeedsRecreate()
+                    val reason = "controlled recovery failed: virtual display unavailable (vd=$vdId gen=$liveGen); ${verdict.detail}"
+                    onStopForFailure(errorCode, reason)
+                    val noVd = ControlledRecoveryOutcome(
+                        attempted = true,
+                        executed = false,
+                        action = "vd_lost_stop",
+                        detail = reason,
+                        displayGeneration = liveGen,
+                        scheduledRecreateForNextStart = true,
+                        escalatedToStop = true,
+                    )
+                    logWarn("${RemoteServiceImpl.TAG}: controlled recovery aborted and escalated to stop: $noVd")
+                    return noVd
+                }
+
+                val awake = runCatching { ensureDisplayAwake(vdId) }.getOrDefault(false)
+                val readbackOk = runCatching { refreshDisplayReadback() }.getOrDefault(false)
+                val genAfterReadback = currentDisplayGeneration()
+                val sameGeneration = genAfterReadback == liveGen
+                val targetPkg = runCatching { resolveTargetPackage(vdId) }.getOrNull()?.takeIf(String::isNotBlank)
+                val onDisplayBefore = if (targetPkg != null) {
+                    runCatching { isTargetOnDisplay(targetPkg, vdId) }.getOrDefault(false)
+                } else {
+                    false
+                }
+
+                var repinOk = false
+                if (awake && readbackOk && sameGeneration && targetPkg != null) {
+                    repinOk = runCatching { repinAppToDisplay(targetPkg, vdId) }.getOrDefault(false)
+                    if (repinOk) {
+                        reapplyFocusBoost(vdId)
+                        syncKeepAlive()
+                        val action = if (onDisplayBefore) "inplace_repin_refresh" else "inplace_repin_redrift"
+                        val outcome = ControlledRecoveryOutcome(
+                            attempted = true,
+                            executed = true,
+                            action = action,
+                            detail = "status=${verdict.status} vd=$vdId gen=$liveGen pkg=$targetPkg onDisplayBefore=$onDisplayBefore",
+                            displayGeneration = liveGen,
+                        )
+                        logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed in-place: $outcome")
+                        return outcome
+                    }
+                }
+
+                // 原地同代恢复失败：绝不在运行中换新 vdId/代次；标记下次启动前重建并安全退化至受控停机诊断
+                markVirtualDisplayNeedsRecreate()
+                val failureAction = when {
+                    !awake -> "inplace_failed_display_asleep"
+                    !readbackOk || !sameGeneration -> "inplace_failed_display_invalid"
+                    targetPkg == null -> "inplace_failed_no_target"
+                    else -> "inplace_repin_failed"
+                }
+                val failDetail = "status=${verdict.status} vd=$vdId gen=$liveGen->$genAfterReadback " +
+                    "awake=$awake readbackOk=$readbackOk sameGen=$sameGeneration pkg=$targetPkg repinOk=$repinOk"
+                onStopForFailure(errorCode, "$failureAction ($failDetail); ${verdict.detail}")
+                val failed = ControlledRecoveryOutcome(
+                    attempted = true,
+                    executed = false,
+                    action = failureAction,
+                    detail = failDetail,
+                    displayGeneration = genAfterReadback,
+                    scheduledRecreateForNextStart = true,
+                    escalatedToStop = true,
+                )
+                logWarn("${RemoteServiceImpl.TAG}: in-place controlled recovery failed, escalated to stop: $failed")
+                failed
+            } finally {
+                recoveryInProgress.set(false)
+            }
+        }
+    }
 }
 
 /**
@@ -2313,8 +2602,75 @@ internal inline fun executeReleaseStrandedPreviewTouches(
     return stranded
 }
 
+/**
+ * 自动化触控清理纯调度函数（纯 JVM 可测）：
+ * - 先吊销在途自动化触控尝试并只释放 `AUTOMATION` 租约，绝不碰活跃 `PREVIEW` / `TOOL` 租约；
+ * - `displayId < 0`（无有效屏）时，若不存在残留自动化/非预览触点返回 true，否则如实返回 false 写入 `cleanupErrors`；
+ * - 存在活跃 `PREVIEW` 租约时，仅对 `AUTOMATION` 槽位逐个补发抬指，严禁全量 `ACTION_CANCEL` 强杀用户正在按住的手操；
+ * - 无非自动化活跃租约时（含主屏 `displayId == 0` 的 MIC-01 场景），先逐槽抬指，若进程共享槽位仍有残留则执行全量 `cancelDisplay`。
+ */
+internal fun executeReleaseAutomationTouches(
+    runId: String?,
+    displayId: Int,
+    leaseManager: InputLeaseManager,
+    abortPendingAutomationAttempts: () -> Unit,
+    hasActiveContacts: () -> Boolean,
+    releaseContact: (contact: Int, displayId: Int) -> Boolean,
+    cancelDisplay: (displayId: Int) -> Boolean,
+    logWarn: (String) -> Unit = Ln::w,
+): Boolean {
+    abortPendingAutomationAttempts()
+    val automationContacts = leaseManager.releaseByOwner(InputLeaseOwner.AUTOMATION)
+    val hasActivePreview = leaseManager.activeContactCount(InputLeaseOwner.PREVIEW) > 0
+    val hasActiveNonAutomation = leaseManager.hasActiveNonAutomationLeases()
+
+    if (displayId < Display.DEFAULT_DISPLAY) {
+        val strandedWithoutDisplay = automationContacts.isNotEmpty() || (!hasActiveNonAutomation && hasActiveContacts())
+        if (strandedWithoutDisplay) {
+            logWarn(
+                "${RemoteServiceImpl.TAG}: releaseAutomationTouches skipped on invalid displayId=$displayId" +
+                    " runId=$runId automationContacts=$automationContacts",
+            )
+            return false
+        }
+        return true
+    }
+
+    var allReleased = true
+    for (contact in automationContacts) {
+        if (!releaseContact(contact, displayId)) {
+            allReleased = false
+            logWarn(
+                "${RemoteServiceImpl.TAG}: releaseAutomationTouches failed to lift contact=$contact" +
+                    " on displayId=$displayId runId=$runId",
+            )
+        }
+    }
+
+    // 活跃预览手操期间绝不发全量 ACTION_CANCEL，避免强杀用户正在按住的手指
+    if (hasActivePreview) {
+        return allReleased
+    }
+
+    // 无非自动化活跃租约且进程槽位仍有残留（如主屏无租约直注或单槽抬指未送达），用全量 CANCEL 收口
+    if (!hasActiveNonAutomation && (!allReleased || hasActiveContacts())) {
+        val cancelled = cancelDisplay(displayId)
+        if (!cancelled) {
+            logWarn(
+                "${RemoteServiceImpl.TAG}: releaseAutomationTouches fallback cancel failed" +
+                    " on displayId=$displayId runId=$runId",
+            )
+        }
+        return cancelled
+    }
+    return allReleased
+}
+
 internal data class CompletedPreviewShellGesture(
     val displayId: Int,
+    val displayGeneration: Long = 0L,
+    val previewToken: Long = 0L,
+    val startedDuringAutomation: Boolean = false,
     val startX: Int,
     val startY: Int,
     val endX: Int,
@@ -2325,13 +2681,16 @@ internal data class CompletedPreviewShellGesture(
 
 /**
  * 预览手动触控单指 shell 兜底状态跟踪器（纯 JVM 可测）：
- * 正常设备直注入 DELIVERED 时不留状态；仅当云手机/受限 ROM 连续 DROPPED 或 INJECT_EVENTS 拒绝时，
- * 以活跃单指预览触点为跟踪前提（兼容 PreviewPointerSlots 高位 contact=15）接管 DOWN→MOVE→UP 轨迹，
- * 并在 UP 时合成一次受控 `input -d <displayId>` 派发。
+ * - 正常设备直注入 DELIVERED 时不留状态；单指非 SecurityException 偶发 DROPPED 参照 DriverClass 补 1 次 40ms 短重试；
+ * - 配合预览阈值 2，持续被丢弃时首击即可切入单指兜底（兼容 PreviewPointerSlots 高位 contact=15），消除前 2 击静默丢失；
+ * - 入队时冻结 `displayGeneration` 与单调 `previewToken`（T04），自动任务抢占、停机或切屏时立即递增令牌作废未发射手势。
  */
 internal class PreviewShellGestureTracker {
     private data class Pending(
         val displayId: Int,
+        val displayGeneration: Long,
+        val previewToken: Long,
+        val startedDuringAutomation: Boolean,
         val startX: Int,
         val startY: Int,
         var lastX: Int,
@@ -2341,6 +2700,15 @@ internal class PreviewShellGestureTracker {
     )
 
     private val pending = ConcurrentHashMap<Int, Pending>()
+    private val epoch = AtomicLong(1L)
+
+    fun currentToken(): Long = epoch.get()
+
+    /** 清空在途记录并递增预览令牌，使已排队但尚未发射的异步 shell 手势立即作废。 */
+    fun invalidateAll(): Long {
+        pending.clear()
+        return epoch.incrementAndGet()
+    }
 
     fun onDown(
         displayId: Int,
@@ -2354,20 +2722,49 @@ internal class PreviewShellGestureTracker {
         directDown: (x: Int, y: Int, contact: Int, displayId: Int) -> InputControlUtils.TouchResult,
         shouldFallback: (Int) -> Boolean,
         logFallbackSwitch: (Int) -> Unit = {},
+        isSecurityException: () -> Boolean = { false },
+        retryDelay: () -> Unit = {},
+        displayGeneration: Long = 0L,
+        startedDuringAutomation: Boolean = false,
     ): Boolean {
         pending.remove(contact)
+        val token = epoch.get()
         val singleFingerPreview = activePreviewContactCount <= 1 && pending.isEmpty()
         if (displayId > 0 && singleFingerPreview && isStickyDisplay(displayId)) {
             if (!isDisplayPresent(displayId)) return false
-            pending[contact] = Pending(displayId, x, y, x, y, nowUptimeMs)
+            pending[contact] = Pending(
+                displayId = displayId,
+                displayGeneration = displayGeneration,
+                previewToken = token,
+                startedDuringAutomation = startedDuringAutomation,
+                startX = x,
+                startY = y,
+                lastX = x,
+                lastY = y,
+                downUptimeMs = nowUptimeMs,
+            )
             return true
         }
-        val res = directDown(x, y, contact, displayId)
+        var res = directDown(x, y, contact, displayId)
+        if (res == InputControlUtils.TouchResult.DROPPED && singleFingerPreview && !isSecurityException()) {
+            retryDelay()
+            res = directDown(x, y, contact, displayId)
+        }
         if (res == InputControlUtils.TouchResult.DELIVERED) {
             return true
         }
         if (res == InputControlUtils.TouchResult.DROPPED && singleFingerPreview && shouldFallback(displayId)) {
-            pending[contact] = Pending(displayId, x, y, x, y, nowUptimeMs)
+            pending[contact] = Pending(
+                displayId = displayId,
+                displayGeneration = displayGeneration,
+                previewToken = token,
+                startedDuringAutomation = startedDuringAutomation,
+                startX = x,
+                startY = y,
+                lastX = x,
+                lastY = y,
+                downUptimeMs = nowUptimeMs,
+            )
             logFallbackSwitch(displayId)
             return true
         }
@@ -2386,6 +2783,9 @@ internal class PreviewShellGestureTracker {
         val current = pending.remove(contact) ?: return null
         return CompletedPreviewShellGesture(
             displayId = current.displayId,
+            displayGeneration = current.displayGeneration,
+            previewToken = current.previewToken,
+            startedDuringAutomation = current.startedDuringAutomation,
             startX = current.startX,
             startY = current.startY,
             endX = x,
@@ -2395,7 +2795,28 @@ internal class PreviewShellGestureTracker {
         )
     }
 
+    /**
+     * 异步发射前核验冻结的屏号、虚拟屏代次、预览令牌及自动任务并发冲突（T04）。
+     */
+    fun isGestureValidForDispatch(
+        gesture: CompletedPreviewShellGesture,
+        destroyed: Boolean,
+        isBackgroundMode: Boolean,
+        activeDisplayId: Int,
+        activeDisplayGeneration: Long,
+        isAutomationRunning: Boolean,
+        activeAutomationContacts: Int = 0,
+    ): Boolean {
+        if (destroyed || !isBackgroundMode) return false
+        if (gesture.displayId <= 0 || activeDisplayId != gesture.displayId) return false
+        if (gesture.displayGeneration <= 0L || activeDisplayGeneration != gesture.displayGeneration) return false
+        if (gesture.previewToken != epoch.get()) return false
+        if (activeAutomationContacts > 0) return false
+        if (!gesture.startedDuringAutomation && isAutomationRunning) return false
+        return true
+    }
+
     fun clear() {
-        pending.clear()
+        invalidateAll()
     }
 }

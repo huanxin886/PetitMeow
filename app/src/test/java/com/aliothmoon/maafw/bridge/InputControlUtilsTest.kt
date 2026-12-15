@@ -234,4 +234,27 @@ class InputControlUtilsTest {
         assertEquals(1, upLogs.size)
         assertTrue("Failed move must not be counted as swipe, log=${upLogs.single()}", upLogs.single().contains("moves=0"))
     }
+
+    @Test
+    fun `releaseContact lifts only target automation slot while keeping preview contact alive`() {
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+        displayPresent = true
+
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(100, 100, 0, 2))
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(400, 300, 15, 2))
+        assertTrue(InputControlUtils.hasActiveSlot(0))
+        assertTrue(InputControlUtils.hasActiveSlot(15))
+
+        // 精准抬起 contact=0，contact=15（预览手操）必须保持按住不被取消
+        assertTrue(InputControlUtils.releaseContact(0, 2))
+        assertFalse(InputControlUtils.hasActiveSlot(0))
+        assertTrue(InputControlUtils.hasActiveSlot(15))
+
+        // 幂等：已空槽位再次 releaseContact 直接返回 true
+        assertTrue(InputControlUtils.releaseContact(0, 2))
+
+        // 主屏 displayId=0 清理返回真实送达状态并清空槽位
+        assertTrue(InputControlUtils.cancelWithResult(0))
+        assertFalse(InputControlUtils.hasActiveContacts())
+    }
 }

@@ -11,50 +11,141 @@ import com.aliothmoon.maafw.util.userIdOf
 object PermissionGrantHelper {
     private const val TAG = "PermissionGrantHelper"
     private const val MANAGE_STORAGE_OP_NAME = "MANAGE_EXTERNAL_STORAGE"
+    /** 已列在 ENABLED_ACCESSIBILITY_SERVICES 但服务未绑定时，先移除再写回的触发重绑间隔 */
+    private const val ACCESSIBILITY_REBIND_DELAY_MS = 150L
+    private val accessibilityGrantLock = Any()
     private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$")
     private val APPOPS_ALLOW_REGEX =
         Regex("""(?im)(?:^|:\s*)MANAGE_EXTERNAL_STORAGE\s*:\s*allow\b""")
 
 
     fun grantAccessibilityService(serviceId: String): Boolean {
-        if (serviceId == "") {
+        val trimmed = serviceId.trim()
+        if (trimmed.isEmpty()) {
             return false
         }
         return try {
             val contentResolver = FakeContext.get().contentResolver
-            val existingServices = Settings.Secure.getString(
-                contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ) ?: ""
-
-            if (existingServices.contains(serviceId)) {
-                Ln.i("$TAG: Accessibility service already enabled: $serviceId")
-                return true
-            }
-
-            val newServices = if (existingServices.isEmpty()) {
-                serviceId
-            } else {
-                "$existingServices:$serviceId"
-            }
-
-            Settings.Secure.putString(
-                contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                newServices
+            grantAccessibilityService(
+                serviceId = trimmed,
+                readEnabledServices = {
+                    Settings.Secure.getString(
+                        contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    ).orEmpty()
+                },
+                writeEnabledServices = { value ->
+                    Settings.Secure.putString(
+                        contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        value,
+                    )
+                },
+                readAccessibilityEnabled = {
+                    Settings.Secure.getInt(
+                        contentResolver,
+                        Settings.Secure.ACCESSIBILITY_ENABLED,
+                        0,
+                    )
+                },
+                writeAccessibilityEnabled = { value ->
+                    Settings.Secure.putInt(
+                        contentResolver,
+                        Settings.Secure.ACCESSIBILITY_ENABLED,
+                        value,
+                    )
+                },
+                sleepMs = { delayMs -> Thread.sleep(delayMs) },
             )
-            Settings.Secure.putInt(
-                contentResolver,
-                Settings.Secure.ACCESSIBILITY_ENABLED,
-                1
-            )
-            Ln.i("$TAG: Accessibility service enabled: $serviceId")
-            true
         } catch (e: Exception) {
             Ln.e("$TAG: Failed to enable accessibility service: $e")
             false
         }
     }
+
+    /**
+     * 启用或自愈重绑无障碍服务（纯 JVM 可测）：
+     * - 严格按 `:` 分隔并按规范化全限定组件名等价匹配（兼容系统简写 `pkg/.sub.Service` 与全名 `pkg/pkg.sub.Service`），
+     *   并核对 `ACCESSIBILITY_ENABLED == 1`；
+     * - 若目标组件已在列表中，先移除所有等价项、等待后**重新读取最新列表**再合入目标组件并置 `ACCESSIBILITY_ENABLED = 1`，
+     *   避免并发覆盖其他无障碍服务或写入重复条目；
+     * - 写后读回双重核验，写失败或未生效如实返回 `false`。
+     */
+    internal fun grantAccessibilityService(
+        serviceId: String,
+        readEnabledServices: () -> String,
+        writeEnabledServices: (String) -> Boolean,
+        readAccessibilityEnabled: () -> Int,
+        writeAccessibilityEnabled: (Int) -> Boolean,
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+    ): Boolean {
+        return synchronized(accessibilityGrantLock) {
+            val trimmed = serviceId.trim()
+            if (trimmed.isEmpty()) return@synchronized false
+
+            val existingEntries = parseEnabledAccessibilityServices(readEnabledServices())
+            val alreadyListed = existingEntries.any { isSameAccessibilityService(it, trimmed) }
+            val wasEnabled = readAccessibilityEnabled() == 1
+
+            val writeOk = if (alreadyListed) {
+                val withoutTarget = existingEntries
+                    .filterNot { isSameAccessibilityService(it, trimmed) }
+                    .joinToString(":")
+                val removedOk = writeEnabledServices(withoutTarget)
+                if (ACCESSIBILITY_REBIND_DELAY_MS > 0L) {
+                    sleepMs(ACCESSIBILITY_REBIND_DELAY_MS)
+                }
+                // 等待后重读最新系统配置再合入，防止覆盖等待窗口内其他无障碍服务的并发变更
+                val latestEntries = parseEnabledAccessibilityServices(readEnabledServices())
+                    .filterNot { isSameAccessibilityService(it, trimmed) }
+                val restored = (latestEntries + trimmed).joinToString(":")
+                val readdedOk = writeEnabledServices(restored)
+                val enabledOk = writeAccessibilityEnabled(1)
+                removedOk && readdedOk && enabledOk
+            } else {
+                val newServices = (existingEntries + trimmed).joinToString(":")
+                val addedOk = writeEnabledServices(newServices)
+                val enabledOk = writeAccessibilityEnabled(1)
+                addedOk && enabledOk
+            }
+
+            val verifiedListed = parseEnabledAccessibilityServices(readEnabledServices())
+                .any { isSameAccessibilityService(it, trimmed) }
+            val verifiedEnabled = readAccessibilityEnabled() == 1
+            val ok = writeOk && verifiedListed && verifiedEnabled
+            if (ok) {
+                if (alreadyListed) {
+                    Ln.i("$TAG: Accessibility service rebind triggered: $trimmed (wasEnabled=$wasEnabled)")
+                } else {
+                    Ln.i("$TAG: Accessibility service enabled: $trimmed")
+                }
+            } else {
+                Ln.w(
+                    "$TAG: Accessibility service enable/rebind failed: $trimmed " +
+                        "(alreadyListed=$alreadyListed, wasEnabled=$wasEnabled, writeOk=$writeOk, " +
+                        "verifiedListed=$verifiedListed, verifiedEnabled=$verifiedEnabled)",
+                )
+            }
+            ok
+        }
+    }
+
+    /** 将 `pkg/.sub.Cls` 简写与 `pkg/pkg.sub.Cls` 全名统一规范化为全限定组件名。 */
+    internal fun canonicalAccessibilityServiceId(entry: String): String {
+        val trimmed = entry.trim()
+        val slash = trimmed.indexOf('/')
+        if (slash <= 0 || slash == trimmed.lastIndex) return trimmed
+        val pkg = trimmed.substring(0, slash)
+        val cls = trimmed.substring(slash + 1)
+        val fullCls = if (cls.startsWith('.')) "$pkg$cls" else cls
+        return "$pkg/$fullCls"
+    }
+
+    private fun isSameAccessibilityService(a: String, b: String): Boolean =
+        canonicalAccessibilityServiceId(a) == canonicalAccessibilityServiceId(b)
+
+    private fun parseEnabledAccessibilityServices(raw: String): List<String> =
+        raw.split(':').map { it.trim() }.filter { it.isNotEmpty() }
 
 
     fun grantFloatingWindowPermission(packageName: String, uid: Int): Boolean =
@@ -93,22 +184,64 @@ object PermissionGrantHelper {
     }
 
 
-    fun grantBackgroundUnrestricted(packageName: String, uid: Int): Boolean {
-        val opsAllowed =
-            allow(packageName, uid, AppOps.RUN_IN_BACKGROUND, AppOps.RUN_ANY_IN_BACKGROUND)
+    fun grantBackgroundUnrestricted(packageName: String, uid: Int): Boolean =
+        grantBackgroundUnrestricted(
+            packageName = packageName,
+            uid = uid,
+            sdkInt = Build.VERSION.SDK_INT,
+            allowBgOps = { pkg, targetUid ->
+                allow(pkg, targetUid, AppOps.RUN_IN_BACKGROUND, AppOps.RUN_ANY_IN_BACKGROUND)
+            },
+            shellExec = RemoteUtils::shellExec,
+            disablePhantom = ::disablePhantomProcessKiller,
+        )
+
+    /**
+     * 放开后台运行限制（纯 JVM 可测）：
+     * 严格校验每条 `am` shell 命令退出码，任意退出码非 0 或 AppOps 未放行时不再输出假成功日志，
+     * 并如实返回 `false` 暴露受限权限（如 uid=2000 缺 `set-bg-restriction-level`）。
+     */
+    internal fun grantBackgroundUnrestricted(
+        packageName: String,
+        uid: Int,
+        sdkInt: Int,
+        allowBgOps: (String, Int) -> Boolean,
+        shellExec: (String) -> Int,
+        disablePhantom: () -> Boolean,
+    ): Boolean {
+        if (!isSafePackageName(packageName)) {
+            Ln.w("$TAG: Rejecting unsafe packageName for grantBackgroundUnrestricted: $packageName")
+            return false
+        }
+        val opsAllowed = allowBgOps(packageName, uid)
         return try {
-            RemoteUtils.shellExec("am set-standby-bucket $packageName active")
-            RemoteUtils.shellExec("am set-inactive $packageName false")
+            val failedCommands = mutableListOf<String>()
+            fun runChecked(label: String, command: String) {
+                val exitCode = shellExec(command)
+                if (exitCode != 0) {
+                    failedCommands += "$label(exit=$exitCode)"
+                }
+            }
+            runChecked("set-standby-bucket", "am set-standby-bucket $packageName active")
+            runChecked("set-inactive", "am set-inactive $packageName false")
 
             // set-bg-restriction-level 仅 Android 14+ 可用
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                RemoteUtils.shellExec("am set-bg-restriction-level $packageName unrestricted")
+            if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                runChecked("set-bg-restriction-level", "am set-bg-restriction-level $packageName unrestricted")
             }
 
-            disablePhantomProcessKiller()
-
-            Ln.i("$TAG: Background unrestricted for $packageName")
-            opsAllowed
+            val phantomOk = disablePhantom()
+            val shellAllOk = failedCommands.isEmpty()
+            val granted = opsAllowed && shellAllOk
+            if (granted && phantomOk) {
+                Ln.i("$TAG: Background unrestricted for $packageName")
+            } else {
+                Ln.w(
+                    "$TAG: Background unrestricted incomplete for $packageName: " +
+                        "opsAllowed=$opsAllowed, phantomOk=$phantomOk, failedShell=$failedCommands",
+                )
+            }
+            granted
         } catch (e: Exception) {
             Ln.e("$TAG: Failed to grant background unrestricted: $e")
             false
@@ -133,19 +266,40 @@ object PermissionGrantHelper {
     /**
      * 禁用 Android 12+ 的 Phantom Process Killer
      */
-    fun disablePhantomProcessKiller(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    fun disablePhantomProcessKiller(): Boolean =
+        disablePhantomProcessKiller(
+            sdkInt = Build.VERSION.SDK_INT,
+            shellExec = RemoteUtils::shellExec,
+        )
+
+    internal fun disablePhantomProcessKiller(
+        sdkInt: Int,
+        shellExec: (String) -> Int,
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.S) {
             return true
         }
         return try {
+            val failed = mutableListOf<String>()
+            fun runChecked(label: String, command: String) {
+                val exitCode = shellExec(command)
+                if (exitCode != 0) {
+                    failed += "$label(exit=$exitCode)"
+                }
+            }
             // Android 12L & 13+
-            RemoteUtils.shellExec("device_config put activity_manager max_phantom_processes 2147483647")
+            runChecked("max_phantom_processes", "device_config put activity_manager max_phantom_processes 2147483647")
             // Android 12 Beta
-            RemoteUtils.shellExec("settings put global settings_config_disable_monitor_phantom_procs true")
+            runChecked("disable_monitor_phantom_procs", "settings put global settings_config_disable_monitor_phantom_procs true")
             // Android 11+
-            RemoteUtils.shellExec("settings put global phantom_process_killer_enable false")
-            Ln.i("$TAG: Phantom process killer disabled")
-            true
+            runChecked("phantom_process_killer_enable", "settings put global phantom_process_killer_enable false")
+            if (failed.isEmpty()) {
+                Ln.i("$TAG: Phantom process killer disabled")
+                true
+            } else {
+                Ln.w("$TAG: Phantom process killer disable incomplete: failed=$failed")
+                false
+            }
         } catch (e: Exception) {
             Ln.e("$TAG: Failed to disable phantom process killer: $e")
             false

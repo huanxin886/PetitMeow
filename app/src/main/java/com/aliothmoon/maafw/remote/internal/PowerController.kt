@@ -22,6 +22,7 @@ object PowerController {
     const val KEEP_ALIVE_MODE_TASK = "task"
     const val KEEP_ALIVE_MODE_OWN_GROUP_PREVIEW = "own_group_preview"
     const val KEEP_ALIVE_MODE_OWN_GROUP_DETACH_GRACE = "own_group_detach_grace"
+    const val KEEP_ALIVE_MODE_COMPAT_DETACH_GRACE = "compat_detach_grace"
     const val KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE = "compat_manual_lease"
     const val NO_EXPIRY = Long.MAX_VALUE
 
@@ -61,8 +62,11 @@ object PowerController {
     @VisibleForTesting
     internal var elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() }
 
+    fun queryDisplayGroupId(displayId: Int): Int =
+        runCatching { displayManager().getDisplayGroupId(displayId) }.getOrDefault(-1)
+
     fun hasOwnPowerGroup(displayId: Int): Boolean =
-        runCatching { displayManager().getDisplayGroupId(displayId) }.getOrDefault(-1) > 0
+        queryDisplayGroupId(displayId) > 0
 
     fun activeKeepAliveMode(): String = synchronized(keepAliveLock) { keepAliveMode }
 
@@ -73,8 +77,9 @@ object PowerController {
      * - 仅允许 `displayId > Display.DEFAULT_DISPLAY`，绝不触碰物理主屏 Display #0；
      * - 独立电源组（`group > 0`）预览可常驻保活；退出预览后在有界宽限期内且主屏亮屏时维持短时保活，
      *   避免退预览返回 App 首页短切瞬间让独立 DisplayGroup 休眠锁 15 帧；
-     * - 兼容档（`flagTier >= 1` 或 ROM 落入 `group 0`）仅在活跃预览/手操租约期内、Android 12+
-     *   （支持按 displayId 发送 userActivity）且主屏亮屏时短周期保活，租约到期/息屏/断预览立刻停机。
+     * - 兼容档（`flagTier >= 1` 或 ROM 落入 `group 0`）在活跃预览/手操租约期内、Android 12+ 且主屏亮屏时短周期保活；
+     *   退屏后仅当实测 `displayGroupId == 0`、Android 12+ 且主屏亮屏时允许进入更短的有界 [KEEP_ALIVE_MODE_COMPAT_DETACH_GRACE]
+     *   宽限，减缓 ColorOS 等 ROM 刚退屏即被压至 15fps，息屏或到期立刻停机。
      */
     internal fun resolveKeepAliveDecision(
         displayId: Int?,
@@ -84,13 +89,15 @@ object PowerController {
         manualLeaseExpiresAtMs: Long = NO_EXPIRY,
         sdkInt: Int = Build.VERSION.SDK_INT,
         detachGraceExpiresAtMs: Long = 0L,
+        compatDetachGraceExpiresAtMs: Long = 0L,
     ): KeepAliveDecision? {
         val validId = displayId?.takeIf { it > Display.DEFAULT_DISPLAY } ?: return null
         if (taskKeepAlive) {
             return KeepAliveDecision(validId, KEEP_ALIVE_MODE_TASK, NO_EXPIRY)
         }
+        val groupId = queryDisplayGroupId(validId)
         if (previewKeepAlive) {
-            if (hasOwnPowerGroup(validId)) {
+            if (groupId > 0) {
                 return KeepAliveDecision(validId, KEEP_ALIVE_MODE_OWN_GROUP_PREVIEW, NO_EXPIRY)
             }
             if (!manualControlActive || sdkInt < AndroidVersions.API_31_ANDROID_12) return null
@@ -98,8 +105,16 @@ object PowerController {
             if (!systemAwake()) return null
             return KeepAliveDecision(validId, KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE, manualLeaseExpiresAtMs)
         }
-        if (detachGraceExpiresAtMs > elapsedRealtimeMs() && hasOwnPowerGroup(validId) && systemAwake()) {
+        val now = elapsedRealtimeMs()
+        if (detachGraceExpiresAtMs > now && groupId > 0 && systemAwake()) {
             return KeepAliveDecision(validId, KEEP_ALIVE_MODE_OWN_GROUP_DETACH_GRACE, detachGraceExpiresAtMs)
+        }
+        if (compatDetachGraceExpiresAtMs > now
+            && sdkInt >= AndroidVersions.API_31_ANDROID_12
+            && groupId == 0
+            && systemAwake()
+        ) {
+            return KeepAliveDecision(validId, KEEP_ALIVE_MODE_COMPAT_DETACH_GRACE, compatDetachGraceExpiresAtMs)
         }
         return null
     }
@@ -230,7 +245,9 @@ object PowerController {
     }
 
     private fun isSleepBoundedMode(mode: String): Boolean =
-        mode == KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE || mode == KEEP_ALIVE_MODE_OWN_GROUP_DETACH_GRACE
+        mode == KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE ||
+            mode == KEEP_ALIVE_MODE_OWN_GROUP_DETACH_GRACE ||
+            mode == KEEP_ALIVE_MODE_COMPAT_DETACH_GRACE
 
     // 锁外判定主屏已灭后，再在锁内复核仍处于受息屏约束模式才停机，避免竞态误停新切换的 task 保活
     private fun stopBoundedKeepAliveOnSleep(): Boolean = synchronized(keepAliveLock) {

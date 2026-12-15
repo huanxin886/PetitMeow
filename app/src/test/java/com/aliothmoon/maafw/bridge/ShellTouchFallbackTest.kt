@@ -368,4 +368,125 @@ class ShellTouchFallbackTest {
             StaleFrameGuard.resetForTest()
         }
     }
+
+    @Test
+    fun `DriverClass shellFallback touchUp aborts after lease revocation or automation stop`() {
+        var shellDispatches = 0
+        ShellTouchFallback.setExecutorForTest { _, _ ->
+            shellDispatches++
+            ShellTouchFallback.ExecResult(true, false, 0, "")
+        }
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.SECURITY_EXCEPTION
+        every { inputManager.lastFailureReason } returns "SECURITY_EXCEPTION_INJECT_EVENTS"
+
+        var automationActive = true
+        val leaseManager = InputLeaseManager(isAutomationRunning = { automationActive })
+        DriverClass.setInputLeaseManager(leaseManager)
+        DriverClass.setAutomationRunningChecker { automationActive }
+
+        // 1. 租约被撤销后，迟到的 shellFallback touchUp 绝不可再补发 tap/swipe
+        assertTrue(DriverClass.touchDown(200, 200, 0, 5))
+        leaseManager.releaseByOwner(com.aliothmoon.maafw.remote.internal.InputLeaseOwner.AUTOMATION)
+        assertFalse(DriverClass.touchUp(200, 200, 0, 5))
+        assertEquals(0, shellDispatches)
+
+        // 2. 自动化停止门控关闭或 abortPendingAutomationAttempts 触发后，touchUp 同样严禁补发
+        assertTrue(DriverClass.touchDown(300, 300, 0, 5))
+        automationActive = false
+        DriverClass.abortPendingAutomationAttempts()
+        assertFalse(DriverClass.touchUp(300, 300, 0, 5))
+        assertEquals(0, shellDispatches)
+    }
+
+    @Test
+    fun `PreviewShellGestureTracker retries once on single-finger DROPPED, switches at threshold 2, and enforces T04 token and generation`() {
+        val tracker = PreviewShellGestureTracker()
+        var retryDelays = 0
+        var directAttempts = 0
+        var switched = false
+
+        // 1. 首击遇到连续 2 次非 SecurityException DROPPED（初试 + 1 次短重试），以预览阈值 2 首击即切换 shell 兜底
+        val acceptedFirstClick = tracker.onDown(
+            displayId = 5,
+            contact = 15,
+            x = 120,
+            y = 240,
+            nowUptimeMs = 1_000L,
+            activePreviewContactCount = 1,
+            isStickyDisplay = { false },
+            isDisplayPresent = { true },
+            directDown = { _, _, _, _ ->
+                directAttempts++
+                InputControlUtils.TouchResult.DROPPED
+            },
+            shouldFallback = { did ->
+                ShellTouchFallback.shouldFallbackOnDirectFailure(
+                    did,
+                    false,
+                    directAttempts,
+                    ShellTouchFallback.PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD,
+                )
+            },
+            logFallbackSwitch = { switched = true },
+            isSecurityException = { false },
+            retryDelay = { retryDelays++ },
+            displayGeneration = 7L,
+            startedDuringAutomation = false,
+        )
+        assertTrue(acceptedFirstClick)
+        assertEquals(2, directAttempts)
+        assertEquals(1, retryDelays)
+        assertTrue(switched)
+
+        val gesture = tracker.onUp(15, 130, 250, 1_120L)
+        assertNotNull(gesture)
+        assertEquals(7L, gesture!!.displayGeneration)
+
+        // 代次/令牌一致且无自动任务抢占时放行
+        assertTrue(
+            tracker.isGestureValidForDispatch(
+                gesture = gesture,
+                destroyed = false,
+                isBackgroundMode = true,
+                activeDisplayId = 5,
+                activeDisplayGeneration = 7L,
+                isAutomationRunning = false,
+                activeAutomationContacts = 0,
+            ),
+        )
+        // 虚拟屏重建导致代次变更 -> 作废（T04）
+        assertFalse(
+            tracker.isGestureValidForDispatch(
+                gesture = gesture,
+                destroyed = false,
+                isBackgroundMode = true,
+                activeDisplayId = 5,
+                activeDisplayGeneration = 8L,
+                isAutomationRunning = false,
+            ),
+        )
+        // 自动任务启动抢占（未随自动化发起的手势或令牌被 invalidateAll 作废） -> 作废（T04）
+        assertFalse(
+            tracker.isGestureValidForDispatch(
+                gesture = gesture,
+                destroyed = false,
+                isBackgroundMode = true,
+                activeDisplayId = 5,
+                activeDisplayGeneration = 7L,
+                isAutomationRunning = true,
+            ),
+        )
+        tracker.invalidateAll()
+        assertFalse(
+            tracker.isGestureValidForDispatch(
+                gesture = gesture,
+                destroyed = false,
+                isBackgroundMode = true,
+                activeDisplayId = 5,
+                activeDisplayGeneration = 7L,
+                isAutomationRunning = false,
+            ),
+        )
+    }
 }
