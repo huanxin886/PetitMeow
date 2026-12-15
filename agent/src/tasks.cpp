@@ -1240,15 +1240,21 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
 
 namespace {
 
-// 独立自动对话内的每日星光/鹊可播报关键词识别（顶边覆盖 y=445 主播名牌「鹊可」至底部播报区 y=675，严排付费禁词）。
-bool has_auto_dialogue_broadcast_keyword(TaskContext& ctx, const ImageView& fv) {
+struct AutoDialogueBroadcastScan {
+    bool has_broadcast_kw = false;
+    bool has_forbid = false;
+};
+
+// 独立自动对话内的每日星光/鹊可播报关键词与付费禁词双态识别（顶边覆盖 y=445 主播名牌「鹊可」至底部 y=675）。
+AutoDialogueBroadcastScan scan_auto_dialogue_broadcast(TaskContext& ctx, const ImageView& fv) {
+    AutoDialogueBroadcastScan out{};
     if (!ctx.ocr || !ctx.mapper || fv.empty() || ctx.should_stop()) {
-        return false;
+        return out;
     }
     const Rect bcast_roi = detail::map_720(*ctx.mapper, 220.0, 445.0, 840.0, 230.0);
     const auto hits = detail::ocr_roi(ctx, fv, bcast_roi);
     if (hits.empty()) {
-        return false;
+        return out;
     }
     std::vector<std::string> texts;
     texts.reserve(hits.size());
@@ -1258,12 +1264,14 @@ bool has_auto_dialogue_broadcast_keyword(TaskContext& ctx, const ImageView& fv) 
         }
     }
     if (contains_any_keyword(texts, blocking_overlay_forbid_keywords())) {
-        return false;
+        out.has_forbid = true;
+        return out;
     }
-    return detail::find_ocr_any(hits, {
+    out.has_broadcast_kw = detail::find_ocr_any(hits, {
         "每日星光播报", "星光播报", "每日播报", "嗒啦",
         "鹊可", "实习主播", "超短波趣闻", "奇迹花车", "今日趣闻", "播报完毕",
     }).has_value();
+    return out;
 }
 
 } // namespace
@@ -1351,11 +1359,13 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
                     }
                 }
             }
-            // 每日星光/鹊可播报（暗色播报框或播报词）：推进 dialogue_continue 而不递增 clear_streak。
-            const bool has_bcast_kw = has_auto_dialogue_broadcast_keyword(ctx, fv);
+            // 每日星光/鹊可播报（暗色播报框或播报词）：推进 dialogue_continue 而不递增 clear_streak；
+            // 一旦底部区域命中付费/充值/退出等禁词（has_forbid），硬阻断全部纯视觉兜底点击（暗色框与奶油底色均 0 点击）。
+            const AutoDialogueBroadcastScan bcast_scan = scan_auto_dialogue_broadcast(ctx, fv);
+            const bool has_bcast_kw = bcast_scan.has_broadcast_kw;
             const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
             const bool has_dark_bcast = !has_cream && !idle_hud && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper);
-            if (has_bcast_kw || (has_dark_bcast && pure_dark_bcast_clicks < 3)) {
+            if (!bcast_scan.has_forbid && (has_bcast_kw || (has_dark_bcast && pure_dark_bcast_clicks < 3))) {
                 clear_streak = 0;
                 cream_miss_streak = 0;
                 rebound_guard.on_bubble_visible(now);
@@ -1379,9 +1389,9 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
                 ctx.clock->sleep_s(delay);
                 continue;
             }
-            // 防瞬时 quote 模板漏检误退守卫：奶油气泡体仍在时前 2 帧短暂等待不计 clear_streak，
+            // 防瞬时 quote 模板漏检误退守卫：奶油气泡体仍在且未命中付费/退出禁词时前 2 帧短暂等待不计 clear_streak，
             // 持续漏检则做有界（最多 3 次无变化熔断）推进，文本推进则刷新预算。
-            if (has_cream) {
+            if (!bcast_scan.has_forbid && has_cream) {
                 const BubbleInkSignature sig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
                 if (last_cream_fallback_sig.valid &&
                     DialogueDetector::bubble_ink_changed(last_cream_fallback_sig, sig)) {
@@ -1414,6 +1424,7 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
             } else {
                 cream_miss_streak = 0;
                 pure_cream_fallback_clicks = 0;
+                pure_dark_bcast_clicks = 0;
                 last_cream_fallback_sig = {};
             }
             rebound_guard.on_bubble_absent(now);

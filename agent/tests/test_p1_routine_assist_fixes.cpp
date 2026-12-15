@@ -2355,16 +2355,34 @@ PETIT_TEST(LiveDiagAutoDialogueBroadcastAndTransientQuoteGuard) {
         EXPECT_EQ(stage, 3);
     }
 
-    // 2. 反例：播报区混入付费禁词（「立即购买」+「鹊可」且无奶油气泡）-> 严禁点击推进。
-    {
+    // 2. 反例：播报区混入付费禁词（「立即购买」+「鹊可」）时，无论普通背景、暖奶油弹窗底色还是底部暗色框，
+    //    都必须硬阻断全部纯视觉兜底分支，严格 0 点击并安全 Completed 退出。
+    for (const int bg_kind : {0, 1, 2}) {
+        // bg_kind=0: 普通无框底图；bg_kind=1: 暖奶油弹窗底色帧；bg_kind=2: 底部暗色播报框帧
         petit::DialogueDetector dd;
         dd.set_quote_template(quote_tpl, "synth_quote.png");
+
+        auto make_forbid_frame = [&]() {
+            if (bg_kind == 1) {
+                petit::Image img = make_cream_frame(false, 0);
+                EXPECT_TRUE(petit::DialogueDetector::has_cream_bubble_body(img.view(), mapper));
+                return img;
+            }
+            if (bg_kind == 2) {
+                petit::Image img = make_solid_frame(165, 185, 175);
+                img.fill_rect_bgr({250, 560, 780, 120}, 32, 34, 38);
+                img.fill_rect_bgr({480, 612, 180, 18}, 235, 235, 235);
+                EXPECT_TRUE(petit::DialogueDetector::has_dark_broadcast_box(img.view(), mapper));
+                return img;
+            }
+            return make_solid_frame(90, 110, 90);
+        };
 
         HookClock clock;
         HookTouch touch_be(&clock);
         petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        ScriptResultFrames frames([](int) {
-            return petit::Result<petit::Image>::success(make_solid_frame(90, 110, 90));
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(make_forbid_frame());
         });
         LambdaOcr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
             return {{"鹊可", {335, 455, 59, 35}, 0.99}, {"立即购买", {560, 580, 120, 30}, 0.99}};
@@ -2379,11 +2397,12 @@ PETIT_TEST(LiveDiagAutoDialogueBroadcastAndTransientQuoteGuard) {
         ctx.dialogue = &dd;
 
         petit::AutoDialogueConfig cfg{};
-        cfg.max_steps = 10;
+        cfg.max_steps = 15;
         cfg.clear_confirm_frames = 2;
         const auto res = petit::run_auto_dialogue(ctx, cfg);
         EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
         EXPECT_EQ(res.taps, 0);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{0});
     }
 
     // 3. 瞬时 quote 模板漏检防误退守卫：连续 2 帧（== clear_confirm_frames）引号漏检但奶油气泡仍在 ->
