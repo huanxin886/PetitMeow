@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/json_lite.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/radiant_screenshot.hpp"
 #include "task_internal.hpp"
@@ -454,6 +455,7 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
     double last_seen = ctx.clock->now_s();
     int reward_miss_streak = 0;
     bool saw_reward_in_dish = false;
+    NetworkReconnectGuard net_guard{};
     MiracleFeastRoundTracker miracle_tracker{
         cfg.auto_miracle_feast_screenshot,
         false,
@@ -481,6 +483,23 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
             break;
         }
         const ImageView fv = cap.value.view();
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.stop_reason = "network_fatal";
+                res.interrupt_reason = "network_fatal";
+            } else {
+                res.stop_reason = "manual_stop";
+            }
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            break;
+        } else if (nr.recovered()) {
+            last_seen = ctx.clock->now_s();
+            continue;
+        }
         const bool armed = (now <= armed_until);
         const Point safe_cont_pt = CookingDetector::safe_continue_point(*ctx.mapper);
 
@@ -1611,6 +1630,25 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                                quality_short_label_cn(cfg.max_quality) + "，严禁消耗炫彩/焕彩食材）。");
 
     // ---- Preflight：等待进入烹饪主界面（若中途启动在过场/结算则先安全清理） ----
+    NetworkReconnectGuard net_guard{};
+    auto check_cook_net = [&](const ImageView& fv, bool require_visual_hint) -> int {
+        const auto nr = require_visual_hint
+                            ? net_guard.check_throttled(ctx, fv, nullptr, 2.0, true, 8.0)
+                            : net_guard.check_and_recover(ctx, fv, nullptr, false);
+        if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
+        if (nr.recovered()) return 1;
+        res.ok = false;
+        res.error_code = nr.error_code;
+        if (nr.is_fatal()) {
+            res.stop_reason = "network_fatal";
+            res.interrupt_reason = "network_fatal";
+        } else {
+            res.stop_reason = "manual_stop";
+        }
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+        return -1;
+    };
+
     double start_deadline = ctx.clock->now_s() + std::max(0.2, cfg.start_wait_s);
     MobileCookingSkipController preflight_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
     double next_skip_at = 0.0;
@@ -1631,6 +1669,12 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             return res;
         }
         const ImageView fv = cap.value.view();
+        if (const int net_rc = check_cook_net(fv, /*require_visual_hint=*/true); net_rc < 0) {
+            return res;
+        } else if (net_rc > 0) {
+            start_deadline = std::max(start_deadline, ctx.clock->now_s() + std::max(0.2, cfg.start_wait_s));
+            continue;
+        }
         if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, false); hq.has_value()) {
             ++res.hq_cancels;
             detail::emit_warn(ctx, "当前已弹出高品质食材确认弹窗，正在点击「取消」并安全停机。");
@@ -1702,6 +1746,11 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             break;
         }
         Image frame1 = std::move(cap1.value);
+        if (const int net_rc = check_cook_net(frame1.view(), /*require_visual_hint=*/true); net_rc < 0) {
+            break;
+        } else if (net_rc > 0) {
+            continue;
+        }
 
         if (auto hq1 = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false); hq1.has_value()) {
             ++res.hq_cancels;
@@ -1739,6 +1788,11 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         }
 
         if (!btn1.has_value()) {
+            if (const int net_rc = check_cook_net(frame1.view(), /*require_visual_hint=*/false); net_rc < 0) {
+                break;
+            } else if (net_rc > 0) {
+                continue;
+            }
             res.stop_reason = "cooking_ui_closed";
             res.message = "烹饪界面已关闭或离开（已完成 " + std::to_string(res.rounds_completed) + " 轮），安全停止。";
             detail::emit_info(ctx, res.message);
@@ -1896,6 +1950,13 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 break;
             }
             const ImageView fv = cap.value.view();
+            if (const int net_rc = check_cook_net(fv, /*require_visual_hint=*/true); net_rc < 0) {
+                aborted = true;
+                break;
+            } else if (net_rc > 0) {
+                round_deadline = std::max(round_deadline, ctx.clock->now_s() + cfg.round_clear_timeout_s);
+                continue;
+            }
 
             // 优先级 1：高品质食材确认弹窗（white/blue 立即点取消停机；purple/gold 自动点确认）。
             if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, true); hq.has_value()) {

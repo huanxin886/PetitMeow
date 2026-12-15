@@ -14,6 +14,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/shop_craft.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -40,7 +41,8 @@ namespace detail {
 RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                                            double replay_bias_s,
                                            int& bars_replayed,
-                                           int& notes_played) {
+                                           int& notes_played,
+                                           Image* out_last_frame) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || !ctx.vision) {
         return RhythmSessionEnd::NotEntered;
     }
@@ -128,6 +130,9 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                 phase_t = t;
             }
         } else if (!entered) {
+            if (out_last_frame != nullptr) {
+                *out_last_frame = std::move(cap.value);
+            }
             return RhythmSessionEnd::NotEntered;
         } else if ((t - last_banner_t) >= RhythmDetector::kNoBannerExitS) {
             return ctx.should_stop() ? RhythmSessionEnd::Stopped : RhythmSessionEnd::Completed;
@@ -347,6 +352,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_hb_t = start_t;
     double last_choice_log_t = -1e9;
     int ticks = 0;
+    NetworkReconnectGuard net_guard{};
     detail::emit_info(ctx, "开始探索辅助监听（" +
                                (cfg.max_minutes > 0.0
                                     ? ("上限 " + std::to_string(static_cast<int>(std::lround(cfg.max_minutes))) + " 分钟")
@@ -361,6 +367,19 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
         ImageView fv = cap.value.view();
         double now = ctx.clock->now_s();
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            break;
+        } else if (nr.recovered()) {
+            continue;
+        }
         if (now - last_hb_t >= 20.0) {
             last_hb_t = now;
             detail::emit_info(ctx, "探索辅助运行中（" + std::to_string(static_cast<int>(std::lround(now - start_t))) +
@@ -890,6 +909,7 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
     double last_seen = ctx.clock->now_s();
     int reward_miss_streak = 0;
     bool saw_reward_in_dish = false;
+    NetworkReconnectGuard net_guard{};
 
     while (!ctx.should_stop()) {
         if (cfg.max_dishes > 0 && res.dishes_completed >= cfg.max_dishes) break;
@@ -899,6 +919,20 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
         const ImageView fv = cap.value.view();
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            break;
+        } else if (nr.recovered()) {
+            last_seen = ctx.clock->now_s();
+            continue;
+        }
         const bool armed = (now <= armed_until);
         const Point safe_cont_pt = CookingDetector::safe_continue_point(*ctx.mapper);
 
@@ -1092,6 +1126,7 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     const double deadline = (cfg.max_minutes > 0.0) ? (ctx.clock->now_s() + cfg.max_minutes * 60.0) : 1e18;
     double last_hit = -1e9;
     int ticks = 0;
+    NetworkReconnectGuard net_guard{};
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
@@ -1110,6 +1145,24 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
 
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+        if (const auto nr = net_guard.check_throttled(
+                ctx,
+                cap.value.view(),
+                joy.has_value() ? &(*joy) : nullptr,
+                2.0,
+                /*require_visual_hint=*/true,
+                /*unconditional_ocr_interval_s=*/8.0);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            break;
+        } else if (nr.recovered()) {
+            continue;
+        }
         if (cfg.auto_eat && ctx.food && is_pre_eat_hud_ready(ctx, cap.value.view(), /*require_idle_hud=*/true)) {
             const auto fst = ctx.food->inspect(cap.value.view(), *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {
@@ -1275,12 +1328,14 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
                                "，偏移 " + std::to_string(cfg.replay_bias_ms) + "ms）");
     const double bias_s = static_cast<double>(cfg.replay_bias_ms) / 1000.0;
     const double started = ctx.clock->now_s();
+    NetworkReconnectGuard net_guard{};
     while (!ctx.should_stop()) {
         if (cfg.max_songs > 0 && res.songs_completed >= cfg.max_songs) break;
         if (cfg.max_wait_s > 0.0 && (ctx.clock->now_s() - started) >= cfg.max_wait_s) break;
 
+        Image idle_frame;
         const auto rhythm_end = detail::run_single_rhythm_session(
-            ctx, bias_s, res.bars_replayed, res.notes_played);
+            ctx, bias_s, res.bars_replayed, res.notes_played, &idle_frame);
         if (rhythm_end == detail::RhythmSessionEnd::Completed) {
             ++res.songs_completed;
             detail::emit_ok(ctx, "完成第 " + std::to_string(res.songs_completed) + " 曲（累计小节 " +
@@ -1296,6 +1351,21 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
         } else if (rhythm_end == detail::RhythmSessionEnd::Stopped) {
             break;
         } else {
+            if (!idle_frame.empty()) {
+                if (const auto nr = net_guard.check_throttled(
+                        ctx, idle_frame.view(), nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+                    !nr.ok_to_continue()) {
+                    res.ok = false;
+                    res.error_code = nr.error_code;
+                    if (nr.is_fatal()) {
+                        res.interrupt_reason = "network_fatal";
+                    }
+                    res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                    break;
+                } else if (nr.recovered()) {
+                    continue;
+                }
+            }
             ctx.clock->sleep_s(0.10);
         }
     }

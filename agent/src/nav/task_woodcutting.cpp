@@ -11,6 +11,7 @@
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
+#include "petit/network_recovery.hpp"
 
 namespace petit {
 namespace {
@@ -74,6 +75,17 @@ public:
             if (frame.empty()) {
                 return fail("截图失败或显示区域已改变");
             }
+            if (const auto nr = net_guard_.check_throttled(
+                    ctx, frame.view(), &joy, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+                !nr.ok_to_continue()) {
+                return false;
+            } else if (nr.recovered()) {
+                previous = {};
+                unchanged = 0;
+                lost = 0;
+                still = 0;
+                continue;
+            }
             bool pending_low_texture_verify = false;
             if (!previous.empty()) {
                 const auto motion = route_motion_detail(previous.view(), frame.view());
@@ -81,6 +93,18 @@ public:
                     // 缓存/静止帧：保持移动前帧作为基准，不重复推杆。
                     still = 0;
                     if (++unchanged >= kMaxUnchangedFrames) {
+                        const auto nr = net_guard_.check_and_recover(
+                            ctx, frame.view(), &joy, /*require_visual_hint=*/false);
+                        if (!nr.ok_to_continue()) {
+                            return false;
+                        }
+                        if (nr.recovered()) {
+                            previous = {};
+                            unchanged = 0;
+                            lost = 0;
+                            still = 0;
+                            continue;
+                        }
                         return fail("移动后无法确认画面更新，已停止推杆");
                     }
                     wait(0.12);
@@ -111,6 +135,17 @@ public:
                 still = 0;
                 if (++lost < 3) {
                     wait(0.14);
+                    continue;
+                }
+                if (const auto nr = net_guard_.check_and_recover(
+                        ctx, frame.view(), &joy, /*require_visual_hint=*/false);
+                    !nr.ok_to_continue()) {
+                    return false;
+                } else if (nr.recovered()) {
+                    previous = {};
+                    unchanged = 0;
+                    lost = 0;
+                    still = 0;
                     continue;
                 }
                 if (route.status == RouteStatus::End && moved) {
@@ -401,6 +436,7 @@ private:
     double heading = -kPi / 2.0;
     int done = 0;
     const InlandSegmenterAI* inland_ai = nullptr;
+    NetworkReconnectGuard net_guard_{};
 };
 
 } // namespace

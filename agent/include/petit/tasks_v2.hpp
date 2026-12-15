@@ -131,6 +131,8 @@ struct ClaimTaskResult {
     int tabs_visited = 0;
     bool claim_unverified = false;
     bool exited_to_hud = false;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -162,6 +164,8 @@ struct RedeemCodesResult {
     std::vector<std::string> succeeded_codes;
     std::vector<std::string> terminal_codes;
     std::vector<std::string> retryable_codes;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -191,6 +195,8 @@ struct NpcChatResult {
     int rounds_completed = 0;
     int text_modals_cancelled = 0;
     int nav_attempts = 0;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -810,6 +816,8 @@ struct CoastalPickupResult {
     int pier_npc_avoided = 0;
     int water_evades = 0;
     int turnarounds = 0;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -836,6 +844,8 @@ struct AutoNavigateResult {
     int pitch_inversions = 0;
     int beacon_hits = 0;
     double elapsed_s = 0.0;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -897,6 +907,8 @@ struct ExplorationAssistResult {
     int craft_actions = 0;
     int footprints_claimed = 0;
     int encyclopedia_claimed = 0;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -917,6 +929,8 @@ struct AutoCookingResult {
     int skips = 0;
     int rewards = 0;
     int showcases = 0;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -966,6 +980,8 @@ struct AutoRhythmResult {
     int songs_completed = 0;
     int bars_replayed = 0;
     int notes_played = 0;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 

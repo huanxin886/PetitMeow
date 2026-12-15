@@ -1161,7 +1161,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         const auto frame = cap.value.view();
         auto handle_net_boundary = [&](bool require_visual_hint) -> int {
             const auto nr = require_visual_hint
-                                ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true)
+                                ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true, 8.0)
                                 : net_guard.check_and_recover(ctx, frame, &stick, false);
             if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
             if (nr.recovered()) {

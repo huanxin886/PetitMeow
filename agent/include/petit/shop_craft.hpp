@@ -202,6 +202,8 @@ struct AssistCraftingResult {
     int continues = 0;
     int accepts = 0;
     std::string stop_reason;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
@@ -407,6 +409,8 @@ struct ShopBulkBuyResult {
     bool exited_shop = false;
     int exit_steps = 0;
     std::string stop_reason;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 

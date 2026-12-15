@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/json_lite.hpp"
+#include "petit/network_recovery.hpp"
 
 namespace petit {
 
@@ -672,9 +673,43 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
         return res;
     }
     Image cur_frame = std::move(cap0.value);
+    NetworkReconnectGuard net_guard{};
+    std::string fatal_abort;
+    auto check_shop_net = [&](const ImageView& fv, bool require_visual_hint) -> int {
+        const auto nr = require_visual_hint
+                            ? net_guard.check_throttled(ctx, fv, nullptr, 2.0, true, 8.0)
+                            : net_guard.check_and_recover(ctx, fv, nullptr, false);
+        if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
+        if (nr.recovered()) return 1;
+        res.ok = false;
+        res.error_code = nr.error_code;
+        if (nr.is_fatal()) {
+            fatal_abort = "network_fatal";
+            res.stop_reason = "network_fatal";
+            res.interrupt_reason = "network_fatal";
+        } else {
+            fatal_abort = "manual_stop";
+            res.stop_reason = "manual_stop";
+        }
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+        return -1;
+    };
 
-    // 1. 清理残留结算画面或未关闭弹窗
+    // 1. 清理残留结算画面或未关闭弹窗（先过顶号/断线守卫，杜绝把顶号弹窗当普通弹窗误点取消/退出）
     for (int i = 0; i < 3 && !ctx.should_stop(); ++i) {
+        if (const int net_rc = check_shop_net(cur_frame.view(), /*require_visual_hint=*/true); net_rc < 0) {
+            return res;
+        } else if (net_rc > 0) {
+            auto next_cap = ctx.frames->capture();
+            if (!next_cap.ok()) {
+                res.ok = false;
+                res.stop_reason = "capture_failed";
+                res.message = "截屏失败: " + next_cap.error;
+                return res;
+            }
+            cur_frame = std::move(next_cap.value);
+            continue;
+        }
         if (is_reward_visible(ctx, cur_frame.view())) {
             const Point dismiss = ShopVision::reward_dismiss_point(*ctx.mapper);
             (void)ctx.touch->click(dismiss.x, dismiss.y);
@@ -703,21 +738,33 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
         break;
     }
 
-    // 2. 确认已在商店界面
+    // 2. 确认已在商店界面（未见商店时补一次无视觉门控核验，防止顶号弹窗遮挡商店误报 shop_not_found）
     std::vector<ShopTabDetection> visible_tabs;
     if (!has_shop_ui_visible(ctx, cur_frame.view(), &visible_tabs)) {
-        res.ok = false;
-        res.stop_reason = "shop_not_found";
-        res.message = "未检测到商店界面，请先打开格连商店后再启动商店批量采购";
-        return res;
+        if (const int net_rc = check_shop_net(cur_frame.view(), /*require_visual_hint=*/false); net_rc < 0) {
+            return res;
+        } else if (net_rc > 0) {
+            if (auto rcap = ctx.frames->capture(); rcap.ok()) {
+                cur_frame = std::move(rcap.value);
+                visible_tabs.clear();
+            }
+        }
+        if (!has_shop_ui_visible(ctx, cur_frame.view(), &visible_tabs)) {
+            res.ok = false;
+            res.stop_reason = "shop_not_found";
+            res.message = "未检测到商店界面，请先打开格连商店后再启动商店批量采购";
+            return res;
+        }
     }
 
-    std::string fatal_abort;
     int current_scroll_depth = 0;
 
     // 3. 逐个商品执行页签定位 + 多轮购买
     for (const auto& target : cfg.items) {
         if (ctx.should_stop() || !fatal_abort.empty()) break;
+        if (const int net_rc = check_shop_net(cur_frame.view(), /*require_visual_hint=*/true); net_rc < 0) {
+            break;
+        }
 
         if (current_scroll_depth > 0) {
             scroll_shop_grid_to_top(ctx, cur_frame, std::min(current_scroll_depth + 1, kMaxScrollStepsPerTab));
@@ -766,6 +813,9 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                     break;
                 }
                 cur_frame = std::move(rcap.value);
+                if (const int net_rc = check_shop_net(cur_frame.view(), /*require_visual_hint=*/true); net_rc < 0) {
+                    break;
+                }
                 if (located_tab != ShopTab::All) {
                     (void)ensure_shop_tab(ctx, located_tab, cur_frame, visible_tabs);
                 }
@@ -804,6 +854,9 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                     break;
                 }
                 Image chk = std::move(mcap.value);
+                if (const int net_rc = check_shop_net(chk.view(), /*require_visual_hint=*/true); net_rc < 0) {
+                    break;
+                }
                 if (auto m = ShopVision::detect_purchase_modal(chk.view(), *ctx.mapper); m.has_value()) {
                     modal = m;
                     modal_frame = std::move(chk);

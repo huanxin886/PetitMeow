@@ -1101,7 +1101,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     auto check_fixed_network = [&](const ImageView& frame, bool require_visual_hint) -> int {
         if (frame.empty() || ctx.should_stop()) return 0;
         const auto nr = require_visual_hint
-                            ? net_guard.check_throttled(ctx, frame, nullptr, 2.0, true)
+                            ? net_guard.check_throttled(ctx, frame, nullptr, 2.0, true, 8.0)
                             : net_guard.check_and_recover(ctx, frame, nullptr, false);
         if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
         if (nr.recovered()) {

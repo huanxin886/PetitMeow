@@ -46,6 +46,10 @@ int check_routine_network_boundary(TaskContext& ctx,
     if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
     if (nr.outcome == NetworkRecoveryOutcome::Recovered) return 1;
     res.ok = false;
+    res.error_code = nr.error_code;
+    if (nr.is_fatal()) {
+        res.interrupt_reason = "network_fatal";
+    }
     res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
     return -1;
 }
@@ -1990,9 +1994,14 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
             return false;
         }
         const ImageView fv = frame.view();
-        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return false;
         } else if (nr.recovered()) {
@@ -2205,9 +2214,14 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
             return false;
         }
         const ImageView fv = fc.value.view();
-        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return false;
         } else if (nr.recovered()) {
@@ -2721,9 +2735,14 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
             break;
         }
         const ImageView fv = fc.value.view();
-        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return res;
         } else if (nr.recovered()) {

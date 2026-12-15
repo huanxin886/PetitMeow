@@ -957,6 +957,7 @@ enum class RhythmSessionEnd {
 RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                                            double replay_bias_s,
                                            int& bars_replayed,
-                                           int& notes_played);
+                                           int& notes_played,
+                                           Image* out_last_frame = nullptr);
 
 } // namespace petit::detail

@@ -7,11 +7,16 @@
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
+#include "petit/cooking_task.hpp"
 #include "petit/image.hpp"
+#include "petit/nav/task_nav_actions.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/shop_craft.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
+#include "petit/virtual_joystick.hpp"
 
 namespace {
 
@@ -773,5 +778,722 @@ PETIT_TEST(NetworkRecoveryTaskIntegrationAbortsImmediatelyOnManualLogin) {
             }
         }
         EXPECT_TRUE(saw_net_fatal_end);
+    }
+}
+
+namespace {
+
+// 合成支持自定义比例与变体（MatchWidth / MatchHeight / 多行正文 / 单窄按钮 / 无深炭顶栏）的居中弹窗帧。
+petit::Image make_variant_modal_frame(int w,
+                                      int h,
+                                      double xscale,
+                                      double yscale,
+                                      bool draw_dark_header = true,
+                                      bool draw_multiline_text = false,
+                                      bool single_narrow_btn = false,
+                                      const petit::Image* bg = nullptr) {
+    petit::Image img = (bg != nullptr && !bg->empty()) ? bg->clone() : petit::Image(w, h, 3, 45);
+    const double s = static_cast<double>(h) / 720.0;
+    const double cx = static_cast<double>(w) * 0.5;
+    const double cy = static_cast<double>(h) * 0.5;
+    auto mx = [&](double x720) { return static_cast<int>(std::lround(cx + (x720 - 640.0) * xscale * s)); };
+    auto my = [&](double y720) { return static_cast<int>(std::lround(cy + (y720 - 360.0) * yscale * s)); };
+
+    // 暖米白主体框（无深炭顶栏变体将顶栏区域同样绘制为暖白卡片）。
+    fill_rect_bgr(img, mx(390), my(draw_dark_header ? 215.0 : 168.0), mx(890), my(500), 214, 232, 240);
+    if (draw_dark_header) {
+        fill_rect_bgr(img, mx(390), my(168), mx(890), my(215), 56, 62, 68);
+    }
+    if (draw_multiline_text) {
+        // 多行深色正文直接落入 c1 (232..292) 与 c2 (376..412)，全像素 std_gray 远超 14.0。
+        fill_rect_bgr(img, mx(435), my(248), mx(845), my(260), 42, 44, 48);
+        fill_rect_bgr(img, mx(435), my(272), mx(820), my(284), 42, 44, 48);
+        fill_rect_bgr(img, mx(445), my(315), mx(835), my(330), 42, 44, 48);
+        fill_rect_bgr(img, mx(445), my(384), mx(810), my(396), 42, 44, 48);
+    }
+    if (single_narrow_btn) {
+        // 单个居中窄按钮（宽 120px，在 410px 按钮带仅占 29.3% < 旧阈值 30%）。
+        fill_rect_bgr(img, mx(580), my(434), mx(700), my(476), 58, 62, 68);
+    } else {
+        fill_rect_bgr(img, mx(430), my(430), mx(615), my(480), 62, 66, 72);
+        fill_rect_bgr(img, mx(650), my(430), mx(855), my(480), 58, 62, 68);
+    }
+    return img;
+}
+
+bool has_risk_log_line(const std::vector<std::string>& logs) {
+    for (const auto& l : logs) {
+        if (l.rfind("@@PETIT:RISK@@ ", 0) == 0) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+PETIT_TEST(NetworkRecoveryTablet16x10AndVariants) {
+    // 1. 16:10 平板（2880x1800 小米平板 6 Max 与 1920x1200，vertical_scale == 0.90）：
+    //    覆盖 (a) MatchWidth (0.9, 0.9)、(b) MatchHeight (1.0, 1.0)、
+    //    (c) 多行正文落入 c1/c2、(d) 单窄按钮、白底无深炭顶栏与非暖白陌生皮肤 8s 兜底 OCR。
+    const std::vector<std::pair<int, int>> tablet_sizes = {
+        {2880, 1800},
+        {1920, 1200},
+    };
+    for (const auto& [w, h] : tablet_sizes) {
+        petit::CoordMapper mapper(w, h);
+        EXPECT_TRUE(std::abs(mapper.vertical_scale() - 0.90) <= 0.02);
+
+        const std::vector<petit::Image> visual_variants = {
+            make_variant_modal_frame(w, h, 0.90, 0.90, /*dark_hdr=*/true, /*multiline=*/false, /*narrow=*/false),
+            make_variant_modal_frame(w, h, 1.00, 1.00, /*dark_hdr=*/true, /*multiline=*/false, /*narrow=*/false),
+            make_variant_modal_frame(w, h, 0.90, 0.90, /*dark_hdr=*/true, /*multiline=*/true, /*narrow=*/false),
+            make_variant_modal_frame(w, h, 1.00, 1.00, /*dark_hdr=*/true, /*multiline=*/true, /*narrow=*/true),
+            make_variant_modal_frame(w, h, 0.90, 0.90, /*dark_hdr=*/false, /*multiline=*/true, /*narrow=*/true),
+        };
+
+        for (std::size_t idx = 0; idx < visual_variants.size(); ++idx) {
+            const auto& frame = visual_variants[idx];
+            EXPECT_TRUE(petit::detect_center_modal_visual_cue(frame.view(), mapper));
+            if (idx < 4) {
+                EXPECT_TRUE(petit::detect_center_prompt_modal(frame.view(), mapper));
+            }
+
+            NetFakeClock clock;
+            NetMockTouch touch_be;
+            petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            NetScriptFrames frames([&](int) { return frame.clone(); });
+            NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi.empty()) return {};
+                return {
+                    {"您的账号已在其他设备登录，请重新登录", {w / 3, h / 2 - 20, w / 3, 40}, 0.99},
+                    {"重新登录", {w / 2 + 40, h * 62 / 100, 160, 44}, 0.99},
+                };
+            });
+            std::vector<std::string> logs;
+            bool stopped_called = false;
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &touch;
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+            ctx.request_task_stop = [&]() { stopped_called = true; };
+
+            petit::NetworkReconnectGuard guard{};
+            const auto nr = guard.check_throttled(ctx, frame.view(), nullptr, 2.0, /*require_visual_hint=*/true, 8.0);
+            EXPECT_EQ(nr.outcome, petit::NetworkRecoveryOutcome::Fatal);
+            EXPECT_EQ(nr.fatal_reason, petit::NetworkFatalReason::ManualLoginRequired);
+            EXPECT_EQ(nr.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+            EXPECT_TRUE(ocr.call_count >= 1);
+            EXPECT_TRUE(touch_be.clicks.empty());
+            EXPECT_TRUE(stopped_called);
+            EXPECT_TRUE(has_risk_log_line(logs));
+        }
+
+        // 陌生全深色皮肤弹窗（视觉预检故意不命中）：0s/2s/4s/6s 保持零 OCR，满 8s 必走无条件兜底 OCR 熔断。
+        petit::Image dark_sdk_modal(w, h, 3, 28);
+        fill_rect_bgr(dark_sdk_modal, w / 4, h / 4, w * 3 / 4, h * 3 / 4, 60, 50, 42);
+        EXPECT_FALSE(petit::detect_center_modal_visual_cue(dark_sdk_modal.view(), mapper));
+
+        NetFakeClock clock;
+        clock.t = 200.0;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetScriptFrames frames([&](int) { return dark_sdk_modal.clone(); });
+        NetScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"您的账号已在其他设备登录", {w / 3, h / 2, w / 3, 40}, 0.99}};
+        });
+        std::vector<std::string> logs;
+        bool stopped_called = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.request_task_stop = [&]() { stopped_called = true; };
+
+        petit::NetworkReconnectGuard guard{};
+        const auto nr0 = guard.check_throttled(ctx, dark_sdk_modal.view(), nullptr, 2.0, true, 8.0);
+        EXPECT_EQ(nr0.outcome, petit::NetworkRecoveryOutcome::Ok);
+        EXPECT_EQ(ocr.call_count, 0);
+
+        clock.t += 4.0;
+        const auto nr4 = guard.check_throttled(ctx, dark_sdk_modal.view(), nullptr, 2.0, true, 8.0);
+        EXPECT_EQ(nr4.outcome, petit::NetworkRecoveryOutcome::Ok);
+        EXPECT_EQ(ocr.call_count, 0);
+
+        clock.t += 4.1;
+        const auto nr8 = guard.check_throttled(ctx, dark_sdk_modal.view(), nullptr, 2.0, true, 8.0);
+        EXPECT_EQ(nr8.outcome, petit::NetworkRecoveryOutcome::Fatal);
+        EXPECT_EQ(nr8.fatal_reason, petit::NetworkFatalReason::ManualLoginRequired);
+        EXPECT_EQ(nr8.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(ocr.call_count, 1);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(stopped_called);
+        EXPECT_TRUE(has_risk_log_line(logs));
+    }
+}
+
+PETIT_TEST(NetworkRecoveryKickoutKeywordsNoAutoRelogin) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image modal = make_centered_prompt_modal_frame(1280, 720);
+    const petit::ImageView modal_v = modal.view();
+
+    // 所有含「请重新登录」+「重新登录」按钮干扰的顶号/失效提示，100% 归类为 BlockedManualLogin，0 点击！
+    const std::vector<std::string> kickout_messages = {
+        "您的账号在别处登录，请重新登录",
+        "账号已在其他地点登录，请重新登录",
+        "账号在其他地方登录，请重新登录",
+        "登录已失效，请重新登录",
+        "登录失效，请重新登录(401)",
+        "登录已过期，请重新登录",
+        "登录过期，请重新登录",
+        "登录凭证已失效，请重新登录",
+        "会话已失效，请重新登录",
+        "账号已在另一台设备登录，请重新登录",
+        "另一设备正在登录，请重新登录",
+        "账号已在其他客户端登录，被迫下线",
+        "其他终端已登录，强制下线",
+        "同一账号重复登录，已被踢下线",
+        "账号已下线，请重新登录",
+        "当前角色已下线，请重新登录",
+        "Logged in on another device, please re-login",
+        "Account logged in elsewhere",
+        "You have been Kicked from the server",
+        "Session Expired, please re-login",
+    };
+
+    for (const auto& body : kickout_messages) {
+        const std::vector<petit::OcrHit> hits = {
+            {body, {410, 300, 460, 44}, 0.99},
+            {"退出游戏", {460, 438, 120, 36}, 0.99},
+            {"重新登录", {690, 438, 120, 36}, 0.99},
+        };
+        const auto dec = petit::classify_network_disconnect_hits(hits, mapper, &modal_v, false);
+        EXPECT_EQ(dec.kind, petit::NetworkModalKind::BlockedManualLogin);
+        EXPECT_EQ(dec.risk_category, std::string("remote_login"));
+        EXPECT_FALSE(dec.click_xy.has_value());
+
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetScriptFrames frames([&](int) { return modal.clone(); });
+        NetScriptOcr ocr([&](const petit::Rect&) { return hits; });
+        std::vector<std::string> logs;
+        bool stopped_called = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.request_task_stop = [&]() { stopped_called = true; };
+
+        petit::NetworkReconnectGuard guard{};
+        const auto nr = guard.check_and_recover(ctx, modal.view(), nullptr, /*require_visual_hint=*/false);
+        EXPECT_EQ(nr.outcome, petit::NetworkRecoveryOutcome::Fatal);
+        EXPECT_EQ(nr.fatal_reason, petit::NetworkFatalReason::ManualLoginRequired);
+        EXPECT_EQ(nr.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(stopped_called);
+        EXPECT_TRUE(has_risk_log_line(logs));
+    }
+}
+
+PETIT_TEST(CoastalPatrolKickoutWithOceanVisibleAndBlurredHud) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image coast(1280, 720, 3);
+    coast.fill_bgr(120, 175, 200);                         // 沙滩
+    coast.fill_rect_bgr({0, 80, 560, 600}, 195, 125, 18);  // 左侧大面积深蓝海洋（raw_deep_ocean_ratio > 0.25）
+
+    // 子例 A：海面依然露出 + 右下角暗化 HUD 仍返回 idle=true + 无深炭顶栏多行文字单窄按钮顶号弹窗 -> 快速视觉门控立即熔断。
+    {
+        const petit::Image kickout_coast =
+            make_variant_modal_frame(1280, 720, 1.0, 1.0, /*dark_hdr=*/false, /*multiline=*/true, /*narrow=*/true, &coast);
+        NetFakeClock clock;
+        clock.t = 500.0;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = true; // 模拟暗化背景下 CCoeffNormed 仍返回 idle=true
+        hud.rod = true;
+
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            return (cap_cnt == 1) ? coast.clone() : kickout_coast.clone();
+        });
+        NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (cap_cnt <= 1 || roi.y < 120) return {};
+            return {
+                {"您的账号在别处登录，请重新登录", {420, 300, 440, 40}, 0.99},
+                {"退出游戏", {460, 438, 120, 36}, 0.99},
+                {"重新登录", {690, 438, 120, 36}, 0.99},
+            };
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::PatrolFishingConfig pcfg{};
+        pcfg.patrol_minutes = 15.0;
+        pcfg.use_map = false;
+        pcfg.use_onnx = false;
+        pcfg.auto_eat = false;
+        const auto pres = petit::run_coastal_fishing(ctx, pcfg);
+        EXPECT_FALSE(pres.ok);
+        EXPECT_EQ(pres.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(pres.interrupt_reason, std::string("network_fatal"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
+        EXPECT_TRUE((clock.now_s() - 500.0) <= 10.0);
+    }
+
+    // 子例 B：海面露出 + HUD 仍为 true + 陌生全暗弹窗（视觉预检故意不命中）-> 8s 兜底 OCR 在 <= 12s 内熔断，绝不空转 10 分钟。
+    {
+        petit::Image dark_kickout_coast = coast.clone();
+        fill_rect_bgr(dark_kickout_coast, 420, 220, 860, 470, 52, 48, 44);
+        EXPECT_FALSE(petit::detect_center_modal_visual_cue(dark_kickout_coast.view(), mapper));
+
+        NetFakeClock clock;
+        clock.t = 600.0;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = true;
+        hud.rod = true;
+
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.1);
+            return (cap_cnt == 1) ? coast.clone() : dark_kickout_coast.clone();
+        });
+        NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (cap_cnt <= 1 || roi.y < 120) return {};
+            return {
+                {"登录已失效，请重新登录", {420, 300, 440, 40}, 0.99},
+                {"重新登录", {690, 438, 120, 36}, 0.99},
+            };
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::PatrolFishingConfig pcfg{};
+        pcfg.patrol_minutes = 15.0;
+        pcfg.use_map = false;
+        pcfg.use_onnx = false;
+        pcfg.auto_eat = false;
+        const auto pres = petit::run_coastal_fishing(ctx, pcfg);
+        EXPECT_FALSE(pres.ok);
+        EXPECT_EQ(pres.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(pres.interrupt_reason, std::string("network_fatal"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(has_risk_log_line(logs));
+        EXPECT_TRUE((clock.now_s() - 600.0) <= 15.0);
+    }
+
+    // 子例 C：海面依然露出（raw_deep_ocean_ratio > 0）+ hud_ready == false + 陌生暗色弹窗 -> 4s 解耦兜底在 < 8s 内触发熔断。
+    {
+        petit::Image dark_kickout_coast = coast.clone();
+        fill_rect_bgr(dark_kickout_coast, 420, 220, 860, 470, 52, 48, 44);
+        NetFakeClock clock;
+        clock.t = 700.0;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = true;
+        hud.rod = true;
+
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            if (cap_cnt == 1) {
+                return coast.clone();
+            }
+            hud.idle = false; // 弹窗后 HUD 消失，但周边海水依然大面积露出
+            return dark_kickout_coast.clone();
+        });
+        NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (cap_cnt <= 1 || roi.y < 120) return {};
+            return {{"账号已在其他客户端登录，被迫下线", {420, 300, 440, 40}, 0.99}};
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::PatrolFishingConfig pcfg{};
+        pcfg.patrol_minutes = 15.0;
+        pcfg.use_map = false;
+        pcfg.use_onnx = false;
+        pcfg.auto_eat = false;
+        const auto pres = petit::run_coastal_fishing(ctx, pcfg);
+        EXPECT_FALSE(pres.ok);
+        EXPECT_EQ(pres.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(pres.interrupt_reason, std::string("network_fatal"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(has_risk_log_line(logs));
+        EXPECT_TRUE((clock.now_s() - 700.0) <= 10.0);
+    }
+}
+
+PETIT_TEST(AccidentalDialogueNeverClicksKickoutExitButton) {
+    petit::CoordMapper mapper(1280, 720);
+    // 居中暖白弹窗（命中 is_text_input_modal_open，旧逻辑会点击「退出游戏」或兜底 (500,485)）。
+    const petit::Image kickout_modal =
+        make_variant_modal_frame(1280, 720, 1.0, 1.0, /*dark_hdr=*/false, /*multiline=*/true, /*narrow=*/false);
+    EXPECT_TRUE(petit::is_text_input_modal_open(kickout_modal.view(), mapper));
+
+    // 1. 完整顶号文案 + 「退出游戏」+「确定」：0 点击，立即发射 @@PETIT:RISK@@ 并停机。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(touch, mapper, clock);
+        NetFixedHudProbe hud;
+        hud.idle = false;
+        NetScriptFrames frames([&](int) { return kickout_modal.clone(); });
+        NetScriptOcr ocr([](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 120) return {};
+            return {
+                {"您的账号已在其他设备登录", {420, 290, 440, 40}, 0.99},
+                {"退出游戏", {460, 438, 120, 36}, 0.99},
+                {"确定", {690, 438, 120, 36}, 0.99},
+            };
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        const petit::ImageView fv = kickout_modal.view();
+        const auto rec = petit::recover_from_accidental_dialogue(ctx, &stick, 8.0, /*relock_pitch_after=*/true, &fv);
+        EXPECT_FALSE(rec.recovered);
+        EXPECT_EQ(rec.actions_taken, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(has_risk_log_line(logs));
+    }
+
+    // 2. 即使正文 OCR 漏字、仅识别到「退出游戏」+「确定」：同样严禁点击「退出游戏」或 (500, 485) 兜底点。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = false;
+        NetScriptFrames frames([&](int) { return kickout_modal.clone(); });
+        NetScriptOcr ocr([](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 120) return {};
+            return {
+                {"退出游戏", {460, 438, 120, 36}, 0.99},
+                {"确定", {690, 438, 120, 36}, 0.99},
+            };
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const petit::ImageView fv = kickout_modal.view();
+        const auto rec = petit::recover_from_accidental_dialogue(ctx, nullptr, 8.0, false, &fv);
+        EXPECT_FALSE(rec.recovered);
+        EXPECT_EQ(rec.actions_taken, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+    }
+}
+
+PETIT_TEST(AuxiliaryTasksKickoutCircuitBreaker) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image world = make_textured_world_frame(1280, 720);
+    const petit::Image kickout_modal = make_centered_prompt_modal_frame(1280, 720);
+
+    auto make_kickout_ocr = [](int& cap_cnt) {
+        return NetScriptOcr([&cap_cnt](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (cap_cnt < 2 || roi.y < 120) return {};
+            return {
+                {"您的账号在别处登录，请重新登录", {410, 300, 460, 40}, 0.99},
+                {"退出游戏", {460, 438, 120, 36}, 0.99},
+                {"重新登录", {690, 438, 120, 36}, 0.99},
+            };
+        });
+    };
+
+    // 1. 探索辅助（max_minutes=0 持续监听）：第 2 帧顶号弹窗 -> 1~2 个巡检周期内熔断退出，不再永久空转。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            return (cap_cnt == 1) ? world.clone() : kickout_modal.clone();
+        });
+        auto ocr = make_kickout_ocr(cap_cnt);
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::ExplorationAssistConfig cfg{};
+        cfg.max_minutes = 0.0; // 持续运行模式
+        cfg.max_ticks = 0;
+        const auto res = petit::run_exploration_assist(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
+        EXPECT_TRUE(cap_cnt <= 4);
+    }
+
+    // 2. 白线砍树（run_auto_woodcutting）：第 2 帧顶号弹窗 -> 立即熔断返回 false 并发射 @@PETIT:RISK@@。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            return (cap_cnt == 1) ? world.clone() : kickout_modal.clone();
+        });
+        auto ocr = make_kickout_ocr(cap_cnt);
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::nav::AutoWoodcuttingConfig wcfg{};
+        const bool ok = petit::run_auto_woodcutting(ctx, wcfg);
+        EXPECT_FALSE(ok);
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
+        EXPECT_TRUE(cap_cnt <= 5);
+    }
+
+    // 3. 自动烹饪辅助模式（run_assist_only_loop，idle_timeout_s=0）：第 2 帧顶号弹窗 -> 立即熔断退出。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            return (cap_cnt == 1) ? world.clone() : kickout_modal.clone();
+        });
+        auto ocr = make_kickout_ocr(cap_cnt);
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::AutoCookTaskConfig ccfg{};
+        ccfg.mode = petit::CookMode::AssistOnly;
+        ccfg.idle_timeout_s = 0.0;
+        petit::MobileCookingVision dummy_cook_vision;
+        const auto res = petit::run_auto_cook_task(ctx, ccfg, &dummy_cook_vision);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
+        EXPECT_TRUE(cap_cnt <= 4);
+    }
+
+    // 4. 手工制作辅助模式（run_assist_crafting，idle_timeout_s=0）：第 2 帧顶号弹窗 -> 立即熔断退出。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            return (cap_cnt == 1) ? world.clone() : kickout_modal.clone();
+        });
+        auto ocr = make_kickout_ocr(cap_cnt);
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::CraftingVision craft_vision;
+        petit::Image tiny_tpl(24, 16, 3, 90);
+        craft_vision.set_confirm_template(tiny_tpl);
+
+        petit::AssistCraftingConfig cfg{};
+        cfg.mode = "assist_only";
+        cfg.idle_timeout_s = 0.0;
+        cfg.max_ticks = 0;
+        const auto res = petit::run_assist_crafting(ctx, cfg, &craft_vision);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
+        EXPECT_TRUE(cap_cnt <= 4);
+    }
+
+    // 5. 商店批量采购（run_shop_bulk_buy）：顶号弹窗出现后零点击并立即熔断（不误报 shop_not_found 且不点取消）。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            return kickout_modal.clone();
+        });
+        NetScriptOcr ocr([](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 120) return {};
+            return {
+                {"您的账号在别处登录，请重新登录", {410, 300, 460, 40}, 0.99},
+                {"退出游戏", {460, 438, 120, 36}, 0.99},
+                {"重新登录", {690, 438, 120, 36}, 0.99},
+            };
+        });
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        const auto scfg = petit::ShopBulkBuyConfig::from_json("");
+        const auto res = petit::run_shop_bulk_buy(ctx, scfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
+    }
+
+    // 6. 友邻聊天（run_npc_chat，rounds=0 无限模式）：第 2 帧顶号弹窗 -> 立即熔断退出且不被覆写为「已手动停止」。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_cnt = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(1.2);
+            return (cap_cnt == 1) ? world.clone() : kickout_modal.clone();
+        });
+        auto ocr = make_kickout_ocr(cap_cnt);
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::NpcChatConfig ncfg{};
+        ncfg.rounds = 0;
+        ncfg.nav_mode = "nearby_only";
+        ncfg.use_cached_map = false;
+        ncfg.reacquire_wait_s = 3.0;
+        const auto res = petit::run_npc_chat(ctx, ncfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(res.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(res.message.find("已手动停止"), std::string::npos);
+        EXPECT_TRUE(stopped);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(has_risk_log_line(logs));
     }
 }
