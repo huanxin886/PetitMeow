@@ -24,6 +24,8 @@ namespace petit {
 
 namespace {
 
+thread_local PitchLockMode g_pitch_lock_mode = PitchLockMode::Auto;
+
 std::string compact_ws(std::string_view sv) {
     std::string out;
     out.reserve(sv.size());
@@ -1139,6 +1141,15 @@ int count_water_deep_cells(const nav::WeightedTraversableGrid& grid) noexcept {
     return count;
 }
 
+ScopedPitchLockMode::ScopedPitchLockMode(PitchLockMode mode) noexcept
+    : prev_(g_pitch_lock_mode) {
+    g_pitch_lock_mode = mode;
+}
+
+ScopedPitchLockMode::~ScopedPitchLockMode() noexcept {
+    g_pitch_lock_mode = prev_;
+}
+
 bool lock_top_down_pitch(TaskContext& ctx, VirtualJoystick& stick, int passes) {
     if (!ctx.clock || ctx.should_stop()) {
         return false;
@@ -1159,9 +1170,15 @@ bool lock_top_down_pitch(TaskContext& ctx, VirtualJoystick& stick, int passes) {
         return !ctx.should_stop();
     };
 
-    // 优先使用无参照光流俯仰控制器（#414）：有真实背景纹理时按视觉饱和自动停步，
-    // 无帧/抓帧失败/纯色低纹理（含离线单测静态画布）自动平滑回退原有固定步数下压。
-    if (ctx.frames != nullptr) {
+    // 优先使用无参照光流俯仰控制器（#414）：
+    // - 完整真机运行时（Auto 模式下具备实时帧源与运行期 resolver/coastal_ai）或显式 OpticalFlow 模式下启用；
+    // - 离线索引脚本模拟测试（仅注入 mock frames）或无帧/纯色低纹理场景保持零抓帧平滑回退固定步数。
+    const bool allow_optical =
+        (g_pitch_lock_mode == PitchLockMode::OpticalFlow) ||
+        (g_pitch_lock_mode == PitchLockMode::Auto &&
+         ctx.frames != nullptr && ctx.resolver != nullptr && ctx.coastal_ai != nullptr);
+
+    if (allow_optical && ctx.frames != nullptr) {
         if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
             double bg_std = 0.0;
             double vgrad = 0.0;

@@ -18,8 +18,10 @@
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/route_planner.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/pitch_control.hpp"
+#include "petit/resource_resolver.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -1555,7 +1557,9 @@ PETIT_TEST(PitchControllerCalibrateSetPitchPolarityCanopyAndLockFallback) {
         struct PitchFrames final : public petit::IFrameSource {
             VirtualPitchCam* cam = nullptr;
             bool solid_mode = false;
+            int captures = 0;
             petit::Result<petit::Image> capture() override {
+                ++captures;
                 if (solid_mode) {
                     petit::Image blank(640, 360, petit::PixelFormat::BGR24, 0);
                     blank.fill_bgr(140, 160, 150);
@@ -1568,7 +1572,7 @@ PETIT_TEST(PitchControllerCalibrateSetPitchPolarityCanopyAndLockFallback) {
         PitchClock clk;
         petit::CoordMapper mapper(1280, 720);
 
-        // (a) 真实纹理场景：从 u=0.45 压至全俯视 u=0.0，所有拖拽严格为 +dy > 0 且自动饱和停步
+        // (a) 真实纹理场景（OpticalFlow 模式）：从 u=0.45 压至全俯视 u=0.0，所有拖拽严格为 +dy > 0 且自动饱和停步
         VirtualPitchCam cam{&world_pano, 0.45};
         cam.gain_u_per_dy = 1.0 / 700.0;
         PitchTouch tb;
@@ -1583,21 +1587,49 @@ PETIT_TEST(PitchControllerCalibrateSetPitchPolarityCanopyAndLockFallback) {
         ctx.clock = &clk;
         ctx.mapper = &mapper;
 
-        EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 5));
-        EXPECT_NEAR(cam.u, 0.0, 0.02);
-        EXPECT_TRUE(tb.dy_drags.size() >= std::size_t{3});
-        for (double dy : tb.dy_drags) {
-            EXPECT_TRUE(dy > 100.0);
+        {
+            petit::ScopedPitchLockMode optical_scope(petit::PitchLockMode::OpticalFlow);
+            EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 5));
+            EXPECT_NEAR(cam.u, 0.0, 0.02);
+            EXPECT_TRUE(frames.captures >= 3);
+            EXPECT_TRUE(tb.dy_drags.size() >= std::size_t{3});
+            for (double dy : tb.dy_drags) {
+                EXPECT_TRUE(dy > 100.0);
+            }
+
+            // (b) 纯色低纹理场景（OpticalFlow 模式）：自动平滑回退至固定 5 次 +120px 下压
+            tb.dy_drags.clear();
+            tb.cam = nullptr;
+            frames.solid_mode = true;
+            EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 5));
+            EXPECT_EQ(tb.dy_drags.size(), std::size_t{5});
+            for (double dy : tb.dy_drags) {
+                EXPECT_NEAR(dy, 120.0, 2.0);
+            }
         }
 
-        // (b) 纯色低纹理场景：平滑回退至固定 5 次 +120px 下压
+        // (c) Auto 模式离线极简脚本测试上下文（无完整运行期依赖）：零抓帧平滑回退固定 passes，不偷吃脚本首帧
         tb.dy_drags.clear();
-        tb.cam = nullptr;
-        frames.solid_mode = true;
+        frames.captures = 0;
+        frames.solid_mode = false;
+        EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 4));
+        EXPECT_EQ(frames.captures, 0);
+        EXPECT_EQ(tb.dy_drags.size(), std::size_t{4});
+
+        // (d) Auto 模式真机完整运行期上下文（resolver + coastal_ai 均已装配）：自动启用 #414 光流压底！
+        petit::ResourceResolver rr;
+        petit::CoastalAiBundle cai;
+        cam.u = 0.50;
+        tb.cam = &cam;
+        tb.dy_drags.clear();
+        frames.captures = 0;
+        ctx.resolver = &rr;
+        ctx.coastal_ai = &cai;
         EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 5));
-        EXPECT_EQ(tb.dy_drags.size(), std::size_t{5});
+        EXPECT_NEAR(cam.u, 0.0, 0.02);
+        EXPECT_TRUE(frames.captures >= 3);
         for (double dy : tb.dy_drags) {
-            EXPECT_NEAR(dy, 120.0, 2.0);
+            EXPECT_TRUE(dy > 100.0);
         }
     }
 }

@@ -183,4 +183,27 @@ UnstuckResult try_unstuck_recovery_with_post_home_steps(
     nav::UnstuckState& state,
     const std::vector<PostHomeMovementStep>& post_home_steps);
 
+// 俯仰压底执行模式：
+// - Auto：完整真机运行时会话（具备帧源及 resolver/coastal_ai 实时运行期组件）自动优先调用 #414 无参照光流闭环压底，
+//   离线脚本单帧测试会话保持零抓帧固定步数下压，避免偷吃索引敏感脚本首帧；
+// - OpticalFlow：强制启用无参照光流闭环压底（低纹理或抓帧失败仍平滑回退固定步数）；
+// - FixedPasses：强制固定步数下压（零抓帧）。
+enum class PitchLockMode {
+    Auto,
+    OpticalFlow,
+    FixedPasses,
+};
+
+class ScopedPitchLockMode {
+public:
+    explicit ScopedPitchLockMode(PitchLockMode mode) noexcept;
+    ~ScopedPitchLockMode() noexcept;
+
+    ScopedPitchLockMode(const ScopedPitchLockMode&) = delete;
+    ScopedPitchLockMode& operator=(const ScopedPitchLockMode&) = delete;
+
+private:
+    PitchLockMode prev_;
+};
+
 } // namespace petit
