@@ -83,6 +83,13 @@ object ModelVariantScanner {
 
     private val LAYER_ROOT_NAMES = listOf("overrides", "resource_1080p", "resource")
 
+    /** 默认 AUTO / 回退顺位：优先主力 INT8 模型，缺失时依次回退 FP16 -> FP32。 */
+    private val AUTO_PREFERENCE_ORDER: List<ModelPrecision> = listOf(
+        ModelPrecision.INT8,
+        ModelPrecision.FP16,
+        ModelPrecision.FP32,
+    )
+
     val MANAGED_MODELS: List<ManagedModelSpec> = listOf(
         ManagedModelSpec(
             modelId = AiModelIds.COASTAL_SEG,
@@ -161,7 +168,7 @@ object ModelVariantScanner {
      * 非破坏解析当前生效精度：
      * - 包内无任何模型文件 -> `null`
      * - 持久化偏好在实存集合内且非 `AUTO` -> 直接生效
-     * - 否则按 `FP32` -> 首个实存具体精度自动优雅回退，避免换包/删文件后下发悬空偏好。
+     * - 否则按默认主力顺位 `INT8 -> FP16 -> FP32` 自动优雅回退，兼容仅内置 INT8 的标准包与换包场景。
      */
     fun resolveEffectivePrecision(
         stored: ModelPrecision,
@@ -171,10 +178,7 @@ object ModelVariantScanner {
         if (stored != ModelPrecision.AUTO && stored in available) {
             return stored
         }
-        if (ModelPrecision.FP32 in available) {
-            return ModelPrecision.FP32
-        }
-        return ModelPrecision.CONCRETE_ORDER.firstOrNull { it in available } ?: available.firstOrNull()
+        return AUTO_PREFERENCE_ORDER.firstOrNull { it in available } ?: available.firstOrNull()
     }
 
     /** 判断持久化偏好是否因资源包切换或 `overrides/` 文件移除发生了自动回退。 */

@@ -1916,26 +1916,31 @@ bool load_single_model_with_fallback(ModelT& model,
         return true;
     }
 
-    // 若所选变体在 ORT 会话构建期加载失败，尝试回退同模型默认 FP32 基准文件，避免整条推理链失效。
-    const ResolvedModelVariant default_variant =
-        resolve_model_variant(resolver, dir, fallback_dirs, stem, "fp32");
-    if (!default_variant.path.empty() && default_variant.path != primary.path) {
+    // 若所选变体在 ORT 会话构建期加载失败，依次回退同模型其他可用变体（FP32 -> FP16 -> INT8），
+    // 兼顾双变体回退 FP32 与仅内置 INT8 标准包下损坏 FP32 覆盖回退 INT8 的安全性。
+    const char* fallback_prefs[] = {"fp32", "fp16", "int8"};
+    for (const char* fb_pref : fallback_prefs) {
+        const ResolvedModelVariant fallback_variant =
+            resolve_model_variant(resolver, dir, fallback_dirs, stem, fb_pref);
+        if (fallback_variant.path.empty() || fallback_variant.path == primary.path) {
+            continue;
+        }
         std::string fb_err;
-        if (model.load(default_variant.path, out_status.intra_threads, &fb_err)) {
-            out_status.resolved = default_variant.resolved;
-            out_status.filename = default_variant.filename;
-            out_status.rel_path = default_variant.rel_path;
+        if (model.load(fallback_variant.path, out_status.intra_threads, &fb_err)) {
+            out_status.resolved = fallback_variant.resolved;
+            out_status.filename = fallback_variant.filename;
+            out_status.rel_path = fallback_variant.rel_path;
             out_status.ready = true;
             out_status.fell_back = true;
             out_status.fallback_reason = "ort_load_failed";
             out_status.load_error = load_err;
             if (diag_warnings != nullptr) {
                 diag_warnings->push_back(std::string(model_id) + " 变体 " + primary.filename +
-                                         " 加载失败(" + load_err + ")，已回退默认 " + default_variant.filename);
+                                         " 加载失败(" + load_err + ")，已回退默认 " + fallback_variant.filename);
             }
             return true;
         }
-        load_err += "; fallback(" + default_variant.filename + "): " + fb_err;
+        load_err += "; fallback(" + fallback_variant.filename + "): " + fb_err;
     }
 
     model.reset();
@@ -1951,8 +1956,10 @@ bool load_single_model_with_fallback(ModelT& model,
     return false;
 }
 
-// 低核预算（<=1 核）且精度为 "auto" 时，若资源包存在合法 inland_seg_int8.onnx 则优先选用 INT8 压降单帧串行延迟；
-// 用户显式指定 fp32/fp16/int8 时 100% 尊重原配置；INT8 缺失或加载失败时无感回退 FP32。
+// inland_seg 的 "auto" 核数感知策略：
+// - 低核预算（<=1 核）优先 INT8；
+// - 高核预算（>1 核）若存在 FP32 扩展（inland_seg.onnx）则保持 FP32，若仅内置 INT8（标准包）则无缝加载 INT8 且零警告；
+// - 用户显式指定 fp32/fp16/int8 时 100% 尊重原配置。
 bool load_inland_seg_with_auto_budget(InlandSegmenterAI& model,
                                       const ResourceResolver& resolver,
                                       std::string_view precision_pref,
@@ -1962,19 +1969,28 @@ bool load_inland_seg_with_auto_budget(InlandSegmenterAI& model,
     const int safe_threads = std::max(1, threads);
     const ModelPrecision orig_req = parse_model_precision(precision_pref);
     std::string_view effective_pref = precision_pref;
-    bool auto_preferred_int8 = false;
-    if (orig_req == ModelPrecision::Auto && safe_threads <= 1) {
-        const ResolvedModelVariant int8_probe =
-            resolve_model_variant(resolver, "inland", {}, "inland_seg", "int8");
-        if (!int8_probe.path.empty() && int8_probe.resolved == ModelPrecision::Int8 && !int8_probe.fell_back) {
-            effective_pref = "int8";
-            auto_preferred_int8 = true;
+    bool auto_overridden = false;
+    if (orig_req == ModelPrecision::Auto) {
+        if (safe_threads <= 1) {
+            const ResolvedModelVariant int8_probe =
+                resolve_model_variant(resolver, "inland", {}, "inland_seg", "int8");
+            if (!int8_probe.path.empty() && int8_probe.resolved == ModelPrecision::Int8 && !int8_probe.fell_back) {
+                effective_pref = "int8";
+                auto_overridden = true;
+            }
+        } else {
+            const ResolvedModelVariant fp32_probe =
+                resolve_model_variant(resolver, "inland", {}, "inland_seg", "fp32");
+            if (!fp32_probe.path.empty() && fp32_probe.resolved == ModelPrecision::Fp32 && !fp32_probe.fell_back) {
+                effective_pref = "fp32";
+                auto_overridden = true;
+            }
         }
     }
     const bool ok = load_single_model_with_fallback(
         model, resolver, "inland_seg", "inland", {}, "inland_seg",
         effective_pref, safe_threads, out_status, diag_warnings);
-    if (auto_preferred_int8) {
+    if (auto_overridden) {
         out_status.requested = ModelPrecision::Auto;
     }
     return ok;
@@ -2025,22 +2041,33 @@ ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
         return out;
     }
 
-    // Auto / Fp32：默认优先 FP32 (<stem>.onnx > <stem>_fp32.onnx)，全部缺失时再按 fp16 -> int8 兜底。
+    // Auto：默认主力优先 INT8 -> FP16 -> FP32，兼容仅内置 INT8 的标准包与多变体环境（任一命中不标 fell_back）。
+    if (out.requested == ModelPrecision::Auto) {
+        if (try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Int8, out, saw_corrupt, corrupt_file) ||
+            try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Fp16, out, saw_corrupt, corrupt_file) ||
+            try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Fp32, out, saw_corrupt, corrupt_file)) {
+            return out;
+        }
+        if (saw_corrupt) {
+            out.fell_back = true;
+            out.fallback_reason = "variant_corrupt:" + corrupt_file;
+        }
+        return out;
+    }
+
+    // 显式 Fp32：优先 <stem>.onnx > <stem>_fp32.onnx，缺失或损坏时回退 fp16 -> int8。
     if (try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Fp32, out, saw_corrupt, corrupt_file)) {
         return out;
     }
 
-    const bool explicit_fp32 = (out.requested == ModelPrecision::Fp32);
     bool ignored_corrupt = false;
     std::string ignored_file;
     if (try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Fp16, out, ignored_corrupt, ignored_file) ||
         try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Int8, out, ignored_corrupt, ignored_file)) {
-        if (explicit_fp32) {
-            out.fell_back = true;
-            out.fallback_reason = saw_corrupt
-                                      ? ("variant_corrupt:" + corrupt_file)
-                                      : std::string("variant_missing");
-        }
+        out.fell_back = true;
+        out.fallback_reason = saw_corrupt
+                                  ? ("variant_corrupt:" + corrupt_file)
+                                  : std::string("variant_missing");
         return out;
     }
 
