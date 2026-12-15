@@ -183,11 +183,11 @@ PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFr
 <!-- CONTRIBUTORS:START -->
 > 以下名单由 [`scripts/sync_contributors.py`](scripts/sync_contributors.py) 自动合并同步并排除机器人账号，完整双仓贡献表见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。
 >
-> 共 **36** 位贡献者（本项目 **2** 位 · 上游源版 **36** 位 · 双仓重合 **2** 位） · 更新时间：`2026-12-14T17:14:04Z`
+> 共 **36** 位贡献者（本项目 **2** 位 · 上游源版 **36** 位 · 双仓重合 **2** 位） · 更新时间：`2026-12-15T01:35:19Z`
 
 <table>
   <tr>
-    <td align="center" valign="top" width="110"><a href="https://github.com/huanxin886" title="huanxin886 (249 commits)"><img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="64" height="64" alt="huanxin886" style="border-radius: 50%;" /><br /><sub><b>huanxin886</b></sub></a></td>
+    <td align="center" valign="top" width="110"><a href="https://github.com/huanxin886" title="huanxin886 (263 commits)"><img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="64" height="64" alt="huanxin886" style="border-radius: 50%;" /><br /><sub><b>huanxin886</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/MirrorChyanDesu" title="MirrorChyanDesu (2 commits)"><img src="https://avatars.githubusercontent.com/u/277286474?v=4&amp;s=128" width="64" height="64" alt="MirrorChyanDesu" style="border-radius: 50%;" /><br /><sub><b>MirrorChyanDesu</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/architect9331" title="architect9331 (358 commits)"><img src="https://avatars.githubusercontent.com/u/139700833?v=4&amp;s=128" width="64" height="64" alt="architect9331" style="border-radius: 50%;" /><br /><sub><b>architect9331</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/CsuCook1e" title="CsuCook1e (40 commits)"><img src="https://avatars.githubusercontent.com/u/54241665?v=4&amp;s=128" width="64" height="64" alt="CsuCook1e" style="border-radius: 50%;" /><br /><sub><b>CsuCook1e</b></sub></a></td>
@@ -236,7 +236,7 @@ PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFr
   </tr>
 </table>
 
-- **本项目（[`huanxin886/PetitMeow`](https://github.com/huanxin886/PetitMeow)）**：[huanxin886](https://github.com/huanxin886) (`229+20`) · [MirrorChyanDesu](https://github.com/MirrorChyanDesu) (`1+1`)
+- **本项目（[`huanxin886/PetitMeow`](https://github.com/huanxin886/PetitMeow)）**：[huanxin886](https://github.com/huanxin886) (`243+20`) · [MirrorChyanDesu](https://github.com/MirrorChyanDesu) (`1+1`)
 - **上游源版（[`architect9331/MaaPetit`](https://github.com/architect9331/MaaPetit)）**：[architect9331](https://github.com/architect9331) (`358`) · [CsuCook1e](https://github.com/CsuCook1e) (`40`) · [Kimor4h](https://github.com/Kimor4h) (`30`) · [XiYue-FireFly](https://github.com/XiYue-FireFly) (`24`) · [CoffeeRong](https://github.com/CoffeeRong) (`19`) · [fisHarly0](https://github.com/fisHarly0) (`19`) · [SPSn-lgtm](https://github.com/SPSn-lgtm) (`13`) · [sssxks](https://github.com/sssxks) (`12`) · [orikami048](https://github.com/orikami048) (`10`) · [yayoinoyume](https://github.com/yayoinoyume) (`10`) · [6078HITHEDAY](https://github.com/6078HITHEDAY) (`9`) · [zoumkfl](https://github.com/zoumkfl) (`8`) · [rickytheoldtree](https://github.com/rickytheoldtree) (`7`) · [LoTwT](https://github.com/LoTwT) (`6`) · [Fisnetia](https://github.com/Fisnetia) (`5`) · [kyl126](https://github.com/kyl126) (`5`) · [yiboTvT](https://github.com/yiboTvT) (`5`) · [Dmao233](https://github.com/Dmao233) (`4`) · [Fire1nRain](https://github.com/Fire1nRain) (`4`) · [Yue-huo](https://github.com/Yue-huo) (`3`) · [citiao1](https://github.com/citiao1) (`2`) · [Daydreamer114](https://github.com/Daydreamer114) (`2`) · [FH0328](https://github.com/FH0328) (`2`) · [xuejiehsuej](https://github.com/xuejiehsuej) (`2`) · [azureghost](https://github.com/azureghost) (`1`) · [baiyunc30](https://github.com/baiyunc30) (`1`) · [cb8010d6](https://github.com/cb8010d6) (`1`) · [gujiaming0813](https://github.com/gujiaming0813) (`1`) · [Rhenus-Re](https://github.com/Rhenus-Re) (`1`) · [sah0716](https://github.com/sah0716) (`1`) · [scarletkc](https://github.com/scarletkc) (`1`) · [Sonder9999](https://github.com/Sonder9999) (`1`) · [Yuncan050115](https://github.com/Yuncan050115) (`1`) · [yypsybs](https://github.com/yypsybs) (`1`)
 <!-- CONTRIBUTORS:END -->
 
