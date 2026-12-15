@@ -445,7 +445,8 @@ class NotificationChannelFormattersTest {
     @Test
     fun fishingReportSplitsBiteAndReelTimeoutsInTextAndWebhookJson() {
         val base = sampleReport()
-        val splitSummary = base.fishingSummary!!.copy(
+        val baseSummary = requireNotNull(base.fishingSummary)
+        val splitSummary = baseSummary.copy(
             escaped = 3,
             biteTimeouts = 2,
             reelTimeouts = 1,
@@ -473,7 +474,7 @@ class NotificationChannelFormattersTest {
 
         // 历史仅含聚合 timeouts 时优雅回退显示「超时 N」
         val legacyReport = base.copy(
-            fishingSummary = base.fishingSummary!!.copy(
+            fishingSummary = baseSummary.copy(
                 escaped = 1,
                 biteTimeouts = 0,
                 reelTimeouts = 0,
