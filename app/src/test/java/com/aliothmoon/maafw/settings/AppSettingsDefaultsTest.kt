@@ -58,4 +58,20 @@ class AppSettingsDefaultsTest {
         assertEquals(UpdateSource.GITHUB, AppSettingsManager.parseUpdateSource(""))
         assertEquals(UpdateSource.GITHUB, AppSettingsManager.parseUpdateSource("LEGACY_UNKNOWN"))
     }
+
+    @Test
+    fun `themeStyle defaults to DEFAULT and generically self-heals retired or invalid persisted values`() {
+        assertEquals("DEFAULT", AppSettings().themeStyle)
+
+        // Valid canonical values and unset empty string require no rewrite
+        org.junit.Assert.assertNull(AppSettingsManager.themeStyleSelfHealTarget(""))
+        org.junit.Assert.assertNull(AppSettingsManager.themeStyleSelfHealTarget("DEFAULT"))
+        org.junit.Assert.assertNull(AppSettingsManager.themeStyleSelfHealTarget("ARC"))
+
+        // Retired, unknown, or non-canonical values self-heal cleanly to canonical enum names
+        assertEquals("DEFAULT", AppSettingsManager.themeStyleSelfHealTarget("RETIRED_STYLE"))
+        assertEquals("DEFAULT", AppSettingsManager.themeStyleSelfHealTarget("UNKNOWN_THEME"))
+        assertEquals("DEFAULT", AppSettingsManager.themeStyleSelfHealTarget("  DEFAULT  "))
+        assertEquals("ARC", AppSettingsManager.themeStyleSelfHealTarget("  ARC  "))
+    }
 }

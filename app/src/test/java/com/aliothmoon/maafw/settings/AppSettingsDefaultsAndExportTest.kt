@@ -54,6 +54,39 @@ class AppSettingsDefaultsAndExportTest {
             "redeemSelectedAccountHash is an account-isolation key and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.redeemSelectedAccountHash.name in portableKeys,
         )
+        assertTrue(
+            "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
+            AppSettingsSchema.themeStyle.name in portableKeys,
+        )
+    }
+
+    @Test
+    fun `portable import sanitization normalizes valid styles and resets retired style values to DEFAULT`() {
+        assertEquals(
+            "DEFAULT",
+            AppSettingsManager.sanitizePortableImportValue(AppSettingsSchema.themeStyle, "DEFAULT"),
+        )
+        assertEquals(
+            "ARC",
+            AppSettingsManager.sanitizePortableImportValue(AppSettingsSchema.themeStyle, "ARC"),
+        )
+        assertEquals(
+            "ARC",
+            AppSettingsManager.sanitizePortableImportValue(AppSettingsSchema.themeStyle, "  ARC  "),
+        )
+        assertEquals(
+            "DEFAULT",
+            AppSettingsManager.sanitizePortableImportValue(AppSettingsSchema.themeStyle, "RETIRED_OLD_STYLE"),
+        )
+        assertEquals(
+            "DEFAULT",
+            AppSettingsManager.sanitizePortableImportValue(AppSettingsSchema.themeStyle, ""),
+        )
+        // Non-themeStyle keys pass through unchanged
+        assertEquals(
+            "95",
+            AppSettingsManager.sanitizePortableImportValue(AppSettingsSchema.uiScale, "95"),
+        )
     }
 
     @Test
