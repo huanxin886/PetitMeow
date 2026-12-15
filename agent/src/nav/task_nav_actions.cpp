@@ -121,8 +121,8 @@ std::filesystem::path resolve_optional_voxel_model(const ResourceResolver* resol
 }
 
 std::string normalize_sweep_mode(std::string_view raw) {
-    if (raw == "fixed_grid" || raw == "fixed") return "fixed_grid";
-    if (raw == "adaptive_ocean" || raw == "adaptive") return "adaptive_ocean";
+    if (raw == "fixed_grid") return "fixed_grid";
+    if (raw == "adaptive_ocean") return "adaptive_ocean";
     return "flat_grid";
 }
 
@@ -1067,12 +1067,14 @@ IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
         c.use_game_cache_terrain = f->as_bool(c.use_game_cache_terrain);
     }
     // terrain_source 优先于 use_game_cache_terrain：界面只暴露一个档位选择，
-    // 避免「勾了开关但选的还是 A」这类矛盾配置。
+    // 避免「勾了开关但选的还是 A」这类矛盾配置；未知档位自动无视保持默认。
     if (const auto* f = o.find("terrain_source"); f && f->is_string()) {
-        c.terrain_source = f->as_string();
-        if (c.terrain_source == "a_only" || c.terrain_source == "original") {
+        const std::string& src = f->as_string();
+        if (src == "a_only") {
+            c.terrain_source = src;
             c.use_game_cache_terrain = false;
-        } else if (c.terrain_source == "a_plus_b" || c.terrain_source == "b_only") {
+        } else if (src == "a_plus_b" || src == "b_only") {
+            c.terrain_source = src;
             c.use_game_cache_terrain = true;
         }
     }
@@ -1132,10 +1134,12 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
         c.use_game_cache_terrain = f->as_bool(c.use_game_cache_terrain);
     }
     if (const auto* f = o.find("terrain_source"); f && f->is_string()) {
-        c.terrain_source = f->as_string();
-        if (c.terrain_source == "a_only" || c.terrain_source == "original") {
+        const std::string& src = f->as_string();
+        if (src == "a_only") {
+            c.terrain_source = src;
             c.use_game_cache_terrain = false;
-        } else if (c.terrain_source == "a_plus_b" || c.terrain_source == "b_only") {
+        } else if (src == "a_plus_b" || src == "b_only") {
+            c.terrain_source = src;
             c.use_game_cache_terrain = true;
         }
     }

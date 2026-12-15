@@ -106,7 +106,6 @@ struct IslandMapInitConfig {
     //   "a_plus_b" 截图扫图 + 缓存地形（寻路 + 树木图层 + 小地图）
     //   "a_only"   仅截图扫图（PR #54 区域负荷最大缩放逐格拼接）
     //   "b_only"   仅缓存地形（仅地形，无树木图层）
-    //   "original" 旧视觉 voxel 检测兜底
     std::string terrain_source = "a_plus_b";
     std::filesystem::path game_cache_root;
     int game_cache_scene = 2;

@@ -2271,11 +2271,11 @@ std::string to_lower_trimmed(std::string_view sv) {
 
 bool parse_post_home_kind(std::string_view raw, PostHomeMoveKind& out) noexcept {
     const std::string key = to_lower_trimmed(raw);
-    if (key == "forward" || key == "w" || key == "up") {
+    if (key == "forward" || key == "w") {
         out = PostHomeMoveKind::Forward;
         return true;
     }
-    if (key == "backward" || key == "s" || key == "down") {
+    if (key == "backward" || key == "s") {
         out = PostHomeMoveKind::Backward;
         return true;
     }
@@ -2287,15 +2287,15 @@ bool parse_post_home_kind(std::string_view raw, PostHomeMoveKind& out) noexcept 
         out = PostHomeMoveKind::Right;
         return true;
     }
-    if (key == "angle" || key == "deg") {
+    if (key == "angle") {
         out = PostHomeMoveKind::Angle;
         return true;
     }
-    if (key == "wait" || key == "sleep" || key == "pause") {
+    if (key == "wait") {
         out = PostHomeMoveKind::Wait;
         return true;
     }
-    if (key == "off" || key == "disabled" || key == "none") {
+    if (key == "off") {
         out = PostHomeMoveKind::Off;
         return true;
     }
@@ -2411,7 +2411,6 @@ Result<std::vector<PostHomeMovementStep>> parse_post_home_movement_steps(
             }
         }
         const JsonValue* mv = parsed.value.find("movements");
-        if (mv == nullptr) mv = parsed.value.find("steps");
         if (mv == nullptr) {
             return Result<std::vector<PostHomeMovementStep>>::success({});
         }
@@ -2475,8 +2474,6 @@ Result<std::vector<PostHomeMovementStep>> parse_post_home_movement_steps(
             steps.push_back(step);
         } else if (item.is_object()) {
             const JsonValue* df = item.find("dir");
-            if (df == nullptr) df = item.find("direction");
-            if (df == nullptr) df = item.find("action");
             if (df == nullptr || !df->is_string() || !parse_post_home_kind(df->as_string(), step.kind)) {
                 return Result<std::vector<PostHomeMovementStep>>::failure(tag + "方向字段缺失或无效");
             }
@@ -2484,14 +2481,11 @@ Result<std::vector<PostHomeMovementStep>> parse_post_home_movement_steps(
                 continue;
             }
             const JsonValue* tf = item.find("duration_s");
-            if (tf == nullptr) tf = item.find("duration");
-            if (tf == nullptr) tf = item.find("seconds");
             if (tf == nullptr || !parse_strict_step_duration(*tf, cap, step.duration_s)) {
                 return Result<std::vector<PostHomeMovementStep>>::failure(tag + "时长字段缺失或超出限制");
             }
             if (step.kind == PostHomeMoveKind::Angle) {
                 const JsonValue* af = item.find("angle_deg");
-                if (af == nullptr) af = item.find("angle");
                 if (af == nullptr || !parse_strict_angle(*af, step.angle_deg)) {
                     return Result<std::vector<PostHomeMovementStep>>::failure(tag + "角度字段缺失或无效");
                 }
