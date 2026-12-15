@@ -170,6 +170,23 @@ internal class MirrorChyanUpdateClient(
                 return UpdateResolveResult.Failed(source, outcome.reason, outcome.detail)
             is UpdateSourceOutcome.Ok -> outcome.value
         }
+        val targetVersion = request.targetVersion?.trim()?.takeIf(String::isNotEmpty)
+        if (targetVersion != null) {
+            val expectedParsed = UpdateVersion.parse(targetVersion)
+            val actualParsed = UpdateVersion.parse(latest.version)
+            val matched = if (expectedParsed != null && actualParsed != null) {
+                expectedParsed == actualParsed
+            } else {
+                latest.version.trim() == targetVersion
+            }
+            if (!matched) {
+                Timber.tag("UpdateResolve").w(
+                    "%s resolved version %s does not match confirmed target %s",
+                    source, latest.version, targetVersion,
+                )
+                return UpdateResolveResult.Failed(source, UpdateCheckFailure.NO_MATCHING_ASSET)
+            }
+        }
         // 下载地址是不带扩展名的令牌链接，不能按 .apk 后缀认；产物已由 os/arch 过滤，下载后再校验 sha256
         val url = latest.url
             ?: return UpdateResolveResult.Failed(source, UpdateCheckFailure.NO_MATCHING_ASSET)

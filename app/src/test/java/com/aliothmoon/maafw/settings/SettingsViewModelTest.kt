@@ -814,6 +814,77 @@ class SettingsViewModelTest {
         assertEquals(UpdateSource.MIRRORCHYAN, viewModel.uiState.value.update.updateSource)
     }
 
+    @Test
+    fun `07-01 switching channel or source clears stale update prompt and blocks download`() = runTest {
+        var resolveCalled = false
+        val viewModel = viewModel(
+            service = mockk {
+                coEvery { verifyCdk(any()) } returns CdkVerification.Unverified
+                coEvery { check(any()) } returns
+                    UpdateCheckResult.UpdateAvailable(UpdateSource.GITHUB, UpdateInfo("2.0.0-beta.1"))
+                coEvery { resolve(any()) } coAnswers {
+                    resolveCalled = true
+                    UpdateResolveResult.Resolved(
+                        ResolvedUpdate(UpdateSource.GITHUB, "2.0.0-beta.1", "https://github.com/app.apk", "a".repeat(64)),
+                    )
+                }
+            },
+        )
+        viewModel.onIntent(SettingsIntent.SetUpdateSource(UpdateSource.GITHUB))
+        viewModel.onIntent(SettingsIntent.SetUpdateChannel(UpdateChannel.BETA))
+        viewModel.onIntent(SettingsIntent.CheckUpdate)
+        advanceUntilIdle()
+        assertEquals("2.0.0-beta.1", latestPanel(viewModel).updatePrompt?.info?.version)
+
+        // 弹窗期间切回 STABLE 渠道 -> 立即清空旧候选，此时再点下载不得按新通道漂移解析
+        viewModel.onIntent(SettingsIntent.SetUpdateChannel(UpdateChannel.STABLE))
+        advanceUntilIdle()
+        val afterSwitch = latestPanel(viewModel)
+        assertNull(afterSwitch.updatePrompt)
+        assertNull(afterSwitch.checkResult)
+
+        viewModel.onIntent(SettingsIntent.DownloadUpdate)
+        advanceUntilIdle()
+        assertFalse(resolveCalled)
+    }
+
+    @Test
+    fun `07-01 download freezes confirmed targetVersion and rejects drifted resolved version`() = runTest {
+        val resolveRequests = mutableListOf<UpdateResolveRequest>()
+        var downloadCalled = false
+        val viewModel = viewModel(
+            service = mockk {
+                coEvery { verifyCdk(any()) } returns CdkVerification.Unverified
+                coEvery { check(any()) } returns
+                    UpdateCheckResult.UpdateAvailable(UpdateSource.GITHUB, UpdateInfo("2.0.0"))
+                coEvery { resolve(any()) } coAnswers {
+                    resolveRequests += firstArg<UpdateResolveRequest>()
+                    // 模拟远端漂移返回了与确认版本 2.0.0 不同的 2.1.0
+                    UpdateResolveResult.Resolved(
+                        ResolvedUpdate(UpdateSource.GITHUB, "2.1.0", "https://github.com/app-210.apk", "b".repeat(64)),
+                    )
+                }
+            },
+            downloader = mockk {
+                coEvery { download(any(), any()) } coAnswers {
+                    downloadCalled = true
+                    UpdateDownloadResult.Downloaded(DownloadedUpdate("2.1.0", File("u.apk"), "b".repeat(64)))
+                }
+            },
+        )
+        viewModel.onIntent(SettingsIntent.SetUpdateSource(UpdateSource.GITHUB))
+        viewModel.onIntent(SettingsIntent.CheckUpdate)
+        advanceUntilIdle()
+
+        viewModel.onIntent(SettingsIntent.DownloadUpdate)
+        advanceUntilIdle()
+
+        assertEquals("2.0.0", resolveRequests.single().targetVersion)
+        assertFalse("Must refuse downloading a drifted version", downloadCalled)
+        assertNotNull(latestPanel(viewModel).errorPrompt)
+        assertFalse(latestPanel(viewModel).downloading)
+    }
+
     // uiState 用 stateIn(WhileSubscribed)；直接 .value 会拿 initialValue。订阅一次
     // 等 combine 跑完，再读才有最新 updateOperation
     private suspend fun latestPanel(viewModel: SettingsViewModel): UpdatePanelState =

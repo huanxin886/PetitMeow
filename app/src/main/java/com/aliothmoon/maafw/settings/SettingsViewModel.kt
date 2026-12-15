@@ -25,6 +25,7 @@ import com.aliothmoon.maafw.update.TransferRateMeter
 import com.aliothmoon.maafw.update.UpdateCheckFailure
 import com.aliothmoon.maafw.update.CdkVerification
 import com.aliothmoon.maafw.update.CdkVerifyRequest
+import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.UpdateCheckRequest
 import com.aliothmoon.maafw.update.UpdateCheckResult
 import com.aliothmoon.maafw.update.UpdateDownloadResult
@@ -32,6 +33,7 @@ import com.aliothmoon.maafw.update.UpdateResolveRequest
 import com.aliothmoon.maafw.update.UpdateResolveResult
 import com.aliothmoon.maafw.update.UpdateService
 import com.aliothmoon.maafw.update.UpdateSource
+import com.aliothmoon.maafw.update.UpdateVersion
 import com.aliothmoon.maafw.update.message
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -96,7 +98,21 @@ class SettingsViewModel(
     /** 只在 CAS 抢到 downloading 位后登记，取消不会误伤没抢到位的空跑协程 */
     private var downloadJob: Job? = null
 
+    /** 最近一次手动/启动更新检查任务；切换更新源或渠道时立即取消并清空旧候选 */
+    private var checkJob: Job? = null
+    private var checkEpoch: Long = 0L
+    private var frozenCandidate: FrozenUpdateCandidate? = null
+
     private var cdkJob: Job? = null
+
+    private data class FrozenUpdateCandidate(
+        val source: UpdateSource,
+        val channel: UpdateChannel,
+        val version: String,
+        val abi: AndroidAbi,
+        val mirrorchyanRid: String?,
+        val githubRepository: String?,
+    )
 
     /** 本进程里最近一次验成有效的 CDK 与结果 */
     private var verifiedCdk: Pair<String, CdkVerification.Valid>? = null
@@ -251,6 +267,9 @@ class SettingsViewModel(
             // 下载过程中锁死更新设置：UI 已禁用控件，这里是写入口的二次校验（锁定两层惯例）
             is SettingsIntent.SetUpdateChannel -> viewModelScope.launch {
                 if (updateSettingsLocked()) return@launch
+                if (intent.channel != appSettings.updateChannel.value) {
+                    invalidateUpdateCandidate()
+                }
                 appSettings.setUpdateChannel(intent.channel)
             }
 
@@ -258,6 +277,9 @@ class SettingsViewModel(
                 if (updateSettingsLocked()) return@launch
                 if (intent.source == UpdateSource.MIRRORCHYAN && !isMirrorchyanAvailable(projectMetadata())) {
                     return@launch
+                }
+                if (intent.source != appSettings.updateSource.value) {
+                    invalidateUpdateCandidate()
                 }
                 appSettings.setUpdateSource(intent.source)
             }
@@ -357,7 +379,9 @@ class SettingsViewModel(
                 appSettings.setRedeemSelectedAccountHash(intent.accountHash)
             }
 
-            SettingsIntent.CheckUpdate -> viewModelScope.launch { checkUpdate() }
+            SettingsIntent.CheckUpdate -> {
+                checkJob = viewModelScope.launch { checkUpdate() }
+            }
             SettingsIntent.DownloadUpdate -> viewModelScope.launch { downloadUpdate() }
             SettingsIntent.CancelDownload -> downloadJob?.cancel()
             SettingsIntent.DismissUpdatePrompt -> updateOperation.update { it.copy(updatePrompt = null) }
@@ -378,20 +402,26 @@ class SettingsViewModel(
         val metadata = projectRepository.state.filterIsInstance<ProjectState.Ready>()
             .first().definition.metadata
         if (updateOperation.value.checking || updateOperation.value.downloading) return
+        val epoch = ++checkEpoch
+        checkJob = coroutineContext.job
         updateOperation.update { it.copy(checking = true) }
         val rid = mirrorchyanRid(metadata)
+        val reqSource = resolveUpdateSource(appSettings.updateSource.value, metadata)
+        val reqChannel = appSettings.updateChannel.value
         val result = updateService.check(
             UpdateCheckRequest(
-                source = resolveUpdateSource(appSettings.updateSource.value, metadata),
+                source = reqSource,
                 currentVersion = currentVersion,
-                channel = appSettings.updateChannel.value,
+                channel = reqChannel,
                 abi = abi,
                 mirrorchyanRid = rid,
                 githubRepository = metadata.githubRepository,
             ),
         )
+        if (epoch != checkEpoch) return
         val available = result as? UpdateCheckResult.UpdateAvailable
         if (available == null) {
+            frozenCandidate = null
             Timber.tag("UpdateCheck").w("startup check found no update: %s", result)
             val unconfigured = result is UpdateCheckResult.SourceFailed &&
                 result.reason == UpdateCheckFailure.MISSING_CONFIGURATION
@@ -406,6 +436,14 @@ class SettingsViewModel(
             }
             return
         }
+        frozenCandidate = FrozenUpdateCandidate(
+            source = reqSource,
+            channel = reqChannel,
+            version = available.info.version,
+            abi = abi,
+            mirrorchyanRid = rid,
+            githubRepository = metadata.githubRepository,
+        )
         updateOperation.update { it.copy(checking = false, checkResult = result) }
         if (appSettings.autoDownloadUpdate.value) {
             downloadUpdate()
@@ -416,22 +454,37 @@ class SettingsViewModel(
 
     private suspend fun checkUpdate() {
         if (updateOperation.value.checking || updateOperation.value.downloading) return
+        val epoch = ++checkEpoch
+        frozenCandidate = null
         updateOperation.update {
-            it.copy(checking = true, checkResult = null, errorMessage = null, errorPrompt = null)
+            it.copy(checking = true, checkResult = null, errorMessage = null, errorPrompt = null, updatePrompt = null)
         }
         val metadata = projectMetadata()
         val rid = mirrorchyanRid(metadata)
+        val reqSource = resolveUpdateSource(appSettings.updateSource.value, metadata)
+        val reqChannel = appSettings.updateChannel.value
         // checker 内部已把非取消异常吞成 SourceFailed，这里不需要再兜一层
         val result = updateService.check(
             UpdateCheckRequest(
-                source = resolveUpdateSource(appSettings.updateSource.value, metadata),
+                source = reqSource,
                 currentVersion = currentVersion,
-                channel = appSettings.updateChannel.value,
+                channel = reqChannel,
                 abi = abi,
                 mirrorchyanRid = rid,
                 githubRepository = metadata?.githubRepository,
             ),
         )
+        if (epoch != checkEpoch) return
+        frozenCandidate = (result as? UpdateCheckResult.UpdateAvailable)?.let { available ->
+            FrozenUpdateCandidate(
+                source = reqSource,
+                channel = reqChannel,
+                version = available.info.version,
+                abi = abi,
+                mirrorchyanRid = rid,
+                githubRepository = metadata?.githubRepository,
+            )
+        }
         // 错误与更新走同一种呈现（弹窗），二者天然互斥：失败不可能同时是 UpdateAvailable
         updateOperation.update {
             it.copy(
@@ -446,11 +499,28 @@ class SettingsViewModel(
         }
     }
 
-    /** CAS 占 downloading 位；连点与启动自检/手动并发抢不到位就静默放弃 */
-    private fun claimDownload(): UpdateCheckResult.UpdateAvailable? {
+    private fun invalidateUpdateCandidate() {
+        checkEpoch++
+        checkJob?.cancel()
+        checkJob = null
+        frozenCandidate = null
+        updateOperation.update {
+            it.copy(
+                checking = false,
+                checkResult = null,
+                updatePrompt = null,
+                errorPrompt = null,
+                errorMessage = null,
+            )
+        }
+    }
+
+    /** CAS 占 downloading 位并冻结用户已确认的候选元数据；连点与启动自检/手动并发抢不到位就静默放弃 */
+    private fun claimDownload(): Pair<UpdateCheckResult.UpdateAvailable, FrozenUpdateCandidate?>? {
         val current = updateOperation.value
         val requested = current.availableUpdate ?: return null
         if (current.checking || current.downloading) return null
+        val snapshot = frozenCandidate
         val claimed = current.copy(
             downloading = true,
             downloadedBytes = -1L,
@@ -458,7 +528,7 @@ class SettingsViewModel(
             bytesPerSecond = -1L,
             errorMessage = null,
         )
-        return if (updateOperation.compareAndSet(current, claimed)) requested else null
+        return if (updateOperation.compareAndSet(current, claimed)) requested to snapshot else null
     }
 
     private suspend fun refreshAiModelVariants() {
@@ -466,6 +536,12 @@ class SettingsViewModel(
             runCatching { modelVariantsScanner() }.getOrDefault(emptyList())
         }
         scannedModelVariants.value = result
+    }
+
+    private fun versionsMatch(expected: String, actual: String): Boolean {
+        val e = UpdateVersion.parse(expected)
+        val a = UpdateVersion.parse(actual)
+        return if (e != null && a != null) e == a else expected.trim() == actual.trim()
     }
 
     private fun updateSettingsLocked(): Boolean = updateOperation.value.downloading
@@ -484,12 +560,15 @@ class SettingsViewModel(
 
     private suspend fun downloadUpdate() {
         // 二次触发（连点、启动自检与手动并发）不上错，CAS 抢不到位就静默快速返回
-        claimDownload() ?: return
+        val (requested, candidate) = claimDownload() ?: return
         downloadJob = coroutineContext.job
 
         val metadata = projectMetadata()
-        val rid = mirrorchyanRid(metadata)
-        val source = resolveUpdateSource(appSettings.updateSource.value, metadata)
+        val source = candidate?.source ?: resolveUpdateSource(appSettings.updateSource.value, metadata)
+        val channel = candidate?.channel ?: appSettings.updateChannel.value
+        val rid = candidate?.mirrorchyanRid ?: mirrorchyanRid(metadata)
+        val githubRepository = candidate?.githubRepository ?: metadata?.githubRepository
+        val targetVersion = candidate?.version ?: requested.info.version
         val cdk = appSettings.mirrorchyanCdk.value
         // Mirror酱 无 CDK 必然解析失败；发请求前就地拦下，
         // 免得用户对着一个网络错误猜原因（MirrorChyanUpdateClient.resolve 有同款类型化校验兜其它调用方）
@@ -507,20 +586,41 @@ class SettingsViewModel(
         updateOperation.update { it.copy(updatePrompt = null) }
 
         try {
-            // 按所选更新源现场解析下载端点，CDK 只在 Mirror酱 源时带上；
-            // CDK 业务错误（7xxx）也只会在这里暴露，与检查错误同走弹窗
+            // 严格按检查时冻结的源、渠道、ABI 与目标版本号解析下载端点，绝不按漂移后的新通道重解析
             val update = when (val resolved = updateService.resolve(
                 UpdateResolveRequest(
                     source = source,
-                    channel = appSettings.updateChannel.value,
-                    abi = abi,
+                    channel = channel,
+                    abi = candidate?.abi ?: abi,
                     currentVersion = currentVersion,
                     mirrorchyanRid = rid,
                     mirrorchyanCdk = cdk.takeIf { source == UpdateSource.MIRRORCHYAN && it.isNotBlank() },
-                    githubRepository = metadata?.githubRepository,
+                    githubRepository = githubRepository,
+                    targetVersion = targetVersion,
                 ),
             )) {
-                is UpdateResolveResult.Resolved -> resolved.update
+                is UpdateResolveResult.Resolved -> {
+                    if (!versionsMatch(targetVersion, resolved.update.version)) {
+                        Timber.tag("UpdateResolve").w(
+                            "Resolved version %s drifted from confirmed target %s",
+                            resolved.update.version,
+                            targetVersion,
+                        )
+                        frozenCandidate = null
+                        updateOperation.update {
+                            it.copy(
+                                downloading = false,
+                                checkResult = null,
+                                errorPrompt = UpdateErrorPrompt.download(
+                                    uiTextOf(R.string.settings_update_no_downloadable_apk),
+                                ),
+                            )
+                        }
+                        return
+                    }
+                    resolved.update
+                }
+
                 is UpdateResolveResult.Failed -> {
                     val message = resolved.message()
                         ?: uiTextOf(R.string.settings_update_no_downloadable_apk)
