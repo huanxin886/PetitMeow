@@ -196,7 +196,11 @@ public:
         std::this_thread::sleep_for(std::chrono::milliseconds(kClickHoldMs));
         const MaaCtrlId up_id = MaaControllerPostTouchUp(ctrl_, contact);
         if (up_id == MaaInvalidId || MaaControllerWait(ctrl_, up_id) != MaaStatus_Succeeded) {
-            (void)MaaControllerPostTouchUp(ctrl_, contact);
+            // 抬指失败时同步补发并等待回执，避免异步悬挂导致卡指；本次点击仍按失败回报上层。
+            const MaaCtrlId retry_up_id = MaaControllerPostTouchUp(ctrl_, contact);
+            if (retry_up_id != MaaInvalidId) {
+                (void)MaaControllerWait(ctrl_, retry_up_id);
+            }
             return false;
         }
         return true;

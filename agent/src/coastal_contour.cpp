@@ -956,6 +956,17 @@ SmoothTurnServo::SmoothTurnServo(OceanSide old_ocean_side,
       cfg_(cfg),
       stage_(close_to_rock ? SmoothTurnAction::Backoff : SmoothTurnAction::Yaw) {}
 
+void SmoothTurnServo::revert_unapplied_yaw(int failed_dx) noexcept {
+    if (failed_dx == 0) {
+        return;
+    }
+    net_yaw_dx_ -= failed_dx;
+    total_abs_dx_ = std::max(0, total_abs_dx_ - std::abs(failed_dx));
+    if (stage_ == SmoothTurnAction::Yaw && (failed_dx * turn_sign_) < 0 && reverse_adjusts_ > 0) {
+        --reverse_adjusts_;
+    }
+}
+
 SmoothTurnStep SmoothTurnServo::enter_rollback() {
     if (has_best_target_ && best_target_side_ != old_side_ && best_target_side_ != OceanSide::None) {
         rollback_goal_yaw_ = best_target_yaw_;

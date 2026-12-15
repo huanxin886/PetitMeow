@@ -689,32 +689,44 @@ bool VirtualJoystick::tracked_move(int contact,
     return true;
 }
 
-void VirtualJoystick::tracked_up(int contact,
+bool VirtualJoystick::tracked_up(int contact,
                                  TouchReleaseReason reason,
                                  double actual_segment_ms) noexcept {
     if (contact < 0 || contact >= TouchGuard::kMaxContacts) {
-        return;
+        return false;
     }
     if (!touch_.is_pressed(contact)) {
         pointer_ids_[static_cast<std::size_t>(contact)] = 0;
         if (contact == kMoveContact) {
             move_full_outer_since_s_ = -1.0;
         }
-        return;
+        return true;
     }
-    if (contact == kMoveContact) {
-        move_full_outer_since_s_ = -1.0;
-        ++move_hold_generation_;
-    }
+    bool released = false;
     try {
         const double t0 = clock_.now_s();
-        (void)touch_.up(contact);
+        released = touch_.up(contact);
+        if (!released && touch_.is_pressed(contact)) {
+            // 08-H/09-G: 抬指瞬断时同步重试一次，防止单次失败演变为长期粘指。
+            released = touch_.up(contact);
+        }
         const double lat_ms = std::max(0.0, (clock_.now_s() - t0) * 1000.0);
-        last_release_reason_ = reason;
-        emit_timeline(TouchEventKind::Up, contact, {0, 0}, 0.0, 0.0, reason, 0.0, actual_segment_ms, lat_ms);
+        if (released) {
+            last_release_reason_ = reason;
+            emit_timeline(TouchEventKind::Up, contact, {0, 0}, 0.0, 0.0, reason, 0.0, actual_segment_ms, lat_ms);
+        }
     } catch (...) {
+        released = !touch_.is_pressed(contact);
     }
-    pointer_ids_[static_cast<std::size_t>(contact)] = 0;
+    if (released) {
+        if (contact == kMoveContact) {
+            move_full_outer_since_s_ = -1.0;
+            ++move_hold_generation_;
+        }
+        pointer_ids_[static_cast<std::size_t>(contact)] = 0;
+        return true;
+    }
+    return false;
 }
 
 void VirtualJoystick::set_calibrated_center(std::optional<Point> pt) noexcept {
@@ -974,6 +986,9 @@ bool VirtualJoystick::reseat(double angle_rad, double magnitude, double settle_s
         return false;
     }
     release_move(TouchReleaseReason::Risk);
+    if (touch_.is_pressed(kMoveContact)) {
+        return false;
+    }
     if (settle_s > 0.0 && !sleep_guarded(std::clamp(settle_s, 0.01, 0.35))) {
         return false;
     }
@@ -1042,7 +1057,7 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
     const double mag = std::clamp(magnitude, 0.0, 1.0);
     if (mag < 0.02) {
         release_move(TouchReleaseReason::NormalHold);
-        return true;
+        return !touch_.is_pressed(kMoveContact);
     }
 
     const Point c = center();
@@ -1158,7 +1173,7 @@ bool VirtualJoystick::push_direction(double dx_norm, double dy_norm) {
     const double mag = std::hypot(dx_norm, dy_norm);
     if (mag < 0.02) {
         release_move(TouchReleaseReason::NormalHold);
-        return true;
+        return !touch_.is_pressed(kMoveContact);
     }
     return push(std::atan2(dy_norm, dx_norm), std::min(1.0, mag));
 }
@@ -1176,7 +1191,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
         eff_mag = (eff_mag < min_safe) ? 1.0 : std::clamp(eff_mag, min_safe, 1.0);
     } else if (eff_mag < 0.02) {
         release_move(TouchReleaseReason::NormalHold);
-        return true;
+        return !touch_.is_pressed(kMoveContact);
     }
 
     const Point c = center();
@@ -1217,7 +1232,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
     if (abs_delta > std::max(0.5, opts.sharp_turn_angle_rad)) {
         motion_intent_ = "sharp_turn";
         release_move(TouchReleaseReason::SharpTurn);
-        if (check_stop_and_cleanup()) {
+        if (touch_.is_pressed(kMoveContact) || check_stop_and_cleanup()) {
             return false;
         }
         if (!tracked_down(kMoveContact, c.x, c.y, target_r, TouchReleaseReason::NormalHold)) {
@@ -1279,6 +1294,7 @@ bool VirtualJoystick::step_cruise(double angle_rad,
     if (dur <= 0.0) {
         if (release_after) {
             release_move(TouchReleaseReason::NormalHold);
+            return !touch_.is_pressed(kMoveContact);
         }
         return true;
     }
@@ -1315,23 +1331,34 @@ bool VirtualJoystick::step_cruise(double angle_rad,
     }
     if (release_after) {
         release_move(TouchReleaseReason::NormalHold);
+        if (touch_.is_pressed(kMoveContact)) {
+            return false;
+        }
     }
     return true;
 }
 
 void VirtualJoystick::release_move(TouchReleaseReason reason) noexcept {
-    moving_ = false;
-    current_mag_ = 0.0;
-    move_full_outer_since_s_ = -1.0;
-    last_release_reason_ = reason;
-    tracked_up(kMoveContact, reason);
+    if (tracked_up(kMoveContact, reason)) {
+        moving_ = false;
+        current_mag_ = 0.0;
+        move_full_outer_since_s_ = -1.0;
+        last_release_reason_ = reason;
+    } else {
+        // 08-H: 抬指失败时保持真实按压态，避免上层误判已松杆。
+        moving_ = touch_.is_pressed(kMoveContact);
+        if (!moving_) {
+            current_mag_ = 0.0;
+            move_full_outer_since_s_ = -1.0;
+        }
+    }
 }
 
 void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_dwell_s) noexcept {
     const bool pressed = camera_held_ || touch_.is_pressed(kCameraContact);
-    camera_held_ = false;
-    camera_rate_px720_s_ = 0.0;
     if (!pressed) {
+        camera_held_ = false;
+        camera_rate_px720_s_ = 0.0;
         return;
     }
     const bool urgent = stop_locked_ || touch_.is_stopped() ||
@@ -1351,23 +1378,47 @@ void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_d
     double seg_ms = 0.0;
     try {
         seg_ms = std::max(0.0, (clock_.now_s() - camera_segment_start_s_) * 1000.0);
-        last_camera_up_s_ = clock_.now_s();
     } catch (...) {
     }
-    // 仅释放 contact 1 镜头指，绝不影响 contact 0 移动指。
-    tracked_up(kCameraContact, reason, seg_ms);
+    // 08-H: 仅释放 contact 1 镜头指，绝不影响 contact 0 移动指；仅确认抬指成功后才置 false 并后置更新冷却时间戳。
+    const bool released = tracked_up(kCameraContact, reason, seg_ms);
+    camera_rate_px720_s_ = 0.0;
+    if (released) {
+        camera_held_ = false;
+        try {
+            last_camera_up_s_ = clock_.now_s();
+        } catch (...) {
+        }
+    } else {
+        camera_held_ = touch_.is_pressed(kCameraContact);
+    }
 }
 
 void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
-    moving_ = false;
-    current_mag_ = 0.0;
-    move_full_outer_since_s_ = -1.0;
-    camera_held_ = false;
+    const bool cam_was_pressed = camera_held_ || touch_.is_pressed(kCameraContact);
+    const bool move_ok = tracked_up(kMoveContact, reason);
+    const bool cam_ok = tracked_up(kCameraContact, reason);
+    (void)tracked_up(kActionContact, reason);
+    if (move_ok || !touch_.is_pressed(kMoveContact)) {
+        moving_ = false;
+        current_mag_ = 0.0;
+        move_full_outer_since_s_ = -1.0;
+    } else {
+        moving_ = true;
+    }
     camera_rate_px720_s_ = 0.0;
+    if (cam_ok || !touch_.is_pressed(kCameraContact)) {
+        camera_held_ = false;
+        if (cam_was_pressed && cam_ok) {
+            try {
+                last_camera_up_s_ = clock_.now_s();
+            } catch (...) {
+            }
+        }
+    } else {
+        camera_held_ = true;
+    }
     last_release_reason_ = reason;
-    tracked_up(kMoveContact, reason);
-    tracked_up(kCameraContact, reason);
-    tracked_up(kActionContact, reason);
 }
 
 bool VirtualJoystick::step_move(double angle_rad, double magnitude, double duration_s, bool release_after) {
@@ -1377,7 +1428,10 @@ bool VirtualJoystick::step_move(double angle_rad, double magnitude, double durat
     const double dur = std::max(0.0, duration_s);
     const double mag = std::clamp(magnitude, 0.0, 1.0);
     if (dur <= 0.0 || mag < 0.02) {
-        if (release_after) release_move(TouchReleaseReason::NormalHold);
+        if (release_after) {
+            release_move(TouchReleaseReason::NormalHold);
+            return !touch_.is_pressed(kMoveContact);
+        }
         return true;
     }
 
@@ -1448,6 +1502,9 @@ bool VirtualJoystick::step_move(double angle_rad, double magnitude, double durat
     }
     if (release_after) {
         release_move(TouchReleaseReason::NormalHold);
+        if (touch_.is_pressed(kMoveContact)) {
+            return false;
+        }
     }
     return true;
 }
@@ -1504,7 +1561,7 @@ bool VirtualJoystick::begin_camera_contact(Point origin, double start_dwell_s, d
     return true;
 }
 
-void VirtualJoystick::end_camera_contact_for_reset(double end_dwell_s, double seg_ms) noexcept {
+bool VirtualJoystick::end_camera_contact_for_reset(double end_dwell_s, double seg_ms) noexcept {
     const double eff_end = std::max(kCameraEndDwellS, end_dwell_s);
     if (!stop_locked_ && !touch_.is_stopped() && camera_last_move_s_ > 0.0) {
         try {
@@ -1515,14 +1572,19 @@ void VirtualJoystick::end_camera_contact_for_reset(double end_dwell_s, double se
         } catch (...) {
         }
     }
-    camera_held_ = false;
+    // 08-H/09-G: 边界重置仅抬起 contact 1 镜头指，移动指 contact 0 保持零断触；仅确认抬指成功后更新冷却时间戳。
+    const bool released = tracked_up(kCameraContact, TouchReleaseReason::BoundaryReset, seg_ms);
     camera_rate_px720_s_ = 0.0;
-    try {
-        last_camera_up_s_ = clock_.now_s();
-    } catch (...) {
+    if (released) {
+        camera_held_ = false;
+        try {
+            last_camera_up_s_ = clock_.now_s();
+        } catch (...) {
+        }
+        return true;
     }
-    // 边界重置仅抬起 contact 1 镜头指，移动指 contact 0 保持零断触。
-    tracked_up(kCameraContact, TouchReleaseReason::BoundaryReset, seg_ms);
+    camera_held_ = touch_.is_pressed(kCameraContact);
+    return false;
 }
 
 CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
@@ -1542,10 +1604,12 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
         (cfg.deg_per_px_720 > 1e-4) ? cfg.deg_per_px_720 : effective_deg_per_camera_px720();
 
     if (std::abs(dx_720) < 0.5 && std::abs(dy_720) < 0.5) {
-        if (!keep_contact_held && camera_held_) {
+        bool release_ok = true;
+        if (!keep_contact_held && (camera_held_ || touch_.is_pressed(kCameraContact))) {
             release_camera(TouchReleaseReason::NormalHold, end_dwell);
+            release_ok = !touch_.is_pressed(kCameraContact);
         }
-        res.ok = true;
+        res.ok = release_ok;
         res.camera_still_held = camera_held_;
         return res;
     }
@@ -1574,8 +1638,19 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
 
     double rem_dx_px = dx_720 * s;
     double rem_dy_px = dy_720 * s;
+    if (std::hypot(rem_dx_px, rem_dy_px) < 0.5) {
+        bool release_ok = true;
+        if (!keep_contact_held && (camera_held_ || touch_.is_pressed(kCameraContact))) {
+            release_camera(TouchReleaseReason::NormalHold, end_dwell);
+            release_ok = !touch_.is_pressed(kCameraContact);
+        }
+        res.ok = release_ok;
+        res.camera_still_held = camera_held_;
+        return res;
+    }
     const bool started_held = camera_held_ && touch_.is_pressed(kCameraContact);
     bool moved_before_reset = false;
+    bool blocked_by_bounds = false;
     motion_intent_ = "camera_slew";
 
     int guard_iters = 0;
@@ -1605,10 +1680,18 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
 
         if (frac < 0.05) {
             if (camera_pos_.x == origin.x && camera_pos_.y == origin.y) {
+                blocked_by_bounds = true;
                 break; // 安全区过窄无法推进，避免无限重置死循环。
             }
             const double seg_ms = std::max(0.0, (clock_.now_s() - camera_segment_start_s_) * 1000.0);
-            end_camera_contact_for_reset(end_dwell, seg_ms);
+            if (!end_camera_contact_for_reset(end_dwell, seg_ms)) {
+                res.ok = false;
+                res.expected_yaw_deg = res.applied_dx_720 * deg_per_px;
+                res.actual_segment_ms = std::max(0.0, (clock_.now_s() - t_call_start) * 1000.0);
+                res.merged_in_contact = moved_before_reset;
+                res.camera_still_held = camera_held_;
+                return res;
+            }
             ++res.boundary_resets;
             continue;
         }
@@ -1648,7 +1731,14 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
             const int my = (t >= 1.0 - 1e-9) ? ey : static_cast<int>(std::lround(sy + (ey - sy) * t));
             const double seg_ms = std::max(0.0, (now_s - camera_segment_start_s_) * 1000.0);
             if (!tracked_move(kCameraContact, mx, my, 0.0, TouchReleaseReason::NormalHold, seg_yaw_deg, seg_ms)) {
+                res.applied_dx_720 += static_cast<double>(camera_pos_.x - sx) / s;
+                res.applied_dy_720 += static_cast<double>(camera_pos_.y - sy) / s;
                 release_camera(TouchReleaseReason::Risk, 0.0);
+                res.ok = false;
+                res.expected_yaw_deg = res.applied_dx_720 * deg_per_px;
+                res.actual_segment_ms = std::max(0.0, (clock_.now_s() - t_call_start) * 1000.0);
+                res.merged_in_contact = moved_before_reset;
+                res.camera_still_held = camera_held_;
                 return res;
             }
             camera_pos_ = {mx, my};
@@ -1668,23 +1758,38 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
             moved_before_reset = true;
         }
         camera_rate_px720_s_ = v_peak;
-        res.applied_dx_720 += sub_dx_px / s;
-        res.applied_dy_720 += sub_dy_px / s;
+        res.applied_dx_720 += static_cast<double>(camera_pos_.x - sx) / s;
+        res.applied_dy_720 += static_cast<double>(camera_pos_.y - sy) / s;
         rem_dx_px -= sub_dx_px;
         rem_dy_px -= sub_dy_px;
 
         if (std::hypot(rem_dx_px, rem_dy_px) >= 0.5) {
             const double seg_ms = std::max(0.0, (clock_.now_s() - camera_segment_start_s_) * 1000.0);
-            end_camera_contact_for_reset(end_dwell, seg_ms);
+            if (!end_camera_contact_for_reset(end_dwell, seg_ms)) {
+                res.ok = false;
+                res.expected_yaw_deg = res.applied_dx_720 * deg_per_px;
+                res.actual_segment_ms = std::max(0.0, (clock_.now_s() - t_call_start) * 1000.0);
+                res.merged_in_contact = moved_before_reset;
+                res.camera_still_held = camera_held_;
+                return res;
+            }
             ++res.boundary_resets;
         }
     }
 
-    if (!keep_contact_held && camera_held_) {
+    bool release_ok = true;
+    if (!keep_contact_held && (camera_held_ || touch_.is_pressed(kCameraContact))) {
         release_camera(TouchReleaseReason::NormalHold, end_dwell);
+        release_ok = !touch_.is_pressed(kCameraContact);
     }
 
-    res.ok = true;
+    const double rem_dist_px = std::hypot(rem_dx_px, rem_dy_px);
+    const double applied_dist_720 = std::hypot(res.applied_dx_720, res.applied_dy_720);
+    const bool wrong_x_sign = (std::abs(dx_720) >= 1.0) && (dx_720 * res.applied_dx_720 <= 0.0);
+    const bool wrong_y_sign = (std::abs(dy_720) >= 1.0) && (dy_720 * res.applied_dy_720 <= 0.0);
+    // 08-I: 安全区死区退出、配额截断、零位移/反向位移或抬指失败均严禁伪报 ok=true。
+    res.ok = release_ok && !blocked_by_bounds && (rem_dist_px < 0.5) &&
+             (applied_dist_720 >= 0.5) && !wrong_x_sign && !wrong_y_sign;
     res.expected_yaw_deg = res.applied_dx_720 * deg_per_px;
     res.actual_segment_ms = std::max(0.0, (clock_.now_s() - t_call_start) * 1000.0);
     res.merged_in_contact = moved_before_reset;
@@ -1704,8 +1809,12 @@ bool VirtualJoystick::drag_camera(double dx_720,
         return true;
     }
     // 若先前由 slew_camera 保持了 contact 1，先做尾驻留释放与段间保护，避免与分段 drag 冲突。
-    if (camera_held_ && touch_.is_pressed(kCameraContact)) {
+    if (camera_held_ || touch_.is_pressed(kCameraContact)) {
         release_camera(TouchReleaseReason::BoundaryReset, kCameraEndDwellS);
+        if (touch_.is_pressed(kCameraContact)) {
+            // 09-G: 镜头指释放失败时阻断后续分段拖拽，避免粘指叠加。
+            return false;
+        }
         if (!sleep_guarded(kCameraSegmentGapS)) {
             return false;
         }
@@ -1736,7 +1845,7 @@ bool VirtualJoystick::drag_camera(double dx_720,
     (void)step_delay_s;
     const double seg_len_px = std::hypot(static_cast<double>(x1 - x0), static_cast<double>(y1 - y0));
     if (seg_len_px < 0.5) {
-        return true;
+        return false;
     }
     const int phys_short_side = resolve_display_short_side(mapper_.frame_height());
     const double s_phys = std::max(0.25, static_cast<double>(phys_short_side) / 720.0);
@@ -1753,6 +1862,10 @@ bool VirtualJoystick::drag_camera(double dx_720,
         const double saved_mag = current_mag_;
         if (was_moving || touch_.is_pressed(kMoveContact)) {
             release_move(TouchReleaseReason::SharpTurn);
+            if (touch_.is_pressed(kMoveContact)) {
+                // 09-G: 无障碍单指释放旧触点失败，阻断后续 swipe。
+                return false;
+            }
         }
         // 无障碍单指 swipe 同样按恒定物理速度折算时长并保留起停缓冲，确保不触发高速甩屏。
         const int dur_ms = std::clamp(static_cast<int>(std::lround(move_dur_s * 1000.0)) + 45, 90, 1200);
@@ -1843,8 +1956,13 @@ bool VirtualJoystick::drag_camera(double dx_720,
         const double seg_ms = std::max(0.0, (clock_.now_s() - seg_start_s) * 1000.0);
         const TouchReleaseReason up_reason =
             (seg + 1 < seg_count) ? TouchReleaseReason::BoundaryReset : TouchReleaseReason::NormalHold;
-        last_camera_up_s_ = clock_.now_s();
-        tracked_up(kCameraContact, up_reason, seg_ms);
+        const bool up_ok = tracked_up(kCameraContact, up_reason, seg_ms);
+        if (up_ok) {
+            last_camera_up_s_ = clock_.now_s();
+        } else {
+            camera_held_ = touch_.is_pressed(kCameraContact);
+            ok = false;
+        }
         if (!ok) break;
         if (seg + 1 < seg_count) {
             if (!sleep_guarded(kCameraSegmentGapS)) {
@@ -1867,6 +1985,9 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
         const double saved_mag = current_mag_;
         if (was_moving || touch_.is_pressed(kMoveContact)) {
             release_move(TouchReleaseReason::Interact);
+            if (touch_.is_pressed(kMoveContact)) {
+                return false;
+            }
         }
         wait_accessibility_gap();
         if (check_stop_and_cleanup()) return false;
@@ -1884,6 +2005,10 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
     // 多指点击动作键（如疾跑/跳跃）前先释放常驻镜头指 contact 1，杜绝 0+1+2 三指并发触发系统手势或左摇杆掉焦。
     if (camera_held_ || touch_.is_pressed(kCameraContact)) {
         release_camera(TouchReleaseReason::Interact);
+        if (touch_.is_pressed(kCameraContact)) {
+            // 09-G: 镜头指未能安全释放，阻断 contact 2 点击防止三指粘连。
+            return false;
+        }
         if (!sleep_guarded(0.015)) {
             return false;
         }
@@ -1894,7 +2019,9 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
     if (!sleep_guarded(hold)) {
         return false;
     }
-    tracked_up(kActionContact, TouchReleaseReason::Interact, hold * 1000.0);
+    if (!tracked_up(kActionContact, TouchReleaseReason::Interact, hold * 1000.0)) {
+        return false;
+    }
     // 副触点抬起后向仍在按住的左摇杆补发一次原位保活 MOVE（不抬指、不改代次），稳固左指持续输入焦点。
     if (resume_move && moving_ && current_mag_ >= 0.02 && touch_.is_pressed(kMoveContact) &&
         !check_stop_and_cleanup()) {

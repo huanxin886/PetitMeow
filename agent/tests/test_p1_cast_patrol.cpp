@@ -21,6 +21,7 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
+#include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit::detail {
@@ -536,6 +537,220 @@ PETIT_TEST(patrol_468_lost_coast_stop_retry_backoff_and_bounded_quota) {
         EXPECT_FALSE(r.recovered);
         EXPECT_EQ(calls, 0);
     }
+}
+
+namespace {
+
+class FaultInjectTouchBackend final : public petit::ITouchBackend {
+public:
+    bool fail_down = false;
+    bool fail_move = false;
+    bool fail_up = false;
+    bool fail_click = false;
+    bool fail_swipe = false;
+    int fail_up_contact = -1; // -1=all contacts
+    int down_calls = 0;
+    int move_calls = 0;
+    int up_calls = 0;
+    int click_calls = 0;
+    int swipe_calls = 0;
+    std::vector<int> down_contacts;
+
+    bool touch_down(int contact, int, int, int) override {
+        ++down_calls;
+        down_contacts.push_back(contact);
+        return !fail_down;
+    }
+    bool touch_move(int, int, int, int) override {
+        ++move_calls;
+        return !fail_move;
+    }
+    bool touch_up(int contact) override {
+        ++up_calls;
+        if (fail_up && (fail_up_contact < 0 || fail_up_contact == contact)) {
+            return false;
+        }
+        return true;
+    }
+    bool click(int, int, int, int) override {
+        ++click_calls;
+        return !fail_click;
+    }
+    bool swipe(int, int, int, int, int, int, int) override {
+        ++swipe_calls;
+        return !fail_swipe;
+    }
+};
+
+} // namespace
+
+PETIT_TEST(astra_08h_09g_tracked_up_failure_preserves_state_and_blocks_next_gesture) {
+    // 1. 多指模式：contact 1 抬指失败不得提前刷新 last_camera_up_s_、不得伪造 Up 时间线，且必须阻断后续 drag/tap
+    {
+        StepClock clock;
+        clock.t = 100.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        const auto sr = joy.slew_camera(45.0, 0.0, /*keep_contact_held=*/true);
+        EXPECT_TRUE(sr.ok);
+        EXPECT_TRUE(sr.camera_still_held);
+        EXPECT_TRUE(guard.is_pressed(petit::VirtualJoystick::kCameraContact));
+
+        const double up_ts_before = joy.last_camera_up_s();
+        hw.fail_up = true;
+        hw.fail_up_contact = petit::VirtualJoystick::kCameraContact;
+        joy.release_camera(petit::TouchReleaseReason::NormalHold);
+
+        // 08-H: 抬指失败后触点与持指态保持真实按下，冷却时间戳未被提前刷新，且未发出伪造 Up 事件
+        EXPECT_TRUE(guard.is_pressed(petit::VirtualJoystick::kCameraContact));
+        EXPECT_TRUE(joy.is_camera_held());
+        EXPECT_NEAR(joy.last_camera_up_s(), up_ts_before, 1e-9);
+        int cam_up_events = 0;
+        for (const auto& s : joy.timeline_snapshot()) {
+            if (s.contact_id == petit::VirtualJoystick::kCameraContact &&
+                s.event_kind == petit::TouchEventKind::Up) {
+                ++cam_up_events;
+            }
+        }
+        EXPECT_EQ(cam_up_events, 0);
+
+        // 09-G: 镜头指未释放成功时，后续 drag_camera 与 tap_action 均必须被阻断（零新 down/move）
+        const int downs_before = hw.down_calls;
+        const int moves_before = hw.move_calls;
+        EXPECT_FALSE(joy.drag_camera(90.0, 0.0, 4, 0.015, false));
+        EXPECT_FALSE(joy.tap_action({950, 500}, 0.04, true));
+        EXPECT_EQ(hw.down_calls, downs_before);
+        EXPECT_EQ(hw.move_calls, moves_before);
+
+        // 恢复抬指成功后正常释放，后置刷新 last_camera_up_s_ 并发出 1 条真实 Up 时间线
+        hw.fail_up = false;
+        joy.release_camera(petit::TouchReleaseReason::NormalHold);
+        EXPECT_FALSE(guard.is_pressed(petit::VirtualJoystick::kCameraContact));
+        EXPECT_FALSE(joy.is_camera_held());
+        EXPECT_TRUE(joy.last_camera_up_s() >= 100.0);
+        for (const auto& s : joy.timeline_snapshot()) {
+            if (s.contact_id == petit::VirtualJoystick::kCameraContact &&
+                s.event_kind == petit::TouchEventKind::Up) {
+                ++cam_up_events;
+            }
+        }
+        EXPECT_EQ(cam_up_events, 1);
+    }
+
+    // 2. 单指无障碍模式：contact 0 残留且抬指失败时，drag_camera/tap_action 阻断后续 swipe/click；恢复后继续走 contact 0
+    {
+        StepClock clock;
+        clock.t = 200.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Accessibility));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        EXPECT_TRUE(guard.down(petit::VirtualJoystick::kMoveContact, 200, 500));
+        hw.fail_up = true;
+        EXPECT_FALSE(joy.drag_camera(80.0, 0.0, 4, 0.015, false));
+        EXPECT_FALSE(joy.tap_action({900, 500}, 0.04, false));
+        EXPECT_EQ(hw.swipe_calls, 0);
+        EXPECT_EQ(hw.click_calls, 0);
+
+        hw.fail_up = false;
+        EXPECT_TRUE(joy.drag_camera(80.0, 0.0, 4, 0.015, false));
+        EXPECT_TRUE(hw.swipe_calls >= 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(astra_08i_slew_camera_distinguishes_deadband_from_narrow_bounds_and_up_fail) {
+    // 1. <0.5px 合法死区返回 ok=true、零位移
+    {
+        StepClock clock;
+        clock.t = 10.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        const auto db = joy.slew_camera(0.2, 0.0, true);
+        EXPECT_TRUE(db.ok);
+        EXPECT_NEAR(db.applied_dx_720, 0.0, 1e-9);
+        EXPECT_EQ(hw.down_calls, 0);
+    }
+
+    // 2. 安全区塌陷（frac<0.05 于原点直接退出）不得伪报 ok=true；drag_camera 亦返回 false
+    {
+        StepClock clock;
+        clock.t = 20.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper narrow_mapper(1280, 720, petit::Insets{635, 355, 635, 355});
+        petit::VirtualJoystick joy(guard, narrow_mapper, clock);
+
+        const auto blocked = joy.slew_camera(100.0, 0.0, /*keep_contact_held=*/false);
+        EXPECT_FALSE(blocked.ok);
+        EXPECT_NEAR(blocked.applied_dx_720, 0.0, 1e-9);
+        EXPECT_FALSE(joy.drag_camera(100.0, 0.0, 4, 0.015, false));
+        joy.release_all();
+    }
+
+    // 3. 边界重置阶段抬指失败必须中断后续分段并返回 ok=false
+    {
+        StepClock clock;
+        clock.t = 30.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+
+        hw.fail_up = true;
+        hw.fail_up_contact = petit::VirtualJoystick::kCameraContact;
+        // +320px 必触发至少一次边界重置
+        const auto res = joy.slew_camera(320.0, 0.0, /*keep_contact_held=*/true);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(hw.down_calls, 1); // 抬指失败后绝不再开第二段 down
+        hw.fail_up = false;
+        joy.release_all();
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(astra_02_02_smooth_turn_servo_revert_and_drag_failure_zero_yaw) {
+    petit::SmoothTurnConfig cfg{};
+    cfg.min_turn_dx = 600;
+    cfg.max_total_dx = 1200;
+    petit::SmoothTurnServo servo(petit::OceanSide::Left, cfg, /*close_to_rock=*/false);
+
+    // 连续模拟 5 次触控失败并回撤：净偏航与总绝对预算均保持为 0，绝不虚增至 min_turn_dx 提前误锁
+    for (int i = 0; i < 5; ++i) {
+        const auto st = servo.step(1.0 + i * 0.1, petit::OceanSide::Right, 0.25, true, 10.0, 0.05);
+        EXPECT_EQ(st.action, petit::SmoothTurnAction::Yaw);
+        EXPECT_TRUE(st.yaw_dx < 0);
+        servo.revert_unapplied_yaw(st.yaw_dx);
+        EXPECT_EQ(servo.net_yaw_dx(), 0);
+        EXPECT_EQ(servo.total_abs_dx(), 0);
+    }
+
+    // 真实触控成功后正常累计并收敛锁定新侧
+    bool locked = false;
+    for (int i = 0; i < 16; ++i) {
+        const bool past_min = std::abs(servo.net_yaw_dx()) >= cfg.min_turn_dx;
+        const auto st = servo.step(
+            2.0 + i * 0.1,
+            past_min ? petit::OceanSide::Right : petit::OceanSide::Left,
+            0.25,
+            past_min,
+            past_min ? std::optional<double>(15.0) : std::nullopt,
+            0.05);
+        if (st.action == petit::SmoothTurnAction::Locked) {
+            EXPECT_EQ(st.target_side, petit::OceanSide::Right);
+            locked = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(locked);
+    EXPECT_TRUE(std::abs(servo.net_yaw_dx()) >= cfg.min_turn_dx);
 }
 
 int main() {

@@ -134,7 +134,11 @@ public:
                              bool close_to_rock = true);
 
     int net_yaw_dx() const noexcept { return net_yaw_dx_; }
+    int total_abs_dx() const noexcept { return total_abs_dx_; }
     OceanSide target_side() const noexcept { return new_side_; }
+
+    // 02-02: 当底层 drag_camera 返回失败时回撤预提交的偏航记账，防止无效触控推高进角/预算。
+    void revert_unapplied_yaw(int failed_dx) noexcept;
 
     SmoothTurnStep step(double now_s,
                         OceanSide obs_side,

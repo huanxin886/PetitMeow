@@ -2661,7 +2661,9 @@ bool scan_360_in_place(TaskContext& ctx,
             if (max_sweep_s > 0.0 && (ctx.clock->now_s() - scan_start_t) >= max_sweep_s) {
                 break;
             }
-            (void)stick.drag_camera(scan_sign * step_dx_used, 0.0, 4, 0.015, false);
+            if (!stick.drag_camera(scan_sign * step_dx_used, 0.0, 4, 0.015, false)) {
+                break;
+            }
             net_yaw_dx += scan_sign * step_dx_used;
             nav::record_cam_drag_yaw(nav, scan_sign * step_dx_used);
             steps_done = step;
@@ -2732,7 +2734,9 @@ bool scan_360_in_place(TaskContext& ctx,
         auto rewind_to_step = [&](int target_step) -> bool {
             const int rewind_steps = compute_rewind_scan_steps(target_step, steps_done);
             for (int r = 0; r < rewind_steps && !ctx.should_stop() && ctx.clock->now_s() < deadline; ++r) {
-                (void)stick.drag_camera(-scan_sign * step_dx_used, 0.0, 4, 0.015, false);
+                if (!stick.drag_camera(-scan_sign * step_dx_used, 0.0, 4, 0.015, false)) {
+                    return false;
+                }
                 net_yaw_dx += -scan_sign * step_dx_used;
                 nav::record_cam_drag_yaw(nav, -scan_sign * step_dx_used);
                 ctx.clock->sleep_s(0.05);
@@ -2796,9 +2800,10 @@ bool scan_360_in_place(TaskContext& ctx,
         if ((locked_via_horizon || locked_via_open_beach) && std::abs(locked_horizon_cx - 0.5) >= 0.14 &&
             !ctx.should_stop() && ctx.clock->now_s() < deadline) {
             const double center_dx = std::clamp((locked_horizon_cx - 0.5) * 320.0, -90.0, 90.0);
-            (void)stick.drag_camera(center_dx, 0.0, 3, 0.014, false);
-            net_yaw_dx += center_dx;
-            nav::record_cam_drag_yaw(nav, center_dx);
+            if (stick.drag_camera(center_dx, 0.0, 3, 0.014, false)) {
+                net_yaw_dx += center_dx;
+                nav::record_cam_drag_yaw(nav, center_dx);
+            }
             ctx.clock->sleep_s(0.05);
         }
         // 平视锁定远海后先压回俯视，再守卫直行走出草地/浅沙滩贴近真深海并锁侧向；
@@ -5097,9 +5102,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (!ctx.should_stop()) {
                 // 手机端 ~0.112°/px，180° 掉头需 ~1600px，转足后再先用现帧验海与星草占比对准开阔滩线。
                 const double yaw_dx = (side == OceanSide::Left) ? 1600.0 : -1600.0;
-                (void)stick.drag_camera(yaw_dx, 0.0, 5, 0.012, false);
-                nav::record_cam_drag_yaw(nav, yaw_dx);
-                sent_yaw_dx += yaw_dx;
+                if (stick.drag_camera(yaw_dx, 0.0, 5, 0.012, false)) {
+                    nav::record_cam_drag_yaw(nav, yaw_dx);
+                    sent_yaw_dx += yaw_dx;
+                }
             }
             bool front_clear_coast = false;
             if (!ctx.should_stop()) {
@@ -5195,7 +5201,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (std::abs(adj_dx) < 20.0) {
                         break;
                     }
-                    (void)stick.drag_camera(adj_dx, 0.0, 5, 0.014, false);
+                    if (!stick.drag_camera(adj_dx, 0.0, 5, 0.014, false)) {
+                        break;
+                    }
                     nav::record_cam_drag_yaw(nav, adj_dx);
                     sent_yaw_dx += adj_dx;
                     ctx.clock->sleep_s(0.045);
@@ -5223,9 +5231,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (!ctx.should_stop()) {
                 // 不依赖 servo 锁定（无海时永不锁定），按手机端低灵敏度直接定量转 1600px≈180°
                 const double yaw_dx = (guess_side == OceanSide::Left) ? -1600.0 : 1600.0;
-                (void)stick.drag_camera(yaw_dx, 0.0, 6, 0.012, false);
-                nav::record_cam_drag_yaw(nav, yaw_dx);
-                sent_yaw_dx += yaw_dx;
+                if (stick.drag_camera(yaw_dx, 0.0, 6, 0.012, false)) {
+                    nav::record_cam_drag_yaw(nav, yaw_dx);
+                    sent_yaw_dx += yaw_dx;
+                }
             }
             short_turns = 0;
         } else if (side != OceanSide::None) {
@@ -5265,6 +5274,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             tcfg.max_ahead_water = 0.24;
             // 前方已执行守卫倒退，close_to_rock=false 避免重复二次盲退。
             SmoothTurnServo servo(side, tcfg, /*close_to_rock=*/false);
+            int consecutive_drag_fails = 0;
             for (int iter = 0; iter < 28 && !ctx.should_stop(); ++iter) {
                 OceanSide obs_side = OceanSide::None;
                 double oc_ratio = 0.0;
@@ -5323,10 +5333,18 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         break;
                     }
                     if (step.yaw_dx != 0) {
-                        (void)stick.drag_camera(static_cast<double>(step.yaw_dx), 0.0, 5, 0.011, false);
-                        sent_yaw_dx += static_cast<double>(step.yaw_dx);
-                        if (nav.active()) {
-                            nav::record_cam_drag_yaw(nav, static_cast<double>(step.yaw_dx));
+                        if (stick.drag_camera(static_cast<double>(step.yaw_dx), 0.0, 5, 0.011, false)) {
+                            consecutive_drag_fails = 0;
+                            sent_yaw_dx += static_cast<double>(step.yaw_dx);
+                            if (nav.active()) {
+                                nav::record_cam_drag_yaw(nav, static_cast<double>(step.yaw_dx));
+                            }
+                        } else {
+                            // 02-02: 触控失败时立即回撤伺服预提交的偏航记账，严禁凭空推进进角。
+                            servo.revert_unapplied_yaw(step.yaw_dx);
+                            if (++consecutive_drag_fails >= 2) {
+                                break;
+                            }
                         }
                     }
                     ctx.clock->sleep_s(0.045);
@@ -5371,14 +5389,22 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (delta_180 > kFullTurnPx * 0.5) delta_180 -= kFullTurnPx;
                     if (delta_180 < -kFullTurnPx * 0.5) delta_180 += kFullTurnPx;
                     double rem = delta_180;
+                    double applied_delta = 0.0;
+                    bool align_drag_ok = true;
                     while (std::abs(rem) >= 12.0 && !ctx.should_stop()) {
                         const double seg = std::clamp(rem, -215.0, 215.0);
-                        (void)stick.drag_camera(seg, 0.0, 4, 0.012, false);
+                        if (!stick.drag_camera(seg, 0.0, 4, 0.012, false)) {
+                            align_drag_ok = false;
+                            break;
+                        }
                         nav::record_cam_drag_yaw(nav, seg);
+                        applied_delta += seg;
                         rem -= seg;
                         ctx.clock->sleep_s(0.03);
                     }
-                    sent_yaw_dx = target_180;
+                    sent_yaw_dx = (align_drag_ok && std::abs(rem) < 12.0)
+                                      ? target_180
+                                      : (pre_scan_yaw_dx + scan_net_yaw_dx + applied_delta);
                 } else if (std::abs(scan_net_yaw_dx) >= 12.0) {
                     // 未扫到海时的多圈扫视按整圈折算等效残余偏航，避免多圈累加污染净偏航判定。
                     double wrapped = std::fmod(scan_net_yaw_dx, kFullTurnPx);
@@ -5419,11 +5445,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             }
                         }
                         if (std::abs(adjust_dx) >= 12.0) {
-                            (void)stick.drag_camera(adjust_dx, 0.0, 6, 0.014, false);
-                            sent_yaw_dx += adjust_dx;
-                            nav::record_cam_drag_yaw(nav, adjust_dx);
+                            if (stick.drag_camera(adjust_dx, 0.0, 6, 0.014, false)) {
+                                sent_yaw_dx += adjust_dx;
+                                nav::record_cam_drag_yaw(nav, adjust_dx);
+                                scanned_side = (pre_turn_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left;
+                            }
+                        } else {
+                            scanned_side = (pre_turn_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left;
                         }
-                        scanned_side = (pre_turn_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left;
                     }
                     locked = scanned_side;
                 }
@@ -5471,9 +5500,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         esc_dx = std::copysign(2020.0, projected) - sent_yaw_dx;
                     }
                     if (std::abs(esc_dx) >= 12.0) {
-                        (void)stick.drag_camera(esc_dx, 0.0, 5, 0.015, false);
-                        sent_yaw_dx += esc_dx;
-                        nav::record_cam_drag_yaw(nav, esc_dx);
+                        if (stick.drag_camera(esc_dx, 0.0, 5, 0.015, false)) {
+                            sent_yaw_dx += esc_dx;
+                            nav::record_cam_drag_yaw(nav, esc_dx);
+                        }
                     }
                 }
                 if (now_side != OceanSide::None && now_side != pre_turn_side) {
@@ -5488,9 +5518,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             trim_dx = capped - sent_yaw_dx;
                         }
                         if (std::abs(trim_dx) >= 12.0) {
-                            (void)stick.drag_camera(trim_dx, 0.0, 4, 0.014, false);
-                            sent_yaw_dx += trim_dx;
-                            nav::record_cam_drag_yaw(nav, trim_dx);
+                            if (stick.drag_camera(trim_dx, 0.0, 4, 0.014, false)) {
+                                sent_yaw_dx += trim_dx;
+                                nav::record_cam_drag_yaw(nav, trim_dx);
+                            }
                         }
                     }
                     side = now_side;
@@ -5588,9 +5619,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             OceanFallbackSnap snap = probe_ocean_snap();
             if (!snap.still_sees_ocean) {
                 if (std::abs(sent_yaw_dx) >= 20.0 && std::abs(sent_yaw_dx) < need_px * 0.80 && !ctx.should_stop()) {
-                    (void)stick.drag_camera(-sent_yaw_dx, 0.0, 6, 0.014, false);
-                    nav::record_cam_drag_yaw(nav, -sent_yaw_dx);
-                    sent_yaw_dx = 0.0;
+                    if (stick.drag_camera(-sent_yaw_dx, 0.0, 6, 0.014, false)) {
+                        nav::record_cam_drag_yaw(nav, -sent_yaw_dx);
+                        sent_yaw_dx = 0.0;
+                    }
                 }
                 (void)walk_coastal_guarded(ctx, stick, nav, VirtualJoystick::kPi * 0.5, 0.50, pre_turn_side,
                                            coast_track_offset, false, false, false, false, 0.06, 0.12, 3,
@@ -5658,7 +5690,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (std::abs(step_dx) < 20.0) {
                         break;
                     }
-                    (void)stick.drag_camera(step_dx, 0.0, 5, 0.014, false);
+                    if (!stick.drag_camera(step_dx, 0.0, 5, 0.014, false)) {
+                        break;
+                    }
                     sent_yaw_dx += step_dx;
                     recovery_yaw_sent_abs += std::abs(step_dx);
                     nav::record_cam_drag_yaw(nav, step_dx);
@@ -5714,7 +5748,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 double rem = target_yaw - sent_yaw_dx;
                 while (std::abs(rem) >= 12.0 && !ctx.should_stop()) {
                     const double seg = std::clamp(rem, -215.0, 215.0);
-                    (void)stick.drag_camera(seg, 0.0, 4, 0.012, false);
+                    if (!stick.drag_camera(seg, 0.0, 4, 0.012, false)) {
+                        break;
+                    }
                     sent_yaw_dx += seg;
                     nav::record_cam_drag_yaw(nav, seg);
                     rem -= seg;
@@ -6559,7 +6595,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             double rem_yaw = probe_yaw_dx;
                             while (std::abs(rem_yaw) >= 12.0 && !ctx.should_stop()) {
                                 const double seg = std::clamp(rem_yaw, -215.0, 215.0);
-                                (void)stick.drag_camera(seg, 0.0, 4, 0.012, false);
+                                if (!stick.drag_camera(seg, 0.0, 4, 0.012, false)) {
+                                    break;
+                                }
                                 nav::record_cam_drag_yaw(nav, seg);
                                 rem_yaw -= seg;
                                 ctx.clock->sleep_s(0.03);
@@ -7541,8 +7579,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                /*blind_bridge_terrain_guard=*/true);
                     if (!ctx.should_stop()) {
                         const double away_yaw = (guard_side == OceanSide::Left) ? 220.0 : -220.0;
-                        (void)stick.drag_camera(away_yaw, 0.0, 4, 0.014, false);
-                        nav::record_cam_drag_yaw(nav, away_yaw);
+                        if (stick.drag_camera(away_yaw, 0.0, 4, 0.014, false)) {
+                            nav::record_cam_drag_yaw(nav, away_yaw);
+                        }
                         ctx.clock->sleep_s(0.05);
                     }
                 };
@@ -7813,8 +7852,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             stick.release_camera(TouchReleaseReason::SharpTurn);
             stick.release_move(TouchReleaseReason::SharpTurn);
             const double away = (side == OceanSide::Left) ? 185.0 : -185.0;
-            (void)stick.drag_camera(away, 0.0, 3, 0.015, false);
-            if (nav.active()) nav_trk.pending_cam_dx += away;
+            if (stick.drag_camera(away, 0.0, 3, 0.015, false)) {
+                if (nav.active()) nav_trk.pending_cam_dx += away;
+            }
             if (!ctx.should_stop()) {
                 const double step_inland = (side == OceanSide::Left) ? 0.0 : VirtualJoystick::kPi;
                 (void)stick.step_move(step_inland, 0.90, 0.38, true);
@@ -7850,8 +7890,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     glide_until = -1e9;
                     prev_frame = {};
                     const double align_dx = (side == OceanSide::Left) ? 260.0 : -260.0;
-                    (void)stick.drag_camera(align_dx, 0.0, 4, 0.015, false);
-                    nav::record_cam_drag_yaw(nav, align_dx);
+                    if (stick.drag_camera(align_dx, 0.0, 4, 0.015, false)) {
+                        nav::record_cam_drag_yaw(nav, align_dx);
+                    }
                     detail::emit_info(ctx, "检测到前方远处海面，已直行贴回海岸线继续巡逻");
                     nav_trk.reset(ctx.clock->now_s());
                     continue;
@@ -7921,8 +7962,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const double peek_dx = tidal_bay_ahead
                                            ? ((side == OceanSide::Left) ? 140.0 : -140.0)
                                            : ((side == OceanSide::Left) ? -140.0 : 140.0);
-                (void)stick.drag_camera(peek_dx, 0.0, 4, 0.012, false);
-                if (nav.active()) nav_trk.pending_cam_dx += peek_dx;
+                if (stick.drag_camera(peek_dx, 0.0, 4, 0.012, false)) {
+                    if (nav.active()) nav_trk.pending_cam_dx += peek_dx;
+                }
                 ctx.clock->sleep_s(0.05);
                 continue;
             }
@@ -7938,8 +7980,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (scene.on_tidal_flat && coast.ahead_corridor_water_ratio >= 0.25) {
                     detail::emit_info(ctx, "浅滩前方已见高占比深水凹湾，改为向内陆侧偏转脱离深水边界……");
                     const double away_dx = (side == OceanSide::Left) ? 185.0 : -185.0;
-                    (void)stick.drag_camera(away_dx, 0.0, 4, 0.014, false);
-                    nav::record_cam_drag_yaw(nav, away_dx);
+                    if (stick.drag_camera(away_dx, 0.0, 4, 0.014, false)) {
+                        nav::record_cam_drag_yaw(nav, away_dx);
+                    }
                     const double step_inland_diag =
                         (side == OceanSide::Left) ? (-VirtualJoystick::kPi * 0.25) : (-VirtualJoystick::kPi * 0.75);
                     (void)stick.step_move(step_inland_diag, 0.92, 0.45, /*release_after=*/true);
@@ -7964,8 +8007,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     prev_raw_bearing_deg.reset();
                     prev_frame = {};
                     const double align_dx = (side == OceanSide::Left) ? 135.0 : -135.0;
-                    (void)stick.drag_camera(align_dx, 0.0, 4, 0.014, false);
-                    nav::record_cam_drag_yaw(nav, align_dx);
+                    if (stick.drag_camera(align_dx, 0.0, 4, 0.014, false)) {
+                        nav::record_cam_drag_yaw(nav, align_dx);
+                    }
                     nav_trk.reset(ctx.clock->now_s());
                     continue;
                 }
@@ -8358,9 +8402,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 double pivot_dx = 0.0;
                 if (st.dx != 0) {
                     const double pivot_gain = sprint_curve_guard ? 1.35 : 1.18;
-                    pivot_dx = std::clamp(std::round(static_cast<double>(st.dx) * pivot_gain), -218.0, 218.0);
-                    (void)stick.drag_camera(pivot_dx, 0.0, 4, 0.014, false);
-                    if (nav.active()) nav_trk.pending_cam_dx += pivot_dx;
+                    const double req_pivot_dx = std::clamp(std::round(static_cast<double>(st.dx) * pivot_gain), -218.0, 218.0);
+                    if (stick.drag_camera(req_pivot_dx, 0.0, 4, 0.014, false)) {
+                        pivot_dx = req_pivot_dx;
+                        if (nav.active()) nav_trk.pending_cam_dx += pivot_dx;
+                    }
                 }
                 ++turn_in_place_ticks;
                 turn_in_place_yaw_accum_dx += pivot_dx;
@@ -8382,8 +8428,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                     if (step_res == GuardWalkStatus::Stalled) {
                         if (std::abs(turn_in_place_yaw_accum_dx) >= 15.0 && !ctx.should_stop()) {
-                            (void)stick.drag_camera(-turn_in_place_yaw_accum_dx, 0.0, 5, 0.014, false);
-                            nav::record_cam_drag_yaw(nav, -turn_in_place_yaw_accum_dx);
+                            if (stick.drag_camera(-turn_in_place_yaw_accum_dx, 0.0, 5, 0.014, false)) {
+                                nav::record_cam_drag_yaw(nav, -turn_in_place_yaw_accum_dx);
+                            }
                         }
                         turn_in_place_ticks = 0;
                         turn_in_place_yaw_accum_dx = 0.0;
@@ -8534,8 +8581,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                     ctx, stick, nav, side, eff_contour_offset, 2.4, seg_ai,
                                     /*target_max_ocean_dist_px=*/beach_guard_target_px);
                                 const double yaw_sea_dx = (side == OceanSide::Left) ? -95.0 : 95.0;
-                                (void)stick.drag_camera(yaw_sea_dx, 0.0, 4, 0.014, /*resume_move=*/false);
-                                if (nav.active()) nav::record_cam_drag_yaw(nav, yaw_sea_dx);
+                                if (stick.drag_camera(yaw_sea_dx, 0.0, 4, 0.014, /*resume_move=*/false)) {
+                                    if (nav.active()) nav::record_cam_drag_yaw(nav, yaw_sea_dx);
+                                }
                                 if (seaward_ok) {
                                     // 严禁在沙滩守护分支清零 stall_ticks 或 place_history，确保卡死检测始终诚实生效。
                                     prev_frame = {};
@@ -8805,9 +8853,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 walk_yaw_accum_dx += slew.applied_dx_720;
                             }
                         } else {
-                            (void)stick.drag_camera(smooth_dx, 0.0, 4, 0.012, true);
-                            if (nav.active()) nav_trk.pending_cam_dx += smooth_dx;
-                            walk_yaw_accum_dx += smooth_dx;
+                            if (stick.drag_camera(smooth_dx, 0.0, 4, 0.012, true)) {
+                                if (nav.active()) nav_trk.pending_cam_dx += smooth_dx;
+                                walk_yaw_accum_dx += smooth_dx;
+                            }
                         }
                     } else if (stick.is_camera_held()) {
                         stick.release_camera(TouchReleaseReason::NormalHold);
@@ -8833,8 +8882,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 commanded_walk = false;
                 if (st.dx != 0) {
                     const double p_dx = std::clamp(std::round(static_cast<double>(st.dx) * 1.22), -215.0, 215.0);
-                    (void)stick.drag_camera(p_dx, 0.0, 4, 0.015, false);
-                    if (nav.active()) nav_trk.pending_cam_dx += p_dx;
+                    if (stick.drag_camera(p_dx, 0.0, 4, 0.015, false)) {
+                        if (nav.active()) nav_trk.pending_cam_dx += p_dx;
+                    }
                 }
             } else {
                 const bool pier_ahead_1d =
@@ -8898,9 +8948,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             walk_yaw_accum_dx += slew.applied_dx_720;
                         }
                     } else {
-                        (void)stick.drag_camera(smooth_dx, 0.0, 4, 0.012, true);
-                        if (nav.active()) nav_trk.pending_cam_dx += smooth_dx;
-                        walk_yaw_accum_dx += smooth_dx;
+                        if (stick.drag_camera(smooth_dx, 0.0, 4, 0.012, true)) {
+                            if (nav.active()) nav_trk.pending_cam_dx += smooth_dx;
+                            walk_yaw_accum_dx += smooth_dx;
+                        }
                     }
                 } else if (stick.is_camera_held()) {
                     stick.release_camera(TouchReleaseReason::NormalHold);
