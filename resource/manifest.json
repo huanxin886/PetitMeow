@@ -13,7 +13,7 @@
     "count": 32,
     "groups": 6,
     "presets": 8,
-    "options": 249
+    "options": 250
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -149,6 +149,24 @@
       "sha256": "7114b891f675c178671421963aa54d87c52ee77edabd02363b097b15337d5bfd",
       "license": "AGPL-3.0-only",
       "source": "static QDQ U8S8 INT8 quantization of inland_seg.onnx v6 (shallow-decoder, 480x288 4-class)"
+    },
+    {
+      "path": "resource/model/inland/inland_seg_v4.onnx",
+      "role": "inland_water_line_segmenter_v4",
+      "required": false,
+      "size": 7650710,
+      "sha256": "64605002d5d47552fab307a52556743ae03d84259431957a3f3b6f245a3107ed",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit inland_seg v4 (3-class 320x192 FP32 ONNX)"
+    },
+    {
+      "path": "resource/model/inland/inland_seg_v4_int8.onnx",
+      "role": "inland_water_line_segmenter_v4_int8",
+      "required": false,
+      "size": 2597763,
+      "sha256": "8acc71423ce7bdbee2d689373f41bdf0c69cb1c9531febe7d6fe21b737ef9d4f",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of inland_seg_v4.onnx (320x192 3-class)"
     },
     {
       "path": "resource/model/coastal/beach_seg.onnx",

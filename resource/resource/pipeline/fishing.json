@@ -132,6 +132,7 @@
     "custom_action": "PetitInlandLakeFishing",
     "custom_action_param": {
       "route_material": "white_line",
+      "line_model": "v6",
       "sun_hours": "07:00-16:00",
       "max_catches": 20,
       "patrol_minutes": 15,

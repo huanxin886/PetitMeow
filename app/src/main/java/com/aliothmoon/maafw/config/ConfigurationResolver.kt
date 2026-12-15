@@ -65,6 +65,7 @@ object ConfigurationResolver {
         )
         "PetitInlandLakeFishing" -> listOf(
             "PondFish_RouteMaterial" to "route_material",
+            "PondFish_LineModel" to "line_model",
         )
         else -> emptyList()
     }
@@ -73,6 +74,7 @@ object ConfigurationResolver {
         "Wood_SpeciesMode",
         "TreeChopping_LineDetector",
         "PondFish_RouteMaterial",
+        "PondFish_LineModel",
     )
 
     fun resolve(definition: ProjectDefinition, config: UserConfiguration): ResolvedProjectSession {

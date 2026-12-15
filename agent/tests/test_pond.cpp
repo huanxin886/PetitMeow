@@ -1849,3 +1849,37 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
         }
     }
 }
+
+PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
+    // 1. 默认配置保持 v6，支持显式 v4 / v6（忽略大小写），严格拒绝非法模型名与非字符串。
+    {
+        const auto def = PondFishingConfig::from_json("{}");
+        EXPECT_TRUE(def.error.empty());
+        EXPECT_EQ(def.line_model, std::string("v6"));
+
+        const auto v4 = PondFishingConfig::from_json(R"({"line_model":"V4"})");
+        EXPECT_TRUE(v4.error.empty());
+        EXPECT_EQ(v4.line_model, std::string("v4"));
+
+        const auto v6 = PondFishingConfig::from_json(R"({"line_model":"v6"})");
+        EXPECT_TRUE(v6.error.empty());
+        EXPECT_EQ(v6.line_model, std::string("v6"));
+
+        const auto bad_val = PondFishingConfig::from_json(R"({"line_model":"v3"})");
+        EXPECT_EQ(bad_val.error, std::string("invalid_line_model"));
+
+        const auto bad_type = PondFishingConfig::from_json(R"({"line_model":4})");
+        EXPECT_EQ(bad_type.error, std::string("invalid_line_model"));
+    }
+
+    // 2. 预处理重载按 v4 320x192 精确输出 NCHW 张量尺寸。
+    {
+        Image solid(640, 360, PixelFormat::BGR24, 0);
+        solid.fill_bgr(51, 102, 204);
+        const auto tensor = InlandSegmenterAI::preprocess_frame(
+            solid.view(), InlandSegmenterAI::kV4InputW, InlandSegmenterAI::kV4InputH);
+        const std::size_t plane = static_cast<std::size_t>(InlandSegmenterAI::kV4InputW) *
+                                  static_cast<std::size_t>(InlandSegmenterAI::kV4InputH);
+        EXPECT_EQ(tensor.size(), 3u * plane);
+    }
+}

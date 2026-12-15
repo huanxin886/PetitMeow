@@ -15,7 +15,7 @@ include:
   - resource/**
   - resource_1080p/**
 
-# 额外排除项：标准离线包仅内置 7 份主力视觉 INT8 + 2 份 FP16-B OCR 模型，剔除重复的 7 份 FP32/FP16 视觉大模型
+# 额外排除项：标准离线包仅内置 8 份主力视觉 INT8（含经典 v4 鱼塘回退模型）+ 2 份 FP16-B OCR 模型，剔除重复的 8 份 FP32/FP16 视觉大模型
 # （仓库 resource/ 保留完整 FP32 模型供宿主机单测与独立 PetitMeow-models-fp32 扩展包使用）；
 # 精简无模型包由 Gradle -PbundleModels=false 或 scripts/build-resource-pack.ps1 -NoModels 叠加排除全部 ONNX
 exclude:
@@ -23,6 +23,7 @@ exclude:
   - resource/model/coastal/beach_seg.onnx
   - resource/model/coastal/reticle_cls.onnx
   - resource/model/inland/inland_seg.onnx
+  - resource/model/inland/inland_seg_v4.onnx
   - resource/model/detect/fishing/fish_det.onnx
   - resource/model/detect/beachcombing/beachcombing_det.onnx
   - resource/model/detect/beachcombing/beachcombing_det_crop.onnx

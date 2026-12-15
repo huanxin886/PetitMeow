@@ -45,14 +45,15 @@ if ($ModelsFp32.IsPresent -and $NoModels.IsPresent) {
     throw "参数冲突：不能同时指定 -NoModels 与 -ModelsFp32。"
 }
 
-# 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 7 份 INT8 视觉 + 2 份 FP16-B OCR，
-# 下列 7 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
+# 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 8 份 INT8 视觉（含经典 v4 回退模型）+ 2 份 FP16-B OCR，
+# 下列 8 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
 $fp32VisualModels = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($m in @(
     "resource/model/coastal/coastal_seg.onnx",
     "resource/model/coastal/beach_seg.onnx",
     "resource/model/coastal/reticle_cls.onnx",
     "resource/model/inland/inland_seg.onnx",
+    "resource/model/inland/inland_seg_v4.onnx",
     "resource/model/detect/fishing/fish_det.onnx",
     "resource/model/detect/beachcombing/beachcombing_det.onnx",
     "resource/model/detect/beachcombing/beachcombing_det_crop.onnx"

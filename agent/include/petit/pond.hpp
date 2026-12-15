@@ -18,6 +18,7 @@ inline constexpr int kPondBlurredRodOccludedTicks = 3;
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
     std::string route_material = "white_line";
+    std::string line_model = "v6";           // #660 内陆白线分割模型："v6"(4 类 480x288 默认) 或 "v4"(3 类轻量经典 320x192)
     std::string custom_hsv;
     bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
@@ -27,6 +28,8 @@ struct PondFishingConfig {
 
     static PondFishingConfig from_json(std::string_view json);
 };
+
+std::string normalize_inland_line_model(std::string_view raw);
 
 PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& cfg);
 

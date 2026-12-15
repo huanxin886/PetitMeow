@@ -252,10 +252,18 @@ bool pond_scene_water_valid(const detail::PondSceneSegment& scene) {
     return water_valid(scene.water);
 }
 
-const InlandSegmenterAI* resolve_inland_seg_ai(const TaskContext& ctx, bool use_onnx) {
-    return (use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->inland_seg.ready())
-               ? &ctx.coastal_ai->inland_seg
-               : nullptr;
+const InlandSegmenterAI* resolve_inland_seg_ai(const TaskContext& ctx,
+                                               bool use_onnx,
+                                               std::string_view line_model = "v6",
+                                               bool* used_v4_out = nullptr,
+                                               std::vector<std::string>* diag_warnings = nullptr) {
+    if (used_v4_out != nullptr) {
+        *used_v4_out = false;
+    }
+    if (!use_onnx || ctx.coastal_ai == nullptr) {
+        return nullptr;
+    }
+    return ctx.coastal_ai->resolve_inland_segmenter(line_model, ctx.resolver, used_v4_out, diag_warnings);
 }
 
 bool is_safe_target(const detail::PondSceneSegment& scene,
@@ -887,6 +895,23 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     return PondPopupGuardOutcome::Ok;
 }
 
+std::string normalize_inland_line_model(std::string_view raw) {
+    std::string norm;
+    norm.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (!std::isspace(ch)) {
+            norm.push_back(static_cast<char>(std::tolower(ch)));
+        }
+    }
+    if (norm.empty() || norm == "v6") {
+        return "v6";
+    }
+    if (norm == "v4") {
+        return "v4";
+    }
+    return {};
+}
+
 PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     PondFishingConfig cfg;
     cfg.fishing = PatrolFishingConfig::from_json(json);
@@ -944,6 +969,18 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         cfg.route_material = material->as_string_or("");
         if (cfg.route_material.empty()) cfg.error = "invalid_route_material";
     }
+    if (const auto* lm = root.value.find("line_model")) {
+        if (!lm->is_string()) {
+            cfg.error = "invalid_line_model";
+        } else {
+            const std::string normalized = normalize_inland_line_model(lm->as_string());
+            if (normalized.empty()) {
+                cfg.error = "invalid_line_model";
+            } else {
+                cfg.line_model = normalized;
+            }
+        }
+    }
     if (const auto* custom = root.value.find("custom_hsv")) {
         if (!custom->is_string()) {
             cfg.error = "invalid_custom_hsv";
@@ -999,7 +1036,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     const int server_minute = cfg.now_epoch_sec_override > 0
                                   ? static_cast<int>(((cfg.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
                                   : -1;
-    const InlandSegmenterAI* inland_ai = resolve_inland_seg_ai(ctx, cfg.fishing.use_onnx);
+    bool using_v4_line_model = false;
+    std::vector<std::string> line_model_warnings;
+    const InlandSegmenterAI* inland_ai = resolve_inland_seg_ai(
+        ctx, cfg.fishing.use_onnx, cfg.line_model, &using_v4_line_model, &line_model_warnings);
+    for (const auto& warn : line_model_warnings) {
+        if (ctx.log) {
+            ctx.log("鱼塘白线模型提示: " + warn);
+        }
+    }
+    if (cfg.fishing.use_onnx && cfg.line_model == "v4" && ctx.log) {
+        if (using_v4_line_model) {
+            ctx.log("鱼塘白线模型已切换至三类轻量经典 v4（320x192 + 经典白线融合）");
+        } else if (inland_ai != nullptr) {
+            ctx.log("鱼塘白线 v4 模型不可用，已自动回退至四类 v6 模型");
+        }
+    }
     auto segment_frame = [&](const ImageView& fv) {
         return detail::segment_pond_scene(fv, *ctx.mapper, inland_ai, cfg.fishing.use_onnx);
     };
@@ -1009,7 +1061,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                    ? sc.water.mask_small.view()
                                    : ImageView{};
         const ImageView nn_soil = (cfg.route_material == "white_line") ? sc.soil_mask.view() : ImageView{};
-        const bool prefer_nn = (cfg.route_material == "white_line" && !nn_wl.empty());
+        // 对齐上游 #660：v6（4 类）优先纯神经+耕土掩膜；v4（3 类轻量经典）关闭 prefer_nn，启用经典 CV+NN 白线并集融合。
+        const bool prefer_nn = (cfg.route_material == "white_line" && !nn_wl.empty() && !using_v4_line_model);
         return observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
                              server_minute, cfg.sunrise, cfg.sunset, false, false,
                              nn_wl, wa_m, nn_soil, prefer_nn);

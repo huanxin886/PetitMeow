@@ -5,8 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "petit/image.hpp"
@@ -152,19 +155,33 @@ class InlandSegmenterAI {
 public:
     static constexpr int kInputW = 480;
     static constexpr int kInputH = 288;
+    static constexpr int kV4InputW = 320;
+    static constexpr int kV4InputH = 192;
     static constexpr int kNumClasses = 4;
     static constexpr double kDefaultWhiteLineThr = 0.42;
     static constexpr double kDefaultWaterThr = 0.50;
     static constexpr double kDefaultSoilThr = 0.45;
 
+    explicit InlandSegmenterAI(int default_input_w = kInputW, int default_input_h = kInputH) noexcept
+        : default_input_w_(default_input_w > 0 ? default_input_w : kInputW),
+          default_input_h_(default_input_h > 0 ? default_input_h : kInputH),
+          input_w_(default_input_w_),
+          input_h_(default_input_h_) {}
+
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 1,
               std::string* err_out = nullptr);
-    void reset() noexcept { session_.reset(); }
+    void reset() noexcept {
+        session_.reset();
+        input_w_ = default_input_w_;
+        input_h_ = default_input_h_;
+    }
     bool ready() const noexcept { return session_.loaded(); }
     int intra_threads() const noexcept { return session_.intra_threads(); }
+    int input_width() const noexcept { return input_w_; }
+    int input_height() const noexcept { return input_h_; }
 
-    // out_w/out_h <= 0 时自动使用原图 bgr_frame 尺寸并同时保留 480x288 网格小图掩膜。
+    // out_w/out_h <= 0 时自动使用原图 bgr_frame 尺寸，并保留模型网格尺寸（v6: 480x288 / v4: 320x192）小图掩膜。
     std::optional<InlandSegResult> segment(const ImageView& bgr_frame,
                                            int out_w = 0,
                                            int out_h = 0,
@@ -173,6 +190,7 @@ public:
                                            double soil_thr = kDefaultSoilThr) const;
 
     static std::vector<float> preprocess_frame(const ImageView& bgr_frame);
+    static std::vector<float> preprocess_frame(const ImageView& bgr_frame, int input_w, int input_h);
     static std::optional<InlandSegResult> postprocess_logits(const float* logits,
                                                              int grid_w,
                                                              int grid_h,
@@ -185,6 +203,10 @@ public:
 
 private:
     OrtSession session_;
+    int default_input_w_ = kInputW;
+    int default_input_h_ = kInputH;
+    int input_w_ = kInputW;
+    int input_h_ = kInputH;
 };
 
 // ---- 2c. 沙滩 + 浅滩 + 深海 4 类语义分割（beach_seg.onnx, [1,3,192,320] -> [1,4,192,320]） ----
@@ -549,6 +571,7 @@ struct CoastalAiLoadReport {
     CoastalAiModelLoadStatus coastal_seg{};
     CoastalAiModelLoadStatus fish_det{};
     CoastalAiModelLoadStatus inland_seg{};
+    CoastalAiModelLoadStatus inland_seg_v4{};
     CoastalAiModelLoadStatus beach_seg{};
     CoastalAiModelLoadStatus beachcombing_det{};
     CoastalAiModelLoadStatus beachcombing_det_crop{};
@@ -588,6 +611,8 @@ struct CoastalAiBundle {
     CoastalSegmenterAI segmenter;
     FishDetectorOnnx fish;
     InlandSegmenterAI inland_seg;
+    // 经典 3 类轻量白线模型 v4（320x192），默认不随进程启动预加载，仅用户切至 line_model=v4 时按需懒加载。
+    mutable InlandSegmenterAI inland_seg_v4{InlandSegmenterAI::kV4InputW, InlandSegmenterAI::kV4InputH};
     BeachSegmenterAI beach_seg;
     BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
     BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
@@ -605,6 +630,14 @@ struct CoastalAiBundle {
     // 按需懒加载赶海双检测器（load_beachcombing_detectors=false 初始化后首次进入赶海时调用，严守同一 effective_budget）。
     bool ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
                                               std::vector<std::string>* diag_warnings = nullptr);
+    // 按需线程安全懒加载经典 3 类轻量 v4 内陆分割模型（复用 inland_seg 精度偏好与核数预算）。
+    bool ensure_inland_seg_v4_loaded(const ResourceResolver& resolver,
+                                     std::vector<std::string>* diag_warnings = nullptr) const;
+    // 按 line_model（"v6" 或 "v4"）解析可用内陆分割模型；选 "v4" 时按需懒加载并在缺失时回退 v6。
+    const InlandSegmenterAI* resolve_inland_segmenter(std::string_view line_model,
+                                                      const ResourceResolver* resolver = nullptr,
+                                                      bool* used_v4_out = nullptr,
+                                                      std::vector<std::string>* diag_warnings = nullptr) const;
 
     bool allow_parallel() const noexcept { return allow_parallel_; }
     const CoastalAiLoadReport& load_report() const noexcept { return load_report_; }
@@ -619,7 +652,11 @@ struct CoastalAiBundle {
 
 private:
     bool allow_parallel_ = true;
-    CoastalAiLoadReport load_report_{};
+    mutable CoastalAiLoadReport load_report_{};
+    mutable std::unique_ptr<std::mutex> lazy_inland_v4_mu_ = std::make_unique<std::mutex>();
+    mutable bool inland_seg_v4_load_attempted_ = false;
+    std::string deferred_inland_seg_precision_ = "auto";
+    int deferred_inland_seg_threads_ = 1;
     std::string deferred_beach_det_precision_ = "auto";
     std::string deferred_beach_crop_precision_ = "auto";
 };

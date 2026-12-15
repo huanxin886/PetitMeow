@@ -420,15 +420,34 @@ std::optional<CoastalSegResult> CoastalSegmenterAI::segment(const ImageView& bgr
 bool InlandSegmenterAI::load(const std::filesystem::path& model_path,
                              int intra_threads,
                              std::string* err_out) {
-    return session_.load(model_path, intra_threads, err_out);
+    if (!session_.load(model_path, intra_threads, err_out)) {
+        input_w_ = default_input_w_;
+        input_h_ = default_input_h_;
+        return false;
+    }
+    input_w_ = default_input_w_;
+    input_h_ = default_input_h_;
+    // 自动按 ONNX 输入张量 [1, 3, H, W] 探测分辨率，兼容 v6 (480x288) 与 v4 (320x192)。
+    const std::vector<int64_t> shape = session_.input_shape(0);
+    if (shape.size() == 4 && shape[2] > 0 && shape[3] > 0) {
+        input_h_ = static_cast<int>(shape[2]);
+        input_w_ = static_cast<int>(shape[3]);
+    }
+    return true;
 }
 
 std::vector<float> InlandSegmenterAI::preprocess_frame(const ImageView& bgr_frame) {
-    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+    return preprocess_frame(bgr_frame, kInputW, kInputH);
+}
+
+std::vector<float> InlandSegmenterAI::preprocess_frame(const ImageView& bgr_frame,
+                                                       int input_w,
+                                                       int input_h) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3 || input_w <= 0 || input_h <= 0) {
         return {};
     }
-    // ImageNet Sub/Div 已内置于 inland_seg.onnx 首层，严禁在此重复减均值除方差！
-    const Image resized = resize(bgr_frame, kInputW, kInputH, InterpMode::Area);
+    // ImageNet Sub/Div 已内置于 inland_seg*.onnx 首层，严禁在此重复减均值除方差！
+    const Image resized = resize(bgr_frame, input_w, input_h, InterpMode::Area);
     if (resized.empty()) {
         return {};
     }
@@ -579,12 +598,12 @@ std::optional<InlandSegResult> InlandSegmenterAI::segment(const ImageView& bgr_f
     }
     const int target_w = (out_w > 0) ? out_w : bgr_frame.width();
     const int target_h = (out_h > 0) ? out_h : bgr_frame.height();
-    const std::vector<float> input = preprocess_frame(bgr_frame);
+    const std::vector<float> input = preprocess_frame(bgr_frame, input_w_, input_h_);
     if (input.empty()) {
         return std::nullopt;
     }
 
-    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
     std::vector<float> out_data;
     std::vector<int64_t> out_shape;
     // v6 4 类模型输入张量名为 "input"，旧版 3 类自定义覆盖模型可能使用 "images"，按新优先回退兼容。
@@ -1956,16 +1975,18 @@ bool load_single_model_with_fallback(ModelT& model,
     return false;
 }
 
-// inland_seg 的 "auto" 核数感知策略：
+// inland_seg / inland_seg_v4 的 "auto" 核数感知策略：
 // - 低核预算（<=1 核）优先 INT8；
-// - 高核预算（>1 核）若存在 FP32 扩展（inland_seg.onnx）则保持 FP32，若仅内置 INT8（标准包）则无缝加载 INT8 且零警告；
+// - 高核预算（>1 核）若存在 FP32 扩展（<stem>.onnx）则保持 FP32，若仅内置 INT8（标准包）则无缝加载 INT8 且零警告；
 // - 用户显式指定 fp32/fp16/int8 时 100% 尊重原配置。
 bool load_inland_seg_with_auto_budget(InlandSegmenterAI& model,
                                       const ResourceResolver& resolver,
                                       std::string_view precision_pref,
                                       int threads,
                                       CoastalAiModelLoadStatus& out_status,
-                                      std::vector<std::string>* diag_warnings) {
+                                      std::vector<std::string>* diag_warnings,
+                                      const char* model_id = "inland_seg",
+                                      std::string_view stem = "inland_seg") {
     const int safe_threads = std::max(1, threads);
     const ModelPrecision orig_req = parse_model_precision(precision_pref);
     std::string_view effective_pref = precision_pref;
@@ -1973,14 +1994,14 @@ bool load_inland_seg_with_auto_budget(InlandSegmenterAI& model,
     if (orig_req == ModelPrecision::Auto) {
         if (safe_threads <= 1) {
             const ResolvedModelVariant int8_probe =
-                resolve_model_variant(resolver, "inland", {}, "inland_seg", "int8");
+                resolve_model_variant(resolver, "inland", {}, stem, "int8");
             if (!int8_probe.path.empty() && int8_probe.resolved == ModelPrecision::Int8 && !int8_probe.fell_back) {
                 effective_pref = "int8";
                 auto_overridden = true;
             }
         } else {
             const ResolvedModelVariant fp32_probe =
-                resolve_model_variant(resolver, "inland", {}, "inland_seg", "fp32");
+                resolve_model_variant(resolver, "inland", {}, stem, "fp32");
             if (!fp32_probe.path.empty() && fp32_probe.resolved == ModelPrecision::Fp32 && !fp32_probe.fell_back) {
                 effective_pref = "fp32";
                 auto_overridden = true;
@@ -1988,7 +2009,7 @@ bool load_inland_seg_with_auto_budget(InlandSegmenterAI& model,
         }
     }
     const bool ok = load_single_model_with_fallback(
-        model, resolver, "inland_seg", "inland", {}, "inland_seg",
+        model, resolver, model_id, "inland", {}, stem,
         effective_pref, safe_threads, out_status, diag_warnings);
     if (auto_overridden) {
         out_status.requested = ModelPrecision::Auto;
@@ -2129,6 +2150,13 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
     load_report_.inference.hard_cap_threads = std::max(safe_seg + safe_fish, safe_reticle);
     load_report_.inference.configured_threads = load_report_.inference.hard_cap_threads;
     load_report_.allow_parallel = allow_parallel_;
+    inland_seg_v4.reset();
+    inland_seg_v4_load_attempted_ = false;
+    deferred_inland_seg_precision_ = "auto";
+    deferred_inland_seg_threads_ = safe_seg;
+    load_report_.inland_seg_v4.model_id = "inland_seg_v4";
+    load_report_.inland_seg_v4.requested = ModelPrecision::Auto;
+    load_report_.inland_seg_v4.intra_threads = safe_seg;
 
     bool any_loaded = false;
     if (load_single_model_with_fallback(
@@ -2173,6 +2201,13 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
     load_report_ = {};
     load_report_.inference = safe_cfg;
     load_report_.allow_parallel = allow_parallel_;
+    inland_seg_v4.reset();
+    inland_seg_v4_load_attempted_ = false;
+    deferred_inland_seg_precision_ = opts.inland_seg_precision;
+    deferred_inland_seg_threads_ = safe_cfg.effective_budget();
+    load_report_.inland_seg_v4.model_id = "inland_seg_v4";
+    load_report_.inland_seg_v4.requested = parse_model_precision(opts.inland_seg_precision);
+    load_report_.inland_seg_v4.intra_threads = safe_cfg.effective_budget();
     deferred_beach_det_precision_ = opts.beachcombing_det_precision;
     deferred_beach_crop_precision_ = opts.beachcombing_det_crop_precision;
 
@@ -2315,6 +2350,52 @@ bool CoastalAiBundle::ensure_beachcombing_detectors_loaded(const ResourceResolve
         }
     }
     return any_ready;
+}
+
+bool CoastalAiBundle::ensure_inland_seg_v4_loaded(const ResourceResolver& resolver,
+                                                  std::vector<std::string>* diag_warnings) const {
+    if (lazy_inland_v4_mu_ == nullptr) {
+        lazy_inland_v4_mu_ = std::make_unique<std::mutex>();
+    }
+    std::lock_guard<std::mutex> lock(*lazy_inland_v4_mu_);
+    if (inland_seg_v4.ready()) {
+        return true;
+    }
+    if (inland_seg_v4_load_attempted_) {
+        return false;
+    }
+    inland_seg_v4_load_attempted_ = true;
+    const int threads = std::max(1, deferred_inland_seg_threads_);
+    return load_inland_seg_with_auto_budget(inland_seg_v4,
+                                            resolver,
+                                            deferred_inland_seg_precision_,
+                                            threads,
+                                            load_report_.inland_seg_v4,
+                                            diag_warnings,
+                                            "inland_seg_v4",
+                                            "inland_seg_v4");
+}
+
+const InlandSegmenterAI* CoastalAiBundle::resolve_inland_segmenter(
+    std::string_view line_model,
+    const ResourceResolver* resolver,
+    bool* used_v4_out,
+    std::vector<std::string>* diag_warnings) const {
+    if (used_v4_out != nullptr) {
+        *used_v4_out = false;
+    }
+    if (line_model == "v4" || line_model == "V4") {
+        if (!inland_seg_v4.ready() && resolver != nullptr) {
+            (void)ensure_inland_seg_v4_loaded(*resolver, diag_warnings);
+        }
+        if (inland_seg_v4.ready()) {
+            if (used_v4_out != nullptr) {
+                *used_v4_out = true;
+            }
+            return &inland_seg_v4;
+        }
+    }
+    return inland_seg.ready() ? &inland_seg : nullptr;
 }
 
 CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(

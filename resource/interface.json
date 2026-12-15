@@ -367,6 +367,7 @@
       "default_check": false,
       "option": [
         "PondFish_RouteMaterial",
+        "PondFish_LineModel",
         "PondFish_SunHours",
         "PondFish_MaxCatches",
         "PondFish_PatrolMinutes",
@@ -8538,6 +8539,36 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "enable_sprint": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_LineModel": {
+      "type": "select",
+      "label": "白线寻路模型",
+      "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用 4 类高精度 v6 模型（480×288，抗木桥与夜景干扰更强）；也可切换为 3 类经典轻量 v4 量化模型（320×192 + 经典白线融合，低配设备推理更快，适合对比经典寻路手感）。",
+      "default_case": "v6",
+      "cases": [
+        {
+          "name": "v6",
+          "label": "四类高精度 v6（默认，480×288）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "line_model": "v6"
+              }
+            }
+          }
+        },
+        {
+          "name": "v4",
+          "label": "三类轻量经典 v4（320×192，量化版）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "line_model": "v4"
               }
             }
           }
