@@ -34,6 +34,12 @@ def _minimal_so_entries(tag_bytes: bytes) -> dict[str, bytes]:
         "bin/libMaaAndroidNativeControlUnit.so": b"MAA_CU_" + tag_bytes,
         "bin/libMaaAgentServer.so": b"MAA_AG_" + tag_bytes,
         "bin/libc++_shared.so": b"EXCLUDED_" + tag_bytes,
+        "bin/libMaaIOSControlUnit.so": b"EXCLUDED_IOS_" + tag_bytes,
+        "bin/libxdb_client.so": b"EXCLUDED_XDB_" + tag_bytes,
+        "bin/libMaaReplayControlUnit.so": b"EXCLUDED_REP_" + tag_bytes,
+        "bin/libMaaRecordControlUnit.so": b"EXCLUDED_REC_" + tag_bytes,
+        "bin/libMaaAdbControlUnit.so": b"EXCLUDED_ADB_" + tag_bytes,
+        "bin/libMaaToolkit.so": b"EXCLUDED_TK_" + tag_bytes,
         "bin/plugins/libDemoPlugin.so": b"PLUGIN_" + tag_bytes,
     }
 
@@ -74,6 +80,29 @@ class SetupMaaFrameworkTests(unittest.TestCase):
         found = mod.find_android_assets(assets)
         self.assertEqual(found["arm64-v8a"]["sha256"], valid_hex)
         self.assertIsNone(found["x86_64"]["sha256"])
+
+    def test_unused_maa_control_units_and_toolkit_are_excluded(self) -> None:
+        expected_excluded = {
+            "libc++_shared.so",
+            "libMaaIOSControlUnit.so",
+            "libxdb_client.so",
+            "libMaaReplayControlUnit.so",
+            "libMaaRecordControlUnit.so",
+            "libMaaAdbControlUnit.so",
+            "libMaaToolkit.so",
+        }
+        self.assertTrue(expected_excluded.issubset(mod.EXCLUDE_SO))
+        with tempfile.TemporaryDirectory() as td:
+            archive = Path(td) / "MAA-android-aarch64-v5.16.1.zip"
+            _build_maa_zip(archive, _minimal_so_entries(b"v5.16.1"))
+            with zipfile.ZipFile(archive) as zf:
+                picked, stats = mod.inspect_archive_so_entries(zf, with_plugins=False)
+            self.assertEqual(stats["skipped"], len(expected_excluded))
+            self.assertEqual(stats["plugins"], 1)
+            for name in expected_excluded:
+                self.assertNotIn(name, picked)
+            for req in mod.REQUIRED_SO:
+                self.assertIn(req, picked)
 
     def test_download_file_verifies_size_sha256_and_zip_crc_before_commit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -155,7 +184,11 @@ class SetupMaaFrameworkTests(unittest.TestCase):
             )
             arm_fw = root / mod.JNILIBS_DIR / "arm64-v8a" / "libMaaFramework.so"
             self.assertEqual(arm_fw.read_bytes(), b"MAA_FW_AAAA")
-            self.assertFalse((root / mod.JNILIBS_DIR / "arm64-v8a" / "libc++_shared.so").exists())
+            for excluded_name in mod.EXCLUDE_SO:
+                self.assertFalse(
+                    (root / mod.JNILIBS_DIR / "arm64-v8a" / excluded_name).exists(),
+                    f"排除库 {excluded_name} 不应落盘至 jniLibs",
+                )
             self.assertEqual((root / mod.VERSION_FILE).read_text(encoding="utf-8").strip(), "v5.16.0")
 
             # 同文件名、同字节长度，但内容不同的新版（BBBB vs AAAA）不得被误跳过
