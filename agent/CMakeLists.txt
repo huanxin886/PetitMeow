@@ -240,15 +240,23 @@ endif()
 
 if (PETIT_BUILD_TESTS)
     enable_testing()
+    set(PETIT_AGENT_TEST_SHARDS 16 CACHE STRING "Number of CTest shards for petit_agent_tests")
     get_filename_component(PETIT_REPO_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource" ABSOLUTE)
     get_filename_component(PETIT_REPO_RESOURCE_1080P_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource_1080p" ABSOLUTE)
 
-    # 通过 CTest 运行期环境变量注入资源路径而非编译期宏，防止 worktree 绝对路径破坏 ccache 跨目录复用。
+    # 通过 CTest 运行期环境变量注入资源路径而非编译期宏，防止 worktree 绝对路径破坏 ccache 跨目录复用；
+    # 统一设置 PETIT_ORT_THREADS=2，防止多进程并发跑测时 ONNX Runtime 线程池过订阅抢核。
     function(petit_configure_test_env test_name)
+        set(_cost 10)
+        if (ARGC GREATER 1)
+            set(_cost "${ARGV1}")
+        endif()
         set_property(TEST "${test_name}" APPEND PROPERTY ENVIRONMENT
             "PETIT_REPO_RESOURCE_DIR=${PETIT_REPO_RESOURCE_DIR}"
             "PETIT_REPO_RESOURCE_1080P_DIR=${PETIT_REPO_RESOURCE_1080P_DIR}"
+            "PETIT_ORT_THREADS=2"
         )
+        set_tests_properties("${test_name}" PROPERTIES COST "${_cost}")
     endfunction()
 
     add_executable(petit_agent_tests
@@ -296,8 +304,29 @@ if (PETIT_BUILD_TESTS)
         # 避免宿主机 PATH 中其他软件携带的旧版 libstdc++-6.dll 导致 STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)。
         target_link_options(petit_agent_tests PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
-    add_test(NAME petit_agent_tests COMMAND petit_agent_tests)
-    petit_configure_test_env(petit_agent_tests)
+    if (PETIT_AGENT_TEST_SHARDS GREATER 1)
+        math(EXPR _petit_last_shard "${PETIT_AGENT_TEST_SHARDS} - 1")
+        foreach(_shard RANGE 0 ${_petit_last_shard})
+            add_test(
+                NAME "petit_agent_tests_s${_shard}"
+                COMMAND petit_agent_tests "--shard=${_shard}/${PETIT_AGENT_TEST_SHARDS}"
+            )
+            petit_configure_test_env("petit_agent_tests_s${_shard}" 100)
+            set_property(TEST "petit_agent_tests_s${_shard}" APPEND PROPERTY ENVIRONMENT
+                "PETIT_TEST_EXCLUDE=V11DualModelParallel2Plus2AndRealOnnxBenchmark"
+            )
+        endforeach()
+        # V11 2+2 双模型并行基准校验真实多核加速比，单独以 RUN_SERIAL 独占 CPU 执行，避免并发分片抢核造成墙钟误报。
+        add_test(
+            NAME petit_agent_bench_v11_2plus2
+            COMMAND petit_agent_tests V11DualModelParallel2Plus2AndRealOnnxBenchmark
+        )
+        petit_configure_test_env(petit_agent_bench_v11_2plus2 10)
+        set_tests_properties(petit_agent_bench_v11_2plus2 PROPERTIES RUN_SERIAL TRUE)
+    else()
+        add_test(NAME petit_agent_tests COMMAND petit_agent_tests)
+        petit_configure_test_env(petit_agent_tests 200)
+    endif()
 
     # 宿主机离线探针 CLI 包装，便于直接以 `--probe` 命令行实测 PNG 样本（不链接 MaaAgentServer）。
     add_executable(petit_probe tests/probe_main.cpp)
@@ -422,7 +451,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p0_pond_whiteline_fix PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p0_pond_whiteline_fix COMMAND test_p0_pond_whiteline_fix)
-    petit_configure_test_env(test_p0_pond_whiteline_fix)
+    petit_configure_test_env(test_p0_pond_whiteline_fix 60)
 
     # P1-5 络米足迹动态轮询双确认、细分化足迹调度器与 #563 钓鱼漏斗独立离线单测
     add_executable(test_p1_footprints_and_funnel tests/test_p1_footprints_and_funnel.cpp)
@@ -461,7 +490,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_nav_pitch PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_nav_pitch COMMAND test_p1_nav_pitch)
-    petit_configure_test_env(test_p1_nav_pitch)
+    petit_configure_test_env(test_p1_nav_pitch 120)
 
     # P1-7B 日常/辅助 C++ Astra medium 专项修复（02-04/05/08/20/27）独立离线单测
     add_executable(test_p1_routine_assist_fixes tests/test_p1_routine_assist_fixes.cpp)
@@ -474,5 +503,5 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_routine_assist_fixes PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_routine_assist_fixes COMMAND test_p1_routine_assist_fixes)
-    petit_configure_test_env(test_p1_routine_assist_fixes)
+    petit_configure_test_env(test_p1_routine_assist_fixes 80)
 endif()

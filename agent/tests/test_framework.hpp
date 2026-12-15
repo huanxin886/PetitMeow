@@ -22,9 +22,18 @@ inline std::vector<TestCase>& registry() {
     return cases;
 }
 
+inline bool is_test_excluded_by_env(const std::string& name) {
+    if (const char* ex = std::getenv("PETIT_TEST_EXCLUDE"); ex != nullptr && ex[0] != '\0') {
+        return name == ex;
+    }
+    return false;
+}
+
 struct Registrar {
     Registrar(std::string name, std::function<void()> fn) {
-        registry().push_back({std::move(name), std::move(fn)});
+        if (!is_test_excluded_by_env(name)) {
+            registry().push_back({std::move(name), std::move(fn)});
+        }
     }
 };
 

@@ -345,8 +345,9 @@ if (-not $AndroidOnly) {
     if ($SkipTests) {
         Write-Host "[petit-agent] 已指定 -SkipTests，跳过 ctest（推送前必须补跑一次）"
     } else {
-        Write-Host "[petit-agent] 运行 ctest 离线单元测试 ..."
-        & ctest --test-dir $HostBuildDir --output-on-failure
+        $ctestJobs = [Math]::Min(16, [Math]::Max(1, [Environment]::ProcessorCount))
+        Write-Host "[petit-agent] 运行 ctest 离线单元测试 (jobs=$ctestJobs) ..."
+        & ctest --test-dir $HostBuildDir -j $ctestJobs --output-on-failure
         if ($LASTEXITCODE -ne 0) { throw "离线单元测试未全部通过。" }
     }
 }
