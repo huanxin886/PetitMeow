@@ -17,7 +17,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterOutputStream
+import java.util.zip.ZipInputStream
 
 /**
  * Regression tests for U01:
@@ -165,4 +168,108 @@ class IslandMapViewModelSwitchTest {
         assertFalse(vm.uiState.value.isLoading)
         assertNull(vm.uiState.value.loadingIslandId)
     }
+
+    @Test
+    fun `U05 concurrent editor and floating minimap edits merge via optimistic revision lock without clobbering`() =
+        runTest(mainDispatcher) {
+            val piRoot = temp.newFolder("pi-u05-merge")
+            seedIsland(piRoot, "island_a", "Island A", "tree_a1")
+            val repo = IslandMapRepository(piRoot)
+            val vm = IslandMapViewModel(repo, ioDispatcher = mainDispatcher)
+            advanceUntilIdle()
+            assertEquals(0L, vm.uiState.value.lastSavedRevision)
+
+            // 模拟浮窗小地图在编辑器 250ms 轮询窗口之前先基于 rev=0 排除了 tree_a1（磁盘推进至 rev=1）
+            val floatingSaved = repo.saveOverrides(
+                "island_a",
+                UserMapOverrides(islandId = "island_a", revision = 0L, excludedIds = listOf("tree_a1")),
+            )
+            assertEquals(1L, floatingSaved.revision)
+
+            // 此时编辑器尚未轮询到 rev=1，仍停留在基线 rev=0 并发添加一个白名单区域 -> 乐观锁触发重放合并至 rev=2
+            vm.addIncludeZone(x = 2f, y = 3f, w = 8f, h = 6f, defaultLabel = "North")
+            advanceUntilIdle()
+
+            val persisted = repo.loadOverrides("island_a")
+            assertEquals(2L, persisted.revision)
+            assertEquals("Floating minimap edit must be preserved", listOf("tree_a1"), persisted.excludedIds)
+            assertEquals("Editor zone must also be preserved", 1, persisted.includeZones.size)
+            assertEquals("North", persisted.includeZones.single().label)
+            assertEquals(2L, vm.uiState.value.lastSavedRevision)
+            assertEquals(listOf("tree_a1"), vm.uiState.value.overrides.excludedIds)
+            assertEquals(1, vm.uiState.value.overrides.includeZones.size)
+
+            // 浮窗再次基于 rev=2 添加第二个区域推进至 rev=3；编辑器发起 undo（整快照回退）必须检测到冲突并回读权威态，绝不静默覆盖 rev=3
+            val floatingZoneSaved = repo.updateOverridesOptimistically(
+                islandId = "island_a",
+                expectedRevision = 2L,
+                optimisticSnapshot = persisted.copy(
+                    includeZones = persisted.includeZones + MapZone("inc_002", "Floating", 20f, 20f, 5f, 5f),
+                ),
+            ) { cur ->
+                cur.copy(includeZones = cur.includeZones + MapZone("inc_002", "Floating", 20f, 20f, 5f, 5f))
+            }
+            assertEquals(3L, floatingZoneSaved.revision)
+
+            vm.undo()
+            advanceUntilIdle()
+
+            val afterConflictUndo = repo.loadOverrides("island_a")
+            assertEquals(3L, afterConflictUndo.revision)
+            assertEquals(2, afterConflictUndo.includeZones.size)
+            assertEquals(3L, vm.uiState.value.lastSavedRevision)
+            assertEquals(2, vm.uiState.value.overrides.includeZones.size)
+            assertTrue(vm.uiState.value.statusMessage?.isError == true)
+        }
+
+    @Test
+    fun `U06 exportIslandZip honors frozen islandId across island switch and always closes stream in IO`() =
+        runTest(mainDispatcher) {
+            val piRoot = temp.newFolder("pi-u06-export")
+            seedIsland(piRoot, "island_a", "Island A", "tree_a1")
+            seedIsland(piRoot, "island_b", "Island B", "tree_b1")
+            val repo = IslandMapRepository(piRoot)
+            val vm = IslandMapViewModel(repo, ioDispatcher = mainDispatcher)
+            advanceUntilIdle()
+            assertEquals("island_a", vm.uiState.value.selectedIslandId)
+
+            // 模拟打开 SAF 选择器前快照了 island_a，期间编辑器切到了 island_b
+            val frozenExportId = vm.uiState.value.selectedIslandId!!
+            vm.selectIsland("island_b")
+            advanceUntilIdle()
+            assertEquals("island_b", vm.uiState.value.selectedIslandId)
+
+            val rawBuf = ByteArrayOutputStream()
+            var streamClosed = false
+            val trackingOut = object : FilterOutputStream(rawBuf) {
+                override fun close() {
+                    streamClosed = true
+                    super.close()
+                }
+            }
+            vm.exportIslandZip(frozenExportId) { trackingOut }
+            advanceUntilIdle()
+
+            assertTrue("Export output stream must be closed via .use", streamClosed)
+            val entryNames = mutableListOf<String>()
+            ZipInputStream(rawBuf.toByteArray().inputStream()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entryNames += entry.name
+                    zis.closeEntry()
+                }
+            }
+            assertTrue("Expected island_a entries, got $entryNames", entryNames.any { it.startsWith("island_a/") })
+            assertTrue("Must not drift to island_b: $entryNames", entryNames.none { it.startsWith("island_b/") })
+
+            // 缺失岛屿时提前拒绝，不触发 SAF 开流
+            var openedForMissing = false
+            vm.exportIslandZip("island_missing") {
+                openedForMissing = true
+                ByteArrayOutputStream()
+            }
+            advanceUntilIdle()
+            assertFalse("Missing island should not open SAF stream", openedForMissing)
+            assertTrue(vm.uiState.value.statusMessage?.isError == true)
+        }
 }

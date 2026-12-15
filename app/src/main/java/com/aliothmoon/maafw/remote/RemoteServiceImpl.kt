@@ -16,9 +16,13 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.AppWatchdog
+import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
+import com.aliothmoon.maafw.remote.internal.InputLeaseManager
+import com.aliothmoon.maafw.remote.internal.InputLeaseOwner
 import com.aliothmoon.maafw.remote.internal.GestureRecorder
 import com.aliothmoon.maafw.remote.internal.PermissionGrantHelper
+import com.aliothmoon.maafw.remote.internal.RecoveryAction
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.remote.internal.PowerController
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
@@ -101,6 +105,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private var previewKeepAlive = false
     private val compatManualKeepAliveLease = CompatManualKeepAliveLease()
     private val staleFrameGuardActive = AtomicBoolean(false)
+    // 08-F：预览 / 工具 / 自动任务触控槽位租约隔离，禁止跨归属踩踏与运行中静默抢占
+    private val inputLease = InputLeaseManager(isAutomationRunning = ::isTaskKeepAlive)
 
     @Volatile
     private var logDir: String? = null
@@ -118,8 +124,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             Thread { runCatching(::cleanup) }.apply { name = "remote-shutdown-hook" }
         )
         startHeartbeatWatchdog()
-        // 上一实例可能断了 xmsf 的网没来得及恢复（被杀、崩溃），规则在 netd 里不随进程消失；
-        // 要跑 shell，挪到后台线程，构造函数不能拖
+        // 上一实例若曾由本应用断过 xmsf 的网且未及恢复（被杀、崩溃），按持久化归属标记清理，不覆写用户原断网策略
         Thread { runCatching(XmsfFirewall::ensureRestored) }.apply { name = "xmsf-boot-restore" }.start()
         RemoteBootTrace.mark("CTOR_DONE")
     }
@@ -382,6 +387,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
         VirtualDisplayManager.stop()
+        inputLease.releaseAll()
         synchronized(keepAliveLock) {
             compatManualKeepAliveLease.clear()
             syncUserActivityKeepAliveLocked()
@@ -564,6 +570,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
             }
             syncUserActivityKeepAliveLocked()
         }
+        if (!attached) {
+            releaseStrandedPreviewTouches()
+        }
         // 锁外同步 BGR 转码开关与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
         syncBgrConsumerActive()
         syncPreviewFpsMonitor(
@@ -584,25 +593,59 @@ class RemoteServiceImpl : RemoteService.Stub() {
         TextInputDispatcher.sink = sink
     }
 
-    // ── 预览上的手动操作；主屏模式下不接管输入 ──
+    // ── 预览上的手动操作；主屏模式下不接管输入，受 InputLease 隔离保护 ──
 
     override fun touchDown(x: Int, y: Int, contact: Int) =
-        withVirtualDisplay {
-            noteManualTouchInteraction()
-            InputControlUtils.down(x, y, contact, it)
+        withVirtualDisplay { displayId ->
+            if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
+            executePreviewTouchDown(
+                leaseManager = inputLease,
+                contact = contact,
+                onRejected = { owner ->
+                    Ln.w("$TAG: preview touchDown rejected by InputLease contact=$contact owner=$owner")
+                },
+                onAccepted = {
+                    noteManualTouchInteraction()
+                    InputControlUtils.down(x, y, contact, displayId) == InputControlUtils.TouchResult.DELIVERED
+                },
+            )
         }
 
     override fun touchMove(x: Int, y: Int, contact: Int) =
-        withVirtualDisplay {
-            noteManualTouchInteraction()
-            InputControlUtils.move(x, y, contact, it)
+        withVirtualDisplay { displayId ->
+            if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
+            executePreviewTouchMove(
+                leaseManager = inputLease,
+                contact = contact,
+                onMove = {
+                    noteManualTouchInteraction()
+                    InputControlUtils.move(x, y, contact, displayId)
+                },
+            )
         }
 
     override fun touchUp(x: Int, y: Int, contact: Int) =
-        withVirtualDisplay {
-            noteManualTouchInteraction()
-            InputControlUtils.up(x, y, contact, it)
+        withVirtualDisplay { displayId ->
+            if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
+            executePreviewTouchUp(
+                leaseManager = inputLease,
+                contact = contact,
+                onUp = {
+                    noteManualTouchInteraction()
+                    InputControlUtils.up(x, y, contact, displayId)
+                },
+            )
         }
+
+    private fun releaseStrandedPreviewTouches() {
+        val stranded = inputLease.releaseByOwner(InputLeaseOwner.PREVIEW)
+        if (stranded.isEmpty() || isTaskKeepAlive()) return
+        val displayId = activeVirtualDisplayId()
+        if (displayId <= 0) return
+        for (contact in stranded) {
+            runCatching { InputControlUtils.up(0, 0, contact, displayId) }
+        }
+    }
 
     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
         if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return
@@ -618,19 +661,43 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun startRun(runPlanJson: String?): Boolean {
         if (runPlanJson.isNullOrBlank()) return false
+        val expectedDisplayGen = VirtualDisplayManager.getDisplayGeneration()
         return executeStartRun(
             displayMode = virtualDisplayMode.get(),
             setBgrConsumerActive = NativeBridgeLib::setBgrConsumerActive,
             blankIfVacant = StaleFrameGuard::blankIfVacant,
-            startRunner = { runner.start(runPlanJson) },
+            startRunner = {
+                // 起跑前吊销并释放任何残留的预览/工具触控租约，避免自动任务继承悬空按下状态
+                if (inputLease.hasActiveNonAutomationLeases()) {
+                    runCatching { cancelTouches() }
+                }
+                runner.start(runPlanJson)
+            },
             startWatchdog = { AppWatchdog.startWatching(runner::isRunning) },
             startStaleFrameGuard = {
                 staleFrameGuardActive.set(true)
-                StaleFrameGuard.start(runner::isRunning)
+                StaleFrameGuard.start(
+                    isRunActive = runner::isRunning,
+                    expectedDisplayGeneration = { expectedDisplayGen },
+                    targetPackageProvider = { AppWatchdog.targetPackage },
+                    onVerdict = ::handleStaleFrameVerdict,
+                )
             },
             syncKeepAlive = ::syncUserActivityKeepAlive,
             syncBgrConsumerOnReject = ::syncBgrConsumerActive,
         )
+    }
+
+    private fun handleStaleFrameVerdict(verdict: FrameHealthVerdict) {
+        if (verdict.allowBusinessInput) return
+        // 过期帧/错屏/持续白屏阻断业务输入时，立即释放已按下触控防卡键；超恢复上限则业务熔断停机
+        runCatching { cancelTouches() }
+        if (verdict.recoveryAction == RecoveryAction.STOP_AND_DIAGNOSE && runner.isRunning()) {
+            runner.stopForFailure(
+                errorCode = verdict.errorCode ?: com.aliothmoon.maafw.runner.DisplayErrorCodes.CAPTURE_STALE,
+                reason = verdict.detail,
+            )
+        }
     }
 
     override fun stopRun(): Boolean {
@@ -846,22 +913,32 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun tapVirtualDisplay(x: Int, y: Int, durationMs: Int, contact: Int): Boolean {
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0 || contact !in 0..MAX_TOUCH_CONTACT) return false
+        val lease = inputLease.tryAcquireTool(setOf(contact)) ?: run {
+            Ln.w("$TAG: tapVirtualDisplay rejected by InputLease contact=$contact owner=${inputLease.activeOwnerOf(contact)}")
+            return false
+        }
         val (cx, cy) = clampCoord(x, y)
         val holdMs = durationMs.coerceIn(1, MAX_TOUCH_DURATION_MS).toLong()
-        if (InputControlUtils.down(cx, cy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
-            // injectInputEvent 被 InputDispatcher 丢掉（日志里 result=DROPPED，但 displayId/权限都正常）时，
-            // 降级到系统 input 命令：特权进程本来就是 shell 身份，这条路径实测能送进虚拟屏。
-            // 只在这条失败分支才走，正常点击仍然是零进程开销的直注入。
-            return shellTapFallback(cx, cy, displayId, holdMs)
-        }
         return try {
-            Thread.sleep(holdMs)
-            true
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
+            if (InputControlUtils.down(cx, cy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
+                // injectInputEvent 被 InputDispatcher 丢掉（日志里 result=DROPPED，但 displayId/权限都正常）时，
+                // 降级到系统 input 命令：特权进程本来就是 shell 身份，这条路径实测能送进虚拟屏。
+                // 只在这条失败分支才走，正常点击仍然是零进程开销的直注入。
+                return if (inputLease.isActive(lease)) shellTapFallback(cx, cy, displayId, holdMs) else false
+            }
+            try {
+                Thread.sleep(holdMs)
+                inputLease.isActive(lease)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            } finally {
+                if (inputLease.isActive(lease)) {
+                    InputControlUtils.up(cx, cy, contact, displayId)
+                }
+            }
         } finally {
-            InputControlUtils.up(cx, cy, contact, displayId)
+            inputLease.release(lease)
         }
     }
 
@@ -889,6 +966,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun cancelTouches(): Boolean {
+        inputLease.releaseAll()
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0) return false
         InputControlUtils.cancel(displayId)
@@ -898,9 +976,17 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun inputTextOnVirtualDisplay(text: String?): Boolean {
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0 || text == null) return false
+        val lease = inputLease.tryAcquireTool(emptySet()) ?: run {
+            Ln.w("$TAG: inputTextOnVirtualDisplay rejected while automation is running")
+            return false
+        }
         // 严禁记录文本明文（可能含礼包码或敏感输入）
-        val target = AppWatchdog.targetPackage?.takeIf(String::isNotBlank) ?: DEFAULT_CONTROL_PACKAGE
-        return TextInputDispatcher.input(text, displayId, target)
+        return try {
+            val target = AppWatchdog.targetPackage?.takeIf(String::isNotBlank) ?: DEFAULT_CONTROL_PACKAGE
+            TextInputDispatcher.input(text, displayId, target)
+        } finally {
+            inputLease.release(lease)
+        }
     }
 
     override fun saveDisplayFrameJpeg(path: String?, quality: Int): Boolean {
@@ -919,32 +1005,43 @@ class RemoteServiceImpl : RemoteService.Stub() {
     ): Boolean {
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0 || contact !in 0..MAX_TOUCH_CONTACT) return false
+        val lease = inputLease.tryAcquireTool(setOf(contact)) ?: run {
+            Ln.w("$TAG: swipeVirtualDisplay rejected by InputLease contact=$contact owner=${inputLease.activeOwnerOf(contact)}")
+            return false
+        }
         val (sx, sy) = clampCoord(x1, y1)
         val (ex, ey) = clampCoord(x2, y2)
         val safeSteps = steps.coerceIn(1, MAX_GESTURE_STEPS)
         val totalMs = durationMs.coerceIn(1, MAX_TOUCH_DURATION_MS).toLong()
-        if (InputControlUtils.down(sx, sy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
-            return false
-        }
-        var lastX = sx
-        var lastY = sy
         return try {
-            val stepDelay = (totalMs / safeSteps).coerceAtLeast(1L)
-            for (i in 1..safeSteps) {
-                val t = i.toDouble() / safeSteps
-                lastX = (sx + (ex - sx) * t).roundToInt()
-                lastY = (sy + (ey - sy) * t).roundToInt()
-                Thread.sleep(stepDelay)
-                if (!InputControlUtils.move(lastX, lastY, contact, displayId)) {
-                    return false
+            if (InputControlUtils.down(sx, sy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
+                return false
+            }
+            var lastX = sx
+            var lastY = sy
+            try {
+                val stepDelay = (totalMs / safeSteps).coerceAtLeast(1L)
+                for (i in 1..safeSteps) {
+                    val t = i.toDouble() / safeSteps
+                    lastX = (sx + (ex - sx) * t).roundToInt()
+                    lastY = (sy + (ey - sy) * t).roundToInt()
+                    Thread.sleep(stepDelay)
+                    if (!inputLease.isActive(lease)) return false
+                    if (!InputControlUtils.move(lastX, lastY, contact, displayId)) {
+                        return false
+                    }
+                }
+                inputLease.isActive(lease)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            } finally {
+                if (inputLease.isActive(lease)) {
+                    InputControlUtils.up(lastX, lastY, contact, displayId)
                 }
             }
-            true
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
         } finally {
-            InputControlUtils.up(lastX, lastY, contact, displayId)
+            inputLease.release(lease)
         }
     }
 
@@ -1005,34 +1102,52 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0 || contact !in 0..MAX_TOUCH_CONTACT) return false
         val target = resolveAllowedCaptureFile(framePath) ?: return false
+        val lease = inputLease.tryAcquireTool(setOf(contact)) ?: run {
+            Ln.w("$TAG: holdAndSaveDisplayFrame rejected by InputLease contact=$contact owner=${inputLease.activeOwnerOf(contact)}")
+            return false
+        }
         val ext = target.extension.lowercase()
-        return executeHoldAndSaveDisplayFrame(
-            startX = x,
-            startY = y,
-            moveToX = moveToX,
-            moveToY = moveToY,
-            holdBeforeDragMs = holdBeforeDragMs,
-            holdMs = holdMs,
-            releaseAfter = releaseAfter,
-            clampCoord = ::clampCoord,
-            touchDown = { sx, sy ->
-                InputControlUtils.down(sx, sy, contact, displayId) == InputControlUtils.TouchResult.DELIVERED
-            },
-            touchMove = { mx, my ->
-                InputControlUtils.move(mx, my, contact, displayId)
-            },
-            touchUp = { ux, uy ->
-                InputControlUtils.up(ux, uy, contact, displayId)
-            },
-            sleepMs = { ms -> Thread.sleep(ms) },
-            captureFrame = {
-                if (ext == "jpg" || ext == "jpeg") {
-                    writeDisplayFrame(target, Bitmap.CompressFormat.JPEG, 92)
-                } else {
-                    writeDisplayFrame(target, Bitmap.CompressFormat.PNG, 100)
-                }
-            },
-        )
+        var keepHeldOnExit = false
+        return try {
+            val ok = executeHoldAndSaveDisplayFrame(
+                startX = x,
+                startY = y,
+                moveToX = moveToX,
+                moveToY = moveToY,
+                holdBeforeDragMs = holdBeforeDragMs,
+                holdMs = holdMs,
+                releaseAfter = releaseAfter,
+                clampCoord = ::clampCoord,
+                touchDown = { sx, sy ->
+                    inputLease.isActive(lease) &&
+                        InputControlUtils.down(sx, sy, contact, displayId) == InputControlUtils.TouchResult.DELIVERED
+                },
+                touchMove = { mx, my ->
+                    inputLease.isActive(lease) && InputControlUtils.move(mx, my, contact, displayId)
+                },
+                touchUp = { ux, uy ->
+                    if (inputLease.isActive(lease)) {
+                        InputControlUtils.up(ux, uy, contact, displayId)
+                    }
+                },
+                sleepMs = { ms -> Thread.sleep(ms) },
+                captureFrame = {
+                    if (!inputLease.isActive(lease)) return@executeHoldAndSaveDisplayFrame false
+                    if (ext == "jpg" || ext == "jpeg") {
+                        writeDisplayFrame(target, Bitmap.CompressFormat.JPEG, 92)
+                    } else {
+                        writeDisplayFrame(target, Bitmap.CompressFormat.PNG, 100)
+                    }
+                },
+            )
+            // releaseAfter=false 且成功保持按住时保留 TOOL 租约，直至 cancelTouches 清理，防预览/其他工具踩踏
+            keepHeldOnExit = ok && !releaseAfter && inputLease.isActive(lease)
+            ok
+        } finally {
+            if (!keepHeldOnExit) {
+                inputLease.release(lease)
+            }
+        }
     }
 
     override fun pinchVirtualDisplay(
@@ -1045,6 +1160,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
     ): Boolean {
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0 || durationMs !in 1..MAX_PINCH_DURATION_MS || startRadius < 0 || endRadius < 0) {
+            return false
+        }
+        val lease = inputLease.tryAcquireTool(setOf(0, 1)) ?: run {
+            Ln.w("$TAG: pinchVirtualDisplay rejected by InputLease contacts=[0,1]")
             return false
         }
         val safeSteps = steps.coerceIn(2, MAX_GESTURE_STEPS)
@@ -1070,19 +1189,23 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 last0x = clampCoord(cx - r, cy).first
                 last1x = clampCoord(cx + r, cy).first
                 Thread.sleep(stepDelay)
+                if (!inputLease.isActive(lease)) return false
                 if (!InputControlUtils.move(last0x, sy, 0, displayId) ||
                     !InputControlUtils.move(last1x, sy, 1, displayId)
                 ) {
                     return false
                 }
             }
-            true
+            inputLease.isActive(lease)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
         } finally {
-            if (down1) InputControlUtils.up(last1x, sy, 1, displayId)
-            if (down0) InputControlUtils.up(last0x, sy, 0, displayId)
+            if (inputLease.isActive(lease)) {
+                if (down1) InputControlUtils.up(last1x, sy, 1, displayId)
+                if (down0) InputControlUtils.up(last0x, sy, 0, displayId)
+            }
+            inputLease.release(lease)
         }
     }
 
@@ -1809,4 +1932,50 @@ internal class CompatManualKeepAliveLease(
         const val DEFAULT_LEASE_DURATION_MS = 30_000L
         const val DEFAULT_TOUCH_RENEW_THROTTLE_MS = 1_000L
     }
+}
+
+/** 08-F 预览 DOWN 入口纯调度函数：申请 PREVIEW 租约并在底层注入失败时立即归还，避免幽灵占位。 */
+internal inline fun executePreviewTouchDown(
+    leaseManager: InputLeaseManager,
+    contact: Int,
+    onRejected: (InputLeaseOwner?) -> Unit = {},
+    onAccepted: () -> Boolean,
+): Boolean {
+    val lease = leaseManager.tryAcquirePreviewContact(contact)
+    if (lease == null) {
+        onRejected(leaseManager.activeOwnerOf(contact))
+        return false
+    }
+    val delivered = try {
+        onAccepted()
+    } catch (t: Throwable) {
+        leaseManager.release(lease)
+        throw t
+    }
+    if (!delivered) {
+        leaseManager.release(lease)
+    }
+    return delivered
+}
+
+/** 08-F 预览 MOVE 入口纯调度函数：仅当该槽位归属 PREVIEW 且无自动任务运行时放行。 */
+internal inline fun executePreviewTouchMove(
+    leaseManager: InputLeaseManager,
+    contact: Int,
+    onMove: () -> Unit,
+): Boolean {
+    if (!leaseManager.canPreviewMove(contact)) return false
+    onMove()
+    return true
+}
+
+/** 08-F 预览 UP 入口纯调度函数：仅当该槽位归属 PREVIEW 时释放并抬指，绝不误抬工具/自动任务触点。 */
+internal inline fun executePreviewTouchUp(
+    leaseManager: InputLeaseManager,
+    contact: Int,
+    onUp: () -> Unit,
+): Boolean {
+    if (!leaseManager.releasePreviewContact(contact)) return false
+    onUp()
+    return true
 }

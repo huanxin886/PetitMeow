@@ -66,6 +66,7 @@ object ScreenCaptureSession {
     private val bgrFrameSeq = AtomicLong(0L)
     private val captureGeneration = AtomicLong(0L)
     private val defaultClockMs: () -> Long = { SystemClock.elapsedRealtime() }
+    internal var imageReaderFactory: (Int, Int, Int, Int) -> ImageReader = ImageReader::newInstance
 
     /** 首帧到达时刻（单调时钟 elapsedRealtime）；与 BGR 副本解耦，只用来回答「capture 是否已出帧」 */
     @Volatile private var lastFrameAtMs = NO_FRAME_TIMESTAMP
@@ -141,6 +142,15 @@ object ScreenCaptureSession {
     fun startCapture(context: Context): Boolean {
         val appContext = context.applicationContext
         val (width, height, densityDpi) = readDisplayMetrics(appContext)
+        return startCaptureWithMetrics(appContext, width, height, densityDpi)
+    }
+
+    internal fun startCaptureWithMetrics(
+        appContext: Context,
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+    ): Boolean {
         synchronized(lock) {
             if (mediaProjection != null && virtualDisplay != null && imageReader != null) {
                 if (captureWidth == width && captureHeight == height) {
@@ -153,9 +163,14 @@ object ScreenCaptureSession {
                 }
                 rebuildVirtualDisplayLocked(width, height, densityDpi)
                 val ok = virtualDisplay != null
-                _capturing.value = ok
-                if (ok && rotationWatcher == null) {
-                    captureHandler?.let { attachRotationWatcherLocked(appContext, it) }
+                if (ok) {
+                    _capturing.value = true
+                    if (rotationWatcher == null) {
+                        captureHandler?.let { attachRotationWatcherLocked(appContext, it) }
+                    }
+                } else {
+                    // 重建失败与首启失败走同一套完整清理，释放 MediaProjection、旋转监听与旧帧状态
+                    releaseLocked(clearConsent = true)
                 }
                 return ok
             }
@@ -211,7 +226,11 @@ object ScreenCaptureSession {
 
         val projection = mediaProjection ?: return
         val handler = captureHandler ?: return
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, MAX_IMAGES)
+        val reader = runCatching {
+            imageReaderFactory(width, height, PixelFormat.RGBA_8888, MAX_IMAGES)
+        }.onFailure {
+            Timber.e(it, "ImageReader.newInstance failed (%dx%d)", width, height)
+        }.getOrNull() ?: return
         reader.setOnImageAvailableListener({ r -> onImageAvailable(r, sessionGen) }, handler)
         val display = runCatching {
             projection.createVirtualDisplay(
@@ -226,7 +245,6 @@ object ScreenCaptureSession {
             )
         }.onFailure {
             Timber.e(it, "createVirtualDisplay failed (%dx%d)", width, height)
-            reader.close()
         }.getOrNull()
 
         if (display != null) {
@@ -235,6 +253,9 @@ object ScreenCaptureSession {
             captureWidth = width
             captureHeight = height
             Timber.i("ScreenCaptureSession started: %dx%d dpi=%d", width, height, densityDpi)
+        } else {
+            runCatching { reader.setOnImageAvailableListener(null, null) }
+            runCatching { reader.close() }
         }
     }
 
@@ -270,7 +291,7 @@ object ScreenCaptureSession {
         }
     }
 
-    private fun handleDisplaySizeChanged(width: Int, height: Int, densityDpi: Int) {
+    internal fun handleDisplaySizeChanged(width: Int, height: Int, densityDpi: Int) {
         synchronized(lock) {
             if (mediaProjection == null || captureHandler == null || !_capturing.value) return
             if (captureWidth == width && captureHeight == height) return
@@ -284,7 +305,8 @@ object ScreenCaptureSession {
             )
             rebuildVirtualDisplayLocked(width, height, densityDpi)
             if (virtualDisplay == null) {
-                _capturing.value = false
+                // 旋转重建失败必须彻底释放旧会话并停止旋转监听，避免残留有效权限假象或悬空监听
+                releaseLocked(clearConsent = true)
             }
         }
     }
@@ -407,7 +429,35 @@ object ScreenCaptureSession {
 
     internal fun isBgrExportActive(): Boolean = shouldExportBgr()
 
+    internal fun installActiveSessionForTest(
+        projection: MediaProjection,
+        display: VirtualDisplay,
+        reader: ImageReader,
+        handler: Handler,
+        thread: HandlerThread? = null,
+        watcher: DisplayRotationWatcher? = null,
+        width: Int,
+        height: Int,
+    ) {
+        synchronized(lock) {
+            mediaProjection = projection
+            virtualDisplay = display
+            imageReader = reader
+            captureHandler = handler
+            captureThread = thread
+            rotationWatcher = watcher
+            captureWidth = width
+            captureHeight = height
+            _capturing.value = true
+            _hasConsent.value = true
+        }
+    }
+
     internal fun resetFrameStateForTest() {
+        synchronized(lock) {
+            imageReaderFactory = ImageReader::newInstance
+            releaseLocked(clearConsent = true)
+        }
         synchronized(frameCommitLock) {
             captureGeneration.incrementAndGet()
             latestBgrFrame.set(null)

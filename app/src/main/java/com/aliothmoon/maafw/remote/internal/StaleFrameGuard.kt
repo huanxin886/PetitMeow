@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 后台虚拟屏帧健康看门与残影清理（VD-01）：
@@ -36,12 +37,17 @@ object StaleFrameGuard {
 
     private var job: Job? = null
     private var livenessCheckedMs = 0L
+    // 单调会话令牌：防止旧协程异步取消的 finally 覆写新会话的 guardActive 或写入过期裁决
+    private val activeSessionSeq = AtomicLong(0L)
 
     @Volatile
     private var lastVerdict: FrameHealthVerdict? = null
 
     @Volatile
     private var lastMetrics: NativeFrameHealthMetrics? = null
+
+    @Volatile
+    private var guardActive: Boolean = false
 
     /** 读取原生帧健康快照；原生库未加载或异常时退回最小帧号视图 */
     fun readNativeHealthMetrics(): NativeFrameHealthMetrics {
@@ -82,15 +88,19 @@ object StaleFrameGuard {
 
     fun latestMetrics(): NativeFrameHealthMetrics? = lastMetrics
 
-    /** 最近一次分诊是否允许后台业务输入；尚未产生异常裁决时不额外拦截 */
-    fun isBusinessInputAllowed(): Boolean = lastVerdict?.allowBusinessInput ?: true
+    /** 最近一次分诊是否允许后台业务输入；未运行或尚未产生异常裁决时不额外拦截 */
+    fun isBusinessInputAllowed(): Boolean {
+        if (!guardActive) return true
+        return lastVerdict?.allowBusinessInput ?: true
+    }
 
-    /** [isRunActive] 返回 false 后自己收摊：一轮自然跑完没有人来调 [stop] */
+    /** [isRunActive] 返回 false 后自己收摊：冻结调用时刻的虚拟屏代次，避免与实时值自比 */
     @Synchronized
     fun start(isRunActive: () -> Boolean) {
+        val capturedGeneration = VirtualDisplayManager.getDisplayGeneration()
         start(
             isRunActive = isRunActive,
-            expectedDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
+            expectedDisplayGeneration = { capturedGeneration },
             targetPackageProvider = { AppWatchdog.targetPackage },
             policy = FrameHealthPolicy(),
             onVerdict = null,
@@ -105,26 +115,70 @@ object StaleFrameGuard {
         policy: FrameHealthPolicy = FrameHealthPolicy(),
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
     ) {
+        val sessionToken = activeSessionSeq.incrementAndGet()
         job?.cancel()
         lastVerdict = null
+        guardActive = true
         job = scope.launch {
             val detector = StaleFrameDetector()
             val triage = FrameHealthTriage(policy)
             livenessCheckedMs = 0L
-            while (isActive && isRunActive()) {
-                delay(TICK_MS)
-                tick(detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
+            try {
+                while (isActive && activeSessionSeq.get() == sessionToken && isRunActive()) {
+                    delay(TICK_MS)
+                    if (activeSessionSeq.get() != sessionToken) break
+                    tick(sessionToken, detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
+                }
+            } finally {
+                // 仅当本协程仍归属当前活跃会话时才关闭守卫，绝不覆盖后续 restart/start 的 guardActive
+                if (activeSessionSeq.get() == sessionToken) {
+                    guardActive = false
+                }
             }
         }
     }
 
     @Synchronized
     fun stop() {
+        activeSessionSeq.incrementAndGet()
+        guardActive = false
         job?.cancel()
         job = null
     }
 
+    internal fun evaluateSampleForTest(
+        triage: FrameHealthTriage,
+        sample: FrameHealthSample,
+        onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
+    ): FrameHealthVerdict {
+        guardActive = true
+        return applyVerdict(triage.evaluate(sample), onVerdict)
+    }
+
+    /** 仅写入裁决而不改写 [guardActive]，用于回归验证会话切换后守卫态未被旧协程 finally 误清。 */
+    internal fun applySampleWithoutTouchingGuardForTest(
+        triage: FrameHealthTriage,
+        sample: FrameHealthSample,
+        onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
+    ): FrameHealthVerdict = applyVerdict(triage.evaluate(sample), onVerdict)
+
+    internal fun isGuardActiveForTest(): Boolean = guardActive
+
+    @Synchronized
+    internal fun currentJobForTest(): Job? = job
+
+    @Synchronized
+    internal fun resetForTest() {
+        activeSessionSeq.incrementAndGet()
+        guardActive = false
+        job?.cancel()
+        job = null
+        lastVerdict = null
+        lastMetrics = null
+    }
+
     private fun tick(
+        sessionToken: Long,
         detector: StaleFrameDetector,
         triage: FrameHealthTriage,
         expectedDisplayGeneration: () -> Long,
@@ -142,9 +196,15 @@ object StaleFrameGuard {
             Ln.w("StaleFrameGuard: nothing draws display $displayId anymore, frame buffer blanked")
         }
 
-        // 2. VD-01 帧健康分诊：仅在具备原生时间戳或发生归属异常时记录完整分诊
+        // 2. VD-01 帧健康分诊：用本轮绑定的 expectedDisplayGeneration 核对实时屏代次与原生帧缓冲代次
         val expectedGen = expectedDisplayGeneration()
-        val observedGen = VirtualDisplayManager.getDisplayGeneration()
+        val liveGen = VirtualDisplayManager.getDisplayGeneration()
+        val frameGen = metrics.displayGeneration
+        val observedGen = when {
+            expectedGen > 0L && liveGen != expectedGen -> liveGen
+            expectedGen > 0L && frameGen > 0L && frameGen != expectedGen -> frameGen
+            else -> liveGen
+        }
         val targetPkg = targetPackageProvider()
         val windowCheck = if (!targetPkg.isNullOrBlank()) {
             ActivityUtils.verifyTargetWindow(targetPkg, displayId, includeDumpsysFallback = false)
@@ -185,6 +245,14 @@ object StaleFrameGuard {
                 targetProcessAlive = alive,
             ),
         )
+        if (activeSessionSeq.get() != sessionToken) return
+        applyVerdict(verdict, onVerdict)
+    }
+
+    private fun applyVerdict(
+        verdict: FrameHealthVerdict,
+        onVerdict: ((FrameHealthVerdict) -> Unit)?,
+    ): FrameHealthVerdict {
         val prevStatus = lastVerdict?.status
         lastVerdict = verdict
         if (verdict.status != prevStatus && verdict.status != FrameHealthStatus.OK) {
@@ -195,6 +263,7 @@ object StaleFrameGuard {
             )
         }
         onVerdict?.invoke(verdict)
+        return verdict
     }
 
     private fun observe(displayId: Int): Observation? =

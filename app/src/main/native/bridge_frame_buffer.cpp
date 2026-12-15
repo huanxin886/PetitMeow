@@ -24,7 +24,11 @@ static std::atomic<int> g_buffer_states[FRAME_BUFFER_COUNT] = {
         FRAME_STATE_FREE, FRAME_STATE_FREE, FRAME_STATE_FREE
 };
 static std::atomic<int> g_reader_counts[FRAME_BUFFER_COUNT] = {0, 0, 0};
+// 收尾超时仍有读/写持有者时隔离对应槽位，避免释放或复写仍在使用的缓冲造成 UAF
+static std::atomic<bool> g_buffer_quarantined[FRAME_BUFFER_COUNT] = {false, false, false};
 static std::atomic<FrameBuffer *> g_read_buffer{nullptr};
+static constexpr int kFrameBufferReleaseTimeoutMs = 500;
+static constexpr auto kFrameBufferReleasePollInterval = std::chrono::microseconds(500);
 static std::atomic<int64_t> g_frame_count{0};
 static std::atomic<bool> g_frame_buffers_initialized{false};
 // ReleaseFrameBuffers 正在等的槽位，-1 为没在等
@@ -248,6 +252,9 @@ static FrameBuffer *AcquireWriteBuffer() {
 
     FrameBuffer *currentReadBuffer = g_read_buffer.load(std::memory_order_acquire);
     for (int i = 0; i < FRAME_BUFFER_COUNT; ++i) {
+        if (g_buffer_quarantined[i].load(std::memory_order_acquire)) {
+            continue;
+        }
         FrameBuffer *candidate = &g_buffers[i];
         if (candidate == currentReadBuffer ||
             g_reader_counts[i].load(std::memory_order_acquire) > 0) {
@@ -386,12 +393,28 @@ void InitFrameBuffers(int width, int height) {
     }
 
     const size_t bgrSize = static_cast<size_t>(width) * static_cast<size_t>(height) * 3;
+    int seedIndex = -1;
     for (int i = 0; i < FRAME_BUFFER_COUNT; ++i) {
+        if (g_buffer_quarantined[i].load(std::memory_order_acquire)) {
+            if (g_buffer_states[i].load(std::memory_order_acquire) == FRAME_STATE_WRITING ||
+                g_reader_counts[i].load(std::memory_order_acquire) > 0) {
+                LOGW("InitFrameBuffers: slot=%d remains quarantined (state=%d readers=%d), skipping reallocation",
+                     i, g_buffer_states[i].load(std::memory_order_acquire),
+                     g_reader_counts[i].load(std::memory_order_acquire));
+                continue;
+            }
+            // 先前超时隔离的槽位已无活跃持有者，可安全回收并重新分配
+            g_buffer_quarantined[i].store(false, std::memory_order_release);
+        }
+
         FrameBuffer &buf = g_buffers[i];
         ReleaseBuffer(&buf);
         if (posix_memalign(reinterpret_cast<void **>(&buf.bgr_data), 64, bgrSize) != 0) {
             LOGE("InitFrameBuffers: posix_memalign failed at index=%d", i);
             for (int j = 0; j <= i; ++j) {
+                if (g_buffer_quarantined[j].load(std::memory_order_acquire)) {
+                    continue;
+                }
                 ReleaseBuffer(&g_buffers[j]);
                 g_buffer_states[j].store(FRAME_STATE_FREE, std::memory_order_release);
                 g_reader_counts[j].store(0, std::memory_order_release);
@@ -408,9 +431,19 @@ void InitFrameBuffers(int width, int height) {
         buf.frame_count = 0;
         g_buffer_states[i].store(FRAME_STATE_FREE, std::memory_order_release);
         g_reader_counts[i].store(0, std::memory_order_release);
+        if (seedIndex < 0) {
+            seedIndex = i;
+        }
     }
 
-    FrameBuffer &seed = g_buffers[0];
+    if (seedIndex < 0) {
+        LOGE("InitFrameBuffers: all frame buffer slots are quarantined, aborting init");
+        g_read_buffer.store(nullptr, std::memory_order_release);
+        g_frame_count.store(0, std::memory_order_release);
+        return;
+    }
+
+    FrameBuffer &seed = g_buffers[seedIndex];
     FillBlankFrame(&seed);
     g_read_buffer.store(&seed, std::memory_order_release);
     g_frame_count.store(0, std::memory_order_release);
@@ -424,20 +457,41 @@ void InitFrameBuffers(int width, int height) {
 }
 
 void ReleaseFrameBuffers() {
-    g_frame_buffers_initialized.store(false, std::memory_order_release);
+    g_frame_buffers_initialized.store(false, std::memory_order_seq_cst);
     ClearDeferredHardwareBuffer();
-    g_read_buffer.store(nullptr, std::memory_order_release);
+    g_read_buffer.store(nullptr, std::memory_order_seq_cst);
 
+    const auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(kFrameBufferReleaseTimeoutMs);
     for (int i = 0; i < FRAME_BUFFER_COUNT; ++i) {
         g_release_slot.store(i, std::memory_order_release);
-        while (g_buffer_states[i].load(std::memory_order_acquire) == FRAME_STATE_WRITING ||
-               g_reader_counts[i].load(std::memory_order_acquire) > 0) {
-            std::this_thread::yield();
+        bool slotIdle = false;
+        while (true) {
+            if (g_buffer_states[i].load(std::memory_order_acquire) != FRAME_STATE_WRITING &&
+                g_reader_counts[i].load(std::memory_order_acquire) <= 0) {
+                slotIdle = true;
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            // 用单调时钟截止 + 短暂休眠退让取代 yield() 忙等，防止收尾自旋卡死
+            std::this_thread::sleep_for(kFrameBufferReleasePollInterval);
         }
 
-        ReleaseBuffer(&g_buffers[i]);
-        g_buffer_states[i].store(FRAME_STATE_FREE, std::memory_order_release);
-        g_reader_counts[i].store(0, std::memory_order_release);
+        if (slotIdle) {
+            ReleaseBuffer(&g_buffers[i]);
+            g_buffer_states[i].store(FRAME_STATE_FREE, std::memory_order_release);
+            g_reader_counts[i].store(0, std::memory_order_release);
+            g_buffer_quarantined[i].store(false, std::memory_order_release);
+        } else {
+            // 超时仍有读/写占用：安全隔离该槽位，不释放其像素缓冲以免触发 UAF
+            g_buffer_quarantined[i].store(true, std::memory_order_release);
+            LOGE("ReleaseFrameBuffers: slot=%d still busy after %dms (state=%d readers=%d), quarantining to avoid UAF",
+                 i, kFrameBufferReleaseTimeoutMs,
+                 g_buffer_states[i].load(std::memory_order_acquire),
+                 g_reader_counts[i].load(std::memory_order_acquire));
+        }
     }
     g_release_slot.store(-1, std::memory_order_release);
 

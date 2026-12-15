@@ -133,6 +133,8 @@ data class UpdateResolveRequest(
     val mirrorchyanRid: String? = null,
     val mirrorchyanCdk: String? = null,
     val githubRepository: String? = null,
+    /** 用户确认下载的冻结目标版本号；非空时解析端必须精确命中该版本，严禁漂移到其他版本或通道。 */
+    val targetVersion: String? = null,
 )
 
 /** 解析产物：下载端点与校验值 */

@@ -484,6 +484,27 @@ class GitHubUpdateTest {
         )
     }
 
+    @Test
+    fun `07-01 resolve with frozen targetVersion pins exact version and enforces stable channel filter`() = runBlocking {
+        val body = releases(
+            release("v2.0.0-beta.1", prerelease = true, assets = assets(asset("app-arm64-v8a.apk"))),
+            release("v1.8.0", assets = assets(asset("app-arm64-v8a.apk", "https://example.com/180"))),
+            release("v1.5.0", assets = assets(asset("app-arm64-v8a.apk", "https://example.com/150"))),
+        )
+        // 即使 Mirror 与 GitHub 最新均为 v1.8.0，冻结目标 v1.5.0 必须精确落位 v1.5.0
+        val pinnedRes = client(RecordingHttpClientHelper(FakeHttpResponse(200, body)), mirror("v1.8.0"))
+            .resolve(resolveRequest(channel = UpdateChannel.STABLE).copy(targetVersion = "v1.5.0"))
+        assertEquals("v1.5.0", (pinnedRes as UpdateResolveResult.Resolved).update.version)
+
+        // 稳定渠道即便指定预发布版本也必须拒绝，防止跨通道误下 prerelease
+        val stableRejectPre = client(RecordingHttpClientHelper(FakeHttpResponse(200, body)), mirror("v2.0.0-beta.1"))
+            .resolve(resolveRequest(channel = UpdateChannel.STABLE).copy(targetVersion = "v2.0.0-beta.1"))
+        assertEquals(
+            UpdateResolveResult.Failed(UpdateSource.GITHUB, UpdateCheckFailure.NO_MATCHING_ASSET),
+            stableRejectPre,
+        )
+    }
+
     private fun releases(vararg values: String): String = "[${values.joinToString(",")}]"
 
     private fun release(

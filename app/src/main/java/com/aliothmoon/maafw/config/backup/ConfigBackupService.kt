@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
+import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.util.displayName
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -85,6 +88,7 @@ class ConfigBackupService(
     private val onFailure: ((ConfigBackupFailure) -> Unit)? = null,
 ) {
 
+    private val applyMutex = Mutex()
     private val _lastFailure = MutableStateFlow<ConfigBackupFailure?>(null)
     val lastFailure: StateFlow<ConfigBackupFailure?> = _lastFailure.asStateFlow()
 
@@ -202,60 +206,91 @@ class ConfigBackupService(
 
     /**
      * 写配置、定时、设置是三笔，不随调用方的页面一起取消：写到一半停下，
-     * 留下的定时会指着已经换掉的配置；任一步失败时尽力回滚用户配置并记录显式故障。
+     * 留下的定时会指着已经换掉的配置；三表全部落盘成功后再统一切换闹钟，
+     * 任一步失败时按逆序完整回滚已写入的存储与闹钟，避免跨表分裂态。
      */
     suspend fun apply(import: ConfigImport): ConfigApplyResult = withContext(MaaDispatchers.IO + NonCancellable) {
-        if (runnerPort.state.value.phase.isBusy) return@withContext ConfigApplyResult.Locked
-        val definition = definition() ?: return@withContext ConfigApplyResult.ProjectNotReady
-        try {
-            when (import) {
-                is ConfigImport.Restore -> restore(import.backup, definition)
-                is ConfigImport.FromMxu -> {
-                    val previousConfig = configurationStore.data.first()
-                    var configUpdated = false
-                    try {
-                        configurationStore.update { import.result.applyTo(it, definition) }
-                        configUpdated = true
-                        // 导进来的定时都关着，不用挂闹钟
-                        scheduleStore.addAll(import.result.schedules)
-                    } catch (t: Throwable) {
-                        if (configUpdated) {
-                            runCatching { configurationStore.update { previousConfig } }
-                                .onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to rollback config after MXU import error") }
+        applyMutex.withLock {
+            if (runnerPort.state.value.phase.isBusy) return@withLock ConfigApplyResult.Locked
+            val definition = definition() ?: return@withLock ConfigApplyResult.ProjectNotReady
+            try {
+                when (import) {
+                    is ConfigImport.Restore -> restore(import.backup, definition)
+                    is ConfigImport.FromMxu -> {
+                        val previousConfig = configurationStore.data.first()
+                        var configUpdated = false
+                        try {
+                            configurationStore.update { import.result.applyTo(it, definition) }
+                            configUpdated = true
+                            // 导进来的定时都关着，不用挂闹钟
+                            scheduleStore.addAll(import.result.schedules)
+                        } catch (t: Throwable) {
+                            if (configUpdated) {
+                                runCatching { configurationStore.update { previousConfig } }
+                                    .onFailure { rollbackErr ->
+                                        Timber.e(rollbackErr, "Failed to rollback config after MXU import error")
+                                    }
+                            }
+                            throw t
                         }
-                        throw t
                     }
                 }
+                _lastFailure.value = null
+                ConfigApplyResult.Applied
+            } catch (t: Throwable) {
+                val msg = "Failed to apply imported configuration: ${t.message ?: t::class.simpleName}"
+                Timber.e(t, "%s", msg)
+                recordFailure("apply", ERROR_APPLY_FAILED, msg, t)
+                ConfigApplyResult.Failed
             }
-            _lastFailure.value = null
-            ConfigApplyResult.Applied
-        } catch (t: Throwable) {
-            val msg = "Failed to apply imported configuration: ${t.message ?: t::class.simpleName}"
-            Timber.e(t, "%s", msg)
-            recordFailure("apply", ERROR_APPLY_FAILED, msg, t)
-            ConfigApplyResult.Failed
         }
     }
 
     private suspend fun restore(backup: ConfigBackup, definition: ProjectDefinition) {
         // 读不出现有的定时就认不出哪些规则被删了、闹钟该撤哪些，宁可这次不导
         check(awaitSchedulesLoaded()) { "schedule rules not loaded" }
+        // 变更前先对三处存储做完整快照，确保三表全部落盘后再动系统闹钟，且任意环节异常可完整回滚
         val previousConfig = configurationStore.data.first()
+        val previousSchedules: List<ScheduleStrategy> = scheduleStore.strategies.value.toList()
+        val previousSettings = appSettings.portableSettings()
         var configUpdated = false
+        var schedulesUpdated = false
+        var settingsUpdated = false
+        var alarmsMutated = false
+        var restoredSchedules: List<ScheduleStrategy> = emptyList()
         try {
             val restored = configurationStore.update { ConfigBackupCodec.restore(backup, it, definition) }
             configUpdated = true
-            val schedules = ConfigBackupCodec.restoreSchedules(backup, restored.configurations.mapTo(HashSet()) { it.id })
-            val kept = schedules.mapTo(HashSet()) { it.id }
-            // rescheduleAll 只撤账本里认得出的孤儿；被删的规则按规则表直接撤，不依赖账本记全
-            scheduleStore.strategies.value.map { it.id }.filterNot { it in kept }.forEach(alarms::forget)
-            scheduleStore.replaceAll(schedules)
-            alarms.rescheduleAll(schedules)
+            restoredSchedules = ConfigBackupCodec.restoreSchedules(backup, restored.configurations.mapTo(HashSet()) { it.id })
+            scheduleStore.replaceAll(restoredSchedules)
+            schedulesUpdated = true
             appSettings.importPortableSettings(backup.appSettings)
+            settingsUpdated = true
+
+            // 三表全部落盘成功后再统一切换系统闹钟；使用落盘前的旧规则快照识别已删规则，避免依赖异步回流
+            val kept = restoredSchedules.mapTo(HashSet()) { it.id }
+            alarmsMutated = true
+            previousSchedules.asSequence().map { it.id }.filterNot { it in kept }.forEach(alarms::forget)
+            alarms.rescheduleAll(restoredSchedules)
         } catch (t: Throwable) {
+            if (settingsUpdated) {
+                runCatching { appSettings.importPortableSettings(previousSettings) }
+                    .onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to rollback AppSettings after restore error") }
+            }
+            if (schedulesUpdated) {
+                runCatching { scheduleStore.replaceAll(previousSchedules) }
+                    .onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to rollback schedules after restore error") }
+            }
             if (configUpdated) {
                 runCatching { configurationStore.update { previousConfig } }
                     .onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to rollback UserConfiguration after restore error") }
+            }
+            if (alarmsMutated) {
+                runCatching {
+                    val previousIds = previousSchedules.mapTo(HashSet()) { it.id }
+                    restoredSchedules.asSequence().map { it.id }.filterNot { it in previousIds }.forEach(alarms::forget)
+                    alarms.rescheduleAll(previousSchedules)
+                }.onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to restore previous alarms after restore error") }
             }
             throw t
         }

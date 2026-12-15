@@ -19,6 +19,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -176,6 +177,59 @@ class PiInstallerOverridesTest {
             ResourcePackManager.importFromStream(ByteArrayInputStream(traversal), 1, base)
         }
         assertEquals("""{"version":"orig"}""", File(piRoot, "interface.json").readText())
+    }
+
+    @Test
+    fun `ResourcePackManager写元数据失败回滚文件与旧元数据并保留旧包备份`() {
+        val base = temp.newFolder("ext5")
+        every { AppPaths.ROOT } returns base
+        val installer = PiInstaller(
+            zipPackage(
+                mapOf(
+                    "interface.json" to """{"version":"orig"}""",
+                    "resource/orig.txt" to "old-content",
+                ),
+            ),
+            versionCode = 1,
+        )
+        val piRoot = installer.ensureInstalled()
+        val overrideFile = File(piRoot, "overrides/keep.txt").apply {
+            parentFile!!.mkdirs()
+            writeText("keep-override")
+        }
+        val origRoots = File(base, PiInstaller.PI_ROOTS_NAME).readText()
+        val origSource = File(base, PiInstaller.PI_SOURCE_NAME).readText()
+
+        // 将 pi.version 替换为非空目录，迫使交换文件并写入前几项元数据后在写 pi.version 时抛 IOException
+        val markerPath = File(base, PiInstaller.PI_MARKER_NAME)
+        assertTrue(markerPath.delete())
+        assertTrue(markerPath.mkdirs())
+        File(markerPath, "blocker").writeText("block")
+
+        val customZip = makeZip(
+            mapOf(
+                "interface.json" to """{"version":"custom-bad"}""",
+                "custom_only/new.txt" to "new-content",
+            ),
+        )
+        assertThrows(IOException::class.java) {
+            ResourcePackManager.importFromStream(ByteArrayInputStream(customZip), versionCode = 2, baseDir = base)
+        }
+
+        // 文件与元数据均完整回滚，overrides 未受损
+        assertEquals("""{"version":"orig"}""", File(piRoot, "interface.json").readText())
+        assertEquals("old-content", File(piRoot, "resource/orig.txt").readText())
+        assertFalse(File(piRoot, "custom_only").exists())
+        assertEquals("keep-override", overrideFile.readText())
+        assertEquals(origRoots, File(base, PiInstaller.PI_ROOTS_NAME).readText())
+        assertEquals(origSource, File(base, PiInstaller.PI_SOURCE_NAME).readText())
+        assertFalse(ResourcePackManager.isCustomPackInstalled(base))
+
+        // 失败分支不得删除旧包备份，且 staging 已清理
+        val backups = base.listFiles { f -> f.isDirectory && f.name.startsWith("pi.backup.") }.orEmpty()
+        assertEquals(1, backups.size)
+        assertEquals("""{"version":"orig"}""", File(backups.single(), "interface.json").readText())
+        assertTrue(base.listFiles { f -> f.name.startsWith("pi.staging.") }.orEmpty().isEmpty())
     }
 
     @Test

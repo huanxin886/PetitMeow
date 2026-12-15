@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -174,128 +175,160 @@ class SingleWriterLogStore(
 
         var gapDetected = false
         var expectedSeq: Long? = null
+        var reservedNonCritical = false
         val stamped: StructuredLogEvent
 
-        synchronized(ringLock) {
-            if (clean.eventId.isNotBlank() && !seenEventIds.add(clean.eventId)) {
-                return StructuredAppendResult(accepted = false, deduplicated = true)
-            }
-            while (seenEventIds.size > MAX_SEEN_EVENT_IDS) {
-                val first = seenEventIds.firstOrNull() ?: break
-                seenEventIds.remove(first)
-            }
-
-            if (clean.sourceSeq != null) {
-                val scopeKey = SourceSeqScope(
-                    appSessionId = clean.appSessionId,
-                    executionId = clean.executionId.orEmpty(),
-                    source = clean.source,
-                )
-                val prev = lastSourceSeqByScope[scopeKey]
-                if (prev != null) {
-                    if (clean.sourceSeq <= prev) {
-                        return StructuredAppendResult(accepted = false, deduplicated = true)
-                    }
-                    if (clean.sourceSeq > prev + 1L) {
-                        gapDetected = true
-                        expectedSeq = prev + 1L
-                    }
+        try {
+            synchronized(ringLock) {
+                if (clean.eventId.isNotBlank() && clean.eventId in seenEventIds) {
+                    return StructuredAppendResult(accepted = false, deduplicated = true)
                 }
-                lastSourceSeqByScope.remove(scopeKey)
-                lastSourceSeqByScope[scopeKey] = clean.sourceSeq
-                while (lastSourceSeqByScope.size > MAX_SOURCE_SEQ_SCOPES) {
-                    val eldest = lastSourceSeqByScope.keys.firstOrNull() ?: break
-                    lastSourceSeqByScope.remove(eldest)
-                }
-            }
 
-            if (!clean.critical) {
-                val queued = pendingNonCritical.get()
-                if (queued >= maxPendingNonCritical) {
-                    if (isMetric) {
-                        droppedMetricsCount.incrementAndGet()
-                    } else {
-                        droppedNonCriticalCount.incrementAndGet()
-                    }
-                    publishHealthLocked(
-                        degradedOverride = true,
-                        reasonOverride = degradeReason ?: "queue_overload",
+                val scopeKey = if (clean.sourceSeq != null) {
+                    SourceSeqScope(
+                        appSessionId = clean.appSessionId,
+                        executionId = clean.executionId.orEmpty(),
+                        source = clean.source,
                     )
-                    return StructuredAppendResult(
-                        accepted = false,
-                        droppedByOverload = true,
-                        sourceSeqGapDetected = gapDetected,
-                        expectedSourceSeq = expectedSeq,
-                    )
+                } else {
+                    null
+                }
+                if (clean.sourceSeq != null && scopeKey != null) {
+                    val prev = lastSourceSeqByScope[scopeKey]
+                    if (prev != null) {
+                        if (clean.sourceSeq <= prev) {
+                            return StructuredAppendResult(accepted = false, deduplicated = true)
+                        }
+                        if (clean.sourceSeq > prev + 1L) {
+                            gapDetected = true
+                            expectedSeq = prev + 1L
+                        }
+                    }
+                }
+
+                // 在 ringLock 临界区内原子检查并预留非关键事件配额，杜绝多协程同时穿透上限
+                if (!clean.critical) {
+                    val queued = pendingNonCritical.get()
+                    if (queued >= maxPendingNonCritical) {
+                        if (isMetric) {
+                            droppedMetricsCount.incrementAndGet()
+                        } else {
+                            droppedNonCriticalCount.incrementAndGet()
+                        }
+                        publishHealthLocked(
+                            degradedOverride = true,
+                            reasonOverride = degradeReason ?: "queue_overload",
+                        )
+                        return StructuredAppendResult(
+                            accepted = false,
+                            droppedByOverload = true,
+                            sourceSeqGapDetected = gapDetected,
+                            expectedSourceSeq = expectedSeq,
+                        )
+                    }
+                    pendingNonCritical.incrementAndGet()
+                    reservedNonCritical = true
+                }
+
+                if (clean.eventId.isNotBlank()) {
+                    seenEventIds.add(clean.eventId)
+                    while (seenEventIds.size > MAX_SEEN_EVENT_IDS) {
+                        val first = seenEventIds.firstOrNull() ?: break
+                        seenEventIds.remove(first)
+                    }
+                }
+
+                if (clean.sourceSeq != null && scopeKey != null) {
+                    lastSourceSeqByScope.remove(scopeKey)
+                    lastSourceSeqByScope[scopeKey] = clean.sourceSeq
+                    while (lastSourceSeqByScope.size > MAX_SOURCE_SEQ_SCOPES) {
+                        val eldest = lastSourceSeqByScope.keys.firstOrNull() ?: break
+                        lastSourceSeqByScope.remove(eldest)
+                    }
+                }
+
+                val assigned = clean.seq ?: nextSeq.incrementAndGet()
+                if (assigned > nextSeq.get()) {
+                    nextSeq.set(assigned)
+                }
+                stamped = clean.copy(seq = assigned)
+
+                if (stamped.critical) {
+                    if (criticalRing.size >= criticalRingCapacity) {
+                        criticalRing.removeFirst()
+                    }
+                    criticalRing.addLast(stamped)
+                }
+                if (structuredRing.size >= inMemoryRingCapacity) {
+                    structuredRing.removeFirst()
+                }
+                structuredRing.addLast(stamped)
+            }
+
+            _liveStructuredEvents.tryEmit(stamped)
+
+            val persistedToDb = withContext(writerLane) {
+                try {
+                    if (!ensureInitializedLocked()) return@withContext false
+                    val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext false
+                    structuredBackend.insertStructuredBatch(listOf(stamped))
+                    if (structuredBackend.countStructured() > maxPersistedRows) {
+                        structuredBackend.pruneStructuredBeyond(maxPersistedRows)
+                    }
+                    true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    markDegraded("sqlite_structured_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                    false
                 }
             }
 
-            val assigned = clean.seq ?: nextSeq.incrementAndGet()
-            if (assigned > nextSeq.get()) {
-                nextSeq.set(assigned)
+            return StructuredAppendResult(
+                accepted = true,
+                degradedToMemory = !persistedToDb && backendDegraded,
+                sourceSeqGapDetected = gapDetected,
+                expectedSourceSeq = expectedSeq,
+                assignedSeq = stamped.seq,
+            )
+        } finally {
+            // 外层 finally 归还配额：即便协程在进入 writerLane 前被取消，也绝不泄漏 pendingNonCritical 名额
+            if (reservedNonCritical) {
+                pendingNonCritical.updateAndGet { (it - 1).coerceAtLeast(0) }
             }
-            stamped = clean.copy(seq = assigned)
-
-            if (stamped.critical) {
-                if (criticalRing.size >= criticalRingCapacity) {
-                    criticalRing.removeFirst()
-                }
-                criticalRing.addLast(stamped)
-            }
-            if (structuredRing.size >= inMemoryRingCapacity) {
-                structuredRing.removeFirst()
-            }
-            structuredRing.addLast(stamped)
         }
-
-        _liveStructuredEvents.tryEmit(stamped)
-
-        if (!stamped.critical) {
-            pendingNonCritical.incrementAndGet()
-        }
-        val persistedToDb = withContext(writerLane) {
-            try {
-                if (!ensureInitializedLocked()) return@withContext false
-                val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext false
-                structuredBackend.insertStructuredBatch(listOf(stamped))
-                if (structuredBackend.countStructured() > maxPersistedRows) {
-                    structuredBackend.pruneStructuredBeyond(maxPersistedRows)
-                }
-                true
-            } catch (t: Throwable) {
-                markDegraded("sqlite_structured_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
-                false
-            } finally {
-                if (!stamped.critical) {
-                    pendingNonCritical.updateAndGet { (it - 1).coerceAtLeast(0) }
-                }
-            }
-        }
-
-        return StructuredAppendResult(
-            accepted = true,
-            degradedToMemory = !persistedToDb && backendDegraded,
-            sourceSeqGapDetected = gapDetected,
-            expectedSourceSeq = expectedSeq,
-            assignedSeq = stamped.seq,
-        )
     }
 
-    /** 持久化最新权威快照；写盘失败安全降级至内存表，绝不阻塞主流程。 */
+    /** 持久化最新权威快照；写盘失败安全降级至内存表，绝不阻塞主流程，且严格按 snapshotRevision 防倒退。 */
     suspend fun saveSnapshot(snapshot: AuthoritativeRunSnapshot) {
         val key = snapshot.executionId?.takeIf { it.isNotBlank() } ?: "app:${snapshot.appSessionId}"
-        synchronized(ringLock) {
-            memorySnapshots[key] = snapshot
-            while (memorySnapshots.size > MAX_MEMORY_SNAPSHOTS) {
-                val eldest = memorySnapshots.keys.firstOrNull() ?: break
-                memorySnapshots.remove(eldest)
+        val accepted = synchronized(ringLock) {
+            val existing = memorySnapshots[key]
+            if (existing != null && snapshot.snapshotRevision < existing.snapshotRevision) {
+                false
+            } else {
+                memorySnapshots.remove(key)
+                memorySnapshots[key] = snapshot
+                while (memorySnapshots.size > MAX_MEMORY_SNAPSHOTS) {
+                    val eldest = memorySnapshots.keys.firstOrNull() ?: break
+                    memorySnapshots.remove(eldest)
+                }
+                true
             }
         }
+        if (!accepted) return
         withContext(writerLane) {
+            val superseded = synchronized(ringLock) {
+                val latest = memorySnapshots[key]
+                latest != null && snapshot.snapshotRevision < latest.snapshotRevision
+            }
+            if (superseded) return@withContext
             if (!ensureInitializedLocked()) return@withContext
             val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext
             try {
                 structuredBackend.upsertSessionSnapshot(snapshot)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 markDegraded("sqlite_snapshot_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
             }
@@ -354,7 +387,11 @@ class SingleWriterLogStore(
             }
             synchronized(ringLock) {
                 val key = interrupted.executionId ?: "app:${interrupted.appSessionId}"
-                memorySnapshots[key] = interrupted
+                val existing = memorySnapshots[key]
+                if (existing == null || interrupted.snapshotRevision >= existing.snapshotRevision) {
+                    memorySnapshots.remove(key)
+                    memorySnapshots[key] = interrupted
+                }
                 if (criticalRing.size >= criticalRingCapacity) criticalRing.removeFirst()
                 criticalRing.addLast(event)
             }
@@ -516,18 +553,22 @@ class SingleWriterLogStore(
         executionId: String? = null,
         onlyFailed: Boolean = false,
     ): AuthoritativeRunSnapshot? = withContext(writerLane) {
-        if (ensureInitializedLocked()) {
+        val dbSnapshot = if (ensureInitializedLocked()) {
             val structuredBackend = backend as? StructuredSqliteLogBackend
             if (structuredBackend != null) {
                 try {
                     structuredBackend.queryLatestSnapshot(executionId = executionId, onlyFailed = onlyFailed)
-                        ?.let { return@withContext it }
                 } catch (t: Throwable) {
                     markDegraded("sqlite_snapshot_query_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                    null
                 }
+            } else {
+                null
             }
+        } else {
+            null
         }
-        synchronized(ringLock) {
+        val memSnapshot = synchronized(ringLock) {
             memorySnapshots.values
                 .asSequence()
                 .filter { executionId.isNullOrBlank() || it.executionId == executionId }
@@ -539,7 +580,17 @@ class SingleWriterLogStore(
                         SessionOutcome.INTERRUPTED,
                     )
                 }
-                .maxByOrNull { it.updatedAtEpochMs }
+                .maxWithOrNull(compareBy<AuthoritativeRunSnapshot> { it.updatedAtEpochMs }.thenBy { it.snapshotRevision })
+        }
+        when {
+            dbSnapshot == null -> memSnapshot
+            memSnapshot == null -> dbSnapshot
+            // 同会话按 snapshotRevision 比新旧；跨会话写盘降级时（如 Run 2 仅保留在内存）按更新时间取最新会话
+            dbSnapshot.executionId == memSnapshot.executionId -> {
+                if (memSnapshot.snapshotRevision >= dbSnapshot.snapshotRevision) memSnapshot else dbSnapshot
+            }
+            memSnapshot.updatedAtEpochMs > dbSnapshot.updatedAtEpochMs -> memSnapshot
+            else -> dbSnapshot
         }
     }
 

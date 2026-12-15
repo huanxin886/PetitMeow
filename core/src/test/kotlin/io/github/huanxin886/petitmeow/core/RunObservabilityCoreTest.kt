@@ -29,6 +29,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,7 +42,7 @@ import org.junit.Test
 
 private class InMemoryStructuredBackend(
     private val failOnInit: Boolean = false,
-    private val failOnStructuredWrite: Boolean = false,
+    @Volatile var failOnStructuredWrite: Boolean = false,
     private val blockFirstNonCriticalWrite: CountDownLatch? = null,
     private val releaseBlockedWrite: CountDownLatch? = null,
 ) : StructuredSqliteLogBackend {
@@ -811,6 +814,170 @@ class RunObservabilityCoreTest {
             assertTrue(r2gap.sourceSeqGapDetected)
             assertEquals(2L, r2gap.expectedSourceSeq)
             assertTrue(s2auth.accepted)
+        }
+    }
+
+    @Test
+    fun `non-critical quota releases on cancellation before writerLane and snapshots never regress revision`() = runBlocking {
+        val writeEntered = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val backend = InMemoryStructuredBackend(
+            blockFirstNonCriticalWrite = writeEntered,
+            releaseBlockedWrite = releaseWrite,
+        )
+        val store = SingleWriterLogStore(
+            backend = backend,
+            baseDispatcher = Dispatchers.IO,
+            maxPendingNonCritical = 2,
+            appSessionId = "app-quota-cancel",
+        )
+        store.use {
+            // 1. 第一条占住 writerLane（配额 1/2）
+            val blocker = async(Dispatchers.IO) {
+                store.appendStructured(
+                    StructuredLogEvent(
+                        appSessionId = "app-quota-cancel",
+                        executionId = "run-c",
+                        eventId = "ev-block-1",
+                        source = "metrics",
+                        sourceSeq = 1L,
+                        wallTime = "2026-12-15T10:00:00+08:00",
+                        stage = "capture",
+                        event = "fps_sample",
+                        critical = false,
+                    ),
+                    isMetric = true,
+                )
+            }
+            assertTrue(writeEntered.await(3, TimeUnit.SECONDS))
+
+            // 2. 第二条进入排队（配额 2/2），在进入 writerLane 前被取消 -> 外层 finally 必须立即归还配额
+            val queued = launch(Dispatchers.IO) {
+                store.appendStructured(
+                    StructuredLogEvent(
+                        appSessionId = "app-quota-cancel",
+                        executionId = "run-c",
+                        eventId = "ev-queued-cancel",
+                        source = "metrics",
+                        sourceSeq = 2L,
+                        wallTime = "2026-12-15T10:00:01+08:00",
+                        stage = "capture",
+                        event = "fps_sample",
+                        critical = false,
+                    ),
+                    isMetric = true,
+                )
+            }
+            // 等待 queued 协程完成预留并挂起在 writerLane 入口
+            delay(100L)
+            queued.cancelAndJoin()
+
+            // 放行第一条写入后，配额必须完全回零，连续写入 2 条新非关键事件都应被接纳而非永久过载
+            releaseWrite.countDown()
+            assertTrue(blocker.await().accepted)
+
+            val after1 = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-quota-cancel",
+                    executionId = "run-c",
+                    eventId = "ev-after-1",
+                    source = "metrics",
+                    sourceSeq = 3L,
+                    wallTime = "2026-12-15T10:00:02+08:00",
+                    stage = "capture",
+                    event = "fps_sample",
+                    critical = false,
+                ),
+                isMetric = true,
+            )
+            val after2 = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-quota-cancel",
+                    executionId = "run-c",
+                    eventId = "ev-after-2",
+                    source = "metrics",
+                    sourceSeq = 4L,
+                    wallTime = "2026-12-15T10:00:03+08:00",
+                    stage = "capture",
+                    event = "fps_sample",
+                    critical = false,
+                ),
+                isMetric = true,
+            )
+            assertTrue(after1.accepted)
+            assertFalse(after1.droppedByOverload)
+            assertTrue(after2.accepted)
+            assertFalse(after2.droppedByOverload)
+        }
+
+        // 3. 内存降级场景下快照版本号严格防倒退（rev=5 先到，rev=3 后到不可覆盖）
+        val degradedBackend = InMemoryStructuredBackend(failOnStructuredWrite = true)
+        val degradedStore = SingleWriterLogStore(
+            backend = degradedBackend,
+            baseDispatcher = Dispatchers.Default,
+            appSessionId = "app-snap-rev",
+        )
+        degradedStore.use {
+            val newer = AuthoritativeRunSnapshot(
+                snapshotRevision = 5L,
+                appSessionId = "app-snap-rev",
+                executionId = "exec-rev",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.COMPLETED,
+                updatedAtEpochMs = 2_000L,
+            )
+            val stale = AuthoritativeRunSnapshot(
+                snapshotRevision = 3L,
+                appSessionId = "app-snap-rev",
+                executionId = "exec-rev",
+                sessionPhase = SessionLifecyclePhase.RUNNING,
+                sessionOutcome = SessionOutcome.PENDING,
+                updatedAtEpochMs = 3_000L,
+            )
+            degradedStore.saveSnapshot(newer)
+            degradedStore.saveSnapshot(stale)
+
+            val loaded = degradedStore.queryLatestSnapshot(executionId = "exec-rev")
+            assertNotNull(loaded)
+            assertEquals(5L, loaded!!.snapshotRevision)
+            assertEquals(SessionLifecyclePhase.ENDED, loaded.sessionPhase)
+            assertEquals(SessionOutcome.COMPLETED, loaded.sessionOutcome)
+        }
+
+        // 4. 跨会话 SQLite 写盘降级：Run 1 已落库，Run 2 写库失败仅留内存时，queryLatestSnapshot(null) 必须返回更新的 Run 2
+        val crossSessionBackend = InMemoryStructuredBackend(failOnStructuredWrite = false)
+        val crossSessionStore = SingleWriterLogStore(
+            backend = crossSessionBackend,
+            baseDispatcher = Dispatchers.Default,
+            appSessionId = "app-cross-session",
+        )
+        crossSessionStore.use {
+            val run1Db = AuthoritativeRunSnapshot(
+                snapshotRevision = 2L,
+                appSessionId = "app-cross-session",
+                executionId = "exec-run-1-db",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.COMPLETED,
+                updatedAtEpochMs = 1_000L,
+            )
+            crossSessionStore.saveSnapshot(run1Db)
+
+            crossSessionBackend.failOnStructuredWrite = true
+            val run2Mem = AuthoritativeRunSnapshot(
+                snapshotRevision = 1L,
+                appSessionId = "app-cross-session",
+                executionId = "exec-run-2-mem",
+                sessionPhase = SessionLifecyclePhase.ENDED,
+                sessionOutcome = SessionOutcome.FAILED,
+                updatedAtEpochMs = 2_000L,
+            )
+            crossSessionStore.saveSnapshot(run2Mem)
+
+            val latestAny = crossSessionStore.queryLatestSnapshot(executionId = null)
+            assertNotNull(latestAny)
+            assertEquals("exec-run-2-mem", latestAny!!.executionId)
+            assertEquals(SessionOutcome.FAILED, latestAny.sessionOutcome)
+            assertEquals(2_000L, latestAny.updatedAtEpochMs)
         }
     }
 }

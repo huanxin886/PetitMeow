@@ -236,13 +236,13 @@ class PiConfigHardeningTest {
         ) as PiNormalizedConfigResult.Valid
         assertEquals(valid.semanticHash, noisyResult.semanticHash)
 
-        // single_pass 归一化为 one_way；custom_stop 双零不限归一化为 86400s
+        // one_way + legacy_1d 校验；custom_stop 双零不限归一化为 86400s
         val unboundedOneWay = Json.parseToJsonElement(
             """
             {
               "patrol_only": true,
               "use_map": false,
-              "patrol_mode": "single_pass",
+              "patrol_mode": "one_way",
               "shore_mode": "legacy_1d",
               "custom_stop": true,
               "custom_target_catches": 0,
@@ -275,7 +275,10 @@ class PiConfigHardeningTest {
             Triple("""{"patrol_minutes":181}""", null, PiConfigErrorCode.CONFIG_OUT_OF_RANGE),
             Triple("""{"max_catches":-1}""", null, PiConfigErrorCode.CONFIG_OUT_OF_RANGE),
             Triple("""{"patrol_mode":"zigzag"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
+            Triple("""{"patrol_mode":"single_pass"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
             Triple("""{"shore_mode":"bogus"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
+            Triple("""{"shore_mode":"contour_2d_walk"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
+            Triple("""{"shore_mode":"current"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
             Triple("""{"target_quality":"rare"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
             Triple("""{"target_quality":"any"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
             Triple("""{"patrol_only":false,"use_map":false}""", true, PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION),
@@ -291,19 +294,19 @@ class PiConfigHardeningTest {
             assertEquals("Wrong errorCode for $jsonText", expectedCode, (res as PiNormalizedConfigResult.Rejected).errorCode)
         }
 
-        // 对齐 C++ task_fishing_aim.cpp：接受 contour_2d_walk 并归一为 contour_2d，允许 small/medium/large/golden/gold_priority/all
-        val walkAlias = Json.parseToJsonElement(
-            """{"patrol_only":true,"use_map":false,"shore_mode":"contour_2d_walk","target_quality":"medium"}""",
+        // 合法枚举 contour_2d 与 small/medium/large/golden/gold_priority/all 正常通过
+        val contourMedium = Json.parseToJsonElement(
+            """{"patrol_only":true,"use_map":false,"shore_mode":"contour_2d","target_quality":"medium"}""",
         ) as JsonObject
-        val walkRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+        val contourRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
             action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
-            customActionParam = walkAlias,
+            customActionParam = contourMedium,
             requirePatrolOnly = true,
         )
-        assertTrue("Expected Valid for contour_2d_walk + medium, got $walkRes", walkRes is PiNormalizedConfigResult.Valid)
+        assertTrue("Expected Valid for contour_2d + medium, got $contourRes", contourRes is PiNormalizedConfigResult.Valid)
         assertEquals(
             "contour_2d",
-            (walkRes as PiNormalizedConfigResult.Valid).normalizedExpected["shore_mode"]!!.jsonPrimitive.content,
+            (contourRes as PiNormalizedConfigResult.Valid).normalizedExpected["shore_mode"]!!.jsonPrimitive.content,
         )
 
         val goldPriorityObj = Json.parseToJsonElement(

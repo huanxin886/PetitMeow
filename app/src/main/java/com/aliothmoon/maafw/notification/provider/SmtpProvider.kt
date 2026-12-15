@@ -9,19 +9,28 @@ import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import jakarta.activation.DataHandler
+import jakarta.mail.AuthenticationFailedException
 import jakarta.mail.Authenticator
 import jakarta.mail.Message
+import jakarta.mail.MessagingException
 import jakarta.mail.Part
 import jakarta.mail.PasswordAuthentication
+import jakarta.mail.SendFailedException
 import jakarta.mail.Session
 import jakarta.mail.Transport
+import jakarta.mail.internet.AddressException
 import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeMultipart
 import jakarta.mail.util.ByteArrayDataSource
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.util.Date
 import java.util.Properties
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import timber.log.Timber
 
 /**
@@ -34,6 +43,7 @@ import timber.log.Timber
  */
 class SmtpProvider(
     private val settingsManager: NotificationSettingsManager,
+    private val transportSend: (MimeMessage) -> Unit = Transport::send,
 ) : NotificationProvider {
 
     override val id = "SMTP"
@@ -116,11 +126,11 @@ class SmtpProvider(
                     setContent(related)
                 }
             }
-            Transport.send(message)
+            transportSend(message)
             NotificationSendResult.Success
         }.getOrElse {
             Timber.e(it, "SMTP send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+            classifyFailure(it)
         }
     }
 
@@ -156,25 +166,16 @@ class SmtpProvider(
                     )
                 }
             }
-            Transport.send(message)
+            transportSend(message)
             NotificationSendResult.Success
         }.getOrElse {
             Timber.e(it, "SMTP send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+            classifyFailure(it)
         }
     }
 
     private fun createSession(config: SmtpConfig): Session {
-        val properties = Properties().apply {
-            put("mail.transport.protocol", "smtp")
-            put("mail.smtp.host", config.server)
-            put("mail.smtp.port", config.port.toString())
-            put("mail.smtp.auth", config.requireAuth.toString())
-            put("mail.smtp.ssl.enable", config.useSsl.toString())
-            put("mail.smtp.connectiontimeout", CONNECT_TIMEOUT_MS)
-            put("mail.smtp.timeout", READ_TIMEOUT_MS)
-            put("mail.smtp.writetimeout", READ_TIMEOUT_MS)
-        }
+        val properties = buildSessionProperties(config)
         val authenticator = if (config.requireAuth) {
             object : Authenticator() {
                 override fun getPasswordAuthentication() = PasswordAuthentication(config.user, config.password)
@@ -185,11 +186,68 @@ class SmtpProvider(
         return Session.getInstance(properties, authenticator)
     }
 
+    internal fun buildSessionProperties(settings: NotificationSettings): Properties? =
+        validateConfig(settings)?.let(::buildSessionProperties)
+
+    private fun buildSessionProperties(config: SmtpConfig): Properties = Properties().apply {
+        put("mail.transport.protocol", "smtp")
+        put("mail.smtp.host", config.server)
+        put("mail.smtp.port", config.port.toString())
+        put("mail.smtp.auth", config.requireAuth.toString())
+        // 两种模式均强制开启服务器主机名与证书校验，禁止明文降级或跳过身份校验
+        put("mail.smtp.ssl.checkserveridentity", "true")
+        put("mail.smtp.ssl.protocols", TLS_PROTOCOLS)
+        if (config.useSsl) {
+            put("mail.smtp.ssl.enable", "true")
+            put("mail.smtp.starttls.enable", "false")
+            put("mail.smtp.starttls.required", "false")
+        } else {
+            put("mail.smtp.ssl.enable", "false")
+            put("mail.smtp.starttls.enable", "true")
+            put("mail.smtp.starttls.required", "true")
+        }
+        put("mail.smtp.connectiontimeout", CONNECT_TIMEOUT_MS)
+        put("mail.smtp.timeout", READ_TIMEOUT_MS)
+        put("mail.smtp.writetimeout", READ_TIMEOUT_MS)
+    }
+
+    /** 精准区分认证失败、TLS 证书/主机名校验失败、STARTTLS 协商失败、地址错误与临时网络波动。 */
+    internal fun classifyFailure(error: Throwable): NotificationSendResult {
+        val chain = generateSequence(error) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
+        if (chain.any { it is AuthenticationFailedException }) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_auth_failed))
+        }
+        if (chain.any {
+                it is SSLHandshakeException ||
+                    it is SSLPeerUnverifiedException ||
+                    it is CertificateException ||
+                    it is CertPathValidatorException
+            }
+        ) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_tls_cert))
+        }
+        if (chain.any { it is SSLException } ||
+            chain.any {
+                it is MessagingException &&
+                    it.message?.let { msg ->
+                        msg.contains("STARTTLS", ignoreCase = true) ||
+                            msg.contains("TLS", ignoreCase = true)
+                    } == true
+            }
+        ) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_tls_required))
+        }
+        if (chain.any { it is AddressException || it is SendFailedException }) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_address_rejected))
+        }
+        return NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+    }
+
     private fun validateConfig(settings: NotificationSettings): SmtpConfig? {
-        val server = settings.smtpServer.takeIf { it.isNotBlank() } ?: return null
-        val port = settings.smtpPort.toIntOrNull() ?: return null
-        val from = settings.smtpFrom.takeIf { it.isNotBlank() } ?: return null
-        val to = settings.smtpTo.takeIf { it.isNotBlank() } ?: return null
+        val server = settings.smtpServer.trim().takeIf { it.isNotBlank() } ?: return null
+        val port = settings.smtpPort.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        val from = settings.smtpFrom.trim().takeIf { it.isNotBlank() } ?: return null
+        val to = settings.smtpTo.trim().takeIf { it.isNotBlank() } ?: return null
         val useSsl = settings.smtpUseSsl.toPrefBoolean()
         val requireAuth = settings.smtpRequireAuthentication.toPrefBoolean()
         val user = settings.smtpUser
@@ -202,7 +260,7 @@ class SmtpProvider(
         if (settings.smtpServer.isBlank()) {
             return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_server_empty))
         }
-        if (settings.smtpPort.toIntOrNull() == null) {
+        if (settings.smtpPort.trim().toIntOrNull()?.takeIf { it in 1..65535 } == null) {
             return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_port_invalid))
         }
         if (settings.smtpFrom.isBlank()) {
@@ -228,5 +286,7 @@ class SmtpProvider(
     private companion object {
         const val CONNECT_TIMEOUT_MS = "30000"
         const val READ_TIMEOUT_MS = "60000"
+        const val TLS_PROTOCOLS = "TLSv1.2 TLSv1.3"
+        const val MAX_CAUSE_DEPTH = 12
     }
 }

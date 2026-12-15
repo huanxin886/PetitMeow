@@ -19,8 +19,13 @@ class InMemoryUserConfigurationStore(
 
     val current: UserConfiguration get() = _data.value
 
+    @Volatile
+    var updateCount: Int = 0
+        private set
+
     override suspend fun update(transform: (UserConfiguration) -> UserConfiguration): UserConfiguration =
         mutex.withLock {
+            updateCount += 1
             _data.updateAndGet(transform)
         }
 }

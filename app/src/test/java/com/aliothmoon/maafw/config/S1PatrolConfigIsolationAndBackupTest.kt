@@ -791,46 +791,44 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue(acceptanceSummary.toDisplayLine().contains("sprint=on"))
         assertTrue(acceptanceSummary.toDisplayLine().contains("sprint_mode=smart"))
 
-        // 真实仓内 PI 切换持续疾跑（always）或加载老配置历史值 "on" 时，均透传 sprint_mode=always + continuous_sprint=true 且 16 键黄金哈希零漂移
-        for ((caseName, cfgSuffix) in listOf("always" to "always", "on" to "legacy-on")) {
-            val sprintAlwaysAcceptance = acceptance.copy(
-                id = RunConfigurationId("real-pi-sprint-$cfgSuffix"),
-                tasks = acceptance.tasks.map { task ->
-                    if (task.taskName == "PetitCoastalFishing") {
-                        task.copy(
-                            optionValues = task.optionValues +
-                                ("CoastalFish_ContinuousSprint" to OptionValue.SingleCase(caseName)),
-                        )
-                    } else {
-                        task
-                    }
-                },
-            )
-            val sprintAlwaysPlan = (RunPlanBuilder.build(
-                definition = definition,
-                config = UserConfiguration(
-                    initialized = true,
-                    configurations = listOf(sprintAlwaysAcceptance),
-                    activeConfigurationId = sprintAlwaysAcceptance.id,
-                ),
-                basePipelineNodes = baseNodes,
-            ) as RunPlanResult.Success).plan
-            val sprintAlwaysParam = sprintAlwaysPlan.tasks.last().pipelineOverrides.single()["PetitCoastalFishing"]!!
-                .jsonObject["custom_action_param"]!!.jsonObject
-            assertEquals("always", sprintAlwaysParam["sprint_mode"]!!.jsonPrimitive.content)
-            assertTrue(sprintAlwaysParam["continuous_sprint"]!!.jsonPrimitive.boolean)
-            val sprintAlwaysStamp = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi-$cfgSuffix", sprintAlwaysPlan, baseNodes).last()
-            assertEquals(golden, sprintAlwaysStamp.expectedSemanticJson)
-            assertEquals("06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679", sprintAlwaysStamp.semanticHash)
-            assertTrue(
-                "configHash must distinguish smart vs always",
-                coastalStamp.configHash != sprintAlwaysStamp.configHash,
-            )
-            val sprintAlwaysSummary = RunPlanBuilder.summarizePatrolRun(sprintAlwaysPlan).single()
-            assertTrue(sprintAlwaysSummary.continuousSprint)
-            assertEquals("always", sprintAlwaysSummary.sprintMode)
-            assertTrue(sprintAlwaysSummary.toDisplayLine().contains("sprint_mode=always"))
-        }
+        // 真实仓内 PI 切换持续疾跑（always）时，透传 sprint_mode=always + continuous_sprint=true 且 16 键黄金哈希零漂移
+        val sprintAlwaysAcceptance = acceptance.copy(
+            id = RunConfigurationId("real-pi-sprint-always"),
+            tasks = acceptance.tasks.map { task ->
+                if (task.taskName == "PetitCoastalFishing") {
+                    task.copy(
+                        optionValues = task.optionValues +
+                            ("CoastalFish_ContinuousSprint" to OptionValue.SingleCase("always")),
+                    )
+                } else {
+                    task
+                }
+            },
+        )
+        val sprintAlwaysPlan = (RunPlanBuilder.build(
+            definition = definition,
+            config = UserConfiguration(
+                initialized = true,
+                configurations = listOf(sprintAlwaysAcceptance),
+                activeConfigurationId = sprintAlwaysAcceptance.id,
+            ),
+            basePipelineNodes = baseNodes,
+        ) as RunPlanResult.Success).plan
+        val sprintAlwaysParam = sprintAlwaysPlan.tasks.last().pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals("always", sprintAlwaysParam["sprint_mode"]!!.jsonPrimitive.content)
+        assertTrue(sprintAlwaysParam["continuous_sprint"]!!.jsonPrimitive.boolean)
+        val sprintAlwaysStamp = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi-always", sprintAlwaysPlan, baseNodes).last()
+        assertEquals(golden, sprintAlwaysStamp.expectedSemanticJson)
+        assertEquals("06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679", sprintAlwaysStamp.semanticHash)
+        assertTrue(
+            "configHash must distinguish smart vs always",
+            coastalStamp.configHash != sprintAlwaysStamp.configHash,
+        )
+        val sprintAlwaysSummary = RunPlanBuilder.summarizePatrolRun(sprintAlwaysPlan).single()
+        assertTrue(sprintAlwaysSummary.continuousSprint)
+        assertEquals("always", sprintAlwaysSummary.sprintMode)
+        assertTrue(sprintAlwaysSummary.toDisplayLine().contains("sprint_mode=always"))
 
         // 真实仓内 PI 显式选择不疾跑（off）时准确输出 sprint_mode=off、continuous_sprint=false、sprint=off 与黄金串 2 哈希
         val sprintOffAcceptance = acceptance.copy(

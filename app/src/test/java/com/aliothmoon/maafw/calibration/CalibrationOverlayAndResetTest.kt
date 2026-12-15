@@ -5,8 +5,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.abs
 
 class CalibrationOverlayAndResetTest {
@@ -226,6 +231,71 @@ class CalibrationOverlayAndResetTest {
             val reloaded = CalibrationStorage.loadProfile(tempRoot, 1280, 720)
             assertEquals(normalizedDefaults.points, reloaded.points)
             assertEquals(normalizedDefaults.rois, reloaded.rois)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `07-04 CalibrationStorage导入同卷合并原子切换，第2个文件失败完整回滚不留半新半旧`() {
+        val tempRoot = Files.createTempDirectory("petit_cal_tx_test").toFile()
+        try {
+            val overridesDir = File(tempRoot, "overrides")
+            val oldProfile = File(overridesDir, "calibration/1280x720.json").apply {
+                parentFile!!.mkdirs()
+                writeText("""{"schema_version":1,"old":true}""", Charsets.UTF_8)
+            }
+            val keepImage = File(overridesDir, "images/keep.png").apply {
+                parentFile!!.mkdirs()
+                writeText("orig-img", Charsets.UTF_8)
+            }
+
+            fun makeZip(entries: Map<String, String>): ByteArray = ByteArrayOutputStream().apply {
+                ZipOutputStream(this).use { zip ->
+                    for ((path, content) in entries) {
+                        zip.putNextEntry(ZipEntry(path))
+                        zip.write(content.toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                    }
+                }
+            }.toByteArray()
+
+            // 1. 损坏校准 JSON 在合并前即被拒绝，原 overrides/ 完好不动
+            val corruptZip = makeZip(mapOf("calibration/1280x720.json" to "{not-valid-json"))
+            val corruptThrown = runCatching {
+                CalibrationStorage.importCalibrationZip(tempRoot, ByteArrayInputStream(corruptZip))
+            }.exceptionOrNull()
+            assertTrue("Expected IOException for corrupt JSON", corruptThrown is IOException)
+            assertEquals("""{"schema_version":1,"old":true}""", oldProfile.readText(Charsets.UTF_8))
+
+            // 2. 第 2 个文件写入抛 IOException：原 overrides/ 零改动，无残留暂存目录
+            val twoFileZip = makeZip(
+                mapOf(
+                    "overrides/calibration/1280x720.json" to """{"schema_version":1,"old":false}""",
+                    "overrides/images/new.png" to "new-img",
+                ),
+            )
+            var count = 0
+            val ioThrown = runCatching {
+                CalibrationStorage.importCalibrationZipInternal(tempRoot, ByteArrayInputStream(twoFileZip)) { src, dst ->
+                    count++
+                    if (count == 2) throw IOException("simulated disk full on 2nd file")
+                    src.copyTo(dst, overwrite = true)
+                }
+            }.exceptionOrNull()
+            assertTrue("Expected IOException on 2nd file", ioThrown is IOException)
+            assertEquals("""{"schema_version":1,"old":true}""", oldProfile.readText(Charsets.UTF_8))
+            assertEquals("orig-img", keepImage.readText(Charsets.UTF_8))
+            assertFalse(File(overridesDir, "images/new.png").exists())
+            assertTrue(tempRoot.listFiles { f -> f.name.startsWith("overrides.") }.orEmpty().isEmpty())
+
+            // 3. 合法导入原子切换，保留原有未覆写文件并更新目标文件
+            val imported = CalibrationStorage.importCalibrationZip(tempRoot, ByteArrayInputStream(twoFileZip))
+            assertEquals(2, imported)
+            assertEquals("""{"schema_version":1,"old":false}""", oldProfile.readText(Charsets.UTF_8))
+            assertEquals("orig-img", keepImage.readText(Charsets.UTF_8))
+            assertEquals("new-img", File(overridesDir, "images/new.png").readText(Charsets.UTF_8))
+            assertTrue(tempRoot.listFiles { f -> f.name.startsWith("overrides.") }.orEmpty().isEmpty())
         } finally {
             tempRoot.deleteRecursively()
         }

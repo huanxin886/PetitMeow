@@ -1250,4 +1250,65 @@ class SessionViewModelTest {
             gate.complete(Unit)
             advanceUntilIdle()
         }
+
+    @Test
+    fun `loading project auto-prunes obsolete option keys and stale cases once without rewrite loops`() =
+        runTest(mainDispatcher) {
+            val sprintOpt = com.aliothmoon.maafw.domain.OptionDefinition.Select(
+                name = "Demo_Sprint",
+                label = "疾跑",
+                description = null,
+                cases = listOf(
+                    com.aliothmoon.maafw.domain.OptionCaseDefinition("smart", "智能", null, emptyJson, emptyList()),
+                    com.aliothmoon.maafw.domain.OptionCaseDefinition("off", "关闭", null, emptyJson, emptyList()),
+                ),
+                defaultCase = "smart",
+            )
+            val defWithOpt = definition.copy(
+                tasks = listOf(definition.tasks.single().copy(optionNames = listOf("Demo_Sprint"))),
+                options = mapOf("Demo_Sprint" to sprintOpt),
+            )
+            val cfgId = RunConfigurationId("c-prune")
+            val store = InMemoryUserConfigurationStore(
+                UserConfiguration(
+                    initialized = true,
+                    activeResourceName = "官服",
+                    globalOptionValues = mapOf("foo_obsolete" to com.aliothmoon.maafw.domain.OptionValue.SingleCase("x")),
+                    configurations = listOf(
+                        RunConfiguration(
+                            id = cfgId,
+                            name = "日常",
+                            tasks = listOf(
+                                ConfiguredTask(
+                                    taskName = "启动游戏",
+                                    instanceId = "t1",
+                                    optionValues = mapOf(
+                                        "foo_obsolete" to com.aliothmoon.maafw.domain.OptionValue.SingleCase("legacy"),
+                                        "Demo_Sprint" to com.aliothmoon.maafw.domain.OptionValue.SingleCase("on"),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                    activeConfigurationId = cfgId,
+                    rememberedTaskOptions = mapOf(
+                        "启动游戏" to mapOf("foo_obsolete" to com.aliothmoon.maafw.domain.OptionValue.SingleCase("legacy")),
+                    ),
+                ),
+            )
+            val project = FakeProjectRepository(ProjectState.Ready(defWithOpt, emptyList()))
+
+            createVm(store = store, project = project)
+            advanceUntilIdle()
+
+            assertEquals(1, store.updateCount)
+            assertTrue(store.current.globalOptionValues.isEmpty())
+            assertTrue(store.current.configurations.single().tasks.single().optionValues.isEmpty())
+            assertTrue(store.current.rememberedTaskOptions.isEmpty())
+
+            // 重新下发同一 ProjectDefinition，不应触发重复写盘
+            project.emit(ProjectState.Ready(defWithOpt, emptyList()))
+            advanceUntilIdle()
+            assertEquals(1, store.updateCount)
+        }
 }

@@ -495,7 +495,7 @@ class ConfigurationResolverTest {
     }
 
     @Test
-    fun `coastal sprint option maps legacy on to always, preserves off, resolves three modes, and isolates remembered values`() {
+    fun `coastal sprint option falls back stale case to default, resolves three modes, and isolates remembered values`() {
         val smartPatch = Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"smart","continuous_sprint":true}}}""",
         ) as JsonObject
@@ -571,9 +571,6 @@ class ConfigurationResolverTest {
             val editor = resolved.activeConfiguration!!.tasks.single().options.single()
             assertEquals(OptionKind.Select, editor.kind)
             assertEquals(listOf(expectedCase), editor.activeCases.map { it.name })
-            if (savedCase == "on") {
-                assertEquals(OptionValue.SingleCase("always"), editor.value)
-            }
 
             val built = RunPlanBuilder.build(def, userCfg)
             assertTrue("Expected RunPlanResult.Success for savedCase=$savedCase, got $built", built is RunPlanResult.Success)
@@ -587,12 +584,18 @@ class ConfigurationResolverTest {
             assertEquals(expectedCase, telemetry[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT])
         }
 
-        // 历史 "on" 透明映射为 "always"，"off" 保持 "off"，三态与未设值均准确对齐
-        verifyCase(savedCase = "on", expectedCase = "always", expectedSprintMode = "always", expectedContinuous = true)
+        // 不在可选集合中的失效 case 由 Choice.selectedCase 自动回落默认 "smart"，不再硬编码特判映射
+        verifyCase(savedCase = "on", expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
         verifyCase(savedCase = "off", expectedCase = "off", expectedSprintMode = "off", expectedContinuous = false)
         verifyCase(savedCase = "smart", expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
         verifyCase(savedCase = "always", expectedCase = "always", expectedSprintMode = "always", expectedContinuous = true)
         verifyCase(savedCase = null, expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
+
+        // 静态枚举遇未知值时由 coerceInputValues 自动回落默认，不抛 CorruptionException
+        val decodedUnknownEnum = UserConfigurationSerializer.decodeEnvelopeText(
+            """{"schemaVersion":1,"config":{"initialized":true,"themeMode":"ObsoleteTheme"}}""",
+        )
+        assertEquals(com.aliothmoon.maafw.domain.ThemeMode.System, decodedUnknownEnum.themeMode)
 
         // NON_INHERITED_REMEMBERED_OPTIONS 隔离历史记忆（含 "off" 与 "always"），新建任务显式锚定默认 "smart"
         assertTrue(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT in ConfigurationResolver.NON_INHERITED_REMEMBERED_OPTIONS)
@@ -610,16 +613,208 @@ class ConfigurationResolverTest {
             OptionValue.SingleCase("smart"),
             created.tasks.single().optionValues[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
         )
-        // 若模板显式携带旧值 "on"，也透明归一为 "always"
-        val explicitMigrated = ConfigurationResolver.initialOptionsForNewTask(
+        // 模板显式声明的合法值 "always" 覆盖默认 "smart"
+        val explicitAlways = ConfigurationResolver.initialOptionsForNewTask(
             definition = def,
             taskName = "PetitCoastalFishing",
             rememberedTaskOptions = remembered,
-            explicitOptions = mapOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to OptionValue.SingleCase("on")),
+            explicitOptions = mapOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to OptionValue.SingleCase("always")),
         )
         assertEquals(
             OptionValue.SingleCase("always"),
-            explicitMigrated[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
+            explicitAlways[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
         )
+    }
+
+    @Test
+    fun `pruneObsoleteEntries cleans deleted keys and stale cases across scopes while preserving dormant child options and inputs`() {
+        val childInput = OptionDefinition.Input(
+            name = "Child_Secret",
+            label = "子输入",
+            description = null,
+            fields = listOf(
+                com.aliothmoon.maafw.domain.InputFieldDefinition(
+                    name = "code",
+                    pipelineType = com.aliothmoon.maafw.domain.PipelineType.StringType,
+                    default = "",
+                    verify = null,
+                    patternMessage = null,
+                    description = null,
+                    password = true,
+                ),
+            ),
+            pipelineOverride = emptyJson,
+        )
+        val toggleWithChild = OptionDefinition.Switch(
+            name = "Task_Toggle",
+            label = "条件开关",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("on", "开", null, emptyJson, listOf("Child_Secret")),
+                OptionCaseDefinition("off", "关", null, emptyJson, emptyList()),
+            ),
+            defaultCase = "off",
+        )
+        val sprintSelect = OptionDefinition.Select(
+            name = "Task_Sprint",
+            label = "跑步模式",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("smart", "智能", null, emptyJson, emptyList()),
+                OptionCaseDefinition("always", "持续", null, emptyJson, emptyList()),
+                OptionCaseDefinition("off", "关闭", null, emptyJson, emptyList()),
+            ),
+            defaultCase = "smart",
+        )
+        val multiCheckbox = OptionDefinition.Checkbox(
+            name = "Task_Items",
+            label = "物品多选",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("wood", "木头", null, emptyJson, emptyList()),
+                OptionCaseDefinition("stone", "石头", null, emptyJson, emptyList()),
+            ),
+            defaultCases = listOf("wood"),
+            minCount = 1,
+        )
+        val globalSelect = OptionDefinition.Select(
+            name = "Global_Server",
+            label = "服务器",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("official", "官服", null, emptyJson, emptyList()),
+                OptionCaseDefinition("bilibili", "B服", null, emptyJson, emptyList()),
+            ),
+            defaultCase = "official",
+        )
+        val resSelect = OptionDefinition.Select(
+            name = "Res_Quality",
+            label = "画质",
+            description = null,
+            cases = listOf(OptionCaseDefinition("hd", "高清", null, emptyJson, emptyList())),
+            defaultCase = "hd",
+        )
+        val ctrlSelect = OptionDefinition.Select(
+            name = "Ctrl_Touch",
+            label = "触控",
+            description = null,
+            cases = listOf(OptionCaseDefinition("direct", "直注入", null, emptyJson, emptyList())),
+            defaultCase = "direct",
+        )
+        val task = TaskDefinition(
+            name = "MainTask",
+            entry = "MainTask",
+            label = "主任务",
+            description = null,
+            groups = emptyList(),
+            optionNames = listOf("Task_Toggle", "Task_Sprint", "Task_Items"),
+            pipelineOverride = emptyJson,
+            controllers = emptyList(),
+            resources = emptyList(),
+            defaultCheck = true,
+        )
+        val def = ProjectDefinition(
+            name = "demo",
+            version = "2",
+            controllers = listOf(ControllerDefinition(name = "Android", optionNames = listOf("Ctrl_Touch"))),
+            resources = listOf(ResourceDefinition(name = "官服", paths = listOf("./base"), optionNames = listOf("Res_Quality"))),
+            tasks = listOf(task),
+            groups = listOf(TaskGroupDefinition(name = "ungrouped", isUngrouped = true)),
+            options = mapOf(
+                "Global_Server" to globalSelect,
+                "Res_Quality" to resSelect,
+                "Ctrl_Touch" to ctrlSelect,
+                "Task_Toggle" to toggleWithChild,
+                "Child_Secret" to childInput,
+                "Task_Sprint" to sprintSelect,
+                "Task_Items" to multiCheckbox,
+            ),
+            globalOptionNames = listOf("Global_Server"),
+            templates = emptyList(),
+        )
+
+        val cfgId = RunConfigurationId("cfg-prune")
+        val dirtyConfig = UserConfiguration(
+            initialized = true,
+            activeResourceName = "官服",
+            globalOptionValues = mapOf(
+                "Global_Server" to OptionValue.SingleCase("bilibili"),
+                "foo_obsolete_global" to OptionValue.SingleCase("legacy"),
+            ),
+            controllerOptionValues = mapOf(
+                "Android" to mapOf(
+                    "Ctrl_Touch" to OptionValue.SingleCase("stale_touch"),
+                    "foo_obsolete_ctrl" to OptionValue.SingleCase("x"),
+                ),
+                "RemovedController" to mapOf("Ctrl_Touch" to OptionValue.SingleCase("direct")),
+            ),
+            resourceOptionValues = mapOf(
+                "官服" to mapOf(
+                    "Res_Quality" to OptionValue.SingleCase("hd"),
+                    "foo_obsolete_res" to OptionValue.SingleCase("x"),
+                ),
+                "RemovedResource" to mapOf("Res_Quality" to OptionValue.SingleCase("hd")),
+            ),
+            configurations = listOf(
+                RunConfiguration(
+                    id = cfgId,
+                    name = "方案",
+                    tasks = listOf(
+                        ConfiguredTask(
+                            taskName = "MainTask",
+                            instanceId = "inst-1",
+                            optionValues = mapOf(
+                                // 条件开关目前关闭，但用户已预设好的子选项密码输入必须完好保留
+                                "Task_Toggle" to OptionValue.SingleCase("off"),
+                                "Child_Secret" to OptionValue.Inputs(
+                                    values = mapOf("code" to "SECRET-123"),
+                                    secretFields = setOf("code"),
+                                ),
+                                // 失效旧 case "on" 自动移除，回落默认 "smart"
+                                "Task_Sprint" to OptionValue.SingleCase("on"),
+                                // Checkbox 过滤失效 case "iron"，保留有效 "wood"
+                                "Task_Items" to OptionValue.MultipleCases(listOf("wood", "iron_obsolete")),
+                                // 彻底删除的废弃键自动清除
+                                "foo_obsolete" to OptionValue.SingleCase("anything"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            activeConfigurationId = cfgId,
+            rememberedTaskOptions = mapOf(
+                "MainTask" to mapOf(
+                    "Task_Sprint" to OptionValue.SingleCase("on"),
+                    "Child_Secret" to OptionValue.Inputs(values = mapOf("code" to "MEM-456")),
+                    "foo_obsolete" to OptionValue.SingleCase("legacy"),
+                ),
+                "DeletedTask" to mapOf("Task_Sprint" to OptionValue.SingleCase("always")),
+            ),
+        )
+
+        val prunedOnce = ConfigurationResolver.pruneObsoleteEntries(def, dirtyConfig)
+        assertTrue("Expected dirty config to be pruned", prunedOnce != dirtyConfig)
+        assertEquals(mapOf("Global_Server" to OptionValue.SingleCase("bilibili")), prunedOnce.globalOptionValues)
+        assertEquals(emptyMap<String, Map<String, OptionValue>>(), prunedOnce.controllerOptionValues)
+        assertEquals(mapOf("官服" to mapOf("Res_Quality" to OptionValue.SingleCase("hd"))), prunedOnce.resourceOptionValues)
+
+        val prunedTaskOpts = prunedOnce.configurations.single().tasks.single().optionValues
+        assertEquals(OptionValue.SingleCase("off"), prunedTaskOpts["Task_Toggle"])
+        assertEquals(
+            OptionValue.Inputs(values = mapOf("code" to "SECRET-123"), secretFields = setOf("code")),
+            prunedTaskOpts["Child_Secret"],
+        )
+        assertFalse("Stale Choice case 'on' must be removed", "Task_Sprint" in prunedTaskOpts)
+        assertFalse("Deleted option key must be removed", "foo_obsolete" in prunedTaskOpts)
+        assertEquals(OptionValue.MultipleCases(listOf("wood")), prunedTaskOpts["Task_Items"])
+
+        assertEquals(
+            mapOf("MainTask" to mapOf("Child_Secret" to OptionValue.Inputs(values = mapOf("code" to "MEM-456")))),
+            prunedOnce.rememberedTaskOptions,
+        )
+
+        // 二次执行完全幂等（返回同一引用，绝不触发重复写盘）
+        val prunedTwice = ConfigurationResolver.pruneObsoleteEntries(def, prunedOnce)
+        assertTrue("Second prune must be a strict no-op returning same reference", prunedTwice === prunedOnce)
     }
 }

@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.constant.AppPaths
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -76,6 +77,9 @@ object ResourcePackManager {
             bundledManifestSha256.trim()
         }
 
+        var swapStarted = false
+        var committed = false
+
         try {
             val extracted = ZipSafety.extractSafely(input, staging)
             if (extracted.isEmpty()) {
@@ -93,10 +97,23 @@ object ResourcePackManager {
                 throw PiUnpackException("Resource archive contains no installable entries")
             }
 
+            val metadataFiles = listOf(
+                File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME),
+                File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME),
+                File(baseDir, PiInstaller.PI_ROOTS_NAME),
+                File(baseDir, PiInstaller.PI_SOURCE_NAME),
+                File(baseDir, PiInstaller.PI_MARKER_NAME),
+            )
+            // 变更前快照全部既有元数据（不存在记 null），以便文件交换或写元数据失败时整体回滚
+            val previousMetadata: Map<File, ByteArray?> = metadataFiles.associateWith { file ->
+                if (file.isFile) file.readBytes() else null
+            }
+
             target.mkdirs()
             backup.mkdirs()
             val movedOld = mutableListOf<String>()
             val installedNew = mutableListOf<String>()
+            swapStarted = true
             try {
                 // Step 1: 将现有非受保护条目移入备份目录
                 target.listFiles()?.forEach { existing ->
@@ -112,34 +129,56 @@ object ResourcePackManager {
                     moveEntry(child, dest)
                     installedNew += child.name
                 }
+
+                // Step 3: 写入清单与来源/根/版本元数据，纳入同一事务回滚保护
+                val noMedia = File(baseDir, ".nomedia")
+                if (!noMedia.exists()) runCatching { noMedia.createNewFile() }
+                val newRoots = installedNew.toCollection(linkedSetOf())
+                val installedManifest = PiManifest.buildFromDirectory(target, includedRoots = newRoots)
+                PiManifest.writeAtomically(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME), installedManifest)
+                if (!fallbackBaseSha.isNullOrBlank()) {
+                    writeTextAtomically(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME), fallbackBaseSha)
+                }
+                writeTextAtomically(File(baseDir, PiInstaller.PI_ROOTS_NAME), newRoots.joinToString("\n"))
+                writeTextAtomically(File(baseDir, PiInstaller.PI_SOURCE_NAME), PiInstaller.SOURCE_CUSTOM)
+                writeTextAtomically(File(baseDir, PiInstaller.PI_MARKER_NAME), versionCode.toString())
+
+                committed = true
+                return ImportResult(fileCount = installedManifest.entries.size, rootEntries = newRoots)
             } catch (t: Throwable) {
-                // 回滚：清掉已落入的新条目并恢复旧条目，全程不碰 overrides/
-                installedNew.forEach { File(target, it).deleteRecursively() }
+                val failure = IOException("Failed to swap resource pack: ${t.message}", t)
+                // 回滚：清掉已落入的新条目、以非破坏复制恢复旧条目（保留 backup 完整副本）、恢复旧元数据，全程不碰 overrides/
+                installedNew.forEach { name ->
+                    val installed = File(target, name)
+                    if (installed.exists() && !installed.deleteRecursively()) {
+                        failure.addSuppressed(IOException("Failed to remove staged entry during rollback: $name"))
+                    }
+                }
                 movedOld.forEach { name ->
                     val srcBackup = File(backup, name)
                     if (srcBackup.exists()) {
-                        runCatching { moveEntry(srcBackup, File(target, name)) }
+                        runCatching { copyEntry(srcBackup, File(target, name)) }
+                            .onFailure { rollbackErr -> failure.addSuppressed(rollbackErr) }
                     }
                 }
-                throw IOException("Failed to swap resource pack: ${t.message}", t)
+                previousMetadata.forEach { (file, prevBytes) ->
+                    runCatching {
+                        if (prevBytes != null) {
+                            writeBytesAtomically(file, prevBytes)
+                        } else if (file.isFile && !file.delete()) {
+                            throw IOException("Failed to delete newly created metadata file: ${file.name}")
+                        }
+                    }.onFailure { rollbackErr -> failure.addSuppressed(rollbackErr) }
+                }
+                Timber.e(failure, "Resource pack import failed; preserving backup at %s", backup.absolutePath)
+                throw failure
             }
-
-            val noMedia = File(baseDir, ".nomedia")
-            if (!noMedia.exists()) runCatching { noMedia.createNewFile() }
-            val newRoots = installedNew.toCollection(linkedSetOf())
-            val installedManifest = PiManifest.buildFromDirectory(target, includedRoots = newRoots)
-            PiManifest.writeAtomically(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME), installedManifest)
-            if (!fallbackBaseSha.isNullOrBlank()) {
-                File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME).writeText(fallbackBaseSha, Charsets.UTF_8)
-            }
-            File(baseDir, PiInstaller.PI_ROOTS_NAME).writeText(newRoots.joinToString("\n"), Charsets.UTF_8)
-            File(baseDir, PiInstaller.PI_SOURCE_NAME).writeText(PiInstaller.SOURCE_CUSTOM, Charsets.UTF_8)
-            File(baseDir, PiInstaller.PI_MARKER_NAME).writeText(versionCode.toString(), Charsets.UTF_8)
-
-            return ImportResult(fileCount = installedManifest.entries.size, rootEntries = newRoots)
         } finally {
             staging.deleteRecursively()
-            backup.deleteRecursively()
+            // 仅在提交成功或尚未进入目录交换阶段时清理 backup；交换/写元数据失败绝不删除旧包备份
+            if (committed || !swapStarted) {
+                backup.deleteRecursively()
+            }
         }
     }
 
@@ -168,10 +207,38 @@ object ResourcePackManager {
         dst.deleteRecursively()
         if (src.renameTo(dst)) return
         // 同盘偶发 renameTo 失败（如部分 Android FUSE 外部存储）时退回复制再删
-        if (!src.copyRecursively(dst, overwrite = true)) {
-            throw IOException("Failed to move ${src.name} to ${dst.absolutePath}")
-        }
+        copyEntry(src, dst)
         src.deleteRecursively()
+    }
+
+    private fun copyEntry(src: File, dst: File) {
+        dst.deleteRecursively()
+        if (!src.copyRecursively(dst, overwrite = true)) {
+            throw IOException("Failed to copy ${src.name} to ${dst.absolutePath}")
+        }
+    }
+
+    private fun writeTextAtomically(file: File, text: String) {
+        writeBytesAtomically(file, text.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun writeBytesAtomically(file: File, bytes: ByteArray) {
+        if (file.isDirectory) {
+            throw IOException("Metadata path is a directory: ${file.absolutePath}")
+        }
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp.${System.nanoTime()}")
+        try {
+            tmp.writeBytes(bytes)
+            // POSIX/Android 上 renameTo 可原子覆写目标；仅失败时（如 Windows 既有文件）退回先删再改名
+            if (tmp.renameTo(file)) return
+            if (file.exists() && file.delete() && tmp.renameTo(file)) return
+            file.writeBytes(bytes)
+            tmp.delete()
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
     }
 
     private const val INTERFACE_JSON = "interface.json"

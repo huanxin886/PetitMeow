@@ -12,6 +12,7 @@ import io.github.huanxin886.petitmeow.core.pi.PiRunConfigStamp
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -28,10 +29,12 @@ class SqliteRunTelemetryHook(
     private val logStore: SingleWriterLogStore,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clock: () -> Long = System::currentTimeMillis,
-    /** 可选异步回执超时（ms）；null 表示不启用主动超时熔断，生产与单测按需配置。 */
+    /** 可选异步回执超时（ms）；生产 DI 注入 [DEFAULT_ACK_TIMEOUT_MS]，null 表示不启用主动超时熔断。 */
     private val ackTimeoutMs: Long? = null,
     /** 可选硬拒绝回调（如由编排层或测试监听并触发停机）。 */
     private val onHardReject: ((PiConfigAckEvent) -> Unit)? = null,
+    /** 可选执行端口：传入后按各任务实际启动事件（Progress）分别武装 ACK 超时，避免前置长任务导致后续任务误报超时。 */
+    private val runnerPort: RunnerPort? = null,
 ) : RunEnvHook {
 
     override val id: String = "sqlite-run-telemetry"
@@ -40,6 +43,7 @@ class SqliteRunTelemetryHook(
     override val gating: Boolean = false
 
     private val timeoutJobs = ConcurrentHashMap<String, Job>()
+    private val eventCollectorJobs = ConcurrentHashMap<String, Job>()
 
     override suspend fun engage(ctx: RunContext): EngageResult {
         val startTs = clock()
@@ -54,25 +58,47 @@ class SqliteRunTelemetryHook(
                 taskInstanceId = stamp.taskInstanceId.takeIf(String::isNotBlank),
             )
         }
-        val stampedTasks = stamps.filter { it.expectsAck }
 
         PiConfigAckBus.registerSessionV2(
             sessionId = ctx.executionId,
             stamps = stamps,
             onEvent = { event ->
-                handleAckEvent(ctx.executionId, event, stampedTasks)
+                handleAckEvent(ctx.executionId, event)
             },
             onHardReject = onHardReject,
+            onStampsSynced = { synced ->
+                handleStampsSynced(ctx.executionId, synced)
+            },
         )
 
-        // 仅对第一个待回执的自定义任务开启非阻塞异步超时守卫；该任务收到回执后再依次武装下一项，
-        // 避免前置长耗时任务（如 300s 进游）导致后续任务误报超时，同时绝不阻塞 engage()。
         val timeout = ackTimeoutMs
-        if (timeout != null && timeout > 0L && stampedTasks.isNotEmpty()) {
-            armTimeoutFor(ctx.executionId, stampedTasks.first(), timeout)
+        if (timeout != null && timeout > 0L) {
+            val port = runnerPort
+            if (port != null) {
+                // 生产路径监听任务实际启动事件，在每个 expectsAck 任务真正起跑时才开始计时
+                eventCollectorJobs.remove(ctx.executionId)?.cancel()
+                eventCollectorJobs[ctx.executionId] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    port.events.collect { envelope ->
+                        if (envelope.executionId != ctx.executionId) return@collect
+                        val progress = envelope.event as? RunnerEvent.Progress ?: return@collect
+                        val stamp = resolveStampForProgress(ctx.executionId, progress) ?: return@collect
+                        if (stamp.expectsAck && !PiConfigAckBus.isAckSettled(ctx.executionId, stamp)) {
+                            armTimeoutFor(ctx.executionId, stamp, timeout)
+                        }
+                    }
+                }
+            } else {
+                // 未接 RunnerPort（精简单测）时沿用逐项串联计时，并在 syncSessionStamps 后自动重武装
+                val firstExpected = PiConfigAckBus.currentStamps(ctx.executionId)
+                    .firstOrNull { it.expectsAck && !PiConfigAckBus.isAckSettled(ctx.executionId, it) }
+                if (firstExpected != null) {
+                    armTimeoutFor(ctx.executionId, firstExpected, timeout)
+                }
+            }
         }
 
         return EngageResult.Engaged { reason ->
+            eventCollectorJobs.remove(ctx.executionId)?.cancel()
             cancelAllTimeouts(ctx.executionId)
             PiConfigAckBus.unregisterSession(ctx.executionId)
             logStore.append(
@@ -88,17 +114,39 @@ class SqliteRunTelemetryHook(
         }
     }
 
+    private fun handleStampsSynced(sessionId: String, synced: List<PiRunConfigStamp>) {
+        // 有 RunnerPort 时由真实任务 Progress 触发武装，只需确保不留旧 timer
+        if (runnerPort != null) return
+        val timeout = ackTimeoutMs ?: return
+        if (timeout <= 0L) return
+        cancelAllTimeouts(sessionId)
+        val firstUnsettled = synced.firstOrNull { it.expectsAck && !PiConfigAckBus.isAckSettled(sessionId, it) }
+        if (firstUnsettled != null) {
+            armTimeoutFor(sessionId, firstUnsettled, timeout)
+        }
+    }
+
+    private fun resolveStampForProgress(sessionId: String, progress: RunnerEvent.Progress): PiRunConfigStamp? {
+        val current = PiConfigAckBus.currentStamps(sessionId)
+        val inst = progress.taskInstanceId.trim()
+        if (inst.isNotEmpty()) {
+            current.firstOrNull { it.taskInstanceId == inst }?.let { return it }
+        }
+        return current.firstOrNull { it.sequence == progress.completed + 1 }
+    }
+
     private fun handleAckEvent(
         sessionId: String,
         event: PiConfigAckEvent,
-        stampedTasks: List<PiRunConfigStamp>,
     ) {
         when (event) {
             is PiConfigAckEvent.Verified -> {
                 cancelTimeoutFor(sessionId, event.stamp)
                 val timeout = ackTimeoutMs
-                if (timeout != null && timeout > 0L) {
-                    val nextStamp = stampedTasks.firstOrNull {
+                // 无 RunnerPort 的串联模式动态读取最新 stampedTasks（不被 engage 期旧闭包锁住）
+                if (runnerPort == null && timeout != null && timeout > 0L) {
+                    val latestStampedTasks = PiConfigAckBus.currentStamps(sessionId).filter { it.expectsAck }
+                    val nextStamp = latestStampedTasks.firstOrNull {
                         it.sequence > event.stamp.sequence && !PiConfigAckBus.isAckSettled(sessionId, it)
                     }
                     if (nextStamp != null) {
@@ -415,5 +463,10 @@ class SqliteRunTelemetryHook(
                 iterator.remove()
             }
         }
+    }
+
+    companion object {
+        /** 生产默认单任务配置回执超时（从任务起跑起算，覆盖冷启与首次模型初始化）。 */
+        const val DEFAULT_ACK_TIMEOUT_MS: Long = 30_000L
     }
 }

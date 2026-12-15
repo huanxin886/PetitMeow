@@ -48,30 +48,10 @@ object ConfigurationResolver {
     const val SPRINT_CASE_SMART = "smart"
     const val SPRINT_CASE_ALWAYS = "always"
     const val SPRINT_CASE_OFF = "off"
-    private const val LEGACY_SPRINT_CASE_ON = "on"
     val NON_INHERITED_REMEMBERED_OPTIONS: Set<String> = setOf(
         OPTION_COASTAL_PATROL_ONLY,
         OPTION_COASTAL_CONTINUOUS_SPRINT,
     )
-
-    /**
-     * 解析阶段历史选项值透明兼容归一（纯函数，不改写落盘原件；Resolver、RunPlanBuilder 与 TelemetrySummary 共用）：
-     * `CoastalFish_ContinuousSprint` 由二态 switch（`on`/`off`）升级为三态 select（`smart`/`always`/`off`）后，
-     * 当当前 PI 定义已切到三态（含 `always` 且不再含 `on`）时，将历史已保存的 `"on"` 透明映射为 `"always"`，
-     * `"off"` 保持 `"off"`；若定义仍为旧二态（含 `"on"` case）则原样保留。
-     */
-    fun normalizeOptionValue(option: OptionDefinition, value: OptionValue?): OptionValue? {
-        if (option is OptionDefinition.Choice &&
-            option.name == OPTION_COASTAL_CONTINUOUS_SPRINT &&
-            value is OptionValue.SingleCase &&
-            value.case == LEGACY_SPRINT_CASE_ON &&
-            option.cases.none { it.name == LEGACY_SPRINT_CASE_ON } &&
-            option.cases.any { it.name == SPRINT_CASE_ALWAYS }
-        ) {
-            return OptionValue.SingleCase(SPRINT_CASE_ALWAYS)
-        }
-        return value
-    }
 
     fun resolve(definition: ProjectDefinition, config: UserConfiguration): ResolvedProjectSession {
         val diagnostics = mutableListOf<Diagnostic>()
@@ -193,20 +173,16 @@ object ConfigurationResolver {
         val sanitizedRemembered = rememberedTaskOptions[taskName]
             .orEmpty()
             .filterKeys { it !in NON_INHERITED_REMEMBERED_OPTIONS }
-        val normalizedExplicit = explicitOptions.mapValues { (optionName, value) ->
-            val option = definition.options[optionName]
-            if (option != null) normalizeOptionValue(option, value) ?: value else value
-        }
         val explicitDefaults = buildMap<String, OptionValue> {
             val task = definition.task(taskName) ?: return@buildMap
             for (optionName in task.optionNames) {
-                if (optionName !in NON_INHERITED_REMEMBERED_OPTIONS || optionName in normalizedExplicit) continue
+                if (optionName !in NON_INHERITED_REMEMBERED_OPTIONS || optionName in explicitOptions) continue
                 val choice = definition.options[optionName] as? OptionDefinition.Choice ?: continue
                 val defaultCase = choice.defaultCase?.takeIf(String::isNotBlank) ?: continue
                 put(optionName, OptionValue.SingleCase(defaultCase))
             }
         }
-        return sanitizedRemembered + explicitDefaults + normalizedExplicit
+        return sanitizedRemembered + explicitDefaults + explicitOptions
     }
 
     /**
@@ -418,7 +394,7 @@ object ConfigurationResolver {
         depth: Int,
         visited: Set<String>,
     ): OptionEditorState {
-        val value = normalizeOptionValue(option, values[option.name])
+        val value = values[option.name]
         return when (option) {
             is OptionDefinition.Choice -> {
                 val selected = option.selectedCase(value)?.name
@@ -525,5 +501,160 @@ object ConfigurationResolver {
                 emptyList()
             },
         )
+    }
+
+    /**
+     * 清理用户配置中已从当前 [ProjectDefinition] 废弃的选项键与失效 case（纯函数，完全幂等）：
+     * 1. 递归收集各作用域（全局 / 资源 / 控制器 / 各任务）可达的全部选项定义（含未激活条件分支下的子选项），
+     *    仅移除已不在对应可达集合中的废弃选项键，绝不误删开关暂时关闭时用户预设好的合法子选项、输入值或密码字段；
+     * 2. 对 `Choice` 选项：若已存值类型不匹配或 `case` 已不在当前 `option.cases` 中，自动移除该失效条目（回落默认）；
+     *    对 `Checkbox` 选项：自动过滤已失效的 `case`，过滤后不满足数量约束则移除回落默认；
+     *    对 `Input` 选项：保留用户输入与密码字段标记，仅剔除类型不匹配的脏值；
+     * 3. 若未发生任何变更直接返回原 [config] 引用，调用方可按 `cleaned != config` 严格避免重复写盘。
+     */
+    fun pruneObsoleteEntries(
+        definition: ProjectDefinition,
+        config: UserConfiguration,
+    ): UserConfiguration {
+        val globalAllowed = reachableOptionNames(definition, definition.globalOptionNames)
+        val prunedGlobal = pruneOptionMap(definition, config.globalOptionValues, globalAllowed)
+
+        val controllersByName = definition.controllers.associateBy { it.name }
+        val prunedControllers = buildMap {
+            for ((controllerName, optMap) in config.controllerOptionValues) {
+                val controllerDef = controllersByName[controllerName] ?: continue
+                val allowed = reachableOptionNames(definition, controllerDef.optionNames)
+                val sanitized = pruneOptionMap(definition, optMap, allowed)
+                if (sanitized.isNotEmpty()) put(controllerName, sanitized)
+            }
+        }
+
+        val resourcesByName = definition.resources.associateBy { it.name }
+        val prunedResources = buildMap {
+            for ((resourceName, optMap) in config.resourceOptionValues) {
+                val resourceDef = resourcesByName[resourceName] ?: continue
+                val allowed = reachableOptionNames(definition, resourceDef.optionNames)
+                val sanitized = pruneOptionMap(definition, optMap, allowed)
+                if (sanitized.isNotEmpty()) put(resourceName, sanitized)
+            }
+        }
+
+        val taskReachableCache = HashMap<String, Set<String>>()
+        fun allowedForTask(taskName: String): Set<String>? {
+            val taskDef = definition.task(taskName) ?: return null
+            return taskReachableCache.getOrPut(taskName) {
+                reachableOptionNames(definition, taskDef.optionNames)
+            }
+        }
+
+        val prunedConfigurations = config.configurations.map { runConfig ->
+            val prunedTasks = runConfig.tasks.map { task ->
+                // 任务定义缺失时保留 ConfiguredTask 本身供 UI 提示，但仍按全局 options 集合清理已彻底删除的废弃键
+                val allowed = allowedForTask(task.taskName) ?: definition.options.keys
+                val sanitized = pruneOptionMap(definition, task.optionValues, allowed)
+                if (sanitized == task.optionValues) task else task.copy(optionValues = sanitized)
+            }
+            if (prunedTasks == runConfig.tasks) runConfig else runConfig.copy(tasks = prunedTasks)
+        }
+
+        val prunedRemembered = buildMap {
+            for ((taskName, optMap) in config.rememberedTaskOptions) {
+                val allowed = allowedForTask(taskName) ?: continue
+                val sanitized = pruneOptionMap(definition, optMap, allowed)
+                if (sanitized.isNotEmpty()) put(taskName, sanitized)
+            }
+        }
+
+        val next = config.copy(
+            globalOptionValues = prunedGlobal,
+            controllerOptionValues = prunedControllers,
+            resourceOptionValues = prunedResources,
+            configurations = prunedConfigurations,
+            rememberedTaskOptions = prunedRemembered,
+        )
+        return if (next == config) config else next
+    }
+
+    /** 遍历根选项及所有 case（含未激活分支）的子选项，防止开关临时关闭时误清用户预设好的子选项。 */
+    private fun reachableOptionNames(
+        definition: ProjectDefinition,
+        rootOptionNames: Iterable<String>,
+    ): Set<String> {
+        val visited = LinkedHashSet<String>()
+        fun visit(name: String, depth: Int) {
+            if (depth > MAX_OPTION_DEPTH || !visited.add(name)) return
+            val option = definition.options[name] ?: return
+            val cases = when (option) {
+                is OptionDefinition.Choice -> option.cases
+                is OptionDefinition.Checkbox -> option.cases
+                is OptionDefinition.Input -> emptyList()
+            }
+            for (case in cases) {
+                for (child in case.childOptionNames) {
+                    visit(child, depth + 1)
+                }
+            }
+        }
+        for (root in rootOptionNames) {
+            visit(root, depth = 0)
+        }
+        return visited.filterTo(LinkedHashSet()) { it in definition.options }
+    }
+
+    private fun pruneOptionMap(
+        definition: ProjectDefinition,
+        values: Map<String, OptionValue>,
+        allowedOptionNames: Set<String>,
+    ): Map<String, OptionValue> {
+        if (values.isEmpty()) return values
+        var changed = false
+        val result = LinkedHashMap<String, OptionValue>(values.size)
+        for ((optionName, rawValue) in values) {
+            if (optionName !in allowedOptionNames) {
+                changed = true
+                continue
+            }
+            val option = definition.options[optionName]
+            if (option == null) {
+                changed = true
+                continue
+            }
+            val sanitized = sanitizeOptionValue(option, rawValue)
+            if (sanitized == null) {
+                changed = true
+                continue
+            }
+            if (sanitized != rawValue) {
+                changed = true
+            }
+            result[optionName] = sanitized
+        }
+        return if (changed) result else values
+    }
+
+    private fun sanitizeOptionValue(
+        option: OptionDefinition,
+        value: OptionValue,
+    ): OptionValue? = when (option) {
+        is OptionDefinition.Choice -> {
+            val saved = (value as? OptionValue.SingleCase)?.case ?: return null
+            if (option.cases.any { it.name == saved }) value else null
+        }
+
+        is OptionDefinition.Checkbox -> {
+            val saved = (value as? OptionValue.MultipleCases)?.cases ?: return null
+            val validNames = option.cases.mapTo(HashSet()) { it.name }
+            val filtered = saved.filter { it in validNames }
+            when {
+                filtered.size == saved.size -> value
+                option.acceptsCount(filtered.size) -> OptionValue.MultipleCases(filtered)
+                else -> null
+            }
+        }
+
+        is OptionDefinition.Input -> {
+            // 保护用户自定义输入值与密码密文标记，仅在值形态与定义不匹配时清除
+            value as? OptionValue.Inputs
+        }
     }
 }

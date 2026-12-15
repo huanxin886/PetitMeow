@@ -89,10 +89,22 @@ internal class GitHubReleasesApi(
             }
             .maxByOrNull { it.version }
 
-    /** tag 有没有 `v` 前缀都认；不看渠道 */
-    fun releaseFor(releases: List<Release>, version: Version, abi: AndroidAbi): Eligible? =
+    /**
+     * tag 有没有 `v` 前缀都认；提供 [channel] 时同步执行通道与 prerelease 资格校验，
+     * 防止稳定通道通过固定版本路径误选预发布资产。
+     */
+    fun releaseFor(
+        releases: List<Release>,
+        version: Version,
+        abi: AndroidAbi,
+        channel: UpdateChannel? = null,
+    ): Eligible? =
         releases.firstNotNullOfOrNull { candidate ->
             if (UpdateVersion.parse(candidate.tag) != version) return@firstNotNullOfOrNull null
+            if (channel != null) {
+                if (!version.allowedFor(channel)) return@firstNotNullOfOrNull null
+                if (channel == UpdateChannel.STABLE && candidate.prerelease) return@firstNotNullOfOrNull null
+            }
             selectAsset(candidate.assets, abi)?.let { Eligible(candidate, version, it) }
         }
 
@@ -266,7 +278,20 @@ internal class GitHubUpdateClient(
     override suspend fun resolve(request: UpdateResolveRequest): UpdateResolveResult = try {
         val repository = api.parseRepository(request.githubRepository)
             ?: return UpdateResolveResult.Failed(source, UpdateCheckFailure.MISSING_CONFIGURATION)
-        val pinned = mirrorPinned(request.mirrorchyanRid, request.channel, request.abi, request.currentVersion)?.second
+        val requestedTargetVersion = request.targetVersion?.trim()?.takeIf(String::isNotEmpty)
+        val frozenTarget = if (requestedTargetVersion != null) {
+            UpdateVersion.parse(requestedTargetVersion)
+                ?: return UpdateResolveResult.Failed(
+                    source,
+                    UpdateCheckFailure.VERSION_INVALID,
+                    detail = uiTextFromFramework(requestedTargetVersion),
+                )
+        } else {
+            null
+        }
+        // 已冻结用户确认的目标版本时不再重新向 Mirror酱 拉取最新版本，防止确认与下载版本漂移
+        val pinned = frozenTarget
+            ?: mirrorPinned(request.mirrorchyanRid, request.channel, request.abi, request.currentVersion)?.second
         val releases = when (val outcome = api.releases(repository)) {
             is UpdateSourceOutcome.Failed -> return UpdateResolveResult.Failed(
                 source,
@@ -276,9 +301,9 @@ internal class GitHubUpdateClient(
 
             is UpdateSourceOutcome.Ok -> outcome.value
         }
-        // Mirror酱 定的版本 GitHub 上没有或挑不出包，就报找不到，不退回别的版本
+        // 冻结目标或 Mirror酱 定的版本必须同时满足通道资格且 GitHub 上存在对应 ABI 包，绝不退回其他版本
         val eligible = if (pinned != null) {
-            api.releaseFor(releases, pinned, request.abi)
+            api.releaseFor(releases, pinned, request.abi, request.channel)
         } else {
             api.latestEligible(releases, request.channel, request.abi)
         }

@@ -49,7 +49,8 @@ data class NotificationSettings(
     @PrefKey(default = "") val smtpPort: String = "",
     @PrefKey(default = "") val smtpUser: String = "",
     @PrefKey(default = "") val smtpPassword: String = "",
-    @PrefKey(default = "false") val smtpUseSsl: String = "false",
+    /** true = 隐式 SSL/TLS（常见端口 465）；false = 强制 STARTTLS（常见端口 587），两者均强制校验证书主机名，禁止明文降级 */
+    @PrefKey(default = "true") val smtpUseSsl: String = "true",
     @PrefKey(default = "false") val smtpRequireAuthentication: String = "false",
     @PrefKey(default = "") val smtpFrom: String = "",
     @PrefKey(default = "") val smtpTo: String = "",

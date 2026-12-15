@@ -44,10 +44,9 @@ object GameServerPackageResolver {
 
     /**
      * 按 PI V2 优先级解析当前用户配置的目标游戏包名：
-     * 1. 活跃配置中 `PetitStartApp` 的任务级 `StartApp_Server`（非 `follow_global` 时覆写全局）；
+     * 1. 活跃配置中 `PetitStartApp` 的任务级 `StartApp_Server`（非 `follow_global` 时覆写全局，含 `custom` 级联 `StartApp_Package`）；
      * 2. 全局选项 `Game_ClientServer`（及其级联 `Game_CustomPackage`）；
-     * 3. 向后兼容旧用户方案：未设服务器选项但显式填写了非默认 `StartApp_Package` 时保留该值；
-     * 4. 最终回落 [defaultPackage]（官服）。
+     * 3. 最终回落 [defaultPackage]（官服）。
      */
     fun resolveConfiguredPackage(
         userConfig: UserConfiguration?,
@@ -69,10 +68,6 @@ object GameServerPackageResolver {
             ?.values?.get("package")
         resolveServerCase(globalServerCase, globalCustomPkg)?.let { return it }
 
-        // 旧配置兼容：若既未选任务级服务器也未设全局服务器，但旧方案显式写入了非默认包名则予以沿用
-        if (taskServerCase == null && globalServerCase == null) {
-            normalizePackageName(taskCustomPkg)?.let { return it }
-        }
         return defaultPackage
     }
 

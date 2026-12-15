@@ -287,6 +287,8 @@ val runnerModule = module {
                 SqliteRunTelemetryHook(
                     logStore = get(),
                     scope = get(named<AppCoroutineScope>()),
+                    ackTimeoutMs = SqliteRunTelemetryHook.DEFAULT_ACK_TIMEOUT_MS,
+                    runnerPort = get(),
                 ),
                 TelemetryHook(get()),
                 NotificationHook(

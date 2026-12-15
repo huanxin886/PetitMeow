@@ -5,8 +5,10 @@ import android.content.pm.PackageInfo;
 import android.os.SystemClock;
 
 import com.aliothmoon.maafw.remote.internal.ActivityUtils;
+import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict;
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor;
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager;
+import com.aliothmoon.maafw.remote.internal.StaleFrameGuard;
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
 import com.aliothmoon.maafw.third.FakeContext;
 import com.aliothmoon.maafw.third.Ln;
@@ -80,7 +82,24 @@ public final class DriverClass {
     }
 
     public static boolean inputText(byte[] utf8, int displayId) {
+        if (isBusinessInputBlocked(displayId, "inputText")) {
+            return false;
+        }
         return TextInputDispatcher.input(new String(utf8, StandardCharsets.UTF_8), displayId, targetPackage);
+    }
+
+    /** 过期帧/错屏/持续白屏期间阻断虚拟屏业务输入；主屏及抬手/取消清理路径永不阻断。 */
+    private static boolean isBusinessInputBlocked(int displayId, String action) {
+        if (displayId == PrimaryDisplayManager.DISPLAY_ID) {
+            return false;
+        }
+        if (StaleFrameGuard.INSTANCE.isBusinessInputAllowed()) {
+            return false;
+        }
+        FrameHealthVerdict verdict = StaleFrameGuard.INSTANCE.latestVerdict();
+        String reason = verdict == null ? "stale_frame" : (verdict.getStatus() + "/" + verdict.getErrorCode());
+        Ln.w(TAG + ": " + action + " blocked by StaleFrameGuard (" + reason + ") display=" + displayId);
+        return true;
     }
 
     public static boolean stopApp(String packageName, int displayId) {
@@ -128,6 +147,11 @@ public final class DriverClass {
     public static boolean touchDown(int x, int y, int contact, int displayId) {
         TouchAttempt attempt = new TouchAttempt();
         attempts.put(contact, attempt);
+        if (isBusinessInputBlocked(displayId, "touchDown")) {
+            attempt.acceptedDown = false;
+            attempt.failed = true;
+            return false;
+        }
         InputControlUtils.TouchResult result = InputControlUtils.down(x, y, contact, displayId);
         if (result == InputControlUtils.TouchResult.DROPPED) {
             SystemClock.sleep(40);
@@ -148,6 +172,12 @@ public final class DriverClass {
 
     public static boolean touchMove(int x, int y, int contact, int displayId) {
         TouchAttempt attempt = attempts.get(contact);
+        if (isBusinessInputBlocked(displayId, "touchMove")) {
+            if (attempt != null) {
+                attempt.failed = true;
+            }
+            return false;
+        }
         if (attempt == null) {
             // Preserve legacy no-DOWN hover move compatibility when no attempt is active.
             InputControlUtils.TouchResult hover = InputControlUtils.moveResult(x, y, contact, displayId);
@@ -196,6 +226,9 @@ public final class DriverClass {
     }
 
     public static boolean keyDown(int keyCode, int displayId) {
+        if (isBusinessInputBlocked(displayId, "keyDown")) {
+            return false;
+        }
         Ln.i(TAG + ": keyDown(keyCode=" + keyCode + ", displayId=" + displayId + ")");
         boolean result = InputControlUtils.keyDown(keyCode, displayId);
         Ln.i(TAG + ": keyDown result=" + result);

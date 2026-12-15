@@ -69,6 +69,7 @@ import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ResolutionPresets
+import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
@@ -828,6 +829,7 @@ internal fun DeveloperModeSection(
     val piCoordinator: PiInstallCoordinator = koinInject()
     val projectRepository: ProjectRepository = koinInject()
     val resourceManager: ResourceFileManager = koinInject()
+    val runLauncher: RunLauncher = koinInject()
 
     var isCustomPack by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
@@ -855,40 +857,49 @@ internal fun DeveloperModeSection(
     val importPackLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null || importing) return@rememberLauncherForActivityResult
+        if (uri == null || importing || locked) return@rememberLauncherForActivityResult
         importing = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    ResourcePackManager.importFromUri(
-                        context = context,
-                        uri = uri,
-                        versionCode = BuildConfig.VERSION_CODE,
-                        bundledManifestSha256 = resourceManager.bundledManifestSha256OrNull(),
-                    )
+            try {
+                // 持 RunLauncher.whenIdle 投递闸门完成资源替换与重载，杜绝与定时/浮窗起跑并发读写半替换 PI 根
+                val result = runLauncher.whenIdle {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            ResourcePackManager.importFromUri(
+                                context = context,
+                                uri = uri,
+                                versionCode = BuildConfig.VERSION_CODE,
+                                bundledManifestSha256 = resourceManager.bundledManifestSha256OrNull(),
+                            )
+                        }
+                    }.also { outcome ->
+                        if (outcome.isSuccess) {
+                            piCoordinator.notifyCustomImported()
+                            projectRepository.reload()
+                        }
+                    }
                 }
+                result.fold(
+                    onSuccess = { info ->
+                        onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+                        isCustomPack = true
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_respack_import_success, info.fileCount),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_respack_import_failed, err.message.orEmpty()),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                )
+            } finally {
+                importing = false
             }
-            result.fold(
-                onSuccess = { info ->
-                    piCoordinator.notifyCustomImported()
-                    projectRepository.reload()
-                    onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
-                    isCustomPack = true
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.settings_respack_import_success, info.fileCount),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                },
-                onFailure = { err ->
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.settings_respack_import_failed, err.message.orEmpty()),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                },
-            )
-            importing = false
         }
     }
 

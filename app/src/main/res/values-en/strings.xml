@@ -997,7 +997,9 @@
     <string name="notification_label_request_body_template">Request body template</string>
     <string name="notification_label_smtp_server">SMTP server</string>
     <string name="notification_label_smtp_port">Port</string>
-    <string name="notification_use_ssl">Use SSL</string>
+    <string name="notification_use_ssl">Use implicit SSL/TLS</string>
+    <string name="notification_smtp_tls_hint_ssl">Uses implicit SSL/TLS (typically port 465) with strict certificate and hostname verification</string>
+    <string name="notification_smtp_tls_hint_starttls">Requires STARTTLS encryption (typically port 587), rejecting plaintext downgrade and verifying server certificates</string>
     <string name="notification_requires_auth">Requires sign-in</string>
     <string name="notification_label_smtp_user">Username</string>
     <string name="notification_label_smtp_password">Password</string>
@@ -1062,6 +1064,10 @@
     <string name="notification_err_smtp_from_empty">Sender address is empty</string>
     <string name="notification_err_smtp_to_empty">Recipient address is empty</string>
     <string name="notification_err_smtp_auth_empty">Sign-in is on but the username or password is empty</string>
+    <string name="notification_err_smtp_auth_failed">SMTP sign-in failed; check the username or password</string>
+    <string name="notification_err_smtp_tls_cert">SMTP server TLS certificate or hostname verification failed</string>
+    <string name="notification_err_smtp_tls_required">Could not establish an encrypted SMTP (TLS/STARTTLS) connection; plaintext sending was refused</string>
+    <string name="notification_err_smtp_address_rejected">SMTP sender or recipient address is invalid or was rejected</string>
     <string name="notification_err_bark_server_empty">Bark server URL is empty</string>
     <string name="notification_err_bark_key_empty">Bark Send Key is empty</string>
     <string name="notification_err_qmsg_server_empty">Qmsg server URL is empty</string>

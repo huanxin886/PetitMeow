@@ -984,7 +984,9 @@
     <string name="notification_label_request_body_template">请求体模板</string>
     <string name="notification_label_smtp_server">SMTP 服务器</string>
     <string name="notification_label_smtp_port">端口</string>
-    <string name="notification_use_ssl">使用 SSL</string>
+    <string name="notification_use_ssl">使用隐式 SSL/TLS</string>
+    <string name="notification_smtp_tls_hint_ssl">开启后走隐式 SSL/TLS（通常为 465 端口），强制校验证书与主机名</string>
+    <string name="notification_smtp_tls_hint_starttls">关闭后强制通过 STARTTLS 升级加密（通常为 587 端口），拒绝明文降级并校验服务器证书</string>
     <string name="notification_requires_auth">需要登录认证</string>
     <string name="notification_label_smtp_user">用户名</string>
     <string name="notification_label_smtp_password">密码</string>
@@ -1048,6 +1050,10 @@
     <string name="notification_err_smtp_from_empty">发件人地址未填写</string>
     <string name="notification_err_smtp_to_empty">收件人地址未填写</string>
     <string name="notification_err_smtp_auth_empty">已开启认证但用户名或密码为空</string>
+    <string name="notification_err_smtp_auth_failed">SMTP 身份认证失败，请检查用户名或授权码</string>
+    <string name="notification_err_smtp_tls_cert">SMTP 服务器 TLS 证书或主机名校验失败</string>
+    <string name="notification_err_smtp_tls_required">SMTP 加密连接（TLS/STARTTLS）建立失败，已拒绝明文发送</string>
+    <string name="notification_err_smtp_address_rejected">SMTP 发件人或收件人地址格式无效或被拒绝</string>
     <string name="notification_err_bark_server_empty">Bark 服务器地址未填写</string>
     <string name="notification_err_bark_key_empty">Bark Send Key 未填写</string>
     <string name="notification_err_qmsg_server_empty">Qmsg 服务器地址未填写</string>

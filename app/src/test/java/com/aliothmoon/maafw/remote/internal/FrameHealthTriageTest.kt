@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.remote.internal
 
+import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -228,5 +230,95 @@ class FrameHealthTriageTest {
         assertEquals(FrameHealthStatus.CAPTURE_STALE, third.status)
         assertEquals(DisplayErrorCodes.CAPTURE_STALE, third.errorCode)
         assertFalse(third.allowBusinessInput)
+    }
+
+    @After
+    fun resetStaleFrameGuard() {
+        StaleFrameGuard.resetForTest()
+    }
+
+    @Test
+    fun `05-02 expectedDisplayGeneration 失配经 onVerdict 触发并阻断 DriverClass 虚拟屏业务输入`() {
+        val triage = FrameHealthTriage()
+        val verdicts = mutableListOf<FrameHealthVerdict>()
+
+        // 正常同代允许业务输入
+        StaleFrameGuard.evaluateSampleForTest(
+            triage = triage,
+            sample = baseSample(nowMs = 1_000L, expectedGen = 5L, observedGen = 5L),
+            onVerdict = { verdicts += it },
+        )
+        assertTrue(StaleFrameGuard.isBusinessInputAllowed())
+
+        // 本轮绑定代次 5 与观测代次 6 失配 -> onVerdict 触发且 isBusinessInputAllowed 置 false
+        val mismatch = StaleFrameGuard.evaluateSampleForTest(
+            triage = triage,
+            sample = baseSample(nowMs = 2_000L, expectedGen = 5L, observedGen = 6L),
+            onVerdict = { verdicts += it },
+        )
+        assertEquals(FrameHealthStatus.DISPLAY_TARGET_MISMATCH, mismatch.status)
+        assertEquals(2, verdicts.size)
+        assertFalse(StaleFrameGuard.isBusinessInputAllowed())
+
+        // DriverClass 虚拟屏业务输入必须立刻被阻断返回 false，而停机后门禁恢复放行
+        assertFalse(DriverClass.touchDown(100, 100, 0, 2))
+        assertFalse(DriverClass.touchMove(120, 100, 0, 2))
+        assertFalse(DriverClass.keyDown(4, 2))
+
+        StaleFrameGuard.stop()
+        assertTrue(StaleFrameGuard.isBusinessInputAllowed())
+    }
+
+    @Test
+    fun `05-02 连续 start 或 stop 后紧接 start 时旧协程 finally 绝不清空新会话 guardActive`() = kotlinx.coroutines.runBlocking {
+        // 1. Run 1 启动后未满 500ms 即直接重启 Run 2（模拟自然结束 500ms 内二次起跑）
+        StaleFrameGuard.start(
+            isRunActive = { true },
+            expectedDisplayGeneration = { 1L },
+            targetPackageProvider = { null },
+        )
+        val firstJob = StaleFrameGuard.currentJobForTest()!!
+        StaleFrameGuard.start(
+            isRunActive = { true },
+            expectedDisplayGeneration = { 2L },
+            targetPackageProvider = { null },
+        )
+        val secondJob = StaleFrameGuard.currentJobForTest()!!
+        // 显式等待旧协程完全跑完 finally 块
+        firstJob.join()
+
+        assertTrue("旧协程 finally 不得将新会话 guardActive 覆盖为 false", StaleFrameGuard.isGuardActiveForTest())
+        val triage = FrameHealthTriage()
+        StaleFrameGuard.applySampleWithoutTouchingGuardForTest(
+            triage = triage,
+            sample = baseSample(nowMs = 2_000L, expectedGen = 2L, observedGen = 3L),
+        )
+        assertFalse(
+            "新会话 guardActive 保持为 true，过期帧必须继续阻断业务输入",
+            StaleFrameGuard.isBusinessInputAllowed(),
+        )
+
+        // 2. stop() 后立刻再次 start()，等待 secondJob 的 finally 执行后，Run 3 仍须保持 guardActive=true
+        StaleFrameGuard.stop()
+        StaleFrameGuard.start(
+            isRunActive = { true },
+            expectedDisplayGeneration = { 3L },
+            targetPackageProvider = { null },
+        )
+        val thirdJob = StaleFrameGuard.currentJobForTest()!!
+        secondJob.join()
+
+        assertTrue("stop+start 后旧协程 finally 不得清空新会话 guardActive", StaleFrameGuard.isGuardActiveForTest())
+        StaleFrameGuard.applySampleWithoutTouchingGuardForTest(
+            triage = triage,
+            sample = baseSample(nowMs = 3_000L, expectedGen = 3L, observedGen = 4L),
+        )
+        assertFalse(StaleFrameGuard.isBusinessInputAllowed())
+
+        // 3. 最终 stop() 退出并清理协程
+        StaleFrameGuard.stop()
+        thirdJob.join()
+        assertFalse(StaleFrameGuard.isGuardActiveForTest())
+        assertTrue(StaleFrameGuard.isBusinessInputAllowed())
     }
 }
