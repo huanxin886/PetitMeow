@@ -5,6 +5,7 @@ import android.hardware.display.VirtualDisplay
 import android.os.Build
 import android.view.Display
 import android.view.Surface
+import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -520,6 +521,7 @@ object VirtualDisplayManager {
         displayId.set(DISPLAY_NONE)
         flagTier.set(FLAG_TIER_NONE)
         lastRuntimeDiagnostics.set(null)
+        InputControlUtils.onVirtualDisplayReset()
     }
 
     private fun createVirtualDisplay(

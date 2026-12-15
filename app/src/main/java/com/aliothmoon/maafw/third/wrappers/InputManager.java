@@ -11,6 +11,9 @@ import com.aliothmoon.maafw.third.Ln;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 @SuppressLint("PrivateApi,DiscouragedPrivateApi")
 public final class InputManager {
@@ -19,8 +22,24 @@ public final class InputManager {
     public static final int INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT = 1;
     public static final int INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH = 2;
 
+    /**
+     * 最近一次直注入失败归因，避免 SecurityException("INJECT_EVENTS") 被静默折叠成普通 DROPPED。
+     */
+    public enum InjectionFailureKind {
+        NONE,
+        DISPATCHER_DROPPED,
+        SECURITY_EXCEPTION,
+        REFLECTION_ERROR
+    }
+
     private final android.hardware.input.InputManager manager;
     private long lastPermissionLogDate;
+    private final AtomicLong injectDropCount = new AtomicLong(0L);
+    private final AtomicLong securityExceptionCount = new AtomicLong(0L);
+    private final AtomicInteger consecutiveFailureCount = new AtomicInteger(0);
+    private final AtomicReference<InjectionFailureKind> lastFailureKind =
+            new AtomicReference<>(InjectionFailureKind.NONE);
+    private final AtomicReference<String> lastFailureReason = new AtomicReference<>(null);
 
     private static Method injectInputEventMethod;
     private static Method setDisplayIdMethod;
@@ -35,7 +54,7 @@ public final class InputManager {
         return new InputManager(manager);
     }
 
-    private InputManager(android.hardware.input.InputManager manager) {
+    InputManager(android.hardware.input.InputManager manager) {
         this.manager = manager;
     }
 
@@ -48,29 +67,114 @@ public final class InputManager {
 
     public boolean injectInputEvent(InputEvent inputEvent, int mode) {
         try {
-            Method method = getInjectInputEventMethod();
-            return (boolean) method.invoke(manager, inputEvent, mode);
+            return invokeInject(manager, getInjectInputEventMethod(), inputEvent, mode);
+        } catch (NoSuchMethodException e) {
+            recordFailure(InjectionFailureKind.REFLECTION_ERROR, "NO_SUCH_METHOD:injectInputEvent");
+            Ln.e("Could not resolve InputManager.injectInputEvent", e);
+            return false;
+        }
+    }
+
+    /**
+     * 执行反射注入并维护结构化失败计数与归因，严禁静默吞掉 INJECT_EVENTS SecurityException。
+     */
+    boolean invokeInject(Object target, Method method, InputEvent inputEvent, int mode) {
+        try {
+            Object raw = method.invoke(target, inputEvent, mode);
+            if (Boolean.TRUE.equals(raw)) {
+                consecutiveFailureCount.set(0);
+                lastFailureKind.set(InjectionFailureKind.NONE);
+                lastFailureReason.set(null);
+                return true;
+            }
+            injectDropCount.incrementAndGet();
+            recordFailure(InjectionFailureKind.DISPATCHER_DROPPED, "DISPATCHER_DROPPED");
+            return false;
         } catch (ReflectiveOperationException e) {
             if (e instanceof InvocationTargetException) {
                 Throwable cause = e.getCause();
                 if (cause instanceof SecurityException) {
-                    String message = e.getCause().getMessage();
-                    if (message != null && message.contains("INJECT_EVENTS permission")) {
-                        // Do not flood the console, limit to one permission error log every 3 seconds
-                        long now = System.currentTimeMillis();
-                        if (lastPermissionLogDate <= now - 3000) {
-                            Ln.e(message);
-                            Ln.e("Make sure you have enabled \"USB debugging (Security Settings)\" and then rebooted your device.");
-                            lastPermissionLogDate = now;
+                    long secCount = securityExceptionCount.incrementAndGet();
+                    String message = cause.getMessage();
+                    boolean isInjectPermission = message != null && message.contains("INJECT_EVENTS");
+                    String reason = isInjectPermission
+                            ? "SECURITY_EXCEPTION_INJECT_EVENTS"
+                            : formatFailureReason("SECURITY_EXCEPTION", cause);
+                    int consecutive = recordFailure(InjectionFailureKind.SECURITY_EXCEPTION, reason);
+                    // 首次出现必须立即记录完整归因，后续按 3 秒节流防刷屏
+                    long now = System.currentTimeMillis();
+                    if (consecutive == 1 || lastPermissionLogDate <= now - 3000) {
+                        Ln.e("InputManager.injectInputEvent rejected: reason=" + reason
+                                + " securityCount=" + secCount
+                                + " consecutive=" + consecutive
+                                + " detail=" + (message == null ? "<none>" : message));
+                        if (isInjectPermission) {
+                            Ln.e("Make sure \"USB debugging (Security Settings)\" is enabled or enable Root preserve-uid mode.");
                         }
-                        // Do not print the stack trace
-                        return false;
+                        lastPermissionLogDate = now;
                     }
+                    return false;
+                }
+                if (cause != null) {
+                    String reason = formatFailureReason("INVOCATION_TARGET", cause);
+                    recordFailure(InjectionFailureKind.REFLECTION_ERROR, reason);
+                    Ln.e("Could not invoke injectInputEvent: " + reason, cause);
+                    return false;
                 }
             }
-            Ln.e("Could not invoke method", e);
+            String reason = formatFailureReason("REFLECTION_ERROR", e);
+            recordFailure(InjectionFailureKind.REFLECTION_ERROR, reason);
+            Ln.e("Could not invoke injectInputEvent: " + reason, e);
             return false;
         }
+    }
+
+    private int recordFailure(InjectionFailureKind kind, String reason) {
+        lastFailureKind.set(kind);
+        lastFailureReason.set(reason);
+        return consecutiveFailureCount.incrementAndGet();
+    }
+
+    private static String formatFailureReason(String prefix, Throwable error) {
+        String simple = error.getClass().getSimpleName();
+        String msg = error.getMessage();
+        if (msg == null || msg.trim().isEmpty()) {
+            return prefix + ":" + simple;
+        }
+        String clean = msg.replace('\r', ' ').replace('\n', ' ').trim();
+        if (clean.length() > 120) {
+            clean = clean.substring(0, 120);
+        }
+        return prefix + ":" + simple + ":" + clean;
+    }
+
+    public InjectionFailureKind getLastFailureKind() {
+        return lastFailureKind.get();
+    }
+
+    public String getLastFailureReason() {
+        return lastFailureReason.get();
+    }
+
+    public long getInjectDropCount() {
+        return injectDropCount.get();
+    }
+
+    public long getSecurityExceptionCount() {
+        return securityExceptionCount.get();
+    }
+
+    public int getConsecutiveFailureCount() {
+        return consecutiveFailureCount.get();
+    }
+
+    public void resetDiagnosticsForTest() {
+        lastPermissionLogDate = 0L;
+        injectDropCount.set(0L);
+        securityExceptionCount.set(0L);
+        consecutiveFailureCount.set(0);
+        lastFailureKind.set(InjectionFailureKind.NONE);
+        lastFailureReason.set(null);
     }
 
     public static String getDisplayIdForLog(InputEvent inputEvent) {

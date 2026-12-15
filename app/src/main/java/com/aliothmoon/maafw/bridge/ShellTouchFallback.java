@@ -1,0 +1,326 @@
+package com.aliothmoon.maafw.bridge;
+
+import com.aliothmoon.maafw.third.Ln;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * 虚拟屏直注入连续被 InputDispatcher 丢弃或因 INJECT_EVENTS 拒绝时的受控兜底执行器。
+ *
+ * <p>设计约束：
+ * <ul>
+ *   <li>仅允许作用于虚拟屏（{@code displayId > 0}），绝不触碰物理主屏 {@code Display #0}；</li>
+ *   <li>直接通过 argv 数组拉起 {@code input -d <displayId> tap/swipe ...}，禁止 {@code sh -c} 拼接，杜绝命令注入；</li>
+ *   <li>单次执行强制 3 秒超时与错误输出截断，仅在直注入失败时介入，不影响正常设备真多指零延迟路径。</li>
+ * </ul>
+ */
+public final class ShellTouchFallback {
+
+    private static final String TAG = "ShellTouchFallback";
+
+    /** 连续直注入失败达到该阈值即启用 shell 兜底（避免单次偶发 DROPPED 误切换，同时在持续拦截的云手机快速自愈） */
+    public static final int CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 3;
+    public static final long LONG_PRESS_THRESHOLD_MS = 80L;
+    public static final long MIN_SWIPE_DURATION_MS = 80L;
+    public static final long MAX_HOLD_SWIPE_DURATION_MS = 2_000L;
+    public static final long MAX_SWIPE_DURATION_MS = 10_000L;
+    public static final long DEFAULT_EXEC_TIMEOUT_MS = 3_000L;
+    private static final int MAX_OUTPUT_SNIPPET_BYTES = 256;
+
+    public static final class ExecResult {
+        public final boolean succeeded;
+        public final boolean timedOut;
+        public final int exitCode;
+        public final String outputSnippet;
+
+        public ExecResult(boolean succeeded, boolean timedOut, int exitCode, String outputSnippet) {
+            this.succeeded = succeeded;
+            this.timedOut = timedOut;
+            this.exitCode = exitCode;
+            this.outputSnippet = outputSnippet;
+        }
+    }
+
+    public interface CommandExecutor {
+        ExecResult execute(List<String> argv, long timeoutMs);
+    }
+
+    private static final CommandExecutor DEFAULT_EXECUTOR = new CommandExecutor() {
+        @Override
+        public ExecResult execute(List<String> argv, long timeoutMs) {
+            Process process = null;
+            try {
+                process = new ProcessBuilder(argv)
+                        .redirectErrorStream(true)
+                        .start();
+                boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+                if (!finished) {
+                    process.destroyForcibly();
+                    return new ExecResult(false, true, -1, "timeout");
+                }
+                int exitCode = process.exitValue();
+                String snippet = readBoundedOutput(process.getInputStream());
+                return new ExecResult(exitCode == 0, false, exitCode, snippet);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (process != null) {
+                    process.destroyForcibly();
+                }
+                return new ExecResult(false, false, -1, "interrupted");
+            } catch (IOException | RuntimeException e) {
+                if (process != null) {
+                    process.destroyForcibly();
+                }
+                String msg = e.getMessage();
+                String snippet = (msg == null || msg.isEmpty())
+                        ? e.getClass().getSimpleName()
+                        : e.getClass().getSimpleName() + ": " + msg;
+                return new ExecResult(false, false, -1, truncateSnippet(snippet));
+            }
+        }
+    };
+
+    private static volatile CommandExecutor executor = DEFAULT_EXECUTOR;
+    private static final AtomicInteger stickyDisplayId = new AtomicInteger(-1);
+    private static final AtomicLong attemptCount = new AtomicLong(0L);
+    private static final AtomicLong successCount = new AtomicLong(0L);
+    private static final AtomicLong failureCount = new AtomicLong(0L);
+    private static final AtomicReference<String> lastOutcome = new AtomicReference<>("none");
+    private static final AtomicReference<String> lastError = new AtomicReference<>(null);
+
+    private ShellTouchFallback() {
+    }
+
+    public static void setExecutorForTest(CommandExecutor testExecutor) {
+        executor = testExecutor != null ? testExecutor : DEFAULT_EXECUTOR;
+    }
+
+    public static void resetForTest() {
+        executor = DEFAULT_EXECUTOR;
+        clearStickyDisplay();
+        attemptCount.set(0L);
+        successCount.set(0L);
+        failureCount.set(0L);
+        lastOutcome.set("none");
+        lastError.set(null);
+    }
+
+    public static void clearStickyDisplay() {
+        stickyDisplayId.set(-1);
+    }
+
+    public static boolean isStickyForDisplay(int displayId) {
+        return displayId > 0 && stickyDisplayId.get() == displayId;
+    }
+
+    /**
+     * 判定直注入失败后是否触发虚拟屏 shell 兜底：
+     * - 仅允许 {@code displayId > 0}；
+     * - 遇到 SecurityException("INJECT_EVENTS") 立即触发，普通 DROPPED 连续达到阈值（或已粘性启用）时触发。
+     */
+    public static boolean shouldFallbackOnDirectFailure(
+            int displayId,
+            boolean securityException,
+            int consecutiveDirectFailures) {
+        if (displayId <= 0) {
+            return false;
+        }
+        return securityException
+                || consecutiveDirectFailures >= CONSECUTIVE_DROP_FALLBACK_THRESHOLD
+                || isStickyForDisplay(displayId);
+    }
+
+    public static int clampCoord(int value, int maxExclusive) {
+        if (maxExclusive > 0) {
+            return Math.max(0, Math.min(value, maxExclusive - 1));
+        }
+        return Math.max(0, value);
+    }
+
+    public static List<String> buildTapArgs(int displayId, int x, int y, long holdMs, int maxWidth, int maxHeight) {
+        int cx = clampCoord(x, maxWidth);
+        int cy = clampCoord(y, maxHeight);
+        if (holdMs >= LONG_PRESS_THRESHOLD_MS) {
+            long clampedHold = Math.min(Math.max(holdMs, MIN_SWIPE_DURATION_MS), MAX_HOLD_SWIPE_DURATION_MS);
+            return Arrays.asList(
+                    "input", "-d", String.valueOf(displayId),
+                    "swipe",
+                    String.valueOf(cx), String.valueOf(cy),
+                    String.valueOf(cx), String.valueOf(cy),
+                    String.valueOf(clampedHold)
+            );
+        }
+        return Arrays.asList(
+                "input", "-d", String.valueOf(displayId),
+                "tap",
+                String.valueOf(cx), String.valueOf(cy)
+        );
+    }
+
+    public static List<String> buildSwipeArgs(
+            int displayId,
+            int x1,
+            int y1,
+            int x2,
+            int y2,
+            long durationMs,
+            int maxWidth,
+            int maxHeight) {
+        int sx = clampCoord(x1, maxWidth);
+        int sy = clampCoord(y1, maxHeight);
+        int ex = clampCoord(x2, maxWidth);
+        int ey = clampCoord(y2, maxHeight);
+        long clampedDuration = Math.min(Math.max(durationMs, MIN_SWIPE_DURATION_MS), MAX_SWIPE_DURATION_MS);
+        return Arrays.asList(
+                "input", "-d", String.valueOf(displayId),
+                "swipe",
+                String.valueOf(sx), String.valueOf(sy),
+                String.valueOf(ex), String.valueOf(ey),
+                String.valueOf(clampedDuration)
+        );
+    }
+
+    public static boolean dispatchTap(int displayId, int x, int y, long holdMs, int maxWidth, int maxHeight) {
+        if (displayId <= 0) {
+            return false;
+        }
+        return runCommand(displayId, buildTapArgs(displayId, x, y, holdMs, maxWidth, maxHeight));
+    }
+
+    public static boolean dispatchSwipe(
+            int displayId,
+            int x1,
+            int y1,
+            int x2,
+            int y2,
+            long durationMs,
+            int maxWidth,
+            int maxHeight) {
+        if (displayId <= 0) {
+            return false;
+        }
+        return runCommand(displayId, buildSwipeArgs(displayId, x1, y1, x2, y2, durationMs, maxWidth, maxHeight));
+    }
+
+    public static boolean dispatchGesture(
+            int displayId,
+            int startX,
+            int startY,
+            int endX,
+            int endY,
+            long durationMs,
+            int maxWidth,
+            int maxHeight) {
+        if (displayId <= 0) {
+            return false;
+        }
+        int sx = clampCoord(startX, maxWidth);
+        int sy = clampCoord(startY, maxHeight);
+        int ex = clampCoord(endX, maxWidth);
+        int ey = clampCoord(endY, maxHeight);
+        if (sx == ex && sy == ey) {
+            return dispatchTap(displayId, sx, sy, durationMs, maxWidth, maxHeight);
+        }
+        return dispatchSwipe(displayId, sx, sy, ex, ey, durationMs, maxWidth, maxHeight);
+    }
+
+    private static boolean runCommand(int displayId, List<String> argv) {
+        attemptCount.incrementAndGet();
+        ExecResult res = executor.execute(argv, DEFAULT_EXEC_TIMEOUT_MS);
+        if (res != null && res.succeeded) {
+            successCount.incrementAndGet();
+            lastOutcome.set("ok");
+            lastError.set(null);
+            stickyDisplayId.set(displayId);
+            InputControlUtils.recordShellFallbackOutcome(true, null);
+            return true;
+        }
+        failureCount.incrementAndGet();
+        String outcome;
+        String detail;
+        if (res == null) {
+            outcome = "error";
+            detail = "SHELL_FALLBACK_NULL_RESULT";
+        } else if (res.timedOut) {
+            outcome = "timeout";
+            detail = "SHELL_FALLBACK_TIMEOUT";
+        } else {
+            outcome = "exit_" + res.exitCode;
+            String snippet = res.outputSnippet == null ? "" : res.outputSnippet.trim();
+            if (snippet.contains("INJECT_EVENTS")) {
+                detail = "SHELL_FALLBACK_INJECT_EVENTS_DENIED";
+            } else if (!snippet.isEmpty()) {
+                detail = String.format(Locale.US, "SHELL_FALLBACK_EXIT_%d:%s", res.exitCode, snippet);
+            } else {
+                detail = String.format(Locale.US, "SHELL_FALLBACK_EXIT_%d", res.exitCode);
+            }
+        }
+        lastOutcome.set(outcome);
+        lastError.set(detail);
+        InputControlUtils.recordShellFallbackOutcome(false, detail);
+        Ln.w(TAG + ": shell touch fallback failed displayId=" + displayId
+                + " outcome=" + outcome + " detail=" + detail);
+        return false;
+    }
+
+    public static long getAttemptCount() {
+        return attemptCount.get();
+    }
+
+    public static long getSuccessCount() {
+        return successCount.get();
+    }
+
+    public static long getFailureCount() {
+        return failureCount.get();
+    }
+
+    public static String getLastOutcome() {
+        return lastOutcome.get();
+    }
+
+    public static String getLastError() {
+        return lastError.get();
+    }
+
+    private static String readBoundedOutput(InputStream stream) {
+        if (stream == null) {
+            return "";
+        }
+        try (InputStream in = stream) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[128];
+            int total = 0;
+            int read;
+            while (total < MAX_OUTPUT_SNIPPET_BYTES && (read = in.read(buf)) != -1) {
+                int toWrite = Math.min(read, MAX_OUTPUT_SNIPPET_BYTES - total);
+                out.write(buf, 0, toWrite);
+                total += toWrite;
+            }
+            return truncateSnippet(out.toString(StandardCharsets.UTF_8.name()));
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    private static String truncateSnippet(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String singleLine = raw.replace('\r', ' ').replace('\n', ' ').trim();
+        if (singleLine.length() <= MAX_OUTPUT_SNIPPET_BYTES) {
+            return singleLine;
+        }
+        return singleLine.substring(0, MAX_OUTPUT_SNIPPET_BYTES);
+    }
+}

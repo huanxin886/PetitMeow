@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.ITouchEventCallback
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
+import com.aliothmoon.maafw.bridge.ShellTouchFallback
 import com.aliothmoon.maafw.bridge.TextInputDispatcher
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -58,10 +59,14 @@ import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
+import android.view.MotionEvent
 import android.view.Surface
 import kotlin.math.roundToInt
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -107,6 +112,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val staleFrameGuardActive = AtomicBoolean(false)
     // 08-F：预览 / 工具 / 自动任务触控槽位租约隔离，禁止跨归属踩踏与运行中静默抢占
     private val inputLease = InputLeaseManager(isAutomationRunning = ::isTaskKeepAlive)
+    private val previewShellTracker = PreviewShellGestureTracker()
+    private val previewShellExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "preview-shell-touch").apply { isDaemon = true }
+    }
 
     @Volatile
     private var logDir: String? = null
@@ -387,6 +396,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
         VirtualDisplayManager.stop()
+        previewShellTracker.clear()
         inputLease.releaseAll()
         synchronized(keepAliveLock) {
             compatManualKeepAliveLease.clear()
@@ -606,7 +616,31 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 },
                 onAccepted = {
                     noteManualTouchInteraction()
-                    InputControlUtils.down(x, y, contact, displayId) == InputControlUtils.TouchResult.DELIVERED
+                    previewShellTracker.onDown(
+                        displayId = displayId,
+                        contact = contact,
+                        x = x,
+                        y = y,
+                        nowUptimeMs = SystemClock.uptimeMillis(),
+                        isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                        isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                        directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+                        shouldFallback = { did ->
+                            ShellTouchFallback.shouldFallbackOnDirectFailure(
+                                did,
+                                InputControlUtils.wasLastDirectFailureSecurityException(),
+                                InputControlUtils.getConsecutiveDirectFailures(),
+                            )
+                        },
+                        logFallbackSwitch = { did ->
+                            val diag = InputControlUtils.getDiagnostics()
+                            Ln.w(
+                                "$TAG: preview touchDown switched to shell fallback" +
+                                    " contact=$contact display=$did reason=${diag.lastRejectionReason}" +
+                                    " consecutive=${diag.consecutiveFailureCount}",
+                            )
+                        },
+                    )
                 },
             )
         }
@@ -619,7 +653,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 contact = contact,
                 onMove = {
                     noteManualTouchInteraction()
-                    InputControlUtils.move(x, y, contact, displayId)
+                    if (!previewShellTracker.onMove(contact, x, y)) {
+                        InputControlUtils.move(x, y, contact, displayId)
+                    }
                 },
             )
         }
@@ -632,12 +668,60 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 contact = contact,
                 onUp = {
                     noteManualTouchInteraction()
-                    InputControlUtils.up(x, y, contact, displayId)
+                    val shellGesture = previewShellTracker.onUp(contact, x, y, SystemClock.uptimeMillis())
+                    if (shellGesture != null) {
+                        val (maxW, maxH) = resolveTouchClampBounds()
+                        dispatchPreviewShellGestureAsync(shellGesture, maxW, maxH)
+                    } else {
+                        InputControlUtils.up(x, y, contact, displayId)
+                    }
                 },
             )
         }
 
+    private fun resolveTouchClampBounds(): Pair<Int, Int> {
+        val confirm = VirtualDisplayManager.getLastConfirmation()
+        val cfg = VirtualDisplayManager.getConfig()
+        val maxW = confirm?.actualWidth?.takeIf { it > 0 } ?: cfg.width
+        val maxH = confirm?.actualHeight?.takeIf { it > 0 } ?: cfg.height
+        return maxW to maxH
+    }
+
+    private fun dispatchPreviewShellGestureAsync(
+        gesture: CompletedPreviewShellGesture,
+        maxW: Int,
+        maxH: Int,
+    ) {
+        if (destroyed.get()) return
+        runCatching {
+            previewShellExecutor.execute {
+                if (destroyed.get() || activeVirtualDisplayId() != gesture.displayId || isTaskKeepAlive()) {
+                    return@execute
+                }
+                val delivered = ShellTouchFallback.dispatchGesture(
+                    gesture.displayId,
+                    gesture.startX,
+                    gesture.startY,
+                    gesture.endX,
+                    gesture.endY,
+                    gesture.durationMs,
+                    maxW,
+                    maxH,
+                )
+                if (delivered) {
+                    val cx = ShellTouchFallback.clampCoord(gesture.endX, maxW)
+                    val cy = ShellTouchFallback.clampCoord(gesture.endY, maxH)
+                    InputControlUtils.notifyDeliveredTouch(cx, cy, MotionEvent.ACTION_DOWN, 0)
+                    InputControlUtils.notifyDeliveredTouch(cx, cy, MotionEvent.ACTION_UP, 0)
+                }
+            }
+        }.onFailure { err ->
+            Ln.w("$TAG: schedule preview shell gesture failed: ${err.message}")
+        }
+    }
+
     private fun releaseStrandedPreviewTouches() {
+        previewShellTracker.clear()
         val stranded = inputLease.releaseByOwner(InputLeaseOwner.PREVIEW)
         if (stranded.isEmpty() || isTaskKeepAlive()) return
         val displayId = activeVirtualDisplayId()
@@ -918,13 +1002,32 @@ class RemoteServiceImpl : RemoteService.Stub() {
             return false
         }
         val (cx, cy) = clampCoord(x, y)
+        val (maxW, maxH) = resolveTouchClampBounds()
         val holdMs = durationMs.coerceIn(1, MAX_TOUCH_DURATION_MS).toLong()
         return try {
-            if (InputControlUtils.down(cx, cy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
-                // injectInputEvent 被 InputDispatcher 丢掉（日志里 result=DROPPED，但 displayId/权限都正常）时，
-                // 降级到系统 input 命令：特权进程本来就是 shell 身份，这条路径实测能送进虚拟屏。
-                // 只在这条失败分支才走，正常点击仍然是零进程开销的直注入。
-                return if (inputLease.isActive(lease)) shellTapFallback(cx, cy, displayId, holdMs) else false
+            if (contact == 0 &&
+                ShellTouchFallback.isStickyForDisplay(displayId) &&
+                InputControlUtils.isDisplayPresentForFallback(displayId)
+            ) {
+                return if (inputLease.isActive(lease)) {
+                    ShellTouchFallback.dispatchTap(displayId, cx, cy, holdMs, maxW, maxH)
+                } else {
+                    false
+                }
+            }
+            val downResult = InputControlUtils.down(cx, cy, contact, displayId)
+            if (downResult != InputControlUtils.TouchResult.DELIVERED) {
+                // injectInputEvent 被 InputDispatcher 丢弃或触发 SecurityException("INJECT_EVENTS") 时，
+                // 仅在虚拟屏存活且租约仍有效时降级为无 shell 拼接的 `input -d <displayId>` 兜底。
+                return if (
+                    downResult == InputControlUtils.TouchResult.DROPPED &&
+                    contact == 0 &&
+                    inputLease.isActive(lease)
+                ) {
+                    ShellTouchFallback.dispatchTap(displayId, cx, cy, holdMs, maxW, maxH)
+                } else {
+                    false
+                }
             }
             try {
                 Thread.sleep(holdMs)
@@ -942,30 +1045,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
     }
 
-    /** 直注入被丢时的兜底：借用系统 input 命令，超时或非零退出就放弃 */
-    private fun shellTapFallback(x: Int, y: Int, displayId: Int, holdMs: Long): Boolean = runCatching {
-        val cmd = if (holdMs >= 80) {
-            "input -d $displayId swipe $x $y $x $y ${holdMs.coerceAtMost(2_000L)}"
-        } else {
-            "input -d $displayId tap $x $y"
-        }
-        val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
-        val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            Ln.w("$TAG: shell tap fallback timed out")
-            false
-        } else {
-            val ok = process.exitValue() == 0
-            if (!ok) Ln.w("$TAG: shell tap fallback exit=${process.exitValue()}")
-            ok
-        }
-    }.getOrElse {
-        Ln.w("$TAG: shell tap fallback failed: $it")
-        false
-    }
-
     override fun cancelTouches(): Boolean {
+        previewShellTracker.clear()
         inputLease.releaseAll()
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0) return false
@@ -1011,11 +1092,31 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
         val (sx, sy) = clampCoord(x1, y1)
         val (ex, ey) = clampCoord(x2, y2)
+        val (maxW, maxH) = resolveTouchClampBounds()
         val safeSteps = steps.coerceIn(1, MAX_GESTURE_STEPS)
         val totalMs = durationMs.coerceIn(1, MAX_TOUCH_DURATION_MS).toLong()
         return try {
-            if (InputControlUtils.down(sx, sy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
-                return false
+            if (contact == 0 &&
+                ShellTouchFallback.isStickyForDisplay(displayId) &&
+                InputControlUtils.isDisplayPresentForFallback(displayId)
+            ) {
+                return if (inputLease.isActive(lease)) {
+                    ShellTouchFallback.dispatchSwipe(displayId, sx, sy, ex, ey, totalMs, maxW, maxH)
+                } else {
+                    false
+                }
+            }
+            val downResult = InputControlUtils.down(sx, sy, contact, displayId)
+            if (downResult != InputControlUtils.TouchResult.DELIVERED) {
+                return if (
+                    downResult == InputControlUtils.TouchResult.DROPPED &&
+                    contact == 0 &&
+                    inputLease.isActive(lease)
+                ) {
+                    ShellTouchFallback.dispatchSwipe(displayId, sx, sy, ex, ey, totalMs, maxW, maxH)
+                } else {
+                    false
+                }
             }
             var lastX = sx
             var lastY = sy
@@ -1365,6 +1466,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
      * 排在最后且限时：渲染线程可能正卡在 swap 上，等不到就走，不能拖住前面那几项和进程退出
      */
     private fun shutdownPreview() {
+        previewShellTracker.clear()
+        runCatching { previewShellExecutor.shutdownNow() }
         if (!NativeBridgeLib.LOADED) return
         val worker = Thread { NativeBridgeLib.shutdownPreview() }.apply {
             name = "preview-shutdown"
@@ -1978,4 +2081,88 @@ internal inline fun executePreviewTouchUp(
     if (!leaseManager.releasePreviewContact(contact)) return false
     onUp()
     return true
+}
+
+internal data class CompletedPreviewShellGesture(
+    val displayId: Int,
+    val startX: Int,
+    val startY: Int,
+    val endX: Int,
+    val endY: Int,
+    val durationMs: Long,
+    val moveCount: Int,
+)
+
+/**
+ * 预览手动触控单指 shell 兜底状态跟踪器（纯 JVM 可测）：
+ * 正常设备直注入 DELIVERED 时不留状态；仅当云手机/受限 ROM 连续 DROPPED 或 INJECT_EVENTS 拒绝时，
+ * 接管单指（contact == 0）DOWN→MOVE→UP 轨迹并在 UP 时合成一次受控 `input -d <displayId>` 派发。
+ */
+internal class PreviewShellGestureTracker {
+    private data class Pending(
+        val displayId: Int,
+        val startX: Int,
+        val startY: Int,
+        var lastX: Int,
+        var lastY: Int,
+        val downUptimeMs: Long,
+        var moveCount: Int = 0,
+    )
+
+    private val pending = ConcurrentHashMap<Int, Pending>()
+
+    fun onDown(
+        displayId: Int,
+        contact: Int,
+        x: Int,
+        y: Int,
+        nowUptimeMs: Long,
+        isStickyDisplay: (Int) -> Boolean,
+        isDisplayPresent: (Int) -> Boolean,
+        directDown: (x: Int, y: Int, contact: Int, displayId: Int) -> InputControlUtils.TouchResult,
+        shouldFallback: (Int) -> Boolean,
+        logFallbackSwitch: (Int) -> Unit = {},
+    ): Boolean {
+        pending.remove(contact)
+        if (displayId > 0 && contact == 0 && isStickyDisplay(displayId)) {
+            if (!isDisplayPresent(displayId)) return false
+            pending[contact] = Pending(displayId, x, y, x, y, nowUptimeMs)
+            return true
+        }
+        val res = directDown(x, y, contact, displayId)
+        if (res == InputControlUtils.TouchResult.DELIVERED) {
+            return true
+        }
+        if (res == InputControlUtils.TouchResult.DROPPED && contact == 0 && shouldFallback(displayId)) {
+            pending[contact] = Pending(displayId, x, y, x, y, nowUptimeMs)
+            logFallbackSwitch(displayId)
+            return true
+        }
+        return false
+    }
+
+    fun onMove(contact: Int, x: Int, y: Int): Boolean {
+        val current = pending[contact] ?: return false
+        current.lastX = x
+        current.lastY = y
+        current.moveCount++
+        return true
+    }
+
+    fun onUp(contact: Int, x: Int, y: Int, nowUptimeMs: Long): CompletedPreviewShellGesture? {
+        val current = pending.remove(contact) ?: return null
+        return CompletedPreviewShellGesture(
+            displayId = current.displayId,
+            startX = current.startX,
+            startY = current.startY,
+            endX = x,
+            endY = y,
+            durationMs = (nowUptimeMs - current.downUptimeMs).coerceAtLeast(1L),
+            moveCount = current.moveCount,
+        )
+    }
+
+    fun clear() {
+        pending.clear()
+    }
 }
