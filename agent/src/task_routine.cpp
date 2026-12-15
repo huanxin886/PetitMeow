@@ -224,16 +224,6 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
             mark_routine_capture_failed(res, "飞件箱切页", fc.error);
             break;
         }
-        // 关键点击前核验弹窗与页面状态，防止被残留奖励弹窗挡住或脱离飞件箱时误点。
-        if (has_reward_popup_overlay(ctx, fc.value.view())) {
-            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
-            if (ctx.should_stop()) break;
-            fc = ctx.frames->capture();
-            if (!fc.ok() || fc.value.empty()) {
-                mark_routine_capture_failed(res, "飞件箱清弹窗复核", fc.error);
-                break;
-            }
-        }
         if (!in_mail(fc.value.view())) {
             break;
         }
@@ -250,7 +240,12 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
             mark_routine_capture_failed(res, "飞件箱领取扫描", mc.error);
             break;
         }
-        if (has_reward_popup_overlay(ctx, mc.value.view())) {
+        if (!in_mail(mc.value.view())) {
+            break;
+        }
+        auto ch = detail::find_ocr_roi(ctx, mc.value.view(), claim_roi, {"领取全部", "一键领取"});
+        if (ch.has_value() && has_reward_popup_overlay(ctx, mc.value.view())) {
+            // 关键点击前核验遮挡弹窗：先清弹窗再重截帧重新定位，防穿透误点。
             res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
             if (ctx.should_stop()) break;
             mc = ctx.frames->capture();
@@ -258,11 +253,9 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
                 mark_routine_capture_failed(res, "飞件箱领取前复核", mc.error);
                 break;
             }
+            if (!in_mail(mc.value.view())) break;
+            ch = detail::find_ocr_roi(ctx, mc.value.view(), claim_roi, {"领取全部", "一键领取"});
         }
-        if (!in_mail(mc.value.view())) {
-            break;
-        }
-        const auto ch = detail::find_ocr_roi(ctx, mc.value.view(), claim_roi, {"领取全部", "一键领取"});
         if (ch.has_value()) {
             const Image before_sig = ClaimVision::header_signature(mc.value.view(), claim_roi);
             if (click_target_checked(ctx, ch, detail::map_pt_720(*ctx.mapper, 326, 661))) {
@@ -426,15 +419,6 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
             mark_routine_capture_failed(res, "活动中心分类扫描", fc.error);
             break;
         }
-        if (has_reward_popup_overlay(ctx, fc.value.view())) {
-            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
-            if (ctx.should_stop()) break;
-            fc = ctx.frames->capture();
-            if (!fc.ok() || fc.value.empty()) {
-                mark_routine_capture_failed(res, "活动中心分类清弹窗复核", fc.error);
-                break;
-            }
-        }
         if (!in_events(fc.value.view())) break;
 
         auto pills = detail::ocr_roi(ctx, fc.value.view(), pills_roi);
@@ -526,10 +510,6 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
                     mark_routine_capture_failed(res, "活动中心领奖扫描", cc.error);
                     break;
                 }
-                if (has_reward_popup_overlay(ctx, cc.value.view())) {
-                    res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
-                    continue;
-                }
                 if (!in_events(cc.value.view())) break;
                 const auto btns = detail::ocr_roi(ctx, cc.value.view(), content_roi);
                 std::optional<OcrHit> chosen;
@@ -547,6 +527,11 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
                     }
                 }
                 if (!chosen.has_value()) break;
+                // 关键点击前核验是否被奖励弹窗遮挡：先清弹窗再重扫，防穿透误点。
+                if (has_reward_popup_overlay(ctx, cc.value.view())) {
+                    res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+                    continue;
+                }
                 const Image before_content = ClaimVision::header_signature(cc.value.view(), content_roi);
                 const Point chosen_pt = chosen->box.center();
                 if (!click_target_checked(ctx, chosen, chosen_pt)) break;
@@ -2788,16 +2773,16 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
             break;
         }
         const ImageView fv = fc.value.view();
-        // 关键点击前核验是否弹出残留奖励弹窗或已离开街市导览页，防误点。
-        if (has_reward_popup_overlay(ctx, fv)) {
-            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
-            continue;
-        }
         if (!detail::find_ocr_roi(ctx, fv, header_roi, {"街市导览", "每日交游"}).has_value()) {
             break;
         }
         auto hit = detail::find_ocr_roi(ctx, fv, cards_roi, {"领取"}, /*exact=*/true);
         if (!hit.has_value()) break;
+        // 关键点击前核验是否弹出残留奖励弹窗，先清弹窗再重扫防穿透误点。
+        if (has_reward_popup_overlay(ctx, fv)) {
+            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            continue;
+        }
         const Image before_cards = ClaimVision::header_signature(fv, cards_roi);
         const Point hit_pt = hit->box.center();
         if (!click_target_checked(ctx, hit, hit_pt)) break;
