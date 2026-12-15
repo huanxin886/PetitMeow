@@ -1,8 +1,22 @@
 package com.aliothmoon.maafw.accessibility
 
+import android.content.Context
 import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Display
+import android.view.Surface
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.runs
+import io.mockk.verify
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -117,5 +131,121 @@ class ScreenCaptureSessionRotationTest {
         // 重复 stop 幂等，不会二次注销
         watcher.stop()
         assertEquals(1, unregisteredListeners.size)
+    }
+
+    @After
+    fun resetCaptureSession() {
+        ScreenCaptureSession.resetFrameStateForTest()
+    }
+
+    @Test
+    fun `startCapture 尺寸变化重建失败时执行全量释放并停止旋转监听`() {
+        val projection = mockk<MediaProjection>(relaxed = true)
+        val oldDisplay = mockk<VirtualDisplay>(relaxed = true)
+        val oldReader = mockk<ImageReader>(relaxed = true)
+        val newReader = mockk<ImageReader>(relaxed = true)
+        val newSurface = mockk<Surface>(relaxed = true)
+        val handler = mockk<Handler>(relaxed = true)
+        val thread = mockk<HandlerThread>(relaxed = true)
+        val appContext = mockk<Context>(relaxed = true)
+
+        every { newReader.surface } returns newSurface
+        every {
+            projection.createVirtualDisplay(any(), any(), any(), any(), any(), any(), any(), any())
+        } throws SecurityException("MediaProjection token expired")
+
+        var unregisteredCount = 0
+        val watcher = DisplayRotationWatcher(
+            registerListener = { },
+            unregisterListener = { unregisteredCount++ },
+            scheduleDebounced = { _, _ -> },
+            cancelScheduled = { },
+            readMetrics = { Triple(2400, 1080, 420) },
+            currentSize = { ScreenCaptureSession.currentSize() },
+            onSizeChanged = { _, _, _ -> },
+        ).apply { start() }
+
+        ScreenCaptureSession.imageReaderFactory = { _, _, _, _ -> newReader }
+        ScreenCaptureSession.installActiveSessionForTest(
+            projection = projection,
+            display = oldDisplay,
+            reader = oldReader,
+            handler = handler,
+            thread = thread,
+            watcher = watcher,
+            width = 1080,
+            height = 2400,
+        )
+        ScreenCaptureSession.recordAvailableFrame(width = 2, height = 1, clockMs = { 100L }) {
+            byteArrayOf(1, 2, 3, 4, 5, 6)
+        }
+        assertTrue(ScreenCaptureSession.hasFrame())
+
+        val ok = ScreenCaptureSession.startCaptureWithMetrics(appContext, 2400, 1080, 420)
+
+        assertFalse(ok)
+        assertFalse(ScreenCaptureSession.capturing.value)
+        assertFalse(ScreenCaptureSession.hasConsent.value)
+        assertFalse(ScreenCaptureSession.hasPermission())
+        assertNull(ScreenCaptureSession.currentSize())
+        assertFalse(ScreenCaptureSession.hasFrame())
+        assertEquals(1, unregisteredCount)
+        verify(atLeast = 1) { projection.stop() }
+        verify(atLeast = 1) { thread.quitSafely() }
+        verify(atLeast = 1) { newReader.close() }
+    }
+
+    @Test
+    fun `handleDisplaySizeChanged 旋转重建失败时执行全量释放并停止旋转监听`() {
+        val projection = mockk<MediaProjection>(relaxed = true)
+        val oldDisplay = mockk<VirtualDisplay>(relaxed = true)
+        val oldReader = mockk<ImageReader>(relaxed = true)
+        val newReader = mockk<ImageReader>(relaxed = true)
+        val newSurface = mockk<Surface>(relaxed = true)
+        val handler = mockk<Handler>(relaxed = true)
+        val thread = mockk<HandlerThread>(relaxed = true)
+
+        every { newReader.surface } returns newSurface
+        every {
+            projection.createVirtualDisplay(any(), any(), any(), any(), any(), any(), any(), any())
+        } returns null
+
+        var unregisteredCount = 0
+        val watcher = DisplayRotationWatcher(
+            registerListener = { },
+            unregisterListener = { unregisteredCount++ },
+            scheduleDebounced = { _, _ -> },
+            cancelScheduled = { },
+            readMetrics = { Triple(2400, 1080, 420) },
+            currentSize = { ScreenCaptureSession.currentSize() },
+            onSizeChanged = { _, _, _ -> },
+        ).apply { start() }
+
+        ScreenCaptureSession.imageReaderFactory = { _, _, _, _ -> newReader }
+        ScreenCaptureSession.installActiveSessionForTest(
+            projection = projection,
+            display = oldDisplay,
+            reader = oldReader,
+            handler = handler,
+            thread = thread,
+            watcher = watcher,
+            width = 1080,
+            height = 2400,
+        )
+        ScreenCaptureSession.recordAvailableFrame(width = 2, height = 1, clockMs = { 200L }) {
+            byteArrayOf(1, 2, 3, 4, 5, 6)
+        }
+
+        ScreenCaptureSession.handleDisplaySizeChanged(2400, 1080, 420)
+
+        assertFalse(ScreenCaptureSession.capturing.value)
+        assertFalse(ScreenCaptureSession.hasConsent.value)
+        assertFalse(ScreenCaptureSession.hasPermission())
+        assertNull(ScreenCaptureSession.currentSize())
+        assertFalse(ScreenCaptureSession.hasFrame())
+        assertEquals(1, unregisteredCount)
+        verify(atLeast = 1) { projection.stop() }
+        verify(atLeast = 1) { thread.quitSafely() }
+        verify(atLeast = 1) { newReader.close() }
     }
 }
