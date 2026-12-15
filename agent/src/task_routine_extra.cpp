@@ -1388,12 +1388,12 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             }
         }
         if (opened_from_settings && !ctx.should_stop()) {
-            if (auto sc_exit = ctx.frames->capture(); sc_exit.ok() && is_in_settings(sc_exit.value.view())) {
-                detail::click_close_x_or_fallback(ctx, sc_exit.value.view(), 0.74);
-                ctx.clock->sleep_s(0.55);
-            }
-        }
-        if (opened_from_phone && !ctx.should_stop()) {
+            (void)detail::close_subapp_and_phone_to_world(
+                ctx,
+                is_in_settings,
+                /*close_phone_if_open=*/opened_from_phone,
+                /*close_x_threshold=*/0.74);
+        } else if (opened_from_phone && !ctx.should_stop()) {
             (void)detail::close_phone_menu(ctx);
         }
     }

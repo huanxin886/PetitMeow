@@ -338,10 +338,7 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
     }
 
     if (res.ok && !ctx.should_stop()) {
-        if (auto endc = ctx.frames->capture(); endc.ok() && !ctx.should_stop() && in_mail(endc.value.view())) {
-            detail::click_close_x_or_fallback(ctx, endc.value.view());
-            ctx.clock->sleep_s(0.4);
-        }
+        (void)detail::close_subapp_and_phone_to_world(ctx, in_mail);
     }
     if (!res.ok) {
         if (res.message.empty()) res.message = "飞件箱领取失败";
@@ -575,9 +572,7 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
     }
 
     if (res.ok && !ctx.should_stop()) {
-        if (auto ec = ctx.frames->capture(); ec.ok() && in_events(ec.value.view())) {
-            detail::click_close_x_or_fallback(ctx, ec.value.view());
-        }
+        (void)detail::close_subapp_and_phone_to_world(ctx, in_events);
     }
     if (!res.ok) {
         if (res.message.empty()) res.message = "活动中心安全领奖失败";
@@ -1205,6 +1200,11 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
             if (is_confirmed_world_hud(efv)) {
                 res.exited_to_hud = true;
                 break;
+            }
+            if (detail::is_phone_menu_open(ctx, efv)) {
+                (void)detail::close_phone_menu(ctx);
+                ctx.clock->sleep_s(poll_s);
+                continue;
             }
             if (detail::dismiss_reward_popup(ctx, 2) > 0) {
                 ctx.clock->sleep_s(poll_s);
@@ -2733,9 +2733,10 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
     }
 
     if (res.ok && !ctx.should_stop()) {
-        if (auto ec = ctx.frames->capture(); ec.ok() && is_encyclopedia_main_desk_frame(ctx, ec.value.view())) {
-            detail::click_close_x_or_fallback(ctx, ec.value.view());
-        }
+        auto in_main_desk = [&](const ImageView& fv) {
+            return is_encyclopedia_main_desk_frame(ctx, fv);
+        };
+        (void)detail::close_subapp_and_phone_to_world(ctx, in_main_desk);
     }
     if (!res.ok) {
         if (res.message.empty()) res.message = "万象收藏领取失败";

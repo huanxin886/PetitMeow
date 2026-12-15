@@ -558,6 +558,58 @@ inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, 
     (void)ctx.touch->click(fb.x, fb.y);
 }
 
+// 关闭手机子 App（飞件箱/活动中心/万象收藏/设置等）并清理退回后展开的手机菜单，防止残留手机阻断后续一条龙任务：
+// - 关子 App × 后轮询最长 wait_timeout_s（默认 2.0s），等待手机菜单淡入或直接回到主世界 HUD（修复 0.55s 过渡帧竞态）；
+// - 检测到手机菜单打开时调用 close_phone_menu(ctx)；若为静态/无动画 mock 环境则有界退出不卡死单测。
+template <typename StillInSubappFn>
+inline bool close_subapp_and_phone_to_world(TaskContext& ctx,
+                                            StillInSubappFn&& still_in_subapp,
+                                            bool close_phone_if_open = true,
+                                            double close_x_threshold = 0.78,
+                                            double wait_timeout_s = 2.0) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
+        return false;
+    }
+    auto cap = ctx.frames->capture();
+    if (!cap.ok() || cap.value.empty()) return false;
+    const ImageView first_fv = cap.value.view();
+    if (is_main_world_hud(ctx, first_fv)) {
+        return true;
+    }
+    if (is_phone_menu_open(ctx, first_fv)) {
+        return close_phone_if_open ? close_phone_menu(ctx) : true;
+    }
+    bool closed_subapp = false;
+    if (still_in_subapp(first_fv)) {
+        click_close_x_or_fallback(ctx, first_fv, close_x_threshold);
+        closed_subapp = true;
+    } else if (!close_phone_if_open) {
+        return true;
+    }
+
+    const double start_t = ctx.clock->now_s();
+    const double deadline = start_t + std::clamp(wait_timeout_s, 0.25, 4.0);
+    bool retried_close_x = false;
+    while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
+        ctx.clock->sleep_s(0.25);
+        if (ctx.should_stop()) return false;
+        auto pc = ctx.frames->capture();
+        if (!pc.ok() || pc.value.empty()) return false;
+        const ImageView fv = pc.value.view();
+        if (is_phone_menu_open(ctx, fv)) {
+            return close_phone_if_open ? close_phone_menu(ctx) : true;
+        }
+        if (is_main_world_hud(ctx, fv)) {
+            return true;
+        }
+        if (closed_subapp && !retried_close_x && (ctx.clock->now_s() - start_t) >= 0.75 && still_in_subapp(fv)) {
+            retried_close_x = true;
+            click_close_x_or_fallback(ctx, fv, close_x_threshold);
+        }
+    }
+    return false;
+}
+
 // 闭环浮标瞄准抛竿（供定点/海岸/河流/街市钓鱼复用）。
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
 // 确保钓竿已收起（空手）。举竿时角色无法移动，巡海走路前必须先调用。

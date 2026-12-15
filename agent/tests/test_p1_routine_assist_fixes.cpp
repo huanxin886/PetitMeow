@@ -1656,6 +1656,262 @@ PETIT_TEST(Astra0220FootprintsAndEncyclopediaEdgeGuards) {
     }
 }
 
+// ============================================================================
+// RMX3888 实机诊断 #971-1：手机子 App 退出后等待过渡动画并关闭手机菜单回主世界
+// 覆盖 run_claim_mail / run_claim_events（手机入口 vs 主世界入口）/ run_claim_encyclopedia / run_redeem_codes
+// ============================================================================
+PETIT_TEST(LiveDiagSubappExitClosesPhoneAcrossTransition) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. run_claim_mail：关闭飞件箱 X 后经历 0.8s（>0.55s）过渡空白帧才淡入手机菜单 -> 必须关手机回主世界。
+    {
+        enum class Screen { Mail, ClosingToPhone, PhoneOpen, WorldHud };
+        Screen screen = Screen::Mail;
+        double close_t = 0.0;
+        int phone_close_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (screen == Screen::Mail && x >= 1150 && y <= 100) {
+                screen = Screen::ClosingToPhone;
+                close_t = clock.now_s();
+            } else if (screen == Screen::PhoneOpen && x >= 50 && x <= 115 && y >= 40 && y <= 105) {
+                ++phone_close_clicks;
+                screen = Screen::WorldHud;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([&](int) {
+            if (screen == Screen::ClosingToPhone && (clock.now_s() - close_t) >= 0.80) {
+                screen = Screen::PhoneOpen;
+            }
+            return petit::Result<petit::Image>::success(make_solid_frame());
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (screen == Screen::Mail && roi.x < 100 && roi.y < 100) {
+                return {{"飞件箱", {40, 30, 80, 30}, 0.99}};
+            }
+            if (screen == Screen::PhoneOpen && roi == mapper.roi("phone_apps")) {
+                return {{"络米足迹", {485, 236, 66, 20}, 0.98}};
+            }
+            if (screen == Screen::WorldHud && roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto res = petit::run_claim_mail(ctx, petit::ClaimMailConfig{false});
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(phone_close_clicks, 1);
+        EXPECT_TRUE(screen == Screen::WorldHud);
+    }
+
+    // 2. run_claim_events：(a) 手机入口进入 -> 关活动中心后淡入手机菜单 -> 关闭手机回主世界；
+    //                      (b) 主世界右上入口进入 -> 关活动中心直接回主世界 -> 严禁误点手机按钮。
+    for (const bool via_phone : {true, false}) {
+        enum class Screen { WorldHud, PhoneOpen, Events, Closing, PhoneAfter };
+        Screen screen = Screen::WorldHud;
+        double close_t = 0.0;
+        int phone_close_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (screen == Screen::WorldHud && !via_phone && x >= 1060 && y <= 100) {
+                screen = Screen::Events;
+            } else if (screen == Screen::WorldHud && via_phone && x <= 120 && y <= 100) {
+                screen = Screen::PhoneOpen;
+            } else if (screen == Screen::PhoneOpen && x >= 200 && y >= 150) {
+                screen = Screen::Events;
+            } else if (screen == Screen::Events && x >= 1150 && y <= 100) {
+                if (via_phone) {
+                    screen = Screen::Closing;
+                    close_t = clock.now_s();
+                } else {
+                    screen = Screen::WorldHud;
+                }
+            } else if (screen == Screen::PhoneAfter && x >= 50 && x <= 115 && y >= 40 && y <= 105) {
+                ++phone_close_clicks;
+                screen = Screen::WorldHud;
+            } else if (screen == Screen::WorldHud && x >= 50 && x <= 115 && y >= 40 && y <= 105) {
+                // 不允许在回到主世界后误点左上手机钮
+                ++phone_close_clicks;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([&](int) {
+            if (screen == Screen::Closing && (clock.now_s() - close_t) >= 0.75) {
+                screen = Screen::PhoneAfter;
+            }
+            return petit::Result<petit::Image>::success(make_solid_frame());
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (screen == Screen::WorldHud && roi == mapper.roi("top_right_hud")) {
+                if (!via_phone) return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
+                return {{"背包", {1160, 24, 60, 26}, 0.99}};
+            }
+            if ((screen == Screen::PhoneOpen || screen == Screen::PhoneAfter) && roi == mapper.roi("phone_apps")) {
+                return {{"活动中心", {320, 260, 90, 26}, 0.99}};
+            }
+            if (screen == Screen::Events && roi.x < 100 && roi.y < 100) {
+                return {{"活动中心", {40, 30, 100, 30}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto res = petit::run_claim_events(ctx, petit::ClaimEventsConfig{2});
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(screen == Screen::WorldHud);
+        EXPECT_EQ(phone_close_clicks, via_phone ? 1 : 0);
+    }
+
+    // 3. run_claim_encyclopedia：关主桌 X 后经历 0.75s 过渡帧淡入手机菜单 -> 必须关闭手机回主世界。
+    {
+        enum class Screen { MainDesk, ClosingToPhone, PhoneOpen, WorldHud };
+        Screen screen = Screen::MainDesk;
+        double close_t = 0.0;
+        int phone_close_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (screen == Screen::MainDesk && x >= 1150 && y <= 100) {
+                screen = Screen::ClosingToPhone;
+                close_t = clock.now_s();
+            } else if (screen == Screen::PhoneOpen && x >= 50 && x <= 115 && y >= 40 && y <= 105) {
+                ++phone_close_clicks;
+                screen = Screen::WorldHud;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        ScriptResultFrames frames([&](int) {
+            if (screen == Screen::ClosingToPhone && (clock.now_s() - close_t) >= 0.75) {
+                screen = Screen::PhoneOpen;
+            }
+            return petit::Result<petit::Image>::success(make_solid_frame());
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (screen == Screen::MainDesk && roi.x == 20 && roi.y == 15 && roi.w == 220) {
+                return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
+            }
+            if (screen == Screen::PhoneOpen && roi == mapper.roi("phone_apps")) {
+                return {{"万象收藏", {320, 260, 90, 26}, 0.99}};
+            }
+            if (screen == Screen::WorldHud && roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{4});
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(phone_close_clicks, 1);
+        EXPECT_TRUE(screen == Screen::WorldHud);
+    }
+
+    // 4. run_redeem_codes：关设置 X 后经历 0.85s 空白过渡帧（超过原 0.55s 硬睡竞态）才淡入手机菜单 ->
+    //    不再提前误判手机已关，必须点击 (83, 71) 回到主世界。
+    {
+        enum class Screen { World, PhoneOpen, SettingsAccount, Modal, ClosingSettings, PhoneAfter };
+        Screen screen = Screen::World;
+        double close_settings_t = 0.0;
+        bool submitted = false;
+        int phone_close_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (screen == Screen::World && x <= 120 && y <= 100) {
+                screen = Screen::PhoneOpen;
+            } else if (screen == Screen::PhoneOpen && x >= 150 && x <= 260 && y >= 610) {
+                screen = Screen::SettingsAccount;
+            } else if (screen == Screen::SettingsAccount && x >= 920 && y >= 180 && y <= 300) {
+                screen = Screen::Modal;
+            } else if (screen == Screen::Modal && x >= 550 && x <= 730 && y >= 420 && y <= 490) {
+                submitted = true;
+            } else if (screen == Screen::Modal && x >= 880 && x <= 920 && y >= 155 && y <= 200) {
+                screen = Screen::SettingsAccount;
+            } else if (screen == Screen::SettingsAccount && x >= 1150 && y <= 100) {
+                screen = Screen::ClosingSettings;
+                close_settings_t = clock.now_s();
+            } else if (screen == Screen::PhoneAfter && x >= 50 && x <= 115 && y >= 40 && y <= 105) {
+                ++phone_close_clicks;
+                screen = Screen::World;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        ScriptResultFrames frames([&](int) {
+            if (screen == Screen::ClosingSettings && (clock.now_s() - close_settings_t) >= 0.85) {
+                screen = Screen::PhoneAfter;
+            }
+            petit::Image img = make_solid_frame();
+            if (screen == Screen::Modal && submitted) {
+                img.fill_rect_bgr({543, 239, 194, 38}, 72, 100, 201);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if ((screen == Screen::PhoneOpen || screen == Screen::PhoneAfter) && roi == mapper.roi("phone_apps")) {
+                return {{"络米足迹", {485, 236, 66, 20}, 0.98}};
+            }
+            if (screen == Screen::SettingsAccount) {
+                if (roi.x == 40 && roi.y == 15) return {{"设置", {97, 20, 36, 18}, 0.98}, {"账号", {97, 45, 47, 22}, 0.98}};
+                if (roi.x == 900 && roi.y == 165) return {{"前往兑换", {1000, 242, 108, 22}, 0.98}};
+            }
+            if (screen == Screen::Modal) {
+                if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+                if (roi.y == 405 && roi.h == 95) return {{"兑换", {615, 440, 50, 24}, 0.99}};
+                if (submitted && roi.y == 225 && roi.h == 68) {
+                    return {{"无效的兑换码", {568, 247, 144, 21}, 0.99}};
+                }
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "TESTEDGE01";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.already_or_invalid, 1);
+        EXPECT_EQ(phone_close_clicks, 1);
+        EXPECT_TRUE(screen == Screen::World);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
