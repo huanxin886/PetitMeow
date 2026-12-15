@@ -42,9 +42,12 @@ object TelemetryScrubber {
         """(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}""",
     )
 
-    // 2. URL 内嵌凭证（https://user:pass@host 或 https://key@host）
+    // 2. URL 内嵌凭证（https://user:pass@host 或 https://key@host）与自建遥测采集密钥（pmk_<hex>）
     private val URL_CREDENTIAL_RE = Regex(
         """(?i)\b([a-z][a-z0-9+.-]*://)(?!\[REDACTED_CRED]@)([^/\s:@]+(?::[^/\s@]+)?@)""",
+    )
+    private val PMK_KEY_RE = Regex(
+        """(?i)(?<![A-Za-z0-9])pmk_[0-9a-f]{16,}""",
     )
 
     // 3. 邮箱地址（含 SMTP 发件/收件地址）
@@ -160,6 +163,7 @@ object TelemetryScrubber {
         text = replacePreservingPrefix(AUTH_HEADER_RE, text, REDACTED_SECRET)
         text = replacePreservingPrefix(BEARER_TOKEN_RE, text, REDACTED_SECRET)
         text = URL_CREDENTIAL_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_CRED@" }
+        text = PMK_KEY_RE.replace(text, REDACTED_CRED)
         text = EMAIL_RE.replace(text, REDACTED_EMAIL)
         text = REDEEM_PREFIX_RE.replace(text, REDACTED_CODE)
         text = replacePreservingPrefix(REDEEM_LABELED_RE, text, REDACTED_CODE)
@@ -180,24 +184,17 @@ object TelemetryScrubber {
         hint.clearAttachments()
     }
 
-    private val CAPTURE_PACK_FILENAME_RE = Regex("""^runtime_capture_pack_[A-Za-z0-9_-]{1,48}\.zip$""")
-
-    fun isAllowedCapturePackFilename(filename: String?): Boolean =
-        filename != null && CAPTURE_PACK_FILENAME_RE.matches(filename)
-
     /**
      * 按二级开关净化 Hint 附件：
      * - 始终清空 Sentry SDK 自动截屏（未涂黑 UID）与视图树；
      * - `allowMaskedSnapshot == false`（默认）：调用 [stripAttachments] 清空全部附件；
-     * - `allowMaskedSnapshot == true`：仅允许保留最多 1 份受控附件：
-     *   1) `masked_error_snapshot.jpg`（`image/jpeg` 且 `<= maxSnapshotBytes`），或
-     *   2) 单轮运行期脱敏截图包 `runtime_capture_pack_<runId>.zip`（`application/zip` 且 `<= maxCapturePackBytes`）。
+     * - `allowMaskedSnapshot == true`：仅允许保留最多 1 份故障涂黑单图 `masked_error_snapshot.jpg`
+     *   （`image/jpeg` 且 `<= maxSnapshotBytes`）；运行期优化图包已走独立通道 3。
      */
     fun sanitizeAttachments(
         hint: Hint,
         allowMaskedSnapshot: Boolean,
         maxSnapshotBytes: Int = RunDiagnosticsStore.MAX_SCREENSHOT_BYTES,
-        maxCapturePackBytes: Int = com.aliothmoon.maafw.dataset.DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES.toInt(),
     ) {
         if (!allowMaskedSnapshot) {
             stripAttachments(hint)
@@ -208,13 +205,9 @@ object TelemetryScrubber {
         val allowed = hint.attachments.firstOrNull { attachment ->
             val bytes = attachment.bytes
             if (bytes == null || bytes.isEmpty()) return@firstOrNull false
-            val isMaskedSnapshot = attachment.filename == RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME &&
+            attachment.filename == RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME &&
                 attachment.contentType.equals("image/jpeg", ignoreCase = true) &&
                 bytes.size <= maxSnapshotBytes
-            val isCapturePack = isAllowedCapturePackFilename(attachment.filename) &&
-                attachment.contentType.equals("application/zip", ignoreCase = true) &&
-                bytes.size <= maxCapturePackBytes
-            isMaskedSnapshot || isCapturePack
         }
         hint.clearAttachments()
         if (allowed != null) {

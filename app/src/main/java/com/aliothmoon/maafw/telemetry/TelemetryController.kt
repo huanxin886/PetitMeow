@@ -5,37 +5,44 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.dataset.DatasetCaptureBus
+import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.log.SecretRedaction
 import com.aliothmoon.maafw.maa.MaaMsg
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.FpsStats
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import com.aliothmoon.maafw.runner.PetitAgentEnv
+import com.aliothmoon.maafw.runner.RunErrorCode
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPort
+import com.aliothmoon.maafw.runner.SlidingFpsTracker
+import com.aliothmoon.maafw.runner.StopOrigin
 import com.aliothmoon.maafw.runner.isPetitMetricLine
 import com.aliothmoon.maafw.runner.parsePetitMetricLine
 import com.aliothmoon.maafw.runner.parseStructuredAgentLine
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.stats.FishingSessionRecord
+import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.parseJsonObject
 import com.aliothmoon.maafw.util.string
-import io.sentry.NoOpSpan
-import io.sentry.SentryEvent
-import io.sentry.SentryLevel
-import io.sentry.protocol.Message
-import com.aliothmoon.maafw.dataset.DatasetCaptureBus
-import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
+import io.sentry.NoOpSpan
+import io.sentry.SentryEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -46,8 +53,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import okhttp3.MediaType.Companion.toMediaType
 import timber.log.Timber
 import java.io.File
+import java.util.Locale
 
 /**
  * 可选匿名崩溃与失败诊断遥测控制器（Sentry Android / 兼容自建 GlitchTip），
@@ -87,8 +96,17 @@ class TelemetryController internal constructor(
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
     private val authoritativeSnapshotFlow: StateFlow<AuthoritativeRunSnapshot>? = null,
     private val trustedDomains: Set<String> = TelemetryPolicy.configuredTrustedDomains(),
+    private val httpClient: HttpClientHelper? = null,
+    private val backendProvider: () -> RemoteBackend = { RemoteBackend.SHIZUKU },
+    private val anonIdProvider: () -> String = { "" },
+    private val hardwareMetaProvider: () -> TelemetryHardware.HardwareMeta = { TelemetryHardware.collectMeta(null) },
+    private val fishingSessionsProvider: (Long, Long) -> List<FishingSessionRecord> = { startMs, endMs ->
+        FishingStatsBus.queryRunSessions(startMs, endMs)
+    },
+    private val ingestBaseUrlOverride: String? = null,
+    private val runsRetryDelayMs: Long = RunsTelemetryReporter.DEFAULT_RETRY_DELAY_MS,
 ) {
-    /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入 [RunProgressAggregator] 权威快照源 */
+    /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入共享 [HttpClientHelper] 与权威快照源 */
     constructor(
         context: Context,
         projectRepository: ProjectRepository,
@@ -98,6 +116,7 @@ class TelemetryController internal constructor(
         scope: CoroutineScope,
         secrets: suspend () -> Collection<String>,
         progressAggregator: RunProgressAggregator? = null,
+        httpClient: HttpClientHelper? = null,
     ) : this(
         projectState = projectRepository.state,
         settings = settings,
@@ -126,51 +145,98 @@ class TelemetryController internal constructor(
             )
         },
         authoritativeSnapshotFlow = progressAggregator?.snapshot,
+        httpClient = httpClient,
+        backendProvider = { settings.startupBackend.value },
+        anonIdProvider = { TelemetryUserId.get(context.applicationContext) },
+        hardwareMetaProvider = { TelemetryHardware.collectMeta(context.applicationContext) },
     )
 
     private val lock = Any()
     private var active: ActiveTelemetry? = null
+    private var tracerMetricsOverride: RunTelemetryMetrics? = null
+
+    private val runsReporter: RunsTelemetryReporter? = httpClient?.let { client ->
+        RunsTelemetryReporter(
+            scope = scope,
+            ioDispatcher = ioDispatcher,
+            transport = RunsTelemetryReporter.defaultHttpTransport(client),
+            clientMetaProvider = { current ->
+                RunsTelemetryReporter.buildClientMeta(
+                    anonId = runCatching { anonIdProvider() }.getOrDefault(""),
+                    appVersion = current.appVersion,
+                    buildType = clientBuildType,
+                    channel = RunsTelemetryReporter.resolveChannel(current.appVersion, current.updateChannel),
+                    hardware = runCatching { hardwareMetaProvider() }.getOrElse { TelemetryHardware.collectMeta(null) },
+                    dynamicSecrets = cachedSecrets,
+                )
+            },
+            baseUrlOverride = ingestBaseUrlOverride,
+            retryDelayMs = runsRetryDelayMs,
+        )
+    }
 
     init {
-        // 运行期 6 类脱敏截图包受主遥测 + 二级优化开关双重门控，统一经受控遥测通道上传
+        // 运行期 6 类脱敏截图包受主遥测 + 二级优化开关双重门控，直传独立通道 3
         DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
         DatasetCaptureBus.uploader = ::uploadRuntimeCapturePack
         DatasetCaptureBus.secretsProvider = ::loadAndCacheSecrets
     }
 
     /**
-     * 把轮末打好的单轮脱敏截图 ZIP 作为受控附件经遥测通道上传。
-     * 主遥测或二级优化开关任一关闭时直接拒绝并返回 false。
+     * 通道 3：将单轮已涂黑脱敏截图 ZIP 包直传自建端点 `POST /ingest/v1/optimize-images/pack`。
+     * 主遥测或二级优化开关任一关闭时直接拒绝并返回 false，绝不触碰 `TelemetryUserId` 或网络。
      */
-    private suspend fun uploadRuntimeCapturePack(
+    internal suspend fun uploadRuntimeCapturePack(
         bundle: DatasetCaptureStore.RuntimeCaptureZipBundle,
     ): Boolean {
-        val allowed = synchronized(lock) { active?.attachMaskedScreenshot == true }
-        if (!allowed || bundle.zipBytes.isEmpty()) return false
-        if (bundle.zipBytes.size > DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES) return false
-
-        val event = TelemetryScrubber.scrubEvent(
-            SentryEvent().apply {
-                level = SentryLevel.INFO
-                logger = "petitmeow.runtime_capture"
-                message = Message().apply {
-                    message = "runtime-capture-pack"
-                    formatted = "runtime capture pack: ${bundle.frameCount} masked frames"
+        val current = synchronized(lock) { active?.takeIf { it.attachMaskedScreenshot } } ?: return false
+        if (bundle.zipBytes.isEmpty() || bundle.zipBytes.size > DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES) {
+            return false
+        }
+        val client = httpClient ?: return false
+        val endpoint = current.endpoint ?: return false
+        val baseUrl = (ingestBaseUrlOverride ?: endpoint.baseUrl).trimEnd('/')
+        if (baseUrl.isEmpty()) return false
+        val url = "$baseUrl$OPTIMIZE_PACK_PATH"
+        val anonId = runCatching { anonIdProvider() }.getOrDefault("")
+        val headers = buildMap {
+            put("X-Ingest-Key", endpoint.ingestKey)
+            put("X-Uid-Masked", "true")
+            put("X-App-Version", current.appVersion)
+            if (anonId.isNotBlank()) {
+                put("X-Client-Anon-Id", anonId)
+            }
+        }
+        return try {
+            client.postBytes(
+                url = url,
+                bytes = bundle.zipBytes,
+                mediaType = ZIP_MEDIA_TYPE,
+                headers = headers,
+            ).use { response ->
+                val code = response.code
+                if (code in 200..299) {
+                    true
+                } else {
+                    Timber.w(
+                        "[telemetry] optimize-images pack rejected status=%d run=%s frames=%d",
+                        code,
+                        bundle.runId,
+                        bundle.frameCount,
+                    )
+                    false
                 }
-                setTag("capture.run", bundle.runId)
-                setTag("capture.uid_masked", "true")
-                setExtra("capture.frame_count", bundle.frameCount)
-                setExtra("capture.zip_bytes", bundle.zipBytes.size)
-                setExtra("capture.categories", bundle.categoryCounts)
-            },
-            cachedSecrets,
-        )
-        return runCatching {
-            val eventId = runtime.captureEventWithCapturePack(event, bundle.filename, bundle.zipBytes)
-            eventId.isNotBlank()
-        }.onFailure {
-            Timber.w(it, "runtime capture pack upload failed for %s", bundle.runId)
-        }.getOrDefault(false)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(
+                "[telemetry] optimize-images pack upload failed run=%s err=%s",
+                bundle.runId,
+                e.javaClass.simpleName,
+            )
+            false
+        }
     }
 
     /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */
@@ -206,6 +272,7 @@ class TelemetryController internal constructor(
         var failureStage: String? = null
         var errorCode: String? = null
         var errorMessage: String? = null
+        val fpsTracker = SlidingFpsTracker()
     }
 
     private class LocalRunState(
@@ -219,10 +286,38 @@ class TelemetryController internal constructor(
         var activeTask: LocalTaskState? = null
         var lastIndex = -1
         var lastAttempt = 0
+        var cachedRunTags: Map<String, String> = emptyMap()
         val completedTasks = mutableListOf<RunTaskDiagnostic>()
         val recentLogs = ArrayDeque<String>()
         val stderrTail = ArrayDeque<String>()
     }
+
+    private data class FinalizedTaskSnapshot(
+        val executionId: String,
+        val index: Int,
+        val attempt: Int,
+        val taskId: String,
+        val group: String,
+        val startedAtMs: Long,
+        val finishedAtMs: Long,
+        val durationMs: Long,
+        val stepCount: Int,
+        val outcome: String,
+        val stopReason: String,
+        val errorCode: String?,
+        val failureNode: String?,
+        val failureStage: String?,
+        val backend: String,
+        val displayMode: String,
+        val resolution: String,
+        val fps: FpsStats,
+    )
+
+    private data class DiagnosticsOutcome(
+        val reportToPersist: RunDiagnosticReport? = null,
+        val finalizedTasks: List<FinalizedTaskSnapshot> = emptyList(),
+        val metricsForTracer: RunTelemetryMetrics? = null,
+    )
 
     private val pendingPlans = mutableMapOf<String, RunPlan>()
     private var localRun: LocalRunState? = null
@@ -293,8 +388,10 @@ class TelemetryController internal constructor(
         scope.launch {
             runnerEvents.collect { envelope ->
                 var reportToPersist: RunDiagnosticReport? = null
+                var finalizedForTelemetry: List<FinalizedTaskSnapshot> = emptyList()
                 synchronized(lock) {
-                    reportToPersist = recordLocalDiagnostics(envelope)
+                    val diag = recordLocalDiagnostics(envelope)
+                    reportToPersist = diag.reportToPersist
 
                     val telemetry = active ?: return@synchronized
                     when (val event = envelope.event) {
@@ -304,7 +401,19 @@ class TelemetryController internal constructor(
                             agentExits.report(event, envelope.executionId, envelope.taskLabel, telemetry.appName)
                         else -> Unit
                     }
-                    tracer.onEvent(envelope.executionId, envelope.event)
+                    // 在 recordLocalDiagnostics 置空 activeTask 之后，仍将刚终结任务的完整指标透传给 tracer，消除竞态
+                    tracerMetricsOverride = diag.metricsForTracer
+                    try {
+                        tracer.onEvent(envelope.executionId, envelope.event)
+                    } finally {
+                        tracerMetricsOverride = null
+                    }
+                    if (runsReporter != null && diag.finalizedTasks.isNotEmpty()) {
+                        finalizedForTelemetry = diag.finalizedTasks
+                    }
+                }
+                if (finalizedForTelemetry.isNotEmpty()) {
+                    enqueueFinalizedTasks(finalizedForTelemetry)
                 }
                 reportToPersist?.let { report ->
                     persistLocalReportAsync(report)
@@ -340,9 +449,13 @@ class TelemetryController internal constructor(
             scope.launch(ioDispatcher) {
                 loadAndCacheSecrets()
                 if (synchronized(lock) { active == null }) return@launch
-                runCatching { collectRunTags() }
-                    .getOrNull()
-                    ?.forEach { (key, value) -> runtime.setTag(key, value) }
+                val tags = runCatching { collectRunTags() }.getOrNull().orEmpty()
+                if (tags.isNotEmpty()) {
+                    synchronized(lock) {
+                        localRun?.takeIf { it.runId == executionId }?.cachedRunTags = tags
+                    }
+                    tags.forEach { (key, value) -> runtime.setTag(key, value) }
+                }
             }
         }
     }
@@ -355,6 +468,10 @@ class TelemetryController internal constructor(
 
     internal fun currentActive(): ActiveTelemetry? = synchronized(lock) { active }
 
+    internal fun pendingRunsCount(): Int = runsReporter?.pendingCount() ?: 0
+
+    internal fun hasActiveRunsFlush(): Boolean = runsReporter?.hasActiveFlush() == true
+
     private fun resolveTaskGroup(taskName: String): String {
         val ready = projectState.value as? ProjectState.Ready ?: return ""
         return ready.definition.tasks
@@ -365,16 +482,19 @@ class TelemetryController internal constructor(
     }
 
     private fun buildCurrentRunTelemetryMetrics(): RunTelemetryMetrics {
+        tracerMetricsOverride?.let { return it }
         val snap = metricsAccumulator.snapshot()
         val run = localRun
         val activeTask = run?.activeTask
+        val fallbackBackend = PetitAgentEnv.backendModeValue(backendProvider())
+        val fallbackDisplayMode = PetitAgentEnv.displayModeValue(settings.runMode.value, backendProvider())
         return RunTelemetryMetrics(
             fpsAvg = snap.fps.avg,
             fpsP50 = snap.fps.p50,
             fpsP95 = snap.fps.p95,
             fpsSamples = snap.fps.sampleCount,
-            backend = run?.backend.orEmpty(),
-            displayMode = run?.displayMode ?: settings.runMode.value.name.lowercase(),
+            backend = run?.backend?.takeIf(String::isNotBlank) ?: fallbackBackend,
+            displayMode = run?.displayMode?.takeIf(String::isNotBlank) ?: fallbackDisplayMode,
             resolution = run?.resolution ?: settings.resolutionPreset.value.id,
             safeInsets = run?.safeInsets ?: "0,0,0,0",
             taskGroup = activeTask?.group.orEmpty(),
@@ -388,11 +508,14 @@ class TelemetryController internal constructor(
 
     private fun createLocalRunState(executionId: String, plan: RunPlan?): LocalRunState {
         val env = plan?.piEnv.orEmpty()
+        val backendMode = backendProvider()
         return LocalRunState(
             runId = executionId,
             startedAtMs = clock(),
-            backend = env[PetitAgentEnv.KEY_BACKEND_MODE].orEmpty(),
-            displayMode = env[PetitAgentEnv.KEY_DISPLAY_MODE] ?: settings.runMode.value.name.lowercase(),
+            backend = env[PetitAgentEnv.KEY_BACKEND_MODE]?.takeIf(String::isNotBlank)
+                ?: PetitAgentEnv.backendModeValue(backendMode),
+            displayMode = env[PetitAgentEnv.KEY_DISPLAY_MODE]?.takeIf(String::isNotBlank)
+                ?: PetitAgentEnv.displayModeValue(settings.runMode.value, backendMode),
             resolution = settings.resolutionPreset.value.id,
             safeInsets = env[PetitAgentEnv.KEY_SAFE_INSETS] ?: "0,0,0,0",
         )
@@ -408,17 +531,29 @@ class TelemetryController internal constructor(
         return createLocalRunState(executionId, plan).also { localRun = it }
     }
 
-    private fun recordLocalDiagnostics(envelope: RunnerEventEnvelope): RunDiagnosticReport? {
+    private fun recordLocalDiagnostics(envelope: RunnerEventEnvelope): DiagnosticsOutcome {
         val event = envelope.event
         when (event) {
             is RunnerEvent.Progress -> {
-                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) return null
+                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) {
+                    return DiagnosticsOutcome()
+                }
                 val run = ensureLocalRun(envelope.executionId)
-                if (event.completed < run.lastIndex || (event.completed == run.lastIndex && event.taskAttempt <= run.lastAttempt)) return null
+                if (event.completed < run.lastIndex || (event.completed == run.lastIndex && event.taskAttempt <= run.lastAttempt)) {
+                    return DiagnosticsOutcome()
+                }
                 run.lastIndex = event.completed
                 run.lastAttempt = event.taskAttempt
-                run.activeTask?.let { prev ->
-                    run.completedTasks += finalizeLocalTask(prev, RunTaskDiagnostic.STATUS_CANCELLED)
+                val superseded = run.activeTask?.let { prev ->
+                    val diag = finalizeLocalTask(prev, RunTaskDiagnostic.STATUS_CANCELLED)
+                    run.completedTasks += diag
+                    buildFinalizedTaskSnapshot(
+                        run = run,
+                        task = prev,
+                        diagnostic = diag,
+                        outcome = OUTCOME_STOPPED,
+                        stopReason = "superseded",
+                    )
                 }
                 val label = envelope.taskLabel?.takeIf(String::isNotBlank) ?: event.taskName
                 run.activeTask = LocalTaskState(
@@ -432,17 +567,19 @@ class TelemetryController internal constructor(
                 )
                 metricsAccumulator.onTaskStarted(event.taskName, label)
                 appendLogLine(run.recentLogs, "START ${event.taskName} (${event.completed + 1}/${event.total})", MAX_RECENT_LOGS)
+                return DiagnosticsOutcome(finalizedTasks = listOfNotNull(superseded))
             }
 
             is RunnerEvent.AgentOutput -> {
-                if (localRun?.runId?.let { it != envelope.executionId } == true) return null
-                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return null
+                if (localRun?.runId?.let { it != envelope.executionId } == true) return DiagnosticsOutcome()
+                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return DiagnosticsOutcome()
                 event.line.lineSequence().forEach { line ->
                     if (!event.fromStderr) {
                         if (isPetitMetricLine(line)) {
                             val owner = run.activeTask ?: return@forEach
                             val payload = parsePetitMetricLine(line) ?: return@forEach
                             if (!owner.accepts(run.runId, payload)) return@forEach
+                            payload.fps?.let(owner.fpsTracker::record)
                             metricsAccumulator.mergeMetric(payload)
                             metricsAccumulator.snapshot().errorCode?.let { owner.errorCode = it }
                         } else {
@@ -480,19 +617,38 @@ class TelemetryController internal constructor(
                         it.attempt == event.taskAttempt
                 }
                 if (run != null && activeTask != null) {
+                    event.errorCode?.takeIf(String::isNotBlank)?.let { code ->
+                        if (activeTask.errorCode == null) activeTask.errorCode = code
+                    }
                     val status = when {
                         event.success -> RunTaskDiagnostic.STATUS_OK
                         event.cancelled -> RunTaskDiagnostic.STATUS_CANCELLED
                         else -> RunTaskDiagnostic.STATUS_FAILED
                     }
-                    run.completedTasks += finalizeLocalTask(activeTask, status)
+                    val metricsSnapshot = buildMetricsSnapshotForTask(run, activeTask, event.errorCode)
+                    val diagnostic = finalizeLocalTask(activeTask, status)
+                    val (outcome, stopReason) = resolveTaskFinishedOutcome(event, diagnostic.errorCode)
+                    val finalized = buildFinalizedTaskSnapshot(
+                        run = run,
+                        task = activeTask,
+                        diagnostic = diagnostic,
+                        outcome = outcome,
+                        stopReason = stopReason,
+                    )
+                    run.completedTasks += diagnostic
                     run.activeTask = null
                     appendLogLine(run.recentLogs, "END ${activeTask.taskId}: $status", MAX_RECENT_LOGS)
+                    return DiagnosticsOutcome(
+                        finalizedTasks = listOf(finalized),
+                        metricsForTracer = metricsSnapshot,
+                    )
                 }
             }
 
             is RunnerEvent.AgentExited -> {
-                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) return null
+                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) {
+                    return DiagnosticsOutcome()
+                }
                 val run = ensureLocalRun(envelope.executionId)
                 val cause = event.signal?.let { "signal=$it" } ?: "code=${event.exitCode}"
                 appendLogLine(run.recentLogs, "AGENT_EXITED ${event.label} ($cause)", MAX_RECENT_LOGS)
@@ -504,19 +660,35 @@ class TelemetryController internal constructor(
 
             is RunnerEvent.ExecutionFinished -> {
                 pendingPlans.remove(envelope.executionId)
-                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return null
-                run.activeTask?.let { dangling ->
+                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return DiagnosticsOutcome()
+                val finalizedDangling = run.activeTask?.let { dangling ->
                     val status = if (event.result is ExecutionResult.Cancelled) {
                         RunTaskDiagnostic.STATUS_CANCELLED
                     } else {
                         RunTaskDiagnostic.STATUS_FAILED
                     }
-                    run.completedTasks += finalizeLocalTask(dangling, status)
+                    event.result.errorCode?.takeIf(String::isNotBlank)?.let { code ->
+                        if (dangling.errorCode == null) dangling.errorCode = code
+                    }
+                    val diagnostic = finalizeLocalTask(dangling, status)
+                    val (outcome, stopReason) = resolveDanglingOutcome(event.result, diagnostic.errorCode)
+                    val snapshot = buildFinalizedTaskSnapshot(
+                        run = run,
+                        task = dangling,
+                        diagnostic = diagnostic,
+                        outcome = outcome,
+                        stopReason = stopReason,
+                    )
+                    run.completedTasks += diagnostic
                     run.activeTask = null
+                    snapshot
                 }
                 val report = snapshotLocalReport(run, event.result)
                 localRun = null
-                return report
+                return DiagnosticsOutcome(
+                    reportToPersist = report,
+                    finalizedTasks = listOfNotNull(finalizedDangling),
+                )
             }
 
             is RunnerEvent.Log -> {
@@ -527,7 +699,144 @@ class TelemetryController internal constructor(
 
             else -> Unit
         }
-        return null
+        return DiagnosticsOutcome()
+    }
+
+    private fun buildMetricsSnapshotForTask(
+        run: LocalRunState,
+        task: LocalTaskState,
+        eventErrorCode: String?,
+    ): RunTelemetryMetrics {
+        val snap = metricsAccumulator.snapshot()
+        val taskFps = task.fpsTracker.snapshot().takeIf { it.hasSamples } ?: snap.fps
+        return RunTelemetryMetrics(
+            fpsAvg = taskFps.avg,
+            fpsP50 = taskFps.p50,
+            fpsP95 = taskFps.p95,
+            fpsSamples = taskFps.sampleCount,
+            backend = run.backend,
+            displayMode = run.displayMode,
+            resolution = run.cachedRunTags["resolution"]?.takeIf(String::isNotBlank) ?: run.resolution,
+            safeInsets = run.safeInsets,
+            taskGroup = task.group,
+            stepCount = maxOf(task.stepCount, snap.stepCount),
+            errorCode = task.errorCode ?: eventErrorCode?.takeIf(String::isNotBlank) ?: snap.errorCode,
+            phase = snap.phase,
+            counters = snap.counters,
+            matchScores = snap.matchScores,
+        )
+    }
+
+    private fun buildFinalizedTaskSnapshot(
+        run: LocalRunState,
+        task: LocalTaskState,
+        diagnostic: RunTaskDiagnostic,
+        outcome: String,
+        stopReason: String,
+    ): FinalizedTaskSnapshot {
+        val finishedAt = clock()
+        val resolvedResolution = run.cachedRunTags["resolution"]?.takeIf(String::isNotBlank) ?: run.resolution
+        return FinalizedTaskSnapshot(
+            executionId = run.runId,
+            index = task.index,
+            attempt = task.attempt,
+            taskId = task.taskId,
+            group = task.group,
+            startedAtMs = task.startedAtMs,
+            finishedAtMs = finishedAt,
+            durationMs = diagnostic.durationMs,
+            stepCount = diagnostic.stepCount,
+            outcome = outcome,
+            stopReason = stopReason,
+            errorCode = diagnostic.errorCode,
+            failureNode = diagnostic.failureNode,
+            failureStage = diagnostic.failureStage,
+            backend = run.backend,
+            displayMode = run.displayMode,
+            resolution = resolvedResolution,
+            fps = task.fpsTracker.snapshot(),
+        )
+    }
+
+    private fun resolveTaskFinishedOutcome(
+        event: RunnerEvent.TaskFinished,
+        errorCode: String?,
+    ): Pair<String, String> {
+        if (event.success) return OUTCOME_COMPLETED to "normal"
+        val normalizedCode = (event.errorCode ?: errorCode)?.trim()?.takeIf(String::isNotEmpty)
+        val upperCode = normalizedCode?.uppercase(Locale.ROOT)
+        if (event.cancelled) {
+            if (upperCode != null && upperCode in INTERRUPT_ERROR_CODES) {
+                return OUTCOME_INTERRUPTED to upperCode.lowercase(Locale.ROOT)
+            }
+            // 动态错误文本保留原始大小写交由 TelemetryScrubber 匹配动态密钥后再截断
+            val reason = if (upperCode == RunErrorCode.TASK_CANCELLED) {
+                "user_cancel"
+            } else {
+                normalizedCode ?: "user_cancel"
+            }
+            return OUTCOME_STOPPED to reason
+        }
+        return OUTCOME_FAILED to (normalizedCode ?: "task_failure")
+    }
+
+    private fun resolveDanglingOutcome(
+        result: ExecutionResult,
+        errorCode: String?,
+    ): Pair<String, String> = when (result.stopOrigin) {
+        StopOrigin.TIMEOUT -> OUTCOME_INTERRUPTED to "timeout"
+        StopOrigin.WATCHDOG -> OUTCOME_INTERRUPTED to "watchdog"
+        StopOrigin.DISPLAY_INVALID -> OUTCOME_INTERRUPTED to "display_invalid"
+        StopOrigin.REMOTE_GONE -> OUTCOME_INTERRUPTED to "remote_gone"
+        StopOrigin.USER_CANCEL -> OUTCOME_STOPPED to "user_cancel"
+        StopOrigin.NONE, StopOrigin.BUSINESS_FAILURE -> {
+            if (result is ExecutionResult.Cancelled) {
+                OUTCOME_STOPPED to "user_cancel"
+            } else {
+                val reason = (result.errorCode ?: errorCode)?.trim()?.takeIf(String::isNotEmpty)
+                    ?: "task_failure"
+                OUTCOME_FAILED to reason
+            }
+        }
+    }
+
+    private fun enqueueFinalizedTasks(tasks: List<FinalizedTaskSnapshot>) {
+        val reporter = runsReporter ?: return
+        val secretsSnapshot = cachedSecrets
+        for (task in tasks) {
+            if (synchronized(lock) { active == null }) return
+            val fishing = if (RunsTelemetryReporter.isFishingTask(task.taskId)) {
+                val sessions = runCatching {
+                    fishingSessionsProvider(task.startedAtMs, task.finishedAtMs)
+                }.getOrDefault(emptyList())
+                RunsTelemetryReporter.buildFishingStats(sessions, secretsSnapshot)
+            } else {
+                null
+            }
+            val item = RunItemDto(
+                runId = RunsTelemetryReporter.buildTaskRunId(task.executionId, task.index, task.attempt),
+                task = RunsTelemetryReporter.sanitizeTaskName(task.taskId),
+                taskGroup = RunsTelemetryReporter.normalizeTaskGroup(task.group),
+                preset = "",
+                outcome = RunsTelemetryReporter.normalizeOutcome(task.outcome),
+                startedAtMs = task.startedAtMs,
+                durationMs = task.durationMs.coerceAtLeast(0L),
+                stepCount = task.stepCount.coerceAtLeast(0),
+                stopReason = RunsTelemetryReporter.scrubField(task.stopReason, 64, secretsSnapshot) ?: "normal",
+                errorCode = RunsTelemetryReporter.scrubField(task.errorCode, 64, secretsSnapshot),
+                failedNode = RunsTelemetryReporter.scrubField(task.failureNode, 96, secretsSnapshot),
+                failureStage = RunsTelemetryReporter.scrubField(task.failureStage, 64, secretsSnapshot),
+                backend = task.backend.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
+                displayMode = task.displayMode.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
+                resolution = task.resolution.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "unknown" },
+                fpsAvg = task.fps.avg.takeIf { task.fps.hasSamples },
+                fpsP50 = task.fps.p50.takeIf { task.fps.hasSamples },
+                fpsP95 = task.fps.p95.takeIf { task.fps.hasSamples },
+                fpsSamples = task.fps.sampleCount.coerceAtLeast(0),
+                fishing = fishing,
+            )
+            reporter.enqueue(item)
+        }
     }
 
     private fun handleCallbackForLocalRun(run: LocalRunState, message: String, details: String) {
@@ -740,6 +1049,7 @@ class TelemetryController internal constructor(
         // [M-01] 仅切换二级开关（主 DSN/采样率/环境未变）时，绝不关闭或重启主 Sentry SDK
         if (current != null && telemetry != null && current.sameCoreSessionAs(telemetry)) {
             synchronized(lock) { active = telemetry }
+            runsReporter?.activate(telemetry)
             runCatching { runtime.setSecondaryCaptureEnabled(telemetry.attachMaskedScreenshot) }
                 .onFailure { Timber.w(it, "Failed to update secondary capture state") }
             if (!telemetry.attachMaskedScreenshot) {
@@ -751,6 +1061,9 @@ class TelemetryController internal constructor(
         if (telemetry == null || !telemetry.attachMaskedScreenshot) {
             DatasetCaptureBus.revokeAndClearQueue()
         }
+
+        // 主开关关闭或切换会话时立即取消通道 1 在途请求并清空纯内存待传队列
+        runsReporter?.deactivateAndClear()
 
         val previous = synchronized(lock) {
             tracer.reset()
@@ -778,6 +1091,7 @@ class TelemetryController internal constructor(
             .onFailure { Timber.w(it, "Failed to init telemetry") }
             .onSuccess {
                 synchronized(lock) { active = telemetry }
+                runsReporter?.activate(telemetry)
                 scope.launch(ioDispatcher) { loadAndCacheSecrets() }
             }
     }
@@ -793,6 +1107,22 @@ class TelemetryController internal constructor(
         const val MAX_RECENT_LOGS = 80
         const val MAX_STDERR_LINES = 60
         const val MAX_CACHED_FINISHED_REPORTS = 4
+        const val OPTIMIZE_PACK_PATH = "/ingest/v1/optimize-images/pack"
+        const val OUTCOME_COMPLETED = "completed"
+        const val OUTCOME_FAILED = "failed"
+        const val OUTCOME_STOPPED = "stopped"
+        const val OUTCOME_INTERRUPTED = "interrupted"
+
+        val ZIP_MEDIA_TYPE = "application/zip".toMediaType()
+        val INTERRUPT_ERROR_CODES = setOf(
+            RunErrorCode.DISPLAY_GENERATION_STALE,
+            RunErrorCode.DISPLAY_NOT_READY,
+            RunErrorCode.REMOTE_GONE,
+            "TIMEOUT",
+            "WATCHDOG",
+            "RUN_DURATION_LIMIT",
+            "THERMAL_GUARD",
+        )
 
         fun appendLogLine(buffer: ArrayDeque<String>, line: String, limit: Int) {
             val clean = line.trim()

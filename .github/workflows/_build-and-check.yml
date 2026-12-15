@@ -76,6 +76,12 @@ on:
       ANDROID_KEY_PASSWORD:
         description: Key 密码（可选）
         required: false
+      PETIT_TELEMETRY_INGEST_KEY_RELEASE:
+        description: 自建遥测正式版采集密钥（pmk_<32-hex>，可选）
+        required: false
+      PETIT_TELEMETRY_INGEST_KEY_BETA:
+        description: 自建遥测预发布版（版本含 -）采集密钥（pmk_<32-hex>，可选）
+        required: false
     outputs:
       signing_mode:
         description: 实际签名模式（release / ephemeral / none）
@@ -157,7 +163,7 @@ jobs:
 
       - name: 运行 CI 版本、MCP 代理、MaaFramework 部署与视觉基准辅助脚本单测
         if: inputs.run_unit_tests
-        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_setup_maa_framework.py scripts/test_build_scripts_guard.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py scripts/test_convert_ocr_fp16.py
+        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_setup_maa_framework.py scripts/test_build_scripts_guard.py scripts/test_inject_telemetry_dsn.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py scripts/test_convert_ocr_fp16.py
 
       - name: 安装 C++20 宿主机编译依赖
         if: inputs.run_unit_tests
@@ -448,6 +454,45 @@ jobs:
             exit 1
           fi
 
+      - name: 动态注入自建遥测 DSN
+        if: inputs.build_apk || inputs.build_resource_packs
+        env:
+          RESOLVED_VERSION: ${{ steps.meta.outputs.resolved_version }}
+          SIGNING_MODE: ${{ steps.sign.outputs.signing_mode }}
+          ALLOW_EPHEMERAL: ${{ inputs.allow_ephemeral_signing }}
+          SECRET_KEY_RELEASE: ${{ secrets.PETIT_TELEMETRY_INGEST_KEY_RELEASE }}
+          SECRET_KEY_BETA: ${{ secrets.PETIT_TELEMETRY_INGEST_KEY_BETA }}
+        run: |
+          set -euo pipefail
+          if [[ "${RESOLVED_VERSION}" == *-* ]]; then
+            raw_key="${SECRET_KEY_BETA}"
+            env_name="beta"
+            key_kind="BETA"
+          else
+            raw_key="${SECRET_KEY_RELEASE}"
+            env_name="production"
+            key_kind="RELEASE"
+          fi
+          raw_key="${raw_key//$'\r'/}"
+          raw_key="${raw_key//$'\n'/}"
+          if [[ -n "${raw_key}" ]]; then
+            echo "::add-mask::${raw_key}"
+            if [[ ! "${raw_key}" =~ ^pmk_[0-9a-f]{32}$ ]]; then
+              echo "::error::PETIT_TELEMETRY_INGEST_KEY_${key_kind} 格式非法，必须匹配 pmk_<32位小写hex>"
+              exit 1
+            fi
+            dsn="https://${raw_key}@telemetry.petitmeow.cn/1"
+            echo "::add-mask::${dsn}"
+            TARGET_DSN="${dsn}" TARGET_ENV="${env_name}" python3 scripts/inject_telemetry_dsn.py
+            echo "[OK] 已向 resource/interface.json 注入自建遥测 DSN（env=${env_name}）"
+          else
+            if [[ "${SIGNING_MODE}" == "release" && "${ALLOW_EPHEMERAL}" != "true" ]]; then
+              echo "::error::正式签名构建缺少 PETIT_TELEMETRY_INGEST_KEY_${key_kind} Secret，拒绝产出无遥测的正式发布包。"
+              exit 1
+            fi
+            echo "::notice::未配置 PETIT_TELEMETRY_INGEST_KEY_${key_kind} Secret，保持 resource/interface.json 空 DSN（遥测禁用）。"
+          fi
+
       - name: 构建 Release APK 并校验 R8 保留类
         if: inputs.build_apk
         env:
@@ -586,6 +631,10 @@ jobs:
           # 汇总清单由最终发布 job 对合并后的产物统一生成
           echo "apk_filename=${apk_name}" >> "${GITHUB_OUTPUT}"
           ls -lh ci-dist
+
+      - name: 还原工作区 resource/interface.json
+        if: always() && (inputs.build_apk || inputs.build_resource_packs)
+        run: git checkout -- resource/interface.json
 
       - name: 上传构建产物 Artifact
         if: inputs.upload_artifacts && (inputs.build_apk || inputs.build_resource_packs)

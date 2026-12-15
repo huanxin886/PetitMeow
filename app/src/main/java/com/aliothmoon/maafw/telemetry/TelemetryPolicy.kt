@@ -2,7 +2,6 @@ package com.aliothmoon.maafw.telemetry
 
 import android.content.Context
 import com.aliothmoon.maafw.BuildConfig
-import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import com.aliothmoon.maafw.domain.TelemetryDefinition
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -20,6 +19,15 @@ import io.sentry.protocol.User
 import java.io.File
 import java.util.Locale
 
+/** 结构化遥测采集端元数据（三条通道共享完整 `ingestKey` 与 `baseUrl`，严禁剥离 `pmk_` 前缀） */
+internal data class TelemetryEndpoint(
+    val dsn: String,
+    val ingestKey: String,
+    val baseUrl: String,
+    val host: String,
+    val projectId: String,
+)
+
 /** 已通过默认关闭开关与受信任域名白名单门禁的活跃遥测配置 */
 internal data class ActiveTelemetry(
     val dsn: String,
@@ -30,7 +38,11 @@ internal data class ActiveTelemetry(
     val environment: String,
     /** 二级默认关闭开关（帮助我们优化）：仅主遥测与二级开关均由用户显式同意开启时为 true */
     val attachMaskedScreenshot: Boolean = false,
+    val endpoint: TelemetryEndpoint? = TelemetryPolicy.parseEndpoint(dsn),
+    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
 ) {
+    val ingestKey: String get() = endpoint?.ingestKey.orEmpty()
+    val baseUrl: String get() = endpoint?.baseUrl.orEmpty()
     /** 默认 false（不受 PI `failure_attachments_sample_rate` 影响）；仅随用户二级显式开关开启 */
     val failureAttachmentsEnabled: Boolean get() = attachMaskedScreenshot
     val sendDefaultPii: Boolean = false
@@ -87,14 +99,17 @@ internal object TelemetryCacheDir {
  */
 internal object TelemetryPolicy {
 
-    /** 仅允许 HTTPS 标准 Sentry / 自建 GlitchTip DSN（禁止任意外链、查询串与明文 HTTP） */
-    private val VALID_DSN_RE = Regex("""^https://[0-9a-fA-F]+@([A-Za-z0-9._-]+)(?::(\d+))?/(\d+)$""")
+    /** 仅允许 HTTPS 自建采集密钥（pmk_<32-hex>）或标准 16..64 hex 公钥 DSN（禁明文 HTTP、查询串与片段） */
+    private val VALID_DSN_RE = Regex(
+        """^https://(pmk_[0-9a-f]{32}|[0-9a-fA-F]{16,64})@([A-Za-z0-9._-]+)(?::(\d+))?/(\d+)$""",
+    )
     private val NUMERIC_VERSION_RE = Regex("""^\d+\.\d+""")
-    private val IPV4_LITERAL_RE = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
+    private val IPV4_LITERAL_RE = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
     private val DOMAIN_TOKEN_RE = Regex("""^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$""")
     private const val DEFAULT_APP_VERSION = "0.0.0"
 
     val DEFAULT_TRUSTED_DOMAINS: Set<String> = setOf(
+        "petitmeow.cn",
         "sentry.io",
         "glitchtip.com",
     )
@@ -111,23 +126,54 @@ internal object TelemetryPolicy {
     fun configuredTrustedDomains(): Set<String> =
         DEFAULT_TRUSTED_DOMAINS + parseTrustedDomains(BuildConfig.TELEMETRY_TRUSTED_DOMAINS)
 
-    fun extractHost(dsn: String?): String? {
+    /**
+     * 解析并结构化校验 DSN，保留完整 `ingestKey`（含 `pmk_` 前缀）、`baseUrl`、`host`、`projectId`。
+     * 严拒明文 HTTP、非法公钥前缀、查询串/片段、回环与私网 IPv4 地址。
+     */
+    fun parseEndpoint(dsn: String?): TelemetryEndpoint? {
         val trimmed = dsn?.trim() ?: return null
         val match = VALID_DSN_RE.matchEntire(trimmed) ?: return null
-        val port = match.groupValues[2]
+        val ingestKey = match.groupValues[1]
+        val host = match.groupValues[2].lowercase(Locale.ROOT)
+        if (!isAllowedPublicHost(host)) return null
+        val port = match.groupValues[3]
         if (port.isNotEmpty()) {
             val portNum = port.toIntOrNull() ?: return null
             if (portNum !in 1..65535) return null
         }
-        return match.groupValues[1].lowercase(Locale.ROOT)
+        val projectId = match.groupValues[4]
+        val baseUrl = if (port.isNotEmpty()) "https://$host:$port" else "https://$host"
+        return TelemetryEndpoint(
+            dsn = trimmed,
+            ingestKey = ingestKey,
+            baseUrl = baseUrl,
+            host = host,
+            projectId = projectId,
+        )
     }
 
-    /** 结构化 DSN 合法性校验（HTTPS + Hex 公钥 + 合法主机名 + 数字项目 ID，拒绝回环与链路本地地址） */
-    fun isValidDsn(dsn: String?): Boolean {
-        val host = extractHost(dsn) ?: return false
+    fun extractHost(dsn: String?): String? = parseEndpoint(dsn)?.host
+
+    /** 结构化 DSN 合法性校验（HTTPS + `pmk_<32-hex>` / 16..64 hex 公钥 + 合法公网主机名 + 数字项目 ID） */
+    fun isValidDsn(dsn: String?): Boolean = parseEndpoint(dsn) != null
+
+    private fun isAllowedPublicHost(host: String): Boolean {
+        if (host.isEmpty()) return false
         if (host == "localhost" || host.endsWith(".localhost")) return false
-        if (host == "0.0.0.0" || host.startsWith("127.") || host.startsWith("169.254.")) return false
         if (host.startsWith('.') || host.endsWith('.') || host.contains("..")) return false
+        val ipv4 = IPV4_LITERAL_RE.matchEntire(host)
+        if (ipv4 != null) {
+            val a = ipv4.groupValues[1].toIntOrNull() ?: return false
+            val b = ipv4.groupValues[2].toIntOrNull() ?: return false
+            val c = ipv4.groupValues[3].toIntOrNull() ?: return false
+            val d = ipv4.groupValues[4].toIntOrNull() ?: return false
+            if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+            if (a == 0 || a == 10 || a == 127) return false
+            if (a == 169 && b == 254) return false
+            if (a == 172 && b in 16..31) return false
+            if (a == 192 && b == 168) return false
+            if (a == 100 && b in 64..127) return false
+        }
         return true
     }
 
@@ -175,7 +221,8 @@ internal object TelemetryPolicy {
         val definition = (project as? ProjectState.Ready)?.definition ?: return null
         val telemetry = definition.telemetry ?: return null
         val dsn = telemetry.dsn.trim()
-        if (!isTrustedDsn(dsn, trustedDomains)) return null
+        val endpoint = parseEndpoint(dsn) ?: return null
+        if (!isHostTrusted(endpoint.host, trustedDomains)) return null
 
         val effectiveTracesRate = if (telemetry.tracing) {
             telemetry.tracesSampleRate.coerceIn(0.0, 1.0)
@@ -183,13 +230,15 @@ internal object TelemetryPolicy {
             0.0
         }
         return ActiveTelemetry(
-            dsn = dsn,
+            dsn = endpoint.dsn,
             tracing = telemetry.tracing && effectiveTracesRate > 0.0,
             tracesSampleRate = effectiveTracesRate,
             appName = definition.name,
             appVersion = telemetryAppVersion(definition.version, buildProjectVersion),
             environment = telemetry.environment?.takeIf(String::isNotBlank) ?: channel.name.lowercase(),
             attachMaskedScreenshot = enabled && attachScreenshots,
+            endpoint = endpoint,
+            updateChannel = channel,
         )
     }
 
@@ -220,11 +269,6 @@ internal interface TelemetryRuntime {
     fun addBreadcrumb(breadcrumb: Breadcrumb)
     fun captureEvent(event: SentryEvent): String
     fun captureEventWithMaskedSnapshot(event: SentryEvent, jpegBytes: ByteArray?): String = captureEvent(event)
-
-    /** 受控上传单轮运行期脱敏截图 ZIP 包（已强制 UID 涂黑与元信息脱敏） */
-    fun captureEventWithCapturePack(event: SentryEvent, filename: String, zipBytes: ByteArray): String =
-        captureEvent(event)
-
     fun captureLog(level: SentryLogLevel, attributes: Map<String, Any>, body: String)
 }
 
@@ -351,23 +395,6 @@ internal class SentryTelemetryRuntime(
             "image/jpeg",
         )
         val hint = io.sentry.Hint().apply { addAttachment(snapshot) }
-        return Sentry.captureEvent(event, hint).toString()
-    }
-
-    override fun captureEventWithCapturePack(
-        event: SentryEvent,
-        filename: String,
-        zipBytes: ByteArray,
-    ): String {
-        if (!allowSecondaryCapture ||
-            !TelemetryScrubber.isAllowedCapturePackFilename(filename) ||
-            zipBytes.isEmpty() ||
-            zipBytes.size > DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES
-        ) {
-            return ""
-        }
-        val attachment = io.sentry.Attachment(zipBytes, filename, "application/zip")
-        val hint = io.sentry.Hint().apply { addAttachment(attachment) }
         return Sentry.captureEvent(event, hint).toString()
     }
 

@@ -126,6 +126,20 @@ class FishingStatsStore(
         )
     }
 
+    /** 只读查询与单轮任务时间窗相交的钓鱼会话列表（按 `parentSessionId` 自动合并跨 06:00 切片）。 */
+    fun queryRunSessions(
+        windowStartMs: Long,
+        windowEndMs: Long = clock(),
+        toleranceMs: Long = 2_000L,
+    ): List<FishingSessionRecord> = synchronized(lock) {
+        FishingStatsAggregator.sessionsInWindow(
+            sessions = sessionsById.values.toList(),
+            windowStartMs = windowStartMs,
+            windowEndMs = windowEndMs,
+            toleranceMs = toleranceMs,
+        )
+    }
+
     /** 只读查询同一原始 `session_id` 跨日切分出的全部有序切片（按开局时间升序）。 */
     fun querySessionFamily(rawSessionId: String): List<FishingSessionRecord> = synchronized(lock) {
         val target = rawSessionId.trim()
@@ -1002,6 +1016,15 @@ object FishingStatsBus {
     ): FishingSummaryWithProfit = synchronized(lock) {
         store?.queryRunSummaryWithProfit(windowStartMs, windowEndMs, estimator, options, toleranceMs)
             ?: FishingSummaryWithProfit()
+    }
+
+    /** 只读查询与单轮任务时间窗相交的钓鱼会话列表（按 `parentSessionId` 自动合并跨 06:00 切片）。 */
+    fun queryRunSessions(
+        windowStartMs: Long,
+        windowEndMs: Long = System.currentTimeMillis(),
+        toleranceMs: Long = 2_000L,
+    ): List<FishingSessionRecord> = synchronized(lock) {
+        store?.queryRunSessions(windowStartMs, windowEndMs, toleranceMs).orEmpty()
     }
 
     /** 只读查询同一原始 `session_id` 切分出的全部有序切片。 */

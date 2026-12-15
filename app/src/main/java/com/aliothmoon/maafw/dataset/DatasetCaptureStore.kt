@@ -287,6 +287,7 @@ class DatasetCaptureStore(
         maxZipBytes: Long = MAX_UPLOAD_ZIP_BYTES,
         dynamicSecrets: Collection<String> = emptyList(),
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        maxFrames: Int = MAX_UPLOAD_FRAMES,
     ): RuntimeCaptureZipBundle? = withContext(ioDispatcher) {
         val safeRun = safeSegment(runId)
         val dir = File(pendingDir, safeRun)
@@ -303,7 +304,9 @@ class DatasetCaptureStore(
         val frameBudget = (maxZipBytes - MANIFEST_RESERVE_BYTES).coerceAtLeast(1024L)
         var estimatedBytes = 0L
 
+        val frameLimit = maxFrames.coerceAtLeast(1)
         for (file in frameFiles) {
+            if (included.size >= frameLimit) break
             val len = file.length()
             if (len <= 0L || len > maxFrameBytes) continue
             if (estimatedBytes + len > frameBudget && included.isNotEmpty()) break
@@ -549,6 +552,9 @@ class DatasetCaptureStore(
 
         /** 单轮上传 ZIP 上限（8 MiB，远低于单事件 20 MiB 限制） */
         const val MAX_UPLOAD_ZIP_BYTES = 8L * 1024 * 1024
+
+        /** 单轮上传 ZIP 帧数硬上限（32 帧，对齐自建后端 media.rs MAX_SAMPLE_FRAMES） */
+        const val MAX_UPLOAD_FRAMES = 32
 
         const val REDACTED_IP = "[REDACTED_IP]"
 

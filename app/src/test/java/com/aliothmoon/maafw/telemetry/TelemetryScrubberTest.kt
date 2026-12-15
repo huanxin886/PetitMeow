@@ -273,4 +273,29 @@ class TelemetryScrubberTest {
         assertNull(hint.viewHierarchy)
         assertTrue(hint.attachments.isEmpty())
     }
+
+    @Test
+    fun `scrubs pmk ingest keys idempotently and rejects zip attachments in Sentry sanitizer`() {
+        val fakeKey = "pmk_0123456789abcdef0123456789abcdef"
+        val raw = "X-Ingest-Key: $fakeKey | dsn=https://$fakeKey@telemetry.petitmeow.cn/1 | raw=$fakeKey"
+        val out = TelemetryScrubber.scrubText(raw)
+
+        assertFalse("pmk key must never leak: $out", out.contains(fakeKey))
+        assertTrue(out.contains("X-Ingest-Key: ${TelemetryScrubber.REDACTED_CRED}"))
+        assertTrue(out.contains("https://${TelemetryScrubber.REDACTED_CRED}@telemetry.petitmeow.cn/1"))
+        assertEquals(out, TelemetryScrubber.scrubText(out))
+
+        val zipOnlyHint = Hint().apply {
+            addAttachment(Attachment(byteArrayOf(1, 2, 3), "runtime_capture_pack_run1.zip", "application/zip"))
+        }
+        TelemetryScrubber.sanitizeAttachments(zipOnlyHint, allowMaskedSnapshot = true)
+        assertTrue("ZIP packs must go via channel 3, never Sentry attachment", zipOnlyHint.attachments.isEmpty())
+
+        val maskedShotHint = Hint().apply {
+            addAttachment(Attachment(byteArrayOf(1, 2, 3), RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, "image/jpeg"))
+        }
+        TelemetryScrubber.sanitizeAttachments(maskedShotHint, allowMaskedSnapshot = true)
+        assertEquals(1, maskedShotHint.attachments.size)
+        assertEquals(RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, maskedShotHint.attachments.single().filename)
+    }
 }

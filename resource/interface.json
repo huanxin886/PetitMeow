@@ -16,7 +16,7 @@
   "github": "https://github.com/huanxin886/PetitMeow",
   "telemetry": {
     "sentry": {
-      "dsn": "https://f918cc826e6f0f7b75e2506cf5c30427@o4512555836047360.ingest.us.sentry.io/4512555853873152",
+      "dsn": "",
       "tracing": false,
       "traces_sample_rate": "0.0",
       "failure_attachments_sample_rate": "0.0",

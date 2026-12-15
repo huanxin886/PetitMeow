@@ -193,6 +193,7 @@ val runnerModule = module {
             scope = get(named<AppCoroutineScope>()),
             secrets = { configurationStore.data.first().passwordPlaintexts() },
             progressAggregator = get(),
+            httpClient = get(),
         )
     }
 

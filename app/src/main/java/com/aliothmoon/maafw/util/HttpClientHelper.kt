@@ -7,6 +7,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -116,6 +117,24 @@ class HttpClientHelper(
             .url(url.toHttpUrl())
             .apply { headers.forEach { (k, v) -> header(k, v) } }
             .post(formBody)
+            .build()
+        return okHttpClient.newCall(request).await()
+    }
+
+    suspend fun postBytes(
+        url: String,
+        bytes: ByteArray,
+        mediaType: MediaType,
+        headers: Map<String, String> = emptyMap(),
+    ): Response {
+        val request = Request.Builder()
+            .url(url.toHttpUrl())
+            .apply {
+                headers.forEach { (k, v) ->
+                    if (!k.equals(CONTENT_TYPE, ignoreCase = true)) header(k, v)
+                }
+            }
+            .post(bytes.toRequestBody(mediaType))
             .build()
         return okHttpClient.newCall(request).await()
     }

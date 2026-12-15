@@ -65,7 +65,6 @@ class RunDiagnosticsAndTelemetryTest {
         val secondaryStates = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
         val events = java.util.concurrent.CopyOnWriteArrayList<SentryEvent>()
         val maskedAttachments = java.util.concurrent.CopyOnWriteArrayList<ByteArray?>()
-        val capturePacks = java.util.concurrent.CopyOnWriteArrayList<Pair<String, ByteArray>>()
         @Volatile
         var closes = 0
 
@@ -99,12 +98,6 @@ class RunDiagnosticsAndTelemetryTest {
 
         override fun captureEventWithMaskedSnapshot(event: SentryEvent, jpegBytes: ByteArray?): String {
             maskedAttachments += jpegBytes
-            events += event
-            return event.eventId.toString()
-        }
-
-        override fun captureEventWithCapturePack(event: SentryEvent, filename: String, zipBytes: ByteArray): String {
-            capturePacks += filename to zipBytes
             events += event
             return event.eventId.toString()
         }
@@ -246,16 +239,15 @@ class RunDiagnosticsAndTelemetryTest {
         assertEquals("image/jpeg", kept.contentType)
         assertEquals(validBytes.size, kept.bytes!!.size)
 
-        // Toggle ON -> accepts valid runtime_capture_pack_<runId>.zip and rejects arbitrary zip filenames
+        // Toggle ON -> strips ZIP attachments from Sentry channel (optimize-images packs go through channel 3)
         val packHint = Hint().apply {
             addAttachment(Attachment(validBytes, "untrusted.zip", "application/zip"))
             addAttachment(Attachment(validBytes, "runtime_capture_pack_run_42.zip", "application/zip"))
         }
         TelemetryScrubber.sanitizeAttachments(packHint, allowMaskedSnapshot = true)
-        assertEquals(1, packHint.attachments.size)
-        assertEquals("runtime_capture_pack_run_42.zip", packHint.attachments.single().filename)
+        assertTrue(packHint.attachments.isEmpty())
 
-        // Toggle OFF -> strips runtime capture pack zip completely
+        // Toggle OFF -> strips all attachments completely
         TelemetryScrubber.sanitizeAttachments(packHint, allowMaskedSnapshot = false)
         assertTrue(packHint.attachments.isEmpty())
     }
