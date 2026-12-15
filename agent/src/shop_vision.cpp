@@ -351,6 +351,15 @@ bool shop_item_name_matches(std::string_view ocr_text, std::string_view target_n
     return score_shop_item_name_match(ocr_text, target_name) >= 0.80;
 }
 
+bool shop_item_name_exact_matches(std::string_view ocr_text, std::string_view target_name) {
+    const std::string no = canonical_grocery_alias(normalize_shop_text(ocr_text));
+    const std::string nt = canonical_grocery_alias(normalize_shop_text(target_name));
+    if (no.empty() || nt.empty() || is_pure_stock_or_price_label(no)) {
+        return false;
+    }
+    return no == nt;
+}
+
 std::optional<int> parse_shop_price_or_coin(std::string_view raw) {
     std::string digits;
     bool in_num = false;
@@ -1007,7 +1016,8 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
         if (c.y >= y0 && c.y <= y0 + static_cast<int>(std::lround(0.24 * mh)) &&
             c.x >= x0 + static_cast<int>(std::lround(0.30 * mw)) &&
             c.x <= x0 + static_cast<int>(std::lround(0.90 * mw))) {
-            if (shop_item_name_matches(h.text, target_name)) {
+            // 确认弹窗是真实消费闸门，严禁复用货架的编辑距离 1 模糊匹配，必须精确命中目标目录项。
+            if (shop_item_name_exact_matches(h.text, target_name)) {
                 item_ok = true;
             }
         }

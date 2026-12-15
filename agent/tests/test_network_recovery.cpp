@@ -1744,3 +1744,94 @@ PETIT_TEST(KickoutThrottleWindowShopRedeemAndSubtaskPropagation) {
         EXPECT_TRUE(has_risk_log_line(logs));
     }
 }
+
+// NF-06：无 OCR 能力或 OCR 返回空/无明确退出词时，暖白居中模态框严禁盲点固定取消坐标 (500, 485)。
+PETIT_TEST(NF06RecoveryNeverBlindClicksModalWhenOcrMissingOrEmpty) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image modal_frame = make_centered_prompt_modal_frame(1280, 720);
+    const petit::Image world_frame = make_textured_world_frame(1280, 720);
+
+    // 1. ctx.ocr == nullptr：无法核验弹窗安全性，零点击安全退出自愈。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = false;
+        NetScriptFrames frames([&](int) { return modal_frame.clone(); });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = nullptr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const petit::ImageView fv = modal_frame.view();
+        const auto rec = petit::recover_from_accidental_dialogue(ctx, nullptr, 8.0, false, &fv);
+        EXPECT_FALSE(rec.recovered);
+        EXPECT_EQ(rec.actions_taken, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+    }
+
+    // 2. ctx.ocr 存在但返回空结果：严禁退回 (500, 485) 盲点，零点击重试后安全退出。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = false;
+        NetScriptFrames frames([&](int) { return modal_frame.clone(); });
+        NetScriptOcr empty_ocr([](const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const petit::ImageView fv = modal_frame.view();
+        const auto rec = petit::recover_from_accidental_dialogue(ctx, nullptr, 8.0, false, &fv);
+        EXPECT_FALSE(rec.recovered);
+        EXPECT_EQ(rec.actions_taken, 0);
+        EXPECT_TRUE(touch_be.clicks.empty());
+    }
+
+    // 3. OCR 明确识出带有效框的「取消」按钮：仍能精准点击该按钮完成恢复。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = false;
+        NetScriptFrames frames([&](int) {
+            return touch_be.clicks.empty() ? modal_frame.clone() : world_frame.clone();
+        });
+        NetScriptOcr cancel_ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!touch_be.clicks.empty()) return {};
+            if (roi.y >= 380) {
+                return {{"取消", {460, 450, 96, 36}, 0.99}};
+            }
+            return {{"输入昵称", {520, 260, 180, 32}, 0.99}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &cancel_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const petit::ImageView fv = modal_frame.view();
+        const auto rec = petit::recover_from_accidental_dialogue(ctx, nullptr, 8.0, false, &fv);
+        EXPECT_TRUE(rec.was_blocked);
+        EXPECT_TRUE(rec.recovered);
+        EXPECT_EQ(rec.actions_taken, 1);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{1});
+        EXPECT_EQ(touch_be.clicks[0], (petit::Point{508, 468}));
+    }
+}

@@ -235,6 +235,8 @@ std::string normalize_shop_text(std::string_view raw);
 int utf8_edit_distance(std::string_view a, std::string_view b);
 double score_shop_item_name_match(std::string_view ocr_text, std::string_view target_name);
 bool shop_item_name_matches(std::string_view ocr_text, std::string_view target_name);
+// 商店购买确认弹窗专用严格匹配：规范化与繁简/食材别名折叠后必须完全一致，禁止近似编辑距离或子串误买。
+bool shop_item_name_exact_matches(std::string_view ocr_text, std::string_view target_name);
 
 std::optional<int> parse_shop_price_or_coin(std::string_view raw);
 bool is_shop_sold_out_text(std::string_view raw);
