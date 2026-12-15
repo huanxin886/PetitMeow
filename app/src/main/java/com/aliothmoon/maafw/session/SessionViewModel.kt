@@ -401,9 +401,19 @@ class SessionViewModel(
                             if (ConfigurationResolver.staleResourceSelection(definition, current) == null) current
                             else current.copy(activeResourceName = null)
                         }
-                    } else if (config.withPasswordFieldsMarked(definition) !== config) {
-                        // PI 更新后才把某个字段改成 password：旧配置里的明文补上标记，这一次写回就加密了
-                        configurationStore.update { it.withPasswordFieldsMarked(definition) }
+                    } else {
+                        val cleaned = ConfigurationResolver
+                            .pruneObsoleteEntries(definition, config)
+                            .withPasswordFieldsMarked(definition)
+                        if (cleaned != config) {
+                            // PI 更新或切包后自动清理废弃选项键与失效 case，并补齐 password 标记后幂等写回
+                            configurationStore.update { current ->
+                                val next = ConfigurationResolver
+                                    .pruneObsoleteEntries(definition, current)
+                                    .withPasswordFieldsMarked(definition)
+                                if (next == current) current else next
+                            }
+                        }
                     }
                 }
         }
