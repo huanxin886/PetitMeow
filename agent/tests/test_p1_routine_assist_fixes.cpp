@@ -117,6 +117,79 @@ private:
     double active_down_t_ = 0.0;
 };
 
+class LambdaOcr final : public petit::IOcrProvider {
+public:
+    std::function<std::vector<petit::OcrHit>(const petit::ImageView&, const petit::Rect&)> fn;
+
+    explicit LambdaOcr(std::function<std::vector<petit::OcrHit>(const petit::ImageView&, const petit::Rect&)> f)
+        : fn(std::move(f)) {}
+
+    std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect& roi) override {
+        return fn ? fn(frame, roi) : std::vector<petit::OcrHit>{};
+    }
+};
+
+class FixedHudProbe final : public petit::IHudProbe {
+public:
+    bool idle = true;
+    bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return idle; }
+    bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return false; }
+};
+
+petit::Image make_synthetic_yellow_icon() {
+    petit::Image tpl(38, 38, petit::PixelFormat::BGRA32, 0);
+    for (int y = 2; y < 36; ++y) {
+        for (int x = 2; x < 36; ++x) {
+            const double dx = x - 18.5;
+            const double dy = y - 18.5;
+            if (dx * dx + dy * dy <= 15.5 * 15.5) {
+                std::uint8_t* p = tpl.ptr(x, y);
+                p[0] = 28;
+                p[1] = 212;
+                p[2] = 248;
+                p[3] = 255;
+            }
+        }
+    }
+    for (int y = 10; y < 28; ++y) {
+        for (int x = 14; x < 24; ++x) {
+            std::uint8_t* p = tpl.ptr(x, y);
+            p[0] = 242;
+            p[1] = 242;
+            p[2] = 242;
+            p[3] = 255;
+        }
+    }
+    return tpl;
+}
+
+void stamp_zero_hunger(petit::Image& img, const petit::CoordMapper& mapper) {
+    const petit::Rect hroi = mapper.bottom_anchored_roi("hunger_zero", 0);
+    const int x0 = hroi.x + 14;
+    const int y0 = hroi.y + 12;
+    img.fill_rect_bgr({x0, y0, 12, 3}, 15, 115, 245);
+    img.fill_rect_bgr({x0, y0 + 13, 12, 3}, 15, 115, 245);
+    img.fill_rect_bgr({x0, y0, 3, 16}, 15, 115, 245);
+    img.fill_rect_bgr({x0 + 9, y0, 3, 16}, 15, 115, 245);
+}
+
+void stamp_mobile_food_disc(petit::Image& img, const petit::CoordMapper& mapper) {
+    const petit::Rect slot = mapper.bottom_anchored_roi("food_slot", 0);
+    const double cx = static_cast<double>(slot.x) + static_cast<double>(slot.w) * 0.5;
+    const double cy = static_cast<double>(slot.y) + static_cast<double>(slot.h) * 0.5;
+    const double r = 34.0 * mapper.scale();
+    const double r2 = r * r;
+    for (int y = std::max(0, slot.y); y < std::min(img.height(), slot.bottom()); ++y) {
+        const double dy = static_cast<double>(y) - cy;
+        for (int x = std::max(0, slot.x); x < std::min(img.width(), slot.right()); ++x) {
+            const double dx = static_cast<double>(x) - cx;
+            if (dx * dx + dy * dy <= r2) {
+                img.set_bgr(x, y, 52, 56, 62);
+            }
+        }
+    }
+}
+
 petit::Image make_solid_frame(std::uint8_t b = 50, std::uint8_t g = 75, std::uint8_t r = 60) {
     petit::Image img(1280, 720, 3);
     img.fill_bgr(b, g, r);
@@ -376,6 +449,233 @@ PETIT_TEST(Astra0204RhythmStopCheckAndCallerPropagation) {
         EXPECT_FALSE(fail_res.ok);
         EXPECT_EQ(fail_res.songs_completed, 0);
         EXPECT_TRUE(fail_res.message.find("截屏失败") != std::string::npos);
+    }
+}
+
+// ============================================================================
+// Astra 02-05：捕虫/赶海钳触发补体力后必须重新截帧再做判定（不复用吃前旧帧），
+// hold_click_action 在停控/按下失败/原位黄标未消失时绝不提前计入捕获成功。
+// ============================================================================
+PETIT_TEST(Astra0205BugAndTongsEatRecaptureAndConfirm) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image yellow_tpl = make_synthetic_yellow_icon();
+
+    const petit::Image plain_world = make_solid_frame(50, 85, 50);
+    petit::Image bug_world = plain_world.clone();
+    blit_patch(bug_world, yellow_tpl, 560, 280);
+
+    // 1. 反例：吃食前画面同时出现零体力与黄标，吃食恢复后新帧目标已飞走 -> 必须重截帧，0 挥网、0 捕获。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        bool ate = false;
+        touch_be.on_click = [&](int, int) { ate = true; };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.yellow_catch.set_bug_template(yellow_tpl);
+        petit::FoodVision food;
+        FixedHudProbe hud;
+
+        petit::Image pre_eat_bug_frame = bug_world.clone();
+        stamp_mobile_food_disc(pre_eat_bug_frame, mapper);
+        stamp_zero_hunger(pre_eat_bug_frame, mapper);
+
+        petit::Image post_eat_empty_frame = plain_world.clone();
+        stamp_mobile_food_disc(post_eat_empty_frame, mapper);
+
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(ate ? post_eat_empty_frame : pre_eat_bug_frame);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        ctx.food = &food;
+        ctx.hud_probe = &hud;
+
+        petit::YellowCatchTaskConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.max_ticks = 2;
+        cfg.auto_eat = true;
+        cfg.use_cached_map = false;
+        const auto res = petit::run_auto_bug_catch(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.eat_actions, 1);
+        EXPECT_EQ(res.bugs_caught, 0);
+        EXPECT_EQ(touch_be.down_calls, 0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2. 反例：按下失败 -> 不调用 up、不计入捕获成功。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.allow_down = false;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.yellow_catch.set_tongs_template(yellow_tpl);
+
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(bug_world);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::YellowCatchTaskConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.max_ticks = 2;
+        cfg.auto_eat = false;
+        cfg.use_cached_map = false;
+        const auto res = petit::run_auto_tongs(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.tongs_caught, 0);
+        EXPECT_TRUE(touch_be.down_calls >= 1);
+        EXPECT_EQ(touch_be.up_calls, 0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 3. 反例：hold_click_action 长按中途收到停止 -> 必须安全释放 up(0)，且绝不计入捕获成功。
+    {
+        HookClock clock;
+        bool stop_flag = false;
+        HookTouch touch_be(&clock);
+        clock.on_sleep = [&](double, double) {
+            if (touch_be.down_calls > 0) {
+                stop_flag = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.yellow_catch.set_bug_template(yellow_tpl);
+
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(touch_be.up_calls > 0 ? plain_world : bug_world);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        ctx.is_stopping = [&]() { return stop_flag; };
+
+        petit::YellowCatchTaskConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.max_ticks = 3;
+        cfg.auto_eat = false;
+        cfg.use_cached_map = false;
+        const auto res = petit::run_auto_bug_catch(ctx, cfg);
+        EXPECT_TRUE(stop_flag);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.bugs_caught, 0);
+        EXPECT_EQ(touch_be.down_calls, 1);
+        EXPECT_EQ(touch_be.up_calls, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 4. 反例：长按完整释放但次帧黄标原位保持且无任何捕获反馈 -> 绝不误计入成功。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.yellow_catch.set_tongs_template(yellow_tpl);
+
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(bug_world);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::YellowCatchTaskConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.max_ticks = 2;
+        cfg.auto_eat = false;
+        cfg.use_cached_map = false;
+        const auto res = petit::run_auto_tongs(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.tongs_caught, 0);
+        EXPECT_TRUE(touch_be.up_calls >= 1);
+    }
+
+    // 5. 正例：长按完成后次帧黄标消失 -> 确认捕获成功 +1 并提前满足 max_catches=1。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.yellow_catch.set_bug_template(yellow_tpl);
+
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(touch_be.up_calls > 0 ? plain_world : bug_world);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::YellowCatchTaskConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.max_ticks = 4;
+        cfg.auto_eat = false;
+        cfg.use_cached_map = false;
+        const auto res = petit::run_auto_bug_catch(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.bugs_caught, 1);
+        EXPECT_EQ(touch_be.up_calls, 1);
+    }
+
+    // 6. 正例：长按完成后次帧虽仍见黄标但出现捕获反馈 OCR（奖励提示）-> 确认捕获成功 +1。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.yellow_catch.set_tongs_template(yellow_tpl);
+
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(bug_world);
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (touch_be.up_calls > 0 && roi == mapper.roi("center_toast")) {
+                return {{"获得寄居蟹 x1", {520, 320, 220, 32}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::YellowCatchTaskConfig cfg{};
+        cfg.max_catches = 1;
+        cfg.max_ticks = 4;
+        cfg.auto_eat = false;
+        cfg.use_cached_map = false;
+        const auto res = petit::run_auto_tongs(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.tongs_caught, 1);
     }
 }
 

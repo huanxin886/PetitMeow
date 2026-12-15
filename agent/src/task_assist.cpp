@@ -183,6 +183,55 @@ bool execute_pickup_trigger(TaskContext& ctx, const Point& tap_pt, PickupTrigger
     return ctx.touch->click(tap_pt.x, tap_pt.y);
 }
 
+// 长按捕虫/赶海钳释放后校验捕获反馈（奖励弹窗/捕获提示）或原位置黄标消失，防空挥与停控误计数。
+bool has_yellow_catch_feedback_ocr(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
+    const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
+    const auto title_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_title"));
+    if (ClaimVision::is_reward_popup_prompt(prompt_hits) ||
+        ClaimVision::is_reward_popup_title(title_hits)) {
+        return true;
+    }
+    const auto toast_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"));
+    return detail::find_ocr_any(toast_hits, {"获得", "捕获", "新收录", "新图鉴", "已存入"}).has_value();
+}
+
+bool confirm_yellow_catch_after_hold(TaskContext& ctx,
+                                     bool is_bug,
+                                     const YellowCatchHit& pre_hit,
+                                     bool* out_capture_failed) {
+    if (out_capture_failed) *out_capture_failed = false;
+    if (!ctx.frames || !ctx.clock || !ctx.mapper || !ctx.vision || ctx.should_stop()) {
+        return false;
+    }
+    const double s = std::max(0.25, ctx.mapper->scale());
+    const double same_target_tol = 80.0 * s;
+    for (int poll = 0; poll < 2 && !ctx.should_stop(); ++poll) {
+        ctx.clock->sleep_s(0.15);
+        if (ctx.should_stop()) return false;
+        auto post_cap = ctx.frames->capture();
+        if (!post_cap.ok() || post_cap.value.empty()) {
+            if (out_capture_failed) *out_capture_failed = true;
+            return false;
+        }
+        const ImageView pfv = post_cap.value.view();
+        if (has_yellow_catch_feedback_ocr(ctx, pfv)) {
+            return true;
+        }
+        const auto post_hit = is_bug ? ctx.vision->yellow_catch.detect_bug(pfv, *ctx.mapper)
+                                     : ctx.vision->yellow_catch.detect_tongs(pfv, *ctx.mapper);
+        if (!post_hit.has_value()) {
+            return true;
+        }
+        const double dist = std::hypot(static_cast<double>(post_hit->center.x - pre_hit.center.x),
+                                       static_cast<double>(post_hit->center.y - pre_hit.center.y));
+        if (dist > same_target_tol) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 // ---- PetitExplorationAssist（#17 11 级优先级 + 保护期/冷却调度） ----
@@ -319,8 +368,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
 
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
-        const ImageView fv = cap.value.view();
-        const double now = ctx.clock->now_s();
+        ImageView fv = cap.value.view();
+        double now = ctx.clock->now_s();
         if (now - last_hb_t >= 20.0) {
             last_hb_t = now;
             detail::emit_info(ctx, "探索辅助运行中（" + std::to_string(static_cast<int>(std::lround(now - start_t))) +
@@ -465,6 +514,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         // 优先级 3：自动吃食（#545/#582 便携餐食包误开保护：第 2 次误开延长冷却至 4.2s，连续 3 次熔断，
         // 严格仅由真实 EatOutcome::AteRestored 连续 2 次恢复体力重置误开计数，杜绝短时吐司消退或空闲轮询击穿熔断；
         // 兼容移动端挥斧期间快捷食物槽动态隐藏）。
+        bool eat_ran_this_tick = false;
         auto lazy_eat_check = [&]() {
             if (!cfg.enable_auto_eat || !ctx.food || in_dlg_eat_guard) return;
             auto& backoff = ctx.food->bag_backoff();
@@ -488,6 +538,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             bool pre_blocked = false;
             const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false, 1.2, 0.12, &pre_blocked);
             if (pre_blocked || er.slot_hidden_deferred) return;
+            eat_ran_this_tick = true;
             last_eat_t = ctx.clock->now_s();
             if (er.food_bag_misopened) {
                 ++res.food_bag_misopens;
@@ -523,6 +574,13 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         };
         lazy_eat_check();
+        if (ctx.should_stop()) break;
+        if (eat_ran_this_tick) {
+            cap = ctx.frames->capture();
+            if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+            fv = cap.value.view();
+            now = ctx.clock->now_s();
+        }
         const bool in_eat_guard = (ctx.clock->now_s() < eat_guard_until);
         const bool hud_idle = (ctx.hud_probe != nullptr) && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
 
@@ -661,23 +719,47 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 const Point act_pt = ctx.mapper->point("cast_button");
                 if (need_tongs) {
                     if (auto th = ctx.vision->yellow_catch.detect_tongs(fv, *ctx.mapper, &cands); th) {
-                        (void)detail::hold_click_action(ctx, act_pt, 0.42);
-                        ++res.tongs_caught;
-                        detail::emit_ok(ctx, "赶海钳长按捕获 +1（图标 " + std::to_string(th->center.x) + "," +
-                                                 std::to_string(th->center.y) + "，累计 " +
-                                                 std::to_string(res.tongs_caught) + "）");
+                        const bool hold_ok = detail::hold_click_action(ctx, act_pt, 0.42);
                         last_tongs_t = ctx.clock->now_s();
                         catch_acted = true;
+                        if (hold_ok && !ctx.should_stop()) {
+                            bool post_cap_failed = false;
+                            const bool confirmed = confirm_yellow_catch_after_hold(
+                                ctx, /*is_bug=*/false, *th, &post_cap_failed);
+                            if (post_cap_failed) {
+                                res.ok = false;
+                                res.message = "赶海钳捕获确认截屏失败";
+                                break;
+                            }
+                            if (confirmed && !ctx.should_stop()) {
+                                ++res.tongs_caught;
+                                detail::emit_ok(ctx, "赶海钳长按捕获 +1（图标 " + std::to_string(th->center.x) + "," +
+                                                         std::to_string(th->center.y) + "，累计 " +
+                                                         std::to_string(res.tongs_caught) + "）");
+                            }
+                        }
                     }
                 }
                 if (!catch_acted && need_bug) {
                     if (auto bh = ctx.vision->yellow_catch.detect_bug(fv, *ctx.mapper, &cands); bh) {
-                        (void)detail::hold_click_action(ctx, act_pt, 0.42);
-                        ++res.bugs_caught;
-                        detail::emit_ok(ctx, "捕虫网长按捕获 +1（图标 " + std::to_string(bh->center.x) + "," +
-                                                 std::to_string(bh->center.y) + "，累计 " +
-                                                 std::to_string(res.bugs_caught) + "）");
+                        const bool hold_ok = detail::hold_click_action(ctx, act_pt, 0.42);
                         last_bug_t = ctx.clock->now_s();
+                        if (hold_ok && !ctx.should_stop()) {
+                            bool post_cap_failed = false;
+                            const bool confirmed = confirm_yellow_catch_after_hold(
+                                ctx, /*is_bug=*/true, *bh, &post_cap_failed);
+                            if (post_cap_failed) {
+                                res.ok = false;
+                                res.message = "捕虫网捕获确认截屏失败";
+                                break;
+                            }
+                            if (confirmed && !ctx.should_stop()) {
+                                ++res.bugs_caught;
+                                detail::emit_ok(ctx, "捕虫网长按捕获 +1（图标 " + std::to_string(bh->center.x) + "," +
+                                                         std::to_string(bh->center.y) + "，累计 " +
+                                                         std::to_string(res.bugs_caught) + "）");
+                            }
+                        }
                     }
                 }
             }
@@ -1039,17 +1121,26 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
 
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
-        const ImageView fv = cap.value.view();
-        const double now = ctx.clock->now_s();
-        if (cfg.auto_eat && ctx.food && is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
-            const auto fst = ctx.food->inspect(fv, *ctx.mapper);
+        if (cfg.auto_eat && ctx.food && is_pre_eat_hud_ready(ctx, cap.value.view(), /*require_idle_hud=*/true)) {
+            const auto fst = ctx.food->inspect(cap.value.view(), *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {
                 if (joy.has_value()) joy->release_move();
-                if (run_safe_eat_guarded(ctx, AutoEatConfig{}, false).outcome == EatOutcome::AteRestored) {
+                const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false);
+                if (er.outcome == EatOutcome::AteRestored) {
                     ++res.eat_actions;
+                } else if (er.outcome == EatOutcome::CaptureFailed) {
+                    res.ok = false;
+                    res.message = "补食截屏失败";
+                    break;
                 }
+                if (ctx.should_stop()) break;
+                // 补体力后画面与目标状态可能已变化，必须重新截帧再做黄标判定，严禁复用吃前旧帧。
+                cap = ctx.frames->capture();
+                if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
             }
         }
+        const ImageView fv = cap.value.view();
+        const double now = ctx.clock->now_s();
 
         // 每拍先于位移执行黄标检测，命中后立即暂停巡逻并长按捕获，避免移动惊飞目标。
         bool caught_this_tick = false;
@@ -1059,16 +1150,29 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
             if (hit.has_value()) {
                 if (joy.has_value()) joy->release_move();
                 const Point act_pt = ctx.mapper->point("cast_button");
-                (void)detail::hold_click_action(ctx, act_pt, 0.42);
-                const int now_cnt = is_bug ? ++res.bugs_caught : ++res.tongs_caught;
-                detail::emit_ok(ctx, label + "长按捕获 +1（图标 " + std::to_string(hit->center.x) + "," +
-                                         std::to_string(hit->center.y) + "，累计 " +
-                                         std::to_string(now_cnt) + "）");
+                const bool hold_ok = detail::hold_click_action(ctx, act_pt, 0.42);
                 last_hit = ctx.clock->now_s();
                 caught_this_tick = true;
-                if (nav.active()) {
-                    nav.notify_event_completed();
-                    nav.publish_state(hit_status, std::nullopt, {}, false);
+                if (hold_ok && !ctx.should_stop()) {
+                    bool post_cap_failed = false;
+                    const bool confirmed = confirm_yellow_catch_after_hold(ctx, is_bug, *hit, &post_cap_failed);
+                    if (post_cap_failed) {
+                        res.ok = false;
+                        res.message = label + "捕获确认截屏失败";
+                        break;
+                    }
+                    if (confirmed && !ctx.should_stop()) {
+                        const int now_cnt = is_bug ? ++res.bugs_caught : ++res.tongs_caught;
+                        detail::emit_ok(ctx, label + "长按捕获 +1（图标 " + std::to_string(hit->center.x) + "," +
+                                                 std::to_string(hit->center.y) + "，累计 " +
+                                                 std::to_string(now_cnt) + "）");
+                        if (nav.active()) {
+                            nav.notify_event_completed();
+                            nav.publish_state(hit_status, std::nullopt, {}, false);
+                        }
+                    } else if (!ctx.should_stop()) {
+                        detail::emit_warn(ctx, label + "长按后未观察到黄标消失或捕获反馈，未计入成功");
+                    }
                 }
             }
         }

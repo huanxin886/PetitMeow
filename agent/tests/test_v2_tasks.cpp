@@ -1144,11 +1144,16 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
 
             ScriptFrameSource frames{[&](int) {
                 petit::Image img = blank_frame(60, 90, 60);
-                for (int y = 0; y < tpl.value.height(); ++y) {
-                    for (int x = 0; x < tpl.value.width(); ++x) {
-                        const auto* sp = tpl.value.ptr(x, y);
-                        if (tpl.value.channels() < 4 || sp[3] >= 128) {
-                            img.set_bgr(540 + x, 260 + y, sp[0], sp[1], sp[2]);
+                // 模拟真实捕获：完成 cast_button 长按抬指后黄标消失。
+                const bool held_catch = (tb.up_t > tb.down_t && (tb.up_t - tb.down_t) >= 0.40 &&
+                                         tb.down_pt == petit::Point{1136, 546});
+                if (!held_catch) {
+                    for (int y = 0; y < tpl.value.height(); ++y) {
+                        for (int x = 0; x < tpl.value.width(); ++x) {
+                            const auto* sp = tpl.value.ptr(x, y);
+                            if (tpl.value.channels() < 4 || sp[3] >= 128) {
+                                img.set_bgr(540 + x, 260 + y, sp[0], sp[1], sp[2]);
+                            }
                         }
                     }
                 }

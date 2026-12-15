@@ -182,9 +182,9 @@ inline void click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, con
 }
 
 // 手机端赶海钳/捕虫网瞬点 (1136,546) 无法触发挥夹，需长按 ~0.42s 潜行蓄力再松手捕获；
-// 保持期间分段轮询 should_stop()，退出前始终保证释放 up(0)。
+// 保持期间分段轮询 should_stop()，退出前始终保证释放 up(0)；若按下失败、抬指失败或中途停控均返回 false。
 inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s = 0.42) {
-    if (!ctx.touch || !ctx.clock) return false;
+    if (!ctx.touch || !ctx.clock || ctx.should_stop()) return false;
     if (!ctx.touch->down(0, pt.x, pt.y)) return false;
     // 按下后补一次同点 move，让手势轨迹连续
     //
@@ -199,7 +199,9 @@ inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s =
         if (rem <= 1e-4) break;
         ctx.clock->sleep_s(std::min(0.05, rem));
     }
-    return ctx.touch->up(0);
+    const bool stopped_mid_hold = ctx.should_stop();
+    const bool up_ok = ctx.touch->up(0);
+    return up_ok && !stopped_mid_hold;
 }
 
 inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame);

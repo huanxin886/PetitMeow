@@ -878,8 +878,15 @@ PETIT_TEST(M4AutoBugCatchCachedPatrolAvoidsBlockedAndZones) {
             ov2.exclude_zones.push_back({"bug_excl_2", "Bench", 14.0, 11.0, 3.0, 3.0, {"bug_catch"}});
             (void)nav::save_user_overrides(idir / "user_overrides.json", ov2);
         }
-        // 先巡逻移动至少 1~2 步，随后呈现合成黄色捕虫标触发停步长按捕获。
-        return (tb.joystick_ops >= 2) ? bug_world : plain_world;
+        // 先巡逻移动至少 1~2 步，随后呈现合成黄色捕虫标触发停步长按捕获；长按完成后黄标消失。
+        bool caught_after_hold = false;
+        for (const auto& h : tb.holds) {
+            if (h.contact == 0 && h.x == 1136 && h.y == 546 && (h.up_t - h.down_t) >= 0.40) {
+                caught_after_hold = true;
+                break;
+            }
+        }
+        return (tb.joystick_ops >= 2 && !caught_after_hold) ? bug_world : plain_world;
     });
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
         if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
