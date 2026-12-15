@@ -1129,6 +1129,178 @@ PETIT_TEST(DisabledCatchOcrWithRadiantScreenshotStillDetectsDelayedVisualPopIn) 
     EXPECT_TRUE(settled.confirmed_by_visual_toast);
 }
 
+// 10. [10c C1/C2] 回归：
+//     - DialogueKind::Choice 普通选项气泡绝不按 NewCatch 结算也不误点选项；
+//     - 非严格 NewCatch 空 OCR 或无关闲聊文本绝不判 Caught；
+//     - 通用动词「获得」（如「获得经验 +50」/「获得物品」）不再单独放行无鱼名渔获结算，
+//       同时带真实鱼名的「获得 花尾燕魟 x1」仍快速放行且保持 snap_ocr_calls == 0（守住 C3 边界）。
+PETIT_TEST(ChoiceDialogueEmptyNewCatchAndGenericObtainRejectedC1C2) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::DialogueDetector dd;
+
+    auto make_cream_dialogue = [&](bool with_choice_pill) {
+        petit::Image img = make_base_frame(1280, 720, false);
+        img.fill_rect_bgr({360, 535, 560, 145}, 215, 242, 248); // 奶油气泡底
+        img.fill_rect_bgr({410, 575, 180, 18}, 42, 48, 56);     // 深色文字墨迹
+        if (with_choice_pill) {
+            img.fill_rect_bgr({880, 320, 140, 44}, 106, 211, 244); // 金色选项胶囊
+            img.fill_rect_bgr({900, 334, 60, 12}, 40, 40, 45);
+        }
+        return img;
+    };
+
+    const petit::Image choice_img = make_cream_dialogue(/*with_choice_pill=*/true);
+    const auto d_choice = dd.detect(choice_img.view(), mapper);
+    EXPECT_TRUE(d_choice.has_value());
+    EXPECT_EQ(d_choice->kind, petit::DialogueKind::Choice);
+
+    const petit::Image plain_dlg = make_cream_dialogue(/*with_choice_pill=*/false);
+    const auto d_plain = dd.detect(plain_dlg.view(), mapper);
+    EXPECT_TRUE(d_plain.has_value());
+    EXPECT_TRUE(d_plain->kind != petit::DialogueKind::Choice);
+
+    // C1-a: DialogueKind::Choice 绝不按 NewCatch 结算，且 0 点击 dialogue_continue。
+    {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"恭喜首次钓到了「星光鲤」", {380, 560, 260, 30}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = choice_img.clone();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = false;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+        EXPECT_FALSE(settled.is_new_catch);
+        EXPECT_EQ(tb.clicks, 0);
+    }
+
+    // C1-b: 非严格 NewCatch 遇空 OCR 或无关闲聊（无鱼名也无渔获关键词）必须判 Escaped，不误点。
+    for (int mode = 0; mode < 3; ++mode) {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (mode == 1) return {{"今天天气真不错，一起散步吧", {380, 560, 280, 30}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = (mode == 2) ? nullptr : &ocr; // mode 0: OCR空, mode 1: 无关对话, mode 2: 无OCR
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = plain_dlg.clone();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = false;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+        EXPECT_FALSE(settled.is_new_catch);
+        EXPECT_EQ(tb.clicks, 0);
+    }
+
+    // C1-c: 真正新图鉴对话正常判 Caught + is_new_catch + 鱼名提取。
+    {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"恭喜首次钓到了「花尾燕缸」新纪录！", {380, 560, 300, 30}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = plain_dlg.clone();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = false;
+        sopts.max_dialogue_dismiss_clicks = 1;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.is_new_catch);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("花尾燕魟"));
+    }
+
+    // C2-a: 左栏通用「获得经验 +50」/「获得物品」（无鱼名）绝不单独凭「获得」放行 Caught！
+    {
+        Issue16Clock clk;
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.w >= 600) return {};
+            return {{"获得经验 +50", {20, 20, 120, 24}, 0.98}};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.end_frame = make_base_frame(1280, 720, true);
+        const petit::Rect tcrop = petit::catch_toast_capture_roi(mapper.roi("catch_toast"), 1280, 720);
+        rr.catch_toast_frames.push_back({rr.end_frame.crop(tcrop), tcrop});
+
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.max_post_wait_s = 0.0;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+        EXPECT_FALSE(settled.fish_name.has_value());
+    }
+
+    // C2-b: 左栏「获得 花尾燕缸 x1」（含真实鱼名）仍走快速路径判 Caught 且 snap_ocr_calls == 0（严守 C3 边界）。
+    {
+        const petit::Rect snap_roi = petit::detail::line_snap_roi(mapper);
+        Issue16Clock clk;
+        int snap_ocr_calls = 0;
+        Issue16Ocr ocr([&](const petit::ImageView& view, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if ((view.width() == snap_roi.w && view.height() == snap_roi.h) || roi.w >= 600) {
+                ++snap_ocr_calls;
+                return {};
+            }
+            return {{"获得 花尾燕缸 x1", {20, 20, 140, 24}, 0.98}};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.end_frame = make_base_frame(1280, 720, true);
+        rr.snap_check_crops.push_back(rr.end_frame.crop(snap_roi));
+        const petit::Rect tcrop = petit::catch_toast_capture_roi(mapper.roi("catch_toast"), 1280, 720);
+        rr.catch_toast_frames.push_back({rr.end_frame.crop(tcrop), tcrop});
+
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("花尾燕魟"));
+        EXPECT_EQ(snap_ocr_calls, 0);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

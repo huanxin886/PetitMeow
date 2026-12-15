@@ -1129,10 +1129,13 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             got_bite = true;
             break;
         }
-        if (ctx.dialogue && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) {
-            got_early_dialogue = true;
-            early_frame = std::move(cap.value);
-            break;
+        if (ctx.dialogue) {
+            if (const auto dhit = ctx.dialogue->detect(fv, *ctx.mapper);
+                dhit.has_value() && dhit->kind != DialogueKind::Choice) {
+                got_early_dialogue = true;
+                early_frame = std::move(cap.value);
+                break;
+            }
         }
         // 热循环内仅跑 <0.5ms 的低体力颜色检测；严禁每 0.45s 跑 350~580ms 全区 OCR 导致等咬钩跌至 1 FPS 错过咬钩窗口。
         if ((now_t - last_stamina_check_t) >= 0.45) {

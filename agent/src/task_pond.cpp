@@ -2125,7 +2125,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     sprint_state.last_hold_gen = cur_gen;
                     sprint_state.same_gen_dark_taps = 0;
                 }
-                const bool visual_sprinting = detect_is_sprinting(step_frame, *ctx.mapper);
+                // [NF-01] 上方已执行 after = {} 释放旧帧内存，此处严禁再读悬垂视图 step_frame，改为生命周期安全的 before_step.view()。
+                const bool visual_sprinting = detect_is_sprinting(before_step.view(), *ctx.mapper);
                 if (visual_sprinting) {
                     sprint_state.last_visual_sprinting = true;
                     sprint_state.same_gen_dark_taps = 0;

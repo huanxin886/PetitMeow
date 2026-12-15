@@ -685,9 +685,38 @@ bool has_explicit_catch_verb_texts(const std::vector<std::string>& texts) {
     if (texts.empty() || is_line_snap_texts(texts)) {
         return false;
     }
+    // 10c C2：通用动词「获得」不再单独放行无鱼名渔获结算（防「获得经验/获得物品」误计），
+    // 带真实鱼名的「获得 虹鳟鱼 x1」仍由 extract_catch_info 产出 fish_name 走快速放行。
     for (const auto& t : texts) {
         if (t.find("钓到") != std::string::npos || t.find("钓上") != std::string::npos ||
-            t.find("捕获") != std::string::npos || t.find("获得") != std::string::npos) {
+            t.find("捕获") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_non_choice_dialogue(const DialogueDetector* dlg,
+                            const ImageView& frame,
+                            const CoordMapper& mapper) {
+    if (dlg == nullptr || frame.empty()) {
+        return false;
+    }
+    const auto hit = dlg->detect(frame, mapper);
+    // 10c C1：普通选项气泡（DialogueKind::Choice）绝不视为新图鉴渔获对话。
+    return hit.has_value() && hit->kind != DialogueKind::Choice;
+}
+
+bool has_new_catch_dialogue_evidence(const std::vector<std::string>& texts) {
+    if (texts.empty() || is_line_snap_texts(texts)) {
+        return false;
+    }
+    for (const auto& t : texts) {
+        if (t.find("钓到") != std::string::npos || t.find("钓上") != std::string::npos ||
+            t.find("捕获") != std::string::npos || t.find("新图鉴") != std::string::npos ||
+            t.find("图鉴") != std::string::npos || t.find("新纪录") != std::string::npos ||
+            t.find("新记录") != std::string::npos || t.find("焕彩") != std::string::npos ||
+            t.find("少见的") != std::string::npos || t.find("第一次") != std::string::npos) {
             return true;
         }
     }
@@ -1047,8 +1076,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
             }
         }
 
-        // 优先级 1：新图鉴/特殊渔获对话气泡。
-        if (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) {
+        // 优先级 1：新图鉴/特殊渔获对话气泡（排除 DialogueKind::Choice 普通选项气泡）。
+        if (is_non_choice_dialogue(ctx.dialogue, fv, *ctx.mapper)) {
             ensure_release();
             finalize_toasts();
             res.outcome = ReelOutcome::NewCatch;
@@ -1447,41 +1476,57 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
 
     auto settle_as_new_catch_dialogue = [&](const ImageView& dlg_view) -> SettleReelResult {
         SettleReelResult nc{};
-        // 复核新图鉴对话帧不含断线词，防断线弹窗被误判为新图鉴。
-        if (ctx.ocr != nullptr && !dlg_view.empty()) {
-            const Rect droi = ctx.mapper->bottom_anchored_roi("dialogue_text", 4);
-            std::vector<std::string> dtexts;
-            for (const auto& h : ocr_roi(ctx, dlg_view, droi)) {
-                if (!h.text.empty()) dtexts.push_back(h.text);
-            }
-            if (is_line_snap_texts(dtexts) || is_line_snap_in_frame(ctx, dlg_view)) {
-                nc.outcome = SettledReelOutcome::Escaped;
-                nc.confirmed_by_line_snap_ocr = true;
-                return nc;
-            }
-            if (opts.strict_pond_result) {
-                bool saw_snap = false;
-                const CatchOcrInfo sinfo = strict_pond_extract_ocr(ctx, dlg_view, droi, /*dialogue=*/true, saw_snap);
-                if (saw_snap || !sinfo.name.has_value()) {
-                    nc.outcome = SettledReelOutcome::Escaped;
-                    nc.confirmed_by_line_snap_ocr = saw_snap;
-                    return nc;
-                }
-                nc.outcome = SettledReelOutcome::Caught;
-                nc.is_new_catch = true;
-                nc.fish_name = sinfo.name;
-                nc.is_radiant = sinfo.is_radiant;
-                dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
-                return nc;
-            }
-            if (need_ocr) {
-                const CatchOcrInfo info = extract_catch_info(dtexts, /*dialogue_only=*/true);
-                nc.fish_name = info.name;
-                nc.is_radiant = info.is_radiant;
-            }
-        } else if (opts.strict_pond_result) {
+        // 10c C1：防御选项气泡（Choice）与空帧/无 OCR 空证被误结算为新图鉴上鱼并误点选项。
+        if (dlg_view.empty()) {
             nc.outcome = SettledReelOutcome::Escaped;
             return nc;
+        }
+        if (ctx.dialogue != nullptr) {
+            if (const auto dhit = ctx.dialogue->detect(dlg_view, *ctx.mapper);
+                dhit.has_value() && dhit->kind == DialogueKind::Choice) {
+                nc.outcome = SettledReelOutcome::Escaped;
+                return nc;
+            }
+        }
+        if (ctx.ocr == nullptr) {
+            nc.outcome = SettledReelOutcome::Escaped;
+            return nc;
+        }
+
+        // 复核新图鉴对话帧不含断线词，且具备正向渔获/新图鉴证据，禁止非严格空证直接判 Caught。
+        const Rect droi = ctx.mapper->bottom_anchored_roi("dialogue_text", 4);
+        std::vector<std::string> dtexts;
+        for (const auto& h : ocr_roi(ctx, dlg_view, droi)) {
+            if (!h.text.empty()) dtexts.push_back(h.text);
+        }
+        if (is_line_snap_texts(dtexts) || is_line_snap_in_frame(ctx, dlg_view)) {
+            nc.outcome = SettledReelOutcome::Escaped;
+            nc.confirmed_by_line_snap_ocr = true;
+            return nc;
+        }
+        if (opts.strict_pond_result) {
+            bool saw_snap = false;
+            const CatchOcrInfo sinfo = strict_pond_extract_ocr(ctx, dlg_view, droi, /*dialogue=*/true, saw_snap);
+            if (saw_snap || !sinfo.name.has_value()) {
+                nc.outcome = SettledReelOutcome::Escaped;
+                nc.confirmed_by_line_snap_ocr = saw_snap;
+                return nc;
+            }
+            nc.outcome = SettledReelOutcome::Caught;
+            nc.is_new_catch = true;
+            nc.fish_name = sinfo.name;
+            nc.is_radiant = sinfo.is_radiant;
+            dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
+            return nc;
+        }
+        const CatchOcrInfo info = extract_catch_info(dtexts, /*dialogue_only=*/true);
+        if (!info.name.has_value() && !has_new_catch_dialogue_evidence(dtexts)) {
+            nc.outcome = SettledReelOutcome::Escaped;
+            return nc;
+        }
+        if (need_ocr) {
+            nc.fish_name = info.name;
+            nc.is_radiant = info.is_radiant;
         }
 
         nc.outcome = SettledReelOutcome::Caught;
@@ -1606,8 +1651,8 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         if (!cap.ok() || cap.value.empty()) break;
         const ImageView lv = cap.value.view();
 
-        // 4a. 延迟弹出的新图鉴对话气泡。
-        if (ctx.dialogue != nullptr && ctx.dialogue->detect(lv, *ctx.mapper).has_value()) {
+        // 4a. 延迟弹出的新图鉴对话气泡（排除 DialogueKind::Choice 普通选项气泡）。
+        if (is_non_choice_dialogue(ctx.dialogue, lv, *ctx.mapper)) {
             return settle_as_new_catch_dialogue(lv);
         }
 
@@ -2597,7 +2642,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                       btn.candidate || gate.bobber_triggered,
                                       safety_refine);
             }
-            if (ctx.dialogue != nullptr && ctx.dialogue->detect(wv, *ctx.mapper).has_value()) {
+            if (is_non_choice_dialogue(ctx.dialogue, wv, *ctx.mapper)) {
                 got_early_dialogue = true;
                 early_dialogue_frame = std::move(c.value);
                 break;
