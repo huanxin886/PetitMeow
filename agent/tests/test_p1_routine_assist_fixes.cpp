@@ -11,6 +11,8 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/image.hpp"
+#include "petit/png_loader.hpp"
+#include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
@@ -1316,6 +1318,309 @@ PETIT_TEST(Astra0227ProbeWorldReadyReadonlyFilters) {
         EXPECT_TRUE(icon_res.world_ready);
         EXPECT_EQ(touch_be.click_calls, 0);
         EXPECT_EQ(touch_be.down_calls, 0);
+    }
+}
+
+// ============================================================================
+// Astra 02-20 补充闭环：络米足迹全阶段截屏失败绝不假报完成 + 无居中弹窗正常领奖正例；
+// 万象收藏值子页停控空帧绝不假报 ok=true；分类页分组礼盒二次弹窗须校验点击与领后消失。
+// ============================================================================
+PETIT_TEST(Astra0220FootprintsAndEncyclopediaEdgeGuards) {
+    petit::CoordMapper mapper(1280, 720);
+
+    auto make_perm_fp_frame = [](bool has_yellow_card, bool has_perm_badge) {
+        petit::Image img = make_solid_frame(165, 160, 120);
+        if (has_perm_badge) {
+            // 常驻顶栏角标 [249, 13, 24, 24]
+            img.fill_rect_bgr({249, 13, 24, 24}, 45, 115, 245);
+            img.fill_rect_bgr({256, 18, 10, 14}, 246, 246, 246);
+        }
+        if (has_yellow_card) {
+            // 常驻亮金黄色可领成就卡（cards_roi (260, 100, 960, 580) 内，BGR=(85, 212, 248) 满足亮金黄卡）
+            img.fill_rect_bgr({320, 160, 260, 95}, 85, 212, 248);
+        }
+        return img;
+    };
+
+    // 1. run_claim_footprints(daily_only=true)：进入每日页前（L1000）截屏失败 -> res.ok=false 且含原因。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        const petit::Image daily_frame = make_solid_frame(175, 165, 110);
+        ScriptResultFrames frames([&](int idx) {
+            // idx=0: 入口首帧；idx=1: 页面就绪轮询；idx=2: 进入每日页段前截屏 -> 注入失败
+            if (idx <= 1) return petit::Result<petit::Image>::success(daily_frame);
+            return petit::Result<petit::Image>::failure("fp daily entry lost");
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) return {{"足迹手册", {100, 32, 90, 28}, 0.99}};
+            if (roi.y >= 80 && roi.y <= 110 && roi.w >= 800) return {{"今日已走过星球 1圈", {680, 120, 180, 28}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::ClaimFootprintsConfig cfg{};
+        cfg.daily_only = true;
+        cfg.poll_interval_s = 0.2;
+        cfg.max_page_polls = 3;
+        const auto res = petit::run_claim_footprints(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.message.find("截屏失败") != std::string::npos);
+        EXPECT_TRUE(res.message.find("fp daily entry lost") != std::string::npos);
+    }
+
+    // 2. run_claim_footprints(daily_only=false)：切常驻页轮询期间截屏失败 -> res.ok=false 且绝不假报完成。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        const petit::Image daily_frame = make_solid_frame(175, 165, 110);
+        ScriptResultFrames frames([&](int idx) {
+            // idx=0: 入口（在每日页）；idx=1: 就绪轮询（仍在每日页）；idx=2: 点击「常驻」后切页轮询 -> 截屏失败
+            if (idx <= 1) return petit::Result<petit::Image>::success(daily_frame);
+            return petit::Result<petit::Image>::failure("fp perm switch lost");
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) return {{"足迹手册", {100, 32, 90, 28}, 0.99}};
+            if (roi.y >= 80 && roi.y <= 110 && roi.w >= 800) return {{"今日已走过星球 1圈", {680, 120, 180, 28}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::ClaimFootprintsConfig cfg{};
+        cfg.daily_only = false;
+        cfg.poll_interval_s = 0.2;
+        cfg.max_page_polls = 3;
+        const auto res = petit::run_claim_footprints(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.message.find("截屏失败") != std::string::npos);
+        EXPECT_TRUE(res.message.find("fp perm switch lost") != std::string::npos);
+    }
+
+    // 3. run_claim_footprints(daily_only=false)：常驻点击亮黄卡后领后核验截屏失败 -> res.ok=false 且不计数。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        bool card_clicked = false;
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 320 && x <= 580 && y >= 160 && y <= 255) {
+                card_clicked = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        const petit::Image perm_ready = make_perm_fp_frame(true, true);
+        int post_click_caps = 0;
+        ScriptResultFrames frames([&](int) {
+            if (card_clicked) {
+                // dismiss_reward_popup 会先抓 1 帧，随后常驻领后复核抓帧时注入失败。
+                if (++post_click_caps >= 2) {
+                    return petit::Result<petit::Image>::failure("fp perm verify lost");
+                }
+            }
+            return petit::Result<petit::Image>::success(perm_ready);
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) return {{"足迹手册", {100, 32, 90, 28}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::ClaimFootprintsConfig cfg{};
+        cfg.daily_only = false;
+        cfg.poll_interval_s = 0.2;
+        cfg.max_page_polls = 3;
+        const auto res = petit::run_claim_footprints(ctx, cfg);
+        EXPECT_TRUE(card_clicked);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.claimed_count, 0);
+        EXPECT_TRUE(res.message.find("截屏失败") != std::string::npos);
+        EXPECT_TRUE(res.message.find("fp perm verify lost") != std::string::npos);
+    }
+
+    // 4. 正例：run_claim_footprints(daily_only=false) 常驻页无居中奖励弹窗，点击黄卡后黄卡消失 -> ok=true, claimed=1。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        bool card_claimed = false;
+        bool exited_book = false;
+        touch_be.on_click = [&](int x, int y) {
+            if (!card_claimed && x >= 320 && x <= 580 && y >= 160 && y <= 255) {
+                card_claimed = true;
+            } else if (card_claimed && x >= 1150 && y <= 100) {
+                exited_book = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        const petit::Image perm_ready = make_perm_fp_frame(true, true);
+        const petit::Image perm_done = make_perm_fp_frame(false, false);
+        const petit::Image world_bg = make_solid_frame(90, 120, 140);
+        ScriptResultFrames frames([&](int) {
+            if (exited_book) return petit::Result<petit::Image>::success(world_bg);
+            return petit::Result<petit::Image>::success(card_claimed ? perm_done : perm_ready);
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (exited_book) {
+                if (roi == mapper.roi("top_right_hud")) return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+                return {};
+            }
+            if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) return {{"足迹手册", {100, 32, 90, 28}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::ClaimFootprintsConfig cfg{};
+        cfg.daily_only = false;
+        cfg.poll_interval_s = 0.2;
+        cfg.max_page_polls = 3;
+        const auto res = petit::run_claim_footprints(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.claimed_count, 1);
+        EXPECT_EQ(res.perm_claimed_count, 1);
+        EXPECT_EQ(res.popups_dismissed, 0);
+        EXPECT_TRUE(res.exited_to_hud);
+    }
+
+    // 5. run_claim_encyclopedia：收藏值子页 settle_encyclopedia_value_intro 期间手动停止返回空帧 ->
+    //    绝不假报 res.ok=true，必须返回 ok=false 与「已手动停止」。
+    {
+        HookClock clock;
+        bool stop_flag = false;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+
+        ScriptResultFrames frames([&](int idx) {
+            if (idx == 0) return petit::Result<petit::Image>::success(make_solid_frame());
+            // 进入 claim_encyclopedia_value_page -> settle_encyclopedia_value_intro 首次取帧时触发停止并返空图。
+            stop_flag = true;
+            return petit::Result<petit::Image>::success(petit::Image{});
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x == 20 && roi.y == 15 && roi.w == 280) return {{"万象收藏值", {40, 25, 160, 30}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        ctx.is_stopping = [&]() { return stop_flag; };
+
+        const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{10});
+        EXPECT_TRUE(stop_flag);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.message, std::string("已手动停止"));
+    }
+
+    // 6. run_claim_encyclopedia 分类页分组礼盒二次弹窗：
+    //    (6a) 二次弹窗点击失败或按钮原地不变时绝不计入 claimed_count；
+    //    (6b) 点击成功且次帧二次按钮消失时准确计入 claimed_count=1。
+    petit::ResourceResolver rr(PETIT_REPO_RESOURCE_DIR, "");
+    if (auto gp = rr.resolve_image("claim/gift_badge.png"); gp.has_value()) {
+        auto gtpl = petit::load_png_file(*gp);
+        EXPECT_TRUE(gtpl.ok());
+        const petit::Image big_gift = petit::resize(
+            gtpl.value.view(), gtpl.value.width() * 2, gtpl.value.height() * 2, petit::InterpMode::Bilinear);
+
+        for (const int mode : {0, 1, 2}) {
+            // mode=0: 二次弹窗点击失败；mode=1: 点击成功但按钮原地不变；mode=2: 点击成功且次帧按钮消失（正例）
+            HookClock clock;
+            HookTouch touch_be(&clock);
+            bool group_clicked = false;
+            bool popup_claimed = false;
+            bool exited = false;
+            touch_be.on_click = [&](int x, int y) {
+                if (!group_clicked && x >= 1100 && x <= 1230 && y >= 180 && y <= 320) {
+                    group_clicked = true;
+                    if (mode == 0) {
+                        touch_be.allow_click = false;
+                    }
+                } else if (group_clicked && x >= 500 && x <= 740 && y >= 340 && y <= 460) {
+                    if (mode == 2) {
+                        popup_claimed = true;
+                    }
+                } else if (x >= 1150 && y <= 100) {
+                    exited = true;
+                }
+            };
+            petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::VisionBundle vb;
+            vb.claim.set_gift_badge(gtpl.value);
+
+            petit::Image cat_with_gift = make_solid_frame(42, 46, 54);
+            blit_patch(cat_with_gift, big_gift, 1140, 220);
+            const petit::Image cat_empty = make_solid_frame(42, 46, 54);
+
+            ScriptResultFrames frames([&](int) {
+                if (exited) return petit::Result<petit::Image>::success(cat_empty);
+                return petit::Result<petit::Image>::success(popup_claimed ? cat_empty : cat_with_gift);
+            });
+            LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (exited) {
+                    if (roi.x == 20 && roi.y == 15 && roi.w == 220) return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
+                    return {};
+                }
+                if (roi.x == 70 && roi.y == 15 && roi.w == 220) return {{"生物", {90, 25, 60, 30}, 0.99}};
+                if (group_clicked && !popup_claimed && roi.x == 100 && roi.y == 90 && roi.w == 1080) {
+                    return {{"领取奖励", {560, 380, 120, 40}, 0.99}};
+                }
+                return {};
+            });
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.vision = &vb;
+
+            const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{6});
+            EXPECT_TRUE(res.ok);
+            EXPECT_TRUE(group_clicked);
+            if (mode == 2) {
+                EXPECT_EQ(res.claimed_count, 1);
+            } else {
+                EXPECT_EQ(res.claimed_count, 0);
+                EXPECT_TRUE(res.claim_unverified);
+            }
+        }
     }
 }
 
