@@ -50,7 +50,7 @@ import java.util.concurrent.atomic.AtomicReference
 class MaaRunner(
     private val agentHost: AgentHost,
     private val onRunFinished: () -> Unit = {},
-    private val onReleaseTouches: () -> Unit = {},
+    private val onReleaseTouches: (runId: String, displayId: Int) -> Boolean = { _, _ -> true },
     private val currentDisplayGeneration: () -> Long = { 0L },
 ) {
 
@@ -508,8 +508,14 @@ class MaaRunner(
         } finally {
             runCatching { awaitTaskerStopped() }
                 .onFailure { Ln.w("MaaRunner: waiting for tasker to stop aborted: $it") }
-            // 自动任务收尾兜底：无论正常结束、异常中断还是停控，释放触控并清租约后再解除 running 态
-            runCatching(onReleaseTouches)
+            // 自动任务收尾兜底：无论正常结束、异常中断还是停控，释放归属本次自动化的触控槽后再解除 running 态
+            val cleanupDisplayId = resolveCleanupDisplayId(payload)
+            runCatching { onReleaseTouches(executionId, cleanupDisplayId) }
+                .onSuccess { released ->
+                    if (!released) {
+                        Ln.w("MaaRunner: final touch cleanup returned false (runId=$executionId, displayId=$cleanupDisplayId)")
+                    }
+                }
                 .onFailure { err -> Ln.w("MaaRunner: final touch cleanup failed: ${err.message}") }
             val finalSummary = summary ?: coordinator.buildRunSummary(
                 fatalOutcome = RunOutcome.FAILED,
@@ -608,7 +614,7 @@ class MaaRunner(
 
             when (decision) {
                 DispatchDecision.CancelRun -> {
-                    releaseTouchesSafely(coordinator)
+                    releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
                     lib.MaaTaskerPostStop(activeTasker)
                     userCancelledLoop = true
                     break
@@ -616,7 +622,7 @@ class MaaRunner(
 
                 is DispatchDecision.BlockTask -> {
                     if (decision.needTouchCleanup) {
-                        releaseTouchesSafely(coordinator)
+                        releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
                     }
                     // 零 MaaTaskerPostTask、零业务触控：直接回报 BLOCKED 与首因 causeEventId
                     emitTaskOutcome(executionId, decision.outcome)
@@ -633,7 +639,7 @@ class MaaRunner(
             if (coordinator.strictDisplayGeneration && dispatchGen != activeGen) {
                 when (val recheck = coordinator.evaluateBeforeDispatch(spec, dispatchGen)) {
                     DispatchDecision.CancelRun -> {
-                        releaseTouchesSafely(coordinator)
+                        releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
                         lib.MaaTaskerPostStop(activeTasker)
                         userCancelledLoop = true
                         break
@@ -641,7 +647,7 @@ class MaaRunner(
 
                     is DispatchDecision.BlockTask -> {
                         if (recheck.needTouchCleanup) {
-                            releaseTouchesSafely(coordinator)
+                            releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
                         }
                         emitTaskOutcome(executionId, recheck.outcome)
                         continue
@@ -676,7 +682,7 @@ class MaaRunner(
                     spec,
                     effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
                 )
-                if (settled.needTouchCleanup) releaseTouchesSafely(coordinator)
+                if (settled.needTouchCleanup) releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
                 emitTaskOutcome(executionId, settled.outcome)
                 if (settled.haltRemainingTasks) {
                     userCancelledLoop = true
@@ -707,7 +713,7 @@ class MaaRunner(
                 currentDisplayGeneration = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
             )
             if (settled.needTouchCleanup) {
-                releaseTouchesSafely(coordinator)
+                releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
             }
             emitTaskOutcome(executionId, settled.outcome)
 
@@ -788,11 +794,27 @@ class MaaRunner(
         notify { onTaskFinished(outcome.taskName, outcome.success, outcome.message, outcome.cancelled) }
     }
 
-    private fun releaseTouchesSafely(coordinator: RunDispatchCoordinator) {
-        runCatching(onReleaseTouches).onFailure { err ->
-            Ln.w("MaaRunner: touch cleanup failed: ${err.message}")
-            coordinator.recordCleanupError("touchCleanup: ${err.message ?: err.javaClass.simpleName}")
+    private fun resolveCleanupDisplayId(payload: RunPlanPayload): Int =
+        if (payload.displayMode == DisplayMode.PRIMARY) {
+            PrimaryDisplayManager.DISPLAY_ID
+        } else {
+            VirtualDisplayManager.getDisplayId().takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
+                ?: boundDisplayId.takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
+                ?: DefaultDisplayConfig.DISPLAY_NONE
         }
+
+    private fun releaseTouchesSafely(coordinator: RunDispatchCoordinator, displayId: Int) {
+        runCatching { onReleaseTouches(coordinator.executionId, displayId) }
+            .onSuccess { released ->
+                if (!released) {
+                    Ln.w("MaaRunner: touch cleanup returned false (runId=${coordinator.executionId}, displayId=$displayId)")
+                    coordinator.recordCleanupError("touchCleanup: returned false (displayId=$displayId)")
+                }
+            }
+            .onFailure { err ->
+                Ln.w("MaaRunner: touch cleanup failed: ${err.message}")
+                coordinator.recordCleanupError("touchCleanup: ${err.message ?: err.javaClass.simpleName}")
+            }
     }
 
     private fun effectiveDisplayGeneration(payload: RunPlanPayload, strictDisplay: Boolean): Long {

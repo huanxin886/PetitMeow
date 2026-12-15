@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.third.Ln;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import timber.log.Timber;
 
@@ -35,13 +36,21 @@ public final class DriverClass {
     private static volatile String targetPackage;
     /** 与 RemoteServiceImpl 共享的按 contact 触控租约表，用于登记自动任务低位槽隔离预览手操 */
     private static volatile InputLeaseManager inputLeaseManager;
+    /** 可选自动化运行态门控（由 RemoteServiceImpl 绑定），停机或请求停止后禁止 shellFallback touchUp 补发新点击 */
+    public interface AutomationRunningChecker {
+        boolean isAutomationActive();
+    }
+    private static volatile AutomationRunningChecker automationRunningChecker;
+    /** 每次自动化停机/撤销触控时递增，用于使在途 shellFallback 手势即时失效 */
+    private static final AtomicLong automationAbortEpoch = new AtomicLong(0L);
 
     /** Per-contact gesture attempt ledger so dropped DOWN never masquerades as a delivered swipe. */
     private static final class TouchAttempt {
         boolean acceptedDown;
-        boolean failed;
+        volatile boolean failed;
         boolean shellFallback;
         long downUptimeMs;
+        long abortEpoch;
         int startX;
         int startY;
         int lastX;
@@ -56,9 +65,31 @@ public final class DriverClass {
         inputLeaseManager = manager;
     }
 
+    public static void setAutomationRunningChecker(AutomationRunningChecker checker) {
+        automationRunningChecker = checker;
+    }
+
+    /**
+     * 自动化停控或触控清理时立即作废所有在途触控尝试，防止迟到的 shellFallback touchUp
+     * 在停机后补发一次全新的 dispatchTap / dispatchSwipe。
+     */
+    public static void abortPendingAutomationAttempts() {
+        automationAbortEpoch.incrementAndGet();
+        for (TouchAttempt pending : attempts.values()) {
+            pending.failed = true;
+        }
+    }
+
+    private static boolean isAutomationStopped() {
+        AutomationRunningChecker checker = automationRunningChecker;
+        return checker != null && !checker.isAutomationActive();
+    }
+
     static void resetForTest() {
         attempts.clear();
         inputLeaseManager = null;
+        automationRunningChecker = null;
+        automationAbortEpoch.set(0L);
         InputControlUtils.resetForTest();
     }
 
@@ -168,6 +199,7 @@ public final class DriverClass {
         attempt.startY = y;
         attempt.lastX = x;
         attempt.lastY = y;
+        attempt.abortEpoch = automationAbortEpoch.get();
         attempts.put(contact, attempt);
         if (isBusinessInputBlocked(displayId, "touchDown")) {
             attempt.acceptedDown = false;
@@ -190,7 +222,7 @@ public final class DriverClass {
         }
         // 已确认本虚拟屏直注入失效并进入粘性兜底时，单指直接走 shell 兜底，避免每次再白撞一次 IPC 失败
         if (displayId > 0 && contact == 0 && ShellTouchFallback.isStickyForDisplay(displayId)) {
-            if (!InputControlUtils.isDisplayPresentForFallback(displayId)) {
+            if (isAutomationStopped() || !InputControlUtils.isDisplayPresentForFallback(displayId)) {
                 attempt.acceptedDown = false;
                 attempt.failed = true;
                 if (leaseMgr != null && lease != null) {
@@ -220,6 +252,7 @@ public final class DriverClass {
         int consecutive = InputControlUtils.getConsecutiveDirectFailures();
         if (result == InputControlUtils.TouchResult.DROPPED
                 && contact == 0
+                && !isAutomationStopped()
                 && ShellTouchFallback.shouldFallbackOnDirectFailure(displayId, secEx, consecutive)) {
             attempt.acceptedDown = true;
             attempt.shellFallback = true;
@@ -296,10 +329,15 @@ public final class DriverClass {
                 return false;
             }
             if (attempt.shellFallback) {
-                if (attempt.failed || isBusinessInputBlocked(displayId, "touchUp")) {
+                boolean epochRevoked = attempt.abortEpoch != automationAbortEpoch.get();
+                boolean leaseRevoked = leaseMgr != null
+                        && (attempt.lease == null || !leaseMgr.isActive(attempt.lease));
+                boolean automationStopped = isAutomationStopped();
+                if (attempt.failed || epochRevoked || leaseRevoked || automationStopped
+                        || isBusinessInputBlocked(displayId, "touchUp")) {
                     Ln.w(TAG + String.format(Locale.US,
-                            ": touchUp shell_fallback aborted contact=%d failed=%b display=%d",
-                            contact, attempt.failed, displayId));
+                            ": touchUp shell_fallback aborted contact=%d failed=%b epochRevoked=%b leaseRevoked=%b automationStopped=%b display=%d",
+                            contact, attempt.failed, epochRevoked, leaseRevoked, automationStopped, displayId));
                     return false;
                 }
                 long held = Math.max(0L, SystemClock.uptimeMillis() - attempt.downUptimeMs);

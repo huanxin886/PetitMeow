@@ -207,7 +207,7 @@ class RunOutcomeAndDependencyGateTest {
 
         val runner = MaaRunner(
             agentHost = mockk<AgentHost>(relaxed = true),
-            onReleaseTouches = {
+            onReleaseTouches = { _, _ ->
                 touchCleanups.incrementAndGet()
                 throw IllegalStateException("simulated cleanup failure")
             },

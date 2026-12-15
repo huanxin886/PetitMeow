@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
+import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -58,6 +59,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -66,6 +68,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.privileged.WatchdogState
 import com.aliothmoon.maafw.runner.DisplayResolution
@@ -528,6 +531,96 @@ private fun LowFpsPrimaryMigrateBanner(
     }
 }
 
+internal enum class PreviewInteractiveState {
+    INTERACTIVE,
+    MIGRATED_TO_PRIMARY,
+    VIRTUAL_DISPLAY_INACTIVE,
+}
+
+/**
+ * 判断全屏预览当前是否具备可交互的活跃后台虚拟屏：
+ * 利用现有 `SessionUiState` 与 `activeVirtualDisplayId` 识别「未建屏」和「已切主屏/热迁主屏」，
+ * 避免用户在无活跃虚拟屏时进入全屏盲点却因 AIDL `oneway` 静默无反馈。
+ */
+internal fun resolvePreviewInteractiveState(
+    runMode: RunMode,
+    privilegedConnected: Boolean,
+    activeVirtualDisplayId: Int,
+    watchdogState: WatchdogState,
+    running: Boolean,
+    hadActiveVirtualDisplay: Boolean = false,
+): PreviewInteractiveState = when {
+    runMode != RunMode.BACKGROUND -> PreviewInteractiveState.MIGRATED_TO_PRIMARY
+    !privilegedConnected -> PreviewInteractiveState.VIRTUAL_DISPLAY_INACTIVE
+    activeVirtualDisplayId > 0 -> PreviewInteractiveState.INTERACTIVE
+    running || watchdogState == WatchdogState.READY -> PreviewInteractiveState.INTERACTIVE
+    hadActiveVirtualDisplay -> PreviewInteractiveState.MIGRATED_TO_PRIMARY
+    else -> PreviewInteractiveState.VIRTUAL_DISPLAY_INACTIVE
+}
+
+@StringRes
+internal fun resolveInactivePreviewHintRes(state: PreviewInteractiveState): Int = when (state) {
+    PreviewInteractiveState.MIGRATED_TO_PRIMARY -> R.string.preview_inactive_migrated_primary
+    PreviewInteractiveState.VIRTUAL_DISPLAY_INACTIVE,
+    PreviewInteractiveState.INTERACTIVE,
+    -> R.string.preview_inactive_no_virtual_display
+}
+
+@Composable
+private fun PreviewInactiveOverlay(
+    state: PreviewInteractiveState,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.padding(horizontal = MaaDesignTokens.Spacing.lg),
+        shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
+        color = Color.Black.copy(alpha = 0.78f),
+        contentColor = Color.White,
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = MaaDesignTokens.Spacing.lg,
+                vertical = MaaDesignTokens.Spacing.md,
+            ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            Icon(
+                imageVector = if (state == PreviewInteractiveState.MIGRATED_TO_PRIMARY) {
+                    Icons.Outlined.Smartphone
+                } else {
+                    Icons.Outlined.OndemandVideo
+                },
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(MaaDesignTokens.IconSize.lg),
+            )
+            Text(
+                text = stringResource(resolveInactivePreviewHintRes(state)),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+            )
+            Surface(
+                onClick = onExit,
+                shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
+                Text(
+                    text = stringResource(R.string.tasks_preview_exit_fullscreen),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(
+                        horizontal = MaaDesignTokens.Spacing.md,
+                        vertical = MaaDesignTokens.Spacing.xs,
+                    ),
+                )
+            }
+        }
+    }
+}
+
 /**
  * 全屏宿主；与内嵌卡片共用同一份 movableContent
  *
@@ -543,6 +636,12 @@ internal fun FullscreenPreview(
     canMigrateToPrimary: Boolean? = null,
     onMigrateToPrimary: (() -> Unit)? = null,
     lowFpsHintOverride: Boolean? = null,
+    activeVirtualDisplayId: Int? = null,
+    hadActiveVirtualDisplay: Boolean = false,
+    runMode: RunMode? = null,
+    privilegedConnected: Boolean? = null,
+    watchdogState: WatchdogState? = null,
+    running: Boolean? = null,
 ) {
     val activity = LocalContext.current.findActivity()
     val sessionVm = rememberOptionalSessionViewModel()
@@ -554,13 +653,36 @@ internal fun FullscreenPreview(
     LaunchedEffect(lowFpsHint) {
         if (!lowFpsHint) lowFpsBannerDismissed = false
     }
+    val effectiveRunMode = runMode ?: sessionState?.runMode
+    val effectivePrivilegedConnected = privilegedConnected ?: sessionState?.privilegedServiceConnected
+    val effectiveWatchdogState = watchdogState ?: sessionState?.watchdogState
+    val effectiveRunning = running ?: sessionState?.runner?.phase?.isBusy
+    val interactiveState = if (
+        activeVirtualDisplayId != null &&
+        effectiveRunMode != null &&
+        effectivePrivilegedConnected != null &&
+        effectiveWatchdogState != null &&
+        effectiveRunning != null
+    ) {
+        resolvePreviewInteractiveState(
+            runMode = effectiveRunMode,
+            privilegedConnected = effectivePrivilegedConnected,
+            activeVirtualDisplayId = activeVirtualDisplayId,
+            watchdogState = effectiveWatchdogState,
+            running = effectiveRunning,
+            hadActiveVirtualDisplay = hadActiveVirtualDisplay,
+        )
+    } else {
+        PreviewInteractiveState.INTERACTIVE
+    }
     val showMigrateAction = canMigrateToPrimary ?: sessionState?.let(::canShowMigrateToPrimaryButton) ?: false
-    val showLowFpsBanner = shouldShowLowFpsMigrateHint(
-        showMigrateAction = showMigrateAction,
-        lowFpsHint = lowFpsHint,
-        dismissed = lowFpsBannerDismissed,
-        isInPip = LocalIsInPip.current,
-    )
+    val showLowFpsBanner = interactiveState == PreviewInteractiveState.INTERACTIVE &&
+        shouldShowLowFpsMigrateHint(
+            showMigrateAction = showMigrateAction,
+            lowFpsHint = lowFpsHint,
+            dismissed = lowFpsBannerDismissed,
+            isInPip = LocalIsInPip.current,
+        )
     val triggerMigrate: () -> Unit = onMigrateToPrimary ?: {
         sessionVm?.onIntent(SessionIntent.MigrateToPrimaryForManualPlay)
     }
@@ -595,10 +717,23 @@ internal fun FullscreenPreview(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .previewTouchInput(resolution, onTouch),
+                .then(
+                    if (interactiveState == PreviewInteractiveState.INTERACTIVE) {
+                        Modifier.previewTouchInput(resolution, onTouch)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             content()
+        }
+        if (interactiveState != PreviewInteractiveState.INTERACTIVE) {
+            PreviewInactiveOverlay(
+                state = interactiveState,
+                onExit = onExit,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
         if (showLowFpsBanner) {
             // 置于顶部居中避开双手拇指操作区与左右角标/按钮，非模态不阻挡全屏手操

@@ -2508,6 +2508,8 @@
     <string name="preview_low_fps_migrate_hint_generic">Low FPS on virtual display. Switch to main screen?</string>
     <string name="preview_low_fps_migrate_action">Main Screen</string>
     <string name="preview_low_fps_hint_dismiss">Dismiss hint</string>
+    <string name="preview_inactive_no_virtual_display">Virtual display is not active; preview touch is unavailable</string>
+    <string name="preview_inactive_migrated_primary">Switched to main screen; no active virtual display</string>
 
     <!-- cloudphone-touch-and-fps15 -->
     <string name="settings_preserve_root_privilege">Cloudphone Root Preserve-UID Touch Compat</string>

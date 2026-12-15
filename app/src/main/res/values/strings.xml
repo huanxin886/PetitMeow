@@ -2494,6 +2494,8 @@
     <string name="preview_low_fps_migrate_hint_generic">虚拟屏持续低帧，建议切回主屏手操</string>
     <string name="preview_low_fps_migrate_action">切回主屏</string>
     <string name="preview_low_fps_hint_dismiss">关闭提示</string>
+    <string name="preview_inactive_no_virtual_display">后台虚拟屏未启动，当前无法触控预览</string>
+    <string name="preview_inactive_migrated_primary">已切至主屏操作，当前无活跃后台虚拟屏</string>
 
     <!-- cloudphone-touch-and-fps15 -->
     <string name="settings_preserve_root_privilege">云手机 Root 保权触控兼容</string>

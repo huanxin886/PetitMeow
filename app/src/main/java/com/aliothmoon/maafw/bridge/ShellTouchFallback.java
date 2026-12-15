@@ -28,8 +28,10 @@ public final class ShellTouchFallback {
 
     private static final String TAG = "ShellTouchFallback";
 
-    /** 连续直注入失败达到该阈值即启用 shell 兜底（避免单次偶发 DROPPED 误切换，同时在持续拦截的云手机快速自愈） */
+    /** 连续直注入失败达到该阈值即启用 shell 兜底（自动化路径避免单次偶发 DROPPED 误切换，同时在持续拦截的云手机快速自愈） */
     public static final int CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 3;
+    /** 预览手操单指直注入连续失败阈值：配合 1 次 40ms 重试，首击即可切入兜底，避免前 2 击被静默吞掉 */
+    public static final int PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 2;
     public static final long LONG_PRESS_THRESHOLD_MS = 80L;
     public static final long MIN_SWIPE_DURATION_MS = 80L;
     public static final long MAX_HOLD_SWIPE_DURATION_MS = 2_000L;
@@ -166,11 +168,28 @@ public final class ShellTouchFallback {
             int displayId,
             boolean securityException,
             int consecutiveDirectFailures) {
+        return shouldFallbackOnDirectFailure(
+                displayId,
+                securityException,
+                consecutiveDirectFailures,
+                CONSECUTIVE_DROP_FALLBACK_THRESHOLD
+        );
+    }
+
+    /**
+     * 支持自定义连续丢弃阈值的兜底判定重载（预览手操传入 {@link #PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD}）。
+     */
+    public static boolean shouldFallbackOnDirectFailure(
+            int displayId,
+            boolean securityException,
+            int consecutiveDirectFailures,
+            int dropThreshold) {
         if (displayId <= 0) {
             return false;
         }
+        int effectiveThreshold = Math.max(1, dropThreshold);
         return securityException
-                || consecutiveDirectFailures >= CONSECUTIVE_DROP_FALLBACK_THRESHOLD
+                || consecutiveDirectFailures >= effectiveThreshold
                 || isStickyForDisplay(displayId);
     }
 

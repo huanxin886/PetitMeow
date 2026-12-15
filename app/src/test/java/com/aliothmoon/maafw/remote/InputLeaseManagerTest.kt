@@ -196,4 +196,80 @@ class InputLeaseManagerTest {
         assertEquals(3L, decoded.previewTouchRejectedByLeaseCount)
         assertEquals("lease_occupied_by_automation_contact_0", decoded.previewTouchLastRejectionReason)
     }
+
+    @Test
+    fun `executeReleaseAutomationTouches preserves active PREVIEW lease on virtual display and cleans PRIMARY display 0`() {
+        val leaseManager = InputLeaseManager(isAutomationRunning = { true })
+        val autoLease = leaseManager.tryAcquireAutomationContact(0)!!
+        assertTrue(executePreviewTouchDown(leaseManager, 15) { true })
+
+        var abortedCount = 0
+        val lifted = mutableListOf<Pair<Int, Int>>()
+        var cancelCalls = 0
+        val vdReleased = executeReleaseAutomationTouches(
+            runId = "run-vd-1",
+            displayId = 5,
+            leaseManager = leaseManager,
+            abortPendingAutomationAttempts = { abortedCount++ },
+            hasActiveContacts = { true },
+            releaseContact = { contact, displayId ->
+                lifted += contact to displayId
+                true
+            },
+            cancelDisplay = {
+                cancelCalls++
+                true
+            },
+            logWarn = {},
+        )
+
+        assertTrue(vdReleased)
+        assertEquals(1, abortedCount)
+        assertEquals(listOf(0 to 5), lifted)
+        assertEquals("Active PREVIEW hold must never trigger full ACTION_CANCEL", 0, cancelCalls)
+        assertFalse(leaseManager.isActive(autoLease))
+        assertEquals(InputLeaseOwner.PREVIEW, leaseManager.activeOwnerOf(15))
+        // 用户松手前后续 MOVE / UP 仍可正常执行
+        assertTrue(executePreviewTouchMove(leaseManager, 15) {})
+        assertTrue(executePreviewTouchUp(leaseManager, 15) {})
+
+        // 主屏 MIC-01：displayId == 0 时释放自动化槽位，若有残留触点则执行 cancelDisplay(0)
+        val primaryLease = leaseManager.tryAcquireAutomationContact(0)!!
+        lifted.clear()
+        val cancelledDisplays = mutableListOf<Int>()
+        val primaryReleased = executeReleaseAutomationTouches(
+            runId = "run-primary-1",
+            displayId = 0,
+            leaseManager = leaseManager,
+            abortPendingAutomationAttempts = { abortedCount++ },
+            hasActiveContacts = { true },
+            releaseContact = { contact, displayId ->
+                lifted += contact to displayId
+                true
+            },
+            cancelDisplay = { displayId ->
+                cancelledDisplays += displayId
+                true
+            },
+            logWarn = {},
+        )
+        assertTrue(primaryReleased)
+        assertFalse(leaseManager.isActive(primaryLease))
+        assertEquals(listOf(0 to 0), lifted)
+        assertEquals(listOf(0), cancelledDisplays)
+
+        // 无有效屏号（displayId == -1）且仍有悬挂自动化触点时必须如实返回 false
+        assertNotNull(leaseManager.tryAcquireAutomationContact(0))
+        val missingDisplayResult = executeReleaseAutomationTouches(
+            runId = "run-missing-vd",
+            displayId = -1,
+            leaseManager = leaseManager,
+            abortPendingAutomationAttempts = {},
+            hasActiveContacts = { true },
+            releaseContact = { _, _ -> true },
+            cancelDisplay = { true },
+            logWarn = {},
+        )
+        assertFalse(missingDisplayResult)
+    }
 }

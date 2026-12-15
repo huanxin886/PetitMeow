@@ -106,6 +106,7 @@ import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.di.FloatingMinimapNavigator
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.ThemeMode
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.i18n.resolve
@@ -117,6 +118,7 @@ import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.ShizukuInstallHelper
+import com.aliothmoon.maafw.privileged.WatchdogState
 import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -182,8 +184,11 @@ import com.aliothmoon.maafw.ui.settings.DeviceConfigWarningDialog
 import com.aliothmoon.maafw.ui.settings.SettingsScreen
 import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
 import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
+import com.aliothmoon.maafw.ui.tasks.PreviewInteractiveState
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
 import com.aliothmoon.maafw.ui.tasks.rememberMovablePreview
+import com.aliothmoon.maafw.ui.tasks.resolveInactivePreviewHintRes
+import com.aliothmoon.maafw.ui.tasks.resolvePreviewInteractiveState
 import com.aliothmoon.maafw.util.AbiCompatibility
 import com.aliothmoon.maafw.util.Misc
 import kotlinx.coroutines.delay
@@ -392,6 +397,7 @@ fun AppRoot(
         var abiWarningDismissed by rememberSaveable { mutableStateOf(false) }
         val backendMode = PetitAgentEnv.backendModeValue(state.remoteAccess.configuredBackend)
         var activeVirtualDisplayId by remember { mutableIntStateOf(DefaultDisplayConfig.DISPLAY_NONE) }
+        var hadActiveVirtualDisplay by remember { mutableStateOf(false) }
         val isMapUiVisible = currentRoute == Routes.ISLAND_MAP_EDITOR ||
             (pagerState.settledPage == TopDestination.Tasks.ordinal && !onSubPage)
 
@@ -406,21 +412,31 @@ fun AppRoot(
         LaunchedEffect(
             state.remoteAccess.configuredBackend,
             state.privilegedServiceConnected,
+            state.runMode,
             state.runner.phase,
+            state.watchdogState,
             isMapUiVisible,
             isFloatingMinimapActive,
+            previewFullscreen,
         ) {
             if (state.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY || !state.privilegedServiceConnected) {
                 activeVirtualDisplayId = DefaultDisplayConfig.DISPLAY_NONE
+                hadActiveVirtualDisplay = false
                 floatingMinimapController.enforceIsolation(backendMode, activeVirtualDisplayId)
                 return@LaunchedEffect
+            }
+            if (state.runMode != RunMode.BACKGROUND) {
+                hadActiveVirtualDisplay = false
             }
             while (isActive) {
                 val vdId = servicePort.callWithTimeout(2.seconds) { it.virtualDisplayId }
                     ?: DefaultDisplayConfig.DISPLAY_NONE
                 activeVirtualDisplayId = vdId
+                if (vdId > 0) {
+                    hadActiveVirtualDisplay = true
+                }
                 floatingMinimapController.enforceIsolation(backendMode, vdId)
-                if (!isMapUiVisible && !isFloatingMinimapActive) break
+                if (!isMapUiVisible && !isFloatingMinimapActive && !previewFullscreen) break
                 delay(2_000L)
             }
         }
@@ -747,7 +763,50 @@ fun AppRoot(
                         pipOnHome = settingsState.pipOnHome,
                         runLog = { runLogState.value },
                         runLogRequest = runLogRequest,
-                        onEnterFullscreen = { previewFullscreen = true },
+                        onEnterFullscreen = {
+                            val currentInteractive = resolvePreviewInteractiveState(
+                                runMode = state.runMode,
+                                privilegedConnected = state.privilegedServiceConnected,
+                                activeVirtualDisplayId = activeVirtualDisplayId,
+                                watchdogState = state.watchdogState,
+                                running = state.runner.phase.isBusy,
+                                hadActiveVirtualDisplay = hadActiveVirtualDisplay,
+                            )
+                            if (currentInteractive == PreviewInteractiveState.INTERACTIVE) {
+                                previewFullscreen = true
+                            } else if (state.runMode == RunMode.BACKGROUND && state.privilegedServiceConnected) {
+                                // 进入全屏前即时回读一次虚拟屏 ID，消除 2s 轮询空窗；确认无活跃屏则明确提示而非静默无响应
+                                scope.launch {
+                                    val liveVdId = servicePort.callWithTimeout(1.seconds) { it.virtualDisplayId }
+                                        ?: DefaultDisplayConfig.DISPLAY_NONE
+                                    activeVirtualDisplayId = liveVdId
+                                    if (liveVdId > 0) {
+                                        hadActiveVirtualDisplay = true
+                                        previewFullscreen = true
+                                    } else {
+                                        val resolved = resolvePreviewInteractiveState(
+                                            runMode = state.runMode,
+                                            privilegedConnected = state.privilegedServiceConnected,
+                                            activeVirtualDisplayId = liveVdId,
+                                            watchdogState = state.watchdogState,
+                                            running = state.runner.phase.isBusy,
+                                            hadActiveVirtualDisplay = hadActiveVirtualDisplay,
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(resolveInactivePreviewHintRes(resolved)),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(resolveInactivePreviewHintRes(currentInteractive)),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
                         onExportLogs = { exportSheetVisible = true },
                         onIntent = viewModel::onIntent,
                         islandMapState = islandMapState,
@@ -1096,6 +1155,12 @@ fun AppRoot(
                     viewModel.onIntent(SessionIntent.PreviewTouch(x, y, action, contact))
                 },
                 content = previewContent,
+                activeVirtualDisplayId = activeVirtualDisplayId,
+                hadActiveVirtualDisplay = hadActiveVirtualDisplay,
+                runMode = state.runMode,
+                privilegedConnected = state.privilegedServiceConnected,
+                watchdogState = state.watchdogState,
+                running = state.runner.phase.isBusy,
             )
         }
 
