@@ -503,6 +503,19 @@ if (PETIT_BUILD_TESTS)
     add_test(NAME test_eat_diagnostics COMMAND test_eat_diagnostics)
     petit_configure_test_env(test_eat_diagnostics)
 
+    # 探索/伴随自动吃食体力吐司单次锁存器离线单测（#729）
+    add_executable(test_stamina_toast_latch tests/test_stamina_toast_latch.cpp)
+    target_link_libraries(test_stamina_toast_latch PRIVATE petit_core)
+    target_include_directories(test_stamina_toast_latch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if (NOT MSVC)
+        target_compile_options(test_stamina_toast_latch PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_stamina_toast_latch PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_stamina_toast_latch COMMAND test_stamina_toast_latch)
+    petit_configure_test_env(test_stamina_toast_latch)
+
     # P0 白线鱼塘钓鱼根因修复（持续持杆解耦、长服饰桥接、抗误水、弯角重获、防 180° 拉锯、停滞自愈与低核 INT8）独立离线单测
     add_executable(test_p0_pond_whiteline_fix tests/test_p0_pond_whiteline_fix.cpp)
     target_link_libraries(test_p0_pond_whiteline_fix PRIVATE petit_core)
