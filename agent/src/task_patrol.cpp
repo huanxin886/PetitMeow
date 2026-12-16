@@ -32,6 +32,22 @@ namespace petit {
 
 namespace detail {
 
+bool DockTrapFailureWindow::record_failed_bypass(const PierObstacleState* post_failure,
+                                                  double observed_s) {
+    if (post_failure == nullptr ||
+        (post_failure->under_feet_px < 1500 && post_failure->near_feet_px < 6000 &&
+         post_failure->total_px < 40000)) {
+        reset();
+        return false;
+    }
+    if (last_failure_s_.has_value() && observed_s - *last_failure_s_ <= 45.0) {
+        reset();
+        return true;
+    }
+    last_failure_s_ = observed_s;
+    return false;
+}
+
 InlandNudgeBudget select_inland_nudge_budget_for_terrain(
     bool use_contour_2d,
     int quick_stall_streak,
@@ -4825,8 +4841,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     std::optional<Point> coastal_fish_confirm_pt;
     double pier_bypass_cooldown_until = -1e9;
     bool pier_cooldown_from_failure = false;
-    int pier_trapped_fail_streak = 0;
-    double last_pier_trapped_fail_t = -1e9;
+    detail::DockTrapFailureWindow dock_trap_failures;
     double post_pier_return_until = -1e9;
     int stall_ticks = 0;
     int joy_zero_shift_ticks = 0;
@@ -5098,6 +5113,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         }
 
         visit_reset_used_since_catch = true;
+        dock_trap_failures.reset();
         auto nc_pause = no_catch_timer.pause_scope(ctx.clock);
         stop_cruise_timing();
         stick.release_all(TouchReleaseReason::Interact);
@@ -5459,6 +5475,54 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         if (nav.active()) nav_trk.reset(ctx.clock->now_s());
         detail::emit_info(ctx, std::string("后退 1.5s 重扫成功重新锁定海岸（海面在") + side_cn(side) + "），继续巡逻");
         return true;
+    };
+
+    auto try_escape_trapped_on_dock = [&]() -> int {
+        // 返回: 0=未触发/未脱困, 1=已脱困应continue, 2=任务停止应break
+        if (ctx.should_stop() || ctx.clock->now_s() >= deadline) return 2;
+        // 绕行/斜退已改变位置：只用结束后的抓帧，禁止复用入绕时的甲板数据。
+        const auto trap_cap = ctx.frames->capture();
+        const double observed_s = ctx.clock->now_s();
+        std::optional<PierObstacleState> post_failure;
+        if (trap_cap.ok() && !trap_cap.value.empty()) {
+            const CoastalSceneSegment trap_sc =
+                segment_coastal_scene(trap_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx,
+                                      resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
+            post_failure = analyze_pier_obstacle(trap_sc.pier_mask_small.view());
+        }
+        if (ctx.should_stop() || ctx.clock->now_s() >= deadline) return 2;
+        if (!dock_trap_failures.record_failed_bypass(
+                post_failure ? &*post_failure : nullptr, observed_s)) return 0;
+        const auto v_out =
+            try_coastal_visit_reset("木码头连续受困脱困", /*reset_no_catch_after=*/false);
+        if (v_out == CoastalVisitResetOutcome::RecoveredToCoast) {
+            pier_bypass_cooldown_until = ctx.clock->now_s() + 10.0;
+            pier_cooldown_from_failure = false;
+            prev_frame = {};
+            return 1;
+        }
+        if (v_out == CoastalVisitResetOutcome::Stopped ||
+            v_out == CoastalVisitResetOutcome::GoalReached) {
+            return 2;
+        }
+        if (v_out == CoastalVisitResetOutcome::RecoveryFailed) {
+            // 返航未实证时仍可能在好友星球，禁止继续后退扫海、掉头或抛竿。
+            res.ok = false;
+            session_interrupted = true;
+            res.error_code = "VISIT_RECOVERY_FAILED";
+            res.interrupt_reason = "visit_recovery_failed";
+            res.message = "木码头受困且拜访回家复位未能完成，海岸巡逻安全停止";
+            detail::emit_warn(ctx, res.message);
+            return 2;
+        }
+        lost_coast_stop_retry_used = false;
+        if (try_lost_coast_backoff_rescan()) {
+            pier_bypass_cooldown_until = ctx.clock->now_s() + 10.0;
+            pier_cooldown_from_failure = false;
+            prev_frame = {};
+            return 1;
+        }
+        return 0;
     };
 
     auto do_turn_around = [&](bool force_inland_180 = false) -> bool {
@@ -8013,6 +8077,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 pier_cooldown_from_failure = !bypassed;
                 if (ctx.should_stop()) break;
                 if (bypassed) {
+                    dock_trap_failures.reset();
                     ++res.obstacle_bypasses;
                     pier_bypass_cooldown_until = ctx.clock->now_s() + 18.0;
                     pier_cooldown_from_failure = false;
@@ -8134,41 +8199,6 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         ctx.clock->sleep_s(0.05);
                     }
                 };
-                auto try_escape_trapped_on_dock = [&]() -> int {
-                    // 返回: 0=未触发/未脱困, 1=已脱困应continue, 2=任务停止应break
-                    const bool trapped_on_dock_deck =
-                        (pier_state.under_feet_px >= 1500 || pier_state.near_feet_px >= 6000 ||
-                         pier_state.total_px >= 40000);
-                    if (!trapped_on_dock_deck) return 0;
-                    const double fail_now = ctx.clock->now_s();
-                    if ((fail_now - last_pier_trapped_fail_t) > 45.0) {
-                        pier_trapped_fail_streak = 0;
-                    }
-                    ++pier_trapped_fail_streak;
-                    last_pier_trapped_fail_t = fail_now;
-                    if (pier_trapped_fail_streak < 2) return 0;
-                    pier_trapped_fail_streak = 0;
-                    const auto v_out =
-                        try_coastal_visit_reset("木码头连续受困脱困", /*reset_no_catch_after=*/false);
-                    if (v_out == CoastalVisitResetOutcome::RecoveredToCoast) {
-                        pier_bypass_cooldown_until = ctx.clock->now_s() + 10.0;
-                        pier_cooldown_from_failure = false;
-                        prev_frame = {};
-                        return 1;
-                    }
-                    if (v_out == CoastalVisitResetOutcome::Stopped ||
-                        v_out == CoastalVisitResetOutcome::GoalReached) {
-                        return 2;
-                    }
-                    lost_coast_stop_retry_used = false;
-                    if (try_lost_coast_backoff_rescan()) {
-                        pier_bypass_cooldown_until = ctx.clock->now_s() + 10.0;
-                        pier_cooldown_from_failure = false;
-                        prev_frame = {};
-                        return 1;
-                    }
-                    return 0;
-                };
                 if (already_at_inland_edge) {
                     const int trap_rc = try_escape_trapped_on_dock();
                     if (trap_rc == 1) continue;
@@ -8195,7 +8225,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     bypass_stage = bridge_inland;
                     pier_bypass_cooldown_until = ctx.clock->now_s() + 18.0;
                     pier_cooldown_from_failure = false;
-                    pier_trapped_fail_streak = 0;
+                    dock_trap_failures.reset();
                     post_pier_return_until = ctx.clock->now_s() + 14.0;
                     if (auto post_cap = ctx.frames->capture(); post_cap.ok()) {
                         const CoastalSceneSegment post_sc =
@@ -10845,6 +10875,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 prev_frame = {};
                 if (ctx.should_stop()) break;
                 if (bypassed) {
+                    dock_trap_failures.reset();
                     ++res.obstacle_bypasses;
                     post_pier_return_until = ctx.clock->now_s() + 14.0;
                     if (auto post_cap = ctx.frames->capture(); post_cap.ok()) {
@@ -10858,6 +10889,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     contour_bump_boost_until = ctx.clock->now_s() + 3.5;
                     continue;
                 }
+                const int trap_rc = try_escape_trapped_on_dock();
+                if (trap_rc == 1) continue;
+                if (trap_rc == 2) break;
             }
 
             // 实心死角/峭壁 max_stages==0、正前巨石死角（内陆侧无可走干滩）或短时连卡时不浪费时间轻绕，直接 S-curve 掉头；

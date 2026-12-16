@@ -20,6 +20,7 @@
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "../src/task_internal.hpp"
 
 namespace {
 
@@ -11335,4 +11336,35 @@ PETIT_TEST(v10_r16_real_onnx_r15_dusk_sand_pier_and_village_inland_regression) {
         EXPECT_TRUE(pst.total_px >= 12000);
         EXPECT_TRUE(pst.side_front_px >= 12000);
     }
+}
+
+PETIT_TEST(v10_dock_trap_counts_only_consecutive_post_bypass_failures) {
+    detail::DockTrapFailureWindow failures;
+    PierObstacleState dock{};
+    dock.under_feet_px = 1500;
+    PierObstacleState not_trapped{};
+    not_trapped.under_feet_px = 1499;
+    not_trapped.near_feet_px = 5999;
+    not_trapped.total_px = 39999;
+
+    // A successful bypass, a non-dock result, or missing evidence breaks the sequence.
+    EXPECT_FALSE(failures.record_failed_bypass(&dock, 100.0));
+    failures.reset();
+    EXPECT_FALSE(failures.record_failed_bypass(&dock, 101.0));
+    EXPECT_FALSE(failures.record_failed_bypass(&not_trapped, 102.0));
+    EXPECT_FALSE(failures.record_failed_bypass(&dock, 103.0));
+    EXPECT_FALSE(failures.record_failed_bypass(nullptr, 104.0));
+    EXPECT_FALSE(failures.record_failed_bypass(&dock, 105.0));
+    EXPECT_TRUE(failures.record_failed_bypass(&dock, 150.0)); // exactly 45 s
+    EXPECT_FALSE(failures.record_failed_bypass(&dock, 151.0)); // trigger consumed the pair
+    EXPECT_FALSE(failures.record_failed_bypass(&dock, 197.0)); // >45 s starts a new pair
+    EXPECT_TRUE(failures.record_failed_bypass(&dock, 198.0));
+
+    // Preserve the original alternative evidence and inclusive thresholds.
+    PierObstacleState close_deck{};
+    close_deck.near_feet_px = 6000;
+    PierObstacleState large_deck{};
+    large_deck.total_px = 40000;
+    EXPECT_FALSE(failures.record_failed_bypass(&close_deck, 200.0));
+    EXPECT_TRUE(failures.record_failed_bypass(&large_deck, 201.0));
 }

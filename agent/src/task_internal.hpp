@@ -18,7 +18,21 @@
 #include "petit/json_lite.hpp"
 #include "petit/tasks.hpp"
 
+namespace petit {
+struct PierObstacleState;
+} // namespace petit
+
 namespace petit::detail {
+
+// A pair of failures must describe the dock after each attempt, not before it.
+class DockTrapFailureWindow {
+public:
+    bool record_failed_bypass(const PierObstacleState* post_failure, double observed_s);
+    void reset() { last_failure_s_.reset(); }
+
+private:
+    std::optional<double> last_failure_s_;
+};
 
 inline void emit_info(TaskContext& ctx, std::string_view msg) {
     ctx.emit_log(msg);
