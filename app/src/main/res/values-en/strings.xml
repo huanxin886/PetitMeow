@@ -2786,4 +2786,11 @@
     <string name="qqbot_ctrl_invalid_flow_arg_fmt">Invalid arguments (%1$s). Send /menu to view command usage.</string>
     <string name="notification_report_table_metric">Metric</string>
     <string name="notification_report_table_value">Value</string>
+    <string name="notification_remote_command_listener">Bidirectional Remote Commands</string>
+    <string name="notification_remote_listener_status_running">Listener status: Running</string>
+    <string name="notification_remote_listener_status_waiting">Listener status: Enabled (waiting for credentials or reconnect)</string>
+    <string name="notification_remote_listener_status_off">Listener status: Off</string>
+    <string name="notification_telegram_listener_hint">Uses getUpdates long-polling for commands &amp; inline buttons (/menu, /profiles, /flow, /start, etc.). Restricted to the configured Chat ID (send /info to inspect ID). Off by default.</string>
+    <string name="notification_discord_listener_hint">Connects to Discord Gateway for commands &amp; ActionRow buttons with Rich Embed replies. Restricted to the configured User ID (send /info to inspect ID). Off by default.</string>
+    <string name="notification_kook_listener_hint">Connects to KOOK WebSocket for commands &amp; CardMessage buttons. Restricted to the configured Target ID (send /info to inspect ID). Off by default.</string>
 </resources>

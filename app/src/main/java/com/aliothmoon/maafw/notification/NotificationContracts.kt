@@ -28,6 +28,12 @@ data class NotificationUiState(
     val qqBotHasSecret: Boolean = false,
     /** QQ 官方 Bot 私聊指令 WebSocket 网关实时状态 */
     val qqBotGatewayState: QqBotGatewayState = QqBotGatewayState(),
+    /** Telegram 双向远程指令监听实时运行态 */
+    val telegramListenerRunning: Boolean = false,
+    /** Discord 双向远程指令监听实时运行态 */
+    val discordListenerRunning: Boolean = false,
+    /** KOOK 双向远程指令监听实时运行态 */
+    val kookListenerRunning: Boolean = false,
 )
 
 sealed interface NotificationIntent {

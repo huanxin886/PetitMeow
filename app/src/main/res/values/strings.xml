@@ -2772,4 +2772,11 @@
     <string name="qqbot_ctrl_invalid_flow_arg_fmt">参数格式无效（%1$s）。请发送 /菜单 查看正确指令用法。</string>
     <string name="notification_report_table_metric">指标</string>
     <string name="notification_report_table_value">数值</string>
+    <string name="notification_remote_command_listener">双向远程指令监听</string>
+    <string name="notification_remote_listener_status_running">监听状态：运行中</string>
+    <string name="notification_remote_listener_status_waiting">监听状态：已开启（等待凭据或重连）</string>
+    <string name="notification_remote_listener_status_off">监听状态：未开启</string>
+    <string name="notification_telegram_listener_hint">开启后使用 getUpdates 长轮询接收指令与快捷按钮，支持 /菜单、/方案、/任务流、/开始自动流 等；仅响应已填 Chat ID，未填时可先发 /信息 获取。默认关闭。</string>
+    <string name="notification_discord_listener_hint">开启后连接 Discord Gateway 接收指令与交互按钮，回复采用 Rich Embed 卡片；仅响应已填 User ID，未填时可先发 /信息 获取。默认关闭。</string>
+    <string name="notification_kook_listener_hint">开启后连接 KOOK WebSocket 接收指令与卡片按钮，回复采用 CardMessage 卡片；仅响应已填目标 ID，未填时可先发 /信息 获取。默认关闭。</string>
 </resources>

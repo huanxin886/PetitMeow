@@ -10,6 +10,9 @@ import com.aliothmoon.maafw.notification.live.RunNotificationTester
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
 import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
+import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
+import com.aliothmoon.maafw.notification.remote.KookCommandListener
+import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,6 +40,9 @@ class NotificationSettingsViewModel(
     private val qqBotSecretStore: QqBotSecretStore,
     private val qqBotGatewayManager: QqBotGatewayManager,
     private val qqBotTokenManager: QqBotTokenManager,
+    private val telegramCommandListener: TelegramCommandListener,
+    private val discordCommandListener: DiscordCommandListener,
+    private val kookCommandListener: KookCommandListener,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(NotificationUiState())
@@ -89,6 +95,21 @@ class NotificationSettingsViewModel(
         viewModelScope.launch {
             qqBotGatewayManager.state.collect { gwState ->
                 _uiState.update { it.copy(qqBotGatewayState = gwState) }
+            }
+        }
+        viewModelScope.launch {
+            telegramCommandListener.running.collect { running ->
+                _uiState.update { it.copy(telegramListenerRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            discordCommandListener.running.collect { running ->
+                _uiState.update { it.copy(discordListenerRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            kookCommandListener.running.collect { running ->
+                _uiState.update { it.copy(kookListenerRunning = running) }
             }
         }
     }
