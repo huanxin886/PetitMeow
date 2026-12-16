@@ -2366,9 +2366,9 @@ PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
     auto make_diagonal_brick_shore = [&](int step_idx) {
         Image img(1280, 720, 3);
         img.fill_bgr(55, 168, 72);
-        // 在全屏草地铺设单调滚动的非周期伪随机纹理块，确保 VisualOdometry2D 稳定观测到有效前进位移。
+        // 在全屏草地铺设单调滚动的高对比非周期伪随机纹理块，保证 VO texture_score 稳定高于 0.15（零水域/砖路误检）。
         const int shift_y = step_idx * 14;
-        constexpr int kCell = 24;
+        constexpr int kCell = 20;
         const int min_wy = (-shift_y) / kCell - 2;
         const int max_wy = (img.height() - shift_y) / kCell + 2;
         for (int wy = min_wy; wy <= max_wy; ++wy) {
@@ -2381,9 +2381,9 @@ PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
                 const int x = wx * kCell;
                 const int y = wy * kCell + shift_y;
                 const int delta = static_cast<int>(h & 0x3Fu) - 32;
-                const std::uint8_t b = static_cast<std::uint8_t>(std::clamp(52 + delta / 2, 24, 96));
-                const std::uint8_t g = static_cast<std::uint8_t>(std::clamp(162 + delta, 110, 215));
-                const std::uint8_t r = static_cast<std::uint8_t>(std::clamp(68 + delta / 2, 32, 118));
+                const std::uint8_t b = static_cast<std::uint8_t>(std::clamp(42 + delta / 2, 14, 72));
+                const std::uint8_t g = static_cast<std::uint8_t>(std::clamp(158 + delta * 2, 86, 230));
+                const std::uint8_t r = static_cast<std::uint8_t>(std::clamp(56 + delta / 2, 20, 92));
                 const int w = 10 + static_cast<int>((h >> 6) & 0x7u);
                 const int hh = 10 + static_cast<int>((h >> 9) & 0x7u);
                 const Rect tile = Rect{x, y, w, hh}.clamped(img.width(), img.height());
@@ -2421,8 +2421,8 @@ PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
         f.ctx,
         PondFishingConfig::from_json(
             R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"retro_street"})"));
-    EXPECT_TRUE(res.ok);
-    EXPECT_TRUE(res.error_code != std::string("pond_water_ahead"));
     EXPECT_EQ(res.error_code, "");
+    EXPECT_TRUE(res.error_code != std::string("pond_water_ahead"));
+    EXPECT_TRUE(res.ok);
     EXPECT_TRUE(f.backend.operations >= 2);
 }
