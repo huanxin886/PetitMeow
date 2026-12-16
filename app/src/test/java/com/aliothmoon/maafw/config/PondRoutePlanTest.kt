@@ -88,7 +88,7 @@ class PondRoutePlanTest {
 
     @Test
     fun pondControlsReachOnlyTheNewActionIncludingSunHours() {
-        for (strategy in listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast")) {
+        for (strategy in listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise")) {
             val p = parameters(pondPlan(mapOf(
                 "PondFish_CastStrategy" to OptionValue.SingleCase(strategy),
                 "PondFish_SunHours" to OptionValue.Inputs(mapOf("sun_hours" to "06:30-18:15")),

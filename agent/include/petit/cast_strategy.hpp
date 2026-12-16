@@ -250,9 +250,13 @@ struct CastStrategyProfile {
     // 2. 闭环瞄准与松手复核
     bool predictive_lead = true;
     bool direct_first_move = false;
+    bool use_fixed_nominal_gain = false;
     bool fast_damped_first_jump = false;
+    double fast_first_jump_min_dist_720 = 60.0;
+    double fast_first_jump_frac = 0.85;
     bool enable_reachability_precheck = false;
-    bool solid_nudge_allow_cold_start = false;
+    bool disable_near_miss_probing = false;
+    int fast_fish_miss_abort_ticks = 8;
     bool verify_fish_before_release = false;
     double loop_sleep_s = 0.12;
     bool enable_dist_stall_clamp = false;
@@ -456,31 +460,29 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         return p;
 
     case CastStrategy::V037FastPrecise:
-        // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，融合甩枪射线-圆周阻尼首跳（上限 0.90x 根治过冲）、
-        // 70ms 高频闭环（配合在途 FIFO 延迟补偿）、Astra 10b 不可达边界预判与冷启动单次快收心。
-        p.cam_center_tol_px = 68.0;
-        p.approach_trigger_dist_720 = 300.0;
-        p.approach_ideal_dist_720 = 240.0;
+        // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，去除冗余在线校准、实线后收心与近距探测微调；
+        // 使用物理短边/DPI 归一化标称增益 + 85% 确定性阻尼首跳（>45px）+ 60ms 高频在途 FIFO 闭环 + 可达性/丢鱼快退。
+        p.cam_center_tol_px = 72.0;
+        p.approach_trigger_dist_720 = 310.0;
+        p.approach_ideal_dist_720 = 245.0;
 
         p.predictive_lead = true;
         p.direct_first_move = false;
+        p.use_fixed_nominal_gain = true;
         p.fast_damped_first_jump = true;
+        p.fast_first_jump_min_dist_720 = 45.0;
+        p.fast_first_jump_frac = 0.85;
         p.enable_reachability_precheck = true;
-        p.solid_nudge_allow_cold_start = true;
+        p.disable_near_miss_probing = true;
+        p.fast_fish_miss_abort_ticks = 4;
         p.verify_fish_before_release = false;
-        p.loop_sleep_s = 0.070;
+        p.loop_sleep_s = 0.060;
         p.enable_dist_stall_clamp = false;
         p.motion_clamp_min_sent_720 = 12.0;
         p.enable_static_rock_fast_miss = false;
         p.require_ai_solid_dist_gate = false;
         p.strict_geometric_candidate = false;
-        p.max_solid_center_nudges = 1;
-        p.solid_nudge_min_edge_720 = 26.0;
-        p.solid_nudge_max_edge_720 = 100.0;
-        p.solid_nudge_cap_px_720 = 36.0;
-        p.solid_nudge_frac = 0.78;
-        p.solid_nudge_max_stick_step = 24.0;
-        p.solid_nudge_sleep_s = 0.060;
+        p.max_solid_center_nudges = 0;
 
         p.reel_immediate_hold_on_bite = true;
         p.stow_rod_after_coastal_attempt = false;
