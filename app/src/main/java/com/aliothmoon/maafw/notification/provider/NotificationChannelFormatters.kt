@@ -110,6 +110,11 @@ object NotificationChannelFormatters {
         report.tasks?.let { ts ->
             val lines = buildList {
                 add("<b>${e(labels.sectionTasks)}</b>")
+                if (ts.total > 0) {
+                    val settled = (ts.succeeded + ts.failed + ts.cancelled).coerceIn(0, ts.total)
+                    val permille = (settled * 1_000L / ts.total).toInt()
+                    add("<code>${e(NotificationReport.renderProgressBar(permille))} (${ts.succeeded}/${ts.total})</code>")
+                }
                 add("<code>${e(NotificationReport.formatTaskCountLine(ts, labels))}</code>")
                 if (!report.compact) {
                     ts.items.take(MAX_TASK_ITEMS).forEach { item ->
@@ -131,8 +136,16 @@ object NotificationChannelFormatters {
         report.fishingSummary?.let { fish ->
             val rendered = buildList {
                 add("<b>\uD83C\uDFA3 ${e(labels.sectionFishing)}</b>")
-                NotificationReport.formatFishingLines(fish, labels, report.compact)
-                    .forEach { add("\u2022 ${e(it)}") }
+                NotificationReport.formatFishingLines(fish, labels, report.compact).forEach { line ->
+                    val colonIdx = line.indexOf(labels.colonSeparator)
+                    if (colonIdx > 0) {
+                        val field = line.substring(0, colonIdx)
+                        val value = line.substring(colonIdx + labels.colonSeparator.length)
+                        add("\u2022 <b>${e(field)}</b>${e(labels.colonSeparator)}${e(value)}")
+                    } else {
+                        add("\u2022 ${e(line)}")
+                    }
+                }
             }
             blocks += rendered.joinToString("\n")
         }
@@ -500,11 +513,16 @@ object NotificationChannelFormatters {
 
         report.tasks?.let { ts ->
             val taskLines = buildList {
-                add("#### ${escape(labels.sectionTasks)}")
+                add("#### \uD83D\uDCCA ${escape(labels.sectionTasks)}")
+                if (ts.total > 0) {
+                    val settled = (ts.succeeded + ts.failed + ts.cancelled).coerceIn(0, ts.total)
+                    val permille = (settled * 1_000L / ts.total).toInt()
+                    add("`${NotificationReport.renderProgressBar(permille)}` \u00B7 **${ts.succeeded} / ${ts.total}**")
+                }
                 add("- ${escape(NotificationReport.formatTaskCountLine(ts, labels))}")
                 if (!report.compact) {
                     ts.items.take(MAX_TASK_ITEMS).forEach { item ->
-                        val mark = if (item.success) "\u2713" else "\u2717"
+                        val mark = if (item.success) "\u2705" else "\u274C"
                         val detail = item.detail?.takeIf(String::isNotBlank)?.let {
                             " (${escape(NotificationTextSanitizer.sanitizeInline(it, 100))})"
                         }.orEmpty()
@@ -521,8 +539,16 @@ object NotificationChannelFormatters {
         report.fishingSummary?.let { fish ->
             val fishLines = buildList {
                 add("#### \uD83C\uDFA3 ${escape(labels.sectionFishing)}")
-                NotificationReport.formatFishingLines(fish, labels, report.compact)
-                    .forEach { add("- ${escape(it)}") }
+                NotificationReport.formatFishingLines(fish, labels, report.compact).forEach { line ->
+                    val colonIdx = line.indexOf(labels.colonSeparator)
+                    if (colonIdx > 0) {
+                        val field = line.substring(0, colonIdx)
+                        val value = line.substring(colonIdx + labels.colonSeparator.length)
+                        add("- **${escape(field)}**${escape(labels.colonSeparator)}${escape(value)}")
+                    } else {
+                        add("- ${escape(line)}")
+                    }
+                }
             }
             blocks += fishLines.joinToString(lineBreak)
         }
