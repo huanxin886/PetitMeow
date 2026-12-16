@@ -282,6 +282,9 @@ data class QqBotCommandLabels(
             uiTextOf(R.string.qqbot_status_fishing_total_fmt, days, sessions, catches, radiant),
         ) ?: safeFmt(statusFishingTotalFmt, days, sessions, catches, radiant)
 
+    fun formatFishingStopReason(rawReason: String): String =
+        QqBotStatusSnapshotProvider.resolveFishingInterruptReason(rawReason, localizedRenderer)
+
     fun formatBtnStart(index: Int): String = localizedRenderer?.invoke(
         uiTextOf(R.string.qqbot_btn_start_fmt, index),
     ) ?: safeFmt(btnStartFmt, index)
@@ -1242,6 +1245,10 @@ object QqBotCommandFormatter {
             )
             lines += "- **${e(labels.statusFieldFishingTotal)}**${e(labels.colonSep)}${e(totalStr)}"
         }
+        fish.latestStopReason?.takeIf(String::isNotBlank)?.let { raw ->
+            val localized = labels.formatFishingStopReason(raw)
+            lines += "- **${e(labels.fishFieldStopReason)}**${e(labels.colonSep)}${e(NotificationTextSanitizer.sanitizeInline(localized, 80))}"
+        }
         return lines.joinToString("\n")
     }
 
@@ -1361,6 +1368,10 @@ object QqBotCommandFormatter {
                 }
                 fish.total?.let { total ->
                     add("\u2022 ${labels.statusFieldFishingTotal}${labels.colonSep}${labels.formatFishingTotal(total.activeDays, total.totalSessions, total.totalCatches, total.radiantCount)}")
+                }
+                fish.latestStopReason?.takeIf(String::isNotBlank)?.let { raw ->
+                    val localized = labels.formatFishingStopReason(raw)
+                    add("\u2022 ${labels.fishFieldStopReason}${labels.colonSep}${NotificationTextSanitizer.sanitizeInline(localized, 80)}")
                 }
             }
             sections += fishLines.joinToString("\n")

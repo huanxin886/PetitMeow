@@ -642,16 +642,17 @@ object FishingReportSummaryCollector {
     }
 
     private fun resolveInterruptReason(raw: String, renderText: (UiText) -> String): String {
-        val resId = when (raw.trim().lowercase(Locale.US)) {
-            FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
-            FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
-            FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
-            FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
-            FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
-            FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
-            FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
-            else -> null
-        }
+        val resId = com.aliothmoon.maafw.stats.EatDiagnostics.resolveLabelRes(raw)
+            ?: when (raw.trim().lowercase(Locale.US)) {
+                FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
+                FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
+                FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
+                FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
+                FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
+                FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
+                FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
+                else -> null
+            }
         return if (resId != null) {
             renderText(uiTextOf(resId))
         } else {

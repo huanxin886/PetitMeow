@@ -2908,17 +2908,23 @@ private fun SessionRecordTile(
         FishingSessionRecord.STATUS_RUNNING -> R.string.fishing_stats_session_status_running to palette.success
         FishingSessionRecord.STATUS_STOPPED -> R.string.fishing_stats_session_status_stopped to palette.warning
         FishingSessionRecord.STATUS_INTERRUPTED -> {
-            val reasonRes = when (session.interruptReason?.lowercase()) {
-                FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
-                FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
-                FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
-                FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
-                FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
-                FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
-                FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
-                else -> R.string.fishing_stats_session_status_interrupted
+            val reasonRes = com.aliothmoon.maafw.stats.EatDiagnostics.resolveLabelRes(session.interruptReason)
+                ?: when (session.interruptReason?.lowercase()) {
+                    FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
+                    FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
+                    FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
+                    FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
+                    FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
+                    FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
+                    FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
+                    else -> R.string.fishing_stats_session_status_interrupted
+                }
+            val tone = if (com.aliothmoon.maafw.stats.EatDiagnostics.isEatReason(session.interruptReason)) {
+                palette.warning
+            } else {
+                palette.neutral
             }
-            reasonRes to palette.neutral
+            reasonRes to tone
         }
         else -> {
             val completedRes = if (session.rolloverSplit) {
@@ -3102,6 +3108,23 @@ private fun SessionRecordTile(
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                }
+            }
+
+            val eatAdviceRes = com.aliothmoon.maafw.stats.EatDiagnostics.resolveAdviceRes(session.interruptReason)
+            if (eatAdviceRes != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.warning.container.copy(alpha = 0.55f))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = stringResource(eatAdviceRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning.content,
+                    )
                 }
             }
 

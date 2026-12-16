@@ -2417,7 +2417,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                     if (aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina) {
                         if (!cfg.fishing.auto_eat || !ctx.food || elapsed(ctx, deadline)) {
-                            fail("pond_stamina", "体力不足，鱼塘钓鱼已停止");
+                            const auto stop_r = !cfg.fishing.auto_eat
+                                                    ? detail::EatStopReason::Disabled
+                                                    : detail::EatStopReason::StateBlocked;
+                            fail(detail::eat_stop_reason_code(stop_r),
+                                 std::string(detail::eat_stop_reason_cn(stop_r)) + "，鱼塘钓鱼已停止");
                             break;
                         }
                         auto live_frame = ctx.frames->capture();
@@ -2443,7 +2447,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (pre_blocked ||
                             (meal.outcome != EatOutcome::AteRestored &&
                              meal.outcome != EatOutcome::OvereatDismissed)) {
-                            fail("pond_stamina", "补食未确认，鱼塘钓鱼已停止");
+                            const auto stop_r = detail::classify_eat_stop_reason(
+                                meal, pre_blocked, cfg.fishing.auto_eat);
+                            const std::string code = detail::eat_stop_reason_code(stop_r);
+                            const std::string desc = detail::eat_stop_reason_cn(stop_r);
+                            fail(code.empty() ? "pond_stamina" : code,
+                                 (desc.empty() ? "补食未确认" : desc) + "，鱼塘钓鱼已停止");
                             break;
                         }
                     }
@@ -2657,10 +2666,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         : (frames.externally_stopped() && !pond_network_fatal)
                               ? "stopped"
                               : (out.ok ? "completed" : "interrupted");
-    session.finish(pond_status,
-                   (pond_status == "interrupted" && pond_network_fatal)
-                       ? std::string_view("network_fatal")
-                       : std::string_view{});
+    const std::string_view pond_interrupt_reason =
+        (pond_status == "interrupted" && pond_network_fatal)
+            ? std::string_view("network_fatal")
+            : ((pond_status == "interrupted" &&
+                detail::parse_eat_stop_reason(out.error_code) != detail::EatStopReason::None)
+                   ? std::string_view(out.error_code)
+                   : std::string_view{});
+    session.finish(pond_status, pond_interrupt_reason);
     return out;
 }
 

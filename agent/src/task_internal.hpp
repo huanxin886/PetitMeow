@@ -17,6 +17,7 @@
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/tasks.hpp"
+#include "eat_diagnostics.hpp"
 
 namespace petit {
 struct PierObstacleState;
