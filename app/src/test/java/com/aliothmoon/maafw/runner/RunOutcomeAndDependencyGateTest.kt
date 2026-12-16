@@ -994,4 +994,25 @@ class RunOutcomeAndDependencyGateTest {
         assertTrue(result is ExecutionResult.Cancelled)
         assertTrue(postStopCount.get() >= 1)
     }
+
+    @Test
+    fun `PetitAutoCooking bypasses live world probe so cooking UI launch does not deadlock`() {
+        val dep = PetitTaskDependencyRegistry.resolve("PetitAutoCooking")
+        assertFalse(dep.requiresWorldReady)
+
+        val coord = RunDispatchCoordinator(
+            executionId = "exec-cook-direct",
+            frozenDisplayGeneration = 0L,
+            strictDisplayGeneration = false,
+        )
+        val spec = DispatchTaskSpec(
+            index = 0,
+            taskInstanceId = "t-cook",
+            taskName = "PetitAutoCooking",
+            entry = "PetitAutoCooking",
+            providesWorldReady = dep.providesWorldReady,
+            requiresWorldReady = dep.requiresWorldReady,
+        )
+        assertEquals(DispatchDecision.ExecuteTask, coord.evaluateBeforeDispatch(spec, 0L))
+    }
 }

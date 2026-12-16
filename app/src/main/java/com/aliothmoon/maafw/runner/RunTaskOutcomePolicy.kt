@@ -48,7 +48,9 @@ object PetitTaskDependencyRegistry {
         "PetitBazaarBridgeFishing",
         "PetitCoastalPickup",
         "PetitExplorationAssist",
-        "PetitAutoCooking",
+        // 注：PetitAutoCooking 在灶台烹饪界面直接启动（无主世界 HUD），不列入主世界强依赖，
+        // 避免与实时主世界探针形成「回主界面无烹饪界面、回烹饪无主界面」死锁；
+        // 任务内部 Preflight 已自带烹饪界面按钮/弹窗与网络断线守卫。
         "PetitAutoPickup",
         "PetitAutoBugCatch",
         "PetitAutoTongs",
