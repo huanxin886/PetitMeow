@@ -2310,8 +2310,8 @@ PETIT_TEST(v037_fast_precise_anisotropic_gain_and_release_centering) {
 }
 
 PETIT_TEST(V037EmptyWaterFastAbortUsesRealCancelZone) {
-    // 回归：长按抛竿后全程未检出真实鱼影时，v037 即使距旧坐标 <= 90px 也应在 ~0.5s 内快速取消，
-    // 且必须滑至真机「✕」取消区 (1200,320)@720P 松手，绝不向空水抛钩。
+    // 回归：长按抛竿后全程未检出真实鱼影时，v037 即使距旧坐标 <= 90px 也应在 <2.0s 内快速取消，
+    // 且必须滑至真机「✕」取消区 (1222,400)@720P 松手，绝不向空水抛钩。
     petit::CoordMapper mapper(1280, 720);
     petit::VisionBundle vision;
     vision.bobber.set_templates(make_minimal_tpl(), {});
@@ -2351,8 +2351,8 @@ PETIT_TEST(V037EmptyWaterFastAbortUsesRealCancelZone) {
     EXPECT_FALSE(ar.cast_released);
     EXPECT_TRUE(elapsed < 2.0);
     EXPECT_TRUE(!hw.moves.empty());
-    EXPECT_EQ(hw.moves.back().x, 1200);
-    EXPECT_EQ(hw.moves.back().y, 320);
+    EXPECT_EQ(hw.moves.back().x, 1222);
+    EXPECT_EQ(hw.moves.back().y, 400);
 }
 
 PETIT_TEST(V037PreCastOccludedSolidHitReleases) {
