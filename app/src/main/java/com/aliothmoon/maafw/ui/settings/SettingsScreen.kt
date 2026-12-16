@@ -233,6 +233,7 @@ fun SettingsScreen(
                     onOpenAiSettings = onOpenAiSettings,
                 )
                 RunDurationSection(settingsState, onSettingsIntent)
+                CastCalibrationResetSection(locked = state.configurationLocked)
 
                 // 2. 运行方式与权限（后端选择 + 就地授权条 + 后台/前台运行行为）
                 OtherSection(state, settingsState, onIntent, onSettingsIntent)
