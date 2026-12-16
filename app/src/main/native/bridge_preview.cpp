@@ -5,8 +5,10 @@
 #include "preview_telemetry.h"
 
 #include <android/hardware_buffer.h>
+#include <android/looper.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
 #include <media/NdkImageReader.h>
 
 #include <EGL/egl.h>
@@ -18,9 +20,11 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <queue>
+#include <sstream>
 #include <thread>
 
 #ifndef EGL_TIMESTAMPS_ANDROID
@@ -35,6 +39,18 @@
 #ifndef EGL_TIMESTAMP_INVALID_ANDROID
 #define EGL_TIMESTAMP_INVALID_ANDROID (-1)
 #endif
+#ifndef GL_TIME_ELAPSED_EXT
+#define GL_TIME_ELAPSED_EXT 0x88BF
+#endif
+#ifndef GL_QUERY_RESULT_EXT
+#define GL_QUERY_RESULT_EXT 0x8866
+#endif
+#ifndef GL_QUERY_RESULT_AVAILABLE_EXT
+#define GL_QUERY_RESULT_AVAILABLE_EXT 0x8867
+#endif
+#ifndef GL_GPU_DISJOINT_EXT
+#define GL_GPU_DISJOINT_EXT 0x8FBB
+#endif
 
 namespace {
 
@@ -43,6 +59,12 @@ using namespace petit::preview;
 using GetNextFrameIdAndroidFn = EGLBoolean(EGLAPIENTRY *)(EGLDisplay, EGLSurface, EGLuint64KHR *);
 using GetFrameTimestampsAndroidFn = EGLBoolean(EGLAPIENTRY *)(
         EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *);
+using GlGenQueriesExtFn = void(GL_APIENTRY *)(GLsizei, GLuint *);
+using GlDeleteQueriesExtFn = void(GL_APIENTRY *)(GLsizei, const GLuint *);
+using GlBeginQueryExtFn = void(GL_APIENTRY *)(GLenum, GLuint);
+using GlEndQueryExtFn = void(GL_APIENTRY *)(GLenum);
+using GlGetQueryObjectivExtFn = void(GL_APIENTRY *)(GLuint, GLenum, GLint *);
+using GlGetQueryObjectui64vExtFn = void(GL_APIENTRY *)(GLuint, GLenum, GLuint64 *);
 
 PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC g_eglGetNativeClientBufferANDROID = nullptr;
 PFNEGLCREATEIMAGEKHRPROC g_eglCreateImageKHR = nullptr;
@@ -50,6 +72,12 @@ PFNEGLDESTROYIMAGEKHRPROC g_eglDestroyImageKHR = nullptr;
 PFNGLEGLIMAGETARGETTEXTURE2DOESPROC g_glEGLImageTargetTexture2DOES = nullptr;
 GetNextFrameIdAndroidFn g_eglGetNextFrameIdANDROID = nullptr;
 GetFrameTimestampsAndroidFn g_eglGetFrameTimestampsANDROID = nullptr;
+GlGenQueriesExtFn g_glGenQueriesEXT = nullptr;
+GlDeleteQueriesExtFn g_glDeleteQueriesEXT = nullptr;
+GlBeginQueryExtFn g_glBeginQueryEXT = nullptr;
+GlEndQueryExtFn g_glEndQueryEXT = nullptr;
+GlGetQueryObjectivExtFn g_glGetQueryObjectivEXT = nullptr;
+GlGetQueryObjectui64vExtFn g_glGetQueryObjectui64vEXT = nullptr;
 
 struct EGLState {
     EGLDisplay display = EGL_NO_DISPLAY;
@@ -59,6 +87,12 @@ struct EGLState {
     GLuint program = 0;
     GLuint textureId = 0;
     bool timestampsSupported = false;
+    bool gpuTimerSupported = false;
+    GLuint gpuTimerQueries[2] = {0, 0};
+    bool gpuTimerInFlight[2] = {false, false};
+    int gpuTimerCursor = 0;
+    int64_t lastGpuTimeNs = kUnknownInt64;
+    uint64_t gpuTimerDisjointCount = 0;
     bool glInitFailed = false;
 };
 
@@ -101,14 +135,24 @@ jobject g_previewSurfaceObj = nullptr;
 std::mutex g_previewMutex;
 std::atomic<bool> g_hasPreview{false};
 
-// Session / epoch tracking (all debug features default strictly OFF).
+// Session / epoch tracking (all enhanced features default strictly OFF).
 std::atomic<uint64_t> g_runId{0};
 std::atomic<int64_t> g_displayGeneration{0};
 std::atomic<uint64_t> g_surfaceEpoch{0};
 std::atomic<uint64_t> g_modeEpoch{1};
-std::atomic<bool> g_pacingDebugEnabled{false};
+std::atomic<int32_t> g_requestedMode{static_cast<int32_t>(PreviewMode::kPassthroughOff)};
+std::atomic<int32_t> g_effectiveMode{static_cast<int32_t>(PreviewMode::kPassthroughOff)};
+std::atomic<int32_t> g_effectiveReason{static_cast<int32_t>(ActiveModeReason::kDefaultOff)};
 std::atomic<bool> g_touchActive{false};
+std::atomic<bool> g_guardThermalThrottle{false};
+std::atomic<bool> g_guardThermalCritical{false};
+std::atomic<bool> g_guardPipOrHidden{false};
+std::atomic<bool> g_guardStaleBlocked{false};
 std::atomic<int32_t> g_displayRefreshMilliHz{0};
+std::atomic<bool> g_sourceDomainCalibrated{false};
+std::atomic<bool> g_gpuTimerSupportedAtomic{false};
+std::atomic<bool> g_gles3ActiveAtomic{false};
+std::atomic<bool> g_vsyncWaitActive{false};
 
 EGLState g_eglState;
 PendingPresentQueue g_pendingPresentQueue;
@@ -125,6 +169,248 @@ bool g_pendingDetach = false;
 bool g_pendingBlank = false;
 AImage *g_renderingImage = nullptr;
 std::condition_variable g_renderDoneCv;
+
+// Dynamic AChoreographer VSync monitor running on a dedicated ALooper thread.
+// Only posts callbacks while enhanced mode is active; completely idle (0 wakeups) in OFF mode.
+class PreviewVsyncMonitor {
+public:
+    using OpaqueChoreographer = void;
+    using OpaqueFrameCallbackData = void;
+    using FrameCallbackFn = void (*)(long frameTimeNanos, void *data);
+    using FrameCallback64Fn = void (*)(int64_t frameTimeNanos, void *data);
+    using VsyncCallbackFn = void (*)(const OpaqueFrameCallbackData *data, void *userData);
+    using GetInstanceFn = OpaqueChoreographer *(*)();
+    using PostFrameCallbackFn = void (*)(OpaqueChoreographer *, FrameCallbackFn, void *);
+    using PostFrameCallback64Fn = void (*)(OpaqueChoreographer *, FrameCallback64Fn, void *);
+    using PostVsyncCallbackFn = void (*)(OpaqueChoreographer *, VsyncCallbackFn, void *);
+    using GetFrameTimeNanosFn = int64_t (*)(const OpaqueFrameCallbackData *);
+    using GetPreferredTimelineFn = size_t (*)(const OpaqueFrameCallbackData *);
+    using GetTimelinesLengthFn = size_t (*)(const OpaqueFrameCallbackData *);
+    using GetExpectedPresentFn = int64_t (*)(const OpaqueFrameCallbackData *, size_t);
+
+    void SetActive(bool active) {
+        active_.store(active, std::memory_order_release);
+        if (!active) {
+            epoch_.fetch_add(1, std::memory_order_acq_rel);
+            last_vsync_ns_.store(kUnknownInt64, std::memory_order_release);
+            next_vsync_ns_.store(kUnknownInt64, std::memory_order_release);
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!started_) {
+            started_ = true;
+            stop_requested_.store(false, std::memory_order_release);
+            thread_ = std::thread(&PreviewVsyncMonitor::Loop, this);
+        } else if (looper_) {
+            ALooper_wake(looper_);
+        }
+    }
+
+    void Shutdown() {
+        active_.store(false, std::memory_order_release);
+        epoch_.fetch_add(1, std::memory_order_acq_rel);
+        std::thread toJoin;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stop_requested_.store(true, std::memory_order_release);
+            if (looper_) {
+                ALooper_wake(looper_);
+            }
+            if (thread_.joinable()) {
+                toJoin = std::move(thread_);
+            }
+            started_ = false;
+        }
+        if (toJoin.joinable()) {
+            toJoin.join();
+        }
+        last_vsync_ns_.store(kUnknownInt64, std::memory_order_release);
+        next_vsync_ns_.store(kUnknownInt64, std::memory_order_release);
+    }
+
+    bool IsAvailable() const {
+        return available_.load(std::memory_order_acquire);
+    }
+
+    int64_t LastVsyncNs() const {
+        return last_vsync_ns_.load(std::memory_order_acquire);
+    }
+
+    int64_t NextVsyncNs() const {
+        return next_vsync_ns_.load(std::memory_order_acquire);
+    }
+
+private:
+    void ResolveSymbolsOnce() {
+        if (symbols_resolved_) {
+            return;
+        }
+        symbols_resolved_ = true;
+        void *lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) {
+            return;
+        }
+        get_instance_ = reinterpret_cast<GetInstanceFn>(dlsym(lib, "AChoreographer_getInstance"));
+        post_vsync_ = reinterpret_cast<PostVsyncCallbackFn>(dlsym(lib, "AChoreographer_postVsyncCallback"));
+        get_frame_time_ = reinterpret_cast<GetFrameTimeNanosFn>(
+                dlsym(lib, "AChoreographerFrameCallbackData_getFrameTimeNanos"));
+        get_preferred_idx_ = reinterpret_cast<GetPreferredTimelineFn>(
+                dlsym(lib, "AChoreographerFrameCallbackData_getPreferredFrameTimelineIndex"));
+        get_timelines_len_ = reinterpret_cast<GetTimelinesLengthFn>(
+                dlsym(lib, "AChoreographerFrameCallbackData_getFrameTimelinesLength"));
+        get_expected_present_ = reinterpret_cast<GetExpectedPresentFn>(
+                dlsym(lib, "AChoreographerFrameCallbackData_getExpectedPresentationTimeNanos"));
+        post_cb64_ = reinterpret_cast<PostFrameCallback64Fn>(
+                dlsym(lib, "AChoreographer_postFrameCallback64"));
+        post_cb_ = reinterpret_cast<PostFrameCallbackFn>(
+                dlsym(lib, "AChoreographer_postFrameCallback"));
+    }
+
+    void OnTick(int64_t frameTimeNs, int64_t expectedPresentNs) {
+        callback_pending_.store(false, std::memory_order_release);
+        if (!active_.load(std::memory_order_acquire) || stop_requested_.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (frameTimeNs > 0) {
+            const int64_t prev = last_vsync_ns_.exchange(frameTimeNs, std::memory_order_acq_rel);
+            int64_t nextNs = expectedPresentNs;
+            if (nextNs <= frameTimeNs) {
+                int64_t periodNs = 0;
+                const int32_t milliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+                if (milliHz > 0) {
+                    periodNs = static_cast<int64_t>(
+                            std::llround(1000000000000.0 / static_cast<double>(milliHz)));
+                } else if (prev > 0 && frameTimeNs > prev && (frameTimeNs - prev) < 100000000LL) {
+                    periodNs = frameTimeNs - prev;
+                }
+                nextNs = (periodNs > 0) ? (frameTimeNs + periodNs) : kUnknownInt64;
+            }
+            next_vsync_ns_.store(nextNs, std::memory_order_release);
+            if (g_vsyncWaitActive.load(std::memory_order_acquire)) {
+                g_renderCv.notify_one();
+            }
+        }
+        ScheduleNextLocked();
+    }
+
+    static void StaticVsyncCb(const OpaqueFrameCallbackData *cbData, void *userData) {
+        auto *self = static_cast<PreviewVsyncMonitor *>(userData);
+        if (!self || !cbData) {
+            return;
+        }
+        const int64_t frameTimeNs = self->get_frame_time_ ? self->get_frame_time_(cbData) : kUnknownInt64;
+        int64_t expectedPresentNs = kUnknownInt64;
+        if (self->get_timelines_len_ && self->get_preferred_idx_ && self->get_expected_present_) {
+            const size_t len = self->get_timelines_len_(cbData);
+            const size_t pref = self->get_preferred_idx_(cbData);
+            if (len > 0 && pref < len) {
+                expectedPresentNs = self->get_expected_present_(cbData, pref);
+            }
+        }
+        self->OnTick(frameTimeNs, expectedPresentNs);
+    }
+
+    static void StaticCb64(int64_t frameTimeNanos, void *userData) {
+        auto *self = static_cast<PreviewVsyncMonitor *>(userData);
+        if (self) {
+            self->OnTick(frameTimeNanos, kUnknownInt64);
+        }
+    }
+
+    static void StaticCb32(long frameTimeNanos, void *userData) {
+        auto *self = static_cast<PreviewVsyncMonitor *>(userData);
+        if (self) {
+            self->OnTick(static_cast<int64_t>(frameTimeNanos), kUnknownInt64);
+        }
+    }
+
+    void ScheduleNextLocked() {
+        if (!choreographer_ || !active_.load(std::memory_order_acquire) ||
+            stop_requested_.load(std::memory_order_acquire)) {
+            return;
+        }
+        bool expected = false;
+        if (!callback_pending_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (post_vsync_ && get_frame_time_) {
+            post_vsync_(choreographer_, &PreviewVsyncMonitor::StaticVsyncCb, this);
+        } else if (post_cb64_) {
+            post_cb64_(choreographer_, &PreviewVsyncMonitor::StaticCb64, this);
+        } else if (post_cb_) {
+            post_cb_(choreographer_, &PreviewVsyncMonitor::StaticCb32, this);
+        } else {
+            callback_pending_.store(false, std::memory_order_release);
+        }
+    }
+
+    void Loop() {
+        ResolveSymbolsOnce();
+        ALooper *looper = ALooper_prepare(0);
+        if (looper) {
+            ALooper_acquire(looper);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            looper_ = looper;
+        }
+        if (get_instance_ && (post_vsync_ || post_cb64_ || post_cb_)) {
+            choreographer_ = get_instance_();
+        }
+        const bool avail = (looper != nullptr && choreographer_ != nullptr);
+        available_.store(avail, std::memory_order_release);
+        if (!avail) {
+            if (looper) {
+                ALooper_release(looper);
+                std::lock_guard<std::mutex> lock(mu_);
+                looper_ = nullptr;
+            }
+            return;
+        }
+
+        while (!stop_requested_.load(std::memory_order_acquire)) {
+            if (active_.load(std::memory_order_acquire)) {
+                ScheduleNextLocked();
+                ALooper_pollOnce(100, nullptr, nullptr, nullptr);
+            } else {
+                ALooper_pollOnce(250, nullptr, nullptr, nullptr);
+            }
+        }
+
+        choreographer_ = nullptr;
+        callback_pending_.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            looper_ = nullptr;
+        }
+        ALooper_release(looper);
+    }
+
+    std::mutex mu_;
+    std::thread thread_;
+    ALooper *looper_ = nullptr;
+    OpaqueChoreographer *choreographer_ = nullptr;
+    bool started_ = false;
+    bool symbols_resolved_ = false;
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> active_{false};
+    std::atomic<bool> available_{false};
+    std::atomic<bool> callback_pending_{false};
+    std::atomic<uint64_t> epoch_{1};
+    std::atomic<int64_t> last_vsync_ns_{kUnknownInt64};
+    std::atomic<int64_t> next_vsync_ns_{kUnknownInt64};
+
+    GetInstanceFn get_instance_ = nullptr;
+    PostVsyncCallbackFn post_vsync_ = nullptr;
+    GetFrameTimeNanosFn get_frame_time_ = nullptr;
+    GetPreferredTimelineFn get_preferred_idx_ = nullptr;
+    GetTimelinesLengthFn get_timelines_len_ = nullptr;
+    GetExpectedPresentFn get_expected_present_ = nullptr;
+    PostFrameCallback64Fn post_cb64_ = nullptr;
+    PostFrameCallbackFn post_cb_ = nullptr;
+};
+
+PreviewVsyncMonitor g_vsyncMonitor;
 
 bool HasExtension(const char *extensions, const char *target) {
     if (!extensions || !target) {
@@ -162,9 +448,29 @@ FrameIdentity CurrentActiveEpoch() {
     return epoch;
 }
 
+PreviewMode CurrentRequestedMode() {
+    return PreviewModeFromInt(g_requestedMode.load(std::memory_order_acquire));
+}
+
+PreviewGuardState CurrentGuardState() {
+    PreviewGuardState g{};
+    g.thermal_throttle = g_guardThermalThrottle.load(std::memory_order_acquire);
+    g.thermal_critical = g_guardThermalCritical.load(std::memory_order_acquire);
+    g.pip_or_hidden = g_guardPipOrHidden.load(std::memory_order_acquire);
+    g.stale_guard_blocked = g_guardStaleBlocked.load(std::memory_order_acquire);
+    return g;
+}
+
 PacerConfig BuildCurrentPacerConfig() {
     PacerConfig cfg{};
-    cfg.enabled = g_pacingDebugEnabled.load(std::memory_order_acquire);
+    const auto resolved = ResolveGuardedPreviewMode(
+            CurrentRequestedMode(),
+            g_hasPreview.load(std::memory_order_acquire),
+            g_touchActive.load(std::memory_order_acquire),
+            CurrentGuardState(),
+            g_displayRefreshMilliHz.load(std::memory_order_acquire),
+            g_gles3ActiveAtomic.load(std::memory_order_acquire));
+    cfg.enabled = (resolved.effective_mode != PreviewMode::kPassthroughOff);
     const int32_t milliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
     cfg.display_refresh_hz = (milliHz > 0) ? (static_cast<double>(milliHz) / 1000.0) : 0.0;
     cfg.display_period_ns = kUnknownInt64;
@@ -182,39 +488,28 @@ void SyncTelemetryStateLocked(bool surfaceAttached,
             g_surfaceEpoch.load(std::memory_order_acquire),
             modeEpoch);
 
-    const PreviewMode requested = g_pacingDebugEnabled.load(std::memory_order_acquire)
-            ? PreviewMode::kRealFramePacing
-            : PreviewMode::kPassthroughOff;
+    const PreviewMode requested = CurrentRequestedMode();
     if (!surfaceAttached) {
+        g_effectiveMode.store(static_cast<int32_t>(PreviewMode::kPassthroughOff), std::memory_order_release);
+        g_effectiveReason.store(static_cast<int32_t>(ActiveModeReason::kSurfaceDetached), std::memory_order_release);
         telemetry.SetModeState(requested, PreviewMode::kPassthroughOff,
                                ActiveModeReason::kSurfaceDetached, modeEpoch);
         return;
     }
+    g_effectiveMode.store(static_cast<int32_t>(effectiveMode), std::memory_order_release);
+    g_effectiveReason.store(static_cast<int32_t>(effectiveReason), std::memory_order_release);
     telemetry.SetModeState(requested, effectiveMode, effectiveReason, modeEpoch);
 }
 
 void SyncTelemetryDefaultLocked(bool surfaceAttached) {
-    const bool pacingRequested = g_pacingDebugEnabled.load(std::memory_order_acquire);
-    if (!surfaceAttached) {
-        SyncTelemetryStateLocked(false, PreviewMode::kPassthroughOff, ActiveModeReason::kSurfaceDetached);
-        return;
-    }
-    if (!pacingRequested) {
-        SyncTelemetryStateLocked(true, PreviewMode::kPassthroughOff, ActiveModeReason::kDefaultOff);
-        return;
-    }
-    if (g_touchActive.load(std::memory_order_acquire)) {
-        SyncTelemetryStateLocked(true, PreviewMode::kPassthroughOff, ActiveModeReason::kTouchPreempted);
-        return;
-    }
-    const int32_t milliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
-    if (milliHz <= 0) {
-        SyncTelemetryStateLocked(true, PreviewMode::kPassthroughOff,
-                                 ActiveModeReason::kRefreshRateUnsupported);
-        return;
-    }
-    SyncTelemetryStateLocked(true, PreviewMode::kRealFramePacing,
-                             ActiveModeReason::kDebugSwitchEnabled);
+    const auto resolved = ResolveGuardedPreviewMode(
+            CurrentRequestedMode(),
+            surfaceAttached,
+            g_touchActive.load(std::memory_order_acquire),
+            CurrentGuardState(),
+            g_displayRefreshMilliHz.load(std::memory_order_acquire),
+            g_gles3ActiveAtomic.load(std::memory_order_acquire));
+    SyncTelemetryStateLocked(surfaceAttached, resolved.effective_mode, resolved.effective_reason);
 }
 
 void FlushPendingTimestampsAsUnknown() {
@@ -403,13 +698,37 @@ bool EnsureGlObjects() {
 
     g_eglState.program = program;
     g_eglState.textureId = textureId;
+
+    // Probe GL_EXT_disjoint_timer_query honestly; never fabricate GPU timing support.
+    const char *glExtensions = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+    bool gpuTimerReady = false;
+    if (HasExtension(glExtensions, "GL_EXT_disjoint_timer_query")) {
+        g_glGenQueriesEXT = reinterpret_cast<GlGenQueriesExtFn>(eglGetProcAddress("glGenQueriesEXT"));
+        g_glDeleteQueriesEXT = reinterpret_cast<GlDeleteQueriesExtFn>(eglGetProcAddress("glDeleteQueriesEXT"));
+        g_glBeginQueryEXT = reinterpret_cast<GlBeginQueryExtFn>(eglGetProcAddress("glBeginQueryEXT"));
+        g_glEndQueryEXT = reinterpret_cast<GlEndQueryExtFn>(eglGetProcAddress("glEndQueryEXT"));
+        g_glGetQueryObjectivEXT = reinterpret_cast<GlGetQueryObjectivExtFn>(
+                eglGetProcAddress("glGetQueryObjectivEXT"));
+        g_glGetQueryObjectui64vEXT = reinterpret_cast<GlGetQueryObjectui64vExtFn>(
+                eglGetProcAddress("glGetQueryObjectui64vEXT"));
+        if (g_glGenQueriesEXT && g_glDeleteQueriesEXT && g_glBeginQueryEXT &&
+            g_glEndQueryEXT && g_glGetQueryObjectivEXT && g_glGetQueryObjectui64vEXT) {
+            g_glGenQueriesEXT(2, g_eglState.gpuTimerQueries);
+            gpuTimerReady = (g_eglState.gpuTimerQueries[0] != 0 && g_eglState.gpuTimerQueries[1] != 0);
+        }
+    }
+    g_eglState.gpuTimerSupported = gpuTimerReady;
+    g_gpuTimerSupportedAtomic.store(gpuTimerReady, std::memory_order_release);
     return true;
 }
 
 void DetachWindow() {
     FlushPendingTimestampsAsUnknown();
     g_eglState.timestampsSupported = false;
-    GetPreviewTelemetry().SetCapabilities(false, false, false);
+    g_eglState.gpuTimerInFlight[0] = false;
+    g_eglState.gpuTimerInFlight[1] = false;
+    g_sourceDomainCalibrated.store(false, std::memory_order_release);
+    GetPreviewTelemetry().SetCapabilities(false, g_eglState.gpuTimerSupported, false);
     if (g_eglState.surface == EGL_NO_SURFACE) {
         return;
     }
@@ -468,12 +787,16 @@ bool AttachWindow(ANativeWindow *window) {
         }
     }
     g_eglState.timestampsSupported = timestampsReady;
-    GetPreviewTelemetry().SetCapabilities(timestampsReady, false, false);
 
     if (!EnsureGlObjects()) {
+        GetPreviewTelemetry().SetCapabilities(timestampsReady, false, false);
         eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         return false;
     }
+    GetPreviewTelemetry().SetCapabilities(
+            timestampsReady,
+            g_eglState.gpuTimerSupported,
+            g_sourceDomainCalibrated.load(std::memory_order_acquire));
 
     EGLint width = 0;
     EGLint height = 0;
@@ -490,6 +813,15 @@ void DestroyEgl() {
     if (g_eglState.display == EGL_NO_DISPLAY) {
         return;
     }
+    if (g_eglState.surface != EGL_NO_SURFACE && g_eglState.context != EGL_NO_CONTEXT &&
+        g_eglState.gpuTimerSupported && g_glDeleteQueriesEXT) {
+        if (eglMakeCurrent(g_eglState.display, g_eglState.surface, g_eglState.surface,
+                           g_eglState.context) == EGL_TRUE) {
+            g_glDeleteQueriesEXT(2, g_eglState.gpuTimerQueries);
+        }
+    }
+    g_gpuTimerSupportedAtomic.store(false, std::memory_order_release);
+    g_gles3ActiveAtomic.store(false, std::memory_order_release);
     eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (g_eglState.surface != EGL_NO_SURFACE) {
         eglDestroySurface(g_eglState.display, g_eglState.surface);
@@ -561,6 +893,36 @@ RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KH
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, g_eglState.textureId);
     g_glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, image);
 
+    // Non-blocking ping-pong EXT_disjoint_timer_query when telemetry is enabled.
+    bool timerStarted = false;
+    int activeTimerSlot = g_eglState.gpuTimerCursor;
+    if (trackTelemetry && g_eglState.gpuTimerSupported) {
+        const int readSlot = 1 - activeTimerSlot;
+        if (g_eglState.gpuTimerInFlight[readSlot]) {
+            GLint available = GL_FALSE;
+            g_glGetQueryObjectivEXT(g_eglState.gpuTimerQueries[readSlot],
+                                    GL_QUERY_RESULT_AVAILABLE_EXT, &available);
+            if (available == GL_TRUE) {
+                GLint disjoint = GL_FALSE;
+                glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+                if (disjoint == GL_TRUE) {
+                    ++g_eglState.gpuTimerDisjointCount;
+                    g_eglState.lastGpuTimeNs = kUnknownInt64;
+                } else {
+                    GLuint64 elapsedNs = 0;
+                    g_glGetQueryObjectui64vEXT(g_eglState.gpuTimerQueries[readSlot],
+                                               GL_QUERY_RESULT_EXT, &elapsedNs);
+                    g_eglState.lastGpuTimeNs = static_cast<int64_t>(elapsedNs);
+                }
+                g_eglState.gpuTimerInFlight[readSlot] = false;
+            }
+        }
+        if (!g_eglState.gpuTimerInFlight[activeTimerSlot]) {
+            g_glBeginQueryEXT(GL_TIME_ELAPSED_EXT, g_eglState.gpuTimerQueries[activeTimerSlot]);
+            timerStarted = true;
+        }
+    }
+
     glClear(GL_COLOR_BUFFER_BIT);
     GLfloat vertices[] = {-1, 1, -1, -1, 1, 1, 1, -1};
     GLfloat texCoords[] = {0, 0, 0, 1, 1, 0, 1, 1};
@@ -574,6 +936,12 @@ RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KH
     glVertexAttribPointer(texLoc, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
 
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    if (timerStarted) {
+        g_glEndQueryEXT(GL_TIME_ELAPSED_EXT);
+        g_eglState.gpuTimerInFlight[activeTimerSlot] = true;
+        g_eglState.gpuTimerCursor = 1 - activeTimerSlot;
+    }
 
     EGLuint64KHR nextFrameId = 0;
     bool capturedFrameId = false;
@@ -622,17 +990,18 @@ void RenderLoop() {
     ANativeWindow *window = nullptr;
     auto &telemetry = GetPreviewTelemetry();
 
-    // Render-thread-owned pure C++17 pacer (strictly disabled by default).
+    // Render-thread-owned pure C++17 pacer and clock-domain calibrator (default OFF).
     RealFramePacer pacer(BuildCurrentPacerConfig());
-    bool lastPacingEnabled = g_pacingDebugEnabled.load(std::memory_order_acquire);
+    SourceClockDomainCalibrator clockCalibrator;
+    int32_t lastRequestedMode = g_requestedMode.load(std::memory_order_acquire);
     int32_t lastRefreshMilliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
 
     while (g_renderThreadRunning.load(std::memory_order_acquire)) {
-        const bool pacingEnabled = g_pacingDebugEnabled.load(std::memory_order_acquire);
+        const int32_t requestedModeRaw = g_requestedMode.load(std::memory_order_acquire);
         const int32_t refreshMilliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
-        if (pacingEnabled != lastPacingEnabled || refreshMilliHz != lastRefreshMilliHz) {
+        if (requestedModeRaw != lastRequestedMode || refreshMilliHz != lastRefreshMilliHz) {
             pacer.SetConfig(BuildCurrentPacerConfig());
-            lastPacingEnabled = pacingEnabled;
+            lastRequestedMode = requestedModeRaw;
             lastRefreshMilliHz = refreshMilliHz;
         }
 
@@ -657,12 +1026,22 @@ void RenderLoop() {
                 break;
             }
 
-            // Re-sync pacer config after waking in case debug switch or refresh changed while idle.
-            const bool wakePacing = g_pacingDebugEnabled.load(std::memory_order_acquire);
+            // Re-sync pacer config after waking in case mode, guard, or refresh changed while idle.
+            const PreviewMode wakeRequested = CurrentRequestedMode();
             const int32_t wakeRefresh = g_displayRefreshMilliHz.load(std::memory_order_acquire);
-            if (wakePacing != lastPacingEnabled || wakeRefresh != lastRefreshMilliHz) {
+            const auto guarded = ResolveGuardedPreviewMode(
+                    wakeRequested,
+                    g_hasPreview.load(std::memory_order_acquire),
+                    g_touchActive.load(std::memory_order_acquire),
+                    CurrentGuardState(),
+                    wakeRefresh,
+                    g_gles3ActiveAtomic.load(std::memory_order_acquire));
+            const bool wakeEnhanced = (guarded.effective_mode != PreviewMode::kPassthroughOff);
+            if (static_cast<int32_t>(wakeRequested) != lastRequestedMode ||
+                wakeRefresh != lastRefreshMilliHz ||
+                pacer.GetConfig().enabled != wakeEnhanced) {
                 pacer.SetConfig(BuildCurrentPacerConfig());
-                lastPacingEnabled = wakePacing;
+                lastRequestedMode = static_cast<int32_t>(wakeRequested);
                 lastRefreshMilliHz = wakeRefresh;
             }
 
@@ -676,25 +1055,30 @@ void RenderLoop() {
             if (detach || nextWindow) {
                 pacer.Reset(ResetTrigger::kSurfaceDetachOrSwap,
                             PreviewTelemetryCollector::MonotonicNowNs());
+                clockCalibrator.Reset();
             }
             if (blank) {
                 pacer.Reset(ResetTrigger::kBlank, PreviewTelemetryCollector::MonotonicNowNs());
+                clockCalibrator.Reset();
             }
 
             if (!detach && !nextWindow && !blank && !g_renderQueue.empty()) {
-                if (!wakePacing) {
-                    // Default OFF path: immediate latest-wins passthrough with zero pacing overhead.
+                if (!wakeEnhanced) {
+                    // Default OFF or guard-preempted passthrough: immediate latest-wins, zero wait.
+                    SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire),
+                                             guarded.effective_mode,
+                                             guarded.effective_reason);
                     item = g_renderQueue.front();
                     g_renderQueue.pop();
                     g_renderingImage = item.image;
                 } else {
-                    // P1 pacing path: peek metadata WITHOUT dequeuing AImage until presentation time.
+                    // P1+ pacing path: peek metadata WITHOUT dequeuing AImage until presentation time.
                     const QueuedPreviewItem &front = g_renderQueue.front();
                     const int64_t nowNs = PreviewTelemetryCollector::MonotonicNowNs();
                     PacerInput input{};
                     input.now_monotonic_ns = nowNs;
-                    input.last_vsync_monotonic_ns = kUnknownInt64;
-                    input.next_vsync_monotonic_ns = kUnknownInt64;
+                    input.last_vsync_monotonic_ns = g_vsyncMonitor.LastVsyncNs();
+                    input.next_vsync_monotonic_ns = g_vsyncMonitor.NextVsyncNs();
                     input.has_candidate = true;
                     input.candidate.id = front.record.id;
                     input.candidate.source_timestamp_ns = front.record.source_timestamp_ns;
@@ -721,16 +1105,18 @@ void RenderLoop() {
                         notifyPacerPresented = true;
                     } else if (decision.action == PacerAction::kWaitUntilDeadline) {
                         // AImage remains in 1-slot queue so overwrite, drain, stop, blank,
-                        // detach, generation change, or touch preempt cancels immediately.
+                        // detach, generation change, guard, or touch preempt cancels immediately.
                         const int64_t deltaNs = decision.wait_until_monotonic_ns - nowNs;
                         if (deltaNs > 0) {
                             const uint64_t observedRev = g_controlRevision;
                             const auto wakePoint = std::chrono::steady_clock::now() +
                                                    std::chrono::nanoseconds(deltaNs);
+                            g_vsyncWaitActive.store(true, std::memory_order_release);
                             g_renderCv.wait_until(lock, wakePoint, [&] {
                                 return g_controlRevision != observedRev ||
                                        !g_renderThreadRunning.load(std::memory_order_acquire);
                             });
+                            g_vsyncWaitActive.store(false, std::memory_order_release);
                         }
                         continue;
                     } else if (decision.action == PacerAction::kDropCandidate) {
@@ -742,7 +1128,7 @@ void RenderLoop() {
                         continue;
                     }
                 }
-            } else if (!g_renderQueue.empty() && !wakePacing) {
+            } else if (!g_renderQueue.empty() && !wakeEnhanced) {
                 item = g_renderQueue.front();
                 g_renderQueue.pop();
                 g_renderingImage = item.image;
@@ -783,6 +1169,18 @@ void RenderLoop() {
             if (telemetryOn) {
                 telemetry.OnPreviewDequeued();
                 item.record.dequeue_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
+            }
+
+            if (item.hasRecord && item.record.source_timestamp_ns > 0 &&
+                item.record.acquire_monotonic_ns > 0) {
+                const bool prevCal = g_sourceDomainCalibrated.load(std::memory_order_acquire);
+                const bool nowCal = clockCalibrator.Observe(
+                        item.record.source_timestamp_ns, item.record.acquire_monotonic_ns);
+                if (nowCal != prevCal) {
+                    g_sourceDomainCalibrated.store(nowCal, std::memory_order_release);
+                    telemetry.SetCapabilities(
+                            g_eglState.timestampsSupported, g_eglState.gpuTimerSupported, nowCal);
+                }
             }
 
             const int64_t currentGen = g_displayGeneration.load(std::memory_order_acquire);
@@ -903,6 +1301,7 @@ void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
         g_renderThreadRunning.store(true, std::memory_order_release);
         g_renderThread = std::thread(RenderLoop);
     }
+    g_vsyncMonitor.SetActive(hasPreview && CurrentRequestedMode() != PreviewMode::kPassthroughOff);
     g_renderCv.notify_all();
 }
 
@@ -910,6 +1309,7 @@ void ShutdownPreview(JNIEnv *env) {
     std::lock_guard<std::mutex> lock(g_previewMutex);
     g_hasPreview.store(false, std::memory_order_release);
     g_surfaceEpoch.fetch_add(1, std::memory_order_acq_rel);
+    g_vsyncMonitor.Shutdown();
     if (g_previewSurfaceObj && env) {
         env->DeleteGlobalRef(g_previewSurfaceObj);
         g_previewSurfaceObj = nullptr;
@@ -923,6 +1323,8 @@ void ShutdownPreview(JNIEnv *env) {
             g_pendingWindow = nullptr;
         }
         ++g_controlRevision;
+        g_effectiveMode.store(static_cast<int32_t>(PreviewMode::kPassthroughOff), std::memory_order_release);
+        g_effectiveReason.store(static_cast<int32_t>(ActiveModeReason::kShutdown), std::memory_order_release);
         GetPreviewTelemetry().SetModeState(
                 PreviewMode::kPassthroughOff,
                 PreviewMode::kPassthroughOff,
@@ -955,7 +1357,7 @@ bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
 
     auto &telemetry = GetPreviewTelemetry();
     const bool telemetryOn = telemetry.IsEnabled();
-    const bool pacingOn = g_pacingDebugEnabled.load(std::memory_order_acquire);
+    const bool enhancedOn = (CurrentRequestedMode() != PreviewMode::kPassthroughOff);
 
     QueuedPreviewItem incoming{};
     incoming.image = image;
@@ -964,7 +1366,7 @@ bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
     incoming.record.id.run_id = g_runId.load(std::memory_order_acquire);
     incoming.record.id.surface_epoch = g_surfaceEpoch.load(std::memory_order_acquire);
     incoming.record.id.mode_epoch = g_modeEpoch.load(std::memory_order_acquire);
-    if (telemetryOn || pacingOn) {
+    if (telemetryOn || enhancedOn) {
         incoming.record.enqueue_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
     }
 
@@ -1064,21 +1466,84 @@ void ResetPreviewTelemetry() {
     GetPreviewTelemetry().Reset();
 }
 
-void SetPreviewPacingDebugEnabled(bool enabled) {
-    const bool prev = g_pacingDebugEnabled.exchange(enabled, std::memory_order_acq_rel);
-    if (prev != enabled) {
+void SetPreviewSmoothnessMode(int32_t mode) {
+    const PreviewMode normalized = PreviewModeFromInt(mode);
+    const int32_t normalizedRaw = static_cast<int32_t>(normalized);
+    const int32_t prev = g_requestedMode.exchange(normalizedRaw, std::memory_order_acq_rel);
+    if (prev != normalizedRaw) {
         g_modeEpoch.fetch_add(1, std::memory_order_acq_rel);
     }
+    const bool hasPreview = g_hasPreview.load(std::memory_order_acquire);
+    g_vsyncMonitor.SetActive(hasPreview && normalized != PreviewMode::kPassthroughOff);
     {
         std::lock_guard<std::mutex> lock(g_renderMutex);
         ++g_controlRevision;
-        SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
+        SyncTelemetryDefaultLocked(hasPreview);
     }
     g_renderCv.notify_all();
 }
 
+int32_t GetPreviewSmoothnessMode() {
+    return g_requestedMode.load(std::memory_order_acquire);
+}
+
+void SetPreviewPacingDebugEnabled(bool enabled) {
+    SetPreviewSmoothnessMode(enabled
+            ? static_cast<int32_t>(PreviewMode::kRealFramePacing)
+            : static_cast<int32_t>(PreviewMode::kPassthroughOff));
+}
+
 bool IsPreviewPacingDebugEnabled() {
-    return g_pacingDebugEnabled.load(std::memory_order_acquire);
+    return CurrentRequestedMode() != PreviewMode::kPassthroughOff;
+}
+
+void SetPreviewGuardState(bool thermalThrottle, bool thermalCritical, bool pipOrHidden, bool staleGuardBlocked) {
+    const bool changed =
+            (g_guardThermalThrottle.exchange(thermalThrottle, std::memory_order_acq_rel) != thermalThrottle) ||
+            (g_guardThermalCritical.exchange(thermalCritical, std::memory_order_acq_rel) != thermalCritical) ||
+            (g_guardPipOrHidden.exchange(pipOrHidden, std::memory_order_acq_rel) != pipOrHidden) ||
+            (g_guardStaleBlocked.exchange(staleGuardBlocked, std::memory_order_acq_rel) != staleGuardBlocked);
+    if (changed) {
+        {
+            std::lock_guard<std::mutex> lock(g_renderMutex);
+            ++g_controlRevision;
+            SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
+        }
+        g_renderCv.notify_all();
+    }
+}
+
+std::string GetPreviewStatusJson() {
+    const PreviewMode requested = CurrentRequestedMode();
+    const PreviewMode effective = PreviewModeFromInt(g_effectiveMode.load(std::memory_order_acquire));
+    const auto reason = static_cast<ActiveModeReason>(g_effectiveReason.load(std::memory_order_acquire));
+    const int32_t milliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+    const double refreshHz = (milliHz > 0) ? (static_cast<double>(milliHz) / 1000.0) : 0.0;
+    std::ostringstream oss;
+    oss << '{';
+    oss << "\"requestedMode\":\"" << PreviewModeName(requested) << "\",";
+    oss << "\"effectiveMode\":\"" << PreviewModeName(effective) << "\",";
+    oss << "\"effectiveReason\":\"" << ActiveModeReasonName(reason) << "\",";
+    oss << "\"modeEpoch\":" << g_modeEpoch.load(std::memory_order_acquire) << ',';
+    if (refreshHz > 0.0) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.3f", refreshHz);
+        oss << "\"displayRefreshHz\":" << buf << ',';
+    } else {
+        oss << "\"displayRefreshHz\":null,";
+    }
+    oss << "\"touchActive\":" << (g_touchActive.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"thermalThrottle\":" << (g_guardThermalThrottle.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"thermalCritical\":" << (g_guardThermalCritical.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"pipOrHidden\":" << (g_guardPipOrHidden.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"staleGuardBlocked\":" << (g_guardStaleBlocked.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"vsyncAvailable\":" << (g_vsyncMonitor.IsAvailable() ? "true" : "false") << ',';
+    oss << "\"gpuTimerAvailable\":" << (g_gpuTimerSupportedAtomic.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"gles3Active\":" << (g_gles3ActiveAtomic.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"sourceDomainCalibrated\":" << (g_sourceDomainCalibrated.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"telemetryEnabled\":" << (GetPreviewTelemetry().IsEnabled() ? "true" : "false");
+    oss << '}';
+    return oss.str();
 }
 
 void NotifyPreviewTouchActive(bool active) {

@@ -117,6 +117,31 @@ static void nativeSetPreviewDisplayRefreshRateHz(JNIEnv *env, jclass clazz, jflo
     SetPreviewDisplayRefreshRateHz(static_cast<float>(refreshHz));
 }
 
+static void nativeSetPreviewSmoothnessMode(JNIEnv *env, jclass clazz, jint mode) {
+    (void) env;
+    (void) clazz;
+    SetPreviewSmoothnessMode(static_cast<int32_t>(mode));
+}
+
+static void nativeSetPreviewGuardState(JNIEnv *env, jclass clazz,
+                                       jboolean thermalThrottle,
+                                       jboolean thermalCritical,
+                                       jboolean pipOrHidden,
+                                       jboolean staleGuardBlocked) {
+    (void) env;
+    (void) clazz;
+    SetPreviewGuardState(
+            thermalThrottle == JNI_TRUE,
+            thermalCritical == JNI_TRUE,
+            pipOrHidden == JNI_TRUE,
+            staleGuardBlocked == JNI_TRUE);
+}
+
+static jstring nativeGetPreviewStatusJson(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    return env->NewStringUTF(GetPreviewStatusJson().c_str());
+}
+
 static JNINativeMethod gMethods[] = {
         {"ping",                        "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
         {"setupNativeCapturer",         "(II)Landroid/view/Surface;",  reinterpret_cast<void *>(nativeSetupNativeCapturer)},
@@ -141,6 +166,9 @@ static JNINativeMethod gOptionalPreviewMethods[] = {
         {"nativeSetPreviewPacingDebugEnabled",      "(Z)V",                  reinterpret_cast<void *>(nativeSetPreviewPacingDebugEnabled)},
         {"nativeNotifyPreviewTouchActive",          "(Z)V",                  reinterpret_cast<void *>(nativeNotifyPreviewTouchActive)},
         {"nativeSetPreviewDisplayRefreshRateHz",    "(F)V",                  reinterpret_cast<void *>(nativeSetPreviewDisplayRefreshRateHz)},
+        {"nativeSetPreviewSmoothnessMode",          "(I)V",                  reinterpret_cast<void *>(nativeSetPreviewSmoothnessMode)},
+        {"nativeSetPreviewGuardState",              "(ZZZZ)V",               reinterpret_cast<void *>(nativeSetPreviewGuardState)},
+        {"nativeGetPreviewStatusJson",              "()Ljava/lang/String;",  reinterpret_cast<void *>(nativeGetPreviewStatusJson)},
 };
 
 static void RegisterOptionalNatives(JNIEnv *env, jclass clazz, const JNINativeMethod *methods, size_t count) {

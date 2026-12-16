@@ -794,6 +794,46 @@ class RemoteServiceImpl : RemoteService.Stub() {
         InputControlUtils.setTouchCallback(callback)
     }
 
+    override fun setPreviewSmoothnessMode(mode: Int) {
+        NativeBridgeLib.setPreviewSmoothnessMode(mode)
+    }
+
+    override fun setPreviewDisplayRefreshRateHz(refreshHz: Float) {
+        NativeBridgeLib.setPreviewDisplayRefreshRateHz(refreshHz)
+    }
+
+    override fun notifyPreviewTouchActive(active: Boolean) {
+        NativeBridgeLib.notifyPreviewTouchActive(active)
+    }
+
+    override fun setPreviewGuardState(
+        thermalThrottle: Boolean,
+        thermalCritical: Boolean,
+        pipOrHidden: Boolean,
+        staleGuardBlocked: Boolean,
+    ) {
+        NativeBridgeLib.setPreviewGuardState(
+            thermalThrottle,
+            thermalCritical,
+            pipOrHidden,
+            staleGuardBlocked || staleFrameGuardActive.get(),
+        )
+    }
+
+    override fun setPreviewTelemetryDebugEnabled(enabled: Boolean) {
+        NativeBridgeLib.setPreviewTelemetryDebugEnabled(enabled)
+    }
+
+    override fun exportPreviewTelemetrySummaryJson(): String =
+        NativeBridgeLib.exportPreviewTelemetrySummaryJson()
+
+    override fun resetPreviewTelemetry() {
+        NativeBridgeLib.resetPreviewTelemetry()
+    }
+
+    override fun getPreviewStatusJson(): String =
+        NativeBridgeLib.getPreviewStatusJson()
+
     override fun setTextInputSink(sink: ITextInputSink?) {
         TextInputDispatcher.sink = sink
     }

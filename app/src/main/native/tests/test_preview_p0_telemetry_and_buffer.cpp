@@ -811,6 +811,73 @@ void TestPendingPresentQueueEpochIsolationAndOldestEviction() {
     }
 }
 
+void TestClockDomainCalibrationAndGuardedModeResolution() {
+    // 1) SourceClockDomainCalibrator requires 3 consecutive monotonic frames with bounded offset & drift.
+    SourceClockDomainCalibrator cal;
+    CHECK_EQ(cal.IsCalibrated(), false);
+    CHECK_EQ(cal.Observe(1000000000LL, 1005000000LL), false);
+    CHECK_EQ(cal.Observe(1033333333LL, 1039000000LL), false);
+    CHECK_EQ(cal.Observe(1066666666LL, 1072000000LL), true);
+    CHECK_EQ(cal.IsCalibrated(), true);
+
+    // Non-monotonic timestamp resets calibration immediately.
+    CHECK_EQ(cal.Observe(1066666666LL, 1100000000LL), false);
+    CHECK_EQ(cal.IsCalibrated(), false);
+
+    // Uncalibrated foreign clock domain (> 2s offset) never calibrates.
+    CHECK_EQ(cal.Observe(1000000000LL, 9000000000LL), false);
+    CHECK_EQ(cal.Observe(1033333333LL, 9033333333LL), false);
+    CHECK_EQ(cal.Observe(1066666666LL, 9066666666LL), false);
+    CHECK_EQ(cal.IsCalibrated(), false);
+
+    // 2) Fail-closed ResolveGuardedPreviewMode precedence.
+    PreviewGuardState clear{};
+    auto rOff = ResolveGuardedPreviewMode(PreviewMode::kPassthroughOff, true, false, clear, 60000, true);
+    CHECK_EQ(static_cast<int32_t>(rOff.effective_mode), static_cast<int32_t>(PreviewMode::kPassthroughOff));
+    CHECK_EQ(static_cast<int32_t>(rOff.effective_reason), static_cast<int32_t>(ActiveModeReason::kDefaultOff));
+
+    // Touch preempts immediately to passthrough.
+    auto rTouch = ResolveGuardedPreviewMode(PreviewMode::kOpticalFlow60, true, true, clear, 60000, true);
+    CHECK_EQ(static_cast<int32_t>(rTouch.effective_mode), static_cast<int32_t>(PreviewMode::kPassthroughOff));
+    CHECK_EQ(static_cast<int32_t>(rTouch.effective_reason), static_cast<int32_t>(ActiveModeReason::kTouchPreempted));
+
+    // Thermal throttle steps optical flow down to real-frame pacing; critical forces passthrough.
+    PreviewGuardState throttle{};
+    throttle.thermal_throttle = true;
+    auto rThrottle = ResolveGuardedPreviewMode(PreviewMode::kOpticalFlow60, true, false, throttle, 60000, true);
+    CHECK_EQ(static_cast<int32_t>(rThrottle.effective_mode), static_cast<int32_t>(PreviewMode::kRealFramePacing));
+    CHECK_EQ(static_cast<int32_t>(rThrottle.effective_reason), static_cast<int32_t>(ActiveModeReason::kThermalOrBudgetFallback));
+
+    PreviewGuardState critical{};
+    critical.thermal_critical = true;
+    auto rCritical = ResolveGuardedPreviewMode(PreviewMode::kOpticalFlow60, true, false, critical, 60000, true);
+    CHECK_EQ(static_cast<int32_t>(rCritical.effective_mode), static_cast<int32_t>(PreviewMode::kPassthroughOff));
+    CHECK_EQ(static_cast<int32_t>(rCritical.effective_reason), static_cast<int32_t>(ActiveModeReason::kThermalOrBudgetFallback));
+
+    // PiP/hidden and stale guard force passthrough.
+    PreviewGuardState pip{};
+    pip.pip_or_hidden = true;
+    auto rPip = ResolveGuardedPreviewMode(PreviewMode::kRealFramePacing, true, false, pip, 60000, true);
+    CHECK_EQ(static_cast<int32_t>(rPip.effective_mode), static_cast<int32_t>(PreviewMode::kPassthroughOff));
+    CHECK_EQ(static_cast<int32_t>(rPip.effective_reason), static_cast<int32_t>(ActiveModeReason::kPipOrHiddenFallback));
+
+    PreviewGuardState stale{};
+    stale.stale_guard_blocked = true;
+    auto rStale = ResolveGuardedPreviewMode(PreviewMode::kOpticalFlow60, true, false, stale, 60000, true);
+    CHECK_EQ(static_cast<int32_t>(rStale.effective_mode), static_cast<int32_t>(PreviewMode::kPassthroughOff));
+    CHECK_EQ(static_cast<int32_t>(rStale.effective_reason), static_cast<int32_t>(ActiveModeReason::kStaleGuardFallback));
+
+    // Missing GLES3 pipeline falls back from optical flow to real-frame pacing when refresh rate is known.
+    auto rNoGles3 = ResolveGuardedPreviewMode(PreviewMode::kOpticalFlow60, true, false, clear, 60000, false);
+    CHECK_EQ(static_cast<int32_t>(rNoGles3.effective_mode), static_cast<int32_t>(PreviewMode::kRealFramePacing));
+    CHECK_EQ(static_cast<int32_t>(rNoGles3.effective_reason), static_cast<int32_t>(ActiveModeReason::kExtensionMissingFallback));
+
+    // Full optical flow ready.
+    auto rFlow = ResolveGuardedPreviewMode(PreviewMode::kOpticalFlow60, true, false, clear, 60000, true);
+    CHECK_EQ(static_cast<int32_t>(rFlow.effective_mode), static_cast<int32_t>(PreviewMode::kOpticalFlow60));
+    CHECK_EQ(static_cast<int32_t>(rFlow.effective_reason), static_cast<int32_t>(ActiveModeReason::kUserEnabled));
+}
+
 }  // namespace
 
 int main() {
@@ -826,6 +893,7 @@ int main() {
             {"DrainTimeoutLateCallbackAndGenerationMismatch", TestDrainTimeoutLateCallbackAndGenerationMismatch},
             {"DeferredBgrConsistencyAndBufferReuseRiskDetection", TestDeferredBgrConsistencyAndBufferReuseRiskDetection},
             {"PendingPresentQueueEpochIsolationAndOldestEviction", TestPendingPresentQueueEpochIsolationAndOldestEviction},
+            {"ClockDomainCalibrationAndGuardedModeResolution", TestClockDomainCalibrationAndGuardedModeResolution},
     };
 
     int passed = 0;

@@ -17,7 +17,7 @@ bool DispatchPreview(AImage *image, const petit::preview::PreviewFrameRecord &re
 bool DrainPreviewQueue(int timeoutMs);
 void BlankPreview(int64_t expectedFrameCount);
 
-// P0 observation and P1 debug-gated control entrypoints (all default OFF).
+// P0 observation and P1-P4 control entrypoints (all default OFF).
 void SetPreviewRunId(uint64_t runId);
 void NotifyPreviewDisplayGenerationChanged(int64_t generation);
 void SetPreviewTelemetryDebugEnabled(bool enabled);
@@ -26,6 +26,10 @@ std::string ExportPreviewTelemetrySummaryJson();
 void ResetPreviewTelemetry();
 void SetPreviewPacingDebugEnabled(bool enabled);
 bool IsPreviewPacingDebugEnabled();
+void SetPreviewSmoothnessMode(int32_t mode);
+int32_t GetPreviewSmoothnessMode();
+void SetPreviewGuardState(bool thermalThrottle, bool thermalCritical, bool pipOrHidden, bool staleGuardBlocked);
+std::string GetPreviewStatusJson();
 void NotifyPreviewTouchActive(bool active);
 void SetPreviewDisplayRefreshRateHz(float refreshHz);
 

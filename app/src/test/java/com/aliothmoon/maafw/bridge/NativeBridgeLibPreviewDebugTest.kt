@@ -134,6 +134,61 @@ class NativeBridgeLibPreviewDebugTest {
         NativeBridgeLib.setPreviewDisplayRefreshRateHz(60f)
         assertEquals("", NativeBridgeLib.exportPreviewTelemetrySummaryJson())
         assertFalse(NativeBridgeLib.isPreviewPacingDebugEnabled())
+        assertEquals(NativeBridgeLib.PREVIEW_MODE_OFF, NativeBridgeLib.getPreviewSmoothnessMode())
         assertEquals(1, calls)
+    }
+
+    @Test
+    fun `smoothness mode guard state and status json forward cleanly and clamp invalid modes`() {
+        val events = mutableListOf<String>()
+        NativeBridgeLib.setPreviewDebugBridgeForTest(
+            object : NativeBridgeLib.PreviewDebugBridge {
+                override fun setTelemetryEnabled(enabled: Boolean) {}
+                override fun exportTelemetrySummaryJson(): String = ""
+                override fun resetTelemetry() {}
+                override fun setPacingEnabled(enabled: Boolean) {
+                    events += "pacing:$enabled"
+                }
+                override fun notifyTouchActive(active: Boolean) {}
+                override fun setDisplayRefreshRateHz(refreshHz: Float) {}
+                override fun setSmoothnessMode(mode: Int) {
+                    events += "mode:$mode"
+                }
+                override fun setGuardState(
+                    thermalThrottle: Boolean,
+                    thermalCritical: Boolean,
+                    pipOrHidden: Boolean,
+                    staleGuardBlocked: Boolean,
+                ) {
+                    events += "guard:$thermalThrottle,$thermalCritical,$pipOrHidden,$staleGuardBlocked"
+                }
+                override fun getStatusJson(): String {
+                    events += "status"
+                    return """{"effectiveMode":"optical_flow_60fps"}"""
+                }
+            },
+        )
+
+        NativeBridgeLib.setPreviewSmoothnessMode(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS)
+        assertEquals(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS, NativeBridgeLib.getPreviewSmoothnessMode())
+        assertTrue(NativeBridgeLib.isPreviewPacingDebugEnabled())
+
+        NativeBridgeLib.setPreviewGuardState(true, false, true, false)
+        assertEquals("""{"effectiveMode":"optical_flow_60fps"}""", NativeBridgeLib.getPreviewStatusJson())
+
+        // Invalid enum values clamp safely to OFF.
+        NativeBridgeLib.setPreviewSmoothnessMode(99)
+        assertEquals(NativeBridgeLib.PREVIEW_MODE_OFF, NativeBridgeLib.getPreviewSmoothnessMode())
+        assertFalse(NativeBridgeLib.isPreviewPacingDebugEnabled())
+
+        assertEquals(
+            listOf(
+                "mode:3",
+                "guard:true,false,true,false",
+                "status",
+                "mode:0",
+            ),
+            events,
+        )
     }
 }

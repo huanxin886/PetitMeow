@@ -310,4 +310,30 @@ interface RemoteService {
      * 严禁原地重建虚拟屏或触碰物理主屏 Display #0；返回脱敏结构化诊断 JSON。
      */
     String recoverVirtualDisplayInputInPlace(int displayId, String reason) = 114;
+
+    // ── 内置预览稳帧、光流补帧与 P0 观测控制（115..122，严格只增不改，禁 Parcelable） ──
+
+    /** 设置内置预览平滑模式：0=原画直通(默认), 1=真帧稳帧, 2=透明拷贝校验, 3=光流补帧60FPS */
+    void setPreviewSmoothnessMode(int mode) = 115;
+
+    /** 同步当前显示设备的真实刷新率（Hz），供 VSync 与真帧/补帧节拍器使用 */
+    oneway void setPreviewDisplayRefreshRateHz(float refreshHz) = 116;
+
+    /** 通知原生预览渲染器当前是否处于手动触控抢占态（DOWN 立即 0ms 降回原画直通） */
+    oneway void notifyPreviewTouchActive(boolean active) = 117;
+
+    /** 同步温控降级、PiP/隐藏及卡帧守卫阻断状态，用于运行期自动安全联防 */
+    oneway void setPreviewGuardState(boolean thermalThrottle, boolean thermalCritical, boolean pipOrHidden, boolean staleGuardBlocked) = 118;
+
+    /** 开发者模式：启停 P0 预览帧时序遥测（默认关闭，关闭态 0 分配） */
+    void setPreviewTelemetryDebugEnabled(boolean enabled) = 119;
+
+    /** 开发者模式：导出 P0 预览帧时序遥测汇总 JSON（供 preview_quality_validator.py analyze-p0 使用） */
+    String exportPreviewTelemetrySummaryJson() = 120;
+
+    /** 开发者模式：重置 P0 预览帧时序遥测缓冲与计数器 */
+    void resetPreviewTelemetry() = 121;
+
+    /** 查询特权进程当前生效的预览模式、降级原因与底层能力 JSON（用于诚实双态 FPS 角标） */
+    String getPreviewStatusJson() = 122;
 }

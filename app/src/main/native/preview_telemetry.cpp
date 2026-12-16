@@ -225,6 +225,10 @@ void PreviewTelemetryCollector::SetModeState(
         group_ = ExperimentGroup::kA0NoPreview;
     } else if (effective_mode == PreviewMode::kRealFramePacing) {
         group_ = ExperimentGroup::kBPacing;
+    } else if (effective_mode == PreviewMode::kTransparentCopy) {
+        group_ = ExperimentGroup::kCTransparentCopy;
+    } else if (effective_mode == PreviewMode::kOpticalFlow60) {
+        group_ = ExperimentGroup::kDOpticalFlow60;
     } else {
         group_ = ExperimentGroup::kA1Passthrough;
     }
@@ -326,6 +330,17 @@ void PreviewTelemetryCollector::OnPreviewRealFrameSubmitted(bool has_actual_pres
     }
     std::lock_guard<std::mutex> lock(mutex_);
     ++counters_.preview_real_frame_submitted;
+    if (!has_actual_present_time) {
+        ++counters_.unknown_present_count;
+    }
+}
+
+void PreviewTelemetryCollector::OnPreviewSyntheticFrameSubmitted(bool has_actual_present_time) {
+    if (!IsEnabled()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++counters_.preview_synthetic_frame_submitted;
     if (!has_actual_present_time) {
         ++counters_.unknown_present_count;
     }

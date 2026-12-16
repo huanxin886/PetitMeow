@@ -109,10 +109,16 @@ public class NativeBridgeLib {
         bgrConsumerActive = true;
     }
 
-    // Default-OFF debug controls for P0 preview observation and P1 real-frame pacing.
+    // Default-OFF controls for P0 preview observation and P1-P4 smoothness/interpolation.
     // All entrypoints catch UnsatisfiedLinkError so newer Java paired with older libbridge.so stays passthrough OFF.
+    public static final int PREVIEW_MODE_OFF = 0;
+    public static final int PREVIEW_MODE_REAL_FRAME_PACING = 1;
+    public static final int PREVIEW_MODE_TRANSPARENT_COPY = 2;
+    public static final int PREVIEW_MODE_OPTICAL_FLOW_60FPS = 3;
+
     private static volatile boolean previewTelemetryDebugEnabled = false;
     private static volatile boolean previewPacingDebugEnabled = false;
+    private static volatile int previewSmoothnessMode = PREVIEW_MODE_OFF;
     private static volatile boolean previewDebugNativeUnavailable = false;
 
     interface PreviewDebugBridge {
@@ -127,6 +133,21 @@ public class NativeBridgeLib {
         void notifyTouchActive(boolean active);
 
         void setDisplayRefreshRateHz(float refreshHz);
+
+        default void setSmoothnessMode(int mode) {
+            setPacingEnabled(mode != PREVIEW_MODE_OFF);
+        }
+
+        default void setGuardState(
+                boolean thermalThrottle,
+                boolean thermalCritical,
+                boolean pipOrHidden,
+                boolean staleGuardBlocked) {
+        }
+
+        default String getStatusJson() {
+            return "";
+        }
     }
 
     private static final PreviewDebugBridge DEFAULT_PREVIEW_DEBUG_BRIDGE = new PreviewDebugBridge() {
@@ -159,6 +180,25 @@ public class NativeBridgeLib {
         public void setDisplayRefreshRateHz(float refreshHz) {
             nativeSetPreviewDisplayRefreshRateHz(refreshHz);
         }
+
+        @Override
+        public void setSmoothnessMode(int mode) {
+            nativeSetPreviewSmoothnessMode(mode);
+        }
+
+        @Override
+        public void setGuardState(
+                boolean thermalThrottle,
+                boolean thermalCritical,
+                boolean pipOrHidden,
+                boolean staleGuardBlocked) {
+            nativeSetPreviewGuardState(thermalThrottle, thermalCritical, pipOrHidden, staleGuardBlocked);
+        }
+
+        @Override
+        public String getStatusJson() {
+            return nativeGetPreviewStatusJson();
+        }
     };
 
     private static volatile PreviewDebugBridge previewDebugBridge = DEFAULT_PREVIEW_DEBUG_BRIDGE;
@@ -175,6 +215,16 @@ public class NativeBridgeLib {
 
     private static native void nativeSetPreviewDisplayRefreshRateHz(float refreshHz);
 
+    private static native void nativeSetPreviewSmoothnessMode(int mode);
+
+    private static native void nativeSetPreviewGuardState(
+            boolean thermalThrottle,
+            boolean thermalCritical,
+            boolean pipOrHidden,
+            boolean staleGuardBlocked);
+
+    private static native String nativeGetPreviewStatusJson();
+
     private static boolean isPreviewDebugBridgeAvailable(PreviewDebugBridge bridge) {
         boolean usingDefault = (bridge == DEFAULT_PREVIEW_DEBUG_BRIDGE);
         return !(usingDefault && !LOADED) && !previewDebugNativeUnavailable;
@@ -184,6 +234,7 @@ public class NativeBridgeLib {
         previewDebugNativeUnavailable = true;
         previewTelemetryDebugEnabled = false;
         previewPacingDebugEnabled = false;
+        previewSmoothnessMode = PREVIEW_MODE_OFF;
         Ln.w("NativeBridgeLib." + op + " unavailable, keeping preview debug controls OFF", error);
     }
 
@@ -235,11 +286,13 @@ public class NativeBridgeLib {
         PreviewDebugBridge bridge = previewDebugBridge;
         if (!isPreviewDebugBridgeAvailable(bridge)) {
             previewPacingDebugEnabled = false;
+            previewSmoothnessMode = PREVIEW_MODE_OFF;
             return;
         }
         try {
             bridge.setPacingEnabled(enabled);
             previewPacingDebugEnabled = enabled;
+            previewSmoothnessMode = enabled ? PREVIEW_MODE_REAL_FRAME_PACING : PREVIEW_MODE_OFF;
         } catch (UnsatisfiedLinkError e) {
             markPreviewDebugUnavailable("setPreviewPacingDebugEnabled", e);
         }
@@ -247,6 +300,59 @@ public class NativeBridgeLib {
 
     public static boolean isPreviewPacingDebugEnabled() {
         return previewPacingDebugEnabled;
+    }
+
+    public static void setPreviewSmoothnessMode(int mode) {
+        int clamped = (mode >= PREVIEW_MODE_OFF && mode <= PREVIEW_MODE_OPTICAL_FLOW_60FPS)
+                ? mode
+                : PREVIEW_MODE_OFF;
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            previewSmoothnessMode = PREVIEW_MODE_OFF;
+            previewPacingDebugEnabled = false;
+            return;
+        }
+        try {
+            bridge.setSmoothnessMode(clamped);
+            previewSmoothnessMode = clamped;
+            previewPacingDebugEnabled = (clamped != PREVIEW_MODE_OFF);
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("setPreviewSmoothnessMode", e);
+        }
+    }
+
+    public static int getPreviewSmoothnessMode() {
+        return previewSmoothnessMode;
+    }
+
+    public static void setPreviewGuardState(
+            boolean thermalThrottle,
+            boolean thermalCritical,
+            boolean pipOrHidden,
+            boolean staleGuardBlocked) {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            return;
+        }
+        try {
+            bridge.setGuardState(thermalThrottle, thermalCritical, pipOrHidden, staleGuardBlocked);
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("setPreviewGuardState", e);
+        }
+    }
+
+    public static String getPreviewStatusJson() {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            return "";
+        }
+        try {
+            String status = bridge.getStatusJson();
+            return status != null ? status : "";
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("getPreviewStatusJson", e);
+            return "";
+        }
     }
 
     public static void notifyPreviewTouchActive(boolean active) {
@@ -278,6 +384,7 @@ public class NativeBridgeLib {
         previewDebugNativeUnavailable = false;
         previewTelemetryDebugEnabled = false;
         previewPacingDebugEnabled = false;
+        previewSmoothnessMode = PREVIEW_MODE_OFF;
     }
 
 }
