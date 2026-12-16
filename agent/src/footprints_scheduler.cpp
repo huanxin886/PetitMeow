@@ -272,21 +272,21 @@ void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConf
         }
     };
 
-    apply_timing_fields("footprints_trigger_mode",
-                        "footprints_interval_min",
-                        "footprints_schedule_time");
-
     if (const JsonValue* unified_v = obj.find("footprints_use_unified_time");
         unified_v && unified_v->is_bool()) {
         out.use_unified_time = unified_v->as_bool();
     }
 
-    // 开启「使用统一时间领取」时，以全局共享的 unified_footprints_* 覆盖单任务时间/策略，
-    // 避免在多条钓鱼任务间重复配置且减少钓鱼途中频繁打开界面。
+    // 开启「使用统一时间领取」时仅读取全局共享的 unified_footprints_* 键组，
+    // 彻底与单任务 footprints_* 隔离，避免缺省键时串入残留局部配置。
     if (out.use_unified_time) {
         apply_timing_fields("unified_footprints_trigger_mode",
                             "unified_footprints_interval_min",
                             "unified_footprints_schedule_time");
+    } else {
+        apply_timing_fields("footprints_trigger_mode",
+                            "footprints_interval_min",
+                            "footprints_schedule_time");
     }
 
     if (const JsonValue* pol_v = obj.find("footprints_idle_policy"); pol_v && pol_v->is_string()) {
