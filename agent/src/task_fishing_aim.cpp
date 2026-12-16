@@ -80,14 +80,25 @@ std::pair<double, double> reticle_deadbeat_vector_v037(
     if (dist < 1e-6) {
         return {stick_x, stick_y};
     }
+    double dsx = ex_720 / safe_kx;
+    double dsy = ey_720 / safe_ky;
+    const double step_len = std::hypot(dsx, dsy);
     double cap = 0.0;
     if (gain_calibrated) {
-        cap = dist <= 10.0 ? 3.5
+        const double base_cap = dist <= 10.0 ? 3.5
             : dist <= 22.0 ? 7.0
             : dist <= 45.0 ? 13.0
             : dist <= 85.0 ? 22.0
             : dist <= 140.0 ? 30.0
             : 38.0;
+        const double screen_cap = dist <= 10.0 ? 7.0
+            : dist <= 22.0 ? 14.0
+            : dist <= 45.0 ? 28.0
+            : dist <= 85.0 ? 48.0
+            : dist <= 140.0 ? 68.0
+            : 84.0;
+        const double eff_k = (step_len > 1e-6) ? (dist / step_len) : 2.0;
+        cap = std::clamp(std::max(base_cap, screen_cap / std::max(0.65, eff_k)), base_cap, 44.0);
     } else {
         cap = dist <= 10.0 ? 2.5
             : dist <= 22.0 ? 5.0
@@ -95,9 +106,6 @@ std::pair<double, double> reticle_deadbeat_vector_v037(
             : dist <= 85.0 ? 16.0
             : 24.0;
     }
-    double dsx = ex_720 / safe_kx;
-    double dsy = ey_720 / safe_ky;
-    const double step_len = std::hypot(dsx, dsy);
     if (step_len > cap && step_len > 1e-9) {
         const double scale = cap / step_len;
         dsx *= scale;
@@ -2430,12 +2438,32 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
         bool used_probing_sweep = false;
         if (v037_occluded_sweep_ready) {
-            // v037 遮挡近距 4 点十字微扫（先纵向后横向，±24px 抵消 deadbeat 阻尼与低增益后实移 ~14~18px）。
-            constexpr std::array<std::pair<double, double>, 4> kV037OccludedSweep = {{
-                {0.0, -24.0}, {0.0, 24.0}, {24.0, 0.0}, {-24.0, 0.0},
-            }};
-            const auto [ox, oy] = kV037OccludedSweep[
-                static_cast<std::size_t>(v037_occluded_sweep_steps) % kV037OccludedSweep.size()];
+            // v037 遮挡近距 4 点微扫：
+            // 若已知鱼影游动速度 (>=15px/s)，优先沿游动方向前探 (+28px, +54px) 再切向补扫，防止失锁游动鱼被垂直十字扫空；
+            // 静止/慢鱼保持标准 ±24px 十字微扫（先纵向后横向）。
+            const double v_sp_720 = prof.predictive_lead ? (tracker.speed() / s) : 0.0;
+            double ox = 0.0;
+            double oy = 0.0;
+            if (v_sp_720 >= 15.0) {
+                const double ux = (tracker.vx() / s) / v_sp_720;
+                const double uy = (tracker.vy() / s) / v_sp_720;
+                const double px = -uy;
+                const double py = ux;
+                const std::array<std::pair<double, double>, 4> kV037VelSweep = {{
+                    {28.0 * ux, 28.0 * uy},
+                    {54.0 * ux, 54.0 * uy},
+                    {22.0 * px, 22.0 * py},
+                    {-22.0 * px, -22.0 * py},
+                }};
+                std::tie(ox, oy) = kV037VelSweep[
+                    static_cast<std::size_t>(v037_occluded_sweep_steps) % kV037VelSweep.size()];
+            } else {
+                constexpr std::array<std::pair<double, double>, 4> kV037OccludedSweep = {{
+                    {0.0, -24.0}, {0.0, 24.0}, {24.0, 0.0}, {-24.0, 0.0},
+                }};
+                std::tie(ox, oy) = kV037OccludedSweep[
+                    static_cast<std::size_t>(v037_occluded_sweep_steps) % kV037OccludedSweep.size()];
+            }
             ex += ox;
             ey += oy;
             ++v037_occluded_sweep_steps;
