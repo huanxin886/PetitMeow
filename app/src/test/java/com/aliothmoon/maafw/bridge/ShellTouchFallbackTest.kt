@@ -31,10 +31,11 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * 核验云手机虚拟屏触控兜底链路（ShellTouchFallback + InputControlUtils + DriverClass + 预览租约）：
+ * 核验虚拟屏触控兜底链路（ShellTouchFallback + InputControlUtils + DriverClass + 预览租约）：
  * 1. 参数安全（无 sh -c 拼接、displayId <= 0 强拒、坐标与时长钳制、超时/非零退出如实失败）；
- * 2. INJECT_EVENTS SecurityException 首击即切换 shell 兜底，普通 DROPPED 连续达阈值后切换并粘性复用；
- * 3. 与 InputLease 隔离边界兼容（自动任务期间绝不放行预览触控兜底）。
+ * 2. INJECT_EVENTS SecurityException 首击即切换 shell 兜底并锁定粘性，普通 DROPPED 绝不锁死 stickyDisplayId；
+ * 3. 预览单指手操独立计数且无 40ms 阻塞重试，不受自动化普通 DROPPED 污染，恢复 DELIVERED 即瞬时回到实时拖动与长按；
+ * 4. 与 InputLease 隔离边界及 T04 代次/令牌校验兼容。
  */
 class ShellTouchFallbackTest {
 
@@ -142,6 +143,7 @@ class ShellTouchFallbackTest {
         assertEquals(1L, diag.shellFallbackAttemptCount)
         assertEquals(1L, diag.shellFallbackSuccessCount)
         assertTrue(ShellTouchFallback.isStickyForDisplay(5))
+        assertTrue(diag.stickyShellFallbackActive)
 
         // 粘性启用后下一击滑动不再重复撞击直注入，直接生成 swipe 命令
         assertTrue(DriverClass.touchDown(100, 200, 0, 5))
@@ -180,11 +182,13 @@ class ShellTouchFallbackTest {
         assertEquals("SHELL_FALLBACK_TIMEOUT", InputControlUtils.getDiagnostics().lastRejectionReason)
         verify(exactly = 0) { callback.onCallback(any(), any(), any(), any()) }
 
-        // 恢复正常执行后 shell 成功返回 true
+        // 恢复正常执行后 shell 成功返回 true，且普通 DROPPED 绝不锁定粘性兜底
         shouldSucceed = true
         assertTrue(DriverClass.touchDown(300, 300, 0, 5))
         assertTrue(DriverClass.touchUp(300, 300, 0, 5))
         assertEquals(1L, ShellTouchFallback.getSuccessCount())
+        assertFalse(ShellTouchFallback.isStickyForDisplay(5))
+        assertFalse(InputControlUtils.getDiagnostics().stickyShellFallbackActive)
 
         // 虚拟屏重建重置粘性与连续计数，但保留累计丢弃统计
         InputControlUtils.onVirtualDisplayReset()
@@ -214,7 +218,7 @@ class ShellTouchFallbackTest {
                     isStickyDisplay = { false },
                     isDisplayPresent = { true },
                     directDown = { _, _, _, _ -> InputControlUtils.TouchResult.DROPPED },
-                    shouldFallback = { true },
+                    shouldFallback = { _, _, _ -> true },
                 )
             },
         )
@@ -231,7 +235,7 @@ class ShellTouchFallbackTest {
                 isStickyDisplay = { true },
                 isDisplayPresent = { true },
                 directDown = { _, _, _, _ -> InputControlUtils.TouchResult.DROPPED },
-                shouldFallback = { true },
+                shouldFallback = { _, _, _ -> true },
             ),
         )
         assertTrue(executePreviewTouchMove(leaseManager, 15) { assertTrue(tracker.onMove(15, 320, 240)) })
@@ -279,7 +283,7 @@ class ShellTouchFallbackTest {
                     isStickyDisplay = { true },
                     isDisplayPresent = { true },
                     directDown = { _, _, _, _ -> InputControlUtils.TouchResult.DELIVERED },
-                    shouldFallback = { true },
+                    shouldFallback = { _, _, _ -> true },
                 )
             },
         )
@@ -400,13 +404,186 @@ class ShellTouchFallbackTest {
     }
 
     @Test
-    fun `PreviewShellGestureTracker retries once on single-finger DROPPED, switches at threshold 2, and enforces T04 token and generation`() {
+    fun `transient DROPPED does not lock stickyDisplayId and next preview press runs real-time DOWN MOVE UP`() {
+        val leaseManager = InputLeaseManager(isAutomationRunning = { false })
         val tracker = PreviewShellGestureTracker()
-        var retryDelays = 0
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.DISPATCHER_DROPPED
+        every { inputManager.lastFailureReason } returns "DISPATCHER_DROPPED"
+
+        // 连续 3 次瞬时普通 DROPPED（< 预览阈值 4）：无 40ms 阻塞重试、不切松手回放、不锁定 stickyDisplayId
+        for (attempt in 1..3) {
+            val accepted = executePreviewTouchDown(
+                leaseManager = leaseManager,
+                contact = 15,
+                onAccepted = {
+                    tracker.onDown(
+                        displayId = 5,
+                        contact = 15,
+                        x = 120 + attempt * 10,
+                        y = 240,
+                        nowUptimeMs = 1_000L * attempt,
+                        activePreviewContactCount = leaseManager.activeContactCount(
+                            com.aliothmoon.maafw.remote.internal.InputLeaseOwner.PREVIEW,
+                        ),
+                        isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                        isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                        directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+                        isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                        displayGeneration = 7L,
+                    )
+                },
+            )
+            assertFalse("Transient DROPPED #$attempt must not switch to shell fallback", accepted)
+            assertNull(leaseManager.activeOwnerOf(15))
+            assertEquals(attempt, tracker.consecutiveDropCount())
+            assertFalse(tracker.onMove(15, 200, 240))
+            assertNull(tracker.onUp(15, 200, 240, 1_000L * attempt + 50L))
+        }
+        // 每次按下仅直注 1 次，严禁在 Binder 线程 sleep 重试
+        verify(exactly = 3) { inputManager.injectInputEvent(any(), any()) }
+        verify(exactly = 0) { SystemClock.sleep(any()) }
+        assertEquals(0L, ShellTouchFallback.getAttemptCount())
+        assertFalse(ShellTouchFallback.isStickyForDisplay(5))
+
+        // 随后直注入恢复 DELIVERED：清零计数并实时透传 DOWN -> MOVE -> UP（支持长按行走不吞 MOVE）
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+        val liveDown = executePreviewTouchDown(
+            leaseManager = leaseManager,
+            contact = 15,
+            onAccepted = {
+                tracker.onDown(
+                    displayId = 5,
+                    contact = 15,
+                    x = 300,
+                    y = 500,
+                    nowUptimeMs = 5_000L,
+                    activePreviewContactCount = leaseManager.activeContactCount(
+                        com.aliothmoon.maafw.remote.internal.InputLeaseOwner.PREVIEW,
+                    ),
+                    isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                    isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                    directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+                    isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                    displayGeneration = 7L,
+                )
+            },
+        )
+        assertTrue(liveDown)
+        assertEquals(0, tracker.consecutiveDropCount())
+        assertTrue(InputControlUtils.hasActiveSlot(15))
+
+        assertTrue(
+            executePreviewTouchMove(leaseManager, 15) {
+                assertFalse("Real-time drag/hold MOVE must not be swallowed by shell tracker", tracker.onMove(15, 360, 500))
+                assertTrue(InputControlUtils.move(360, 500, 15, 5))
+            },
+        )
+        assertTrue(
+            executePreviewTouchMove(leaseManager, 15) {
+                assertFalse(tracker.onMove(15, 420, 500))
+                assertTrue(InputControlUtils.move(420, 500, 15, 5))
+            },
+        )
+        assertTrue(
+            executePreviewTouchUp(leaseManager, 15) {
+                assertNull(tracker.onUp(15, 420, 500, 6_200L))
+                assertTrue(InputControlUtils.up(420, 500, 15, 5))
+            },
+        )
+        assertFalse(InputControlUtils.hasActiveSlot(15))
+        assertEquals(0L, ShellTouchFallback.getAttemptCount())
+        assertFalse(ShellTouchFallback.isStickyForDisplay(5))
+    }
+
+    @Test
+    fun `automation and tool non-SecurityException fallback do not pollute preview touch or lock stickyDisplayId`() {
+        val commands = mutableListOf<List<String>>()
+        ShellTouchFallback.setExecutorForTest { argv, _ ->
+            commands += argv
+            ShellTouchFallback.ExecResult(true, false, 0, "")
+        }
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.DISPATCHER_DROPPED
+        every { inputManager.lastFailureReason } returns "DISPATCHER_DROPPED"
+
+        // 1. 自动化 DriverClass 触发普通 DROPPED 兜底成功（allowSticky = false）
+        assertFalse(DriverClass.touchDown(200, 200, 0, 5))
+        assertFalse(DriverClass.touchUp(200, 200, 0, 5))
+        assertTrue(DriverClass.touchDown(200, 200, 0, 5))
+        assertTrue(DriverClass.touchUp(200, 200, 0, 5))
+
+        // 2. 工具侧 tapVirtualDisplay / swipeVirtualDisplay 普通 DROPPED 非粘性兜底成功
+        assertTrue(ShellTouchFallback.dispatchTap(5, 300, 300, 30L, 1280, 720, false))
+        assertTrue(ShellTouchFallback.dispatchSwipe(5, 100, 200, 400, 200, 160L, 1280, 720, false))
+
+        assertEquals(3, commands.size)
+        assertTrue(InputControlUtils.getConsecutiveDirectFailures() >= 4)
+        assertFalse("Ordinary DROPPED fallback must never lock stickyDisplayId", ShellTouchFallback.isStickyForDisplay(5))
+        assertFalse(InputControlUtils.getDiagnostics().stickyShellFallbackActive)
+
+        // 3. 预览手操使用独立丢弃计数：即使自动化全局连续失败 >= 4，预览遇单次普通 DROPPED 也不得被误切入 shell 兜底
+        val tracker = PreviewShellGestureTracker()
+        assertEquals(0, tracker.consecutiveDropCount())
+        val droppedPreview = tracker.onDown(
+            displayId = 5,
+            contact = 15,
+            x = 500,
+            y = 300,
+            nowUptimeMs = 2_000L,
+            activePreviewContactCount = 1,
+            isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+            isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+            directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+            isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+            displayGeneration = 7L,
+        )
+        assertFalse(droppedPreview)
+        assertEquals(1, tracker.consecutiveDropCount())
+        assertFalse(tracker.onMove(15, 560, 300))
+        assertNull(tracker.onUp(15, 560, 300, 2_150L))
+
+        // 4. 预览下一次按下直注入恢复 DELIVERED，实时拖动与抬指正常执行
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+        assertTrue(
+            tracker.onDown(
+                displayId = 5,
+                contact = 15,
+                x = 500,
+                y = 300,
+                nowUptimeMs = 3_000L,
+                activePreviewContactCount = 1,
+                isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+                isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                displayGeneration = 7L,
+            ),
+        )
+        assertEquals(0, tracker.consecutiveDropCount())
+        assertFalse(tracker.onMove(15, 620, 300))
+        assertTrue(InputControlUtils.move(620, 300, 15, 5))
+        assertNull(tracker.onUp(15, 620, 300, 3_400L))
+        assertTrue(InputControlUtils.up(620, 300, 15, 5))
+    }
+
+    @Test
+    fun `preview INJECT_EVENTS SecurityException activates PreviewShellGestureTracker immediately with sticky lock and enforces T04 token and generation`() {
+        val commands = mutableListOf<List<String>>()
+        ShellTouchFallback.setExecutorForTest { argv, _ ->
+            commands += argv
+            ShellTouchFallback.ExecResult(true, false, 0, "")
+        }
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.SECURITY_EXCEPTION
+        every { inputManager.lastFailureReason } returns "SECURITY_EXCEPTION_INJECT_EVENTS"
+
+        val tracker = PreviewShellGestureTracker()
         var directAttempts = 0
         var switched = false
+        var switchedSecEx = false
 
-        // 1. 首击遇到连续 2 次非 SecurityException DROPPED（初试 + 1 次短重试），以预览阈值 2 首击即切换 shell 兜底
+        // 1. 明确 SecurityException("INJECT_EVENTS") 首击立即接管，无 40ms 重试，并标记 allowSticky = true
         val acceptedFirstClick = tracker.onDown(
             displayId = 5,
             contact = 15,
@@ -414,36 +591,33 @@ class ShellTouchFallbackTest {
             y = 240,
             nowUptimeMs = 1_000L,
             activePreviewContactCount = 1,
-            isStickyDisplay = { false },
-            isDisplayPresent = { true },
-            directDown = { _, _, _, _ ->
+            isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+            isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+            directDown = { dx, dy, c, did ->
                 directAttempts++
-                InputControlUtils.TouchResult.DROPPED
+                InputControlUtils.down(dx, dy, c, did)
             },
-            shouldFallback = { did ->
-                ShellTouchFallback.shouldFallbackOnDirectFailure(
-                    did,
-                    false,
-                    directAttempts,
-                    ShellTouchFallback.PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD,
-                )
+            logFallbackSwitch = { _, secEx, _ ->
+                switched = true
+                switchedSecEx = secEx
             },
-            logFallbackSwitch = { switched = true },
-            isSecurityException = { false },
-            retryDelay = { retryDelays++ },
+            isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
             displayGeneration = 7L,
             startedDuringAutomation = false,
         )
         assertTrue(acceptedFirstClick)
-        assertEquals(2, directAttempts)
-        assertEquals(1, retryDelays)
+        assertEquals(1, directAttempts)
+        verify(exactly = 0) { SystemClock.sleep(any()) }
         assertTrue(switched)
+        assertTrue(switchedSecEx)
+        assertTrue(tracker.onMove(15, 130, 250))
 
         val gesture = tracker.onUp(15, 130, 250, 1_120L)
         assertNotNull(gesture)
-        assertEquals(7L, gesture!!.displayGeneration)
+        assertTrue("SecurityException fallback must permit sticky lock", gesture!!.allowSticky)
+        assertEquals(7L, gesture.displayGeneration)
 
-        // 代次/令牌一致且无自动任务抢占时放行
+        // 代次/令牌一致且无自动任务抢占时放行（T04）
         assertTrue(
             tracker.isGestureValidForDispatch(
                 gesture = gesture,
@@ -466,7 +640,7 @@ class ShellTouchFallbackTest {
                 isAutomationRunning = false,
             ),
         )
-        // 自动任务启动抢占（未随自动化发起的手势或令牌被 invalidateAll 作废） -> 作废（T04）
+        // 自动任务启动抢占（未随自动化发起的手势） -> 作废（T04）
         assertFalse(
             tracker.isGestureValidForDispatch(
                 gesture = gesture,
@@ -477,6 +651,50 @@ class ShellTouchFallbackTest {
                 isAutomationRunning = true,
             ),
         )
+
+        // 发射成功后锁定 stickyDisplayId，后续点击直接跳过 directDown（云手机零退化）
+        assertTrue(
+            ShellTouchFallback.dispatchGesture(
+                gesture.displayId,
+                gesture.startX,
+                gesture.startY,
+                gesture.endX,
+                gesture.endY,
+                gesture.durationMs,
+                1280,
+                720,
+                gesture.allowSticky,
+            ),
+        )
+        assertEquals(1, commands.size)
+        assertTrue(ShellTouchFallback.isStickyForDisplay(5))
+        assertTrue(InputControlUtils.getDiagnostics().stickyShellFallbackActive)
+
+        var secondPressDirectAttempts = 0
+        assertTrue(
+            tracker.onDown(
+                displayId = 5,
+                contact = 15,
+                x = 400,
+                y = 400,
+                nowUptimeMs = 2_000L,
+                activePreviewContactCount = 1,
+                isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                directDown = { dx, dy, c, did ->
+                    secondPressDirectAttempts++
+                    InputControlUtils.down(dx, dy, c, did)
+                },
+                isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                displayGeneration = 7L,
+            ),
+        )
+        assertEquals(0, secondPressDirectAttempts)
+        val secondGesture = tracker.onUp(15, 400, 400, 2_040L)
+        assertNotNull(secondGesture)
+        assertTrue(secondGesture!!.allowSticky)
+
+        // invalidateAll 递增令牌作废已入队旧手势（T04）
         tracker.invalidateAll()
         assertFalse(
             tracker.isGestureValidForDispatch(
@@ -488,5 +706,137 @@ class ShellTouchFallbackTest {
                 isAutomationRunning = false,
             ),
         )
+    }
+
+    @Test
+    fun `preview non-sticky fallback after 4 consecutive drops auto-recovers immediately once directDown returns DELIVERED`() {
+        val commands = mutableListOf<List<String>>()
+        ShellTouchFallback.setExecutorForTest { argv, _ ->
+            commands += argv
+            ShellTouchFallback.ExecResult(true, false, 0, "")
+        }
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.DISPATCHER_DROPPED
+        every { inputManager.lastFailureReason } returns "DISPATCHER_DROPPED"
+
+        val tracker = PreviewShellGestureTracker()
+        var fallbackSwitches = 0
+        var lastSwitchedSecEx = true
+
+        // 前 3 次独立按下持续普通 DROPPED：不切入兜底
+        for (i in 1..3) {
+            val accepted = tracker.onDown(
+                displayId = 5,
+                contact = 15,
+                x = 100,
+                y = 100,
+                nowUptimeMs = 1_000L * i,
+                activePreviewContactCount = 1,
+                isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+                logFallbackSwitch = { _, secEx, _ ->
+                    fallbackSwitches++
+                    lastSwitchedSecEx = secEx
+                },
+                isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                displayGeneration = 7L,
+            )
+            assertFalse(accepted)
+            assertEquals(i, tracker.consecutiveDropCount())
+        }
+        assertEquals(0, fallbackSwitches)
+
+        // 第 4 次独立按下达到阈值 4：仅触发单次非粘性兜底（allowSticky = false）
+        val fourthAccepted = tracker.onDown(
+            displayId = 5,
+            contact = 15,
+            x = 150,
+            y = 200,
+            nowUptimeMs = 4_000L,
+            activePreviewContactCount = 1,
+            isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+            isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+            directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+            logFallbackSwitch = { _, secEx, _ ->
+                fallbackSwitches++
+                lastSwitchedSecEx = secEx
+            },
+            isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+            displayGeneration = 7L,
+        )
+        assertTrue(fourthAccepted)
+        assertEquals(1, fallbackSwitches)
+        assertFalse(lastSwitchedSecEx)
+        assertEquals(4, tracker.consecutiveDropCount())
+        assertTrue(tracker.onMove(15, 250, 200))
+
+        val nonStickyGesture = tracker.onUp(15, 350, 200, 4_200L)
+        assertNotNull(nonStickyGesture)
+        assertFalse("Consecutive ordinary DROPPED fallback must remain non-sticky", nonStickyGesture!!.allowSticky)
+        assertTrue(
+            ShellTouchFallback.dispatchGesture(
+                nonStickyGesture.displayId,
+                nonStickyGesture.startX,
+                nonStickyGesture.startY,
+                nonStickyGesture.endX,
+                nonStickyGesture.endY,
+                nonStickyGesture.durationMs,
+                1280,
+                720,
+                nonStickyGesture.allowSticky,
+            ),
+        )
+        assertEquals(1, commands.size)
+        assertFalse("Successful non-sticky shell fallback must not lock stickyDisplayId", ShellTouchFallback.isStickyForDisplay(5))
+        assertFalse(InputControlUtils.getDiagnostics().stickyShellFallbackActive)
+
+        // 第 5 次按下仍优先探测 directDown；一旦返回 DELIVERED 立即清零计数、恢复实时跟手拖动与长按
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+        var fifthDirectCalls = 0
+        assertTrue(
+            tracker.onDown(
+                displayId = 5,
+                contact = 15,
+                x = 400,
+                y = 400,
+                nowUptimeMs = 5_000L,
+                activePreviewContactCount = 1,
+                isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                directDown = { dx, dy, c, did ->
+                    fifthDirectCalls++
+                    InputControlUtils.down(dx, dy, c, did)
+                },
+                isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                displayGeneration = 7L,
+            ),
+        )
+        assertEquals(1, fifthDirectCalls)
+        assertEquals(0, tracker.consecutiveDropCount())
+        assertFalse(tracker.onMove(15, 480, 400))
+        assertTrue(InputControlUtils.move(480, 400, 15, 5))
+        assertNull(tracker.onUp(15, 480, 400, 5_600L))
+        assertTrue(InputControlUtils.up(480, 400, 15, 5))
+        assertEquals(InputControlUtils.BACKEND_INJECT, InputControlUtils.getDiagnostics().backend)
+
+        // 恢复后偶发单次普通 DROPPED 重新从 1 计数，不会立刻退回兜底
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        assertFalse(
+            tracker.onDown(
+                displayId = 5,
+                contact = 15,
+                x = 400,
+                y = 400,
+                nowUptimeMs = 6_000L,
+                activePreviewContactCount = 1,
+                isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+                isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
+                directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
+                isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
+                displayGeneration = 7L,
+            ),
+        )
+        assertEquals(1, tracker.consecutiveDropCount())
     }
 }

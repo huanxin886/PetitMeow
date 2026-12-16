@@ -49,6 +49,7 @@ public final class DriverClass {
         boolean acceptedDown;
         volatile boolean failed;
         boolean shellFallback;
+        boolean allowStickyFallback;
         long downUptimeMs;
         long abortEpoch;
         int startX;
@@ -233,6 +234,7 @@ public final class DriverClass {
             }
             attempt.acceptedDown = true;
             attempt.shellFallback = true;
+            attempt.allowStickyFallback = true;
             attempt.downUptimeMs = SystemClock.uptimeMillis();
             return true;
         }
@@ -256,11 +258,13 @@ public final class DriverClass {
                 && ShellTouchFallback.shouldFallbackOnDirectFailure(displayId, secEx, consecutive)) {
             attempt.acceptedDown = true;
             attempt.shellFallback = true;
+            // 仅 INJECT_EVENTS 权限拒绝允许锁定粘性，普通 DROPPED 仅做单次非粘性兜底，绝不污染预览手操
+            attempt.allowStickyFallback = secEx;
             attempt.downUptimeMs = SystemClock.uptimeMillis();
             Ln.w(TAG + String.format(Locale.US,
-                    ": touchDown switched to shell fallback contact=%d at=(%d,%d) display=%d reason=%s consecutive=%d",
+                    ": touchDown switched to shell fallback contact=%d at=(%d,%d) display=%d reason=%s consecutive=%d stickyEligible=%b",
                     contact, x, y, displayId,
-                    InputControlUtils.getDiagnostics().lastRejectionReason, consecutive));
+                    InputControlUtils.getDiagnostics().lastRejectionReason, consecutive, secEx));
             return true;
         }
         attempt.acceptedDown = false;
@@ -351,8 +355,11 @@ public final class DriverClass {
                         : (cfg != null ? cfg.getHeight() : 0);
                 boolean swipe = attempt.acceptedMoves > 0 || attempt.startX != x || attempt.startY != y;
                 boolean delivered = swipe
-                        ? ShellTouchFallback.dispatchSwipe(displayId, attempt.startX, attempt.startY, x, y, held, maxW, maxH)
-                        : ShellTouchFallback.dispatchTap(displayId, x, y, held, maxW, maxH);
+                        ? ShellTouchFallback.dispatchSwipe(
+                                displayId, attempt.startX, attempt.startY, x, y, held, maxW, maxH,
+                                attempt.allowStickyFallback)
+                        : ShellTouchFallback.dispatchTap(
+                                displayId, x, y, held, maxW, maxH, attempt.allowStickyFallback);
                 if (delivered) {
                     int clampedX = ShellTouchFallback.clampCoord(x, maxW);
                     int clampedY = ShellTouchFallback.clampCoord(y, maxH);

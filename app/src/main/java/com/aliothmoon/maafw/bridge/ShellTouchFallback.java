@@ -30,8 +30,8 @@ public final class ShellTouchFallback {
 
     /** 连续直注入失败达到该阈值即启用 shell 兜底（自动化路径避免单次偶发 DROPPED 误切换，同时在持续拦截的云手机快速自愈） */
     public static final int CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 3;
-    /** 预览手操单指直注入连续失败阈值：配合 1 次 40ms 重试，首击即可切入兜底，避免前 2 击被静默吞掉 */
-    public static final int PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 2;
+    /** 预览手操单指独立连续丢弃阈值：需跨 4 次独立按下持续非 SecurityException DROPPED 才做单次非粘性降级 */
+    public static final int PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 4;
     public static final long LONG_PRESS_THRESHOLD_MS = 80L;
     public static final long MIN_SWIPE_DURATION_MS = 80L;
     public static final long MAX_HOLD_SWIPE_DURATION_MS = 2_000L;
@@ -155,6 +155,17 @@ public final class ShellTouchFallback {
         stickyDisplayId.set(-1);
     }
 
+    /** 直注入在该虚拟屏重新确认 DELIVERED 时自愈解除旧粘性锁定。 */
+    public static void clearStickyDisplayIfMatches(int displayId) {
+        if (displayId > 0) {
+            stickyDisplayId.compareAndSet(displayId, -1);
+        }
+    }
+
+    public static boolean hasStickyDisplay() {
+        return stickyDisplayId.get() > 0;
+    }
+
     public static boolean isStickyForDisplay(int displayId) {
         return displayId > 0 && stickyDisplayId.get() == displayId;
     }
@@ -162,7 +173,8 @@ public final class ShellTouchFallback {
     /**
      * 判定直注入失败后是否触发虚拟屏 shell 兜底：
      * - 仅允许 {@code displayId > 0}；
-     * - 遇到 SecurityException("INJECT_EVENTS") 立即触发，普通 DROPPED 连续达到阈值（或已粘性启用）时触发。
+     * - 遇到 SecurityException("INJECT_EVENTS") 立即触发（且允许锁定粘性）；
+     * - 普通 DROPPED 仅在连续达到阈值时触发单次非粘性兜底，或已因权限拒绝锁定粘性时复用。
      */
     public static boolean shouldFallbackOnDirectFailure(
             int displayId,
@@ -244,10 +256,21 @@ public final class ShellTouchFallback {
     }
 
     public static boolean dispatchTap(int displayId, int x, int y, long holdMs, int maxWidth, int maxHeight) {
+        return dispatchTap(displayId, x, y, holdMs, maxWidth, maxHeight, false);
+    }
+
+    public static boolean dispatchTap(
+            int displayId,
+            int x,
+            int y,
+            long holdMs,
+            int maxWidth,
+            int maxHeight,
+            boolean allowSticky) {
         if (displayId <= 0) {
             return false;
         }
-        return runCommand(displayId, buildTapArgs(displayId, x, y, holdMs, maxWidth, maxHeight));
+        return runCommand(displayId, buildTapArgs(displayId, x, y, holdMs, maxWidth, maxHeight), allowSticky);
     }
 
     public static boolean dispatchSwipe(
@@ -259,10 +282,23 @@ public final class ShellTouchFallback {
             long durationMs,
             int maxWidth,
             int maxHeight) {
+        return dispatchSwipe(displayId, x1, y1, x2, y2, durationMs, maxWidth, maxHeight, false);
+    }
+
+    public static boolean dispatchSwipe(
+            int displayId,
+            int x1,
+            int y1,
+            int x2,
+            int y2,
+            long durationMs,
+            int maxWidth,
+            int maxHeight,
+            boolean allowSticky) {
         if (displayId <= 0) {
             return false;
         }
-        return runCommand(displayId, buildSwipeArgs(displayId, x1, y1, x2, y2, durationMs, maxWidth, maxHeight));
+        return runCommand(displayId, buildSwipeArgs(displayId, x1, y1, x2, y2, durationMs, maxWidth, maxHeight), allowSticky);
     }
 
     public static boolean dispatchGesture(
@@ -274,6 +310,19 @@ public final class ShellTouchFallback {
             long durationMs,
             int maxWidth,
             int maxHeight) {
+        return dispatchGesture(displayId, startX, startY, endX, endY, durationMs, maxWidth, maxHeight, false);
+    }
+
+    public static boolean dispatchGesture(
+            int displayId,
+            int startX,
+            int startY,
+            int endX,
+            int endY,
+            long durationMs,
+            int maxWidth,
+            int maxHeight,
+            boolean allowSticky) {
         if (displayId <= 0) {
             return false;
         }
@@ -282,19 +331,22 @@ public final class ShellTouchFallback {
         int ex = clampCoord(endX, maxWidth);
         int ey = clampCoord(endY, maxHeight);
         if (sx == ex && sy == ey) {
-            return dispatchTap(displayId, sx, sy, durationMs, maxWidth, maxHeight);
+            return dispatchTap(displayId, sx, sy, durationMs, maxWidth, maxHeight, allowSticky);
         }
-        return dispatchSwipe(displayId, sx, sy, ex, ey, durationMs, maxWidth, maxHeight);
+        return dispatchSwipe(displayId, sx, sy, ex, ey, durationMs, maxWidth, maxHeight, allowSticky);
     }
 
-    private static boolean runCommand(int displayId, List<String> argv) {
+    private static boolean runCommand(int displayId, List<String> argv, boolean allowSticky) {
         attemptCount.incrementAndGet();
         ExecResult res = executor.execute(argv, DEFAULT_EXEC_TIMEOUT_MS);
         if (res != null && res.succeeded) {
             successCount.incrementAndGet();
             lastOutcome.set("ok");
             lastError.set(null);
-            stickyDisplayId.set(displayId);
+            // 仅确定性 INJECT_EVENTS 权限拒绝允许锁定粘性兜底；普通 DROPPED 绝不焊死虚拟屏模式
+            if (allowSticky) {
+                stickyDisplayId.set(displayId);
+            }
             InputControlUtils.recordShellFallbackOutcome(true, null);
             return true;
         }

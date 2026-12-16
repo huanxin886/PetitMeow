@@ -225,6 +225,9 @@ public final class InputControlUtils {
             if (mgr.injectInputEvent(event, mode)) {
                 consecutiveDirectFailures.set(0);
                 lastDirectFailureWasSecurityException.set(false);
+                if (displayId > 0) {
+                    ShellTouchFallback.clearStickyDisplayIfMatches(displayId);
+                }
                 activeTouchBackend.set(BACKEND_INJECT);
                 lastRejectionReason.set(null);
                 // 仅在系统确认送达（DELIVERED）后再回调预览层，避免 DROPPED/FAILED 时画出“已点击”假圆点。
@@ -393,7 +396,7 @@ public final class InputControlUtils {
                 ShellTouchFallback.getFailureCount(),
                 ShellTouchFallback.getLastOutcome(),
                 ShellTouchFallback.getLastError(),
-                ShellTouchFallback.getSuccessCount() > 0L && BACKEND_SHELL_FALLBACK.equals(backend)
+                ShellTouchFallback.hasStickyDisplay()
         );
     }
 

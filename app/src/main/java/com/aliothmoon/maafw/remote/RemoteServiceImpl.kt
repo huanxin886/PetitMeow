@@ -780,24 +780,23 @@ class RemoteServiceImpl : RemoteService.Stub() {
                         isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
                         isDisplayPresent = InputControlUtils::isDisplayPresentForFallback,
                         directDown = { dx, dy, c, did -> InputControlUtils.down(dx, dy, c, did) },
-                        shouldFallback = { did ->
+                        shouldFallback = { did, secEx, previewDrops ->
                             ShellTouchFallback.shouldFallbackOnDirectFailure(
                                 did,
-                                InputControlUtils.wasLastDirectFailureSecurityException(),
-                                InputControlUtils.getConsecutiveDirectFailures(),
+                                secEx,
+                                previewDrops,
                                 ShellTouchFallback.PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD,
                             )
                         },
-                        logFallbackSwitch = { did ->
+                        logFallbackSwitch = { did, secEx, previewDrops ->
                             val diag = InputControlUtils.getDiagnostics()
                             Ln.w(
                                 "$TAG: preview touchDown switched to shell fallback" +
                                     " contact=$contact display=$did reason=${diag.lastRejectionReason}" +
-                                    " consecutive=${diag.consecutiveFailureCount}",
+                                    " secEx=$secEx previewDrops=$previewDrops stickyEligible=$secEx",
                             )
                         },
                         isSecurityException = InputControlUtils::wasLastDirectFailureSecurityException,
-                        retryDelay = { SystemClock.sleep(PREVIEW_DROP_RETRY_DELAY_MS) },
                         displayGeneration = displayGeneration,
                         startedDuringAutomation = startedDuringAutomation,
                     )
@@ -881,6 +880,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                     gesture.durationMs,
                     maxW,
                     maxH,
+                    gesture.allowSticky,
                 )
                 if (delivered) {
                     val cx = ShellTouchFallback.clampCoord(gesture.endX, maxW)
@@ -1256,21 +1256,23 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 InputControlUtils.isDisplayPresentForFallback(displayId)
             ) {
                 return if (inputLease.isActive(lease)) {
-                    ShellTouchFallback.dispatchTap(displayId, cx, cy, holdMs, maxW, maxH)
+                    ShellTouchFallback.dispatchTap(displayId, cx, cy, holdMs, maxW, maxH, true)
                 } else {
                     false
                 }
             }
             val downResult = InputControlUtils.down(cx, cy, contact, displayId)
             if (downResult != InputControlUtils.TouchResult.DELIVERED) {
+                val allowSticky = InputControlUtils.wasLastDirectFailureSecurityException()
                 // injectInputEvent 被 InputDispatcher 丢弃或触发 SecurityException("INJECT_EVENTS") 时，
-                // 仅在虚拟屏存活且租约仍有效时降级为无 shell 拼接的 `input -d <displayId>` 兜底。
+                // 仅在虚拟屏存活且租约仍有效时降级为无 shell 拼接的 `input -d <displayId>` 兜底；
+                // 仅 SecurityException 允许锁定粘性，普通 DROPPED 只做单次非粘性兜底，绝不污染预览手操。
                 return if (
                     downResult == InputControlUtils.TouchResult.DROPPED &&
                     contact == 0 &&
                     inputLease.isActive(lease)
                 ) {
-                    ShellTouchFallback.dispatchTap(displayId, cx, cy, holdMs, maxW, maxH)
+                    ShellTouchFallback.dispatchTap(displayId, cx, cy, holdMs, maxW, maxH, allowSticky)
                 } else {
                     false
                 }
@@ -1370,19 +1372,20 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 InputControlUtils.isDisplayPresentForFallback(displayId)
             ) {
                 return if (inputLease.isActive(lease)) {
-                    ShellTouchFallback.dispatchSwipe(displayId, sx, sy, ex, ey, totalMs, maxW, maxH)
+                    ShellTouchFallback.dispatchSwipe(displayId, sx, sy, ex, ey, totalMs, maxW, maxH, true)
                 } else {
                     false
                 }
             }
             val downResult = InputControlUtils.down(sx, sy, contact, displayId)
             if (downResult != InputControlUtils.TouchResult.DELIVERED) {
+                val allowSticky = InputControlUtils.wasLastDirectFailureSecurityException()
                 return if (
                     downResult == InputControlUtils.TouchResult.DROPPED &&
                     contact == 0 &&
                     inputLease.isActive(lease)
                 ) {
-                    ShellTouchFallback.dispatchSwipe(displayId, sx, sy, ex, ey, totalMs, maxW, maxH)
+                    ShellTouchFallback.dispatchSwipe(displayId, sx, sy, ex, ey, totalMs, maxW, maxH, allowSticky)
                 } else {
                     false
                 }
@@ -1789,7 +1792,6 @@ class RemoteServiceImpl : RemoteService.Stub() {
         private const val MAX_TOUCH_CONTACT = 15
         internal const val MAX_TOUCH_DURATION_MS = 10_000
         internal const val PREVIEW_DETACH_DEBOUNCE_MS = 3_000L
-        internal const val PREVIEW_DROP_RETRY_DELAY_MS = 40L
         /**
          * 蓄力按住截帧拖拽前默认静止时长（ms）：
          * 实机标定确认游戏抛竿长按蓄力门槛约 250ms；若 DOWN 后仅等 15ms 即拖动会被误判为滑屏转镜。
@@ -2677,12 +2679,15 @@ internal data class CompletedPreviewShellGesture(
     val endY: Int,
     val durationMs: Long,
     val moveCount: Int,
+    val allowSticky: Boolean = false,
 )
 
 /**
  * 预览手动触控单指 shell 兜底状态跟踪器（纯 JVM 可测）：
- * - 正常设备直注入 DELIVERED 时不留状态；单指非 SecurityException 偶发 DROPPED 参照 DriverClass 补 1 次 40ms 短重试；
- * - 配合预览阈值 2，持续被丢弃时首击即可切入单指兜底（兼容 PreviewPointerSlots 高位 contact=15），消除前 2 击静默丢失；
+ * - 独立维护按 `(displayId, displayGeneration)` 隔离的预览连续 DROPPED 计数，绝不被自动化全局计数污染；
+ * - 不在 `oneway` Binder 线程阻塞 sleep 重试；普通偶发 DROPPED 绝不把单次按下切进松手回放，更不锁死粘性；
+ * - 明确 `SecurityException("INJECT_EVENTS")` 首击立即接管并标记 `allowSticky = true`，保障云手机兼容；
+ * - 普通 DROPPED 仅在跨多次独立按下连续达到阈值（默认 4）时做单次非粘性兜底，下一次按下仍优先直注入并在 DELIVERED 后瞬时恢复实时拖动与长按；
  * - 入队时冻结 `displayGeneration` 与单调 `previewToken`（T04），自动任务抢占、停机或切屏时立即递增令牌作废未发射手势。
  */
 internal class PreviewShellGestureTracker {
@@ -2691,6 +2696,7 @@ internal class PreviewShellGestureTracker {
         val displayGeneration: Long,
         val previewToken: Long,
         val startedDuringAutomation: Boolean,
+        val allowSticky: Boolean,
         val startX: Int,
         val startY: Int,
         var lastX: Int,
@@ -2701,12 +2707,41 @@ internal class PreviewShellGestureTracker {
 
     private val pending = ConcurrentHashMap<Int, Pending>()
     private val epoch = AtomicLong(1L)
+    private val dropCounterLock = Any()
+    private var dropCounterDisplayId: Int = -1
+    private var dropCounterDisplayGeneration: Long = -1L
+    private var consecutivePreviewDrops: Int = 0
 
     fun currentToken(): Long = epoch.get()
 
-    /** 清空在途记录并递增预览令牌，使已排队但尚未发射的异步 shell 手势立即作废。 */
+    fun consecutiveDropCount(): Int = synchronized(dropCounterLock) { consecutivePreviewDrops }
+
+    private fun resetPreviewDrops() {
+        synchronized(dropCounterLock) {
+            dropCounterDisplayId = -1
+            dropCounterDisplayGeneration = -1L
+            consecutivePreviewDrops = 0
+        }
+    }
+
+    private fun recordPreviewDrop(displayId: Int, displayGeneration: Long): Int {
+        synchronized(dropCounterLock) {
+            if (dropCounterDisplayId != displayId || dropCounterDisplayGeneration != displayGeneration) {
+                dropCounterDisplayId = displayId
+                dropCounterDisplayGeneration = displayGeneration
+                consecutivePreviewDrops = 0
+            }
+            if (consecutivePreviewDrops < Int.MAX_VALUE) {
+                consecutivePreviewDrops += 1
+            }
+            return consecutivePreviewDrops
+        }
+    }
+
+    /** 清空在途记录与预览连续丢弃计数，并递增预览令牌使已排队但尚未发射的异步 shell 手势立即作废。 */
     fun invalidateAll(): Long {
         pending.clear()
+        resetPreviewDrops()
         return epoch.incrementAndGet()
     }
 
@@ -2720,16 +2755,23 @@ internal class PreviewShellGestureTracker {
         isStickyDisplay: (Int) -> Boolean,
         isDisplayPresent: (Int) -> Boolean,
         directDown: (x: Int, y: Int, contact: Int, displayId: Int) -> InputControlUtils.TouchResult,
-        shouldFallback: (Int) -> Boolean,
-        logFallbackSwitch: (Int) -> Unit = {},
+        shouldFallback: (displayId: Int, securityException: Boolean, consecutivePreviewDrops: Int) -> Boolean = { did, secEx, drops ->
+            ShellTouchFallback.shouldFallbackOnDirectFailure(
+                did,
+                secEx,
+                drops,
+                ShellTouchFallback.PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD,
+            )
+        },
+        logFallbackSwitch: (displayId: Int, securityException: Boolean, consecutivePreviewDrops: Int) -> Unit = { _, _, _ -> },
         isSecurityException: () -> Boolean = { false },
-        retryDelay: () -> Unit = {},
         displayGeneration: Long = 0L,
         startedDuringAutomation: Boolean = false,
     ): Boolean {
         pending.remove(contact)
         val token = epoch.get()
         val singleFingerPreview = activePreviewContactCount <= 1 && pending.isEmpty()
+        // 仅明确因 INJECT_EVENTS 权限拒绝锁定粘性的虚拟屏才跳过 directDown
         if (displayId > 0 && singleFingerPreview && isStickyDisplay(displayId)) {
             if (!isDisplayPresent(displayId)) return false
             pending[contact] = Pending(
@@ -2737,6 +2779,7 @@ internal class PreviewShellGestureTracker {
                 displayGeneration = displayGeneration,
                 previewToken = token,
                 startedDuringAutomation = startedDuringAutomation,
+                allowSticky = true,
                 startX = x,
                 startY = y,
                 lastX = x,
@@ -2745,28 +2788,31 @@ internal class PreviewShellGestureTracker {
             )
             return true
         }
-        var res = directDown(x, y, contact, displayId)
-        if (res == InputControlUtils.TouchResult.DROPPED && singleFingerPreview && !isSecurityException()) {
-            retryDelay()
-            res = directDown(x, y, contact, displayId)
-        }
+        val res = directDown(x, y, contact, displayId)
         if (res == InputControlUtils.TouchResult.DELIVERED) {
+            resetPreviewDrops()
             return true
         }
-        if (res == InputControlUtils.TouchResult.DROPPED && singleFingerPreview && shouldFallback(displayId)) {
-            pending[contact] = Pending(
-                displayId = displayId,
-                displayGeneration = displayGeneration,
-                previewToken = token,
-                startedDuringAutomation = startedDuringAutomation,
-                startX = x,
-                startY = y,
-                lastX = x,
-                lastY = y,
-                downUptimeMs = nowUptimeMs,
-            )
-            logFallbackSwitch(displayId)
-            return true
+        if (res == InputControlUtils.TouchResult.DROPPED && singleFingerPreview && displayId > 0) {
+            val secEx = isSecurityException()
+            val consecutiveDrops = if (secEx) 0 else recordPreviewDrop(displayId, displayGeneration)
+            if (shouldFallback(displayId, secEx, consecutiveDrops)) {
+                val stickyEligible = secEx || isStickyDisplay(displayId)
+                pending[contact] = Pending(
+                    displayId = displayId,
+                    displayGeneration = displayGeneration,
+                    previewToken = token,
+                    startedDuringAutomation = startedDuringAutomation,
+                    allowSticky = stickyEligible,
+                    startX = x,
+                    startY = y,
+                    lastX = x,
+                    lastY = y,
+                    downUptimeMs = nowUptimeMs,
+                )
+                logFallbackSwitch(displayId, secEx, consecutiveDrops)
+                return true
+            }
         }
         return false
     }
@@ -2792,6 +2838,7 @@ internal class PreviewShellGestureTracker {
             endY = y,
             durationMs = (nowUptimeMs - current.downUptimeMs).coerceAtLeast(1L),
             moveCount = current.moveCount,
+            allowSticky = current.allowSticky,
         )
     }
 
