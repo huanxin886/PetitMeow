@@ -1986,6 +1986,9 @@
     <string name="fishing_stats_session_rate_line">%1$s 条/分 · 预计 %2$s 条/时 · 抛竿 %3$d（%4$s%%）</string>
     <string name="fishing_stats_empty_title">暂无鱼获记录</string>
     <string name="fishing_stats_empty_hint">在任务页启动任意钓鱼任务后，每次收竿都会自动统计品质、鱼种与效率</string>
+    <string name="account_last_catch_label">最近钓获</string>
+    <string name="account_multi_toggle_title">启用多账号统计</string>
+    <string name="account_multi_toggle_desc">按游戏账号分桶记录鱼获、采集与图鉴进度；账号标识仅在本地加盐哈希保存，明文 UID 不落盘也不外泄</string>
     <string name="fishing_stats_filtered_empty_title">当前筛选下无记录</string>
     <string name="fishing_stats_filtered_empty_hint">尝试切换日期范围、垂钓模式或清除鱼种筛选</string>
     <string name="fishing_stats_reset_filters">重置筛选</string>

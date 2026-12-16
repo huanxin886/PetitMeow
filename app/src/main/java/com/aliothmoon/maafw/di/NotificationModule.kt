@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.RunEventNotifier
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsBus
@@ -231,6 +232,7 @@ val notificationModule = module {
                             renderText = renderer::render,
                         )
                     },
+                    lastCatchName = AccountScopedStatsBus.hourlyState.value.lastCatch?.fishName,
                 )
             },
         )

@@ -976,6 +976,8 @@ object FishingStatsBus {
 
     private val lock = Any()
     private var store: FishingStatsStore? = null
+    private var clockProvider: () -> Long = System::currentTimeMillis
+    private var zoneProvider: ZoneId = ZoneId.systemDefault()
     private val pendingBeforeInit = ArrayList<ParsedMetricPayload>()
 
     private val _state = MutableStateFlow(FishingLedgerSnapshot.EMPTY)
@@ -988,6 +990,8 @@ object FishingStatsBus {
     ): FishingStatsStore {
         val created = FishingStatsStore(storageDir = storageDir, clock = clock, zoneId = zoneId)
         synchronized(lock) {
+            clockProvider = clock
+            zoneProvider = zoneId
             store = created
             if (pendingBeforeInit.isNotEmpty()) {
                 for (payload in pendingBeforeInit) {
@@ -998,6 +1002,14 @@ object FishingStatsBus {
             _state.value = created.state.value
         }
         return created
+    }
+
+    /** 多账号分账切换目录时的最小注入入口。 */
+    fun switchStorageDir(storageDir: File): FishingStatsStore = synchronized(lock) {
+        val created = FishingStatsStore(storageDir = storageDir, clock = clockProvider, zoneId = zoneProvider)
+        store = created
+        _state.value = created.state.value
+        created
     }
 
     fun onMetric(payload: ParsedMetricPayload) {

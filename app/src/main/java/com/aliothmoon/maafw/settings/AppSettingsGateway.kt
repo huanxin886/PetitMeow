@@ -188,6 +188,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_PREVIEW_SMOOTHNESS_FLOW
     suspend fun setPreviewSmoothnessMode(mode: PreviewSmoothnessMode) = Unit
 
+    /** 启用多账号统计分账（默认开启，对齐上游 #731）。 */
+    val multiAccountStatsEnabled: StateFlow<Boolean>
+        get() = DEFAULT_MULTI_ACCOUNT_STATS_FLOW
+    suspend fun setMultiAccountStatsEnabled(enabled: Boolean) = Unit
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
@@ -201,5 +206,6 @@ interface AppSettingsGateway {
         private val DEFAULT_PRESERVE_ROOT_PRIVILEGE_FLOW = MutableStateFlow(false)
         private val DEFAULT_VD_FOCUS_BOOST_FLOW = MutableStateFlow(false)
         private val DEFAULT_PREVIEW_SMOOTHNESS_FLOW = MutableStateFlow(PreviewSmoothnessMode.OFF)
+        private val DEFAULT_MULTI_ACCOUNT_STATS_FLOW = MutableStateFlow(true)
     }
 }

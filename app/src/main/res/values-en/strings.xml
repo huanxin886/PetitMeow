@@ -2000,6 +2000,9 @@
     <string name="fishing_stats_session_rate_line">%1$s/min · Est. %2$s/hr · %3$d casts (%4$s%%)</string>
     <string name="fishing_stats_empty_title">No Fishing Records Yet</string>
     <string name="fishing_stats_empty_hint">Start any fishing task to automatically track catches, rarities, species, and hourly efficiency</string>
+    <string name="account_last_catch_label">Last Catch</string>
+    <string name="account_multi_toggle_title">Multi-Account Stats</string>
+    <string name="account_multi_toggle_desc">Isolate fishing, harvest, and album progress per game account using local salted hashing; plaintext UID is never stored or shared</string>
     <string name="fishing_stats_filtered_empty_title">No Matching Records</string>
     <string name="fishing_stats_filtered_empty_hint">Try switching the date range, mode, or clearing the species filter</string>
     <string name="fishing_stats_reset_filters">Reset filters</string>

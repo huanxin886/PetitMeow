@@ -355,6 +355,14 @@ internal fun PerformanceAndOpsSection(
             },
             onClick = onOpenFishingStats,
         )
+        MaaSettingSwitchRow(
+            title = stringResource(R.string.account_multi_toggle_title),
+            description = stringResource(R.string.account_multi_toggle_desc),
+            checked = settingsState.multiAccountStatsEnabled,
+            onCheckedChange = { enabled ->
+                onSettingsIntent(SettingsIntent.SetMultiAccountStatsEnabled(enabled))
+            },
+        )
         val redeemActiveCount = remember(redeemSnap) { redeemSnap.activeCatalogEntries().size }
         val redeemEffectiveAccount = remember(redeemSnap, settingsState.redeemSelectedAccountHash) {
             RedeemCodeSyncRepository.resolveEffectiveAccountHash(

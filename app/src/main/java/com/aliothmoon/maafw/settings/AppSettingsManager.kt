@@ -322,6 +322,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _previewSmoothnessMode = MutableStateFlow(PreviewSmoothnessMode.parse(defaults.previewSmoothnessMode))
     override val previewSmoothnessMode: StateFlow<PreviewSmoothnessMode> = _previewSmoothnessMode.asStateFlow()
 
+    private val _multiAccountStatsEnabled = MutableStateFlow(defaults.multiAccountStatsEnabled.toBoolean())
+    override val multiAccountStatsEnabled: StateFlow<Boolean> = _multiAccountStatsEnabled.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -410,6 +413,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _preserveRootPrivilege.value = s.preserveRootPrivilege.toBoolean()
                 _virtualDisplayFocusBoost.value = s.virtualDisplayFocusBoost.toBoolean()
                 _previewSmoothnessMode.value = PreviewSmoothnessMode.parse(s.previewSmoothnessMode)
+                _multiAccountStatsEnabled.value = s.multiAccountStatsEnabled.toBoolean()
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -724,6 +728,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     override suspend fun setPreviewSmoothnessMode(mode: PreviewSmoothnessMode): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[previewSmoothnessMode] = mode.name }
         _previewSmoothnessMode.value = mode
+    }
+
+    override suspend fun setMultiAccountStatsEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[multiAccountStatsEnabled] = enabled.toString() }
+        _multiAccountStatsEnabled.value = enabled
+        com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(enabled)
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

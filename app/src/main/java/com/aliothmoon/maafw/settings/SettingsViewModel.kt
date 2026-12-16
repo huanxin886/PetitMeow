@@ -105,6 +105,9 @@ class SettingsViewModel(
 
     private var cdkJob: Job? = null
 
+    /** 多账号开关串行防抖任务：快速连续切换时取消前序未落盘操作，避免竞态 */
+    private var multiAccountToggleJob: Job? = null
+
     private data class FrozenUpdateCandidate(
         val source: UpdateSource,
         val channel: UpdateChannel,
@@ -258,6 +261,8 @@ class SettingsViewModel(
         base.copy(virtualDisplayFocusBoost = focusBoost)
     }.combine(appSettings.previewSmoothnessMode) { base, smoothness ->
         base.copy(previewSmoothnessMode = smoothness)
+    }.combine(appSettings.multiAccountStatsEnabled) { base, multiAccount ->
+        base.copy(multiAccountStatsEnabled = multiAccount)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -395,6 +400,13 @@ class SettingsViewModel(
 
             is SettingsIntent.SetPreviewSmoothnessMode -> viewModelScope.launch {
                 appSettings.setPreviewSmoothnessMode(intent.mode)
+            }
+
+            is SettingsIntent.SetMultiAccountStatsEnabled -> {
+                multiAccountToggleJob?.cancel()
+                multiAccountToggleJob = viewModelScope.launch {
+                    appSettings.setMultiAccountStatsEnabled(intent.enabled)
+                }
             }
 
             SettingsIntent.CheckUpdate -> {
