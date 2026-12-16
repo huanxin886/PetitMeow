@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-15T14:47:11Z",
+  "generated_at": "2026-12-16T07:26:52Z",
   "repos": {
     "petitmeow": "huanxin886/PetitMeow",
     "upstream": "architect9331/MaaPetit"
@@ -16,9 +16,9 @@
       "login": "huanxin886",
       "avatar_url": "https://avatars.githubusercontent.com/u/318361438?v=4",
       "html_url": "https://github.com/huanxin886",
-      "petitmeow_commits": 439,
+      "petitmeow_commits": 484,
       "upstream_commits": 20,
-      "total_commits": 459,
+      "total_commits": 504,
       "sources": [
         "petitmeow",
         "upstream"
@@ -41,8 +41,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/139700833?v=4",
       "html_url": "https://github.com/architect9331",
       "petitmeow_commits": 0,
-      "upstream_commits": 361,
-      "total_commits": 361,
+      "upstream_commits": 363,
+      "total_commits": 363,
       "sources": [
         "upstream"
       ]
@@ -63,8 +63,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/190439337?v=4",
       "html_url": "https://github.com/XiYue-FireFly",
       "petitmeow_commits": 0,
-      "upstream_commits": 35,
-      "total_commits": 35,
+      "upstream_commits": 36,
+      "total_commits": 36,
       "sources": [
         "upstream"
       ]
