@@ -1936,3 +1936,115 @@ PETIT_TEST(PondRedWhiteBobberWaterColorNeighborhoodGate) {
         shore_fake.view(), water_mask.view(), mapper, feet, Point{820, 320}, 120.0);
     EXPECT_TRUE(rej_hits.empty());
 }
+
+// 回归 (Issue #19): 柏油路回线引导不误挖人物白衣盒，且在等距候选间优先航向一致的前方点，不向左上角偏航。
+PETIT_TEST(PondIssue19GuideBackNoTopLeftBiasOnAsphalt) {
+    CoordMapper mapper(1280, 720);
+    const Point feet = route_feet(mapper);
+    const double heading = -std::numbers::pi / 2.0;
+
+    Image frame(1280, 720, PixelFormat::BGR24, 0);
+    frame.fill_bgr(55, 168, 72);
+    // 脚下为草地，正前方 42px 处与左前方 42px 处均有等距柏油路像素（模拟窄路前端+侧边）；
+    // 旧版在铺路材质上也盲挖 [-30..+30, -68..+16] 且按左上优先扫描，会强行指向左上方。
+    frame.fill_rect_bgr({feet.x - 28, 120, 56, feet.y - 162}, 86, 84, 82);
+    // 脚下附近保留一小块同色种子让 detect_paving 锚定柏油色
+    frame.fill_rect_bgr({feet.x - 28, feet.y - 42, 56, 60}, 86, 84, 82);
+
+    // 传入合成的细化铺路掩膜直接验证 guide_back_to_line 的选点与去左上偏置逻辑：
+    // 段 A 位于正前方 [feet.x-3..feet.x+2, feet.y-66..feet.y-46]（面积 120px >= min_area_px，且完全落在旧版 60x84 白衣挖空区内），
+    // 段 B 位于左上方 [feet.x-54..feet.x-35, feet.y-44..feet.y-39]（面积 120px，欧氏距离 ~53px，旧版挖空段 A 后会选中段 B 导致向左上走偏）。
+    Image custom_mask(1280, 720, PixelFormat::Gray8, 0);
+    for (int y = feet.y - 66; y < feet.y - 46; ++y) {
+        for (int x = feet.x - 3; x < feet.x + 3; ++x) custom_mask.row(y)[x] = 255;
+    }
+    for (int y = feet.y - 44; y < feet.y - 38; ++y) {
+        for (int x = feet.x - 55; x < feet.x - 35; ++x) custom_mask.row(y)[x] = 255;
+    }
+
+    LineObservation lost_obs;
+    lost_obs.status = RouteStatus::Lost;
+    lost_obs.feet = feet;
+    const auto guided = guide_back_to_line(frame.view(), mapper, lost_obs, heading,
+                                           "urban_asphalt", {}, 720, 420, 960, custom_mask.view());
+    EXPECT_TRUE(guided.has_value());
+    if (guided.has_value()) {
+        const double diff = std::abs(std::remainder(guided->angle - heading, 2.0 * std::numbers::pi));
+        EXPECT_TRUE(diff < 0.30);
+    }
+}
+
+// 回归 (Issue #19): 开局尚未迈步 (!moved) 且脚下无路线时，禁止触发 offtrack_reacquire 向左上角远处亮条盲走。
+PETIT_TEST(PondIssue19StartupBlocksBlindOfftrackReacquireTopLeft) {
+    PondFixture f;
+    const Point feet = route_feet(f.mapper);
+    std::vector<std::string> logs;
+    f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    f.frames.hook = [&](int /*call_idx*/) -> Result<Image> {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        img.fill_bgr(55, 168, 72);
+        // 脚下是一格宽城市柏油路，但用户误用默认 white_line；左上角远处有白色路缘/斑马线亮条。
+        img.fill_rect_bgr({feet.x - 28, 90, 56, 520}, 86, 84, 82);
+        img.fill_rect_bgr({feet.x - 170, feet.y - 170, 90, 14}, 240, 240, 240);
+        return Result<Image>::success(std::move(img));
+    };
+
+    const auto res = run_pond_fishing(
+        f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false,"route_material":"white_line"})"));
+    EXPECT_FALSE(res.ok);
+    EXPECT_EQ(res.error_code, "pond_route_lost");
+    EXPECT_EQ(f.backend.operations, 0);
+    bool saw_material_hint = false;
+    for (const auto& l : logs) {
+        if (l.find("当前材质=white_line") != std::string::npos) {
+            saw_material_hint = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_material_hint);
+}
+
+// 回归 (Issue #19): 1) 移动端 #646 排除区上延适配 (24px) 不误删弯前/虚线白线；
+// 2) 一格宽城市柏油路+角色遮挡+白中线端到端巡逻稳定直行，不向左上角走偏也不误报 pond_route_lost。
+PETIT_TEST(PondIssue19MobileHeadroomAndNarrowAsphaltEndToEnd) {
+    // 1. 移动端 #646 排除区上延：前方白线在 ey0 上方延伸 28px（未贴到 roi.y+4）仍应保留并 Follow。
+    {
+        CoordMapper mapper(1280, 720);
+        const Point feet = route_feet(mapper);
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        img.fill_bgr(55, 168, 72);
+        img.fill_rect_bgr({feet.x - 36, feet.y - 196, 72, 240}, 43, 85, 132);
+        // 白线从 feet.y - 196 到 feet.y + 10（比 ey0=feet.y-168 高出 28px，但离 roi.y=feet.y-205 仍有 9px）
+        img.fill_rect_bgr({feet.x - 5, feet.y - 196, 10, 206}, 238, 238, 238);
+        const auto obs = observe_route(img.view(), mapper, -std::numbers::pi / 2.0, "white_line");
+        EXPECT_EQ(obs.status, RouteStatus::Follow);
+    }
+
+    // 2. 一格宽城市柏油路（带角色躯干遮挡与 9px 白中线）端到端鱼塘沿线巡逻不触发 pond_route_lost。
+    {
+        PondFixture f;
+        const Point feet = route_feet(f.mapper);
+        f.frames.hook = [&](int call_idx) -> Result<Image> {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(55, 168, 72);
+            // 一格宽城市柏油路 (58px) + 9px 白色中线 + 角色装扮遮挡
+            img.fill_rect_bgr({feet.x - 29, 80, 58, 560}, 86, 84, 82);
+            img.fill_rect_bgr({feet.x - 4, 100, 9, 520}, 238, 238, 238);
+            img.fill_rect_bgr({feet.x - 22, feet.y - 78, 44, 74}, 235, 225, 215);
+            // 左上角路缘亮条干扰
+            img.fill_rect_bgr({feet.x - 135, 230, 24, 110}, 225, 225, 225);
+            // 变化标记确保推进核验通过
+            img.fill_rect_bgr({320, 140 + (call_idx % 6) * 40, 18, 18}, 140, 145, 150);
+            if (call_idx >= 5) {
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(std::move(img));
+        };
+        const auto res = run_pond_fishing(
+            f.ctx, PondFishingConfig::from_json(
+                       R"({"patrol_minutes":5,"use_onnx":false,"route_material":"urban_asphalt"})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(f.backend.operations >= 3);
+    }
+}

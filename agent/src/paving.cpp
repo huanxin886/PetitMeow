@@ -308,23 +308,34 @@ Image match_builtin_style_on_grid(const Image& grid_bgr,
         return false;
     };
 
-    // 脚下周边 5×5 点阵采样核心路面 Lab 锚点（仅合法命中当前材质核心盒的像素可参与标定）。
+    // 脚下周边采样核心路面 Lab 锚点（优先采样脚下与脚后无角色躯干遮挡区，避免手机端窄路角色衣物污染/漏采；
+    // 仅当脚下及后方命中不足 3 点时再补充采样脚前区域）。
     std::vector<int> anchor_l;
     std::vector<int> anchor_a;
     std::vector<int> anchor_b;
-    anchor_l.reserve(25);
-    anchor_a.reserve(25);
-    anchor_b.reserve(25);
-    for (int dy : {-6, -3, 0, 3, 6}) {
+    anchor_l.reserve(32);
+    anchor_a.reserve(32);
+    anchor_b.reserve(32);
+    auto sample_anchor = [&](int dx, int dy) {
+        const int gx = foot.x - 1 + dx;
+        const int gy = foot.y - 1 + dy;
+        if (gx < 0 || gx >= w || gy < 0 || gy >= h) return;
+        if (!match_core(gx, gy)) return;
+        const LabU8 c = bgr_to_lab_u8(grid_bgr.ptr(gx, gy));
+        anchor_l.push_back(c.l);
+        anchor_a.push_back(c.a);
+        anchor_b.push_back(c.b);
+    };
+    for (int dy : {0, 3, 6, 9, 12}) {
         for (int dx : {-6, -3, 0, 3, 6}) {
-            const int gx = foot.x - 1 + dx;
-            const int gy = foot.y - 1 + dy;
-            if (gx < 0 || gx >= w || gy < 0 || gy >= h) continue;
-            if (!match_core(gx, gy)) continue;
-            const LabU8 c = bgr_to_lab_u8(grid_bgr.ptr(gx, gy));
-            anchor_l.push_back(c.l);
-            anchor_a.push_back(c.a);
-            anchor_b.push_back(c.b);
+            sample_anchor(dx, dy);
+        }
+    }
+    if (anchor_l.size() < 3) {
+        for (int dy : {-6, -3}) {
+            for (int dx : {-6, -3, 0, 3, 6}) {
+                sample_anchor(dx, dy);
+            }
         }
     }
     const bool has_anchor = anchor_l.size() >= 3;
@@ -552,10 +563,120 @@ Image detect_paving(const ImageView& bgr,
         }
     }
 
-    // 规范网格形态学：缝合 1 格拼缝、填充角色与接缝内部孔洞、去除孤立细刺。
-    mask = morph_close_binary(mask.view(), 3);
+    // 规范网格形态学：缝合拼缝（柏油路使用 5×5 闭运算缝合 9-12px 路中白虚线/接缝，仍远小于 27px 等距双路间隔）、
+    // 填充内部孔洞，并对手机端一格宽窄路的角色躯干遮挡执行共线桥接，避免 morph_open(5) 裁断或将骨架弯向左上角。
+    bool has_asphalt = false;
+    if (!cfg.custom) {
+        for (int i = 0; i < cfg.builtin_count; ++i) {
+            if (cfg.builtins[i]->is_asphalt) {
+                has_asphalt = true;
+                break;
+            }
+        }
+    }
+    mask = morph_close_binary(mask.view(), has_asphalt ? 5 : 3);
     mask = fill_small_holes_binary(mask.view(), 30);
-    mask = morph_open_binary(mask.view(), 5);
+
+    // 手机端一格宽窄路角色躯干遮挡共线桥接：仅当角色上方与脚下均存在穿过 foot.x±4 的连续单条路面、
+    // 宽度在合理路面区间 [6, 48] 格且上下中心共线（|cx_top - cx_bot| <= 10 格），同时躯干区存在明显缺口/收窄时桥接。
+    if (!wide_seed) {
+        struct BandSpan {
+            bool ok = false;
+            int y_rep = 0;
+            double cx = 0.0;
+            int width = 0;
+        };
+        auto measure_band = [&](int y_lo, int y_hi) -> BandSpan {
+            y_lo = std::clamp(y_lo, 1, h);
+            y_hi = std::clamp(y_hi, y_lo, h);
+            double sum_cx = 0.0;
+            double sum_y = 0.0;
+            int sum_w = 0;
+            int rows = 0;
+            for (int yy = y_lo; yy <= y_hi; ++yy) {
+                const auto* row = mask.row(yy);
+                // 仅查找覆盖 [foot.x - 4, foot.x + 4] 的单段连续路面，绝不把等距双平行路误合。
+                int seed_x = -1;
+                int best_dx = 5;
+                for (int xx = std::max(1, foot.x - 4); xx <= std::min(w, foot.x + 4); ++xx) {
+                    if (row[xx] != 0 && std::abs(xx - foot.x) < best_dx) {
+                        best_dx = std::abs(xx - foot.x);
+                        seed_x = xx;
+                    }
+                }
+                if (seed_x < 0) continue;
+                int lx = seed_x;
+                while (lx > 1 && row[lx - 1] != 0) --lx;
+                int rx = seed_x;
+                while (rx < w && row[rx + 1] != 0) ++rx;
+                const int rw = rx - lx + 1;
+                if (rw < 6 || rw > 48) continue;
+                sum_cx += 0.5 * static_cast<double>(lx + rx);
+                sum_y += static_cast<double>(yy);
+                sum_w += rw;
+                ++rows;
+            }
+            if (rows < 3) return {};
+            BandSpan out{};
+            out.ok = true;
+            out.y_rep = static_cast<int>(std::lround(sum_y / static_cast<double>(rows)));
+            out.cx = sum_cx / static_cast<double>(rows);
+            out.width = static_cast<int>(std::lround(static_cast<double>(sum_w) / static_cast<double>(rows)));
+            return out;
+        };
+
+        const BandSpan top_band = measure_band(foot.y - 34, foot.y - 20);
+        const BandSpan bot_band = measure_band(foot.y, foot.y + 12);
+        if (top_band.ok && bot_band.ok &&
+            std::abs(top_band.cx - bot_band.cx) <= 10.0 &&
+            bot_band.y_rep > top_band.y_rep + 4) {
+            const int ref_w = std::min(top_band.width, bot_band.width);
+            int pinched_rows = 0;
+            const int check_y0 = std::clamp(foot.y - 22, top_band.y_rep, bot_band.y_rep);
+            const int check_y1 = std::clamp(foot.y - 2, check_y0, bot_band.y_rep);
+            for (int yy = check_y0; yy <= check_y1; ++yy) {
+                const double t = static_cast<double>(yy - top_band.y_rep) /
+                                 static_cast<double>(std::max(1, bot_band.y_rep - top_band.y_rep));
+                const int exp_cx = static_cast<int>(std::lround(top_band.cx + t * (bot_band.cx - top_band.cx)));
+                const int half_check = std::max(3, ref_w / 2);
+                const auto* row = mask.row(yy);
+                int hit_px = 0;
+                for (int xx = std::max(1, exp_cx - half_check); xx <= std::min(w, exp_cx + half_check); ++xx) {
+                    if (row[xx] != 0) ++hit_px;
+                }
+                if (hit_px * 100 < ref_w * 70) {
+                    ++pinched_rows;
+                }
+            }
+            if (pinched_rows >= 3) {
+                const int half_w = std::clamp(ref_w / 2, 4, 14);
+                for (int yy = top_band.y_rep; yy <= bot_band.y_rep; ++yy) {
+                    const double t = static_cast<double>(yy - top_band.y_rep) /
+                                     static_cast<double>(std::max(1, bot_band.y_rep - top_band.y_rep));
+                    const int cx_i = static_cast<int>(std::lround(top_band.cx + t * (bot_band.cx - top_band.cx)));
+                    const int bx0 = std::clamp(cx_i - half_w, 1, w);
+                    const int bx1 = std::clamp(cx_i + half_w, bx0, w);
+                    std::fill_n(mask.row(yy) + bx0, bx1 - bx0 + 1, std::uint8_t{255});
+                }
+            }
+        }
+    }
+
+    Image opened = morph_open_binary(mask.view(), 5);
+    auto has_near_foot_seed = [&](const Image& m) {
+        for (int yy = std::max(1, foot.y - seed_grid_rad); yy <= std::min(h, foot.y + seed_grid_rad); ++yy) {
+            const auto* row = m.row(yy);
+            for (int xx = std::max(1, foot.x - seed_grid_rad); xx <= std::min(w, foot.x + seed_grid_rad); ++xx) {
+                if (row[xx] != 0) return true;
+            }
+        }
+        return false;
+    };
+    if (!has_near_foot_seed(opened) && has_near_foot_seed(mask)) {
+        // 极窄一格路被 5×5 开运算清零时，降级至 3×3 开运算保留细路面连通性。
+        opened = morph_open_binary(mask.view(), 3);
+    }
+    mask = std::move(opened);
     for (int y = 0; y < h + 2; ++y) {
         mask.row(y)[0] = mask.row(y)[w + 1] = 0;
     }

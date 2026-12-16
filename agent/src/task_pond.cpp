@@ -46,6 +46,8 @@ constexpr double kPondSprintFullHoldSettleS = 0.055;
 constexpr double kPondSprintTapDebounceS = 1.5;
 constexpr double kPondSprintStepDurS = 0.18;
 constexpr double kPondBendCruiseStepDurS = 0.12;
+// 移动端一格宽窄路急弯/回线微步切片（80ms）：补偿移动端无右键视角转正导致的斜推冲出路面问题。
+constexpr double kPondSharpBendCruiseStepDurS = 0.08;
 constexpr int kPondSprintMaxDarkTapsPerGen = 2;
 
 struct PondSprintState {
@@ -1690,12 +1692,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
 
             // #578 + #646 拐弯冲出草地脱线重获（独立门控 reacquire_steps < kMaxOfftrackReacquireSteps，
-            // 优先使用 pivot_lock.lock_sign，否则回落 10 帧 TURN_HINT 弯向记忆定向搜索）。
+            // 仅在已建立有效巡逻移动 moved==true 后允许触发，严禁开局首帧尚未确认路线时盲追远处亮边/路缘）。
             const int preferred_turn_sign = (pivot_lock.lock_sign != 0) ? pivot_lock.lock_sign : turn_hint_sign;
             if (turn_hint_ttl > 0 && --turn_hint_ttl == 0) {
                 turn_hint_sign = 0;
             }
-            if (cfg.route_material == "white_line" && reacquire_steps < kMaxOfftrackReacquireSteps &&
+            if (moved && cfg.route_material == "white_line" && reacquire_steps < kMaxOfftrackReacquireSteps &&
                 !reacquire_mask.empty()) {
                 if (const auto reacquire = check_offtrack_reacquire(
                         reacquire_mask, cur_feet, cur_scale, heading,
@@ -1829,6 +1831,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 if (moved && !fishing_last_tick) {
                     out.message = "白线/铺路尽头，已停步";
                 } else {
+                    if (!moved) {
+                        detail::emit_warn(ctx, "开局未能识别脚下路线（当前材质=" + cfg.route_material +
+                                                   "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
+                    }
                     fail("pond_route_lost", "未能重新确认脚下路线，请站上路线并对准前方后重试");
                 }
                 break;
@@ -1841,6 +1847,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             const int rc = handle_net_boundary(/*require_visual_hint=*/false);
             if (rc < 0) break;
             if (rc > 0) continue;
+            if (!moved) {
+                detail::emit_warn(ctx, "开局未能识别脚下路线（当前材质=" + cfg.route_material +
+                                           "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
+            }
             fail(route.status == RouteStatus::Ambiguous ? "pond_route_ambiguous" : "pond_route_lost",
                  "未能重新确认脚下路线，请站上路线并对准前方后重试");
             break;
@@ -2321,7 +2331,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 sprint_state.last_visual_sprinting = false;
                 stick.set_sprinting_state(false);
             }
-            const double step_slice_s = gentle_mode ? kPondBendCruiseStepDurS : kPondSprintStepDurS;
+            const double step_bearing_deg =
+                std::abs(std::remainder(step.angle - (-std::numbers::pi / 2.0), 2.0 * std::numbers::pi)) *
+                (180.0 / std::numbers::pi);
+            const bool sharp_steering = guiding_back || pivot_turn_active || step_bearing_deg >= 35.0;
+            const double step_slice_s =
+                sharp_steering ? kPondSharpBendCruiseStepDurS
+                               : (gentle_mode ? kPondBendCruiseStepDurS : kPondSprintStepDurS);
             if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                 ctx.clock->sleep_s(step_slice_s);
             }
