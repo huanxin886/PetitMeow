@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-16
+
+> The `v0.3.9` stable release delivers a P0 hotfix resolving `[CONFIG_INVALID_ENUM]` startup rejection when Coastal Fishing uses the `v037_fast_precise` cast strategy, and lands **QQ Official Bot interactive menu buttons, a unified remote task flow engine, and opt-in multi-channel remote command listeners for Telegram, Discord, and KOOK**.
+
+### 🐛 Critical Fixes
+
+- **Allow `v037_fast_precise` in Coastal Fishing S1 Config Pre-Check (P0)**: Added `"v037_fast_precise"` to `PiPipelineDeepMerger.VALID_CAST_STRATEGIES` to match `resource/interface.json` and C++ `cast_strategy.hpp`, and added end-to-end S1 validation tests across all 5 cast strategies on `PetitCoastalFishing`.
+
+### ✨ Features & Enhancements
+
+- **QQ Official Bot Interactive Menu & Remote Flow Controls**: Added interactive menu buttons, single-task execution (`onlyInstanceId`) & toggles, profile switching, live/daily fishing progress views, unified card formatting, and bilingual QQ Bot setup documentation.
+- **Multi-Channel Remote Listeners (Telegram / Discord / KOOK)**: Added a shared `RemoteCommandEngine` and opt-in listeners for Telegram (`getUpdates` + inline keyboards), Discord (Gateway v10 + ActionRow buttons), and KOOK (WebSocket + CardMessage buttons), all strictly default-off with zero silent networking, constant-time owner authorization, and clean heartbeat/session cancellation on stop.
+
 ## [0.3.8] - 2026-12-16
 
 > The `v0.3.8` stable release focuses on live-device stability and unattended fishing polish: it introduces **global unified Loomi Footprints claim scheduling**, **per-run ("Session") fishing statistics with single-session deletion**, and **coastal shoal/sand fish-shadow rejection**, while resolving dialogue-pill false clicks, mobile-map misrouting into Guide, bright-sea missed auto-eat & 4-stamina double-eat, pond `pond_water_ahead` false stops, task-switch black-screen/self-kill, silent virtual-display touch loss, preview touch lag, and fixed-fishing camera drift. The PI V2 resource pack now provides **32 tasks · 6 groups · 8 presets · 257 options**.
