@@ -2037,13 +2037,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         std::hypot(static_cast<double>(rbh.center.x) - cur_fx,
                                    static_cast<double>(rbh.center.y) - cur_fy) / s;
                     // 实机 1 帧直达或微扫亮圈时，高亮实线白圈会直接遮盖深色鱼影导致帧内检鱼漏检；
-                    // 若已在起手前锁定鱼影且 2.8s 内在目标 95px 内连续 2 帧检出稳定实线亮圈，视为遮挡命中放行。
+                    // 若已在起手前锁定鱼影且 2.8s 内在目标 135px 内连续 2 帧检出稳定实线亮圈，视为遮挡命中放行。
                     const bool pre_cast_occluded_fresh =
                         !ever_saw_real_fish && ((rnow - started) <= 2.8) &&
-                        (d_solid_to_pred_720 <= 95.0);
+                        (d_solid_to_pred_720 <= 135.0);
                     const bool obs_fresh =
                         (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.6)) ||
                         pre_cast_occluded_fresh;
+                    const bool obs_truly_stale =
+                        ever_saw_real_fish ? ((rnow - last_real_fish_obs_t) > 2.6) : ((rnow - started) > 2.8);
                     const bool stable_occluded =
                         (drift_720 <= 28.0 && obs_fresh) ||
                         (verify_pass >= 1 && drift_720 <= 36.0 &&
@@ -2055,7 +2057,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         confirmed_v037_hit = true;
                         break;
                     }
-                    if (strict_hit && !obs_fresh) {
+                    if (strict_hit && obs_truly_stale) {
                         stale_v037_abort = true;
                         break;
                     }

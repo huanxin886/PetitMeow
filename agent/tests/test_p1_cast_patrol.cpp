@@ -1645,8 +1645,8 @@ PETIT_TEST(v037_fast_precise_profile_parse_and_reachability_precheck) {
     EXPECT_EQ(prof.fast_fish_miss_abort_ticks, 4);
     EXPECT_TRUE(prof.predictive_lead);
     EXPECT_FALSE(prof.verify_fish_before_release);
-    EXPECT_TRUE(prof.approach_trigger_dist_720 >= 300.0);
-    EXPECT_TRUE(prof.approach_ideal_dist_720 >= 230.0);
+    EXPECT_TRUE(prof.approach_trigger_dist_720 >= 270.0 && prof.approach_trigger_dist_720 <= 285.0);
+    EXPECT_TRUE(prof.approach_ideal_dist_720 >= 220.0 && prof.approach_ideal_dist_720 <= 235.0);
     EXPECT_TRUE(prof.cam_center_tol_px >= 140.0);
     EXPECT_TRUE(prof.cam_face_align_dx >= 135.0);
     EXPECT_TRUE(prof.cam_max_step_dx >= 300.0);

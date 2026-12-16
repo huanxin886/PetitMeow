@@ -1992,7 +1992,7 @@ ApproachFishResult approach_fish_in_topdown_view(
             }
         }
 
-        const bool gentle_approach = (trigger_dist_720 >= 280.0);
+        const bool gentle_approach = (trigger_dist_720 >= 270.0);
         const double max_move_px = gentle_approach ? 85.0 : 130.0;
         const double max_step_dur = gentle_approach ? 0.24 : 0.36;
         const double move_px = std::clamp(safe_walk_px, 32.0, max_move_px);
