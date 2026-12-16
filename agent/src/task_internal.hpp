@@ -20,6 +20,7 @@
 
 namespace petit {
 struct PierObstacleState;
+struct CoastalSceneSegment;
 } // namespace petit
 
 namespace petit::detail {
@@ -33,6 +34,9 @@ public:
 private:
     std::optional<double> last_failure_s_;
 };
+
+// Strong positive land evidence, independent of the coastline model.
+bool has_classic_startup_inland_evidence(const CoastalSceneSegment& classic_scene);
 
 inline void emit_info(TaskContext& ctx, std::string_view msg) {
     ctx.emit_log(msg);

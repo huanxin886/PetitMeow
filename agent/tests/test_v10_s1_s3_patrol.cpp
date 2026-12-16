@@ -11368,3 +11368,35 @@ PETIT_TEST(v10_dock_trap_counts_only_consecutive_post_bypass_failures) {
     EXPECT_FALSE(failures.record_failed_bypass(&close_deck, 200.0));
     EXPECT_TRUE(failures.record_failed_bypass(&large_deck, 201.0));
 }
+
+PETIT_TEST(v10_startup_coast_veto_requires_positive_independent_inland_evidence) {
+    CoordMapper mapper(1280, 720);
+    Image grass(1280, 720, PixelFormat::BGR24, 0);
+    grass.fill_bgr(40, 169, 63);
+    const CoastalSceneSegment inland =
+        segment_coastal_scene(grass.view(), nullptr, &mapper, /*allow_onnx=*/false);
+    EXPECT_TRUE(detail::has_classic_startup_inland_evidence(inland));
+
+    CoastalSceneSegment scene = inland;
+    scene.used_coastal_seg_onnx = true;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(CoastalSceneSegment{}));
+
+    // A classic detector's weak/dark-ocean miss alone is not enough; preserve
+    // beach, tide, and independent ocean evidence even with substantial grass.
+    scene = inland;
+    scene.beach_sand_ratio = 0.12;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
+    scene = inland;
+    scene.on_tidal_flat = true;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
+    scene = inland;
+    scene.tidal_ratio = 0.05;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
+    scene = inland;
+    scene.ocean.ocean_ratio = 0.015;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
+    scene = inland;
+    scene.raw_deep_ocean_ratio = 0.015;
+    EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
+}
