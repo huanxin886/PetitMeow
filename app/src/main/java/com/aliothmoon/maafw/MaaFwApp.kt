@@ -51,6 +51,7 @@ import com.aliothmoon.maafw.schedule.resyncScheduleAlarms
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestCatalog
 import com.aliothmoon.maafw.stats.HarvestStatsBus
@@ -151,22 +152,30 @@ class MaaFwApp : Application() {
             val legacyFishingDir = File(AppPaths.ROOT, "fishing_stats")
             val legacyHarvestDir = File(AppPaths.ROOT, "harvest_stats")
             val statsRootDir = File(AppPaths.ROOT, "account_stats")
+            val sharedCatalog = runCatching { HarvestCatalog.fromAssets(app) }.getOrDefault(HarvestCatalog.EMPTY)
             runCatching { FishingStatsBus.initialize(legacyFishingDir) }
                 .onFailure { Timber.w(it, "fishing stats init failed") }
             runCatching {
                 HarvestStatsBus.initialize(
                     storageDir = legacyHarvestDir,
-                    catalogProvider = { HarvestCatalog.fromAssets(app) },
+                    catalogProvider = { sharedCatalog },
                 )
             }.onFailure { Timber.w(it, "harvest stats init failed") }
+            runCatching {
+                AlbumProgressBus.initialize(
+                    storageDir = File(statsRootDir, "album_default"),
+                    catalogProvider = { sharedCatalog },
+                )
+            }.onFailure { Timber.w(it, "album progress init failed") }
             runCatching {
                 AccountScopedStatsBus.initialize(
                     statsRootDir = statsRootDir,
                     legacyFishingDir = legacyFishingDir,
                     legacyHarvestDir = legacyHarvestDir,
-                    onSwitchAccountDirs = { fishingDir, harvestDir, _ ->
+                    onSwitchAccountDirs = { fishingDir, harvestDir, albumDir ->
                         FishingStatsBus.switchStorageDir(fishingDir)
                         HarvestStatsBus.switchStorageDir(harvestDir)
+                        AlbumProgressBus.switchStorageDir(albumDir)
                     },
                 )
                 settings.loaded.first { it }

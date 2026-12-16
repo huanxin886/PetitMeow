@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestStatsBus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -426,6 +427,7 @@ object LiveRunMetricsBus {
         AccountScopedStatsBus.onMetric(payload)
         FishingStatsBus.onMetric(payload)
         HarvestStatsBus.onMetric(payload)
+        AlbumProgressBus.onMetric(payload)
         RedeemCodeSyncBus.onMetric(payload)
     }
 }
