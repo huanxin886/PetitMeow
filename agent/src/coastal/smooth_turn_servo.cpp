@@ -486,4 +486,359 @@ std::vector<MobileCameraStroke> split_mobile_yaw_strokes(int total_yaw_dx_720,
     return strokes;
 }
 
+
+// ---- 平滑连续巡航偏航与前向解耦控制器实现 ----
+
+namespace {
+
+constexpr double kPiD = 3.14159265358979323846;
+
+constexpr double kForwardWalkRad = -kPiD * 0.5;
+
+inline double deg_to_rad(double d) noexcept { return d * kPiD / 180.0; }
+
+// 海侧方向符号：左海向海为负转（左），右海向海为正转（右），未知侧返回 0 表示不叠加偏置。
+inline double seaward_sign(OceanSide side) noexcept {
+    if (side == OceanSide::Left) return -1.0;
+    if (side == OceanSide::Right) return 1.0;
+    return 0.0;
+}
+
+inline double clampd(double v, double lo, double hi) noexcept {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+} // namespace
+
+CoastalCruiseYawController::CoastalCruiseYawController(CoastalCruiseYawConfig cfg) noexcept
+    : cfg_(cfg) {}
+
+void CoastalCruiseYawController::reset() noexcept {
+    smoothed_bearing_deg_.reset();
+    prev_dx_px_.reset();
+    held_streak_ = 0;
+    last_out_ = CoastalCruiseYawOutput{};
+}
+
+CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawInput& in) noexcept {
+    CoastalCruiseYawOutput out{};
+    const double raw_b = in.bearing_deg;
+
+    // 紧急判据：大曲率同向弯、帧间剧烈突变、前方走廊偏高水体或已踩水，抬 alpha 压相位滞后。
+    const bool ema_exists = smoothed_bearing_deg_.has_value();
+    const bool same_sign = ema_exists && (raw_b * (*smoothed_bearing_deg_) > 0.0);
+    const bool urgent = std::abs(raw_b) >= cfg_.urgent_switch_deg ||
+                        (same_sign && std::abs(raw_b - *smoothed_bearing_deg_) >= cfg_.urgent_jump_deg) ||
+                        in.ahead_corridor_water_ratio >= cfg_.corridor_water_threshold ||
+                        in.feet_water_ratio >= cfg_.feet_water_safe;
+    const double alpha = urgent ? cfg_.alpha_urgent : cfg_.alpha_steady;
+    const double sm = ema_exists ? (alpha * raw_b + (1.0 - alpha) * (*smoothed_bearing_deg_)) : raw_b;
+    smoothed_bearing_deg_ = sm;
+
+    const double sea_sign = seaward_sign(in.ocean_side);
+    const bool near_obstacle = in.pier_nearby || in.pier_early_warning || in.boulder_ahead;
+
+    // 贴边距离偏航项：远离水线不再靠斜推左摇杆蟹行，改由温和向海偏航拉回；近水/踩水反向向陆避水。
+    double dist_bias = 0.0;
+    const bool water_too_close = (in.eff_water_dist_px < cfg_.min_safe_dist_px) ||
+                                 (in.feet_water_ratio >= cfg_.feet_water_safe) ||
+                                 in.too_close_to_water;
+    if (near_obstacle || sea_sign == 0.0) {
+        dist_bias = 0.0;
+    } else if (water_too_close) {
+        // 越贴水线偏置越强，封顶 14 度，避免过冲回摆。
+        const double shortage = std::max(0.0, cfg_.min_safe_dist_px - in.eff_water_dist_px);
+        const double mag = clampd(cfg_.inland_bias_min_deg + shortage * 0.08 +
+                                      std::max(0.0, in.feet_water_ratio - cfg_.feet_water_safe) * 40.0,
+                                  cfg_.inland_bias_min_deg, cfg_.inland_bias_max_deg);
+        dist_bias = -mag * sea_sign;
+    } else {
+        // 死区基准不低于 min_safe_dist_px，避免 target_lane_px < min_safe_dist_px 时死区坍缩成 0 导致直岸高频向海/向陆拉锯。
+        const double lane_base_px = std::max(in.target_lane_px, cfg_.min_safe_dist_px);
+        const double excess = in.eff_water_dist_px - lane_base_px - cfg_.lane_deadband_px;
+        if (excess > 0.0) {
+            dist_bias = clampd(excess * cfg_.dist_yaw_gain, 0.0, cfg_.dist_yaw_max_deg) * sea_sign;
+        }
+    }
+
+    // 凸湾/弯道曲率前馈：前瞻角同向（或足够大海侧前瞻）时提前吃进大曲率，防凸湾滞后冲浅海。
+    double feedforward = 0.0;
+    const double pb = in.preview_bearing_deg;
+    const bool preview_same_sign = (pb * raw_b > 0.0);
+    const bool preview_seaward = (pb * sea_sign > 0.0);
+    if (preview_same_sign || (preview_seaward && std::abs(pb) >= cfg_.preview_ff_min_abs_deg)) {
+        feedforward = clampd(pb * cfg_.preview_ff_gain, -cfg_.preview_ff_max_deg, cfg_.preview_ff_max_deg);
+    }
+
+    // 前方走廊水体偏高：额外向陆温和纠偏，防直冲深水/浅海凹湾。
+    double corridor_bias = 0.0;
+    if (in.ahead_corridor_water_ratio >= cfg_.corridor_water_threshold && sea_sign != 0.0) {
+        corridor_bias = -clampd((in.ahead_corridor_water_ratio - cfg_.corridor_water_threshold + 0.04) *
+                                    cfg_.corridor_inland_gain,
+                                0.0, cfg_.corridor_inland_max_deg) *
+                        sea_sign;
+    }
+
+    const double eff_err = clampd(sm + dist_bias + feedforward + corridor_bias,
+                                  -cfg_.eff_yaw_err_clamp_deg, cfg_.eff_yaw_err_clamp_deg);
+
+    // 比例系数平滑标定：反向过零/正在收敛降增益防过冲，同向持续弯道抬增益减滞后。
+    const bool converging = prev_dx_px_.has_value() && last_out_.effective_yaw_err_deg * eff_err < 0.0;
+    double kp = cfg_.kp_cruise_px_per_deg;
+    if (converging) {
+        kp = cfg_.kp_converge_px_per_deg;
+    } else if (std::abs(eff_err) >= 18.0 && eff_err * sm > 0.0) {
+        kp = cfg_.kp_curve_px_per_deg;
+    }
+    out.kp_used = kp;
+
+    // 死区渐衰减归零（二次膝形），替代硬截断后骤跳。
+    double target_dx = 0.0;
+    if (std::abs(eff_err) <= cfg_.deadband_deg) {
+        const double knee = (cfg_.deadband_deg > 0.0) ? (std::abs(eff_err) / cfg_.deadband_deg) : 1.0;
+        target_dx = kp * eff_err * knee * knee;
+    } else {
+        target_dx = kp * eff_err;
+    }
+
+    // 单拍上限 + 步间变化率限幅（Slew-Rate Limiter）：彻底消除画面阶跃顿挫。
+    const double step_cap = urgent ? cfg_.max_step_urgent_px : cfg_.max_step_px;
+    target_dx = clampd(target_dx, -step_cap, step_cap);
+    double dx = target_dx;
+    if (prev_dx_px_.has_value()) {
+        const double delta_cap = urgent ? cfg_.max_delta_urgent_px : cfg_.max_delta_px;
+        const double delta = clampd(target_dx - *prev_dx_px_, -delta_cap, delta_cap);
+        dx = *prev_dx_px_ + delta;
+    }
+    dx = clampd(dx, -step_cap, step_cap);
+
+    // 连续镜头指保活：|dx| 小于阈值只累计，连续 6 拍确实无需转向才允许抬指。
+    if (std::abs(dx) < cfg_.keep_dx_threshold_px) {
+        ++held_streak_;
+    } else {
+        held_streak_ = 0;
+    }
+    out.keep_camera_held = held_streak_ < cfg_.hold_keep_ticks;
+    out.hold_release = !out.keep_camera_held;
+
+    // 左摇杆前向解耦：安全切弯与极端涉水沿用既有避让角；正常直岸/缓弯/内陆漂移全部纯前推 N，
+    // 仅实测踩水（feet_water_ratio >= feet_water_safe）或近水保护时叠加温和向陆辅助角。
+    out.safety_pass_through = in.pier_first_tick_evade || in.deep_bay_inland_carve ||
+                              (in.feet_water_ratio >= cfg_.extreme_feet_water_ratio) ||
+                              (in.eff_water_dist_px > 0.0 && in.eff_water_dist_px < cfg_.extreme_water_dist_px);
+    double walk = kForwardWalkRad;
+    if (out.safety_pass_through) {
+        walk = in.safe_walk_angle_rad;
+    } else if (water_too_close && sea_sign != 0.0) {
+        const double inland_sign = -sea_sign;
+        const double shortage = std::max(0.0, cfg_.min_safe_dist_px - in.eff_water_dist_px);
+        const double assist_deg = clampd(cfg_.walk_assist_min_deg + shortage * 0.06 +
+                                             std::max(0.0, in.feet_water_ratio - cfg_.feet_water_safe) * 30.0,
+                                         cfg_.walk_assist_min_deg, 18.0);
+        const bool feet_in_water = in.feet_water_ratio >= cfg_.feet_water_safe;
+        const double assist_cap = feet_in_water ? cfg_.walk_water_escape_rad : cfg_.walk_clamp_rad;
+        const double assist_rad = clampd(deg_to_rad(std::min(assist_deg, 18.0)), 0.0, assist_cap);
+        walk = kForwardWalkRad + inland_sign * assist_rad;
+    }
+    out.walk_angle_rad = walk;
+
+    out.effective_yaw_err_deg = eff_err;
+    out.smoothed_bearing_deg = sm;
+    out.dist_bias_deg = dist_bias;
+    out.feedforward_deg = feedforward;
+    out.yaw_dx_px = dx;
+    out.urgent = urgent;
+
+    prev_dx_px_ = dx;
+    last_out_ = out;
+    return out;
+}
+
+bool should_recheck_false_lost_sea(const FalseLostSeaRecheckInput& in) noexcept {
+    // 明显高占比草/雪内陆时抬头也见不到海，直接省掉 0.12s 复核；浅滩绿海则必须复核。
+    return in.inland_grass_ratio < 0.35 && in.inland_snow_ratio < 0.30;
+}
+
+bool false_lost_sea_confirmed_sea(const FalseLostSeaRecheckInput& in) noexcept {
+    return in.raw_deep_ocean_ratio >= 0.025 || in.ocean_ratio >= 0.04 || in.on_tidal_flat ||
+           in.horizon_ocean_ratio >= 0.04;
+}
+
+bool FalseLostSeaConfirmGate::note(bool still_no_sea) noexcept {
+    if (!still_no_sea) {
+        streak = 0;
+        return false;
+    }
+    if (streak < confirm_ticks) ++streak;
+    return streak >= confirm_ticks;
+}
+
+BeachGuardGateOutput evaluate_beach_guard_gate(const BeachGuardGateConfig& cfg,
+                                               const BeachGuardGateInput& in) noexcept {
+    BeachGuardGateOutput out{};
+    // 中度偏离 127~158px 属正常宽滩误差，交由平滑偏航拉回，不再触发沙滩守护急停；
+    // 仅干沙滩邻接浅滩场景才启用 shoal_far_drift，且巨石压迫绝不直接触发沙滩守护误回切。
+    out.shoal_far_drift = in.dry_sand_beside_shoal && (in.guard_ocean_dist_px > cfg.shoal_far_drift_px);
+    out.hard_inland_risk = in.inland_boundary_risk && in.guard_ocean_dist_px > cfg.hard_inland_risk_px &&
+                           (in.inland_grass_ratio >= cfg.inland_grass_min_ratio ||
+                            in.inland_snow_ratio >= cfg.inland_snow_min_ratio);
+    const double loss_px = in.contour_bump_boost_active ? cfg.deep_shore_loss_bump_px : cfg.deep_shore_loss_px;
+    out.deep_shore_loss = (in.guard_ocean_dist_px > loss_px) ||
+                          (in.guard_ocean_dist_px > cfg.deep_shore_loss_low_ocean_px &&
+                           in.ocean_ratio < cfg.deep_shore_loss_low_ocean_ratio);
+    out.trigger = out.shoal_far_drift || out.hard_inland_risk || out.deep_shore_loss;
+    return out;
+}
+
+bool beach_guard_deadlock_ready(const BeachGuardGateConfig& cfg,
+                                double since_last_guard_s,
+                                std::size_t history_size,
+                                bool same_spot_revisit,
+                                bool progress_since_last_guard) noexcept {
+    // 真死锁才允许抢跑冷却：足够久 + 足够历史 + 确实同点且无前进进展。
+    return since_last_guard_s >= cfg.deadlock_recheck_min_s && history_size >= cfg.deadlock_history_min &&
+           same_spot_revisit && !progress_since_last_guard;
+}
+
+bool post_pier_return_has_water_sign(bool on_tidal_flat,
+                                    double tidal_ratio,
+                                    double feet_water_ratio,
+                                    double ahead_corridor_water_ratio) noexcept {
+    return on_tidal_flat || tidal_ratio >= 0.06 || feet_water_ratio >= 0.10 ||
+           ahead_corridor_water_ratio >= 0.12;
+}
+
+bool CruiseFailGuard::note(bool ok) noexcept {
+    if (ok) {
+        consecutive_fails = 0;
+        exhausted = false;
+        return false;
+    }
+    if (consecutive_fails < cfg.fail_grace_ticks) ++consecutive_fails;
+    exhausted = consecutive_fails >= cfg.fail_grace_ticks;
+    return exhausted;
+}
+
+bool should_reseat_idle_joystick(double hold_age_s, bool joy_vis_idle, bool vis_sprinting_now) noexcept {
+    // 与 stall_grace_until 解耦：持指满 0.25s 且确未疾跑才判定空圈，避免疾跑帧误判。
+    return joy_vis_idle && hold_age_s >= 0.25 && !vis_sprinting_now;
+}
+
+bool should_skip_stall_turn_after_reseat_fail(int reseat_attempts, bool recalibrated_ok) noexcept {
+    return reseat_attempts >= 2 && recalibrated_ok;
+}
+
+InlandEscapeDecision compute_inland_away_walk_angle(double inland_ratio,
+                                                    double inland_dx,
+                                                    double inland_dy,
+                                                    double open_ratio,
+                                                    double open_dx,
+                                                    double open_dy,
+                                                    double fallback_angle_rad,
+                                                    OceanSide last_known_side) noexcept {
+    InlandEscapeDecision out{};
+    out.walk_angle_rad = fallback_angle_rad;
+
+    const double inland_mag = std::hypot(inland_dx, inland_dy);
+    const double open_mag = std::hypot(open_dx, open_dy);
+    const bool has_inland_vec = (inland_ratio >= 0.08) && (inland_mag >= 0.05);
+    const bool has_open_vec = (open_ratio >= 0.06) && (open_mag >= 0.05);
+    const double sea_x = seaward_sign(last_known_side);
+    const bool has_sea_hint = (sea_x != 0.0);
+
+    if (has_inland_vec) {
+        double vx = -inland_dx / inland_mag;
+        double vy = -inland_dy / inland_mag;
+        out.used_inland_opposite = true;
+        if (has_open_vec) {
+            const double ox = open_dx / open_mag;
+            const double oy = open_dy / open_mag;
+            // 若已知海侧，仅当开阔区质心不明显背离海侧时才混入，避免草地旁的土路/围栏把逃离向量吸向内陆。
+            if (!has_sea_hint || (ox * sea_x >= -0.15)) {
+                const double bx = 0.70 * vx + 0.30 * ox;
+                const double by = 0.70 * vy + 0.30 * oy;
+                if (std::hypot(bx, by) >= 0.25) {
+                    vx = bx;
+                    vy = by;
+                    out.used_open_centroid = true;
+                }
+            }
+        }
+        if (has_sea_hint) {
+            const double norm = std::hypot(vx, vy);
+            if (norm > 1e-6) {
+                vx /= norm;
+                vy /= norm;
+            }
+            // 叠加已知海侧牵引，确保逃离草地/雪地时稳定切回海岸而非沿内陆道路/围栏横穿。
+            vx = 0.55 * vx + 0.45 * sea_x;
+            vy = 0.55 * vy;
+            if (vx * sea_x < 0.20) {
+                vx = sea_x * 0.45;
+            }
+            out.used_seaward_bias = true;
+        }
+        out.walk_angle_rad = std::atan2(vy, vx);
+        out.valid = true;
+        return out;
+    }
+
+    if (has_open_vec) {
+        double vx = open_dx / open_mag;
+        double vy = open_dy / open_mag;
+        out.used_open_centroid = true;
+        if (has_sea_hint) {
+            if (vx * sea_x < 0.0) {
+                vx = sea_x;
+                vy = 0.0;
+            } else {
+                vx = 0.35 * vx + 0.65 * sea_x;
+                vy = 0.35 * vy;
+            }
+            out.used_seaward_bias = true;
+        }
+        out.walk_angle_rad = std::atan2(vy, vx);
+        out.valid = true;
+        return out;
+    }
+
+    if (has_sea_hint) {
+        out.walk_angle_rad = std::atan2(0.0, sea_x);
+        out.used_seaward_bias = true;
+        out.valid = true;
+        return out;
+    }
+
+    return out;
+}
+
+double TopDownPitchGuard::compute_return_press_px(double lift_px, double base_press_px, double now_s) noexcept {
+    const double lift = std::max(0.0, lift_px);
+    const double base_press = std::clamp(base_press_px, 0.0, lift);
+    const double cap = std::max(0.0, max_net_lift_px);
+    const double projected_net = net_lift_px + (lift - base_press);
+    double actual_press = base_press;
+    if (projected_net > cap) {
+        actual_press = std::min(lift, base_press + (projected_net - cap));
+    }
+    net_lift_px = std::clamp(net_lift_px + (lift - actual_press), 0.0, cap);
+    if (net_lift_px > 0.5) {
+        last_lift_t = now_s;
+    }
+    return actual_press;
+}
+
+double TopDownPitchGuard::poll_periodic_relock_px(double now_s, bool camera_held, bool in_cruise) noexcept {
+    if (!in_cruise || camera_held || net_lift_px <= 0.5) {
+        return 0.0;
+    }
+    if ((now_s - last_lift_t) < std::max(1.0, relock_interval_s)) {
+        return 0.0;
+    }
+    const double press = net_lift_px;
+    net_lift_px = 0.0;
+    last_lift_t = now_s;
+    return press;
+}
+
 } // namespace petit::coastal
