@@ -868,18 +868,22 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 static_cast<int>(std::lround(cast_pt.y + kCancelOffsetY720 * s)),
                 safe_y0,
                 safe_y1);
-            const int mid_x = (cur_ax + cancel_x) / 2;
-            const int mid_y = (cur_ay + cancel_y) / 2;
-            if (ctx.touch->move(0, mid_x, mid_y)) {
-                cur_ax = mid_x;
-                cur_ay = mid_y;
-                ctx.clock->sleep_s(0.03);
-                if (!ctx.should_stop() && ctx.touch->move(0, cancel_x, cancel_y)) {
-                    cur_ax = cancel_x;
-                    cur_ay = cancel_y;
-                    ctx.clock->sleep_s(0.20);
+            const int start_ax = cur_ax;
+            const int start_ay = cur_ay;
+            constexpr int kCancelSteps = 4;
+            bool reached_cancel = true;
+            for (int step = 1; step <= kCancelSteps && !ctx.should_stop(); ++step) {
+                const int sx = start_ax + (cancel_x - start_ax) * step / kCancelSteps;
+                const int sy = start_ay + (cancel_y - start_ay) * step / kCancelSteps;
+                if (!ctx.touch->move(0, sx, sy)) {
+                    reached_cancel = false;
+                    break;
                 }
+                cur_ax = sx;
+                cur_ay = sy;
+                ctx.clock->sleep_s(step < kCancelSteps ? 0.02 : 0.25);
             }
+            (void)reached_cancel;
         }
         if (!ctx.touch->up(0)) {
             ctx.touch->release_all();
@@ -1968,11 +1972,22 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         break;
                     }
 
-                    const bool obs_fresh = ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.6);
+                    const double d_solid_to_pred_720 =
+                        std::hypot(static_cast<double>(rbh.center.x) - cur_fx,
+                                   static_cast<double>(rbh.center.y) - cur_fy) / s;
+                    // 实机 1 帧直达亮圈时，高亮实线白圈会直接遮盖深色鱼影导致帧内检鱼漏检；
+                    // 若已在起手前锁定鱼影且 2.2s 内在目标 95px 内连续 2 帧检出稳定实线亮圈，视为遮挡命中放行。
+                    const bool pre_cast_occluded_fresh =
+                        !ever_saw_real_fish && ((rnow - started) <= 2.2) &&
+                        (d_solid_to_pred_720 <= 95.0);
+                    const bool obs_fresh =
+                        (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.6)) ||
+                        pre_cast_occluded_fresh;
                     const bool stable_occluded =
                         (drift_720 <= 28.0 && obs_fresh) ||
-                        (verify_pass >= 1 && drift_720 <= 36.0 && ever_saw_real_fish &&
-                         (rnow - last_real_fish_obs_t) <= 3.0);
+                        (verify_pass >= 1 && drift_720 <= 36.0 &&
+                         ((ever_saw_real_fish && (rnow - last_real_fish_obs_t) <= 3.0) ||
+                          pre_cast_occluded_fresh));
                     if (stable_occluded) {
                         verified_bobber = rbh.center;
                         verified_frame = std::move(rcap.value);
@@ -1983,7 +1998,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         stale_v037_abort = true;
                         break;
                     }
-                    if (verify_pass == 0 && drift_720 <= 36.0 && ever_saw_real_fish) {
+                    if (verify_pass == 0 && drift_720 <= 36.0 && (ever_saw_real_fish || pre_cast_occluded_fresh)) {
                         // PC PR #707 稳定实线回退：首拍微漂或遮挡时短等一帧复核确认实线稳定再放行。
                         ctx.clock->sleep_s(0.024);
                         continue;

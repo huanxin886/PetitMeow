@@ -2355,6 +2355,49 @@ PETIT_TEST(V037EmptyWaterFastAbortUsesRealCancelZone) {
     EXPECT_EQ(hw.moves.back().y, 320);
 }
 
+PETIT_TEST(V037PreCastOccludedSolidHitReleases) {
+    // 回归：实机 1 帧直达亮圈时，高亮实线白圈会遮挡鱼影导致 live_fish_detect_fn 返回空；
+    // 只要在起手 2.2s 内于锁定目标 95px 内连续 2 帧确认稳定实线亮圈，应果断放行抛竿而非误触 stale_v037_abort。
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    struct DummyTouch final : public petit::ITouchBackend {
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
+    int call_idx = 0;
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        ++call_idx;
+        if (call_idx == 1) {
+            return make_ai_bobber(petit::BobberState::Miss, {702, 238}, 0.02, 0.98);
+        }
+        return make_ai_bobber(petit::BobberState::Hit, {656, 231}, 0.96, 0.02);
+    });
+    auto occluded_live_fish = [&](const petit::ImageView&) {
+        return std::vector<petit::FishShadow>{};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {666, 227}, 0.26, 5.5, true, true, petit::OceanSide::None, false, {},
+        occluded_live_fish, std::make_pair(-73.0, 0.0), petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_FALSE(ar.cancelled);
+    EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

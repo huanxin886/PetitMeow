@@ -461,15 +461,15 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
 
     case CastStrategy::V037FastPrecise:
         // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，去除全局在线校准漂移与近距探测微调；
-        // 见鱼即停（high_conf=0.34）+ 可达射程内 (<=205px) 零移步直抛 + 极速镜头对齐（<=2 步）
+        // 见鱼即停（high_conf=0.34）+ 可达射程内 (<=265px) 零移步直抛 + 极速镜头对齐（<=2 步）
         // + 88% 阻尼首跳（>32px）+ 单竿分轴 EMA 增益自适应（兼容真机 ky≈0.62）+ 36ms 高频在途 FIFO 刹车
         // + 二次判定收心/惊鱼重锚 + 空水快撤，兼顾比电脑端更快更准的落点收敛。
         p.high_conf_instant_score = 0.34;
         p.cam_center_tol_px = 78.0;
         p.cam_step_sleep_s = 0.06;
         p.cam_max_iters = 2;
-        p.approach_trigger_dist_720 = 205.0;
-        p.approach_ideal_dist_720 = 165.0;
+        p.approach_trigger_dist_720 = 265.0;
+        p.approach_ideal_dist_720 = 215.0;
         p.far_ahead_dist_720 = 340.0;
         p.far_ahead_cy_720 = 175.0;
 
