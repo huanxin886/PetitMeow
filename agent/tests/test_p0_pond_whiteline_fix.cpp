@@ -1119,6 +1119,57 @@ PETIT_TEST(P0_Audit_ReacquireClearsStableFollowAndReseatRespectsHudAndWater) {
     }
 }
 
+// 回归验证：移除单帧 pond_water_ahead 8 秒致命误停。
+// 1) 前方紧贴水缘但干燥侧存在可走切线角时，自动向干燥侧切线微调避让并继续巡逻，绝不报 pond_water_ahead；
+// 2) 前方与两侧均被水缘包围且原地卡停（模拟空气墙）时，绝不报 pond_water_ahead，统一由 pond_movement_stalled 兜底。
+PETIT_TEST(P0_PondWaterAheadRemovedUsesTangentAvoidAndStallFallback) {
+    const auto cfg = PondFishingConfig::from_json(
+        R"({"enable_sprint":false,"patrol_minutes":5,"use_onnx":false,"auto_lock_pitch":false})");
+
+    // 1. 路线前方右侧紧贴鱼塘水缘、左侧干燥 -> 切线微调避让顺利推进，绝不触发 pond_water_ahead。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx >= 12) {
+                env.clock.now += 1200.0;
+            }
+            Image img = make_vertical_white_line_frame(env.mapper, 0, call_idx * 14, false);
+            // 右侧大片真实鱼塘水面（远超 2.5% 水域门限）+ 脚前 10..34px 水缘切角压过正前 14/27px，
+            // 上方 y < feet.y - 34 保持白线连续，左侧与左前保持干燥可供切线避让。
+            img.fill_rect_bgr({feet.x + 56, 120, 420, 460}, 100, 150, 65);
+            img.fill_rect_bgr({feet.x - 10, feet.y - 34, 80, 24}, 100, 150, 65);
+            return Result<Image>::success(std::move(img));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(res.error_code != std::string("pond_water_ahead"));
+        EXPECT_TRUE(env.has_log("干燥侧切线微调避让"));
+    }
+
+    // 2. 前方与左右正交均紧贴水缘且原地空气墙卡死 -> 绝不报 pond_water_ahead，交由 pond_movement_stalled 收敛。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            Image img = make_vertical_white_line_frame(env.mapper, 0, 0, false);
+            // 仅刷新一个小色块让帧有变化（不触发 pond_frame_unverified），同时 VO 整体无位移。
+            img.fill_rect_bgr({310, 180 + (call_idx % 4) * 26, 16, 16}, 210, 210, 210);
+            // 前方窄水缘（覆盖 14/27px 且保留上方连续白线）+ 左右大片水域封死两侧正交绕障，
+            // 确保全程不报 pond_water_ahead 与 pond_route_lost，最终由 pond_movement_stalled 兜底。
+            img.fill_rect_bgr({feet.x - 180, feet.y - 34, 360, 24}, 100, 150, 65);
+            img.fill_rect_bgr({feet.x - 220, feet.y - 40, 208, 160}, 100, 150, 65);
+            img.fill_rect_bgr({feet.x + 12, feet.y - 40, 208, 160}, 100, 150, 65);
+            return Result<Image>::success(std::move(img));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.error_code != std::string("pond_water_ahead"));
+        EXPECT_EQ(res.error_code, std::string("pond_movement_stalled"));
+        EXPECT_EQ(env.touch.active_count(), 0);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

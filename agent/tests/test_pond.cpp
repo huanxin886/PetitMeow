@@ -2351,3 +2351,55 @@ PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
     EXPECT_TRUE(saw_guide_back);
     EXPECT_TRUE(saw_disambiguate);
 }
+
+PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
+    // 复现斜角岸边砖路向前走 8s 误触 pond_water_ahead 致命停机：
+    // 1) 斜角红砖路（retro_street）紧贴鱼塘斜岸水缘，即使水掩膜边缘紧贴脚前 14..27px 也不得报 pond_water_ahead；
+    // 2) 砖路路基扣水 + 水缘切线/干燥侧微调保证平稳推进至时长上限。
+    PondFixture f;
+    std::vector<std::string> logs;
+    f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    const Point feet = route_feet(f.mapper);
+    auto make_diagonal_brick_shore = [&](int step_idx) {
+        Image img(1280, 720, 3);
+        img.fill_bgr(55, 168, 72);
+        // 鱼塘大片水域紧贴斜角砖路右侧（斜岸切入脚前右侧区域）
+        for (int y = 60; y < 620; ++y) {
+            const int road_cx = feet.x - static_cast<int>(std::lround((feet.y - y) * 0.45));
+            const int water_x0 = std::clamp(road_cx + 30, 0, 1279);
+            if (water_x0 < 1220) {
+                img.fill_rect_bgr({water_x0, y, 1220 - water_x0, 1}, 100, 150, 65);
+            }
+            // 斜角红砖路基（BGR 92,82,168）
+            const int rx0 = std::clamp(road_cx - 38, 0, 1279);
+            const int rx1 = std::clamp(road_cx + 38, rx0 + 1, 1280);
+            img.fill_rect_bgr({rx0, y, rx1 - rx0, 1}, 92, 82, 168);
+        }
+        // 在左侧草地滚动高纹理块供 VO 确认真实位移
+        const int shift_y = (step_idx % 5) * 16;
+        for (int gy = 140; gy < 560; gy += 64) {
+            img.fill_rect_bgr({180, gy + shift_y, 32, 32}, 125, 110, 75);
+            img.fill_rect_bgr({280, gy + shift_y, 32, 32}, 85, 120, 95);
+        }
+        return img;
+    };
+
+    int frame_seq = 0;
+    f.frames.hook = [&](int) -> Result<Image> {
+        ++frame_seq;
+        if (frame_seq >= 14) {
+            f.clock.time += 1200.0;
+        }
+        return Result<Image>::success(make_diagonal_brick_shore(frame_seq));
+    };
+
+    const auto res = run_pond_fishing(
+        f.ctx,
+        PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"retro_street"})"));
+    EXPECT_TRUE(res.ok);
+    EXPECT_TRUE(res.error_code != std::string("pond_water_ahead"));
+    EXPECT_EQ(res.error_code, "");
+    EXPECT_TRUE(f.backend.operations >= 2);
+}
