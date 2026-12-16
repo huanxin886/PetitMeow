@@ -123,6 +123,8 @@ struct UnstuckResult {
     bool exited_dock_to_coast = false;
     int tier_used = 0; // 0=未触发, 2=拜访星球回家并出码头朝海
     std::string message;
+    std::string failure_reason_code;  // 独立失败原因机器码（如 client_version_mismatch）
+    std::string failure_reason_label; // 独立失败原因可读标签
 };
 
 UnstuckResult try_unstuck_recovery(TaskContext& ctx,

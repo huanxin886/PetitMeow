@@ -167,6 +167,7 @@ add_library(petit_core STATIC
     src/task_craft.cpp
     src/task_shop.cpp
     src/task_recovery.cpp
+    src/visit_failure_reasons.cpp
     src/network_recovery.cpp
     src/runtime_shot.cpp
     src/nav/homography_stitch.cpp
@@ -606,4 +607,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_woodcut_hold COMMAND test_woodcut_hold)
     petit_configure_test_env(test_woodcut_hold)
+
+    # 拜访失败原因公共词表与客户端版本不一致识别独立离线单测
+    add_executable(test_visit_failure_reasons tests/test_visit_failure_reasons.cpp)
+    target_link_libraries(test_visit_failure_reasons PRIVATE petit_core)
+    target_include_directories(test_visit_failure_reasons PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_visit_failure_reasons PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_visit_failure_reasons PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_visit_failure_reasons COMMAND test_visit_failure_reasons)
+    petit_configure_test_env(test_visit_failure_reasons)
 endif()
