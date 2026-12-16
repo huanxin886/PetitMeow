@@ -265,6 +265,48 @@ class FishingStatsStore(
         }
     }
 
+    /** 删除单条场次记录并原子落盘（不影响同日其他场次）；若落盘失败立即回滚内存状态。 */
+    fun deleteSession(sessionId: String): Boolean {
+        val target = sessionId.trim()
+        if (target.isEmpty()) return false
+        synchronized(lock) {
+            val existing = sessionsById[target] ?: return false
+            val prevSessions = LinkedHashMap(sessionsById)
+            val prevSuppressed = HashSet(suppressedSessionIds)
+            val prevSlices = snapshotActiveSlicesLocked()
+            val prevFallback = activeFallbackSessionId
+            if (existing.status == FishingSessionRecord.STATUS_RUNNING) {
+                suppressedSessionIds.add(existing.sessionId)
+                existing.parentSessionId?.let(suppressedSessionIds::add)
+            }
+            sessionsById.remove(target)
+            val sliceIt = activeSliceByRawId.entries.iterator()
+            while (sliceIt.hasNext()) {
+                val (rawSid, slice) = sliceIt.next()
+                if (slice.currentSliceId == target) {
+                    suppressedSessionIds.add(rawSid)
+                    suppressedSessionIds.add(slice.currentSliceId)
+                    sliceIt.remove()
+                }
+            }
+            if (activeFallbackSessionId == target) {
+                activeFallbackSessionId = null
+            }
+            if (!persistLocked(nowMs = clock())) {
+                sessionsById.clear()
+                sessionsById.putAll(prevSessions)
+                suppressedSessionIds.clear()
+                suppressedSessionIds.addAll(prevSuppressed)
+                restoreActiveSlicesLocked(prevSlices)
+                activeFallbackSessionId = prevFallback
+                publishLocked()
+                return false
+            }
+            publishLocked()
+            return true
+        }
+    }
+
     /** 消费一条 `@@PETIT:METRIC@@` 载荷；非鱼获阶段直接忽略。 */
     fun onMetric(payload: ParsedMetricPayload) {
         val phase = payload.phase ?: return
@@ -998,6 +1040,15 @@ object FishingStatsBus {
         synchronized(lock) {
             val active = store ?: return false
             val ok = active.deleteDay(dayKey)
+            _state.value = active.state.value
+            return ok
+        }
+    }
+
+    fun deleteSession(sessionId: String): Boolean {
+        synchronized(lock) {
+            val active = store ?: return false
+            val ok = active.deleteSession(sessionId)
             _state.value = active.state.value
             return ok
         }
