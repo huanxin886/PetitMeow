@@ -38,7 +38,8 @@ constexpr double kFloatConfirmWindowS = 1.75;
 constexpr int kFloatConfirmPolls = 10;
 constexpr double kFloatConfirmPollIntervalS = 0.14;
 constexpr int kMaxConsecutiveFloatUnverified = 3;
-constexpr double kCastDistance720 = 165.0;
+// 鱼塘岸边常隔红砖+草埂，720p 下近岸鱼影距脚底多在 180~255px；260px 兼顾可抛竿距离与隔半岛防误抛（pond_has_single_shore 限制陆地跨度 <= 180px）。
+constexpr double kCastDistance720 = 260.0;
 constexpr double kLockRadius720 = 42.0;
 constexpr double kHeadingForward = -VirtualJoystick::kPi / 2.0;
 // #507 鱼塘直道可选疾跑闭环参数（对齐移动端多指契约：先左指外圈满推驻留，再副指 contact 2 点按，同代次暗点有上限）。
@@ -1510,6 +1511,32 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         const ImageView scene_water_view = pond_scene_water_valid(scene) ? scene.water.mask_small.view() : ImageView{};
         const double cur_scale = ctx.mapper->scale();
         const Point cur_feet = route_feet(*ctx.mapper);
+        // 回线或拐弯垂直回到单条横向/纵向白线时，旧航向与左右双臂夹角约 90°（< 110° 来路剔除阈值），
+        // observe_route 会因双臂并存返回 Ambiguous 并跳过所有自救通道。按转向记忆或无水侧探测正交航向：
+        // 仅当正交航向能消解为唯一 Follow 臂且前方无水时采纳（360° 满载环与真三岔口仍维持 Ambiguous）。
+        if (route.status == RouteStatus::Ambiguous &&
+            (returned_from_guide_back || pivot_turn_active || turn_hint_sign != 0 || pivot_lock.lock_sign != 0)) {
+            int preferred_sign = (pivot_lock.lock_sign != 0) ? pivot_lock.lock_sign : turn_hint_sign;
+            if (preferred_sign == 0) {
+                preferred_sign = select_dry_orthogonal_side(scene_water_view, geometry, cur_feet, heading, cur_scale);
+            }
+            const int first_sign = (preferred_sign != 0) ? preferred_sign : -1;
+            const double cand_headings[2] = {
+                std::remainder(heading + static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
+                               2.0 * std::numbers::pi),
+                std::remainder(heading - static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
+                               2.0 * std::numbers::pi),
+            };
+            for (const double cand_h : cand_headings) {
+                auto resolved = observe_pond_route(frame, cand_h, scene);
+                if (resolved.status == RouteStatus::Follow &&
+                    !ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
+                    route = std::move(resolved);
+                    detail::emit_info(ctx, "回线/入线遇双臂歧义，已沿无水侧有效航向恢复跟线");
+                    break;
+                }
+            }
+        }
         bool guiding_back = false;
         bool canopy_coasting = false;
         bool bypass_step_active = false;
@@ -1913,7 +1940,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                            "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
             }
             fail(route.status == RouteStatus::Ambiguous ? "pond_route_ambiguous" : "pond_route_lost",
-                 "未能重新确认脚下路线，请站上路线并对准前方后重试");
+                 route.status == RouteStatus::Ambiguous
+                     ? "脚下白线出现多分支歧义，未能确认唯一前进方向，请对准单一前进路线后重试"
+                     : "未能重新确认脚下路线，请站上路线并对准前方后重试");
             break;
         }
         route_lost_frames = 0;
@@ -1967,7 +1996,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         popup_state.blurred_rod_occluded_streak = 0;
 
         auto candidates = !guiding_back && !canopy_coasting && !bypass_step_active && !skip_search_once &&
-                          !route.bend && pond_scene_water_valid(scene)
+                          !pivot_turn_active && pond_scene_water_valid(scene)
                               ? pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false)
                               : std::vector<FishShadow>{};
         skip_search_once = false;

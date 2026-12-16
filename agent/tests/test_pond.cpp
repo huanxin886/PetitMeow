@@ -2215,3 +2215,139 @@ PETIT_TEST(PondStartupAndPostFishingAutoLockTopDownPitch) {
         EXPECT_TRUE(saw_post_fish_pitch_log);
     }
 }
+
+PETIT_TEST(PondFishDetectedUpTo260PxAndDuringGentleBend) {
+    // 1. 距脚底 ~206px 的近岸鱼塘鱼影（原 165px 上限会误杀，放宽至 260px 后正常发现）
+    {
+        struct HookReset {
+            ~HookReset() { detail::set_bobber_detect_test_hook({}); }
+        } hook_reset;
+        detail::set_bobber_detect_test_hook([](const ImageView&, const CoordMapper&, std::optional<Point>,
+                                               const ReticleClassifierAI*) -> BobberHit {
+            BobberHit h{};
+            h.state = BobberState::Hit;
+            h.center = {820, 320};
+            h.score = 0.99;
+            h.ring_cov = 1.0;
+            h.ai_used = true;
+            h.ai_label = ReticleClass::Solid;
+            h.ai_confidence = 0.99;
+            h.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)] = 0.99;
+            return h;
+        });
+
+        PondFixture f;
+        f.ctx.fish_detector = &f.fish_det;
+        // 鱼影中心 (820, 320)，距脚底 (640, 420) 约 206px（> 165px 且 <= 260px），水体紧贴岸边 x=703 起
+        f.nn_engine->detections = {{808, 310, 832, 330, 0.99, 0}};
+
+        Image base(1280, 720, 3);
+        base.fill_bgr(55, 168, 72);
+        base.fill_rect_bgr({602, 0, 76, 720}, 43, 85, 132);
+        base.fill_rect_bgr({636, 0, 8, 720}, 235, 235, 235);
+        base.fill_rect_bgr({703, 140, 420, 440}, 100, 150, 65);
+
+        int frame_seq = 0;
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            Image cur = base.clone();
+            cur.fill_rect_bgr({515, 295, 26, 24}, (frame_seq % 2) ? 105 : 35, 96, 47);
+            if (frame_seq >= 60) {
+                f.nn_engine->detections.clear();
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(std::move(cur));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx,
+            PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":true,"auto_eat":false,"auto_lock_pitch":false})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(res.fish_sighted >= 1);
+    }
+
+    // 2. 平缓弯道（far 环偏折置 route.bend=true，但未触发 >=35° 原地急转）仍正常触发鱼影检测
+    {
+        PondFixture f;
+        f.ctx.fish_detector = &f.fish_det;
+        f.nn_engine->detections = {{790, 340, 814, 360, 0.99, 0}};
+
+        Image base(1280, 720, 3);
+        base.fill_bgr(55, 168, 72);
+        // 脚底纵向白线，上方约 90px 处平缓向左偏折约 20°（使 far 环产生 bend=true 但 bearing < 35°）
+        for (int y = 0; y < 720; ++y) {
+            const int cx = (y < 350) ? (640 - static_cast<int>((350 - y) * 0.38)) : 640;
+            base.fill_rect_bgr({cx - 38, y, 76, 1}, 43, 85, 132);
+            base.fill_rect_bgr({cx - 4, y, 8, 1}, 235, 235, 235);
+        }
+        base.fill_rect_bgr({703, 160, 400, 410}, 100, 150, 65);
+
+        int frame_seq = 0;
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            Image cur = base.clone();
+            cur.fill_rect_bgr({515, 295, 26, 24}, (frame_seq % 2) ? 105 : 35, 96, 47);
+            if (frame_seq >= 40) {
+                f.nn_engine->detections.clear();
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(std::move(cur));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx,
+            PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":true,"auto_eat":false,"auto_lock_pitch":false})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(res.fish_sighted >= 1);
+    }
+}
+
+PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
+    // 复现录屏回线死局：
+    // 第 1 帧角色偏离在横向白线上方约 65px（旧航向朝上），触发 guide_back_to_line 拉回白线；
+    // 第 2 帧起角色已回到横向白线上，若直接沿用朝上旧航向会被判 Ambiguous 并在 3 帧内报 pond_route_ambiguous；
+    // 修复后应通过正交航向消歧恢复唯一 Follow 臂并顺利巡逻至时长上限，绝不误判任务失败。
+    PondFixture f;
+    std::vector<std::string> logs;
+    f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    Image offtrack(1280, 720, 3);
+    offtrack.fill_bgr(55, 168, 72);
+    offtrack.fill_rect_bgr({120, 448, 1040, 76}, 43, 85, 132);
+    offtrack.fill_rect_bgr({120, 482, 1040, 8}, 235, 235, 235);
+
+    Image on_horizontal(1280, 720, 3);
+    on_horizontal.fill_bgr(55, 168, 72);
+    on_horizontal.fill_rect_bgr({120, 382, 1040, 76}, 43, 85, 132);
+    on_horizontal.fill_rect_bgr({120, 416, 1040, 8}, 235, 235, 235);
+
+    int frame_seq = 0;
+    f.frames.hook = [&](int) -> Result<Image> {
+        ++frame_seq;
+        Image cur = (frame_seq == 1) ? offtrack.clone() : on_horizontal.clone();
+        // 交替移动背景纹理块使 VO 确认推进，避免停滞守卫干预
+        const int shift = (frame_seq % 4) * 18;
+        cur.fill_rect_bgr({220 + shift, 180, 48, 48}, 110, 95, 70);
+        cur.fill_rect_bgr({880 + shift, 200, 48, 48}, 90, 120, 80);
+        cur.fill_rect_bgr({300 + shift, 560, 48, 48}, 125, 105, 75);
+        if (frame_seq >= 10) {
+            f.clock.time += 1200.0;
+        }
+        return Result<Image>::success(std::move(cur));
+    };
+
+    const auto res = run_pond_fishing(
+        f.ctx,
+        PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false})"));
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.error_code, "");
+
+    bool saw_guide_back = false;
+    bool saw_disambiguate = false;
+    for (const auto& l : logs) {
+        if (l.find("启动安全回线引导") != std::string::npos) saw_guide_back = true;
+        if (l.find("双臂歧义") != std::string::npos) saw_disambiguate = true;
+    }
+    EXPECT_TRUE(saw_guide_back);
+    EXPECT_TRUE(saw_disambiguate);
+}
