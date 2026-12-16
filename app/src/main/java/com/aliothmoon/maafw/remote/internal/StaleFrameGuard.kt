@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.remote.internal
 import android.os.Build
 import android.os.SystemClock
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -134,6 +135,8 @@ object StaleFrameGuard {
         policy: FrameHealthPolicy = FrameHealthPolicy.forSdk(Build.VERSION.SDK_INT),
         isColdStartActive: () -> Boolean = { false },
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
+        deliveredTouchCountProvider: () -> Long = DriverClass::getVirtualDisplayDeliveredTouchCount,
+        onSilentTouchUnresponsive: ((displayId: Int, reason: String) -> Unit)? = null,
     ) {
         val sessionToken = activeSessionSeq.incrementAndGet()
         job?.cancel()
@@ -142,6 +145,7 @@ object StaleFrameGuard {
         job = scope.launch {
             val detector = StaleFrameDetector()
             val triage = FrameHealthTriage(policy)
+            val silentTouchDetector = SilentTouchLossDetector()
             livenessCheckedMs = 0L
             try {
                 while (isActive && activeSessionSeq.get() == sessionToken && isRunActive()) {
@@ -151,10 +155,13 @@ object StaleFrameGuard {
                         sessionToken = sessionToken,
                         detector = detector,
                         triage = triage,
+                        silentTouchDetector = silentTouchDetector,
                         expectedDisplayGeneration = expectedDisplayGeneration,
                         targetPackageProvider = targetPackageProvider,
                         isColdStartActive = isColdStartActive,
                         onVerdict = onVerdict,
+                        deliveredTouchCountProvider = deliveredTouchCountProvider,
+                        onSilentTouchUnresponsive = onSilentTouchUnresponsive,
                     )
                 }
             } finally {
@@ -211,10 +218,13 @@ object StaleFrameGuard {
         sessionToken: Long,
         detector: StaleFrameDetector,
         triage: FrameHealthTriage,
+        silentTouchDetector: SilentTouchLossDetector,
         expectedDisplayGeneration: () -> Long,
         targetPackageProvider: () -> String?,
         isColdStartActive: () -> Boolean,
         onVerdict: ((FrameHealthVerdict) -> Unit)?,
+        deliveredTouchCountProvider: () -> Long,
+        onSilentTouchUnresponsive: ((displayId: Int, reason: String) -> Unit)?,
     ) {
         val displayId = VirtualDisplayManager.getDisplayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return
@@ -254,6 +264,7 @@ object StaleFrameGuard {
             else -> 0L
         }
 
+        val inColdStart = isColdStartActive() || isWithinColdStartAppLaunchWindow(nowMs)
         val verdict = triage.evaluate(
             FrameHealthSample(
                 nowElapsedMs = nowMs,
@@ -279,11 +290,32 @@ object StaleFrameGuard {
                 lumaMean = metrics.lumaMean,
                 contentHash = metrics.contentHash,
                 targetProcessAlive = alive,
-                inColdStartWindow = isColdStartActive() || isWithinColdStartAppLaunchWindow(nowMs),
+                inColdStartWindow = inColdStart,
             ),
         )
         if (activeSessionSeq.get() != sessionToken) return
         applyVerdict(verdict, onVerdict)
+
+        // 3. 运行期静默失焦检测：仅在允许业务输入且画面已有正常生产帧时统计“持续触控但画面零变化”
+        if (onSilentTouchUnresponsive != null && verdict.allowBusinessInput) {
+            val signal = silentTouchDetector.onSample(
+                nowElapsedMs = nowMs,
+                displayId = displayId,
+                inColdStartWindow = inColdStart,
+                producedFrameSeq = metrics.producedFrameSeq,
+                isBlankSeeded = metrics.isBlankSeeded,
+                contentHash = metrics.contentHash,
+                deliveredAutomationTouchCount = runCatching { deliveredTouchCountProvider() }.getOrDefault(0L),
+            )
+            if (signal != null && activeSessionSeq.get() == sessionToken) {
+                val reason = "silent_touch_unresponsive:touches=${signal.unresponsiveTouchCount},staticMs=${signal.staticDurationMs}"
+                Ln.w("StaleFrameGuard: silent touch loss detected on display=${signal.displayId} ($reason)")
+                runCatching { onSilentTouchUnresponsive(signal.displayId, reason) }
+                    .onFailure { Ln.w("StaleFrameGuard: onSilentTouchUnresponsive callback failed: ${it.message}") }
+            }
+        } else if (!verdict.allowBusinessInput) {
+            silentTouchDetector.reset()
+        }
     }
 
     private fun applyVerdict(

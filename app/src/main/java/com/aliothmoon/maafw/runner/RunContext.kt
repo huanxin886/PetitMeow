@@ -127,7 +127,12 @@ class RunContext(
 }
 
 /** 定时触发唤醒之前的设备状态 */
-data class DeviceAtStart(val screenOn: Boolean, val keyguardLocked: Boolean) {
-    /** 熄屏或锁屏都算没在用：没设锁屏的机器熄了屏也不上锁，只看 keyguard 会判成在用 */
-    val idle: Boolean get() = !screenOn || keyguardLocked
+data class DeviceAtStart(
+    val screenOn: Boolean,
+    val keyguardLocked: Boolean,
+    /** 承接自刚结束且接管空闲设备的排队定时任务（上一轮因有排队跳过息屏/恢复亮屏），本轮仍按无人值守空闲处理 */
+    val inheritedIdleHandoff: Boolean = false,
+) {
+    /** 熄屏、锁屏或承接上一轮排队空闲接力均算没在用：避免队列切换瞬间恢复亮屏导致末轮误判用户在用 */
+    val idle: Boolean get() = !screenOn || keyguardLocked || inheritedIdleHandoff
 }

@@ -302,4 +302,12 @@ interface RemoteService {
      * -> 平滑 MOVE -> sleep(holdMs) -> saveDisplayFrame(framePath) -> 可选 UP（try/finally 兜底）。
      */
     boolean holdAndSaveDisplayFrameWithPreDrag(int x, int y, int moveToX, int moveToY, int holdBeforeDragMs, int holdMs, String framePath, boolean releaseAfter, int contact) = 113;
+
+    // ── 虚拟屏触控原地自愈（114，严格只增不改） ──
+
+    /**
+     * 对活跃后台虚拟屏执行 L1~L3 原地输入恢复（槽位清洗 -> 焦点与输入事务重同步 -> 可选非粘性探针），
+     * 严禁原地重建虚拟屏或触碰物理主屏 Display #0；返回脱敏结构化诊断 JSON。
+     */
+    String recoverVirtualDisplayInputInPlace(int displayId, String reason) = 114;
 }

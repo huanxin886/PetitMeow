@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.runner
 
+import android.app.Activity
+import com.aliothmoon.maafw.AppShutdownCoordinator
+import com.aliothmoon.maafw.AppTaskCollapseHelper
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.i18n.uiTextOf
@@ -19,10 +22,15 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.i18n.isResource
 import java.util.concurrent.TimeoutException
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -30,6 +38,12 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EnvironmentHooksTest {
+
+    @After
+    fun tearDown() {
+        AppTaskCollapseHelper.resetForTest()
+        AppShutdownCoordinator.resetForTest()
+    }
 
     private fun EngageResult.releaseOrNull(): Release? = when (this) {
         is EngageResult.Engaged -> release
@@ -331,20 +345,20 @@ class EnvironmentHooksTest {
     fun `idle probe treats a dark or locked screen as idle and skips manual runs`() = runTest {
         val service = FakePrivilegedService().apply { screenOn = false }
         val dark = scheduleContext()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { false }.engage(dark)
+        IdleProbeHook(FakePrivilegedServicePort(service), { false }).engage(dark)
         assertEquals(DeviceAtStart(screenOn = false, keyguardLocked = false), dark.deviceAtStart.get())
 
         service.screenOn = true
         val locked = scheduleContext()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { true }.engage(locked)
+        IdleProbeHook(FakePrivilegedServicePort(service), { true }).engage(locked)
         assertEquals(true, locked.deviceAtStart.get()?.idle)
 
         val inUse = scheduleContext()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { false }.engage(inUse)
+        IdleProbeHook(FakePrivilegedServicePort(service), { false }).engage(inUse)
         assertEquals(false, inUse.deviceAtStart.get()?.idle)
 
         val manual = context()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { false }.engage(manual)
+        IdleProbeHook(FakePrivilegedServicePort(service), { false }).engage(manual)
         assertNull(manual.deviceAtStart.get())
     }
 
@@ -384,6 +398,20 @@ class EnvironmentHooksTest {
 
         AutoSleepHook(FakePrivilegedServicePort(service)).engage(ctx).releaseOrNull()!!(
             RunEndReason.NotRun(NotRunCause.Rejected),
+        )
+
+        assertEquals(0, service.lockAndSleepCount)
+    }
+
+    /** 排队任务切换间隙不能抢跑上锁熄屏，免得注入 KEYCODE_POWER 阻断下一轮 */
+    @Test
+    fun `auto sleep is skipped while another run is queued`() = runTest {
+        val service = FakePrivilegedService()
+        val ctx = scheduleContext(ScheduleRunOptions(autoSleepAfterTask = true, skipAutoSleepIfAwake = true))
+        ctx.deviceAtStart.set(IDLE)
+
+        AutoSleepHook(FakePrivilegedServicePort(service), runQueued = { true }).engage(ctx).releaseOrNull()!!(
+            RunEndReason.Ran(ExecutionResult.Completed(emptyList())),
         )
 
         assertEquals(0, service.lockAndSleepCount)
@@ -465,19 +493,186 @@ class EnvironmentHooksTest {
         assertTrue(Collapse().hook.engage(context()) is EngageResult.Skipped)
     }
 
+    /** 程序主动折叠使用 moveTaskToBack(true) 且受折叠窗口保护，绝不调用 finishAndRemoveTask 或触发自杀 */
+    @Test
+    fun `collapse moves task to back and suppresses task-removed shutdown`() = runTest {
+        AppShutdownCoordinator.resetForTest()
+        AppTaskCollapseHelper.resetForTest()
+        try {
+            var exitCalled = 0
+            AppShutdownCoordinator.resetForTest(
+                AppShutdownCoordinator.RuntimeHooks(exitAction = { exitCalled++ }),
+            )
+            val activity = mockk<Activity>(relaxed = true)
+            every { activity.isFinishing } returns false
+            every { activity.isDestroyed } returns false
+            every { activity.moveTaskToBack(true) } returns true
+            AppTaskCollapseHelper.registerActivity(activity)
+
+            val service = FakePrivilegedService()
+            val port = FakePrivilegedServicePort(service)
+            var guardActiveInsideCloseUi = false
+            val hook = CollapseAfterRunHook(
+                servicePort = port,
+                runQueued = { false },
+                closeUi = {
+                    guardActiveInsideCloseUi = AppShutdownCoordinator.isProgrammaticCollapseActive
+                    assertTrue(AppTaskCollapseHelper.moveAppTaskToBack())
+                    // 模拟折叠期间系统异步投递 onTaskRemoved -> shutdownForTaskRemoved
+                    AppShutdownCoordinator.shutdownForTaskRemoved("run_fgs_task_removed")
+                },
+            )
+
+            hook.engage(scheduleContext(ScheduleRunOptions(collapseAfterTask = true))).releaseOrNull()!!(
+                RunEndReason.Ran(ExecutionResult.Completed(emptyList())),
+            )
+
+            assertTrue(guardActiveInsideCloseUi)
+            assertFalse(AppShutdownCoordinator.isShuttingDown)
+            assertEquals(0, exitCalled)
+            verify(exactly = 1) { activity.moveTaskToBack(true) }
+            verify(exactly = 0) { activity.finishAndRemoveTask() }
+        } finally {
+            AppTaskCollapseHelper.resetForTest()
+            AppShutdownCoordinator.resetForTest()
+        }
+    }
+
     // ── 关屏幕电源 ──────────────────────────────────────────────────
 
-    /** 只关不恢复：收尾什么都不做，但步骤要记成 ENGAGED */
+    /** 受理后关物理面板，收尾必须恢复亮屏，避免跨任务卡死在 POWER_MODE_OFF */
     @Test
-    fun `screen power off turns the panel off for an idle background run`() = runTest {
+    fun `screen power off turns the panel off and restores power on release`() = runTest {
         val service = FakePrivilegedService()
         val ctx = scheduleContext(ScheduleRunOptions(hardwareScreenOff = true))
         ctx.deviceAtStart.set(IDLE)
 
         val release = ScreenPowerOffHook(FakePrivilegedServicePort(service)).engage(ctx).releaseOrNull()
+        assertEquals(listOf(false), service.displayPowerSyncCalls)
+
         release!!(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
 
+        assertEquals(listOf(false, true), service.displayPowerSyncCalls)
+    }
+
+    /** 多轮队列（首轮 IDLE + hardwareScreenOff + autoSleep + collapse -> 末轮收尾）共享接力状态，绝不整夜亮屏或误盖屏保 */
+    @Test
+    fun `queued idle handoff keeps auto sleep, screen power off, screen saver, and collapse aligned through final run`() = runTest {
+        val service = FakePrivilegedService().apply { screenOn = false }
+        val port = FakePrivilegedServicePort(service)
+        var nowMs = 1_000L
+        var queued = true
+        var keyguardLocked = true
+        var uiClosed = 0
+        val handoff = QueuedIdleHandoff(nowElapsedMs = { nowMs })
+        val settings = FakeAppSettingsGateway().apply { screenSaverEnabled.value = true }
+        val saver = RecordingScreenSaver()
+
+        val idleProbe = IdleProbeHook(port, { keyguardLocked }, handoff)
+        val autoSleep = AutoSleepHook(port, runQueued = { queued }, idleHandoff = handoff)
+        val screenSaver = ScreenSaverHook(settings, saver)
+        val collapse = CollapseAfterRunHook(port, { queued }) { uiClosed++ }
+        val screenPowerOff = ScreenPowerOffHook(port, runQueued = { queued }, idleHandoff = handoff)
+
+        val options = ScheduleRunOptions(
+            hardwareScreenOff = true,
+            autoSleepAfterTask = true,
+            skipAutoSleepIfAwake = true,
+            collapseAfterTask = true,
+        )
+
+        // 任务 1：设备原本息屏锁屏（IDLE）
+        val ctx1 = scheduleContext(options)
+        val collapseRel1 = collapse.engage(ctx1).releaseOrNull()!!
+        idleProbe.engage(ctx1)
+        assertTrue(ctx1.deviceAtStart.get()?.idle == true)
+        val sleepRel1 = autoSleep.engage(ctx1).releaseOrNull()!!
+        assertNull(screenSaver.engage(ctx1).releaseOrNull())
+        val powerRel1 = screenPowerOff.engage(ctx1).releaseOrNull()!!
         assertEquals(listOf(false), service.displayPowerSyncCalls)
+
+        // 任务 1 完结且队列有下一轮：逆序 release（ScreenPowerOff -> AutoSleep -> Collapse）
+        // 面板先恢复亮屏，AutoSleep 与 Collapse 跳过，且接力窗交给下一轮
+        val completed = RunEndReason.Ran(ExecutionResult.Completed(emptyList()))
+        powerRel1(completed)
+        sleepRel1(completed)
+        collapseRel1(completed)
+        assertEquals(listOf(false, true), service.displayPowerSyncCalls)
+        assertEquals(0, service.lockAndSleepCount)
+        assertEquals(0, port.unbindCount)
+        assertEquals(0, uiClosed)
+
+        // 任务 2（队列末轮）：因任务 1 已解锁并恢复亮屏，此时系统呈 screenOn=true, keyguardLocked=false
+        nowMs += 3_000L
+        queued = false
+        service.screenOn = true
+        keyguardLocked = false
+        val ctx2 = scheduleContext(options)
+        val collapseRel2 = collapse.engage(ctx2).releaseOrNull()!!
+        idleProbe.engage(ctx2)
+        assertEquals(
+            DeviceAtStart(screenOn = true, keyguardLocked = false, inheritedIdleHandoff = true),
+            ctx2.deviceAtStart.get(),
+        )
+        assertTrue(ctx2.screenPowerOffPlanned)
+        val sleepRel2 = autoSleep.engage(ctx2).releaseOrNull()!!
+        // 接力息屏轮屏保继续让位，绝不误盖
+        assertNull(screenSaver.engage(ctx2).releaseOrNull())
+        assertEquals(0, saver.shown)
+        val powerRel2 = screenPowerOff.engage(ctx2).releaseOrNull()!!
+        assertEquals(listOf(false, true, false), service.displayPowerSyncCalls)
+
+        // 任务 2 完结（无后续排队）：恢复亮屏 -> AutoSleep 正常 lockAndSleep -> Collapse 正常收起
+        powerRel2(completed)
+        sleepRel2(completed)
+        collapseRel2(completed)
+        assertEquals(listOf(false, true, false, true), service.displayPowerSyncCalls)
+        assertTrue("final queued run must lockAndSleep instead of staying awake overnight", service.lockAndSleepCount >= 1)
+        assertEquals(1, port.unbindCount)
+        assertEquals(1, uiClosed)
+    }
+
+    /** 队列任务在 BeforeDispatch 被拦截或上一轮被手动停止后，接力窗必须立即清零，绝不残留误关后续亮屏任务 */
+    @Test
+    fun `queued idle handoff is consumed at BeforeDispatch and cleared on manual cancel`() = runTest {
+        val service = FakePrivilegedService().apply { screenOn = true }
+        val port = FakePrivilegedServicePort(service)
+        var nowMs = 1_000L
+        var queued = true
+        val handoff = QueuedIdleHandoff(nowElapsedMs = { nowMs })
+        val idleProbe = IdleProbeHook(port, { false }, handoff)
+        val screenPowerOff = ScreenPowerOffHook(port, runQueued = { queued }, idleHandoff = handoff)
+        val options = ScheduleRunOptions(hardwareScreenOff = true)
+
+        // 任务 1 正常完结且有排队 -> 写入接力窗
+        val ctx1 = scheduleContext(options).apply { deviceAtStart.set(IDLE) }
+        val rel1 = screenPowerOff.engage(ctx1).releaseOrNull()!!
+        rel1(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+
+        // 任务 2 在 IdleProbeHook（BeforeDispatch）消费接力窗后被拦截（未走到 AfterAccepted）
+        nowMs += 2_000L
+        val ctx2 = scheduleContext(options)
+        idleProbe.engage(ctx2)
+        assertTrue(ctx2.deviceAtStart.get()?.inheritedIdleHandoff == true)
+
+        // 任务 3 在亮屏使用态启动：不得再读到残留接力窗
+        nowMs += 2_000L
+        val ctx3 = scheduleContext(options)
+        idleProbe.engage(ctx3)
+        assertFalse(ctx3.deviceAtStart.get()?.idle == true)
+        assertTrue(screenPowerOff.engage(ctx3) is EngageResult.Skipped)
+
+        // 手动停止必须恢复亮屏并清空接力窗（即使 queued=true）
+        val ctx4 = scheduleContext(options).apply { deviceAtStart.set(IDLE) }
+        val rel4 = screenPowerOff.engage(ctx4).releaseOrNull()!!
+        rel4(RunEndReason.Ran(ExecutionResult.Cancelled(emptyList())))
+        assertEquals(listOf(false, true, false, true), service.displayPowerSyncCalls)
+
+        nowMs += 1_000L
+        val ctx5 = scheduleContext(options)
+        idleProbe.engage(ctx5)
+        assertFalse(ctx5.deviceAtStart.get()?.idle == true)
+        assertTrue(screenPowerOff.engage(ctx5) is EngageResult.Skipped)
     }
 
     @Test

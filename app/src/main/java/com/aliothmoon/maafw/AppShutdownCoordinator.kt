@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import timber.log.Timber
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -23,6 +24,7 @@ object AppShutdownCoordinator {
 
     const val DEFAULT_TASK_REMOVED_TIMEOUT_MS: Long = 2_000L
     const val DEFAULT_CRASH_TIMEOUT_MS: Long = 1_500L
+    const val DEFAULT_PROGRAMMATIC_COLLAPSE_GRACE_MS: Long = 2_000L
 
     private const val MIN_TIMEOUT_MS: Long = 100L
     private const val MIN_FGS_STOP_BUDGET_MS: Long = 50L
@@ -51,10 +53,42 @@ object AppShutdownCoordinator {
     private val shuttingDown = AtomicBoolean(false)
     private val hooksRef = AtomicReference(RuntimeHooks())
     private val activeShutdownThread = AtomicReference<Thread?>(null)
+    private val programmaticCollapseDepth = AtomicInteger(0)
+    // 使用 nullable 哨兵 + nanoTime 差值比较，规避 System.nanoTime() 负值与 64 位回绕导致永久抑制划卡退出
+    private val programmaticCollapseUntilNanos = AtomicReference<Long?>(null)
 
     /** 停机期间恒为 `true`，各重连/保活/取证路径必须据此立即早退。 */
     val isShuttingDown: Boolean
         get() = shuttingDown.get()
+
+    /**
+     * 程序主动折叠 UI（如 `CollapseAfterRunHook` 将任务退回后台）期间为 `true`：
+     * 防止系统异步投递的 `Service.onTaskRemoved()` 误判为用户划卡退出而强杀进程与虚拟屏。
+     */
+    val isProgrammaticCollapseActive: Boolean
+        get() {
+            if (programmaticCollapseDepth.get() > 0) return true
+            val until = programmaticCollapseUntilNanos.get() ?: return false
+            return (until - System.nanoTime()) > 0L
+        }
+
+    /** 包裹程序主动收起 UI 的执行段，并在退出后保留短暂宽限窗吸收异步任务回调。 */
+    suspend fun <T> runDuringProgrammaticCollapse(
+        graceMs: Long = DEFAULT_PROGRAMMATIC_COLLAPSE_GRACE_MS,
+        block: suspend () -> T,
+    ): T {
+        programmaticCollapseDepth.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            val graceNanos = TimeUnit.MILLISECONDS.toNanos(graceMs.coerceAtLeast(0L))
+            val until = System.nanoTime() + graceNanos
+            programmaticCollapseUntilNanos.updateAndGet { prev ->
+                if (prev != null && (prev - until) > 0L) prev else until
+            }
+            programmaticCollapseDepth.decrementAndGet()
+        }
+    }
 
     /** 由 [MaaFwApp] 在启动阶段注册运行期停机回调。 */
     fun registerRuntimeHooks(hooks: RuntimeHooks) {
@@ -75,6 +109,13 @@ object AppShutdownCoordinator {
         reason: String,
         timeoutMs: Long = DEFAULT_TASK_REMOVED_TIMEOUT_MS,
     ) {
+        if (isProgrammaticCollapseActive) {
+            Timber.i(
+                "AppShutdownCoordinator: task-removed shutdown suppressed during programmatic collapse (reason=%s)",
+                reason,
+            )
+            return
+        }
         if (!shuttingDown.compareAndSet(false, true)) {
             Timber.i("AppShutdownCoordinator: duplicate task-removed shutdown ignored (reason=%s)", reason)
             return
@@ -254,6 +295,8 @@ object AppShutdownCoordinator {
     internal fun resetForTest(hooks: RuntimeHooks = RuntimeHooks()) {
         shuttingDown.set(false)
         activeShutdownThread.set(null)
+        programmaticCollapseDepth.set(0)
+        programmaticCollapseUntilNanos.set(null)
         hooksRef.set(hooks)
     }
 }

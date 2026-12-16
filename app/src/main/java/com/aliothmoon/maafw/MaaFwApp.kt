@@ -82,6 +82,7 @@ class MaaFwApp : Application() {
         super.onCreate()
         // 重启中转等子进程不初始化
         if (getProcessName() != packageName) return
+        AppTaskCollapseHelper.install(this)
         AppPaths.init(this)
         AppLocales.init(this)
         // 采集目录只需建一次；真正开不开由每轮开始时的开关决定
