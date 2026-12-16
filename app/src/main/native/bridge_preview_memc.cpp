@@ -465,6 +465,8 @@ void PreviewMemcPipeline::DrawFullScreenQuad(GLuint program) const {
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, kUv);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
 }
 
 bool PreviewMemcPipeline::RenderMidpoint(GLuint prevTex,

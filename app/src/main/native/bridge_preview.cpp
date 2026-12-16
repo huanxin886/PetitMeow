@@ -197,6 +197,7 @@ std::atomic<bool> g_nativeFenceSupportedAtomic{false};
 std::atomic<bool> g_colorBufferFloatAtomic{false};
 std::atomic<bool> g_historyPoolAllocatedAtomic{false};
 std::atomic<bool> g_vsyncWaitActive{false};
+std::atomic<uint64_t> g_vsyncTickSeq{0};
 
 EGLState g_eglState;
 PendingPresentQueue g_pendingPresentQueue;
@@ -330,6 +331,7 @@ private:
                 nextNs = (periodNs > 0) ? (frameTimeNs + periodNs) : kUnknownInt64;
             }
             next_vsync_ns_.store(nextNs, std::memory_order_release);
+            g_vsyncTickSeq.fetch_add(1, std::memory_order_acq_rel);
             if (g_vsyncWaitActive.load(std::memory_order_acquire)) {
                 g_renderCv.notify_one();
             }
@@ -1095,6 +1097,8 @@ void DrawTexturedQuad(GLuint program,
     glEnableVertexAttribArray(texLoc);
     glVertexAttribPointer(texLoc, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(posLoc);
+    glDisableVertexAttribArray(texLoc);
 }
 
 RenderResult RenderPreview(AImage *rawImage,
@@ -1441,15 +1445,31 @@ void RenderLoop() {
                 return in;
             };
 
-            if (g_renderQueue.empty() && g_pendingWindow == nullptr &&
-                !g_pendingDetach && !g_pendingBlank) {
-                const auto preGuarded = ResolveGuardedPreviewMode(
-                        CurrentRequestedMode(),
+            auto resolveEffectiveWithBudget = [&](PreviewMode reqMode, int32_t refreshMHz) {
+                GuardedModeResult res = ResolveGuardedPreviewMode(
+                        reqMode,
                         g_hasPreview.load(std::memory_order_acquire),
                         g_touchActive.load(std::memory_order_acquire),
                         CurrentGuardState(),
-                        g_displayRefreshMilliHz.load(std::memory_order_acquire),
+                        refreshMHz,
                         g_gles3ActiveAtomic.load(std::memory_order_acquire));
+                if (res.effective_mode == PreviewMode::kOpticalFlow60 &&
+                    interpolator.IsGpuBudgetExceeded()) {
+                    if (refreshMHz > 0) {
+                        res.effective_mode = PreviewMode::kRealFramePacing;
+                    } else {
+                        res.effective_mode = PreviewMode::kPassthroughOff;
+                    }
+                    res.effective_reason = ActiveModeReason::kThermalOrBudgetFallback;
+                }
+                return res;
+            };
+
+            if (g_renderQueue.empty() && g_pendingWindow == nullptr &&
+                !g_pendingDetach && !g_pendingBlank) {
+                const auto preGuarded = resolveEffectiveWithBudget(
+                        CurrentRequestedMode(),
+                        g_displayRefreshMilliHz.load(std::memory_order_acquire));
                 const int64_t preNowNs = PreviewTelemetryCollector::MonotonicNowNs();
                 const InterpDecision preDec = interpolator.Evaluate(
                         buildInterpInput(preNowNs, preGuarded.effective_mode));
@@ -1473,13 +1493,9 @@ void RenderLoop() {
                     // Re-check midpoint after waking if still idle.
                     if (g_renderQueue.empty() && g_pendingWindow == nullptr &&
                         !g_pendingDetach && !g_pendingBlank) {
-                        const auto postGuarded = ResolveGuardedPreviewMode(
+                        const auto postGuarded = resolveEffectiveWithBudget(
                                 CurrentRequestedMode(),
-                                g_hasPreview.load(std::memory_order_acquire),
-                                g_touchActive.load(std::memory_order_acquire),
-                                CurrentGuardState(),
-                                g_displayRefreshMilliHz.load(std::memory_order_acquire),
-                                g_gles3ActiveAtomic.load(std::memory_order_acquire));
+                                g_displayRefreshMilliHz.load(std::memory_order_acquire));
                         const int64_t postNowNs = PreviewTelemetryCollector::MonotonicNowNs();
                         const InterpDecision postDec = interpolator.Evaluate(
                                 buildInterpInput(postNowNs, postGuarded.effective_mode));
@@ -1509,13 +1525,7 @@ void RenderLoop() {
             // Re-sync pacer config after waking in case mode, guard, or refresh changed while idle.
             const PreviewMode wakeRequested = CurrentRequestedMode();
             const int32_t wakeRefresh = g_displayRefreshMilliHz.load(std::memory_order_acquire);
-            const auto guarded = ResolveGuardedPreviewMode(
-                    wakeRequested,
-                    g_hasPreview.load(std::memory_order_acquire),
-                    g_touchActive.load(std::memory_order_acquire),
-                    CurrentGuardState(),
-                    wakeRefresh,
-                    g_gles3ActiveAtomic.load(std::memory_order_acquire));
+            const auto guarded = resolveEffectiveWithBudget(wakeRequested, wakeRefresh);
             const bool wakeEnhanced = (guarded.effective_mode != PreviewMode::kPassthroughOff);
             if (static_cast<int32_t>(wakeRequested) != lastRequestedMode ||
                 wakeRefresh != lastRefreshMilliHz ||
@@ -1547,6 +1557,10 @@ void RenderLoop() {
             if (!detach && !nextWindow && !blank && !g_renderQueue.empty()) {
                 if (!wakeEnhanced) {
                     // Default OFF or guard-preempted passthrough: immediate latest-wins, zero wait.
+                    if (g_eglState.historyPool.HasCurrentFrame()) {
+                        g_eglState.historyPool.InvalidateHistory();
+                        interpolator.Reset();
+                    }
                     SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire),
                                              guarded.effective_mode,
                                              guarded.effective_reason);
@@ -1599,11 +1613,14 @@ void RenderLoop() {
                         const int64_t deltaNs = decision.wait_until_monotonic_ns - nowNs;
                         if (deltaNs > 0) {
                             const uint64_t observedRev = g_controlRevision;
+                            const uint64_t observedVsyncTick =
+                                    g_vsyncTickSeq.load(std::memory_order_acquire);
                             const auto wakePoint = std::chrono::steady_clock::now() +
                                                    std::chrono::nanoseconds(deltaNs);
                             g_vsyncWaitActive.store(true, std::memory_order_release);
                             g_renderCv.wait_until(lock, wakePoint, [&] {
                                 return g_controlRevision != observedRev ||
+                                       g_vsyncTickSeq.load(std::memory_order_acquire) != observedVsyncTick ||
                                        !g_renderThreadRunning.load(std::memory_order_acquire);
                             });
                             g_vsyncWaitActive.store(false, std::memory_order_release);

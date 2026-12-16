@@ -61,11 +61,39 @@ class PreviewSmoothnessModeTest {
     }
 
     @Test
-    fun `status snapshot handles blank and invalid json safely`() {
+    fun `status snapshot parses real native json payload and rejects invalid inputs`() {
         assertNull(PreviewStatusSnapshot.parseOrNull(null))
         assertNull(PreviewStatusSnapshot.parseOrNull(""))
         assertNull(PreviewStatusSnapshot.parseOrNull("   "))
         assertNull(PreviewStatusSnapshot.parseOrNull("not-json"))
+        assertNull(PreviewStatusSnapshot.parseOrNull("[]"))
+
+        val nativeJson = """
+            {
+              "requestedMode":"optical_flow_60fps",
+              "effectiveMode":"optical_flow_60fps",
+              "effectiveReason":"user_enabled",
+              "modeEpoch":3,
+              "displayRefreshHz":120.000,
+              "touchActive":false,
+              "thermalThrottle":false,
+              "thermalCritical":false,
+              "pipOrHidden":false,
+              "staleGuardBlocked":false,
+              "vsyncAvailable":true,
+              "gpuTimerAvailable":true,
+              "gles3Active":true
+            }
+        """.trimIndent()
+        val parsed = PreviewStatusSnapshot.parseOrNull(nativeJson)
+        assertTrue(parsed != null)
+        assertEquals("optical_flow_60fps", parsed!!.requestedMode)
+        assertEquals("optical_flow_60fps", parsed.effectiveMode)
+        assertEquals("user_enabled", parsed.effectiveReason)
+        assertTrue(parsed.isOpticalFlowActive)
+        assertFalse(parsed.isPacingActive)
+        assertFalse(parsed.isDegraded)
+        assertTrue(parsed.gles3Active)
     }
 
     @Test
@@ -84,9 +112,9 @@ class PreviewSmoothnessModeTest {
         assertEquals("30 FPS · SF", offText)
 
         val interpActive = PreviewStatusSnapshot(
-            requestedMode = "optical_flow_60",
-            effectiveMode = "optical_flow_60",
-            effectiveReason = "active",
+            requestedMode = "optical_flow_60fps",
+            effectiveMode = "optical_flow_60fps",
+            effectiveReason = "user_enabled",
             gles3Active = true,
         )
         assertTrue(interpActive.isOpticalFlowActive)
@@ -96,6 +124,34 @@ class PreviewSmoothnessModeTest {
             formatDualStateFpsBadgeText(
                 fps = 30f,
                 source = GameFpsSourceKind.FRAME_COUNT,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
+                status = interpActive,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+        assertEquals(
+            "0 FPS · CAP",
+            formatDualStateFpsBadgeText(
+                fps = 0f,
+                source = GameFpsSourceKind.FRAME_COUNT,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
+                status = interpActive,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+        assertEquals(
+            "60 FPS · SF",
+            formatDualStateFpsBadgeText(
+                fps = 60f,
+                source = GameFpsSourceKind.TASK_FPS,
                 mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
                 status = interpActive,
                 interpTag = "补帧",

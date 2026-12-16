@@ -8,7 +8,10 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -202,8 +205,8 @@ internal fun formatDualStateFpsBadgeText(
         status.isDegraded -> "$rounded FPS · $degradedTag"
         status.isOpticalFlowActive -> {
             val targetOut = (rounded * 2).coerceIn(rounded, 60)
-            if (targetOut > rounded) "$rounded → $targetOut FPS · $interpTag"
-            else "$rounded FPS · $interpTag"
+            if (rounded > 0 && targetOut > rounded) "$rounded → $targetOut FPS · $interpTag"
+            else formatFpsBadgeText(fps, source)
         }
         status.isPacingActive -> "$rounded FPS · $pacingTag"
         else -> formatFpsBadgeText(fps, source)
@@ -294,14 +297,14 @@ private fun PreviewFpsBadgeLayer(
     val context = LocalContext.current
     val isInPip = LocalIsInPip.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val sessionVm = if (fpsSource == null) rememberOptionalSessionViewModel() else null
+    val sessionVm = rememberOptionalSessionViewModel()
     val observedSource = sessionVm?.gameFpsSource?.collectAsStateWithLifecycle()?.value
     val smoothnessMode = sessionVm?.previewSmoothnessMode?.collectAsStateWithLifecycle()?.value
         ?: PreviewSmoothnessMode.OFF
     val previewStatus = sessionVm?.previewStatus?.collectAsStateWithLifecycle()?.value
     val source = fpsSource?.invoke() ?: observedSource ?: GameFpsSourceKind.UNKNOWN
 
-    // 同步宿主屏幕真实刷新率与 PiP/隐藏生命周期到特权端原生守卫
+    // 同步宿主屏幕真实刷新率（含 LTPO 动态变化）与 PiP/隐藏生命周期到特权端原生守卫
     LaunchedEffect(sessionVm, context, isInPip) {
         if (sessionVm != null) {
             val hz = readCurrentDisplayRefreshRateHz(context)
@@ -309,10 +312,20 @@ private fun PreviewFpsBadgeLayer(
             sessionVm.updatePreviewPipOrHidden(isInPip)
         }
     }
-    DisposableEffect(sessionVm, lifecycleOwner, isInPip) {
+    DisposableEffect(sessionVm, context, lifecycleOwner, isInPip) {
         if (sessionVm == null) {
             onDispose { }
         } else {
+            val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val displayListener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    val hz = readCurrentDisplayRefreshRateHz(context)
+                    if (hz > 0f) sessionVm.updatePreviewDisplayRefreshRateHz(hz)
+                }
+            }
+            displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> {
@@ -328,6 +341,7 @@ private fun PreviewFpsBadgeLayer(
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose {
+                displayManager?.unregisterDisplayListener(displayListener)
                 lifecycleOwner.lifecycle.removeObserver(observer)
             }
         }

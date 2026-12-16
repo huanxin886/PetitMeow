@@ -1,7 +1,11 @@
 package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * 内置预览稳帧与光流补帧模式（App 级全局危险性设置，默认严格 OFF，零旧键别名）。
@@ -49,7 +53,7 @@ data class PreviewStatusSnapshot(
         get() = requestedMode != "passthrough_off" && effectiveMode != requestedMode
 
     val isOpticalFlowActive: Boolean
-        get() = effectiveMode == "optical_flow_60"
+        get() = effectiveMode == "optical_flow_60fps"
 
     val isPacingActive: Boolean
         get() = effectiveMode == "real_frame_pacing"
@@ -58,17 +62,17 @@ data class PreviewStatusSnapshot(
         fun parseOrNull(rawJson: String?): PreviewStatusSnapshot? {
             if (rawJson.isNullOrBlank()) return null
             return runCatching {
-                val obj = JSONObject(rawJson)
+                val obj = Json.parseToJsonElement(rawJson).jsonObject
                 PreviewStatusSnapshot(
-                    requestedMode = obj.optString("requestedMode", "passthrough_off"),
-                    effectiveMode = obj.optString("effectiveMode", "passthrough_off"),
-                    effectiveReason = obj.optString("effectiveReason", "default_off"),
-                    touchActive = obj.optBoolean("touchActive", false),
-                    thermalThrottle = obj.optBoolean("thermalThrottle", false),
-                    thermalCritical = obj.optBoolean("thermalCritical", false),
-                    pipOrHidden = obj.optBoolean("pipOrHidden", false),
-                    staleGuardBlocked = obj.optBoolean("staleGuardBlocked", false),
-                    gles3Active = obj.optBoolean("gles3Active", false),
+                    requestedMode = obj["requestedMode"]?.jsonPrimitive?.contentOrNull ?: "passthrough_off",
+                    effectiveMode = obj["effectiveMode"]?.jsonPrimitive?.contentOrNull ?: "passthrough_off",
+                    effectiveReason = obj["effectiveReason"]?.jsonPrimitive?.contentOrNull ?: "default_off",
+                    touchActive = obj["touchActive"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    thermalThrottle = obj["thermalThrottle"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    thermalCritical = obj["thermalCritical"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    pipOrHidden = obj["pipOrHidden"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    staleGuardBlocked = obj["staleGuardBlocked"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    gles3Active = obj["gles3Active"]?.jsonPrimitive?.booleanOrNull ?: false,
                 )
             }.getOrNull()
         }

@@ -1012,7 +1012,10 @@ class SessionViewModel(
 
             // 不走 guarded：预览与配置写入无关，运行中反而更需要它
             is SessionIntent.AttachPreviewSurface -> previewPort.attachSurface(intent.surface)
-            SessionIntent.DetachPreviewSurface -> previewPort.detachSurface()
+            SessionIntent.DetachPreviewSurface -> {
+                previewTouchDispatcher.clearActiveContacts()
+                previewPort.detachSurface()
+            }
 
             is SessionIntent.PreviewTouch -> previewTouchDispatcher.enqueue(intent)
 
@@ -1615,14 +1618,28 @@ internal class PreviewTouchDispatcher(
         SessionIntent.PreviewTouch(node.x, node.y, node.action, node.contact)
     }
 
+    internal fun clearActiveContacts() {
+        val hadContacts = synchronized(lock) {
+            queue.clear()
+            coalescableMoves.clear()
+            activeContacts.isNotEmpty().also { activeContacts.clear() }
+        }
+        if (hadContacts) {
+            runCatching { previewPort.notifyPreviewTouchActive(false) }
+        }
+    }
+
     internal fun drain() {
         while (true) {
             val event = pollNext() ?: return
             try {
                 when (event.action) {
                     PreviewTouchAction.Down -> {
-                        val firstContact = activeContacts.isEmpty()
-                        activeContacts.add(event.contact)
+                        val firstContact = synchronized(lock) {
+                            val wasEmpty = activeContacts.isEmpty()
+                            activeContacts.add(event.contact)
+                            wasEmpty
+                        }
                         if (firstContact) {
                             runCatching { previewPort.notifyPreviewTouchActive(true) }
                         }
@@ -1630,10 +1647,16 @@ internal class PreviewTouchDispatcher(
                     }
                     PreviewTouchAction.Move -> previewPort.touchMove(event.x, event.y, event.contact)
                     PreviewTouchAction.Up -> {
-                        previewPort.touchUp(event.x, event.y, event.contact)
-                        activeContacts.remove(event.contact)
-                        if (activeContacts.isEmpty()) {
-                            runCatching { previewPort.notifyPreviewTouchActive(false) }
+                        try {
+                            previewPort.touchUp(event.x, event.y, event.contact)
+                        } finally {
+                            val nowEmpty = synchronized(lock) {
+                                activeContacts.remove(event.contact)
+                                activeContacts.isEmpty()
+                            }
+                            if (nowEmpty) {
+                                runCatching { previewPort.notifyPreviewTouchActive(false) }
+                            }
                         }
                     }
                 }
