@@ -41,7 +41,10 @@ class GameServerSelectorAndWhitelistTest {
         val ready = loaded as ProjectLoadResult.Ready
         val def = ready.definition
 
-        assertEquals(listOf(GameServerPackageResolver.OPTION_GLOBAL_SERVER), def.globalOptionNames)
+        assertEquals(
+            listOf(GameServerPackageResolver.OPTION_GLOBAL_SERVER, "Global_FootprintsUnifiedPolicy"),
+            def.globalOptionNames,
+        )
         val taskManifest = Json.parseToJsonElement(File(piRoot, "manifest.json").readText())
             .jsonObject.getValue("tasks").jsonObject
         assertEquals(taskManifest.getValue("options").jsonPrimitive.int, def.options.size)

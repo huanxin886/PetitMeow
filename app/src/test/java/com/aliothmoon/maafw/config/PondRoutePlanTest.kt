@@ -26,8 +26,12 @@ class PondRoutePlanTest {
     private val root = File("../resource").takeIf { File(it, "interface.json").isFile } ?: File("resource")
     private val definition = (ProjectLoader(DirectoryProjectSource(root)).load() as ProjectLoadResult.Ready).definition
 
-    private fun plan(configuration: RunConfiguration, hd: Boolean): RunPlanResult {
+    private fun baseNodes(hd: Boolean): Map<String, JsonObject> {
         val bundles = listOf(File(root, "resource")) + if (hd) listOf(File(root, "resource_1080p")) else emptyList()
+        return PiPipelineDeepMerger.loadBasePipelineNodes(bundles)
+    }
+
+    private fun plan(configuration: RunConfiguration, hd: Boolean): RunPlanResult {
         return RunPlanBuilder.build(
             definition,
             UserConfiguration(
@@ -35,7 +39,7 @@ class PondRoutePlanTest {
                 configurations = listOf(configuration),
                 activeConfigurationId = configuration.id,
             ),
-            basePipelineNodes = PiPipelineDeepMerger.loadBasePipelineNodes(bundles),
+            basePipelineNodes = baseNodes(hd),
         )
     }
 
@@ -50,7 +54,19 @@ class PondRoutePlanTest {
         assertEquals(pond, task.entry)
         assertEquals(pond, task.taskName)
         val patch = task.pipelineOverrides.single()
-        assertFalse(patch.containsKey("PetitRiverFishing"))
+        patch["PetitRiverFishing"]?.jsonObject?.let { riverPatch ->
+            assertEquals(setOf("custom_action_param"), riverPatch.keys)
+            val riverParam = riverPatch.getValue("custom_action_param").jsonObject
+            val baseRiverParam = baseNodes(hd = false)
+                .getValue("PetitRiverFishing")
+                .getValue("custom_action_param").jsonObject
+            val nonUnifiedRiverParam = riverParam.filterKeys { !it.startsWith("unified_footprints_") }
+            assertEquals(
+                "Pond options must not leak into PetitRiverFishing",
+                baseRiverParam,
+                nonUnifiedRiverParam,
+            )
+        }
         val param = patch.getValue(pond).jsonObject.getValue("custom_action_param").jsonObject
         assertFalse(param.containsKey("use_cached_map"))
         return param
