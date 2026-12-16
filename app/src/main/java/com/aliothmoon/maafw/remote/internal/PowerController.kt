@@ -134,9 +134,30 @@ object PowerController {
         sdkInt = sdkInt,
     )?.displayId
 
+    /** 当前进程是否曾下发物理面板硬断电（POWER_MODE_OFF）且尚未恢复。 */
+    fun isPoweredOff(): Boolean = poweredOff.get()
+
+    /**
+     * 若本进程曾下发过物理面板硬断电（POWER_MODE_OFF），主动恢复至 POWER_MODE_NORMAL。
+     * 未断电时为幂等空操作并返回 true。
+     */
+    fun restorePowerIfNeeded(): Boolean {
+        if (!poweredOff.get()) return true
+        Ln.i("$TAG: restoring hardware display power to POWER_MODE_NORMAL")
+        return setDisplayPower(true)
+    }
+
     fun setDisplayPower(on: Boolean): Boolean {
-        poweredOff.set(!on)
-        return setDisplayPowerInternal(on)
+        if (!on) {
+            // 关屏失败也保留恢复标记：多物理屏场景可能已关掉其中一块
+            poweredOff.set(true)
+            return setDisplayPowerInternal(false)
+        }
+        val restored = setDisplayPowerInternal(true)
+        if (restored) {
+            poweredOff.set(false)
+        }
+        return restored
     }
 
     private fun setDisplayPowerInternal(on: Boolean): Boolean {

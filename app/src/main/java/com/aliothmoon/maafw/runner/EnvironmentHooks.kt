@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.runner
 
 import android.os.SystemClock
+import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.constant.WakeUnlockResult
@@ -21,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 取当前服务面做一次调用，拿不到或抛了就用 [default]
@@ -388,15 +390,20 @@ class CollapseAfterRunHook(
             if (ctx.screenPowerOffPlanned) {
                 servicePort.callOrDefault("lockAndSleep", WakeUnlockResult.IPC_FAILED) { it.lockAndSleep() }
             }
-            Timber.i("collapsing after run: unbinding the privileged process")
+            Timber.i("collapsing after run: unbinding the privileged process and moving task to back")
             servicePort.unbind()
-            closeUi()
+            AppShutdownCoordinator.runDuringProgrammaticCollapse {
+                closeUi()
+            }
         })
     }
 }
 
 /** 跑完自动上锁息屏；「用户本来就在用手机」读 [RunContext.deviceAtStart]，engage 时就捕进闭包 */
-class AutoSleepHook(private val servicePort: PrivilegedServicePort) : RunEnvHook {
+class AutoSleepHook(
+    private val servicePort: PrivilegedServicePort,
+    private val runQueued: () -> Boolean = { false },
+) : RunEnvHook {
 
     override val id: String = "auto-sleep"
     override val anchor: Anchor = Anchor.BeforeDispatch
@@ -411,6 +418,10 @@ class AutoSleepHook(private val servicePort: PrivilegedServicePort) : RunEnvHook
         val skipIfAwake = options.skipAutoSleepIfAwake
         // 两个采样值都在这里捕进闭包：收尾时再去读，读到的是那时的屏幕状态与开关，不是本轮开始时的
         return EngageResult.Engaged(Release { reason ->
+            if (runQueued()) {
+                Timber.i("auto-sleep skipped: another run is waiting")
+                return@Release
+            }
             when {
                 reason !is RunEndReason.Ran ->
                     ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_auto_sleep_skipped_not_run))
@@ -427,21 +438,32 @@ class AutoSleepHook(private val servicePort: PrivilegedServicePort) : RunEnvHook
 }
 
 /**
- * 定时规则开了「关闭屏幕电源」：受理之后（倒计时早已走完）关掉物理屏，只关不恢复，代替屏保
+ * 定时规则开了「关闭屏幕电源」：受理之后（倒计时早已走完）关掉物理屏代替屏保，并在收尾恢复面板电源。
  *
- * 只在后台模式、且本轮开始时设备没在用才关：人正拿着手机就把屏关了说不过去。面板关着时系统仍算亮屏，
- * 按电源键由系统点亮；特权进程退出时系统还醒着才兜底点亮。结果如实落进触发日志的步骤
+ * 只在后台模式、且本轮开始时设备没在用（或承接上一轮刚结束的排队息屏任务）才关；
+ * 收尾始终恢复 POWER_MODE_NORMAL，杜绝物理面板跨任务卡死在 POWER_MODE_OFF 黑洞：
+ * - 若同时开启自动息屏或结束后收起，后续由 AutoSleepHook / CollapseAfterRunHook 走系统正常 lockAndSleep()；
+ * - 若队列紧接下一息屏任务，记录短暂接力窗口供下一轮衔接关屏，即便下一轮被拦截或切前台也不会黑屏失控。
  */
-class ScreenPowerOffHook(private val servicePort: PrivilegedServicePort) : RunEnvHook {
+class ScreenPowerOffHook(
+    private val servicePort: PrivilegedServicePort,
+    private val runQueued: () -> Boolean = { false },
+    private val nowElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+) : RunEnvHook {
 
     override val id: String = "screen-power-off"
     override val anchor: Anchor = Anchor.AfterAccepted
     override val order: Int = HookOrder.SCREEN_POWER_OFF
     override val gating: Boolean = false
 
+    /** 上一轮正常完结且队列紧接下一任务时记录的息屏接力截止时间（单调毫秒）。 */
+    private val queuedHandoffUntilMs = AtomicLong(NO_HANDOFF)
+
     override suspend fun engage(ctx: RunContext): EngageResult {
+        val handoffUntil = queuedHandoffUntilMs.getAndSet(NO_HANDOFF)
+        val withinQueuedHandoff = handoffUntil != NO_HANDOFF && nowElapsedMs() <= handoffUntil
         if (!ctx.wantsScreenPowerOff) return EngageResult.Skipped()
-        if (!ctx.screenPowerOffPlanned) {
+        if (!ctx.screenPowerOffPlanned && !withinQueuedHandoff) {
             ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_screen_power_off_skipped_awake))
             return EngageResult.Skipped()
         }
@@ -451,9 +473,31 @@ class ScreenPowerOffHook(private val servicePort: PrivilegedServicePort) : RunEn
             return EngageResult.Failed(reason)
         }
         ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_screen_power_off))
-        // 收尾什么都不做：同手动熄屏挂机，一轮跑完屏幕仍关着，由用户按电源键点亮。
-        // 仍报 Engaged 而不是 Skipped，触发日志的步骤才记得下「关过屏」
-        return EngageResult.Engaged(Release { })
+        return EngageResult.Engaged(Release { reason ->
+            val ranToEnd = reason is RunEndReason.Ran &&
+                (reason.result !is ExecutionResult.Cancelled || ctx.stoppedAtLimit.get())
+            if (ranToEnd && runQueued()) {
+                queuedHandoffUntilMs.set(nowElapsedMs() + QUEUED_HANDOFF_WINDOW_MS)
+            } else {
+                queuedHandoffUntilMs.set(NO_HANDOFF)
+            }
+            val restored = servicePort.callOrDefault("setDisplayPowerSync", false) {
+                it.setDisplayPowerSync(true)
+            }
+            Timber.i(
+                "screen-power-off release: restored=%s queued=%s ranToEnd=%s",
+                restored,
+                runQueued(),
+                ranToEnd,
+            )
+        })
+    }
+
+    companion object {
+        private const val NO_HANDOFF = Long.MIN_VALUE
+
+        /** 覆盖队列切换间倒计时（30s）与启动准备窗口，超期自动失效防误关屏。 */
+        internal const val QUEUED_HANDOFF_WINDOW_MS = 90_000L
     }
 }
 

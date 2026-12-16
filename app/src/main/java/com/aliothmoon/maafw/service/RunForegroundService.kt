@@ -127,6 +127,11 @@ class RunForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (AppShutdownCoordinator.isProgrammaticCollapseActive) {
+            Timber.i("RunForegroundService: ignoring onTaskRemoved during programmatic collapse")
+            super.onTaskRemoved(rootIntent)
+            return
+        }
         Timber.i("RunForegroundService: task removed, initiating graceful shutdown")
         AppShutdownCoordinator.shutdownForTaskRemoved("run_fgs_task_removed")
         stopNow()

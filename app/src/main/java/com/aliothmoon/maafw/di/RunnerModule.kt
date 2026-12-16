@@ -1,7 +1,7 @@
 package com.aliothmoon.maafw.di
 
-import android.app.ActivityManager
 import android.app.KeyguardManager
+import com.aliothmoon.maafw.AppTaskCollapseHelper
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.capability.RedeemCodeStore
@@ -281,8 +281,8 @@ val runnerModule = module {
                     runQueued = { get<RunLauncher>().hasWaiters },
                     closeUi = {
                         withContext(Dispatchers.Main) {
-                            androidContext().getSystemService(ActivityManager::class.java)
-                                ?.appTasks?.forEach { it.finishAndRemoveTask() }
+                            // 仅退回后台绝不调 finishAndRemoveTask()，避免触发 onTaskRemoved() 误杀进程与虚拟屏
+                            AppTaskCollapseHelper.moveAppTaskToBack()
                         }
                     },
                 ),
@@ -321,7 +321,10 @@ val runnerModule = module {
                     isLocalBackend = { get<AppSettingsManager>().startupBackend.value == RemoteBackend.ACCESSIBILITY },
                 ),
                 IdleProbeHook(get(), keyguardLocked),
-                AutoSleepHook(get()),
+                AutoSleepHook(
+                    servicePort = get(),
+                    runQueued = { get<RunLauncher>().hasWaiters },
+                ),
                 AppBlacklistHook(blacklist, afterCountdown = false),
                 WakeUnlockHook(
                     servicePort = get(),
@@ -340,7 +343,10 @@ val runnerModule = module {
                 // 调用时才取：OverlayController 经 SessionViewModel 依赖 RunLauncher，构造期取会成环
                 OverlayClearHook { get<OverlayController>().awaitPanelCleared() },
                 KeepAliveHook(get()),
-                ScreenPowerOffHook(get()),
+                ScreenPowerOffHook(
+                    servicePort = get(),
+                    runQueued = { get<RunLauncher>().hasWaiters },
+                ),
                 GameFpsHook(get()),
                 DisplayHazardNoticeHook(get(), get()),
                 WatchdogNoticeHook(

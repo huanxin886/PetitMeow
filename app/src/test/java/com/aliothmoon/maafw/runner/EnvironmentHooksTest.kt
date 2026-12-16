@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.runner
 
+import android.app.Activity
+import com.aliothmoon.maafw.AppShutdownCoordinator
+import com.aliothmoon.maafw.AppTaskCollapseHelper
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.i18n.uiTextOf
@@ -19,10 +22,15 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.i18n.isResource
 import java.util.concurrent.TimeoutException
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -30,6 +38,12 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EnvironmentHooksTest {
+
+    @After
+    fun tearDown() {
+        AppTaskCollapseHelper.resetForTest()
+        AppShutdownCoordinator.resetForTest()
+    }
 
     private fun EngageResult.releaseOrNull(): Release? = when (this) {
         is EngageResult.Engaged -> release
@@ -389,6 +403,20 @@ class EnvironmentHooksTest {
         assertEquals(0, service.lockAndSleepCount)
     }
 
+    /** 排队任务切换间隙不能抢跑上锁熄屏，免得注入 KEYCODE_POWER 阻断下一轮 */
+    @Test
+    fun `auto sleep is skipped while another run is queued`() = runTest {
+        val service = FakePrivilegedService()
+        val ctx = scheduleContext(ScheduleRunOptions(autoSleepAfterTask = true, skipAutoSleepIfAwake = true))
+        ctx.deviceAtStart.set(IDLE)
+
+        AutoSleepHook(FakePrivilegedServicePort(service), runQueued = { true }).engage(ctx).releaseOrNull()!!(
+            RunEndReason.Ran(ExecutionResult.Completed(emptyList())),
+        )
+
+        assertEquals(0, service.lockAndSleepCount)
+    }
+
     // ── 结束后收起 ──────────────────────────────────────────────────
 
     private class Collapse(queued: Boolean = false) {
@@ -465,19 +493,107 @@ class EnvironmentHooksTest {
         assertTrue(Collapse().hook.engage(context()) is EngageResult.Skipped)
     }
 
+    /** 程序主动折叠使用 moveTaskToBack(true) 且受折叠窗口保护，绝不调用 finishAndRemoveTask 或触发自杀 */
+    @Test
+    fun `collapse moves task to back and suppresses task-removed shutdown`() = runTest {
+        AppShutdownCoordinator.resetForTest()
+        AppTaskCollapseHelper.resetForTest()
+        try {
+            var exitCalled = 0
+            AppShutdownCoordinator.resetForTest(
+                AppShutdownCoordinator.RuntimeHooks(exitAction = { exitCalled++ }),
+            )
+            val activity = mockk<Activity>(relaxed = true)
+            every { activity.isFinishing } returns false
+            every { activity.isDestroyed } returns false
+            every { activity.moveTaskToBack(true) } returns true
+            AppTaskCollapseHelper.registerActivity(activity)
+
+            val service = FakePrivilegedService()
+            val port = FakePrivilegedServicePort(service)
+            var guardActiveInsideCloseUi = false
+            val hook = CollapseAfterRunHook(
+                servicePort = port,
+                runQueued = { false },
+                closeUi = {
+                    guardActiveInsideCloseUi = AppShutdownCoordinator.isProgrammaticCollapseActive
+                    assertTrue(AppTaskCollapseHelper.moveAppTaskToBack())
+                    // 模拟折叠期间系统异步投递 onTaskRemoved -> shutdownForTaskRemoved
+                    AppShutdownCoordinator.shutdownForTaskRemoved("run_fgs_task_removed")
+                },
+            )
+
+            hook.engage(scheduleContext(ScheduleRunOptions(collapseAfterTask = true))).releaseOrNull()!!(
+                RunEndReason.Ran(ExecutionResult.Completed(emptyList())),
+            )
+
+            assertTrue(guardActiveInsideCloseUi)
+            assertFalse(AppShutdownCoordinator.isShuttingDown)
+            assertEquals(0, exitCalled)
+            verify(exactly = 1) { activity.moveTaskToBack(true) }
+            verify(exactly = 0) { activity.finishAndRemoveTask() }
+        } finally {
+            AppTaskCollapseHelper.resetForTest()
+            AppShutdownCoordinator.resetForTest()
+        }
+    }
+
     // ── 关屏幕电源 ──────────────────────────────────────────────────
 
-    /** 只关不恢复：收尾什么都不做，但步骤要记成 ENGAGED */
+    /** 受理后关物理面板，收尾必须恢复亮屏，避免跨任务卡死在 POWER_MODE_OFF */
     @Test
-    fun `screen power off turns the panel off for an idle background run`() = runTest {
+    fun `screen power off turns the panel off and restores power on release`() = runTest {
         val service = FakePrivilegedService()
         val ctx = scheduleContext(ScheduleRunOptions(hardwareScreenOff = true))
         ctx.deviceAtStart.set(IDLE)
 
         val release = ScreenPowerOffHook(FakePrivilegedServicePort(service)).engage(ctx).releaseOrNull()
+        assertEquals(listOf(false), service.displayPowerSyncCalls)
+
         release!!(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
 
-        assertEquals(listOf(false), service.displayPowerSyncCalls)
+        assertEquals(listOf(false, true), service.displayPowerSyncCalls)
+    }
+
+    /** 队列紧接下一息屏任务时先恢复亮屏防黑洞，并在接力窗口内允许下一轮继续关屏；切非息屏或手动停止则保持亮屏 */
+    @Test
+    fun `screen power off restores between queued runs and hands off safely`() = runTest {
+        val service = FakePrivilegedService()
+        var nowMs = 1_000L
+        var queued = true
+        val hook = ScreenPowerOffHook(
+            servicePort = FakePrivilegedServicePort(service),
+            runQueued = { queued },
+            nowElapsedMs = { nowMs },
+        )
+
+        val first = scheduleContext(ScheduleRunOptions(hardwareScreenOff = true)).apply {
+            deviceAtStart.set(IDLE)
+        }
+        val firstRelease = hook.engage(first).releaseOrNull()!!
+        firstRelease(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+        assertEquals(listOf(false, true), service.displayPowerSyncCalls)
+
+        // 下一轮同样开息屏，即便刚恢复亮屏导致 deviceAtStart 采样为亮屏，接力窗口内仍允许衔接关屏
+        nowMs += 5_000L
+        queued = false
+        val second = scheduleContext(ScheduleRunOptions(hardwareScreenOff = true)).apply {
+            deviceAtStart.set(IN_USE)
+        }
+        val secondRelease = hook.engage(second).releaseOrNull()!!
+        assertEquals(listOf(false, true, false), service.displayPowerSyncCalls)
+
+        // 手动停止必须恢复亮屏且不留接力窗口
+        secondRelease(RunEndReason.Ran(ExecutionResult.Cancelled(emptyList())))
+        assertEquals(listOf(false, true, false, true), service.displayPowerSyncCalls)
+
+        // 后续在用设备不会被旧接力窗口误关屏
+        nowMs += 1_000L
+        val third = scheduleContext(ScheduleRunOptions(hardwareScreenOff = true)).apply {
+            deviceAtStart.set(IN_USE)
+        }
+        assertTrue(hook.engage(third) is EngageResult.Skipped)
+        assertEquals(listOf(false, true, false, true), service.displayPowerSyncCalls)
     }
 
     @Test

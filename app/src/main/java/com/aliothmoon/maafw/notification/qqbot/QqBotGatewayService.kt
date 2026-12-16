@@ -79,6 +79,11 @@ class QqBotGatewayService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (AppShutdownCoordinator.isProgrammaticCollapseActive) {
+            Timber.i("QqBotGatewayService: ignoring onTaskRemoved during programmatic collapse")
+            super.onTaskRemoved(rootIntent)
+            return
+        }
         Timber.i("QqBotGatewayService: task removed, initiating graceful shutdown")
         AppShutdownCoordinator.shutdownForTaskRemoved("qqbot_fgs_task_removed")
         stopNow()

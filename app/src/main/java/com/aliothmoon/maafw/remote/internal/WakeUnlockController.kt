@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.remote.internal
 
 import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.annotation.VisibleForTesting
 import com.aliothmoon.maafw.constant.WakeUnlockResult
 import com.aliothmoon.maafw.domain.UnlockGesture
 import com.aliothmoon.maafw.bridge.InputControlUtils
@@ -56,6 +57,12 @@ object WakeUnlockController {
     /** 收尾后不再改动，取时才拼文本 */
     @Volatile
     private var last: WakeTrace? = null
+
+    @VisibleForTesting
+    internal var isHardwarePanelPoweredOff: () -> Boolean = PowerController::isPoweredOff
+
+    @VisibleForTesting
+    internal var restoreHardwarePanelPower: () -> Boolean = PowerController::restorePowerIfNeeded
 
     /**
      * 最近一次解锁（含自测）的步骤与耗时，App 解锁失败时取走写进运行日志
@@ -382,8 +389,18 @@ object WakeUnlockController {
     /** 只亮屏，不碰 keyguard；录制手势时用，和回放走同一条唤醒路径 */
     fun wakeScreen(): Boolean = ensureScreenOn(ServiceManager.getPowerManager())
 
-    private fun ensureScreenOn(pm: PowerManager): Boolean =
-        ScreenPowerAttempts.run(
+    internal fun ensureScreenOn(pm: PowerManager): Boolean {
+        // 物理面板被本进程 POWER_MODE_OFF 硬断电时，系统 PowerManager.isScreenOn(0) 仍为 true；
+        // 必须先主动恢复 POWER_MODE_NORMAL，否则 ScreenPowerAttempts.alreadyDone 会误判已亮屏直接跳过。
+        if (isHardwarePanelPoweredOff()) {
+            logI("hardware display panel is powered off, restoring POWER_MODE_NORMAL")
+            val restored = restoreHardwarePanelPower()
+            if (!restored) {
+                logW("failed to restore hardware display power before wake")
+                if (pm.isScreenOn(0)) return false
+            }
+        }
+        return ScreenPowerAttempts.run(
             actions = ScreenPowerAttempts.wakeActions,
             alreadyDone = { pm.isScreenOn(0) },
             perform = { action ->
@@ -416,6 +433,7 @@ object WakeUnlockController {
                 on
             },
         )
+    }
 
     /** 取消后不再发下一步息屏动作，返回值此时无意义，调用方自己查 [isCancelled] */
     private fun ensureScreenOff(pm: PowerManager, isCancelled: () -> Boolean): Boolean {

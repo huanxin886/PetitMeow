@@ -384,4 +384,26 @@ class PowerControllerTest {
         assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
         assertEquals(PowerController.KEEP_ALIVE_MODE_NONE, PowerController.activeKeepAliveMode())
     }
+
+    @Test
+    fun isPoweredOff_andRestorePowerIfNeeded_trackAndRecoverHardwarePanel() {
+        assertFalse(PowerController.isPoweredOff())
+        assertTrue(PowerController.restorePowerIfNeeded())
+        verify(exactly = 0) { SurfaceControl.setDisplayPowerMode(any(), SurfaceControl.POWER_MODE_NORMAL) }
+
+        assertTrue(PowerController.setDisplayPower(false))
+        assertTrue(PowerController.isPoweredOff())
+
+        // 首次恢复失败应保留 poweredOff=true 以便后续重试
+        every { SurfaceControl.setDisplayPowerMode(any(), SurfaceControl.POWER_MODE_NORMAL) } returns false
+        assertFalse(PowerController.restorePowerIfNeeded())
+        assertTrue(PowerController.isPoweredOff())
+
+        // 再次恢复成功后清除 poweredOff 标记，后续重复调用为幂等空操作
+        every { SurfaceControl.setDisplayPowerMode(any(), SurfaceControl.POWER_MODE_NORMAL) } returns true
+        assertTrue(PowerController.restorePowerIfNeeded())
+        assertFalse(PowerController.isPoweredOff())
+        assertTrue(PowerController.restorePowerIfNeeded())
+        verify(exactly = 2) { SurfaceControl.setDisplayPowerMode(any(), SurfaceControl.POWER_MODE_NORMAL) }
+    }
 }

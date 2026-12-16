@@ -79,6 +79,11 @@ class McpControlBridgeService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (AppShutdownCoordinator.isProgrammaticCollapseActive) {
+            Timber.i("McpControlBridgeService: ignoring onTaskRemoved during programmatic collapse")
+            super.onTaskRemoved(rootIntent)
+            return
+        }
         Timber.i("McpControlBridgeService: task removed, initiating graceful shutdown")
         AppShutdownCoordinator.shutdownForTaskRemoved("mcp_fgs_task_removed")
         stopNow()

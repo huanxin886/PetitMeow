@@ -244,7 +244,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         WakeUnlockController.testUnlockGesture(gestureJson.orEmpty())
 
     override fun isScreenOn(): Boolean =
-        runCatching { ServiceManager.getPowerManager().isScreenOn(0) }.getOrDefault(true)
+        !PowerController.isPoweredOff() &&
+            runCatching { ServiceManager.getPowerManager().isScreenOn(0) }.getOrDefault(true)
 
     override fun isSmartResolutionEnabled(): Boolean = try {
         Settings.Global.getInt(FakeContext.get().contentResolver, "low_resolution_switch", 0) == 1
