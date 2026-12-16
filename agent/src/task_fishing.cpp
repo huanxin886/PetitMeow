@@ -1803,19 +1803,20 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                     ? (" + 自动领足迹(" + fp_state.scheduler.describe_policy_cn() + ")")
                                     : ""));
 
-    // 定点钓鱼专用的纯镜头句柄：仅允许调用 drag_camera(..., resume_move=false) 与 release_camera，
-    // 全程严禁触发任何左摇杆位移（push / step_move / approach / ensure_body_facing_fish_before_cast）。
+    // 定点钓鱼专用的视角与受控转身句柄：平时仅走右侧 drag_camera(..., resume_move=false)，
+    // 仅在镜头确认对准水面且检测到上鱼/红球早停/大水平回正后，允许极短原地微拨（0.06s/35%）将 3D 躯干对齐镜头前方。
     VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
     if (ctx.is_stopping) {
         stick.set_external_stop_probe(ctx.is_stopping);
     }
     struct FixedStickReleaseGuard {
         VirtualJoystick& s;
-        ~FixedStickReleaseGuard() { s.release_camera(TouchReleaseReason::Interact); }
+        ~FixedStickReleaseGuard() { s.release_all(TouchReleaseReason::Interact); }
     } stick_guard{stick};
 
     const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
     FixedWaterAnchor water_anchor{};
+    FixedBodyAlignState body_align_state{};
     FishShadowTracker fixed_fish_tracker;
     std::vector<FixedAvoidSpot> avoid_spots;
     FixedWaitFishState wait_state{};
@@ -1827,7 +1828,21 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         emit_fixed_missing_fish_model_warning(ctx);
     }
 
-    auto maybe_recenter_water = [&](double aim_cam_dx_720) {
+    auto has_more_casts_planned = [&]() -> bool {
+        if (ctx.should_stop()) return false;
+        if (use_custom_stop) {
+            if (cfg.custom_target_catches > 0 && res.total_catches >= cfg.custom_target_catches) {
+                return false;
+            }
+            if (ctx.clock->now_s() >= custom_deadline) {
+                return false;
+            }
+            return true;
+        }
+        return res.casts_attempted < max_casts;
+    };
+
+    auto maybe_recenter_water = [&](double aim_cam_dx_720, bool body_skew_suspect = false) {
         if (!cfg.recenter_water_after_catch || ctx.should_stop()) {
             return;
         }
@@ -1840,6 +1855,18 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                            "，水面=" +
                                            std::to_string(static_cast<int>(std::lround(rc.final_water_ratio * 100.0))) +
                                            "%）");
+            }
+        }
+        const bool large_horiz_recenter =
+            (rc.total_abs_dx_720 >= kFixedBodyAlignLargeYawDx720) ||
+            (std::abs(aim_cam_dx_720) >= kFixedBodyAlignLargeYawDx720);
+        if (has_more_casts_planned() && (body_skew_suspect || large_horiz_recenter)) {
+            const FixedBodyAlignResult br = align_fixed_spot_body_to_camera(
+                ctx, stick, rc, water_anchor, /*trigger_reason_met=*/true,
+                res.casts_attempted, body_align_state);
+            if (br.triggered) {
+                fixed_fish_tracker.reset();
+                detail::emit_info(ctx, "视角对准水面后已受控原地微拨对齐角色朝向（0.06s/35%）");
             }
         }
     };
@@ -2125,6 +2152,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 bool aimed_released = false;
                 bool fatal_abort = false;
                 bool clamped_retried = false;
+                bool invalid_knob_aborted = false;
                 bool stamina_retried = false;
                 const bool strict_hit_flag = has_effective_bobber_detector(ctx);
                 const bool guard_bazaar_comp = (active_scene.kind == FixedWaterKind::BazaarCanal);
@@ -2165,6 +2193,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
                         if (ar.invalid_knob_early_abort && !clamped_retried) {
                             clamped_retried = true;
+                            invalid_knob_aborted = true;
                             avoid_spots.push_back({{target_fish.cx, target_fish.cy}, ctx.clock->now_s() + 3.0});
                             funnel.record_aim_cancel();
                             detail::emit_warn(ctx, "抛竿摇杆红球早停，暂避当前鱼影 3s 并继续等鱼（绝不移动站位）");
@@ -2246,9 +2275,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     break;
                 }
                 if (!aimed_released) {
-                    if (std::abs(session_aim_cam_dx) >= 12.0) {
-                        maybe_recenter_water(session_aim_cam_dx);
-                    }
+                    maybe_recenter_water(session_aim_cam_dx, invalid_knob_aborted);
                     fixed_fish_tracker.reset();
                     continue;
                 }
@@ -2399,6 +2426,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         aimed_released = ar.cast_released;
                         if (ar.cancelled && !aimed_released) {
                             funnel.record_aim_cancel();
+                            maybe_recenter_water(session_aim_cam_dx, ar.invalid_knob_early_abort);
                             continue;
                         }
                         if (aimed_released) {
@@ -2432,6 +2460,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         continue;
                     }
                 } else if (!aimed_released) {
+                    maybe_recenter_water(session_aim_cam_dx, false);
                     continue;
                 }
             }
@@ -2541,9 +2570,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         }
                     }
                 }
-                if (std::abs(session_aim_cam_dx) >= 12.0) {
-                    maybe_recenter_water(session_aim_cam_dx);
-                }
+                maybe_recenter_water(session_aim_cam_dx, false);
                 continue;
             }
         }
@@ -2762,7 +2789,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                 }
             }
-            maybe_recenter_water(session_aim_cam_dx);
+            maybe_recenter_water(session_aim_cam_dx, caught_ok);
             if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
                 res.reason = *stop_r;
                 detail::emit_info(ctx, "已满足自定义停止条件（" + res.message + "），定点自动钓鱼安全收尾");
@@ -2861,7 +2888,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
         }
-        maybe_recenter_water(session_aim_cam_dx);
+        maybe_recenter_water(session_aim_cam_dx, caught_ok);
         if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
             res.reason = *stop_r;
             detail::emit_info(ctx, "已满足自定义停止条件（" + res.message + "），定点自动钓鱼安全收尾");

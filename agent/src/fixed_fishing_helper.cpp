@@ -11,13 +11,41 @@ namespace petit {
 namespace {
 
 constexpr double kMinUsableWaterRatio = 0.03;
-constexpr double kRecoveredWaterRatio = 0.05;
+constexpr double kRecoveredWaterRatio = 0.03;
+constexpr double kMinGoodWaterRatioFloor = 0.08;
+constexpr double kMinGoodWaterAnchorScale = 0.60;
 constexpr double kMaxStepDx720 = 160.0;
 constexpr double kMaxStepDy720 = 95.0;
+constexpr double kMinEffectiveStepDx720 = 28.0;
+constexpr double kMinEffectiveStepDy720 = 28.0;
+constexpr double kLowWaterForceDownDy720 = 65.0;
 constexpr double kMaxUnwindDx720 = 260.0;
-constexpr double kMaxTotalRecenterDx720 = 320.0;
-constexpr double kMaxTotalRecenterDy720 = 200.0;
-constexpr int kMaxRecenterIters = 4;
+constexpr double kMaxTotalRecenterDx720 = 480.0;
+constexpr double kMaxTotalRecenterDy720 = 280.0;
+constexpr int kMaxRecenterIters = 6;
+constexpr double kCameraSettleSleepS = 0.15;
+constexpr double kFixedSpotMaxFishBearingDeg = 65.0;
+constexpr double kFixedBodyAlignMag = 0.35;
+constexpr double kFixedBodyAlignDurS = 0.06;
+constexpr double kFixedBodyAlignSettleS = 0.08;
+constexpr double kFixedBodyAlignCooldownS = 1.2;
+
+double compute_min_good_water(const FixedWaterAnchor& anchor) noexcept {
+    return anchor.initialized
+               ? std::max(kMinGoodWaterRatioFloor, anchor.water_ratio * kMinGoodWaterAnchorScale)
+               : kMinGoodWaterRatioFloor;
+}
+
+bool is_fixed_spot_fish_in_front_arc(Point fish_pt, Point player_pt, double scale) noexcept {
+    const double s = std::max(0.25, scale);
+    const double dx_720 = (static_cast<double>(fish_pt.x) - static_cast<double>(player_pt.x)) / s;
+    const double dy_720 = (static_cast<double>(fish_pt.y) - static_cast<double>(player_pt.y)) / s;
+    if (-dy_720 <= 0.0) {
+        return false;
+    }
+    const ReticleSectorAssessment sec = assess_cast_sector_and_facing(dx_720, dy_720, 0.0, false);
+    return std::abs(sec.heading_diff_deg) <= kFixedSpotMaxFishBearingDeg;
+}
 
 struct FixedAiHandles {
     const CoastalSegmenterAI* seg = nullptr;
@@ -179,6 +207,23 @@ void drag_camera_bounded_horizontal(VirtualJoystick& stick,
     }
 }
 
+void drag_camera_bounded_vertical(VirtualJoystick& stick,
+                                  double total_dy_720,
+                                  int steps,
+                                  double step_delay_s,
+                                  FixedRecenterResult* stats = nullptr) {
+    double remaining = total_dy_720;
+    while (std::abs(remaining) >= 1.0 && !stick.is_stop_locked()) {
+        const double step = std::clamp(remaining, -kMaxStepDy720, kMaxStepDy720);
+        (void)stick.drag_camera(0.0, step, steps, step_delay_s, /*resume_move=*/false);
+        remaining -= step;
+        if (stats != nullptr) {
+            ++stats->steps_taken;
+            stats->total_abs_dy_720 += std::abs(step);
+        }
+    }
+}
+
 bool is_center_toast_bag_full(TaskContext& ctx, const ImageView& fv) {
     if (ctx.ocr == nullptr || ctx.mapper == nullptr || fv.empty()) {
         return false;
@@ -226,9 +271,9 @@ FixedWaterAnchor build_fixed_water_anchor(const FixedWaterScene& scene) noexcept
     anchor.water_ratio = scene.water_ratio;
     if (scene.centroid_x_norm >= 0.30 && scene.centroid_x_norm <= 0.70 &&
         scene.centroid_y_norm >= 0.18 && scene.centroid_y_norm <= 0.56) {
-        // 向画面中上可抛扇区适度收缩，兼顾斜岸构图与前方可抛性。
-        anchor.target_cx_norm = std::clamp(scene.centroid_x_norm, 0.40, 0.60);
-        anchor.target_cy_norm = std::clamp(scene.centroid_y_norm, 0.24, 0.44);
+        // 收紧目标中心区间至 [0.44, 0.56] x [0.24, 0.42]，防止斜岸初始偏移放大死区漏放逐竿漂移。
+        anchor.target_cx_norm = std::clamp(scene.centroid_x_norm, 0.44, 0.56);
+        anchor.target_cy_norm = std::clamp(scene.centroid_y_norm, 0.24, 0.42);
     } else {
         anchor.target_cx_norm = 0.50;
         anchor.target_cy_norm = 0.34;
@@ -246,24 +291,37 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
     }
     const FixedAiHandles ai = resolve_fixed_ai(ctx, use_onnx);
 
-    // 优先沿用会话锚点水域，防止钓后偏角瞬间切换错误分割器。
-    bool inland_probed = false;
+    // 锚点水域一旦确立，严格锁定同源水域分割器：丢水时绝不跨水域跌落，避免草地/阴影/蓝天被误认作水面反向拽向岸边。
+    if (preferred_kind == FixedWaterKind::Ocean) {
+        const CoastalSceneSegment coastal =
+            segment_coastal_scene(frame_bgr, ai.seg, ctx.mapper, use_onnx, ai.beach, /*force_beach_seg=*/false);
+        if (coastal.ocean.ocean_ratio >= 0.01) {
+            FixedWaterScene sc = build_ocean_scene(coastal, ctx.mapper);
+            if (sc.water_ratio >= 0.01) {
+                return sc;
+            }
+        }
+        return empty_out;
+    }
     if (preferred_kind == FixedWaterKind::BazaarCanal) {
         Image canal_mask;
         if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/false, canal_mask)) {
             return build_bazaar_scene(canal_mask, ctx.mapper);
         }
-    } else if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
-        inland_probed = true;
+        return empty_out;
+    }
+    if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
         const InlandWaterSceneSegment inland =
             segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
         if (inland.valid) {
             return build_inland_scene(inland, ctx.mapper);
         }
+        return empty_out;
     }
 
+    // 尚未建立锚点（Unknown）：按高特异度优先级执行四水域自动识别。
     // 街市运河指纹具有极高特异度（H>=99.5, S>=230, R<10），须先于纯 CV 海面分割判断，防被 DeepOcean 截胡。
-    if (preferred_kind != FixedWaterKind::Ocean || ai.seg == nullptr) {
+    {
         Image canal_mask;
         if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/true, canal_mask)) {
             return build_bazaar_scene(canal_mask, ctx.mapper);
@@ -277,16 +335,8 @@ FixedWaterScene detect_fixed_spot_scene_only(const TaskContext& ctx,
         return build_ocean_scene(coastal, ctx.mapper);
     }
 
-    // Priority B：街市运河兜底（当 preferred_kind == Ocean 且有 seg_ai 但当前帧海面不足时）
+    // Priority C：内陆河流 / 湖泊 / 鱼塘
     {
-        Image canal_mask;
-        if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/true, canal_mask)) {
-            return build_bazaar_scene(canal_mask, ctx.mapper);
-        }
-    }
-
-    // Priority C：内陆河流 / 湖泊 / 鱼塘（已于本帧探测且无效时跳过重复推理）
-    if (!inland_probed) {
         const InlandWaterSceneSegment inland =
             segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
         if (inland.valid) {
@@ -323,24 +373,25 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         return out;
     };
 
-    // 优先沿用会话锚点类型，缩短非海面场景单帧检测耗时并保持同源掩膜。
-    bool inland_probed = false;
+    // 已确立会话水域锚点时严格锁定同源分割器，禁止丢水看岸时误回落其他分割器屏蔽丢水自愈。
     if (preferred_kind == FixedWaterKind::BazaarCanal) {
         Image canal_mask;
         if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/false, canal_mask)) {
             return finish_bazaar(canal_mask);
         }
-    } else if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
-        inland_probed = true;
+        return out;
+    }
+    if (preferred_kind == FixedWaterKind::InlandRiverOrPond) {
         const InlandWaterSceneSegment inland =
             segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
         if (inland.valid) {
             return finish_inland(inland);
         }
+        return out;
     }
 
-    // 高特异街市运河指纹优先，防止纯视觉段被 DeepOcean 误归类。
-    if (preferred_kind != FixedWaterKind::Ocean || ai.seg == nullptr) {
+    // 高特异街市运河指纹优先（仅未锚定时启用），防止纯视觉段被 DeepOcean 误归类。
+    if (preferred_kind == FixedWaterKind::Unknown) {
         Image canal_mask;
         if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/true, canal_mask)) {
             return finish_bazaar(canal_mask);
@@ -348,6 +399,8 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
     }
 
     // Priority A：海岸 / 海边栈桥（双模型就绪时并发执行 coastal_seg + fish_det）。
+    const double ocean_min_ratio =
+        (preferred_kind == FixedWaterKind::Ocean) ? kMinUsableWaterRatio : 0.04;
     CoastalSceneSegment coastal{};
     bool ocean_parallel_filtered = false;
     if (ai.seg != nullptr && ai.fish != nullptr && ctx.coastal_ai != nullptr) {
@@ -359,7 +412,7 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
             coastal = build_coastal_scene_from_onnx_seg(frame_bgr, *par.seg, ctx.mapper);
             apply_beach_seg_synergy_if_needed(frame_bgr, coastal, ai.beach, ctx.mapper, /*force_beach_seg=*/false);
-            if (coastal.ocean.ocean_ratio >= 0.04) {
+            if (coastal.ocean.ocean_ratio >= ocean_min_ratio) {
                 out.scene = build_ocean_scene(coastal, ctx.mapper);
                 out.shadows = filter_onnx_fish_boxes(
                     frame_bgr, *ctx.mapper, par.fish_boxes, coastal.ocean.mask_small.view(),
@@ -377,7 +430,7 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
     if (coastal.ocean.mask_small.empty()) {
         coastal = segment_coastal_scene(frame_bgr, ai.seg, ctx.mapper, use_onnx, ai.beach, /*force_beach_seg=*/false);
     }
-    if (coastal.ocean.ocean_ratio >= 0.04) {
+    if (coastal.ocean.ocean_ratio >= ocean_min_ratio) {
         out.scene = build_ocean_scene(coastal, ctx.mapper);
         out.shadows = detect_fish_shadows(frame_bgr, *ctx.mapper, &coastal.ocean,
                                           ctx.fish_detector, use_onnx, std::nullopt,
@@ -385,16 +438,12 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
         return out;
     }
 
-    // Priority B：街市运河兜底
-    {
-        Image canal_mask;
-        if (try_bazaar_canal_mask(frame_bgr, /*strict_fingerprint=*/true, canal_mask)) {
-            return finish_bazaar(canal_mask);
-        }
+    if (preferred_kind == FixedWaterKind::Ocean) {
+        return out;
     }
 
-    // Priority C：内陆河流 / 湖泊 / 鱼塘（已于本帧探测且无效时跳过重复推理）
-    if (!inland_probed) {
+    // Priority C：内陆河流 / 湖泊 / 鱼塘（仅未锚定时探测）
+    {
         const InlandWaterSceneSegment inland =
             segment_inland_water_scene(frame_bgr, ctx.mapper, ai.inland, use_onnx);
         if (inland.valid) {
@@ -487,6 +536,10 @@ std::optional<TrackedFish> select_fixed_spot_target_fish(const FishShadowTracker
         for (const auto& tr : pool) {
             if (require_confirmed && tr.miss_streak > 0) continue;
             if (!matches_target_quality(tr.latest, target_quality)) continue;
+            // 硬拦截角色背后（dy_up <= 0）与极端侧方（|bearing| > 65°）鱼影，防止侧抛把 3D 躯干逐竿扭偏。
+            if (!is_fixed_spot_fish_in_front_arc({tr.latest.cx, tr.latest.cy}, player_pt, s)) {
+                continue;
+            }
             if (enforce_avoid && is_spot_avoided({tr.latest.cx, tr.latest.cy}, avoid_spots, now_s, s)) {
                 continue;
             }
@@ -671,21 +724,29 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
         stick.release_camera(TouchReleaseReason::Interact);
     }
 
-    const double target_cx = anchor.initialized ? anchor.target_cx_norm : 0.50;
-    const double target_cy = anchor.initialized ? anchor.target_cy_norm : 0.34;
-    const double min_good_water = anchor.initialized ? std::max(0.06, anchor.water_ratio * 0.45) : 0.06;
+    double target_cx = anchor.initialized ? anchor.target_cx_norm : 0.50;
+    double target_cy = anchor.initialized ? anchor.target_cy_norm : 0.34;
+    double min_good_water = compute_min_good_water(anchor);
     const double tol = std::clamp(tol_norm, 0.02, 0.25);
+
+    auto sync_anchor_targets = [&]() {
+        target_cx = anchor.initialized ? anchor.target_cx_norm : 0.50;
+        target_cy = anchor.initialized ? anchor.target_cy_norm : 0.34;
+        min_good_water = compute_min_good_water(anchor);
+    };
 
     auto measure_scene = [&](const Image* reused_frame) -> std::optional<FixedWaterScene> {
         if (ctx.should_stop()) return std::nullopt;
+        const FixedWaterKind locked_kind =
+            anchor.initialized ? anchor.anchor_kind : FixedWaterKind::Unknown;
         if (reused_frame != nullptr && !reused_frame->empty()) {
-            return detect_fixed_spot_scene_only(ctx, reused_frame->view(), use_onnx, anchor.anchor_kind);
+            return detect_fixed_spot_scene_only(ctx, reused_frame->view(), use_onnx, locked_kind);
         }
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) {
             return std::nullopt;
         }
-        return detect_fixed_spot_scene_only(ctx, cap.value.view(), use_onnx, anchor.anchor_kind);
+        return detect_fixed_spot_scene_only(ctx, cap.value.view(), use_onnx, locked_kind);
     };
 
     auto update_final = [&](const FixedWaterScene& sc) {
@@ -707,7 +768,7 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
         const double unwind_dx = std::clamp(-aim_cam_dx_720, -kMaxUnwindDx720, kMaxUnwindDx720);
         drag_camera_bounded_horizontal(stick, unwind_dx, 5, 0.018, &out);
         unwound = true;
-        ctx.clock->sleep_s(0.08);
+        ctx.clock->sleep_s(kCameraSettleSleepS);
     }
 
     // Step 3：提取实时水域质心与死区判定。
@@ -719,6 +780,7 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
     update_final(cur);
     if (!anchor.initialized && cur.water_ratio >= 0.05) {
         anchor = build_fixed_water_anchor(cur);
+        sync_anchor_targets();
     }
     if (is_within_deadzone(cur)) {
         out.aligned = true;
@@ -727,10 +789,10 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
 
     out.attempted = true;
 
-    // Step 4：低水面丢失保护探寻（有界下压 + 对称浅探，总探寻步数严格 <= 5，绝不 360° 瞎转圈）。
+    // Step 4：低水面丢失保护探寻（有界下压 + 分级对称扇区扫 ±95/±210/±340px≈±73° + 方向记忆，绝不 360° 无限空转）。
     if (cur.water_ratio < kMinUsableWaterRatio) {
         bool recovered = false;
-        // 4a：最多 2 步下压俯视探索（+dy 压向俯视使水面向上进入前向可抛区）；无改善即刻撤回。
+        // 4a：最多 2 步下压俯视探索（+dy 压向俯视使水面向上进入前向可抛区）；无改善即刻分段撤回。
         double pushed_down_dy = 0.0;
         for (int p = 0; p < 2 && !ctx.should_stop(); ++p) {
             const double prev_ratio = cur.water_ratio;
@@ -739,7 +801,7 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
             ++out.steps_taken;
             out.total_abs_dy_720 += kProbeDownDy;
             pushed_down_dy += kProbeDownDy;
-            ctx.clock->sleep_s(0.08);
+            ctx.clock->sleep_s(kCameraSettleSleepS);
             auto next_opt = measure_scene(nullptr);
             if (!next_opt.has_value()) return out;
             cur = std::move(*next_opt);
@@ -749,57 +811,54 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
                 break;
             }
             if (cur.water_ratio <= prev_ratio + 0.005) {
-                // 下压后未出现更多水面（例如纯陆地或已到俯视限位），立刻撤回避免多耗步数。
-                (void)stick.drag_camera(0.0, -pushed_down_dy, 4, 0.018, /*resume_move=*/false);
-                ++out.steps_taken;
-                out.total_abs_dy_720 += pushed_down_dy;
+                // 下压后未出现更多水面（例如纯陆地或已到俯视限位），立刻分段撤回避免超单步限幅。
+                drag_camera_bounded_vertical(stick, -pushed_down_dy, 4, 0.018, &out);
                 pushed_down_dy = 0.0;
-                ctx.clock->sleep_s(0.06);
+                ctx.clock->sleep_s(0.08);
                 break;
             }
         }
 
-        // 4b：有限对称偏航浅探（右 +95 -> 左 -160 越过原点到 -65 -> 未见水则 +65 归位起点）。
+        // 4b：分级有界扇区探寻（先沿记忆有效方向探测 +95/+210/+340，再探反方向 -95/-210/-340；未见水严格归位原点）。
         if (!recovered && cur.water_ratio < kMinUsableWaterRatio && !ctx.should_stop()) {
-            constexpr double kRightProbeDx = 95.0;
-            constexpr double kLeftSweepDx = -160.0; // 单步严守 |dx| <= 160，最终净偏左 65px
-            constexpr double kReturnOriginDx = -(kRightProbeDx + kLeftSweepDx); // +65.0
-
-            (void)stick.drag_camera(kRightProbeDx, 0.0, 4, 0.018, /*resume_move=*/false);
-            ++out.steps_taken;
-            out.total_abs_dx_720 += kRightProbeDx;
-            ctx.clock->sleep_s(0.08);
-            if (auto r_opt = measure_scene(nullptr); r_opt.has_value()) {
-                cur = std::move(*r_opt);
+            int pref_dir = anchor.last_recovery_dir;
+            if (pref_dir == 0) {
+                pref_dir = (aim_cam_dx_720 > 12.0) ? -1 : 1;
+            } else {
+                pref_dir = (pref_dir < 0) ? -1 : 1;
+            }
+            const double d = static_cast<double>(pref_dir);
+            const double probe_targets[6] = {
+                95.0 * d, 210.0 * d, 340.0 * d,
+                -95.0 * d, -210.0 * d, -340.0 * d,
+            };
+            double cur_offset = 0.0;
+            for (const double target_offset : probe_targets) {
+                if (ctx.should_stop()) {
+                    break;
+                }
+                const double delta = target_offset - cur_offset;
+                drag_camera_bounded_horizontal(stick, delta, 4, 0.018, &out);
+                cur_offset = target_offset;
+                ctx.clock->sleep_s(kCameraSettleSleepS);
+                auto probe_opt = measure_scene(nullptr);
+                if (!probe_opt.has_value()) {
+                    return out;
+                }
+                cur = std::move(*probe_opt);
                 update_final(cur);
                 if (cur.water_ratio >= kRecoveredWaterRatio) {
                     recovered = true;
-                }
-            } else {
-                return out;
-            }
-
-            if (!recovered && !ctx.should_stop()) {
-                (void)stick.drag_camera(kLeftSweepDx, 0.0, 4, 0.018, /*resume_move=*/false);
-                ++out.steps_taken;
-                out.total_abs_dx_720 += std::abs(kLeftSweepDx);
-                ctx.clock->sleep_s(0.08);
-                if (auto l_opt = measure_scene(nullptr); l_opt.has_value()) {
-                    cur = std::move(*l_opt);
-                    update_final(cur);
-                    if (cur.water_ratio >= kRecoveredWaterRatio) {
-                        recovered = true;
-                    }
-                } else {
-                    return out;
+                    anchor.last_recovery_dir = (cur_offset >= 0.0) ? 1 : -1;
+                    break;
                 }
             }
 
             if (!recovered && !ctx.should_stop()) {
-                (void)stick.drag_camera(kReturnOriginDx, 0.0, 4, 0.018, /*resume_move=*/false);
-                ++out.steps_taken;
-                out.total_abs_dx_720 += std::abs(kReturnOriginDx);
-                ctx.clock->sleep_s(0.06);
+                if (std::abs(cur_offset) >= 1.0) {
+                    drag_camera_bounded_horizontal(stick, -cur_offset, 4, 0.018, &out);
+                    ctx.clock->sleep_s(0.08);
+                }
                 out.water_lost = true;
                 detail::emit_warn(ctx, "钓后未在视野周边检测到足够水面（占比 " +
                                            std::to_string(static_cast<int>(std::lround(cur.water_ratio * 100.0))) +
@@ -814,6 +873,12 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
     double loop_abs_dy = 0.0;
     int no_improve_streak = 0;
 
+    auto apply_min_step = [](double raw, double min_abs, double max_abs) -> double {
+        if (std::abs(raw) < 1e-6) return 0.0;
+        const double mag = std::clamp(std::abs(raw), min_abs, max_abs);
+        return std::copysign(mag, raw);
+    };
+
     for (int iter = 0; iter < kMaxRecenterIters && !ctx.should_stop(); ++iter) {
         if (is_within_deadzone(cur)) {
             out.aligned = true;
@@ -822,11 +887,22 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
         const double ex_norm = cur.centroid_x_norm - target_cx;
         const double ey_norm = cur.centroid_y_norm - target_cy;
         const double prev_err = std::hypot(ex_norm, ey_norm);
+        const bool low_water = (cur.water_ratio < min_good_water);
 
-        double step_dx = (std::abs(ex_norm) > tol) ? std::clamp(ex_norm * 1280.0 * 0.55, -kMaxStepDx720, kMaxStepDx720) : 0.0;
-        double step_dy = (std::abs(ey_norm) > tol) ? std::clamp(ey_norm * 720.0 * 0.70, -kMaxStepDy720, kMaxStepDy720) : 0.0;
-        if (std::abs(step_dx) < 12.0) step_dx = 0.0;
-        if (std::abs(step_dy) < 10.0) step_dy = 0.0;
+        double step_dx = 0.0;
+        double step_dy = 0.0;
+        if (std::abs(ex_norm) > tol || (low_water && std::abs(ex_norm) >= 0.015)) {
+            step_dx = apply_min_step(ex_norm * 1280.0 * 0.55, kMinEffectiveStepDx720, kMaxStepDx720);
+        }
+        if (std::abs(ey_norm) > tol) {
+            step_dy = apply_min_step(ey_norm * 720.0 * 0.70, kMinEffectiveStepDy720, kMaxStepDy720);
+        }
+        // 面积不足但质心已落入死区时，禁止双轴归零直接 break：强制正 dy 下压俯视拉回水面面积。
+        if (low_water && std::abs(ey_norm) <= tol) {
+            step_dy = kLowWaterForceDownDy720;
+        } else if (low_water && std::abs(step_dx) < 1.0 && std::abs(step_dy) < 1.0) {
+            step_dy = kLowWaterForceDownDy720;
+        }
 
         const double rem_x = std::max(0.0, kMaxTotalRecenterDx720 - loop_abs_dx);
         const double rem_y = std::max(0.0, kMaxTotalRecenterDy720 - loop_abs_dy);
@@ -842,7 +918,7 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
         loop_abs_dy += std::abs(step_dy);
         out.total_abs_dx_720 += std::abs(step_dx);
         out.total_abs_dy_720 += std::abs(step_dy);
-        ctx.clock->sleep_s(0.08);
+        ctx.clock->sleep_s(kCameraSettleSleepS);
 
         auto next_opt = measure_scene(nullptr);
         if (!next_opt.has_value()) {
@@ -850,8 +926,6 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
         }
         const FixedWaterScene next = std::move(*next_opt);
         const double new_err = std::hypot(next.centroid_x_norm - target_cx, next.centroid_y_norm - target_cy);
-        const double delta_cx = std::abs(next.centroid_x_norm - cur.centroid_x_norm);
-        const double delta_cy = std::abs(next.centroid_y_norm - cur.centroid_y_norm);
         const bool water_grew = (next.water_ratio > cur.water_ratio + 0.01);
 
         cur = next;
@@ -862,11 +936,10 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
             break;
         }
 
-        // 静态帧/撞限位早停保护：误差未收敛且水面未扩张时立即中止，避免无意义空滑。
+        // 静态帧/撞限位早停保护：须连续 >= 2 步误差无收敛且水面未扩张才早停，避免单帧缓冲滞后误杀。
         if ((prev_err - new_err) < 0.015 && !water_grew) {
             ++no_improve_streak;
-            const bool practically_static = (delta_cx < 0.005 && delta_cy < 0.005);
-            if (practically_static || no_improve_streak >= 2) {
+            if (no_improve_streak >= 2) {
                 out.stopped_early_static = true;
                 break;
             }
@@ -877,6 +950,53 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
 
     if (!out.aligned && is_within_deadzone(cur)) {
         out.aligned = true;
+    }
+    return out;
+}
+
+FixedBodyAlignResult align_fixed_spot_body_to_camera(TaskContext& ctx,
+                                                     VirtualJoystick& stick,
+                                                     const FixedRecenterResult& recenter,
+                                                     const FixedWaterAnchor& anchor,
+                                                     bool trigger_reason_met,
+                                                     int cast_epoch,
+                                                     FixedBodyAlignState& state) {
+    FixedBodyAlignResult out{};
+    if (!trigger_reason_met || !ctx.clock || ctx.should_stop() || stick.is_stop_locked()) {
+        return out;
+    }
+    const double min_good_water = compute_min_good_water(anchor);
+    if (!recenter.aligned || recenter.water_lost || recenter.final_water_ratio < min_good_water) {
+        out.skipped_unsafe_water = true;
+        return out;
+    }
+    const double now_s = ctx.clock->now_s();
+    if ((now_s - state.last_align_t_s) < kFixedBodyAlignCooldownS ||
+        (state.last_align_cast_epoch == cast_epoch && state.aligns_in_current_epoch >= 1)) {
+        out.skipped_cooldown = true;
+        return out;
+    }
+
+    if (stick.is_camera_held()) {
+        stick.release_camera(TouchReleaseReason::Interact);
+    }
+    const bool ok = stick.step_move(-VirtualJoystick::kPi * 0.5, kFixedBodyAlignMag,
+                                    kFixedBodyAlignDurS, /*release_after=*/true);
+    stick.release_move(TouchReleaseReason::Interact);
+    if (!ok) {
+        return out;
+    }
+    ctx.clock->sleep_s(kFixedBodyAlignSettleS);
+
+    out.triggered = true;
+    out.duration_s = kFixedBodyAlignDurS;
+    out.magnitude = kFixedBodyAlignMag;
+    state.last_align_t_s = ctx.clock->now_s();
+    if (state.last_align_cast_epoch != cast_epoch) {
+        state.last_align_cast_epoch = cast_epoch;
+        state.aligns_in_current_epoch = 1;
+    } else {
+        ++state.aligns_in_current_epoch;
     }
     return out;
 }
@@ -1161,6 +1281,7 @@ FixedWaitFishResult wait_for_fish_shadow(TaskContext& ctx,
                 double best_d = match_r + 1.0;
                 for (const auto& f : f2s) {
                     if (!matches_target_quality(f, cfg.target_quality)) continue;
+                    if (!is_fixed_spot_fish_in_front_arc({f.cx, f.cy}, player_pt, s)) continue;
                     if (is_spot_avoided({f.cx, f.cy}, avoid_spots, cap2_t, s)) continue;
                     const double d = std::hypot(static_cast<double>(f.cx - ref_fish.cx),
                                                 static_cast<double>(f.cy - ref_fish.cy));

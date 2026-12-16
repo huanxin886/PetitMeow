@@ -261,7 +261,7 @@ struct FixedFishingConfig {
     bool require_fish_shadow = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true
     bool recenter_water_after_catch = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true
     double wait_fish_poll_s = 0.25;   // [0.05, 2.0] 无鱼原地等待轮询周期
-    double recenter_tol_norm = 0.075; // [0.02, 0.25] 钓后回正水面质心归一化容差
+    double recenter_tol_norm = 0.045; // [0.02, 0.25] 钓后回正水面质心归一化容差（约水平 ±58px@720p）
     std::string target_quality = "all";
     bool use_onnx = true;
     CastStrategy cast_strategy = CastStrategy::V034Classic;

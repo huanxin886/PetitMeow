@@ -70,6 +70,7 @@ public:
     int downs = 0;
     int ups = 0;
     int cast_downs = 0;
+    int left_stick_downs = 0;
     int left_stick_touches = 0;
     bool pressed[4]{};
     int cur_x[4]{};
@@ -92,6 +93,7 @@ public:
             active_seg[contact] = DragSeg{contact, x, y, x, y, x, x, y, y};
         }
         if (is_left_stick_zone(x, y)) {
+            ++left_stick_downs;
             ++left_stick_touches;
         }
         if (contact == 0 && x >= 900 && y >= 400) {
@@ -865,7 +867,7 @@ PETIT_TEST(FixedFishingPostCatchRecenterWaterYawAndPitchSignedAndBounded) {
         }
     }
 
-    // 6b：全陆地无水面防空转上限（总探寻步数 <= 5，保留 WARN 日志并归位）
+    // 6b：全陆地无水面防空转上限（分级扇区覆盖 ±340px≈±73°，总探寻步数有界 <= 16，保留 WARN 日志并归位）
     {
         FixedTestClock clock;
         FixedRecordingTouch touch_be;
@@ -894,7 +896,7 @@ PETIT_TEST(FixedFishingPostCatchRecenterWaterYawAndPitchSignedAndBounded) {
         const auto rc = petit::recenter_camera_on_water(ctx, stick, anchor, 0.0, /*use_onnx=*/false, 0.075);
         EXPECT_TRUE(rc.water_lost);
         EXPECT_FALSE(rc.aligned);
-        EXPECT_TRUE(rc.steps_taken <= 5);
+        EXPECT_TRUE(rc.steps_taken >= 6 && rc.steps_taken <= 16);
         EXPECT_EQ(touch_be.left_stick_touches, 0);
         EXPECT_FALSE(touch_be.any_pressed());
 
@@ -955,6 +957,7 @@ PETIT_TEST(FixedFishingCastStrategyStaysV034ClassicAndZeroLeftStickInClampedRetr
     EXPECT_TRUE(def_cfg.auto_aim);
     EXPECT_TRUE(def_cfg.require_fish_shadow);
     EXPECT_TRUE(def_cfg.recenter_water_after_catch);
+    EXPECT_NEAR(def_cfg.recenter_tol_norm, 0.045, 1e-6);
 
     const auto off_cfg = petit::FixedFishingConfig::from_json(R"({"auto_aim":false})");
     EXPECT_EQ(off_cfg.cast_strategy, petit::CastStrategy::V034Classic);
@@ -976,7 +979,7 @@ PETIT_TEST(FixedFishingCastStrategyStaysV034ClassicAndZeroLeftStickInClampedRetr
     dummy_tpl.fill_bgr(245, 245, 245);
     vision.bobber.set_templates(dummy_tpl, dummy_tpl);
 
-    double fish_x = 980.0;
+    double fish_x = 920.0;
     const double fish_y = 260.0;
     touch_be.on_camera_drag_complete = [&](int dx, int) {
         fish_x -= static_cast<double>(dx) * 1.1;
@@ -1158,6 +1161,693 @@ PETIT_TEST(fixed_fishing_b2_non_strict_down_reject_no_second_blind_cast) {
     EXPECT_EQ(res.reason, petit::FishingStopReason::Stopped);
     EXPECT_EQ(touch_be.cast_downs, 1);
     EXPECT_EQ(touch_be.cast_ups, 0);
+}
+
+// 回归用例 ①：5 竿连钓开启 recenter_water_after_catch，每竿注入单向偏航漂移 + 15px touchSlop 吞噬 + 1 帧抓帧滞后；
+// 验证全程回正水面且不触发单步假静态早停。
+PETIT_TEST(FixedFishingFiveCastDriftWithTouchSlopAndOneFrameLagRecenter) {
+    petit::CoordMapper mapper(1280, 720);
+
+    auto apply_touch_slop = [](int d) -> double {
+        constexpr int kTouchSlopPx = 15;
+        if (std::abs(d) <= kTouchSlopPx) return 0.0;
+        return static_cast<double>(d > 0 ? (d - kTouchSlopPx) : (d + kTouchSlopPx)) * 0.90;
+    };
+
+    // Part A：直接验证单次 recenter 在 15px touchSlop + 1 帧抓帧滞后下不误触发单步假静态早停。
+    {
+        FixedTestClock clock;
+        FixedRecordingTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        double cam_cx = 790.0;
+        double cam_cy = 240.0;
+        double buffered_cx = cam_cx;
+        double buffered_cy = cam_cy;
+
+        touch_be.on_camera_drag_complete = [&](int dx, int dy) {
+            cam_cx -= apply_touch_slop(dx);
+            cam_cy -= apply_touch_slop(dy);
+        };
+
+        FixedLambdaFrames frames([&](int) {
+            const double render_cx = buffered_cx;
+            const double render_cy = buffered_cy;
+            buffered_cx = cam_cx;
+            buffered_cy = cam_cy;
+            const int x0 = static_cast<int>(std::lround(render_cx - 240.0));
+            const int y0 = static_cast<int>(std::lround(render_cy - 105.0));
+            return make_ocean_frame(true, x0, y0, 480, 210);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const petit::Image anchor_img = make_ocean_frame(true, 400, 135, 480, 210);
+        const auto anchor_sc = petit::detect_fixed_spot_scene_only(ctx, anchor_img.view(), false);
+        petit::FixedWaterAnchor anchor = petit::build_fixed_water_anchor(anchor_sc);
+        EXPECT_TRUE(anchor.initialized);
+
+        const auto rc = petit::recenter_camera_on_water(ctx, stick, anchor, 0.0, /*use_onnx=*/false, 0.045);
+        EXPECT_TRUE(rc.attempted);
+        EXPECT_TRUE(rc.aligned);
+        EXPECT_FALSE(rc.stopped_early_static);
+        EXPECT_FALSE(rc.water_lost);
+        EXPECT_TRUE(std::abs(cam_cx - 640.0) <= 65.0);
+        EXPECT_FALSE(touch_be.any_pressed());
+        for (const auto& seg : touch_be.camera_drags) {
+            const int ddx = seg.x1 - seg.x0;
+            if (ddx != 0) {
+                EXPECT_TRUE(std::abs(ddx) >= 26);
+            }
+        }
+    }
+
+    // Part B：5 竿端到端连钓，每竿上鱼注入 +140px 单向偏航漂移 + 15px touchSlop + 1 帧抓帧滞后。
+    {
+        FixedTestClock clock;
+        FixedRecordingTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite;
+        petit::FoodVision food;
+        petit::DialogueDetector dialogue;
+        FixedTagHud hud;
+        petit::VisionBundle vision;
+        petit::Image dummy_tpl(16, 16, 3);
+        dummy_tpl.fill_bgr(245, 245, 245);
+        vision.bobber.set_templates(dummy_tpl, dummy_tpl);
+
+        double cam_cx = 640.0;
+        double cam_cy = 240.0;
+        double buffered_cx = cam_cx;
+        double buffered_cy = cam_cy;
+        double last_rendered_cx = cam_cx;
+
+        touch_be.on_camera_drag_complete = [&](int dx, int dy) {
+            cam_cx -= apply_touch_slop(dx);
+            cam_cy -= apply_touch_slop(dy);
+        };
+
+        enum class Phase { WaitFish, Aiming, WaitBite, Reeling, CaughtIdle };
+        Phase phase = Phase::WaitFish;
+        int wait_bite_ticks = 0;
+        int reel_ticks = 0;
+        int drift_injections = 0;
+        std::vector<double> post_recenter_cam_cx;
+
+        auto fish_eng = std::make_shared<ScriptedFishEngine>();
+        fish_eng->provider = [&](int) -> std::vector<MockFishSpec> {
+            if (phase == Phase::CaughtIdle) {
+                post_recenter_cam_cx.push_back(cam_cx);
+                phase = Phase::WaitFish;
+            }
+            if (phase != Phase::WaitFish && phase != Phase::Aiming) {
+                return {};
+            }
+            return {MockFishSpec{last_rendered_cx, 250.0, 62.0, 34.0, 0.90, 0}};
+        };
+        petit::FishDetector fish_det(fish_eng);
+
+        ScopedBobberHook bobber_hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                         std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            phase = Phase::Aiming;
+            petit::BobberHit hit{};
+            hit.state = petit::BobberState::Hit;
+            hit.center = {static_cast<int>(std::lround(last_rendered_cx)), 250};
+            hit.score = 0.95;
+            hit.ai_used = true;
+            hit.ai_label = petit::ReticleClass::Solid;
+            hit.ai_confidence = 0.96;
+            return hit;
+        });
+
+        auto render_ocean = [&](bool idle_tag) -> petit::Image {
+            const double rx = buffered_cx;
+            const double ry = buffered_cy;
+            buffered_cx = cam_cx;
+            buffered_cy = cam_cy;
+            last_rendered_cx = rx;
+            const int x0 = static_cast<int>(std::lround(rx - 240.0));
+            const int y0 = static_cast<int>(std::lround(ry - 105.0));
+            return make_ocean_frame(idle_tag, x0, y0, 480, 210);
+        };
+
+        FixedLambdaFrames frames([&](int) -> petit::Image {
+            if (phase == Phase::WaitFish) {
+                return render_ocean(true);
+            }
+            if (phase == Phase::Aiming) {
+                if (!touch_be.pressed[0]) {
+                    phase = Phase::WaitBite;
+                    wait_bite_ticks = 0;
+                    return render_ocean(false);
+                }
+                return render_ocean(true);
+            }
+            if (phase == Phase::WaitBite) {
+                ++wait_bite_ticks;
+                if (touch_be.pressed[0]) {
+                    phase = Phase::Reeling;
+                    reel_ticks = 0;
+                } else {
+                    petit::Image img = render_ocean(false);
+                    draw_cast_button_backdrop(img, mapper);
+                    if (wait_bite_ticks >= 2) {
+                        draw_bite_ring(img, mapper);
+                    }
+                    return img;
+                }
+            }
+            if (phase == Phase::Reeling) {
+                ++reel_ticks;
+                if (reel_ticks == 1) {
+                    return render_ocean(false);
+                }
+                if (reel_ticks <= 3) {
+                    petit::Image img = render_ocean(false);
+                    draw_catch_toast_visual(img, mapper);
+                    return img;
+                }
+                // 每竿上鱼结算瞬间注入单向 +140px 偏航漂移（5 竿累计 +700px，未回正必定背身）
+                cam_cx += 140.0;
+                buffered_cx = cam_cx;
+                ++drift_injections;
+                phase = Phase::CaughtIdle;
+            }
+            petit::Image done = render_ocean(true);
+            draw_catch_toast_visual(done, mapper);
+            return done;
+        });
+
+        FixedLambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) {
+            std::vector<petit::OcrHit> hits;
+            if (phase == Phase::CaughtIdle && roi.x < 500) {
+                hits.push_back({"获得 海鲈鱼 x1", roi, 0.98});
+            }
+            return hits;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.food = &food;
+        ctx.dialogue = &dialogue;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+        ctx.fish_detector = &fish_det;
+
+        petit::FixedFishingConfig cfg = petit::FixedFishingConfig::from_json(
+            R"({"max_casts":5,"auto_aim":true,"require_fish_shadow":true,"recenter_water_after_catch":true,"use_onnx":true})");
+        cfg.idle_confirm_min_s = 0.0;
+        const auto res = petit::run_fixed_fishing(ctx, cfg);
+
+        EXPECT_EQ(res.reason, petit::FishingStopReason::CompletedMaxCasts);
+        EXPECT_EQ(res.casts_attempted, 5);
+        EXPECT_EQ(res.total_catches, 5);
+        EXPECT_EQ(drift_injections, 5);
+        EXPECT_EQ(static_cast<int>(post_recenter_cam_cx.size()), 4);
+        for (double cx : post_recenter_cam_cx) {
+            EXPECT_TRUE(std::abs(cx - 640.0) <= 68.0);
+        }
+        EXPECT_TRUE(std::abs(cam_cx - 640.0) <= 68.0);
+        EXPECT_FALSE(touch_be.any_pressed());
+    }
+}
+
+// 回归用例 ②：water_ratio 处于 [0.03, min_good_water) 且质心落入死区内时，
+// 禁止双轴归零直接 break，必须主动正 dy 下压俯视恢复水面面积。
+PETIT_TEST(FixedFishingRecenterLowWaterInDeadzonePushesPitchDown) {
+    petit::CoordMapper mapper(1280, 720);
+    FixedTestClock clock;
+    FixedRecordingTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::VirtualJoystick stick(guard, mapper, clock);
+
+    double water_w = 340.0;
+    double water_h = 110.0;
+    const double water_cx = 640.0; // cx_norm = 0.50（精确在死区中央）
+    const double water_cy = 245.0; // cy_norm = 0.34（精确在死区中央）
+
+    touch_be.on_camera_drag_complete = [&](int, int dy) {
+        if (dy > 0) {
+            water_w = std::min(760.0, water_w + static_cast<double>(dy) * 3.0);
+            water_h = std::min(300.0, water_h + static_cast<double>(dy) * 1.8);
+        }
+    };
+
+    FixedLambdaFrames frames([&](int) {
+        const int x0 = static_cast<int>(std::lround(water_cx - water_w * 0.5));
+        const int y0 = static_cast<int>(std::lround(water_cy - water_h * 0.5));
+        return make_ocean_frame(true, x0, y0, static_cast<int>(std::lround(water_w)),
+                                static_cast<int>(std::lround(water_h)));
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::FixedWaterAnchor anchor{};
+    anchor.initialized = true;
+    anchor.anchor_kind = petit::FixedWaterKind::Ocean;
+    anchor.water_ratio = 0.24; // min_good_water = max(0.08, 0.24 * 0.60) = 0.144
+    anchor.target_cx_norm = 0.50;
+    anchor.target_cy_norm = 0.34;
+
+    const auto rc = petit::recenter_camera_on_water(ctx, stick, anchor, 0.0, /*use_onnx=*/false, 0.045);
+    EXPECT_TRUE(rc.attempted);
+    EXPECT_TRUE(rc.aligned);
+    EXPECT_FALSE(rc.water_lost);
+    EXPECT_TRUE(rc.steps_taken >= 1);
+    EXPECT_TRUE(rc.final_water_ratio >= 0.144);
+    EXPECT_EQ(touch_be.left_stick_touches, 0);
+    EXPECT_FALSE(touch_be.any_pressed());
+
+    bool saw_pitch_down = false;
+    for (const auto& seg : touch_be.camera_drags) {
+        const int ddy = seg.y1 - seg.y0;
+        if (ddy >= 28) {
+            saw_pitch_down = true;
+        }
+        EXPECT_TRUE(std::abs(ddy) <= 97);
+    }
+    EXPECT_TRUE(saw_pitch_down);
+}
+
+// 回归用例 ③：偏航约 45° 彻底丢水（water_ratio == 0），验证分级扇区有界探寻（±95/±210/±340px）找回水面、
+// 交接 Step 5 回正以及方向记忆在同侧再次丢水时优先命中。
+PETIT_TEST(FixedFishingRecenterLostWater45DegTieredSectorRecovers) {
+    petit::CoordMapper mapper(1280, 720);
+    FixedTestClock clock;
+    FixedRecordingTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::VirtualJoystick stick(guard, mapper, clock);
+
+    double water_cx = 1650.0; // 水面矩形 [1410, 1890] 完全在 1280 画面外，对应 ~45° 右偏丢水
+    const double water_cy = 240.0;
+    const int water_w = 480;
+    const int water_h = 220;
+
+    touch_be.on_camera_drag_complete = [&](int dx, int) {
+        water_cx -= static_cast<double>(dx) * 1.5;
+    };
+
+    FixedLambdaFrames frames([&](int) {
+        const int x0 = static_cast<int>(std::lround(water_cx - static_cast<double>(water_w) * 0.5));
+        const int y0 = static_cast<int>(std::lround(water_cy - static_cast<double>(water_h) * 0.5));
+        return make_ocean_frame(true, x0, y0, water_w, water_h);
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::FixedWaterAnchor anchor{};
+    anchor.initialized = true;
+    anchor.anchor_kind = petit::FixedWaterKind::Ocean;
+    anchor.water_ratio = 0.20;
+    anchor.target_cx_norm = 0.50;
+    anchor.target_cy_norm = 0.34;
+
+    // 3a：右侧 45° 丢水 -> 超过旧 ±95px 范围，在 ±210px 二级扇区找回水面并回正，记忆 +1 方向。
+    const auto rc_right = petit::recenter_camera_on_water(ctx, stick, anchor, 0.0, /*use_onnx=*/false, 0.045);
+    EXPECT_TRUE(rc_right.attempted);
+    EXPECT_TRUE(rc_right.aligned);
+    EXPECT_FALSE(rc_right.water_lost);
+    EXPECT_EQ(anchor.last_recovery_dir, 1);
+    EXPECT_TRUE(rc_right.final_cx_norm >= 0.44 && rc_right.final_cx_norm <= 0.56);
+    EXPECT_EQ(touch_be.left_stick_touches, 0);
+    EXPECT_FALSE(touch_be.any_pressed());
+
+    // 3b：反侧（左侧 45°）丢水 -> 经对称分级扇区在 -210px 找回水面并把方向记忆翻转为 -1。
+    water_cx = -370.0; // 水面矩形 [-610, -130] 完全在 0 左侧画面外
+    touch_be.camera_drags.clear();
+    const auto rc_left_first = petit::recenter_camera_on_water(ctx, stick, anchor, 0.0, /*use_onnx=*/false, 0.045);
+    EXPECT_TRUE(rc_left_first.aligned);
+    EXPECT_FALSE(rc_left_first.water_lost);
+    EXPECT_EQ(anchor.last_recovery_dir, -1);
+    EXPECT_TRUE(rc_left_first.final_cx_norm >= 0.44 && rc_left_first.final_cx_norm <= 0.56);
+
+    // 3c：再次左侧 45° 丢水 -> 方向记忆 (-1) 生效，首个水平探寻步直接向左且步数显著少于 3b。
+    water_cx = -370.0;
+    touch_be.camera_drags.clear();
+    const auto rc_left_mem = petit::recenter_camera_on_water(ctx, stick, anchor, 0.0, /*use_onnx=*/false, 0.045);
+    EXPECT_TRUE(rc_left_mem.aligned);
+    EXPECT_FALSE(rc_left_mem.water_lost);
+    EXPECT_TRUE(rc_left_mem.steps_taken < rc_left_first.steps_taken);
+
+    int first_horiz_dx = 0;
+    for (const auto& seg : touch_be.camera_drags) {
+        const int ddx = seg.x1 - seg.x0;
+        if (ddx != 0) {
+            first_horiz_dx = ddx;
+            break;
+        }
+    }
+    EXPECT_TRUE(first_horiz_dx < 0);
+    EXPECT_FALSE(touch_be.any_pressed());
+}
+
+// 回归用例 ④：anchor_kind == Ocean 丢水看到草地/青绿内陆景时，严格锁定海洋分割器，
+// 绝不误回落到 InlandRiverOrPond 把岸边草地当水面反向拽偏。
+PETIT_TEST(FixedFishingLockedOceanAnchorNeverFallsBackToInlandOnGrass) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::TaskContext ctx{};
+    ctx.mapper = &mapper;
+
+    const petit::Image inland_grass = make_inland_river_frame(true, /*with_gold_fish=*/false);
+    petit::Image pure_grass(1280, 720, 3);
+    pure_grass.fill_bgr(42, 148, 56);
+    const petit::Image ocean_frame = make_ocean_frame(true);
+
+    // 基线：未锚定（Unknown）时 inland_grass 确实会被内陆分割器识别为 InlandRiverOrPond。
+    const auto unlocked =
+        petit::detect_fixed_spot_scene_only(ctx, inland_grass.view(), /*use_onnx=*/false, petit::FixedWaterKind::Unknown);
+    EXPECT_EQ(unlocked.kind, petit::FixedWaterKind::InlandRiverOrPond);
+    EXPECT_TRUE(unlocked.water_ratio >= 0.20);
+
+    // 锁定 Ocean 锚点后，面对草地/内陆色严格不回落 InlandRiverOrPond。
+    const auto locked_only =
+        petit::detect_fixed_spot_scene_only(ctx, inland_grass.view(), /*use_onnx=*/false, petit::FixedWaterKind::Ocean);
+    EXPECT_TRUE(locked_only.kind != petit::FixedWaterKind::InlandRiverOrPond);
+    EXPECT_TRUE(locked_only.water_ratio < 0.03);
+
+    const auto locked_det = petit::detect_fixed_spot_scene_and_fish(
+        ctx, inland_grass.view(), /*use_onnx=*/false, "all", petit::FixedWaterKind::Ocean);
+    EXPECT_TRUE(locked_det.scene.kind != petit::FixedWaterKind::InlandRiverOrPond);
+    EXPECT_TRUE(locked_det.scene.water_ratio < 0.03);
+
+    const auto locked_pure_grass =
+        petit::detect_fixed_spot_scene_only(ctx, pure_grass.view(), /*use_onnx=*/false, petit::FixedWaterKind::Ocean);
+    EXPECT_EQ(locked_pure_grass.kind, petit::FixedWaterKind::Unknown);
+    EXPECT_TRUE(locked_pure_grass.water_ratio < 0.03);
+
+    // 反向锁定 InlandRiverOrPond 面对纯海面时同样不跨水域回落 Ocean。
+    const auto locked_inland_on_ocean = petit::detect_fixed_spot_scene_only(
+        ctx, ocean_frame.view(), /*use_onnx=*/false, petit::FixedWaterKind::InlandRiverOrPond);
+    EXPECT_TRUE(locked_inland_on_ocean.kind != petit::FixedWaterKind::Ocean);
+
+    // 端到端 recenter 面对草地/内陆岸边帧时应判定丢水，绝不把岸边误判为已对齐水面。
+    FixedTestClock clock;
+    FixedRecordingTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::VirtualJoystick stick(guard, mapper, clock);
+    FixedLambdaFrames frames([&](int) { return inland_grass.clone(); });
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+
+    petit::FixedWaterAnchor ocean_anchor{};
+    ocean_anchor.initialized = true;
+    ocean_anchor.anchor_kind = petit::FixedWaterKind::Ocean;
+    ocean_anchor.water_ratio = 0.22;
+
+    const auto rc = petit::recenter_camera_on_water(ctx, stick, ocean_anchor, 0.0, /*use_onnx=*/false, 0.045);
+    EXPECT_TRUE(rc.water_lost);
+    EXPECT_FALSE(rc.aligned);
+    EXPECT_EQ(touch_be.left_stick_touches, 0);
+    EXPECT_FALSE(touch_be.any_pressed());
+}
+
+// 回归用例 ⑤：背后（dy_up <= 0）与超 ±65° 极端侧方鱼影硬拦截 +
+// 上鱼/大水平回正确认对准水面后触发极短受控原地轻拨左摇杆对齐 3D 躯干（含安全门控与防空转冷却）。
+PETIT_TEST(FixedFishingRejectsBehindAndSideFishAndAlignsBodyAfterCatch) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 5a：背后/超 65° 极端侧方鱼影硬拦截（即便为金鱼且处于 gold_priority 也绝不放行）。
+    {
+        const petit::Point player_pt{640, 410};
+        petit::FishShadow behind_gold{};
+        behind_gold.cx = 640;
+        behind_gold.cy = 510; // dy_up = -100 < 0
+        behind_gold.box = {610, 495, 60, 30};
+        behind_gold.area_px_720 = 1800;
+        behind_gold.score = 0.96;
+        behind_gold.is_gold = true;
+        behind_gold.quality = petit::FishQuality::Golden;
+
+        petit::FishShadow extreme_right_gold{};
+        extreme_right_gold.cx = 1020;
+        extreme_right_gold.cy = 290; // dx=+380, dy_up=+120 -> bearing ≈ +72.5° > 65°
+        extreme_right_gold.box = {990, 275, 60, 30};
+        extreme_right_gold.area_px_720 = 1800;
+        extreme_right_gold.score = 0.95;
+        extreme_right_gold.is_gold = true;
+        extreme_right_gold.quality = petit::FishQuality::Golden;
+
+        petit::FishShadow extreme_left{};
+        extreme_left.cx = 260;
+        extreme_left.cy = 290; // bearing ≈ -72.5° < -65°
+        extreme_left.box = {230, 275, 60, 30};
+        extreme_left.area_px_720 = 1800;
+        extreme_left.score = 0.92;
+        extreme_left.quality = petit::FishQuality::Medium;
+
+        petit::FishShadowTracker tracker_bad;
+        (void)tracker_bad.update(10.0, {behind_gold, extreme_right_gold, extreme_left}, 1.0);
+        (void)tracker_bad.update(10.15, {behind_gold, extreme_right_gold, extreme_left}, 1.0);
+        EXPECT_FALSE(petit::select_fixed_spot_target_fish(
+                         tracker_bad, player_pt, "gold_priority", 1.0, /*require_confirmed=*/true, false)
+                         .has_value());
+        EXPECT_FALSE(petit::select_fixed_spot_target_fish(
+                         tracker_bad, player_pt, "all", 1.0, /*require_confirmed=*/true, false)
+                         .has_value());
+
+        petit::FishShadow front_valid{};
+        front_valid.cx = 800;
+        front_valid.cy = 230; // dx=+160, dy_up=+180 -> bearing ≈ +41.6° <= 65°
+        front_valid.box = {770, 215, 60, 30};
+        front_valid.area_px_720 = 1800;
+        front_valid.score = 0.85;
+        front_valid.is_gold = false;
+        front_valid.quality = petit::FishQuality::Medium;
+
+        petit::FishShadowTracker tracker_mix;
+        (void)tracker_mix.update(20.0, {behind_gold, extreme_right_gold, front_valid}, 1.0);
+        (void)tracker_mix.update(20.15, {behind_gold, extreme_right_gold, front_valid}, 1.0);
+        const auto picked = petit::select_fixed_spot_target_fish(
+            tracker_mix, player_pt, "gold_priority", 1.0, /*require_confirmed=*/true, false);
+        EXPECT_TRUE(picked.has_value());
+        EXPECT_EQ(picked->latest.cx, 800);
+        EXPECT_EQ(picked->latest.cy, 230);
+    }
+
+    // 5b：align_fixed_spot_body_to_camera 安全门控、原地向前微拨观测与防空转单竿配额/冷却校验。
+    {
+        FixedTestClock clock;
+        FixedRecordingTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+
+        petit::FixedWaterAnchor anchor{};
+        anchor.initialized = true;
+        anchor.anchor_kind = petit::FixedWaterKind::Ocean;
+        anchor.water_ratio = 0.22;
+
+        petit::FixedBodyAlignState st{};
+
+        // 丢水/未对齐时严格拒绝拨动左摇杆，防止向岸/空转落水。
+        petit::FixedRecenterResult unsafe_rc{};
+        unsafe_rc.attempted = true;
+        unsafe_rc.aligned = false;
+        unsafe_rc.water_lost = true;
+        unsafe_rc.final_water_ratio = 0.01;
+        const auto r_unsafe =
+            petit::align_fixed_spot_body_to_camera(ctx, stick, unsafe_rc, anchor, /*trigger_reason_met=*/true, 1, st);
+        EXPECT_FALSE(r_unsafe.triggered);
+        EXPECT_TRUE(r_unsafe.skipped_unsafe_water);
+        EXPECT_EQ(touch_be.left_stick_touches, 0);
+
+        // 对齐正前方安全水面后允许执行一次 0.06s / 0.35 朝正上方的原地微拨。
+        petit::FixedRecenterResult safe_rc{};
+        safe_rc.attempted = true;
+        safe_rc.aligned = true;
+        safe_rc.water_lost = false;
+        safe_rc.final_water_ratio = 0.20;
+        const auto r_ok =
+            petit::align_fixed_spot_body_to_camera(ctx, stick, safe_rc, anchor, /*trigger_reason_met=*/true, 1, st);
+        EXPECT_TRUE(r_ok.triggered);
+        EXPECT_NEAR(r_ok.duration_s, 0.06, 1e-6);
+        EXPECT_NEAR(r_ok.magnitude, 0.35, 1e-6);
+        EXPECT_TRUE(touch_be.left_stick_touches > 0);
+        EXPECT_FALSE(touch_be.any_pressed());
+
+        bool saw_forward_micro_nudge = false;
+        for (const auto& ev : stick.timeline_snapshot()) {
+            if (ev.contact_id == petit::VirtualJoystick::kMoveContact &&
+                ev.event_kind == petit::TouchEventKind::Move) {
+                const bool upward = (ev.touch_point.y < ev.stick_center.y) &&
+                                    (std::abs(ev.touch_point.x - ev.stick_center.x) <= 3);
+                const bool low_mag = (ev.actual_radius_px >= 45.0 && ev.actual_radius_px <= 62.0);
+                if (upward && low_mag) {
+                    saw_forward_micro_nudge = true;
+                }
+            }
+        }
+        EXPECT_TRUE(saw_forward_micro_nudge);
+
+        // 同一 cast_epoch 内即使时钟推进 5s 也绝不重复前拨（防异常空转连走落水）。
+        clock.sleep_s(5.0);
+        const int touches_after_first = touch_be.left_stick_touches;
+        const auto r_same_epoch =
+            petit::align_fixed_spot_body_to_camera(ctx, stick, safe_rc, anchor, /*trigger_reason_met=*/true, 1, st);
+        EXPECT_FALSE(r_same_epoch.triggered);
+        EXPECT_TRUE(r_same_epoch.skipped_cooldown);
+        EXPECT_EQ(touch_be.left_stick_touches, touches_after_first);
+
+        // 新一竿（cast_epoch 递增）但冷却不足 1.2s 时仍拦截；冷却到期后放行。
+        clock.t = st.last_align_t_s + 0.5;
+        const auto r_cool =
+            petit::align_fixed_spot_body_to_camera(ctx, stick, safe_rc, anchor, /*trigger_reason_met=*/true, 2, st);
+        EXPECT_FALSE(r_cool.triggered);
+        EXPECT_TRUE(r_cool.skipped_cooldown);
+
+        clock.sleep_s(1.0);
+        const auto r_next =
+            petit::align_fixed_spot_body_to_camera(ctx, stick, safe_rc, anchor, /*trigger_reason_met=*/true, 2, st);
+        EXPECT_TRUE(r_next.triggered);
+        EXPECT_FALSE(touch_be.any_pressed());
+    }
+
+    // 5c：端到端 2 竿连钓验证——第 1 竿上鱼且大偏航回正后触发 1 次受控原地微拨，第 2 竿收尾不再多拨。
+    {
+        FixedTestClock clock;
+        FixedRecordingTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite;
+        petit::FoodVision food;
+        petit::DialogueDetector dialogue;
+        FixedTagHud hud;
+        petit::VisionBundle vision;
+        petit::Image dummy_tpl(16, 16, 3);
+        dummy_tpl.fill_bgr(245, 245, 245);
+        vision.bobber.set_templates(dummy_tpl, dummy_tpl);
+
+        double water_cx = 640.0;
+        touch_be.on_camera_drag_complete = [&](int dx, int) {
+            water_cx -= static_cast<double>(dx) * 0.90;
+        };
+
+        enum class Phase { WaitFish, Aiming, WaitBite, Reeling, CaughtIdle };
+        Phase phase = Phase::WaitFish;
+        int wait_bite_ticks = 0;
+        int reel_ticks = 0;
+
+        auto fish_eng = std::make_shared<ScriptedFishEngine>();
+        fish_eng->provider = [&](int) -> std::vector<MockFishSpec> {
+            if (phase == Phase::CaughtIdle) {
+                phase = Phase::WaitFish;
+            }
+            if (phase != Phase::WaitFish && phase != Phase::Aiming) return {};
+            return {MockFishSpec{water_cx, 250.0, 62.0, 34.0, 0.90, 0}};
+        };
+        petit::FishDetector fish_det(fish_eng);
+
+        ScopedBobberHook bobber_hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                         std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            phase = Phase::Aiming;
+            petit::BobberHit hit{};
+            hit.state = petit::BobberState::Hit;
+            hit.center = {static_cast<int>(std::lround(water_cx)), 250};
+            hit.score = 0.95;
+            hit.ai_used = true;
+            hit.ai_label = petit::ReticleClass::Solid;
+            hit.ai_confidence = 0.96;
+            return hit;
+        });
+
+        FixedLambdaFrames frames([&](int) -> petit::Image {
+            auto render = [&](bool idle) {
+                const int x0 = static_cast<int>(std::lround(water_cx - 240.0));
+                return make_ocean_frame(idle, x0, 135, 480, 210);
+            };
+            if (phase == Phase::WaitFish) return render(true);
+            if (phase == Phase::Aiming) {
+                if (!touch_be.pressed[0]) {
+                    phase = Phase::WaitBite;
+                    wait_bite_ticks = 0;
+                    return render(false);
+                }
+                return render(true);
+            }
+            if (phase == Phase::WaitBite) {
+                ++wait_bite_ticks;
+                if (touch_be.pressed[0]) {
+                    phase = Phase::Reeling;
+                    reel_ticks = 0;
+                } else {
+                    petit::Image img = render(false);
+                    draw_cast_button_backdrop(img, mapper);
+                    if (wait_bite_ticks >= 2) draw_bite_ring(img, mapper);
+                    return img;
+                }
+            }
+            if (phase == Phase::Reeling) {
+                ++reel_ticks;
+                if (reel_ticks == 1) return render(false);
+                if (reel_ticks <= 3) {
+                    petit::Image img = render(false);
+                    draw_catch_toast_visual(img, mapper);
+                    return img;
+                }
+                water_cx += 135.0; // 上鱼结算后偏航
+                phase = Phase::CaughtIdle;
+            }
+            petit::Image done = render(true);
+            draw_catch_toast_visual(done, mapper);
+            return done;
+        });
+
+        FixedLambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) {
+            std::vector<petit::OcrHit> hits;
+            if (phase == Phase::CaughtIdle && roi.x < 500) {
+                hits.push_back({"获得 海鲈鱼 x1", roi, 0.98});
+            }
+            return hits;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.food = &food;
+        ctx.dialogue = &dialogue;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+        ctx.fish_detector = &fish_det;
+
+        petit::FixedFishingConfig cfg = petit::FixedFishingConfig::from_json(
+            R"({"max_casts":2,"auto_aim":true,"require_fish_shadow":true,"recenter_water_after_catch":true,"use_onnx":true})");
+        cfg.idle_confirm_min_s = 0.0;
+        const auto res = petit::run_fixed_fishing(ctx, cfg);
+
+        EXPECT_EQ(res.reason, petit::FishingStopReason::CompletedMaxCasts);
+        EXPECT_EQ(res.casts_attempted, 2);
+        EXPECT_EQ(res.total_catches, 2);
+        // 仅在第 1 竿上鱼回正后触发 1 次受控微拨（mag=0.35<0.9 走 down + mid_move + tgt_move = 3 次左摇杆触点），第 2 竿收尾不再拨。
+        EXPECT_EQ(touch_be.left_stick_downs, 1);
+        EXPECT_EQ(touch_be.left_stick_touches, 3);
+        EXPECT_FALSE(touch_be.any_pressed());
+    }
 }
 
 int main() {

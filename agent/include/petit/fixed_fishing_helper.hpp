@@ -44,6 +44,7 @@ struct FixedWaterAnchor {
     double water_ratio = 0.0;
     double target_cx_norm = 0.50;
     double target_cy_norm = 0.34;
+    int last_recovery_dir = 0; // 上次丢水探寻找回水面的水平方向（+1=向右，-1=向左，0=未记录）
 };
 
 FixedWaterAnchor build_fixed_water_anchor(const FixedWaterScene& scene) noexcept;
@@ -86,7 +87,8 @@ LocalFishDetectFn make_fixed_spot_local_fish_fn(const TaskContext& ctx,
                                                 bool use_onnx,
                                                 std::string_view target_quality);
 
-// 金鱼优先 + 定点正前可抛扇区（d ∈ [173, 510] px@720, |bearing| <= 55°）亲和度择优选鱼。
+// 金鱼优先 + 定点正前可抛扇区（d ∈ [173, 510] px@720, |bearing| <= 55°）亲和度择优选鱼；
+// 硬拦截角色背后（dy_up <= 0）与超 ±65° 极端侧方鱼影，防止侧抛持续扭歪 3D 躯干。
 std::optional<TrackedFish> select_fixed_spot_target_fish(const FishShadowTracker& tracker,
                                                          Point player_pt,
                                                          std::string_view target_quality,
@@ -99,7 +101,7 @@ std::optional<TrackedFish> select_fixed_spot_target_fish(const FishShadowTracker
 // 发出缺失 fish_det.onnx 时的明确告警文案（绝不静默假装有鱼盲抛）。
 void emit_fixed_missing_fish_model_warning(TaskContext& ctx);
 
-// ---- 纯右侧镜头对齐与钓后水面回正（绝对禁止左摇杆位移） ----
+// ---- 镜头对齐、钓后水面回正与受控原地躯干朝向对齐 ----
 
 // 定点钓鱼专用的纯镜头偏航对齐：只调用 drag_camera(..., resume_move=false)，严禁调用 step_move / push。
 void center_camera_yaw_only(TaskContext& ctx,
@@ -126,15 +128,43 @@ struct FixedRecenterResult {
 
 // 钓后纯右侧镜头平滑回正对准水面：
 // - 先反拉已知瞄准偏航 aim_cam_dx_720；
-// - 单步限幅 |dx|<=160, |dy|<=95（触点严锁 [500..820]x[195..385]@720p 净空区，避开所有 UI 与左下摇杆）；
-// - 含总行程上限、丢水有限浅探与静态帧早停保护；退出保证释放相机触点。
+// - 锁定同源水域锚点分割器，单步限幅 |dx|<=160, |dy|<=95 且最小有效步长 >=28px 克服 touchSlop；
+// - 含总行程上限、分级有界扇区探寻（覆盖 ±340px≈±73° + 方向记忆）与连续 >=2 步静态早停保护；退出保证释放相机触点。
 FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
                                              VirtualJoystick& stick,
                                              FixedWaterAnchor& anchor,
                                              double aim_cam_dx_720,
                                              bool use_onnx,
-                                             double tol_norm = 0.075,
+                                             double tol_norm = 0.045,
                                              const Image* initial_frame = nullptr);
+
+// 触发受控原地轻拨对齐 3D 躯干的水平回正偏航门槛（720p px）。
+inline constexpr double kFixedBodyAlignLargeYawDx720 = 65.0;
+
+struct FixedBodyAlignState {
+    double last_align_t_s = -1e9;
+    int last_align_cast_epoch = -1;
+    int aligns_in_current_epoch = 0;
+};
+
+struct FixedBodyAlignResult {
+    bool triggered = false;
+    bool skipped_cooldown = false;
+    bool skipped_unsafe_water = false;
+    double duration_s = 0.0;
+    double magnitude = 0.0;
+};
+
+// 当镜头已由 recenter_camera_on_water 确认对准水面正前方且本轮存在躯干偏斜诱因时，
+// 执行一次极短低幅左摇杆向前微拨（0.06s / 0.35）将角色 3D 躯干扭回面向水面；
+// 内置水面安全门控、时间冷却与单竿配额，严防空转反复前走落水。
+FixedBodyAlignResult align_fixed_spot_body_to_camera(TaskContext& ctx,
+                                                     VirtualJoystick& stick,
+                                                     const FixedRecenterResult& recenter,
+                                                     const FixedWaterAnchor& anchor,
+                                                     bool trigger_reason_met,
+                                                     int cast_epoch,
+                                                     FixedBodyAlignState& state);
 
 // ---- 独立等鱼状态机（不消耗外层 max_loop_steps，全程严格 0 左摇杆位移） ----
 

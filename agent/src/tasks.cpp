@@ -628,6 +628,7 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     cfg.auto_aim = true;                   // 契约 #19 默认开启鱼影瞄准
     cfg.require_fish_shadow = true;        // 默认仅见确认鱼影才抛竿，杜绝无鱼盲抛
     cfg.recenter_water_after_catch = true; // 默认钓后纯镜头平滑回正对准水面
+    cfg.recenter_tol_norm = 0.045;         // 收紧默认死区至 ±0.045（约 ±58px@720p），防止逐竿漂移漏放
     if (json_text.empty()) return cfg;
     auto parsed = parse_json(json_text);
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
@@ -708,7 +709,7 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
         cfg.wait_fish_poll_s = std::clamp(v->as_double(0.25), 0.05, 2.0);
     }
     if (const auto* v = obj.find("recenter_tol_norm"); v && v->is_number()) {
-        cfg.recenter_tol_norm = std::clamp(v->as_double(0.075), 0.02, 0.25);
+        cfg.recenter_tol_norm = std::clamp(v->as_double(0.045), 0.02, 0.25);
     }
     if (const auto* v = obj.find("target_quality"); v && v->is_string() && !v->as_string().empty()) {
         cfg.target_quality = v->as_string();
