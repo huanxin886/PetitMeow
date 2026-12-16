@@ -2595,6 +2595,83 @@ PETIT_TEST(V037SeenFishVanishedNearMissFastAborts) {
     EXPECT_TRUE(elapsed_s < 4.5);
 }
 
+PETIT_TEST(V037ReachabilityPrecheckDoesNotAbortWhileInFlight) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    const petit::Point cast_pt = mapper.cast_stick_center();
+    // 模拟实机首跳触及摇杆外环 + 1 帧渲染延迟（第 2 帧浮标仍在飞行中，第 3 帧抵达鱼身）
+    double cur_bx = 936.0;
+    double cur_by = 422.0;
+    double pending_dx = 0.0;
+    double pending_dy = 0.0;
+    const int fish_x = 765;
+    const int fish_y = 211;
+    struct SimDelayedTouch final : public petit::ITouchBackend {
+        petit::Point origin;
+        double& pdx;
+        double& pdy;
+        double last_sx = 0.0;
+        double last_sy = 0.0;
+        SimDelayedTouch(petit::Point o, double& dx, double& dy) : origin(o), pdx(dx), pdy(dy) {}
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            const double sx = static_cast<double>(x - origin.x);
+            const double sy = static_cast<double>(y - origin.y);
+            // 实际高增益 2.5px/stick-px，在摇杆外环内完全可达目标 (-171, -211)
+            pdx += (sx - last_sx) * 2.5;
+            pdy += (sy - last_sy) * 2.5;
+            last_sx = sx;
+            last_sy = sy;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw(cast_pt, pending_dx, pending_dy);
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) {
+        // 模拟 Shizuku 实机 260ms 帧间隔（超过旧 0.22s 过期阈值），且每帧仅落地 50% 在途位移
+        clock.sleep_s(0.26);
+        const double step_x = pending_dx * 0.55;
+        const double step_y = pending_dy * 0.55;
+        cur_bx += step_x;
+        cur_by += step_y;
+        pending_dx -= step_x;
+        pending_dy -= step_y;
+        return make_blank_frame(1280, 720);
+    });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+        const double d = std::hypot(cur_bx - fish_x, cur_by - fish_y);
+        if (d <= 28.0) {
+            return make_ai_bobber(petit::BobberState::Hit, pt, 0.99, 0.01);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, pt, 0.01, 0.99);
+    });
+    auto steady_fish = [&](const petit::ImageView&) {
+        petit::FishShadow fs{};
+        fs.cx = fish_x;
+        fs.cy = fish_y;
+        fs.score = 0.85;
+        return std::vector<petit::FishShadow>{fs};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {fish_x, fish_y}, 0.26, 6.0, true, true, petit::OceanSide::None, false, {},
+        steady_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    EXPECT_FALSE(ar.clamped);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

@@ -797,6 +797,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     };
     int motion_clamp_streak = 0;
     int edge_clamp_streak = 0;
+    int reachability_clamp_streak = 0;
+    int aim_loop_frames = 0;
+    double last_bobber_step_720 = 0.0;
     int dist_stall_streak = 0;
     double best_stall_dist_720 = 1e9;
     // 按策略控制实线偏心收心次数与上游复核/甩枪状态（PR #229/#246/#429/#536/#603）。
@@ -882,7 +885,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 cur_ax = sx;
                 cur_ay = sy;
-                ctx.clock->sleep_s(step < kCancelSteps ? 0.02 : 0.25);
+                ctx.clock->sleep_s(step < kCancelSteps ? 0.02 : 0.18);
             }
             (void)reached_cancel;
         }
@@ -890,18 +893,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             ctx.touch->release_all();
         }
         if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.40);
+            ctx.clock->sleep_s(0.25);
             if (authorize_release && ctx.should_stop()) {
                 res.cancelled = true;
                 res.cast_released = false;
                 return;
             }
-            // 实机防护：取消动画恢复空闲 HUD 需约 0.5~0.9s，先短轮询确认是否已回到空闲 HUD，
+            // 实机防护：取消动画恢复空闲 HUD 需约 0.4~0.7s，先短轮询确认是否已回到空闲 HUD，
             // 避免单帧过早误判触发 retract_cast_and_wait 反而误点抛竿键把钩甩进空水。
             if (ctx.frames && ctx.hud_probe) {
                 bool idle_restored = false;
                 Image last_after_cap;
-                for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
+                for (int poll = 0; poll < 3 && !ctx.should_stop(); ++poll) {
                     if (auto after_cap = ctx.frames->capture();
                         after_cap.ok() && !after_cap.value.empty()) {
                         if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
@@ -910,8 +913,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         }
                         last_after_cap = std::move(after_cap.value);
                     }
-                    if (poll < 4) {
-                        ctx.clock->sleep_s(0.15);
+                    if (poll < 2) {
+                        ctx.clock->sleep_s(0.12);
                     }
                 }
                 if (!idle_restored && !ctx.should_stop() && !last_after_cap.empty()) {
@@ -994,6 +997,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     while ((ctx.clock->now_s() - started) < timeout_s && !ctx.should_stop()) {
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { capture_aborted = true; break; }
+        ++aim_loop_frames;
         PETIT_IF_DEBUG(++dbg_aim_frames;);
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
@@ -1185,13 +1189,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
         // 自校准单指摇杆增益（仅写入本竿临时倍率，真正命中松手后再经滚动中位数 <=8% 限幅晋升稳定倍率）。
         // 先清理超期在途指令，再按同向 FIFO 核销本帧实测浮标位移，避免 1-2 帧采集管线延迟导致重复推杆过冲或错配增益。
-        const double inflight_expire_s = prof.fast_damped_first_jump ? 0.22 : kInFlightMoveExpireS;
+        // 实机 Shizuku 虚拟屏 + ONNX 单帧耗时约 200~350ms，v037 在途过期窗口需 >= 0.38s，
+        // 避免首跳刚发出下一帧即过早过期导致在途扣减与可达性预判误杀。
+        const double inflight_expire_s = prof.fast_damped_first_jump ? 0.38 : kInFlightMoveExpireS;
         while (!in_flight_moves.empty() && (now - in_flight_moves.front().ts) > inflight_expire_s) {
             in_flight_moves.pop_front();
         }
+        last_bobber_step_720 = 0.0;
         if (prev_bobber.has_value()) {
             const double drx = (bh.center.x - prev_bobber->x) / s;
             const double dry = (bh.center.y - prev_bobber->y) / s;
+            last_bobber_step_720 = std::hypot(drx, dry);
             const bool had_in_flight = !in_flight_moves.empty();
             auto consume_in_flight_axis = [&](int axis, double dr, double live_k) -> double {
                 if (std::abs(dr) < 4.0) return 0.0;
@@ -2377,22 +2385,31 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             }
         }
 
-        // Astra 10b §5.3 可达性预判：当前摇杆已接近外环 (>=0.92*R_max) 且扣除在途后目标仍显著超出可达扇区 (>1.15*R_max) 时，
-        // 提前判 clamped 退出，省去反复顶边空耗。
-        if (prof.enable_reachability_precheck && bh.state == BobberState::Miss && std::hypot(ex, ey) > 45.0) {
+        // Astra 10b §5.3 可达性预判：仅在首跳落地稳定（frames>=3、无在途指令、浮标已停稳 <=16px/帧）
+        // 且连续 2 帧摇杆顶边 (>=0.90*R_max) 仍显著超出可达扇区 (>1.18*R_max) 时才判 clamped 退出，
+        // 避免在首跳刚发出的第 2 帧（浮标仍在飞行中）误杀可达鱼影。
+        if (prof.enable_reachability_precheck && bh.state == BobberState::Miss && std::hypot(ex, ey) > 45.0 &&
+            aim_loop_frames >= 3 && in_flight_moves.empty() && last_bobber_step_720 <= 16.0) {
             const double safe_kx = std::max(1.0, active_kx());
             const double safe_ky = std::max(1.0, active_ky());
             const double cur_stick_r = std::hypot(stick_x, stick_y);
             const double req_stick_r = std::hypot(stick_x + ex / safe_kx, stick_y + ey / safe_ky);
-            if (cur_stick_r >= kMaxStickRadius720 * 0.90 && req_stick_r > kMaxStickRadius720 * 1.12) {
-                ++edge_clamp_streak;
-                res.clamped = true;
-                detail::emit_info(ctx, "0.3.7可达性预判超限 [dist=" +
-                                           std::to_string(static_cast<int>(std::lround(std::hypot(ex, ey)))) +
-                                           "px req_r=" + std::to_string(static_cast<int>(std::lround(req_stick_r))) +
-                                           "px]，提前结束并重靠岸");
-                break;
+            if (cur_stick_r >= kMaxStickRadius720 * 0.90 && req_stick_r > kMaxStickRadius720 * 1.18) {
+                ++reachability_clamp_streak;
+                if (reachability_clamp_streak >= 2) {
+                    ++edge_clamp_streak;
+                    res.clamped = true;
+                    detail::emit_info(ctx, "0.3.7可达性预判超限 [dist=" +
+                                               std::to_string(static_cast<int>(std::lround(std::hypot(ex, ey)))) +
+                                               "px req_r=" + std::to_string(static_cast<int>(std::lround(req_stick_r))) +
+                                               "px]，提前结束并重靠岸");
+                    break;
+                }
+            } else {
+                reachability_clamp_streak = 0;
             }
+        } else {
+            reachability_clamp_streak = 0;
         }
 
         const double near_miss_max_dist = prof.verify_fish_before_release ? 34.0 : 32.0;
@@ -2478,8 +2495,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 kMaxStickRadius720, kMaxStickRadius720);
             next_sx = aw_clip.next_sx;
             next_sy = aw_clip.next_sy;
-            // v037 扣除在途后的剩余误差已落入鱼身核心区 (<=18px) 时，贴边等待在途到达而非误判不可达。
-            if (!prof.fast_damped_first_jump || std::hypot(ex, ey) > 18.0) {
+            // v037 扣除在途后的剩余误差已落入鱼身核心区 (<=18px)、或仍有在途位移、或浮标仍在高速飞行 (>16px/帧) 时，
+            // 贴边等待首跳/惯性滑行落地而非误判不可达。
+            const bool v037_still_gliding =
+                prof.fast_damped_first_jump &&
+                (std::hypot(ex, ey) <= 18.0 || last_bobber_step_720 > 16.0 || !in_flight_moves.empty());
+            if (!v037_still_gliding) {
                 ++edge_clamp_streak;
                 // 连续两轮都顶到边界且没能拉近就判定够不着：找鱼很贵，不能把时间花在反复顶边界上
                 if (edge_clamp_streak >= 2) {
