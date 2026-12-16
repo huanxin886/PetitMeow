@@ -21,6 +21,16 @@ constexpr double kPi = std::numbers::pi;
 constexpr int kMaxUnchangedFrames = 3;
 // 低纹理土路 VO 返回 Unknown 时，只要帧已真实刷新且白线连续可跟进，允许按白线位移与有界步数兜底 ([H-05])。
 constexpr int kMaxLowTextureFallbackSteps = 8;
+constexpr int kMaxOfftrackReacquireSteps = 5;
+constexpr int kMaxGuideBackSteps = 5;
+constexpr int kTurnHintDecayFrames = 10;
+constexpr double kPivotExitDeg = 18.0;
+
+enum class HarvestOutcome {
+    Done,
+    SkippedStation,
+    Fatal,
+};
 
 class WoodRun {
 public:
@@ -59,6 +69,12 @@ public:
         int lost = 0;
         int still = 0;
         int clear_steps = 0;
+        int steps_since_harvest = 0;
+        int offtrack_steps = 0;
+        int guide_back_steps = 0;
+        int turn_hint_sign = 0;
+        int turn_hint_decay = 0;
+        bool pivot_turn_active = false;
         double still_since = 0.0;
         double total_turn = 0.0;
         bool leaving = false;
@@ -87,6 +103,7 @@ public:
                 continue;
             }
             bool pending_low_texture_verify = false;
+            bool step_progressed = false;
             if (!previous.empty()) {
                 const auto motion = route_motion_detail(previous.view(), frame.view());
                 if (!motion.frame_changed) {
@@ -118,6 +135,11 @@ public:
                 } else if (motion.status == RouteMotionStatus::NoProgress) {
                     low_texture_steps = 0;
                     if (++still == 1) still_since = now();
+                    if (still == 2) {
+                        // 连续两次无进展时先主动释放摇杆重置触点，防止虚拟摇杆漂移卡死。
+                        joy.release_all();
+                        wait(0.10);
+                    }
                     if (still >= 3 && now() - still_since >= 2.5) {
                         return fail("连续移动后确认受阻");
                     }
@@ -125,14 +147,67 @@ public:
                 } else {
                     still = 0;
                     low_texture_steps = 0;
+                    step_progressed = true;
                     previous = {};
                 }
             }
 
-            const auto route = observe(frame.view(), leaving);
+            Image recovery_wl;
+            const auto route = observe(frame.view(), leaving, &recovery_wl);
             if (route.status != RouteStatus::Follow &&
                 !(route.status == RouteStatus::End && route.station_side && !leaving)) {
                 still = 0;
+                // 拐弯冲出草地或砍树偏移后优先尝试有界脱线重获与宽窗回线，避免直角弯过早判死路。
+                if (moved && !route.station_side &&
+                    (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
+                    if (offtrack_steps < kMaxOfftrackReacquireSteps) {
+                        const Image& wl_mask =
+                            recovery_wl.empty()
+                                ? extract_soil_sandwich_white_line(frame.view(), {}, ctx.mapper)
+                                : recovery_wl;
+                        if (const auto reacq = check_offtrack_reacquire(
+                                wl_mask.view(), route.feet, scale, heading, turn_hint_sign, ctx.mapper);
+                            reacq.has_value() && reacq->found &&
+                            std::abs(std::remainder(reacq->angle - heading, 2.0 * kPi)) <= 2.35) {
+                            ++offtrack_steps;
+                            lost = 0;
+                            if (reacq->side_sign != 0) {
+                                turn_hint_sign = reacq->side_sign;
+                                turn_hint_decay = kTurnHintDecayFrames;
+                            }
+                            if (stopped() || !joy.step_move(reacq->angle, 0.72, 0.16, true)) {
+                                return fail("脱线重获触控未完成");
+                            }
+                            wait(0.10);
+                            previous = std::move(frame);
+                            continue;
+                        }
+                    }
+                    if (guide_back_steps < kMaxGuideBackSteps) {
+                        if (const auto gb = guide_back_to_line(
+                                frame.view(),
+                                *ctx.mapper,
+                                route,
+                                heading,
+                                "white_line",
+                                {},
+                                server_minute(),
+                                cfg.sunrise,
+                                cfg.sunset,
+                                recovery_wl.empty() ? ImageView{} : recovery_wl.view());
+                            gb.has_value() && gb->found &&
+                            std::abs(std::remainder(gb->angle - heading, 2.0 * kPi)) <= 2.35) {
+                            ++guide_back_steps;
+                            lost = 0;
+                            if (stopped() || !route_step(ctx, joy, gb->synthetic)) {
+                                return fail("回线引导触控未完成");
+                            }
+                            wait(0.10);
+                            previous = std::move(frame);
+                            continue;
+                        }
+                    }
+                }
                 if (++lost < 3) {
                     wait(0.14);
                     continue;
@@ -157,6 +232,8 @@ public:
                                 : "无法确认脚下白线，请站在单宽土路起点并对准前方");
             }
             lost = 0;
+            offtrack_steps = 0;
+            guide_back_steps = 0;
 
             if (pending_low_texture_verify) {
                 const bool route_progressed =
@@ -166,18 +243,34 @@ public:
                       std::abs(std::remainder(route.heading - prev_heading, 2.0 * kPi)) >= 0.03));
                 if (route_progressed) {
                     low_texture_steps = 0;
+                    step_progressed = true;
                 } else if (++low_texture_steps > kMaxLowTextureFallbackSteps) {
                     return fail("低纹理路段连续移动未确认进展，已停止推杆");
                 }
                 previous = {};
             }
 
+            // 弯向记忆（TURN_HINT）与转正退出门限：为直角弯脱线重获提供优先弯向。
+            if (route.status == RouteStatus::Follow) {
+                const double turn_rad = std::remainder(route.angle - heading, 2.0 * kPi);
+                const double turn_deg = std::abs(turn_rad) * (180.0 / kPi);
+                if (route.bend || turn_deg >= 32.0) {
+                    turn_hint_sign = (turn_rad >= 0.0) ? 1 : -1;
+                    turn_hint_decay = kTurnHintDecayFrames;
+                    pivot_turn_active = true;
+                } else if (pivot_turn_active && turn_deg <= kPivotExitDeg) {
+                    pivot_turn_active = false;
+                } else if (turn_hint_decay > 0 && --turn_hint_decay == 0) {
+                    turn_hint_sign = 0;
+                }
+            }
+
             if (leaving) {
-                // 每次采收后必须重新经过普通白线再允许识别下一站，防止相邻沙土重复砍伐。
+                // 每次采收后必须真实推进至少一步并重新经过普通白线，防止静止/抖动帧过早解除冷却导致同站复砍。
                 if (route.station_side ||
                     std::hypot(route.nearest.x - route.feet.x, route.nearest.y - route.feet.y) > 22.0 * scale) {
                     clear_steps = 0;
-                } else if (++clear_steps >= 2) {
+                } else if (steps_since_harvest > 0 && step_progressed && ++clear_steps >= 2) {
                     leaving = false;
                 }
             }
@@ -185,19 +278,30 @@ public:
             if (route.station_side && !leaving) {
                 still = 0;
                 low_texture_steps = 0;
-                if (!harvest(route, frame)) return false;
-                ++done;
-                detail::emit_info(ctx, "站点命中已确认，本次完成 " + std::to_string(done) + " 棵");
-                if (cfg.max_trees > 0 && done >= cfg.max_trees) {
-                    return complete("已达到采集上限");
+                const HarvestOutcome outcome = harvest(route, frame);
+                if (outcome == HarvestOutcome::Fatal) {
+                    return false;
                 }
-                if (route.status == RouteStatus::End) {
-                    return complete("已完成开放路线末站");
+                if (outcome == HarvestOutcome::Done) {
+                    ++done;
+                    detail::emit_info(ctx, "站点命中已确认，本次完成 " + std::to_string(done) + " 棵");
+                    if (cfg.max_trees > 0 && done >= cfg.max_trees) {
+                        return complete("已达到采集上限");
+                    }
+                    if (route.status == RouteStatus::End) {
+                        return complete("已完成开放路线末站");
+                    }
+                } else if (route.status == RouteStatus::End) {
+                    return done > 0 ? complete("已到开放路线尽头")
+                                    : fail("已到尽头，未确认任何砍树站点");
                 }
                 station_deadline = now() + cfg.nav_timeout_per_tree_s;
                 leaving = true;
                 clear_steps = 0;
+                steps_since_harvest = 0;
+                pivot_turn_active = false;
                 has_prev_route = false;
+                previous = {};
                 continue;
             }
 
@@ -205,8 +309,16 @@ public:
             if (std::abs(total_turn) > 1.96 * kPi) {
                 return fail("路线疑似成环，防止重复采集");
             }
-            if (stopped() || !route_step(ctx, joy, route)) {
+            LineObservation step_route = route;
+            if (pivot_turn_active) {
+                // 转正退出门限（<= 18°）达成前持续保持弯道小步稳转，避免出弯瞬间全速冲出窄路。
+                step_route.bend = true;
+            }
+            if (stopped() || !route_step(ctx, joy, step_route)) {
                 return fail("移动触控未完成");
+            }
+            if (leaving) {
+                ++steps_since_harvest;
             }
             // 修复 [H-05]：推杆结束后补齐 >= 0.10s 画面结算等待，避免紧贴抬指截到移动前缓存帧。
             wait(0.10);
@@ -249,27 +361,42 @@ private:
         }
         return std::move(f.value);
     }
-    LineObservation observe(const ImageView& frame, bool returning = false) {
-        const int minute = cfg.now_epoch_sec_override > 0
-                               ? static_cast<int>(((cfg.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
-                               : -1;
+    int server_minute() const {
+        return cfg.now_epoch_sec_override > 0
+                   ? static_cast<int>(((cfg.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
+                   : -1;
+    }
+    LineObservation observe(const ImageView& frame,
+                            bool returning = false,
+                            Image* out_recovery_wl = nullptr) {
+        const int minute = server_minute();
         if (inland_ai != nullptr) {
             if (auto seg = inland_ai->segment(frame, frame.width(), frame.height());
                 seg.has_value() && !seg->white_line_mask.empty()) {
-                return observe_route(frame,
-                                     *ctx.mapper,
-                                     heading,
-                                     "white_line",
-                                     {},
-                                     minute,
-                                     cfg.sunrise,
-                                     cfg.sunset,
-                                     true,
-                                     returning,
-                                     seg->white_line_mask.view(),
-                                     seg->water_mask_small.view(),
-                                     seg->soil_mask.view(),
-                                     /*prefer_neural_white_line=*/true);
+                auto obs = observe_route(frame,
+                                         *ctx.mapper,
+                                         heading,
+                                         "white_line",
+                                         {},
+                                         minute,
+                                         cfg.sunrise,
+                                         cfg.sunset,
+                                         true,
+                                         returning,
+                                         seg->white_line_mask.view(),
+                                         seg->water_mask_small.view(),
+                                         seg->soil_mask.view(),
+                                         /*prefer_neural_white_line=*/true);
+                if (out_recovery_wl != nullptr &&
+                    (obs.status == RouteStatus::Lost || obs.status == RouteStatus::End)) {
+                    *out_recovery_wl = fuse_inland_white_line_mask(frame,
+                                                                   seg->white_line_mask.view(),
+                                                                   seg->water_mask_small.view(),
+                                                                   ctx.mapper,
+                                                                   /*include_soil_sandwich=*/true,
+                                                                   seg->soil_mask.view());
+                }
+                return obs;
             }
         }
         return observe_route(frame,
@@ -283,8 +410,15 @@ private:
                              true,
                              returning);
     }
-    bool refresh(Image& frame, double delay) {
+    bool capture_settled(Image& frame, double delay, bool require_change) {
         wait(delay);
+        if (stopped()) return false;
+        if (!require_change) {
+            auto next = capture();
+            if (next.empty()) return false;
+            frame = std::move(next);
+            return true;
+        }
         for (int i = 0; i < 3 && !stopped(); ++i) {
             auto next = capture();
             if (next.empty()) return false;
@@ -293,6 +427,17 @@ private:
                 return true;
             }
             wait(0.10);
+        }
+        return false;
+    }
+    bool has_pickup_pill(const ImageView& frame) {
+        if (!ctx.ocr || stopped()) return false;
+        for (const Rect& box : PickupDetector::detect_dark_interact_pills(frame, *ctx.mapper)) {
+            if (stopped()) return false;
+            const auto hits = detail::ocr_roi(ctx, frame, box);
+            if (!detail::find_ocr_any(hits, {"雪球"}) && detail::find_ocr_any(hits, {"拾取"})) {
+                return true;
+            }
         }
         return false;
     }
@@ -324,18 +469,20 @@ private:
     }
 
     bool interact(Image& frame, bool shake) {
-        if (!ctx.ocr) return true;
+        if (!ctx.ocr) return !stopped();
         for (int i = 0; i < (shake ? 1 : 4) && !stopped(); ++i) {
             bool clicked = false;
             for (const Rect& box :
                  PickupDetector::detect_dark_interact_pills(frame.view(), *ctx.mapper)) {
+                if (stopped()) return false;
                 const auto hits = detail::ocr_roi(ctx, frame.view(), box);
                 if (detail::find_ocr_any(hits, {"雪球"}) ||
                     !detail::find_ocr_any(hits, {shake ? "摇树" : "拾取"})) {
                     continue;
                 }
+                // 小胶囊消失可能不触发全屏大面积差异，点击后按定时结算重新抓帧继续校验，防止假报错中断。
                 if (stopped() || !joy.tap_action(box.center(), 0.05, false) ||
-                    !refresh(frame, 0.36)) {
+                    !capture_settled(frame, 0.30, /*require_change=*/false)) {
                     return false;
                 }
                 clicked = true;
@@ -346,23 +493,27 @@ private:
         return !stopped();
     }
 
-    bool harvest(const LineObservation& r, Image& frame) {
+    HarvestOutcome harvest(const LineObservation& r, Image& frame) {
         joy.release_all(TouchReleaseReason::Interact);
-        if (!refresh(frame, 0.12)) {
-            return fail("停步后无法确认画面更新");
+        if (!capture_settled(frame, 0.08, /*require_change=*/false)) {
+            fail("停步后无法获取最新画面");
+            return HarvestOutcome::Fatal;
         }
         const auto check = observe(frame.view());
         // 修复 [H-08]：停步惯性微滑导致 Follow -> End 时，只要同侧站点一致仍视为复核通过。
         const bool check_status_ok =
             (check.status == RouteStatus::Follow || check.status == RouteStatus::End);
         if (!check_status_ok || check.station_side != r.station_side) {
-            return fail("复核沙土站点失败");
+            detail::emit_info(ctx, "白线砍树：停步复核未确认同侧沙土站点，按误停跳过继续巡走");
+            return HarvestOutcome::SkippedStation;
         }
         if (!trunk(frame.view(), check, false)) {
-            return fail("站点外侧未确认树干");
+            detail::emit_info(ctx, "白线砍树：站点外侧未见可砍树干，跳过该站点继续巡走");
+            return HarvestOutcome::SkippedStation;
         }
         if (!route_axe_ready(ctx, frame.view())) {
-            return fail("请预先装备斧头并校准操作图标，未确认工具时不会挥斧");
+            fail("请预先装备斧头并校准操作图标，未确认工具时不会挥斧");
+            return HarvestOutcome::Fatal;
         }
 
         const double approach =
@@ -370,11 +521,13 @@ private:
         const bool ok =
             !stopped() && joy.step_move(approach, 0.78, joy.is_multitouch() ? 0.125 : 0.18, true);
         joy.release_all(TouchReleaseReason::Interact);
-        if (!ok || !refresh(frame, 0.16)) {
-            return fail("靠近树干后无画面回执");
+        if (!ok || !capture_settled(frame, 0.14, /*require_change=*/true)) {
+            fail("靠近树干后无画面回执");
+            return HarvestOutcome::Fatal;
         }
         if (cfg.species_mode == "shake_then_chop" && !interact(frame, true)) {
-            return fail("摇树操作未确认");
+            fail("摇树操作未确认");
+            return HarvestOutcome::Fatal;
         }
 
         bool hit = false;
@@ -382,46 +535,88 @@ private:
             if (ctx.food) {
                 const auto fs = ctx.food->inspect(frame.view(), *ctx.mapper);
                 if (fs.hunger_zero || fs.low_stamina_toast) {
-                    if (!cfg.auto_eat || stopped()) return fail("体力不足，已停手");
+                    if (!cfg.auto_eat || stopped()) {
+                        fail("体力不足，已停手");
+                        return HarvestOutcome::Fatal;
+                    }
                     const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
                     if ((eat.outcome != EatOutcome::AteRestored &&
                          eat.outcome != EatOutcome::NotNeeded) ||
-                        !refresh(frame, 0.10)) {
-                        return fail("补食未确认，已停手");
+                        !capture_settled(frame, 0.10, /*require_change=*/false)) {
+                        fail("补食未确认，已停手");
+                        return HarvestOutcome::Fatal;
                     }
                 }
             }
             const auto t = trunk(frame.view(), check, true);
             if (!t && hit) break;
             if (!t || !route_axe_ready(ctx, frame.view())) {
-                return fail("未能复核近处树干和斧头");
+                fail("未能复核近处树干和斧头");
+                return HarvestOutcome::Fatal;
             }
+            const bool had_pickup_before = has_pickup_pill(frame.view());
             if (stopped() || !joy.tap_slot("cast_button", 0.09, false)) {
-                return fail("挥斧触控未受理");
+                fail("挥斧触控未受理");
+                return HarvestOutcome::Fatal;
             }
             Image before = frame.clone();
-            if (!refresh(frame, 0.46)) {
-                return fail("挥斧后画面无更新");
+            if (!capture_settled(frame, 0.42, /*require_change=*/true)) {
+                fail("挥斧后画面无更新");
+                return HarvestOutcome::Fatal;
             }
             if (ctx.ocr && detail::find_ocr_roi(ctx,
                                                 frame.view(),
                                                 ctx.mapper->roi("center_toast"),
                                                 {"背包已满", "背包空间不足", "行囊已满"})) {
-                return fail("背包已满");
+                fail("背包已满");
+                return HarvestOutcome::Fatal;
             }
             const auto feedback =
                 nav::detect_chop_hit_feedback(before.view(), frame.view(), t->bbox, false);
-            if (!feedback.hit) {
-                return fail("树干未响应，停止补砍");
+            const bool new_pickup_appeared = !had_pickup_before && has_pickup_pill(frame.view());
+            if (!feedback.hit && !new_pickup_appeared) {
+                fail("树干未响应，停止补砍");
+                return HarvestOutcome::Fatal;
             }
             hit = true;
-            if (i + 1 < cfg.hits_per_tree && !refresh(frame, 0.44)) {
-                return fail("未确认下一次挥斧窗口");
+            // 挥斧冷却窗口无需强制要求站立帧再次发生画面抖动，避免多斧连砍在低波动画面假失败。
+            if (i + 1 < cfg.hits_per_tree && !capture_settled(frame, 0.32, /*require_change=*/false)) {
+                fail("未确认下一次挥斧窗口");
+                return HarvestOutcome::Fatal;
             }
         }
-        if (stopped()) return fail("到达时限或显示区域改变");
-        if (!hit) return fail("未能确认命中");
-        return interact(frame, false) || fail("拾取未确认");
+        if (stopped()) {
+            fail("到达时限或显示区域改变");
+            return HarvestOutcome::Fatal;
+        }
+        if (!hit) {
+            fail("未能确认命中");
+            return HarvestOutcome::Fatal;
+        }
+        if (!interact(frame, false)) {
+            fail("拾取未确认");
+            return HarvestOutcome::Fatal;
+        }
+        // 树干已倒下时向前轻迈一小步拾取散落前方的木头/果实，拾取后反向退回一小步贴近白线，避免单宽土路连续外移脱线。
+        if (!stopped() && ctx.ocr && r.status != RouteStatus::End && !trunk(frame.view(), check, true)) {
+            const double pickup_step_s = joy.is_multitouch() ? 0.09 : 0.12;
+            const bool step_ok = joy.step_move(approach, 0.55, pickup_step_s, true);
+            joy.release_all(TouchReleaseReason::Interact);
+            if (step_ok) {
+                const bool settled = capture_settled(frame, 0.12, /*require_change=*/false);
+                if (settled && !interact(frame, false)) {
+                    fail("前移拾取未确认");
+                    return HarvestOutcome::Fatal;
+                }
+                if (!stopped()) {
+                    const double retreat = std::remainder(approach + kPi, 2.0 * kPi);
+                    (void)joy.step_move(retreat, 0.55, pickup_step_s, true);
+                    joy.release_all(TouchReleaseReason::Interact);
+                    wait(0.08);
+                }
+            }
+        }
+        return HarvestOutcome::Done;
     }
 
     TaskContext& ctx;

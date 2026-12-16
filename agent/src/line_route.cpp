@@ -873,9 +873,15 @@ void find_station(LineObservation& out,
             const double span_across = max_across - min_across + 1.0;
             const double span_along = max_along - min_along + 1.0;
             if (area < kTaskMinAreaPx720) continue;
-            // 排斥大片沙滩或相邻拼接的长条沙土块。
+            // 排斥大片沙滩或相邻拼接的长条沙土块，以及路旁松散杂色碎片（填充率过低）。
             if (bw > kTaskMaxBoxW720 || bh > kTaskMaxBoxH720 ||
                 span_across > 135.0 || span_along > 115.0) {
+                continue;
+            }
+            const double box_area = static_cast<double>(std::max(1, bw * bh));
+            const double route_box_area = std::max(1.0, span_across * span_along);
+            if (static_cast<double>(area) / box_area < 0.30 &&
+                static_cast<double>(area) / route_box_area < 0.30) {
                 continue;
             }
 
@@ -2321,6 +2327,12 @@ LineObservation observe_route(const ImageView& frame,
                     painted_scene.soil_720 = resize(
                         soil_roi, painted_scene.soil_720.width(), painted_scene.soil_720.height(), InterpMode::Nearest);
                 }
+                if (!line.empty() && !painted_scene.line_720.empty()) {
+                    const ImageView ai_line_roi = line.view().subview(roi);
+                    const Image ai_line_720 = align_binary_mask_nearest(
+                        ai_line_roi, painted_scene.line_720.width(), painted_scene.line_720.height());
+                    or_binary_mask_inplace(painted_scene.line_720, ai_line_720.view());
+                }
                 if (out.mask.empty()) {
                     out.mask = painted_scene.road_full;
                 }
@@ -2425,7 +2437,15 @@ LineObservation observe_route(const ImageView& frame,
                 const bool extends_side = (min_x <= ex0 - lat_ext) || (max_x >= ex1 + lat_ext);
                 const bool extends_top = (top_ext > 0) && (min_y <= ey0 - top_ext);
                 const bool extends_bot = (max_y >= out.feet.y + bot_ext);
-                if (!extends_side && !extends_top && !extends_bot) {
+                const int comp_w = max_x - min_x + 1;
+                const int comp_h = max_y - min_y + 1;
+                // 窄单宽纵向白线若在上方 170..200px 处被树冠遮断，仍明显跨出角色头顶且呈细长条带，避免误裁。
+                const int slender_top_ext = (top_room > 0) ? std::min(px(20.0 * scale), top_room) : 0;
+                const bool slender_vertical_line =
+                    (slender_top_ext > 0) && (min_y <= ey0 - slender_top_ext) &&
+                    (comp_w <= std::max(10, px(28.0 * scale))) &&
+                    (comp_h >= std::max(36, px(96.0 * scale)));
+                if (!extends_side && !extends_top && !extends_bot && !slender_vertical_line) {
                     for (const Point& pt : comp) {
                         line.row(pt.y)[pt.x] = 0;
                     }
