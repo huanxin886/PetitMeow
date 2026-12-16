@@ -745,9 +745,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     // #712 手机端长按抛竿单指摇杆真实中心 (1132,526)@720P（用户校准优先），静止等待 >=260ms 越过 Unity 250ms 长按门槛；
     // 在 Anti-Windup 安全半径 <= 0.95*R_max (114*s) 内 move(0, ax, ay) 增量闭环微调，绝不超拉撞墙；
-    // 下滑取消松手后强制复检 is_idle_hud，若手游未响应下滑取消而实际甩竿落水，自动点主按钮收竿归位。
+    // 真机实测取消按钮「✕」位于抛竿键右上方 (1200,320)@720P（+68,-206），滑入红亮区松手取消抛竿并复检 is_idle_hud。
     constexpr double kMaxStickRadius720 = kReticleMaxStickRadius720;
-    constexpr double kCancelOffsetY720 = 115.0;
+    constexpr double kCancelOffsetX720 = 68.0;
+    constexpr double kCancelOffsetY720 = -206.0;
 
     if (authorize_release && ctx.should_stop()) {
         res.cancelled = true;
@@ -855,20 +856,24 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     res.final_fish = target_xy;
 
     auto cancel_cast = [&]() {
-        // 下滑至取消区 (cast_pt.x, min(safe_bottom-10, cast_pt.y+115*s)) 等待 0.20s 后松手取消抛竿，避开底部手势条。
+        // 真机实测：长按抛竿时取消按钮「✕」位于抛竿键右上方 (1200,320)@720P（+68*s, -206*s），
+        // 滑入该区域后按钮亮红，停留 0.20s 再松手即可可靠取消抛竿，避免误抛空水。
         if (!ctx.should_stop()) {
-            const int cancel_x = std::clamp(cast_pt.x, safe_x0, safe_x1);
-            const int cancel_y_max = std::max(cur_ay, std::min(std::max(0, frame_h - 10), std::max(0, safe.bottom() - 10)));
+            const int cancel_x_max = std::max(safe_x1, std::max(0, frame_w - 20));
+            const int cancel_x = std::clamp(
+                static_cast<int>(std::lround(cast_pt.x + kCancelOffsetX720 * s)),
+                safe_x0,
+                cancel_x_max);
             const int cancel_y = std::clamp(
                 static_cast<int>(std::lround(cast_pt.y + kCancelOffsetY720 * s)),
                 safe_y0,
-                cancel_y_max);
+                safe_y1);
             const int mid_x = (cur_ax + cancel_x) / 2;
             const int mid_y = (cur_ay + cancel_y) / 2;
             if (ctx.touch->move(0, mid_x, mid_y)) {
                 cur_ax = mid_x;
                 cur_ay = mid_y;
-                ctx.clock->sleep_s(0.02);
+                ctx.clock->sleep_s(0.03);
                 if (!ctx.should_stop() && ctx.touch->move(0, cancel_x, cancel_y)) {
                     cur_ax = cancel_x;
                     cur_ay = cancel_y;
@@ -1212,15 +1217,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const double cal_mag = std::hypot(cal_dx, cal_dy);
                 const double dr_mag = std::hypot(drx, dry);
                 const double dot = cal_dx * drx + cal_dy * dry;
-                const double min_mag = cast_gain_calibrated ? 15.0 : 12.0;
-                const double min_cos = cast_gain_calibrated ? 0.80 : 0.70;
+                const double min_mag = cast_gain_calibrated ? 10.0 : 8.0;
+                const double min_cos = cast_gain_calibrated ? 0.78 : 0.68;
                 if (cal_mag >= min_mag && dr_mag >= min_mag && dot > min_cos * cal_mag * dr_mag) {
-                    const double k_lo = default_gain * 0.45;
+                    const double k_lo = std::min(0.45, default_gain * 0.28);
                     const double k_hi = default_gain * 1.85;
                     const double est_iso = std::clamp(dr_mag / cal_mag, k_lo, k_hi);
-                    const double axis_min_cal = cast_gain_calibrated ? 14.0 : 12.0;
-                    const bool clean_x = (std::abs(cal_dx) >= axis_min_cal && std::abs(drx) >= 10.0 && (cal_dx * drx > 0.0));
-                    const bool clean_y = (std::abs(cal_dy) >= axis_min_cal && std::abs(dry) >= 10.0 && (cal_dy * dry > 0.0));
+                    const double axis_min_cal = cast_gain_calibrated ? 10.0 : 8.0;
+                    const bool clean_x = (std::abs(cal_dx) >= axis_min_cal && std::abs(drx) >= 6.0 && (cal_dx * drx > 0.0));
+                    const bool clean_y = (std::abs(cal_dy) >= axis_min_cal && std::abs(dry) >= 6.0 && (cal_dy * dry > 0.0));
                     const double est_kx = clean_x ? std::clamp(drx / cal_dx, k_lo, k_hi) : est_iso;
                     const double est_ky = clean_y ? std::clamp(dry / cal_dy, k_lo, k_hi) : est_iso;
                     if (!cast_gain_calibrated) {
@@ -1399,6 +1404,13 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const double d_abort_720 =
                 std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
                            static_cast<double>(bh.center.y) - pred_now_y) / s;
+            // v037 空水快撤：长按后从未在实时帧中观测到真实鱼影且连续 3 拍失锁，无论浮标距旧预测点多近均立即取消，
+            // 避免对着空水/浅滩虚影空耗 9 秒或误抛空水。
+            if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
+                !ever_saw_real_fish && fish_miss_ticks >= 3 && (now - started) >= 0.40) {
+                detail::emit_info(ctx, "瞄准起始未检出真实鱼影，快速取消抛竿");
+                break;
+            }
             const double miss_abort_min_d = (prof.fast_fish_miss_abort_ticks < 8) ? 90.0 : 110.0;
             const double miss_abort_min_s = (prof.fast_fish_miss_abort_ticks < 8) ? 0.8 : 1.2;
             if (strict_hit && bh.state != BobberState::Hit &&

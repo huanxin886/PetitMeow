@@ -1317,20 +1317,20 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
         EXPECT_FALSE(ar.cast_released);
         EXPECT_EQ(guard.active_count(), 0);
 
-        // 2. 单指浮标瞄准与下滑取消：在 Accessibility 单指模式下仅用 contact 0，
-        // 按 #712 实测抛竿摇杆中心 (1132,526) 起手、Anti-Windup 半径 <= 114px，取消滑至 (1132,641) 等 0.20s 松手。
+        // 2. 单指浮标瞄准与右上取消：在 Accessibility 单指模式下仅用 contact 0，
+        // 按真机实测抛竿摇杆中心 (1132,526) 起手、Anti-Windup 半径 <= 114px，取消滑至右上「✕」区 (1200,320) 等 0.20s 松手。
         bool saw_cancel_pos = false;
         double cancel_move_t = -1.0;
         double up_t = -1.0;
         for (std::size_t i = 0; i < tb.evs.size(); ++i) {
             const auto& e = tb.evs[i];
             EXPECT_EQ(e.c, 0);
-            if (e.op == "move" && e.x == 1132 && e.y == 641) {
+            if (e.op == "move" && e.x == 1200 && e.y == 320) {
                 saw_cancel_pos = true;
                 cancel_move_t = e.t;
             } else if (e.op == "move" && !saw_cancel_pos) {
                 // 取消前的瞄准移动（排除取消中点）须留在 <= 0.95*R_max (114px) Anti-Windup 安全半径内。
-                if (i + 2 < tb.evs.size() && !(tb.evs[i + 1].x == 1132 && tb.evs[i + 1].y == 641)) {
+                if (i + 2 < tb.evs.size() && !(tb.evs[i + 1].x == 1200 && tb.evs[i + 1].y == 320)) {
                     EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= petit::kCastStickAntiWindupRadius720 + 1.0);
                 }
             } else if (e.op == "up") {
@@ -3430,7 +3430,9 @@ PETIT_TEST(V034ClassicPreservesP0RedReticleAnd1080pScale) {
     EXPECT_NEAR(tb.downs.front().x, static_cast<int>(std::lround(1132.0 * 1.5)), 2.0);
     EXPECT_NEAR(tb.downs.front().y, static_cast<int>(std::lround(526.0 * 1.5)), 2.0);
     EXPECT_FALSE(tb.moves.empty());
-    EXPECT_TRUE(tb.moves.back().y > tb.downs.front().y + 120);
+    // 1080p (1.5x) 右上取消按钮「✕」对齐真机实测 (1200*1.5=1800, 320*1.5=480)
+    EXPECT_TRUE(tb.moves.back().x > tb.downs.front().x + 80);
+    EXPECT_TRUE(tb.moves.back().y < tb.downs.front().y - 250);
     EXPECT_EQ(guard.active_count(), 0);
 }
 

@@ -461,11 +461,17 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
 
     case CastStrategy::V037FastPrecise:
         // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，去除全局在线校准漂移与近距探测微调；
-        // 使用物理短边/DPI 归一化标称增益 + 88% 阻尼首跳（>32px）+ 单竿局部 EMA 增益估计 + 2D 矢量直达步进
-        // + 36ms 高频在途 FIFO/防过冲主动刹车 + 极速二次判定收心/惊鱼重锚，兼顾比电脑端更快更准的落点收敛。
-        p.cam_center_tol_px = 72.0;
-        p.approach_trigger_dist_720 = 310.0;
-        p.approach_ideal_dist_720 = 245.0;
+        // 见鱼即停（high_conf=0.34）+ 可达射程内 (<=205px) 零移步直抛 + 极速镜头对齐（<=2 步）
+        // + 88% 阻尼首跳（>32px）+ 单竿分轴 EMA 增益自适应（兼容真机 ky≈0.62）+ 36ms 高频在途 FIFO 刹车
+        // + 二次判定收心/惊鱼重锚 + 空水快撤，兼顾比电脑端更快更准的落点收敛。
+        p.high_conf_instant_score = 0.34;
+        p.cam_center_tol_px = 78.0;
+        p.cam_step_sleep_s = 0.06;
+        p.cam_max_iters = 2;
+        p.approach_trigger_dist_720 = 205.0;
+        p.approach_ideal_dist_720 = 165.0;
+        p.far_ahead_dist_720 = 340.0;
+        p.far_ahead_cy_720 = 175.0;
 
         p.predictive_lead = true;
         p.direct_first_move = false;
@@ -480,7 +486,7 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.loop_sleep_s = 0.036;
         p.enable_dist_stall_clamp = false;
         p.motion_clamp_min_sent_720 = 12.0;
-        p.enable_static_rock_fast_miss = false;
+        p.enable_static_rock_fast_miss = true;
         p.require_ai_solid_dist_gate = false;
         p.strict_geometric_candidate = false;
         p.max_solid_center_nudges = 0;

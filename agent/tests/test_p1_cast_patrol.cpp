@@ -2309,6 +2309,52 @@ PETIT_TEST(v037_fast_precise_anisotropic_gain_and_release_centering) {
     EXPECT_TRUE(max_err <= 16.0);
 }
 
+PETIT_TEST(V037EmptyWaterFastAbortUsesRealCancelZone) {
+    // 回归：长按抛竿后全程未检出真实鱼影时，v037 即使距旧坐标 <= 90px 也应在 ~0.5s 内快速取消，
+    // 且必须滑至真机「✕」取消区 (1200,320)@720P 松手，绝不向空水抛钩。
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    struct TrackCancelTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> moves;
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            moves.push_back({x, y});
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        return make_ai_bobber(petit::BobberState::Miss, {685, 233}, 0.02, 0.96);
+    });
+    auto empty_live_fish = [&](const petit::ImageView&) {
+        return std::vector<petit::FishShadow>{};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const double t0 = clock.now_s();
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {686, 232}, 0.26, 8.0, true, true, petit::OceanSide::None, false, {},
+        empty_live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    const double elapsed = clock.now_s() - t0;
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(elapsed < 2.0);
+    EXPECT_TRUE(!hw.moves.empty());
+    EXPECT_EQ(hw.moves.back().x, 1200);
+    EXPECT_EQ(hw.moves.back().y, 320);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
