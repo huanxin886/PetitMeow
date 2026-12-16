@@ -10645,6 +10645,44 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     budget.max_stages, std::min(budget.min_ocean_ratio, 0.04), seg_ai,
                     cfg.effective_continuous_sprint(),
                     /*avoid_pier=*/(pier_state.total_px >= 3500 || pier_state.in_no_go_zone));
+                // 内陆阶梯绕障受阻时（例如贴靠木桥外侧桥柱，内陆侧即为木桥栏杆/坡道），
+                // 若海侧仍有充裕干滩缓冲（>=110px）且未涉水、非巨石死角，先尝试单次受保护海侧微绕，
+                // 绕过单根桥柱/路标即可继续巡海，避免在桥边提前 180° 折返。
+                if (cleared == 0 && !ctx.should_stop() && !boulder_deadend_stall &&
+                    coast.feet_water_ratio < 0.05 && coast.ahead_corridor_water_ratio < 0.15 &&
+                    contour_plan.has_value() && contour_plan->player_ocean_dist_px >= 110.0) {
+                    const double seaward_ang = (side == OceanSide::Left) ? VirtualJoystick::kPi : 0.0;
+                    const double back_seaward_ang =
+                        (side == OceanSide::Left) ? (VirtualJoystick::kPi * 0.75) : (VirtualJoystick::kPi * 0.25);
+                    const double fwd_ang = -VirtualJoystick::kPi * 0.5;
+                    const auto r_bs = walk_coastal_guarded(
+                        ctx, stick, nav, back_seaward_ang, 0.28, side, coast_track_offset,
+                        /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/true,
+                        /*stop_on_shore_lane=*/true, /*stop_if_ocean_lost=*/false,
+                        0.04, 0.10, 3, nullptr, /*stop_on_pier=*/false, seg_ai, false, 0.80);
+                    if (r_bs != GuardWalkStatus::Stopped) {
+                        const auto r_sw = walk_coastal_guarded(
+                            ctx, stick, nav, seaward_ang, 0.42, side, coast_track_offset,
+                            /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/true,
+                            /*stop_on_shore_lane=*/true, /*stop_if_ocean_lost=*/false,
+                            0.04, 0.10, 3, nullptr, /*stop_on_pier=*/false, seg_ai, false, 0.80);
+                        if (r_sw == GuardWalkStatus::Done || r_sw == GuardWalkStatus::Ocean) {
+                            const auto r_fw = walk_coastal_guarded(
+                                ctx, stick, nav, fwd_ang, 0.95, side, coast_track_offset,
+                                /*stop_on_ocean=*/true, /*stop_on_front_ocean=*/true,
+                                /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
+                                0.04, 0.12, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.85);
+                            if (r_fw == GuardWalkStatus::Done) {
+                                cleared = 1;
+                                PETIT_DBG_LOG(ctx, "[PATROL_EVT] seaward_post_bypass_ok side=" +
+                                                       std::string(side == OceanSide::Left ? "L" : "R") +
+                                                       " dist=" +
+                                                       std::to_string(static_cast<int>(contour_plan->player_ocean_dist_px)) +
+                                                       "px");
+                            }
+                        }
+                    }
+                }
             }
             if (cleared > 0) {
                 ++res.obstacle_bypasses;
