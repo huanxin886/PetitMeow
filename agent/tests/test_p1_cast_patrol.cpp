@@ -2459,6 +2459,142 @@ PETIT_TEST(V037OccludedTargetMicroSweepHitsShiftedFish) {
     EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
 }
 
+PETIT_TEST(V037SeenFishNearMissMicroSweepHitsShiftedFish) {
+    // 回归：首帧已见真实鱼影 (ever_saw_real_fish=true)，随后白圈贴近至 dist<=12px 但因俯仰偏移 14px 呈 Miss；
+    // v037 应打破 dist<=12px 死等僵局，在 near_miss_streak>=3 触发 4 点十字微扫并命中放行。
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    const petit::Point cast_pt = mapper.cast_stick_center();
+    double cur_bx = 862.0;
+    double cur_by = 358.0;
+    struct SimSweepTouch final : public petit::ITouchBackend {
+        petit::Point origin;
+        double& bx;
+        double& by;
+        double last_sx = 0.0;
+        double last_sy = 0.0;
+        SimSweepTouch(petit::Point o, double& x, double& y) : origin(o), bx(x), by(y) {}
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            const double sx = static_cast<double>(x - origin.x);
+            const double sy = static_cast<double>(y - origin.y);
+            bx += (sx - last_sx) * 1.0;
+            by += (sy - last_sy) * 0.8;
+            last_sx = sx;
+            last_sy = sy;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw(cast_pt, cur_bx, cur_by);
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+        const double d = std::hypot(cur_bx - 864.0, cur_by - 344.0);
+        if (d <= 10.0) {
+            return make_ai_bobber(petit::BobberState::Hit, pt, 0.96, 0.02);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, pt, 0.02, 0.97);
+    });
+    int fish_calls = 0;
+    auto one_shot_fish = [&](const petit::ImageView&) {
+        ++fish_calls;
+        if (fish_calls == 1) {
+            petit::FishShadow fs{};
+            fs.cx = 864;
+            fs.cy = 358;
+            fs.score = 0.85;
+            return std::vector<petit::FishShadow>{fs};
+        }
+        return std::vector<petit::FishShadow>{};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {864, 358}, 0.26, 6.0, true, true, petit::OceanSide::None, false, {},
+        one_shot_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_FALSE(ar.cancelled);
+    EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+}
+
+PETIT_TEST(V037SeenFishVanishedNearMissFastAborts) {
+    // 回归：首帧见鱼后鱼影消失、白圈在 dist=2px 处空等时，v037 应完成 4 点十字微扫后快速取消，
+    // 不得拖满 8.0s 超时窗口。
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    const petit::Point cast_pt = mapper.cast_stick_center();
+    double cur_bx = 862.0;
+    double cur_by = 358.0;
+    struct SimSweepTouch final : public petit::ITouchBackend {
+        petit::Point origin;
+        double& bx;
+        double& by;
+        double last_sx = 0.0;
+        double last_sy = 0.0;
+        SimSweepTouch(petit::Point o, double& x, double& y) : origin(o), bx(x), by(y) {}
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            const double sx = static_cast<double>(x - origin.x);
+            const double sy = static_cast<double>(y - origin.y);
+            bx += (sx - last_sx) * 1.0;
+            by += (sy - last_sy) * 0.8;
+            last_sx = sx;
+            last_sy = sy;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw(cast_pt, cur_bx, cur_by);
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+        return make_ai_bobber(petit::BobberState::Miss, pt, 0.01, 0.99);
+    });
+    int fish_calls = 0;
+    auto one_shot_fish = [&](const petit::ImageView&) {
+        ++fish_calls;
+        if (fish_calls == 1) {
+            petit::FishShadow fs{};
+            fs.cx = 864;
+            fs.cy = 358;
+            fs.score = 0.85;
+            return std::vector<petit::FishShadow>{fs};
+        }
+        return std::vector<petit::FishShadow>{};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const double t0 = clock.now_s();
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {864, 358}, 0.26, 8.0, true, true, petit::OceanSide::None, false, {},
+        one_shot_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    const double elapsed_s = clock.now_s() - t0;
+    EXPECT_FALSE(ar.hit_fish);
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(elapsed_s < 4.5);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

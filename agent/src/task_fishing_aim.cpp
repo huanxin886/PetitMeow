@@ -1398,6 +1398,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         }
                     }
                 }
+                const double moved_from_prev_720 =
+                    std::hypot(static_cast<double>(matched_fish.cx - res.final_fish.x),
+                               static_cast<double>(matched_fish.cy - res.final_fish.y)) / s;
+                if (moved_from_prev_720 > 16.0) {
+                    v037_occluded_sweep_steps = 0;
+                }
                 res.final_fish = Point{matched_fish.cx, matched_fish.cy};
                 fish_miss_ticks = 0;
                 last_sync_saw_fish = true;
@@ -1438,6 +1444,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
                 !ever_saw_real_fish && fish_miss_ticks >= empty_abort_ticks && (now - started) >= empty_abort_min_s) {
                 detail::emit_info(ctx, "瞄准起始未检出真实鱼影，快速取消抛竿");
+                break;
+            }
+            // v037 近距微扫后快撤：曾见过真实鱼影但随后连续失锁 >=6 拍、距上次观测 >=1.20s、
+            // 且已完成完整 4 点十字微扫仍无实线命中时，立即取消避免 dist<=12px 僵局干等 8.8s 超时；
+            // 若连续两轮 4 点微扫 (8 步) 仍从未亮实线 (best_hit_t < 0) 且已耗时 >=2.2s，亦判定为礁石/水草误报快撤。
+            if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
+                ever_saw_real_fish &&
+                ((v037_occluded_sweep_steps >= 4 && fish_miss_ticks >= 6 &&
+                  (now - last_real_fish_obs_t) >= 1.20) ||
+                 (v037_occluded_sweep_steps >= 8 && best_hit_t < 0.0 && (now - started) >= 2.20))) {
+                detail::emit_info(ctx, "近距四向微扫后鱼影仍无命中，快速取消抛竿");
                 break;
             }
             const double miss_abort_min_d = (prof.fast_fish_miss_abort_ticks < 8) ? 90.0 : 110.0;
@@ -1530,7 +1547,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 (bh.state == BobberState::Miss) && bh.ai_used && (d_body_720 <= 22.0) &&
                 (fish_sp_720 < 14.0) && (eff_p_solid_now < 0.08);
             static_rock_miss_streak = static_rock_miss ? (static_rock_miss_streak + 1) : 0;
-            if (static_rock_miss_streak >= 6) {
+            const int static_rock_limit = prof.fast_damped_first_jump ? 8 : 6;
+            if (static_rock_miss_streak >= static_rock_limit) {
                 dashed_cancel_abort = true;
                 detail::emit_info(ctx, "静止阴影中心持续无亮圈（dist=" +
                                            std::to_string(static_cast<int>(std::lround(d_body_720))) +
@@ -2380,8 +2398,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         const double near_miss_max_dist = prof.verify_fish_before_release ? 34.0 : 32.0;
         const bool near_miss = (bh.state == BobberState::Miss) && (dist <= near_miss_max_dist);
         near_miss_streak = near_miss ? (near_miss_streak + 1) : 0;
+        // v037 近距十字微扫：
+        // 无论是否已见过真实鱼影，只要贴近 (<=32px) 且连续 >=2 拍仍未亮实线，即执行 ±20px 4 点十字微扫
+        // （先纵向后横向，补偿长按举竿镜头俯仰与 deadbeat 阻尼），打破 dist<=12px 死等僵局。
         const bool v037_occluded_sweep_ready =
-            prof.fast_damped_first_jump && !ever_saw_real_fish && near_miss && (near_miss_streak >= 2);
+            prof.fast_damped_first_jump && near_miss && (near_miss_streak >= 2);
         if (near_miss && dist <= 12.0 && !v037_occluded_sweep_ready &&
             (!prof.verify_fish_before_release || near_miss_streak < 3)) {
             // 圈已经压住鱼身时任何偏移都只会制造 2->10->11->10 的极限环；保持不动等分类器自己复检。
@@ -2392,9 +2413,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
         bool used_probing_sweep = false;
         if (v037_occluded_sweep_ready) {
-            // v037 遮挡近距 4 点十字微扫（先纵向后横向，适配长按举竿镜头俯仰导致的 10~20px 偏移）。
+            // v037 遮挡近距 4 点十字微扫（先纵向后横向，±24px 抵消 deadbeat 阻尼与低增益后实移 ~14~18px）。
             constexpr std::array<std::pair<double, double>, 4> kV037OccludedSweep = {{
-                {0.0, -16.0}, {0.0, 16.0}, {16.0, 0.0}, {-16.0, 0.0},
+                {0.0, -24.0}, {0.0, 24.0}, {24.0, 0.0}, {-24.0, 0.0},
             }};
             const auto [ox, oy] = kV037OccludedSweep[
                 static_cast<std::size_t>(v037_occluded_sweep_steps) % kV037OccludedSweep.size()];
