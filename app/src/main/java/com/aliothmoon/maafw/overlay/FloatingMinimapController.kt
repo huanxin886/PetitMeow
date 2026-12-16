@@ -134,6 +134,8 @@ private data class FloatingMinimapState(
     val quickTool: FloatingQuickTool = FloatingQuickTool.DRAG_WINDOW,
     val size: FloatingMinimapSize = FloatingMinimapSize.MEDIUM,
     val opacity: Float = DEFAULT_OPACITY,
+    val activeTab: FloatingOverlayTab = FloatingOverlayTab.MINIMAP,
+    val collapsed: Boolean = false,
 ) {
     companion object {
         const val MIN_OPACITY = 0.35f
@@ -250,8 +252,32 @@ class FloatingMinimapController(
         runCatching { FloatingX.controlOrNull(CHIP_TAG)?.cancel() }
         runCatching { FloatingX.controlOrNull(MINIMAP_TAG)?.cancel() }
         viewModelOwner.stop()
-        _state.update { it.copy(panoramaBitmap = null, grid = null) }
+        _state.update {
+            it.copy(
+                panoramaBitmap = null,
+                grid = null,
+                activeTab = FloatingOverlayTab.MINIMAP,
+                collapsed = false,
+            )
+        }
         _isShowing.value = false
+    }
+
+    /** 开发者选项开启时在小地图与实时调试页签间一键切换；关闭开发者选项时强制回退到小地图。 */
+    fun toggleOverlayTab() {
+        val next = if (!appSettings.developerModeEnabled.value) {
+            FloatingOverlayTab.MINIMAP
+        } else if (_state.value.activeTab == FloatingOverlayTab.MINIMAP) {
+            FloatingOverlayTab.LIVE_DEBUG
+        } else {
+            FloatingOverlayTab.MINIMAP
+        }
+        _state.update { it.copy(activeTab = next) }
+    }
+
+    /** 收起或退后台时暂停实时调试订阅。 */
+    fun setCollapsed(collapsed: Boolean) {
+        _state.update { it.copy(collapsed = collapsed) }
     }
 
     fun setMode(mode: FloatingMinimapMode) {
@@ -394,15 +420,20 @@ class FloatingMinimapController(
             setContent {
                 val themeStyle by appSettings.themeStyle.collectAsState()
                 val uiScale by appSettings.uiScale.collectAsState()
+                val developerModeEnabled by appSettings.developerModeEnabled.collectAsState()
+                val showing by _isShowing.collectAsState()
                 val cur by _state.collectAsState()
                 ProvideUiScale(uiScale, overlay = true) {
                     MaaFwTheme(themeStyle = themeStyle) {
                         FloatingMinimapContent(
                             state = cur,
+                            developerModeEnabled = developerModeEnabled,
+                            isShowing = showing,
                             onSelectMode = ::setMode,
                             onSelectQuickTool = ::setQuickTool,
                             onSelectSize = ::setSize,
                             onOpacityChange = ::setOpacity,
+                            onToggleTab = ::toggleOverlayTab,
                             onTapNode = ::quickCycleNode,
                             onCommitIncludeZone = ::quickAddIncludeZone,
                             onExpand = {
@@ -422,6 +453,7 @@ class FloatingMinimapController(
         setContent {
             val themeStyle by appSettings.themeStyle.collectAsState()
             val uiScale by appSettings.uiScale.collectAsState()
+            val developerModeEnabled by appSettings.developerModeEnabled.collectAsState()
             val cur by _state.collectAsState()
             ProvideUiScale(uiScale, overlay = true) {
                 MaaFwTheme(themeStyle = themeStyle) {
@@ -445,6 +477,12 @@ class FloatingMinimapController(
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
+                            if (developerModeEnabled) {
+                                LiveDebugTabTogglePill(
+                                    activeTab = cur.activeTab,
+                                    onToggle = ::toggleOverlayTab,
+                                )
+                            }
                             IconButton(
                                 onClick = { setMode(FloatingMinimapMode.QUICK_EDIT) },
                                 modifier = Modifier.size(22.dp),
@@ -858,16 +896,20 @@ class FloatingMinimapController(
 @Composable
 private fun FloatingMinimapContent(
     state: FloatingMinimapState,
+    developerModeEnabled: Boolean,
+    isShowing: Boolean,
     onSelectMode: (FloatingMinimapMode) -> Unit,
     onSelectQuickTool: (FloatingQuickTool) -> Unit,
     onSelectSize: (FloatingMinimapSize) -> Unit,
     onOpacityChange: (Float) -> Unit,
+    onToggleTab: () -> Unit,
     onTapNode: (String) -> Unit,
     onCommitIncludeZone: (Float, Float, Float, Float) -> Unit,
     onExpand: () -> Unit,
     onClose: () -> Unit,
 ) {
     val isEdit = state.mode == FloatingMinimapMode.QUICK_EDIT
+    val showDebugTab = developerModeEnabled && state.activeTab == FloatingOverlayTab.LIVE_DEBUG
     val shape = RoundedCornerShape(12.dp)
     val viewport = rememberIslandMapViewportState(initialZoom = if (isEdit) 1f else 1.8f)
 
@@ -903,6 +945,13 @@ private fun FloatingMinimapContent(
                         modifier = Modifier.padding(start = 4.dp),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (developerModeEnabled) {
+                            LiveDebugTabTogglePill(
+                                activeTab = state.activeTab,
+                                onToggle = onToggleTab,
+                                modifier = Modifier.padding(end = 2.dp),
+                            )
+                        }
                         IconButton(onClick = { onSelectMode(FloatingMinimapMode.RUN) }, modifier = Modifier.size(24.dp)) {
                             Icon(Icons.Outlined.PlayArrow, contentDescription = stringResource(R.string.map_floating_mode_run), modifier = Modifier.size(15.dp))
                         }
@@ -922,34 +971,41 @@ private fun FloatingMinimapContent(
                     .height(state.size.sizeDp.dp)
                     .clip(if (isEdit) RoundedCornerShape(0.dp) else shape),
             ) {
-                val meta = state.meta
-                if (meta != null) {
-                    val canvasMode = when {
-                        !isEdit -> MapEditMode.BROWSE
-                        state.quickTool == FloatingQuickTool.TAP_TOGGLE -> MapEditMode.TAP_TOGGLE
-                        state.quickTool == FloatingQuickTool.BOX_INCLUDE -> MapEditMode.BOX_INCLUDE
-                        else -> MapEditMode.BROWSE
-                    }
-                    IslandMapCanvas(
-                        meta = meta,
-                        mergedObjects = state.mergedObjects,
-                        overrides = state.overrides,
-                        evaluated = state.evaluated,
-                        minimapState = state.minimapState,
-                        grid = state.grid,
-                        panoramaBitmap = state.panoramaBitmap,
-                        layers = MapLayerVisibility(obstacles = false),
-                        editMode = canvasMode,
-                        cameraMode = if (isEdit) MapCameraMode.OVERVIEW else MapCameraMode.FOLLOW_PLAYER,
-                        viewport = viewport,
-                        interactive = isEdit && state.quickTool != FloatingQuickTool.DRAG_WINDOW,
-                        transparentBackground = !isEdit,
-                        showZoneLabels = false,
-                        showCompass = true,
-                        onTapNode = onTapNode,
-                        onCommitIncludeZone = onCommitIncludeZone,
+                if (showDebugTab) {
+                    LiveDebugPanelContent(
+                        active = isShowing && !state.collapsed && showDebugTab,
                         modifier = Modifier.fillMaxSize(),
                     )
+                } else {
+                    val meta = state.meta
+                    if (meta != null) {
+                        val canvasMode = when {
+                            !isEdit -> MapEditMode.BROWSE
+                            state.quickTool == FloatingQuickTool.TAP_TOGGLE -> MapEditMode.TAP_TOGGLE
+                            state.quickTool == FloatingQuickTool.BOX_INCLUDE -> MapEditMode.BOX_INCLUDE
+                            else -> MapEditMode.BROWSE
+                        }
+                        IslandMapCanvas(
+                            meta = meta,
+                            mergedObjects = state.mergedObjects,
+                            overrides = state.overrides,
+                            evaluated = state.evaluated,
+                            minimapState = state.minimapState,
+                            grid = state.grid,
+                            panoramaBitmap = state.panoramaBitmap,
+                            layers = MapLayerVisibility(obstacles = false),
+                            editMode = canvasMode,
+                            cameraMode = if (isEdit) MapCameraMode.OVERVIEW else MapCameraMode.FOLLOW_PLAYER,
+                            viewport = viewport,
+                            interactive = isEdit && state.quickTool != FloatingQuickTool.DRAG_WINDOW,
+                            transparentBackground = !isEdit,
+                            showZoneLabels = false,
+                            showCompass = true,
+                            onTapNode = onTapNode,
+                            onCommitIncludeZone = onCommitIncludeZone,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
 

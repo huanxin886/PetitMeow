@@ -1796,6 +1796,20 @@
     <string name="map_floating_quick_tap">Tap tree to toggle</string>
     <string name="map_floating_quick_box">Quick include box</string>
     <string name="map_floating_expand">Expand editor</string>
+    <!-- Floating overlay live debug tab (gated behind Developer Options) -->
+    <string name="live_debug_tab_minimap">Minimap</string>
+    <string name="live_debug_tab_debug">Live Debug</string>
+    <string name="live_debug_stage_idle">Idle / Waiting</string>
+    <string name="live_debug_fps_fmt">FPS %1$s (avg %2$s)</string>
+    <string name="live_debug_fps_empty">FPS --</string>
+    <string name="live_debug_recent_casts_title">Recent Casts</string>
+    <string name="live_debug_recent_casts_empty">No casts yet</string>
+    <string name="live_debug_cast_catch">Catch</string>
+    <string name="live_debug_cast_radiant_fmt">Radiant %1$s</string>
+    <string name="live_debug_cast_escaped">Escaped</string>
+    <string name="live_debug_cast_bite_timeout">Bite timeout</string>
+    <string name="live_debug_cast_reel_timeout">Reel timeout</string>
+    <string name="live_debug_cast_timeout">Cast timeout</string>
     <string name="map_live_card_title">Live Island Minimap</string>
     <string name="map_live_card_no_cache">No cache found. Open editor to initialize or import.</string>
     <string name="map_live_card_pose_meta">σ=%1$.2f · VO=%2$.2f</string>

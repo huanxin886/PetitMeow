@@ -1782,6 +1782,20 @@
     <string name="map_floating_quick_tap">点选排除/恢复树</string>
     <string name="map_floating_quick_box">快捷白名单框选</string>
     <string name="map_floating_expand">展开全屏编辑器</string>
+    <!-- 悬浮窗实时调试页签（开发者选项后可见） -->
+    <string name="live_debug_tab_minimap">小地图</string>
+    <string name="live_debug_tab_debug">实时调试</string>
+    <string name="live_debug_stage_idle">空闲 / 等待阶段</string>
+    <string name="live_debug_fps_fmt">FPS %1$s（均 %2$s）</string>
+    <string name="live_debug_fps_empty">FPS --</string>
+    <string name="live_debug_recent_casts_title">最近抛竿结果</string>
+    <string name="live_debug_recent_casts_empty">暂无抛竿记录</string>
+    <string name="live_debug_cast_catch">渔获</string>
+    <string name="live_debug_cast_radiant_fmt">焕彩·%1$s</string>
+    <string name="live_debug_cast_escaped">脱钩跑鱼</string>
+    <string name="live_debug_cast_bite_timeout">等咬超时</string>
+    <string name="live_debug_cast_reel_timeout">拉杆超时</string>
+    <string name="live_debug_cast_timeout">抛竿超时</string>
     <string name="map_live_card_title">实时岛屿小地图</string>
     <string name="map_live_card_no_cache">未发现缓存，点击打开编辑器建图或导入</string>
     <string name="map_live_card_pose_meta">误差 σ=%1$.2f · VO=%2$.2f</string>
