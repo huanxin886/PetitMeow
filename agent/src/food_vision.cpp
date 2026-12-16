@@ -745,11 +745,19 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
     }
 
     const double dark_in_ratio = static_cast<double>(disc_dark) / static_cast<double>(disc_total);
-    const double ring_diff = (ring_out_total / static_cast<double>(ring_out_n)) -
-                             (ring_in_total / static_cast<double>(ring_in_n));
+    const double ring_in_mean = ring_in_total / static_cast<double>(ring_in_n);
+    const double ring_out_mean = ring_out_total / static_cast<double>(ring_out_n);
+    const double ring_diff = ring_out_mean - ring_in_mean;
+    // 1. 常规场景深色底盘；
+    // 2. 晴天亮海面/亮沙滩半透明底盘叠加亮食物图标时，中心像素偏亮会拉低 dark_in_ratio，
+    //    改以 >=10/16 扇区一致的同心环外亮内暗阶跃兜底，均匀背景与单向渐变均无法满足；
+    // 3. 高对比彩色食物图标（全周色差 >=12 扇区，或 >=8 扇区色差且伴随暗环轮廓）。
     const bool dark_disc_visible = (darker_sec >= 8 && ring_diff >= 10.0 && dark_in_ratio >= 0.65);
-    const bool bright_icon_visible = (color_diff_sec >= 12);
-    return dark_disc_visible || bright_icon_visible;
+    const bool sunlit_disc_visible =
+        (darker_sec >= 10 && ring_diff >= 12.0 && (dark_in_ratio >= 0.25 || ring_in_mean <= 165.0));
+    const bool bright_icon_visible =
+        (color_diff_sec >= 12) || (color_diff_sec >= 8 && (darker_sec >= 6 || ring_diff >= 8.0));
+    return dark_disc_visible || sunlit_disc_visible || bright_icon_visible;
 }
 
 FoodStatus FoodVision::inspect(const ImageView& frame, const CoordMapper& mapper) const {

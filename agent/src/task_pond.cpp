@@ -172,6 +172,151 @@ std::optional<double> pick_dry_bypass_angle(const ImageView& water,
     return std::nullopt;
 }
 
+// 保护耕土走廊并扣除砖路/白线路基掩膜后的有效水域掩膜（与 line_route 同一土路保护语义），
+// 防止斜角岸边砖路或树荫耕土被低分辨率水掩膜边界渗漏误判为前方水面。
+Image build_soil_protected_water_mask(const ImageView& water_mask,
+                                      const ImageView& neural_soil_mask,
+                                      const ImageView& road_mask = {},
+                                      int out_w = 0,
+                                      int out_h = 0) {
+    if (water_mask.empty() || water_mask.channels() != 1) {
+        return {};
+    }
+    const int dst_w = (out_w > 0) ? out_w : water_mask.width();
+    const int dst_h = (out_h > 0) ? out_h : water_mask.height();
+    auto align_nearest = [](const ImageView& src, int w, int h) -> Image {
+        if (src.empty() || src.channels() != 1 || w <= 0 || h <= 0) return {};
+        if (src.width() == w && src.height() == h) return Image::from_view(src);
+        return resize(src, w, h, InterpMode::Nearest);
+    };
+
+    Image protected_water;
+    const int soil_min_px = std::max(
+        1, static_cast<int>(std::lround(
+               600.0 * (static_cast<double>(neural_soil_mask.width()) * static_cast<double>(neural_soil_mask.height())) /
+               (1280.0 * 720.0))));
+    if (!neural_soil_mask.empty() && neural_soil_mask.channels() == 1 &&
+        count_nonzero(neural_soil_mask) >= soil_min_px) {
+        constexpr int kSoilW = 480;
+        constexpr int kSoilH = 270;
+        Image wa_s = align_nearest(water_mask, kSoilW, kSoilH);
+        const Image so_s = align_nearest(neural_soil_mask, kSoilW, kSoilH);
+        const Image k21 = make_ellipse_kernel(21, 21);
+        const Image soil_closed = erode_binary(dilate_binary(so_s.view(), k21.view()).view(), k21.view());
+
+        const int iw = kSoilW + 1;
+        std::vector<int> integral(static_cast<std::size_t>(kSoilH + 1) * static_cast<std::size_t>(iw), 0);
+        for (int y = 0; y < kSoilH; ++y) {
+            const std::uint8_t* srow = so_s.row(y);
+            int row_sum = 0;
+            const std::size_t cur_off = static_cast<std::size_t>(y + 1) * static_cast<std::size_t>(iw);
+            const std::size_t prev_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(iw);
+            for (int x = 0; x < kSoilW; ++x) {
+                row_sum += (srow[x] != 0) ? 1 : 0;
+                integral[cur_off + static_cast<std::size_t>(x + 1)] =
+                    integral[prev_off + static_cast<std::size_t>(x + 1)] + row_sum;
+            }
+        }
+        auto soil_sum = [&](int x0, int y0, int x1, int y1) -> int {
+            x0 = std::clamp(x0, 0, kSoilW);
+            x1 = std::clamp(x1, 0, kSoilW);
+            y0 = std::clamp(y0, 0, kSoilH);
+            y1 = std::clamp(y1, 0, kSoilH);
+            if (x1 <= x0 || y1 <= y0) return 0;
+            return integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
+                   integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
+                   integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)] +
+                   integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)];
+        };
+
+        static constexpr int kSandwichSteps[3] = {4, 8, 12};
+        constexpr int kWinR = 7;
+        for (int y = 0; y < kSoilH; ++y) {
+            std::uint8_t* wrow = wa_s.row(y);
+            const std::uint8_t* srow = so_s.row(y);
+            const std::uint8_t* crow = soil_closed.row(y);
+            for (int x = 0; x < kSoilW; ++x) {
+                if (wrow[x] == 0) continue;
+                if (srow[x] != 0) {
+                    wrow[x] = 0;
+                    continue;
+                }
+                if (crow[x] == 0) continue;
+                bool flanked = false;
+                for (const int d : kSandwichSteps) {
+                    if ((x >= d && x + d < kSoilW && srow[x - d] != 0 && srow[x + d] != 0) ||
+                        (y >= d && y + d < kSoilH && so_s.row(y - d)[x] != 0 && so_s.row(y + d)[x] != 0)) {
+                        flanked = true;
+                        break;
+                    }
+                    if (x >= d && x + d < kSoilW && y >= d && y + d < kSoilH &&
+                        ((so_s.row(y - d)[x - d] != 0 && so_s.row(y + d)[x + d] != 0) ||
+                         (so_s.row(y - d)[x + d] != 0 && so_s.row(y + d)[x - d] != 0))) {
+                        flanked = true;
+                        break;
+                    }
+                }
+                if (flanked) {
+                    wrow[x] = 0;
+                    continue;
+                }
+                const int x0 = std::max(0, x - kWinR);
+                const int y0 = std::max(0, y - kWinR);
+                const int x1 = std::min(kSoilW, x + kWinR + 1);
+                const int y1 = std::min(kSoilH, y + kWinR + 1);
+                const int win_area = (x1 - x0) * (y1 - y0);
+                if (win_area > 0 && soil_sum(x0, y0, x1, y1) * 100 >= win_area * 30) {
+                    wrow[x] = 0;
+                }
+            }
+        }
+        protected_water = align_nearest(wa_s.view(), dst_w, dst_h);
+    } else {
+        protected_water = align_nearest(water_mask, dst_w, dst_h);
+    }
+
+    // 扣除已确认的砖路/路线基面（3x3 轻膨胀覆盖 320x180 边界 1px 量化渗水）。
+    if (!protected_water.empty() && !road_mask.empty() && road_mask.channels() == 1) {
+        const Image road_s = align_nearest(road_mask, dst_w, dst_h);
+        const Image road_pad = dilate_binary(road_s.view(), make_rect_kernel(3, 3).view());
+        for (int y = 0; y < dst_h; ++y) {
+            const std::uint8_t* rrow = road_pad.row(y);
+            std::uint8_t* wrow = protected_water.row(y);
+            for (int x = 0; x < dst_w; ++x) {
+                if (rrow[x] != 0) wrow[x] = 0;
+            }
+        }
+    }
+    return protected_water;
+}
+
+// 遇前方水缘时的切线/干燥侧平滑微调：优先贴合路线切向，其次向干燥侧逐步偏转避开水缘，绝不直接致命停机。
+std::optional<double> pick_tangent_water_avoid_angle(const ImageView& water,
+                                                     Size frame,
+                                                     Point feet,
+                                                     double step_angle,
+                                                     double route_heading,
+                                                     double scale) {
+    if (water.empty()) return std::nullopt;
+    if (std::abs(std::remainder(route_heading - step_angle, 2.0 * std::numbers::pi)) >= 0.08 &&
+        !ray_hits_water(water, frame, feet, route_heading, scale, false)) {
+        return route_heading;
+    }
+    const int dry_side = select_dry_orthogonal_side(water, frame, feet, step_angle, scale);
+    const int sides[2] = {(dry_side != 0) ? dry_side : 1, (dry_side != 0) ? -dry_side : -1};
+    static constexpr double kOffsets[5] = {0.35, 0.65, 1.00, 1.35, std::numbers::pi * 0.5};
+    for (const int side : sides) {
+        for (const double off : kOffsets) {
+            const double cand =
+                std::remainder(step_angle + static_cast<double>(side) * off, 2.0 * std::numbers::pi);
+            if (!ray_hits_water(water, frame, feet, cand, scale, false)) {
+                return cand;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 // 检查沿 dir_rad 前向半平面（dist ∈ [88, 165]px 且 along >= 12px）是否仍存在连续白线（含 90° 正常弯臂），
 // 用于在 same_spot_ping_pong==0 时精确区分「正常 90° 弯角」与「前方树冠/障碍截断」。
 bool has_forward_route_continuation(const ImageView& line_mask,
@@ -2280,11 +2425,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (live_frame.ok() && frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe)) {
                             (void)retract_if_line_still_active(ctx, live_frame.value.view(), 0.15);
                         }
-                        const auto meal = run_safe_eat_guarded(ctx, AutoEatConfig{}, true);
+                        AutoEatConfig ecfg{};
+                        ecfg.defer_when_slot_hidden = false;
+                        bool pre_blocked = false;
+                        auto meal = run_safe_eat_guarded(ctx, ecfg, true, 2.6, 0.12, &pre_blocked);
                         out.eat_attempts += meal.attempts;
-                        if (meal.outcome != EatOutcome::AteRestored &&
-                            meal.outcome != EatOutcome::NotNeeded &&
-                            meal.outcome != EatOutcome::OvereatDismissed) {
+                        if (pre_blocked && !ctx.should_stop() && ctx.hud_probe != nullptr) {
+                            if (auto retry_frame = ctx.frames->capture();
+                                retry_frame.ok() && frame_geometry_ok(ctx, retry_frame.value.view(), geometry, safe) &&
+                                !ctx.hud_probe->is_rod_equipped(retry_frame.value.view(), *ctx.mapper)) {
+                                detail::ensure_rod_equipped(ctx, retry_frame.value.view());
+                                pre_blocked = false;
+                                meal = run_safe_eat_guarded(ctx, ecfg, true, 2.6, 0.12, &pre_blocked);
+                                out.eat_attempts += meal.attempts;
+                            }
+                        }
+                        if (pre_blocked ||
+                            (meal.outcome != EatOutcome::AteRestored &&
+                             meal.outcome != EatOutcome::OvereatDismissed)) {
                             fail("pond_stamina", "补食未确认，鱼塘钓鱼已停止");
                             break;
                         }
@@ -2355,17 +2513,27 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
         }
 
-        const auto water = after.value.empty() ? scene.water.mask_small.view() : after_scene.water.mask_small.view();
-        const auto look = [&](double d) {
-            return Point{
-                step.feet.x + static_cast<int>(std::lround(std::cos(step.angle) * d * ctx.mapper->scale())),
-                step.feet.y + static_cast<int>(std::lround(std::sin(step.angle) * d * ctx.mapper->scale())),
-            };
-        };
-        if (mask_at(water, geometry, look(14.0)) || mask_at(water, geometry, look(27.0))) {
-            release_sprint_hold(TouchReleaseReason::Risk);
-            fail("pond_water_ahead", "路线前方被识别为水面，已停止以免走入鱼塘");
-            break;
+        const auto& active_scene = after.value.empty() ? scene : after_scene;
+        const Image protected_water = build_soil_protected_water_mask(
+            active_scene.water.mask_small.view(), active_scene.soil_mask.view(), step.mask.view());
+        const ImageView safe_water =
+            protected_water.empty() ? active_scene.water.mask_small.view() : protected_water.view();
+        LineObservation move_step = step;
+        bool water_edge_nudged = false;
+        if (ray_hits_water(safe_water, geometry, move_step.feet, move_step.angle, ctx.mapper->scale(), false)) {
+            if (const auto adj = pick_tangent_water_avoid_angle(
+                    safe_water, geometry, move_step.feet, move_step.angle, move_step.heading, ctx.mapper->scale());
+                adj.has_value()) {
+                move_step.angle = *adj;
+                move_step.bend = true;
+                water_edge_nudged = true;
+                detail::emit_info(ctx, "路线前方贴近水缘，已向干燥侧切线微调避让");
+            } else {
+                // 三面贴水/岸边空气墙不直接触发致命误停，降速推进并统一交由既有 pond_movement_stalled 兜底。
+                move_step.bend = true;
+                water_edge_nudged = true;
+                detail::emit_info(ctx, "路线前方紧贴水缘，保持低速推进并交由停滞自愈兜底");
+            }
         }
         before_step = Image::from_view(step_frame);
         after = {};
@@ -2375,12 +2543,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         // - enable_sprint 仅控制是否在直道外圈稳态下通过副指 contact 2 点按 sprint_button；
         // - 单指无障碍后端继续降级至 route_step。
         const bool continuous_hold = stick.is_multitouch();
-        const bool gentle_mode = step.bend || pivot_turn_active || guiding_back || canopy_coasting || bypass_step_active;
+        const bool gentle_mode =
+            move_step.bend || pivot_turn_active || guiding_back || canopy_coasting || bypass_step_active ||
+            water_edge_nudged;
         const bool want_sprint = cfg.enable_sprint && continuous_hold && !gentle_mode && dead_end_ticks == 0;
-        last_move_angle = step.angle;
+        last_move_angle = move_step.angle;
         last_move_mag = gentle_mode ? 0.86 : 1.0;
         if (continuous_hold) {
-            if (!route_cruise(ctx, stick, step, gentle_mode, want_sprint)) {
+            if (!route_cruise(ctx, stick, move_step, gentle_mode, want_sprint)) {
                 release_sprint_hold(TouchReleaseReason::Risk);
                 if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                     fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
@@ -2429,7 +2599,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 stick.set_sprinting_state(false);
             }
             const double step_bearing_deg =
-                std::abs(std::remainder(step.angle - (-std::numbers::pi / 2.0), 2.0 * std::numbers::pi)) *
+                std::abs(std::remainder(move_step.angle - (-std::numbers::pi / 2.0), 2.0 * std::numbers::pi)) *
                 (180.0 / std::numbers::pi);
             const bool sharp_steering = guiding_back || pivot_turn_active || step_bearing_deg >= 35.0;
             const double step_slice_s =
@@ -2440,17 +2610,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
         } else {
             release_sprint_hold(TouchReleaseReason::NormalHold);
-            if (!route_step(ctx, stick, step)) {
+            if (!route_step(ctx, stick, move_step)) {
                 if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                     fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
                 }
                 break;
             }
         }
-        prev_nearest = step.nearest;
-        prev_heading = step.heading;
+        prev_nearest = move_step.nearest;
+        prev_heading = move_step.heading;
         has_prev_route = true;
-        heading = step.heading;
+        heading = move_step.heading;
         moved = true;
         if (!continuous_hold) {
             ctx.clock->sleep_s(0.10);

@@ -344,20 +344,26 @@ LocalFishDetectFn make_coastal_local_fish_detect_fn(const CoordMapper& mapper,
                                                     const FishDetectorOnnx* fish_onnx,
                                                     std::string_view target_quality,
                                                     const ImageView& pier_mask_small,
-                                                    double water_tol_px_720) {
+                                                    double water_tol_px_720,
+                                                    const ImageView& exclusion_mask_small) {
     if (fish_onnx == nullptr || !fish_onnx->ready() || cached_ocean.mask_small.empty()) {
         return {};
     }
     const CoordMapper mapper_copy = mapper;
     const OceanSegmentResult ocean_copy = cached_ocean;
     const Image pier_copy = pier_mask_small.empty() ? Image{} : Image::from_view(pier_mask_small);
+    const Image excl_copy = exclusion_mask_small.empty() ? Image{} : Image::from_view(exclusion_mask_small);
     const std::string quality_copy(target_quality);
-    return [mapper_copy, ocean_copy, fish_onnx, quality_copy, pier_copy, water_tol_px_720](
+    return [mapper_copy, ocean_copy, fish_onnx, quality_copy, pier_copy, excl_copy, water_tol_px_720](
                const ImageView& rf, const Rect& crop_roi) -> std::vector<FishShadow> {
+        LocalFishCropFilterOptions fopts{};
+        if (!excl_copy.empty()) {
+            fopts.non_fish_exclusion_mask = excl_copy.view();
+        }
         return detect_fish_shadows_in_local_crop(
             rf, mapper_copy, crop_roi, ocean_copy, *fish_onnx,
             pier_copy.empty() ? ImageView{} : pier_copy.view(),
-            std::nullopt, quality_copy, water_tol_px_720);
+            std::nullopt, quality_copy, water_tol_px_720, &fopts);
     };
 }
 
@@ -637,8 +643,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     auto check_aim_toasts = [&](const ImageView& fv, bool allow_ocr, bool* out_cast_rejected) -> bool {
         if (out_cast_rejected) *out_cast_rejected = false;
-        if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
-            return true;
+        if (ctx.food != nullptr) {
+            const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
+            if (fst.hunger_zero || fst.low_stamina_toast) {
+                return true;
+            }
         }
         if (allow_ocr && ctx.ocr != nullptr) {
             std::vector<std::string> texts;
@@ -954,6 +963,16 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         if (bh.state != BobberState::Hit && (now - down_ts) >= kCastInvalidEarlyCheckS) {
             const auto knob_red = BobberDetector::detect_cast_knob_red_invalid(fv, *ctx.mapper, cast_pt);
             if (knob_red.is_red_invalid) {
+                // 拉黑/标为 CastRejected 前先核查是否因体力不足导致抛竿受拒，体力不足优先触发补食。
+                if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr)) {
+                    res.stamina_exhausted = true;
+                    res.status = AimCastStatus::StaminaExhausted;
+                    res.last_frame = cap.value.clone();
+                    (void)ctx.touch->up(0);
+                    res.cancelled = true;
+                    res.cast_released = false;
+                    return res;
+                }
                 detail::emit_info(ctx, "t=" +
                                            std::to_string(static_cast<int>(std::lround((now - down_ts) * 1000.0))) +
                                            "ms 检测到右下抛竿摇杆红球无效态（red_px=" +
@@ -971,6 +990,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             if (red_started_s < 0.0) red_started_s = now;
             ++red_streak;
             if (red_streak >= 10 && (now - red_started_s) >= 1.2) {
+                if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr)) {
+                    res.stamina_exhausted = true;
+                    res.status = AimCastStatus::StaminaExhausted;
+                    res.last_frame = cap.value.clone();
+                    (void)ctx.touch->up(0);
+                    res.cancelled = true;
+                    res.cast_released = false;
+                    return res;
+                }
                 detail::emit_info(ctx, "抛竿圈持续处于红圈不可抛区（疑似浅滩/岸上），提前取消本竿避免空耗");
                 cancel_cast();
                 res.cast_rejected = true;
@@ -2046,9 +2074,20 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         cancel_cast();
         res.status = AimCastStatus::Clamped;
     } else if (last_seen_state == BobberState::Red) {
-        cancel_cast();
-        res.cast_rejected = true;
-        res.status = AimCastStatus::CastRejected;
+        if (auto fin_cap = ctx.frames->capture();
+            fin_cap.ok() && !fin_cap.value.empty() &&
+            check_aim_toasts(fin_cap.value.view(), /*allow_ocr=*/true, nullptr)) {
+            res.stamina_exhausted = true;
+            res.status = AimCastStatus::StaminaExhausted;
+            res.last_frame = fin_cap.value.clone();
+            (void)ctx.touch->up(0);
+            res.cancelled = true;
+            res.cast_released = false;
+        } else {
+            cancel_cast();
+            res.cast_rejected = true;
+            res.status = AimCastStatus::CastRejected;
+        }
     } else if (strict_hit || dashed_cancel_abort ||
                (has_live_fish_fn &&
                 (fish_miss_ticks >= 6 || (ctx.clock->now_s() - last_real_fish_obs_t) > 2.2))) {
@@ -2373,8 +2412,11 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {
+                AutoEatConfig ecfg{};
+                ecfg.defer_when_slot_hidden = false;
+                const bool force_eat = fst.low_stamina_toast && !fst.hunger_zero;
                 bool pre_blocked = false;
-                const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false, 2.6, 0.12, &pre_blocked);
+                const auto er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
                 res.eat_attempts += er.attempts;
                 if (!pre_blocked) {
                     if (er.outcome == EatOutcome::Stopped) {

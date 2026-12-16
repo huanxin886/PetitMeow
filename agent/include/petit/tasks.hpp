@@ -181,6 +181,9 @@ struct AutoEatConfig {
     double overeat_cooldown_s = kOvereatToastCooldownS;
     int food_bag_circuit_limit = FoodBagBackoff::kDefaultLimit; // 连续误开便携餐食包熔断上限，默认 3
     double slot_reappear_timeout_s = 1.2; // 移动端挥斧/挥工具短暂隐藏快捷食物槽时的最大等待显现时长
+    // 仅伐木/采集等挥工具短暂隐藏快捷食物槽的场景允许超时后 0 点击暂缓；
+    // 钓鱼等已明确检出低体力且快捷栏常驻的场景应设为 false，超时后仍按需点击食槽。
+    bool defer_when_slot_hidden = true;
 
     static AutoEatConfig from_json(std::string_view json_text);
 };

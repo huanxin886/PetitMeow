@@ -421,14 +421,25 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
     if (detect_friend_summary_popup(frame, *ctx.mapper).has_value()) {
         return false;
     }
+    const bool has_hud_probe = (ctx.hud_probe != nullptr);
+    const bool idle_hud = has_hud_probe && ctx.hud_probe->is_idle_hud(frame, *ctx.mapper);
+    if (require_idle_hud && has_hud_probe && !idle_hud) {
+        return false;
+    }
     if (ctx.dialogue != nullptr && ctx.dialogue->detect(frame, *ctx.mapper).has_value()) {
         return false;
     }
     if (DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper)) {
-        return false;
-    }
-    if (require_idle_hud && ctx.hud_probe != nullptr && !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
-        return false;
+        // 晴天亮沙滩/浅色地面易在底部气泡区触发纯色暖奶油误报；
+        // 当主世界空闲持竿 HUD 或橙色 0 体力锚点明确可见且无对话选项胶囊时，不视为真实对话气泡。
+        const bool has_pills = !DialogueDetector::find_choice_pills(frame, *ctx.mapper).empty();
+        const bool main_world_hud_visible =
+            idle_hud ||
+            (ctx.food != nullptr &&
+             ctx.food->match_hunger_zero(frame, *ctx.mapper) >= FoodVision::kZeroMaskCcThreshold);
+        if (!main_world_hud_visible || has_pills) {
+            return false;
+        }
     }
     if (BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper)) {
         return false;
@@ -1915,22 +1926,63 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         if (!ref_frame.empty()) {
             (void)retract_if_line_still_active(ctx, ref_frame, 0.18);
         }
+        bool effective_force = force;
+        if (!ref_frame.empty() && ctx.hud_probe != nullptr &&
+            !ctx.hud_probe->is_rod_equipped(ref_frame, *ctx.mapper)) {
+            ensure_rod_equipped(ctx, ref_frame);
+        }
+        if (!effective_force && !ref_frame.empty()) {
+            const FoodStatus pre_st = ctx.food->inspect(ref_frame, *ctx.mapper);
+            if (pre_st.low_stamina_toast && !pre_st.hunger_zero) {
+                effective_force = true;
+            }
+        }
         AutoEatConfig ecfg{};
         ecfg.max_eat_attempts = cfg.max_eat_attempts;
+        ecfg.defer_when_slot_hidden = false;
         bool pre_blocked = false;
-        const AutoEatResult er = run_safe_eat_guarded(ctx, ecfg, force, 2.6, 0.12, &pre_blocked);
+        AutoEatResult er = run_safe_eat_guarded(ctx, ecfg, effective_force, 2.6, 0.12, &pre_blocked);
         res.eat_attempts += er.attempts;
+        if (pre_blocked && !ctx.should_stop() && ctx.hud_probe != nullptr) {
+            if (auto retry_cap = ctx.frames->capture();
+                retry_cap.ok() && !retry_cap.value.empty() &&
+                !ctx.hud_probe->is_rod_equipped(retry_cap.value.view(), *ctx.mapper)) {
+                ensure_rod_equipped(ctx, retry_cap.value.view());
+                pre_blocked = false;
+                er = run_safe_eat_guarded(ctx, ecfg, effective_force, 2.6, 0.12, &pre_blocked);
+                res.eat_attempts += er.attempts;
+            }
+        }
+        if (!pre_blocked && er.outcome == EatOutcome::NotNeeded && !effective_force && !ctx.should_stop()) {
+            // 入口已确认低体力，若吐司在等 HUD 窗口内淡出导致 0 点击 NotNeeded，以强制补食补试一次。
+            effective_force = true;
+            pre_blocked = false;
+            er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
+            res.eat_attempts += er.attempts;
+        }
         if (pre_blocked) {
-            if (force) {
-                ++consecutive_eat_failures;
+            ++consecutive_eat_failures;
+            detail::emit_warn(ctx, "补食前主界面持续受阻，未能执行补食（失败 " +
+                                       std::to_string(consecutive_eat_failures) + "/" +
+                                       std::to_string(cfg.max_eat_attempts) + "）");
+            if (effective_force || consecutive_eat_failures >= cfg.max_eat_attempts) {
+                return FishingStopReason::EatCircuitBroken;
             }
             return std::nullopt;
         }
         switch (er.outcome) {
         case EatOutcome::AteRestored:
         case EatOutcome::OvereatDismissed:
-        case EatOutcome::NotNeeded:
             consecutive_eat_failures = 0;
+            return std::nullopt;
+        case EatOutcome::NotNeeded:
+            ++consecutive_eat_failures;
+            detail::emit_warn(ctx, "已检出体力不足但补食返回无需进食，拒绝静默放行（失败 " +
+                                       std::to_string(consecutive_eat_failures) + "/" +
+                                       std::to_string(cfg.max_eat_attempts) + "）");
+            if (effective_force || consecutive_eat_failures >= cfg.max_eat_attempts) {
+                return FishingStopReason::EatCircuitBroken;
+            }
             return std::nullopt;
         case EatOutcome::NoFoodConfigured:
             return FishingStopReason::OutOfStaminaNoFood;
@@ -2359,7 +2411,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
                 zero_stamina = fst.hunger_zero || fst.low_stamina_toast;
                 if (zero_stamina) {
-                    if (const auto stop_r = try_fallback_eat(/*force=*/false); stop_r.has_value()) {
+                    if (const auto stop_r = try_fallback_eat(/*force=*/false, fv); stop_r.has_value()) {
                         res.reason = *stop_r;
                         break;
                     }
@@ -2415,6 +2467,14 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                             res.reason = FishingStopReason::CaptureFailed;
                             res.message = "瞄准期间截屏失败，中止本轮抛竿";
                             break;
+                        }
+                        if (ar.status == AimCastStatus::StaminaExhausted || ar.stamina_exhausted) {
+                            if (const auto stop_r = try_fallback_eat(/*force=*/true, ar.last_frame.view());
+                                stop_r.has_value()) {
+                                res.reason = *stop_r;
+                                break;
+                            }
+                            continue;
                         }
                         if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
                             funnel.record_verify_reject();

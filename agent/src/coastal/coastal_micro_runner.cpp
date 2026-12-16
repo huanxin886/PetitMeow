@@ -786,21 +786,31 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
         }
 
         // 2. 海岸海面与木栈桥分割（若赶海检测分支已前算则零重复推理直接复用）。
+        CoastalSceneSegment cs{};
         OceanSegmentResult ocean_seg;
         Image pier_small;
         if (has_precomputed_scene) {
-            ocean_seg = cached_beach_scene.ocean;
-            pier_small = cached_beach_scene.pier_mask_small;
+            cs = cached_beach_scene;
+            ocean_seg = cs.ocean;
+            pier_small = cs.pier_mask_small;
         } else if (seg_ai != nullptr) {
-            const CoastalSceneSegment cs =
-                segment_coastal_scene(frame.view(), seg_ai, ctx.mapper, /*allow_onnx=*/true,
-                                      beach_seg_ai, /*force_beach_seg=*/is_beachcombing_mode);
+            cs = segment_coastal_scene(frame.view(), seg_ai, ctx.mapper, /*allow_onnx=*/true,
+                                       beach_seg_ai, /*force_beach_seg=*/is_beachcombing_mode);
             ocean_seg = cs.ocean;
             pier_small = cs.pier_mask_small;
         } else {
             ocean_seg = segment_open_ocean(frame.view(), ctx.mapper);
             ocean_seg.mask_small = CoastalContourTracker::apply_mobile_hud_mask(ocean_seg.mask_small.view(), ctx.mapper);
             pier_small = segment_wooden_pier(frame.view(), ocean_seg.mask_small.view());
+            cs.ocean = ocean_seg;
+            cs.raw_deep_mask_small = ocean_seg.used_tidal_branch
+                                         ? ocean_seg.pre_tidal_mask_small.clone()
+                                         : ocean_seg.mask_small.clone();
+            cs.raw_deep_ocean_ratio = ocean_seg.used_tidal_branch
+                                          ? ocean_seg.pre_tidal_ocean_ratio
+                                          : ocean_seg.ocean_ratio;
+            cs.used_tidal_fallback = ocean_seg.used_tidal_branch;
+            cs.pier_mask_small = pier_small.clone();
         }
 
         const Image raw_steer_mask = extend_ocean_with_surf(frame.view(), ocean_seg.mask_small.view(), pier_small.view());
@@ -814,15 +824,18 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                 (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                     ? &ctx.coastal_ai->fish
                     : nullptr;
+            const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(cs);
+            const Image fish_excl = build_coastal_non_fish_exclusion_mask(cs, frame.view(), ctx.mapper);
             const auto raw_fish = detect_fish_shadows(frame.view(),
                                                       *ctx.mapper,
-                                                      &ocean_seg,
+                                                      &fish_ocean,
                                                       ctx.fish_detector,
                                                       allow_onnx_this_tick,
                                                       std::nullopt,
                                                       cfg.target_quality,
                                                       fish_ai,
-                                                      pier_small.view());
+                                                      pier_small.view(),
+                                                      fish_excl.view());
             for (const FishShadow& rf : raw_fish) {
                 const FishShadow f720 = to_fish_720(rf, *ctx.mapper);
                 if (is_reachable_coastal_fish_720(f720)) {
@@ -855,6 +868,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                         : nullptr;
                 OceanSegmentResult verify_ocean{};
                 Image verify_pier;
+                Image verify_excl;
                 const OceanSegmentResult* verify_ocean_ptr = nullptr;
                 if (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready()) {
                     const BeachSegmenterAI* verify_beach_seg =
@@ -862,10 +876,20 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                     const CoastalSceneSegment vscene =
                         segment_coastal_scene(vcap.value.view(), &ctx.coastal_ai->segmenter, ctx.mapper,
                                               /*allow_onnx=*/true, verify_beach_seg, /*force_beach_seg=*/false);
-                    verify_ocean = vscene.ocean;
+                    verify_ocean = build_fish_shadow_ocean_mask(vscene);
                     verify_ocean.mask_small =
                         CoastalContourTracker::apply_mobile_hud_mask(verify_ocean.mask_small.view(), ctx.mapper);
                     verify_pier = vscene.pier_mask_small;
+                    verify_excl = build_coastal_non_fish_exclusion_mask(vscene, vcap.value.view(), ctx.mapper);
+                    verify_ocean_ptr = &verify_ocean;
+                } else {
+                    const CoastalSceneSegment vscene =
+                        segment_coastal_scene(vcap.value.view(), nullptr, ctx.mapper, /*allow_onnx=*/false);
+                    verify_ocean = build_fish_shadow_ocean_mask(vscene);
+                    verify_ocean.mask_small =
+                        CoastalContourTracker::apply_mobile_hud_mask(verify_ocean.mask_small.view(), ctx.mapper);
+                    verify_pier = vscene.pier_mask_small;
+                    verify_excl = build_coastal_non_fish_exclusion_mask(vscene, vcap.value.view(), ctx.mapper);
                     verify_ocean_ptr = &verify_ocean;
                 }
                 const auto vraw = detect_fish_shadows(vcap.value.view(),
@@ -876,7 +900,8 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                                                       std::nullopt,
                                                       cfg.target_quality,
                                                       verify_fish_ai,
-                                                      verify_pier.view());
+                                                      verify_pier.view(),
+                                                      verify_excl.view());
                 std::vector<FishShadow> vf720;
                 for (const auto& f : vraw) {
                     vf720.push_back(to_fish_720(f, *ctx.mapper));

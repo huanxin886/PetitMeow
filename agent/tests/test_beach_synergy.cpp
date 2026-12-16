@@ -11,6 +11,7 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/fixed_fishing_helper.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
@@ -444,10 +445,13 @@ PETIT_TEST(BeachSegFourStepFusionPierAndGreenGrassAndTopology) {
         EXPECT_TRUE(count_nonzero_in_rect(sc.tidal_mask_small.view(), 202, 56, 222, 98) >= 400);
         EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 202, 56, 222, 98), 0);
         EXPECT_TRUE(sc.ocean.used_tidal_branch);
-        // 鱼影专用水域掩膜可安全叠加净化后的浅滩，而不污染巡海/赶海导航墙 sc.ocean.mask_small
+        // 鱼影专用水域掩膜仅保留真正深海，必须严格扣除浅滩与沙滩（浅滩/沙滩不会生成鱼影）。
         const petit::OceanSegmentResult fish_oc = petit::build_fish_shadow_ocean_mask(sc);
-        EXPECT_TRUE(count_nonzero_in_rect(fish_oc.mask_small.view(), 202, 56, 222, 98) >= 400);
+        EXPECT_EQ(count_nonzero_in_rect(fish_oc.mask_small.view(), 202, 56, 222, 98), 0);
+        EXPECT_TRUE(count_nonzero_in_rect(fish_oc.mask_small.view(), 228, 35, 310, 125) >= 6000);
         EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 202, 56, 222, 98), 0);
+        const petit::Image fish_excl = petit::build_coastal_non_fish_exclusion_mask(sc);
+        EXPECT_TRUE(count_nonzero_in_rect(fish_excl.view(), 202, 56, 222, 98) >= 400);
     }
 
     // ---- Step 2b (deep_px < 180): 绿草内陆 / 夜间星草内陆 / 高 SEG_OTHER 内陆均整体拒收 shoal ----
@@ -645,5 +649,164 @@ PETIT_TEST(BeachSegFourStepFusionSunsetCrossVerifyShoalRescueAndHeal) {
         const petit::Image not_healed =
             petit::heal_beach_seg_mask(bgr.view(), small_seed.view(), valid.view(), excl.view(), false);
         EXPECT_EQ(petit::count_nonzero(not_healed.view()), 400);
+    }
+}
+
+PETIT_TEST(CoastalFishMaskAndGateRejectShoalAndSandAllowDeepSeaAndInland) {
+    const petit::CoordMapper mapper(1280, 720);
+
+    auto make_box = [](double cx, double cy, double w, double h, double score = 0.86) {
+        petit::FishDetBox b{};
+        b.x1 = cx - w * 0.5;
+        b.y1 = cy - h * 0.5;
+        b.x2 = cx + w * 0.5;
+        b.y2 = cy + h * 0.5;
+        b.score = score;
+        return b;
+    };
+
+    // 1. 构造含 沙滩(x:0..120) + 浅滩(x:120..180) + 纯深海(x:180..320) 的海钓场景
+    //    （320x180 对应 1280x720 的 x:0..480 沙滩, 480..720 浅滩, 720..1280 深海）。
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_rect_bgr({0, 0, 480, 720}, 152, 188, 212);     // 暖沙滩
+    frame.fill_rect_bgr({480, 0, 240, 720}, 168, 198, 52);    // 青绿浅滩
+    frame.fill_rect_bgr({720, 0, 560, 720}, 190, 118, 24);    // 深蓝海面
+
+    petit::CoastalSceneSegment sc{};
+    sc.from_onnx = true;
+    sc.used_coastal_seg_onnx = true;
+    sc.used_beach_seg_onnx = true;
+    sc.ocean.from_onnx = true;
+    sc.ocean.mask_small = petit::Image(320, 180, 1, 0);
+    fill_gray_rect(sc.ocean.mask_small, 180, 20, 315, 160, 255);
+    // 故意让 raw_deep 与浅滩局部重叠，验证 build_fish_shadow_ocean_mask 严格扣除浅滩与沙滩。
+    sc.raw_deep_mask_small = petit::Image(320, 180, 1, 0);
+    fill_gray_rect(sc.raw_deep_mask_small, 170, 20, 315, 160, 255);
+    sc.raw_deep_ocean_ratio = 0.40;
+    sc.ocean.ocean_ratio = 0.38;
+
+    sc.beach_sand_mask_small = petit::Image(320, 180, 1, 0);
+    fill_gray_rect(sc.beach_sand_mask_small, 0, 20, 120, 160, 255);
+    sc.beach_shoal_mask_small = petit::Image(320, 180, 1, 0);
+    fill_gray_rect(sc.beach_shoal_mask_small, 120, 20, 180, 160, 255);
+    sc.tidal_mask_small = sc.beach_shoal_mask_small.clone();
+    sc.pier_mask_small = petit::Image(320, 180, 1, 0);
+
+    const petit::OceanSegmentResult fish_ocean = petit::build_fish_shadow_ocean_mask(sc);
+    const petit::Image excl = petit::build_coastal_non_fish_exclusion_mask(sc, frame.view(), &mapper);
+
+    // 浅滩和沙滩在鱼影水域掩膜中必须为 0，深海区域完整保留。
+    EXPECT_EQ(count_nonzero_in_rect(fish_ocean.mask_small.view(), 0, 20, 120, 160), 0);
+    EXPECT_EQ(count_nonzero_in_rect(fish_ocean.mask_small.view(), 120, 20, 180, 160), 0);
+    EXPECT_TRUE(count_nonzero_in_rect(fish_ocean.mask_small.view(), 182, 22, 312, 158) >= 15000);
+    EXPECT_TRUE(count_nonzero_in_rect(excl.view(), 0, 20, 120, 160) >= 14000);
+    EXPECT_TRUE(count_nonzero_in_rect(excl.view(), 120, 20, 180, 160) >= 7000);
+
+    // segment_fish_water_candidates 传入排斥掩膜时绝不能把青绿浅滩补回鱼影水域。
+    const petit::Image cand_water =
+        petit::segment_fish_water_candidates(frame.view(), &fish_ocean, &mapper, excl.view());
+    EXPECT_EQ(count_nonzero_in_rect(cand_water.view(), 120, 20, 180, 160), 0);
+    EXPECT_EQ(count_nonzero_in_rect(cand_water.view(), 0, 20, 120, 160), 0);
+
+    // 2. 鱼影水域门禁：浅滩/沙滩/浅滩边界鱼影全判无鱼（不可被 6px 容差或 hollow 救活），深海真鱼正常通过。
+    const auto g_sand = petit::evaluate_fish_water_gate(
+        make_box(260, 340, 56, 26, 0.91), 1280, 720, 1.0,
+        fish_ocean.mask_small.view(), sc.pier_mask_small.view(), nullptr, 6.0, false, false, excl.view());
+    EXPECT_FALSE(g_sand.passed);
+    EXPECT_TRUE(g_sand.rejected_by_exclusion);
+
+    const auto g_shoal = petit::evaluate_fish_water_gate(
+        make_box(600, 340, 56, 26, 0.92), 1280, 720, 1.0,
+        fish_ocean.mask_small.view(), sc.pier_mask_small.view(), nullptr, 6.0, false, false, excl.view());
+    EXPECT_FALSE(g_shoal.passed);
+    EXPECT_TRUE(g_shoal.rejected_by_exclusion);
+    EXPECT_FALSE(g_shoal.rescued_hollow_in_water);
+
+    // 紧贴深海边界的浅滩边缘假鱼（中心落在浅滩内仅距深海 2px）也必须被排斥。
+    const auto g_shoal_edge = petit::evaluate_fish_water_gate(
+        make_box(716, 340, 56, 26, 0.93), 1280, 720, 1.0,
+        fish_ocean.mask_small.view(), sc.pier_mask_small.view(), nullptr, 6.0, false, false, excl.view());
+    EXPECT_FALSE(g_shoal_edge.passed);
+    EXPECT_TRUE(g_shoal_edge.rejected_by_exclusion);
+
+    // 深海真鱼影正常通过。
+    const auto g_deep = petit::evaluate_fish_water_gate(
+        make_box(960, 340, 60, 28, 0.80), 1280, 720, 1.0,
+        fish_ocean.mask_small.view(), sc.pier_mask_small.view(), nullptr, 6.0, false, false, excl.view());
+    EXPECT_TRUE(g_deep.passed);
+    EXPECT_FALSE(g_deep.rejected_by_exclusion);
+
+    // 即使四面环海的空洞恰好标在浅滩排斥区，也绝不被 rescued_hollow_in_water 救活。
+    petit::Image hollow_deep = fish_ocean.mask_small.clone();
+    petit::Image hollow_shoal_excl = excl.clone();
+    fill_gray_rect(hollow_deep, 236, 80, 244, 88, 0);
+    fill_gray_rect(hollow_shoal_excl, 236, 80, 244, 88, 255);
+    const auto g_hollow_shoal = petit::evaluate_fish_water_gate(
+        make_box(960, 336, 48, 24, 0.90), 1280, 720, 1.0,
+        hollow_deep.view(), sc.pier_mask_small.view(), nullptr, 6.0, false, false, hollow_shoal_excl.view());
+    EXPECT_FALSE(g_hollow_shoal.passed);
+    EXPECT_FALSE(g_hollow_shoal.rescued_hollow_in_water);
+    EXPECT_TRUE(g_hollow_shoal.rejected_by_exclusion);
+
+    // 端到端 filter_onnx_fish_boxes：混合沙滩假鱼 + 浅滩假鱼 + 深海真鱼，仅保留深海真鱼。
+    const std::vector<petit::FishDetBox> mixed = {
+        make_box(260, 340, 56, 26, 0.91), // 沙滩 -> 拒
+        make_box(600, 340, 56, 26, 0.92), // 浅滩 -> 拒
+        make_box(716, 340, 56, 26, 0.93), // 浅滩边缘 -> 拒
+        make_box(960, 340, 60, 28, 0.80), // 深海真鱼 -> 通过
+    };
+    const auto kept = petit::filter_onnx_fish_boxes(
+        frame.view(), mapper, mixed, fish_ocean.mask_small.view(), sc.pier_mask_small.view(),
+        std::nullopt, "all", 55.0, 585.0, 6.0, false, false, 410.0, excl.view());
+    EXPECT_EQ(kept.size(), std::size_t{1});
+    EXPECT_NEAR(kept.front().cx, 960, 4);
+
+    // 3. 无 beach_seg 场景（仅 coastal_seg + 暖沙滩帧像素）：排斥掩膜自动兜底拒掉沙滩鱼影，且不误伤深海真鱼。
+    {
+        petit::CoastalSceneSegment no_bseg = sc;
+        no_bseg.used_beach_seg_onnx = false;
+        no_bseg.beach_sand_mask_small = {};
+        no_bseg.beach_shoal_mask_small = {};
+        const petit::Image fallback_excl =
+            petit::build_coastal_non_fish_exclusion_mask(no_bseg, frame.view(), &mapper);
+        // 扣除左上 HUD (x<84,y<61) 与左下摇杆 (x<98,y>=101) 后，(20,30,110,150) 理论最大非 HUD 有效面积约 4980px。
+        EXPECT_TRUE(count_nonzero_in_rect(fallback_excl.view(), 20, 30, 110, 150) >= 4200);
+        EXPECT_TRUE(count_nonzero_in_rect(fallback_excl.view(), 4, 64, 116, 98) >= 3400);
+        const auto kept_no_bseg = petit::filter_onnx_fish_boxes(
+            frame.view(), mapper, mixed, fish_ocean.mask_small.view(), no_bseg.pier_mask_small.view(),
+            std::nullopt, "all", 55.0, 585.0, 6.0, false, false, 410.0, fallback_excl.view());
+        EXPECT_EQ(kept_no_bseg.size(), std::size_t{1});
+        EXPECT_NEAR(kept_no_bseg.front().cx, 960, 4);
+    }
+
+    // 4. 内陆鱼塘/河流与星空街市运河路径（不传海钓排斥掩膜或 bazaar_layout=true）不受影响。
+    {
+        petit::Image inland_water(320, 180, 1, 0);
+        fill_gray_rect(inland_water, 80, 40, 240, 140, 255);
+        const std::vector<petit::FishDetBox> inland_boxes = {make_box(640, 320, 56, 26, 0.78)};
+        const auto inland_kept = petit::filter_onnx_fish_boxes(
+            frame.view(), mapper, inland_boxes, inland_water.view(), {},
+            std::nullopt, "all", 55.0, 640.0, 22.0, false, false, 410.0);
+        EXPECT_EQ(inland_kept.size(), std::size_t{1});
+
+        const auto bazaar_kept = petit::filter_onnx_fish_boxes(
+            frame.view(), mapper, inland_boxes, inland_water.view(), {},
+            std::nullopt, "all", 100.0, 600.0, 0.0, true, true, 445.0, excl.view());
+        EXPECT_EQ(bazaar_kept.size(), std::size_t{1});
+    }
+
+    // 5. 定点海钓场景构造时自动缓存基于当帧 frame_bgr 的 non_fish_exclusion_mask_small，
+    //    确保无 beach_seg 帧下瞄准期局部裁窗与初检/重检的暖沙滩排斥口径 100% 一致。
+    {
+        petit::CoordMapper mutable_mapper(1280, 720);
+        petit::TaskContext fixed_ctx{};
+        fixed_ctx.mapper = &mutable_mapper;
+        const petit::FixedWaterScene fscene = petit::detect_fixed_spot_scene_only(
+            fixed_ctx, frame.view(), /*use_onnx=*/false, petit::FixedWaterKind::Ocean);
+        EXPECT_EQ(fscene.kind, petit::FixedWaterKind::Ocean);
+        EXPECT_FALSE(fscene.non_fish_exclusion_mask_small.empty());
+        EXPECT_TRUE(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 20, 30, 110, 150) >= 4200);
+        EXPECT_TRUE(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 4, 64, 116, 98) >= 3400);
+        EXPECT_EQ(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 210, 40, 300, 140), 0);
     }
 }
