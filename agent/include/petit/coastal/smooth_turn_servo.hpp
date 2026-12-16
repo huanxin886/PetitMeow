@@ -238,4 +238,255 @@ std::vector<MobileCameraStroke> split_mobile_yaw_strokes(int total_yaw_dx_720,
                                                          const CoordMapper* mapper = nullptr,
                                                          int max_stroke_dx_720 = 220);
 
+
+// ---- 平滑连续巡航偏航与前向解耦控制器 ----
+//
+// 实机铁律：本作无蟹行步态，左摇杆一旦偏推 30..45 度角色躯干立刻扭头、斜推占比 87%、疾跑断档。
+// 因此把「贴边纠偏 + 凸湾前馈」全部吸收进右手指连续偏航（dx），左摇杆常规帧保持纯前推 N，
+// 仅在真踩水时叠加温和向陆辅助角，从根上消灭蟹行与无端停步。
+struct CoastalCruiseYawConfig {
+    // 自适应 EMA：同向稳态温和跟线，大幅突变/凸湾紧急期抬 alpha 降相位滞后。
+    double alpha_steady = 0.36;
+    double alpha_urgent = 0.58;
+    double urgent_switch_deg = 34.0;
+    double urgent_jump_deg = 22.0;
+    // 温和贴边距离偏航项（消灭蟹行的核心）：远离水线时改由偏航拉回，不再斜推左摇杆。
+    double lane_deadband_px = 16.0;
+    double dist_yaw_gain = 0.20;
+    double dist_yaw_max_deg = 24.0;
+    // 近水/踩水改叠加向陆温和偏航偏置，防踩水。
+    double min_safe_dist_px = 64.0;
+    double feet_water_safe = 0.18;
+    double inland_bias_min_deg = 4.0;
+    double inland_bias_max_deg = 14.0;
+    // 凸湾/弯道曲率前馈：提前把大曲率吸收进偏航，防凸湾滞后冲入浅海。
+    double preview_ff_gain = 0.30;
+    double preview_ff_max_deg = 18.0;
+    double preview_ff_min_abs_deg = 18.0;
+    // 前方走廊水体偏高时叠加向陆偏航，防直冲深水凹湾。
+    double corridor_water_threshold = 0.18;
+    double corridor_inland_gain = 55.0;
+    double corridor_inland_max_deg = 18.0;
+    // 死区收细且柔和渐衰减，替代旧大死区硬截断后的骤跳。
+    double deadband_deg = 3.0;
+    // 比例系数平滑标定（px/deg）：正常巡航 / 同向持续弯道 / 反向收敛防过冲。
+    double kp_cruise_px_per_deg = 1.9;
+    double kp_curve_px_per_deg = 2.4;
+    double kp_converge_px_per_deg = 1.3;
+    // 单拍上限与步间变化率限幅（Slew-Rate Limiter），彻底消除画面阶跃顿挫与把海面甩出视野。
+    double max_step_px = 68.0;
+    double max_step_urgent_px = 96.0;
+    double max_delta_px = 28.0;
+    double max_delta_urgent_px = 46.0;
+    // 左摇杆前向解耦限幅：常规辅助偏角 <= 0.10rad（≈5.7°），仅实测踩水才允许温和向陆避水 <= 0.30rad。
+    double walk_clamp_rad = 0.10;
+    double walk_water_escape_rad = 0.30;
+    double walk_assist_gain = 0.18;
+    double walk_assist_min_deg = 10.0;
+    double extreme_feet_water_ratio = 0.25;
+    double extreme_water_dist_px = 52.0;
+    // 连续镜头指保活：1..5 拍微小波动期严禁抬指，>= 6 拍持续无需转向才释放。
+    int hold_keep_ticks = 6;
+    double keep_dx_threshold_px = 4.0;
+    double eff_yaw_err_clamp_deg = 120.0;
+};
+
+struct CoastalCruiseYawInput {
+    OceanSide ocean_side = OceanSide::None;
+    double bearing_deg = 0.0;                // 2D 等高线跟踪角（>0 右转）
+    double preview_bearing_deg = 0.0;        // 远处 280px 弯道前瞻偏角
+    double target_lane_px = 0.0;             // 目标巡逻轨到水线距离
+    double eff_water_dist_px = 0.0;          // 有效到水线距离
+    double feet_water_ratio = 0.0;           // 脚下水体占比
+    double ahead_corridor_water_ratio = 0.0; // 前方走廊水体占比
+    bool pier_nearby = false;
+    bool pier_early_warning = false;
+    bool boulder_ahead = false;
+    bool too_close_to_water = false;
+    bool pier_first_tick_evade = false;
+    bool deep_bay_inland_carve = false;
+    bool on_tidal_flat = false;
+    double dt_s = 0.24;
+    // 既有安全避让角直通入口（绕码头/深水凹湾切弯时原样透传，绝不被新律覆盖）。
+    double safe_walk_angle_rad = -1.5707963267948966;
+};
+
+struct CoastalCruiseYawOutput {
+    double effective_yaw_err_deg = 0.0;   // 融合切线 + 贴边偏置 + 前馈后的目标偏航角
+    double smoothed_bearing_deg = 0.0;
+    double dist_bias_deg = 0.0;
+    double feedforward_deg = 0.0;
+    double kp_used = 0.0;
+    double yaw_dx_px = 0.0;
+    double walk_angle_rad = -1.5707963267948966;
+    bool keep_camera_held = false;
+    bool hold_release = false;
+    bool urgent = false;
+    bool safety_pass_through = false; // 绕码头/深水凹湾切弯沿用既有安全避让角
+};
+
+class CoastalCruiseYawController {
+public:
+    explicit CoastalCruiseYawController(CoastalCruiseYawConfig cfg = {}) noexcept;
+
+    const CoastalCruiseYawConfig& config() const noexcept { return cfg_; }
+    void set_config(CoastalCruiseYawConfig cfg) noexcept { cfg_ = cfg; }
+
+    // 掉头 / 重置 / 丢海恢复后必须清状态，防止旧相位滞后污染新航向。
+    void reset() noexcept;
+
+    CoastalCruiseYawOutput step(const CoastalCruiseYawInput& in) noexcept;
+
+private:
+    CoastalCruiseYawConfig cfg_{};
+    std::optional<double> smoothed_bearing_deg_;
+    std::optional<double> prev_dx_px_;
+    int held_streak_ = 0;
+    CoastalCruiseYawOutput last_out_{};
+};
+
+// ---- 假丢海抬头复核（防浅滩绿海误判 180 度掉头）----
+
+struct FalseLostSeaRecheckInput {
+    double raw_deep_ocean_ratio = 0.0;
+    double ocean_ratio = 0.0;
+    bool on_tidal_flat = false;
+    double horizon_ocean_ratio = 0.0;
+    double inland_grass_ratio = 0.0;
+    double inland_snow_ratio = 0.0;
+};
+
+// 非明显高占比草/雪内陆时才允许轻抬头远海复核（真内陆不白等 0.12s）。
+bool should_recheck_false_lost_sea(const FalseLostSeaRecheckInput& in) noexcept;
+
+// 抬头后见到海面即判定「低俯角/浅绿海假丢海」，必须跳过 180 度掉头继续沿原方向巡海。
+bool false_lost_sea_confirmed_sea(const FalseLostSeaRecheckInput& in) noexcept;
+
+// 抬头复核仍彻底无海时，要求连续 2 拍确认后才允许 180 度掉头。
+struct FalseLostSeaConfirmGate {
+    int confirm_ticks = 2;
+    int streak = 0;
+    void reset() noexcept { streak = 0; }
+    // 返回值：true 表示已达到连续确认拍数（可执行掉头）。
+    bool note(bool still_no_sea) noexcept;
+};
+
+// ---- 沙滩守护触发门槛（防高频回切死锁）----
+
+struct BeachGuardGateConfig {
+    double shoal_far_drift_px = 165.0;
+    double hard_inland_risk_px = 135.0;
+    double inland_grass_min_ratio = 0.22;
+    double inland_snow_min_ratio = 0.25;
+    double deep_shore_loss_px = 225.0;
+    double deep_shore_loss_bump_px = 250.0;
+    double deep_shore_loss_low_ocean_px = 195.0;
+    double deep_shore_loss_low_ocean_ratio = 0.07;
+    int need_ticks = 4;
+    double cooldown_s = 12.0;
+    double deadlock_recheck_min_s = 6.0;
+    std::size_t deadlock_history_min = 3;
+};
+
+struct BeachGuardGateInput {
+    double guard_ocean_dist_px = 0.0;
+    bool dry_sand_beside_shoal = false;
+    bool inland_boundary_risk = false;
+    double inland_grass_ratio = 0.0;
+    double inland_snow_ratio = 0.0;
+    bool contour_bump_boost_active = false;
+    double ocean_ratio = 0.0;
+    bool boulder_pressure_recent = false;
+};
+
+struct BeachGuardGateOutput {
+    bool shoal_far_drift = false;
+    bool hard_inland_risk = false;
+    bool deep_shore_loss = false;
+    bool trigger = false;
+};
+
+BeachGuardGateOutput evaluate_beach_guard_gate(const BeachGuardGateConfig& cfg,
+                                               const BeachGuardGateInput& in) noexcept;
+
+// 真实死锁才允许抢跑冷却执行掉头：>= 6s 且历史 >= 3 且确实同点复核且无前进进展。
+bool beach_guard_deadlock_ready(const BeachGuardGateConfig& cfg,
+                                double since_last_guard_s,
+                                std::size_t history_size,
+                                bool same_spot_revisit,
+                                bool progress_since_last_guard) noexcept;
+
+// ---- 绕码头交回盲区（post_pier_return）水体迹象判定 ----
+// 有水线/白浪/浅滩迹象时只轻偏视角重锁，绝不纯横移盲推入海。
+bool post_pier_return_has_water_sign(bool on_tidal_flat,
+                                    double tidal_ratio,
+                                    double feet_water_ratio,
+                                    double ahead_corridor_water_ratio) noexcept;
+
+// ---- 起步空圈 / drive_cruise 失败最小安全防护 ----
+
+struct CruiseFailGuardConfig {
+    int fail_grace_ticks = 5;   // 连续 5 拍失败才判定触控异常退出
+    double retry_wait_s = 0.15; // 失败后等待重试，绝不静默假活
+};
+
+struct CruiseFailGuard {
+    CruiseFailGuardConfig cfg{};
+    int consecutive_fails = 0;
+    bool exhausted = false;
+    void reset() noexcept {
+        consecutive_fails = 0;
+        exhausted = false;
+    }
+    // 返回值：true 表示已连续失败达上限，调用方应输出明确触控异常日志并优雅退出。
+    bool note(bool ok) noexcept;
+};
+
+// joy_vis_idle 检出与 stall_grace_until 解耦：要求摇杆已持指 >= 0.25s 且当前确未疾跑。
+bool should_reseat_idle_joystick(double hold_age_s, bool joy_vis_idle, bool vis_sprinting_now) noexcept;
+
+// 连续 reseat 2 次仍空圈时不再误转 180 度掉头，只做重校准复核。
+bool should_skip_stall_turn_after_reseat_fail(int reseat_attempts, bool recalibrated_ok) noexcept;
+
+// ---- 内陆草地/雪地反向自修复返海向量 ----
+
+struct InlandEscapeDecision {
+    bool valid = false;
+    double walk_angle_rad = -1.5707963267948966; // 屏幕坐标系 atan2(dy, dx)，-pi/2 为前推
+    bool used_inland_opposite = false;
+    bool used_open_centroid = false;
+    bool used_seaward_bias = false;
+};
+
+// 根据相对角色的草地+雪地质心 (inland_dx, inland_dy) 与开阔非草雪区质心 (open_dx, open_dy)，
+// 结合已知海侧方向 last_known_side，计算背离草地/雪地、朝向海滩/海面的自修复逃离摇杆角（严格 L/R 镜像对称）。
+InlandEscapeDecision compute_inland_away_walk_angle(double inland_ratio,
+                                                    double inland_dx,
+                                                    double inland_dy,
+                                                    double open_ratio,
+                                                    double open_dx,
+                                                    double open_dy,
+                                                    double fallback_angle_rad = -1.5707963267948966,
+                                                    OceanSide last_known_side = OceanSide::None) noexcept;
+
+// ---- 俯视角净抬升限幅与周期回压护栏 ----
+// 防止连续触发轻抬头复核（-135px / +70px）造成净抬头累积、俯视角越抬越平导致鱼影识别退化。
+struct TopDownPitchGuard {
+    double max_net_lift_px = 65.0;   // 允许保留的最大净抬升（约 1 次轻抬头余量）
+    double relock_interval_s = 18.0; // 净抬升 > 0 时，稳态巡航超过该间隔且未持镜头指即补压归零
+    double net_lift_px = 0.0;
+    double last_lift_t = -1e9;
+
+    void reset() noexcept {
+        net_lift_px = 0.0;
+        last_lift_t = -1e9;
+    }
+
+    // 抬头 lift_px (>0) 且基准回压 base_press_px 后，返回实际应执行的回压像素（保证净抬升 <= max_net_lift_px）。
+    double compute_return_press_px(double lift_px, double base_press_px, double now_s) noexcept;
+
+    // 稳态巡航且右手未按住镜头时，若净抬升尚未归零且已过 relock_interval_s，返回应补压的像素并清零。
+    double poll_periodic_relock_px(double now_s, bool camera_held, bool in_cruise) noexcept;
+};
+
 } // namespace petit::coastal
