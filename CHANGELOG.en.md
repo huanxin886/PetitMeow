@@ -8,6 +8,23 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-16
+
+> The `v0.3.7` stable release consolidates all `beta.1`–`beta.4` milestones and adds the optional **`v037_fast_precise`** fishing cast strategy, **smooth coastal patrol yaw control & deep dock unstuck**, **narrow asphalt pond steering fix (Issue `#19`) with `inland_seg` v4 INT8 lazy loading**, and **whiteline woodcutting hardening**, alongside virtual-display touch & API 30 stale-frame recovery, streamed masked telemetry privacy closure, and daily-task reliability fixes. The PI V2 resource pack now provides **32 tasks · 6 groups · 8 presets · 250 options**.
+
+### ✨ Features & Core Upgrades
+
+- **Optional `v037_fast_precise` Cast Strategy & Fishing Hardening**: Added the opt-in "0.3.7 Fast & Precise" cast algorithm (DPI-normalized damped opening jump, in-flight lag compensation, and reachability check while keeping `v034_classic` as default across all 5 fishing tasks); split `20s`/`60s` fishing timeouts with 3-ledger settlement, hardened solid/dashed reticle gating, and tuned stingray reel duty.
+- **Smooth Coastal Patrol Yaw & Dock Unstuck**: Integrated `smooth_turn_servo` smooth cruise yaw controller with pitch guard, wide-pier bypass, visual closed-loop deep unstuck for large and small docks, and guarded seaward sidestep fallback for bridge post stalls with dedicated unit tests.
+- **Pond Fishing Narrow Asphalt Fix (Issue `#19`) & `inland_seg` v4 INT8**: Resolved narrow 1-tile asphalt road steering drift in pond line fishing and switched to lazy-loaded `inland_seg` v4 INT8 segmentation.
+- **Whiteline Woodcutting Hardening**: Improved whiteline lumber tracking, chopping transitions, and stall recovery for long unattended runs.
+
+### 🐛 Stability, Privacy & Daily-Routine Fixes
+
+- **Virtual Display Touch & Android Shell Hardening**: Strengthened per-slot touch lease isolation and preview fallback, API 30 trusted input tier and stale-frame recovery, `displayGroupId == 0` keepalive and permission handling, plus concurrency, diagnostic export, and navigation guards.
+- **Telemetry Privacy Closure & Lazy AI Model Loading**: Refactored optimize-image uploads to streamed masked single-image compression closing `NET-01..04` privacy audit items; aligned calibration coordinates and lazy AI model loading.
+- **Daily Task Fixes**: Enforced `5s` cooldown with modal reopen in Redeem Codes, skipped redundant world probe in Auto Cooking, and blocked blind modal clicks and fuzzy mis-purchases in Shop and general tasks.
+
 ## [0.3.7-beta.4] - 2026-12-15
 
 > Builds on `v0.3.7-beta.3` with the new **ARC design system & visual Style Cards**, **QQ Official Bot two-way commands & notifications**, and **self-hosted three-channel telemetry** (replacing Sentry Cloud); resolves the `beta.3` P0 preview-touch regression, 5s cold-start white-screen false kill, and cloud-phone high-slot touch fallback; closes Issues `#16` (line-snap miscounted as "Unknown Catch"), `#17` (HyperOS 3 / Android 15 lockscreen diagnostics & low-FPS joystick dwell), and `#18` (cross-task kickout detection); adds **30 Hz button-ROI fast bite detection** and upgrades **Fixed Fishing** with fish-shadow gating, coastal casting strategy reuse, and post-catch water camera recentering. The PI V2 resource pack now provides **32 tasks · 6 groups · 8 presets · 242 options**.
