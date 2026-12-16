@@ -279,7 +279,7 @@ PETIT_TEST(PondEntryDoesNotRepeatMoveAgainstStaticFrameAcrossViewportSizes) {
         const int paint_width = static_cast<int>(4 * scale);
         f.frames.frame.fill_rect_bgr({feet.x - road_width, 32, 2 * road_width, size.height - 65}, 43, 85, 132);
         f.frames.frame.fill_rect_bgr({feet.x - paint_width, 42, 2 * paint_width, size.height - 80}, 235, 235, 235);
-        const auto result = run_pond_fishing(f.ctx, PondFishingConfig::from_json("{}"));
+        const auto result = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"auto_lock_pitch":false})"));
         EXPECT_FALSE(result.ok);
         EXPECT_EQ(result.error_code, "pond_frame_unverified");
         EXPECT_EQ(f.backend.operations, 1);
@@ -613,7 +613,8 @@ PETIT_TEST(PondEntryFollowsEachCalibratedRoadSurface) {
             if (name == "multi_road") f.frames.frame.fill_rect_bgr({road.x, 70, 76, 292}, 134, 174, 184);
         }
         auto config = PondFishingConfig::from_json(
-            std::string(R"({"route_material":")") + material + R"(","custom_hsv":"0-179, 0-36, 22-104"})");
+            std::string(R"({"route_material":")") + material +
+            R"(","custom_hsv":"0-179, 0-36, 22-104","auto_lock_pitch":false})");
         EXPECT_TRUE(config.error.empty());
         const auto r = run_pond_fishing(f.ctx, config);
         EXPECT_EQ(r.error_code, "pond_frame_unverified");
@@ -761,7 +762,8 @@ PETIT_TEST(PondRunRecoversOffLineAndBlocks180ReversalLoop) {
             img.fill_rect_bgr({320, 140 + (call_idx % 6) * 40, 18, 18}, 140, 145, 150);
             return Result<Image>::success(std::move(img));
         };
-        const auto res = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false})"));
+        const auto res = run_pond_fishing(
+            f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false,"auto_lock_pitch":false})"));
         EXPECT_FALSE(res.ok);
         EXPECT_EQ(res.error_code, "pond_route_lost");
         // 仅允许第 1 步迈出，第 2 步起反向被 180° 门禁直接阻断，绝不来回震荡！
@@ -1542,7 +1544,8 @@ PETIT_TEST(PondDeadEndThreeTicksPivotLockAndOfftrackReacquire) {
             const bool ahead = (call_idx == 1 || call_idx == 4);
             return Result<Image>::success(make_line_frame(ahead, call_idx));
         };
-        const auto res = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false})"));
+        const auto res = run_pond_fishing(
+            f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false,"auto_lock_pitch":false})"));
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(res.message, std::string("白线/铺路尽头，已停步"));
         EXPECT_EQ(f.backend.operations, 2);
@@ -1991,7 +1994,8 @@ PETIT_TEST(PondIssue19StartupBlocksBlindOfftrackReacquireTopLeft) {
     };
 
     const auto res = run_pond_fishing(
-        f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false,"route_material":"white_line"})"));
+        f.ctx, PondFishingConfig::from_json(
+                   R"({"patrol_minutes":5,"use_onnx":false,"route_material":"white_line","auto_lock_pitch":false})"));
     EXPECT_FALSE(res.ok);
     EXPECT_EQ(res.error_code, "pond_route_lost");
     EXPECT_EQ(f.backend.operations, 0);
@@ -2046,5 +2050,168 @@ PETIT_TEST(PondIssue19MobileHeadroomAndNarrowAsphaltEndToEnd) {
                        R"({"patrol_minutes":5,"use_onnx":false,"route_material":"urban_asphalt"})"));
         EXPECT_TRUE(res.ok);
         EXPECT_TRUE(f.backend.operations >= 3);
+    }
+}
+
+// 回归：主世界右上工具栏（络米足迹/背包）清晰可见、仅因非默认钓竿皮肤或未切竿导致 is_idle_hud=false 时，
+// guard_pond_patrol_overlay 不得误报 OverlayBlocked 阻断沿线巡逻；而真正遮挡（空 OCR 或含关闭/跳过按钮）仍须 12 帧收敛停机。
+PETIT_TEST(PondOverlayGuardAllowsVisibleMainWorldToolbarWhenRodIconMisses) {
+    PondFixture f;
+    VirtualJoystick stick(f.touch, f.mapper, f.clock);
+    Image frame(1280, 720, 3);
+    frame.fill_bgr(55, 168, 72);
+    f.hud.idle = false;
+    f.hud.rod = false;
+
+    // 1. 右上角清晰识别到「络米足迹」「背包」：连续 15 帧均判定主世界正常（Ok），不累计遮挡计数。
+    f.ocr.fn = [](const Rect& roi) -> std::vector<OcrHit> {
+        if (roi.x >= 1000 && roi.y <= 30) {
+            return {
+                OcrHit{"络米足迹", {1115, 73, 72, 19}, 0.998},
+                OcrHit{"背包", {1203, 73, 40, 19}, 0.999},
+            };
+        }
+        return {};
+    };
+    detail::PondPopupGuardState st{};
+    for (int i = 0; i < 15; ++i) {
+        const auto oc = detail::guard_pond_patrol_overlay(f.ctx, stick, frame.view(), st);
+        EXPECT_EQ(oc, detail::PondPopupGuardOutcome::Ok);
+        EXPECT_EQ(st.hidden_hud_miss_streak, 0);
+    }
+
+    // 2. 右上角出现「关闭」等遮挡关键字时不得豁免，须正常收敛为 OverlayBlocked。
+    f.ocr.fn = [](const Rect& roi) -> std::vector<OcrHit> {
+        if (roi.x >= 1000 && roi.y <= 30) {
+            return {OcrHit{"背包 关闭", {1180, 30, 80, 30}, 0.95}};
+        }
+        return {};
+    };
+    detail::PondPopupGuardOutcome final_oc = detail::PondPopupGuardOutcome::Ok;
+    for (int i = 0; i < 12; ++i) {
+        final_oc = detail::guard_pond_patrol_overlay(f.ctx, stick, frame.view(), st);
+    }
+    EXPECT_EQ(final_oc, detail::PondPopupGuardOutcome::OverlayBlocked);
+}
+
+// 回归：鱼塘沿线钓鱼默认开启 auto_lock_pitch，开局自动压俯视角，且钓完鱼返回主世界后自动恢复俯视角。
+PETIT_TEST(PondStartupAndPostFishingAutoLockTopDownPitch) {
+    // 1. 配置默认值与类型校验
+    {
+        const auto def_cfg = PondFishingConfig::from_json("{}");
+        EXPECT_TRUE(def_cfg.error.empty());
+        EXPECT_TRUE(def_cfg.auto_lock_pitch);
+
+        const auto off_cfg = PondFishingConfig::from_json(R"({"auto_lock_pitch":false})");
+        EXPECT_TRUE(off_cfg.error.empty());
+        EXPECT_FALSE(off_cfg.auto_lock_pitch);
+
+        const auto bad_cfg = PondFishingConfig::from_json(R"({"auto_lock_pitch":"yes"})");
+        EXPECT_EQ(bad_cfg.error, "invalid_auto_lock_pitch");
+    }
+
+    // 2. 开局自动执行俯视角下压（>= 5 次 +dy 相机拖拽）后再沿白线巡逻
+    {
+        PondFixture f;
+        const Point cam_origin = f.mapper.point("camera_drag_center");
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        f.frames.hook = [&](int call_idx) -> Result<Image> {
+            Image img = make_pond_water_and_white_line(1280, 720);
+            img.fill_rect_bgr({320, 140 + (call_idx % 6) * 40, 18, 18}, 140, 145, 150);
+            if (call_idx >= 5) {
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(std::move(img));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false})"));
+        EXPECT_TRUE(res.ok);
+
+        int down_pitch_swipes = 0;
+        for (const auto& ev : f.backend.events) {
+            if (ev.kind == 'S' && ev.x == cam_origin.x && ev.y > cam_origin.y) {
+                ++down_pitch_swipes;
+            }
+        }
+        EXPECT_TRUE(down_pitch_swipes >= 5);
+
+        bool saw_startup_pitch_log = false;
+        for (const auto& l : logs) {
+            if (l.find("开局已自动压至俯视角") != std::string::npos) {
+                saw_startup_pitch_log = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(saw_startup_pitch_log);
+    }
+
+    // 3. 钓完鱼（本轮抛竿流程结束后）自动恢复俯视角（额外 >= 3 次 +dy 相机拖拽）
+    {
+        struct HookReset {
+            ~HookReset() { detail::set_bobber_detect_test_hook({}); }
+        } hook_reset;
+        detail::set_bobber_detect_test_hook([](const ImageView&, const CoordMapper&, std::optional<Point>,
+                                               const ReticleClassifierAI*) -> BobberHit {
+            BobberHit h{};
+            h.state = BobberState::Hit;
+            h.center = {775, 361};
+            h.score = 0.99;
+            h.ring_cov = 1.0;
+            h.ai_used = true;
+            h.ai_label = ReticleClass::Solid;
+            h.ai_confidence = 0.99;
+            h.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)] = 0.99;
+            return h;
+        });
+
+        PondFixture f;
+        f.ctx.fish_detector = &f.fish_det;
+        f.nn_engine->detections = {{763, 351, 787, 371, 0.99, 0}};
+        const Point cam_origin = f.mapper.point("camera_drag_center");
+        std::vector<std::string> logs;
+        bool saw_post_fish_pitch_log = false;
+        f.ctx.log = [&](std::string_view m) {
+            logs.emplace_back(m);
+            if (m.find("钓完鱼已自动恢复俯视角") != std::string::npos) {
+                saw_post_fish_pitch_log = true;
+            }
+        };
+
+        Image base(1280, 720, 3);
+        base.fill_bgr(55, 168, 72);
+        base.fill_rect_bgr({602, 0, 76, 720}, 43, 85, 132);
+        base.fill_rect_bgr({636, 0, 8, 720}, 235, 235, 235);
+        base.fill_rect_bgr({703, 160, 350, 410}, 100, 150, 65);
+
+        int frame_seq = 0;
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            Image cur = base.clone();
+            cur.fill_rect_bgr({515, 295, 26, 24}, (frame_seq % 2) ? 105 : 35, 96, 47);
+            if (saw_post_fish_pitch_log || frame_seq >= 120) {
+                f.nn_engine->detections.clear();
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(std::move(cur));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":true,"auto_eat":false})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(res.fish_sighted >= 1);
+        EXPECT_TRUE(res.casts_attempted >= 1);
+
+        int down_pitch_swipes = 0;
+        for (const auto& ev : f.backend.events) {
+            if (ev.kind == 'S' && ev.x == cam_origin.x && ev.y > cam_origin.y) {
+                ++down_pitch_swipes;
+            }
+        }
+        // 开局 5 次 + 钓完鱼恢复 3 次 = 至少 8 次下压俯视角拖拽
+        EXPECT_TRUE(down_pitch_swipes >= 8);
+        EXPECT_TRUE(saw_post_fish_pitch_log);
     }
 }

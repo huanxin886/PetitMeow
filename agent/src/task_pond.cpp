@@ -865,6 +865,47 @@ bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
     return false;
 }
 
+bool has_pond_main_world_toolbar_ocr(TaskContext& ctx, const ImageView& frame) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || frame.empty() || ctx.should_stop()) {
+        return false;
+    }
+    if (is_map_overlay_frame(frame) || DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper)) {
+        return false;
+    }
+    const Rect roi = detail::map_720(*ctx.mapper, 1040.0, 10.0, 235.0, 95.0).clamped(frame.width(), frame.height());
+    if (roi.empty()) {
+        return false;
+    }
+    const auto hits = detail::ocr_roi(ctx, frame, roi);
+    if (ctx.should_stop() || hits.empty()) {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 5> kBlockingWords = {
+        "关闭", "退出", "返回", "跳过", "跳過",
+    };
+    static constexpr std::array<std::string_view, 7> kToolbarWords = {
+        "背包", "络米足迹", "足迹", "星湾", "星海唤舟", "活动中心", "回家",
+    };
+    bool matched_toolbar = false;
+    for (const auto& h : hits) {
+        if (h.text.empty()) continue;
+        for (std::string_view blk : kBlockingWords) {
+            if (h.text.find(blk) != std::string::npos) {
+                return false;
+            }
+        }
+        if (!matched_toolbar) {
+            for (std::string_view kw : kToolbarWords) {
+                if (h.text.find(kw) != std::string::npos) {
+                    matched_toolbar = true;
+                    break;
+                }
+            }
+        }
+    }
+    return matched_toolbar;
+}
+
 } // namespace
 
 detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx,
@@ -973,6 +1014,11 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
             return PondPopupGuardOutcome::Ok;
         }
         if (!idle_now) {
+            if (!popup_cue && has_pond_main_world_toolbar_ocr(ctx, frame)) {
+                state.hidden_hud_miss_streak = 0;
+                state.hidden_hud_diag_logged = false;
+                return PondPopupGuardOutcome::Ok;
+            }
             ++state.hidden_hud_miss_streak;
             if (state.hidden_hud_miss_streak >= 12) {
                 state.hidden_hud_diag_logged = true;
@@ -1058,6 +1104,13 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         }
         cfg.enable_sprint = spr->as_bool();
         cfg.fishing.enable_sprint = cfg.enable_sprint;
+    }
+    if (const auto* alp = root.value.find("auto_lock_pitch")) {
+        if (!alp->is_bool()) {
+            cfg.error = "invalid_auto_lock_pitch";
+            return cfg;
+        }
+        cfg.auto_lock_pitch = alp->as_bool();
     }
     if (const auto* material = root.value.find("route_material")) {
         cfg.route_material = material->as_string_or("");
@@ -1239,6 +1292,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     FishingFunnel funnel{};
     bool pond_startup_fp_checked = false;
     double last_pond_fp_poll_s = -1e9;
+    constexpr int kPondStartupPitchPasses = 5;
+    constexpr int kPondPostFishPitchPasses = 3;
 
     auto release_sprint_hold = [&](TouchReleaseReason reason) {
         if (stick.is_move_held() || stick.is_camera_held()) {
@@ -1276,6 +1331,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     detail::emit_info(ctx, cfg.enable_sprint
                                ? "鱼塘沿线视觉钓鱼：不开地图、直道可选疾跑；丢失路线或鱼影时停止触控"
                                : "鱼塘沿线视觉钓鱼：不开地图、不疾跑；丢失路线或鱼影时停止触控");
+    if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+        (void)lock_top_down_pitch(ctx, stick, kPondStartupPitchPasses);
+        if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+            detail::emit_info(ctx, "鱼塘沿线钓鱼开局已自动压至俯视角");
+        }
+    }
     while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
         if (catch_limit > 0 && out.total_catches >= catch_limit) {
             out.message = "达到鱼塘钓鱼数量上限";
@@ -2211,6 +2272,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 break;
                             }
                         }
+                    }
+                    if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline) &&
+                        (catch_limit <= 0 || out.total_catches < catch_limit)) {
+                        release_sprint_hold(TouchReleaseReason::Interact);
+                        (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                        before_step = {};
+                        detail::emit_info(ctx, "钓完鱼已自动恢复俯视角，继续沿白线巡逻");
                     }
                     continue;
                 }

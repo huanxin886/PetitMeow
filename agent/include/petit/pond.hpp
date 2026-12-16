@@ -21,6 +21,7 @@ struct PondFishingConfig {
     std::string line_model = "v6";           // #660 内陆白线分割模型："v6"(4 类 480x288 默认) 或 "v4"(3 类轻量经典 320x192)
     std::string custom_hsv;
     bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
+    bool auto_lock_pitch = true;             // 开局与钓完鱼返回主世界后自动压至俯视角，防止 3/4 视角导致白线与鱼影失真
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
     int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）
     std::int64_t now_epoch_sec_override = 0; // 仅离线单测注入，0 使用系统当前时间
