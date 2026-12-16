@@ -1197,9 +1197,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
         // 自校准单指摇杆增益（仅写入本竿临时倍率，真正命中松手后再经滚动中位数 <=8% 限幅晋升稳定倍率）。
         // 先清理超期在途指令，再按同向 FIFO 核销本帧实测浮标位移，避免 1-2 帧采集管线延迟导致重复推杆过冲或错配增益。
-        // 实机 Shizuku 虚拟屏 + ONNX 单帧耗时约 200~350ms，v037 在途过期窗口需 >= 0.38s，
-        // 避免首跳刚发出下一帧即过早过期导致在途扣减与可达性预判误杀。
-        const double inflight_expire_s = prof.fast_damped_first_jump ? 0.38 : kInFlightMoveExpireS;
+        // 实机 Shizuku 虚拟屏 + ONNX 单帧耗时约 220~300ms，2 帧管线延迟可达 0.50~0.55s；
+        // v037 在途过期窗口需 >= 0.62s，避免首跳刚发出 2 帧后过早过期导致后续小步错配全部位移拉爆 kx=300%。
+        const double inflight_expire_s = prof.fast_damped_first_jump ? 0.62 : kInFlightMoveExpireS;
         while (!in_flight_moves.empty() && (now - in_flight_moves.front().ts) > inflight_expire_s) {
             in_flight_moves.pop_front();
         }
@@ -1262,7 +1262,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const double min_cos = cast_gain_calibrated ? 0.78 : 0.68;
                 if (cal_mag >= min_mag && dr_mag >= min_mag && dot > min_cos * cal_mag * dr_mag) {
                     const double k_lo = std::min(0.45, default_gain * 0.28);
-                    const double k_hi = default_gain * 1.85;
+                    const double k_hi = default_gain * 1.35;
                     const double est_iso = std::clamp(dr_mag / cal_mag, k_lo, k_hi);
                     const double axis_min_cal = cast_gain_calibrated ? 10.0 : 8.0;
                     const bool clean_x = (!partial_x && std::abs(cal_dx) >= axis_min_cal && std::abs(drx) >= 6.0 && (cal_dx * drx > 0.0));

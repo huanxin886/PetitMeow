@@ -2376,7 +2376,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             if (approach_water_mask_fn) {
                 const double retry_trigger_720 = prof.fast_damped_first_jump ? 215.0 : 155.0;
                 const double retry_ideal_720 = prof.fast_damped_first_jump ? 185.0 : 130.0;
-                const int retry_max_steps = prof.fast_damped_first_jump ? 2 : 4;
+                const int retry_max_steps = prof.fast_damped_first_jump ? 1 : 4;
                 const auto ap_retry = approach_fish_in_topdown_view(
                     ctx, stick, target, detect_fn, approach_water_mask_fn,
                     retry_trigger_720, retry_ideal_720,
