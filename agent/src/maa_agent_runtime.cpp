@@ -89,16 +89,13 @@ void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTas
         return;
     }
     const std::int32_t ep_val = petit::inference_ep_to_maa_value(ep);
-    static std::mutex g_ep_mutex;
-    static MaaResource* g_last_res = nullptr;
-    static std::int32_t g_last_ep_val = 0;
-    std::lock_guard<std::mutex> lk(g_ep_mutex);
-    if (g_last_res == res && g_last_ep_val == ep_val) {
+    std::lock_guard<std::mutex> lk(rt.ep_apply_mutex);
+    if (rt.ep_applied && rt.last_applied_ep_val == ep_val) {
         return;
     }
-    if (g_last_res != res && ep == petit::InferenceEp::Auto) {
-        g_last_res = res;
-        g_last_ep_val = ep_val;
+    if (!rt.ep_applied && ep == petit::InferenceEp::Auto) {
+        rt.ep_applied = true;
+        rt.last_applied_ep_val = ep_val;
         return;
     }
     MaaInferenceExecutionProvider opt_val = ep_val;
@@ -107,8 +104,8 @@ void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTas
         MaaResOption_InferenceExecutionProvider,
         &opt_val,
         static_cast<MaaOptionValueSize>(sizeof(opt_val)));
-    g_last_res = res;
-    g_last_ep_val = ep_val;
+    rt.ep_applied = true;
+    rt.last_applied_ep_val = ep_val;
     if (ok == 0) {
         rt.log_diag("提示: MaaResourceSetOption(InferenceExecutionProvider=" +
                     std::string(petit::inference_ep_to_string(ep)) +
@@ -354,9 +351,11 @@ void AgentRuntime::emit_structured_task_result(const StartGameResult& r, std::st
 
 void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, std::string_view env_json) {
     std::map<std::string, std::string> env_map;
+    bool has_env_object = false;
     if (!env_json.empty()) {
         auto parsed = petit::parse_json(env_json);
         if (parsed.ok() && parsed.value.is_object()) {
+            has_env_object = true;
             for (const auto& [k, v] : parsed.value.as_object()) {
                 if (v.is_string()) {
                     env_map[k] = v.as_string();
@@ -368,7 +367,7 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
             log_stderr("警告: env_json 解析失败，将回退进程环境变量");
         }
     }
-    if (!env_map.empty()) {
+    if (has_env_object) {
         apply_managed_env_vars(env_map);
     }
 
@@ -391,7 +390,7 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     if (!ov_env.empty()) {
         ov_root = std::filesystem::path(ov_env);
     }
-    if (!env_map.empty()) {
+    if (has_env_object) {
         resolver = petit::ResourceResolver::from_pi_resource_json(base_pi, pi_res_json, std::move(ov_root));
     } else {
         resolver = petit::ResourceResolver::from_environment(base_pi);

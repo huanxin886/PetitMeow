@@ -192,12 +192,51 @@ void test_partial_registration_rollback() {
     EXPECT_TRUE(g_fake_state.unregistered.size() == 5u);
 }
 
+void test_empty_env_json_clears_previous_managed_env() {
+    g_fake_state = FakeRegistryState{};
+    CapturedLogs logs;
+    auto api = make_fake_inproc_api();
+    int dummy_res = 77;
+
+    const char* first_env = R"({
+        "PETIT_DISPLAY_MODE": "primary",
+        "PETIT_SAFE_INSETS": "12,24,36,48"
+    })";
+    void* h1 = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        first_env,
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(h1 != nullptr);
+    const char* dm1 = std::getenv("PETIT_DISPLAY_MODE");
+    EXPECT_TRUE(dm1 != nullptr && std::string(dm1) == "primary");
+    petit_agent_inproc_unregister(h1);
+
+    // 传入空 JSON 对象 "{}" 时必须清理上一轮写入的托管环境变量，不能残留旧值
+    void* h2 = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        "{}",
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(h2 != nullptr);
+    const char* dm2 = std::getenv("PETIT_DISPLAY_MODE");
+    const char* insets2 = std::getenv("PETIT_SAFE_INSETS");
+    EXPECT_TRUE(dm2 == nullptr || dm2[0] == '\0');
+    EXPECT_TRUE(insets2 == nullptr || insets2[0] == '\0');
+    petit_agent_inproc_unregister(h2);
+}
+
 } // namespace
 
 int main() {
     test_api_table_validation();
     test_action_count_and_lifecycle();
     test_partial_registration_rollback();
+    test_empty_env_json_clears_previous_managed_env();
     std::cout << "[test_inproc_agent] ALL PASSED (32 actions verified)\n";
     return 0;
 }

@@ -29,12 +29,17 @@ def _write_agent_dist(
     abis_record: dict[str, dict[str, object]] = {}
     for abi, (variant, payload) in abis_spec.items():
         so_path = dist_dir / abi / "jniLibs" / "libpetit_agent.so"
+        inproc_path = dist_dir / abi / "jniLibs" / "libpetit_agent_inproc.so"
         so_path.parent.mkdir(parents=True, exist_ok=True)
         so_path.write_bytes(payload)
+        inproc_payload = b"INPROC_" + payload
+        inproc_path.write_bytes(inproc_payload)
         abis_record[abi] = {
             "variant": variant,
             "sha256": hashlib.sha256(payload).hexdigest(),
             "size_bytes": len(payload),
+            "inproc_sha256": hashlib.sha256(inproc_payload).hexdigest(),
+            "inproc_size_bytes": len(inproc_payload),
         }
     if write_manifest:
         manifest = {
@@ -205,6 +210,39 @@ class PowerShellGuardrailTests(unittest.TestCase):
                 "-RepoRootOverride", str(root),
             ])
             self.assertNotEqual(p_mixed.returncode, 0)
+
+            # 5) 篡改 libpetit_agent_inproc.so 内容后 SHA-256 校验必须拦截
+            _write_agent_dist(
+                root,
+                active_variant="release",
+                abis_spec={
+                    "arm64-v8a": ("release", b"ELF_ARM_REL"),
+                    "x86_64": ("release", b"ELF_X86_REL"),
+                },
+                write_manifest=True,
+            )
+            (root / "agent-dist" / "arm64-v8a" / "jniLibs" / "libpetit_agent_inproc.so").write_bytes(
+                b"TAMPERED_INPROC_SO"
+            )
+            p_inproc_tampered = self._run_pwsh([
+                "-File", build_agent,
+                "-VerifyVariantOnly",
+                "-ExpectedVariant", "release",
+                "-Abi", "all",
+                "-RepoRootOverride", str(root),
+            ])
+            self.assertNotEqual(p_inproc_tampered.returncode, 0)
+
+            # 6) 缺少 libpetit_agent_inproc.so 时必须拦截
+            (root / "agent-dist" / "arm64-v8a" / "jniLibs" / "libpetit_agent_inproc.so").unlink()
+            p_inproc_missing = self._run_pwsh([
+                "-File", build_agent,
+                "-VerifyVariantOnly",
+                "-ExpectedVariant", "release",
+                "-Abi", "all",
+                "-RepoRootOverride", str(root),
+            ])
+            self.assertNotEqual(p_inproc_missing.returncode, 0)
 
     def test_dev_env_token_precedence_and_sdk_dir_adb_detection(self) -> None:
         with tempfile.TemporaryDirectory() as td:

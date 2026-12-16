@@ -129,10 +129,39 @@ class MaaRunner(
     @Volatile
     private var saveOnError = true
 
+    private class InProcOutputRelay(
+        private val onImmediateLine: (line: String, fromStderr: Boolean) -> Unit,
+        private val onBatchedOutput: (batch: String, fromStderr: Boolean) -> Unit,
+    ) : AutoCloseable {
+        private val flusher = Executors.newSingleThreadScheduledExecutor { target ->
+            Thread(target, "inproc-agent-out-flush").apply { isDaemon = true }
+        }
+        private val stdoutBatcher = AgentOutputBatcher(false, flusher, onBatchedOutput)
+        private val stderrBatcher = AgentOutputBatcher(true, flusher, onBatchedOutput)
+
+        fun accept(line: String, fromStderr: Boolean) {
+            val tag = if (fromStderr) "agent!" else "agent|"
+            Ln.i("$tag ${line.stripAnsiEscapes()}")
+            onImmediateLine(line, fromStderr)
+            if (fromStderr) stderrBatcher.add(line) else stdoutBatcher.add(line)
+        }
+
+        fun flush() {
+            stdoutBatcher.flush()
+            stderrBatcher.flush()
+        }
+
+        override fun close() {
+            flush()
+            flusher.shutdownNow()
+        }
+    }
+
     private class ActiveAgent(
         val client: Pointer? = null,
         val session: AgentSession? = null,
         val inProc: PetitInProcAgentSession? = null,
+        val inProcOutput: InProcOutputRelay? = null,
     ) {
         /** 这个 client 当前登记着的对象；null 表示还没登记（进程内直连不走 client sink） */
         var sinks: SinkTargets? = null
@@ -149,6 +178,7 @@ class MaaRunner(
 
         fun flushOutput() {
             session?.flushOutput()
+            inProcOutput?.flush()
         }
 
         fun requestStop() {
@@ -1213,19 +1243,30 @@ class MaaRunner(
             if (inProcLib != null &&
                 PetitInProcAgentSession.isPetitAgentExecutable(agent.childExec, agent.childArgs)
             ) {
+                val outputRelay = InProcOutputRelay(
+                    onImmediateLine = { line, fromStderr ->
+                        if (!fromStderr) {
+                            activeResultChannel.get()?.onDirectAgentOutput(line)
+                        }
+                    },
+                    onBatchedOutput = { batch, fromStderr ->
+                        notify { onAgentOutput(batch, fromStderr) }
+                    },
+                )
                 val inProc = PetitInProcAgentSession.register(
                     lib = inProcLib,
                     resource = res,
                     workingDir = workingDir,
                     piEnv = agentPiEnv,
-                    onOutputLine = ::onAgentLine,
+                    onOutputLine = outputRelay::accept,
                 )
                 if (inProc != null) {
                     Ln.i("MaaRunner: agent[$index] registered in-process (zero TCP loopback)")
                     notify { onAgentConnected(index, payload.agents.size, inProc.executable) }
-                    started += ActiveAgent(inProc = inProc)
+                    started += ActiveAgent(inProc = inProc, inProcOutput = outputRelay)
                     return@forEachIndexed
                 }
+                outputRelay.close()
                 Ln.w("MaaRunner: agent[$index] in-process register failed, falling back to MaaAgentClient TCP")
             }
 
@@ -1336,6 +1377,7 @@ class MaaRunner(
     private fun releaseAgent(agent: ActiveAgent) {
         if (agent.inProc != null) {
             runCatching { agent.inProc.close() }
+            runCatching { agent.inProcOutput?.close() }
             return
         }
         val agentLib = MaaAgentClientLoader.library

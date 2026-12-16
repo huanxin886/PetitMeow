@@ -268,7 +268,6 @@ if (PETIT_BUILD_AGENT_BIN)
     petit_apply_android_release_lto(petit_agent_inproc)
 
     if (ANDROID)
-        target_link_libraries(petit_agent_inproc PRIVATE log)
         target_link_options(petit_agent_inproc PRIVATE
             -Wl,-z,max-page-size=16384
             -Wl,-rpath,$ORIGIN
@@ -285,7 +284,7 @@ if (PETIT_BUILD_AGENT_BIN)
         endif()
     endif()
 
-    # MaaFwApp nativeLibs 约定：轻薄 CLI 可执行桩 libpetit_agent.so（约 15KB），
+    # MaaFwApp nativeLibs 约定：轻薄 CLI 可执行桩 libpetit_agent.so（约 6KB），
     # 仅链接 libpetit_agent_inproc.so 并转调 petit_agent_cli_main，完整保留 --probe 与子进程回退兼容。
     add_executable(petit_agent src/maa_agent_cli_stub.cpp)
     set_target_properties(petit_agent PROPERTIES

@@ -121,7 +121,7 @@ private val ANSI_ESCAPE = Regex("\u001B\\[[0-9;?]*[a-zA-Z]")
  * logcat 渲染不了颜色，转义符落在那儿只是噪音
  * 交给 onOutput 的那份**不剥**：agent 靠配色区分级别，UI 侧解析成文本样式
  */
-private fun String.stripAnsiEscapes(): String =
+internal fun String.stripAnsiEscapes(): String =
     if (contains('\u001B')) replace(ANSI_ESCAPE, "") else this
 
 /**
@@ -253,7 +253,7 @@ private val PID_IN_TO_STRING = Regex("pid=(\\d+)")
  * 窗口给到 [WINDOW_MILLIS] 而不是 1ms：过 binder 比进程内发事件贵，窗口太小攒不住；
  * 但也不能再大，日志里 agent 的话与 MaaFramework 的回调是交错着看的，攒久了顺序就乱了
  */
-private class AgentOutputBatcher(
+internal class AgentOutputBatcher(
     private val fromStderr: Boolean,
     private val flusher: ScheduledExecutorService,
     private val sink: (line: String, fromStderr: Boolean) -> Unit,

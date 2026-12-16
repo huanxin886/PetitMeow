@@ -128,6 +128,11 @@ function Get-AgentDistSoPath {
     return Join-Path $AgentDistDir $TargetAbi "jniLibs" "libpetit_agent.so"
 }
 
+function Get-AgentDistInProcSoPath {
+    param([Parameter(Mandatory)][string]$TargetAbi)
+    return Join-Path $AgentDistDir $TargetAbi "jniLibs" "libpetit_agent_inproc.so"
+}
+
 function Assert-AgentDistVariantMatches {
     param(
         [Parameter(Mandatory)][string]$Expected,
@@ -152,18 +157,24 @@ function Assert-AgentDistVariantMatches {
         if (-not $abisToCheck.Contains($a)) { $abisToCheck.Add($a) }
     }
     foreach ($a in $AllKnownAbis) {
-        if ((Test-Path -LiteralPath (Get-AgentDistSoPath -TargetAbi $a) -PathType Leaf) -and -not $abisToCheck.Contains($a)) {
+        $hasCli = Test-Path -LiteralPath (Get-AgentDistSoPath -TargetAbi $a) -PathType Leaf
+        $hasInProc = Test-Path -LiteralPath (Get-AgentDistInProcSoPath -TargetAbi $a) -PathType Leaf
+        if (($hasCli -or $hasInProc) -and -not $abisToCheck.Contains($a)) {
             $abisToCheck.Add($a)
         }
     }
 
     foreach ($checkAbi in $abisToCheck) {
         $soPath = Get-AgentDistSoPath -TargetAbi $checkAbi
+        $inprocSoPath = Get-AgentDistInProcSoPath -TargetAbi $checkAbi
         if (-not (Test-Path -LiteralPath $soPath -PathType Leaf)) {
             throw "agent-dist 缺少期望 ABI '$checkAbi' 的产物：$soPath"
         }
+        if (-not (Test-Path -LiteralPath $inprocSoPath -PathType Leaf)) {
+            throw "agent-dist 缺少期望 ABI '$checkAbi' 的进程内产物：$inprocSoPath"
+        }
         if (-not $abisTable.Contains($checkAbi)) {
-            throw "agent-dist/$checkAbi/jniLibs/libpetit_agent.so 未在变体清单中登记（可能为遗留或手工替换产物），已阻断混包。"
+            throw "agent-dist/$checkAbi/jniLibs/libpetit_agent*.so 未在变体清单中登记（可能为遗留或手工替换产物），已阻断混包。"
         }
         $entry = $abisTable[$checkAbi]
         $entryVariant = [string]$entry["variant"]
@@ -174,6 +185,11 @@ function Assert-AgentDistVariantMatches {
         $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $soPath).Hash.ToLowerInvariant()
         if ([string]::IsNullOrWhiteSpace($expectedSha) -or $actualSha -ne $expectedSha) {
             throw "agent-dist/$checkAbi/jniLibs/libpetit_agent.so SHA-256 与变体清单不一致（actual=$actualSha, expected=$expectedSha），产物可能已被跨变体覆盖。"
+        }
+        $expectedInProcSha = ([string]$entry["inproc_sha256"]).ToLowerInvariant()
+        $actualInProcSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $inprocSoPath).Hash.ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($expectedInProcSha) -or $actualInProcSha -ne $expectedInProcSha) {
+            throw "agent-dist/$checkAbi/jniLibs/libpetit_agent_inproc.so SHA-256 与变体清单不一致（actual=$actualInProcSha, expected=$expectedInProcSha），产物可能已被跨变体覆盖。"
         }
     }
 }
@@ -191,8 +207,14 @@ function Assert-NoCrossVariantMixBeforeBuild {
     $existingManifest = Read-AgentVariantManifest -Path $VariantManifestPath
     foreach ($otherAbi in $untouchedAbis) {
         $otherSo = Get-AgentDistSoPath -TargetAbi $otherAbi
-        if (-not (Test-Path -LiteralPath $otherSo -PathType Leaf)) {
+        $otherInProcSo = Get-AgentDistInProcSoPath -TargetAbi $otherAbi
+        $hasOtherCli = Test-Path -LiteralPath $otherSo -PathType Leaf
+        $hasOtherInProc = Test-Path -LiteralPath $otherInProcSo -PathType Leaf
+        if (-not $hasOtherCli -and -not $hasOtherInProc) {
             continue
+        }
+        if (-not $hasOtherCli -or -not $hasOtherInProc) {
+            throw "检测到 agent-dist/$otherAbi 产物不完整（libpetit_agent.so 与 libpetit_agent_inproc.so 未成对存在），禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一重建。"
         }
         if ($null -eq $existingManifest -or -not ($existingManifest["abis"] -is [System.Collections.IDictionary]) -or -not $existingManifest["abis"].Contains($otherAbi)) {
             throw "检测到 agent-dist/$otherAbi 存在未登记变体的旧产物，禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一切换变体。"
@@ -204,7 +226,12 @@ function Assert-NoCrossVariantMixBeforeBuild {
         }
         $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $otherSo).Hash.ToLowerInvariant()
         if ($actualSha -ne ([string]$otherEntry["sha256"]).ToLowerInvariant()) {
-            throw "检测到 agent-dist/$otherAbi 产物 SHA-256 已漂移，禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一重建。"
+            throw "检测到 agent-dist/$otherAbi libpetit_agent.so SHA-256 已漂移，禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一重建。"
+        }
+        $actualInProcSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $otherInProcSo).Hash.ToLowerInvariant()
+        $expectedInProcSha = ([string]$otherEntry["inproc_sha256"]).ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($expectedInProcSha) -or $actualInProcSha -ne $expectedInProcSha) {
+            throw "检测到 agent-dist/$otherAbi libpetit_agent_inproc.so SHA-256 已漂移，禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一重建。"
         }
     }
 }

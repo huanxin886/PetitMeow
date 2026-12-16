@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -42,6 +44,9 @@ struct AgentRuntime {
     int safe_insets_ref_short_side = 0;
     std::string display_mode;
     InferenceEp inference_ep = InferenceEp::Auto;
+    mutable std::mutex ep_apply_mutex;
+    mutable bool ep_applied = false;
+    mutable std::int32_t last_applied_ep_val = 0;
     CoastalAiBundle coastal_ai;
     std::filesystem::path result_dir;
 

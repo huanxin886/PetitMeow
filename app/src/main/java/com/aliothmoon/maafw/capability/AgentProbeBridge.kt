@@ -59,9 +59,16 @@ class AgentProbeBridge(
 
     fun agentBinaryFile(): File = File(nativeLibraryDirProvider(), AGENT_SO_NAME)
 
+    fun inprocAgentLibraryFile(): File = File(nativeLibraryDirProvider(), INPROC_AGENT_SO_NAME)
+
     fun isAvailable(): Boolean {
         val bin = agentBinaryFile()
         return bin.isFile && bin.canRead()
+    }
+
+    fun isInProcAvailable(): Boolean {
+        val lib = inprocAgentLibraryFile()
+        return lib.isFile && lib.canRead()
     }
 
     suspend fun execute(
@@ -242,6 +249,7 @@ class AgentProbeBridge(
 
     companion object {
         const val AGENT_SO_NAME = "libpetit_agent.so"
+        const val INPROC_AGENT_SO_NAME = "libpetit_agent_inproc.so"
         private const val PROBE_TMP_DIR = "probe-tmp"
         const val DEFAULT_TIMEOUT_MS = 15_000L
         private const val MAX_TIMEOUT_MS = 60_000L

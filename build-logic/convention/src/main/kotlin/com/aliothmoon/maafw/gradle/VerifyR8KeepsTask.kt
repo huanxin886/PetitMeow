@@ -22,6 +22,7 @@ internal val R8_CRITICAL_CLASSES = setOf(
     "com.aliothmoon.maafw.bridge.DriverClass",
     "com.aliothmoon.maafw.maa.MaaFrameworkLibrary",
     "com.aliothmoon.maafw.maa.MaaAgentClientLibrary",
+    "com.aliothmoon.maafw.maa.PetitInProcAgentLibrary",
     "com.aliothmoon.maafw.capability.CapabilityOcrMaaLibrary",
     "com.aliothmoon.maafw.remote.RemoteServiceImpl",
     "com.aliothmoon.maafw.remote.LogcatCaptureServiceImpl",

@@ -1,5 +1,7 @@
 #include "petit/maa_api_dispatch.hpp"
 
+#include <mutex>
+
 #if !defined(_WIN32)
 #  include <dlfcn.h>
 #endif
@@ -11,9 +13,16 @@ namespace {
 #if !defined(_WIN32)
 template <typename FnPtr>
 bool load_sym(void* handle, const char* name, FnPtr& out, std::string& error_out) {
+    (void)dlerror();
     void* raw = dlsym(handle, name);
     if (!raw) {
+        const char* dlerr = dlerror();
         error_out = std::string("dlsym 缺少符号: ") + name;
+        if (dlerr && dlerr[0] != '\0') {
+            error_out += " (";
+            error_out += dlerr;
+            error_out += ")";
+        }
         return false;
     }
     out = reinterpret_cast<FnPtr>(raw);
@@ -139,6 +148,15 @@ bool load_inproc_maa_api(MaaApiTable& out, std::string& error_out) {
     error_out = "dlopen(libMaaFramework.so) 仅支持 POSIX/Android";
     return false;
 #else
+    static std::mutex s_cache_mutex;
+    static bool s_cached = false;
+    static MaaApiTable s_table{};
+    std::lock_guard<std::mutex> lk(s_cache_mutex);
+    if (s_cached) {
+        out = s_table;
+        return true;
+    }
+
     void* handle = dlopen("libMaaFramework.so", RTLD_NOW | RTLD_NOLOAD);
     if (!handle) {
         handle = dlopen("libMaaFramework.so", RTLD_NOW);
@@ -148,13 +166,17 @@ bool load_inproc_maa_api(MaaApiTable& out, std::string& error_out) {
         error_out = std::string("dlopen(libMaaFramework.so) 失败: ") + (dlerr ? dlerr : "unknown");
         return false;
     }
-    if (!load_common_syms(handle, out, error_out)) {
+    MaaApiTable loaded{};
+    if (!load_common_syms(handle, loaded, error_out)) {
         return false;
     }
-    if (!load_sym(handle, "MaaResourceRegisterCustomAction", out.ResourceRegisterCustomAction, error_out) ||
-        !load_sym(handle, "MaaResourceUnregisterCustomAction", out.ResourceUnregisterCustomAction, error_out)) {
+    if (!load_sym(handle, "MaaResourceRegisterCustomAction", loaded.ResourceRegisterCustomAction, error_out) ||
+        !load_sym(handle, "MaaResourceUnregisterCustomAction", loaded.ResourceUnregisterCustomAction, error_out)) {
         return false;
     }
+    s_table = loaded;
+    s_cached = true;
+    out = loaded;
     return true;
 #endif
 }
