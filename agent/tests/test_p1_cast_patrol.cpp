@@ -1139,6 +1139,241 @@ PETIT_TEST(astra_02_01_inland_shift_sprint_range_backward_rejection_and_nyquist)
     EXPECT_NEAR(nbx, 0.0, 1e-9);
 }
 
+PETIT_TEST(fishing_cast_b2_b3_down_and_up_rejection_never_fake_released) {
+    struct RejectingTouch final : public petit::ITouchBackend {
+        bool allow_down = false;
+        bool allow_up = true;
+        int downs = 0;
+        int ups = 0;
+        int moves = 0;
+        bool touch_down(int, int, int, int) override {
+            ++downs;
+            return allow_down;
+        }
+        bool touch_move(int, int, int, int) override {
+            ++moves;
+            return true;
+        }
+        bool touch_up(int) override {
+            ++ups;
+            return allow_up;
+        }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    StepClock clock;
+    LambdaFrames frames([](int) { return make_blank_frame(); });
+
+    // 1) B2: 有浮标检测器时首次 down 被拒，必须返回 cancelled=true、cast_released=false，且不触发 up/move
+    {
+        RejectingTouch hw;
+        hw.allow_down = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vision;
+        vision.bobber.set_templates(make_minimal_tpl(), {});
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_EQ(hw.downs, 1);
+        EXPECT_EQ(hw.moves, 0);
+        EXPECT_EQ(hw.ups, 0);
+    }
+
+    // 2) B3: 无浮标检测器非严格回退，down 失败或 up 失败都不得伪报 Released
+    {
+        RejectingTouch hw;
+        hw.allow_down = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_EQ(hw.downs, 1);
+        EXPECT_EQ(hw.ups, 0);
+    }
+    {
+        RejectingTouch hw;
+        hw.allow_down = true;
+        hw.allow_up = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_EQ(hw.downs, 1);
+        EXPECT_TRUE(hw.ups >= 1);
+    }
+}
+
+PETIT_TEST(fishing_cast_b4_cancel_move_reject_and_non_pond_stop_before_up) {
+    struct ScriptedTouch final : public petit::ITouchBackend {
+        bool allow_move = true;
+        int downs = 0;
+        int moves = 0;
+        int ups = 0;
+        bool touch_down(int, int, int, int) override {
+            ++downs;
+            return true;
+        }
+        bool touch_move(int, int, int, int) override {
+            ++moves;
+            return allow_move;
+        }
+        bool touch_up(int) override {
+            ++ups;
+            return true;
+        }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+
+    // 1) B4 cancel_cast: 触发取消时若首段 move 失败，不盲发第二段 move，且安全抬指释放触点
+    {
+        StepClock clock;
+        LambdaFrames frames([](int) { return make_blank_frame(); });
+        ScriptedTouch hw;
+        hw.allow_move = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScopedBobberHook hook([](const petit::ImageView&, const petit::CoordMapper&,
+                                 std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            // None 态循环内不发 move，超时后直接进入 strict_hit -> cancel_cast()
+            petit::BobberHit bh{};
+            bh.state = petit::BobberState::None;
+            return bh;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 0.4, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        // 仅在 cancel_cast 尝试首段 move 一次，失败后不再发第二段 move
+        EXPECT_EQ(hw.moves, 1);
+        EXPECT_EQ(hw.ups, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2) B4 non-pond finish_hit_cast: 在命中瞬间触发 should_stop()，不得标 HitCast，须抬指返回 Stopped
+    {
+        StepClock clock;
+        LambdaFrames frames([](int) { return make_blank_frame(); });
+        ScriptedTouch hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        bool stop_now = false;
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            stop_now = true;
+            return make_ai_bobber(petit::BobberState::Hit, {640, 300}, 0.95, 0.02);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+        ctx.is_stopping = [&]() { return stop_now; };
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Stopped);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_FALSE(ar.hit_fish);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_EQ(hw.ups, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(fishing_cast_b5_geometric_candidate_blocks_unobserved_fish) {
+    petit::CoordMapper mapper(1280, 720);
+    StepClock clock;
+    LambdaFrames frames([](int) { return make_blank_frame(); });
+    RecordingTouch hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+
+    ScopedBobberHook hook([](const petit::ImageView&, const petit::CoordMapper&,
+                             std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        petit::BobberHit bh{};
+        bh.state = petit::BobberState::Miss;
+        bh.center = {640, 300};
+        bh.score = 0.92;
+        bh.scale = 1.0;
+        bh.ring_cov = 0.78;
+        bh.ring_transitions = 4;
+        bh.ai_used = true;
+        bh.ai_label = petit::ReticleClass::Solid;
+        bh.ai_confidence = 0.62;
+        bh.ai_probs[static_cast<std::size_t>(petit::ReticleClass::Solid)] = 0.62;
+        bh.ai_probs[static_cast<std::size_t>(petit::ReticleClass::Miss)] = 0.25;
+        return bh;
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    // 实时鱼影检测从第一帧就返回空，几何兜底绝不得在从未实测鱼影时提前 HitCast
+    auto empty_fish = [](const petit::ImageView&) {
+        return std::vector<petit::FishShadow>{};
+    };
+
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {640, 300}, 0.35, 1.5, /*strict_hit=*/true, /*cancel_down=*/true,
+        petit::OceanSide::None, /*guard_competitor=*/false, {},
+        empty_fish, std::nullopt, petit::CastStrategy::V034Classic);
+    EXPECT_FALSE(ar.hit_fish);
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

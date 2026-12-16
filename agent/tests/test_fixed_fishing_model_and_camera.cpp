@@ -1085,6 +1085,81 @@ PETIT_TEST(FixedFishingCastStrategyStaysV034ClassicAndZeroLeftStickInClampedRetr
     EXPECT_FALSE(touch_be.any_pressed());
 }
 
+PETIT_TEST(fixed_fishing_b2_non_strict_down_reject_no_second_blind_cast) {
+    struct DownRejectOnceTouch final : public petit::ITouchBackend {
+        int cast_downs = 0;
+        int cast_ups = 0;
+        bool* stop_flag = nullptr;
+        bool touch_down(int, int, int, int) override {
+            ++cast_downs;
+            if (stop_flag != nullptr) {
+                *stop_flag = true;
+            }
+            return false;
+        }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override {
+            ++cast_ups;
+            return true;
+        }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    FixedTestClock clock;
+    bool stop_now = false;
+    DownRejectOnceTouch touch_be;
+    touch_be.stop_flag = &stop_now;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    petit::BiteDetector bite;
+    petit::FoodVision food;
+    petit::DialogueDetector dialogue;
+    FixedTagHud hud;
+    petit::VisionBundle vision;
+    petit::Image dummy_tpl(16, 16, 3);
+    dummy_tpl.fill_bgr(245, 245, 245);
+    vision.bobber.set_templates(dummy_tpl, dummy_tpl);
+
+    auto fish_eng = std::make_shared<ScriptedFishEngine>();
+    fish_eng->provider = [&](int) -> std::vector<MockFishSpec> {
+        return {MockFishSpec{760.0, 290.0, 62.0, 34.0, 0.90, 0}};
+    };
+    petit::FishDetector fish_det(fish_eng);
+
+    FixedLambdaFrames frames([&](int) -> petit::Image {
+        return make_ocean_frame(true);
+    });
+    FixedLambdaOcr ocr([](const petit::ImageView&, const petit::Rect&) {
+        return std::vector<petit::OcrHit>{};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.bite = &bite;
+    ctx.food = &food;
+    ctx.dialogue = &dialogue;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vision;
+    ctx.fish_detector = &fish_det;
+    ctx.is_stopping = [&]() { return stop_now; };
+
+    // 非严格模式（auto_aim=true, require_fish_shadow=false）：首按 down 被拒后绝不得落入二次盲抛
+    petit::FixedFishingConfig cfg = petit::FixedFishingConfig::from_json(
+        R"({"max_casts":1,"auto_aim":true,"require_fish_shadow":false,"recenter_water_after_catch":false,"use_onnx":false})");
+    cfg.idle_confirm_min_s = 0.0;
+    const auto res = petit::run_fixed_fishing(ctx, cfg);
+
+    EXPECT_EQ(res.reason, petit::FishingStopReason::Stopped);
+    EXPECT_EQ(touch_be.cast_downs, 1);
+    EXPECT_EQ(touch_be.cast_ups, 0);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
