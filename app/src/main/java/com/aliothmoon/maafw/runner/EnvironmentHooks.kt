@@ -22,7 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import timber.log.Timber
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 取当前服务面做一次调用，拿不到或抛了就用 [default]
@@ -332,14 +332,50 @@ class CloseTargetAppHook(
 }
 
 /**
+ * 排队定时任务切换时的「空闲设备接力」共享状态。
+ *
+ * 上一轮原本在锁屏/息屏空闲态下启动，结束时因队列仍有等待任务而跳过 `lockAndSleep()` 并恢复物理面板亮屏；
+ * 若不传递该接力状态，下一轮 `IdleProbeHook` 会采到 `screenOn=true, keyguardLocked=false` 误判用户在用，
+ * 导致 `AutoSleepHook`、`CollapseAfterRunHook`、`ScreenSaverHook` 与 `ScreenPowerOffHook` 全部失配。
+ * 在下一轮 `BeforeDispatch`（`IdleProbeHook`）原子消费清零，确保后续被拦截或切手动任务时绝无残留。
+ */
+class QueuedIdleHandoff(
+    private val nowElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+) {
+    private val handoffUntilMs = AtomicReference<Long?>(null)
+
+    fun mark(windowMs: Long = DEFAULT_WINDOW_MS) {
+        val until = nowElapsedMs() + windowMs.coerceAtLeast(0L)
+        handoffUntilMs.updateAndGet { prev ->
+            if (prev != null && (prev - until) > 0L) prev else until
+        }
+    }
+
+    fun consumeIfActive(): Boolean {
+        val until = handoffUntilMs.getAndSet(null) ?: return false
+        return (until - nowElapsedMs()) >= 0L
+    }
+
+    fun clear() {
+        handoffUntilMs.set(null)
+    }
+
+    companion object {
+        /** 覆盖队列切换间隙的收尾与启动准备窗口；超期自动失效防误判。 */
+        const val DEFAULT_WINDOW_MS = 90_000L
+    }
+}
+
+/**
  * 唤醒之前采「设备在不在用」，写进 [RunContext.deviceAtStart]
  *
- * 只采不改，只采定时触发：手动发起时人就在跟前。熄屏或锁屏都算没在用——没设锁屏的机器熄了屏也不上锁，
- * 只看 keyguard 会把它判成在用
+ * 只采不改，只采定时触发：手动发起时人就在跟前，顺手清空排队空闲接力窗。熄屏或锁屏都算没在用——
+ * 没设锁屏的机器熄了屏也不上锁，只看 keyguard 会把它判成在用；承接上一轮空闲排队交棒时同步标记 `inheritedIdleHandoff`。
  */
 class IdleProbeHook(
     private val servicePort: PrivilegedServicePort,
     private val keyguardLocked: () -> Boolean,
+    private val idleHandoff: QueuedIdleHandoff? = null,
 ) : RunEnvHook {
 
     override val id: String = "idle-probe"
@@ -348,9 +384,19 @@ class IdleProbeHook(
     override val gating: Boolean = false
 
     override suspend fun engage(ctx: RunContext): EngageResult {
-        if (ctx.trigger !is RunTrigger.Schedule) return EngageResult.Skipped()
+        if (ctx.trigger !is RunTrigger.Schedule) {
+            idleHandoff?.clear()
+            return EngageResult.Skipped()
+        }
+        val inheritedIdle = idleHandoff?.consumeIfActive() == true
         val screenOn = servicePort.callConnecting("isScreenOn", true) { it.isScreenOn() }
-        ctx.deviceAtStart.set(DeviceAtStart(screenOn = screenOn, keyguardLocked = keyguardLocked()))
+        ctx.deviceAtStart.set(
+            DeviceAtStart(
+                screenOn = screenOn,
+                keyguardLocked = keyguardLocked(),
+                inheritedIdleHandoff = inheritedIdle,
+            ),
+        )
         return EngageResult.Skipped()
     }
 }
@@ -403,6 +449,7 @@ class CollapseAfterRunHook(
 class AutoSleepHook(
     private val servicePort: PrivilegedServicePort,
     private val runQueued: () -> Boolean = { false },
+    private val idleHandoff: QueuedIdleHandoff? = null,
 ) : RunEnvHook {
 
     override val id: String = "auto-sleep"
@@ -418,7 +465,14 @@ class AutoSleepHook(
         val skipIfAwake = options.skipAutoSleepIfAwake
         // 两个采样值都在这里捕进闭包：收尾时再去读，读到的是那时的屏幕状态与开关，不是本轮开始时的
         return EngageResult.Engaged(Release { reason ->
+            val ranToEnd = reason is RunEndReason.Ran &&
+                (reason.result !is ExecutionResult.Cancelled || ctx.stoppedAtLimit.get())
             if (runQueued()) {
+                if (ranToEnd && tookOverIdleDevice) {
+                    idleHandoff?.mark()
+                } else {
+                    idleHandoff?.clear()
+                }
                 Timber.i("auto-sleep skipped: another run is waiting")
                 return@Release
             }
@@ -440,15 +494,16 @@ class AutoSleepHook(
 /**
  * 定时规则开了「关闭屏幕电源」：受理之后（倒计时早已走完）关掉物理屏代替屏保，并在收尾恢复面板电源。
  *
- * 只在后台模式、且本轮开始时设备没在用（或承接上一轮刚结束的排队息屏任务）才关；
+ * 只在后台模式、且 [RunContext.screenPowerOffPlanned]（含通过 [QueuedIdleHandoff] 承接的排队空闲轮）才关；
  * 收尾始终恢复 POWER_MODE_NORMAL，杜绝物理面板跨任务卡死在 POWER_MODE_OFF 黑洞：
  * - 若同时开启自动息屏或结束后收起，后续由 AutoSleepHook / CollapseAfterRunHook 走系统正常 lockAndSleep()；
- * - 若队列紧接下一息屏任务，记录短暂接力窗口供下一轮衔接关屏，即便下一轮被拦截或切前台也不会黑屏失控。
+ * - 若队列紧接下一任务且本轮正常完结于空闲接管态，通过共享 [idleHandoff] 交棒给下一轮 `IdleProbeHook`，
+ *   保持 `AutoSleepHook` / `CollapseAfterRunHook` / `ScreenSaverHook` / `ScreenPowerOffHook` 语义完全一致。
  */
 class ScreenPowerOffHook(
     private val servicePort: PrivilegedServicePort,
     private val runQueued: () -> Boolean = { false },
-    private val nowElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val idleHandoff: QueuedIdleHandoff? = null,
 ) : RunEnvHook {
 
     override val id: String = "screen-power-off"
@@ -456,14 +511,9 @@ class ScreenPowerOffHook(
     override val order: Int = HookOrder.SCREEN_POWER_OFF
     override val gating: Boolean = false
 
-    /** 上一轮正常完结且队列紧接下一任务时记录的息屏接力截止时间（单调毫秒）。 */
-    private val queuedHandoffUntilMs = AtomicLong(NO_HANDOFF)
-
     override suspend fun engage(ctx: RunContext): EngageResult {
-        val handoffUntil = queuedHandoffUntilMs.getAndSet(NO_HANDOFF)
-        val withinQueuedHandoff = handoffUntil != NO_HANDOFF && nowElapsedMs() <= handoffUntil
         if (!ctx.wantsScreenPowerOff) return EngageResult.Skipped()
-        if (!ctx.screenPowerOffPlanned && !withinQueuedHandoff) {
+        if (!ctx.screenPowerOffPlanned) {
             ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_screen_power_off_skipped_awake))
             return EngageResult.Skipped()
         }
@@ -473,13 +523,14 @@ class ScreenPowerOffHook(
             return EngageResult.Failed(reason)
         }
         ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_screen_power_off))
+        val tookOverIdleDevice = ctx.deviceAtStart.get()?.idle == true
         return EngageResult.Engaged(Release { reason ->
             val ranToEnd = reason is RunEndReason.Ran &&
                 (reason.result !is ExecutionResult.Cancelled || ctx.stoppedAtLimit.get())
-            if (ranToEnd && runQueued()) {
-                queuedHandoffUntilMs.set(nowElapsedMs() + QUEUED_HANDOFF_WINDOW_MS)
+            if (ranToEnd && runQueued() && tookOverIdleDevice) {
+                idleHandoff?.mark()
             } else {
-                queuedHandoffUntilMs.set(NO_HANDOFF)
+                idleHandoff?.clear()
             }
             val restored = servicePort.callOrDefault("setDisplayPowerSync", false) {
                 it.setDisplayPowerSync(true)
@@ -491,13 +542,6 @@ class ScreenPowerOffHook(
                 ranToEnd,
             )
         })
-    }
-
-    companion object {
-        private const val NO_HANDOFF = Long.MIN_VALUE
-
-        /** 覆盖队列切换间倒计时（30s）与启动准备窗口，超期自动失效防误关屏。 */
-        internal const val QUEUED_HANDOFF_WINDOW_MS = 90_000L
     }
 }
 

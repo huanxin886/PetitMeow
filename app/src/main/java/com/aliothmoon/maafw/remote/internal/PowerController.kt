@@ -38,7 +38,8 @@ object PowerController {
     )
 
     // 不落盘：落盘的标记会被被杀的进程留下，下一个进程 destroy 时把用户自己关的屏强行点亮。
-    // 进程被杀后面板由用户唤醒时系统恢复
+    // 进程被杀后面板由用户唤醒时系统恢复；所有写状态与硬件下发由 displayPowerLock 串行化防止状态反相。
+    private val displayPowerLock = Any()
     private val poweredOff = AtomicBoolean(false)
 
     private val keepAliveLock = Any()
@@ -139,15 +140,19 @@ object PowerController {
 
     /**
      * 若本进程曾下发过物理面板硬断电（POWER_MODE_OFF），主动恢复至 POWER_MODE_NORMAL。
-     * 未断电时为幂等空操作并返回 true。
+     * 未断电时为幂等空操作并返回 true；经 [displayPowerLock] 串行化避免与并发断电状态反相。
      */
-    fun restorePowerIfNeeded(): Boolean {
+    fun restorePowerIfNeeded(): Boolean = synchronized(displayPowerLock) {
         if (!poweredOff.get()) return true
         Ln.i("$TAG: restoring hardware display power to POWER_MODE_NORMAL")
-        return setDisplayPower(true)
+        setDisplayPowerLocked(true)
     }
 
-    fun setDisplayPower(on: Boolean): Boolean {
+    fun setDisplayPower(on: Boolean): Boolean = synchronized(displayPowerLock) {
+        setDisplayPowerLocked(on)
+    }
+
+    private fun setDisplayPowerLocked(on: Boolean): Boolean {
         if (!on) {
             // 关屏失败也保留恢复标记：多物理屏场景可能已关掉其中一块
             poweredOff.set(true)
@@ -330,18 +335,20 @@ object PowerController {
 
     fun destroy() {
         stopUserActivityKeepAlive()
-        if (poweredOff.get()) {
-            // 系统已休眠就别点亮：用户关了屏走开，进程这时退出不该把屏点亮；下次唤醒由系统恢复面板
-            if (!systemAwake()) {
-                Ln.i("$TAG: System asleep, leave display power to the system")
-                poweredOff.set(false)
-                return
-            }
-            Ln.i("$TAG: Emergency recovering screen power...")
-            runCatching {
-                setDisplayPower(true)
-            }.onFailure {
-                Ln.e("$TAG: Failed to recover screen power: ${it.message}")
+        synchronized(displayPowerLock) {
+            if (poweredOff.get()) {
+                // 系统已休眠就别点亮：用户关了屏走开，进程这时退出不该把屏点亮；下次唤醒由系统恢复面板
+                if (!systemAwake()) {
+                    Ln.i("$TAG: System asleep, leave display power to the system")
+                    poweredOff.set(false)
+                    return
+                }
+                Ln.i("$TAG: Emergency recovering screen power...")
+                runCatching {
+                    setDisplayPowerLocked(true)
+                }.onFailure {
+                    Ln.e("$TAG: Failed to recover screen power: ${it.message}")
+                }
             }
         }
     }

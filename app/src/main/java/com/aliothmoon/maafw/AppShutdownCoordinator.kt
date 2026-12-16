@@ -6,7 +6,6 @@ import timber.log.Timber
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -55,7 +54,8 @@ object AppShutdownCoordinator {
     private val hooksRef = AtomicReference(RuntimeHooks())
     private val activeShutdownThread = AtomicReference<Thread?>(null)
     private val programmaticCollapseDepth = AtomicInteger(0)
-    private val programmaticCollapseUntilNanos = AtomicLong(0L)
+    // 使用 nullable 哨兵 + nanoTime 差值比较，规避 System.nanoTime() 负值与 64 位回绕导致永久抑制划卡退出
+    private val programmaticCollapseUntilNanos = AtomicReference<Long?>(null)
 
     /** 停机期间恒为 `true`，各重连/保活/取证路径必须据此立即早退。 */
     val isShuttingDown: Boolean
@@ -66,8 +66,11 @@ object AppShutdownCoordinator {
      * 防止系统异步投递的 `Service.onTaskRemoved()` 误判为用户划卡退出而强杀进程与虚拟屏。
      */
     val isProgrammaticCollapseActive: Boolean
-        get() = programmaticCollapseDepth.get() > 0 ||
-            System.nanoTime() < programmaticCollapseUntilNanos.get()
+        get() {
+            if (programmaticCollapseDepth.get() > 0) return true
+            val until = programmaticCollapseUntilNanos.get() ?: return false
+            return (until - System.nanoTime()) > 0L
+        }
 
     /** 包裹程序主动收起 UI 的执行段，并在退出后保留短暂宽限窗吸收异步任务回调。 */
     suspend fun <T> runDuringProgrammaticCollapse(
@@ -80,8 +83,8 @@ object AppShutdownCoordinator {
         } finally {
             val graceNanos = TimeUnit.MILLISECONDS.toNanos(graceMs.coerceAtLeast(0L))
             val until = System.nanoTime() + graceNanos
-            programmaticCollapseUntilNanos.accumulateAndGet(until) { prev, next ->
-                if (next > prev) next else prev
+            programmaticCollapseUntilNanos.updateAndGet { prev ->
+                if (prev != null && (prev - until) > 0L) prev else until
             }
             programmaticCollapseDepth.decrementAndGet()
         }
@@ -293,7 +296,7 @@ object AppShutdownCoordinator {
         shuttingDown.set(false)
         activeShutdownThread.set(null)
         programmaticCollapseDepth.set(0)
-        programmaticCollapseUntilNanos.set(0L)
+        programmaticCollapseUntilNanos.set(null)
         hooksRef.set(hooks)
     }
 }

@@ -39,6 +39,7 @@ import com.aliothmoon.maafw.telemetry.TelemetryHook
 import com.aliothmoon.maafw.runner.ForegroundModePrecheck
 import com.aliothmoon.maafw.runner.PrivilegedAccessPrecheck
 import com.aliothmoon.maafw.runner.PrivilegedConnectHook
+import com.aliothmoon.maafw.runner.QueuedIdleHandoff
 import com.aliothmoon.maafw.runner.OverlayClearHook
 import com.aliothmoon.maafw.runner.KeepAliveHook
 import com.aliothmoon.maafw.runner.LocalAccessibilityRunnerPort
@@ -258,6 +259,7 @@ val runnerModule = module {
             keyguardLocked = keyguardLocked,
             appLabel = { LauncherApps.label(androidContext(), it) ?: it },
         )
+        val queuedIdleHandoff = QueuedIdleHandoff()
         RunLauncher(
             projectRepository = get(),
             configurationStore = get(),
@@ -320,10 +322,11 @@ val runnerModule = module {
                     servicePort = get(),
                     isLocalBackend = { get<AppSettingsManager>().startupBackend.value == RemoteBackend.ACCESSIBILITY },
                 ),
-                IdleProbeHook(get(), keyguardLocked),
+                IdleProbeHook(get(), keyguardLocked, queuedIdleHandoff),
                 AutoSleepHook(
                     servicePort = get(),
                     runQueued = { get<RunLauncher>().hasWaiters },
+                    idleHandoff = queuedIdleHandoff,
                 ),
                 AppBlacklistHook(blacklist, afterCountdown = false),
                 WakeUnlockHook(
@@ -346,6 +349,7 @@ val runnerModule = module {
                 ScreenPowerOffHook(
                     servicePort = get(),
                     runQueued = { get<RunLauncher>().hasWaiters },
+                    idleHandoff = queuedIdleHandoff,
                 ),
                 GameFpsHook(get()),
                 DisplayHazardNoticeHook(get(), get()),

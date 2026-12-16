@@ -406,4 +406,42 @@ class PowerControllerTest {
         assertTrue(PowerController.restorePowerIfNeeded())
         verify(exactly = 2) { SurfaceControl.setDisplayPowerMode(any(), SurfaceControl.POWER_MODE_NORMAL) }
     }
+
+    @Test
+    fun setDisplayPower_serializesConcurrentOffAndRestoreWithoutInversion() {
+        val enteredOff = CountDownLatch(1)
+        val allowOffFinish = CountDownLatch(1)
+        val appliedModes = LinkedBlockingQueue<Int>()
+        every { SurfaceControl.setDisplayPowerMode(any(), any()) } answers {
+            val mode = secondArg<Int>()
+            if (mode == SurfaceControl.POWER_MODE_OFF) {
+                enteredOff.countDown()
+                assertTrue(allowOffFinish.await(5, TimeUnit.SECONDS))
+            }
+            appliedModes.put(mode)
+            true
+        }
+
+        val offThread = Thread { PowerController.setDisplayPower(false) }
+        offThread.start()
+        assertTrue(enteredOff.await(5, TimeUnit.SECONDS))
+
+        val restoreThread = Thread { assertTrue(PowerController.restorePowerIfNeeded()) }
+        restoreThread.start()
+
+        // 稍作等待确保 restoreThread 已被 displayPowerLock 阻塞，绝不能抢在 POWER_MODE_OFF 完成前执行
+        Thread.sleep(50)
+        assertTrue("restorePowerIfNeeded must wait for in-flight POWER_MODE_OFF", appliedModes.isEmpty())
+
+        allowOffFinish.countDown()
+        offThread.join(5_000)
+        restoreThread.join(5_000)
+        assertFalse(offThread.isAlive)
+        assertFalse(restoreThread.isAlive)
+        assertEquals(
+            listOf(SurfaceControl.POWER_MODE_OFF, SurfaceControl.POWER_MODE_NORMAL),
+            appliedModes.toList(),
+        )
+        assertFalse(PowerController.isPoweredOff())
+    }
 }
