@@ -460,8 +460,9 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         return p;
 
     case CastStrategy::V037FastPrecise:
-        // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，去除冗余在线校准、实线后收心与近距探测微调；
-        // 使用物理短边/DPI 归一化标称增益 + 85% 确定性阻尼首跳（>45px）+ 60ms 高频在途 FIFO 闭环 + 可达性/丢鱼快退。
+        // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，去除全局在线校准漂移与近距探测微调；
+        // 使用物理短边/DPI 归一化标称增益 + 88% 阻尼首跳（>32px）+ 单竿局部 EMA 增益估计 + 2D 矢量直达步进
+        // + 36ms 高频在途 FIFO/防过冲主动刹车 + 极速二次判定收心/惊鱼重锚，兼顾比电脑端更快更准的落点收敛。
         p.cam_center_tol_px = 72.0;
         p.approach_trigger_dist_720 = 310.0;
         p.approach_ideal_dist_720 = 245.0;
@@ -470,13 +471,13 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.direct_first_move = false;
         p.use_fixed_nominal_gain = true;
         p.fast_damped_first_jump = true;
-        p.fast_first_jump_min_dist_720 = 45.0;
-        p.fast_first_jump_frac = 0.85;
+        p.fast_first_jump_min_dist_720 = 32.0;
+        p.fast_first_jump_frac = 0.88;
         p.enable_reachability_precheck = true;
         p.disable_near_miss_probing = true;
         p.fast_fish_miss_abort_ticks = 4;
         p.verify_fish_before_release = false;
-        p.loop_sleep_s = 0.060;
+        p.loop_sleep_s = 0.036;
         p.enable_dist_stall_clamp = false;
         p.motion_clamp_min_sent_720 = 12.0;
         p.enable_static_rock_fast_miss = false;
