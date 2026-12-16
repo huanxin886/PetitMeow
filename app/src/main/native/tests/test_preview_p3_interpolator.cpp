@@ -164,6 +164,31 @@ void TestGpuBudgetTripAndRecovery() {
     assert(sched.Evaluate(in).action == InterpAction::kEmitSyntheticMidpoint);
 }
 
+void TestShaderCompileFallbackDegradesToRealFramePacing() {
+    PreviewGuardState guard{};
+    const auto withRefresh = ResolveGuardedPreviewMode(
+            PreviewMode::kOpticalFlow60,
+            true,
+            false,
+            guard,
+            60000,
+            true,
+            true);
+    assert(withRefresh.effective_mode == PreviewMode::kRealFramePacing);
+    assert(withRefresh.effective_reason == ActiveModeReason::kShaderCompileFallback);
+
+    const auto noRefresh = ResolveGuardedPreviewMode(
+            PreviewMode::kOpticalFlow60,
+            true,
+            false,
+            guard,
+            0,
+            true,
+            true);
+    assert(noRefresh.effective_mode == PreviewMode::kPassthroughOff);
+    assert(noRefresh.effective_reason == ActiveModeReason::kShaderCompileFallback);
+}
+
 }  // namespace
 
 int main() {
@@ -172,6 +197,7 @@ int main() {
     Test60FpsCapAndFastSourceBypass();
     TestQualityGuardsAndW3cSrgbLinearBlend();
     TestGpuBudgetTripAndRecovery();
+    TestShaderCompileFallbackDegradesToRealFramePacing();
     std::cout << "test_preview_p3_interpolator: ALL PASSED\n";
     return 0;
 }

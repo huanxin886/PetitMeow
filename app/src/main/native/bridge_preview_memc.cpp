@@ -255,6 +255,11 @@ void main() {
     }
 
     vec2 flowPx = (flowData.rg * 2.0 - 1.0) * 12.0;
+    // 消除 8-bit 0.5 编码到 128/255 带来的约 +0.047px 静态偏置
+    if (length(flowPx) < 0.1) {
+        outColor = currSrgb;
+        return;
+    }
     vec2 halfShiftUv = flowPx * uFlowToUv * 0.5;
     vec2 uvPrev = clamp(vUv - halfShiftUv, vec2(0.001), vec2(0.999));
     vec2 uvCurr = clamp(vUv + halfShiftUv, vec2(0.001), vec2(0.999));

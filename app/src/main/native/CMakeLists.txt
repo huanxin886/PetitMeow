@@ -24,6 +24,8 @@ add_library(bridge SHARED
         bridge_frame_buffer.cpp
         bridge_preview.h
         bridge_preview.cpp
+        bridge_preview_vsync.h
+        bridge_preview_vsync.cpp
         bridge_preview_memc.h
         bridge_preview_memc.cpp
         bridge_capture.h
@@ -38,6 +40,7 @@ set_source_files_properties(
         preview_pacer.cpp
         bridge_frame_buffer.cpp
         bridge_preview.cpp
+        bridge_preview_vsync.cpp
         bridge_preview_memc.cpp
         bridge_capture.cpp
         bridge_input.cpp

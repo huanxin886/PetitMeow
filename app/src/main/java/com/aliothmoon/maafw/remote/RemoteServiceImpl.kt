@@ -806,18 +806,31 @@ class RemoteServiceImpl : RemoteService.Stub() {
         NativeBridgeLib.notifyPreviewTouchActive(active)
     }
 
+    @Volatile private var previewThermalThrottle = false
+    @Volatile private var previewThermalCritical = false
+    @Volatile private var previewPipOrHidden = false
+    @Volatile private var previewAppStaleBlocked = false
+
+    private fun pushPreviewGuardStateToNative() {
+        NativeBridgeLib.setPreviewGuardState(
+            previewThermalThrottle,
+            previewThermalCritical,
+            previewPipOrHidden,
+            previewAppStaleBlocked || staleFrameGuardActive.get(),
+        )
+    }
+
     override fun setPreviewGuardState(
         thermalThrottle: Boolean,
         thermalCritical: Boolean,
         pipOrHidden: Boolean,
         staleGuardBlocked: Boolean,
     ) {
-        NativeBridgeLib.setPreviewGuardState(
-            thermalThrottle,
-            thermalCritical,
-            pipOrHidden,
-            staleGuardBlocked || staleFrameGuardActive.get(),
-        )
+        previewThermalThrottle = thermalThrottle
+        previewThermalCritical = thermalCritical
+        previewPipOrHidden = pipOrHidden
+        previewAppStaleBlocked = staleGuardBlocked
+        pushPreviewGuardStateToNative()
     }
 
     override fun setPreviewTelemetryDebugEnabled(enabled: Boolean) {
@@ -1038,6 +1051,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             startStaleFrameGuard = {
                 lastControlledRecoveryOutcome.set(null)
                 staleFrameGuardActive.set(true)
+                pushPreviewGuardStateToNative()
                 StaleFrameGuard.start(
                     isRunActive = runner::isRunning,
                     expectedDisplayGeneration = { expectedDisplayGen },
@@ -1121,6 +1135,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun stopDisplayWatchers() {
         staleFrameGuardActive.set(false)
+        pushPreviewGuardStateToNative()
         AppWatchdog.stopWatching()
         StaleFrameGuard.stop()
     }
@@ -1883,6 +1898,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         step("watchdog") { AppWatchdog.stopWatching() }
         step("stale frame") {
             staleFrameGuardActive.set(false)
+            pushPreviewGuardStateToNative()
             StaleFrameGuard.stop()
         }
         step("bgr consumer") { NativeBridgeLib.setBgrConsumerActive(true) }

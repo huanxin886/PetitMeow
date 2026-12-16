@@ -94,7 +94,8 @@ inline GuardedModeResult ResolveGuardedPreviewMode(
         bool touch_active,
         const PreviewGuardState &guard,
         int32_t display_refresh_milli_hz,
-        bool gles3_pipeline_ready) {
+        bool gles3_pipeline_ready,
+        bool memc_shader_failed = false) {
     if (!surface_attached) {
         return {PreviewMode::kPassthroughOff, ActiveModeReason::kSurfaceDetached};
     }
@@ -119,6 +120,13 @@ inline GuardedModeResult ResolveGuardedPreviewMode(
     if (guard.thermal_throttle && candidate == PreviewMode::kOpticalFlow60) {
         candidate = PreviewMode::kRealFramePacing;
         reason = ActiveModeReason::kThermalOrBudgetFallback;
+    }
+
+    if (candidate == PreviewMode::kOpticalFlow60 && memc_shader_failed) {
+        if (display_refresh_milli_hz > 0) {
+            return {PreviewMode::kRealFramePacing, ActiveModeReason::kShaderCompileFallback};
+        }
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kShaderCompileFallback};
     }
 
     if ((candidate == PreviewMode::kTransparentCopy || candidate == PreviewMode::kOpticalFlow60) &&
