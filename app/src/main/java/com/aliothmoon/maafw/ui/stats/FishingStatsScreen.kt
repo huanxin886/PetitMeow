@@ -95,6 +95,12 @@ import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
+import com.aliothmoon.maafw.ui.stats.charts.FishPriceDetailDialog
+import com.aliothmoon.maafw.ui.stats.charts.FishingStatsChartCalculator
+import com.aliothmoon.maafw.ui.stats.charts.FishingTrendCurvesCard
+import com.aliothmoon.maafw.ui.stats.charts.PeriodComparisonCard
+import com.aliothmoon.maafw.ui.stats.charts.RadiantNormalSplitBar
+import com.aliothmoon.maafw.ui.stats.charts.TrendCurveKind
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -164,7 +170,9 @@ fun FishingStatsScreen(
     var selectedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSpecies by rememberSaveable { mutableStateOf<String?>(null) }
+    var inspectedFishName by remember { mutableStateOf<String?>(null) }
     var trendMetricName by rememberSaveable { mutableStateOf(TrendMetric.CATCHES.name) }
+    var curveKindName by rememberSaveable { mutableStateOf(TrendCurveKind.CATCHES.name) }
     var speciesTabName by rememberSaveable { mutableStateOf(SpeciesFilterTab.ALL.name) }
     var speciesExpanded by rememberSaveable { mutableStateOf(false) }
     var sessionsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -207,6 +215,9 @@ fun FishingStatsScreen(
     }
     val trendMetric = remember(trendMetricName) {
         runCatching { TrendMetric.valueOf(trendMetricName) }.getOrDefault(TrendMetric.CATCHES)
+    }
+    val curveKind = remember(curveKindName) {
+        runCatching { TrendCurveKind.valueOf(curveKindName) }.getOrDefault(TrendCurveKind.CATCHES)
     }
     val speciesTab = remember(speciesTabName) {
         runCatching { SpeciesFilterTab.valueOf(speciesTabName) }.getOrDefault(SpeciesFilterTab.ALL)
@@ -268,6 +279,66 @@ fun FishingStatsScreen(
     val profitEstimate = remember(activeSnapshot, profitEstimator, profitOptions) {
         profitEstimator.estimateSnapshot(activeSnapshot, profitOptions)
     }
+    val periodComparison = remember(
+        range,
+        selectedSession,
+        selectedSessionIndex,
+        sessionCandidates,
+        rawSnapshot.days,
+        effectiveDayKey,
+        todayKey,
+        profitEstimator,
+        profitOptions,
+    ) {
+        when (range) {
+            StatsRange.SESSION -> FishingStatsChartCalculator.compareSessions(
+                current = selectedSession,
+                previous = sessionCandidates.getOrNull(selectedSessionIndex + 1),
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+            StatsRange.TODAY, StatsRange.DAY -> {
+                val targetKey = effectiveDayKey ?: todayKey
+                val prevKey = runCatching { LocalDate.parse(targetKey).minusDays(1).toString() }.getOrNull()
+                FishingStatsChartCalculator.compareDays(
+                    current = rawSnapshot.days[targetKey],
+                    yesterday = prevKey?.let { rawSnapshot.days[it] },
+                    estimator = profitEstimator,
+                    options = profitOptions,
+                )
+            }
+            else -> FishingStatsChartCalculator.compareSessions(
+                current = sessionCandidates.getOrNull(0),
+                previous = sessionCandidates.getOrNull(1),
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+        }
+    }
+    val curvePoints = remember(
+        range,
+        sessionCandidates,
+        rawSnapshot.days,
+        curveKind,
+        profitEstimator,
+        profitOptions,
+    ) {
+        if (range == StatsRange.SESSION) {
+            FishingStatsChartCalculator.buildSessionCurvePoints(
+                sessions = sessionCandidates,
+                kind = curveKind,
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+        } else {
+            FishingStatsChartCalculator.buildDayCurvePoints(
+                days = rawSnapshot.days.values,
+                kind = curveKind,
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+        }
+    }
     val modeCompareSnapshot = remember(rangeBaseSessions, selectedSpecies) {
         FishingStatsAggregator.aggregateSessions(
             sessions = rangeBaseSessions,
@@ -310,6 +381,23 @@ fun FishingStatsScreen(
         selectedModeName = null
         selectedSpecies = null
         speciesTabName = SpeciesFilterTab.ALL.name
+    }
+
+    inspectedFishName?.let { fishName ->
+        val cardData = remember(fishName, rawSnapshot, selectedSession, todayKey, profitEstimator, profitOptions) {
+            FishingStatsChartCalculator.buildFishPriceCardData(
+                fishName = fishName,
+                rawSnapshot = rawSnapshot,
+                currentSession = selectedSession ?: rawSnapshot.allSessions.firstOrNull(),
+                todayKey = todayKey,
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+        }
+        FishPriceDetailDialog(
+            data = cardData,
+            onDismiss = { inspectedFishName = null },
+        )
     }
 
     if (showClearAllDialog) {
@@ -595,6 +683,23 @@ fun FishingStatsScreen(
                     )
                 }
 
+                // 3c. 环比增减徽章卡片（支持较上一场 / 较昨天）
+                periodComparison?.let { comp ->
+                    item(key = "period_comparison") {
+                        PeriodComparisonCard(comparison = comp)
+                    }
+                }
+
+                // 3d. 纯 Compose 4 曲线趋势图（分次与按日双视图）
+                item(key = "trend_curves") {
+                    FishingTrendCurvesCard(
+                        points = curvePoints,
+                        isSessionView = range == StatsRange.SESSION,
+                        activeKind = curveKind,
+                        onSelectKind = { curveKindName = it.name },
+                    )
+                }
+
                 // 4a/4b/5. 跨日日历、每日趋势与多模式对比在「分次」单场聚焦时隐藏，保持单次报表紧凑聚焦
                 if (range != StatsRange.SESSION) {
                     // 4a. 月度渔获日历热力图
@@ -641,6 +746,7 @@ fun FishingStatsScreen(
                         expanded = speciesExpanded,
                         onSelectTab = { speciesTabName = it.name },
                         onToggleSpecies = toggleSpecies,
+                        onInspectSpecies = { inspectedFishName = it },
                         onToggleExpand = { speciesExpanded = !speciesExpanded },
                     )
                 }
@@ -2589,6 +2695,7 @@ private fun SpeciesLeaderboardCard(
     expanded: Boolean,
     onSelectTab: (SpeciesFilterTab) -> Unit,
     onToggleSpecies: (String) -> Unit,
+    onInspectSpecies: (String) -> Unit,
     onToggleExpand: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2630,6 +2737,10 @@ private fun SpeciesLeaderboardCard(
             text = stringResource(R.string.fishing_stats_species_tap_hint),
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
+        )
+        RadiantNormalSplitBar(
+            totalCatches = snapshot.totalCatches,
+            radiantCatches = snapshot.radiantCatches,
         )
         Row(
             modifier = Modifier
@@ -2700,10 +2811,15 @@ private fun SpeciesLeaderboardCard(
                                         text = item.name,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = scheme.onSurface,
+                                        color = scheme.primary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .maaClickable(
+                                                shape = RoundedCornerShape(4.dp),
+                                                onClick = { onInspectSpecies(item.name) },
+                                            ),
                                     )
                                     if (item.radiantCount > 0) {
                                         Row(
