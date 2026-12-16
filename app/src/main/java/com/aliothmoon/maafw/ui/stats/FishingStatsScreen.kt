@@ -493,7 +493,7 @@ fun FishingStatsScreen(
                     totalSessionCandidates = sessionCandidates.size,
                     selectedSessionProfitText = selectedSession?.let { sess ->
                         val est = profitEstimator.estimateSession(sess, profitOptions)
-                        if (est.pricedCatches > 0) FishProfitEstimator.formatCoins(est.expectedCoins) else null
+                        if (est.hasPricedData) FishProfitEstimator.formatCoins(est.estimatedCoins) else null
                     },
                     selectedSpecies = selectedSpecies,
                     onSelectRange = { target ->
@@ -2859,8 +2859,8 @@ private fun SessionsFeedCard(
                         session = session,
                         singleDayScope = dayHeaderKey != null,
                         selected = selectedSessionId != null && session.sessionId == selectedSessionId,
-                        profitText = if (profitEstimate.pricedCatches > 0) {
-                            FishProfitEstimator.formatCoins(profitEstimate.expectedCoins)
+                        profitText = if (profitEstimate.hasPricedData) {
+                            FishProfitEstimator.formatCoins(profitEstimate.estimatedCoins)
                         } else {
                             null
                         },
