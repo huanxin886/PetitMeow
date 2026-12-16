@@ -7343,3 +7343,262 @@ PETIT_TEST(StartGameStopSafetyAndForegroundSelfClickGuards) {
         EXPECT_TRUE(touch_be.clicks.empty());
     }
 }
+
+PETIT_TEST(AutoEatBrightSeaSlotVisibilityAndFourStaminaSingleBite) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::FoodVision food;
+
+    petit::Image toast_tpl(48, 22, 3);
+    toast_tpl.fill_bgr(55, 55, 55);
+    toast_tpl.fill_rect_bgr({8, 6, 6, 10}, 240, 240, 240);
+    toast_tpl.fill_rect_bgr({20, 6, 8, 10}, 240, 240, 240);
+    toast_tpl.fill_rect_bgr({34, 6, 6, 10}, 240, 240, 240);
+    food.set_no_stamina_template(toast_tpl);
+
+    auto stamp_toast = [&](petit::Image& img) {
+        const auto strip = mapper.roi("low_stamina_strip");
+        img.fill_rect_bgr(strip, 55, 55, 55);
+        const auto troi = mapper.roi("low_stamina_toast");
+        const int ox = troi.x + 120;
+        const int oy = troi.y + 20;
+        for (int y = 0; y < toast_tpl.height(); ++y) {
+            for (int x = 0; x < toast_tpl.width(); ++x) {
+                const auto* p = toast_tpl.ptr(x, y);
+                img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
+            }
+        }
+    };
+    auto make_bright_sea = [&]() {
+        // 模拟晴天高反射亮海面（高亮度蓝青色，易让旧暗盘阈值失灵）。
+        return blank_frame(230, 200, 145);
+    };
+    auto stamp_sunlit_food_slot = [&](petit::Image& img, bool eaten) {
+        const auto slot = mapper.bottom_anchored_roi("food_slot", 0);
+        const double cx = static_cast<double>(slot.x) + static_cast<double>(slot.w) * 0.5;
+        const double cy = static_cast<double>(slot.y) + static_cast<double>(slot.h) * 0.5;
+        const double r_outer = 34.0 * mapper.scale();
+        const double r_icon = 22.0 * mapper.scale();
+        for (int y = std::max(0, slot.y); y < std::min(img.height(), slot.bottom()); ++y) {
+            const double dy = static_cast<double>(y) - cy;
+            for (int x = std::max(0, slot.x); x < std::min(img.width(), slot.right()); ++x) {
+                const double dx = static_cast<double>(x) - cx;
+                const double d = std::hypot(dx, dy);
+                if (d <= r_icon) {
+                    // 中心叠加亮色食物图标，使全圆盘 luma<115 占比低于旧 0.65 门槛。
+                    if (!eaten) {
+                        img.set_bgr(x, y, 165, 195, 220);
+                    } else {
+                        img.set_bgr(x, y, 90, 130, 155);
+                    }
+                } else if (d <= r_outer) {
+                    // 半透明暗环在亮海面上透光后 luma≈135（仍显著暗于外环 luma≈186）。
+                    img.set_bgr(x, y, 155, 135, 115);
+                }
+            }
+        }
+    };
+    auto stamp_stamina_digits = [&](petit::Image& img, bool restored_from_four) {
+        // 在 hunger_zero ROI 中绘制非零白色体力数字 "4" -> "24" 变化（绝非橙色 "0"）。
+        const auto hroi = mapper.bottom_anchored_roi("hunger_zero", 0);
+        if (!restored_from_four) {
+            img.fill_rect_bgr({hroi.x + 18, hroi.y + 12, 6, 18}, 245, 245, 245);
+        } else {
+            img.fill_rect_bgr({hroi.x + 10, hroi.y + 12, 8, 18}, 245, 245, 245);
+            img.fill_rect_bgr({hroi.x + 22, hroi.y + 12, 8, 18}, 245, 245, 245);
+        }
+    };
+
+    // 1. 晴天亮海面 + 半透明暗环 + 亮食物图标应判快捷槽可见；纯亮海面（无圆盘）仍判不可见。
+    {
+        petit::Image plain_sea = make_bright_sea();
+        EXPECT_FALSE(food.is_quick_food_slot_visible(plain_sea.view(), mapper));
+
+        petit::Image sunlit_slot = make_bright_sea();
+        stamp_sunlit_food_slot(sunlit_slot, /*eaten=*/false);
+        EXPECT_TRUE(food.is_quick_food_slot_visible(sunlit_slot.view(), mapper));
+    }
+
+    // 2. 钓鱼路径（defer_when_slot_hidden=false）在亮背景未检出快捷槽轮廓时，
+    //    绝不能 0 点击返回 NotNeeded，必须按低体力需求点击吃食并确认恢复。
+    {
+        FakeClock clock;
+        MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptOcr empty_ocr(nullptr);
+        ScriptFrameSource frames([&](int) {
+            petit::Image img = make_bright_sea();
+            stamp_stamina_digits(img, /*restored_from_four=*/!tb.clicks.empty());
+            if (tb.clicks.empty()) {
+                stamp_toast(img);
+            }
+            return img;
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        petit::AutoEatConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.slot_reappear_timeout_s = 0.25;
+        const auto res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/false);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(res.attempts, 1);
+        EXPECT_FALSE(res.slot_hidden_deferred);
+        EXPECT_EQ(tb.clicks.size(), 1u);
+    }
+
+    // 3. 4 体力（!hunger_zero && low_stamina_toast）单口防重吃护栏：
+    //    第 1 口已吃下（体力数字/食槽变化），但旧吐司在 settle_timeout_s 内未消退（2.6s 后才淡出）；
+    //    必须仅点击 1 次即判定 AteRestored，严禁触发第 2 口点击与过饱确认框。
+    {
+        FakeClock clock;
+        MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptOcr empty_ocr(nullptr);
+        double first_click_t = -1.0;
+        ScriptFrameSource frames([&](int) {
+            petit::Image img = make_bright_sea();
+            const bool clicked = !tb.clicks.empty();
+            if (clicked && first_click_t < 0.0) {
+                first_click_t = clock.now_s();
+            }
+            stamp_sunlit_food_slot(img, /*eaten=*/clicked);
+            stamp_stamina_digits(img, /*restored_from_four=*/clicked);
+            // 模拟旧「体力不足」吐司停留 3.2s（超过 2.0s settle 窗口）后自然消退。
+            if (!clicked || (clock.now_s() - first_click_t) < 3.2) {
+                stamp_toast(img);
+            }
+            return img;
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        petit::AutoEatConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.settle_timeout_s = 2.0;
+        const auto res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/false);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(res.attempts, 1);
+        EXPECT_EQ(tb.clicks.size(), 1u);
+        EXPECT_FALSE(res.overeat_cancelled);
+    }
+
+    // 4. force_attempt=true 的 4 体力防重吃护栏：第一口产生 HUD 反馈但延迟残留吐司持续 > 2.6s，仍仅点击 1 次。
+    {
+        FakeClock clock;
+        MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptOcr empty_ocr(nullptr);
+        double first_click_t = -1.0;
+        ScriptFrameSource frames([&](int) {
+            petit::Image img = make_bright_sea();
+            const bool clicked = !tb.clicks.empty();
+            if (clicked && first_click_t < 0.0) {
+                first_click_t = clock.now_s();
+            }
+            stamp_sunlit_food_slot(img, /*eaten=*/clicked);
+            stamp_stamina_digits(img, /*restored_from_four=*/clicked);
+            if (clicked && (clock.now_s() - first_click_t) < 3.0) {
+                stamp_toast(img);
+            }
+            return img;
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        petit::AutoEatConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        const auto res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/true);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(res.attempts, 1);
+        EXPECT_EQ(tb.clicks.size(), 1u);
+    }
+}
+
+PETIT_TEST(PreEatBrightSandCreamAndAimRedStaminaPriority) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 亮沙滩反光误触发 has_cream_bubble_body 时：
+    //    持竿主世界空闲 HUD 下应放行补食；无主世界 HUD 的真实对话态仍拦截。
+    {
+        petit::Image bright_sand = blank_frame(160, 200, 215);
+        const auto bubble = mapper.bottom_anchored_roi("bubble_interior", 0);
+        bright_sand.fill_rect_bgr(bubble, 212, 234, 236);
+        // 少量暗色纹理模拟沙滩贝壳/浪影，触发 has_cream_bubble_body。
+        bright_sand.fill_rect_bgr({bubble.x + 20, bubble.y + 12, bubble.w / 4, 14}, 90, 95, 100);
+        EXPECT_TRUE(petit::DialogueDetector::has_cream_bubble_body(bright_sand.view(), mapper));
+
+        struct FixedHudProbe final : public petit::IHudProbe {
+            bool idle = true;
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return idle; }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return idle; }
+        } hud_probe;
+
+        petit::TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud_probe;
+
+        hud_probe.idle = true;
+        EXPECT_TRUE(petit::is_pre_eat_hud_ready(ctx, bright_sand.view(), /*require_idle_hud=*/true));
+
+        hud_probe.idle = false;
+        EXPECT_FALSE(petit::is_pre_eat_hud_ready(ctx, bright_sand.view(), /*require_idle_hud=*/false));
+    }
+
+    // 2. 瞄准期间遇红圈且出现橙色 0 体力或 center_toast 体力不足时，
+    //    必须返回 StaminaExhausted 优先补食，严禁判为 CastRejected 拉黑鱼点。
+    {
+        struct HookResetGuard {
+            ~HookResetGuard() { petit::detail::set_bobber_detect_test_hook(nullptr); }
+        } hook_guard;
+        petit::detail::set_bobber_detect_test_hook(
+            [](const petit::ImageView&, const petit::CoordMapper&, std::optional<petit::Point>,
+               const petit::ReticleClassifierAI*) {
+                petit::BobberHit hit{};
+                hit.state = petit::BobberState::Red;
+                hit.center = {640, 320};
+                hit.score = 0.95;
+                return hit;
+            });
+
+        FakeClock clock;
+        MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::FoodVision food;
+        ScriptOcr stamina_ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("center_toast")) {
+                return {{"没有力气了，请食用食物恢复体力", {440, 190, 360, 32}, 0.96}};
+            }
+            return {};
+        });
+        ScriptFrameSource frames([&](int) { return blank_frame(60, 120, 140); });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &stamina_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 320}, 0.25, 2.0, /*strict_hit=*/true, /*cancel_down=*/false);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::StaminaExhausted);
+        EXPECT_TRUE(ar.stamina_exhausted);
+        EXPECT_FALSE(ar.cast_rejected);
+    }
+}

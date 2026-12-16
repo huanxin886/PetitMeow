@@ -819,12 +819,12 @@ bool has_eat_hud_feedback(const ImageView& before, const ImageView& after, const
     const int bc = before.channels();
     const int ac = after.channels();
 
-    // 1. food_slot 内切圆（半径 0.42 * min(w,h)），过滤四角 3D 场景水面/草地背景微动。
+    // 1. food_slot 内切圆（半径 0.46 * min(w,h)），覆盖食物本体与右下数量角标同时避开四角 3D 背景微动。
     const Rect slot = mapper.bottom_anchored_roi("food_slot", 0).clamped(fw, fh);
     if (slot.w >= 8 && slot.h >= 8) {
         const double cx = static_cast<double>(slot.x) + static_cast<double>(slot.w) * 0.5;
         const double cy = static_cast<double>(slot.y) + static_cast<double>(slot.h) * 0.5;
-        const double r = 0.42 * static_cast<double>(std::min(slot.w, slot.h));
+        const double r = 0.46 * static_cast<double>(std::min(slot.w, slot.h));
         const double r2 = r * r;
         int count = 0;
         int changed = 0;
@@ -886,7 +886,8 @@ bool has_eat_hud_feedback(const ImageView& before, const ImageView& after, const
         if (count > 0) {
             const double mean_diff = diff_sum / static_cast<double>(count);
             const double changed_ratio = static_cast<double>(changed) / static_cast<double>(count);
-            if (mean_diff >= 8.0 || changed_ratio >= 0.04) {
+            // 兼容非零体力一位数变两位数（如 4->14/24）的小面积笔画变化，同时保持静止画面零误判。
+            if (mean_diff >= 6.0 || (changed >= 12 && changed_ratio >= 0.020)) {
                 return true;
             }
         }
@@ -909,7 +910,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     constexpr double kPreEatReleaseSettleS = 0.08;
     constexpr double kClickRetryGapS = 0.15;
     constexpr double kFailedAttemptGapS = 0.20;
-    constexpr double kFirstPollCapS = 0.25;
+    constexpr double kFirstPollCapS = 0.15;
     constexpr double kForceNoIndicatorSettleCapS = 2.5;
     constexpr double kBagCloseWaitS = 2.2;
     constexpr double kBagClosePollS = 0.25;
@@ -1052,8 +1053,10 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             ((force_attempt || prev_attempt_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
              !ctx.food->is_quick_food_slot_visible(cap.value.view(), *ctx.mapper));
         if (slot_hidden_now) {
-            const double slot_deadline =
-                ctx.clock->now_s() + std::clamp(cfg.slot_reappear_timeout_s, 0.0, 5.0);
+            const double wait_cap_s =
+                cfg.defer_when_slot_hidden ? std::clamp(cfg.slot_reappear_timeout_s, 0.0, 5.0)
+                                           : std::clamp(std::min(cfg.slot_reappear_timeout_s, 0.35), 0.0, 5.0);
+            const double slot_deadline = ctx.clock->now_s() + wait_cap_s;
             bool slot_restored = false;
             while (ctx.clock->now_s() < slot_deadline && !ctx.should_stop()) {
                 const double rem = slot_deadline - ctx.clock->now_s();
@@ -1099,24 +1102,27 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                 }
             }
             if (!slot_restored) {
-                if (res.attempts == 0) {
+                if (cfg.defer_when_slot_hidden) {
+                    if (res.attempts == 0) {
+                        res.slot_hidden_deferred = true;
+                        res.outcome = EatOutcome::NotNeeded;
+                        res.message = "挥斧/工具动作期间快捷食物槽短暂隐藏，暂缓本轮进食";
+                        detail::emit_info(ctx, res.message);
+                        return res;
+                    }
+                    if (any_verified_progress) {
+                        (void)backoff.observe_recovery(true);
+                        res.outcome = EatOutcome::AteRestored;
+                        res.message = "体力已恢复";
+                        return res;
+                    }
                     res.slot_hidden_deferred = true;
-                    res.outcome = EatOutcome::NotNeeded;
-                    res.message = "挥斧/工具动作期间快捷食物槽短暂隐藏，暂缓本轮进食";
-                    detail::emit_info(ctx, res.message);
+                    res.outcome = EatOutcome::CircuitBroken;
+                    res.message = "快捷食物槽持续隐藏未能复核，本轮暂缓补点";
+                    detail::emit_warn(ctx, res.message);
                     return res;
                 }
-                if (any_verified_progress) {
-                    (void)backoff.observe_recovery(true);
-                    res.outcome = EatOutcome::AteRestored;
-                    res.message = "体力已恢复";
-                    return res;
-                }
-                res.slot_hidden_deferred = true;
-                res.outcome = EatOutcome::CircuitBroken;
-                res.message = "快捷食物槽持续隐藏未能复核，本轮暂缓补点";
-                detail::emit_warn(ctx, res.message);
-                return res;
+                detail::emit_info(ctx, "快捷食物槽暗盘轮廓受亮背景影响未检出，按实际低体力需求继续尝试点击进食");
             }
         }
 
@@ -1143,9 +1149,10 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             detail::emit_warn(ctx, res.message);
             return res;
         }
-        if ((force_attempt || prev_attempt_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
-            ctx.food->has_empty_template() &&
-            ctx.food->is_quick_food_slot_visible(cap.value.view(), *ctx.mapper)) {
+        if (ctx.food->has_empty_template() &&
+            (!cfg.defer_when_slot_hidden ||
+             ((force_attempt || prev_attempt_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
+              ctx.food->is_quick_food_slot_visible(cap.value.view(), *ctx.mapper)))) {
             if (ctx.food->match_empty_slot(cap.value.view(), *ctx.mapper) >=
                 FoodVision::kEmptySlotGrayCcThreshold) {
                 res.outcome = EatOutcome::NoFoodConfigured;
@@ -1293,9 +1300,11 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             prev_attempt_unverified = true;
             continue;
         }
-        // 若饥饿图标已恢复、仅旧「体力不足」提示尚未消退，绝不再次点击吃食触发重复食用弹窗。
-        if (hunger_cleared_once) {
-            const double fade_deadline = ctx.clock->now_s() + 1.8;
+        // 若饥饿图标已恢复，或非零体力路径（low_stamina_toast / force_attempt）已观测到明确的食槽/体力数字变化、
+        // 仅旧「体力不足」提示尚未消退时，绝不再次点击吃食触发过饱确认弹窗；等待旧吐司自然消退后即确认恢复。
+        if (hunger_cleared_once || hud_feedback_observed) {
+            const double fade_deadline = ctx.clock->now_s() + 2.2;
+            bool hunger_still_zero = st.hunger_zero && !hunger_cleared_once;
             while (ctx.clock->now_s() < fade_deadline && !ctx.should_stop()) {
                 ctx.clock->sleep_s(0.30);
                 if (auto after2 = ctx.frames->capture(); after2.ok()) {
@@ -1307,14 +1316,22 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                         return res;
                     }
                     const FoodStatus st2 = ctx.food->inspect(after2.value.view(), *ctx.mapper);
+                    hunger_still_zero = st2.hunger_zero;
                     if (!st2.hunger_zero && !st2.low_stamina_toast) break;
                 }
             }
-            (void)backoff.observe_recovery(true);
-            res.outcome = EatOutcome::AteRestored;
-            res.message = "自动补食成功，体力已恢复";
-            detail::emit_ok(ctx, res.message);
-            return res;
+            if (ctx.should_stop()) {
+                res.outcome = EatOutcome::Stopped;
+                res.message = "已手动停止补食";
+                return res;
+            }
+            if (hunger_cleared_once || !hunger_still_zero) {
+                (void)backoff.observe_recovery(true);
+                res.outcome = EatOutcome::AteRestored;
+                res.message = "自动补食成功，体力已恢复";
+                detail::emit_ok(ctx, res.message);
+                return res;
+            }
         }
         prev_attempt_unverified = true;
         if (!hud_feedback_observed) {

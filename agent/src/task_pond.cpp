@@ -2280,11 +2280,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (live_frame.ok() && frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe)) {
                             (void)retract_if_line_still_active(ctx, live_frame.value.view(), 0.15);
                         }
-                        const auto meal = run_safe_eat_guarded(ctx, AutoEatConfig{}, true);
+                        AutoEatConfig ecfg{};
+                        ecfg.defer_when_slot_hidden = false;
+                        bool pre_blocked = false;
+                        auto meal = run_safe_eat_guarded(ctx, ecfg, true, 2.6, 0.12, &pre_blocked);
                         out.eat_attempts += meal.attempts;
-                        if (meal.outcome != EatOutcome::AteRestored &&
-                            meal.outcome != EatOutcome::NotNeeded &&
-                            meal.outcome != EatOutcome::OvereatDismissed) {
+                        if (pre_blocked && !ctx.should_stop() && ctx.hud_probe != nullptr) {
+                            if (auto retry_frame = ctx.frames->capture();
+                                retry_frame.ok() && frame_geometry_ok(ctx, retry_frame.value.view(), geometry, safe) &&
+                                !ctx.hud_probe->is_rod_equipped(retry_frame.value.view(), *ctx.mapper)) {
+                                detail::ensure_rod_equipped(ctx, retry_frame.value.view());
+                                pre_blocked = false;
+                                meal = run_safe_eat_guarded(ctx, ecfg, true, 2.6, 0.12, &pre_blocked);
+                                out.eat_attempts += meal.attempts;
+                            }
+                        }
+                        if (pre_blocked ||
+                            (meal.outcome != EatOutcome::AteRestored &&
+                             meal.outcome != EatOutcome::OvereatDismissed)) {
                             fail("pond_stamina", "补食未确认，鱼塘钓鱼已停止");
                             break;
                         }

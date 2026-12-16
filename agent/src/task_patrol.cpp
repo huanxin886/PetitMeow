@@ -1151,8 +1151,11 @@ void append_radiant_summary(PatrolFishingResult& res) {
 }
 
 bool has_no_stamina_toast(TaskContext& ctx, const ImageView& fv, bool allow_ocr = true) {
-    if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
-        return true;
+    if (ctx.food != nullptr) {
+        const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
+        if (fst.hunger_zero || fst.low_stamina_toast) {
+            return true;
+        }
     }
     if (allow_ocr && ctx.ocr != nullptr) {
         std::vector<std::string> texts;
@@ -1286,10 +1289,13 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             if (idle_checked || idle_streak > 0 || (cur_frame_idx % kIdleCheckStrideAfterGrace) == 0) {
                 if (check_idle_once()) {
                     if (++idle_streak >= 3) {
-                        if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
-                            if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
-                            bite_timing.finish(RouteResult::Failed);
-                            return CastReelOutcome::StaminaExhausted;
+                        if (ctx.food != nullptr) {
+                            const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
+                            if (fst.hunger_zero || fst.low_stamina_toast) {
+                                if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                                bite_timing.finish(RouteResult::Failed);
+                                return CastReelOutcome::StaminaExhausted;
+                            }
                         }
                         if (ctx.ocr != nullptr) {
                             std::vector<std::string> texts;
@@ -1534,18 +1540,44 @@ bool ensure_stamina_ok(TaskContext& ctx,
     if (!auto_eat) return false;
     stick.release_camera();
     stick.release_move();
-    bool pre_blocked = false;
-    const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, /*force_attempt=*/false, 2.6, 0.12, &pre_blocked);
-    eat_attempts += er.attempts;
-    if (pre_blocked) {
-        // 界面/弹窗短暂遮挡导致跳过吃食，不下发停机，留待下拍空闲重检。
-        // 这类遮挡让整轮看起来「卡住」，且是训练时最容易被漏掉的干扰样本
-        detail::emit_shot(ctx, "stuck", "eat_blocked", "eat_blocked");
-        return true;
+    // 空手巡海/未持竿态下 is_idle_hud 会返回 false 导致预检阻塞，补食前先确保装备鱼竿。
+    if (ctx.hud_probe != nullptr && !ctx.hud_probe->is_rod_equipped(fv, *ctx.mapper)) {
+        detail::ensure_rod_equipped(ctx, fv);
     }
-    const bool restored = er.outcome == EatOutcome::AteRestored ||
-                          er.outcome == EatOutcome::OvereatDismissed ||
-                          er.outcome == EatOutcome::NotNeeded;
+    AutoEatConfig ecfg{};
+    ecfg.defer_when_slot_hidden = false;
+    bool force_eat = st.low_stamina_toast && !st.hunger_zero;
+    bool pre_blocked = false;
+    AutoEatResult er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
+    eat_attempts += er.attempts;
+    if (pre_blocked && !ctx.should_stop() && ctx.hud_probe != nullptr && ctx.frames != nullptr) {
+        if (auto retry_cap = ctx.frames->capture();
+            retry_cap.ok() && !retry_cap.value.empty() &&
+            !ctx.hud_probe->is_rod_equipped(retry_cap.value.view(), *ctx.mapper)) {
+            detail::ensure_rod_equipped(ctx, retry_cap.value.view());
+            pre_blocked = false;
+            er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
+            eat_attempts += er.attempts;
+        }
+    }
+    if (!pre_blocked && er.outcome == EatOutcome::NotNeeded && !force_eat && !ctx.should_stop()) {
+        // 已确认低体力但吐司在等待 HUD 期间淡出，补试一次强制进食防止静默跳过。
+        force_eat = true;
+        pre_blocked = false;
+        er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
+        eat_attempts += er.attempts;
+    }
+    if (pre_blocked) {
+        // 已确认低体力/空体力前提下严禁将前置阻塞静默当作已恢复放行。
+        detail::emit_shot(ctx, "stuck", "eat_blocked", "eat_blocked");
+        detail::emit_warn(ctx, "检测到体力不足但补食前主界面持续受阻，拒绝静默放行");
+        return false;
+    }
+    const bool restored = (er.outcome == EatOutcome::AteRestored ||
+                           er.outcome == EatOutcome::OvereatDismissed);
+    if (!restored && er.outcome == EatOutcome::NotNeeded) {
+        detail::emit_warn(ctx, "检测到体力不足但补食返回无需进食，拒绝静默放行");
+    }
     if (out_ate != nullptr && er.outcome == EatOutcome::AteRestored) *out_ate = true;
     return restored;
 }
@@ -2314,9 +2346,14 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             }
             continue;
         }
+        bool cast_rejected_is_stamina = false;
         if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
-            fishing_timing.finish(RouteResult::Failed);
-            return FishAttemptResult::CastRejected;
+            if (!ar.last_frame.empty() && has_no_stamina_toast(ctx, ar.last_frame.view(), /*allow_ocr=*/true)) {
+                cast_rejected_is_stamina = true;
+            } else {
+                fishing_timing.finish(RouteResult::Failed);
+                return FishAttemptResult::CastRejected;
+            }
         }
 
         // 手机端单指抛竿摇杆半径与射程均受限：首次触限时接续鱼身最新坐标重新转屏居中、再尝试靠岸走近后重瞄一次。
@@ -2356,7 +2393,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             continue;
         }
 
-        bool hit_stamina = ar.stamina_exhausted;
+        bool hit_stamina = ar.stamina_exhausted || cast_rejected_is_stamina;
         Image stamina_frame = ar.last_frame;
         if (!hit_stamina) {
             if (!ar.cast_released) {
@@ -2437,12 +2474,23 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         }
         auto retry_timing = RouteMetrics::measure_active(ctx, RoutePhase::Retry);
         (void)retract_if_line_still_active(ctx, stamina_frame.view(), 0.18);
+        AutoEatConfig ecfg{};
+        ecfg.defer_when_slot_hidden = false;
         bool pre_blocked = false;
-        const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
+        AutoEatResult er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
         res.eat_attempts += er.attempts;
+        if (pre_blocked && !ctx.should_stop() && ctx.hud_probe != nullptr && ctx.frames != nullptr) {
+            if (auto retry_cap = ctx.frames->capture();
+                retry_cap.ok() && !retry_cap.value.empty() &&
+                !ctx.hud_probe->is_rod_equipped(retry_cap.value.view(), *ctx.mapper)) {
+                detail::ensure_rod_equipped(ctx, retry_cap.value.view());
+                pre_blocked = false;
+                er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
+                res.eat_attempts += er.attempts;
+            }
+        }
         const bool eat_ok = !pre_blocked && (er.outcome == EatOutcome::AteRestored ||
-                                             er.outcome == EatOutcome::OvereatDismissed ||
-                                             er.outcome == EatOutcome::NotNeeded);
+                                             er.outcome == EatOutcome::OvereatDismissed);
         if (!eat_ok) {
             retry_timing.finish(RouteResult::Failed);
             fishing_timing.finish(RouteResult::Failed);
@@ -6688,6 +6736,17 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             detail::emit_warn(ctx, res.message);
             break;
         }
+        // 开局先确保手持钓竿，避免空手态下 is_idle_hud=false 阻断紧随其后的自动补食预检。
+        if (!startup_rod_checked) {
+            startup_rod_checked = true;
+            if (!cfg.patrol_only && ctx.hud_probe && !ctx.hud_probe->is_rod_equipped(fv, *ctx.mapper)) {
+                stick.release_move();
+                detail::ensure_rod_equipped(ctx, fv);
+                prev_frame = {};
+                if (nav.active()) nav_trk.reset(ctx.clock->now_s());
+                continue;
+            }
+        }
         bool ate_now = false;
         if (!cfg.patrol_only && !ensure_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts, &ate_now)) {
             res.interrupt_reason = "stamina_empty";
@@ -6705,17 +6764,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             detail::emit_info(ctx, "已补食恢复体力，重新取帧继续巡海钓鱼");
             continue;
         }
-        // 开局独立校验：① 手持钓竿（纯巡海测试模式跳过）；② 取消左侧备忘录任务追踪（防挡左侧渔获提示与视野）；③ 右上角「络米足迹」亮起自动领取。
-        if (!startup_rod_checked) {
-            startup_rod_checked = true;
-            if (!cfg.patrol_only && ctx.hud_probe && !ctx.hud_probe->is_rod_equipped(fv, *ctx.mapper)) {
-                stick.release_move();
-                detail::ensure_rod_equipped(ctx, fv);
-                prev_frame = {};
-                if (nav.active()) nav_trk.reset(ctx.clock->now_s());
-                continue;
-            }
-        }
+        // 开局独立校验：取消左侧备忘录任务追踪（防挡左侧渔获提示与视野）；右上角「络米足迹」亮起自动领取。
         if (!startup_memo_checked && !ctx.should_stop()) {
             startup_memo_checked = true;
             if (detail::maybe_untrack_left_memo(ctx, fv)) {
@@ -11289,12 +11338,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             detail::emit_warn(ctx, res.message);
             break;
         }
-        if (!ensure_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts)) {
-            res.message = "体力不足且无法自动补食，停止河流巡逻";
-            session_interrupted = true;
-            detail::emit_warn(ctx, res.message);
-            break;
-        }
+        // 开局先确保手持钓竿，避免空手态下 is_idle_hud=false 阻断自动补食预检。
         if (!river_rod_checked) {
             river_rod_checked = true;
             if (ctx.hud_probe && !ctx.hud_probe->is_rod_equipped(fv, *ctx.mapper)) {
@@ -11304,6 +11348,12 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                 clear_river_fish_confirm();
                 continue;
             }
+        }
+        if (!ensure_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts)) {
+            res.message = "体力不足且无法自动补食，停止河流巡逻";
+            session_interrupted = true;
+            detail::emit_warn(ctx, res.message);
+            break;
         }
         if (cfg.auto_claim_footprints && !ctx.should_stop() && ctx.clock->now_s() < deadline &&
             (!river_startup_fp_checked || (now - last_river_fp_poll_t) >= 3.0)) {
