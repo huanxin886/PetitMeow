@@ -61,6 +61,7 @@ class V6SocialTouch final : public petit::ITouchBackend {
 public:
     std::vector<petit::Point> clicks;
     int ops = 0, phone_clicks = 0, map_app_clicks = 0, map_close_clicks = 0;
+    bool phone_open = false;
     bool map_open = false;
 
     static bool near_pt(int x, int y, int tx, int ty) { return std::abs(x - tx) <= 8 && std::abs(y - ty) <= 8; }
@@ -71,9 +72,10 @@ public:
     bool click(int x, int y, int, int) override {
         ++ops;
         clicks.push_back({x, y});
-        if (near_pt(x, y, 62, 34)) { ++phone_clicks; map_open = true; }
-        else if (near_pt(x, y, 282, 570)) { ++map_app_clicks; }
-        else if (near_pt(x, y, 1212, 46)) { ++map_close_clicks; map_open = false; }
+        if (near_pt(x, y, 62, 34)) { ++phone_clicks; phone_open = true; map_open = true; }
+        else if (near_pt(x, y, 282, 516) || near_pt(x, y, 282, 570)) { ++map_app_clicks; phone_open = false; map_open = true; }
+        else if (near_pt(x, y, 1212, 50)) { ++map_close_clicks; phone_open = false; map_open = false; }
+        else if (near_pt(x, y, 83, 71)) { phone_open = false; }
         return true;
     }
 };
@@ -703,7 +705,11 @@ PETIT_TEST(V6AutoNavigateCoastMobileTrackingAndFishingNavWiring) {
         const petit::Rect phone_apps = mapper.roi("phone_apps");
         V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if (!tb.map_open) return {};
-            if (rects_overlap(roi, phone_apps)) return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open && rects_overlap(roi, phone_apps)) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (tb.phone_open) return {};
+            if (roi.x >= 800 && roi.y <= 40) return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             if (rects_overlap(roi, tabs_roi)) return {{"友邻", {130, 480, 60, 32}, 0.99}};
             for (const auto& pt : tb.clicks) {
                 if (std::abs(pt.x - 260) <= 10 && std::abs(pt.y - 602) <= 10) slot2_clicked = true;
@@ -759,8 +765,11 @@ PETIT_TEST(V6AutoNavigateCoastMobileTrackingAndFishingNavWiring) {
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         V6SocialFrames frames([&](int) { return tb.map_open ? map_frame : world_frame; });
         V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-            if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             }
             return {};
         });

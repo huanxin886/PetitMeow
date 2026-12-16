@@ -65,6 +65,7 @@ public:
     };
     std::vector<Op> ops;
     int max_contact_seen = -1;
+    bool phone_open = false;
     bool map_open = false;
 
     bool touch_down(int c, int x, int y, int) override {
@@ -85,8 +86,17 @@ public:
     bool click(int x, int y, int c, int) override {
         max_contact_seen = std::max(max_contact_seen, c);
         ops.push_back({"click", c, x, y, 0, 0});
-        if (std::abs(x - 62) <= 6 && std::abs(y - 34) <= 6) map_open = true;
-        else if (std::abs(x - 1212) <= 8 && std::abs(y - 54) <= 8) map_open = false;
+        if (std::abs(x - 62) <= 6 && std::abs(y - 34) <= 6) {
+            phone_open = true;
+            map_open = false;
+        } else if (std::abs(x - 282) <= 8 && std::abs(y - 516) <= 8) {
+            phone_open = false;
+            map_open = true;
+        } else if ((std::abs(x - 1212) <= 8 && std::abs(y - 54) <= 8) ||
+                   (std::abs(x - 83) <= 8 && std::abs(y - 71) <= 8)) {
+            phone_open = false;
+            map_open = false;
+        }
         return true;
     }
     bool swipe(int x1, int y1, int x2, int y2, int, int c, int) override {
@@ -869,9 +879,19 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     NavMockTouch touch_be;
     petit::TouchGuard tg_shizuku(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
     petit::CoordMapper mapper(1280, 720);
+    const NavMockTouch* active_touch = &touch_be;
     NavScriptFrames frames_init([&](int) { return map_with_fruit; });
-    NavScriptOcr ocr_init([](const petit::Rect&) -> std::vector<petit::OcrHit> {
-        return {{"TestIsle", {40, 24, 120, 30}, 0.99}};
+    NavScriptOcr ocr_init([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (active_touch->phone_open && roi.x == 90 && roi.y == 140) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (active_touch->map_open && roi.x >= 300 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+        }
+        if (active_touch->map_open && roi.x < 300 && roi.y < 100) {
+            return {{"TestIsle", {40, 24, 120, 30}, 0.99}};
+        }
+        return {};
     });
     std::vector<std::string> logs;
     petit::TaskContext ctx{};
@@ -932,6 +952,7 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", user_ov).ok());
 
     NavMockTouch touch_a11y;
+    active_touch = &touch_a11y;
     petit::TouchGuard tg_a11y(touch_a11y, petit::capability_for_backend(petit::BackendMode::Accessibility));
     NavScriptFrames frames_upd([&](int) { return map_shaken; });
     std::vector<std::string> upd_logs;
@@ -1030,8 +1051,17 @@ PETIT_TEST(NavShiftedUpdateFrameAlignmentAndShakeMissGuard) {
     NavMockTouch touch_be;
     petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
     petit::CoordMapper mapper(1280, 720);
-    NavScriptOcr ocr_isle([](const petit::Rect&) -> std::vector<petit::OcrHit> {
-        return {{"ShiftIsle", {40, 24, 120, 30}, 0.99}};
+    NavScriptOcr ocr_isle([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (touch_be.phone_open && roi.x == 90 && roi.y == 140) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (touch_be.map_open && roi.x >= 300 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+        }
+        if (touch_be.map_open && roi.x < 300 && roi.y < 100) {
+            return {{"ShiftIsle", {40, 24, 120, 30}, 0.99}};
+        }
+        return {};
     });
     NavScriptFrames frames_init([&](int) { return prev_crop; });
 
@@ -2228,8 +2258,17 @@ PETIT_TEST(Nav05PreserveUserOverridesToleranceAndGuard) {
     petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
     petit::CoordMapper mapper(1280, 720);
     NavScriptFrames frames([&](int) { return map_img; });
-    NavScriptOcr ocr([](const petit::Rect&) -> std::vector<petit::OcrHit> {
-        return {{"TestIsle", {40, 24, 120, 30}, 0.99}};
+    NavScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (touch_be.phone_open && roi.x == 90 && roi.y == 140) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (touch_be.map_open && roi.x >= 300 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+        }
+        if (touch_be.map_open && roi.x < 300 && roi.y < 100) {
+            return {{"TestIsle", {40, 24, 120, 30}, 0.99}};
+        }
+        return {};
     });
     petit::TaskContext ctx{};
     ctx.frames = &frames;

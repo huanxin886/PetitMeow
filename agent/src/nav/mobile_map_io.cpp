@@ -181,19 +181,187 @@ void scroll_phone_grid_down(TaskContext& ctx) {
     (void)ctx.touch->up(0);
 }
 
-// 移动端大地图入口：未在手机菜单内时点 phone_button (62,34)，下滑最多 2 轮 OCR 找「地图」或兜底 (306,405)，
-// 等待 settle_s 后校验未误弹「呼叫救援」确认框。严禁发送 keyevent 4！
+// 手机网格中轴匀速上滑一轮（用于向下翻过头或顶部行漏扫时回到顶部复查）。
+void scroll_phone_grid_up(TaskContext& ctx) {
+    if (!ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return;
+    const Point s_from = petit::detail::map_pt_720(*ctx.mapper, 350.0, 220.0);
+    const Point s_to = petit::detail::map_pt_720(*ctx.mapper, 350.0, 520.0);
+    const auto& cap = ctx.touch->capability();
+    if (cap.mode == BackendMode::Accessibility) {
+        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
+        return;
+    }
+    constexpr int kSteps = 10;
+    if (!ctx.touch->down(0, s_from.x, s_from.y)) {
+        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
+        return;
+    }
+    for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
+        const double t = static_cast<double>(s) / static_cast<double>(kSteps);
+        const int mx = static_cast<int>(std::lround(static_cast<double>(s_from.x) +
+                                                    static_cast<double>(s_to.x - s_from.x) * t));
+        const int my = static_cast<int>(std::lround(static_cast<double>(s_from.y) +
+                                                    static_cast<double>(s_to.y - s_from.y) * t));
+        if (!ctx.touch->move(0, mx, my)) {
+            break;
+        }
+        ctx.clock->sleep_s(0.026);
+    }
+    if (!ctx.should_stop()) {
+        ctx.clock->sleep_s(0.06);
+    }
+    (void)ctx.touch->up(0);
+}
+
+std::string normalize_phone_app_label(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size();) {
+        const unsigned char ch = static_cast<unsigned char>(raw[i]);
+        if (ch < 0x80u) {
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '.' && ch != '-' && ch != '_' &&
+                ch != '|' && ch != '[' && ch != ']' && ch != '(' && ch != ')' && ch != ':' && ch != '/' &&
+                ch != ',') {
+                out.push_back(static_cast<char>(ch));
+            }
+            ++i;
+            continue;
+        }
+        std::size_t step = 1;
+        if ((ch & 0xE0u) == 0xC0u) step = 2;
+        else if ((ch & 0xF0u) == 0xE0u) step = 3;
+        else if ((ch & 0xF8u) == 0xF0u) step = 4;
+        step = std::min(step, raw.size() - i);
+        const std::string_view glyph = raw.substr(i, step);
+        if (glyph != "·" && glyph != "•" && glyph != "「" && glyph != "」" && glyph != "【" && glyph != "】" &&
+            glyph != "（" && glyph != "）" && glyph != "：" && glyph != "、" && glyph != "，" && glyph != "。") {
+            out.append(glyph);
+        }
+        i += step;
+    }
+    return out;
+}
+
+bool contains_any_sv(std::string_view s, const std::initializer_list<std::string_view>& kws) {
+    for (std::string_view kw : kws) {
+        if (!kw.empty() && s.find(kw) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_map_app_distractor_text(std::string_view text) {
+    return contains_any_sv(text, {"指引", "导览", "备忘录", "图鉴", "星图", "教程", "攻略", "任务",
+                                  "活动", "商城", "设置", "救援", "帮助", "追踪", "暂无", "查看"});
+}
+
+// 仅接受独立的「地图 / 星球地图 / 岛屿地图」应用标签：严禁宽松子串匹配，排除「指引/导览/备忘录/图鉴/星图」及跨列合并框。
+std::optional<OcrHit> find_exact_map_app_hit(TaskContext& ctx, const ImageView& frame) {
+    if (!ctx.ocr || !ctx.mapper || frame.empty() || ctx.should_stop()) return std::nullopt;
+    const Rect apps_roi = ctx.mapper->roi("phone_apps");
+    const auto hits = petit::detail::ocr_roi(ctx, frame, apps_roi);
+    if (hits.empty() || ctx.should_stop()) return std::nullopt;
+
+    const double s = std::max(0.25, ctx.mapper->scale());
+    const int min_x = apps_roi.x + std::max(10, static_cast<int>(std::lround(16.0 * s)));
+    const int max_w = std::max(60, static_cast<int>(std::lround(160.0 * s)));
+
+    std::optional<OcrHit> best;
+    int best_rank = 99;
+    for (const auto& h : hits) {
+        if (h.box.empty() || h.text.empty()) continue;
+        if (h.box.x < min_x || h.box.w > max_w) continue;
+        const std::string norm = normalize_phone_app_label(h.text);
+        if (norm.empty() || is_map_app_distractor_text(h.text) || is_map_app_distractor_text(norm)) {
+            continue;
+        }
+        int rank = 99;
+        if (norm == "地图") rank = 0;
+        else if (norm == "星球地图" || norm == "岛屿地图") rank = 1;
+        else continue;
+        if (!best.has_value() || rank < best_rank || (rank == best_rank && h.confidence > best->confidence)) {
+            best = h;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+// 手机网格 App 图标位于文字标签正上方：优先点击标签上方对应的图标中心，避免点在文字边缘串行误触相邻「指引」。
+Point compute_map_app_icon_click_point(const Rect& label_box, const CoordMapper& mapper) {
+    const double s = std::max(0.25, mapper.scale());
+    const Rect apps_roi = mapper.roi("phone_apps");
+    const int icon_offset_y = std::max(12, static_cast<int>(std::lround(34.0 * s)));
+    const int min_y = apps_roi.y + std::max(8, static_cast<int>(std::lround(12.0 * s)));
+    return {
+        label_box.center().x,
+        std::clamp(label_box.y - icon_offset_y, min_y, label_box.center().y),
+    };
+}
+
+// 正向大地图特征确认：底部地图暗条 / 区域负荷开关 / 大地图专属顶底栏 OCR / 高置信玩家橙箭头至少命中其一。
+bool has_positive_map_signal(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.mapper || fv.empty()) return false;
+    if (::petit::is_map_overlay_frame(fv)) return true;
+    if (detect_region_load_switch(fv, nullptr) != RegionLoadSwitchState::NotFound) return true;
+    if (ctx.ocr != nullptr && !ctx.should_stop()) {
+        const Rect map_top_roi = petit::detail::map_720(*ctx.mapper, 880.0, 12.0, 320.0, 80.0);
+        if (petit::detail::find_ocr_roi(
+                ctx, fv, map_top_roi,
+                {"区域负荷显示", "区域负荷", "区域负载显示", "区域负载", "图例"})
+                .has_value()) {
+            return true;
+        }
+        const Rect map_hint_roi = petit::detail::map_720(*ctx.mapper, 20.0, 580.0, 420.0, 130.0);
+        if (petit::detail::find_ocr_roi(
+                ctx, fv, map_hint_roi,
+                {"点击地图", "星海坐标", "星球地图", "岛屿地图"})
+                .has_value()) {
+            return true;
+        }
+    }
+    const auto arrows = detect_all_map_player_arrows(fv);
+    return std::any_of(
+        arrows.begin(), arrows.end(), [](const PlayerArrowHit& h) { return h.confidence >= 0.70; });
+}
+
+// 识别误入的「指引」/「备忘录」/「图鉴」等非地图全屏功能页，防止仅因 is_idle_hud==false 就假报开图成功。
+bool is_wrong_fullscreen_page(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.ocr || !ctx.mapper || fv.empty() || ctx.should_stop()) return false;
+    if (::petit::is_map_overlay_frame(fv)) return false;
+    const Rect header_roi = petit::detail::map_720(*ctx.mapper, 20.0, 10.0, 760.0, 105.0);
+    const auto hits = petit::detail::ocr_roi(ctx, fv, header_roi);
+    if (hits.empty()) return false;
+    if (petit::detail::find_ocr_any(hits, {"区域负荷", "星球地图", "岛屿地图"}).has_value()) {
+        return false;
+    }
+    return petit::detail::find_ocr_any(
+               hits,
+               {"指引", "新手指引", "游戏指引", "星海指引", "旅途指引", "备忘录", "图鉴", "万象收藏",
+                "街市导览", "导览", "活动中心", "奇物商城", "背包", "仓库", "穿搭", "友呼", "星订单",
+                "飞件箱", "设置"})
+        .has_value();
+}
+
+void close_wrong_fullscreen_page(TaskContext& ctx) {
+    if (!ctx.touch || !ctx.mapper || !ctx.clock || ctx.should_stop()) return;
+    const Point close_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapCloseX, kMobileMapCloseY);
+    (void)ctx.touch->click(close_pt.x, close_pt.y);
+    sleep_interruptible(ctx, 0.45);
+    dismiss_phone_menu_if_open(ctx);
+}
+
+// 移动端大地图入口：
+// 1) 点击 phone_button (62,34) 后必须校验手机菜单真正展开（复用 wait_phone_render / is_phone_menu_open）；
+// 2) 仅精确匹配独立「地图」应用标签并点击文字上方图标中心，严禁盲点旧兜底坐标 (410,405)；
+// 3) 点击后强制正向校验大地图已打开；若误入「指引」或其他非地图全屏页主动点右上 × 关闭并返回 false。严禁 keyevent 4！
 bool open_mobile_map(TaskContext& ctx, double settle_s) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
 
     auto dismiss_phone_on_stop = [&]() {
         const Point close_phone = petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneCloseX, kMobilePhoneCloseY);
         (void)ctx.touch->click(close_phone.x, close_phone.y);
-    };
-
-    auto find_map_app_in = [&](const ImageView& frame) -> std::optional<OcrHit> {
-        return petit::detail::find_ocr_roi(ctx, frame, ctx.mapper->roi("phone_apps"),
-                                           {"地图", "星球地图", "岛屿地图"});
     };
 
     // 若当前已在大地图界面（像素预门控 + 顶栏 OCR 双重确认，绝不误把 3D 噪点/雪地当成大地图），直接复用零点击；
@@ -225,23 +393,51 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
         const Point phone_pt = ctx.mapper->has_point("phone_button")
                                    ? ctx.mapper->point("phone_button")
                                    : petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneBtnX, kMobilePhoneBtnY);
-        if (!ctx.touch->click(phone_pt.x, phone_pt.y)) return false;
-
-        sleep_interruptible(ctx, 0.85);
+        bool phone_opened = false;
+        for (int attempt = 0; attempt < 2 && !ctx.should_stop(); ++attempt) {
+            if (!ctx.touch->click(phone_pt.x, phone_pt.y)) return false;
+            if (petit::detail::wait_phone_render(ctx, 3.0)) {
+                phone_opened = true;
+                break;
+            }
+            if (ctx.should_stop()) {
+                dismiss_phone_on_stop();
+                return false;
+            }
+            if (auto c = ctx.frames->capture();
+                c.ok() && !c.value.empty() && petit::detail::is_phone_menu_open(ctx, c.value.view())) {
+                phone_opened = true;
+                pre_frame = std::move(c.value);
+                break;
+            }
+        }
         if (ctx.should_stop()) {
             dismiss_phone_on_stop();
             return false;
+        }
+        if (!phone_opened) {
+            petit::detail::emit_warn(ctx, "点击手机按钮后未确认手机菜单展开，中止开图");
+            return false;
+        }
+        // 真实等待模式下给手机滑入动画留出 0.35s 稳定时间，防止图标仍在滑动时误点到相邻「指引」。
+        if (settle_s >= 1.0) {
+            sleep_interruptible(ctx, 0.35);
+            if (ctx.should_stop()) {
+                dismiss_phone_on_stop();
+                return false;
+            }
+            pre_frame = {};
         }
     }
 
     auto capture_and_find_map_app = [&]() -> std::optional<OcrHit> {
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) return std::nullopt;
-        return find_map_app_in(cap.value.view());
+        return find_exact_map_app_hit(ctx, cap.value.view());
     };
 
     std::optional<OcrHit> map_hit =
-        phone_already_open ? find_map_app_in(pre_frame.view()) : capture_and_find_map_app();
+        !pre_frame.empty() ? find_exact_map_app_hit(ctx, pre_frame.view()) : capture_and_find_map_app();
     if (ctx.should_stop()) {
         dismiss_phone_on_stop();
         return false;
@@ -261,7 +457,32 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
         }
     }
 
-    petit::detail::click_hit_or(ctx, map_hit, petit::detail::map_pt_720(*ctx.mapper, kMobileMapAppX, kMobileMapAppY));
+    // 若向下两轮未见独立「地图」，上滑一轮回顶部复查一次，仍未命中则安全关手机返回 false（严禁盲点旧坐标）。
+    if (!map_hit.has_value() && !ctx.should_stop()) {
+        scroll_phone_grid_up(ctx);
+        sleep_interruptible(ctx, 0.45);
+        if (ctx.should_stop()) {
+            dismiss_phone_on_stop();
+            return false;
+        }
+        map_hit = capture_and_find_map_app();
+        if (ctx.should_stop()) {
+            dismiss_phone_on_stop();
+            return false;
+        }
+    }
+
+    if (!map_hit.has_value()) {
+        dismiss_phone_menu_if_open(ctx);
+        petit::detail::emit_warn(ctx, "手机菜单未识别到独立「地图」应用图标，严禁盲点兜底坐标，已安全关闭手机并中止开图");
+        return false;
+    }
+
+    const Point map_icon_pt = compute_map_app_icon_click_point(map_hit->box, *ctx.mapper);
+    if (!ctx.touch->click(map_icon_pt.x, map_icon_pt.y)) {
+        dismiss_phone_menu_if_open(ctx);
+        return false;
+    }
     // 真机实测点击「地图」1.5s 时橙箭头仍半透明淡入（V_med≈164），需等满 ~1.8s 才稳定亮出（V_med≈207..236）；
     // 默认/常规调用（settle_s >= 1.0s）自动保证 >= 1.80s 等待，单测显式传短 settle_s（如 0.05s/0.2s）原样保留。
     const double eff_settle_s = (settle_s >= 1.0) ? std::clamp(std::max(settle_s, 1.80), 0.05, 8.0)
@@ -272,12 +493,25 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
         return false;
     }
 
-    // 打开校验：
-    // 1) 只要误弹「呼叫救援/被困住了」确认框，优先点 OCR「取消」，漏识「取消」时点最底部选项胶囊或实测取消兜底 (945,397)，
-    //    且必须返回 false；
-    // 2) 若仍停留在手机菜单或暖米白文本输入弹窗内，同样返回 false，绝不带着弹窗进入扫图。
-    if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
-        const ImageView fv = post_cap.value.view();
+    // 打开后正向验证（最多复核 3 帧以吸收大地图加载过渡）：
+    // 1) 室内暂不可用 / 呼叫救援弹窗 / 仍停留在手机菜单 / 误入「指引」等非地图全屏页 -> 主动安全退出并返回 false；
+    // 2) 必须命中至少一项正向大地图特征才返回 true，绝不因 !is_idle_hud 假报成功。
+    Image last_frame;
+    for (int poll = 0; poll < 3 && !ctx.should_stop(); ++poll) {
+        if (poll > 0) {
+            sleep_interruptible(ctx, 0.45);
+            if (ctx.should_stop()) {
+                (void)close_mobile_map(ctx);
+                return false;
+            }
+        }
+        auto post_cap = ctx.frames->capture();
+        if (!post_cap.ok() || post_cap.value.empty()) {
+            continue;
+        }
+        last_frame = std::move(post_cap.value);
+        const ImageView fv = last_frame.view();
+
         if (ctx.ocr != nullptr) {
             const Rect modal_roi = petit::detail::map_720(*ctx.mapper, 180.0, 120.0, 920.0, 500.0);
             const auto modal_hits = petit::detail::ocr_roi(ctx, fv, modal_roi);
@@ -334,44 +568,44 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
             petit::detail::emit_warn(ctx, "点击地图图标后仍停留在手机菜单，已关闭手机并中止开图");
             return false;
         }
-        if (petit::is_text_input_modal_open(fv, *ctx.mapper)) {
-            // 冬季雪景/浅米白大地图底图暖白占比可达 0.75+，若已确认在大地图界面则绝非文本输入弹窗。
-            bool looks_like_map = (detect_region_load_switch(fv, nullptr) != RegionLoadSwitchState::NotFound);
-            if (!looks_like_map && ctx.ocr != nullptr) {
-                const Rect map_hint_roi = petit::detail::map_720(*ctx.mapper, 20.0, 580.0, 420.0, 130.0);
-                const Rect map_top_roi = petit::detail::map_720(*ctx.mapper, 880.0, 12.0, 320.0, 80.0);
-                looks_like_map =
-                    petit::detail::find_ocr_roi(ctx, fv, map_hint_roi, {"点击地图", "星海坐标", "前往"}).has_value() ||
-                    petit::detail::find_ocr_roi(ctx, fv, map_top_roi, {"区域负荷", "图例"}).has_value();
-            }
-            if (!looks_like_map) {
-                petit::detail::emit_warn(ctx, "打开大地图后检测到文本输入弹窗遮挡，中止开图");
-                return false;
-            }
+        if (is_wrong_fullscreen_page(ctx, fv)) {
+            petit::detail::emit_warn(ctx, "点击地图后误入非地图全屏页（如指引/功能页），主动关闭 × 并中止开图");
+            close_wrong_fullscreen_page(ctx);
+            return false;
         }
-        // 真机防回落主世界 3D 画面误扫图：若点完地图图标后检出主世界闲置 HUD 且无大地图特征，再等最多 2x0.45s 复核，仍为主世界则显式返回 false。
-        if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper) &&
-            detect_region_load_switch(fv, nullptr) == RegionLoadSwitchState::NotFound &&
-            !::petit::is_map_overlay_frame(fv)) {
-            bool entered_map = false;
-            for (int retry = 0; retry < 2 && !ctx.should_stop(); ++retry) {
-                sleep_interruptible(ctx, 0.45);
-                auto rcap = ctx.frames->capture();
-                if (!rcap.ok() || rcap.value.empty()) break;
-                const ImageView rfv = rcap.value.view();
-                if (detect_region_load_switch(rfv, nullptr) != RegionLoadSwitchState::NotFound ||
-                    ::petit::is_map_overlay_frame(rfv) || !ctx.hud_probe->is_idle_hud(rfv, *ctx.mapper)) {
-                    entered_map = true;
-                    break;
-                }
-            }
-            if (!entered_map) {
-                petit::detail::emit_warn(ctx, "点击地图图标后仍处于主世界 3D 画面（未进入大地图），中止开图");
-                return false;
-            }
+        const bool confirmed_map = has_positive_map_signal(ctx, fv);
+        if (petit::is_text_input_modal_open(fv, *ctx.mapper) && !confirmed_map) {
+            petit::detail::emit_warn(ctx, "打开大地图后检测到文本输入弹窗遮挡，中止开图");
+            return false;
+        }
+        if (confirmed_map) {
+            return true;
         }
     }
-    return true;
+
+    if (ctx.should_stop()) {
+        (void)close_mobile_map(ctx);
+        return false;
+    }
+    if (last_frame.empty()) {
+        petit::detail::emit_warn(ctx, "点击地图图标后抓帧失败，无法确认大地图打开，中止开图");
+        return false;
+    }
+    const ImageView last_fv = last_frame.view();
+    const bool back_in_world =
+        (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(last_fv, *ctx.mapper)) ||
+        petit::detail::is_main_world_hud(ctx, last_fv);
+    if (back_in_world) {
+        petit::detail::emit_warn(ctx, "点击地图图标后仍处于主世界 3D 画面（未进入大地图），中止开图");
+        return false;
+    }
+    if (petit::detail::is_phone_menu_open(ctx, last_fv)) {
+        dismiss_phone_menu_if_open(ctx, &last_fv);
+        return false;
+    }
+    petit::detail::emit_warn(ctx, "点击地图图标后未检测到正向大地图特征（疑似误入指引/其他非地图全屏页），主动关闭 × 并中止开图");
+    close_wrong_fullscreen_page(ctx);
+    return false;
 }
 
 // 关闭大地图：

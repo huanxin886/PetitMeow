@@ -87,6 +87,7 @@ public:
     std::vector<Op> ops;
     std::vector<HoldSpan> holds;
     int max_contact_seen = -1;
+    bool phone_open = false;
     bool map_open = false;
     int phone_clicks = 0;
     int phone_close_clicks = 0;
@@ -150,15 +151,21 @@ public:
         ops.push_back({"click", c, x, y, 0, 0, now()});
         if (near_pt(x, y, 62, 34)) {
             ++phone_clicks;
+            phone_open = true;
             map_open = true;
             map_swipes_current_open = 0;
         } else if (near_pt(x, y, 80, 69)) {
             ++phone_close_clicks;
+            phone_open = false;
             map_open = false;
-        } else if (near_pt(x, y, 282, 570) || near_pt(x, y, 306, 405)) {
+        } else if (near_pt(x, y, 282, 516) || near_pt(x, y, 282, 570) ||
+                   near_pt(x, y, 306, 351) || near_pt(x, y, 306, 405)) {
             ++map_app_clicks;
+            phone_open = false;
+            map_open = true;
         } else if (near_pt(x, y, 1212, 54)) {
             ++map_close_clicks;
+            phone_open = false;
             map_open = false;
         }
         if (on_click) on_click(x, y);
@@ -551,8 +558,11 @@ PETIT_TEST(M4NavSessionReprobeRateLimitAndAccessibilityGuard) {
         return (tb.map_open && tb.map_swipes_current_open >= 1) ? map_arrow : map_blank;
     });
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-        if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-            return {{"地图", {252, 550, 60, 40}, 0.99}};
+        if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
         }
         return {};
     });
@@ -699,8 +709,11 @@ PETIT_TEST(M4CoastalFishingCachedShoreRecovery) {
             hud_once = true;
             return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
         }
-        if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-            return {{"地图", {252, 550, 60, 40}, 0.99}};
+        if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
         }
         return {};
     });
@@ -785,8 +798,11 @@ PETIT_TEST(M4CoastalPickupZoneFilterAndStallAStar) {
         return (tb.joystick_ops >= 12) ? coastal_frame : land_frame;
     });
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-        if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-            return {{"地图", {252, 550, 60, 40}, 0.99}};
+        if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
         }
         return {};
     });
@@ -915,8 +931,11 @@ PETIT_TEST(M4AutoBugCatchCachedPatrolAvoidsBlockedAndZones) {
         return (tb.joystick_ops >= 2 && !caught_after_hold) ? bug_world : plain_world;
     });
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-        if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-            return {{"地图", {252, 550, 60, 40}, 0.99}};
+        if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
         }
         return {};
     });
@@ -1107,8 +1126,14 @@ PETIT_TEST(M4NpcChatAnchorPreApproachAndZeroPii) {
     });
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
         if (tb.map_open) {
-            if (rects_overlap(roi, mapper.roi("phone_apps"))) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open) {
+                if (rects_overlap(roi, mapper.roi("phone_apps"))) {
+                    return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+                }
+                return {};
+            }
+            if (roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             }
             if (roi.y < 100 && roi.x < 400) {
                 return {{kSentinelIslandRaw, {40, 24, 180, 30}, 0.99}};
@@ -1323,8 +1348,11 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
                 hud_once = true;
                 return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
             }
-            if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             }
             return {};
         });
@@ -1376,8 +1404,11 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
             return tb.map_open ? map_frame : land_frame;
         });
         M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-            if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             }
             return {};
         });
@@ -1444,8 +1475,11 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
             return (dlg_stage > 0) ? dlg_frame : beacon_world;
         });
         M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-            if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             }
             if (!tb.map_open && dlg_stage == 0 && tb.joystick_ops >= 3 &&
                 roi == mapper.roi("pickup_prompt")) {
@@ -1633,14 +1667,14 @@ PETIT_TEST(M4SameTickSteerYawNoDoubleCountAndZeroCalib) {
         M4MockTouch tb(&clk);
         bool stop_now = false;
         tb.on_click = [&](int x, int y) {
-            if (M4MockTouch::near_pt(x, y, 282, 570)) stop_now = true;
+            if (M4MockTouch::near_pt(x, y, 282, 516)) stop_now = true;
         };
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
         const petit::Image blank = make_solid_bgr(1280, 720, 220, 220, 220);
         M4ScriptFrames frames([&](int) { return blank; });
         M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-            if (rects_overlap(roi, mapper.roi("phone_apps"))) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
             }
             return {};
         });
@@ -1728,8 +1762,11 @@ PETIT_TEST(M4SameTickSteerYawNoDoubleCountAndZeroCalib) {
             return tex_ref;
         });
         M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-            if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+            if (tb.phone_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             }
             return {};
         });
@@ -1763,4 +1800,180 @@ PETIT_TEST(M4SameTickSteerYawNoDoubleCountAndZeroCalib) {
     }
 
     expect_no_keyevent4(logs);
+}
+
+PETIT_TEST(OpenMobileMapVerifiesPhoneAndMapBlocksGuideAndNoBlindFallback) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image world_frame = make_solid_bgr(1280, 720, 60, 120, 70);
+    // 真实大地图帧：底部 91%..98% 平坦深灰栏 BGR=(59,64,65)，触发 is_map_overlay_frame == true。
+    petit::Image real_map_frame = make_solid_bgr(1280, 720, 210, 220, 225);
+    real_map_frame.fill_rect_bgr({0, 650, 1280, 70}, 59, 64, 65);
+    const petit::Image guide_frame = make_solid_bgr(1280, 720, 232, 236, 240);
+
+    struct NotIdleHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return false; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return false; }
+    } not_idle_hud;
+
+    // 1. 点击 phone_button 后手机菜单始终未展开（停留在主世界 HUD）：严禁盲点任何地图坐标，返回 false。
+    {
+        M4FakeClock clk;
+        M4MockTouch tb(&clk);
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        M4ScriptFrames frames([&](int) { return world_frame; });
+        M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) {
+                return {{"星球建设", {1105, 70, 80, 22}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        EXPECT_FALSE(nav::open_mobile_map(ctx, 0.2));
+        EXPECT_TRUE(tb.phone_clicks >= 1 && tb.phone_clicks <= 2);
+        EXPECT_EQ(tb.map_app_clicks, 0);
+        for (const auto& op : tb.ops) {
+            EXPECT_FALSE(op.kind == "click" && M4MockTouch::near_pt(op.x1, op.y1, 410, 405));
+        }
+    }
+
+    // 2. 手机已展开但仅出现「指引 / 地图指引 / 备忘录 / 图鉴 / 星图 / 街市导览」（无独立「地图」）：
+    //    绝不误点干扰项、严禁盲点 (410,405)，必须主动关闭手机 (83,71) 并返回 false。
+    {
+        M4FakeClock clk;
+        M4MockTouch tb(&clk);
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        M4ScriptFrames frames([&](int) { return world_frame; });
+        M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {
+                    {"友呼", {180, 200, 60, 32}, 0.99},
+                    {"指引", {380, 385, 60, 32}, 0.99},
+                    {"地图指引", {260, 385, 96, 32}, 0.99},
+                    {"星图", {260, 460, 60, 32}, 0.99},
+                    {"图鉴", {380, 460, 60, 32}, 0.99},
+                    {"备忘录", {180, 460, 72, 32}, 0.99},
+                    {"街市导览", {180, 385, 88, 32}, 0.99},
+                };
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        EXPECT_FALSE(nav::open_mobile_map(ctx, 0.2));
+        EXPECT_EQ(tb.phone_clicks, 1);
+        EXPECT_EQ(tb.map_app_clicks, 0);
+        EXPECT_TRUE(tb.phone_close_clicks >= 1);
+        for (const auto& op : tb.ops) {
+            if (op.kind == "click") {
+                EXPECT_FALSE(M4MockTouch::near_pt(op.x1, op.y1, 410, 405));
+                EXPECT_FALSE(op.x1 >= 360 && op.x1 <= 450 && op.y1 >= 320 && op.y1 <= 425);
+            }
+        }
+    }
+
+    // 3. 手机同时存在「指引」「地图指引」与独立「地图」：精准点击「地图」文字正上方图标中心 (306,351) 并正向验证大地图特征返回 true。
+    {
+        M4FakeClock clk;
+        M4MockTouch tb(&clk);
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        M4ScriptFrames frames([&](int) {
+            return (!tb.phone_open && tb.map_open) ? real_map_frame : world_frame;
+        });
+        M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {
+                    {"友呼", {180, 200, 60, 32}, 0.99},
+                    {"指引", {380, 385, 60, 32}, 0.99},
+                    {"地图指引", {180, 385, 96, 32}, 0.99},
+                    {"地图", {276, 385, 60, 40}, 0.99},
+                };
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        EXPECT_TRUE(nav::open_mobile_map(ctx, 0.2));
+        EXPECT_EQ(tb.phone_clicks, 1);
+        EXPECT_EQ(tb.map_app_clicks, 1);
+        bool clicked_above_label = false;
+        for (const auto& op : tb.ops) {
+            if (op.kind == "click" && op.x1 == 306 && op.y1 == 351) {
+                clicked_above_label = true;
+            }
+        }
+        EXPECT_TRUE(clicked_above_label);
+    }
+
+    // 4. 点完地图后误进全屏「指引」页面（is_idle_hud == false 且无大地图特征）：主动点右上 × (1212,54) 关闭并返回 false，绝不假报 true！
+    {
+        M4FakeClock clk;
+        M4MockTouch tb(&clk);
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        M4ScriptFrames frames([&](int) {
+            return (!tb.phone_open && tb.map_open) ? guide_frame : world_frame;
+        });
+        M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 200, 60, 32}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.y <= 40 && roi.x <= 100) {
+                return {{"星海指引", {60, 28, 120, 34}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &not_idle_hud;
+
+        EXPECT_FALSE(nav::open_mobile_map(ctx, 0.2));
+        EXPECT_EQ(tb.map_app_clicks, 1);
+        EXPECT_TRUE(tb.map_close_clicks >= 1);
+    }
+
+    // 5. 点完地图后误进无标题 OCR 的未知非地图全屏页（is_idle_hud == false，无任何正向地图特征）：同样主动关闭 × 并返回 false。
+    {
+        M4FakeClock clk;
+        M4MockTouch tb(&clk);
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        M4ScriptFrames frames([&](int) {
+            return (!tb.phone_open && tb.map_open) ? guide_frame : world_frame;
+        });
+        M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 200, 60, 32}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &not_idle_hud;
+
+        EXPECT_FALSE(nav::open_mobile_map(ctx, 0.2));
+        EXPECT_EQ(tb.map_app_clicks, 1);
+        EXPECT_TRUE(tb.map_close_clicks >= 1);
+    }
 }

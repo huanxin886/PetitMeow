@@ -1085,15 +1085,29 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
     petit::CoordMapper mapper(1280, 720);
     const petit::Image blank = make_solid(1280, 720, 120, 120, 120);
 
-    // 1. open_mobile_map：第 2 轮中轴下滑 (350,520)->(350,220) 才命中「地图」，必须点击命中中心并返回 true。
+    // 1. open_mobile_map：点手机钮校验展开后，第 2 轮中轴下滑才命中独立「地图」，必须点击标签上方图标中心 (306,351) 并正向验证大地图后返回 true。
     {
         FakeClock clk;
         TraceTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         ScriptFrames frames([&](int) { return blank; });
-        ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
-            if (tb.scroll_drags == 2) {
-                return {{"地图", {276, 385, 60, 40}, 0.99}};
+        ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            bool clicked_phone = false;
+            bool clicked_map = false;
+            for (const auto& op : tb.ops) {
+                if (op.kind == "click" && op.x1 == 62 && op.y1 == 34) clicked_phone = true;
+                if (op.kind == "click" && op.x1 == 306 && op.y1 == 351) clicked_map = true;
+            }
+            if (clicked_map) {
+                if (roi.x >= 800 && roi.y <= 40) return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+                return {};
+            }
+            if (clicked_phone && roi == mapper.roi("phone_apps")) {
+                std::vector<petit::OcrHit> hits = {{"友呼", {180, 180, 60, 40}, 0.99}};
+                if (tb.scroll_drags == 2) {
+                    hits.push_back({"地图", {276, 385, 60, 40}, 0.99});
+                }
+                return hits;
             }
             return {};
         });
@@ -1110,25 +1124,31 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         int phone_clicks = 0, map_clicks = 0;
         for (const auto& op : tb.ops) {
             if (op.kind == "click" && op.x1 == 62 && op.y1 == 34) ++phone_clicks;
-            if (op.kind == "click" && op.x1 == 306 && op.y1 == 405) ++map_clicks;
+            if (op.kind == "click" && op.x1 == 306 && op.y1 == 351) ++map_clicks;
         }
         EXPECT_EQ(phone_clicks, 1);
         EXPECT_EQ(map_clicks, 1);
     }
 
-    // 2. open_mobile_map：若已在手机菜单内（OCR 命中「友呼」），严禁重复点击手机按钮 (62,34)，点完地图后正常打开。
+    // 2. open_mobile_map：若已在手机菜单内（OCR 命中「友呼」），严禁重复点击手机按钮 (62,34)，点完地图图标后正向确认返回 true。
     {
         FakeClock clk;
         TraceTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
         ScriptFrames frames([&](int) { return blank; });
-        ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+        ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             bool clicked_map = false;
             for (const auto& op : tb.ops) {
-                if (op.kind == "click" && op.x1 == 306 && op.y1 == 405) clicked_map = true;
+                if (op.kind == "click" && op.x1 == 306 && op.y1 == 351) clicked_map = true;
             }
-            if (clicked_map) return {};
-            return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
+            if (clicked_map) {
+                if (roi.x >= 800 && roi.y <= 40) return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+                return {};
+            }
+            if (roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
+            }
+            return {};
         });
         petit::TaskContext ctx{};
         ctx.frames = &frames;
@@ -1141,26 +1161,34 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         int phone_clicks = 0, map_clicks = 0;
         for (const auto& op : tb.ops) {
             if (op.kind == "click" && op.x1 == 62 && op.y1 == 34) ++phone_clicks;
-            if (op.kind == "click" && op.x1 == 306 && op.y1 == 405) ++map_clicks;
+            if (op.kind == "click" && op.x1 == 306 && op.y1 == 351) ++map_clicks;
         }
         EXPECT_EQ(phone_clicks, 0);
         EXPECT_EQ(map_clicks, 1);
     }
 
-    // 3. open_mobile_map：误弹「呼叫救援」+「取消」弹窗 -> 自动点击「取消」并返回 false。
+    // 3. open_mobile_map：点完地图图标后误弹「呼叫救援」+「取消」弹窗 -> 自动点击「取消」并返回 false。
     {
         FakeClock clk;
         TraceTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
-        bool clicked_map_fallback = false;
         ScriptFrames frames([&](int) { return blank; });
-        ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+        ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            bool clicked_phone = false;
+            bool clicked_map = false;
             for (const auto& op : tb.ops) {
-                if (op.kind == "click" && op.x1 == 410 && op.y1 == 405) clicked_map_fallback = true;
+                if (op.kind == "click" && op.x1 == 62 && op.y1 == 34) clicked_phone = true;
+                if (op.kind == "click" && op.x1 == 306 && op.y1 == 351) clicked_map = true;
             }
-            if (clicked_map_fallback) {
-                return {{"被困住了，呼叫救援", {340, 260, 400, 60}, 0.99},
-                        {"取消", {460, 470, 80, 40}, 0.99}};
+            if (clicked_map) {
+                if (roi.x >= 160 && roi.w >= 800) {
+                    return {{"被困住了，呼叫救援", {340, 260, 400, 60}, 0.99},
+                            {"取消", {460, 470, 80, 40}, 0.99}};
+                }
+                return {};
+            }
+            if (clicked_phone && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
             }
             return {};
         });
@@ -1179,19 +1207,27 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         EXPECT_TRUE(saw_cancel);
     }
 
-    // 3b. open_mobile_map：OCR 命中「呼叫救援」但漏识「取消」-> 必须走实测兜底 (945,397) 并返回 false。
+    // 3b. open_mobile_map：点完地图后 OCR 命中「呼叫救援」但漏识「取消」-> 必须走实测兜底 (945,397) 并返回 false。
     {
         FakeClock clk;
         TraceTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
-        bool clicked_map_fallback = false;
         ScriptFrames frames([&](int) { return blank; });
-        ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+        ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            bool clicked_phone = false;
+            bool clicked_map = false;
             for (const auto& op : tb.ops) {
-                if (op.kind == "click" && op.x1 == 410 && op.y1 == 405) clicked_map_fallback = true;
+                if (op.kind == "click" && op.x1 == 62 && op.y1 == 34) clicked_phone = true;
+                if (op.kind == "click" && op.x1 == 306 && op.y1 == 351) clicked_map = true;
             }
-            if (clicked_map_fallback) {
-                return {{"被困住了，要呼叫络米星联的救援吗？", {320, 240, 480, 60}, 0.99}};
+            if (clicked_map) {
+                if (roi.x >= 160 && roi.w >= 800) {
+                    return {{"被困住了，要呼叫络米星联的救援吗？", {320, 240, 480, 60}, 0.99}};
+                }
+                return {};
+            }
+            if (clicked_phone && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
             }
             return {};
         });
@@ -1216,11 +1252,14 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         TraceTouch tb(&clk);
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
         ScriptFrames frames([&](int) { return blank; });
-        ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+        ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             for (const auto& op : tb.ops) {
                 if (op.kind == "click" && op.x1 == 83 && op.y1 == 71) return {};
             }
-            return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
+            if (roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
+            }
+            return {};
         });
         petit::TaskContext ctx{};
         ctx.frames = &frames;
@@ -1449,8 +1488,20 @@ PETIT_TEST(V6NoInertiaSweepStridesAndEnhancedMaskBlend) {
             }
             return true;
         }
-        bool click(int, int, int c, int) override {
+        bool phone_open = false;
+        bool map_open = false;
+        bool click(int x, int y, int c, int) override {
             max_contact = std::max(max_contact, c);
+            if (std::abs(x - 62) <= 6 && std::abs(y - 34) <= 6) {
+                phone_open = true;
+                map_open = false;
+            } else if (std::abs(x - 306) <= 8 && std::abs(y - 351) <= 8) {
+                phone_open = false;
+                map_open = true;
+            } else if (std::abs(x - 1212) <= 8 && std::abs(y - 54) <= 8) {
+                phone_open = false;
+                map_open = false;
+            }
             return true;
         }
         bool swipe(int, int, int, int, int dur_ms, int c, int) override {
@@ -1468,8 +1519,16 @@ PETIT_TEST(V6NoInertiaSweepStridesAndEnhancedMaskBlend) {
         }
     };
     struct SweepOcr final : public petit::IOcrProvider {
-        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override {
-            return {{"地图", {276, 385, 60, 40}, 0.99}};
+        const SweepTouch* tb = nullptr;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            if (tb != nullptr && tb->map_open) {
+                if (roi.x >= 800 && roi.y <= 40) return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+                return {};
+            }
+            if (tb != nullptr && tb->phone_open && roi.x < 420 && roi.y > 100) {
+                return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
+            }
+            return {};
         }
     };
 
@@ -1483,6 +1542,7 @@ PETIT_TEST(V6NoInertiaSweepStridesAndEnhancedMaskBlend) {
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         SweepFrames frames;
         SweepOcr ocr;
+        ocr.tb = &tb;
         petit::TaskContext ctx{};
         ctx.frames = &frames;
         ctx.touch = &guard;
@@ -1532,6 +1592,7 @@ PETIT_TEST(V6NoInertiaSweepStridesAndEnhancedMaskBlend) {
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
         SweepFrames frames;
         SweepOcr ocr;
+        ocr.tb = &tb;
         petit::TaskContext ctx{};
         ctx.frames = &frames;
         ctx.touch = &guard;
@@ -1830,10 +1891,24 @@ PETIT_TEST(V6NorthLeveeSplitOuterReefNotBridgeAndDimArrow) {
             }
         };
         struct NoopTouch final : public petit::ITouchBackend {
+            bool phone_open = false;
+            bool map_open = false;
             bool touch_down(int, int, int, int) override { return true; }
             bool touch_move(int, int, int, int) override { return true; }
             bool touch_up(int) override { return true; }
-            bool click(int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (std::abs(x - 62) <= 6 && std::abs(y - 34) <= 6) {
+                    phone_open = true;
+                    map_open = false;
+                } else if (std::abs(x - 306) <= 8 && std::abs(y - 351) <= 8) {
+                    phone_open = false;
+                    map_open = true;
+                } else if (std::abs(x - 1212) <= 8 && std::abs(y - 54) <= 8) {
+                    phone_open = false;
+                    map_open = false;
+                }
+                return true;
+            }
             bool swipe(int, int, int, int, int, int, int) override { return true; }
         };
         struct SolidFrames final : public petit::IFrameSource {
@@ -1841,9 +1916,14 @@ PETIT_TEST(V6NorthLeveeSplitOuterReefNotBridgeAndDimArrow) {
             petit::Result<petit::Image> capture() override { return petit::Result<petit::Image>::success(frame); }
         };
         struct MapHitOcr final : public petit::IOcrProvider {
+            const NoopTouch* tb = nullptr;
             std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-                if (roi.x < 420 && roi.y > 100) {
-                    return {{"地图", {276, 385, 60, 40}, 0.99}};
+                if (tb != nullptr && tb->map_open) {
+                    if (roi.x >= 800 && roi.y <= 40) return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+                    return {};
+                }
+                if (tb != nullptr && tb->phone_open && roi.x < 420 && roi.y > 100) {
+                    return {{"友呼", {180, 180, 60, 40}, 0.99}, {"地图", {276, 385, 60, 40}, 0.99}};
                 }
                 return {};
             }
@@ -1853,6 +1933,7 @@ PETIT_TEST(V6NorthLeveeSplitOuterReefNotBridgeAndDimArrow) {
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         SolidFrames frames;
         MapHitOcr ocr;
+        ocr.tb = &tb;
 
         FakeClock clk_default;
         petit::TaskContext ctx_def{};
@@ -1862,14 +1943,16 @@ PETIT_TEST(V6NorthLeveeSplitOuterReefNotBridgeAndDimArrow) {
         ctx_def.clock = &clk_default;
         ctx_def.mapper = &mapper;
         EXPECT_TRUE(nav::open_mobile_map(ctx_def));
-        // 0.85s 手机展开 + >=1.80s 地图淡入 -> 总耗时 >= 2.60s。
+        // 0.25s 手机渲染校验 + 0.35s 滑入稳定 + >=2.0s 地图淡入 -> 总耗时 >= 2.60s。
         EXPECT_TRUE(clk_default.t >= 2.60);
 
+        tb.phone_open = false;
+        tb.map_open = false;
         FakeClock clk_short;
         petit::TaskContext ctx_short = ctx_def;
         ctx_short.clock = &clk_short;
         EXPECT_TRUE(nav::open_mobile_map(ctx_short, 0.05));
-        // 0.85s 手机展开 + 0.05s 短等待 -> 总耗时 <= 1.10s。
+        // 0.25s 手机渲染校验 + 0.05s 短等待 -> 总耗时 <= 1.10s。
         EXPECT_TRUE(clk_short.t <= 1.10);
     }
 }
