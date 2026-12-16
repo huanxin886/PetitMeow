@@ -507,32 +507,13 @@ Result<bool> CoordMapper::apply_profile_json(std::string_view json_text) {
             if (!anc.has_value()) {
                 return Result<bool>::failure("profile.rois." + slot + " 未知 anchor: " + anc_v->as_string());
             }
-            const RoiSpec spec{
+            candidate.rois_[slot] = {
                 *anc,
                 xv->as_double() * norm,
                 yv->as_double() * norm,
                 wv->as_double() * norm,
                 hv->as_double() * norm,
             };
-            // 旧版默认 preset 中 dialogue_choice 跨入右上 HUD/右下动作钮，top_right_hud 左界截断「星海唤舟」；
-            // 仅当完全匹配遗留默认槽位值时保留新版安全默认值，用户显式自定义校准仍正常覆盖。
-            const bool is_legacy_dialogue_choice =
-                (slot == "dialogue_choice") &&
-                (spec.anchor == Anchor::CenterRight) &&
-                (std::abs(spec.x - (-630.0)) <= 1.5) &&
-                (std::abs(spec.y - (-280.0)) <= 1.5) &&
-                (std::abs(spec.w - 560.0) <= 1.5) &&
-                (std::abs(spec.h - 500.0) <= 1.5);
-            const bool is_legacy_top_right_hud =
-                (slot == "top_right_hud") &&
-                (spec.anchor == Anchor::TopRight) &&
-                (std::abs(spec.x - (-420.0)) <= 1.5) &&
-                (std::abs(spec.y - 0.0) <= 1.5) &&
-                (std::abs(spec.w - 420.0) <= 1.5) &&
-                (std::abs(spec.h - 120.0) <= 1.5);
-            if (!is_legacy_dialogue_choice && !is_legacy_top_right_hud) {
-                candidate.rois_[slot] = spec;
-            }
         }
     }
 

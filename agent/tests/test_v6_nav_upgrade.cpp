@@ -1943,8 +1943,8 @@ PETIT_TEST(V6NorthLeveeSplitOuterReefNotBridgeAndDimArrow) {
         ctx_def.clock = &clk_default;
         ctx_def.mapper = &mapper;
         EXPECT_TRUE(nav::open_mobile_map(ctx_def));
-        // 0.25s 手机渲染校验 + 0.35s 滑入稳定 + >=2.0s 地图淡入 -> 总耗时 >= 2.60s。
-        EXPECT_TRUE(clk_default.t >= 2.60);
+        // 0.25s 手机渲染校验 + 0.35s 滑入稳定 + >=1.80s 地图淡入 (default settle_s=1.35) -> 总耗时 >= 2.35s。
+        EXPECT_TRUE(clk_default.t >= 2.35);
 
         tb.phone_open = false;
         tb.map_open = false;

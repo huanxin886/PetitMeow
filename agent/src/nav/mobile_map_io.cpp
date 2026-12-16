@@ -280,7 +280,7 @@ std::optional<OcrHit> find_exact_map_app_hit(TaskContext& ctx, const ImageView& 
         if (norm == "地图") rank = 0;
         else if (norm == "星球地图" || norm == "岛屿地图") rank = 1;
         else continue;
-        if (!best.has_value() || rank < best_rank || (rank == best_rank && h.confidence > best->confidence)) {
+        if (!best.has_value() || rank < best_rank || (rank == best_rank && h.score > best->score)) {
             best = h;
             best_rank = rank;
         }
@@ -294,9 +294,10 @@ Point compute_map_app_icon_click_point(const Rect& label_box, const CoordMapper&
     const Rect apps_roi = mapper.roi("phone_apps");
     const int icon_offset_y = std::max(12, static_cast<int>(std::lround(34.0 * s)));
     const int min_y = apps_roi.y + std::max(8, static_cast<int>(std::lround(12.0 * s)));
+    const int hi_y = std::max(min_y, label_box.center().y);
     return {
         label_box.center().x,
-        std::clamp(label_box.y - icon_offset_y, min_y, label_box.center().y),
+        std::clamp(label_box.y - icon_offset_y, min_y, hi_y),
     };
 }
 

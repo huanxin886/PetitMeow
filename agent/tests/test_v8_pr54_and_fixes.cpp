@@ -1944,7 +1944,7 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
 }
 
 PETIT_TEST(DialogueChoiceRoiIsolationPillsActionExclusionAndNoHudShortcut) {
-    // 1. CoordMapper ROI 隔离与遗留 preset 升级保护。
+    // 1. CoordMapper ROI 隔离与自定义覆盖。
     {
         petit::CoordMapper m720(1280, 720);
         const petit::Rect choice = m720.roi("dialogue_choice");
@@ -1953,17 +1953,6 @@ PETIT_TEST(DialogueChoiceRoiIsolationPillsActionExclusionAndNoHudShortcut) {
         EXPECT_EQ(hud, (petit::Rect{830, 0, 450, 120}));
         EXPECT_TRUE(choice.y >= hud.bottom()); // 不切入右上 HUD
         EXPECT_TRUE(hud.x <= 845);             // 完整覆盖星海唤舟 [858,70]
-
-        // 遗留 default_anchors 里的旧槽位值不得回退覆盖新版安全边界。
-        const auto legacy = m720.apply_profile_json(R"({
-            "rois": {
-                "dialogue_choice": {"anchor":"center_right","x":-630,"y":-280,"w":560,"h":500},
-                "top_right_hud": {"anchor":"top_right","x":-420,"y":0,"w":420,"h":120}
-            }
-        })");
-        EXPECT_TRUE(legacy.ok());
-        EXPECT_EQ(m720.roi("dialogue_choice"), (petit::Rect{670, 128, 430, 382}));
-        EXPECT_EQ(m720.roi("top_right_hud"), (petit::Rect{830, 0, 450, 120}));
 
         // 显式用户自定义 ROI 仍允许正常覆盖。
         const auto custom = m720.apply_profile_json(R"({
