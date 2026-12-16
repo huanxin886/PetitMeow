@@ -345,20 +345,20 @@ class EnvironmentHooksTest {
     fun `idle probe treats a dark or locked screen as idle and skips manual runs`() = runTest {
         val service = FakePrivilegedService().apply { screenOn = false }
         val dark = scheduleContext()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { false }.engage(dark)
+        IdleProbeHook(FakePrivilegedServicePort(service), { false }).engage(dark)
         assertEquals(DeviceAtStart(screenOn = false, keyguardLocked = false), dark.deviceAtStart.get())
 
         service.screenOn = true
         val locked = scheduleContext()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { true }.engage(locked)
+        IdleProbeHook(FakePrivilegedServicePort(service), { true }).engage(locked)
         assertEquals(true, locked.deviceAtStart.get()?.idle)
 
         val inUse = scheduleContext()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { false }.engage(inUse)
+        IdleProbeHook(FakePrivilegedServicePort(service), { false }).engage(inUse)
         assertEquals(false, inUse.deviceAtStart.get()?.idle)
 
         val manual = context()
-        IdleProbeHook(FakePrivilegedServicePort(service)) { false }.engage(manual)
+        IdleProbeHook(FakePrivilegedServicePort(service), { false }).engage(manual)
         assertNull(manual.deviceAtStart.get())
     }
 
