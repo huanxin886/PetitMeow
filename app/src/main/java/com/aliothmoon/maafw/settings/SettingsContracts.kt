@@ -38,6 +38,7 @@ data class SettingsUiState(
     val redeemSelectedAccountHash: String = "default",
     val preserveRootPrivilege: Boolean = false,
     val virtualDisplayFocusBoost: Boolean = false,
+    val previewSmoothnessMode: PreviewSmoothnessMode = PreviewSmoothnessMode.OFF,
 )
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -168,6 +169,7 @@ sealed interface SettingsIntent {
     data class SetRedeemSelectedAccountHash(val accountHash: String) : SettingsIntent
     data class SetPreserveRootPrivilege(val enabled: Boolean) : SettingsIntent
     data class SetVirtualDisplayFocusBoost(val enabled: Boolean) : SettingsIntent
+    data class SetPreviewSmoothnessMode(val mode: PreviewSmoothnessMode) : SettingsIntent
     data object CheckUpdate : SettingsIntent
     data object DownloadUpdate : SettingsIntent
     data object CancelDownload : SettingsIntent

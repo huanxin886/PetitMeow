@@ -1,0 +1,76 @@
+package com.aliothmoon.maafw.settings
+
+import com.aliothmoon.maafw.bridge.NativeBridgeLib
+import org.json.JSONObject
+
+/**
+ * 内置预览稳帧与光流补帧模式（App 级全局危险性设置，默认严格 OFF，零旧键别名）。
+ *
+ * 严禁加入 `resource/interface.json` 或跨设备便携导出白名单（与本机 GPU/驱动强绑定）。
+ */
+enum class PreviewSmoothnessMode(val nativeMode: Int) {
+    /** 原画直通（默认）：零额外观测与 GPU 开销，按最新帧直接上屏 */
+    OFF(NativeBridgeLib.PREVIEW_MODE_OFF),
+
+    /** 真帧稳帧（实验性）：仅对真实帧按 VSync 节奏稳帧，不合成插值帧 */
+    REAL_FRAME_PACING(NativeBridgeLib.PREVIEW_MODE_REAL_FRAME_PACING),
+
+    /** 光流补帧 60 FPS（危险）：GLES 3.0 低分辨块匹配/光流中点插帧，上限 60 FPS */
+    OPTICAL_FLOW_60FPS(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS);
+
+    val requiresRiskConfirmation: Boolean
+        get() = this != OFF
+
+    companion object {
+        fun parse(raw: String?): PreviewSmoothnessMode = when (raw) {
+            OFF.name -> OFF
+            REAL_FRAME_PACING.name -> REAL_FRAME_PACING
+            OPTICAL_FLOW_60FPS.name -> OPTICAL_FLOW_60FPS
+            else -> OFF
+        }
+    }
+}
+
+/**
+ * 解析自原生 `getPreviewStatusJson()` 的实时状态快照，供预览双态 FPS 角标如实呈现。
+ */
+data class PreviewStatusSnapshot(
+    val requestedMode: String = "passthrough_off",
+    val effectiveMode: String = "passthrough_off",
+    val effectiveReason: String = "default_off",
+    val touchActive: Boolean = false,
+    val thermalThrottle: Boolean = false,
+    val thermalCritical: Boolean = false,
+    val pipOrHidden: Boolean = false,
+    val staleGuardBlocked: Boolean = false,
+    val gles3Active: Boolean = false,
+) {
+    val isDegraded: Boolean
+        get() = requestedMode != "passthrough_off" && effectiveMode != requestedMode
+
+    val isOpticalFlowActive: Boolean
+        get() = effectiveMode == "optical_flow_60"
+
+    val isPacingActive: Boolean
+        get() = effectiveMode == "real_frame_pacing"
+
+    companion object {
+        fun parseOrNull(rawJson: String?): PreviewStatusSnapshot? {
+            if (rawJson.isNullOrBlank()) return null
+            return runCatching {
+                val obj = JSONObject(rawJson)
+                PreviewStatusSnapshot(
+                    requestedMode = obj.optString("requestedMode", "passthrough_off"),
+                    effectiveMode = obj.optString("effectiveMode", "passthrough_off"),
+                    effectiveReason = obj.optString("effectiveReason", "default_off"),
+                    touchActive = obj.optBoolean("touchActive", false),
+                    thermalThrottle = obj.optBoolean("thermalThrottle", false),
+                    thermalCritical = obj.optBoolean("thermalCritical", false),
+                    pipOrHidden = obj.optBoolean("pipOrHidden", false),
+                    staleGuardBlocked = obj.optBoolean("staleGuardBlocked", false),
+                    gles3Active = obj.optBoolean("gles3Active", false),
+                )
+            }.getOrNull()
+        }
+    }
+}

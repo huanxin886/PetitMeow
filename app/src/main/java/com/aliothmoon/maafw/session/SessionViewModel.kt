@@ -58,6 +58,10 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.runner.FocusChannel
 import com.aliothmoon.maafw.runner.FocusDispatcher
 import com.aliothmoon.maafw.runner.FocusMessage
+import com.aliothmoon.maafw.runner.LiveThermalStatusBus
+import io.github.huanxin886.petitmeow.core.ops.ThermalTier
+import com.aliothmoon.maafw.settings.PreviewSmoothnessMode
+import com.aliothmoon.maafw.settings.PreviewStatusSnapshot
 import com.aliothmoon.maafw.runner.GameFpsSourceKind
 import com.aliothmoon.maafw.runner.GameFpsWatcher
 import com.aliothmoon.maafw.runner.PreviewPort
@@ -294,6 +298,25 @@ class SessionViewModel(
     /** 纯手操预览期持续检测到低帧（<=18 FPS）时的轻量引导态，绝不自动切屏 */
     val manualLowFpsHint: StateFlow<Boolean> = gameFpsWatcher.manualLowFpsHint
 
+    /** 内置预览稳帧/补帧用户模式（默认严格 OFF） */
+    val previewSmoothnessMode: StateFlow<PreviewSmoothnessMode> = appSettings.previewSmoothnessMode
+
+    private val _previewPipOrHidden = MutableStateFlow(false)
+    private val _previewStatus = MutableStateFlow<PreviewStatusSnapshot?>(null)
+
+    /** 原生预览管线实时状态快照（仅开启稳帧/补帧时按需轮询；OFF 时保持 null，零开销） */
+    val previewStatus: StateFlow<PreviewStatusSnapshot?> = _previewStatus.asStateFlow()
+
+    fun updatePreviewDisplayRefreshRateHz(refreshHz: Float) {
+        if (refreshHz.isFinite() && refreshHz > 0f) {
+            previewPort.setPreviewDisplayRefreshRateHz(refreshHz)
+        }
+    }
+
+    fun updatePreviewPipOrHidden(pipOrHidden: Boolean) {
+        _previewPipOrHidden.value = pipOrHidden
+    }
+
     /**
      * 运行日志，同样单独一条流：一次长跑上千条，混进聚合态会让整棵树按日志频率重组
      *
@@ -387,6 +410,59 @@ class SessionViewModel(
         }
         viewModelScope.launch {
             focusDispatcher.resolved.collect { focus -> dispatchFocus(focus) }
+        }
+        // P4: 同步 App 全局危险性设置（预览稳帧/补帧）到特权端；非特权后端强制归零 OFF
+        viewModelScope.launch {
+            combine(
+                appSettings.previewSmoothnessMode,
+                permissionGateway.state.map { it.configuredBackend.isPrivileged }.distinctUntilChanged(),
+            ) { mode, privileged ->
+                if (privileged) mode else PreviewSmoothnessMode.OFF
+            }.distinctUntilChanged().collect { effectiveRequested ->
+                previewPort.setPreviewSmoothnessMode(effectiveRequested.nativeMode)
+                if (effectiveRequested == PreviewSmoothnessMode.OFF) {
+                    _previewStatus.value = null
+                }
+            }
+        }
+        // P4: 同步温控（42°C 降级 / 45°C 强制回退 OFF）与 PiP/隐藏守卫到特权端
+        viewModelScope.launch {
+            combine(
+                LiveThermalStatusBus.state,
+                _previewPipOrHidden,
+            ) { thermal, pipOrHidden ->
+                val throttle = thermal.tier == ThermalTier.THROTTLE ||
+                    thermal.tier == ThermalTier.CRITICAL_PAUSE
+                val critical = thermal.tier == ThermalTier.CRITICAL_PAUSE
+                Triple(throttle, critical, pipOrHidden)
+            }.distinctUntilChanged().collect { (throttle, critical, pipOrHidden) ->
+                previewPort.setPreviewGuardState(
+                    thermalThrottle = throttle,
+                    thermalCritical = critical,
+                    pipOrHidden = pipOrHidden,
+                    staleGuardBlocked = false,
+                )
+            }
+        }
+        // 仅在启用稳帧/补帧且特权后端就绪时每秒拉取一次原生状态，供双态 FPS 角标如实显示
+        viewModelScope.launch {
+            combine(
+                appSettings.previewSmoothnessMode,
+                permissionGateway.state.map { it.configuredBackend.isPrivileged }.distinctUntilChanged(),
+            ) { mode, privileged -> privileged && mode != PreviewSmoothnessMode.OFF }
+                .distinctUntilChanged()
+                .collectLatest { shouldPoll ->
+                    if (!shouldPoll) {
+                        _previewStatus.value = null
+                        return@collectLatest
+                    }
+                    while (true) {
+                        _previewStatus.value = PreviewStatusSnapshot.parseOrNull(
+                            previewPort.getPreviewStatusJson(),
+                        )
+                        kotlinx.coroutines.delay(1_000L)
+                    }
+                }
         }
         viewModelScope.launch {
             projectRepository.state
@@ -1497,6 +1573,7 @@ internal class PreviewTouchDispatcher(
     private val lock = Any()
     private val queue = ArrayDeque<QueuedTouch>()
     private val coalescableMoves = HashMap<Int, QueuedTouch>()
+    private val activeContacts = HashSet<Int>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     init {
@@ -1543,9 +1620,22 @@ internal class PreviewTouchDispatcher(
             val event = pollNext() ?: return
             try {
                 when (event.action) {
-                    PreviewTouchAction.Down -> previewPort.touchDown(event.x, event.y, event.contact)
+                    PreviewTouchAction.Down -> {
+                        val firstContact = activeContacts.isEmpty()
+                        activeContacts.add(event.contact)
+                        if (firstContact) {
+                            runCatching { previewPort.notifyPreviewTouchActive(true) }
+                        }
+                        previewPort.touchDown(event.x, event.y, event.contact)
+                    }
                     PreviewTouchAction.Move -> previewPort.touchMove(event.x, event.y, event.contact)
-                    PreviewTouchAction.Up -> previewPort.touchUp(event.x, event.y, event.contact)
+                    PreviewTouchAction.Up -> {
+                        previewPort.touchUp(event.x, event.y, event.contact)
+                        activeContacts.remove(event.contact)
+                        if (activeContacts.isEmpty()) {
+                            runCatching { previewPort.notifyPreviewTouchActive(false) }
+                        }
+                    }
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation

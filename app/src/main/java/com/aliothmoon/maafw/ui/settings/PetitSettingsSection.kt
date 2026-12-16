@@ -1,6 +1,9 @@
 package com.aliothmoon.maafw.ui.settings
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
@@ -58,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
+import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
 import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
@@ -68,6 +72,7 @@ import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.runner.PreviewPort
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.service.AccessibilityHelperService
@@ -75,6 +80,7 @@ import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.settings.InferenceSettingsUiState
 import com.aliothmoon.maafw.settings.ModelPrecisionItemUiState
+import com.aliothmoon.maafw.settings.PreviewSmoothnessMode
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsUiState
 import com.aliothmoon.maafw.settings.search.SettingAnchors
@@ -84,6 +90,7 @@ import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.theme.MaaTone
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.theme.cardBorderOf
 import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
@@ -321,6 +328,13 @@ internal fun PerformanceAndOpsSection(
                 },
             )
         }
+        PreviewSmoothnessSettingRow(
+            selectedMode = settingsState.previewSmoothnessMode,
+            isPrivilegedBackend = settingsState.remoteAccess.configuredBackend.isPrivileged,
+            onSelectMode = { mode ->
+                onSettingsIntent(SettingsIntent.SetPreviewSmoothnessMode(mode))
+            },
+        )
         LocalVisionInferenceRows(
             inference = settingsState.inferenceSettings,
             locked = locked,
@@ -424,6 +438,97 @@ internal fun PerformanceAndOpsSection(
         RedeemCodesDialog(
             onDismiss = { showRedeemCodesDialog = false },
         )
+    }
+}
+
+@Composable
+private fun PreviewSmoothnessSettingRow(
+    selectedMode: PreviewSmoothnessMode,
+    isPrivilegedBackend: Boolean,
+    onSelectMode: (PreviewSmoothnessMode) -> Unit,
+) {
+    var pendingConfirmMode by rememberSaveable { mutableStateOf<PreviewSmoothnessMode?>(null) }
+    val dangerTone = MaaTone(
+        content = MaterialTheme.colorScheme.error,
+        container = MaterialTheme.colorScheme.errorContainer,
+    )
+    val options = listOf(
+        PreviewSmoothnessMode.OFF to stringResource(R.string.settings_preview_smoothness_off),
+        PreviewSmoothnessMode.REAL_FRAME_PACING to stringResource(R.string.settings_preview_smoothness_pacing),
+        PreviewSmoothnessMode.OPTICAL_FLOW_60FPS to stringResource(R.string.settings_preview_smoothness_optical_flow),
+    )
+    val descriptionText = if (isPrivilegedBackend) {
+        stringResource(R.string.settings_preview_smoothness_risk_desc)
+    } else {
+        stringResource(R.string.settings_preview_smoothness_accessibility_disabled)
+    }
+
+    SettingSearchTarget(SettingAnchors.PREVIEW_SMOOTHNESS) {
+        MaaSettingRow(
+            title = stringResource(R.string.settings_preview_smoothness_title),
+            icon = Icons.Outlined.Tune,
+            description = descriptionText,
+            enabled = isPrivilegedBackend,
+            trailing = {
+                MaaToneBadge(
+                    text = stringResource(R.string.settings_dangerous_badge),
+                    tone = dangerTone,
+                )
+            },
+            footer = {
+                MaaSingleChoiceFlow(
+                    options = options,
+                    selected = if (isPrivilegedBackend) selectedMode else PreviewSmoothnessMode.OFF,
+                    enabled = isPrivilegedBackend,
+                    onSelect = { target ->
+                        if (target == selectedMode) return@MaaSingleChoiceFlow
+                        if (selectedMode == PreviewSmoothnessMode.OFF && target.requiresRiskConfirmation) {
+                            pendingConfirmMode = target
+                        } else {
+                            onSelectMode(target)
+                        }
+                    },
+                )
+            },
+        )
+    }
+
+    pendingConfirmMode?.let { target ->
+        OpaqueTheme {
+            AlertDialog(
+                onDismissRequest = { pendingConfirmMode = null },
+                title = { Text(stringResource(R.string.settings_preview_smoothness_confirm_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            if (target == PreviewSmoothnessMode.OPTICAL_FLOW_60FPS) {
+                                R.string.settings_preview_smoothness_confirm_optical_flow_msg
+                            } else {
+                                R.string.settings_preview_smoothness_confirm_pacing_msg
+                            },
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingConfirmMode = null
+                            onSelectMode(target)
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_preview_smoothness_confirm_action),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingConfirmMode = null }) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -861,11 +966,13 @@ internal fun DeveloperModeSection(
     val projectRepository: ProjectRepository = koinInject()
     val resourceManager: ResourceFileManager = koinInject()
     val runLauncher: RunLauncher = koinInject()
+    val previewPort: PreviewPort = koinInject()
 
     var isCustomPack by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var showReinstallConfirm by remember { mutableStateOf(false) }
     var showDebugConfirm by remember { mutableStateOf(false) }
+    var previewTelemetryEnabled by rememberSaveable { mutableStateOf(false) }
 
     // Auto-expand developer drawer if user explicitly searches for a developer anchor.
     val devSearchReveal = anchorRevealToken(SettingAnchors.REINSTALL_PI)
@@ -1002,6 +1109,45 @@ internal fun DeveloperModeSection(
                         onClick = { showReinstallConfirm = true },
                     )
                 }
+                MaaSettingSwitchRow(
+                    title = stringResource(R.string.settings_dev_preview_telemetry_title),
+                    icon = MaaIcons.Telemetry,
+                    description = stringResource(R.string.settings_dev_preview_telemetry_desc),
+                    checked = previewTelemetryEnabled,
+                    onCheckedChange = { enabled ->
+                        previewTelemetryEnabled = enabled
+                        scope.launch(Dispatchers.IO) {
+                            previewPort.setPreviewTelemetryDebugEnabled(enabled)
+                        }
+                    },
+                )
+                MaaSettingNavRow(
+                    title = stringResource(R.string.settings_dev_preview_telemetry_export_title),
+                    icon = Icons.Outlined.FolderZip,
+                    description = stringResource(R.string.settings_dev_preview_telemetry_export_desc),
+                    onClick = {
+                        scope.launch {
+                            val json = withContext(Dispatchers.IO) {
+                                previewPort.exportPreviewTelemetrySummaryJson()
+                            }
+                            if (json.isNullOrBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.settings_dev_preview_telemetry_export_empty),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("preview_telemetry", json))
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.settings_dev_preview_telemetry_export_copied),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                )
             }
         }
     }

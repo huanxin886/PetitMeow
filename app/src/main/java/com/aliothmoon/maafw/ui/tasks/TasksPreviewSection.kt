@@ -8,10 +8,15 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,6 +85,8 @@ import com.aliothmoon.maafw.session.PreviewTouchAction
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.session.SessionViewModel
+import com.aliothmoon.maafw.settings.PreviewSmoothnessMode
+import com.aliothmoon.maafw.settings.PreviewStatusSnapshot
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaCardSurface
 import com.aliothmoon.maafw.ui.components.MaaPreviewSurface
@@ -169,6 +176,50 @@ internal fun formatFpsBadgeText(fps: Float, source: GameFpsSourceKind): String {
     }
 }
 
+/**
+ * 双态预览 FPS 角标格式化：开启稳帧/补帧时如实展示源帧率与生效/降级状态，
+ * 绝不把插帧冒充为游戏真实渲染帧率。
+ */
+internal fun formatDualStateFpsBadgeText(
+    fps: Float,
+    source: GameFpsSourceKind,
+    mode: PreviewSmoothnessMode,
+    status: PreviewStatusSnapshot?,
+    interpTag: String,
+    pacingTag: String,
+    touchTag: String,
+    thermalTag: String,
+    degradedTag: String,
+): String {
+    if (mode == PreviewSmoothnessMode.OFF || status == null) {
+        return formatFpsBadgeText(fps, source)
+    }
+    val rounded = fps.roundToInt()
+    return when {
+        status.touchActive -> "$rounded FPS · $touchTag"
+        status.thermalCritical || (status.thermalThrottle && mode == PreviewSmoothnessMode.OPTICAL_FLOW_60FPS) ->
+            "$rounded FPS · $thermalTag"
+        status.isDegraded -> "$rounded FPS · $degradedTag"
+        status.isOpticalFlowActive -> {
+            val targetOut = (rounded * 2).coerceIn(rounded, 60)
+            if (targetOut > rounded) "$rounded → $targetOut FPS · $interpTag"
+            else "$rounded FPS · $interpTag"
+        }
+        status.isPacingActive -> "$rounded FPS · $pacingTag"
+        else -> formatFpsBadgeText(fps, source)
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun readCurrentDisplayRefreshRateHz(context: Context): Float {
+    val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        runCatching { context.display }.getOrNull()
+    } else {
+        null
+    } ?: (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
+    return display?.refreshRate ?: 0f
+}
+
 internal const val MARKER_OVERLAY_MOVE_MIN_INTERVAL_MS = 32L
 
 /**
@@ -240,16 +291,71 @@ private fun PreviewFpsBadgeLayer(
     fps: () -> Float?,
     fpsSource: (() -> GameFpsSourceKind)?,
 ) {
+    val context = LocalContext.current
+    val isInPip = LocalIsInPip.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val sessionVm = if (fpsSource == null) rememberOptionalSessionViewModel() else null
     val observedSource = sessionVm?.gameFpsSource?.collectAsStateWithLifecycle()?.value
+    val smoothnessMode = sessionVm?.previewSmoothnessMode?.collectAsStateWithLifecycle()?.value
+        ?: PreviewSmoothnessMode.OFF
+    val previewStatus = sessionVm?.previewStatus?.collectAsStateWithLifecycle()?.value
     val source = fpsSource?.invoke() ?: observedSource ?: GameFpsSourceKind.UNKNOWN
+
+    // 同步宿主屏幕真实刷新率与 PiP/隐藏生命周期到特权端原生守卫
+    LaunchedEffect(sessionVm, context, isInPip) {
+        if (sessionVm != null) {
+            val hz = readCurrentDisplayRefreshRateHz(context)
+            if (hz > 0f) sessionVm.updatePreviewDisplayRefreshRateHz(hz)
+            sessionVm.updatePreviewPipOrHidden(isInPip)
+        }
+    }
+    DisposableEffect(sessionVm, lifecycleOwner, isInPip) {
+        if (sessionVm == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        val hz = readCurrentDisplayRefreshRateHz(context)
+                        if (hz > 0f) sessionVm.updatePreviewDisplayRefreshRateHz(hz)
+                        sessionVm.updatePreviewPipOrHidden(isInPip)
+                    }
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                        sessionVm.updatePreviewPipOrHidden(true)
+                    }
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+    }
+
+    val interpTag = stringResource(R.string.preview_fps_tag_interp)
+    val pacingTag = stringResource(R.string.preview_fps_tag_pacing)
+    val touchTag = stringResource(R.string.preview_fps_tag_touch)
+    val thermalTag = stringResource(R.string.preview_fps_tag_thermal)
+    val degradedTag = stringResource(R.string.preview_fps_tag_degraded)
+
     fps()?.let { value ->
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopStart,
         ) {
             Text(
-                text = formatFpsBadgeText(value, source),
+                text = formatDualStateFpsBadgeText(
+                    fps = value,
+                    source = source,
+                    mode = smoothnessMode,
+                    status = previewStatus,
+                    interpTag = interpTag,
+                    pacingTag = pacingTag,
+                    touchTag = touchTag,
+                    thermalTag = thermalTag,
+                    degradedTag = degradedTag,
+                ),
                 color = Color.White.copy(alpha = 0.85f),
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier

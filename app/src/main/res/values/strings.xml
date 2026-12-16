@@ -2677,4 +2677,29 @@
     <string name="qqbot_desc_sandbox">默认关闭；新版 QQ 开放平台请保持关闭并在管理端添加体验号码，仅调试旧版沙箱环境时开启</string>
     <string name="qqbot_guide_ip_whitelist_title">手机直连重要配置指引</string>
     <string name="qqbot_guide_ip_whitelist_body">1. 请务必保持 QQ 开放平台后台【服务器 IP 白名单】留空，若填写固定 IP，手机切换网络后将报错 11298 / 40023002。\n2. 个人测试请在开放平台【内部体验号码】添加账号，并在 QQ 机器人资料卡开启【允许主动发送】。\n3. 填写完成后可使用页面底部【发送测试通知】验证推送。</string>
+
+    <!-- 内置预览稳帧与光流补帧（全局危险性设置） -->
+    <string name="settings_dangerous_badge">危险设置</string>
+    <string name="settings_preview_smoothness_title">预览稳帧与补帧</string>
+    <string name="settings_preview_smoothness_off">原画直通（默认）</string>
+    <string name="settings_preview_smoothness_pacing">真帧稳帧（实验性）</string>
+    <string name="settings_preview_smoothness_optical_flow">光流补帧 60 FPS（危险）</string>
+    <string name="settings_preview_smoothness_risk_desc">仅作用于 Shizuku / Root 后台虚拟屏预览，严禁影响任务识别。开启光流补帧将增加 GPU 显存带宽（720P 约 +553 MB/s，1080P 约 +1244 MB/s）、机身发热与 16.7~33.3 ms 展示延迟（触控交互自动 0ms 直通），42°C 自动降级、45°C 或驱动异常自动回退原画直通。</string>
+    <string name="settings_preview_smoothness_accessibility_disabled">当前为无障碍后端，预览稳帧与光流补帧仅支持 Shizuku / Root 特权虚拟屏预览，已自动禁用并保持原画直通。</string>
+    <string name="settings_preview_smoothness_confirm_title">确认开启危险预览增强？</string>
+    <string name="settings_preview_smoothness_confirm_pacing_msg">真帧稳帧会按屏幕 VSync 节奏调整预览帧上屏时机，不生成插值帧，可能引入 16.7~33.3 ms 额外展示延迟（触控预览时自动直通）。如出现驱动兼容异常或 45°C 高温将自动回退原画直通。</string>
+    <string name="settings_preview_smoothness_confirm_optical_flow_msg">光流补帧 60 FPS 属于高风险 GPU 渲染模式：720P 预计额外消耗约 +553 MB/s、1080P 约 +1244 MB/s GPU 带宽并明显增加发热与功耗，引入约 16.7~33.3 ms 展示延迟（触控预览时自动 0ms 直通）。部分驱动可能出现伪影或黑屏，42°C 将自动降级、45°C 或异常自动回退原画直通。随时可切回「原画直通」立即释放显存。</string>
+    <string name="settings_preview_smoothness_confirm_action">了解风险并开启</string>
+    <string name="search_keywords_preview_smoothness">预览 稳帧 补帧 插帧 光流 60fps 60帧 危险 gpu memc</string>
+    <string name="settings_dev_preview_telemetry_title">预览管线 P0 遥测采集</string>
+    <string name="settings_dev_preview_telemetry_desc">默认关闭；仅用于开发者采集预览帧节奏、丢帧原因与 GPU 耗时摘要，关闭后零开销</string>
+    <string name="settings_dev_preview_telemetry_export_title">导出预览遥测摘要 JSON</string>
+    <string name="settings_dev_preview_telemetry_export_desc">复制当前特权端预览管线遥测摘要 JSON 到剪贴板</string>
+    <string name="settings_dev_preview_telemetry_export_copied">已复制预览遥测摘要 JSON 到剪贴板</string>
+    <string name="settings_dev_preview_telemetry_export_empty">暂无可导出的预览遥测摘要（请确认特权进程已连接）</string>
+    <string name="preview_fps_tag_interp">补帧</string>
+    <string name="preview_fps_tag_pacing">稳帧</string>
+    <string name="preview_fps_tag_touch">触控直通</string>
+    <string name="preview_fps_tag_thermal">温控降级</string>
+    <string name="preview_fps_tag_degraded">已降级</string>
 </resources>

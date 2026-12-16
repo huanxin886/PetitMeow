@@ -1,0 +1,191 @@
+package com.aliothmoon.maafw.settings
+
+import com.aliothmoon.maafw.bridge.NativeBridgeLib
+import com.aliothmoon.maafw.runner.GameFpsSourceKind
+import com.aliothmoon.maafw.ui.tasks.formatDualStateFpsBadgeText
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PreviewSmoothnessModeTest {
+
+    @Test
+    fun `default setting is strictly OFF and excluded from portable backup`() {
+        val defaults = AppSettings()
+        assertEquals("OFF", defaults.previewSmoothnessMode)
+        val portableKeys = AppSettingsManager.portableSettingKeyNames()
+        assertFalse(
+            "previewSmoothnessMode is GPU/driver bound and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.previewSmoothnessMode.name in portableKeys,
+        )
+    }
+
+    @Test
+    fun `parse enforces strict 3-tier enum with zero legacy aliases`() {
+        assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse(null))
+        assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse(""))
+        assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("OFF"))
+        assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("off"))
+        assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("PASSTHROUGH"))
+        assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("60FPS"))
+        assertEquals(
+            PreviewSmoothnessMode.REAL_FRAME_PACING,
+            PreviewSmoothnessMode.parse("REAL_FRAME_PACING"),
+        )
+        assertEquals(
+            PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
+            PreviewSmoothnessMode.parse("OPTICAL_FLOW_60FPS"),
+        )
+    }
+
+    @Test
+    fun `risk confirmation and native mode mapping match contract`() {
+        assertFalse(PreviewSmoothnessMode.OFF.requiresRiskConfirmation)
+        assertTrue(PreviewSmoothnessMode.REAL_FRAME_PACING.requiresRiskConfirmation)
+        assertTrue(PreviewSmoothnessMode.OPTICAL_FLOW_60FPS.requiresRiskConfirmation)
+
+        assertEquals(
+            NativeBridgeLib.PREVIEW_MODE_OFF,
+            PreviewSmoothnessMode.OFF.nativeMode,
+        )
+        assertEquals(
+            NativeBridgeLib.PREVIEW_MODE_REAL_FRAME_PACING,
+            PreviewSmoothnessMode.REAL_FRAME_PACING.nativeMode,
+        )
+        assertEquals(
+            NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS,
+            PreviewSmoothnessMode.OPTICAL_FLOW_60FPS.nativeMode,
+        )
+    }
+
+    @Test
+    fun `status snapshot handles blank and invalid json safely`() {
+        assertNull(PreviewStatusSnapshot.parseOrNull(null))
+        assertNull(PreviewStatusSnapshot.parseOrNull(""))
+        assertNull(PreviewStatusSnapshot.parseOrNull("   "))
+        assertNull(PreviewStatusSnapshot.parseOrNull("not-json"))
+    }
+
+    @Test
+    fun `dual state fps badge honestly reflects optical flow, pacing, touch, thermal, and fallback`() {
+        val offText = formatDualStateFpsBadgeText(
+            fps = 30f,
+            source = GameFpsSourceKind.TASK_FPS,
+            mode = PreviewSmoothnessMode.OFF,
+            status = null,
+            interpTag = "补帧",
+            pacingTag = "稳帧",
+            touchTag = "触控直通",
+            thermalTag = "温控降级",
+            degradedTag = "已降级",
+        )
+        assertEquals("30 FPS · SF", offText)
+
+        val interpActive = PreviewStatusSnapshot(
+            requestedMode = "optical_flow_60",
+            effectiveMode = "optical_flow_60",
+            effectiveReason = "active",
+            gles3Active = true,
+        )
+        assertTrue(interpActive.isOpticalFlowActive)
+        assertFalse(interpActive.isDegraded)
+        assertEquals(
+            "30 → 60 FPS · 补帧",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.FRAME_COUNT,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
+                status = interpActive,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+
+        val pacingActive = PreviewStatusSnapshot(
+            requestedMode = "real_frame_pacing",
+            effectiveMode = "real_frame_pacing",
+            effectiveReason = "active",
+        )
+        assertTrue(pacingActive.isPacingActive)
+        assertEquals(
+            "30 FPS · 稳帧",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.REAL_FRAME_PACING,
+                status = pacingActive,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+
+        val touchPreempted = interpActive.copy(
+            effectiveMode = "passthrough_off",
+            effectiveReason = "touch_active",
+            touchActive = true,
+        )
+        assertEquals(
+            "30 FPS · 触控直通",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
+                status = touchPreempted,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+
+        val thermalDegraded = interpActive.copy(
+            effectiveMode = "real_frame_pacing",
+            effectiveReason = "thermal_throttle",
+            thermalThrottle = true,
+        )
+        assertTrue(thermalDegraded.isDegraded)
+        assertEquals(
+            "30 FPS · 温控降级",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
+                status = thermalDegraded,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+
+        val genericFallback = interpActive.copy(
+            effectiveMode = "passthrough_off",
+            effectiveReason = "scene_cut_or_gles2",
+        )
+        assertTrue(genericFallback.isDegraded)
+        assertEquals(
+            "30 FPS · 已降级",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
+                status = genericFallback,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+    }
+}

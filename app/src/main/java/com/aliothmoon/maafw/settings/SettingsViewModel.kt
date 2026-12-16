@@ -256,6 +256,8 @@ class SettingsViewModel(
         base.copy(preserveRootPrivilege = preserveRoot)
     }.combine(appSettings.virtualDisplayFocusBoost) { base, focusBoost ->
         base.copy(virtualDisplayFocusBoost = focusBoost)
+    }.combine(appSettings.previewSmoothnessMode) { base, smoothness ->
+        base.copy(previewSmoothnessMode = smoothness)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -389,6 +391,10 @@ class SettingsViewModel(
 
             is SettingsIntent.SetVirtualDisplayFocusBoost -> viewModelScope.launch {
                 appSettings.setVirtualDisplayFocusBoost(intent.enabled)
+            }
+
+            is SettingsIntent.SetPreviewSmoothnessMode -> viewModelScope.launch {
+                appSettings.setPreviewSmoothnessMode(intent.mode)
             }
 
             SettingsIntent.CheckUpdate -> {
