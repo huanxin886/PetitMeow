@@ -2216,6 +2216,99 @@ PETIT_TEST(v037_fast_precise_reversal_and_1080p_secondary_confirm) {
     }
 }
 
+PETIT_TEST(v037_fast_precise_anisotropic_gain_and_release_centering) {
+    struct PlantTouch final : public petit::ITouchBackend {
+        petit::Point origin{};
+        double cur_sx = 0.0;
+        double cur_sy = 0.0;
+        double pending_dx = 0.0;
+        double pending_dy = 0.0;
+        bool touch_down(int, int x, int y, int) override {
+            origin = {x, y};
+            cur_sx = 0.0;
+            cur_sy = 0.0;
+            pending_dx = 0.0;
+            pending_dy = 0.0;
+            return true;
+        }
+        bool touch_move(int, int x, int y, int) override {
+            const double nx = static_cast<double>(x - origin.x);
+            const double ny = static_cast<double>(y - origin.y);
+            pending_dx += (nx - cur_sx);
+            pending_dy += (ny - cur_sy);
+            cur_sx = nx;
+            cur_sy = ny;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    // 实机斜俯视角常见各向异性增益 (kx > ky) + L=1 帧管线延迟：8 方向全覆盖必须达到 100% 命中且低偏心。
+    const double nom = petit::reticle_radial_gain_720(720, petit::resolve_display_dpi(720));
+    const double true_kx = nom * 1.25;
+    const double true_ky = nom * 0.80;
+    const std::pair<double, double> offsets[] = {
+        {130.0, 0.0},   {-130.0, 0.0},  {0.0, -105.0},  {0.0, 105.0},
+        {110.0, -85.0}, {-110.0, -85.0}, {110.0, 85.0}, {-110.0, 85.0},
+    };
+    int hits = 0;
+    double max_err = 0.0;
+    for (const auto& [ox, oy] : offsets) {
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vision;
+        vision.bobber.set_templates(make_minimal_tpl(), {});
+        StepClock clock;
+        PlantTouch hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        double bob_x = 640.0;
+        double bob_y = 320.0;
+        const double fx = bob_x + ox;
+        const double fy = bob_y + oy;
+        double delayed_dx = 0.0;
+        double delayed_dy = 0.0;
+        LambdaFrames frames([&](int) {
+            bob_x += delayed_dx * true_kx;
+            bob_y += delayed_dy * true_ky;
+            delayed_dx = hw.pending_dx;
+            delayed_dy = hw.pending_dy;
+            hw.pending_dx = 0.0;
+            hw.pending_dy = 0.0;
+            return make_blank_frame(1280, 720);
+        });
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            const double d = std::hypot(bob_x - fx, bob_y - fy);
+            const petit::Point bp{static_cast<int>(std::lround(bob_x)), static_cast<int>(std::lround(bob_y))};
+            if (d <= 24.0) return make_ai_bobber(petit::BobberState::Hit, bp, 0.96, 0.02);
+            return make_ai_bobber(petit::BobberState::Miss, bp, 0.05, 0.90);
+        });
+        auto live_fish = [&](const petit::ImageView&) {
+            petit::FishShadow f{};
+            f.cx = static_cast<int>(std::lround(fx));
+            f.cy = static_cast<int>(std::lround(fy));
+            return std::vector<petit::FishShadow>{f};
+        };
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {static_cast<int>(std::lround(fx)), static_cast<int>(std::lround(fy))}, 0.26, 3.0,
+            true, true, petit::OceanSide::None, false, {}, live_fish, std::nullopt,
+            petit::CastStrategy::V037FastPrecise);
+        const double err = std::hypot(bob_x - fx, bob_y - fy);
+        if (ar.hit_fish && ar.cast_released && err <= 24.0) {
+            ++hits;
+        }
+        max_err = std::max(max_err, err);
+    }
+    EXPECT_EQ(hits, 8);
+    EXPECT_TRUE(max_err <= 16.0);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

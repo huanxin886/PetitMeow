@@ -641,10 +641,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     if (use_online_calib) {
         g_reticle_aim_calib.begin_cast(calib_key, default_gain, default_gain, calib_store_ptr);
     }
-    // v037 仅限本竿内部使用的局部有效增益：不读写全局持久化表，消除跨竿漂移同时快速适配欠/过增益机型。
+    // v037 仅限本竿内部使用的局部有效增益：不读写全局持久化表，消除跨竿漂移同时快速适配欠/过增益与各向异性机型。
     double cast_kx = default_gain;
     double cast_ky = default_gain;
     bool cast_gain_calibrated = false;
+    bool cast_kx_axis_obs = false;
+    bool cast_ky_axis_obs = false;
     auto active_kx = [&]() noexcept -> double {
         return use_online_calib ? g_reticle_aim_calib.live_kx() : cast_kx;
     };
@@ -955,8 +957,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                ") fish=(" + std::to_string(res.final_fish.x) + "," + std::to_string(res.final_fish.y) +
                                ") stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
                                std::to_string(static_cast<int>(std::lround(stick_y))) +
-                               ") kx=" + std::to_string(static_cast<int>(std::lround((use_online_calib ? g_reticle_aim_calib.stable_kx() : default_gain) * 100.0))) +
-                               "% ky=" + std::to_string(static_cast<int>(std::lround((use_online_calib ? g_reticle_aim_calib.stable_ky() : default_gain) * 100.0))) + "%");
+                               ") kx=" + std::to_string(static_cast<int>(std::lround(active_kx() * 100.0))) +
+                               "% ky=" + std::to_string(static_cast<int>(std::lround(active_ky() * 100.0))) + "%");
         return res;
     };
 
@@ -1202,7 +1204,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const double paired_dy = consume_in_flight_axis(1, dry, active_ky());
             const double cal_dx = had_in_flight ? paired_dx : last_sent_dx;
             const double cal_dy = had_in_flight ? paired_dy : last_sent_dy;
-            // v037 单竿局部有效增益估计与多步 EMA 细化：首跳首次观测直接初始化，后续干净大步移位以 EMA 平滑收敛（仅本竿有效）。
+            // v037 单竿局部有效增益估计与分轴 EMA 细化：首跳首次观测直接初始化，后续干净大步移位按 X/Y 独立更新
+            // （适应实机斜俯视角 ky < kx 的各向异性），无独立观测的轴以各向同性估计兜底（仅本竿有效）。
             if (prof.fast_damped_first_jump && !use_online_calib &&
                 bh.state != BobberState::Red && !last_step_boundary_clipped &&
                 std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.94) {
@@ -1212,15 +1215,33 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const double min_mag = cast_gain_calibrated ? 15.0 : 12.0;
                 const double min_cos = cast_gain_calibrated ? 0.80 : 0.70;
                 if (cal_mag >= min_mag && dr_mag >= min_mag && dot > min_cos * cal_mag * dr_mag) {
-                    const double est_k = std::clamp(
-                        dr_mag / cal_mag, default_gain * 0.45, default_gain * 1.85);
+                    const double k_lo = default_gain * 0.45;
+                    const double k_hi = default_gain * 1.85;
+                    const double est_iso = std::clamp(dr_mag / cal_mag, k_lo, k_hi);
+                    const double axis_min_cal = cast_gain_calibrated ? 14.0 : 12.0;
+                    const bool clean_x = (std::abs(cal_dx) >= axis_min_cal && std::abs(drx) >= 10.0 && (cal_dx * drx > 0.0));
+                    const bool clean_y = (std::abs(cal_dy) >= axis_min_cal && std::abs(dry) >= 10.0 && (cal_dy * dry > 0.0));
+                    const double est_kx = clean_x ? std::clamp(drx / cal_dx, k_lo, k_hi) : est_iso;
+                    const double est_ky = clean_y ? std::clamp(dry / cal_dy, k_lo, k_hi) : est_iso;
                     if (!cast_gain_calibrated) {
-                        cast_kx = est_k;
-                        cast_ky = est_k;
+                        cast_kx = est_kx;
+                        cast_ky = est_ky;
+                        cast_kx_axis_obs = clean_x;
+                        cast_ky_axis_obs = clean_y;
                         cast_gain_calibrated = true;
                     } else {
-                        cast_kx = 0.65 * cast_kx + 0.35 * est_k;
-                        cast_ky = 0.65 * cast_ky + 0.35 * est_k;
+                        if (clean_x) {
+                            cast_kx = cast_kx_axis_obs ? (0.65 * cast_kx + 0.35 * est_kx) : (0.50 * cast_kx + 0.50 * est_kx);
+                            cast_kx_axis_obs = true;
+                        } else if (!cast_kx_axis_obs) {
+                            cast_kx = 0.65 * cast_kx + 0.35 * est_iso;
+                        }
+                        if (clean_y) {
+                            cast_ky = cast_ky_axis_obs ? (0.65 * cast_ky + 0.35 * est_ky) : (0.50 * cast_ky + 0.50 * est_ky);
+                            cast_ky_axis_obs = true;
+                        } else if (!cast_ky_axis_obs) {
+                            cast_ky = 0.65 * cast_ky + 0.35 * est_iso;
+                        }
                     }
                 }
             }
@@ -1838,7 +1859,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         last_fish_sync_t = rnow;
 
                         const double remain_s = timeout_s - (rnow - started);
-                        if (nearby_d_720 >= 15.0 && remain_s > 0.22) {
+                        const double v_sp_720 = tracker.speed() / s;
+                        double pred_d_720 = nearby_d_720;
+                        if (prof.predictive_lead && v_sp_720 >= 20.0) {
+                            constexpr double kReleaseLeadS = 0.06;
+                            const double pfx = static_cast<double>(nearby->cx) + tracker.vx() * kReleaseLeadS;
+                            const double pfy = static_cast<double>(nearby->cy) + tracker.vy() * kReleaseLeadS;
+                            pred_d_720 = std::hypot(
+                                static_cast<double>(rbh.center.x) - pfx,
+                                static_cast<double>(rbh.center.y) - pfy) / s;
+                        }
+                        if (std::max(nearby_d_720, pred_d_720) >= 12.5 && remain_s > 0.22) {
                             // 若上一拍刚发出的收心指令仍在 L=1..2 管线在途，先等其落地再决定是否补推，杜绝重复收心过冲。
                             if (v037_nudges > 0 && drift_720 < 4.0 && v037_nudge_waits < 2 &&
                                 !in_flight_moves.empty() && (rnow - in_flight_moves.back().ts) <= 0.14) {
@@ -1851,7 +1882,6 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 double target_cx = static_cast<double>(nearby->cx);
                                 double target_cy = static_cast<double>(nearby->cy);
                                 // 游动鱼影收心提前量（借鉴 PC PR #707 移动目标收心前瞻，适配移动端 1-2 帧落点延迟）：
-                                const double v_sp_720 = tracker.speed() / s;
                                 if (prof.predictive_lead && v_sp_720 >= 20.0) {
                                     const double lead_t = 0.08;
                                     double lx = (tracker.vx() / s) * lead_t;
