@@ -66,14 +66,31 @@
 
 ---
 
-## 5. 统一多渠道卡片与钓鱼报告增强
+## 5. 任务流管理指令与多渠道双向交互
 
-除 QQ 官方 Bot 外，PetitMeow 的所有外部通知渠道（ServerChan、Telegram、钉钉、Discord、KOOK、Bark、Qmsg/QmsgV3、Gotify、SMTP 邮件、自定义 Webhook）均采用统一的清晰层级卡片排版，并同步包含以下钓鱼报告增强：
+除 QQ 官方 Bot 外，**Telegram Bot**（`getUpdates` 长轮询 + `inline_keyboard` 回调 + `<blockquote expandable>` 折叠长日志）、**Discord Bot**（Gateway v10 + Rich Embed + ActionRow 按钮）与 **KOOK Bot**（WebSocket `compress=0` + `type=10` CardMessage `action-group` 按钮）均已接入同一套跨渠道远程指令引擎与常量时间鉴权（监听开关默认关闭，严守零静默联网）：
 
-- **任务进度条**：在支持富文本/Markdown 的渠道展示 10 格等宽进度条（如 `[███████░░░] 70%`）；
-- **稀有鱼种彩色分组**：以 `🟨`（金色）、`🟪`（紫色）、`✨`（焕彩）直观标识高价值渔获；
-- **明确停止原因**：已结束场次固定输出「停止原因」行，无记录时明确显示「未记录」；
-- **诚实未识别提示**：仅当存在未识别渔获（`count > 0`）时输出「已记录 N 条未识别渔获，鱼名与稀有渔获列表不完整」，零造假。
+| 指令 | 别名 | 说明 |
+| :--- | :--- | :--- |
+| `/方案` | `/profiles`、`/flows` | 查看全部配置方案、激活/运行状态及启用任务数 |
+| `/任务流 [方案编号]` | `/当前任务流`、`/flow`、`/tasks` | 查看当前或指定方案的任务清单、启停状态与关键参数 |
+| `/切换方案 <编号>` | `/switch`、`/select` | 切换当前激活方案（运行中禁止修改） |
+| `/启用任务 <任务编号> [方案编号]` | `/enable` | 启用指定任务并持久化（运行中禁止修改） |
+| `/禁用任务 <任务编号> [方案编号]` | `/disable` | 禁用指定任务并持久化（运行中禁止修改） |
+| `/移动任务 <原编号> <目标编号>` | `/move` | 调整任务在队列中的执行顺序（运行中禁止修改） |
+| `/单跑任务 <任务编号>` | `/启动任务`、`/run` | 仅运行当前方案中的单条任务（不改写已保存配置） |
+
+### 多渠道最佳原生排版支持
+
+- **QQ 官方 Bot**：原生 Markdown + 3 行 Inline Keyboard（三级无感降级）；
+- **Telegram**：HTML 模式 + `<blockquote expandable>` 长日志折叠 + `inline_keyboard` 快捷按钮 + `setMyCommands` 斜杠菜单；
+- **Discord（Bot / Webhook）**：Rich Embed 语义色条 + 任务进度条 + ActionRow 按钮；
+- **KOOK**：`type=10` CardMessage 彩色卡片 + `action-group` 按钮（超限自动回落 `type=9` KMarkdown）；
+- **ServerChan（Turbo / 3）& Gotify**：GFM Markdown 紧凑渔获表格（ServerChan 严禁原生 HTML）；
+- **钉钉**：严格保留未转义 `[MaaFwApp]` 关键词前缀与 `"  \n"` 双空格换行；
+- **Bark**：POST `/push` JSON 分级通知（`title` / `subtitle` / `body` / `group` / `level`）；
+- **SMTP 邮件**：响应式 HTML 卡片（含视觉进度条与 CID 截图）+ 纯文本双份；
+- **Qmsg / QmsgV3**：清爽结构化纯文本（零原始 Markdown 符号）。
 
 ---
 

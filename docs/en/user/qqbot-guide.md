@@ -66,14 +66,31 @@ Many standard QQ Bot accounts do not have custom keyboard or native Markdown per
 
 ---
 
-## 5. Unified Multi-Channel Cards & Fishing Report Enhancements
+## 5. Task Flow Commands & Multi-Channel Interactive Control
 
-Across QQ Official Bot and all other supported channels (ServerChan, Telegram, DingTalk, Discord, KOOK, Bark, Qmsg/QmsgV3, Gotify, SMTP Email, Custom Webhook), notifications share a clean structured layout with:
+In addition to QQ Official Bot, **Telegram Bot** (`getUpdates` long polling + `inline_keyboard` callbacks + `<blockquote expandable>`), **Discord Bot** (Gateway v10 + Rich Embeds + ActionRow buttons), and **KOOK Bot** (WebSocket `compress=0` + `type=10` CardMessage `action-group` buttons) share the same remote command engine and constant-time authorization (all listeners default OFF for zero silent networking):
 
-- **Task Progress Bar**: 10-block monospace bar (e.g., `[███████░░░] 70%`) on Markdown/HTML channels;
-- **Color-Coded Rare Species**: `🟨` (Gold), `🟪` (Purple), and `✨` (Radiant) badges for high-value catches;
-- **Explicit Stop Reason**: Completed/stopped sessions always display a Stop Reason line (showing `Not recorded` when absent);
-- **Honest Unidentified Catch Notice**: Shown only when `unidentifiedCount > 0`.
+| Command | Aliases | Description |
+| :--- | :--- | :--- |
+| `/profiles` | `/flows`, `/方案` | List all profiles with active/running badge and enabled task counts |
+| `/flow [N]` | `/tasks`, `/任务流` | Inspect tasks, enabled flags, and key options in active or `#N` profile |
+| `/switch <N>` | `/select`, `/切换方案` | Switch the active profile (blocked while running) |
+| `/enable <taskN> [flowN]` | `/启用任务` | Enable a task and persist (blocked while running) |
+| `/disable <taskN> [flowN]` | `/禁用任务` | Disable a task and persist (blocked while running) |
+| `/move <from> <to>` | `/移动任务` | Reorder a task in the flow (blocked while running) |
+| `/run <taskN>` | `/单跑任务`, `/启动任务` | Run a single task from the active flow without mutating saved config |
+
+### Channel-Native Formatting
+
+- **QQ Official Bot**: Native Markdown + 3-row Inline Keyboard with 3-tier automatic degradation.
+- **Telegram**: HTML mode with `<blockquote expandable>` for long logs/lists, `inline_keyboard`, and `setMyCommands`.
+- **Discord (Bot / Webhook)**: Rich Embeds with semantic color sidebar, progress bar, and ActionRow buttons.
+- **KOOK**: `type=10` CardMessage with progress bar and `action-group` buttons (fallback to `type=9` KMarkdown).
+- **ServerChan (Turbo / 3) & Gotify**: GFM Markdown with compact fishing stats tables (strictly zero raw HTML in ServerChan).
+- **DingTalk**: Preserves unescaped `[MaaFwApp]` keyword prefix and `"  \n"` line breaks.
+- **Bark**: POST `/push` JSON with `title`, `subtitle`, `body`, `group`, and `level`.
+- **SMTP Email**: Responsive HTML card (with visual progress bar and CID screenshot) + plain-text fallback.
+- **Qmsg / QmsgV3**: Clean structured plain text with zero raw Markdown syntax.
 
 ---
 
