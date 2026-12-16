@@ -28,7 +28,14 @@ class FishingStatsStore(
     private val sessionsById = LinkedHashMap<String, FishingSessionRecord>()
     private val suppressedSessionIds = mutableSetOf<String>()
     private val activeSliceByRawId = LinkedHashMap<String, ActiveSliceState>()
+    private val seenCaptureIds = LinkedHashSet<String>()
     private var activeFallbackSessionId: String? = null
+    @Volatile
+    private var _persistFailureCount: Int = 0
+
+    /** 累计落盘失败次数（供诊断与单元测试观测，只读）。 */
+    val persistFailureCount: Int
+        get() = _persistFailureCount
 
     /**
      * 追踪单个 C++ `rawSessionId` 跨 06:00 拆分后的当前活动切片与累计基线。
@@ -313,14 +320,30 @@ class FishingStatsStore(
         if (phase !in FISHING_METRIC_PHASES) return
         synchronized(lock) {
             val nowMs = clock()
-            when (phase) {
-                PHASE_SESSION_START -> handleSessionStartLocked(payload, nowMs)
+            val mutated = when (phase) {
+                PHASE_SESSION_START -> {
+                    handleSessionStartLocked(payload, nowMs)
+                    true
+                }
                 PHASE_CATCH -> handleCatchLocked(payload, nowMs)
-                PHASE_SESSION_END -> handleSessionEndLocked(payload, nowMs)
+                PHASE_SESSION_END -> {
+                    handleSessionEndLocked(payload, nowMs)
+                    true
+                }
+                else -> false
             }
+            if (!mutated) return
             pruneRetentionLocked()
             publishLocked()
-            persistLocked(nowMs)
+            if (!persistLocked(nowMs)) {
+                _persistFailureCount += 1
+                Timber.w(
+                    "FishingStatsStore.onMetric persist failed: phase=%s, sessionId=%s, failures=%d",
+                    phase,
+                    payload.extras["session_id"].orEmpty(),
+                    _persistFailureCount,
+                )
+            }
         }
     }
 
@@ -379,14 +402,24 @@ class FishingStatsStore(
         )
     }
 
-    private fun handleCatchLocked(payload: ParsedMetricPayload, nowMs: Long) {
+    private fun handleCatchLocked(payload: ParsedMetricPayload, nowMs: Long): Boolean {
         val mode = resolveMode(payload)
         val durationFromPayload = counterDurationSecs(payload)
         val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
-        if (rawSid in suppressedSessionIds) return
+        if (rawSid in suppressedSessionIds) return false
+
+        // 按 captureId / capture_id 幂等去重，防止重放或重复日志导致同一尾鱼重复计次
+        val captureId = extractCaptureId(payload)
+        if (captureId != null) {
+            val dedupeKey = "$rawSid|$captureId"
+            if (dedupeKey in seenCaptureIds) {
+                return false
+            }
+            rememberCaptureIdLocked(dedupeKey)
+        }
 
         val (slice, existingInitial) = ensureActiveSliceLocked(rawSid, mode, nowMs, durationFromPayload)
-        if (slice.currentSliceId in suppressedSessionIds) return
+        if (slice.currentSliceId in suppressedSessionIds) return false
 
         val existing = rolloverIfNeededLocked(
             slice = slice,
@@ -483,6 +516,19 @@ class FishingStatsStore(
             fishRarityHints = nextHints,
         )
         sessionsById[slice.currentSliceId] = FishingStatsAggregator.sanitizeSession(updated)
+        return true
+    }
+
+    private fun extractCaptureId(payload: ParsedMetricPayload): String? =
+        payload.extras["capture_id"]?.trim()?.takeIf(String::isNotEmpty)
+            ?: payload.extras["captureId"]?.trim()?.takeIf(String::isNotEmpty)
+
+    private fun rememberCaptureIdLocked(dedupeKey: String) {
+        seenCaptureIds.add(dedupeKey)
+        while (seenCaptureIds.size > MAX_SEEN_CAPTURE_IDS) {
+            val oldest = seenCaptureIds.iterator().next()
+            seenCaptureIds.remove(oldest)
+        }
     }
 
     private fun handleSessionEndLocked(payload: ParsedMetricPayload, nowMs: Long) {
@@ -958,6 +1004,7 @@ class FishingStatsStore(
         const val LEDGER_FILE_NAME = "ledger.json"
         const val MAX_DAYS = 400
         const val MAX_SESSIONS_PER_DAY = 200
+        const val MAX_SEEN_CAPTURE_IDS = 2048
 
         val FISHING_METRIC_PHASES: Set<String> = setOf(
             PHASE_SESSION_START,
