@@ -14,6 +14,8 @@ add_library(bridge SHARED
         bridge_internal.h
         preview_contract.h
         preview_history_pool.h
+        preview_interpolator.h
+        preview_interpolator.cpp
         preview_telemetry.h
         preview_telemetry.cpp
         preview_pacer.h
@@ -22,6 +24,8 @@ add_library(bridge SHARED
         bridge_frame_buffer.cpp
         bridge_preview.h
         bridge_preview.cpp
+        bridge_preview_memc.h
+        bridge_preview_memc.cpp
         bridge_capture.h
         bridge_capture.cpp
         bridge_input.h
@@ -29,10 +33,12 @@ add_library(bridge SHARED
         misc.cpp)
 set_source_files_properties(
         bridge.cpp
+        preview_interpolator.cpp
         preview_telemetry.cpp
         preview_pacer.cpp
         bridge_frame_buffer.cpp
         bridge_preview.cpp
+        bridge_preview_memc.cpp
         bridge_capture.cpp
         bridge_input.cpp
         PROPERTIES COMPILE_OPTIONS "-O2")

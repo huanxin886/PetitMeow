@@ -1,7 +1,9 @@
 #include "bridge_preview.h"
 
 #include "bridge_frame_buffer.h"
+#include "bridge_preview_memc.h"
 #include "preview_history_pool.h"
+#include "preview_interpolator.h"
 #include "preview_pacer.h"
 #include "preview_telemetry.h"
 
@@ -115,6 +117,7 @@ struct EGLState {
     int32_t historyWidth = 0;
     int32_t historyHeight = 0;
     DualHistoryPoolState historyPool;
+    PreviewMemcPipeline memcPipeline;
     bool timestampsSupported = false;
     bool gpuTimerSupported = false;
     GLuint gpuTimerQueries[2] = {0, 0};
@@ -766,6 +769,7 @@ GLuint BuildProgram(const char *vertexSrc, const char *fragmentSrc) {
 }
 
 void ReleaseHistoryFbos() {
+    g_eglState.memcPipeline.Release();
     if (g_eglState.historyFbo[0] != 0 || g_eglState.historyFbo[1] != 0) {
         glDeleteFramebuffers(2, g_eglState.historyFbo);
         g_eglState.historyFbo[0] = 0;
@@ -1311,12 +1315,87 @@ void RenderBlank() {
     ReleaseCurrent();
 }
 
+bool RenderSyntheticMidpoint(const InterpolationConfig &cfg, bool trackTelemetry) {
+    if (g_eglState.surface == EGL_NO_SURFACE || !g_eglState.gles3Active ||
+        !g_eglState.historyPool.HasValidHistoryPair()) {
+        return false;
+    }
+    const int prevSlot = g_eglState.historyPool.PrevSlot();
+    const int currSlot = g_eglState.historyPool.CurrSlot();
+    if (prevSlot < 0 || currSlot < 0 ||
+        g_eglState.historyTex[prevSlot] == 0 || g_eglState.historyTex[currSlot] == 0) {
+        return false;
+    }
+    if (!MakeSurfaceCurrent("RenderSyntheticMidpoint")) {
+        return false;
+    }
+    if (!g_eglState.memcPipeline.EnsureInitialized(g_eglState.colorBufferFloatSupported)) {
+        ReleaseCurrent();
+        return false;
+    }
+
+    bool timerStarted = false;
+    int activeTimerSlot = g_eglState.gpuTimerCursor;
+    if (trackTelemetry && g_eglState.gpuTimerSupported) {
+        const int readSlot = 1 - activeTimerSlot;
+        if (g_eglState.gpuTimerInFlight[readSlot]) {
+            GLint available = GL_FALSE;
+            g_glGetQueryObjectivEXT(g_eglState.gpuTimerQueries[readSlot],
+                                    GL_QUERY_RESULT_AVAILABLE_EXT, &available);
+            if (available == GL_TRUE) {
+                GLint disjoint = GL_FALSE;
+                glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+                if (disjoint == GL_TRUE) {
+                    ++g_eglState.gpuTimerDisjointCount;
+                    g_eglState.lastGpuTimeNs = kUnknownInt64;
+                } else {
+                    GLuint64 elapsedNs = 0;
+                    g_glGetQueryObjectui64vEXT(g_eglState.gpuTimerQueries[readSlot],
+                                               GL_QUERY_RESULT_EXT, &elapsedNs);
+                    g_eglState.lastGpuTimeNs = static_cast<int64_t>(elapsedNs);
+                }
+                g_eglState.gpuTimerInFlight[readSlot] = false;
+            }
+        }
+        if (!g_eglState.gpuTimerInFlight[activeTimerSlot]) {
+            g_glBeginQueryEXT(GL_TIME_ELAPSED_EXT, g_eglState.gpuTimerQueries[activeTimerSlot]);
+            timerStarted = true;
+        }
+    }
+
+    const bool rendered = g_eglState.memcPipeline.RenderMidpoint(
+            g_eglState.historyTex[prevSlot],
+            g_eglState.historyTex[currSlot],
+            g_eglState.surfaceWidth,
+            g_eglState.surfaceHeight,
+            cfg.scene_cut_sad_threshold,
+            cfg.min_confidence_threshold);
+
+    if (timerStarted) {
+        g_glEndQueryEXT(GL_TIME_ELAPSED_EXT);
+        g_eglState.gpuTimerInFlight[activeTimerSlot] = true;
+        g_eglState.gpuTimerCursor = 1 - activeTimerSlot;
+    }
+
+    bool swapped = false;
+    if (rendered) {
+        swapped = (eglSwapBuffers(g_eglState.display, g_eglState.surface) == EGL_TRUE);
+        if (!swapped) {
+            LOGE("RenderSyntheticMidpoint: eglSwapBuffers failed, error=0x%x", eglGetError());
+            GetPreviewTelemetry().OnEglError();
+        }
+    }
+    ReleaseCurrent();
+    return swapped;
+}
+
 void RenderLoop() {
     ANativeWindow *window = nullptr;
     auto &telemetry = GetPreviewTelemetry();
 
-    // Render-thread-owned pure C++17 pacer and clock-domain calibrator (default OFF).
+    // Render-thread-owned pure C++17 pacer, interpolator, and clock-domain calibrator (default OFF).
     RealFramePacer pacer(BuildCurrentPacerConfig());
+    InterpolationScheduler interpolator;
     SourceClockDomainCalibrator clockCalibrator;
     int32_t lastRequestedMode = g_requestedMode.load(std::memory_order_acquire);
     int32_t lastRefreshMilliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
@@ -1326,6 +1405,10 @@ void RenderLoop() {
         const int32_t refreshMilliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
         if (requestedModeRaw != lastRequestedMode || refreshMilliHz != lastRefreshMilliHz) {
             pacer.SetConfig(BuildCurrentPacerConfig());
+            if (requestedModeRaw != lastRequestedMode) {
+                interpolator.Reset();
+                interpolator.ClearGpuBudgetTrip();
+            }
             lastRequestedMode = requestedModeRaw;
             lastRefreshMilliHz = refreshMilliHz;
         }
@@ -1335,21 +1418,93 @@ void RenderLoop() {
         DropReason droppedReason = DropReason::kNone;
         CandidateFrameMeta presentedMeta{};
         bool notifyPacerPresented = false;
+        bool emitSyntheticMidpoint = false;
         ANativeWindow *nextWindow = nullptr;
         bool detach = false;
         bool blank = false;
 
         {
             std::unique_lock<std::mutex> lock(g_renderMutex);
-            g_renderCv.wait(lock, [] {
-                return !g_renderThreadRunning.load(std::memory_order_acquire) ||
-                       !g_renderQueue.empty() || g_pendingWindow != nullptr || g_pendingDetach ||
-                       g_pendingBlank;
-            });
+            auto buildInterpInput = [&](int64_t nowNs, PreviewMode effMode) {
+                InterpScheduleInput in{};
+                in.now_monotonic_ns = nowNs;
+                in.effective_mode = effMode;
+                in.has_valid_history_pair = g_eglState.historyPool.HasValidHistoryPair();
+                in.queue_has_real_frame = !g_renderQueue.empty();
+                in.touch_active = g_touchActive.load(std::memory_order_acquire);
+                in.blank_pending = g_pendingBlank;
+                in.detach_or_stop_pending = g_pendingDetach || g_pendingWindow != nullptr ||
+                                            !g_renderThreadRunning.load(std::memory_order_acquire);
+                in.display_generation = g_displayGeneration.load(std::memory_order_acquire);
+                in.surface_epoch = g_surfaceEpoch.load(std::memory_order_acquire);
+                in.mode_epoch = g_modeEpoch.load(std::memory_order_acquire);
+                return in;
+            };
+
+            if (g_renderQueue.empty() && g_pendingWindow == nullptr &&
+                !g_pendingDetach && !g_pendingBlank) {
+                const auto preGuarded = ResolveGuardedPreviewMode(
+                        CurrentRequestedMode(),
+                        g_hasPreview.load(std::memory_order_acquire),
+                        g_touchActive.load(std::memory_order_acquire),
+                        CurrentGuardState(),
+                        g_displayRefreshMilliHz.load(std::memory_order_acquire),
+                        g_gles3ActiveAtomic.load(std::memory_order_acquire));
+                const int64_t preNowNs = PreviewTelemetryCollector::MonotonicNowNs();
+                const InterpDecision preDec = interpolator.Evaluate(
+                        buildInterpInput(preNowNs, preGuarded.effective_mode));
+                if (preDec.action == InterpAction::kEmitSyntheticMidpoint) {
+                    emitSyntheticMidpoint = true;
+                } else if (preDec.action == InterpAction::kWaitUntilMidpoint &&
+                           preDec.wait_until_monotonic_ns > preNowNs) {
+                    const uint64_t observedRev = g_controlRevision;
+                    const auto wakePoint = std::chrono::steady_clock::now() +
+                                           std::chrono::nanoseconds(
+                                                   preDec.wait_until_monotonic_ns - preNowNs);
+                    g_renderCv.wait_until(lock, wakePoint, [&] {
+                        return g_controlRevision != observedRev ||
+                               !g_renderThreadRunning.load(std::memory_order_acquire) ||
+                               !g_renderQueue.empty() || g_pendingWindow != nullptr ||
+                               g_pendingDetach || g_pendingBlank;
+                    });
+                    if (!g_renderThreadRunning.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                    // Re-check midpoint after waking if still idle.
+                    if (g_renderQueue.empty() && g_pendingWindow == nullptr &&
+                        !g_pendingDetach && !g_pendingBlank) {
+                        const auto postGuarded = ResolveGuardedPreviewMode(
+                                CurrentRequestedMode(),
+                                g_hasPreview.load(std::memory_order_acquire),
+                                g_touchActive.load(std::memory_order_acquire),
+                                CurrentGuardState(),
+                                g_displayRefreshMilliHz.load(std::memory_order_acquire),
+                                g_gles3ActiveAtomic.load(std::memory_order_acquire));
+                        const int64_t postNowNs = PreviewTelemetryCollector::MonotonicNowNs();
+                        const InterpDecision postDec = interpolator.Evaluate(
+                                buildInterpInput(postNowNs, postGuarded.effective_mode));
+                        if (postDec.action == InterpAction::kEmitSyntheticMidpoint) {
+                            emitSyntheticMidpoint = true;
+                        } else {
+                            continue;
+                        }
+                    }
+                } else {
+                    g_renderCv.wait(lock, [] {
+                        return !g_renderThreadRunning.load(std::memory_order_acquire) ||
+                               !g_renderQueue.empty() || g_pendingWindow != nullptr ||
+                               g_pendingDetach || g_pendingBlank;
+                    });
+                }
+            }
 
             if (!g_renderThreadRunning.load(std::memory_order_acquire)) {
                 break;
             }
+
+            if (emitSyntheticMidpoint) {
+                // Skip queue/window processing and execute midpoint synthesis below.
+            } else {
 
             // Re-sync pacer config after waking in case mode, guard, or refresh changed while idle.
             const PreviewMode wakeRequested = CurrentRequestedMode();
@@ -1380,10 +1535,12 @@ void RenderLoop() {
             if (detach || nextWindow) {
                 pacer.Reset(ResetTrigger::kSurfaceDetachOrSwap,
                             PreviewTelemetryCollector::MonotonicNowNs());
+                interpolator.Reset();
                 clockCalibrator.Reset();
             }
             if (blank) {
                 pacer.Reset(ResetTrigger::kBlank, PreviewTelemetryCollector::MonotonicNowNs());
+                interpolator.Reset();
                 clockCalibrator.Reset();
             }
 
@@ -1466,6 +1623,25 @@ void RenderLoop() {
                 g_renderQueue.pop();
                 g_renderingImage = item.image;
             }
+            }  // end if (!emitSyntheticMidpoint)
+        }
+
+        if (emitSyntheticMidpoint) {
+            const bool telemetryOn = telemetry.IsEnabled();
+            if (RenderSyntheticMidpoint(interpolator.GetConfig(), telemetryOn)) {
+                const int64_t synthNowNs = PreviewTelemetryCollector::MonotonicNowNs();
+                interpolator.OnSyntheticFrameEmitted(synthNowNs);
+                if (g_eglState.gpuTimerSupported && g_eglState.lastGpuTimeNs > 0) {
+                    interpolator.ObserveGpuTimeNs(g_eglState.lastGpuTimeNs);
+                }
+                if (telemetryOn) {
+                    telemetry.OnPreviewSyntheticFrameSubmitted(false);
+                }
+            } else {
+                // Avoid spinning if MEMC init or swap failed.
+                interpolator.OnSyntheticFrameEmitted(PreviewTelemetryCollector::MonotonicNowNs());
+            }
+            continue;
         }
 
         if (droppedItem.image) {
@@ -1545,11 +1721,21 @@ void RenderLoop() {
                     const RenderResult res = RenderPreview(
                             item.image, hb, useHistoryCopy, item.record,
                             telemetryOn, &frameId, &imageAlreadyReleased);
-                    if (res.submitted && notifyPacerPresented) {
+                    if (res.submitted) {
                         const int64_t presentedNs = (res.swapEndNs != kUnknownInt64)
                                 ? res.swapEndNs
                                 : PreviewTelemetryCollector::MonotonicNowNs();
-                        pacer.NotifyPresented(presentedMeta, presentedNs);
+                        if (notifyPacerPresented) {
+                            pacer.NotifyPresented(presentedMeta, presentedNs);
+                        }
+                        if (useHistoryCopy) {
+                            interpolator.OnRealFramePresented(
+                                    presentedNs,
+                                    item.record.source_timestamp_ns,
+                                    item.record.id.display_generation,
+                                    item.record.id.surface_epoch,
+                                    item.record.id.mode_epoch);
+                        }
                     }
                     if (telemetryOn && telemetry.IsEnabled() &&
                         telemetry.SessionEpoch() == telemetrySessionEpoch) {
