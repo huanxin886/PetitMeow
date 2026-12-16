@@ -769,7 +769,9 @@ PETIT_TEST(CoastalFishMaskAndGateRejectShoalAndSandAllowDeepSeaAndInland) {
         no_bseg.beach_shoal_mask_small = {};
         const petit::Image fallback_excl =
             petit::build_coastal_non_fish_exclusion_mask(no_bseg, frame.view(), &mapper);
-        EXPECT_TRUE(count_nonzero_in_rect(fallback_excl.view(), 20, 30, 110, 150) >= 6000);
+        // 扣除左上 HUD (x<84,y<61) 与左下摇杆 (x<98,y>=101) 后，(20,30,110,150) 理论最大非 HUD 有效面积约 4980px。
+        EXPECT_TRUE(count_nonzero_in_rect(fallback_excl.view(), 20, 30, 110, 150) >= 4200);
+        EXPECT_TRUE(count_nonzero_in_rect(fallback_excl.view(), 4, 64, 116, 98) >= 3400);
         const auto kept_no_bseg = petit::filter_onnx_fish_boxes(
             frame.view(), mapper, mixed, fish_ocean.mask_small.view(), no_bseg.pier_mask_small.view(),
             std::nullopt, "all", 55.0, 585.0, 6.0, false, false, 410.0, fallback_excl.view());
@@ -803,7 +805,8 @@ PETIT_TEST(CoastalFishMaskAndGateRejectShoalAndSandAllowDeepSeaAndInland) {
             fixed_ctx, frame.view(), /*use_onnx=*/false, petit::FixedWaterKind::Ocean);
         EXPECT_EQ(fscene.kind, petit::FixedWaterKind::Ocean);
         EXPECT_FALSE(fscene.non_fish_exclusion_mask_small.empty());
-        EXPECT_TRUE(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 20, 30, 110, 150) >= 6000);
+        EXPECT_TRUE(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 20, 30, 110, 150) >= 4200);
+        EXPECT_TRUE(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 4, 64, 116, 98) >= 3400);
         EXPECT_EQ(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 210, 40, 300, 140), 0);
     }
 }

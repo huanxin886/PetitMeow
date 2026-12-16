@@ -1126,20 +1126,25 @@ PETIT_TEST(P0_PondWaterAheadRemovedUsesTangentAvoidAndStallFallback) {
     const auto cfg = PondFishingConfig::from_json(
         R"({"enable_sprint":false,"patrol_minutes":5,"use_onnx":false,"auto_lock_pitch":false})");
 
+    // 构造连续无断口的垂直白线（cx = feet.x - 42 = 598，距脚 42px <= 58px 稳定命中唯一 Follow 臂）：
+    // - 脚底 (640,420) 朝向远环点 (598,317) 产生 angle ≈ -1.958 rad；
+    // - 右侧鱼塘水面 {624..1044, 120..412} 距白线 21px（保留完整右侧耕土夹心与 road_pad 间隔），
+    //   同时精确覆盖脚前 14/27px (635,407)/(630,395)，左侧干燥，必然触发干燥侧切线微调避让。
+    auto make_water_edge_frame = [](const CoordMapper& mapper, int shift_y) {
+        Image img = make_vertical_white_line_frame(mapper, -42, shift_y, false);
+        const Point feet = route_feet(mapper);
+        img.fill_rect_bgr({feet.x - 16, 120, 420, 292}, 100, 150, 65);
+        return img;
+    };
+
     // 1. 路线前方右侧紧贴鱼塘水缘、左侧干燥 -> 切线微调避让顺利推进，绝不触发 pond_water_ahead。
     {
         PondTestEnv env(BackendMode::Shizuku);
-        const Point feet = route_feet(env.mapper);
         env.frames.hook = [&](int call_idx) -> Result<Image> {
             if (call_idx >= 12) {
                 env.clock.now += 1200.0;
             }
-            Image img = make_vertical_white_line_frame(env.mapper, 0, call_idx * 14, false);
-            // 右侧大片真实鱼塘水面（远超 2.5% 水域门限）+ 脚前 10..34px 水缘切角压过正前 14/27px，
-            // 上方 y < feet.y - 34 保持白线连续，左侧与左前保持干燥可供切线避让。
-            img.fill_rect_bgr({feet.x + 56, 120, 420, 460}, 100, 150, 65);
-            img.fill_rect_bgr({feet.x - 10, feet.y - 34, 80, 24}, 100, 150, 65);
-            return Result<Image>::success(std::move(img));
+            return Result<Image>::success(make_water_edge_frame(env.mapper, call_idx * 14));
         };
         const auto res = run_pond_fishing(env.ctx, cfg);
         EXPECT_TRUE(res.ok);
@@ -1147,19 +1152,13 @@ PETIT_TEST(P0_PondWaterAheadRemovedUsesTangentAvoidAndStallFallback) {
         EXPECT_TRUE(env.has_log("干燥侧切线微调避让"));
     }
 
-    // 2. 前方与左右正交均紧贴水缘且原地空气墙卡死 -> 绝不报 pond_water_ahead，交由 pond_movement_stalled 收敛。
+    // 2. 前方紧贴水缘且全屏背景原地静止（模拟岸边空气墙卡停）-> 绝不报 pond_water_ahead，统一由 pond_movement_stalled 兜底。
     {
         PondTestEnv env(BackendMode::Shizuku);
-        const Point feet = route_feet(env.mapper);
         env.frames.hook = [&](int call_idx) -> Result<Image> {
-            Image img = make_vertical_white_line_frame(env.mapper, 0, 0, false);
-            // 仅刷新一个小色块让帧有变化（不触发 pond_frame_unverified），同时 VO 整体无位移。
+            Image img = make_water_edge_frame(env.mapper, 0);
+            // 仅刷新一个小色块防 pond_frame_unverified，同时整屏高纹理草地 0 位移触发停滞自愈直至收敛。
             img.fill_rect_bgr({310, 180 + (call_idx % 4) * 26, 16, 16}, 210, 210, 210);
-            // 前方窄水缘（覆盖 14/27px 且保留上方连续白线）+ 左右大片水域封死两侧正交绕障，
-            // 确保全程不报 pond_water_ahead 与 pond_route_lost，最终由 pond_movement_stalled 兜底。
-            img.fill_rect_bgr({feet.x - 180, feet.y - 34, 360, 24}, 100, 150, 65);
-            img.fill_rect_bgr({feet.x - 220, feet.y - 40, 208, 160}, 100, 150, 65);
-            img.fill_rect_bgr({feet.x + 12, feet.y - 40, 208, 160}, 100, 150, 65);
             return Result<Image>::success(std::move(img));
         };
         const auto res = run_pond_fishing(env.ctx, cfg);

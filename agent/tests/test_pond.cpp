@@ -1,6 +1,8 @@
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -2364,23 +2366,44 @@ PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
     auto make_diagonal_brick_shore = [&](int step_idx) {
         Image img(1280, 720, 3);
         img.fill_bgr(55, 168, 72);
-        // 鱼塘大片水域紧贴斜角砖路右侧（斜岸切入脚前右侧区域）
+        // 在全屏草地铺设单调滚动的非周期伪随机纹理块，确保 VisualOdometry2D 稳定观测到有效前进位移。
+        const int shift_y = step_idx * 14;
+        constexpr int kCell = 24;
+        const int min_wy = (-shift_y) / kCell - 2;
+        const int max_wy = (img.height() - shift_y) / kCell + 2;
+        for (int wy = min_wy; wy <= max_wy; ++wy) {
+            for (int wx = -2; wx <= img.width() / kCell + 2; ++wx) {
+                std::uint32_t h = static_cast<std::uint32_t>(wx * 73856093) ^
+                                  static_cast<std::uint32_t>(wy * 19349663) ^ 0x9E3779B9u;
+                h ^= h >> 16;
+                h *= 0x85EBCA6Bu;
+                h ^= h >> 13;
+                const int x = wx * kCell;
+                const int y = wy * kCell + shift_y;
+                const int delta = static_cast<int>(h & 0x3Fu) - 32;
+                const std::uint8_t b = static_cast<std::uint8_t>(std::clamp(52 + delta / 2, 24, 96));
+                const std::uint8_t g = static_cast<std::uint8_t>(std::clamp(162 + delta, 110, 215));
+                const std::uint8_t r = static_cast<std::uint8_t>(std::clamp(68 + delta / 2, 32, 118));
+                const int w = 10 + static_cast<int>((h >> 6) & 0x7u);
+                const int hh = 10 + static_cast<int>((h >> 9) & 0x7u);
+                const Rect tile = Rect{x, y, w, hh}.clamped(img.width(), img.height());
+                if (!tile.empty()) {
+                    img.fill_rect_bgr(tile, b, g, r);
+                }
+            }
+        }
+        // 鱼塘大片水域紧贴斜角砖路右侧（斜岸切入脚前右侧区域，保留充足高纹理运动草地供 VO 观测）
         for (int y = 60; y < 620; ++y) {
             const int road_cx = feet.x - static_cast<int>(std::lround((feet.y - y) * 0.45));
             const int water_x0 = std::clamp(road_cx + 30, 0, 1279);
-            if (water_x0 < 1220) {
-                img.fill_rect_bgr({water_x0, y, 1220 - water_x0, 1}, 100, 150, 65);
+            const int water_w = std::min(360, 1220 - water_x0);
+            if (water_w > 0) {
+                img.fill_rect_bgr({water_x0, y, water_w, 1}, 100, 150, 65);
             }
             // 斜角红砖路基（BGR 92,82,168）
             const int rx0 = std::clamp(road_cx - 38, 0, 1279);
             const int rx1 = std::clamp(road_cx + 38, rx0 + 1, 1280);
             img.fill_rect_bgr({rx0, y, rx1 - rx0, 1}, 92, 82, 168);
-        }
-        // 在左侧草地滚动高纹理块供 VO 确认真实位移
-        const int shift_y = (step_idx % 5) * 16;
-        for (int gy = 140; gy < 560; gy += 64) {
-            img.fill_rect_bgr({180, gy + shift_y, 32, 32}, 125, 110, 75);
-            img.fill_rect_bgr({280, gy + shift_y, 32, 32}, 85, 120, 95);
         }
         return img;
     };
