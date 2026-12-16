@@ -335,6 +335,43 @@ class GameServerSelectorAndWhitelistTest {
             assertTrue("Expected Valid S1 config for ${item.entry}, got $normalized", normalized is PiNormalizedConfigResult.Valid)
         }
 
+        // 所有声明的抛竿策略（含 v037_fast_precise）均须通过 PetitCoastalFishing 端到端 S1 预检，严禁枚举漂移
+        for (strategy in expectedCases) {
+            val singleCfgId = RunConfigurationId("cfg-coastal-cast-$strategy")
+            val singleCfg = UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = singleCfgId,
+                        name = "海岸抛竿策略-$strategy",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf("CoastalFish_CastStrategy" to OptionValue.SingleCase(strategy)),
+                                instanceId = "t-coastal-$strategy",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = singleCfgId,
+            )
+            val singleBuilt = RunPlanBuilder.build(def, singleCfg, basePipelineNodes = baseNodes)
+            assertTrue("Expected RunPlanResult.Success for $strategy, got $singleBuilt", singleBuilt is RunPlanResult.Success)
+            val singleItem = (singleBuilt as RunPlanResult.Success).plan.tasks.single()
+            val singleEffective = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+                baseNodes = baseNodes,
+                entryNode = singleItem.entry,
+                mergedOverrides = singleItem.pipelineOverrides,
+            )!!
+            assertEquals(strategy, singleEffective["cast_strategy"]!!.jsonPrimitive.content)
+            val singleNormalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(singleItem.entry, singleEffective)
+            assertTrue(
+                "Expected Valid S1 config for PetitCoastalFishing cast_strategy=$strategy, got $singleNormalized",
+                singleNormalized is PiNormalizedConfigResult.Valid,
+            )
+        }
+
         val fixedPresetTask = def.templates.single { it.name == "FixedFishing" }.tasks.single { it.taskName == "PetitFixedFishing" }
         assertEquals(OptionValue.SingleCase("v034_classic"), fixedPresetTask.optionValues["Fishing_CastStrategy"])
         val coastalPresetTask = def.templates.single { it.name == "CoastalFishing" }.tasks.single { it.taskName == "PetitCoastalFishing" }
