@@ -370,6 +370,9 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
     bool phone_already_open = false;
     Image pre_frame;
     if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+        if (::petit::is_map_overlay_frame(pre_cap.value.view())) {
+            return true;
+        }
         if (ctx.ocr != nullptr &&
             detect_region_load_switch(pre_cap.value.view(), nullptr) != RegionLoadSwitchState::NotFound) {
             const Rect top_r = petit::detail::map_720(*ctx.mapper, 880.0, 12.0, 310.0, 76.0);

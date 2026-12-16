@@ -1548,6 +1548,8 @@ PETIT_TEST(Nav07IdentityMismatchRejectSingleOcrFallbackAndOffscreenIndex) {
                 row[x * 3 + 2] = static_cast<std::uint8_t>(r);
             }
         }
+        // 叠印真实移动端大地图底部深灰栏（触发 is_map_overlay_frame），保持无 OCR 语义测单人箭头重定位。
+        nav07_pano.fill_rect_bgr({0, 650, 1280, 70}, 59, 64, 65);
         EXPECT_TRUE(petit::nav::save_png_file(idir / "pano_rect.png", nav07_pano.view()).ok());
 
         auto make_arrow = [&](int cx, int cy) {

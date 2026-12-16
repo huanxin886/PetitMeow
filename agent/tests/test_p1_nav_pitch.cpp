@@ -736,6 +736,7 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
             double sim_x = 20.0;
             double sim_y = 11.0;
             double sim_yaw = 0.0;
+            bool phone_open = false;
             bool map_open = false;
             int map_open_seq = 0;
             int cam_drag_count = 0;
@@ -745,6 +746,7 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
                 double* sim_x = nullptr;
                 double* sim_y = nullptr;
                 double* sim_yaw = nullptr;
+                bool* phone_open = nullptr;
                 bool* map_open = nullptr;
                 int* map_open_seq = nullptr;
                 int* cam_drag_count = nullptr;
@@ -765,7 +767,7 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
                 }
 
                 bool touch_down(int c, int x, int y, int) override {
-                    if (*map_open) return true;
+                    if (*map_open || *phone_open) return true;
                     if (c == petit::VirtualJoystick::kMoveContact) {
                         move_down = true;
                         move_start_t = clk->now_s();
@@ -782,7 +784,7 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
                     return true;
                 }
                 bool touch_move(int c, int x, int y, int) override {
-                    if (*map_open) return true;
+                    if (*map_open || *phone_open) return true;
                     if (c == petit::VirtualJoystick::kMoveContact && move_down) {
                         const double dist =
                             std::hypot(static_cast<double>(x - joy_x0), static_cast<double>(y - joy_y0));
@@ -793,7 +795,7 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
                     return true;
                 }
                 bool touch_up(int c) override {
-                    if (*map_open) return true;
+                    if (*map_open || *phone_open) return true;
                     if (c == petit::VirtualJoystick::kMoveContact && move_down) {
                         const double dt = std::max(0.0, clk->now_s() - move_start_t);
                         const bool in_turn_phase = (*map_open_seq >= 3);
@@ -818,10 +820,15 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
                     return true;
                 }
                 bool click(int x, int y, int, int) override {
-                    if (near_pt(x, y, 62, 34)) {
+                    if (near_pt(x, y, 62, 34, 25)) {
+                        *phone_open = true;
+                        *map_open = false;
+                    } else if (near_pt(x, y, 330, 361, 25)) {
+                        *phone_open = false;
                         *map_open = true;
                         ++(*map_open_seq);
-                    } else if (near_pt(x, y, 1212, 54) || near_pt(x, y, 80, 69)) {
+                    } else if (near_pt(x, y, 1212, 54, 30) || near_pt(x, y, 80, 69, 25)) {
+                        *phone_open = false;
                         *map_open = false;
                     }
                     return true;
@@ -834,6 +841,7 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
             tb.sim_x = &sim_x;
             tb.sim_y = &sim_y;
             tb.sim_yaw = &sim_yaw;
+            tb.phone_open = &phone_open;
             tb.map_open = &map_open;
             tb.map_open_seq = &map_open_seq;
             tb.cam_drag_count = &cam_drag_count;
@@ -901,15 +909,20 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
             frames.painter = &draw_arrow;
 
             struct MapOcr final : public petit::IOcrProvider {
+                const bool* phone_open = nullptr;
                 const bool* map_open = nullptr;
                 std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-                    if (*map_open && roi.x < 500 && roi.y > 200) {
-                        return {{"地图", {300, 395, 60, 28}, 0.98}};
+                    if (*phone_open && roi.x == 90 && roi.y == 140) {
+                        return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {300, 395, 60, 28}, 0.98}};
+                    }
+                    if (!*phone_open && *map_open && roi.x >= 800 && roi.y <= 40) {
+                        return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
                     }
                     return {};
                 }
             };
             MapOcr ocr;
+            ocr.phone_open = &phone_open;
             ocr.map_open = &map_open;
 
             petit::TaskContext ctx{};
@@ -1466,6 +1479,7 @@ PETIT_TEST(Nav15DeadlinePropagationZoomCheckAndWideFovFirstOrder) {
     // 3. reprobe_player_on_map 统一 14s 单调 deadline 包住前置闭环搜索与缩放，超时不进兜底螺旋并洁净关图！
     {
         struct TimedTouch final : public petit::ITouchBackend {
+            bool phone_open = false;
             bool map_open = false;
             int map_close_clicks = 0;
             int zoom_in_clicks = 0;
@@ -1474,12 +1488,18 @@ PETIT_TEST(Nav15DeadlinePropagationZoomCheckAndWideFovFirstOrder) {
             bool touch_move(int, int, int, int) override { return true; }
             bool touch_up(int) override { return true; }
             bool click(int x, int y, int, int) override {
-                if (std::abs(x - 62) <= 35 && std::abs(y - 34) <= 35) {
+                if (std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+                    phone_open = true;
+                    map_open = false;
+                } else if (std::abs(x - 330) <= 25 && std::abs(y - 361) <= 25) {
+                    phone_open = false;
                     map_open = true;
                 } else if (std::abs(x - 1212) <= 35 && std::abs(y - 54) <= 35) {
+                    phone_open = false;
                     map_open = false;
                     ++map_close_clicks;
-                } else if (std::abs(x - 80) <= 35 && std::abs(y - 69) <= 35) {
+                } else if (std::abs(x - 80) <= 25 && std::abs(y - 69) <= 25) {
+                    phone_open = false;
                     map_open = false;
                 } else if (std::abs(x - 54) <= 25 && std::abs(y - 205) <= 25) {
                     ++zoom_in_clicks;
@@ -1506,11 +1526,15 @@ PETIT_TEST(Nav15DeadlinePropagationZoomCheckAndWideFovFirstOrder) {
             }
         };
         struct MapAppOcr final : public petit::IOcrProvider {
+            const bool* phone_open = nullptr;
             const bool* map_open = nullptr;
             petit::Rect phone_roi{};
             std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-                if (*map_open && roi == phone_roi) {
-                    return {{"地图", {300, 395, 60, 28}, 0.98}};
+                if (*phone_open && roi == phone_roi) {
+                    return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {300, 395, 60, 28}, 0.98}};
+                }
+                if (!*phone_open && *map_open && roi.x >= 800 && roi.y <= 40) {
+                    return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
                 }
                 return {};
             }
@@ -1525,6 +1549,7 @@ PETIT_TEST(Nav15DeadlinePropagationZoomCheckAndWideFovFirstOrder) {
         frames.blank_map = &base_map;
         frames.map_open = &tb.map_open;
         MapAppOcr ocr;
+        ocr.phone_open = &tb.phone_open;
         ocr.map_open = &tb.map_open;
         ocr.phone_roi = mapper.roi("phone_apps");
 
