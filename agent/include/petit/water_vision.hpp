@@ -234,13 +234,24 @@ void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
                                        const CoordMapper* mapper = nullptr,
                                        bool force_beach_seg = false);
 
-// 鱼影专用水域掩膜：在深海基础上按需叠加 beach_seg 净化后的浅滩掩膜（仅用于鱼影检测，绝不污染巡海/赶海导航墙）。
+// 鱼影专用水域掩膜：仅保留真正的纯海面（优先 raw_deep_mask_small，再回退 pre_tidal/ocean），
+// 并严格扣除一切浅滩与沙滩掩膜（tidal_mask_small / beach_shoal_mask_small / beach_sand_mask_small），
+// 浅滩和沙滩不会生成鱼影，避免将浅滩浪花/海草/湿沙暗斑误判为鱼影。
 OceanSegmentResult build_fish_shadow_ocean_mask(const CoastalSceneSegment& scene);
 
-// 鱼影专用双掩膜：合并 open_ocean 与平滑青绿/翡翠浅水（不污染巡逻导航掩膜）。
+// 构建海钓非鱼硬排斥掩膜（320x180 单通道）：合并木码头 + 赶海浅滩 + beach_seg 浅滩 + 沙滩；
+// 在未触发 beach_seg 时若提供 frame_bgr，还会将非深海区的大块暖色沙滩像素并入排斥区（避开深海内部孤立小洞），
+// 供鱼影门禁一票否决，杜绝 6px 容差或 hollow 救活把浅滩/沙滩误报放行。
+Image build_coastal_non_fish_exclusion_mask(const CoastalSceneSegment& scene,
+                                            const ImageView& frame_bgr = {},
+                                            const CoordMapper* mapper = nullptr);
+
+// 鱼影专用双掩膜：合并 open_ocean 与平滑青绿/翡翠浅水（不污染巡逻导航掩膜）；
+// 若提供 exclusion_mask_small，严禁将浅滩/沙滩/码头排斥像素补回鱼影水域。
 Image segment_fish_water_candidates(const ImageView& frame_bgr,
                                     const OceanSegmentResult* cached_ocean = nullptr,
-                                    const CoordMapper* mapper = nullptr);
+                                    const CoordMapper* mapper = nullptr,
+                                    const ImageView& exclusion_mask_small = {});
 
 // 将与已确认海面连通的冷色/中性高亮近海白浪并入海面掩膜（供岸线转向与扫海使用，排除木码头与角色剪影）。
 Image extend_ocean_with_surf(const ImageView& bgr_frame,
@@ -345,10 +356,12 @@ struct FishWaterGateDetail {
     int ring_hits = 0;          // 鱼框外环 8 点落入水域点数 [0..8]
     int cardinal_ring_hits = 0; // 上下左右 4 正交外环落入水域点数 [0..4]
     int pier_hits = 0;          // 鱼框 3x3 网格落入木码头点数 [0..9]
+    int exclusion_hits = 0;     // 鱼框 3x3 网格落入浅滩/沙滩等海钓非鱼排斥区点数 [0..9]
+    bool rejected_by_exclusion = false; // 中心或 >=3/9 落入浅滩/沙滩排斥区直接判定无鱼
     double center_dist_px_720 = 0.0;
 };
 
-// 纯几何水域/木码头硬门禁评估（供 ONNX 主路径过滤与离线单测共享同一套判据）。
+// 纯几何水域/木码头/浅滩沙滩排斥硬门禁评估（供 ONNX 主路径过滤与离线单测共享同一套判据）。
 FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& box,
                                              int frame_w,
                                              int frame_h,
@@ -358,9 +371,10 @@ FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& box,
                                              const std::vector<float>* dist_to_water_small = nullptr,
                                              double water_tol_px_720 = 6.0,
                                              bool strict_water_inside = false,
-                                             bool bazaar_layout = false);
+                                             bool bazaar_layout = false,
+                                             const ImageView& exclusion_mask_small = {});
 
-// 将已有 FishDetBox 列表严格套用当前帧 t 的 HUD / 木码头 / 6px 水域硬门禁 / 角色区 / exclude_xy 精滤为 FishShadow。
+// 将已有 FishDetBox 列表严格套用当前帧 t 的 HUD / 木码头 / 浅滩沙滩排斥 / 6px 水域硬门禁 / 角色区 / exclude_xy 精滤为 FishShadow。
 // 既被 detect_fish_shadows 主路径复用，也供双模型并行推理汇合后按本帧最新掩膜精滤使用。
 std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
                                                const CoordMapper& mapper,
@@ -374,7 +388,8 @@ std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
                                                double water_tol_px_720 = 6.0,
                                                bool strict_water_inside = false,
                                                bool bazaar_layout = false,
-                                               double player_y_720 = 410.0);
+                                               double player_y_720 = 410.0,
+                                               const ImageView& exclusion_mask_small = {});
 
 // 瞄准期局部裁窗几何辅助：围绕目标上一帧锚点构造 720p 基准约 300x300 对齐缩放窗口，并判定是否触及窗口内缘。
 Rect compute_aim_local_crop_rect(Point anchor_xy,
@@ -400,6 +415,7 @@ struct LocalFishCropFilterOptions {
     bool bazaar_layout = false;
     double player_y_720 = 410.0;
     ImageView route_exclusion_mask{};
+    ImageView non_fish_exclusion_mask{}; // 海钓浅滩/沙滩/码头硬排斥掩膜（320x180 单通道，命中即判无鱼）
 };
 
 // 瞄准期局部裁窗鱼影检测：在 crop_roi 内执行 ROI 推理并严格套用水域硬门禁映射回原图坐标。
@@ -433,7 +449,8 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
                                             std::optional<Point> exclude_xy = std::nullopt,
                                             std::string_view target_quality = "all",
                                             const FishDetectorOnnx* fish_onnx = nullptr,
-                                            const ImageView& pier_mask_small = {});
+                                            const ImageView& pier_mask_small = {},
+                                            const ImageView& exclusion_mask_small = {});
 
 // 内陆鱼塘水面光照分类与双色归一化（覆盖夕阳暖色与暗夜低照二次鱼影检测）。
 enum class InlandWaterLighting {

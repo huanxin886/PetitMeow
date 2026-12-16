@@ -82,7 +82,7 @@ SafeFrameGeom compute_safe_frame_geom(const ImageView& frame_bgr,
     return g;
 }
 
-// 将整帧/海面紧致 ROI letterbox YOLOv8n (fish_det.onnx) 检出框叠加 HUD/码头/角色区/exclude_xy/6px 水域硬门禁。
+// 将整帧/海面紧致 ROI letterbox YOLOv8n (fish_det.onnx) 检出框叠加 HUD/码头/浅滩沙滩排斥/角色区/exclude_xy/6px 水域硬门禁。
 std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
                                                      const CoordMapper& mapper,
                                                      const FishDetectorOnnx& fish_onnx,
@@ -97,7 +97,8 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
                                                      bool bazaar_layout,
                                                      double player_y_720,
                                                      double conf_fish = 0.18,
-                                                     double conf_gold = 0.24) {
+                                                     double conf_gold = 0.24,
+                                                     const ImageView& exclusion_mask_small = {}) {
     if (water_mask_small.empty() || water_mask_small.channels() != 1) {
         return {};
     }
@@ -129,7 +130,61 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
 
     return filter_onnx_fish_boxes(frame_bgr, mapper, boxes, water_mask_small, pier_mask_small,
                                   exclude_xy, target_quality, min_y_720, max_y_720,
-                                  water_tol_px_720, strict_water_inside, bazaar_layout, player_y_720);
+                                  water_tol_px_720, strict_water_inside, bazaar_layout, player_y_720,
+                                  exclusion_mask_small);
+}
+
+// 从水域掩膜副本中扣除单通道排斥掩膜（自动对齐尺寸），不修改入参。
+Image subtract_exclusion_from_water(const ImageView& water_mask, const ImageView& exclusion_mask) {
+    Image out = Image::from_view(water_mask);
+    if (out.empty() || out.channels() != 1 || exclusion_mask.empty() || exclusion_mask.channels() != 1) {
+        return out;
+    }
+    Image excl_owned;
+    ImageView ev = exclusion_mask;
+    if (ev.width() != out.width() || ev.height() != out.height()) {
+        excl_owned = resize(exclusion_mask, out.width(), out.height(), InterpMode::Nearest);
+        ev = excl_owned.view();
+    }
+    for (int y = 0; y < out.height(); ++y) {
+        const std::uint8_t* er = ev.row(y);
+        std::uint8_t* wr = out.row(y);
+        for (int x = 0; x < out.width(); ++x) {
+            if (er[x] != 0) wr[x] = 0;
+        }
+    }
+    return out;
+}
+
+bool hits_exclusion_box(const Rect& box,
+                        int frame_w,
+                        int frame_h,
+                        const ImageView& exclusion_mask_small) {
+    if (exclusion_mask_small.empty() || exclusion_mask_small.channels() != 1 ||
+        frame_w <= 0 || frame_h <= 0 || box.w <= 0 || box.h <= 0) {
+        return false;
+    }
+    const int ew = exclusion_mask_small.width();
+    const int eh = exclusion_mask_small.height();
+    const double fcx = static_cast<double>(box.x) + static_cast<double>(box.w) * 0.5;
+    const double fcy = static_cast<double>(box.y) + static_cast<double>(box.h) * 0.5;
+    const int ecx = std::clamp(static_cast<int>(std::lround(fcx * ew / frame_w)), 0, ew - 1);
+    const int ecy = std::clamp(static_cast<int>(std::lround(fcy * eh / frame_h)), 0, eh - 1);
+    if (exclusion_mask_small.row(ecy)[ecx] != 0) {
+        return true;
+    }
+    int hits = 0;
+    for (int gy = 0; gy < 3; ++gy) {
+        const double sy = static_cast<double>(box.y) + (0.20 + 0.30 * gy) * static_cast<double>(box.h);
+        const int ey = std::clamp(static_cast<int>(std::lround(sy * eh / frame_h)), 0, eh - 1);
+        const std::uint8_t* erow = exclusion_mask_small.row(ey);
+        for (int gx = 0; gx < 3; ++gx) {
+            const double sx = static_cast<double>(box.x) + (0.20 + 0.30 * gx) * static_cast<double>(box.w);
+            const int ex = std::clamp(static_cast<int>(std::lround(sx * ew / frame_w)), 0, ew - 1);
+            if (erow[ex] != 0) ++hits;
+        }
+    }
+    return hits >= 3;
 }
 
 } // namespace
@@ -143,7 +198,8 @@ FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& b,
                                              const std::vector<float>* dist_to_water_small,
                                              double water_tol_px_720,
                                              bool strict_water_inside,
-                                             bool bazaar_layout) {
+                                             bool bazaar_layout,
+                                             const ImageView& exclusion_mask_small) {
     FishWaterGateDetail out{};
     if (frame_w <= 0 || frame_h <= 0 || water_mask_small.empty() || water_mask_small.channels() != 1) {
         return out;
@@ -160,6 +216,8 @@ FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& b,
     const int mw = water_mask_small.width();
     const int mh = water_mask_small.height();
     const bool has_pier = !pier_mask_small.empty() && pier_mask_small.channels() == 1;
+    const bool has_exclusion =
+        !bazaar_layout && !exclusion_mask_small.empty() && exclusion_mask_small.channels() == 1;
 
     // 1. 木码头硬剔除：中心落入码头，或鱼框 3x3 网格内有 >=3 点压在木板/桩柱区域，直接拒绝。
     if (has_pier) {
@@ -184,6 +242,36 @@ FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& b,
         }
         out.pier_hits = pier_hits;
         if (pier_hits >= 3) {
+            return out;
+        }
+    }
+
+    // 1b. 海钓浅滩/沙滩硬排斥门禁（早于 water_tol_px_720 与 rescued_hollow_in_water）：
+    //     浅滩和沙滩上不会生成鱼，中心命中或 3x3 网格 >=3 点压在浅滩/沙滩上直接一票否决。
+    if (has_exclusion) {
+        const int ew = exclusion_mask_small.width();
+        const int eh = exclusion_mask_small.height();
+        const int ecx = std::clamp(static_cast<int>(std::lround(fcx * ew / frame_w)), 0, ew - 1);
+        const int ecy = std::clamp(static_cast<int>(std::lround(fcy * eh / frame_h)), 0, eh - 1);
+        if (exclusion_mask_small.row(ecy)[ecx] != 0) {
+            out.exclusion_hits = 9;
+            out.rejected_by_exclusion = true;
+            return out;
+        }
+        int excl_hits = 0;
+        for (int gy = 0; gy < 3; ++gy) {
+            const double sy = b.y1 + (0.20 + 0.30 * gy) * bh;
+            const int ey = std::clamp(static_cast<int>(std::lround(sy * eh / frame_h)), 0, eh - 1);
+            const std::uint8_t* erow = exclusion_mask_small.row(ey);
+            for (int gx = 0; gx < 3; ++gx) {
+                const double sx = b.x1 + (0.20 + 0.30 * gx) * bw;
+                const int ex = std::clamp(static_cast<int>(std::lround(sx * ew / frame_w)), 0, ew - 1);
+                if (erow[ex] != 0) ++excl_hits;
+            }
+        }
+        out.exclusion_hits = excl_hits;
+        if (excl_hits >= 3) {
+            out.rejected_by_exclusion = true;
             return out;
         }
     }
@@ -237,11 +325,11 @@ FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& b,
         }
     }
 
-    // 仅当鱼框四面被海水环绕（外环 >=6/8 且上下左右至少 3 侧为水、中心距水 <= max(tol+6, 12)px）才认定为
-    // 移动端亮白/青色描边在海面内部挖洞；单侧临海的干沙滩/湿沙/岸边礁石至多 2 个正交方向有水，绝不会被误救。
+    // 仅当鱼框四面被海水环绕（外环 >=6/8 且上下左右至少 3 侧为水、中心距水 <= max(tol+6, 12)px）
+    // 且未触碰浅滩/沙滩排斥区时才认定为海面内部描边挖洞，严禁把浅滩/沙滩误报救活。
     const double hollow_max_dist_720 = std::max(water_tol_px_720 + 6.0, 12.0);
     out.rescued_hollow_in_water =
-        (!bazaar_layout && out.ring_hits >= 6 && out.cardinal_ring_hits >= 3 &&
+        (!bazaar_layout && out.exclusion_hits == 0 && out.ring_hits >= 6 && out.cardinal_ring_hits >= 3 &&
          out.center_dist_px_720 <= hollow_max_dist_720);
 
     if (strict_water_inside) {
@@ -273,6 +361,12 @@ FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& b,
         return out;
     }
 
+    // 中心不在纯海面内但边缘已触碰浅滩/沙滩排斥区时，禁止 6px 容差放行浅滩边线暗斑。
+    if (out.exclusion_hits > 0) {
+        out.rejected_by_exclusion = true;
+        return out;
+    }
+
     // 中心落在水线外 0..water_tol_px_720 量化过渡带内：要求鱼框内部 >=4/9 且外环 >=4/8 为海面，
     // 放行紧压水线边缘的真鱼影，彻底拦截仅有边角蹭到水线的岸上湿沙暗斑与礁石。
     out.passed = (out.interior_hits >= 4 && out.ring_hits >= 4);
@@ -291,7 +385,8 @@ std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
                                                double water_tol_px_720,
                                                bool strict_water_inside,
                                                bool bazaar_layout,
-                                               double player_y_720) {
+                                               double player_y_720,
+                                               const ImageView& exclusion_mask_small) {
     std::vector<FishShadow> out;
     if (boxes.empty() || frame_bgr.empty() || water_mask_small.empty() || water_mask_small.channels() != 1) {
         return out;
@@ -330,10 +425,11 @@ std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
             continue;
         }
 
-        // 2 & 3. 木码头硬剔除 + 6px 水域硬门禁（与 evaluate_fish_water_gate 保持单一实现源）。
+        // 2 & 3. 木码头硬剔除 + 浅滩/沙滩排斥硬门禁 + 6px 水域硬门禁（与 evaluate_fish_water_gate 保持单一实现源）。
         const FishWaterGateDetail gate = evaluate_fish_water_gate(
             b, fw, fh, geom.frame_s, water_mask_small, pier_mask_small,
-            &dist_to_water, water_tol_px_720, strict_water_inside, bazaar_layout);
+            &dist_to_water, water_tol_px_720, strict_water_inside, bazaar_layout,
+            exclusion_mask_small);
         if (!gate.passed) {
             continue;
         }
@@ -438,7 +534,11 @@ std::vector<FishShadow> detect_fish_shadows_in_local_crop(const ImageView& frame
     Image combined_water;
     ImageView water_gate = ocean.mask_small.view();
     if (!opts.bypass_ocean_cyan_fallback && !ocean.from_onnx && !ocean.used_tidal_branch) {
-        combined_water = segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
+        combined_water = segment_fish_water_candidates(
+            frame_bgr, &ocean, &mapper, opts.non_fish_exclusion_mask);
+        water_gate = combined_water.view();
+    } else if (!opts.non_fish_exclusion_mask.empty() && !water_gate.empty()) {
+        combined_water = subtract_exclusion_from_water(water_gate, opts.non_fish_exclusion_mask);
         water_gate = combined_water.view();
     }
     if (water_gate.empty() || water_gate.channels() != 1) {
@@ -462,7 +562,8 @@ std::vector<FishShadow> detect_fish_shadows_in_local_crop(const ImageView& frame
                                       exclude_xy, target_quality,
                                       opts.min_y_720, opts.max_y_720,
                                       water_tol_px_720, opts.strict_water_inside,
-                                      opts.bazaar_layout, opts.player_y_720);
+                                      opts.bazaar_layout, opts.player_y_720,
+                                      opts.non_fish_exclusion_mask);
     if (!opts.route_exclusion_mask.empty() && opts.route_exclusion_mask.channels() == 1 && !out.empty()) {
         const int fw = std::max(1, frame_bgr.width());
         const int fh = std::max(1, frame_bgr.height());
@@ -582,7 +683,8 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
                                             std::optional<Point> exclude_xy,
                                             std::string_view target_quality,
                                             const FishDetectorOnnx* fish_onnx,
-                                            const ImageView& pier_mask_small) {
+                                            const ImageView& pier_mask_small,
+                                            const ImageView& exclusion_mask_small) {
     std::vector<FishShadow> out;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
 
@@ -590,25 +692,30 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     const OceanSegmentResult& ocean =
         cached_ocean ? *cached_ocean : (owned = segment_open_ocean(frame_bgr, &mapper));
 
-    // 主检测路径：使用海面紧致 ROI letterbox YOLOv8n (fish_det.onnx)，并严格受 coastal_seg.onnx 真海面掩膜约束
-    // （不再并入亮青浅滩涉水区，容差实参对齐收紧至 6.0px + 3x3/外环硬门禁，彻底消除浅滩浪花/湿沙/礁石/木码头误报）。
+    // 主检测路径：使用海面紧致 ROI letterbox YOLOv8n (fish_det.onnx)，严格受纯海面掩膜与浅滩/沙滩排斥硬门禁约束，
+    // 浅滩和沙滩上不会生成鱼影，命中排斥区一律判定无鱼。
     if (use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
         Image combined_water;
         ImageView water_gate = ocean.mask_small.view();
         if (!ocean.from_onnx && !ocean.used_tidal_branch) {
-            combined_water = segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
+            combined_water = segment_fish_water_candidates(frame_bgr, &ocean, &mapper, exclusion_mask_small);
+            water_gate = combined_water.view();
+        } else if (!exclusion_mask_small.empty() && !water_gate.empty()) {
+            combined_water = subtract_exclusion_from_water(water_gate, exclusion_mask_small);
             water_gate = combined_water.view();
         }
         return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, water_gate, pier_mask_small,
                                             exclude_xy, target_quality,
                                             /*min_y_720=*/55.0, /*max_y_720=*/585.0,
                                             /*water_tol_px_720=*/6.0, /*strict_water_inside=*/false,
-                                            /*bazaar_layout=*/false, /*player_y_720=*/410.0);
+                                            /*bazaar_layout=*/false, /*player_y_720=*/410.0,
+                                            /*conf_fish=*/0.18, /*conf_gold=*/0.24,
+                                            exclusion_mask_small);
     }
 
-    const Image fish_water = (ocean.from_onnx || ocean.used_tidal_branch)
-                                 ? ocean.mask_small.clone()
-                                 : segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
+    Image fish_water = (ocean.from_onnx || ocean.used_tidal_branch)
+                           ? subtract_exclusion_from_water(ocean.mask_small.view(), exclusion_mask_small)
+                           : segment_fish_water_candidates(frame_bgr, &ocean, &mapper, exclusion_mask_small);
     if (count_nonzero(fish_water.view()) < 150) {
         return out;
     }
@@ -616,23 +723,26 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     // 在 320x180 掩膜归一化背景下执行多分支鱼影检测（主暗鱼 / 中性暗鱼 / 金边鱼 / 黄昏 / 暗夜亮青）。
     const Image small = resize(to_bgr24(frame_bgr).view(), kWorkW, kWorkH, InterpMode::Area);
     const Image hsv = bgr_to_hsv(small.view());
-    // 距岸 >= 8px (720p -> 2px small)，并剔除已知木码头区域。
+    // 距岸 >= 8px (720p -> 2px small)，并剔除已知木码头与浅滩/沙滩排斥区域。
     Image inner_water = erode_binary(fish_water.view(), make_rect_kernel(5, 5).view());
-    if (!pier_mask_small.empty() && pier_mask_small.channels() == 1) {
-        Image pier_owned;
-        ImageView pier_v = pier_mask_small;
-        if (pier_v.width() != kWorkW || pier_v.height() != kWorkH) {
-            pier_owned = resize(pier_mask_small, kWorkW, kWorkH, InterpMode::Nearest);
-            pier_v = pier_owned.view();
+    auto clear_mask_from_inner = [&](const ImageView& m) {
+        if (m.empty() || m.channels() != 1) return;
+        Image m_owned;
+        ImageView mv = m;
+        if (mv.width() != kWorkW || mv.height() != kWorkH) {
+            m_owned = resize(m, kWorkW, kWorkH, InterpMode::Nearest);
+            mv = m_owned.view();
         }
         for (int y = 0; y < kWorkH; ++y) {
-            const std::uint8_t* pr = pier_v.row(y);
+            const std::uint8_t* mr = mv.row(y);
             std::uint8_t* ir = inner_water.row(y);
             for (int x = 0; x < kWorkW; ++x) {
-                if (pr[x] != 0) ir[x] = 0;
+                if (mr[x] != 0) ir[x] = 0;
             }
         }
-    }
+    };
+    clear_mask_from_inner(pier_mask_small);
+    clear_mask_from_inner(exclusion_mask_small);
     const std::size_t n = kWorkW * kWorkH;
     std::vector<float> vf(n), gf(n), bf(n), rf(n), hf(n), sf(n);
     for (int y = 0; y < kWorkH; ++y) {
@@ -805,6 +915,12 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
         fopts.water_mask = up_water.view();
         const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, fallback_detector, fopts);
         out = merge_fish_shadows(std::move(out), dets, 42.0, ui_s);
+    }
+
+    if (!exclusion_mask_small.empty() && exclusion_mask_small.channels() == 1) {
+        std::erase_if(out, [&](const FishShadow& f) {
+            return hits_exclusion_box(f.box, frame_bgr.width(), frame_bgr.height(), exclusion_mask_small);
+        });
     }
 
     std::erase_if(out, [&](const FishShadow& f) { return !matches_target_quality(f, target_quality); });

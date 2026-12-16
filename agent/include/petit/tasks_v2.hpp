@@ -340,13 +340,14 @@ inline bool should_exempt_solid_occlusion(bool ai_used,
 // 瞄准期局部裁窗鱼影检测回调：接收原图帧与 720p 尺度约 300x300 局部窗口 Rect，返回原图坐标系鱼影列表。
 using LocalFishDetectFn = std::function<std::vector<FishShadow>(const ImageView&, const Rect&)>;
 
-// 构造海岸场景专用的瞄准期局部裁窗检测回调（直接复用定点/停步缓存海面与码头掩膜，零重跑 coastal_seg）。
+// 构造海岸场景专用的瞄准期局部裁窗检测回调（直接复用定点/停步缓存纯海面、码头与浅滩/沙滩排斥掩膜，零重跑 coastal_seg）。
 LocalFishDetectFn make_coastal_local_fish_detect_fn(const CoordMapper& mapper,
                                                     const OceanSegmentResult& cached_ocean,
                                                     const FishDetectorOnnx* fish_onnx,
                                                     std::string_view target_quality = "all",
                                                     const ImageView& pier_mask_small = {},
-                                                    double water_tol_px_720 = 6.0);
+                                                    double water_tol_px_720 = 6.0,
+                                                    const ImageView& exclusion_mask_small = {});
 
 // 构造通用缓存水域掩膜的瞄准期局部裁窗检测回调（供定点钓鱼运河/内陆河塘零重跑分割复用，
 // 保持原场景过滤参数且严禁触发海面青色补水）。

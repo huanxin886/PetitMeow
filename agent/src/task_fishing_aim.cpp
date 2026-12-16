@@ -344,20 +344,26 @@ LocalFishDetectFn make_coastal_local_fish_detect_fn(const CoordMapper& mapper,
                                                     const FishDetectorOnnx* fish_onnx,
                                                     std::string_view target_quality,
                                                     const ImageView& pier_mask_small,
-                                                    double water_tol_px_720) {
+                                                    double water_tol_px_720,
+                                                    const ImageView& exclusion_mask_small) {
     if (fish_onnx == nullptr || !fish_onnx->ready() || cached_ocean.mask_small.empty()) {
         return {};
     }
     const CoordMapper mapper_copy = mapper;
     const OceanSegmentResult ocean_copy = cached_ocean;
     const Image pier_copy = pier_mask_small.empty() ? Image{} : Image::from_view(pier_mask_small);
+    const Image excl_copy = exclusion_mask_small.empty() ? Image{} : Image::from_view(exclusion_mask_small);
     const std::string quality_copy(target_quality);
-    return [mapper_copy, ocean_copy, fish_onnx, quality_copy, pier_copy, water_tol_px_720](
+    return [mapper_copy, ocean_copy, fish_onnx, quality_copy, pier_copy, excl_copy, water_tol_px_720](
                const ImageView& rf, const Rect& crop_roi) -> std::vector<FishShadow> {
+        LocalFishCropFilterOptions fopts{};
+        if (!excl_copy.empty()) {
+            fopts.non_fish_exclusion_mask = excl_copy.view();
+        }
         return detect_fish_shadows_in_local_crop(
             rf, mapper_copy, crop_roi, ocean_copy, *fish_onnx,
             pier_copy.empty() ? ImageView{} : pier_copy.view(),
-            std::nullopt, quality_copy, water_tol_px_720);
+            std::nullopt, quality_copy, water_tol_px_720, &fopts);
     };
 }
 

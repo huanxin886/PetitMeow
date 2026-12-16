@@ -152,10 +152,14 @@ std::vector<FishShadow> detect_fish_on_cached_scene(const TaskContext& ctx,
     }
     const FixedAiHandles ai = resolve_fixed_ai(ctx, use_onnx);
     switch (scene.kind) {
-    case FixedWaterKind::Ocean:
-        return detect_fish_shadows(frame_bgr, *ctx.mapper, &scene.coastal_scene.ocean,
+    case FixedWaterKind::Ocean: {
+        const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(scene.coastal_scene);
+        const Image fish_excl =
+            build_coastal_non_fish_exclusion_mask(scene.coastal_scene, frame_bgr, ctx.mapper);
+        return detect_fish_shadows(frame_bgr, *ctx.mapper, &fish_ocean,
                                    ctx.fish_detector, use_onnx, std::nullopt, target_quality,
-                                   ai.fish, scene.pier_mask_small.view());
+                                   ai.fish, scene.pier_mask_small.view(), fish_excl.view());
+    }
     case FixedWaterKind::BazaarCanal: {
         std::vector<FishShadow> out;
         if (use_onnx && ai.fish != nullptr && !scene.water_mask_small.empty()) {
@@ -414,11 +418,15 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
             apply_beach_seg_synergy_if_needed(frame_bgr, coastal, ai.beach, ctx.mapper, /*force_beach_seg=*/false);
             if (coastal.ocean.ocean_ratio >= ocean_min_ratio) {
                 out.scene = build_ocean_scene(coastal, ctx.mapper);
+                const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(coastal);
+                const Image fish_excl =
+                    build_coastal_non_fish_exclusion_mask(coastal, frame_bgr, ctx.mapper);
                 out.shadows = filter_onnx_fish_boxes(
-                    frame_bgr, *ctx.mapper, par.fish_boxes, coastal.ocean.mask_small.view(),
+                    frame_bgr, *ctx.mapper, par.fish_boxes, fish_ocean.mask_small.view(),
                     coastal.pier_mask_small.view(), std::nullopt, target_quality,
                     /*min_y_720=*/55.0, /*max_y_720=*/595.0, /*water_tol_px_720=*/6.0,
-                    /*strict_water_inside=*/false, /*bazaar_layout=*/false, /*player_y_720=*/410.0);
+                    /*strict_water_inside=*/false, /*bazaar_layout=*/false, /*player_y_720=*/410.0,
+                    fish_excl.view());
                 ocean_parallel_filtered = true;
             }
         }
@@ -432,9 +440,12 @@ FixedSpotDetection detect_fixed_spot_scene_and_fish(const TaskContext& ctx,
     }
     if (coastal.ocean.ocean_ratio >= ocean_min_ratio) {
         out.scene = build_ocean_scene(coastal, ctx.mapper);
-        out.shadows = detect_fish_shadows(frame_bgr, *ctx.mapper, &coastal.ocean,
+        const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(coastal);
+        const Image fish_excl = build_coastal_non_fish_exclusion_mask(coastal, frame_bgr, ctx.mapper);
+        out.shadows = detect_fish_shadows(frame_bgr, *ctx.mapper, &fish_ocean,
                                           ctx.fish_detector, use_onnx, std::nullopt,
-                                          target_quality, ai.fish, coastal.pier_mask_small.view());
+                                          target_quality, ai.fish, coastal.pier_mask_small.view(),
+                                          fish_excl.view());
         return out;
     }
 
@@ -482,9 +493,11 @@ LocalFishDetectFn make_fixed_spot_local_fish_fn(const TaskContext& ctx,
         return {};
     }
     if (cached_scene.kind == FixedWaterKind::Ocean) {
+        const OceanSegmentResult fish_ocean = build_fish_shadow_ocean_mask(cached_scene.coastal_scene);
+        const Image fish_excl = build_coastal_non_fish_exclusion_mask(cached_scene.coastal_scene);
         return make_coastal_local_fish_detect_fn(
-            *ctx.mapper, cached_scene.coastal_scene.ocean, ai.fish, target_quality,
-            cached_scene.pier_mask_small.view(), /*water_tol_px_720=*/6.0);
+            *ctx.mapper, fish_ocean, ai.fish, target_quality,
+            cached_scene.pier_mask_small.view(), /*water_tol_px_720=*/6.0, fish_excl.view());
     }
     if (!cached_scene.water_mask_small.empty() &&
         (cached_scene.kind == FixedWaterKind::InlandRiverOrPond || cached_scene.kind == FixedWaterKind::BazaarCanal)) {

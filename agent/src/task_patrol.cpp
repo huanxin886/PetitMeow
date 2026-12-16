@@ -7476,16 +7476,20 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         auto fish_ocean_of = [](const CoastalSceneSegment& sc) -> OceanSegmentResult {
             return build_fish_shadow_ocean_mask(sc);
         };
+        auto fish_excl_of = [&](const CoastalSceneSegment& sc, const ImageView& frame_ref) -> Image {
+            return build_coastal_non_fish_exclusion_mask(sc, frame_ref, ctx.mapper);
+        };
         if (!cfg.patrol_only && !out_of_zone &&
             (scene.raw_deep_ocean_ratio >= 0.008 || scene.ocean.ocean_ratio >= 0.06)) {
             const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
             const OceanSegmentResult fish_ocean = fish_ocean_of(scene);
+            const Image fish_excl = fish_excl_of(scene, fv);
             auto search_timing = route_metrics.measure(RoutePhase::FishSearch);
             auto infer_timing = route_metrics.measure(RoutePhase::Inference);
             auto fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean,
                                               ctx.fish_detector, cfg.use_onnx,
                                               exclude_xy, cfg.target_quality,
-                                              fish_ai, pier_mask.view());
+                                              fish_ai, pier_mask.view(), fish_excl.view());
             infer_timing.finish();
             search_timing.finish();
             PETIT_IF_DEBUG(const std::size_t dbg_raw_fish_n = fishes.size(););
@@ -7670,10 +7674,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     auto reacquire_fn = [&](const ImageView& rf) {
                         const CoastalSceneSegment& rsc = get_scene_for(rf);
                         const OceanSegmentResult rfo = fish_ocean_of(rsc);
+                        const Image rexcl = fish_excl_of(rsc, rf);
                         return detect_fish_shadows(rf, *ctx.mapper, &rfo,
                                                    ctx.fish_detector, cfg.use_onnx,
                                                    std::nullopt, cfg.target_quality,
-                                                   fish_ai, rsc.pier_mask_small.view());
+                                                   fish_ai, rsc.pier_mask_small.view(), rexcl.view());
                     };
                     // 按所选抛竿策略执行对心转屏与靠岸走近，钓完原路回正。
                     double pre_aim_cam_dx = 0.0;
@@ -7807,10 +7812,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                     auto aim_detect_fn = [&](const ImageView& rf) {
                         const OceanSegmentResult cfo = fish_ocean_of(cached_scene);
+                        const Image cexcl = fish_excl_of(cached_scene, rf);
                         return detect_fish_shadows(rf, *ctx.mapper, &cfo,
                                                    ctx.fish_detector, cfg.use_onnx,
                                                    std::nullopt, cfg.target_quality,
-                                                   fish_ai, cached_scene.pier_mask_small.view());
+                                                   fish_ai, cached_scene.pier_mask_small.view(), cexcl.view());
                     };
                     detail::emit_info(ctx, "发现 " + std::to_string(fishes.size()) + " 条海鱼影，俯视估距 " +
                                                std::to_string(est_dist_720) + "px，停步瞄准鱼身 (" +

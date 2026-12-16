@@ -2653,33 +2653,165 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
 
 OceanSegmentResult build_fish_shadow_ocean_mask(const CoastalSceneSegment& sc) {
     OceanSegmentResult fo = sc.ocean;
-    if (sc.used_tidal_fallback && !sc.raw_deep_mask_small.empty() && sc.raw_deep_ocean_ratio >= 0.045) {
+    // 鱼影只在真正的海面生成：优先使用纯深海 raw_deep_mask_small，其次 pre_tidal_mask_small，最后才用 ocean.mask_small。
+    if (!sc.raw_deep_mask_small.empty() && sc.raw_deep_mask_small.channels() == 1) {
         fo.mask_small = sc.raw_deep_mask_small.clone();
         fo.ocean_ratio = sc.raw_deep_ocean_ratio;
-        fo.used_tidal_branch = true;
-    } else if (sc.used_beach_seg_onnx &&
-               sc.raw_deep_ocean_ratio >= 0.008 &&
-               !sc.beach_shoal_mask_small.empty() &&
-               sc.beach_shoal_mask_small.channels() == 1 &&
-               !fo.mask_small.empty() &&
-               fo.mask_small.width() == sc.beach_shoal_mask_small.width() &&
-               fo.mask_small.height() == sc.beach_shoal_mask_small.height()) {
-        const int shoal_px = count_nonzero(sc.beach_shoal_mask_small.view());
-        if (shoal_px >= 40) {
-            fo.mask_small = or_binary(fo.mask_small.view(), sc.beach_shoal_mask_small.view());
-            const int merged_px = count_nonzero(fo.mask_small.view());
-            const double total_px =
-                std::max(1.0, static_cast<double>(fo.mask_small.width() * fo.mask_small.height()));
-            fo.ocean_area_720 = std::max(fo.ocean_area_720, static_cast<int>(std::lround(merged_px * kAreaTo720)));
-            fo.ocean_ratio = std::max(fo.ocean_ratio, static_cast<double>(merged_px) / total_px);
+    } else if (!sc.ocean.pre_tidal_mask_small.empty() && sc.ocean.pre_tidal_mask_small.channels() == 1) {
+        fo.mask_small = sc.ocean.pre_tidal_mask_small.clone();
+        fo.ocean_ratio = sc.ocean.pre_tidal_ocean_ratio;
+    } else if (!sc.ocean.mask_small.empty() && sc.ocean.mask_small.channels() == 1) {
+        fo.mask_small = sc.ocean.mask_small.clone();
+    }
+
+    if (fo.mask_small.empty() || fo.mask_small.channels() != 1) {
+        return fo;
+    }
+
+    const int mw = fo.mask_small.width();
+    const int mh = fo.mask_small.height();
+    bool subtracted_non_fish = false;
+    auto subtract_mask = [&](const ImageView& m) {
+        if (m.empty() || m.channels() != 1) return;
+        Image resized_owned;
+        ImageView mv = m;
+        if (mv.width() != mw || mv.height() != mh) {
+            resized_owned = resize(m, mw, mh, InterpMode::Nearest);
+            mv = resized_owned.view();
         }
+        for (int y = 0; y < mh; ++y) {
+            const std::uint8_t* mr = mv.row(y);
+            std::uint8_t* dst = fo.mask_small.row(y);
+            for (int x = 0; x < mw; ++x) {
+                if (mr[x] != 0) {
+                    if (dst[x] != 0) {
+                        dst[x] = 0;
+                    }
+                    subtracted_non_fish = true;
+                }
+            }
+        }
+    };
+
+    // 严格扣除所有浅滩与沙滩掩膜，杜绝浅滩/沙滩误判鱼影。
+    subtract_mask(sc.tidal_mask_small.view());
+    subtract_mask(sc.beach_shoal_mask_small.view());
+    subtract_mask(sc.beach_sand_mask_small.view());
+
+    const int kept_px = count_nonzero(fo.mask_small.view());
+    const double total_px = std::max(1.0, static_cast<double>(mw * mh));
+    fo.ocean_area_720 = static_cast<int>(std::lround(kept_px * kAreaTo720));
+    fo.strict_area_720 = fo.ocean_area_720;
+    fo.ocean_ratio = std::min(fo.ocean_ratio, static_cast<double>(kept_px) / total_px);
+    if (kept_px == 0) {
+        fo.ocean_ratio = 0.0;
+        fo.mode = OceanLightingMode::None;
+    } else if (fo.ocean_ratio <= 0.0) {
+        fo.ocean_ratio = static_cast<double>(kept_px) / total_px;
+    }
+    if (subtracted_non_fish || sc.used_tidal_fallback || sc.used_beach_seg_onnx || sc.ocean.used_tidal_branch) {
+        // 阻止下游在纯 CV 路径里通过 segment_fish_water_candidates 把青绿浅滩再次补回鱼影水域。
+        fo.used_tidal_branch = true;
     }
     return fo;
 }
 
+Image build_coastal_non_fish_exclusion_mask(const CoastalSceneSegment& sc,
+                                            const ImageView& frame_bgr,
+                                            const CoordMapper* mapper) {
+    Image excl(kWorkW, kWorkH, 1, 0);
+    bool any_marked = false;
+    auto merge_mask = [&](const ImageView& m) {
+        if (m.empty() || m.channels() != 1) return;
+        Image resized_owned;
+        ImageView mv = m;
+        if (mv.width() != kWorkW || mv.height() != kWorkH) {
+            resized_owned = resize(m, kWorkW, kWorkH, InterpMode::Nearest);
+            mv = resized_owned.view();
+        }
+        for (int y = 0; y < kWorkH; ++y) {
+            const std::uint8_t* src = mv.row(y);
+            std::uint8_t* dst = excl.row(y);
+            for (int x = 0; x < kWorkW; ++x) {
+                if (src[x] != 0) {
+                    dst[x] = 255;
+                    any_marked = true;
+                }
+            }
+        }
+    };
+
+    merge_mask(sc.pier_mask_small.view());
+    merge_mask(sc.tidal_mask_small.view());
+    merge_mask(sc.beach_shoal_mask_small.view());
+    merge_mask(sc.beach_sand_mask_small.view());
+
+    // 未触发 beach_seg 时（如高海面帧率保护快路或纯 CV 回退），用帧像素在非深海区补齐大块暖色沙滩排斥，
+    // 严格要求连通面积 >= 3500px@720p 且不在深海掩膜内，绝不误伤深海中的金鱼描边小洞。
+    if (!sc.used_beach_seg_onnx && !frame_bgr.empty() && frame_bgr.channels() >= 3) {
+        const ImageView deep_ref =
+            (!sc.raw_deep_mask_small.empty() && sc.raw_deep_mask_small.channels() == 1)
+                ? sc.raw_deep_mask_small.view()
+                : ((!sc.ocean.pre_tidal_mask_small.empty() && sc.ocean.pre_tidal_mask_small.channels() == 1)
+                       ? sc.ocean.pre_tidal_mask_small.view()
+                       : sc.ocean.mask_small.view());
+        Image deep_owned;
+        ImageView deep_v = deep_ref;
+        if (!deep_v.empty() && (deep_v.width() != kWorkW || deep_v.height() != kWorkH)) {
+            deep_owned = resize(deep_v, kWorkW, kWorkH, InterpMode::Nearest);
+            deep_v = deep_owned.view();
+        }
+        const Image small = downsample_work(frame_bgr);
+        if (!small.empty()) {
+            const Image hsv = bgr_to_hsv(small.view());
+            const Image valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
+            Image sand_cand(kWorkW, kWorkH, 1, 0);
+            for (int y = 0; y < kWorkH; ++y) {
+                const std::uint8_t* vr = valid.row(y);
+                const std::uint8_t* dr = (!deep_v.empty()) ? deep_v.row(y) : nullptr;
+                const std::uint8_t* br = small.row(y);
+                const std::uint8_t* hr = hsv.row(y);
+                std::uint8_t* dst = sand_cand.row(y);
+                for (int x = 0; x < kWorkW; ++x) {
+                    if (vr[x] == 0) continue;
+                    if (dr != nullptr && dr[x] != 0) continue;
+                    const int b = br[x * 3 + 0];
+                    const int g = br[x * 3 + 1];
+                    const int r = br[x * 3 + 2];
+                    const int h = hr[x * 3 + 0];
+                    const int s = hr[x * 3 + 1];
+                    const int v = hr[x * 3 + 2];
+                    // 干/湿暖沙滩（排除冷蓝海、鲜绿草地与深暗影）。
+                    const bool is_warm_sand =
+                        (v >= 95 && s >= 12 && s <= 155 &&
+                         h >= 8 && h <= 34 &&
+                         (r - b) >= 12 && (g - b) >= 6 &&
+                         !(h >= 34 && g >= r + 8 && g >= b + 12));
+                    if (is_warm_sand) {
+                        dst[x] = 255;
+                    }
+                }
+            }
+            const int min_sand_px = area_from_720(3500);
+            if (count_nonzero(sand_cand.view()) >= min_sand_px) {
+                Image opened = erode_binary(sand_cand.view(), make_rect_kernel(3, 3).view());
+                opened = dilate_binary(opened.view(), make_rect_kernel(3, 3).view());
+                Image filtered = filter_components_custom(
+                    opened.view(), [&](const ComponentStat& st, const std::vector<int>&) {
+                        return st.area >= min_sand_px;
+                    });
+                merge_mask(filtered.view());
+            }
+        }
+    }
+
+    return any_marked ? excl : Image{};
+}
+
 Image segment_fish_water_candidates(const ImageView& frame_bgr,
                                     const OceanSegmentResult* cached_ocean,
-                                    const CoordMapper* mapper) {
+                                    const CoordMapper* mapper,
+                                    const ImageView& exclusion_mask_small) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return {};
     OceanSegmentResult owned;
     const OceanSegmentResult& base = cached_ocean ? *cached_ocean : (owned = segment_open_ocean(frame_bgr, mapper));
@@ -2687,14 +2819,27 @@ Image segment_fish_water_candidates(const ImageView& frame_bgr,
     const Image hsv = bgr_to_hsv(small.view());
     const Image valid = build_hud_valid_mask_small(kWorkW, kWorkH, false, mapper);
 
+    Image excl_owned;
+    ImageView excl_v;
+    if (!exclusion_mask_small.empty() && exclusion_mask_small.channels() == 1) {
+        if (exclusion_mask_small.width() == kWorkW && exclusion_mask_small.height() == kWorkH) {
+            excl_v = exclusion_mask_small;
+        } else {
+            excl_owned = resize(exclusion_mask_small, kWorkW, kWorkH, InterpMode::Nearest);
+            excl_v = excl_owned.view();
+        }
+    }
+
     Image extra(kWorkW, kWorkH, 1, 0);
     for (int y = 0; y < kWorkH; ++y) {
         const std::uint8_t* vr = valid.row(y);
+        const std::uint8_t* er = excl_v.empty() ? nullptr : excl_v.row(y);
         const std::uint8_t* br = small.row(y);
         const std::uint8_t* hr = hsv.row(y);
         std::uint8_t* dst = extra.row(y);
         for (int x = 0; x < kWorkW; ++x) {
             if (vr[x] == 0) continue;
+            if (er != nullptr && er[x] != 0) continue;
             const int b = br[x * 3 + 0];
             const int g = br[x * 3 + 1];
             const int r = br[x * 3 + 2];
@@ -2713,7 +2858,23 @@ Image segment_fish_water_candidates(const ImageView& frame_bgr,
         }
     }
     extra = clean_water_mask(extra.view(), 3, 6000, 15, 16000);
-    return or_binary(base.mask_small.view(), extra.view());
+    Image merged = or_binary(base.mask_small.view(), extra.view());
+    if (!excl_v.empty() && !merged.empty() && merged.channels() == 1) {
+        Image excl_m_owned;
+        ImageView emv = excl_v;
+        if (emv.width() != merged.width() || emv.height() != merged.height()) {
+            excl_m_owned = resize(excl_v, merged.width(), merged.height(), InterpMode::Nearest);
+            emv = excl_m_owned.view();
+        }
+        for (int y = 0; y < merged.height(); ++y) {
+            const std::uint8_t* er = emv.row(y);
+            std::uint8_t* mr = merged.row(y);
+            for (int x = 0; x < merged.width(); ++x) {
+                if (er[x] != 0) mr[x] = 0;
+            }
+        }
+    }
+    return merged;
 }
 
 Image extend_ocean_with_surf(const ImageView& bgr_frame,
