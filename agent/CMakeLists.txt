@@ -167,6 +167,7 @@ add_library(petit_core STATIC
     src/task_craft.cpp
     src/task_shop.cpp
     src/task_recovery.cpp
+    src/recovery_in_place.cpp
     src/network_recovery.cpp
     src/reward_popup_guard.cpp
     src/runtime_shot.cpp
@@ -606,4 +607,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_reward_popup_guard COMMAND test_reward_popup_guard)
     petit_configure_test_env(test_reward_popup_guard 30)
+
+    # 独立「自动复位」任务前置校验、原地脱困位移检测与提前中止离线单测
+    add_executable(test_recovery_in_place tests/test_recovery_in_place.cpp)
+    target_link_libraries(test_recovery_in_place PRIVATE petit_core)
+    target_include_directories(test_recovery_in_place PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_recovery_in_place PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_recovery_in_place PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_recovery_in_place COMMAND test_recovery_in_place)
+    petit_configure_test_env(test_recovery_in_place 30)
 endif()
