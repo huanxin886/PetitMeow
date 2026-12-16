@@ -204,6 +204,11 @@ void mask_hud_for_fish_detect(Image& bgr_frame, const CoordMapper& mapper) {
     const int br_x0 = safe.right() - static_cast<int>(std::lround((1280.0 - 960.0) * s));
     const int br_y0 = safe.bottom() - static_cast<int>(std::lround((720.0 - 520.0) * s));
     zero_rect(br_x0, br_y0, w - 1, h - 1);
+
+    // 补充遮蔽右下主抛竿大圆钮上半弧 (1044..1228, 454..520)@720P，杜绝 ONNX 把按钮边缘 (1114,481) 误检为海鱼影。
+    const int cast_x0 = safe.right() - static_cast<int>(std::lround((1280.0 - 1035.0) * s));
+    const int cast_y0 = safe.bottom() - static_cast<int>(std::lround((720.0 - 445.0) * s));
+    zero_rect(cast_x0, cast_y0, w - 1, h - 1);
 }
 
 std::vector<MultiClassDetection> parse_maa_multiclass_detect_detail(

@@ -2324,8 +2324,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
         // 0.3.7 极速精准：直接基于物理短边/DPI 归一化标称增益执行 85% 确定性阻尼首跳（>45px），
         // 去除冷启动保守试探与在线校准漂移，借助在途 FIFO 核销与 60ms 紧凑节拍快速收敛。
+        // 严禁在已亮实线命中 (BobberState::Hit) 时触发大跳偏离鱼影。
         if (prof.fast_damped_first_jump && !fast_jump_done &&
-            bh.state != BobberState::Red && dist > prof.fast_first_jump_min_dist_720) {
+            bh.state != BobberState::Red && bh.state != BobberState::Hit &&
+            dist > prof.fast_first_jump_min_dist_720) {
             const double safe_kx = std::max(0.8, active_kx());
             const double safe_ky = std::max(0.8, active_ky());
             const double damped_frac = cast_gain_calibrated ? 0.94 : prof.fast_first_jump_frac;
