@@ -168,7 +168,8 @@ PETIT_TEST(CoordMapperExact16x9AndWideNotchAndOverrides) {
     EXPECT_EQ(m720.roi("center_toast"), (petit::Rect{260, 110, 760, 250}));
     EXPECT_EQ(m720.roi("bubble_interior"), (petit::Rect{360, 535, 560, 145}));
     EXPECT_EQ(m720.roi("bubble_quote"), (petit::Rect{926, 480, 68, 50}));
-    EXPECT_EQ(m720.roi("dialogue_choice"), (petit::Rect{650, 80, 560, 500}));
+    EXPECT_EQ(m720.roi("dialogue_choice"), (petit::Rect{670, 128, 430, 382}));
+    EXPECT_EQ(m720.roi("top_right_hud"), (petit::Rect{830, 0, 450, 120}));
     EXPECT_EQ(m720.roi("dialogue_dots"), (petit::Rect{605, 662, 70, 33}));
     EXPECT_EQ(m720.roi("dialogue_arrow"), (petit::Rect{615, 682, 50, 36}));
     EXPECT_EQ(m720.roi("dialogue_text"), (petit::Rect{325, 520, 625, 145}));

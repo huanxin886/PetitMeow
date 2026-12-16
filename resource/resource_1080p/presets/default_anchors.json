@@ -176,10 +176,10 @@
     },
     "dialogue_choice": {
       "anchor": "center_right",
-      "x": -945.0,
-      "y": -420.0,
-      "w": 840.0,
-      "h": 750.0
+      "x": -915.0,
+      "y": -348.0,
+      "w": 645.0,
+      "h": 573.0
     },
     "dialogue_dots": {
       "anchor": "bottom_center",
@@ -225,9 +225,9 @@
     },
     "top_right_hud": {
       "anchor": "top_right",
-      "x": -630.0,
+      "x": -675.0,
       "y": 0.0,
-      "w": 630.0,
+      "w": 675.0,
       "h": 180.0
     },
     "phone_dock": {

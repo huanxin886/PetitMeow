@@ -2207,10 +2207,11 @@ PETIT_TEST(BroadcastQuekeNameplateAndCreamChoiceCrop) {
         struct CreamBodyOcr final : public petit::IOcrProvider {
             const ClickRecTouch* tb = nullptr;
             std::vector<petit::Rect>* seen = nullptr;
+            petit::Rect base_choice{};
             std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
                 if (!tb->clicks.empty()) return {};
-                // 记录所有落在右侧选项区的扫描 ROI（x==650），并模拟气泡正文仅在 y=510..560 可见。
-                if (roi.x == 650 && roi.y == 80) {
+                // 记录所有落在右侧选项区的扫描 ROI（起点与 dialogue_choice 一致），并模拟气泡正文仅在 y=510..560 可见。
+                if (roi.x == base_choice.x && roi.y == base_choice.y) {
                     seen->push_back(roi);
                     std::vector<petit::OcrHit> hits;
                     if (roi.bottom() > 510) {
@@ -2224,6 +2225,7 @@ PETIT_TEST(BroadcastQuekeNameplateAndCreamChoiceCrop) {
         } ocr;
         ocr.tb = &tb;
         ocr.seen = &choice_rois_seen;
+        ocr.base_choice = mapper.roi("dialogue_choice");
 
         petit::TaskContext ctx{};
         ctx.frames = &frames;
@@ -2268,15 +2270,17 @@ PETIT_TEST(BroadcastQuekeNameplateAndCreamChoiceCrop) {
 
         struct UpperChoiceOcr final : public petit::IOcrProvider {
             const ClickRecTouch* tb = nullptr;
+            petit::Rect base_choice{};
             std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
                 if (!tb->clicks.empty()) return {};
-                if (roi.x == 650 && roi.y == 80 && roi.bottom() <= 460 && roi.bottom() >= 326) {
+                if (roi.x == base_choice.x && roi.y == base_choice.y && roi.bottom() <= 460 && roi.bottom() >= 326) {
                     return {{"取消", {780, 290, 120, 36}, 0.99}};
                 }
                 return {};
             }
         } ocr;
         ocr.tb = &tb;
+        ocr.base_choice = mapper.roi("dialogue_choice");
 
         petit::TaskContext ctx{};
         ctx.frames = &frames;

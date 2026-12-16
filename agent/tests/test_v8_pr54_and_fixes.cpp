@@ -1,15 +1,18 @@
 #include "test_framework.hpp"
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "petit/bite_detector.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
@@ -1938,4 +1941,260 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
     check_top_home(/*direct_return=*/true, /*lose_frames=*/false);
     check_top_home(/*direct_return=*/false, /*lose_frames=*/true);
 
+}
+
+PETIT_TEST(DialogueChoiceRoiIsolationPillsActionExclusionAndNoHudShortcut) {
+    // 1. CoordMapper ROI 隔离与遗留 preset 升级保护。
+    {
+        petit::CoordMapper m720(1280, 720);
+        const petit::Rect choice = m720.roi("dialogue_choice");
+        const petit::Rect hud = m720.roi("top_right_hud");
+        EXPECT_EQ(choice, (petit::Rect{670, 128, 430, 382}));
+        EXPECT_EQ(hud, (petit::Rect{830, 0, 450, 120}));
+        EXPECT_TRUE(choice.y >= hud.bottom()); // 不切入右上 HUD
+        EXPECT_TRUE(hud.x <= 845);             // 完整覆盖星海唤舟 [858,70]
+
+        // 遗留 default_anchors 里的旧槽位值不得回退覆盖新版安全边界。
+        const auto legacy = m720.apply_profile_json(R"({
+            "rois": {
+                "dialogue_choice": {"anchor":"center_right","x":-630,"y":-280,"w":560,"h":500},
+                "top_right_hud": {"anchor":"top_right","x":-420,"y":0,"w":420,"h":120}
+            }
+        })");
+        EXPECT_TRUE(legacy.ok());
+        EXPECT_EQ(m720.roi("dialogue_choice"), (petit::Rect{670, 128, 430, 382}));
+        EXPECT_EQ(m720.roi("top_right_hud"), (petit::Rect{830, 0, 450, 120}));
+
+        // 显式用户自定义 ROI 仍允许正常覆盖。
+        const auto custom = m720.apply_profile_json(R"({
+            "rois": {"dialogue_choice": {"anchor":"center_right","x":-580,"y":-200,"w":400,"h":320}}
+        })");
+        EXPECT_TRUE(custom.ok());
+        EXPECT_EQ(m720.roi("dialogue_choice"), (petit::Rect{700, 160, 400, 320}));
+    }
+
+    auto draw_charcoal_rect = [](petit::Image& img, const petit::Rect& r) {
+        img.fill_rect_bgr(r, 42, 46, 53);
+        const int tw = std::max(8, r.w / 2);
+        const int th = std::max(6, r.h / 3);
+        img.fill_rect_bgr({r.x + (r.w - tw) / 2, r.y + (r.h - th) / 2, tw, th}, 238, 240, 244);
+    };
+
+    // 2. find_choice_pills 排除右下角动作圆钮与非横向/狭小暗斑（兼测 16:9 与 20:9）。
+    {
+        for (const auto& geom : std::array<std::pair<int, int>, 2>{{{1280, 720}, {2400, 1080}}}) {
+            petit::CoordMapper mapper(geom.first, geom.second);
+            const double s = mapper.scale();
+            petit::Image img(geom.first, geom.second, 3);
+            img.fill_bgr(70, 130, 82);
+
+            // 右下角动作钮位置涂炭黑+白中心，均应被热区排除。
+            for (const char* slot : {"cast_button", "sprint_button", "tool_wheel", "eat_button"}) {
+                const petit::Point c = mapper.point(slot);
+                const int hw = static_cast<int>(std::lround(46.0 * s));
+                const int hh = static_cast<int>(std::lround(46.0 * s));
+                draw_charcoal_rect(img, {c.x - hw, c.y - hh, hw * 2, hh * 2});
+            }
+            // ROI 内近方形圆钮 (w/h = 1.0 < 1.8) 与狭小暗斑 -> 均被几何约束拒绝。
+            const petit::Rect choice = mapper.roi("dialogue_choice");
+            const int sq = static_cast<int>(std::lround(60.0 * s));
+            draw_charcoal_rect(img, {choice.x + static_cast<int>(std::lround(40.0 * s)),
+                                     choice.y + static_cast<int>(std::lround(80.0 * s)), sq, sq});
+            draw_charcoal_rect(img, {choice.x + static_cast<int>(std::lround(140.0 * s)),
+                                     choice.y + static_cast<int>(std::lround(80.0 * s)),
+                                     static_cast<int>(std::lround(56.0 * s)),
+                                     static_cast<int>(std::lround(24.0 * s))});
+            EXPECT_TRUE(petit::DialogueDetector::find_choice_pills(img.view(), mapper).empty());
+
+            // 绘制合法横向对话胶囊 (w/h ≈ 4.8 >= 1.8) -> 精确检出 1 条。
+            const petit::Rect valid_pill{
+                choice.x + static_cast<int>(std::lround(40.0 * s)),
+                choice.y + static_cast<int>(std::lround(190.0 * s)),
+                static_cast<int>(std::lround(210.0 * s)),
+                static_cast<int>(std::lround(44.0 * s)),
+            };
+            draw_charcoal_rect(img, valid_pill);
+            const auto found = petit::DialogueDetector::find_choice_pills(img.view(), mapper);
+            EXPECT_EQ(found.size(), std::size_t{1});
+        }
+    }
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::DialogueDetector dd;
+    auto make_world = []() {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(70, 130, 82);
+        return img;
+    };
+    const petit::Rect pill_top{700, 310, 210, 44};
+    const petit::Rect pill_bot{700, 380, 210, 44};
+
+    // 3a. 无奶油气泡 + 主世界右上 HUD 命中「星球建设」：绝不允许「星海唤舟」等危险词短路绕过主世界护栏！
+    {
+        V8Clock clock;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::Image img = make_world();
+        draw_charcoal_rect(img, pill_top);
+        V8Frames frames([&]() { return petit::Result<petit::Image>::success(img.clone()); });
+        V8Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) {
+                return {{"星球建设", {1105, 70, 80, 22}, 0.99}, {"星海唤舟", {858, 70, 80, 22}, 0.99}};
+            }
+            return {{"星海唤舟", pill_top, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, false);
+        EXPECT_FALSE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.actions_taken, 0);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 3b. 无奶油气泡 + 路过 NPC 大世界交互胶囊（「对话」+ 友邻名）：直接放行不进恢复、0 点击。
+    {
+        V8Clock clock;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::Image img = make_world();
+        draw_charcoal_rect(img, pill_top);
+        draw_charcoal_rect(img, pill_bot);
+        V8Frames frames([&]() { return petit::Result<petit::Image>::success(img.clone()); });
+        V8Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 360 && roi.bottom() > 310) return {{"对话", pill_top, 0.98}};
+            if (roi.y < 430 && roi.bottom() > 380) return {{"小柴犬", pill_bot, 0.98}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, false);
+        EXPECT_FALSE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 3c. 纯 [pills ] 无奶油气泡且仅有噪点/吐司/危险词（无显式退出词）：绝不盲点底部块（0 点击）。
+    {
+        V8Clock clock;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::Image img = make_world();
+        draw_charcoal_rect(img, pill_top);
+        draw_charcoal_rect(img, pill_bot);
+        V8Frames frames([&]() { return petit::Result<petit::Image>::success(img.clone()); });
+        V8Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 360 && roi.bottom() > 310) {
+                return {{"P", pill_top, 0.95}, {"去打开界面", pill_top, 0.97}};
+            }
+            if (roi.y < 430 && roi.bottom() > 380) {
+                return {{"品", pill_bot, 0.95}, {"种星月卡", pill_bot, 0.98}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, false);
+        EXPECT_FALSE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 3d. 纯 [pills ] 真实「呼叫救援 / 取消」：只 OCR 胶囊包围盒（不扫整框 dialogue_choice），精准点击「取消」。
+    {
+        V8Clock clock;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::Image rescue_img = make_world();
+        draw_charcoal_rect(rescue_img, pill_top);
+        draw_charcoal_rect(rescue_img, pill_bot);
+        bool saw_full_choice_roi = false;
+        V8Frames frames([&]() {
+            return petit::Result<petit::Image>::success(tb.clicks.empty() ? rescue_img.clone() : make_world());
+        });
+        V8Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("dialogue_choice")) {
+                saw_full_choice_roi = true;
+                return {};
+            }
+            if (tb.clicks.empty()) {
+                if (roi.y < 360 && roi.bottom() > 310) return {{"呼叫救援", pill_top, 0.99}};
+                if (roi.y < 430 && roi.bottom() > 380) return {{"取消", pill_bot, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_FALSE(saw_full_choice_roi);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], pill_bot.center());
+    }
+
+    // 3e. 奶油气泡下若选项区仅出现危险词/吐司/大世界交互/单字噪点：全部拦截，回退安全推进点 (640,620)。
+    {
+        V8Clock clock;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::Image cream_img = make_world();
+        cream_img.fill_rect_bgr({350, 528, 580, 168}, 212, 234, 236);
+        cream_img.fill_rect_bgr({420, 575, 160, 14}, 60, 75, 95);
+        V8Frames frames([&]() {
+            return petit::Result<petit::Image>::success(tb.clicks.empty() ? cream_img.clone() : make_world());
+        });
+        V8Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!tb.clicks.empty()) return {};
+            const petit::Rect choice = mapper.roi("dialogue_choice");
+            if (roi.x == choice.x && roi.y == choice.y) {
+                return {
+                    {"星球建设", {700, 180, 120, 32}, 0.99},
+                    {"沐雪季", {700, 220, 100, 32}, 0.99},
+                    {"去打开界面", {700, 260, 140, 32}, 0.99},
+                    {"对话", {700, 300, 80, 32}, 0.99},
+                    {"P", {700, 340, 40, 30}, 0.99},
+                    {"一", {700, 380, 40, 30}, 0.99},
+                };
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{640, 620}));
+    }
 }
