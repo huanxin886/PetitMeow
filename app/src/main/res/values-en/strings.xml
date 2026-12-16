@@ -671,7 +671,7 @@
     <string name="run_log_elapsed_ms">%1$dm %2$ds</string>
     <string name="run_log_elapsed_s">%1$ds</string>
     <string name="run_log_agent_flood">Agent output is flooding; display paused. Full output goes to logcat.</string>
-    <string name="run_log_app_left_display">The target app left the virtual display and could not be moved back (%1$s).</string>
+    <string name="run_log_app_left_display">The target app drifted back to the primary display and could not be moved back (%1$s). Virtual display and Shizuku are still connected; on Android 15 or emulators like MuMu, grant Root and enable Root backend + Root Preserve-UID (uid=0) in Settings to pin it to an isolated virtual display, or switch to Foreground mode.</string>
     <string name="run_log_app_process_gone">The target app process is not running or was closed unexpectedly (%1$s).</string>
     <string name="run_log_app_unknown">unknown app</string>
     <string name="run_log_agent_flood_recovered">Agent output is back to normal</string>
@@ -1660,6 +1660,7 @@
     <string name="diag_error_code_fmt">%1$s</string>
     <string name="diag_error_node_fmt">Node: %1$s (%2$s)</string>
     <string name="diag_error_hint_label">Suggested Fix</string>
+    <string name="diag_hint_vd_drifted">The game window drifted back to the primary display (the virtual display and Shizuku/Root are still connected). On Android 15 or emulators such as MuMu, shell (uid=2000) often lacks trusted isolated virtual display permissions. Grant Root, switch to the Root backend, and enable Root Preserve-UID (uid=0) in Settings to pin the game inside an isolated virtual display; without Root, disable freeform/fullscreen takeover or use Foreground mode.</string>
     <string name="diag_hint_vd_disconnected">Virtual display disconnected or target app left the display. Check Shizuku/Root status, disable battery optimization, and retry.</string>
     <string name="diag_hint_white_splash">Game splash screen or startup timed out. Increase launch timeout, check network/hotfix updates, or launch once manually.</string>
     <string name="diag_hint_low_stamina">Low character stamina detected. Restore stamina/food or enable the auto-eat assist option before retrying.</string>
@@ -2530,10 +2531,10 @@
     <string name="preview_inactive_migrated_primary">Switched to main screen; no active virtual display</string>
 
     <!-- cloudphone-touch-and-fps15 -->
-    <string name="settings_preserve_root_privilege">Cloudphone Root Preserve-UID Touch Compat</string>
-    <string name="settings_preserve_root_privilege_desc">Keep uid=0 in the privileged process under Root backend to bypass INJECT_EVENTS blocks on shell(uid=2000) in some cloudphones; keep off on normal devices</string>
+    <string name="settings_preserve_root_privilege">Root Preserve-UID Compat (Cloudphone / Emulator uid=0)</string>
+    <string name="settings_preserve_root_privilege_desc">Keep uid=0 in the privileged process under Root backend to obtain an isolated trusted virtual display on Android 15 / emulators (such as MuMu) and bypass INJECT_EVENTS blocks on shell(uid=2000) in cloudphones; keep off on normal devices</string>
     <string name="settings_preserve_root_privilege_requires_root">Available only when the Root backend is selected</string>
-    <string name="search_keywords_preserve_root">cloudphone root preserve uid 0 touch inject INJECT_EVENTS</string>
+    <string name="search_keywords_preserve_root">cloudphone emulator MuMu root preserve uid 0 touch inject drift virtual display INJECT_EVENTS</string>
     <string name="settings_vd_focus_boost">Virtual Display Focus Boost (Experimental)</string>
     <string name="settings_vd_focus_boost_desc">Mitigates 15 FPS background throttling on some 120Hz VRR panels by lifting virtual display focus and refresh rate, restoring main screen focus on exit</string>
     <string name="settings_vd_focus_boost_requires_privileged">Available only in Shizuku or Root virtual display mode</string>

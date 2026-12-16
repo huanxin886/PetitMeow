@@ -138,6 +138,8 @@ data class FrameHealthPolicy(
     val staticLoadingThresholdMs: Long = 8_000L,
     /** 首版受控恢复预算上限（最多 1 次） */
     val maxRecoveryAttempts: Int = 1,
+    /** 冷启动开屏二段切窗漂移允许的受控拉回次数（稳态遵循 maxRecoveryAttempts，期间仍严格禁触控） */
+    val maxColdStartDriftRecoveries: Int = 2,
     /** 冷启动开屏阶段原生生产帧号停滞宽限阈值（覆盖 API 30 等设备游戏开屏静态过场，防 8s 即早熔断） */
     val coldStartStaleFrameTimeoutMs: Long = 28_000L,
 ) {
@@ -211,6 +213,7 @@ class FrameHealthTriage(
     private var lastContentHash: Long? = null
     private var sameHashSinceMs: Long? = null
     private var recoveryAttempts: Int = 0
+    private var driftRecoveryAttempts: Int = 0
     private var escalatedCurrentGen: Boolean = false
 
     fun currentRecoveryAttempts(): Int = recoveryAttempts
@@ -253,10 +256,10 @@ class FrameHealthTriage(
                     status = FrameHealthStatus.DISPLAY_TARGET_MISMATCH,
                     errorCode = DisplayErrorCodes.DISPLAY_TARGET_MISMATCH,
                     allowInput = false,
-                    action = RecoveryAction.STOP_AND_DIAGNOSE,
+                    action = allocateDriftRecovery(sample.inColdStartWindow),
                     sample = sample,
                     ageMs = computedAgeMs,
-                    detail = "target not on expected display ${sample.displayId} (observed=${sample.targetObservedDisplayId})",
+                    detail = "target not on expected display ${sample.displayId} (observed=${sample.targetObservedDisplayId}, coldStart=${sample.inColdStartWindow})",
                 )
             }
         }
@@ -434,6 +437,21 @@ class FrameHealthTriage(
     private fun allocateRecovery(): RecoveryAction {
         if (!escalatedCurrentGen && recoveryAttempts < policy.maxRecoveryAttempts) {
             escalatedCurrentGen = true
+            recoveryAttempts += 1
+            return RecoveryAction.CONTROLLED_RECOVER
+        }
+        return RecoveryAction.STOP_AND_DIAGNOSE
+    }
+
+    /** 目标窗口漂移离屏时先尝试原地拉回（冷启动期放宽至 maxColdStartDriftRecoveries），超限再停机诊断 */
+    private fun allocateDriftRecovery(inColdStartWindow: Boolean): RecoveryAction {
+        val driftBudget = if (inColdStartWindow) {
+            maxOf(policy.maxRecoveryAttempts, policy.maxColdStartDriftRecoveries)
+        } else {
+            policy.maxRecoveryAttempts
+        }
+        if (driftRecoveryAttempts < driftBudget) {
+            driftRecoveryAttempts += 1
             recoveryAttempts += 1
             return RecoveryAction.CONTROLLED_RECOVER
         }

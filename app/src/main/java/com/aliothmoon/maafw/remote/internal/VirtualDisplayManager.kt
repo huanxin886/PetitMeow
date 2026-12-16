@@ -1133,6 +1133,12 @@ object VirtualDisplayManager {
                 VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
                 VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
             ),
+            // 中间兼容档：部分 ROM/模拟器拒绝 shell 的 TRUSTED 但放行 OWN_DISPLAY_GROUP，避免直接退回共享主屏组 0
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+            ),
             intArrayOf(VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED),
         )
 
@@ -1163,6 +1169,11 @@ object VirtualDisplayManager {
             ),
             intArrayOf(
                 VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+            ),
+            intArrayOf(
                 VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
                 VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
                 VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,

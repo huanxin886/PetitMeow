@@ -278,6 +278,7 @@ data class SnapshotItem(
 
 /** Classified error category used by UI to render localized contextual remediation hints. */
 enum class ErrorHintKind {
+    DISPLAY_TARGET_DRIFTED,
     VIRTUAL_DISPLAY_DISCONNECTED,
     WHITE_SPLASH_TIMEOUT,
     LOW_STAMINA,
@@ -773,9 +774,12 @@ class RunDiagnosticsStore(
                 .lowercase(Locale.ROOT)
             if (haystack.isBlank()) return ErrorHintKind.UNKNOWN
             return when {
+                "display_target_mismatch" in haystack || "target_on_main_display" in haystack ||
+                    "left_display" in haystack || "display_drift" in haystack ->
+                    ErrorHintKind.DISPLAY_TARGET_DRIFTED
                 "virtual_display" in haystack || "display_disconnected" in haystack ||
-                    "left_display" in haystack || "vd_lost" in haystack || "surface" in haystack ||
-                    "display_target_mismatch" in haystack || "display_create_failed" in haystack ||
+                    "vd_lost" in haystack || "surface" in haystack ||
+                    "display_create_failed" in haystack ||
                     "display_generation_stale" in haystack ->
                     ErrorHintKind.VIRTUAL_DISPLAY_DISCONNECTED
                 "splash" in haystack || "white_screen" in haystack || "boot_timeout" in haystack ||

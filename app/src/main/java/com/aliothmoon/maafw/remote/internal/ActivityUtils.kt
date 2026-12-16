@@ -174,6 +174,9 @@ object ActivityUtils {
         return startActivity(intent, displayId).also { started ->
             if (started) {
                 lastLaunched = targetPackage to displayId
+                if (displayId > Display.DEFAULT_DISPLAY) {
+                    DisplayPinEnforcer.rememberTargetPackage(targetPackage)
+                }
                 // 冷启动时任务多半还没进 getRunningTasks，这一下常落空，由看门狗巡检与拉回校验补上
                 if (excludeFromRecents) excludeFromRecents(targetPackage, displayId)
             }

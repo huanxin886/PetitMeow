@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.AppWatchdog
+import com.aliothmoon.maafw.remote.internal.DisplayPinEnforcer
 import com.aliothmoon.maafw.remote.internal.FrameHealthStatus
 import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
@@ -215,7 +216,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
         ProcessExit.exit("destroy requested") {
             executeRemoteDestroyCleanup(
                 unlinkClientDeath = clientDeathLink::unlink,
-                stopWatchdog = AppWatchdog::stopWatching,
+                stopWatchdog = {
+                DisplayPinEnforcer.stop()
+                AppWatchdog.stopWatching()
+            },
                 stopStaleFrameGuard = StaleFrameGuard::stop,
                 stopRunner = { if (runnerDelegate.isInitialized()) runner.stop() },
                 cancelTouches = { cancelTouches() },
@@ -633,7 +637,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
             extractPackageName = ActivityUtils::packageNameOf,
             activeVirtualDisplayId = VirtualDisplayManager::getDisplayId,
             isAppAliveOnVirtualDisplay = ActivityUtils::isAppAliveOnVirtualDisplay,
-            stopWatchdog = AppWatchdog::stopWatching,
+            stopWatchdog = {
+                DisplayPinEnforcer.stop()
+                AppWatchdog.stopWatching()
+            },
             moveTaskToPrimaryAndVerify = ActivityUtils::moveAppTaskToPrimaryDisplayAndVerify,
             isAppOnPrimary = { pkg -> ActivityUtils.isAppOnDisplay(pkg, Display.DEFAULT_DISPLAY) },
             setModePrimary = { virtualDisplayMode.set(DisplayMode.PRIMARY) },
@@ -994,7 +1001,16 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 }
                 runner.start(runPlanJson)
             },
-            startWatchdog = { AppWatchdog.startWatching(runner::isRunning) },
+            startWatchdog = {
+                AppWatchdog.startWatching(runner::isRunning)
+                backgroundDisplayId()?.let { vdId ->
+                    DisplayPinEnforcer.start(
+                        displayId = vdId,
+                        isRunActive = runner::isRunning,
+                        targetPackageProvider = { AppWatchdog.targetPackage },
+                    )
+                }
+            },
             startStaleFrameGuard = {
                 lastControlledRecoveryOutcome.set(null)
                 staleFrameGuardActive.set(true)
@@ -1081,6 +1097,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun stopDisplayWatchers() {
         staleFrameGuardActive.set(false)
+        DisplayPinEnforcer.stop()
         AppWatchdog.stopWatching()
         StaleFrameGuard.stop()
     }
@@ -1839,7 +1856,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
      * 它自己按 flag 文件判要不要动手，没改过时是空操作
      */
     private fun cleanup() {
-        // 兜底 shutdown hook 单独调 cleanup() 时同样严先停看门狗再拆虚拟屏
+        // 兜底 shutdown hook 单独调 cleanup() 时同样严先停看门狗与强固定器再拆虚拟屏
+        step("display pin") { DisplayPinEnforcer.stop() }
         step("watchdog") { AppWatchdog.stopWatching() }
         step("stale frame") {
             staleFrameGuardActive.set(false)

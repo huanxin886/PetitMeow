@@ -515,6 +515,7 @@ class RunDiagnosticsAndTelemetryTest {
 
         // Verify contextual hint classifier
         assertEquals(ErrorHintKind.LOW_STAMINA, RunDiagnosticsStore.classifyErrorHint("LOW_STAMINA", null))
+        assertEquals(ErrorHintKind.DISPLAY_TARGET_DRIFTED, RunDiagnosticsStore.classifyErrorHint("DISPLAY_TARGET_MISMATCH", "TARGET_ON_MAIN_DISPLAY"))
         assertEquals(ErrorHintKind.VIRTUAL_DISPLAY_DISCONNECTED, RunDiagnosticsStore.classifyErrorHint(null, "virtual_display lost"))
         assertEquals(ErrorHintKind.WHITE_SPLASH_TIMEOUT, RunDiagnosticsStore.classifyErrorHint("WHITE_SCREEN", "boot_timeout"))
         assertEquals(ErrorHintKind.ACCESSIBILITY_PINCH, RunDiagnosticsStore.classifyErrorHint(null, "a11y pinch unsupported"))

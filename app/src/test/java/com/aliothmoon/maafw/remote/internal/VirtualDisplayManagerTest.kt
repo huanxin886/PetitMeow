@@ -65,6 +65,17 @@ class VirtualDisplayManagerTest {
     }
 
     @Test
+    fun `Android 14+ retries OWN_DISPLAY_GROUP without TRUSTED before dropping to group 0`() {
+        val tiers = combined(35)
+        val (selectedTier, _) = VirtualDisplayManager.createWithFallback(tiers) { flags ->
+            if (flags and trusted != 0) throw SecurityException("ADD_TRUSTED_DISPLAY denied")
+            "vd-own-group"
+        }
+        assertTrue(tiers[selectedTier] and trusted == 0)
+        assertTrue(tiers[selectedTier] and ownDisplayGroup != 0)
+    }
+
+    @Test
     fun `first accepted tier wins`() {
         val tried = mutableListOf<Int>()
         val result = VirtualDisplayManager.createWithFallback(listOf(1, 2)) { tried += it; "vd$it" }

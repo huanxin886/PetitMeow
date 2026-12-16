@@ -161,12 +161,38 @@ class FrameHealthTriageTest {
         val drifted = triage.evaluate(baseSample(displayId = 2, targetOnDisplay = false, targetDisplayId = 0))
         assertEquals(FrameHealthStatus.DISPLAY_TARGET_MISMATCH, drifted.status)
         assertEquals(DisplayErrorCodes.DISPLAY_TARGET_MISMATCH, drifted.errorCode)
+        assertEquals(RecoveryAction.CONTROLLED_RECOVER, drifted.recoveryAction)
         assertFalse(drifted.allowBusinessInput)
 
         val staleGen = triage.evaluate(baseSample(expectedGen = 4L, observedGen = 3L))
         assertEquals(FrameHealthStatus.DISPLAY_TARGET_MISMATCH, staleGen.status)
         assertEquals(DisplayErrorCodes.DISPLAY_GENERATION_STALE, staleGen.errorCode)
+        assertEquals(RecoveryAction.STOP_AND_DIAGNOSE, staleGen.recoveryAction)
         assertFalse(staleGen.allowBusinessInput)
+    }
+
+    @Test
+    fun `冷启动漂移主屏允许受控拉回预算且全程禁止触控，超限后熔断停机`() {
+        val triage = FrameHealthTriage(
+            FrameHealthPolicy(maxRecoveryAttempts = 1, maxColdStartDriftRecoveries = 2),
+        )
+        val driftSample = baseSample(
+            displayId = 2,
+            targetOnDisplay = false,
+            targetDisplayId = 0,
+            inColdStartWindow = true,
+        )
+        val first = triage.evaluate(driftSample)
+        assertEquals(RecoveryAction.CONTROLLED_RECOVER, first.recoveryAction)
+        assertFalse(first.allowBusinessInput)
+
+        val second = triage.evaluate(driftSample.copy(nowElapsedMs = 2_000L))
+        assertEquals(RecoveryAction.CONTROLLED_RECOVER, second.recoveryAction)
+        assertFalse(second.allowBusinessInput)
+
+        val third = triage.evaluate(driftSample.copy(nowElapsedMs = 3_000L))
+        assertEquals(RecoveryAction.STOP_AND_DIAGNOSE, third.recoveryAction)
+        assertFalse(third.allowBusinessInput)
     }
 
     @Test

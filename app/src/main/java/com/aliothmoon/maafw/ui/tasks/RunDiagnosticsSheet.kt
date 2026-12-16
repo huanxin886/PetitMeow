@@ -1484,6 +1484,7 @@ private fun outcomeColor(outcome: String, isRunning: Boolean): Color {
 
 @Composable
 private fun errorHintText(kind: ErrorHintKind): String = when (kind) {
+    ErrorHintKind.DISPLAY_TARGET_DRIFTED -> stringResource(R.string.diag_hint_vd_drifted)
     ErrorHintKind.VIRTUAL_DISPLAY_DISCONNECTED -> stringResource(R.string.diag_hint_vd_disconnected)
     ErrorHintKind.WHITE_SPLASH_TIMEOUT -> stringResource(R.string.diag_hint_white_splash)
     ErrorHintKind.LOW_STAMINA -> stringResource(R.string.diag_hint_low_stamina)
