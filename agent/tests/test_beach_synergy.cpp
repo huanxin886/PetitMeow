@@ -11,6 +11,7 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/fixed_fishing_helper.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
@@ -790,5 +791,19 @@ PETIT_TEST(CoastalFishMaskAndGateRejectShoalAndSandAllowDeepSeaAndInland) {
             frame.view(), mapper, inland_boxes, inland_water.view(), {},
             std::nullopt, "all", 100.0, 600.0, 0.0, true, true, 445.0, excl.view());
         EXPECT_EQ(bazaar_kept.size(), std::size_t{1});
+    }
+
+    // 5. 定点海钓场景构造时自动缓存基于当帧 frame_bgr 的 non_fish_exclusion_mask_small，
+    //    确保无 beach_seg 帧下瞄准期局部裁窗与初检/重检的暖沙滩排斥口径 100% 一致。
+    {
+        petit::CoordMapper mutable_mapper(1280, 720);
+        petit::TaskContext fixed_ctx{};
+        fixed_ctx.mapper = &mutable_mapper;
+        const petit::FixedWaterScene fscene = petit::detect_fixed_spot_scene_only(
+            fixed_ctx, frame.view(), /*use_onnx=*/false, petit::FixedWaterKind::Ocean);
+        EXPECT_EQ(fscene.kind, petit::FixedWaterKind::Ocean);
+        EXPECT_FALSE(fscene.non_fish_exclusion_mask_small.empty());
+        EXPECT_TRUE(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 20, 30, 110, 150) >= 6000);
+        EXPECT_EQ(count_nonzero_in_rect(fscene.non_fish_exclusion_mask_small.view(), 210, 40, 300, 140), 0);
     }
 }

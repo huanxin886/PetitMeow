@@ -29,9 +29,10 @@ struct FixedWaterScene {
     FixedWaterKind kind = FixedWaterKind::Unknown;
     CoastalSceneSegment coastal_scene{};
     RiverSegmentResult river_water{};
-    Image water_mask_small;     // 320x180 单通道水域掩膜
-    Image pier_mask_small;      // Ocean 栈桥排斥掩膜
-    Image route_exclusion_mask; // Inland 白线排斥掩膜
+    Image water_mask_small;              // 320x180 单通道水域掩膜
+    Image pier_mask_small;               // Ocean 栈桥排斥掩膜
+    Image non_fish_exclusion_mask_small; // Ocean 320x180 浅滩/沙滩/码头硬排斥掩膜（含无 beach_seg 暖沙兜底）
+    Image route_exclusion_mask;          // Inland 白线排斥掩膜
     double water_ratio = 0.0;
     double centroid_x_norm = 0.5;
     double centroid_y_norm = 0.35;
