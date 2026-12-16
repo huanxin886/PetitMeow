@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-16T07:26:52Z",
+  "generated_at": "2026-12-16T08:58:33Z",
   "repos": {
     "petitmeow": "huanxin886/PetitMeow",
     "upstream": "architect9331/MaaPetit"
@@ -52,8 +52,19 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/54241665?v=4",
       "html_url": "https://github.com/CsuCook1e",
       "petitmeow_commits": 0,
-      "upstream_commits": 40,
-      "total_commits": 40,
+      "upstream_commits": 41,
+      "total_commits": 41,
+      "sources": [
+        "upstream"
+      ]
+    },
+    {
+      "login": "Kimor4h",
+      "avatar_url": "https://avatars.githubusercontent.com/u/151509587?v=4",
+      "html_url": "https://github.com/Kimor4h",
+      "petitmeow_commits": 0,
+      "upstream_commits": 37,
+      "total_commits": 37,
       "sources": [
         "upstream"
       ]
@@ -70,23 +81,12 @@
       ]
     },
     {
-      "login": "Kimor4h",
-      "avatar_url": "https://avatars.githubusercontent.com/u/151509587?v=4",
-      "html_url": "https://github.com/Kimor4h",
-      "petitmeow_commits": 0,
-      "upstream_commits": 32,
-      "total_commits": 32,
-      "sources": [
-        "upstream"
-      ]
-    },
-    {
       "login": "CoffeeRong",
       "avatar_url": "https://avatars.githubusercontent.com/u/45674719?v=4",
       "html_url": "https://github.com/CoffeeRong",
       "petitmeow_commits": 0,
-      "upstream_commits": 21,
-      "total_commits": 21,
+      "upstream_commits": 22,
+      "total_commits": 22,
       "sources": [
         "upstream"
       ]
@@ -140,8 +140,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/334114640?v=4",
       "html_url": "https://github.com/orikami048",
       "petitmeow_commits": 0,
-      "upstream_commits": 10,
-      "total_commits": 10,
+      "upstream_commits": 11,
+      "total_commits": 11,
       "sources": [
         "upstream"
       ]
