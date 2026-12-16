@@ -1,0 +1,8617 @@
+{
+  "schema_version": 1,
+  "total_species": 317,
+  "total_sets": 27,
+  "sets": [
+    {
+      "id": "94026",
+      "kind": "fish",
+      "name": "鱼跃河川·沐雪",
+      "name_tw": "魚躍河川・沐雪",
+      "name_en": "Over the Flowing Streams: Snowfall",
+      "count": 12
+    },
+    {
+      "id": "94027",
+      "kind": "fish",
+      "name": "鱼跃海渊·沐雪",
+      "name_tw": "魚躍海淵・沐雪",
+      "name_en": "Over the Abyssal Deeps: Snowfall",
+      "count": 12
+    },
+    {
+      "id": "94007",
+      "kind": "fish",
+      "name": "鱼荡四季",
+      "name_tw": "魚蕩四季",
+      "name_en": "Gliding Through the Seasons",
+      "count": 20
+    },
+    {
+      "id": "94004",
+      "kind": "fish",
+      "name": "鱼荡四季·特产",
+      "name_tw": "魚蕩四季・特產",
+      "name_en": "Gliding Through the Seasons: Specialty",
+      "count": 8
+    },
+    {
+      "id": "94009",
+      "kind": "fish",
+      "name": "海阔任鱼跃",
+      "name_tw": "海闊任魚躍",
+      "name_en": "Into the Open Sea",
+      "count": 16
+    },
+    {
+      "id": "94003",
+      "kind": "fish",
+      "name": "冬鱼潜渊",
+      "name_tw": "冬魚潛淵",
+      "name_en": "Wintertide Denizens",
+      "count": 20
+    },
+    {
+      "id": "94001",
+      "kind": "fish",
+      "name": "春水鱼游",
+      "name_tw": "春水魚游",
+      "name_en": "Springtide Roamers",
+      "count": 19
+    },
+    {
+      "id": "94005",
+      "kind": "fish",
+      "name": "星屿之澹（禾夏）",
+      "name_tw": "星嶼之澹（禾夏）",
+      "name_en": "Serene Islet Waters (Hexia)",
+      "count": 8
+    },
+    {
+      "id": "94006",
+      "kind": "fish",
+      "name": "星屿之沧（禾夏）",
+      "name_tw": "星嶼之滄（禾夏）",
+      "name_en": "Azure Islet Waters (Hexia)",
+      "count": 8
+    },
+    {
+      "id": "94010",
+      "kind": "fish",
+      "name": "星屿之澹（塔法）",
+      "name_tw": "星嶼之澹（塔法）",
+      "name_en": "Serene Islet Waters (Taffeh)",
+      "count": 8
+    },
+    {
+      "id": "94011",
+      "kind": "fish",
+      "name": "星屿之沧（塔法）",
+      "name_tw": "星嶼之滄（塔法）",
+      "name_en": "Azure Islet Waters (Taffeh)",
+      "count": 8
+    },
+    {
+      "id": "94028",
+      "kind": "insect",
+      "name": "虫鸣山林·沐雪",
+      "name_tw": "蟲鳴山林・沐雪",
+      "name_en": "Entomic Chorus of the Forest: Snowfall",
+      "count": 12
+    },
+    {
+      "id": "94022",
+      "kind": "insect",
+      "name": "四季虫歌·地面",
+      "name_tw": "四季蟲歌・地面",
+      "name_en": "Chorus of All Seasons: Ground",
+      "count": 9
+    },
+    {
+      "id": "94024",
+      "kind": "insect",
+      "name": "四季虫歌·视平",
+      "name_tw": "四季蟲歌・視平",
+      "name_en": "Chorus of All Seasons: Eye Level",
+      "count": 8
+    },
+    {
+      "id": "94023",
+      "kind": "insect",
+      "name": "四季虫歌·高空",
+      "name_tw": "四季蟲歌・高空",
+      "name_en": "Chorus of All Seasons: Overhead",
+      "count": 9
+    },
+    {
+      "id": "94020",
+      "kind": "insect",
+      "name": "四季虫歌·特产",
+      "name_tw": "四季蟲歌・特產",
+      "name_en": "Chorus of All Seasons: Specialty",
+      "count": 8
+    },
+    {
+      "id": "94018",
+      "kind": "insect",
+      "name": "冬沐虫歌",
+      "name_tw": "冬沐蟲歌",
+      "name_en": "Chirps in the Winter Sun",
+      "count": 17
+    },
+    {
+      "id": "94019",
+      "kind": "insect",
+      "name": "虫鸣春晓",
+      "name_tw": "蟲鳴春曉",
+      "name_en": "Spring Dawn Chorus",
+      "count": 17
+    },
+    {
+      "id": "94021",
+      "kind": "insect",
+      "name": "虫舞星屿（禾夏）",
+      "name_tw": "蟲舞星嶼（禾夏）",
+      "name_en": "Islet Flutterers (Hexia)",
+      "count": 8
+    },
+    {
+      "id": "94025",
+      "kind": "insect",
+      "name": "虫舞星屿（塔法）",
+      "name_tw": "蟲舞星嶼（塔法）",
+      "name_en": "Islet Flutterers (Taffeh)",
+      "count": 8
+    },
+    {
+      "id": "94029",
+      "kind": "shore",
+      "name": "浪潮涌岸·沐雪",
+      "name_tw": "浪潮湧岸・沐雪",
+      "name_en": "Where the Tides Break: Snowfall",
+      "count": 12
+    },
+    {
+      "id": "94016",
+      "kind": "shore",
+      "name": "潮涌四季",
+      "name_tw": "潮湧四季",
+      "name_en": "Tides of the Turning Year",
+      "count": 22
+    },
+    {
+      "id": "94014",
+      "kind": "shore",
+      "name": "潮涌四季·特产",
+      "name_tw": "潮湧四季・特產",
+      "name_en": "Tides of the Turning Year: Specialty",
+      "count": 4
+    },
+    {
+      "id": "94012",
+      "kind": "shore",
+      "name": "冬涌潮起",
+      "name_tw": "冬湧潮起",
+      "name_en": "Winter Tides Rising",
+      "count": 14
+    },
+    {
+      "id": "94013",
+      "kind": "shore",
+      "name": "滩岸铺春",
+      "name_tw": "灘岸鋪春",
+      "name_en": "Spring on the Shore",
+      "count": 14
+    },
+    {
+      "id": "94015",
+      "kind": "shore",
+      "name": "星屿之滩（禾夏）",
+      "name_tw": "星嶼之灘（禾夏）",
+      "name_en": "Islet Strand (Hexia)",
+      "count": 8
+    },
+    {
+      "id": "94017",
+      "kind": "shore",
+      "name": "星屿之滩（塔法）",
+      "name_tw": "星嶼之灘（塔法）",
+      "name_en": "Islet Strand (Taffeh)",
+      "count": 8
+    }
+  ],
+  "species": [
+    {
+      "id": "41001",
+      "kind": "fish",
+      "name": "三色锦鲤",
+      "name_tw": "三色錦鯉",
+      "name_en": "Calico Koi",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94005",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Calico Koi",
+        "calico koi",
+        "三色錦鯉"
+      ]
+    },
+    {
+      "id": "41002",
+      "kind": "fish",
+      "name": "草鱼",
+      "name_tw": "草魚",
+      "name_en": "Grass Carp",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 14,
+      "set": "94007",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Grass Carp",
+        "grass carp",
+        "草魚"
+      ]
+    },
+    {
+      "id": "41003",
+      "kind": "fish",
+      "name": "虹鳟",
+      "name_tw": "虹鱒",
+      "name_en": "Rainbow Trout",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94007",
+      "slot_index": 2,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Rainbow Trout",
+        "rainbow trout",
+        "虹鱒"
+      ]
+    },
+    {
+      "id": "41004",
+      "kind": "fish",
+      "name": "斑腰单孔鲀",
+      "name_tw": "斑腰單孔魨",
+      "name_en": "Target Puffer",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94001",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Target Puffer",
+        "target puffer",
+        "斑腰單孔魨"
+      ]
+    },
+    {
+      "id": "41005",
+      "kind": "fish",
+      "name": "金球鲀",
+      "name_tw": "金球魨",
+      "name_en": "Golden Puffer",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94001",
+      "slot_index": 2,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Golden Puffer",
+        "golden puffer",
+        "金球魨"
+      ]
+    },
+    {
+      "id": "41006",
+      "kind": "fish",
+      "name": "食蚊鱼",
+      "name_tw": "大肚魚",
+      "name_en": "Mosquitofish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 15,
+      "set": "94007",
+      "slot_index": 3,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Mosquitofish",
+        "mosquitofish",
+        "大肚魚"
+      ]
+    },
+    {
+      "id": "41007",
+      "kind": "fish",
+      "name": "一眉道人鱼",
+      "name_tw": "一眉道人魚",
+      "name_en": "Red-Line Torpedo Barb",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 43,
+      "set": "94007",
+      "slot_index": 4,
+      "habitat": "lowlake",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Red-Line Torpedo Barb",
+        "red line torpedo barb",
+        "一眉道人魚"
+      ]
+    },
+    {
+      "id": "41008",
+      "kind": "fish",
+      "name": "红月雷龙",
+      "name_tw": "紅月雷龍",
+      "name_en": "Redmoon Snakehead",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94007",
+      "slot_index": 5,
+      "habitat": "waterfall",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Redmoon Snakehead",
+        "redmoon snakehead",
+        "紅月雷龍"
+      ]
+    },
+    {
+      "id": "41009",
+      "kind": "fish",
+      "name": "红纹刺鳅",
+      "name_tw": "紅紋刺鰍",
+      "name_en": "Fire Eel",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94001",
+      "slot_index": 3,
+      "habitat": "lowlake",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Fire Eel",
+        "fire eel",
+        "紅紋刺鰍"
+      ]
+    },
+    {
+      "id": "41010",
+      "kind": "fish",
+      "name": "玫瑰鿕",
+      "name_tw": "玫瑰斑馬魚",
+      "name_en": "Rose Danio",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94001",
+      "slot_index": 4,
+      "habitat": "lowlake",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Rose Danio",
+        "rose danio",
+        "玫瑰斑馬魚"
+      ]
+    },
+    {
+      "id": "41011",
+      "kind": "fish",
+      "name": "太阳鱼",
+      "name_tw": "太陽魚",
+      "name_en": "Bluegill",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94007",
+      "slot_index": 6,
+      "habitat": "river",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Bluegill",
+        "bluegill",
+        "太陽魚"
+      ]
+    },
+    {
+      "id": "41012",
+      "kind": "fish",
+      "name": "青鱼",
+      "name_tw": "青魚",
+      "name_en": "Black Carp",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94004",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Black Carp",
+        "black carp",
+        "青魚"
+      ]
+    },
+    {
+      "id": "41013",
+      "kind": "fish",
+      "name": "青鳉",
+      "name_tw": "青鱂",
+      "name_en": "Rice Fish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94007",
+      "slot_index": 7,
+      "habitat": "lowlake",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Rice Fish",
+        "rice fish",
+        "青鱂"
+      ]
+    },
+    {
+      "id": "41014",
+      "kind": "fish",
+      "name": "阴影钝鲈",
+      "name_tw": "陰影鈍鱸",
+      "name_en": "Shadow Bass",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 39,
+      "set": "94007",
+      "slot_index": 8,
+      "habitat": "river",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Shadow Bass",
+        "shadow bass",
+        "陰影鈍鱸"
+      ]
+    },
+    {
+      "id": "41015",
+      "kind": "fish",
+      "name": "白云金丝鱼",
+      "name_tw": "唐魚",
+      "name_en": "White Cloud Minnow",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 31,
+      "set": "94004",
+      "slot_index": 2,
+      "habitat": "lowlake",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "White Cloud Minnow",
+        "white cloud minnow",
+        "唐魚"
+      ]
+    },
+    {
+      "id": "41016",
+      "kind": "fish",
+      "name": "哲罗鲑",
+      "name_tw": "哲羅鮭",
+      "name_en": "Taimen",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94001",
+      "slot_index": 5,
+      "habitat": "highlake",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Taimen",
+        "taimen",
+        "哲羅鮭"
+      ]
+    },
+    {
+      "id": "41017",
+      "kind": "fish",
+      "name": "金鳟",
+      "name_tw": "金鱒",
+      "name_en": "Golden Rainbow Trout",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94007",
+      "slot_index": 9,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Golden Rainbow Trout",
+        "golden rainbow trout",
+        "金鱒"
+      ]
+    },
+    {
+      "id": "41018",
+      "kind": "fish",
+      "name": "红鲑",
+      "name_tw": "紅鉤吻鮭",
+      "name_en": "Sockeye Salmon",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 130,
+      "set": "94007",
+      "slot_index": 10,
+      "habitat": "river",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Sockeye Salmon",
+        "sockeye salmon",
+        "紅鉤吻鮭"
+      ]
+    },
+    {
+      "id": "41019",
+      "kind": "fish",
+      "name": "罗非鱼",
+      "name_tw": "吳郭魚",
+      "name_en": "Black Tilapia",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 14,
+      "set": "94007",
+      "slot_index": 11,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Black Tilapia",
+        "black tilapia",
+        "吳郭魚"
+      ]
+    },
+    {
+      "id": "41020",
+      "kind": "fish",
+      "name": "彩虹鲷",
+      "name_tw": "彩虹鯛",
+      "name_en": "Red Tilapia",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94005",
+      "slot_index": 2,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Red Tilapia",
+        "red tilapia",
+        "彩虹鯛"
+      ]
+    },
+    {
+      "id": "41021",
+      "kind": "fish",
+      "name": "黄金鳉",
+      "name_tw": "黃金鱂",
+      "name_en": "Golden Wonder Killifish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 39,
+      "set": "94005",
+      "slot_index": 3,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Golden Wonder Killifish",
+        "golden wonder killifish",
+        "黃金鱂"
+      ]
+    },
+    {
+      "id": "41022",
+      "kind": "fish",
+      "name": "青竹鱼",
+      "name_tw": "倒刺䰾",
+      "name_en": "Phoenix Barb",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 41,
+      "set": "94005",
+      "slot_index": 4,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Phoenix Barb",
+        "phoenix barb",
+        "倒刺䰾"
+      ]
+    },
+    {
+      "id": "41023",
+      "kind": "fish",
+      "name": "小盾鳢",
+      "name_tw": "小盾鱧",
+      "name_en": "Giant Snakehead",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 167,
+      "set": "94005",
+      "slot_index": 5,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Giant Snakehead",
+        "giant snakehead",
+        "小盾鱧"
+      ]
+    },
+    {
+      "id": "41024",
+      "kind": "fish",
+      "name": "香鱼",
+      "name_tw": "香魚",
+      "name_en": "Sweetfish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94001",
+      "slot_index": 6,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Sweetfish",
+        "sweetfish",
+        "香魚"
+      ]
+    },
+    {
+      "id": "41048",
+      "kind": "fish",
+      "name": "水虎鱼",
+      "name_tw": "食人魚",
+      "name_en": "Piranha",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94004",
+      "slot_index": 3,
+      "habitat": "river",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Piranha",
+        "piranha",
+        "食人魚"
+      ]
+    },
+    {
+      "id": "41049",
+      "kind": "fish",
+      "name": "红绿灯鱼",
+      "name_tw": "日光燈魚",
+      "name_en": "Neon Tetra",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94001",
+      "slot_index": 7,
+      "habitat": "river",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Neon Tetra",
+        "neon tetra",
+        "日光燈魚"
+      ]
+    },
+    {
+      "id": "41050",
+      "kind": "fish",
+      "name": "地图鱼",
+      "name_tw": "地圖魚",
+      "name_en": "Oscar",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 40,
+      "set": "94004",
+      "slot_index": 4,
+      "habitat": "lowlake",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Oscar",
+        "oscar",
+        "地圖魚"
+      ]
+    },
+    {
+      "id": "41051",
+      "kind": "fish",
+      "name": "暗雷龙",
+      "name_tw": "黑雷龍魚",
+      "name_en": "Obscure Snakehead",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94001",
+      "slot_index": 8,
+      "habitat": "highlake",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Obscure Snakehead",
+        "obscure snakehead",
+        "黑雷龍魚"
+      ]
+    },
+    {
+      "id": "41052",
+      "kind": "fish",
+      "name": "黑珍珠鱂",
+      "name_tw": "黑鰭澳小鱂",
+      "name_en": "Blackfin Pearlfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94010",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Blackfin Pearlfish",
+        "blackfin pearlfish",
+        "黑鰭澳小鱂"
+      ]
+    },
+    {
+      "id": "41053",
+      "kind": "fish",
+      "name": "帝王三间鱼",
+      "name_tw": "帝王三間魚",
+      "name_en": "Speckled Peacock Bass",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94010",
+      "slot_index": 2,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Speckled Peacock Bass",
+        "speckled peacock bass",
+        "帝王三間魚"
+      ]
+    },
+    {
+      "id": "41054",
+      "kind": "fish",
+      "name": "草绳恐龙鱼",
+      "name_tw": "草繩恐龍",
+      "name_en": "Ropefish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 173,
+      "set": "94010",
+      "slot_index": 3,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Ropefish",
+        "ropefish",
+        "草繩恐龍"
+      ]
+    },
+    {
+      "id": "41055",
+      "kind": "fish",
+      "name": "蓝翼蓝珍珠",
+      "name_tw": "藍翼藍珍珠",
+      "name_en": "Blue Neon Cichlid",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 141,
+      "set": "94010",
+      "slot_index": 4,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Blue Neon Cichlid",
+        "blue neon cichlid",
+        "藍翼藍珍珠"
+      ]
+    },
+    {
+      "id": "41056",
+      "kind": "fish",
+      "name": "暴君银板",
+      "name_tw": "暴君銀板",
+      "name_en": "Orange-Blotched Pacu",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 183,
+      "set": "94010",
+      "slot_index": 5,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Orange-Blotched Pacu",
+        "orange blotched pacu",
+        "暴君銀板"
+      ]
+    },
+    {
+      "id": "41058",
+      "kind": "fish",
+      "name": "红钻吸鳅",
+      "name_tw": "紅鑽吸鰍",
+      "name_en": "Red-Spotted Loach",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94007",
+      "slot_index": 12,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "night",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Red-Spotted Loach",
+        "red spotted loach",
+        "紅鑽吸鰍"
+      ]
+    },
+    {
+      "id": "41059",
+      "kind": "fish",
+      "name": "蛇仔鱼",
+      "name_tw": "蛇魚",
+      "name_en": "Eel Loach",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94007",
+      "slot_index": 13,
+      "habitat": "waterfall",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Eel Loach",
+        "eel loach",
+        "蛇魚"
+      ]
+    },
+    {
+      "id": "41060",
+      "kind": "fish",
+      "name": "鹿斑浅黄锦鲤",
+      "name_tw": "鹿斑淺黃錦鯉",
+      "name_en": "Yellow Dappled Koi",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 34,
+      "set": "94007",
+      "slot_index": 14,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "all",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Yellow Dappled Koi",
+        "yellow dappled koi",
+        "鹿斑淺黃錦鯉"
+      ]
+    },
+    {
+      "id": "41061",
+      "kind": "fish",
+      "name": "马口鱼",
+      "name_tw": "馬口魚",
+      "name_en": "Hooksnout Carp",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94007",
+      "slot_index": 15,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Hooksnout Carp",
+        "hooksnout carp",
+        "馬口魚"
+      ]
+    },
+    {
+      "id": "41062",
+      "kind": "fish",
+      "name": "彩石鳑鲏",
+      "name_tw": "彩石鰟鮍",
+      "name_en": "Light's Bitterling",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94007",
+      "slot_index": 16,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Light's Bitterling",
+        "lights bitterling",
+        "彩石鰟鮍"
+      ]
+    },
+    {
+      "id": "41064",
+      "kind": "fish",
+      "name": "费氏舌鳎",
+      "name_tw": "費氏舌鰨",
+      "name_en": "River Tonguesole",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 146,
+      "set": "94005",
+      "slot_index": 6,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "River Tonguesole",
+        "river tonguesole",
+        "費氏舌鰨"
+      ]
+    },
+    {
+      "id": "41066",
+      "kind": "fish",
+      "name": "彩虹雷龙",
+      "name_tw": "彩虹雷龍",
+      "name_en": "Dwarf Snakehead",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 160,
+      "set": "94005",
+      "slot_index": 7,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Dwarf Snakehead",
+        "dwarf snakehead",
+        "彩虹雷龍"
+      ]
+    },
+    {
+      "id": "41067",
+      "kind": "fish",
+      "name": "蓝刀鱼",
+      "name_tw": "奇力魚",
+      "name_en": "Sharpbelly",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94001",
+      "slot_index": 9,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Sharpbelly",
+        "sharpbelly",
+        "奇力魚"
+      ]
+    },
+    {
+      "id": "41068",
+      "kind": "fish",
+      "name": "亚东鲑",
+      "name_tw": "褐鱒",
+      "name_en": "River Trout",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 170,
+      "set": "94001",
+      "slot_index": 10,
+      "habitat": "waterfall",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "River Trout",
+        "river trout",
+        "褐鱒"
+      ]
+    },
+    {
+      "id": "41069",
+      "kind": "fish",
+      "name": "红纹鳜",
+      "name_tw": "紅紋鱖",
+      "name_en": "Red-Striped Perch",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94007",
+      "slot_index": 17,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Red-Striped Perch",
+        "red striped perch",
+        "紅紋鱖"
+      ]
+    },
+    {
+      "id": "41070",
+      "kind": "fish",
+      "name": "花鳅",
+      "name_tw": "花鰍",
+      "name_en": "Spined Loach",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94007",
+      "slot_index": 18,
+      "habitat": "river",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Spined Loach",
+        "spined loach",
+        "花鰍"
+      ]
+    },
+    {
+      "id": "41071",
+      "kind": "fish",
+      "name": "淡黑镊丽鱼",
+      "name_tw": "淡黑鑷麗魚",
+      "name_en": "Electric Yellow Cichlid",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94010",
+      "slot_index": 6,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Electric Yellow Cichlid",
+        "electric yellow cichlid",
+        "淡黑鑷麗魚"
+      ]
+    },
+    {
+      "id": "41072",
+      "kind": "fish",
+      "name": "七彩水晶旗",
+      "name_tw": "七彩水晶旗",
+      "name_en": "Hummingbird Tetra",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94010",
+      "slot_index": 7,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Hummingbird Tetra",
+        "hummingbird tetra"
+      ]
+    },
+    {
+      "id": "41073",
+      "kind": "fish",
+      "name": "电光毒药灯",
+      "name_tw": "電光毒藥燈",
+      "name_en": "Royal Tetra",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 161,
+      "set": "94010",
+      "slot_index": 8,
+      "habitat": "river",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Royal Tetra",
+        "royal tetra",
+        "電光毒藥燈"
+      ]
+    },
+    {
+      "id": "41074",
+      "kind": "fish",
+      "name": "大马哈鱼",
+      "name_tw": "大馬哈魚",
+      "name_en": "Chum Salmon",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94007",
+      "slot_index": 19,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Chum Salmon",
+        "chum salmon",
+        "大馬哈魚"
+      ]
+    },
+    {
+      "id": "41075",
+      "kind": "fish",
+      "name": "池沼公鱼",
+      "name_tw": "池沼公魚",
+      "name_en": "Pond Smelt",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94007",
+      "slot_index": 20,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Pond Smelt",
+        "pond smelt",
+        "池沼公魚"
+      ]
+    },
+    {
+      "id": "41077",
+      "kind": "fish",
+      "name": "鳇鱼",
+      "name_tw": "鰉魚",
+      "name_en": "Kaluga",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 197,
+      "set": "94003",
+      "slot_index": 1,
+      "habitat": "lowlake",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Kaluga",
+        "kaluga",
+        "鰉魚"
+      ]
+    },
+    {
+      "id": "41079",
+      "kind": "fish",
+      "name": "巨骨舌鱼",
+      "name_tw": "巨骨舌魚",
+      "name_en": "Arapaima",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 153,
+      "set": "94003",
+      "slot_index": 2,
+      "habitat": "river",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Arapaima",
+        "arapaima",
+        "巨骨舌魚"
+      ]
+    },
+    {
+      "id": "41080",
+      "kind": "fish",
+      "name": "樱鳟",
+      "name_tw": "櫻鱒",
+      "name_en": "Cherry Salmon",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94003",
+      "slot_index": 3,
+      "habitat": "waterfall",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Cherry Salmon",
+        "cherry salmon",
+        "櫻鱒"
+      ]
+    },
+    {
+      "id": "41081",
+      "kind": "fish",
+      "name": "翡翠斑马鱼",
+      "name_tw": "翡翠斑馬魚",
+      "name_en": "Zebrafish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 43,
+      "set": "94003",
+      "slot_index": 4,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Zebrafish",
+        "zebrafish",
+        "翡翠斑馬魚"
+      ]
+    },
+    {
+      "id": "41082",
+      "kind": "fish",
+      "name": "银鱼",
+      "name_tw": "銀魚",
+      "name_en": "Noodlefish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94026",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Noodlefish",
+        "noodlefish",
+        "銀魚"
+      ]
+    },
+    {
+      "id": "41083",
+      "kind": "fish",
+      "name": "暗纹东方鲀",
+      "name_tw": "暗紋多紀魨",
+      "name_en": "Obscure Pufferfish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94003",
+      "slot_index": 5,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Obscure Pufferfish",
+        "obscure pufferfish",
+        "暗紋多紀魨"
+      ]
+    },
+    {
+      "id": "41084",
+      "kind": "fish",
+      "name": "鲫鱼",
+      "name_tw": "鯽魚",
+      "name_en": "Goldfish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 17,
+      "set": "94003",
+      "slot_index": 6,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Goldfish",
+        "goldfish",
+        "鯽魚"
+      ]
+    },
+    {
+      "id": "41085",
+      "kind": "fish",
+      "name": "鳄雀鳝",
+      "name_tw": "鱷雀鱔",
+      "name_en": "Alligator Gar",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 152,
+      "set": "94003",
+      "slot_index": 7,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Alligator Gar",
+        "alligator gar",
+        "鱷雀鱔"
+      ]
+    },
+    {
+      "id": "41086",
+      "kind": "fish",
+      "name": "彩虹鱥",
+      "name_tw": "彩虹鱥",
+      "name_en": "Rainbow Shiner",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 40,
+      "set": "94003",
+      "slot_index": 8,
+      "habitat": "highlake",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Rainbow Shiner",
+        "rainbow shiner"
+      ]
+    },
+    {
+      "id": "41087",
+      "kind": "fish",
+      "name": "闪光银板",
+      "name_tw": "閃光銀板魚",
+      "name_en": "Silver Pacu",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94003",
+      "slot_index": 9,
+      "habitat": "river",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Silver Pacu",
+        "silver pacu",
+        "閃光銀板魚"
+      ]
+    },
+    {
+      "id": "41088",
+      "kind": "fish",
+      "name": "糖果斑点鳅",
+      "name_tw": "糖果斑點鰍",
+      "name_en": "Gold Leopard Dojo Loach",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 39,
+      "set": "94003",
+      "slot_index": 10,
+      "habitat": "river",
+      "where": "hexia",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Gold Leopard Dojo Loach",
+        "gold leopard dojo loach",
+        "糖果斑點鰍"
+      ]
+    },
+    {
+      "id": "41097",
+      "kind": "fish",
+      "name": "淡红墨头鱼",
+      "name_tw": "淡紅墨頭魚",
+      "name_en": "Red Garra",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 20,
+      "set": "94026",
+      "slot_index": 2,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Red Garra",
+        "red garra",
+        "淡紅墨頭魚"
+      ]
+    },
+    {
+      "id": "41098",
+      "kind": "fish",
+      "name": "薄荷炫彩灯鱼",
+      "name_tw": "薄荷炫彩燈",
+      "name_en": "Mint Tetra",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 45,
+      "set": "94026",
+      "slot_index": 3,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Mint Tetra",
+        "mint tetra",
+        "薄荷炫彩燈"
+      ]
+    },
+    {
+      "id": "41099",
+      "kind": "fish",
+      "name": "伯氏妊丽鱼",
+      "name_tw": "伯氏妊麗魚",
+      "name_en": "Burton's Mouthbrooder",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94026",
+      "slot_index": 4,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Burton's Mouthbrooder",
+        "burtons mouthbrooder",
+        "伯氏妊麗魚"
+      ]
+    },
+    {
+      "id": "41100",
+      "kind": "fish",
+      "name": "雪丽旗鳉",
+      "name_tw": "雪麗旗鱂",
+      "name_en": "Lyretail Killifish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94026",
+      "slot_index": 5,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Lyretail Killifish",
+        "lyretail killifish",
+        "雪麗旗鱂"
+      ]
+    },
+    {
+      "id": "41101",
+      "kind": "fish",
+      "name": "带纹狗鱼",
+      "name_tw": "帶紋狗魚",
+      "name_en": "Redfin Pickerel",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 42,
+      "set": "94026",
+      "slot_index": 6,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Redfin Pickerel",
+        "redfin pickerel",
+        "帶紋狗魚"
+      ]
+    },
+    {
+      "id": "41102",
+      "kind": "fish",
+      "name": "写鲤",
+      "name_tw": "寫鯉",
+      "name_en": "Shiro Utsuri Koi",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94026",
+      "slot_index": 7,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Shiro Utsuri Koi",
+        "shiro utsuri koi",
+        "寫鯉"
+      ]
+    },
+    {
+      "id": "41103",
+      "kind": "fish",
+      "name": "黑鱼",
+      "name_tw": "烏鱧",
+      "name_en": "Argus Snakehead",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 40,
+      "set": "94026",
+      "slot_index": 8,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Argus Snakehead",
+        "argus snakehead",
+        "烏鱧"
+      ]
+    },
+    {
+      "id": "41104",
+      "kind": "fish",
+      "name": "银龙鱼",
+      "name_tw": "銀龍魚",
+      "name_en": "Silver Arowana",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 152,
+      "set": "94026",
+      "slot_index": 9,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Silver Arowana",
+        "silver arowana",
+        "銀龍魚"
+      ]
+    },
+    {
+      "id": "41105",
+      "kind": "fish",
+      "name": "多鳞沙粒魟",
+      "name_tw": "巨型黃貂魚",
+      "name_en": "Giant Freshwater Stingray",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 173,
+      "set": "94026",
+      "slot_index": 10,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Giant Freshwater Stingray",
+        "giant freshwater stingray",
+        "巨型黃貂魚"
+      ]
+    },
+    {
+      "id": "41106",
+      "kind": "fish",
+      "name": "白斑狗鱼",
+      "name_tw": "白斑狗魚",
+      "name_en": "Whitespotted Pike",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 174,
+      "set": "94026",
+      "slot_index": 11,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Whitespotted Pike",
+        "whitespotted pike",
+        "白斑狗魚"
+      ]
+    },
+    {
+      "id": "41107",
+      "kind": "fish",
+      "name": "黑斑狗鱼",
+      "name_tw": "黑斑狗魚",
+      "name_en": "Blackspotted Pike",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 191,
+      "set": "94026",
+      "slot_index": 12,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Blackspotted Pike",
+        "blackspotted pike",
+        "黑斑狗魚"
+      ]
+    },
+    {
+      "id": "41119",
+      "kind": "fish",
+      "name": "大头蚓鳗",
+      "name_tw": "大頭蚓鰻",
+      "name_en": "Spaghetti Eel",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 185,
+      "set": "94005",
+      "slot_index": 8,
+      "habitat": "river",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "河域钓取"
+      ],
+      "aliases": [
+        "Spaghetti Eel",
+        "spaghetti eel",
+        "大頭蚓鰻"
+      ]
+    },
+    {
+      "id": "41251",
+      "kind": "fish",
+      "name": "红衫鱼",
+      "name_tw": "金線魚",
+      "name_en": "Golden Threadfin Bream",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94009",
+      "slot_index": 1,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Golden Threadfin Bream",
+        "golden threadfin bream",
+        "金線魚"
+      ]
+    },
+    {
+      "id": "41252",
+      "kind": "fish",
+      "name": "金翅雀鲷",
+      "name_tw": "刻齒雀鯛",
+      "name_en": "Yellowback Demoiselle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94001",
+      "slot_index": 11,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Yellowback Demoiselle",
+        "yellowback demoiselle",
+        "刻齒雀鯛"
+      ]
+    },
+    {
+      "id": "41253",
+      "kind": "fish",
+      "name": "青衣鱼",
+      "name_tw": "舒氏豬齒魚",
+      "name_en": "Blackspot Tuskfish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 197,
+      "set": "94009",
+      "slot_index": 2,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Blackspot Tuskfish",
+        "blackspot tuskfish",
+        "舒氏豬齒魚"
+      ]
+    },
+    {
+      "id": "41254",
+      "kind": "fish",
+      "name": "银鲳",
+      "name_tw": "白鯧",
+      "name_en": "Silver Pomfret",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94009",
+      "slot_index": 3,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Silver Pomfret",
+        "silver pomfret",
+        "白鯧"
+      ]
+    },
+    {
+      "id": "41255",
+      "kind": "fish",
+      "name": "花尾燕魟",
+      "name_tw": "花尾燕魟",
+      "name_en": "Longtail Butterfly Ray",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 177,
+      "set": "94009",
+      "slot_index": 4,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Longtail Butterfly Ray",
+        "longtail butterfly ray"
+      ]
+    },
+    {
+      "id": "41256",
+      "kind": "fish",
+      "name": "蓝唐王鱼",
+      "name_tw": "擬刺尾鯛",
+      "name_en": "Regal Tang",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 44,
+      "set": "94009",
+      "slot_index": 5,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Regal Tang",
+        "regal tang",
+        "擬刺尾鯛"
+      ]
+    },
+    {
+      "id": "41257",
+      "kind": "fish",
+      "name": "宅泥鱼",
+      "name_tw": "三帶圓雀鯛",
+      "name_en": "Whitetail Dascyllus",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94001",
+      "slot_index": 12,
+      "habitat": "sea",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Whitetail Dascyllus",
+        "whitetail dascyllus",
+        "三帶圓雀鯛"
+      ]
+    },
+    {
+      "id": "41258",
+      "kind": "fish",
+      "name": "黑带软棘鱼",
+      "name_tw": "黑帶軟棘魚",
+      "name_en": "Blue Blanquillo",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 31,
+      "set": "94009",
+      "slot_index": 6,
+      "habitat": "sea",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Blue Blanquillo",
+        "blue blanquillo",
+        "黑帶軟棘魚"
+      ]
+    },
+    {
+      "id": "41259",
+      "kind": "fish",
+      "name": "月亮鱼",
+      "name_tw": "月魚",
+      "name_en": "Moonfish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 189,
+      "set": "94009",
+      "slot_index": 7,
+      "habitat": "sea",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Moonfish",
+        "moonfish",
+        "月魚"
+      ]
+    },
+    {
+      "id": "41260",
+      "kind": "fish",
+      "name": "松毬鱼",
+      "name_tw": "松球魚",
+      "name_en": "Golden Pinecone Fish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 30,
+      "set": "94001",
+      "slot_index": 13,
+      "habitat": "sea",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Golden Pinecone Fish",
+        "golden pinecone fish",
+        "松球魚"
+      ]
+    },
+    {
+      "id": "41261",
+      "kind": "fish",
+      "name": "主刺盖鱼",
+      "name_tw": "主刺蓋魚",
+      "name_en": "Emperor Angelfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94009",
+      "slot_index": 8,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Emperor Angelfish",
+        "emperor angelfish",
+        "主刺蓋魚"
+      ]
+    },
+    {
+      "id": "41262",
+      "kind": "fish",
+      "name": "大黄鱼",
+      "name_tw": "大黃魚",
+      "name_en": "Large Yellow Croaker",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94009",
+      "slot_index": 9,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Large Yellow Croaker",
+        "large yellow croaker",
+        "大黃魚"
+      ]
+    },
+    {
+      "id": "41263",
+      "kind": "fish",
+      "name": "沙丁鱼",
+      "name_tw": "沙丁魚",
+      "name_en": "Sardine",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 15,
+      "set": "94009",
+      "slot_index": 10,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Sardine",
+        "sardine",
+        "沙丁魚"
+      ]
+    },
+    {
+      "id": "41264",
+      "kind": "fish",
+      "name": "花鮨",
+      "name_tw": "花鮨",
+      "name_en": "Pink Square Anthias",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 45,
+      "set": "94004",
+      "slot_index": 5,
+      "habitat": "sea",
+      "where": "hexia",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Pink Square Anthias",
+        "pink square anthias"
+      ]
+    },
+    {
+      "id": "41265",
+      "kind": "fish",
+      "name": "烛光鱼",
+      "name_tw": "燭光魚",
+      "name_en": "Spiny Hatchetfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 44,
+      "set": "94001",
+      "slot_index": 14,
+      "habitat": "sea",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Spiny Hatchetfish",
+        "spiny hatchetfish",
+        "燭光魚"
+      ]
+    },
+    {
+      "id": "41266",
+      "kind": "fish",
+      "name": "黄身海猪鱼",
+      "name_tw": "黃身海豬魚",
+      "name_en": "Canary Wrasse",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94001",
+      "slot_index": 15,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Canary Wrasse",
+        "canary wrasse",
+        "黃身海豬魚"
+      ]
+    },
+    {
+      "id": "41267",
+      "kind": "fish",
+      "name": "美丽月蝶鱼",
+      "name_tw": "美麗月蝶魚",
+      "name_en": "Ornate Angelfish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 189,
+      "set": "94009",
+      "slot_index": 11,
+      "habitat": "sea",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Ornate Angelfish",
+        "ornate angelfish",
+        "美麗月蝶魚"
+      ]
+    },
+    {
+      "id": "41268",
+      "kind": "fish",
+      "name": "蓝带荷包鱼",
+      "name_tw": "荷包魚",
+      "name_en": "Bluelined Angelfish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94004",
+      "slot_index": 6,
+      "habitat": "sea",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Bluelined Angelfish",
+        "bluelined angelfish",
+        "荷包魚"
+      ]
+    },
+    {
+      "id": "41269",
+      "kind": "fish",
+      "name": "红薄荷神仙鱼",
+      "name_tw": "紅薄荷神仙魚",
+      "name_en": "Peppermint Angelfish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 190,
+      "set": "94001",
+      "slot_index": 16,
+      "habitat": "sea",
+      "where": "hexia",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Peppermint Angelfish",
+        "peppermint angelfish",
+        "紅薄荷神仙魚"
+      ]
+    },
+    {
+      "id": "41270",
+      "kind": "fish",
+      "name": "鲑鱼",
+      "name_tw": "鮭魚",
+      "name_en": "Bay Salmon",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 14,
+      "set": "94009",
+      "slot_index": 12,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Bay Salmon",
+        "bay salmon",
+        "鮭魚"
+      ]
+    },
+    {
+      "id": "41271",
+      "kind": "fish",
+      "name": "小黄鱼",
+      "name_tw": "小黃魚",
+      "name_en": "Small Yellow Croaker",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94006",
+      "slot_index": 1,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Small Yellow Croaker",
+        "small yellow croaker",
+        "小黃魚"
+      ]
+    },
+    {
+      "id": "41272",
+      "kind": "fish",
+      "name": "青点鹦嘴鱼",
+      "name_tw": "藍點鸚哥魚",
+      "name_en": "Blue Trim Parrotfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94006",
+      "slot_index": 2,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Blue Trim Parrotfish",
+        "blue trim parrotfish",
+        "藍點鸚哥魚"
+      ]
+    },
+    {
+      "id": "41273",
+      "kind": "fish",
+      "name": "横带唇鱼",
+      "name_tw": "橫帶唇魚",
+      "name_en": "Red-Breasted Wrasse",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 40,
+      "set": "94006",
+      "slot_index": 3,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Red-Breasted Wrasse",
+        "red breasted wrasse",
+        "橫帶唇魚"
+      ]
+    },
+    {
+      "id": "41274",
+      "kind": "fish",
+      "name": "甲尻鱼",
+      "name_tw": "甲尻魚",
+      "name_en": "Royal Angelfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94006",
+      "slot_index": 4,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Royal Angelfish",
+        "royal angelfish",
+        "甲尻魚"
+      ]
+    },
+    {
+      "id": "41275",
+      "kind": "fish",
+      "name": "豹纹魟",
+      "name_tw": "豹紋魟",
+      "name_en": "Leopard Whipray",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 122,
+      "set": "94006",
+      "slot_index": 5,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Leopard Whipray",
+        "leopard whipray",
+        "豹紋魟"
+      ]
+    },
+    {
+      "id": "41276",
+      "kind": "fish",
+      "name": "蓝刺尾鱼",
+      "name_tw": "藍倒吊",
+      "name_en": "Blue Tang",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 44,
+      "set": "94011",
+      "slot_index": 1,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Blue Tang",
+        "blue tang",
+        "藍倒吊"
+      ]
+    },
+    {
+      "id": "41277",
+      "kind": "fish",
+      "name": "鳀鱼",
+      "name_tw": "鯷魚",
+      "name_en": "Anchovy",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94004",
+      "slot_index": 7,
+      "habitat": "sea",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Anchovy",
+        "anchovy",
+        "鯷魚"
+      ]
+    },
+    {
+      "id": "41278",
+      "kind": "fish",
+      "name": "革鲹",
+      "name_tw": "革鰺",
+      "name_en": "Leatherjacket Fish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94001",
+      "slot_index": 17,
+      "habitat": "sea",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Leatherjacket Fish",
+        "leatherjacket fish",
+        "革鰺"
+      ]
+    },
+    {
+      "id": "41279",
+      "kind": "fish",
+      "name": "黄金蝶鱼",
+      "name_tw": "黃金蝶",
+      "name_en": "Bluecheek Butterflyfish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 156,
+      "set": "94001",
+      "slot_index": 18,
+      "habitat": "sea",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Bluecheek Butterflyfish",
+        "bluecheek butterflyfish",
+        "黃金蝶"
+      ]
+    },
+    {
+      "id": "41280",
+      "kind": "fish",
+      "name": "红点石斑鱼",
+      "name_tw": "紅點石斑魚",
+      "name_en": "Red Hind",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94004",
+      "slot_index": 8,
+      "habitat": "sea",
+      "where": "tafa",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Red Hind",
+        "red hind",
+        "紅點石斑魚"
+      ]
+    },
+    {
+      "id": "41281",
+      "kind": "fish",
+      "name": "四线拉隆鱼",
+      "name_tw": "四線拉隆魚",
+      "name_en": "Four-Line Wrasse",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94011",
+      "slot_index": 2,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Four-Line Wrasse",
+        "four line wrasse",
+        "四線拉隆魚"
+      ]
+    },
+    {
+      "id": "41282",
+      "kind": "fish",
+      "name": "黄鳍金枪鱼",
+      "name_tw": "黃鰭鮪",
+      "name_en": "Yellowfin Tuna",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94011",
+      "slot_index": 3,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Yellowfin Tuna",
+        "yellowfin tuna",
+        "黃鰭鮪"
+      ]
+    },
+    {
+      "id": "41283",
+      "kind": "fish",
+      "name": "虹彩鹦嘴鱼",
+      "name_tw": "虹彩鸚哥魚",
+      "name_en": "Rainbow Parrotfish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 168,
+      "set": "94011",
+      "slot_index": 4,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Rainbow Parrotfish",
+        "rainbow parrotfish",
+        "虹彩鸚哥魚"
+      ]
+    },
+    {
+      "id": "41284",
+      "kind": "fish",
+      "name": "鞭尾魟",
+      "name_tw": "鞭尾魟",
+      "name_en": "Whiptail Stingray",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94011",
+      "slot_index": 5,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Whiptail Stingray",
+        "whiptail stingray"
+      ]
+    },
+    {
+      "id": "41285",
+      "kind": "fish",
+      "name": "箱鲀",
+      "name_tw": "箱魨",
+      "name_en": "Yellow Boxfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94009",
+      "slot_index": 13,
+      "habitat": "sea",
+      "where": "home",
+      "time": "day",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Yellow Boxfish",
+        "yellow boxfish",
+        "箱魨"
+      ]
+    },
+    {
+      "id": "41286",
+      "kind": "fish",
+      "name": "遮目鱼",
+      "name_tw": "虱目魚",
+      "name_en": "Milkfish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94009",
+      "slot_index": 14,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Milkfish",
+        "milkfish",
+        "虱目魚"
+      ]
+    },
+    {
+      "id": "41287",
+      "kind": "fish",
+      "name": "小丑鱼",
+      "name_tw": "小丑魚",
+      "name_en": "Clownfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94009",
+      "slot_index": 15,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Clownfish",
+        "clownfish",
+        "小丑魚"
+      ]
+    },
+    {
+      "id": "41288",
+      "kind": "fish",
+      "name": "双带狐狸鱼",
+      "name_tw": "雙帶狐鯛",
+      "name_en": "Barred Spinefoot",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 40,
+      "set": "94009",
+      "slot_index": 16,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Barred Spinefoot",
+        "barred spinefoot",
+        "雙帶狐鯛"
+      ]
+    },
+    {
+      "id": "41289",
+      "kind": "fish",
+      "name": "蓝鳍金枪鱼",
+      "name_tw": "南方黑鮪",
+      "name_en": "Giant Bluefin Tuna",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 185,
+      "set": "94006",
+      "slot_index": 6,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Giant Bluefin Tuna",
+        "giant bluefin tuna",
+        "南方黑鮪"
+      ]
+    },
+    {
+      "id": "41290",
+      "kind": "fish",
+      "name": "香拟花鮨",
+      "name_tw": "香擬花鮨",
+      "name_en": "Fairy Basslet",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94006",
+      "slot_index": 7,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Fairy Basslet",
+        "fairy basslet",
+        "香擬花鮨"
+      ]
+    },
+    {
+      "id": "41292",
+      "kind": "fish",
+      "name": "多宝鱼",
+      "name_tw": "多寶魚",
+      "name_en": "Turbot",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 14,
+      "set": "94006",
+      "slot_index": 8,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Turbot",
+        "turbot",
+        "多寶魚"
+      ]
+    },
+    {
+      "id": "41293",
+      "kind": "fish",
+      "name": "皇帝星斑",
+      "name_tw": "皇帝星斑",
+      "name_en": "Black-Saddled Coral Grouper",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 162,
+      "set": "94001",
+      "slot_index": 19,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Black-Saddled Coral Grouper",
+        "black saddled coral grouper"
+      ]
+    },
+    {
+      "id": "41295",
+      "kind": "fish",
+      "name": "弓纹刺盖鱼",
+      "name_tw": "弓紋刺蓋魚",
+      "name_en": "Gray Angelfish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 17,
+      "set": "94011",
+      "slot_index": 6,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Gray Angelfish",
+        "gray angelfish",
+        "弓紋刺蓋魚"
+      ]
+    },
+    {
+      "id": "41296",
+      "kind": "fish",
+      "name": "大牙斑鲆",
+      "name_tw": "大齒斑鮃",
+      "name_en": "Largetooth Flounder",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 14,
+      "set": "94011",
+      "slot_index": 7,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Largetooth Flounder",
+        "largetooth flounder",
+        "大齒斑鮃"
+      ]
+    },
+    {
+      "id": "41297",
+      "kind": "fish",
+      "name": "角鳎",
+      "name_tw": "角鰨",
+      "name_en": "Unicorn Sole",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94011",
+      "slot_index": 8,
+      "habitat": "sea",
+      "where": "starsea",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Unicorn Sole",
+        "unicorn sole",
+        "角鰨"
+      ]
+    },
+    {
+      "id": "41298",
+      "kind": "fish",
+      "name": "鳕鱼",
+      "name_tw": "鱈魚",
+      "name_en": "Cod",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 43,
+      "set": "94003",
+      "slot_index": 11,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Cod",
+        "cod",
+        "鱈魚"
+      ]
+    },
+    {
+      "id": "41299",
+      "kind": "fish",
+      "name": "虎河鲀",
+      "name_tw": "虎河魨",
+      "name_en": "Tiger Puffer",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94003",
+      "slot_index": 12,
+      "habitat": "sea",
+      "where": "hexia",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Tiger Puffer",
+        "tiger puffer",
+        "虎河魨"
+      ]
+    },
+    {
+      "id": "41300",
+      "kind": "fish",
+      "name": "彩虹仙女龙鱼",
+      "name_tw": "彩虹仙女龍魚",
+      "name_en": "Orangeback Fairy-Wrasse",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 206,
+      "set": "94003",
+      "slot_index": 13,
+      "habitat": "sea",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Orangeback Fairy-Wrasse",
+        "orangeback fairy wrasse",
+        "彩虹仙女龍魚"
+      ]
+    },
+    {
+      "id": "41301",
+      "kind": "fish",
+      "name": "小鳞犬牙鱼",
+      "name_tw": "小鱗犬牙南極魚",
+      "name_en": "Smallscale Toothfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 34,
+      "set": "94003",
+      "slot_index": 14,
+      "habitat": "sea",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Smallscale Toothfish",
+        "smallscale toothfish",
+        "小鱗犬牙南極魚"
+      ]
+    },
+    {
+      "id": "41302",
+      "kind": "fish",
+      "name": "海草龙鱼",
+      "name_tw": "草海龍",
+      "name_en": "Seagrass Wrasse",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 184,
+      "set": "94003",
+      "slot_index": 15,
+      "habitat": "sea",
+      "where": "tafa",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Seagrass Wrasse",
+        "seagrass wrasse",
+        "草海龍"
+      ]
+    },
+    {
+      "id": "41303",
+      "kind": "fish",
+      "name": "黄脚立",
+      "name_tw": "黃鰭棘鯛",
+      "name_en": "Yellowfin Seabream",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 15,
+      "set": "94003",
+      "slot_index": 16,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Yellowfin Seabream",
+        "yellowfin seabream",
+        "黃鰭棘鯛"
+      ]
+    },
+    {
+      "id": "41304",
+      "kind": "fish",
+      "name": "赤魟",
+      "name_tw": "赤魟",
+      "name_en": "Red Stingray",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94003",
+      "slot_index": 17,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Red Stingray",
+        "red stingray"
+      ]
+    },
+    {
+      "id": "41305",
+      "kind": "fish",
+      "name": "云纹蛇鳝",
+      "name_tw": "雲紋蛇鱔",
+      "name_en": "Snowflake Moray",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 34,
+      "set": "94003",
+      "slot_index": 18,
+      "habitat": "sea",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Snowflake Moray",
+        "snowflake moray",
+        "雲紋蛇鱔"
+      ]
+    },
+    {
+      "id": "41307",
+      "kind": "fish",
+      "name": "翻车鲀",
+      "name_tw": "翻車魚",
+      "name_en": "Ocean Sunfish",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 182,
+      "set": "94003",
+      "slot_index": 19,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Ocean Sunfish",
+        "ocean sunfish",
+        "翻車魚"
+      ]
+    },
+    {
+      "id": "41309",
+      "kind": "fish",
+      "name": "东星斑",
+      "name_tw": "東星斑",
+      "name_en": "Leopard Coral Grouper",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94003",
+      "slot_index": 20,
+      "habitat": "sea",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Leopard Coral Grouper",
+        "leopard coral grouper",
+        "東星斑"
+      ]
+    },
+    {
+      "id": "41318",
+      "kind": "fish",
+      "name": "角扳机鲀",
+      "name_tw": "角鱗魨",
+      "name_en": "Pinktail Triggerfish",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94027",
+      "slot_index": 1,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Pinktail Triggerfish",
+        "pinktail triggerfish",
+        "角鱗魨"
+      ]
+    },
+    {
+      "id": "41319",
+      "kind": "fish",
+      "name": "老虎斑",
+      "name_tw": "老虎斑",
+      "name_en": "Brown-Marbled Grouper",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 20,
+      "set": "94027",
+      "slot_index": 2,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Brown-Marbled Grouper",
+        "brown marbled grouper"
+      ]
+    },
+    {
+      "id": "41320",
+      "kind": "fish",
+      "name": "帝王鲑",
+      "name_tw": "帝王鮭",
+      "name_en": "King Salmon",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94027",
+      "slot_index": 3,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "King Salmon",
+        "king salmon",
+        "帝王鮭"
+      ]
+    },
+    {
+      "id": "41321",
+      "kind": "fish",
+      "name": "真多棘鳞鲀",
+      "name_tw": "真多棘鱗魨",
+      "name_en": "Orangeside Triggerfish",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 39,
+      "set": "94027",
+      "slot_index": 4,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Orangeside Triggerfish",
+        "orangeside triggerfish",
+        "真多棘鱗魨"
+      ]
+    },
+    {
+      "id": "41322",
+      "kind": "fish",
+      "name": "半光密光鳃鱼",
+      "name_tw": "半光密光鰓魚",
+      "name_en": "Half-And-Half Chromis",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94027",
+      "slot_index": 5,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Half-And-Half Chromis",
+        "half and half chromis",
+        "半光密光鰓魚"
+      ]
+    },
+    {
+      "id": "41323",
+      "kind": "fish",
+      "name": "狮鲆",
+      "name_tw": "獅鮃",
+      "name_en": "Leopard Flounder",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94027",
+      "slot_index": 6,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Leopard Flounder",
+        "leopard flounder",
+        "獅鮃"
+      ]
+    },
+    {
+      "id": "41324",
+      "kind": "fish",
+      "name": "豹鳎",
+      "name_tw": "豹鰨",
+      "name_en": "Peacock Sole",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 41,
+      "set": "94027",
+      "slot_index": 7,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Peacock Sole",
+        "peacock sole",
+        "豹鰨"
+      ]
+    },
+    {
+      "id": "41325",
+      "kind": "fish",
+      "name": "蓝斑条尾魟",
+      "name_tw": "藍斑條尾魟",
+      "name_en": "Bluespotted Ribbontail Ray",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94027",
+      "slot_index": 8,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Bluespotted Ribbontail Ray",
+        "bluespotted ribbontail ray",
+        "藍斑條尾魟"
+      ]
+    },
+    {
+      "id": "41326",
+      "kind": "fish",
+      "name": "黑斑条尾魟",
+      "name_tw": "黑斑條尾魟",
+      "name_en": "Round Ribbontail Ray",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 190,
+      "set": "94027",
+      "slot_index": 9,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Round Ribbontail Ray",
+        "round ribbontail ray",
+        "黑斑條尾魟"
+      ]
+    },
+    {
+      "id": "41327",
+      "kind": "fish",
+      "name": "孔雀鲆",
+      "name_tw": "孔雀鮃",
+      "name_en": "Peacock Flounder",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 166,
+      "set": "94027",
+      "slot_index": 10,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Peacock Flounder",
+        "peacock flounder",
+        "孔雀鮃"
+      ]
+    },
+    {
+      "id": "41328",
+      "kind": "fish",
+      "name": "黑鲔",
+      "name_tw": "黑鮪魚",
+      "name_en": "Bluefin Tuna",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94027",
+      "slot_index": 11,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Bluefin Tuna",
+        "bluefin tuna",
+        "黑鮪魚"
+      ]
+    },
+    {
+      "id": "41329",
+      "kind": "fish",
+      "name": "金黄突额隆头鱼",
+      "name_tw": "金黃突額隆頭魚",
+      "name_en": "Sheepshead Wrasse",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 192,
+      "set": "94027",
+      "slot_index": 12,
+      "habitat": "sea",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "钓鱼",
+        "海域钓取"
+      ],
+      "aliases": [
+        "Sheepshead Wrasse",
+        "金黃突額隆頭魚"
+      ]
+    },
+    {
+      "id": "44052",
+      "kind": "insect",
+      "name": "独角仙",
+      "name_tw": "獨角仙",
+      "name_en": "Kabuto Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94024",
+      "slot_index": 1,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Kabuto Beetle",
+        "kabuto beetle",
+        "獨角仙"
+      ]
+    },
+    {
+      "id": "44053",
+      "kind": "insect",
+      "name": "步甲虫",
+      "name_tw": "步行蟲",
+      "name_en": "Ground Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 15,
+      "set": "94022",
+      "slot_index": 1,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Ground Beetle",
+        "ground beetle",
+        "步行蟲"
+      ]
+    },
+    {
+      "id": "44054",
+      "kind": "insect",
+      "name": "虎斑蝶",
+      "name_tw": "虎斑蝶",
+      "name_en": "Common Tiger",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94023",
+      "slot_index": 1,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Common Tiger",
+        "common tiger"
+      ]
+    },
+    {
+      "id": "44055",
+      "kind": "insect",
+      "name": "螳螂",
+      "name_tw": "螳螂",
+      "name_en": "Mantis",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 18,
+      "set": "94020",
+      "slot_index": 1,
+      "habitat": "bushland",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Mantis",
+        "mantis"
+      ]
+    },
+    {
+      "id": "44056",
+      "kind": "insect",
+      "name": "兰花螳螂",
+      "name_tw": "蘭花螳螂",
+      "name_en": "Orchid Mantis",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 194,
+      "set": "94019",
+      "slot_index": 1,
+      "habitat": "bushland",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Orchid Mantis",
+        "orchid mantis",
+        "蘭花螳螂"
+      ]
+    },
+    {
+      "id": "44057",
+      "kind": "insect",
+      "name": "晓褐蜻",
+      "name_tw": "紫紅蜻蜓",
+      "name_en": "Crimson Marsh Glider",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94021",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Crimson Marsh Glider",
+        "crimson marsh glider",
+        "紫紅蜻蜓"
+      ]
+    },
+    {
+      "id": "44058",
+      "kind": "insect",
+      "name": "蜜蜂",
+      "name_tw": "蜜蜂",
+      "name_en": "Honey Bee",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94019",
+      "slot_index": 2,
+      "habitat": "flowers",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Honey Bee",
+        "honey bee"
+      ]
+    },
+    {
+      "id": "44059",
+      "kind": "insect",
+      "name": "虎纹剑尾凤蝶",
+      "name_tw": "綠鳳蝶",
+      "name_en": "Five-Bar Swordtail",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94019",
+      "slot_index": 3,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Five-Bar Swordtail",
+        "five bar swordtail",
+        "綠鳳蝶"
+      ]
+    },
+    {
+      "id": "44060",
+      "kind": "insect",
+      "name": "夹竹桃天蛾",
+      "name_tw": "夾竹桃天蛾",
+      "name_en": "Oleander Hawk Moth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 34,
+      "set": "94019",
+      "slot_index": 4,
+      "habitat": "trees",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Oleander Hawk Moth",
+        "oleander hawk moth",
+        "夾竹桃天蛾"
+      ]
+    },
+    {
+      "id": "44061",
+      "kind": "insect",
+      "name": "蚕蛾",
+      "name_tw": "蠶蛾",
+      "name_en": "Silk Moth",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 14,
+      "set": "94024",
+      "slot_index": 2,
+      "habitat": "trees",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Silk Moth",
+        "silk moth",
+        "蠶蛾"
+      ]
+    },
+    {
+      "id": "44062",
+      "kind": "insect",
+      "name": "萤火虫",
+      "name_tw": "螢火蟲",
+      "name_en": "Firefly",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94023",
+      "slot_index": 2,
+      "habitat": "air",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Firefly",
+        "firefly",
+        "螢火蟲"
+      ]
+    },
+    {
+      "id": "44063",
+      "kind": "insect",
+      "name": "绿罗花金龟",
+      "name_tw": "綠羅花金龜",
+      "name_en": "Unicolored Scarab Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94019",
+      "slot_index": 5,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Unicolored Scarab Beetle",
+        "unicolored scarab beetle",
+        "綠羅花金龜"
+      ]
+    },
+    {
+      "id": "44064",
+      "kind": "insect",
+      "name": "弧丽金龟",
+      "name_tw": "弧麗金龜",
+      "name_en": "Indigo Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 12,
+      "set": "94024",
+      "slot_index": 3,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Indigo Beetle",
+        "indigo beetle",
+        "弧麗金龜"
+      ]
+    },
+    {
+      "id": "44065",
+      "kind": "insect",
+      "name": "鹤顶粉蝶",
+      "name_tw": "橙端粉蝶",
+      "name_en": "Crimson Tip",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94019",
+      "slot_index": 6,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Crimson Tip",
+        "crimson tip",
+        "橙端粉蝶"
+      ]
+    },
+    {
+      "id": "44066",
+      "kind": "insect",
+      "name": "琉璃小灰蝶",
+      "name_tw": "琉璃小灰蝶",
+      "name_en": "Azure Metallic Hedge Blue",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94023",
+      "slot_index": 3,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Azure Metallic Hedge Blue",
+        "azure metallic hedge blue"
+      ]
+    },
+    {
+      "id": "44067",
+      "kind": "insect",
+      "name": "红天蛾",
+      "name_tw": "紅天蛾",
+      "name_en": "Elephant Hawk Moth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94024",
+      "slot_index": 4,
+      "habitat": "trees",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Elephant Hawk Moth",
+        "elephant hawk moth",
+        "紅天蛾"
+      ]
+    },
+    {
+      "id": "44068",
+      "kind": "insect",
+      "name": "黑丽翅蜻",
+      "name_tw": "黑翅蜻蜓",
+      "name_en": "Butterfly Dragonfly",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 42,
+      "set": "94018",
+      "slot_index": 1,
+      "habitat": "river",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Butterfly Dragonfly",
+        "butterfly dragonfly",
+        "黑翅蜻蜓"
+      ]
+    },
+    {
+      "id": "44069",
+      "kind": "insect",
+      "name": "青带凤蝶",
+      "name_tw": "青帶鳳蝶",
+      "name_en": "Common Bluebottle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94023",
+      "slot_index": 4,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Common Bluebottle",
+        "common bluebottle",
+        "青帶鳳蝶"
+      ]
+    },
+    {
+      "id": "44070",
+      "kind": "insect",
+      "name": "咖啡透翅天蛾",
+      "name_tw": "咖啡透翅天蛾",
+      "name_en": "Coffee Clearwing Moth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 45,
+      "set": "94019",
+      "slot_index": 7,
+      "habitat": "flowers",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Coffee Clearwing Moth",
+        "coffee clearwing moth"
+      ]
+    },
+    {
+      "id": "44071",
+      "kind": "insect",
+      "name": "麋鹿鬼艳锹",
+      "name_tw": "麋鹿鬼豔鍬形蟲",
+      "name_en": "Milu Stag Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 40,
+      "set": "94019",
+      "slot_index": 8,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Milu Stag Beetle",
+        "milu stag beetle",
+        "麋鹿鬼豔鍬形蟲"
+      ]
+    },
+    {
+      "id": "44072",
+      "kind": "insect",
+      "name": "彩艳吉丁虫",
+      "name_tw": "彩艷吉丁蟲",
+      "name_en": "Jewel Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94019",
+      "slot_index": 9,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Jewel Beetle",
+        "jewel beetle",
+        "彩艷吉丁蟲"
+      ]
+    },
+    {
+      "id": "44073",
+      "kind": "insect",
+      "name": "疆星步甲",
+      "name_tw": "疆星步甲",
+      "name_en": "Forest Caterpillar Hunter",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 178,
+      "set": "94022",
+      "slot_index": 2,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Forest Caterpillar Hunter",
+        "forest caterpillar hunter"
+      ]
+    },
+    {
+      "id": "44074",
+      "kind": "insect",
+      "name": "曙凤蝶",
+      "name_tw": "曙鳳蝶",
+      "name_en": "Aurora Swallowtail",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94020",
+      "slot_index": 2,
+      "habitat": "air",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Aurora Swallowtail",
+        "aurora swallowtail",
+        "曙鳳蝶"
+      ]
+    },
+    {
+      "id": "44075",
+      "kind": "insect",
+      "name": "电蛱蝶",
+      "name_tw": "流星蛺蝶",
+      "name_en": "Constable Butterfly",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 122,
+      "set": "94019",
+      "slot_index": 10,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Constable Butterfly",
+        "constable butterfly",
+        "流星蛺蝶"
+      ]
+    },
+    {
+      "id": "44076",
+      "kind": "insect",
+      "name": "嘉翠蛱蝶",
+      "name_tw": "嘉翠蛺蝶",
+      "name_en": "Jade Baron",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 133,
+      "set": "94019",
+      "slot_index": 11,
+      "habitat": "air",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Jade Baron",
+        "jade baron",
+        "嘉翠蛺蝶"
+      ]
+    },
+    {
+      "id": "44077",
+      "kind": "insect",
+      "name": "长尾大蚕蛾",
+      "name_tw": "長尾大蠶蛾",
+      "name_en": "Moon Moth",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 153,
+      "set": "94019",
+      "slot_index": 12,
+      "habitat": "trees",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Moon Moth",
+        "moon moth",
+        "長尾大蠶蛾"
+      ]
+    },
+    {
+      "id": "44078",
+      "kind": "insect",
+      "name": "纱钩蛾",
+      "name_tw": "紗鉤蛾",
+      "name_en": "Veil Hook Moth",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 146,
+      "set": "94024",
+      "slot_index": 5,
+      "habitat": "trees",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Veil Hook Moth",
+        "veil hook moth",
+        "紗鉤蛾"
+      ]
+    },
+    {
+      "id": "44079",
+      "kind": "insect",
+      "name": "报喜斑粉蝶",
+      "name_tw": "豔粉蝶",
+      "name_en": "Redbase Jezebel",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 13,
+      "set": "94021",
+      "slot_index": 2,
+      "habitat": "air",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Redbase Jezebel",
+        "redbase jezebel",
+        "豔粉蝶"
+      ]
+    },
+    {
+      "id": "44080",
+      "kind": "insect",
+      "name": "升天剑凤蝶",
+      "name_tw": "升天鳳蝶",
+      "name_en": "Sixbar Swordtail",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 18,
+      "set": "94021",
+      "slot_index": 3,
+      "habitat": "air",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Sixbar Swordtail",
+        "sixbar swordtail",
+        "升天鳳蝶"
+      ]
+    },
+    {
+      "id": "44081",
+      "kind": "insect",
+      "name": "绿缘扁角叶甲",
+      "name_tw": "綠邊大猿金花蟲",
+      "name_en": "Green Flat-Horned Leaf Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 42,
+      "set": "94021",
+      "slot_index": 4,
+      "habitat": "trees",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Green Flat-Horned Leaf Beetle",
+        "green flat horned leaf beetle",
+        "綠邊大猿金花蟲"
+      ]
+    },
+    {
+      "id": "44082",
+      "kind": "insect",
+      "name": "黑紫蛱蝶",
+      "name_tw": "黑紫蛺蝶",
+      "name_en": "Empress Butterfly",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94021",
+      "slot_index": 5,
+      "habitat": "air",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Empress Butterfly",
+        "empress butterfly",
+        "黑紫蛺蝶"
+      ]
+    },
+    {
+      "id": "44083",
+      "kind": "insect",
+      "name": "大黑鳃金龟",
+      "name_tw": "大黑鰓金龜",
+      "name_en": "Black Chafer Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 18,
+      "set": "94022",
+      "slot_index": 3,
+      "habitat": "crop",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Black Chafer Beetle",
+        "black chafer beetle",
+        "大黑鰓金龜"
+      ]
+    },
+    {
+      "id": "44084",
+      "kind": "insect",
+      "name": "六星步甲",
+      "name_tw": "六星步甲",
+      "name_en": "Six-Spot Ground Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94020",
+      "slot_index": 3,
+      "habitat": "meadow",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Six-Spot Ground Beetle",
+        "six spot ground beetle"
+      ]
+    },
+    {
+      "id": "44085",
+      "kind": "insect",
+      "name": "光明女神闪蝶",
+      "name_tw": "海倫娜閃蝶",
+      "name_en": "Helena Morpho",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 185,
+      "set": "94019",
+      "slot_index": 13,
+      "habitat": "air",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Helena Morpho",
+        "helena morpho",
+        "海倫娜閃蝶"
+      ]
+    },
+    {
+      "id": "44086",
+      "kind": "insect",
+      "name": "月亮蛾",
+      "name_tw": "綠帶燕鳳蛾",
+      "name_en": "Green-Banded Urania",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94019",
+      "slot_index": 14,
+      "habitat": "flowers",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Green-Banded Urania",
+        "green banded urania",
+        "綠帶燕鳳蛾"
+      ]
+    },
+    {
+      "id": "44087",
+      "kind": "insect",
+      "name": "太阳蛾",
+      "name_tw": "日落蛾",
+      "name_en": "Sunset Moth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 32,
+      "set": "94020",
+      "slot_index": 4,
+      "habitat": "flowers",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Sunset Moth",
+        "sunset moth",
+        "日落蛾"
+      ]
+    },
+    {
+      "id": "44088",
+      "kind": "insect",
+      "name": "帝王彩吉丁",
+      "name_tw": "彩虹吉丁蟲",
+      "name_en": "Metallic Wood-Boring Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94025",
+      "slot_index": 1,
+      "habitat": "trees",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Metallic Wood-Boring Beetle",
+        "metallic wood boring beetle",
+        "彩虹吉丁蟲"
+      ]
+    },
+    {
+      "id": "44089",
+      "kind": "insect",
+      "name": "海角蜜蜂",
+      "name_tw": "海角蜜蜂",
+      "name_en": "Cape Honey Bee",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 17,
+      "set": "94025",
+      "slot_index": 2,
+      "habitat": "flowers",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Cape Honey Bee",
+        "cape honey bee"
+      ]
+    },
+    {
+      "id": "44090",
+      "kind": "insect",
+      "name": "红裙伪珍蛱蝶",
+      "name_tw": "紅裙偽珍蛺蝶",
+      "name_en": "Red False Acraea",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 45,
+      "set": "94025",
+      "slot_index": 3,
+      "habitat": "air",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Red False Acraea",
+        "red false acraea",
+        "紅裙偽珍蛺蝶"
+      ]
+    },
+    {
+      "id": "44091",
+      "kind": "insect",
+      "name": "大王花金龟",
+      "name_tw": "大王花金龜",
+      "name_en": "Goliath Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 44,
+      "set": "94025",
+      "slot_index": 4,
+      "habitat": "trees",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Goliath Beetle",
+        "goliath beetle",
+        "大王花金龜"
+      ]
+    },
+    {
+      "id": "44092",
+      "kind": "insect",
+      "name": "猫头鹰环蝶",
+      "name_tw": "貓頭鷹環蝶",
+      "name_en": "Owl Butterfly",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 164,
+      "set": "94025",
+      "slot_index": 5,
+      "habitat": "air",
+      "where": "starsea-tafa",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Owl Butterfly",
+        "owl butterfly",
+        "貓頭鷹環蝶"
+      ]
+    },
+    {
+      "id": "44093",
+      "kind": "insect",
+      "name": "熊蜂",
+      "name_tw": "熊蜂",
+      "name_en": "Bumblebee",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94022",
+      "slot_index": 4,
+      "habitat": "flowers",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Bumblebee",
+        "bumblebee"
+      ]
+    },
+    {
+      "id": "44094",
+      "kind": "insect",
+      "name": "黄蜻",
+      "name_tw": "薄翅蜻蜓",
+      "name_en": "Wandering Glider",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94023",
+      "slot_index": 5,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Wandering Glider",
+        "wandering glider",
+        "薄翅蜻蜓"
+      ]
+    },
+    {
+      "id": "44095",
+      "kind": "insect",
+      "name": "玉带蜻",
+      "name_tw": "黃紉蜻蜓",
+      "name_en": "Banded Skimmer",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 39,
+      "set": "94019",
+      "slot_index": 15,
+      "habitat": "river",
+      "where": "home",
+      "time": "day",
+      "weather": "rain",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Banded Skimmer",
+        "banded skimmer",
+        "黃紉蜻蜓"
+      ]
+    },
+    {
+      "id": "44096",
+      "kind": "insect",
+      "name": "甘薯龟花金虫",
+      "name_tw": "甘藷龜金花蟲",
+      "name_en": "Green Tortoise Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94024",
+      "slot_index": 6,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Green Tortoise Beetle",
+        "green tortoise beetle",
+        "甘藷龜金花蟲"
+      ]
+    },
+    {
+      "id": "44097",
+      "kind": "insect",
+      "name": "宽缘窗萤",
+      "name_tw": "寬緣窗螢",
+      "name_en": "Rimmed Window Firefly",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94019",
+      "slot_index": 16,
+      "habitat": "trees",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Rimmed Window Firefly",
+        "rimmed window firefly",
+        "寬緣窗螢"
+      ]
+    },
+    {
+      "id": "44098",
+      "kind": "insect",
+      "name": "银目天蚕蛾",
+      "name_tw": "銀目天蠶蛾",
+      "name_en": "Squeaking Silkmoth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94018",
+      "slot_index": 2,
+      "habitat": "air",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Squeaking Silkmoth",
+        "squeaking silkmoth",
+        "銀目天蠶蛾"
+      ]
+    },
+    {
+      "id": "44099",
+      "kind": "insect",
+      "name": "蜂鸟鹰蛾",
+      "name_tw": "小豆長喙天蛾",
+      "name_en": "Hummingbird Hawkmoth",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 159,
+      "set": "94020",
+      "slot_index": 5,
+      "habitat": "air",
+      "where": "hexia",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Hummingbird Hawkmoth",
+        "hummingbird hawkmoth",
+        "小豆長喙天蛾"
+      ]
+    },
+    {
+      "id": "44100",
+      "kind": "insect",
+      "name": "桃红颈天牛",
+      "name_tw": "紅頸長角天牛",
+      "name_en": "Red-Necked Longhorn Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94023",
+      "slot_index": 6,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Red-Necked Longhorn Beetle",
+        "red necked longhorn beetle",
+        "紅頸長角天牛"
+      ]
+    },
+    {
+      "id": "44101",
+      "kind": "insect",
+      "name": "天蓝豆娘",
+      "name_tw": "天藍細蟌",
+      "name_en": "Blue Riverdamselfly",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94023",
+      "slot_index": 7,
+      "habitat": "air",
+      "where": "home",
+      "time": "night",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Blue Riverdamselfly",
+        "blue riverdamselfly",
+        "天藍細蟌"
+      ]
+    },
+    {
+      "id": "44102",
+      "kind": "insect",
+      "name": "蜜罐蚁",
+      "name_tw": "蜜蟻",
+      "name_en": "Honeypot Ant",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94022",
+      "slot_index": 5,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Honeypot Ant",
+        "honeypot ant",
+        "蜜蟻"
+      ]
+    },
+    {
+      "id": "44103",
+      "kind": "insect",
+      "name": "收获蚁",
+      "name_tw": "收穫蟻",
+      "name_en": "Harvester Ant",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 14,
+      "set": "94022",
+      "slot_index": 6,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Harvester Ant",
+        "harvester ant",
+        "收穫蟻"
+      ]
+    },
+    {
+      "id": "44106",
+      "kind": "insect",
+      "name": "花园葱蜗牛",
+      "name_tw": "花園蔥蝸牛",
+      "name_en": "White-Lipped Snail",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 12,
+      "set": "94022",
+      "slot_index": 7,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "White-Lipped Snail",
+        "white lipped snail",
+        "花園蔥蝸牛"
+      ]
+    },
+    {
+      "id": "44107",
+      "kind": "insect",
+      "name": "豹纹守宫",
+      "name_tw": "豹紋守宮",
+      "name_en": "Leopard Gecko",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 182,
+      "set": "94024",
+      "slot_index": 7,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Leopard Gecko",
+        "leopard gecko",
+        "豹紋守宮"
+      ]
+    },
+    {
+      "id": "44108",
+      "kind": "insect",
+      "name": "气步甲",
+      "name_tw": "放屁蟲",
+      "name_en": "Bombardier Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94022",
+      "slot_index": 8,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Bombardier Beetle",
+        "bombardier beetle",
+        "放屁蟲"
+      ]
+    },
+    {
+      "id": "44109",
+      "kind": "insect",
+      "name": "霸王叶春蜓",
+      "name_tw": "霸王葉春蜓",
+      "name_en": "Common Flangetail",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 41,
+      "set": "94021",
+      "slot_index": 6,
+      "habitat": "air",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Common Flangetail",
+        "common flangetail",
+        "霸王葉春蜓"
+      ]
+    },
+    {
+      "id": "44110",
+      "kind": "insect",
+      "name": "两点赤锯锹",
+      "name_tw": "兩點赤鋸鍬",
+      "name_en": "Common Red Stag Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94021",
+      "slot_index": 7,
+      "habitat": "air",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Common Red Stag Beetle",
+        "common red stag beetle",
+        "兩點赤鋸鍬"
+      ]
+    },
+    {
+      "id": "44111",
+      "kind": "insect",
+      "name": "网丝蛱蝶",
+      "name_tw": "網絲蛺蝶",
+      "name_en": "Common Mapwing",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94021",
+      "slot_index": 8,
+      "habitat": "flowers",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Common Mapwing",
+        "common mapwing",
+        "網絲蛺蝶"
+      ]
+    },
+    {
+      "id": "44112",
+      "kind": "insect",
+      "name": "茴香凤蝶",
+      "name_tw": "黃鳳蝶",
+      "name_en": "Common Yellow Swallowtail",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94022",
+      "slot_index": 9,
+      "habitat": "flowers",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Common Yellow Swallowtail",
+        "common yellow swallowtail",
+        "黃鳳蝶"
+      ]
+    },
+    {
+      "id": "44113",
+      "kind": "insect",
+      "name": "荨麻蛱蝶",
+      "name_tw": "蕁麻蛺蝶",
+      "name_en": "Small Tortoiseshell",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 17,
+      "set": "94019",
+      "slot_index": 17,
+      "habitat": "air",
+      "where": "hexia",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Small Tortoiseshell",
+        "small tortoiseshell",
+        "蕁麻蛺蝶"
+      ]
+    },
+    {
+      "id": "44114",
+      "kind": "insect",
+      "name": "肥角锹甲",
+      "name_tw": "肥角鍬形蟲",
+      "name_en": "Dark Stag Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94020",
+      "slot_index": 6,
+      "habitat": "meadow",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Dark Stag Beetle",
+        "dark stag beetle",
+        "肥角鍬形蟲"
+      ]
+    },
+    {
+      "id": "44115",
+      "kind": "insect",
+      "name": "直升机豆娘",
+      "name_tw": "直升機豆娘",
+      "name_en": "Giant Helicopter Damselfly",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94025",
+      "slot_index": 6,
+      "habitat": "air",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Giant Helicopter Damselfly",
+        "giant helicopter damselfly",
+        "直升機豆娘"
+      ]
+    },
+    {
+      "id": "44116",
+      "kind": "insect",
+      "name": "蓝大角花金龟",
+      "name_tw": "藍大角花金龜",
+      "name_en": "Giant Flower Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94025",
+      "slot_index": 7,
+      "habitat": "air",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Giant Flower Beetle",
+        "giant flower beetle",
+        "藍大角花金龜"
+      ]
+    },
+    {
+      "id": "44117",
+      "kind": "insect",
+      "name": "幽灵蛾",
+      "name_tw": "幽靈蛾",
+      "name_en": "Ghostly Silkmoth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94025",
+      "slot_index": 8,
+      "habitat": "air",
+      "where": "starsea-tafa",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Ghostly Silkmoth",
+        "ghostly silkmoth",
+        "幽靈蛾"
+      ]
+    },
+    {
+      "id": "44118",
+      "kind": "insect",
+      "name": "红星蓝弄蝶",
+      "name_tw": "紅星藍弄蝶",
+      "name_en": "Guava Skipper",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 184,
+      "set": "94018",
+      "slot_index": 3,
+      "habitat": "meadow",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Guava Skipper",
+        "guava skipper",
+        "紅星藍弄蝶"
+      ]
+    },
+    {
+      "id": "44119",
+      "kind": "insect",
+      "name": "萨维奇锯锹",
+      "name_tw": "薩維奇鋸鍬形蟲",
+      "name_en": "Savagei Stag Beetle",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 169,
+      "set": "94020",
+      "slot_index": 7,
+      "habitat": "air",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Savagei Stag Beetle",
+        "savagei stag beetle",
+        "薩維奇鋸鍬形蟲"
+      ]
+    },
+    {
+      "id": "44120",
+      "kind": "insect",
+      "name": "蜣螂",
+      "name_tw": "蜣螂",
+      "name_en": "Dung Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94020",
+      "slot_index": 8,
+      "habitat": "meadow",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Dung Beetle",
+        "dung beetle"
+      ]
+    },
+    {
+      "id": "44121",
+      "kind": "insect",
+      "name": "长喙天蛾",
+      "name_tw": "長喙天蛾",
+      "name_en": "Morgan's Sphinx Moth",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94018",
+      "slot_index": 4,
+      "habitat": "air",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Morgan's Sphinx Moth",
+        "morgans sphinx moth",
+        "長喙天蛾"
+      ]
+    },
+    {
+      "id": "44122",
+      "kind": "insect",
+      "name": "木星鼠妇",
+      "name_tw": "木星鼠婦",
+      "name_en": "Jupiter Isopod",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94018",
+      "slot_index": 5,
+      "habitat": "ore",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Jupiter Isopod",
+        "jupiter isopod",
+        "木星鼠婦"
+      ]
+    },
+    {
+      "id": "44123",
+      "kind": "insect",
+      "name": "小丑鼠妇",
+      "name_tw": "小丑鼠婦",
+      "name_en": "Clown Isopod",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 33,
+      "set": "94018",
+      "slot_index": 6,
+      "habitat": "ore",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Clown Isopod",
+        "clown isopod",
+        "小丑鼠婦"
+      ]
+    },
+    {
+      "id": "44124",
+      "kind": "insect",
+      "name": "血红环瓢虫",
+      "name_tw": "血紅環瓢蟲",
+      "name_en": "Spotless Ladybug",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94028",
+      "slot_index": 1,
+      "habitat": "bushland",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Spotless Ladybug",
+        "spotless ladybug",
+        "血紅環瓢蟲"
+      ]
+    },
+    {
+      "id": "44125",
+      "kind": "insect",
+      "name": "猩红蜻蜓",
+      "name_tw": "猩紅蜻蜓",
+      "name_en": "Scarlet Skimmer",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94018",
+      "slot_index": 7,
+      "habitat": "river",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Scarlet Skimmer",
+        "scarlet skimmer",
+        "猩紅蜻蜓"
+      ]
+    },
+    {
+      "id": "44126",
+      "kind": "insect",
+      "name": "黑蜂",
+      "name_tw": "黑蜂",
+      "name_en": "Dark Bee",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 16,
+      "set": "94018",
+      "slot_index": 8,
+      "habitat": "flowers",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Dark Bee",
+        "dark bee"
+      ]
+    },
+    {
+      "id": "44127",
+      "kind": "insect",
+      "name": "蛛蜂",
+      "name_tw": "蛛蜂",
+      "name_en": "Spider Wasp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94018",
+      "slot_index": 9,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Spider Wasp",
+        "spider wasp"
+      ]
+    },
+    {
+      "id": "44128",
+      "kind": "insect",
+      "name": "雪人鼠妇",
+      "name_tw": "雪人鼠婦",
+      "name_en": "Yeti Isopod",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 41,
+      "set": "94018",
+      "slot_index": 10,
+      "habitat": "ore",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Yeti Isopod",
+        "yeti isopod",
+        "雪人鼠婦"
+      ]
+    },
+    {
+      "id": "44129",
+      "kind": "insect",
+      "name": "矮酸臭蚁",
+      "name_tw": "矮酸臭蟻",
+      "name_en": "Odorous House Ant",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94018",
+      "slot_index": 11,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Odorous House Ant",
+        "odorous house ant",
+        "矮酸臭蟻"
+      ]
+    },
+    {
+      "id": "44130",
+      "kind": "insect",
+      "name": "红翡翠球马陆",
+      "name_tw": "紅翡翠球馬陸",
+      "name_en": "Candy Red Pill Millipede",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 157,
+      "set": "94018",
+      "slot_index": 12,
+      "habitat": "ore",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Candy Red Pill Millipede",
+        "candy red pill millipede",
+        "紅翡翠球馬陸"
+      ]
+    },
+    {
+      "id": "44132",
+      "kind": "insect",
+      "name": "亮朽木甲",
+      "name_tw": "亮朽木甲",
+      "name_en": "Metallic Comb-Clawed beetle",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94018",
+      "slot_index": 13,
+      "habitat": "meadow",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Metallic Comb-Clawed beetle",
+        "metallic comb clawed beetle"
+      ]
+    },
+    {
+      "id": "44133",
+      "kind": "insect",
+      "name": "染雪毒蛾",
+      "name_tw": "染雪毒蛾",
+      "name_en": "Satin Moth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94018",
+      "slot_index": 14,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Satin Moth",
+        "satin moth"
+      ]
+    },
+    {
+      "id": "44134",
+      "kind": "insect",
+      "name": "青山蜗牛",
+      "name_tw": "青山蝸牛",
+      "name_en": "Blushing Snail",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94028",
+      "slot_index": 2,
+      "habitat": "flowers",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Blushing Snail",
+        "blushing snail",
+        "青山蝸牛"
+      ]
+    },
+    {
+      "id": "44135",
+      "kind": "insect",
+      "name": "雪虫",
+      "name_tw": "雪蟲",
+      "name_en": "Woolly Aphid",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 12,
+      "set": "94023",
+      "slot_index": 8,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Woolly Aphid",
+        "woolly aphid",
+        "雪蟲"
+      ]
+    },
+    {
+      "id": "44136",
+      "kind": "insect",
+      "name": "锯角雪萤",
+      "name_tw": "鋸角雪螢",
+      "name_en": "Snowy Window Firefly",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 42,
+      "set": "94023",
+      "slot_index": 9,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Snowy Window Firefly",
+        "snowy window firefly",
+        "鋸角雪螢"
+      ]
+    },
+    {
+      "id": "44137",
+      "kind": "insect",
+      "name": "姬蓝星天牛",
+      "name_tw": "姬藍星天牛",
+      "name_en": "Rosalia Longhorn Beetle",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 194,
+      "set": "94024",
+      "slot_index": 8,
+      "habitat": "trees",
+      "where": "home",
+      "time": "all",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Rosalia Longhorn Beetle",
+        "rosalia longhorn beetle",
+        "姬藍星天牛"
+      ]
+    },
+    {
+      "id": "44138",
+      "kind": "insect",
+      "name": "细黄胡蜂",
+      "name_tw": "細黃胡蜂",
+      "name_en": "Yellow-Headed Yellowjacket",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 38,
+      "set": "94018",
+      "slot_index": 15,
+      "habitat": "flowers",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Yellow-Headed Yellowjacket",
+        "yellow headed yellowjacket",
+        "細黃胡蜂"
+      ]
+    },
+    {
+      "id": "44139",
+      "kind": "insect",
+      "name": "波纹扁角叶甲",
+      "name_tw": "波紋扁角葉甲",
+      "name_en": "Corrugated Leaf Beetle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94018",
+      "slot_index": 16,
+      "habitat": "bushland",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Corrugated Leaf Beetle",
+        "corrugated leaf beetle",
+        "波紋扁角葉甲"
+      ]
+    },
+    {
+      "id": "44140",
+      "kind": "insect",
+      "name": "臭巨山蚁",
+      "name_tw": "臭巨山蟻",
+      "name_en": "Stinky Giant Mountain Ant",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 199,
+      "set": "94018",
+      "slot_index": 17,
+      "habitat": "air",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Stinky Giant Mountain Ant",
+        "stinky giant mountain ant",
+        "臭巨山蟻"
+      ]
+    },
+    {
+      "id": "44155",
+      "kind": "insect",
+      "name": "白金龟",
+      "name_tw": "白金龜",
+      "name_en": "White Scarab Beetle",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 20,
+      "set": "94028",
+      "slot_index": 3,
+      "habitat": "bushland",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "summer"
+      ],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "White Scarab Beetle",
+        "white scarab beetle",
+        "白金龜"
+      ]
+    },
+    {
+      "id": "44156",
+      "kind": "insect",
+      "name": "虎头蜂",
+      "name_tw": "虎頭蜂",
+      "name_en": "Giant Hornet",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 13,
+      "set": "94028",
+      "slot_index": 4,
+      "habitat": "trees",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Giant Hornet",
+        "giant hornet",
+        "虎頭蜂"
+      ]
+    },
+    {
+      "id": "44157",
+      "kind": "insect",
+      "name": "酢漿灰蝶",
+      "name_tw": "藍灰蝶",
+      "name_en": "Pale Grass Blue",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 12,
+      "set": "94028",
+      "slot_index": 5,
+      "habitat": "air",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Pale Grass Blue",
+        "pale grass blue",
+        "藍灰蝶"
+      ]
+    },
+    {
+      "id": "44158",
+      "kind": "insect",
+      "name": "白玉蜗牛",
+      "name_tw": "白玉蝸牛",
+      "name_en": "Giant Land Snail",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 13,
+      "set": "94028",
+      "slot_index": 6,
+      "habitat": "ore",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Giant Land Snail",
+        "giant land snail",
+        "白玉蝸牛"
+      ]
+    },
+    {
+      "id": "44159",
+      "kind": "insect",
+      "name": "蓝额疏脉蜻",
+      "name_tw": "藍額疏脈蜻",
+      "name_en": "Blue Dasher",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 36,
+      "set": "94028",
+      "slot_index": 7,
+      "habitat": "river",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Blue Dasher",
+        "blue dasher",
+        "藍額疏脈蜻"
+      ]
+    },
+    {
+      "id": "44160",
+      "kind": "insect",
+      "name": "金斑黑花金龟",
+      "name_tw": "金斑黑花金龜",
+      "name_en": "Gold-Spotted Flower Chafer",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 37,
+      "set": "94028",
+      "slot_index": 8,
+      "habitat": "trees",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Gold-Spotted Flower Chafer",
+        "gold spotted flower chafer",
+        "金斑黑花金龜"
+      ]
+    },
+    {
+      "id": "44161",
+      "kind": "insect",
+      "name": "行军蚁",
+      "name_tw": "行軍蟻",
+      "name_en": "Army Ant",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 32,
+      "set": "94028",
+      "slot_index": 9,
+      "habitat": "meadow",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Army Ant",
+        "army ant",
+        "行軍蟻"
+      ]
+    },
+    {
+      "id": "44162",
+      "kind": "insect",
+      "name": "藤豹大蚕蛾",
+      "name_tw": "藤豹大蠶蛾",
+      "name_en": "Golden Emperor Moth",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 35,
+      "set": "94028",
+      "slot_index": 10,
+      "habitat": "air",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Golden Emperor Moth",
+        "golden emperor moth",
+        "藤豹大蠶蛾"
+      ]
+    },
+    {
+      "id": "44163",
+      "kind": "insect",
+      "name": "宝绿灰蝶",
+      "name_tw": "寶綠灰蝶",
+      "name_en": "Great Purple Hairstreak",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94028",
+      "slot_index": 11,
+      "habitat": "air",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Great Purple Hairstreak",
+        "great purple hairstreak",
+        "寶綠灰蝶"
+      ]
+    },
+    {
+      "id": "44164",
+      "kind": "insect",
+      "name": "暴风雪豹纹守宫",
+      "name_tw": "暴風雪豹紋守宮",
+      "name_en": "Blizzard Leopard Gecko",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 180,
+      "set": "94028",
+      "slot_index": 12,
+      "habitat": "cliff",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "捕虫"
+      ],
+      "aliases": [
+        "Blizzard Leopard Gecko",
+        "blizzard leopard gecko",
+        "暴風雪豹紋守宮"
+      ]
+    },
+    {
+      "id": "43001",
+      "kind": "shore",
+      "name": "豆形拳蟹",
+      "name_tw": "豆形拳蟹",
+      "name_en": "Pea Pebble Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94013",
+      "slot_index": 1,
+      "habitat": "intertidal",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Pea Pebble Crab",
+        "pea pebble crab"
+      ]
+    },
+    {
+      "id": "43004",
+      "kind": "shore",
+      "name": "螯龙虾",
+      "name_tw": "螯龍蝦",
+      "name_en": "True Lobster",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94016",
+      "slot_index": 1,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "True Lobster",
+        "true lobster",
+        "螯龍蝦"
+      ]
+    },
+    {
+      "id": "43005",
+      "kind": "shore",
+      "name": "锦绣龙虾",
+      "name_tw": "錦繡龍蝦",
+      "name_en": "Ornate Rock Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 277,
+      "set": "94014",
+      "slot_index": 1,
+      "habitat": "intertidal",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Ornate Rock Lobster",
+        "ornate rock lobster",
+        "錦繡龍蝦"
+      ]
+    },
+    {
+      "id": "43007",
+      "kind": "shore",
+      "name": "寄居蟹",
+      "name_tw": "寄居蟹",
+      "name_en": "Hermit Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94016",
+      "slot_index": 2,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Hermit Crab",
+        "hermit crab"
+      ]
+    },
+    {
+      "id": "43011",
+      "kind": "shore",
+      "name": "虎纹对虾",
+      "name_tw": "虎紋對蝦",
+      "name_en": "Tiger Prawn",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 22,
+      "set": "94016",
+      "slot_index": 3,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Tiger Prawn",
+        "tiger prawn",
+        "虎紋對蝦"
+      ]
+    },
+    {
+      "id": "43014",
+      "kind": "shore",
+      "name": "海胆",
+      "name_tw": "海膽",
+      "name_en": "Sea Urchin",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 24,
+      "set": "94016",
+      "slot_index": 4,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Sea Urchin",
+        "sea urchin",
+        "海膽"
+      ]
+    },
+    {
+      "id": "43016",
+      "kind": "shore",
+      "name": "医生虾",
+      "name_tw": "清潔蝦",
+      "name_en": "Skunk Cleaner Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 59,
+      "set": "94013",
+      "slot_index": 2,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Skunk Cleaner Shrimp",
+        "skunk cleaner shrimp",
+        "清潔蝦"
+      ]
+    },
+    {
+      "id": "43017",
+      "kind": "shore",
+      "name": "正直爱洁蟹",
+      "name_tw": "正直愛潔蟹",
+      "name_en": "Red Egg Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 26,
+      "set": "94016",
+      "slot_index": 5,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Red Egg Crab",
+        "red egg crab",
+        "正直愛潔蟹"
+      ]
+    },
+    {
+      "id": "43018",
+      "kind": "shore",
+      "name": "心鸟蛤",
+      "name_tw": "雞心蛤",
+      "name_en": "Heart Cockle",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 64,
+      "set": "94016",
+      "slot_index": 6,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Heart Cockle",
+        "heart cockle",
+        "雞心蛤"
+      ]
+    },
+    {
+      "id": "43020",
+      "kind": "shore",
+      "name": "裸掌盾牌蟹",
+      "name_tw": "裸掌盾牌蟹",
+      "name_en": "Flat Rock Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94016",
+      "slot_index": 7,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Flat Rock Crab",
+        "flat rock crab"
+      ]
+    },
+    {
+      "id": "43023",
+      "kind": "shore",
+      "name": "蓝礼服海胆",
+      "name_tw": "高腰海膽",
+      "name_en": "Tuxedo Sea Urchin",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 58,
+      "set": "94016",
+      "slot_index": 8,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Tuxedo Sea Urchin",
+        "tuxedo sea urchin",
+        "高腰海膽"
+      ]
+    },
+    {
+      "id": "43024",
+      "kind": "shore",
+      "name": "皮皮虾",
+      "name_tw": "蝦蛄",
+      "name_en": "Mantis Shrimp",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94013",
+      "slot_index": 3,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Mantis Shrimp",
+        "mantis shrimp",
+        "蝦蛄"
+      ]
+    },
+    {
+      "id": "43025",
+      "kind": "shore",
+      "name": "绿海胆",
+      "name_tw": "綠海膽",
+      "name_en": "Green Sea Urchin",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94013",
+      "slot_index": 4,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Green Sea Urchin",
+        "green sea urchin",
+        "綠海膽"
+      ]
+    },
+    {
+      "id": "43026",
+      "kind": "shore",
+      "name": "红斑新岩瓷蟹",
+      "name_tw": "紅斑新岩瓷蟹",
+      "name_en": "Red Spotted Porcelain Crab",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 203,
+      "set": "94014",
+      "slot_index": 2,
+      "habitat": "intertidal",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Red Spotted Porcelain Crab",
+        "red spotted porcelain crab",
+        "紅斑新岩瓷蟹"
+      ]
+    },
+    {
+      "id": "43027",
+      "kind": "shore",
+      "name": "杂色龙虾",
+      "name_tw": "雜色龍蝦",
+      "name_en": "Painted Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94013",
+      "slot_index": 5,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Painted Lobster",
+        "painted lobster",
+        "雜色龍蝦"
+      ]
+    },
+    {
+      "id": "43029",
+      "kind": "shore",
+      "name": "珠贝",
+      "name_tw": "珠貝",
+      "name_en": "Pearl Oyster",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94016",
+      "slot_index": 9,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Pearl Oyster",
+        "pearl oyster",
+        "珠貝"
+      ]
+    },
+    {
+      "id": "43030",
+      "kind": "shore",
+      "name": "海神后海螯虾",
+      "name_tw": "海神後海螯蝦",
+      "name_en": "Neptune Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 263,
+      "set": "94016",
+      "slot_index": 10,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Neptune Lobster",
+        "neptune lobster",
+        "海神後海螯蝦"
+      ]
+    },
+    {
+      "id": "43031",
+      "kind": "shore",
+      "name": "蜜蜂虾",
+      "name_tw": "蜜蜂蝦",
+      "name_en": "Striped Bumblebee Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 51,
+      "set": "94013",
+      "slot_index": 6,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Striped Bumblebee Shrimp",
+        "striped bumblebee shrimp",
+        "蜜蜂蝦"
+      ]
+    },
+    {
+      "id": "43032",
+      "kind": "shore",
+      "name": "火焰海胆",
+      "name_tw": "火焰海膽",
+      "name_en": "Fire Urchin",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 214,
+      "set": "94016",
+      "slot_index": 11,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Fire Urchin",
+        "fire urchin",
+        "火焰海膽"
+      ]
+    },
+    {
+      "id": "43033",
+      "kind": "shore",
+      "name": "蓝巨海菊蛤",
+      "name_tw": "藍巨海菊蛤",
+      "name_en": "Multicolored Spiny Oyster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 225,
+      "set": "94013",
+      "slot_index": 7,
+      "habitat": "intertidal",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Multicolored Spiny Oyster",
+        "multicolored spiny oyster",
+        "藍巨海菊蛤"
+      ]
+    },
+    {
+      "id": "43034",
+      "kind": "shore",
+      "name": "密刺盲龙虾",
+      "name_tw": "盲眼多螯蝦",
+      "name_en": "Spiny Blind Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94016",
+      "slot_index": 12,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Spiny Blind Lobster",
+        "spiny blind lobster",
+        "盲眼多螯蝦"
+      ]
+    },
+    {
+      "id": "43035",
+      "kind": "shore",
+      "name": "深海珊瑚蟹",
+      "name_tw": "深海梯形蟹",
+      "name_en": "Deep-Sea Coral Crab",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 250,
+      "set": "94016",
+      "slot_index": 13,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Deep-Sea Coral Crab",
+        "deep sea coral crab",
+        "深海梯形蟹"
+      ]
+    },
+    {
+      "id": "43036",
+      "kind": "shore",
+      "name": "胜利黎明蟹",
+      "name_tw": "頑強黎明蟹",
+      "name_en": "Moon Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 22,
+      "set": "94016",
+      "slot_index": 14,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Moon Crab",
+        "moon crab",
+        "頑強黎明蟹"
+      ]
+    },
+    {
+      "id": "43037",
+      "kind": "shore",
+      "name": "红纹寄居蟹",
+      "name_tw": "溝紋纖毛寄居蟹",
+      "name_en": "Striped Hermit Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 61,
+      "set": "94015",
+      "slot_index": 1,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Striped Hermit Crab",
+        "striped hermit crab",
+        "溝紋纖毛寄居蟹"
+      ]
+    },
+    {
+      "id": "43038",
+      "kind": "shore",
+      "name": "六腕辐射海星",
+      "name_tw": "六腕輻射海星",
+      "name_en": "Six-Rayed Star",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 56,
+      "set": "94015",
+      "slot_index": 2,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Six-Rayed Star",
+        "six rayed star",
+        "六腕輻射海星"
+      ]
+    },
+    {
+      "id": "43039",
+      "kind": "shore",
+      "name": "糖果条纹虾",
+      "name_tw": "糖果條紋蝦",
+      "name_en": "Candy-Striped Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 57,
+      "set": "94015",
+      "slot_index": 3,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Candy-Striped Shrimp",
+        "candy striped shrimp",
+        "糖果條紋蝦"
+      ]
+    },
+    {
+      "id": "43040",
+      "kind": "shore",
+      "name": "彩虹螳螂虾",
+      "name_tw": "彩虹螳螂蝦",
+      "name_en": "Rainbow Mantis Shrimp",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 217,
+      "set": "94015",
+      "slot_index": 4,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Rainbow Mantis Shrimp",
+        "rainbow mantis shrimp",
+        "彩虹螳螂蝦"
+      ]
+    },
+    {
+      "id": "43041",
+      "kind": "shore",
+      "name": "青蟹",
+      "name_tw": "鋸緣青蟹",
+      "name_en": "Black Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 20,
+      "set": "94015",
+      "slot_index": 5,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Black Crab",
+        "black crab",
+        "鋸緣青蟹"
+      ]
+    },
+    {
+      "id": "43042",
+      "kind": "shore",
+      "name": "海燕海星",
+      "name_tw": "海燕海星",
+      "name_en": "Cushion Star",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 23,
+      "set": "94015",
+      "slot_index": 6,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Cushion Star",
+        "cushion star"
+      ]
+    },
+    {
+      "id": "43043",
+      "kind": "shore",
+      "name": "美人虾",
+      "name_tw": "美人蝦",
+      "name_en": "Banded Coral Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94016",
+      "slot_index": 15,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Banded Coral Shrimp",
+        "banded coral shrimp",
+        "美人蝦"
+      ]
+    },
+    {
+      "id": "43044",
+      "kind": "shore",
+      "name": "汉堡贝",
+      "name_tw": "漢堡貝",
+      "name_en": "Thorny Oyster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94016",
+      "slot_index": 16,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Thorny Oyster",
+        "thorny oyster",
+        "漢堡貝"
+      ]
+    },
+    {
+      "id": "43052",
+      "kind": "shore",
+      "name": "红石蟹",
+      "name_tw": "紅石蟹",
+      "name_en": "Sally Lightfoot Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 69,
+      "set": "94014",
+      "slot_index": 3,
+      "habitat": "intertidal",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Sally Lightfoot Crab",
+        "sally lightfoot crab",
+        "紅石蟹"
+      ]
+    },
+    {
+      "id": "43053",
+      "kind": "shore",
+      "name": "玫瑰龙虾",
+      "name_tw": "玫瑰龍蝦",
+      "name_en": "Pink Spiny Lobster",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 51,
+      "set": "94014",
+      "slot_index": 4,
+      "habitat": "intertidal",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Pink Spiny Lobster",
+        "pink spiny lobster",
+        "玫瑰龍蝦"
+      ]
+    },
+    {
+      "id": "43054",
+      "kind": "shore",
+      "name": "紫海扇蛤",
+      "name_tw": "紫色海扇蛤",
+      "name_en": "Purple Scallop",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94017",
+      "slot_index": 1,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Purple Scallop",
+        "purple scallop",
+        "紫色海扇蛤"
+      ]
+    },
+    {
+      "id": "43055",
+      "kind": "shore",
+      "name": "天使红虾",
+      "name_tw": "天使紅蝦",
+      "name_en": "Angel Red Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 68,
+      "set": "94017",
+      "slot_index": 2,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Angel Red Shrimp",
+        "angel red shrimp",
+        "天使紅蝦"
+      ]
+    },
+    {
+      "id": "43056",
+      "kind": "shore",
+      "name": "海葵岩虾",
+      "name_tw": "海葵岩蝦",
+      "name_en": "Magnificent Anemone Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94013",
+      "slot_index": 8,
+      "habitat": "intertidal",
+      "where": "tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Magnificent Anemone Shrimp",
+        "magnificent anemone shrimp",
+        "海葵岩蝦"
+      ]
+    },
+    {
+      "id": "43057",
+      "kind": "shore",
+      "name": "机械虾",
+      "name_tw": "機械蝦",
+      "name_en": "Hingebeak Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 70,
+      "set": "94017",
+      "slot_index": 3,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Hingebeak Shrimp",
+        "hingebeak shrimp",
+        "機械蝦"
+      ]
+    },
+    {
+      "id": "43058",
+      "kind": "shore",
+      "name": "女神鸟尾蛤",
+      "name_tw": "女神鳥尾蛤",
+      "name_en": "Ribbed Cockle",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 194,
+      "set": "94013",
+      "slot_index": 9,
+      "habitat": "intertidal",
+      "where": "tafa",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Ribbed Cockle",
+        "ribbed cockle",
+        "女神鳥尾蛤"
+      ]
+    },
+    {
+      "id": "43059",
+      "kind": "shore",
+      "name": "斑马螳螂虾",
+      "name_tw": "斑馬蝦蛄",
+      "name_en": "Zebra Mantis Shrimp",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 203,
+      "set": "94017",
+      "slot_index": 4,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Zebra Mantis Shrimp",
+        "zebra mantis shrimp",
+        "斑馬蝦蛄"
+      ]
+    },
+    {
+      "id": "43060",
+      "kind": "shore",
+      "name": "扁趾寄居蟹",
+      "name_tw": "扁長細螯寄居蟹",
+      "name_en": "Flat‑Clawed Hermit Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94017",
+      "slot_index": 5,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Flat‑Clawed Hermit Crab",
+        "flat clawed hermit crab",
+        "扁長細螯寄居蟹"
+      ]
+    },
+    {
+      "id": "43061",
+      "kind": "shore",
+      "name": "太阳海星",
+      "name_tw": "太陽海星",
+      "name_en": "Morning Sun Star",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94015",
+      "slot_index": 7,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Morning Sun Star",
+        "morning sun star",
+        "太陽海星"
+      ]
+    },
+    {
+      "id": "43062",
+      "kind": "shore",
+      "name": "波纹龙虾",
+      "name_tw": "波紋龍蝦",
+      "name_en": "Scalloped Spiny Lobster",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 29,
+      "set": "94016",
+      "slot_index": 17,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Scalloped Spiny Lobster",
+        "scalloped spiny lobster",
+        "波紋龍蝦"
+      ]
+    },
+    {
+      "id": "43063",
+      "kind": "shore",
+      "name": "密毛龙虾",
+      "name_tw": "密毛龍蝦",
+      "name_en": "Pronghorn Spiny Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 213,
+      "set": "94015",
+      "slot_index": 8,
+      "habitat": "intertidal",
+      "where": "starsea-hexia",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Pronghorn Spiny Lobster",
+        "pronghorn spiny lobster",
+        "密毛龍蝦"
+      ]
+    },
+    {
+      "id": "43064",
+      "kind": "shore",
+      "name": "招潮蟹",
+      "name_tw": "招潮蟹",
+      "name_en": "Fiddler Crab",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 224,
+      "set": "94016",
+      "slot_index": 18,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Fiddler Crab",
+        "fiddler crab"
+      ]
+    },
+    {
+      "id": "43065",
+      "kind": "shore",
+      "name": "梭子蟹",
+      "name_tw": "梭子蟹",
+      "name_en": "Flower Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 28,
+      "set": "94017",
+      "slot_index": 6,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Flower Crab",
+        "flower crab"
+      ]
+    },
+    {
+      "id": "43066",
+      "kind": "shore",
+      "name": "雀尾螳螂虾",
+      "name_tw": "雀尾螳螂蝦",
+      "name_en": "Peacock Mantis Shrimp",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 171,
+      "set": "94017",
+      "slot_index": 7,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "night",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Peacock Mantis Shrimp",
+        "peacock mantis shrimp",
+        "雀尾螳螂蝦"
+      ]
+    },
+    {
+      "id": "43067",
+      "kind": "shore",
+      "name": "盘鲍",
+      "name_tw": "九孔",
+      "name_en": "Disk Abalone",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 24,
+      "set": "94017",
+      "slot_index": 8,
+      "habitat": "intertidal",
+      "where": "starsea-tafa",
+      "time": "day",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Disk Abalone",
+        "disk abalone",
+        "九孔"
+      ]
+    },
+    {
+      "id": "43068",
+      "kind": "shore",
+      "name": "海仙人掌",
+      "name_tw": "海仙人掌",
+      "name_en": "Sea Cactus",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 52,
+      "set": "94016",
+      "slot_index": 19,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Sea Cactus",
+        "sea cactus"
+      ]
+    },
+    {
+      "id": "43069",
+      "kind": "shore",
+      "name": "水晶蟹",
+      "name_tw": "水晶蟹",
+      "name_en": "Crystal Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 68,
+      "set": "94029",
+      "slot_index": 1,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Crystal Crab",
+        "crystal crab"
+      ]
+    },
+    {
+      "id": "43070",
+      "kind": "shore",
+      "name": "掌头海葵",
+      "name_tw": "奶嘴海葵",
+      "name_en": "Bubble-Tip Anemone",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94016",
+      "slot_index": 20,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Bubble-Tip Anemone",
+        "bubble tip anemone",
+        "奶嘴海葵"
+      ]
+    },
+    {
+      "id": "43072",
+      "kind": "shore",
+      "name": "秀丽硬壳寄居蟹",
+      "name_tw": "秀麗硬殼寄居蟹",
+      "name_en": "Electric Blue Hermit Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94029",
+      "slot_index": 2,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Electric Blue Hermit Crab",
+        "electric blue hermit crab",
+        "秀麗硬殼寄居蟹"
+      ]
+    },
+    {
+      "id": "43073",
+      "kind": "shore",
+      "name": "油画海扇蛤",
+      "name_tw": "油畫海扇蛤",
+      "name_en": "Royal Cloak Scallop",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 65,
+      "set": "94012",
+      "slot_index": 1,
+      "habitat": "intertidal",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Royal Cloak Scallop",
+        "royal cloak scallop",
+        "油畫海扇蛤"
+      ]
+    },
+    {
+      "id": "43075",
+      "kind": "shore",
+      "name": "椰子螺",
+      "name_tw": "椰子渦螺",
+      "name_en": "Melo Melo",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94012",
+      "slot_index": 2,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Melo Melo",
+        "melo melo",
+        "椰子渦螺"
+      ]
+    },
+    {
+      "id": "43076",
+      "kind": "shore",
+      "name": "紫礁螯虾",
+      "name_tw": "紫礁螯蝦",
+      "name_en": "Purple Reef Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 173,
+      "set": "94012",
+      "slot_index": 3,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Purple Reef Lobster",
+        "purple reef lobster",
+        "紫礁螯蝦"
+      ]
+    },
+    {
+      "id": "43077",
+      "kind": "shore",
+      "name": "草莓蟹",
+      "name_tw": "草莓蟹",
+      "name_en": "Strawberry Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 59,
+      "set": "94012",
+      "slot_index": 4,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Strawberry Crab",
+        "strawberry crab"
+      ]
+    },
+    {
+      "id": "43079",
+      "kind": "shore",
+      "name": "美味优游蟹",
+      "name_tw": "藍蟹",
+      "name_en": "Blue Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 23,
+      "set": "94012",
+      "slot_index": 5,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Blue Crab",
+        "blue crab",
+        "藍蟹"
+      ]
+    },
+    {
+      "id": "43080",
+      "kind": "shore",
+      "name": "海螯虾",
+      "name_tw": "海螯蝦",
+      "name_en": "Langoustine",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94012",
+      "slot_index": 6,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Langoustine",
+        "langoustine",
+        "海螯蝦"
+      ]
+    },
+    {
+      "id": "43083",
+      "kind": "shore",
+      "name": "海菠萝",
+      "name_tw": "海鳳梨",
+      "name_en": "Sea Pineapple",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94012",
+      "slot_index": 7,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Sea Pineapple",
+        "sea pineapple",
+        "海鳳梨"
+      ]
+    },
+    {
+      "id": "43085",
+      "kind": "shore",
+      "name": "蓝龙虾",
+      "name_tw": "藍龍蝦",
+      "name_en": "Blue Lobster",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94013",
+      "slot_index": 10,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Blue Lobster",
+        "blue lobster",
+        "藍龍蝦"
+      ]
+    },
+    {
+      "id": "43086",
+      "kind": "shore",
+      "name": "竹蛏",
+      "name_tw": "竹蟶",
+      "name_en": "Razor Clam",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94013",
+      "slot_index": 11,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Razor Clam",
+        "razor clam",
+        "竹蟶"
+      ]
+    },
+    {
+      "id": "43087",
+      "kind": "shore",
+      "name": "博比特虫",
+      "name_tw": "磯沙蠶",
+      "name_en": "Sand Striker",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 191,
+      "set": "94013",
+      "slot_index": 12,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Sand Striker",
+        "sand striker",
+        "磯沙蠶"
+      ]
+    },
+    {
+      "id": "43088",
+      "kind": "shore",
+      "name": "十三齿琴虾蛄",
+      "name_tw": "十三齒琴蝦蛄",
+      "name_en": "Golden Mantis Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94013",
+      "slot_index": 13,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Golden Mantis Shrimp",
+        "golden mantis shrimp",
+        "十三齒琴蝦蛄"
+      ]
+    },
+    {
+      "id": "43089",
+      "kind": "shore",
+      "name": "骷髅熊猫海鞘",
+      "name_tw": "骷髏熊貓海鞘",
+      "name_en": "Skeleton Panda Sea Squirt",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94013",
+      "slot_index": 14,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "spring",
+        "summer"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Skeleton Panda Sea Squirt",
+        "skeleton panda sea squirt",
+        "骷髏熊貓海鞘"
+      ]
+    },
+    {
+      "id": "43090",
+      "kind": "shore",
+      "name": "红星梭子蟹",
+      "name_tw": "紅星梭子蟹",
+      "name_en": "Three-Spot Swimming Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94012",
+      "slot_index": 8,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "day",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Three-Spot Swimming Crab",
+        "three spot swimming crab",
+        "紅星梭子蟹"
+      ]
+    },
+    {
+      "id": "43091",
+      "kind": "shore",
+      "name": "普通黄道蟹",
+      "name_tw": "普通黃道蟹",
+      "name_en": "Brown Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94012",
+      "slot_index": 9,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Brown Crab",
+        "brown crab",
+        "普通黃道蟹"
+      ]
+    },
+    {
+      "id": "43092",
+      "kind": "shore",
+      "name": "断沟龙虾",
+      "name_tw": "斷溝龍蝦",
+      "name_en": "Red Spiny Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 220,
+      "set": "94012",
+      "slot_index": 10,
+      "habitat": "intertidal",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Red Spiny Lobster",
+        "red spiny lobster",
+        "斷溝龍蝦"
+      ]
+    },
+    {
+      "id": "43093",
+      "kind": "shore",
+      "name": "绿岩龙虾",
+      "name_tw": "綠岩龍蝦",
+      "name_en": "Green Rock Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 197,
+      "set": "94012",
+      "slot_index": 11,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Green Rock Lobster",
+        "green rock lobster",
+        "綠岩龍蝦"
+      ]
+    },
+    {
+      "id": "43094",
+      "kind": "shore",
+      "name": "眼斑龙虾",
+      "name_tw": "眼斑龍蝦",
+      "name_en": "Argus Spiny Lobster",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 228,
+      "set": "94012",
+      "slot_index": 12,
+      "habitat": "intertidal",
+      "where": "tafa",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Argus Spiny Lobster",
+        "argus spiny lobster",
+        "眼斑龍蝦"
+      ]
+    },
+    {
+      "id": "43095",
+      "kind": "shore",
+      "name": "清白招潮蟹",
+      "name_tw": "清白招潮蟹",
+      "name_en": "Milky Fiddler Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 58,
+      "set": "94012",
+      "slot_index": 13,
+      "habitat": "intertidal",
+      "where": "hexia",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter",
+        "spring"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Milky Fiddler Crab",
+        "milky fiddler crab"
+      ]
+    },
+    {
+      "id": "43096",
+      "kind": "shore",
+      "name": "长矛龙虾",
+      "name_tw": "長矛龍蝦",
+      "name_en": "Spear Lobster",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94012",
+      "slot_index": 14,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "all",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Spear Lobster",
+        "spear lobster",
+        "長矛龍蝦"
+      ]
+    },
+    {
+      "id": "43097",
+      "kind": "shore",
+      "name": "脊尾齿指虾蛄",
+      "name_tw": "脊尾齒指蝦蛄",
+      "name_en": "Keeltail Mantis Shrimp",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 65,
+      "set": "94016",
+      "slot_index": 21,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "night",
+      "weather": "snow",
+      "seasons": [
+        "winter"
+      ],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Keeltail Mantis Shrimp",
+        "keeltail mantis shrimp",
+        "脊尾齒指蝦蛄"
+      ]
+    },
+    {
+      "id": "43112",
+      "kind": "shore",
+      "name": "白对虾",
+      "name_tw": "白對蝦",
+      "name_en": "Whiteleg Shrimp",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94029",
+      "slot_index": 3,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Whiteleg Shrimp",
+        "whiteleg shrimp",
+        "白對蝦"
+      ]
+    },
+    {
+      "id": "43113",
+      "kind": "shore",
+      "name": "丑招潮蟹",
+      "name_tw": "醜招潮蟹",
+      "name_en": "Calling Fiddler Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94029",
+      "slot_index": 4,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Calling Fiddler Crab",
+        "calling fiddler crab",
+        "醜招潮蟹"
+      ]
+    },
+    {
+      "id": "43114",
+      "kind": "shore",
+      "name": "斑蘑海胆",
+      "name_tw": "斑蘑海膽",
+      "name_en": "Stained Collector Urchin",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 21,
+      "set": "94029",
+      "slot_index": 5,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Stained Collector Urchin",
+        "stained collector urchin",
+        "斑蘑海膽"
+      ]
+    },
+    {
+      "id": "43115",
+      "kind": "shore",
+      "name": "皇金鲍",
+      "name_tw": "皇金鮑",
+      "name_en": "Green Abalone",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 68,
+      "set": "94029",
+      "slot_index": 6,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Green Abalone",
+        "green abalone",
+        "皇金鮑"
+      ]
+    },
+    {
+      "id": "43116",
+      "kind": "shore",
+      "name": "拥剑梭子蟹",
+      "name_tw": "擁劍梭子蟹",
+      "name_en": "Red Swimming Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94029",
+      "slot_index": 7,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Red Swimming Crab",
+        "red swimming crab",
+        "擁劍梭子蟹"
+      ]
+    },
+    {
+      "id": "43117",
+      "kind": "shore",
+      "name": "花斑箱蟹",
+      "name_tw": "花斑箱蟹",
+      "name_en": "Calico Box Crab",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94029",
+      "slot_index": 8,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Calico Box Crab",
+        "calico box crab"
+      ]
+    },
+    {
+      "id": "43118",
+      "kind": "shore",
+      "name": "拟海螯虾",
+      "name_tw": "擬海螯蝦",
+      "name_en": "Deep-Sea Clawed Lobster",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 59,
+      "set": "94029",
+      "slot_index": 9,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Deep-Sea Clawed Lobster",
+        "deep sea clawed lobster",
+        "擬海螯蝦"
+      ]
+    },
+    {
+      "id": "43119",
+      "kind": "shore",
+      "name": "猩猩海菊蛤",
+      "name_tw": "猩猩海菊蛤",
+      "name_en": "Regal Thorny Oyster",
+      "rarity": "purple",
+      "rank": 2,
+      "price": 60,
+      "set": "94029",
+      "slot_index": 10,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Regal Thorny Oyster",
+        "regal thorny oyster"
+      ]
+    },
+    {
+      "id": "43120",
+      "kind": "shore",
+      "name": "大王具足虫",
+      "name_tw": "大王具足蟲",
+      "name_en": "Giant Isopod",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 222,
+      "set": "94029",
+      "slot_index": 11,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Giant Isopod",
+        "giant isopod",
+        "大王具足蟲"
+      ]
+    },
+    {
+      "id": "43121",
+      "kind": "shore",
+      "name": "肥胖秃头蟹",
+      "name_tw": "肥胖禿頭蟹",
+      "name_en": "Round Bald Crab",
+      "rarity": "gold",
+      "rank": 3,
+      "price": 198,
+      "set": "94029",
+      "slot_index": 12,
+      "habitat": "intertidal",
+      "where": "starsea-snow",
+      "time": "all",
+      "weather": "all",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Round Bald Crab",
+        "round bald crab",
+        "肥胖禿頭蟹"
+      ]
+    },
+    {
+      "id": "43133",
+      "kind": "shore",
+      "name": "疙瘩拳蟹",
+      "name_tw": "疙瘩拳蟹",
+      "name_en": "Tuberculate Pebble Crab",
+      "rarity": "normal",
+      "rank": 1,
+      "price": 25,
+      "set": "94016",
+      "slot_index": 22,
+      "habitat": "intertidal",
+      "where": "home",
+      "time": "all",
+      "weather": "rain",
+      "seasons": [],
+      "sources": [
+        "赶海",
+        "海岸区域捕获"
+      ],
+      "aliases": [
+        "Tuberculate Pebble Crab",
+        "tuberculate pebble crab"
+      ]
+    }
+  ]
+}
