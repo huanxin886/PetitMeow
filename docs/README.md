@@ -22,6 +22,7 @@ Documentation is organized into mirrored **Simplified Chinese (`docs/zh/`)** and
 | 模块架构与目录树 / Module Architecture & Layout | [architecture.md](zh/dev/architecture.md) | [architecture.md](en/dev/architecture.md) |
 | CI / CD 工作流与发版 / CI / CD Workflows & Releases | [ci-workflows.md](zh/dev/ci-workflows.md) | [ci-workflows.md](en/dev/ci-workflows.md) |
 | 手机端资源索引与寻路 / Mobile Asset Index & Navigation | [mobile-asset-and-nav-index.md](zh/dev/mobile-asset-and-nav-index.md) | [mobile-asset-and-nav-index.md](en/dev/mobile-asset-and-nav-index.md) |
+| 海岸巡逻平滑转向与提速专项报告 / Coastal Patrol Smooth-Yaw Report | [patrol-smooth-yaw-2026-12-15.md](zh/dev/patrol-smooth-yaw-2026-12-15.md) | — |
 
 ## 目录结构 / Directory Layout
 
