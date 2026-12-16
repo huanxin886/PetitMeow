@@ -371,14 +371,15 @@ object ActivityUtils {
     }
 
     private fun findTaskIdOnDisplay(packageName: String, displayId: Int): Int? {
+        // 无法读取 task.displayId 时必须拒绝匹配，防止误聚焦物理主屏 Display #0 上的同包名任务
+        if (taskDisplayIdField == null) return null
         val am = FakeContext.get().getSystemService(ActivityManager::class.java) ?: return null
         @Suppress("DEPRECATION")
         val tasks = am.getRunningTasks(100)
         val matched = tasks.firstOrNull { task ->
             val pkgMatches = task.topActivity?.packageName == packageName ||
                 task.baseActivity?.packageName == packageName
-            if (!pkgMatches) return@firstOrNull false
-            if (taskDisplayIdField == null) true else getTaskDisplayId(task) == displayId
+            pkgMatches && getTaskDisplayId(task) == displayId
         } ?: return null
         @Suppress("DEPRECATION")
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) matched.taskId else matched.id

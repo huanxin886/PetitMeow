@@ -125,6 +125,8 @@ internal class VirtualDisplayInputRecoverer(
     private val stateLock = Any()
     private val recentRecoveryTimestamps = ArrayDeque<Long>()
     private var lastRecoveryElapsedMs: Long = NO_TIMESTAMP
+    private var lastCircuitBreakNoticeElapsedMs: Long = NO_TIMESTAMP
+    private var circuitBreakerLatched: Boolean = false
     private var inProgress: Boolean = false
     private var totalRecoveryCount: Long = 0L
     private var totalThrottledCount: Long = 0L
@@ -158,7 +160,8 @@ internal class VirtualDisplayInputRecoverer(
         val effectiveWindow = slidingWindowMs.coerceAtLeast(effectiveCooldown)
         val effectiveLimit = maxRecoveriesPerWindow.coerceAtLeast(1)
 
-        var triggerCircuitBreaker = false
+        var triggerCircuitBreakerNotice = false
+        var suppressSkipLog = false
         val guardFailure: VirtualDisplayInputRecoveryResult? = synchronized(stateLock) {
             pruneWindowLocked(now, effectiveWindow)
             when {
@@ -191,16 +194,27 @@ internal class VirtualDisplayInputRecoverer(
                 }
 
                 recentRecoveryTimestamps.size >= effectiveLimit -> {
-                    totalCircuitBreakCount += 1L
-                    triggerCircuitBreaker = true
+                    // 熔断后按冷却间隔节流告警与重复标记，杜绝持续丢包时在 5 分钟窗口内日志刷屏与计数膨胀
+                    val shouldNotify = !circuitBreakerLatched ||
+                        lastCircuitBreakNoticeElapsedMs == NO_TIMESTAMP ||
+                        (now - lastCircuitBreakNoticeElapsedMs) >= effectiveCooldown
+                    if (shouldNotify) {
+                        circuitBreakerLatched = true
+                        lastCircuitBreakNoticeElapsedMs = now
+                        totalCircuitBreakCount += 1L
+                        triggerCircuitBreakerNotice = true
+                    } else {
+                        suppressSkipLog = true
+                    }
                     VirtualDisplayInputRecoveryResult(
                         displayId = displayId,
                         reason = cleanReason,
                         executed = false,
                         recovered = false,
                         rejectedReason = REJECT_CIRCUIT_BREAKER_OPEN,
+                        throttled = !shouldNotify,
                         circuitBroken = true,
-                        needsRecreateMarked = true,
+                        needsRecreateMarked = shouldNotify,
                         windowRecoveryCount = recentRecoveryTimestamps.size,
                         totalRecoveryCount = totalRecoveryCount,
                         totalThrottledCount = totalThrottledCount,
@@ -210,6 +224,8 @@ internal class VirtualDisplayInputRecoverer(
 
                 else -> {
                     inProgress = true
+                    circuitBreakerLatched = false
+                    lastCircuitBreakNoticeElapsedMs = NO_TIMESTAMP
                     lastRecoveryElapsedMs = now
                     recentRecoveryTimestamps.addLast(now)
                     totalRecoveryCount += 1L
@@ -219,14 +235,14 @@ internal class VirtualDisplayInputRecoverer(
         }
 
         if (guardFailure != null) {
-            if (triggerCircuitBreaker) {
+            if (triggerCircuitBreakerNotice) {
                 runCatching { markVirtualDisplayNeedsRecreate() }
                     .onFailure { logWarn("$TAG: markVirtualDisplayNeedsRecreate failed: ${it.message}") }
                 logWarn(
                     "$TAG: circuit breaker tripped displayId=$displayId reason=$cleanReason " +
                         "windowCount=${guardFailure.windowRecoveryCount}/$effectiveLimit; marked needsRecreate",
                 )
-            } else {
+            } else if (!suppressSkipLog) {
                 logInfo(
                     "$TAG: skipped displayId=$displayId reason=$cleanReason rejected=${guardFailure.rejectedReason} " +
                         "windowCount=${guardFailure.windowRecoveryCount}/$effectiveLimit",
@@ -341,11 +357,13 @@ internal class VirtualDisplayInputRecoverer(
         }
     }
 
-    /** 虚拟屏重建或停止时重置滑动窗口与冷却时间，保留累计诊断计数。 */
+    /** 虚拟屏重建或停止时重置滑动窗口、冷却与熔断节流态，保留累计诊断计数。 */
     fun resetWindowForDisplayChange() {
         synchronized(stateLock) {
             recentRecoveryTimestamps.clear()
             lastRecoveryElapsedMs = NO_TIMESTAMP
+            lastCircuitBreakNoticeElapsedMs = NO_TIMESTAMP
+            circuitBreakerLatched = false
         }
     }
 
@@ -449,7 +467,12 @@ internal class SilentTouchLossDetector(
         contentHash: Long,
         deliveredAutomationTouchCount: Long,
     ): SilentTouchLossSignal? {
-        if (displayId <= Display.DEFAULT_DISPLAY || inColdStartWindow || producedFrameSeq <= 0L || isBlankSeeded) {
+        if (displayId <= Display.DEFAULT_DISPLAY ||
+            inColdStartWindow ||
+            producedFrameSeq <= 0L ||
+            isBlankSeeded ||
+            contentHash == 0L
+        ) {
             reset()
             return null
         }

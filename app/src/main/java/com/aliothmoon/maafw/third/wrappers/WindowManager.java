@@ -35,9 +35,10 @@ public final class WindowManager {
     private Method setForcedDisplaySizeMethod;
     private Method clearForcedDisplaySizeMethod;
 
+    private final Object syncInputTransactionsLock = new Object();
     private Method syncInputTransactions;
     private int syncInputTransactionsVersion = -1;
-    private boolean syncInputTransactionsProbed;
+    private volatile boolean syncInputTransactionsProbed;
 
     private static final String TASK_FPS_CALLBACK_CLASS = "android.window.ITaskFpsCallback";
 
@@ -532,29 +533,42 @@ public final class WindowManager {
             return false;
         }
         try {
+            Method method;
+            int version;
             if (!syncInputTransactionsProbed) {
-                syncInputTransactionsProbed = true;
-                Class<?> cls = manager.getClass();
-                try {
-                    syncInputTransactions = cls.getMethod("syncInputTransactions", boolean.class);
-                    syncInputTransactionsVersion = 0;
-                } catch (NoSuchMethodException e) {
-                    try {
-                        syncInputTransactions = cls.getMethod("syncInputTransactions");
-                        syncInputTransactionsVersion = 1;
-                    } catch (NoSuchMethodException ignored) {
-                        syncInputTransactions = null;
-                        syncInputTransactionsVersion = -1;
+                synchronized (syncInputTransactionsLock) {
+                    if (!syncInputTransactionsProbed) {
+                        Class<?> cls = manager.getClass();
+                        Method resolved = null;
+                        int resolvedVersion = -1;
+                        try {
+                            resolved = cls.getMethod("syncInputTransactions", boolean.class);
+                            resolvedVersion = 0;
+                        } catch (NoSuchMethodException e) {
+                            try {
+                                resolved = cls.getMethod("syncInputTransactions");
+                                resolvedVersion = 1;
+                            } catch (NoSuchMethodException ignored) {
+                                resolved = null;
+                                resolvedVersion = -1;
+                            }
+                        }
+                        syncInputTransactions = resolved;
+                        syncInputTransactionsVersion = resolvedVersion;
+                        // 确保 method 与 version 写完后再发布 probed 标志，杜绝并发首次调用数据竞争
+                        syncInputTransactionsProbed = true;
                     }
                 }
             }
-            if (syncInputTransactions == null) {
+            method = syncInputTransactions;
+            version = syncInputTransactionsVersion;
+            if (method == null) {
                 return false;
             }
-            if (syncInputTransactionsVersion == 0) {
-                syncInputTransactions.invoke(manager, false);
+            if (version == 0) {
+                method.invoke(manager, false);
             } else {
-                syncInputTransactions.invoke(manager);
+                method.invoke(manager);
             }
             return true;
         } catch (Throwable t) {

@@ -277,6 +277,19 @@ class VirtualDisplayInputRecoveryTest {
         assertEquals(1, recreateMarks)
         assertEquals(3, executedCalls)
 
+        // 熔断后冷却期内持续高频触发必须静默节流，不重复标记重建也不膨胀熔断计数
+        for (step in 1..10) {
+            nowMs += 500L
+            val suppressed = recoverer.recoverVirtualDisplayInputInPlace(5, "direct_touch_move_dropped_c1")
+            assertFalse(suppressed.executed)
+            assertTrue(suppressed.circuitBroken)
+            assertTrue(suppressed.throttled)
+            assertFalse(suppressed.needsRecreateMarked)
+            assertEquals(1L, suppressed.totalCircuitBreakCount)
+        }
+        assertEquals(1, recreateMarks)
+        assertEquals(3, executedCalls)
+
         // 等第 1 次时间戳滑出 5 分钟窗口（100_000 + 300_000 = 400_000），窗口释放为 2/3，允许再次原地恢复
         nowMs = 400_000L
         val r4 = recoverer.recoverVirtualDisplayInputInPlace(5, "silent_touch_unresponsive")
@@ -372,6 +385,11 @@ class VirtualDisplayInputRecoveryTest {
 
         // 触发后立即推进基线，下一 tick 不重复触发
         assertNull(detector.onSample(22_500L, 4, false, 56L, false, 0x2222L, 18L))
+
+        // 降级路径 contentHash == 0L（原生健康数组不可用）必须直接过滤，绝不将恒 0 哈希误判为静默失效
+        assertNull(detector.onSample(30_000L, 4, false, 70L, false, 0L, 20L))
+        assertNull(detector.onSample(32_000L, 4, false, 75L, false, 0L, 24L))
+        assertNull(detector.onSample(45_000L, 4, false, 95L, false, 0L, 35L))
     }
 
     @Test

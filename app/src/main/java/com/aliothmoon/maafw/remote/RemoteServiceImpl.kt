@@ -143,6 +143,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val inputRecoveryExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "vd-input-recovery").apply { isDaemon = true }
     }
+    /** 合并在途异步原地恢复调度，防止高频触控丢弃向无界队列堆积任务风暴。 */
+    private val inputRecoveryScheduled = AtomicBoolean(false)
     private val vdInputRecoverer = VirtualDisplayInputRecoverer(
         abortPendingAutomationAttempts = DriverClass::abortPendingAutomationAttempts,
         cancelVirtualDisplayTouches = InputControlUtils::cancelWithResult,
@@ -154,8 +156,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
             }.getOrDefault(false)
         },
         focusTargetTaskOrRepin = { vdId ->
-            val pkg = resolveActiveVirtualDisplayPackage(vdId)
-            ActivityUtils.focusTargetTaskOnDisplay(pkg, vdId)
+            // 与 stopBackgroundDisplay() 并发时复检活跃 VD，绝不向已失效 displayId 投递 repin 落回主屏
+            if (destroyed.get() || vdId <= Display.DEFAULT_DISPLAY || vdId != activeVirtualDisplayId()) {
+                false
+            } else {
+                val pkg = resolveActiveVirtualDisplayPackage(vdId)
+                ActivityUtils.focusTargetTaskOnDisplay(pkg, vdId)
+            }
         },
         setWindowFocusedDisplay = { id ->
             runCatching { ServiceManager.getWindowManager().setFocusedDisplay(id) }.getOrDefault(false)
@@ -1684,17 +1691,23 @@ class RemoteServiceImpl : RemoteService.Stub() {
         if (destroyed.get() || displayId <= Display.DEFAULT_DISPLAY) return
         if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return
         if (displayId != activeVirtualDisplayId()) return
+        if (!inputRecoveryScheduled.compareAndSet(false, true)) return
         runCatching {
             inputRecoveryExecutor.execute {
-                if (destroyed.get() || virtualDisplayMode.get() != DisplayMode.BACKGROUND) return@execute
-                if (displayId != activeVirtualDisplayId()) return@execute
-                vdInputRecoverer.recoverVirtualDisplayInputInPlace(
-                    displayId = displayId,
-                    reason = reason,
-                    runProbeIfNeeded = true,
-                )
+                try {
+                    if (destroyed.get() || virtualDisplayMode.get() != DisplayMode.BACKGROUND) return@execute
+                    if (displayId != activeVirtualDisplayId()) return@execute
+                    vdInputRecoverer.recoverVirtualDisplayInputInPlace(
+                        displayId = displayId,
+                        reason = reason,
+                        runProbeIfNeeded = true,
+                    )
+                } finally {
+                    inputRecoveryScheduled.set(false)
+                }
             }
         }.onFailure { err ->
+            inputRecoveryScheduled.set(false)
             Ln.w("$TAG: failed to schedule async VD input recovery: ${err.message}")
         }
     }

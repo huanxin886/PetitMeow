@@ -14,6 +14,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class WindowManagerSyncTest {
 
@@ -32,7 +36,7 @@ class WindowManagerSyncTest {
     }
 
     class FakeBooleanSyncIWindowManager : IInterface {
-        val calls = mutableListOf<Boolean>()
+        val calls: MutableList<Boolean> = Collections.synchronizedList(mutableListOf())
         override fun asBinder(): IBinder? = null
 
         @Suppress("unused")
@@ -88,5 +92,32 @@ class WindowManagerSyncTest {
         assertFalse(WindowManager(FakeMissingMethodIWindowManager()).syncInputTransactions())
         assertFalse(WindowManager(FakeThrowingSyncIWindowManager()).syncInputTransactions())
         assertFalse(WindowManager(null).syncInputTransactions())
+    }
+
+    @Test
+    fun syncInputTransactions_isThreadSafeUnderConcurrentFirstProbe() {
+        val stub = FakeBooleanSyncIWindowManager()
+        val wm = WindowManager(stub)
+        val threadCount = 8
+        val ready = CountDownLatch(threadCount)
+        val start = CountDownLatch(1)
+        val successCount = AtomicInteger(0)
+
+        val workers = (1..threadCount).map {
+            Thread {
+                ready.countDown()
+                if (start.await(5, TimeUnit.SECONDS) && wm.syncInputTransactions()) {
+                    successCount.incrementAndGet()
+                }
+            }.apply { start() }
+        }
+
+        assertTrue(ready.await(5, TimeUnit.SECONDS))
+        start.countDown()
+        workers.forEach { it.join(5_000) }
+        assertTrue(workers.none { it.isAlive })
+        assertEquals(threadCount, successCount.get())
+        assertEquals(threadCount, stub.calls.size)
+        assertTrue(stub.calls.all { !it })
     }
 }
