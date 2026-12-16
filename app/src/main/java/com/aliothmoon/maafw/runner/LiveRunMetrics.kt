@@ -439,7 +439,7 @@ class LiveRunMetricsAccumulator(
     ) {
         val explicitResult = payload.extras["cast_result"]?.trim()?.takeIf(String::isNotEmpty)
         val entry = when {
-            payload.phase == "fishing_catch" -> RecentCastResult(
+            payload.phase == "fish_catch" -> RecentCastResult(
                 timestampMs = nowMs,
                 outcome = "catch",
                 fishName = payload.extras["fish_name"]?.trim()?.takeIf(String::isNotEmpty),

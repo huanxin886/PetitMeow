@@ -34,7 +34,7 @@ class LiveDebugPanelTest {
         now = 15_500L
         acc.mergeMetric(
             ParsedMetricPayload(
-                phase = "fishing_catch",
+                phase = "fish_catch",
                 fps = 14.0,
                 extras = mapOf("fish_name" to "锦鲤", "is_radiant" to "true"),
             ),
@@ -70,7 +70,7 @@ class LiveDebugPanelTest {
             now += 1_000L
             acc.mergeMetric(
                 ParsedMetricPayload(
-                    phase = "fishing_catch",
+                    phase = "fish_catch",
                     extras = mapOf("fish_name" to "鱼$i"),
                 ),
             )

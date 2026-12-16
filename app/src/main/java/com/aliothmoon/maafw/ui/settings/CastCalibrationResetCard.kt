@@ -217,10 +217,10 @@ internal fun CastCalibrationResetSection(locked: Boolean) {
                                             }
                                         }
                                     }
-                                    if (outcome == null || outcome.isFailure) {
+                                    if (outcome.isFailure) {
                                         Toast.makeText(
                                             context,
-                                            context.getString(R.string.calib_reset_running_guard),
+                                            context.getString(R.string.calib_reset_failed),
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     } else {

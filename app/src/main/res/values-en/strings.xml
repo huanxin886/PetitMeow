@@ -1194,6 +1194,7 @@
     <string name="calib_reset_confirm_strategy_title_fmt">Reset "%1$s" calibration?</string>
     <string name="calib_reset_confirm_strategy_msg_fmt">This clears learned cast multiplier entries for "%1$s". They will be re-learned automatically on future casts.</string>
     <string name="calib_reset_done_all_fmt">Reset all cast calibration (%1$d entries removed)</string>
+    <string name="calib_reset_failed">Failed to reset cast calibration, please retry</string>
     <string name="calib_reset_done_strategy_fmt">Reset "%1$s" cast calibration (%2$d entries removed)</string>
     <string name="calib_reset_strategy_v034_classic">0.3.4 Classic</string>
     <string name="calib_reset_strategy_mobile_refined">Mobile Refined</string>

@@ -87,7 +87,9 @@ object CastCalibrationRepository {
         val removed = current.size - remaining.size
         if (removed <= 0) return 0
         if (remaining.isEmpty()) {
-            file.delete()
+            if (!file.delete() && file.exists()) {
+                throw java.io.IOException("Failed to delete cast calibration file: ${file.absolutePath}")
+            }
         } else {
             writeEntriesAtomicallyLocked(file, remaining)
         }
@@ -103,7 +105,10 @@ object CastCalibrationRepository {
         }
         val count = parseValidEntriesLocked(file).size
         val deleted = file.delete()
-        return if (deleted) count.coerceAtLeast(1) else 0
+        if (!deleted && file.exists()) {
+            throw java.io.IOException("Failed to delete cast calibration file: ${file.absolutePath}")
+        }
+        return count.coerceAtLeast(1)
     }
 
     internal fun parseEntryKey(rawKey: String): CastCalibrationEntry? {

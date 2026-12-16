@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -279,12 +280,20 @@ fun FishingStatsScreen(
     val profitEstimate = remember(activeSnapshot, profitEstimator, profitOptions) {
         profitEstimator.estimateSnapshot(activeSnapshot, profitOptions)
     }
+    val filteredLedger = remember(rawSnapshot.allSessions, range, selectedMode, selectedSpecies) {
+        FishingStatsAggregator.aggregateSessions(
+            sessions = rawSnapshot.allSessions,
+            speciesFilter = selectedSpecies,
+            modeFilter = if (range == StatsRange.SESSION) null else selectedMode,
+        )
+    }
     val periodComparison = remember(
         range,
         selectedSession,
         selectedSessionIndex,
         sessionCandidates,
-        rawSnapshot.days,
+        activeSnapshot.allSessions,
+        filteredLedger,
         effectiveDayKey,
         todayKey,
         profitEstimator,
@@ -301,15 +310,21 @@ fun FishingStatsScreen(
                 val targetKey = effectiveDayKey ?: todayKey
                 val prevKey = runCatching { LocalDate.parse(targetKey).minusDays(1).toString() }.getOrNull()
                 FishingStatsChartCalculator.compareDays(
-                    current = rawSnapshot.days[targetKey],
-                    yesterday = prevKey?.let { rawSnapshot.days[it] },
+                    current = filteredLedger.days[targetKey],
+                    yesterday = prevKey?.let { filteredLedger.days[it] },
                     estimator = profitEstimator,
                     options = profitOptions,
                 )
             }
-            else -> FishingStatsChartCalculator.compareSessions(
-                current = sessionCandidates.getOrNull(0),
-                previous = sessionCandidates.getOrNull(1),
+            StatsRange.MONTH -> FishingStatsChartCalculator.compareSessions(
+                current = activeSnapshot.allSessions.getOrNull(0),
+                previous = activeSnapshot.allSessions.getOrNull(1),
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+            StatsRange.ALL -> FishingStatsChartCalculator.compareSessions(
+                current = filteredLedger.allSessions.getOrNull(0),
+                previous = filteredLedger.allSessions.getOrNull(1),
                 estimator = profitEstimator,
                 options = profitOptions,
             )
@@ -318,21 +333,27 @@ fun FishingStatsScreen(
     val curvePoints = remember(
         range,
         sessionCandidates,
-        rawSnapshot.days,
+        activeSnapshot.days,
+        filteredLedger.days,
         curveKind,
         profitEstimator,
         profitOptions,
     ) {
-        if (range == StatsRange.SESSION) {
-            FishingStatsChartCalculator.buildSessionCurvePoints(
+        when (range) {
+            StatsRange.SESSION -> FishingStatsChartCalculator.buildSessionCurvePoints(
                 sessions = sessionCandidates,
                 kind = curveKind,
                 estimator = profitEstimator,
                 options = profitOptions,
             )
-        } else {
-            FishingStatsChartCalculator.buildDayCurvePoints(
-                days = rawSnapshot.days.values,
+            StatsRange.MONTH -> FishingStatsChartCalculator.buildDayCurvePoints(
+                days = activeSnapshot.days.values,
+                kind = curveKind,
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+            else -> FishingStatsChartCalculator.buildDayCurvePoints(
+                days = filteredLedger.days.values,
                 kind = curveKind,
                 estimator = profitEstimator,
                 options = profitOptions,
@@ -2821,6 +2842,23 @@ private fun SpeciesLeaderboardCard(
                                                 onClick = { onInspectSpecies(item.name) },
                                             ),
                                     )
+                                    Surface(
+                                        modifier = Modifier.maaClickable(
+                                            shape = RoundedCornerShape(4.dp),
+                                            onClick = { onInspectSpecies(item.name) },
+                                        ),
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = scheme.primaryContainer.copy(alpha = 0.55f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Info,
+                                            contentDescription = stringResource(R.string.stats_chart_price_stars_label),
+                                            tint = scheme.primary,
+                                            modifier = Modifier
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                .size(13.dp),
+                                        )
+                                    }
                                     if (item.radiantCount > 0) {
                                         Row(
                                             modifier = Modifier

@@ -34,6 +34,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -423,6 +424,11 @@ class FloatingMinimapController(
                 val developerModeEnabled by appSettings.developerModeEnabled.collectAsState()
                 val showing by _isShowing.collectAsState()
                 val cur by _state.collectAsState()
+                LaunchedEffect(developerModeEnabled) {
+                    if (!developerModeEnabled && _state.value.activeTab == FloatingOverlayTab.LIVE_DEBUG) {
+                        _state.update { it.copy(activeTab = FloatingOverlayTab.MINIMAP) }
+                    }
+                }
                 ProvideUiScale(uiScale, overlay = true) {
                     MaaFwTheme(themeStyle = themeStyle) {
                         FloatingMinimapContent(
@@ -588,8 +594,11 @@ class FloatingMinimapController(
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (currentCoroutineContext().isActive) {
-                val id = _state.value.islandId
-                if (id != null) {
+                val snap = _state.value
+                val inLiveDebug = snap.activeTab == FloatingOverlayTab.LIVE_DEBUG &&
+                    appSettings.developerModeEnabled.value
+                val id = snap.islandId
+                if (id != null && !inLiveDebug && !snap.collapsed) {
                     pollOnce(id)
                 }
                 delay(POLL_INTERVAL_MS)

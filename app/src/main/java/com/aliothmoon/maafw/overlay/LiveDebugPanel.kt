@@ -36,6 +36,7 @@ import com.aliothmoon.maafw.runner.RecentCastResult
 import com.aliothmoon.maafw.theme.MaaTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import java.util.Locale
 
@@ -138,12 +139,31 @@ internal fun LiveDebugPanelContent(
     LaunchedEffect(active, metricsFlow) {
         if (!active) return@LaunchedEffect
         val throttler = LiveDebugThrottler(LIVE_DEBUG_REFRESH_INTERVAL_MS)
-        while (isActive) {
-            val now = System.currentTimeMillis()
-            if (throttler.shouldEmit(now, force = uiState == LiveDebugUiState())) {
-                uiState = buildLiveDebugUiState(metricsFlow.value, now)
+        var lastEmitMonoMs = Long.MIN_VALUE
+        var hasEmitted = false
+        metricsFlow.collectLatest { snapshot ->
+            val monoNow = System.nanoTime() / 1_000_000L
+            if (!hasEmitted || throttler.shouldEmit(monoNow)) {
+                uiState = buildLiveDebugUiState(snapshot, System.currentTimeMillis())
+                lastEmitMonoMs = monoNow
+                hasEmitted = true
+            } else {
+                val waitMs = (LIVE_DEBUG_REFRESH_INTERVAL_MS - (monoNow - lastEmitMonoMs))
+                    .coerceAtLeast(1L)
+                delay(waitMs)
+                val afterMono = System.nanoTime() / 1_000_000L
+                throttler.shouldEmit(afterMono, force = true)
+                uiState = buildLiveDebugUiState(snapshot, System.currentTimeMillis())
+                lastEmitMonoMs = afterMono
             }
-            delay(LIVE_DEBUG_REFRESH_INTERVAL_MS)
+            // 仅在存在活动阶段时按 4Hz 推进阶段耗时显示；空闲态完全挂起，零额外唤醒。
+            while (isActive && snapshot.phase != null) {
+                delay(LIVE_DEBUG_REFRESH_INTERVAL_MS)
+                val tickMono = System.nanoTime() / 1_000_000L
+                throttler.shouldEmit(tickMono, force = true)
+                uiState = buildLiveDebugUiState(snapshot, System.currentTimeMillis())
+                lastEmitMonoMs = tickMono
+            }
         }
     }
 

@@ -163,6 +163,7 @@ class FishingStatsStore(
         synchronized(lock) {
             sessionsById.clear()
             activeSliceByRawId.clear()
+            seenCaptureIds.clear()
             activeFallbackSessionId = null
             val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
             val parsed = readLedgerFileOrNull(ledgerFile) ?: readLedgerFileOrNull(bakFile)
@@ -193,6 +194,7 @@ class FishingStatsStore(
             val prevSessions = LinkedHashMap(sessionsById)
             val prevSuppressed = HashSet(suppressedSessionIds)
             val prevSlices = snapshotActiveSlicesLocked()
+            val prevSeenCaptureIds = LinkedHashSet(seenCaptureIds)
             val prevFallback = activeFallbackSessionId
             for ((sid, rec) in sessionsById) {
                 if (rec.status == FishingSessionRecord.STATUS_RUNNING) {
@@ -206,6 +208,7 @@ class FishingStatsStore(
             }
             sessionsById.clear()
             activeSliceByRawId.clear()
+            seenCaptureIds.clear()
             activeFallbackSessionId = null
             if (!persistLocked(nowMs = clock())) {
                 sessionsById.clear()
@@ -213,6 +216,8 @@ class FishingStatsStore(
                 suppressedSessionIds.clear()
                 suppressedSessionIds.addAll(prevSuppressed)
                 restoreActiveSlicesLocked(prevSlices)
+                seenCaptureIds.clear()
+                seenCaptureIds.addAll(prevSeenCaptureIds)
                 activeFallbackSessionId = prevFallback
                 publishLocked()
                 return false
@@ -519,9 +524,16 @@ class FishingStatsStore(
         return true
     }
 
-    private fun extractCaptureId(payload: ParsedMetricPayload): String? =
-        payload.extras["capture_id"]?.trim()?.takeIf(String::isNotEmpty)
+    private fun extractCaptureId(payload: ParsedMetricPayload): String? {
+        val fromExtras = payload.extras["capture_id"]?.trim()?.takeIf(String::isNotEmpty)
             ?: payload.extras["captureId"]?.trim()?.takeIf(String::isNotEmpty)
+        if (fromExtras != null) return fromExtras
+        val numeric = (payload.counters["capture_id"] ?: payload.counters["captureId"])
+            ?.takeIf(Double::isFinite)
+            ?: return null
+        val asLong = numeric.toLong()
+        return if (asLong.toDouble() == numeric) asLong.toString() else numeric.toString()
+    }
 
     private fun rememberCaptureIdLocked(dedupeKey: String) {
         seenCaptureIds.add(dedupeKey)

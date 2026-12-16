@@ -301,20 +301,5 @@ object FishingStatsChartCalculator {
         day: FishingDaySummary,
         estimator: FishProfitEstimator,
         options: FishProfitOptions,
-    ): Double {
-        val counts = LinkedHashMap<String, Int>(day.speciesBreakdown.size)
-        val radiants = LinkedHashMap<String, Int>()
-        for (item in day.speciesBreakdown) {
-            counts[item.name] = item.count
-            if (item.radiantCount > 0) radiants[item.name] = item.radiantCount
-        }
-        val est = estimator.estimateCounts(
-            fishCounts = counts,
-            radiantFishCounts = radiants,
-            totalCatches = day.catches,
-            totalRadiantCatches = day.radiantCatches,
-            options = options,
-        )
-        return est.estimatedCoins.toDouble()
-    }
+    ): Double = estimator.estimateDay(day, options).estimatedCoins.toDouble()
 }

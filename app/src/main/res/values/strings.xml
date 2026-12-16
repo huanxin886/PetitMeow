@@ -1180,6 +1180,7 @@
     <string name="calib_reset_confirm_strategy_title_fmt">确认重置「%1$s」校准？</string>
     <string name="calib_reset_confirm_strategy_msg_fmt">将清除策略「%1$s」下的已学习抛竿倍率记录，下次使用该策略钓鱼时自动重新学习。</string>
     <string name="calib_reset_done_all_fmt">已重置全部抛竿校准（清除 %1$d 条记录）</string>
+    <string name="calib_reset_failed">重置抛竿校准失败，请稍后重试</string>
     <string name="calib_reset_done_strategy_fmt">已重置「%1$s」抛竿校准（清除 %2$d 条记录）</string>
     <string name="calib_reset_strategy_v034_classic">0.3.4 经典算法</string>
     <string name="calib_reset_strategy_mobile_refined">移动微调</string>
