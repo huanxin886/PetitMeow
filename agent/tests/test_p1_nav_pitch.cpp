@@ -1007,9 +1007,11 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
             double sx = 20.0;
             double sy = 16.0;
             double syaw = 0.0;
+            bool sphone_open = false;
             bool smap_open = false;
 
             struct ReprobeTouch final : public petit::ITouchBackend {
+                bool* phone_open = nullptr;
                 bool* map_open = nullptr;
                 static bool near_pt(int x, int y, int tx, int ty, int tol = 45) {
                     return std::abs(x - tx) <= tol && std::abs(y - ty) <= tol;
@@ -1018,8 +1020,16 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
                 bool touch_move(int, int, int, int) override { return true; }
                 bool touch_up(int) override { return true; }
                 bool click(int x, int y, int, int) override {
-                    if (near_pt(x, y, 62, 34)) *map_open = true;
-                    else if (near_pt(x, y, 1212, 54) || near_pt(x, y, 80, 69)) *map_open = false;
+                    if (near_pt(x, y, 62, 34, 25)) {
+                        *phone_open = true;
+                        *map_open = false;
+                    } else if (near_pt(x, y, 330, 361, 25)) {
+                        *phone_open = false;
+                        *map_open = true;
+                    } else if (near_pt(x, y, 1212, 54, 30) || near_pt(x, y, 80, 69, 25)) {
+                        *phone_open = false;
+                        *map_open = false;
+                    }
                     return true;
                 }
                 bool swipe(int, int, int, int, int, int, int) override { return true; }
@@ -1042,16 +1052,21 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
                 }
             };
             struct ReprobeOcr final : public petit::IOcrProvider {
+                const bool* phone_open = nullptr;
                 const bool* map_open = nullptr;
                 std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-                    if (*map_open && roi.x < 500 && roi.y > 200) {
-                        return {{"地图", {300, 395, 60, 28}, 0.98}};
+                    if (*phone_open && roi.x == 90 && roi.y == 140) {
+                        return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {300, 395, 60, 28}, 0.98}};
+                    }
+                    if (!*phone_open && *map_open && roi.x >= 800 && roi.y <= 40) {
+                        return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
                     }
                     return {};
                 }
             };
 
             ReprobeTouch stb;
+            stb.phone_open = &sphone_open;
             stb.map_open = &smap_open;
             petit::TouchGuard sguard(stb, petit::capability_for_backend(petit::BackendMode::Shizuku));
             ReprobeFrames sframes;
@@ -1062,6 +1077,7 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
             sframes.syaw = &syaw;
             sframes.painter = &draw_arrow;
             ReprobeOcr socr;
+            socr.phone_open = &sphone_open;
             socr.map_open = &smap_open;
 
             std::string last_metric_json;
