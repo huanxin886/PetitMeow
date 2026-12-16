@@ -33,7 +33,23 @@ inline bool SameEpoch(const FrameIdentity &a, const FrameIdentity &b) {
 enum class PreviewMode : int32_t {
     kPassthroughOff = 0,
     kRealFramePacing = 1,
+    kTransparentCopy = 2,
+    kOpticalFlow60 = 3,
 };
+
+inline PreviewMode PreviewModeFromInt(int32_t raw) {
+    switch (raw) {
+        case 1:
+            return PreviewMode::kRealFramePacing;
+        case 2:
+            return PreviewMode::kTransparentCopy;
+        case 3:
+            return PreviewMode::kOpticalFlow60;
+        case 0:
+        default:
+            return PreviewMode::kPassthroughOff;
+    }
+}
 
 // Reason explaining the active effective mode reported from the current generation.
 enum class ActiveModeReason : int32_t {
@@ -47,6 +63,153 @@ enum class ActiveModeReason : int32_t {
     kColorMetadataUnknown = 7,
     kThermalOrBudgetFallback = 8,
     kShutdown = 9,
+    kUserEnabled = 10,
+    kPipOrHiddenFallback = 11,
+    kExtensionMissingFallback = 12,
+    kShaderCompileFallback = 13,
+    kSceneCutFallback = 14,
+    kLowConfidenceFallback = 15,
+    kStaleGuardFallback = 16,
+};
+
+// Runtime safety guard flags forwarded from Android app/service layer.
+struct PreviewGuardState {
+    bool thermal_throttle = false;
+    bool thermal_critical = false;
+    bool pip_or_hidden = false;
+    bool stale_guard_blocked = false;
+};
+
+struct GuardedModeResult {
+    PreviewMode effective_mode = PreviewMode::kPassthroughOff;
+    ActiveModeReason effective_reason = ActiveModeReason::kDefaultOff;
+};
+
+// Fail-closed guard resolution: touch, shutdown, detach, critical thermal, PiP/hidden,
+// and stale-frame guard always force immediate passthrough; thermal throttle steps
+// optical flow down to real-frame pacing (or passthrough if refresh rate is unsupported).
+inline GuardedModeResult ResolveGuardedPreviewMode(
+        PreviewMode requested,
+        bool surface_attached,
+        bool touch_active,
+        const PreviewGuardState &guard,
+        int32_t display_refresh_milli_hz,
+        bool gles3_pipeline_ready,
+        bool memc_shader_failed = false) {
+    if (!surface_attached) {
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kSurfaceDetached};
+    }
+    if (requested == PreviewMode::kPassthroughOff) {
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kDefaultOff};
+    }
+    if (touch_active) {
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kTouchPreempted};
+    }
+    if (guard.thermal_critical) {
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kThermalOrBudgetFallback};
+    }
+    if (guard.pip_or_hidden) {
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kPipOrHiddenFallback};
+    }
+    if (guard.stale_guard_blocked) {
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kStaleGuardFallback};
+    }
+
+    PreviewMode candidate = requested;
+    ActiveModeReason reason = ActiveModeReason::kUserEnabled;
+    if (guard.thermal_throttle && candidate == PreviewMode::kOpticalFlow60) {
+        candidate = PreviewMode::kRealFramePacing;
+        reason = ActiveModeReason::kThermalOrBudgetFallback;
+    }
+
+    if (candidate == PreviewMode::kOpticalFlow60 && memc_shader_failed) {
+        if (display_refresh_milli_hz > 0) {
+            return {PreviewMode::kRealFramePacing, ActiveModeReason::kShaderCompileFallback};
+        }
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kShaderCompileFallback};
+    }
+
+    if ((candidate == PreviewMode::kTransparentCopy || candidate == PreviewMode::kOpticalFlow60) &&
+        !gles3_pipeline_ready) {
+        if (display_refresh_milli_hz > 0 && candidate == PreviewMode::kOpticalFlow60) {
+            return {PreviewMode::kRealFramePacing, ActiveModeReason::kExtensionMissingFallback};
+        }
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kExtensionMissingFallback};
+    }
+
+    if ((candidate == PreviewMode::kRealFramePacing || candidate == PreviewMode::kOpticalFlow60) &&
+        display_refresh_milli_hz <= 0) {
+        return {PreviewMode::kPassthroughOff, ActiveModeReason::kRefreshRateUnsupported};
+    }
+
+    return {candidate, reason};
+}
+
+// Pure C++17 source-to-local clock domain calibrator.
+// Marks source_domain_calibrated=true only after 3 consecutive monotonic frames whose
+// (acquire_monotonic_ns - source_timestamp_ns) offset stays within +/-2s and drifts <=50ms.
+class SourceClockDomainCalibrator {
+public:
+    static constexpr int64_t kMaxAbsOffsetNs = 2000000000LL;
+    static constexpr int64_t kMaxOffsetDriftNs = 50000000LL;
+    static constexpr int32_t kRequiredConsecutiveMatches = 3;
+
+    void Reset() {
+        calibrated_ = false;
+        consecutive_matches_ = 0;
+        last_source_ts_ns_ = kUnknownInt64;
+        baseline_offset_ns_ = 0;
+        has_baseline_ = false;
+    }
+
+    bool Observe(int64_t source_ts_ns, int64_t acquire_monotonic_ns) {
+        if (source_ts_ns <= 0 || acquire_monotonic_ns <= 0) {
+            return calibrated_;
+        }
+        if (last_source_ts_ns_ != kUnknownInt64 && source_ts_ns <= last_source_ts_ns_) {
+            Reset();
+            return false;
+        }
+        last_source_ts_ns_ = source_ts_ns;
+
+        const int64_t offset = acquire_monotonic_ns - source_ts_ns;
+        const int64_t abs_offset = offset < 0 ? -offset : offset;
+        if (abs_offset > kMaxAbsOffsetNs) {
+            calibrated_ = false;
+            consecutive_matches_ = 0;
+            has_baseline_ = false;
+            return false;
+        }
+        if (!has_baseline_) {
+            baseline_offset_ns_ = offset;
+            has_baseline_ = true;
+            consecutive_matches_ = 1;
+            return calibrated_;
+        }
+        const int64_t drift = offset - baseline_offset_ns_;
+        const int64_t abs_drift = drift < 0 ? -drift : drift;
+        if (abs_drift <= kMaxOffsetDriftNs) {
+            ++consecutive_matches_;
+            if (consecutive_matches_ >= kRequiredConsecutiveMatches) {
+                calibrated_ = true;
+            }
+        } else {
+            baseline_offset_ns_ = offset;
+            consecutive_matches_ = 1;
+            calibrated_ = false;
+        }
+        return calibrated_;
+    }
+
+    bool IsCalibrated() const { return calibrated_; }
+    int64_t BaselineOffsetNs() const { return has_baseline_ ? baseline_offset_ns_ : kUnknownInt64; }
+
+private:
+    bool calibrated_ = false;
+    int32_t consecutive_matches_ = 0;
+    int64_t last_source_ts_ns_ = kUnknownInt64;
+    int64_t baseline_offset_ns_ = 0;
+    bool has_baseline_ = false;
 };
 
 // Canonical drop / skip / failure reasons across capture, pacing, and EGL preview.
@@ -171,6 +334,10 @@ inline const char *PreviewModeName(PreviewMode mode) {
             return "passthrough_off";
         case PreviewMode::kRealFramePacing:
             return "real_frame_pacing";
+        case PreviewMode::kTransparentCopy:
+            return "transparent_copy";
+        case PreviewMode::kOpticalFlow60:
+            return "optical_flow_60fps";
     }
     return "unknown";
 }
@@ -197,6 +364,20 @@ inline const char *ActiveModeReasonName(ActiveModeReason reason) {
             return "thermal_or_budget_fallback";
         case ActiveModeReason::kShutdown:
             return "shutdown";
+        case ActiveModeReason::kUserEnabled:
+            return "user_enabled";
+        case ActiveModeReason::kPipOrHiddenFallback:
+            return "pip_or_hidden_fallback";
+        case ActiveModeReason::kExtensionMissingFallback:
+            return "extension_missing_fallback";
+        case ActiveModeReason::kShaderCompileFallback:
+            return "shader_compile_fallback";
+        case ActiveModeReason::kSceneCutFallback:
+            return "scene_cut_fallback";
+        case ActiveModeReason::kLowConfidenceFallback:
+            return "low_confidence_fallback";
+        case ActiveModeReason::kStaleGuardFallback:
+            return "stale_guard_fallback";
     }
     return "unknown";
 }

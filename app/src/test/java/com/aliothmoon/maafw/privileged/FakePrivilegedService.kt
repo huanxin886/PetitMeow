@@ -322,6 +322,48 @@ open class FakePrivilegedService : RemoteService {
         return recoverVirtualDisplayInputResult
     }
 
+    val previewSmoothnessModes: MutableList<Int> = mutableListOf()
+    val previewRefreshRatesHz: MutableList<Float> = mutableListOf()
+    val previewTouchActiveEvents: MutableList<Boolean> = mutableListOf()
+    val previewGuardStates: MutableList<List<Boolean>> = mutableListOf()
+    val previewTelemetryDebugEvents: MutableList<Boolean> = mutableListOf()
+    var previewTelemetrySummaryJson: String = ""
+    var previewTelemetryResetCount: Int = 0
+    var previewStatusResultJson: String = ""
+
+    override fun setPreviewSmoothnessMode(mode: Int) {
+        previewSmoothnessModes += mode
+    }
+
+    override fun setPreviewDisplayRefreshRateHz(refreshHz: Float) {
+        previewRefreshRatesHz += refreshHz
+    }
+
+    override fun notifyPreviewTouchActive(active: Boolean) {
+        previewTouchActiveEvents += active
+    }
+
+    override fun setPreviewGuardState(
+        thermalThrottle: Boolean,
+        thermalCritical: Boolean,
+        pipOrHidden: Boolean,
+        staleGuardBlocked: Boolean,
+    ) {
+        previewGuardStates += listOf(thermalThrottle, thermalCritical, pipOrHidden, staleGuardBlocked)
+    }
+
+    override fun setPreviewTelemetryDebugEnabled(enabled: Boolean) {
+        previewTelemetryDebugEvents += enabled
+    }
+
+    override fun exportPreviewTelemetrySummaryJson(): String = previewTelemetrySummaryJson
+
+    override fun resetPreviewTelemetry() {
+        previewTelemetryResetCount++
+    }
+
+    override fun getPreviewStatusJson(): String = previewStatusResultJson
+
     override fun pinchVirtualDisplay(
         cx: Int,
         cy: Int,

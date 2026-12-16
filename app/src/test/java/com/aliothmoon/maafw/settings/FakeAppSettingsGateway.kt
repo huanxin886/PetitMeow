@@ -254,4 +254,10 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override suspend fun setVirtualDisplayFocusBoost(enabled: Boolean) {
         virtualDisplayFocusBoost.value = enabled
     }
+
+    override val previewSmoothnessMode = MutableStateFlow(PreviewSmoothnessMode.OFF)
+
+    override suspend fun setPreviewSmoothnessMode(mode: PreviewSmoothnessMode) {
+        previewSmoothnessMode.value = mode
+    }
 }

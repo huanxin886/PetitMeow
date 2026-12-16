@@ -183,6 +183,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_VD_FOCUS_BOOST_FLOW
     suspend fun setVirtualDisplayFocusBoost(enabled: Boolean) = Unit
 
+    /** 危险性设置：内置预览稳帧与光流补帧模式（默认严格 OFF）；仅特权后端生效，绝不跨机导入导出 */
+    val previewSmoothnessMode: StateFlow<PreviewSmoothnessMode>
+        get() = DEFAULT_PREVIEW_SMOOTHNESS_FLOW
+    suspend fun setPreviewSmoothnessMode(mode: PreviewSmoothnessMode) = Unit
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
@@ -195,5 +200,6 @@ interface AppSettingsGateway {
         private val DEFAULT_REDEEM_ACCOUNT_HASH_FLOW = MutableStateFlow("default")
         private val DEFAULT_PRESERVE_ROOT_PRIVILEGE_FLOW = MutableStateFlow(false)
         private val DEFAULT_VD_FOCUS_BOOST_FLOW = MutableStateFlow(false)
+        private val DEFAULT_PREVIEW_SMOOTHNESS_FLOW = MutableStateFlow(PreviewSmoothnessMode.OFF)
     }
 }

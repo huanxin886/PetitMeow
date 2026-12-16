@@ -94,6 +94,35 @@ interface PreviewPort {
      * 对旧远端缺失方法或权限/IPC 异常优雅降级返回 false。
      */
     suspend fun migrateAppToPrimaryDisplay(packageName: String? = null): Boolean = false
+
+    /** 设置内置预览平滑模式（0=OFF, 1=REAL_FRAME_PACING, 2=TRANSPARENT_COPY, 3=OPTICAL_FLOW_60FPS） */
+    fun setPreviewSmoothnessMode(mode: Int) {}
+
+    /** 同步当前显示器真实刷新率（Hz） */
+    fun setPreviewDisplayRefreshRateHz(refreshHz: Float) {}
+
+    /** 非阻塞通知手动触控抢占态（DOWN 立即 0ms 回落原画直通） */
+    fun notifyPreviewTouchActive(active: Boolean) {}
+
+    /** 同步温控/PiP/卡帧守卫安全联防状态 */
+    fun setPreviewGuardState(
+        thermalThrottle: Boolean,
+        thermalCritical: Boolean,
+        pipOrHidden: Boolean,
+        staleGuardBlocked: Boolean,
+    ) {}
+
+    /** 开发者模式：启停 P0 预览帧时序遥测 */
+    fun setPreviewTelemetryDebugEnabled(enabled: Boolean) {}
+
+    /** 开发者模式：导出 P0 预览帧时序遥测汇总 JSON */
+    suspend fun exportPreviewTelemetrySummaryJson(): String = ""
+
+    /** 开发者模式：重置 P0 预览帧时序遥测 */
+    fun resetPreviewTelemetry() {}
+
+    /** 查询特权进程当前生效的预览模式与降级原因 JSON */
+    suspend fun getPreviewStatusJson(): String = ""
 }
 
 /**
@@ -121,6 +150,14 @@ class RemotePreviewPort(
     /** [current] 交给过的特权进程；按代理对象认，每次连上都是新的 */
     private var handedTo: RemoteService? = null
     private val previewActive = AtomicBoolean(false)
+
+    @Volatile private var cachedSmoothnessMode: Int = 0
+    @Volatile private var cachedRefreshRateHz: Float = 0f
+    @Volatile private var cachedTelemetryEnabled: Boolean = false
+    @Volatile private var cachedThermalThrottle: Boolean = false
+    @Volatile private var cachedThermalCritical: Boolean = false
+    @Volatile private var cachedPipOrHidden: Boolean = false
+    @Volatile private var cachedStaleGuardBlocked: Boolean = false
 
     private val _surfaceEpoch = MutableStateFlow(0)
     override val surfaceEpoch: StateFlow<Int> = _surfaceEpoch.asStateFlow()
@@ -157,6 +194,7 @@ class RemotePreviewPort(
             servicePort.serviceState.collect { state ->
                 if (state == PrivilegedServiceState.Connected) {
                     push(current.get())
+                    syncPreviewControlState()
                 } else {
                     // 特权服务断开后预览画面不再更新，及时通知释放纯预览 FPS 轮询协程
                     updatePreviewActive(false)
@@ -244,6 +282,101 @@ class RemotePreviewPort(
                 } == true
             }
         } ?: false
+    }
+
+    override fun setPreviewSmoothnessMode(mode: Int) {
+        cachedSmoothnessMode = mode
+        val service = servicePort.serviceOrNull() ?: return
+        callLegacySafe("setPreviewSmoothnessMode") { service.setPreviewSmoothnessMode(mode) }
+    }
+
+    override fun setPreviewDisplayRefreshRateHz(refreshHz: Float) {
+        cachedRefreshRateHz = refreshHz
+        val service = servicePort.serviceOrNull() ?: return
+        callLegacySafe("setPreviewDisplayRefreshRateHz") { service.setPreviewDisplayRefreshRateHz(refreshHz) }
+    }
+
+    override fun notifyPreviewTouchActive(active: Boolean) {
+        val service = servicePort.serviceOrNull() ?: return
+        callLegacySafe("notifyPreviewTouchActive") { service.notifyPreviewTouchActive(active) }
+    }
+
+    override fun setPreviewGuardState(
+        thermalThrottle: Boolean,
+        thermalCritical: Boolean,
+        pipOrHidden: Boolean,
+        staleGuardBlocked: Boolean,
+    ) {
+        cachedThermalThrottle = thermalThrottle
+        cachedThermalCritical = thermalCritical
+        cachedPipOrHidden = pipOrHidden
+        cachedStaleGuardBlocked = staleGuardBlocked
+        val service = servicePort.serviceOrNull() ?: return
+        callLegacySafe("setPreviewGuardState") {
+            service.setPreviewGuardState(thermalThrottle, thermalCritical, pipOrHidden, staleGuardBlocked)
+        }
+    }
+
+    override fun setPreviewTelemetryDebugEnabled(enabled: Boolean) {
+        cachedTelemetryEnabled = enabled
+        val service = servicePort.serviceOrNull() ?: return
+        callLegacySafe("setPreviewTelemetryDebugEnabled") { service.setPreviewTelemetryDebugEnabled(enabled) }
+    }
+
+    override suspend fun exportPreviewTelemetrySummaryJson(): String {
+        val service = servicePort.serviceOrNull() ?: return ""
+        return withTimeoutOrNull(VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS) {
+            withContext(ioDispatcher ?: MaaDispatchers.IO) {
+                callLegacySafe("exportPreviewTelemetrySummaryJson") {
+                    service.exportPreviewTelemetrySummaryJson()
+                }.orEmpty()
+            }
+        }.orEmpty()
+    }
+
+    override fun resetPreviewTelemetry() {
+        val service = servicePort.serviceOrNull() ?: return
+        callLegacySafe("resetPreviewTelemetry") { service.resetPreviewTelemetry() }
+    }
+
+    override suspend fun getPreviewStatusJson(): String {
+        val service = servicePort.serviceOrNull() ?: return ""
+        return withTimeoutOrNull(VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS) {
+            withContext(ioDispatcher ?: MaaDispatchers.IO) {
+                callLegacySafe("getPreviewStatusJson") {
+                    service.getPreviewStatusJson()
+                }.orEmpty()
+            }
+        }.orEmpty()
+    }
+
+    private fun syncPreviewControlState() {
+        val service = servicePort.serviceOrNull() ?: return
+        val refreshHz = cachedRefreshRateHz
+        if (refreshHz > 0f) {
+            callLegacySafe("syncPreviewDisplayRefreshRateHz") {
+                service.setPreviewDisplayRefreshRateHz(refreshHz)
+            }
+        }
+        callLegacySafe("syncPreviewGuardState") {
+            service.setPreviewGuardState(
+                cachedThermalThrottle,
+                cachedThermalCritical,
+                cachedPipOrHidden,
+                cachedStaleGuardBlocked,
+            )
+        }
+        val mode = cachedSmoothnessMode
+        if (mode != 0) {
+            callLegacySafe("syncPreviewSmoothnessMode") {
+                service.setPreviewSmoothnessMode(mode)
+            }
+        }
+        if (cachedTelemetryEnabled) {
+            callLegacySafe("syncPreviewTelemetryDebugEnabled") {
+                service.setPreviewTelemetryDebugEnabled(true)
+            }
+        }
     }
 
     /** 统一兜底旧特权进程未升级新 AIDL 或权限/IPC 失败场景，保留协程取消传播 */

@@ -305,7 +305,7 @@ class VirtualDisplayManagerTest {
         val stealTopFocusDisabled = 1 shl 16
 
         val tiers35 = combined(35)
-        assertEquals(5, tiers35.size)
+        assertEquals(6, tiers35.size)
         // Tier 0: 全量特权（含 DEVICE_DISPLAY_GROUP + OWN_FOCUS + OWN_DISPLAY_GROUP + ALWAYS_UNLOCKED）
         assertTrue(tiers35[0] and deviceDisplayGroup != 0)
         assertTrue(tiers35[0] and ownFocus != 0)
@@ -327,10 +327,14 @@ class VirtualDisplayManagerTest {
         assertFalse(tiers35[3] and stealTopFocusDisabled != 0)
         assertTrue(tiers35[3] and ownDisplayGroup != 0)
         assertTrue(tiers35[3] and alwaysUnlocked != 0)
-        // Tier 4: 兼容末档（无 TRUSTED / OWN_DISPLAY_GROUP / ALWAYS_UNLOCKED）
+        // Tier 4: 中间独立组档（无 TRUSTED，尝试保留 OWN_DISPLAY_GROUP + ALWAYS_UNLOCKED）
         assertFalse(tiers35[4] and trusted != 0)
-        assertFalse(tiers35[4] and ownDisplayGroup != 0)
-        assertFalse(tiers35[4] and alwaysUnlocked != 0)
+        assertTrue(tiers35[4] and ownDisplayGroup != 0)
+        assertTrue(tiers35[4] and alwaysUnlocked != 0)
+        // Tier 5: 兼容末档（无 TRUSTED / OWN_DISPLAY_GROUP / ALWAYS_UNLOCKED）
+        assertFalse(tiers35[5] and trusted != 0)
+        assertFalse(tiers35[5] and ownDisplayGroup != 0)
+        assertFalse(tiers35[5] and alwaysUnlocked != 0)
 
         // 模拟仅拒绝 DEVICE_DISPLAY_GROUP 的 ROM：createWithFallback 应停在 Tier 1 而非跌落 compat 末档
         val (selectedTier, _) = VirtualDisplayManager.createWithFallback(tiers35) { flags ->

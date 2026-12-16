@@ -296,4 +296,11 @@ data class AppSettings(
      */
     @PrefKey(default = "false")
     val virtualDisplayFocusBoost: String = "false",
+
+    /**
+     * 危险性设置：内置预览稳帧与光流补帧模式（[PreviewSmoothnessMode] 枚举名，默认严格 `OFF`）。
+     * 与本机 GPU/驱动强绑定，仅 Shizuku / Root 特权后端生效，严禁加入 PORTABLE_SETTINGS 或 interface.json。
+     */
+    @PrefKey(default = "OFF")
+    val previewSmoothnessMode: String = "OFF",
 )

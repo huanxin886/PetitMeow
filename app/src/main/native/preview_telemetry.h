@@ -21,6 +21,8 @@ enum class ExperimentGroup : int32_t {
     kA0NoPreview = 0,
     kA1Passthrough = 1,
     kBPacing = 2,
+    kCTransparentCopy = 3,
+    kDOpticalFlow60 = 4,
 };
 
 inline const char *ExperimentGroupName(ExperimentGroup group) {
@@ -31,6 +33,10 @@ inline const char *ExperimentGroupName(ExperimentGroup group) {
             return "A1";
         case ExperimentGroup::kBPacing:
             return "B";
+        case ExperimentGroup::kCTransparentCopy:
+            return "C";
+        case ExperimentGroup::kDOpticalFlow60:
+            return "D";
     }
     return "unknown";
 }
@@ -129,6 +135,7 @@ public:
     void OnPreviewQueueOverwritten();
     void OnPreviewDequeued();
     void OnPreviewRealFrameSubmitted(bool has_actual_present_time);
+    void OnPreviewSyntheticFrameSubmitted(bool has_actual_present_time);
     void OnPreviewDropped(DropReason reason);
     void OnPreviewMissedDeadline();
     void OnPreviewTouchPreempted();

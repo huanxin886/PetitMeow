@@ -2809,4 +2809,29 @@
     <string name="notification_telegram_listener_hint">Uses getUpdates long-polling for commands &amp; inline buttons (/menu, /profiles, /flow, /start, etc.). Restricted to the configured Chat ID (send /info to inspect ID). Off by default.</string>
     <string name="notification_discord_listener_hint">Connects to Discord Gateway for commands &amp; ActionRow buttons with Rich Embed replies. Restricted to the configured User ID (send /info to inspect ID). Off by default.</string>
     <string name="notification_kook_listener_hint">Connects to KOOK WebSocket for commands &amp; CardMessage buttons. Restricted to the configured Target ID (send /info to inspect ID). Off by default.</string>
+
+    <!-- Built-in preview frame pacing and optical-flow interpolation (Global Dangerous Setting) -->
+    <string name="settings_dangerous_badge">Dangerous</string>
+    <string name="settings_preview_smoothness_title">Preview Pacing &amp; Interpolation</string>
+    <string name="settings_preview_smoothness_off">Original Passthrough (Default)</string>
+    <string name="settings_preview_smoothness_pacing">Real-Frame Pacing (Experimental)</string>
+    <string name="settings_preview_smoothness_optical_flow">Optical Flow 60 FPS (Dangerous)</string>
+    <string name="settings_preview_smoothness_risk_desc">Applies only to Shizuku / Root virtual-display preview and never affects recognition. Optical-flow interpolation adds GPU bandwidth (+553 MB/s at 720P, +1244 MB/s at 1080P), extra heat/power, and +16.7~33.3 ms display latency (auto 0ms passthrough on touch). Auto-degrades at 42°C and falls back to Original Passthrough at 45°C or on driver errors.</string>
+    <string name="settings_preview_smoothness_accessibility_disabled">Disabled under Accessibility backend. Preview pacing and optical-flow interpolation require Shizuku / Root virtual-display preview and remain on Original Passthrough.</string>
+    <string name="settings_preview_smoothness_confirm_title">Enable Dangerous Preview Enhancement?</string>
+    <string name="settings_preview_smoothness_confirm_pacing_msg">Real-Frame Pacing aligns real preview frames to VSync without generating synthetic frames. It may add 16.7~33.3 ms display latency (auto-passthrough on touch) and falls back to Original Passthrough on 45°C thermal pause or driver errors.</string>
+    <string name="settings_preview_smoothness_confirm_optical_flow_msg">Optical Flow 60 FPS is a high-risk GPU rendering mode: it adds roughly +553 MB/s (720P) or +1244 MB/s (1080P) GPU memory bandwidth, increases power and heat, and adds 16.7~33.3 ms display latency (auto 0ms passthrough on touch). Some drivers may show artifacts; it auto-degrades at 42°C and reverts to Original Passthrough at 45°C or on errors. Switching back to Original Passthrough immediately frees GPU buffers.</string>
+    <string name="settings_preview_smoothness_confirm_action">Accept Risk &amp; Enable</string>
+    <string name="search_keywords_preview_smoothness">preview pacing interpolation optical flow 60fps dangerous gpu memc smoothness</string>
+    <string name="settings_dev_preview_telemetry_title">Preview Pipeline P0 Telemetry</string>
+    <string name="settings_dev_preview_telemetry_desc">Off by default; collects preview cadence, drop reasons, and GPU timing summary for debugging with zero overhead when off</string>
+    <string name="settings_dev_preview_telemetry_export_title">Export Preview Telemetry JSON</string>
+    <string name="settings_dev_preview_telemetry_export_desc">Copy the current privileged preview pipeline telemetry summary JSON to clipboard</string>
+    <string name="settings_dev_preview_telemetry_export_copied">Preview telemetry summary JSON copied to clipboard</string>
+    <string name="settings_dev_preview_telemetry_export_empty">No preview telemetry summary available (check privileged service connection)</string>
+    <string name="preview_fps_tag_interp">Interp</string>
+    <string name="preview_fps_tag_pacing">Pacing</string>
+    <string name="preview_fps_tag_touch">Touch Direct</string>
+    <string name="preview_fps_tag_thermal">Thermal</string>
+    <string name="preview_fps_tag_degraded">Fallback</string>
 </resources>

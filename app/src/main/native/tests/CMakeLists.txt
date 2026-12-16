@@ -45,3 +45,18 @@ if (EXISTS "${NATIVE_DIR}/preview_pacer.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_
     )
     configure_preview_test(test_preview_p1_wiring)
 endif ()
+
+if (EXISTS "${NATIVE_DIR}/preview_history_pool.h" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_preview_p2_history_pool.cpp")
+    add_executable(test_preview_p2_history_pool
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_preview_p2_history_pool.cpp"
+    )
+    configure_preview_test(test_preview_p2_history_pool)
+endif ()
+
+if (EXISTS "${NATIVE_DIR}/preview_interpolator.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_preview_p3_interpolator.cpp")
+    add_executable(test_preview_p3_interpolator
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_preview_p3_interpolator.cpp"
+        "${NATIVE_DIR}/preview_interpolator.cpp"
+    )
+    configure_preview_test(test_preview_p3_interpolator)
+endif ()

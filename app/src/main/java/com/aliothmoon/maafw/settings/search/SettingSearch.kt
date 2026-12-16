@@ -76,6 +76,7 @@ object SettingAnchors {
     const val PRESERVE_ROOT_PRIVILEGE = "other.preserve_root_privilege"
     const val VIRTUAL_DISPLAY_FOCUS_BOOST = "other.virtual_display_focus_boost"
     const val RESOLUTION = "other.resolution"
+    const val PREVIEW_SMOOTHNESS = "other.preview_smoothness"
     const val PIP_ON_HOME = "other.pip"
     const val TELEMETRY = "other.telemetry"
     const val ABOUT = "about.project"
@@ -258,6 +259,13 @@ object SettingSearchIndex {
             R.string.search_keywords_vd_focus_boost,
         ),
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),
+        entry(
+            R.string.settings_preview_smoothness_title,
+            other,
+            SettingAnchors.PREVIEW_SMOOTHNESS,
+            R.string.settings_preview_smoothness_risk_desc,
+            R.string.search_keywords_preview_smoothness,
+        ),
         entry(R.string.settings_pip_on_home, other, SettingAnchors.PIP_ON_HOME, R.string.settings_pip_on_home_desc, condition = SearchCondition.PIP_SUPPORTED),
         entry(R.string.settings_telemetry, other, SettingAnchors.TELEMETRY, R.string.settings_telemetry_desc, keywordsRes = R.string.search_keywords_telemetry),
         entry(R.string.settings_about, about, SettingAnchors.ABOUT, keywordsRes = R.string.search_keywords_about),
