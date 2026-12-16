@@ -1209,7 +1209,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const double dry = (bh.center.y - prev_bobber->y) / s;
             last_bobber_step_720 = std::hypot(drx, dry);
             const bool had_in_flight = !in_flight_moves.empty();
-            auto consume_in_flight_axis = [&](int axis, double dr, double live_k) -> double {
+            auto consume_in_flight_axis = [&](int axis, double dr, double live_k, bool& out_partial) -> double {
+                out_partial = false;
                 if (std::abs(dr) < 4.0) return 0.0;
                 const double safe_k = std::max(0.5, live_k);
                 double rem = dr;
@@ -1231,6 +1232,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         paired_d += consumed_d;
                         md -= consumed_d;
                         rem = 0.0;
+                        out_partial = true;
                         break;
                     }
                 }
@@ -1241,14 +1243,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 return paired_d;
             };
-            const double paired_dx = consume_in_flight_axis(0, drx, active_kx());
-            const double paired_dy = consume_in_flight_axis(1, dry, active_ky());
+            bool partial_x = false;
+            bool partial_y = false;
+            const double paired_dx = consume_in_flight_axis(0, drx, active_kx(), partial_x);
+            const double paired_dy = consume_in_flight_axis(1, dry, active_ky(), partial_y);
             const double cal_dx = had_in_flight ? paired_dx : last_sent_dx;
             const double cal_dy = had_in_flight ? paired_dy : last_sent_dy;
             // v037 单竿局部有效增益估计与分轴 EMA 细化：首跳首次观测直接初始化，后续干净大步移位按 X/Y 独立更新
-            // （适应实机斜俯视角 ky < kx 的各向异性），无独立观测的轴以各向同性估计兜底（仅本竿有效）。
+            // （适应实机斜俯视角 ky < kx 的各向异性）；仅消费完整核销的真实位移，杜绝 partial=rem/safe_k 的自循环锁死。
             if (prof.fast_damped_first_jump && !use_online_calib &&
                 bh.state != BobberState::Red && !last_step_boundary_clipped &&
+                (!partial_x || !partial_y) &&
                 std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.94) {
                 const double cal_mag = std::hypot(cal_dx, cal_dy);
                 const double dr_mag = std::hypot(drx, dry);
@@ -1260,28 +1265,30 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     const double k_hi = default_gain * 1.85;
                     const double est_iso = std::clamp(dr_mag / cal_mag, k_lo, k_hi);
                     const double axis_min_cal = cast_gain_calibrated ? 10.0 : 8.0;
-                    const bool clean_x = (std::abs(cal_dx) >= axis_min_cal && std::abs(drx) >= 6.0 && (cal_dx * drx > 0.0));
-                    const bool clean_y = (std::abs(cal_dy) >= axis_min_cal && std::abs(dry) >= 6.0 && (cal_dy * dry > 0.0));
-                    const double est_kx = clean_x ? std::clamp(drx / cal_dx, k_lo, k_hi) : est_iso;
-                    const double est_ky = clean_y ? std::clamp(dry / cal_dy, k_lo, k_hi) : est_iso;
-                    if (!cast_gain_calibrated) {
-                        cast_kx = est_kx;
-                        cast_ky = est_ky;
-                        cast_kx_axis_obs = clean_x;
-                        cast_ky_axis_obs = clean_y;
-                        cast_gain_calibrated = true;
-                    } else {
-                        if (clean_x) {
-                            cast_kx = cast_kx_axis_obs ? (0.65 * cast_kx + 0.35 * est_kx) : (0.50 * cast_kx + 0.50 * est_kx);
-                            cast_kx_axis_obs = true;
-                        } else if (!cast_kx_axis_obs) {
-                            cast_kx = 0.65 * cast_kx + 0.35 * est_iso;
-                        }
-                        if (clean_y) {
-                            cast_ky = cast_ky_axis_obs ? (0.65 * cast_ky + 0.35 * est_ky) : (0.50 * cast_ky + 0.50 * est_ky);
-                            cast_ky_axis_obs = true;
-                        } else if (!cast_ky_axis_obs) {
-                            cast_ky = 0.65 * cast_ky + 0.35 * est_iso;
+                    const bool clean_x = (!partial_x && std::abs(cal_dx) >= axis_min_cal && std::abs(drx) >= 6.0 && (cal_dx * drx > 0.0));
+                    const bool clean_y = (!partial_y && std::abs(cal_dy) >= axis_min_cal && std::abs(dry) >= 6.0 && (cal_dy * dry > 0.0));
+                    if (clean_x || clean_y) {
+                        const double est_kx = clean_x ? std::clamp(drx / cal_dx, k_lo, k_hi) : est_iso;
+                        const double est_ky = clean_y ? std::clamp(dry / cal_dy, k_lo, k_hi) : est_iso;
+                        if (!cast_gain_calibrated) {
+                            cast_kx = est_kx;
+                            cast_ky = est_ky;
+                            cast_kx_axis_obs = clean_x;
+                            cast_ky_axis_obs = clean_y;
+                            cast_gain_calibrated = true;
+                        } else {
+                            if (clean_x) {
+                                cast_kx = cast_kx_axis_obs ? (0.65 * cast_kx + 0.35 * est_kx) : (0.50 * cast_kx + 0.50 * est_kx);
+                                cast_kx_axis_obs = true;
+                            } else if (!cast_kx_axis_obs && !partial_x) {
+                                cast_kx = 0.65 * cast_kx + 0.35 * est_iso;
+                            }
+                            if (clean_y) {
+                                cast_ky = cast_ky_axis_obs ? (0.65 * cast_ky + 0.35 * est_ky) : (0.50 * cast_ky + 0.50 * est_ky);
+                                cast_ky_axis_obs = true;
+                            } else if (!cast_ky_axis_obs && !partial_y) {
+                                cast_ky = 0.65 * cast_ky + 0.35 * est_iso;
+                            }
                         }
                     }
                 }

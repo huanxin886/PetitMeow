@@ -1992,7 +1992,7 @@ ApproachFishResult approach_fish_in_topdown_view(
             }
         }
 
-        const bool gentle_approach = (trigger_dist_720 >= 270.0);
+        const bool gentle_approach = (trigger_dist_720 >= 270.0) || (max_steps <= 2 && trigger_dist_720 >= 200.0);
         const double max_move_px = gentle_approach ? 85.0 : 130.0;
         const double max_step_dur = gentle_approach ? 0.24 : 0.36;
         const double move_px = std::clamp(safe_walk_px, 32.0, max_move_px);
@@ -2374,10 +2374,13 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             center_camera_on_fish(ctx, stick, target, detect_fn, extra_cam_dx,
                                   prof.clamp_retry_cam_max_total_dx, prof.clamp_retry_cam_max_iters, cfg.cast_strategy);
             if (approach_water_mask_fn) {
+                const double retry_trigger_720 = prof.fast_damped_first_jump ? 215.0 : 155.0;
+                const double retry_ideal_720 = prof.fast_damped_first_jump ? 185.0 : 130.0;
+                const int retry_max_steps = prof.fast_damped_first_jump ? 2 : 4;
                 const auto ap_retry = approach_fish_in_topdown_view(
                     ctx, stick, target, detect_fn, approach_water_mask_fn,
-                    /*trigger_dist_720=*/155.0, /*ideal_dist_720=*/130.0,
-                    /*max_steps=*/4, &extra_cam_dx);
+                    retry_trigger_720, retry_ideal_720,
+                    retry_max_steps, &extra_cam_dx);
                 if (prof.recenter_after_approach && ap_retry.reacquired && ctx.mapper && !ctx.should_stop()) {
                     const double s_r = std::max(0.25, ctx.mapper->scale());
                     const Rect safe_r = ctx.mapper->safe_rect();
