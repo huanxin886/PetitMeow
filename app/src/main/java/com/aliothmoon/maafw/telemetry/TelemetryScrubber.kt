@@ -63,9 +63,9 @@ object TelemetryScrubber {
         """(?i)("?(?:\u5151\u6362\u7801|\u793C\u5305\u7801|\b(?:redeem|gift)[_\s-]?codes?\b)"?\s*[:\uFF1A=]\s*)$NOT_REDACTED(?:"[^"\r\n]*"|'[^'\r\n]*'|[A-Za-z0-9_-]+)""",
     )
 
-    // 5. CDK / Token / 密码 / SMTP 密码 / Authorization / Cookie / Secret
+    // 5. CDK / Token / 密码 / 星空码 / SMTP 密码 / Authorization / Cookie / Secret
     private val SECRET_KV_RE = Regex(
-        """(?i)("?(?:\b(?:mirrorchyan[_\s-]?cdk|cdk|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|auth[_\s-]?token|session[_\s-]?token|api[_\s-]?key|secret[_\s-]?key|client[_\s-]?secret|private[_\s-]?key|smtp[_\s-]?(?:pass(?:word)?|pwd|auth|secret|user(?:name)?)|mail[_\s-]?(?:pass(?:word)?|pwd|auth)|pass(?:word)?|passwd|pwd|token|secret|authorization|set-cookie|cookie)\b|\u5BC6\u7801|\u6388\u6743\u7801|\u4EE4\u724C)"?\s*[:\uFF1A=]\s*)$NOT_REDACTED(?!(?:bearer|basic|token|digest)\s+\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
+        """(?i)("?(?:\b(?:mirrorchyan[_\s-]?cdk|cdk|visit[_\s-]?star[_\s-]?code|star[_\s-]?code|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|auth[_\s-]?token|session[_\s-]?token|api[_\s-]?key|secret[_\s-]?key|client[_\s-]?secret|private[_\s-]?key|smtp[_\s-]?(?:pass(?:word)?|pwd|auth|secret|user(?:name)?)|mail[_\s-]?(?:pass(?:word)?|pwd|auth)|pass(?:word)?|passwd|pwd|token|secret|authorization|set-cookie|cookie)\b|\u661F\u7A7A\u7801|\u5BC6\u7801|\u6388\u6743\u7801|\u4EE4\u724C)"?\s*[:\uFF1A=]\s*)$NOT_REDACTED(?!(?:bearer|basic|token|digest)\s+\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
     )
 
     // 6. 解锁 PIN：带冒号/等号任意位数，或空格后 4-12 位数字
@@ -96,7 +96,7 @@ object TelemetryScrubber {
 
     // 结构化键名敏感词（命中后整值替换，防止值本身不带前缀时漏网）
     private val SENSITIVE_KEY_TOKEN_RE = Regex(
-        """(?i)(?:^|[._\-\s])(?:uid|user_?id|account_?id|nick(?:name)?|role_?name|char(?:acter)?_?name|player_?name|user_?name|account_?name|redeem|gift_?code|cdk|token|password|passwd|pwd|secret|api_?key|authorization|cookie|smtp_?pass|smtp_?pwd|smtp_?auth|smtp_?user|mail_?pass|email|e_?mail|unlock_?pin|pin_?code|pin)(?:$|[._\-\s])|\u6635\u79F0|\u89D2\u8272\u540D|\u5151\u6362\u7801|\u793C\u5305\u7801|\u5BC6\u7801|\u90AE\u7BB1|\u6388\u6743\u7801|\u4EE4\u724C|\u89E3\u9501\u7801""",
+        """(?i)(?:^|[._\-\s])(?:uid|user_?id|account_?id|nick(?:name)?|role_?name|char(?:acter)?_?name|player_?name|user_?name|account_?name|redeem|gift_?code|cdk|visit_?star_?code|star_?code|token|password|passwd|pwd|secret|api_?key|authorization|cookie|smtp_?pass|smtp_?pwd|smtp_?auth|smtp_?user|mail_?pass|email|e_?mail|unlock_?pin|pin_?code|pin)(?:$|[._\-\s])|\u6635\u79F0|\u89D2\u8272\u540D|\u5151\u6362\u7801|\u793C\u5305\u7801|\u661F\u7A7A\u7801|\u5BC6\u7801|\u90AE\u7BB1|\u6388\u6743\u7801|\u4EE4\u724C|\u89E3\u9501\u7801""",
     )
 
     private val SAFE_KEY_ALLOWLIST = setOf(

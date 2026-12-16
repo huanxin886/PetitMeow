@@ -36,6 +36,7 @@
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/user_log.hpp"
+#include "recovery_star_code.hpp"
 
 namespace {
 
@@ -977,6 +978,12 @@ DEFINE_ACTION(act_auto_navigate, "PetitAutoNavigate", true, {
     log_user((r.ok && r.arrived) ? "OK" : (ctx.should_stop() ? "WARN" : (r.ok ? "WARN" : "ERR")), line);
     return r.ok;
 })
+DEFINE_ACTION(act_auto_recovery, "PetitAutoRecovery", true, {
+    const auto r = petit::run_auto_recovery_with_star_code(
+        ctx, petit::AutoRecoveryStarCodeConfig::from_json(p));
+    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.summary);
+    return r.ok;
+})
 DEFINE_ACTION(act_inspect_ui, "PetitInspectUI", false, {
     const auto r = petit::run_inspect_ui(ctx, petit::InspectUiConfig::from_json(p));
     log_user(r.ok ? "OK" : "ERR", "界面诊断（OCR " + std::to_string(r.ocr_hits_total) + " 条）：" + r.message);
@@ -1071,6 +1078,7 @@ int main(int argc, char** argv) {
         {"PetitAutoEat", act_auto_eat},
         {"PetitAutoDialogue", act_auto_dialogue},
         {"PetitAutoNavigate", act_auto_navigate},
+        {"PetitAutoRecovery", act_auto_recovery},
         {"PetitInspectUI", act_inspect_ui},
         {"PetitIslandMapInit", act_island_map_init},
         {"PetitIslandMapUpdate", act_island_map_update},

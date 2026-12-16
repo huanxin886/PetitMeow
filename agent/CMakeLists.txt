@@ -168,6 +168,7 @@ add_library(petit_core STATIC
     src/task_shop.cpp
     src/task_recovery.cpp
     src/visit_failure_reasons.cpp
+    src/recovery_star_code.cpp
     src/network_recovery.cpp
     src/runtime_shot.cpp
     src/nav/homography_stitch.cpp
@@ -620,4 +621,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_visit_failure_reasons COMMAND test_visit_failure_reasons)
     petit_configure_test_env(test_visit_failure_reasons)
+
+    # 独立自动复位指定星空码拜访与零隐私泄漏离线单测
+    add_executable(test_recovery_star_code tests/test_recovery_star_code.cpp)
+    target_link_libraries(test_recovery_star_code PRIVATE petit_core)
+    target_include_directories(test_recovery_star_code PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_recovery_star_code PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_recovery_star_code PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_recovery_star_code COMMAND test_recovery_star_code)
+    petit_configure_test_env(test_recovery_star_code)
 endif()

@@ -157,6 +157,12 @@ object PiPipelineDeepMerger {
         "sha256",
     )
 
+    /** 与 C++ `is_sensitive_generic_semantic_key` 对齐：非空敏感字符串统一掩码为 `[REDACTED_SECRET]`。 */
+    private val SENSITIVE_GENERIC_SEMANTIC_KEYS = setOf(
+        "star_code",
+        "visit_star_code",
+    )
+
     private val COASTAL_BOOL_FIELDS = setOf(
         "patrol_only",
         "use_map",
@@ -274,7 +280,7 @@ object PiPipelineDeepMerger {
         customActionParam: JsonObject,
         requirePatrolOnly: Boolean? = null,
     ): PiNormalizedConfigResult {
-        val requestedClean = stripNonSemanticFields(customActionParam)
+        val requestedClean = sanitizeSensitiveSemanticFields(stripNonSemanticFields(customActionParam))
         if (action != ACTION_COASTAL_FISHING) {
             val semantic = buildGenericSemanticSubset(action, requestedClean)
             val canonical = encodeCanonicalObject(semantic)
@@ -809,6 +815,23 @@ object PiPipelineDeepMerger {
             obj.entries
                 .filterNot { (key, _) -> key in EXCLUDED_SEMANTIC_KEYS }
                 .associate { (k, v) -> k to v },
+        )
+
+    private fun sanitizeSensitiveSemanticFields(obj: JsonObject): JsonObject =
+        JsonObject(
+            obj.entries.associate { (k, v) ->
+                val cleanVal = if (k in SENSITIVE_GENERIC_SEMANTIC_KEYS &&
+                    v is JsonPrimitive &&
+                    v !is JsonNull &&
+                    v.isString &&
+                    v.content.isNotEmpty()
+                ) {
+                    JsonPrimitive("[REDACTED_SECRET]")
+                } else {
+                    v
+                }
+                k to cleanVal
+            },
         )
 
     private fun buildGenericSemanticSubset(action: String, requestedClean: JsonObject): JsonObject {
