@@ -2372,7 +2372,9 @@ LineObservation observe_route(const ImageView& frame,
         const int ey1 = std::clamp(out.feet.y + bot_h, ey0, roi.bottom() - 1);
         const int lat_ext = std::max(4, px(16.0 * scale));
         const int top_room = std::max(0, (ey0 - roi.y) - px(4.0 * scale));
-        const int top_ext = (top_room > 0) ? std::min(px(52.0 * scale), top_room) : 0;
+        // 移动端 ROI 半径 205px（ey0 距顶边仅 37px），顶端跨出阈值适配为 min(24px, top_room)，
+        // 避免将未触及 ROI 顶边 4px 内的真实前方窄路/虚线段误当装扮清除。
+        const int top_ext = (top_room > 0) ? std::min(px(24.0 * scale), top_room) : 0;
         const int bot_ext = std::max(4, px(16.0 * scale));
 
         std::vector<std::uint8_t> visited(static_cast<std::size_t>(roi.w) * static_cast<std::size_t>(roi.h), 0);
@@ -2621,11 +2623,13 @@ std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
         return std::nullopt;
     }
 
-    // 屏蔽四周 HUD 边缘与角色身体区域，避免把角色白色服饰或 HUD 图标误当成回线目标。
+    // 屏蔽四周 HUD 边缘；仅白线模式屏蔽角色白色躯干，铺路模式 line_mask 已是色域过滤后的细化中线，
+    // 不应挖出不对称 60x84px 矩形洞导致回线偏向左上角边界。
     const int hud_l = safe.x + px(safe.w * 0.06);
     const int hud_r = safe.right() - px(safe.w * 0.08);
     const int hud_t = safe.y + px(safe.h * 0.08);
     const int hud_b = safe.bottom() - px(safe.h * 0.08);
+    const bool mask_body = (material == "white_line");
     const int body_x0 = feet.x - px(30.0 * scale);
     const int body_x1 = feet.x + px(30.0 * scale);
     const int body_y0 = feet.y - px(68.0 * scale);
@@ -2638,20 +2642,26 @@ std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
         }
         for (int x = 0; x < line_mask.width(); ++x) {
             if (x < hud_l || x >= hud_r ||
-                (x >= body_x0 && x <= body_x1 && y >= body_y0 && y <= body_y1)) {
+                (mask_body && x >= body_x0 && x <= body_x1 && y >= body_y0 && y <= body_y1)) {
                 row[x] = 0;
             }
         }
     }
 
-    // 8-连通域过滤面积 < min_area_px 的零星反光，寻找最近可信路线像素。
+    // 8-连通域过滤面积 < min_area_px 的零星反光，寻找最近可信路线像素；
+    // 近距离平局时优先顺航向（current_heading）对齐点，消除左上角扫描顺序偏置。
     const int w = line_mask.width();
     const int h = line_mask.height();
     std::vector<std::uint8_t> visited(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
     std::vector<Point> comp;
     bool found_any = false;
     double best_d = std::numeric_limits<double>::infinity();
+    double best_score = std::numeric_limits<double>::infinity();
     Point best_pt{};
+    auto point_score = [&](Point pt, double d) {
+        const double align_pen = 6.0 * scale * (1.0 - std::cos(diff(angle(feet, pt), current_heading)));
+        return d + align_pen;
+    };
 
     for (int y = hud_t; y < hud_b; ++y) {
         for (int x = hud_l; x < hud_r; ++x) {
@@ -2661,11 +2671,14 @@ std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
             comp.push_back({x, y});
             visited[idx] = 1;
             double comp_best_d = std::numeric_limits<double>::infinity();
+            double comp_best_score = std::numeric_limits<double>::infinity();
             Point comp_best_pt{};
             for (std::size_t qi = 0; qi < comp.size(); ++qi) {
                 const Point q = comp[qi];
                 const double d = distance(feet, q);
-                if (d < comp_best_d) {
+                const double sc = point_score(q, d);
+                if (sc < comp_best_score) {
+                    comp_best_score = sc;
                     comp_best_d = d;
                     comp_best_pt = q;
                 }
@@ -2683,7 +2696,8 @@ std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
                 }
             }
             if (static_cast<int>(comp.size()) < min_area_px) continue;
-            if (comp_best_d <= max_dist_px && comp_best_d < best_d) {
+            if (comp_best_d <= max_dist_px && comp_best_score < best_score) {
+                best_score = comp_best_score;
                 best_d = comp_best_d;
                 best_pt = comp_best_pt;
                 found_any = true;

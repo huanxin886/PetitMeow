@@ -188,4 +188,51 @@ PETIT_TEST(paving_rejects_gap_equidistant_and_clears_stale_surface) {
     EXPECT_TRUE(stale.empty());
 }
 
+PETIT_TEST(paving_issue19_narrow_urban_asphalt_character_occlusion_bridges_cleanly) {
+    // 回归 (Issue #19): 一格宽城市柏油路在 16:9 (1280x720) 与小米 14 20:9 宽屏 (1600x720 / 2670x1200) 下，
+    // 角色身体遮挡脚下上方路幅（两侧仅剩极窄边条）时，仍须共线桥接保持单连通中轴，不向左上角走偏。
+    for (auto [w, h] : {std::pair{1280, 720}, std::pair{1600, 720}, std::pair{2670, 1200}}) {
+        const double s = static_cast<double>(h) / 720.0;
+        const int cx = w / 2;
+        const int fy = static_cast<int>(std::lround(495 * s));
+        auto frame = day_grass(w, h);
+        const int road_w = static_cast<int>(std::lround(58 * s));
+        paint(frame,
+              {cx - road_w / 2, static_cast<int>(std::lround(90 * s)), road_w, static_cast<int>(std::lround(520 * s))},
+              kAsphaltDay);
+        // 角色装扮（亮白浅蓝服饰）遮挡脚下正上方 44x74@720P 区域，旧版形态学开运算会将窄路直接腰斩。
+        const int body_w = static_cast<int>(std::lround(44 * s));
+        const int body_h = static_cast<int>(std::lround(74 * s));
+        frame.fill_rect_bgr({cx - body_w / 2, fy - static_cast<int>(std::lround(78 * s)), body_w, body_h},
+                            235, 225, 215);
+        // 左上角亮色路缘干扰条（不与主路连通）
+        frame.fill_rect_bgr({cx - static_cast<int>(std::lround(120 * s)), static_cast<int>(std::lround(260 * s)),
+                             static_cast<int>(std::lround(24 * s)), static_cast<int>(std::lround(110 * s))},
+                            220, 220, 220);
+
+        const Image line = detect_paving(frame.view(), {cx, fy}, kAsphaltDay.name);
+        EXPECT_EQ(connected_components(line.view()).size(), 1U);
+        const Rect ahead_band{cx - static_cast<int>(std::lround(14 * s)),
+                              fy - static_cast<int>(std::lround(220 * s)),
+                              static_cast<int>(std::lround(29 * s)),
+                              static_cast<int>(std::lround(120 * s))};
+        EXPECT_TRUE(count_nonzero(line.view(), ahead_band) > static_cast<int>(std::lround(180 * s * s)));
+        const Rect left_drift_band{0, static_cast<int>(std::lround(180 * s)),
+                                   cx - static_cast<int>(std::lround(36 * s)),
+                                   static_cast<int>(std::lround(320 * s))};
+        EXPECT_EQ(count_nonzero(line.view(), left_drift_band), 0);
+    }
+}
+
+PETIT_TEST(paving_issue19_narrow_urban_asphalt_white_center_dash_bridges_single_line) {
+    // 回归 (Issue #19): 一格宽城市柏油路带 9px 白色中线/接缝时，闭合核应将其弥合为单连通中心线。
+    auto frame = day_grass(1280, 720);
+    const int cx = 640;
+    paint(frame, {cx - 30, 90, 60, 520}, kAsphaltDay);
+    frame.fill_rect_bgr({cx - 4, 110, 9, 480}, 238, 238, 238);
+    const Image line = detect_paving(frame.view(), {cx, 495}, kAsphaltDay.name);
+    EXPECT_EQ(connected_components(line.view()).size(), 1U);
+    EXPECT_TRUE(count_nonzero(line.view(), {cx - 10, 180, 21, 225}) > 450);
+}
+
 } // namespace
