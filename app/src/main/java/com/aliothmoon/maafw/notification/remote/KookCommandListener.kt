@@ -158,7 +158,15 @@ class KookCommandListener(
                     },
                 )
                 activeSession = session
-                closedSignal.await()
+                try {
+                    closedSignal.await()
+                } finally {
+                    pingJob?.cancel()
+                    session.close(1000, "stopped")
+                    if (activeSession === session) {
+                        activeSession = null
+                    }
+                }
                 delay(backoffMs)
             }
         } finally {

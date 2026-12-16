@@ -159,7 +159,15 @@ class DiscordCommandListener(
                     },
                 )
                 activeSession = session
-                closedSignal.await()
+                try {
+                    closedSignal.await()
+                } finally {
+                    heartbeatJob?.cancel()
+                    session.close(1000, "stopped")
+                    if (activeSession === session) {
+                        activeSession = null
+                    }
+                }
                 delay(backoffMs)
             }
         } finally {

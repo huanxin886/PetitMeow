@@ -112,8 +112,8 @@ data class ParsedQqBotCommand(
  *
  * 安全与鉴权铁律：
  * 1. 自动过滤 `author.bot == true` 与 10 分钟内重复 `d.id`；
- * 2. 未绑定主人 OpenID 时，除 `/信息` 外任何消息均礼貌提醒查看绑定帮助并附 `/信息` 快捷按钮，严禁泄露任何配置/任务/渔获数据；
- * 3. 已绑定主人 OpenID 时，除 `/信息` 外全部指令均使用常量时间 `MessageDigest.isEqual` 校验，未授权一律拒绝且零信息泄露；
+ * 2. 未绑定管理员 OpenID 时，除 `/信息` 外任何消息均礼貌提醒查看绑定帮助并附 `/信息` 快捷按钮，严禁泄露任何配置/任务/渔获数据；
+ * 3. 已绑定管理员 OpenID 时，除 `/信息` 外全部指令均使用常量时间 `MessageDigest.isEqual` 校验，未授权一律拒绝且零信息泄露；
  * 4. 全部回复走被动回复（`replyToMsgId = event.id`）并经 [QqBotApiClient] 支持 Markdown+Keyboard -> Markdown -> Plain 三级无感降级。
  */
 class QqBotCommandHandler(
@@ -174,7 +174,7 @@ class QqBotCommandHandler(
             return QqBotCommandOutcome.REPLIED_INFO
         }
 
-        // 未绑定主人 OpenID 时，任何消息均礼貌提醒查看绑定帮助并附 /信息 快捷按钮，严禁泄露任何配置/任务/渔获数据
+        // 未绑定管理员 OpenID 时，任何消息均礼貌提醒查看绑定帮助并附 /信息 快捷按钮，严禁泄露任何配置/任务/渔获数据
         if (ownerOpenId.isEmpty()) {
             val rendered = QqBotCommandFormatter.formatAccessDeniedReply(
                 notConfigured = true,
@@ -191,7 +191,7 @@ class QqBotCommandHandler(
             return QqBotCommandOutcome.REPLIED_DENIED_NOT_CONFIGURED
         }
 
-        // 已绑定主人 OpenID 时，对所有受保护指令执行常量时间鉴权
+        // 已绑定管理员 OpenID 时，对所有受保护指令执行常量时间鉴权
         val isPrivilegedCommand = parsed.token in PRIVILEGED_COMMANDS
         if (!isBoundOwner) {
             return if (isPrivilegedCommand) {

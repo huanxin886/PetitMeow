@@ -145,7 +145,7 @@ object QqBotKeyboardBuilder {
         return buildKeyboardJson(listOf(row))
     }
 
-    /** 未绑定主人号时的极简引导按钮：仅提供 `/信息` 按钮，绝不暴露任何控制或状态按钮。 */
+    /** 未绑定管理员账号时的极简引导按钮：仅提供 `/信息` 按钮，绝不暴露任何控制或状态按钮。 */
     fun buildUnboundHelpKeyboard(
         labels: QqBotCommandLabels = QqBotCommandLabels(),
     ): JsonObject = buildKeyboardJson(

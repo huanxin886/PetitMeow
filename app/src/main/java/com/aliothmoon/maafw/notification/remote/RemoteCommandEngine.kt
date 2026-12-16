@@ -110,7 +110,7 @@ class RemoteCommandEngine(
             )
         }
 
-        // 未绑定主人 ID 时，礼貌提醒查看绑定帮助并附 /info 按钮，严禁泄露任何内部状态
+        // 未绑定管理员 ID 时，礼貌提醒查看绑定帮助并附 /info 按钮，严禁泄露任何内部状态
         if (ownerId.isEmpty()) {
             val rendered = QqBotCommandFormatter.formatAccessDeniedReply(
                 notConfigured = true,
@@ -134,7 +134,7 @@ class RemoteCommandEngine(
             )
         }
 
-        // 已绑定主人 ID 时，对所有受保护指令执行常量时间鉴权
+        // 已绑定管理员 ID 时，对所有受保护指令执行常量时间鉴权
         if (!isBoundOwner) {
             return if (parsed.token in QqBotCommandHandler.PRIVILEGED_COMMANDS) {
                 val rendered = QqBotCommandFormatter.formatAccessDeniedReply(
