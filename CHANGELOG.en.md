@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+## [0.3.10-beta.1] - 2026-12-16
+
+> The `v0.3.10-beta.1` preview lands **built-in preview frame pacing and optical-flow interpolation (an opt-in dangerous setting, off by default)** and fixes the game being launched onto or drifting to the physical main display on MuMu and some Android 15 devices, which was then misreported as a virtual display disconnect.
+
+### ✨ Features
+
+- **Built-in Preview Frame Pacing & 60 FPS Interpolation (Experimental, Off by Default)**: A new Dangerous Settings toggle in global settings, guarded by a confirmation dialog, paces preview frames to VSync and inserts intermediate frames with GLES 3.0 optical flow. It falls back to real frames immediately on high temperature, picture-in-picture, or manual touch, and the preview badge shows both the real frame rate and interpolation state. Devices without GLES 3.0 or with shader initialization failures fall back to frame pacing only.
+
+### 🐛 Fixes
+
+- **Pin the Game Back to the Virtual Display When It Drifts**: Task stack changes are monitored so the game is moved back within milliseconds after leaving the virtual display, with rate limiting to prevent loops. Monitoring stops immediately when switching back to the main display manually or stopping the task, so it never fights manual control. Android 14+ gains an additional compatible own-display-group tier.
+- **No More False Disconnect Reports on Display Drift**: When the game briefly leaves the virtual display, recovery is attempted in place without touching the physical main display (up to 2 times at cold start, 1 time while running) before stopping. Diagnostics now show a dedicated "game left the virtual display" hint, clarifying that the virtual display and Shizuku are still connected, and guide Android 15 / MuMu users to enable the Root backend with Root Preserve-UID (uid=0) for stronger isolation.
+
 ## [0.3.9] - 2026-12-16
 
 > The `v0.3.9` stable release delivers a P0 hotfix resolving `[CONFIG_INVALID_ENUM]` startup rejection when Coastal Fishing uses the `v037_fast_precise` cast strategy, and lands **QQ Official Bot interactive menu buttons, a unified remote task flow engine, and opt-in multi-channel remote command listeners for Telegram, Discord, and KOOK**.
