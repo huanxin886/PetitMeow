@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -588,7 +589,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const int phys_short_side = resolve_display_short_side(frame_h);
     const int eff_dpi = resolve_display_dpi(phys_short_side);
     const double default_gain = reticle_radial_gain_720(phys_short_side, eff_dpi);
-    const CastCalibrationKey calib_key = CastCalibrationKey::make(cast_strategy, frame_w, frame_h);
+    const CastCalibrationKey calib_key =
+        CastCalibrationKey::make(cast_strategy, frame_w, frame_h, phys_short_side, eff_dpi);
     const CastCalibrationStore calib_store(CastCalibrationStore::resolve_cache_path(ctx));
     const CastCalibrationStore* calib_store_ptr = calib_store.has_path() ? &calib_store : nullptr;
     g_reticle_aim_calib.begin_cast(calib_key, default_gain, default_gain, calib_store_ptr);
@@ -710,6 +712,24 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     double prev_bobber_scale = 1.0;
     double last_sent_dx = 0.0;
     double last_sent_dy = 0.0;
+    struct InFlightStickMove {
+        double dx = 0.0;
+        double dy = 0.0;
+        double ts = 0.0;
+    };
+    constexpr double kInFlightMoveExpireS = 0.35;
+    constexpr std::size_t kMaxInFlightMoves = 4;
+    std::deque<InFlightStickMove> in_flight_moves;
+    auto push_in_flight = [&](double dx, double dy, double ts) {
+        if (std::hypot(dx, dy) < 1.0) return;
+        if (in_flight_moves.size() >= kMaxInFlightMoves) {
+            in_flight_moves.pop_front();
+        }
+        in_flight_moves.push_back(InFlightStickMove{dx, dy, ts});
+    };
+    auto clear_in_flight = [&]() {
+        in_flight_moves.clear();
+    };
     int motion_clamp_streak = 0;
     int edge_clamp_streak = 0;
     int dist_stall_streak = 0;
@@ -978,6 +998,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             last_step_boundary_clipped = false;
             last_sent_dx = 0.0;
             last_sent_dy = 0.0;
+            clear_in_flight();
             if (++none_streak >= 2) {
                 prev_bobber.reset();
                 prev_bobber_scale = 1.0;
@@ -1046,6 +1067,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     prev_bobber_scale = 1.0;
                     last_sent_dx = 0.0;
                     last_sent_dy = 0.0;
+                    clear_in_flight();
                     last_step_was_direct = false;
                     last_step_boundary_clipped = false;
                 }
@@ -1053,9 +1075,50 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
 
         // 自校准单指摇杆增益（仅写入本竿临时倍率，真正命中松手后再经滚动中位数 <=8% 限幅晋升稳定倍率）。
+        // 先清理超期在途指令，再按同向 FIFO 核销本帧实测浮标位移，避免 1-2 帧采集管线延迟导致重复推杆过冲或错配增益。
+        while (!in_flight_moves.empty() && (now - in_flight_moves.front().ts) > kInFlightMoveExpireS) {
+            in_flight_moves.pop_front();
+        }
         if (prev_bobber.has_value()) {
             const double drx = (bh.center.x - prev_bobber->x) / s;
             const double dry = (bh.center.y - prev_bobber->y) / s;
+            const bool had_in_flight = !in_flight_moves.empty();
+            auto consume_in_flight_axis = [&](int axis, double dr, double live_k) -> double {
+                if (std::abs(dr) < 4.0) return 0.0;
+                const double safe_k = std::max(0.5, live_k);
+                double rem = dr;
+                double paired_d = 0.0;
+                for (auto& m : in_flight_moves) {
+                    double& md = (axis == 0) ? m.dx : m.dy;
+                    if (std::abs(md) < 0.5) continue;
+                    if (md * rem <= 0.0) continue;
+                    const double expected_dr = md * safe_k;
+                    if (std::abs(rem) >= 0.55 * std::abs(expected_dr)) {
+                        paired_d += md;
+                        const double consumed_dr =
+                            std::copysign(std::min(std::abs(rem), std::abs(expected_dr)), rem);
+                        md = 0.0;
+                        rem -= consumed_dr;
+                        if (std::abs(rem) < 4.0) break;
+                    } else {
+                        const double consumed_d = rem / safe_k;
+                        paired_d += consumed_d;
+                        md -= consumed_d;
+                        rem = 0.0;
+                        break;
+                    }
+                }
+                while (!in_flight_moves.empty() &&
+                       std::abs(in_flight_moves.front().dx) < 0.5 &&
+                       std::abs(in_flight_moves.front().dy) < 0.5) {
+                    in_flight_moves.pop_front();
+                }
+                return paired_d;
+            };
+            const double paired_dx = consume_in_flight_axis(0, drx, g_reticle_aim_calib.live_kx());
+            const double paired_dy = consume_in_flight_axis(1, dry, g_reticle_aim_calib.live_ky());
+            const double cal_dx = had_in_flight ? paired_dx : last_sent_dx;
+            const double cal_dy = had_in_flight ? paired_dy : last_sent_dy;
             const bool allow_gain_cal =
                 (bh.state != BobberState::Red) && (std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.92);
             const bool scale_stable =
@@ -1065,23 +1128,29 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 if (last_step_was_direct) {
                     // PR #429/#536 直接位移校准护栏：半途限位或边界截断偏离预期 > max(8px, 40%) 时跳过更新增益，
                     // 但保留 prev_bobber 与 last_sent_dx/dy 使下方 motion_clamp_streak 仍能准确统计顶边限位。
-                    const double exp_x = last_sent_dx * g_reticle_aim_calib.live_kx();
-                    const double exp_y = last_sent_dy * g_reticle_aim_calib.live_ky();
+                    const double exp_x = cal_dx * g_reticle_aim_calib.live_kx();
+                    const double exp_y = cal_dy * g_reticle_aim_calib.live_ky();
                     const double tol_x = std::max(kCastDirectDriftPx720, std::abs(exp_x) * kCastDirectMaxTravelError);
                     const double tol_y = std::max(kCastDirectDriftPx720, std::abs(exp_y) * kCastDirectMaxTravelError);
                     const bool x_ok = (std::abs(drx - exp_x) <= tol_x);
                     const bool y_ok = (std::abs(dry - exp_y) <= tol_y);
                     if (!last_step_boundary_clipped && x_ok && y_ok) {
-                        g_reticle_aim_calib.observe_live_axis(0, last_sent_dx, drx);
-                        g_reticle_aim_calib.observe_live_axis(1, last_sent_dy, dry);
+                        g_reticle_aim_calib.observe_live_axis(0, cal_dx, drx);
+                        g_reticle_aim_calib.observe_live_axis(1, cal_dy, dry);
                     }
                 } else {
-                    g_reticle_aim_calib.observe_live_axis(0, last_sent_dx, drx);
-                    g_reticle_aim_calib.observe_live_axis(1, last_sent_dy, dry);
+                    g_reticle_aim_calib.observe_live_axis(0, cal_dx, drx);
+                    g_reticle_aim_calib.observe_live_axis(1, cal_dy, dry);
                 }
             }
             const double sent = std::hypot(last_sent_dx, last_sent_dy);
             const double moved = std::hypot(drx, dry);
+            double pending_stick_sum = 0.0;
+            for (const auto& m : in_flight_moves) {
+                pending_stick_sum += std::hypot(m.dx, m.dy);
+            }
+            const bool pending_meaningful_move =
+                !in_flight_moves.empty() && (pending_stick_sum >= prof.motion_clamp_min_sent_720);
             const bool pinned_on_edge =
                 (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.96) && (moved < 10.0);
             const auto [c_fx, c_fy] = prof.predictive_lead
@@ -1091,7 +1160,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 std::hypot(static_cast<double>(bh.center.x) - c_fx, static_cast<double>(bh.center.y) - c_fy) / s;
             // 仅当圈已贴近鱼身 (<=38px) 亮圈精调时豁免限位中止；远距亮圈或 3D 躯干扇区限位须触发 clamped 重靠岸。
             const bool allow_clamp_check = (bh.state != BobberState::Hit) || (approx_d_720 > 38.0);
-            if (allow_clamp_check && ((sent >= prof.motion_clamp_min_sent_720 && moved < 6.0) || pinned_on_edge)) {
+            if (allow_clamp_check &&
+                (((sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && moved < 6.0) || pinned_on_edge)) {
                 if (++motion_clamp_streak >= 3) {
                     res.clamped = true;
                     break;
@@ -1354,6 +1424,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         res.final_bobber = rbh.center;
                         last_sent_dx = 0.0;
                         last_sent_dy = 0.0;
+                        clear_in_flight();
                         break;
                     }
                     if (rbh.state != BobberState::Hit || !is_verified_solid_reticle(rbh)) {
@@ -1455,6 +1526,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                     g_reticle_aim_calib.record_trial_motion(/*is_direct=*/false, /*is_probing=*/false, /*is_retry=*/false);
                                     last_sent_dx = static_cast<double>(nax - cur_ax) / s;
                                     last_sent_dy = static_cast<double>(nay - cur_ay) / s;
+                                    push_in_flight(last_sent_dx, last_sent_dy, rnow);
                                     stick_x = static_cast<double>(nax - cast_pt.x) / s;
                                     stick_y = static_cast<double>(nay - cast_pt.y) / s;
                                     cur_ax = nax;
@@ -1574,6 +1646,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 if (moved) {
                                     last_sent_dx = static_cast<double>(nax - cur_ax) / s;
                                     last_sent_dy = static_cast<double>(nay - cur_ay) / s;
+                                    push_in_flight(last_sent_dx, last_sent_dy, now);
                                     stick_x = static_cast<double>(nax - cast_pt.x) / s;
                                     stick_y = static_cast<double>(nay - cast_pt.y) / s;
                                     cur_ax = nax;
@@ -1715,6 +1788,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
                     last_sent_dx = static_cast<double>(ax - cur_ax) / s;
                     last_sent_dy = static_cast<double>(ay - cur_ay) / s;
+                    push_in_flight(last_sent_dx, last_sent_dy, now);
                     stick_x = static_cast<double>(ax - cast_pt.x) / s;
                     stick_y = static_cast<double>(ay - cast_pt.y) / s;
                     cur_ax = ax;
@@ -1751,6 +1825,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 v034_first_miss_jump_done = true;
                 last_sent_dx = static_cast<double>(ax - cur_ax) / s;
                 last_sent_dy = static_cast<double>(ay - cur_ay) / s;
+                push_in_flight(last_sent_dx, last_sent_dy, now);
                 stick_x = static_cast<double>(ax - cast_pt.x) / s;
                 stick_y = static_cast<double>(ay - cast_pt.y) / s;
                 cur_ax = ax;
@@ -1760,6 +1835,31 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             }
             last_sent_dx = 0.0;
             last_sent_dy = 0.0;
+        }
+
+        // 扣除仍在采集/触控管线中尚未反映到画面的在途位移（同向非反转截断），防止 L=1..2 延迟叠加重复推杆导致过冲。
+        if (!in_flight_moves.empty()) {
+            double pend_x = 0.0;
+            double pend_y = 0.0;
+            const double safe_kx = std::max(0.5, g_reticle_aim_calib.live_kx());
+            const double safe_ky = std::max(0.5, g_reticle_aim_calib.live_ky());
+            for (const auto& m : in_flight_moves) {
+                pend_x += m.dx * safe_kx;
+                pend_y += m.dy * safe_ky;
+            }
+            auto deduct_pending = [](double err, double pend) -> double {
+                if (err > 0.0 && pend > 0.0) return std::max(0.0, err - pend);
+                if (err < 0.0 && pend < 0.0) return std::min(0.0, err - pend);
+                return err;
+            };
+            ex = deduct_pending(ex, pend_x);
+            ey = deduct_pending(ey, pend_y);
+            if (std::hypot(ex, ey) <= 10.0) {
+                last_sent_dx = 0.0;
+                last_sent_dy = 0.0;
+                ctx.clock->sleep_s(prof.loop_sleep_s);
+                continue;
+            }
         }
 
         const double near_miss_max_dist = prof.verify_fish_before_release ? 34.0 : 32.0;
@@ -1839,6 +1939,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         if (moved) {
             last_sent_dx = static_cast<double>(ax - cur_ax) / s;
             last_sent_dy = static_cast<double>(ay - cur_ay) / s;
+            push_in_flight(last_sent_dx, last_sent_dy, now);
             stick_x = static_cast<double>(ax - cast_pt.x) / s;
             stick_y = static_cast<double>(ay - cast_pt.y) / s;
             cur_ax = ax;
