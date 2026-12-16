@@ -151,11 +151,12 @@ bool is_danger_choice_text(std::string_view raw) {
     if (c.empty()) {
         return false;
     }
-    static constexpr std::array<std::string_view, 27> kDangerKeywords = {
+    static constexpr std::string_view kDangerKeywords[] = {
         "呼叫救援", "救援", "脱离", "赠送", "送礼", "赠礼",
         "购买", "买点什么", "买东西", "卖东西", "出售", "商店", "商城", "充值", "续费", "开通", "订阅",
         "删除", "解散", "传送", "去星空街市", "出海", "星海航行",
         "唤舟", "搬家", "¥", "￥",
+        "星球建设", "星湾", "活动中心", "络米足迹", "背包", "沐雪季", "季卡", "月卡", "种星月卡",
     };
     for (std::string_view kw : kDangerKeywords) {
         if (c.find(kw) != std::string::npos) {
@@ -163,6 +164,65 @@ bool is_danger_choice_text(std::string_view raw) {
         }
     }
     return false;
+}
+
+bool is_system_toast_text(std::string_view raw) {
+    const std::string c = compact_ws(raw);
+    if (c.empty()) {
+        return false;
+    }
+    return contains_any(c, {"去打开界面", "无法打开界面", "无法打开", "当前状态无法", "当前状态",
+                            "暂不可用", "不可使用", "无法使用", "体力不足", "体力耗尽",
+                            "背包已满", "距离过远", "距离太远", "操作过于频繁", "请稍后再试", "冷却中"});
+}
+
+std::size_t count_utf8_codepoints(std::string_view s) noexcept {
+    std::size_t count = 0;
+    for (unsigned char ch : s) {
+        if ((ch & 0xC0u) != 0x80u) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool is_choice_noise_text(std::string_view raw) {
+    const std::string c = compact_ws(raw);
+    if (c.empty()) {
+        return true;
+    }
+    std::string core;
+    core.reserve(c.size());
+    bool all_ascii = true;
+    for (std::size_t i = 0; i < c.size();) {
+        const unsigned char ch = static_cast<unsigned char>(c[i]);
+        if (ch < 0x80u) {
+            if (std::isalnum(ch)) {
+                core.push_back(static_cast<char>(ch));
+            }
+            ++i;
+            continue;
+        }
+        std::size_t step = 1;
+        if ((ch & 0xE0u) == 0xC0u) step = 2;
+        else if ((ch & 0xF0u) == 0xE0u) step = 3;
+        else if ((ch & 0xF8u) == 0xF0u) step = 4;
+        step = std::min(step, c.size() - i);
+        const std::string_view glyph = std::string_view(c).substr(i, step);
+        if (glyph != "。" && glyph != "，" && glyph != "！" && glyph != "？" && glyph != "：" &&
+            glyph != "；" && glyph != "、" && glyph != "…" && glyph != "·" && glyph != "「" &&
+            glyph != "」" && glyph != "『" && glyph != "』" && glyph != "（" && glyph != "）" &&
+            glyph != "【" && glyph != "】") {
+            all_ascii = false;
+            core.append(glyph);
+        }
+        i += step;
+    }
+    if (core.empty()) {
+        return true;
+    }
+    // 拦截单字符（如 "P"/"7"/"O"/"一"/"品"）与纯 ASCII/数字噪点，防止误把图标残字当对话选项。
+    return count_utf8_codepoints(core) <= 1u || all_ascii;
 }
 
 bool is_input_prompt_choice_text(std::string_view raw) {
@@ -222,6 +282,65 @@ bool has_writable_pi_root(const TaskContext& ctx, const nav::NavSessionOptions& 
     return !ctx.debug_root.empty();
 }
 
+bool is_rect_in_excluded_hud_action_or_toast(const Rect& box, const CoordMapper& mapper) noexcept {
+    if (box.empty()) return true;
+    const double s = std::max(0.25, mapper.scale());
+    const Point center = box.center();
+    const Rect top_hud = mapper.roi("top_right_hud");
+    if (!top_hud.empty() &&
+        (rects_overlap(box, top_hud) || (center.x >= top_hud.x && center.y < top_hud.bottom()))) {
+        return true;
+    }
+    auto hits_action = [&](std::string_view slot, double radius_720) -> bool {
+        if (!mapper.has_point(slot)) return false;
+        const Point ac = mapper.point(slot);
+        const int r = std::max(8, static_cast<int>(std::ceil(radius_720 * s)));
+        const Rect ex{ac.x - r, ac.y - r, r * 2, r * 2};
+        return rects_overlap(box, ex);
+    };
+    if (hits_action("cast_button", 104.0) || hits_action("sprint_button", 66.0) ||
+        hits_action("tool_wheel", 60.0) || hits_action("eat_button", 58.0)) {
+        return true;
+    }
+    // 排除中轴上方 center_toast 核心文字带（如「去打开界面 [647,197]」），不影响右侧真实对话胶囊 (cx >= 800)。
+    const Rect toast_core = mapper.map_roi({Anchor::TopCenter, -160.0, 150.0, 320.0, 110.0});
+    if (!toast_core.empty() &&
+        center.x >= toast_core.x && center.x < toast_core.right() &&
+        center.y >= toast_core.y && center.y < toast_core.bottom()) {
+        return true;
+    }
+    return false;
+}
+
+// 无奶油气泡（纯 [pills ]）专用局部 OCR：仅识别已过滤胶囊的包围盒，严禁整框扫 dialogue_choice 吃到右上 HUD/中轴吐司。
+std::vector<OcrHit> collect_pill_only_ocr_hits(TaskContext& ctx,
+                                               const ImageView& fv,
+                                               const std::vector<Rect>& pills) {
+    std::vector<OcrHit> hits;
+    if (!ctx.ocr || !ctx.mapper || fv.empty() || pills.empty()) {
+        return hits;
+    }
+    const double s = std::max(0.25, ctx.mapper->scale());
+    const int pad_x = std::max(2, static_cast<int>(std::lround(6.0 * s)));
+    const int pad_y = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    for (const Rect& pill : pills) {
+        if (ctx.should_stop()) break;
+        if (is_rect_in_excluded_hud_action_or_toast(pill, *ctx.mapper)) continue;
+        const Rect padded = Rect{pill.x - pad_x, pill.y - pad_y, pill.w + 2 * pad_x, pill.h + 2 * pad_y}
+                                .clamped(fv.width(), fv.height());
+        if (padded.empty()) continue;
+        const auto sub = detail::ocr_roi(ctx, fv, padded);
+        for (const auto& sh : sub) {
+            if (sh.text.empty()) continue;
+            OcrHit copy = sh;
+            if (copy.box.empty()) copy.box = pill;
+            if (is_rect_in_excluded_hud_action_or_toast(copy.box, *ctx.mapper)) continue;
+            hits.push_back(std::move(copy));
+        }
+    }
+    return hits;
+}
+
 std::vector<OcrHit> collect_choice_ocr_hits(TaskContext& ctx,
                                             const ImageView& fv,
                                             const std::vector<Rect>& pills) {
@@ -262,16 +381,25 @@ std::vector<OcrHit> collect_choice_ocr_hits(TaskContext& ctx,
 }
 
 // 在给定候选 OCR 列表与视觉胶囊中选出最安全的退出/推进目标点。
+// allow_non_exit_fallback 仅在奶油气泡或对话模板确认命中时为 true；纯 [pills ] 未命中显式退出词时恒返回 nullopt（零盲点）。
 std::optional<Point> pick_safe_choice_click_point(const std::vector<OcrHit>& hits,
                                                   const std::vector<Rect>& pills,
+                                                  bool allow_non_exit_fallback,
                                                   bool* out_used_explicit_exit = nullptr) {
     if (out_used_explicit_exit) *out_used_explicit_exit = false;
+
+    auto is_forbidden_choice = [](std::string_view text) -> bool {
+        const std::string c = compact_ws(text);
+        return c.empty() || is_game_exit_button_text(c) || is_map_track_cancel_text(c) ||
+               is_danger_choice_text(c) || is_world_interact_text(c) ||
+               is_system_toast_text(c) || is_choice_noise_text(c);
+    };
 
     // 1. 显式退出/取消词绝对优先（「取消」高于其他退出词，同级取最靠下者）。
     std::optional<OcrHit> best_exit;
     bool best_is_cancel = false;
     for (const auto& h : hits) {
-        if (h.box.empty() || !is_explicit_exit_text(h.text)) continue;
+        if (h.box.empty() || is_forbidden_choice(h.text) || !is_explicit_exit_text(h.text)) continue;
         const std::string c = compact_ws(h.text);
         const bool is_cancel = (c.find("取消") != std::string::npos);
         if (!best_exit.has_value() ||
@@ -286,12 +414,17 @@ std::optional<Point> pick_safe_choice_click_point(const std::vector<OcrHit>& hit
         return best_exit->box.center();
     }
 
-    // 2. 无显式退出词（纯剧情分支）：避开危险词，优先非输入触发项，选择最底部安全选项推进对话。
+    // 仅存在 [pills ] 且无奶油气泡、未命中任何显式安全退出词时严禁盲点底部块。
+    if (!allow_non_exit_fallback) {
+        return std::nullopt;
+    }
+
+    // 2. 无显式退出词（纯剧情分支）：严格排除危险/大世界交互/系统吐司/单字及 ASCII 噪点，取最底部安全选项。
     std::optional<OcrHit> bottom_safe_no_input;
     std::optional<OcrHit> bottom_safe_any;
     for (const auto& h : hits) {
         const std::string c = compact_ws(h.text);
-        if (h.box.empty() || c.empty() || is_map_track_cancel_text(c) || is_danger_choice_text(c)) {
+        if (h.box.empty() || is_forbidden_choice(h.text)) {
             continue;
         }
         if (!bottom_safe_any.has_value() || h.box.center().y > bottom_safe_any->box.center().y) {
@@ -310,12 +443,12 @@ std::optional<Point> pick_safe_choice_click_point(const std::vector<OcrHit>& hit
         return bottom_safe_any->box.center();
     }
 
-    // 3. 若存在 OCR 命中但全被危险词排除，严禁盲点危险视觉胶囊。
+    // 3. 若存在 OCR 命中但全被安全规则排除，严禁盲点视觉胶囊。
     if (!hits.empty()) {
         return std::nullopt;
     }
 
-    // 4. 无 OCR 命中但检测到视觉选项胶囊：选最底部胶囊（「取消/再见/次要回复」通常位于最下方）。
+    // 4. 奶油气泡已确认且无 OCR 命中但检测到视觉选项胶囊：选最底部胶囊。
     if (!pills.empty()) {
         const Rect* bottom = &pills.front();
         for (const Rect& p : pills) {
@@ -765,7 +898,8 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
         if (!main_world_checked) {
             main_world_checked = true;
             const auto tr = detail::ocr_roi(ctx, fv, ctx.mapper->roi("top_right_hud"));
-            if (detail::find_ocr_any(tr, {"活动中心", "星海唤舟", "星湾", "络米足迹", "街市导览"}).has_value()) {
+            if (detail::find_ocr_any(tr, {"活动中心", "星海唤舟", "星球建设", "星湾", "络米足迹", "街市导览", "沐雪季"})
+                    .has_value()) {
                 main_world_hud = true;
             }
         }
@@ -848,27 +982,38 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
     if (st.has_cream || st.dialogue_hit.has_value()) {
         st.pills_confirmed_blocking = !st.pills.empty();
     } else if (!st.pills.empty()) {
-        // 无奶油气泡时防范把大世界常规交互胶囊（如「拾取 / 坐下 / 友邻名」）误当对话选项：
-        // - >=2 个胶囊：有 OCR 时若含退出/取消/救援词或非全为常规大世界交互词则确认；无 OCR 且非空闲 HUD 也确认；
-        // - 仅 1 个胶囊：仅在 OCR 明确识出退出/取消/救援词时才确认阻塞。
-        if (ctx.ocr != nullptr) {
-            st.pre_choice_ocr = collect_choice_ocr_hits(ctx, fv, st.pills);
-            bool saw_dialog_cue = false;
-            bool all_world_interact = !st.pre_choice_ocr.empty();
-            for (const auto& h : st.pre_choice_ocr) {
-                if (is_explicit_exit_text(h.text) || is_danger_choice_text(h.text)) {
-                    saw_dialog_cue = true;
-                }
-                if (!is_world_interact_text(h.text)) {
-                    all_world_interact = false;
+        // 无奶油气泡（纯 [pills ]）时绝不允许任何关键词短路绕过 ensure_main_world_hud()：
+        // 1) 主世界右上角 HUD 可见 -> 直接否决；
+        // 2) 剔除落在右上 HUD / 右下动作钮 / 中心吐司带的框后，仅 OCR 胶囊自身包围盒；
+        // 3) 命中大世界交互词（「对话」「交谈」「拾取」等）直接放行；仅在明确识出显式安全退出词时确认阻塞。
+        if (!ensure_main_world_hud()) {
+            std::vector<Rect> safe_pills;
+            safe_pills.reserve(st.pills.size());
+            for (const Rect& pill : st.pills) {
+                if (!is_rect_in_excluded_hud_action_or_toast(pill, *ctx.mapper)) {
+                    safe_pills.push_back(pill);
                 }
             }
-            if (saw_dialog_cue ||
-                (!ensure_main_world_hud() && st.pills.size() >= 2u && !all_world_interact && !st.pre_choice_ocr.empty())) {
-                st.pills_confirmed_blocking = true;
+            st.pills = std::move(safe_pills);
+            if (!st.pills.empty() && ctx.ocr != nullptr) {
+                st.pre_choice_ocr = collect_pill_only_ocr_hits(ctx, fv, st.pills);
+                bool saw_world_interact = false;
+                bool saw_explicit_exit = false;
+                for (const auto& h : st.pre_choice_ocr) {
+                    if (is_world_interact_text(h.text)) {
+                        saw_world_interact = true;
+                        break;
+                    }
+                    if (!is_system_toast_text(h.text) && !is_choice_noise_text(h.text) &&
+                        !is_danger_choice_text(h.text) && !is_game_exit_button_text(h.text) &&
+                        is_explicit_exit_text(h.text)) {
+                        saw_explicit_exit = true;
+                    }
+                }
+                if (!saw_world_interact && saw_explicit_exit) {
+                    st.pills_confirmed_blocking = true;
+                }
             }
-        } else if (st.pills.size() >= 2u && !ensure_main_world_hud()) {
-            st.pills_confirmed_blocking = true;
         }
     }
 
@@ -1596,21 +1741,27 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                 (st.dialogue_hit.has_value() && !st.dialogue_hit->choice_boxes.empty())
                     ? st.dialogue_hit->choice_boxes
                     : st.pills;
+            const bool allow_non_exit = st.has_cream || st.dialogue_hit.has_value();
             std::vector<OcrHit> choice_hits =
-                !st.pre_choice_ocr.empty() ? st.pre_choice_ocr : collect_choice_ocr_hits(ctx, fv, cand_pills);
+                !st.pre_choice_ocr.empty()
+                    ? st.pre_choice_ocr
+                    : (allow_non_exit ? collect_choice_ocr_hits(ctx, fv, cand_pills)
+                                      : collect_pill_only_ocr_hits(ctx, fv, cand_pills));
             if (ctx.should_stop()) break;
 
             bool used_exit = false;
-            if (const auto pt = pick_safe_choice_click_point(choice_hits, cand_pills, &used_exit); pt.has_value()) {
+            if (const auto pt = pick_safe_choice_click_point(choice_hits, cand_pills, allow_non_exit, &used_exit);
+                pt.has_value()) {
                 (void)ctx.touch->click(pt->x, pt->y);
                 ++res.actions_taken;
                 ctx.clock->sleep_s(0.38);
-            } else if (st.has_cream || st.dialogue_hit.has_value()) {
+            } else if (allow_non_exit) {
                 (void)ctx.touch->click(advance_pt.x, advance_pt.y);
                 ++res.actions_taken;
                 ctx.clock->sleep_s(0.32);
             } else {
-                ctx.clock->sleep_s(0.25);
+                // 纯 [pills ] 无显式退出词时零点击立即中止，杜绝盲点或空等。
+                break;
             }
             continue;
         }
@@ -1639,7 +1790,9 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                         choice_hits.push_back(h);
                     }
                     if (!choice_hits.empty()) {
-                        if (const auto pt = pick_safe_choice_click_point(choice_hits, {}, nullptr); pt.has_value()) {
+                        if (const auto pt =
+                                pick_safe_choice_click_point(choice_hits, {}, /*allow_non_exit_fallback=*/true, nullptr);
+                            pt.has_value()) {
                             (void)ctx.touch->click(pt->x, pt->y);
                             ++res.actions_taken;
                             ctx.clock->sleep_s(0.38);

@@ -298,7 +298,8 @@ inline bool is_main_world_hud(TaskContext& ctx, const ImageView& frame) {
         return true;
     }
     const auto tr = ocr_roi(ctx, frame, ctx.mapper->roi("top_right_hud"));
-    if (find_ocr_any(tr, {"活动中心", "星海唤舟", "星湾", "络米足迹", "背包", "街市导览"}).has_value()) {
+    if (find_ocr_any(tr, {"活动中心", "星海唤舟", "星球建设", "星湾", "络米足迹", "背包", "街市导览", "沐雪季"})
+            .has_value()) {
         return true;
     }
     return false;

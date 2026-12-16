@@ -365,15 +365,46 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
     }
     const double s = std::max(0.25, mapper.scale());
     const double v = mapper.vertical_scale();
-    const int min_w = std::max(24, static_cast<int>(std::lround(85.0 * s)));
-    const int min_h = std::max(10, static_cast<int>(std::lround(30.0 * s * v)));
-    const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(96.0 * s * v)));
+    const int min_w = std::max(32, static_cast<int>(std::lround(96.0 * s)));
+    const int max_w = std::max(min_w + 16, static_cast<int>(std::lround(400.0 * s)));
+    const int min_h = std::max(12, static_cast<int>(std::lround(30.0 * s * v)));
+    const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(76.0 * s * v)));
+    const int min_area = std::max(300, static_cast<int>(std::lround(1800.0 * s * s * v)));
     const int min_bridge_row_px = std::max(12, static_cast<int>(std::lround(32.0 * s)));
+
+    // 显式排除右下角抛竿/疾跑/工具轮盘/快捷食槽圆钮热区（经 mapper 锚点与 scale 缩放，兼容 16:9 / 20:9 / 安全区）。
+    std::vector<Rect> action_exclusions;
+    action_exclusions.reserve(4);
+    auto add_action_exclusion = [&](std::string_view slot, double radius_720) {
+        if (!mapper.has_point(slot)) return;
+        const Point c = mapper.point(slot);
+        const int r = std::max(8, static_cast<int>(std::ceil(radius_720 * s)));
+        const Rect ex = Rect{c.x - r, c.y - r, r * 2, r * 2}.clamped(frame.width(), frame.height());
+        if (!ex.empty()) {
+            action_exclusions.push_back(ex);
+        }
+    };
+    add_action_exclusion("cast_button", 104.0);
+    add_action_exclusion("sprint_button", 66.0);
+    add_action_exclusion("tool_wheel", 60.0);
+    add_action_exclusion("eat_button", 58.0);
 
     const ImageView crop = frame.subview(roi);
     const int cw = crop.width();
     const int ch = crop.height();
     const int sc = crop.channels();
+    std::vector<Rect> local_exclusions;
+    local_exclusions.reserve(action_exclusions.size());
+    for (const Rect& ex : action_exclusions) {
+        const int lx0 = std::max(0, ex.x - roi.x);
+        const int ly0 = std::max(0, ex.y - roi.y);
+        const int lx1 = std::min(cw, ex.right() - roi.x);
+        const int ly1 = std::min(ch, ex.bottom() - roi.y);
+        if (lx1 > lx0 && ly1 > ly0) {
+            local_exclusions.push_back({lx0, ly0, lx1 - lx0, ly1 - ly0});
+        }
+    }
+
     Image gold_mask(cw, ch, 1, 0);
     Image charcoal_mask(cw, ch, 1, 0);
     for (int y = 0; y < ch; ++y) {
@@ -381,6 +412,14 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
         std::uint8_t* gr = gold_mask.row(y);
         std::uint8_t* cr = charcoal_mask.row(y);
         for (int x = 0; x < cw; ++x) {
+            bool excluded = false;
+            for (const Rect& lex : local_exclusions) {
+                if (x >= lex.x && x < lex.right() && y >= lex.y && y < lex.bottom()) {
+                    excluded = true;
+                    break;
+                }
+            }
+            if (excluded) continue;
             const int b = row[x * sc + 0];
             const int g = row[x * sc + 1];
             const int r = row[x * sc + 2];
@@ -394,6 +433,36 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
             }
         }
     }
+
+    auto is_valid_pill_geom = [&](int bw, int bh, int area) -> bool {
+        if (bw < min_w || bw > max_w || bh < min_h || bh > max_h || area < min_area) {
+            return false;
+        }
+        const double fill = static_cast<double>(area) / static_cast<double>(bw * bh);
+        const double aspect = static_cast<double>(bw) / static_cast<double>(bh);
+        return fill >= 0.55 && aspect >= 1.8 && aspect <= 12.0;
+    };
+
+    auto hits_action_exclusion = [&](const Rect& full_box) -> bool {
+        const Point center = full_box.center();
+        const int box_area = std::max(1, full_box.w * full_box.h);
+        for (const Rect& ex : action_exclusions) {
+            if (center.x >= ex.x && center.x < ex.right() && center.y >= ex.y && center.y < ex.bottom()) {
+                return true;
+            }
+            const int ix0 = std::max(full_box.x, ex.x);
+            const int iy0 = std::max(full_box.y, ex.y);
+            const int ix1 = std::min(full_box.right(), ex.right());
+            const int iy1 = std::min(full_box.bottom(), ex.bottom());
+            if (ix1 > ix0 && iy1 > iy0) {
+                const int inter_area = (ix1 - ix0) * (iy1 - iy0);
+                if (static_cast<double>(inter_area) / static_cast<double>(box_area) >= 0.25) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
 
     // 窄桥行裁剪 + 二次连通域拆分：将暗背景 3D 阴影窄带粘连在一起的多条选项胶囊干净切分。
     auto extract_pill_boxes = [&](const Image& mask) -> std::vector<Rect> {
@@ -438,12 +507,12 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
                 const int bh = y1 - y0 + 1;
                 const int area = static_cast<int>(q.size());
                 if (bw < min_w) continue;
-                const double fill = static_cast<double>(area) / static_cast<double>(bw * bh);
-                if (bh >= min_h && bh <= max_h && fill >= 0.50) {
+                if (is_valid_pill_geom(bw, bh, area)) {
                     boxes.push_back({x0, y0, bw, bh});
                     continue;
                 }
-                if (bh > max_h || fill < 0.50) {
+                const double fill = static_cast<double>(area) / static_cast<double>(bw * bh);
+                if (bh > max_h || fill < 0.55) {
                     std::vector<int> row_counts(static_cast<std::size_t>(bh), 0);
                     for (const Point& p : q) {
                         ++row_counts[static_cast<std::size_t>(p.y - y0)];
@@ -464,8 +533,7 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
                         }
                     }
                     for (const auto& sub : connected_components(pruned.view())) {
-                        if (sub.w >= min_w && sub.h >= min_h && sub.h <= max_h &&
-                            static_cast<double>(sub.area) / static_cast<double>(sub.w * sub.h) >= 0.50) {
+                        if (is_valid_pill_geom(sub.w, sub.h, sub.area)) {
                             boxes.push_back({x0 + sub.x, y0 + sub.y, sub.w, sub.h});
                         }
                     }
@@ -482,6 +550,8 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
     std::vector<PillItem> found;
 
     for (const auto& st : extract_pill_boxes(gold_mask)) {
+        const Rect full_box{roi.x + st.x, roi.y + st.y, st.w, st.h};
+        if (hits_action_exclusion(full_box)) continue;
         int dark_cnt = 0;
         for (int y = st.y; y < st.y + st.h; ++y) {
             const std::uint8_t* row = crop.row(y);
@@ -493,11 +563,13 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
             }
         }
         if (static_cast<double>(dark_cnt) / static_cast<double>(st.w * st.h) >= 0.015) {
-            found.push_back({0, {roi.x + st.x, roi.y + st.y, st.w, st.h}});
+            found.push_back({0, full_box});
         }
     }
 
     for (const auto& st : extract_pill_boxes(charcoal_mask)) {
+        const Rect full_box{roi.x + st.x, roi.y + st.y, st.w, st.h};
+        if (hits_action_exclusion(full_box)) continue;
         int white_cnt = 0;
         for (int y = st.y; y < st.y + st.h; ++y) {
             const std::uint8_t* row = crop.row(y);
@@ -509,7 +581,7 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
             }
         }
         if (static_cast<double>(white_cnt) / static_cast<double>(st.w * st.h) >= 0.015) {
-            found.push_back({1, {roi.x + st.x, roi.y + st.y, st.w, st.h}});
+            found.push_back({1, full_box});
         }
     }
 

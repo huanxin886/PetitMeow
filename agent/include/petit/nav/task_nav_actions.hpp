@@ -49,11 +49,9 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
 
 } // namespace detail
 
-// 移动端 1280x720 已验证地图入口坐标（严禁发送 Android keyevent 4！）。
+// 移动端 1280x720 已验证地图入口坐标（严禁发送 Android keyevent 4！严禁盲点固定地图 App 坐标）。
 inline constexpr double kMobilePhoneBtnX = 62.0;
 inline constexpr double kMobilePhoneBtnY = 34.0;
-inline constexpr double kMobileMapAppX = 410.0;
-inline constexpr double kMobileMapAppY = 405.0;
 inline constexpr double kMobileMapCloseX = 1212.0;
 inline constexpr double kMobileMapCloseY = 54.0;
 inline constexpr double kMobileMapZoomInX = 54.0;

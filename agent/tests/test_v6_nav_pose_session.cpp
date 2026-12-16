@@ -69,6 +69,7 @@ public:
     int map_close_clicks = 0;
     int map_swipes = 0;
     int joystick_ops = 0;
+    bool phone_open = false;
     bool map_open = false;
 
     static bool near_pt(int x, int y, int tx, int ty, int tol = 8) {
@@ -93,16 +94,24 @@ public:
         ++ops;
         if (near_pt(x, y, 62, 34)) {
             ++phone_clicks;
+            phone_open = true;
             map_open = true;
-        } else if (near_pt(x, y, 1212, 46)) {
+        } else if (near_pt(x, y, 282, 516) || near_pt(x, y, 282, 570)) {
+            phone_open = false;
+            map_open = true;
+        } else if (near_pt(x, y, 1212, 50)) {
             ++map_close_clicks;
+            phone_open = false;
+            map_open = false;
+        } else if (near_pt(x, y, 83, 71)) {
+            phone_open = false;
             map_open = false;
         }
         return true;
     }
     bool swipe(int x1, int y1, int, int, int, int, int) override {
         ++ops;
-        if (map_open) ++map_swipes;
+        if (!phone_open && map_open) ++map_swipes;
         if (!map_open && is_joystick(x1, y1)) ++joystick_ops;
         return true;
     }
@@ -494,9 +503,12 @@ PETIT_TEST(V6NavProfilesPatrolWaypointsAndCoastNav) {
             if (tb.map_open) return map_frame;
             return (ns.active() && ns.pose().x <= 4.5) ? shore_frame : inland_frame;
         });
-        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
-            if (tb.map_open) {
-                return {{"地图", {252, 550, 60, 40}, 0.99}};
+        V6ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
             }
             return {};
         });
@@ -504,6 +516,7 @@ PETIT_TEST(V6NavProfilesPatrolWaypointsAndCoastNav) {
         tb.phone_clicks = 0;
         tb.map_close_clicks = 0;
         tb.joystick_ops = 0;
+        tb.phone_open = false;
         tb.map_open = false;
 
         petit::TaskContext ctx{};
@@ -700,9 +713,12 @@ PETIT_TEST(V6MultiTilePanoViewportProjectionAndPannedReprobe) {
     V6MockTouch tb;
     petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Accessibility));
     petit::CoordMapper mapper(1280, 720);
-    V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
-        if (tb.map_open) {
-            return {{"地图", {252, 550, 60, 40}, 0.99}};
+    V6ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+            return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+        }
+        if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+            return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
         }
         return {};
     });
@@ -1063,8 +1079,13 @@ PETIT_TEST(V6NavSessionOnlineSpeedEmaConvergenceAndRejectGuards) {
         };
         const petit::Image world_frame = make_solid(1280, 720, 62, 126, 68);
         V6ScriptFrames frames([&](int) { return tb.map_open ? make_map_frame() : world_frame; });
-        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
-            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+        V6ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+            }
             return {};
         });
 
@@ -1179,8 +1200,13 @@ PETIT_TEST(V6NavSessionOnlineSpeedEmaConvergenceAndRejectGuards) {
         };
         const petit::Image world_frame = make_solid(1280, 720, 62, 126, 68);
         V6ScriptFrames frames([&](int) { return tb.map_open ? make_map_frame() : world_frame; });
-        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
-            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+        V6ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+            }
             return {};
         });
         petit::TaskContext ctx{};
@@ -1615,8 +1641,13 @@ PETIT_TEST(CoastNavigatorRejectsBlindReachedAndFlatStallBlacklistsEdge) {
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::CoordMapper mapper(1280, 720);
         V6ScriptFrames frames([&](int) { return tb.map_open ? map_frame : pure_inland; });
-        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
-            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+        V6ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+            }
             return {};
         });
 
@@ -1939,8 +1970,13 @@ PETIT_TEST(CameraYawDecouplingDijkstraShoreAndFailedShoreBlacklist) {
             // 北岸假海区全程无海面，只有真正走到南岸 (y >= 13.5) 实拍才见开阔外海！
             return (ns.active() && ns.pose().y >= 13.5) ? south_ocean : pure_land;
         });
-        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
-            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+        V6ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (!tb.phone_open && tb.map_open && roi.x >= 800 && roi.y <= 40) {
+                return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+            }
             return {};
         });
 
@@ -2294,7 +2330,9 @@ PETIT_TEST(Nav06UnanchoredCenterDoesNotInferFakeYawAndProbeFailureAllowsRetry) {
         EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", nav06_pano.view()).ok());
 
         auto make_blank_map = [&]() {
-            return nav06_pano.clone();
+            petit::Image img = nav06_pano.clone();
+            fill_rect_bgr(img, 0, 650, 1280, 70, 59, 64, 65);
+            return img;
         };
         auto draw_arrow_on_map = [&](double cx, double cy, double yaw_deg) {
             petit::Image img = make_blank_map();
@@ -2433,6 +2471,7 @@ PETIT_TEST(Nav06UnanchoredCenterDoesNotInferFakeYawAndProbeFailureAllowsRetry) {
 
         auto draw_arrow_turn = [&](double cx, double cy, double yaw_deg) {
             petit::Image img = nav06_turn_pano.clone();
+            fill_rect_bgr(img, 0, 650, 1280, 70, 59, 64, 65);
             const double rad = yaw_deg * (3.14159265358979323846 / 180.0);
             const double fx = std::sin(rad), fy = -std::cos(rad);
             const double rx = std::cos(rad), ry = std::sin(rad);

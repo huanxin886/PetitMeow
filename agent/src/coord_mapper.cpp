@@ -94,7 +94,7 @@ void CoordMapper::reset_defaults() {
     rois_["center_toast"] = {Anchor::TopCenter, -380.0, 110.0, 760.0, 250.0};        // (260, 110, 760, 250)
     rois_["bubble_interior"] = {Anchor::BottomCenter, -280.0, -185.0, 560.0, 145.0}; // (360, 535, 560, 145)
     rois_["bubble_quote"] = {Anchor::BottomCenter, 286.0, -240.0, 68.0, 50.0};       // (926, 480, 68, 50) 手机实测 (942,495,31,21)
-    rois_["dialogue_choice"] = {Anchor::CenterRight, -630.0, -280.0, 560.0, 500.0};  // (650, 80, 560, 500) 覆盖手机选项条 x=679..919 及高位多选项
+    rois_["dialogue_choice"] = {Anchor::CenterRight, -610.0, -232.0, 430.0, 382.0};  // (670, 128, 430, 382) 避开右上 HUD/右下动作钮与中心吐司，覆盖手机选项条
     rois_["dialogue_dots"] = {Anchor::BottomCenter, -35.0, -58.0, 70.0, 33.0};       // (605, 662, 70, 33)
     rois_["dialogue_arrow"] = {Anchor::BottomCenter, -25.0, -38.0, 50.0, 36.0};      // (615, 682, 50, 36)
     rois_["dialogue_text"] = {Anchor::BottomCenter, -315.0, -200.0, 625.0, 145.0};   // (325, 520, 625, 145) 覆盖手机 3 行文字并集 (340,536,430,112)
@@ -102,7 +102,7 @@ void CoordMapper::reset_defaults() {
     rois_["overeat_choice"] = {Anchor::CenterRight, -630.0, -100.0, 560.0, 280.0};   // (650, 260, 560, 280)
     // v0.2 新增 16 个 ROI（共享契约 #19）。
     rois_["title_btn"] = {Anchor::BottomCenter, -160.0, -175.0, 320.0, 95.0};        // (480, 545, 320, 95)
-    rois_["top_right_hud"] = {Anchor::TopRight, -420.0, 0.0, 420.0, 120.0};          // (860, 0, 420, 120)
+    rois_["top_right_hud"] = {Anchor::TopRight, -450.0, 0.0, 450.0, 120.0};          // (830, 0, 450, 120) 完整覆盖星海唤舟 [858,70] 与星球建设
     rois_["phone_dock"] = {Anchor::BottomLeft, 100.0, -155.0, 470.0, 140.0};         // (100, 565, 470, 140) 兼容 PC 与手机底部 Dock
     rois_["phone_apps"] = {Anchor::TopLeft, 90.0, 140.0, 505.0, 450.0};              // (90, 140, 505, 450) 含手机端第 4 列 App (x≈518)
     rois_["center_dialog"] = {Anchor::Center, -320.0, -180.0, 640.0, 380.0};         // (320, 180, 640, 380)
