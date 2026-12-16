@@ -4,7 +4,9 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.notification.toPrefBoolean
+import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -74,21 +76,39 @@ enum class QqBotCommandOutcome {
     IGNORED_UNKNOWN_UNAUTH,
     REPLIED_INFO,
     REPLIED_STATUS,
+    REPLIED_MENU,
+    REPLIED_START,
+    REPLIED_STOP,
+    REPLIED_FISHING_PROGRESS,
+    REPLIED_FISHING_SUMMARY,
     REPLIED_DENIED_NOT_CONFIGURED,
     REPLIED_DENIED_UNAUTHORIZED,
     REPLIED_HELP,
 }
 
+/** 归一化后的指令词与可选参数。 */
+data class ParsedQqBotCommand(
+    val token: String,
+    val arg: String = "",
+)
+
 /**
- * QQ 官方 Bot 私聊指令引擎（`/信息` / `/info` 与 `/状态` / `/status`）。
+ * QQ 官方 Bot 私聊互动指令引擎。
+ *
+ * 支持指令（忽略首尾空白、大小写与全角空格）：
+ * - `/信息`（`/info`）：开放绑定引导，仅返回发送者自身 `user_openid`、绑定状态与版本号；
+ * - `/菜单`（`/menu`、`/help`、`/帮助`）：完整指令表 + 当前方案列表 + 3 行 Inline Keyboard；
+ * - `/状态`（`/status`）：任务队列、实时帧率与今日钓鱼概览；
+ * - `/开始自动流 [编号]`（`/开始任务`、`/开始`、`/start`）：安全远程启动任务流；
+ * - `/停止自动流`（`/停止任务`、`/停止`、`/stop`）：安全远程停止任务流；
+ * - `/钓鱼进度`（`/progress`、`/fishing`）：本轮/最近一轮钓鱼实时进度与稀有渔获；
+ * - `/钓鱼小结`（`/summary`）：今日（06:00 游戏日）钓鱼汇总、稀有鱼种分组与估算收益。
  *
  * 安全与鉴权铁律：
  * 1. 自动过滤 `author.bot == true` 与 10 分钟内重复 `d.id`；
- * 2. `/信息`（`/info`）面向私聊发送者开放，但严格只返回发信者自身 `user_openid`、绑定态、版本号与网关概览，
- *    绝不泄露 Secret / Token / IP / 游戏 UID / 任务队列；
- * 3. `/状态`（`/status`）严格使用常量时间 `MessageDigest.isEqual` 比对 `senderOpenId == ownerOpenId`，
- *    未配置或非绑定账号一律礼貌拒绝并引导先发送 `/信息`，绝不泄露任何运行状态；
- * 4. 全部回复走被动回复（携带 `replyToMsgId = event.id` + 递增 `msg_seq`）并支持原生 Markdown 自动降级纯文本。
+ * 2. 未绑定主人 OpenID 时，除 `/信息` 外任何消息均礼貌提醒查看绑定帮助并附 `/信息` 快捷按钮，严禁泄露任何配置/任务/渔获数据；
+ * 3. 已绑定主人 OpenID 时，除 `/信息` 外全部指令均使用常量时间 `MessageDigest.isEqual` 校验，未授权一律拒绝且零信息泄露；
+ * 4. 全部回复走被动回复（`replyToMsgId = event.id`）并经 [QqBotApiClient] 支持 Markdown+Keyboard -> Markdown -> Plain 三级无感降级。
  */
 class QqBotCommandHandler(
     private val apiClient: QqBotApiClient,
@@ -98,6 +118,7 @@ class QqBotCommandHandler(
     private val deduplicator: C2CMessageDeduplicator = C2CMessageDeduplicator(),
     private val isGatewayOnline: () -> Boolean = { true },
     private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val remoteControlPort: QqBotRemoteControlPort = NoOpQqBotRemoteControlPort,
 ) {
     suspend fun handleEvent(
         event: QqBotC2CMessageEvent,
@@ -115,66 +136,163 @@ class QqBotCommandHandler(
             return QqBotCommandOutcome.IGNORED_DUPLICATE
         }
 
-        val commandToken = extractCommandToken(event.content)
+        val parsed = parseCommand(event.content)
         val ownerOpenId = settings.qqBotOwnerOpenId.trim()
         val isBoundOwner = isAuthorizedSender(ownerOpenId, senderOpenId)
         val labels = renderText?.let(QqBotCommandLabels::resolve) ?: QqBotCommandLabels()
 
-        return when (commandToken) {
-            CMD_INFO_EN, CMD_INFO_ZH -> {
-                val bindingState = when {
-                    ownerOpenId.isEmpty() -> QqBotInfoSnapshot.BindingState.NOT_CONFIGURED
-                    isBoundOwner -> QqBotInfoSnapshot.BindingState.BOUND_MATCHED
-                    else -> QqBotInfoSnapshot.BindingState.UNAUTHORIZED
-                }
-                val infoSnapshot = QqBotInfoSnapshot(
-                    senderOpenId = senderOpenId,
-                    bindingState = bindingState,
-                    appVersion = appVersion,
-                    gatewayOnline = isGatewayOnline(),
-                    // 仅对已验证的绑定接收者展示运行大类，避免向未授权发送者暴露状态
-                    authorizedPhaseSummary = if (isBoundOwner) statusSnapshotProvider.currentPhase() else null,
+        // /信息（/info）用于引导绑定，对所有私聊发送者开放（仅返回发信者自身 OpenID）
+        if (parsed.token in INFO_COMMANDS) {
+            val bindingState = when {
+                ownerOpenId.isEmpty() -> QqBotInfoSnapshot.BindingState.NOT_CONFIGURED
+                isBoundOwner -> QqBotInfoSnapshot.BindingState.BOUND_MATCHED
+                else -> QqBotInfoSnapshot.BindingState.UNAUTHORIZED
+            }
+            val infoSnapshot = QqBotInfoSnapshot(
+                senderOpenId = senderOpenId,
+                bindingState = bindingState,
+                appVersion = appVersion,
+                gatewayOnline = isGatewayOnline(),
+                authorizedPhaseSummary = if (isBoundOwner) statusSnapshotProvider.currentPhase() else null,
+            )
+            val rendered = QqBotCommandFormatter.formatInfoReply(infoSnapshot, labels)
+            val keyboard = if (isBoundOwner) {
+                QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
                 )
-                val rendered = QqBotCommandFormatter.formatInfoReply(infoSnapshot, labels)
-                sendReply(credentials, settings, senderOpenId, msgId, rendered)
-                QqBotCommandOutcome.REPLIED_INFO
+            } else {
+                null
+            }
+            sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+            return QqBotCommandOutcome.REPLIED_INFO
+        }
+
+        // 未绑定主人 OpenID 时，任何消息均礼貌提醒查看绑定帮助并附 /信息 快捷按钮，严禁泄露任何配置/任务/渔获数据
+        if (ownerOpenId.isEmpty()) {
+            val rendered = QqBotCommandFormatter.formatAccessDeniedReply(
+                notConfigured = true,
+                labels = labels,
+            )
+            sendReply(
+                credentials = credentials,
+                settings = settings,
+                targetOpenId = senderOpenId,
+                replyToMsgId = msgId,
+                rendered = rendered,
+                keyboard = QqBotKeyboardBuilder.buildUnboundHelpKeyboard(labels),
+            )
+            return QqBotCommandOutcome.REPLIED_DENIED_NOT_CONFIGURED
+        }
+
+        // 已绑定主人 OpenID 时，对所有受保护指令执行常量时间鉴权
+        val isPrivilegedCommand = parsed.token in PRIVILEGED_COMMANDS
+        if (!isBoundOwner) {
+            return if (isPrivilegedCommand) {
+                Timber.w(
+                    "QqBotCommandHandler: unauthorized command rejected (cmd=%s, senderPrefix=%s)",
+                    parsed.token,
+                    senderOpenId.take(6),
+                )
+                val rendered = QqBotCommandFormatter.formatAccessDeniedReply(
+                    notConfigured = false,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard = null)
+                QqBotCommandOutcome.REPLIED_DENIED_UNAUTHORIZED
+            } else {
+                QqBotCommandOutcome.IGNORED_UNKNOWN_UNAUTH
+            }
+        }
+
+        return when (parsed.token) {
+            in STATUS_COMMANDS -> {
+                val snapshot = statusSnapshotProvider.capture()
+                val rendered = QqBotCommandFormatter.formatStatusReply(snapshot, labels, zoneId)
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = snapshot.phase == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_STATUS
             }
 
-            CMD_STATUS_EN, CMD_STATUS_ZH -> {
-                if (ownerOpenId.isEmpty()) {
-                    val rendered = QqBotCommandFormatter.formatAccessDeniedReply(
-                        notConfigured = true,
-                        labels = labels,
-                    )
-                    sendReply(credentials, settings, senderOpenId, msgId, rendered)
-                    QqBotCommandOutcome.REPLIED_DENIED_NOT_CONFIGURED
-                } else if (!isBoundOwner) {
-                    Timber.w(
-                        "QqBotCommandHandler: unauthorized /status query rejected (senderPrefix=%s)",
-                        senderOpenId.take(6),
-                    )
-                    val rendered = QqBotCommandFormatter.formatAccessDeniedReply(
-                        notConfigured = false,
-                        labels = labels,
-                    )
-                    sendReply(credentials, settings, senderOpenId, msgId, rendered)
-                    QqBotCommandOutcome.REPLIED_DENIED_UNAUTHORIZED
+            in MENU_COMMANDS -> {
+                val profiles = remoteControlPort.listProfiles()
+                val rendered = QqBotCommandFormatter.formatMenuReply(profiles, labels)
+                val keyboard = QqBotKeyboardBuilder.buildMenuKeyboard(profiles, labels)
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_MENU
+            }
+
+            in START_COMMANDS -> {
+                val arg = parsed.arg
+                val rendered: QqBotRenderedMessage
+                val isRunningNow: Boolean
+                if (arg.isEmpty()) {
+                    val result = remoteControlPort.startProfile(oneBasedIndex = null)
+                    rendered = QqBotCommandFormatter.formatStartResultReply(result, labels)
+                    isRunningNow = result is QqBotControlResult.Started || result is QqBotControlResult.AlreadyRunning
                 } else {
-                    val snapshot = statusSnapshotProvider.capture()
-                    val rendered = QqBotCommandFormatter.formatStatusReply(snapshot, labels, zoneId)
-                    sendReply(credentials, settings, senderOpenId, msgId, rendered)
-                    QqBotCommandOutcome.REPLIED_STATUS
+                    val index = arg.toIntOrNull()
+                    if (index == null) {
+                        rendered = QqBotCommandFormatter.formatInvalidStartArgReply(arg, labels)
+                        isRunningNow = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING
+                    } else {
+                        val result = remoteControlPort.startProfile(oneBasedIndex = index)
+                        rendered = QqBotCommandFormatter.formatStartResultReply(result, labels)
+                        isRunningNow = result is QqBotControlResult.Started || result is QqBotControlResult.AlreadyRunning
+                    }
                 }
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = isRunningNow,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_START
+            }
+
+            in STOP_COMMANDS -> {
+                val result = remoteControlPort.stopCurrentRun()
+                val rendered = QqBotCommandFormatter.formatStopResultReply(result, labels)
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = false,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_STOP
+            }
+
+            in FISHING_PROGRESS_COMMANDS -> {
+                val snapshot = statusSnapshotProvider.captureFishingProgress(renderText)
+                val rendered = QqBotFishingFormatter.formatFishingProgressReply(snapshot, labels)
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = snapshot?.isRunning == true,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_FISHING_PROGRESS
+            }
+
+            in FISHING_SUMMARY_COMMANDS -> {
+                val snapshot = statusSnapshotProvider.captureFishingSummary()
+                val rendered = QqBotFishingFormatter.formatFishingSummaryReply(snapshot, labels)
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_FISHING_SUMMARY
             }
 
             else -> {
-                if (!isBoundOwner) {
-                    QqBotCommandOutcome.IGNORED_UNKNOWN_UNAUTH
-                } else {
-                    val rendered = QqBotCommandFormatter.formatHelpReply(labels)
-                    sendReply(credentials, settings, senderOpenId, msgId, rendered)
-                    QqBotCommandOutcome.REPLIED_HELP
-                }
+                val rendered = QqBotCommandFormatter.formatHelpReply(labels)
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_HELP
             }
         }
     }
@@ -185,6 +303,7 @@ class QqBotCommandHandler(
         targetOpenId: String,
         replyToMsgId: String,
         rendered: QqBotRenderedMessage,
+        keyboard: JsonObject? = null,
     ) {
         val result = try {
             apiClient.sendC2CMessage(
@@ -196,6 +315,7 @@ class QqBotCommandHandler(
                 templateId = settings.qqBotMarkdownTemplateId,
                 sandbox = settings.qqBotSandbox.toPrefBoolean(),
                 replyToMsgId = replyToMsgId,
+                keyboard = keyboard,
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -205,8 +325,9 @@ class QqBotCommandHandler(
         }
         when (result) {
             is QqBotSendResult.Success -> Timber.d(
-                "QqBotCommandHandler: reply delivered (degraded=%s)",
+                "QqBotCommandHandler: reply delivered (degradedPlain=%s, degradedKeyboard=%s)",
                 result.degradedToPlain,
+                result.degradedKeyboard,
             )
 
             is QqBotSendResult.Failed -> Timber.w(
@@ -224,13 +345,52 @@ class QqBotCommandHandler(
     }
 
     companion object {
+        // 使用 Unicode 转义保持双语环境全匹配且满足源码零中文硬编码门禁
         private const val CMD_INFO_EN: String = "/info"
-        private const val CMD_STATUS_EN: String = "/status"
-
-        /** 使用 Unicode 转义保持双语环境全匹配且满足源码零中文硬编码门禁。 */
         private const val CMD_INFO_ZH: String = "/\u4FE1\u606F"
+
+        private const val CMD_STATUS_EN: String = "/status"
         private const val CMD_STATUS_ZH: String = "/\u72B6\u6001"
+
+        private const val CMD_MENU_EN: String = "/menu"
+        private const val CMD_HELP_EN: String = "/help"
+        private const val CMD_MENU_ZH: String = "/\u83DC\u5355"
+        private const val CMD_HELP_ZH: String = "/\u5E2E\u52A9"
+
+        private const val CMD_START_EN: String = "/start"
+        private const val CMD_START_FLOW_ZH: String = "/\u5F00\u59CB\u81EA\u52A8\u6D41"
+        private const val CMD_START_TASK_ZH: String = "/\u5F00\u59CB\u4EFB\u52A1"
+        private const val CMD_START_SHORT_ZH: String = "/\u5F00\u59CB"
+
+        private const val CMD_STOP_EN: String = "/stop"
+        private const val CMD_STOP_FLOW_ZH: String = "/\u505C\u6B62\u81EA\u52A8\u6D41"
+        private const val CMD_STOP_TASK_ZH: String = "/\u505C\u6B62\u4EFB\u52A1"
+        private const val CMD_STOP_SHORT_ZH: String = "/\u505C\u6B62"
+
+        private const val CMD_PROGRESS_EN: String = "/progress"
+        private const val CMD_FISHING_EN: String = "/fishing"
+        private const val CMD_FISHING_PROGRESS_ZH: String = "/\u9493\u9C7C\u8FDB\u5EA6"
+
+        private const val CMD_SUMMARY_EN: String = "/summary"
+        private const val CMD_FISHING_SUMMARY_ZH: String = "/\u9493\u9C7C\u5C0F\u7ED3"
+
+        private val INFO_COMMANDS = setOf(CMD_INFO_EN, CMD_INFO_ZH)
+        private val STATUS_COMMANDS = setOf(CMD_STATUS_EN, CMD_STATUS_ZH)
+        private val MENU_COMMANDS = setOf(CMD_MENU_EN, CMD_HELP_EN, CMD_MENU_ZH, CMD_HELP_ZH)
+        private val START_COMMANDS = setOf(CMD_START_EN, CMD_START_FLOW_ZH, CMD_START_TASK_ZH, CMD_START_SHORT_ZH)
+        private val STOP_COMMANDS = setOf(CMD_STOP_EN, CMD_STOP_FLOW_ZH, CMD_STOP_TASK_ZH, CMD_STOP_SHORT_ZH)
+        private val FISHING_PROGRESS_COMMANDS = setOf(CMD_PROGRESS_EN, CMD_FISHING_EN, CMD_FISHING_PROGRESS_ZH)
+        private val FISHING_SUMMARY_COMMANDS = setOf(CMD_SUMMARY_EN, CMD_FISHING_SUMMARY_ZH)
+
+        private val PRIVILEGED_COMMANDS = STATUS_COMMANDS +
+            MENU_COMMANDS +
+            START_COMMANDS +
+            STOP_COMMANDS +
+            FISHING_PROGRESS_COMMANDS +
+            FISHING_SUMMARY_COMMANDS
+
         private val MENTION_PREFIX_RE = Regex("""^(?:<@!?\w+>\s*)+""")
+        private val WHITESPACE_RE = Regex("""[\s\u3000]+""")
 
         /** 常量时间比对 `ownerOpenId` 与 `senderOpenId`，双方均须非空。 */
         fun isAuthorizedSender(ownerOpenId: String, senderOpenId: String): Boolean {
@@ -243,14 +403,20 @@ class QqBotCommandHandler(
             )
         }
 
-        /** 清洗文本、剥离残留提及前缀并归一化首个指令词（大小写不敏感）。 */
-        fun extractCommandToken(rawContent: String): String {
-            val cleaned = NotificationTextSanitizer.sanitizeInline(rawContent, 200)
+        /** 清洗文本（含全角空格归一化）、剥离残留提及前缀并提取首个指令词（大小写不敏感）。 */
+        fun extractCommandToken(rawContent: String): String = parseCommand(rawContent).token
+
+        /** 解析指令词与可选参数（忽略首尾空白、大小写与全角空格）。 */
+        fun parseCommand(rawContent: String): ParsedQqBotCommand {
+            val normalizedSpaces = rawContent.replace('\u3000', ' ')
+            val cleaned = NotificationTextSanitizer.sanitizeInline(normalizedSpaces, 200)
                 .replace(MENTION_PREFIX_RE, "")
                 .trim()
-            if (cleaned.isEmpty()) return ""
-            val firstToken = cleaned.substringBefore(' ').trim()
-            return firstToken.lowercase(Locale.ROOT)
+            if (cleaned.isEmpty()) return ParsedQqBotCommand(token = "", arg = "")
+            val parts = cleaned.split(WHITESPACE_RE, limit = 2)
+            val token = parts[0].trim().lowercase(Locale.ROOT)
+            val arg = parts.getOrNull(1)?.trim().orEmpty()
+            return ParsedQqBotCommand(token = token, arg = arg)
         }
     }
 }

@@ -2,10 +2,15 @@ package com.aliothmoon.maafw.notification.qqbot
 
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.callWithTimeout
@@ -17,7 +22,10 @@ import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.RunnerState
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.FishingLedgerSnapshot
+import com.aliothmoon.maafw.stats.FishingSessionRecord
+import com.aliothmoon.maafw.stats.FishingStatsAggregator
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
@@ -192,6 +200,7 @@ class QqBotStatusSnapshotProvider(
     private val activeProfileNameProvider: suspend () -> String? = { null },
     private val projectInfoProvider: () -> Pair<String?, String?> = { null to null },
     private val latestDiagnosticReportProvider: suspend () -> RunDiagnosticReport? = { null },
+    private val profitEstimator: ((List<FishingSessionRecord>) -> NotificationReport.ProfitEstimate?)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
 ) {
@@ -200,6 +209,80 @@ class QqBotStatusSnapshotProvider(
         progress = progressSnapshotProvider(),
         runner = runnerStateProvider(),
     )
+
+    /** 采集 `/钓鱼进度` 权威快照：优先取当前进行中会话，否则回落最近一轮钓鱼会话。 */
+    fun captureFishingProgress(
+        renderText: ((UiText) -> String)? = null,
+    ): QqBotFishingProgressSnapshot? {
+        val ledger = fishingLedgerProvider()
+        val allSessions = ledger.allSessions
+        if (allSessions.isEmpty()) return null
+
+        val target = ledger.activeSessionId?.let { activeId ->
+            allSessions.firstOrNull { it.sessionId == activeId }
+        } ?: allSessions.maxWithOrNull(
+            compareBy<FishingSessionRecord> { it.status == FishingSessionRecord.STATUS_RUNNING }
+                .thenBy { it.updatedAtMs }
+                .thenBy { it.startedAtMs },
+        ) ?: return null
+
+        val summary = FishingStatsAggregator.summarizeSessions(listOf(target))
+        val rareSpecies = summary.speciesBreakdown.filter {
+            it.rarity == FishRarity.GOLD || it.rarity == FishRarity.PURPLE || it.radiantCount > 0
+        }
+        val rawReason = target.interruptReason?.takeIf(String::isNotBlank)
+        val localizedReason = rawReason?.let { resolveFishingInterruptReason(it, renderText) }
+
+        return QqBotFishingProgressSnapshot(
+            mode = target.fishingMode,
+            status = target.status,
+            durationSecs = summary.durationSecs,
+            casts = summary.casts,
+            catches = summary.catches,
+            catchRatePct = summary.catchRatePct,
+            estimatedCatchesPerHour = summary.estimatedCatchesPerHour,
+            goldCount = summary.goldRarityCatches,
+            purpleCount = summary.purpleRarityCatches,
+            normalCount = summary.normalRarityCatches,
+            radiantCount = summary.radiantCatches,
+            unknownCount = summary.unknownRarityCatches,
+            unidentifiedCount = summary.unidentifiedCatches,
+            rareSpecies = rareSpecies,
+            stopOrInterruptReason = localizedReason,
+        )
+    }
+
+    /** 采集 `/钓鱼小结` 今日（06:00 游戏日口径）权威汇总快照，并按需附加合规收益估算。 */
+    fun captureFishingSummary(): QqBotFishingSummarySnapshot? {
+        val ledger = fishingLedgerProvider()
+        val nowMs = clock()
+        val todayKey = serverGameDayKey(nowMs, zoneId)
+        val todaySummary = ledger.days[todayKey] ?: return null
+        if (todaySummary.sessions.isEmpty() && todaySummary.catches <= 0 && todaySummary.casts <= 0) {
+            return null
+        }
+        val rareSpecies = todaySummary.speciesBreakdown.filter {
+            it.rarity == FishRarity.GOLD || it.rarity == FishRarity.PURPLE || it.radiantCount > 0
+        }
+        val profit = runCatching { profitEstimator?.invoke(todaySummary.sessions) }.getOrNull()
+        return QqBotFishingSummarySnapshot(
+            dayKey = todaySummary.dayKey,
+            sessions = todaySummary.sessions.size,
+            durationSecs = todaySummary.durationSecs,
+            casts = todaySummary.casts,
+            catches = todaySummary.catches,
+            catchRatePct = todaySummary.catchRatePct,
+            estimatedCatchesPerHour = todaySummary.estimatedCatchesPerHour,
+            goldCount = todaySummary.goldRarityCatches,
+            purpleCount = todaySummary.purpleRarityCatches,
+            normalCount = todaySummary.normalRarityCatches,
+            radiantCount = todaySummary.radiantCatches,
+            unknownCount = todaySummary.unknownRarityCatches,
+            unidentifiedCount = todaySummary.unidentifiedCatches,
+            rareSpecies = rareSpecies,
+            profitEstimate = profit,
+        )
+    }
 
     /** 采集一份完整脱敏、零伪造的实时运行状态快照。 */
     suspend fun capture(): QqBotStatusSnapshot {
@@ -500,6 +583,7 @@ class QqBotStatusSnapshotProvider(
             configurationStore: UserConfigurationStore,
             projectRepository: ProjectRepository,
             appSettingsManager: AppSettingsManager,
+            profitEstimator: ((List<FishingSessionRecord>) -> NotificationReport.ProfitEstimate?)? = null,
         ): QqBotStatusSnapshotProvider = QqBotStatusSnapshotProvider(
             progressSnapshotProvider = { progressAggregator.snapshot.value },
             runnerStateProvider = { runnerPort.state.value },
@@ -533,7 +617,29 @@ class QqBotStatusSnapshotProvider(
                     RunDiagnosticsStore.defaultOrNull()?.latestReport()
                 }
             },
+            profitEstimator = profitEstimator,
         )
+
+        internal fun resolveFishingInterruptReason(
+            raw: String,
+            renderText: ((UiText) -> String)?,
+        ): String {
+            val resId = when (raw.trim().lowercase(java.util.Locale.US)) {
+                FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
+                FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
+                FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
+                FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
+                FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
+                FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
+                FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
+                else -> null
+            }
+            return if (resId != null && renderText != null) {
+                renderText(uiTextOf(resId))
+            } else {
+                NotificationTextSanitizer.sanitizeInline(raw, 80)
+            }
+        }
 
         internal fun parseVirtualDisplayInfoJson(rawJson: String?): QqBotStatusSnapshot.DisplayHealthView? {
             val text = rawJson?.trim()?.takeIf(String::isNotEmpty) ?: return null

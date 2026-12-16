@@ -34,12 +34,14 @@ import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
 import com.aliothmoon.maafw.notification.qqbot.AndroidQqBotGatewayForegroundBridge
+import com.aliothmoon.maafw.notification.qqbot.DefaultQqBotRemoteControlPort
 import com.aliothmoon.maafw.notification.qqbot.OkHttpQqBotWebSocketConnector
 import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
 import com.aliothmoon.maafw.notification.qqbot.QqBotApiEndpoints
 import com.aliothmoon.maafw.notification.qqbot.QqBotCommandHandler
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayForegroundBridge
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
+import com.aliothmoon.maafw.notification.qqbot.QqBotRemoteControlPort
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
 import com.aliothmoon.maafw.notification.qqbot.QqBotStatusSnapshotProvider
 import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
@@ -66,6 +68,11 @@ val notificationModule = module {
     single { QqBotTokenManager(get()) }
     single { QqBotApiClient(httpClient = get(), tokenManager = get()) }
     single {
+        val renderer = get<LocalizedTextRenderer>()
+        val context = androidContext()
+        val profitEstimator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            FishProfitEstimator.fromAssets(context)
+        }
         QqBotStatusSnapshotProvider.create(
             progressAggregator = get(),
             runnerPort = get(),
@@ -73,6 +80,23 @@ val notificationModule = module {
             configurationStore = get(),
             projectRepository = get(),
             appSettingsManager = get(),
+            profitEstimator = { sessions ->
+                buildNotificationProfitEstimate(
+                    sessions = sessions,
+                    estimator = profitEstimator,
+                    renderText = renderer::render,
+                )
+            },
+        )
+    }
+    single<QqBotRemoteControlPort> {
+        val renderer = get<LocalizedTextRenderer>()
+        DefaultQqBotRemoteControlPort(
+            configurationStore = get(),
+            runLauncherProvider = { get() },
+            runnerPort = get(),
+            progressAggregator = get(),
+            renderText = renderer::render,
         )
     }
     single<QqBotWebSocketConnector> { OkHttpQqBotWebSocketConnector(get()) }
@@ -85,6 +109,7 @@ val notificationModule = module {
             appVersion = BuildConfig.VERSION_NAME,
             renderText = renderer::render,
             isGatewayOnline = { get<QqBotGatewayManager>().state.value.isOnline },
+            remoteControlPort = get(),
         )
     }
     single {

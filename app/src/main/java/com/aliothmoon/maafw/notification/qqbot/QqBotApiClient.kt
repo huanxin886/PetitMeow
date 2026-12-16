@@ -143,7 +143,12 @@ class QqBotApiClient(
     }
 
     /**
-     * 发送单聊消息（支持主动推送与带 [replyToMsgId] 的被动回复）。
+     * 发送单聊消息（支持主动推送、带 [replyToMsgId] 的被动回复及可选 Inline [keyboard] 快捷按钮）。
+     *
+     * 阶梯无感降级（非 `PLAIN` 模式下，严格递增 `msg_seq` 规避 `40054005`）：
+     * 1. `msg_type = 2`（Markdown）+ `keyboard`（若有）；
+     * 2. 命中平台键盘/权限拒收码 -> 剥离 `keyboard` 降级为 `msg_type = 2`（纯 Markdown）；
+     * 3. 再命中 Markdown 权限/语法拒收码 -> 降级为 `msg_type = 0`（精排纯文本，剥离 `keyboard`）。
      */
     suspend fun sendC2CMessage(
         credentials: QqBotCredentials,
@@ -154,6 +159,7 @@ class QqBotApiClient(
         templateId: String = "",
         sandbox: Boolean = false,
         replyToMsgId: String? = null,
+        keyboard: JsonObject? = null,
     ): QqBotSendResult {
         val openId = targetOpenId.trim()
         if (openId.isEmpty()) {
@@ -179,15 +185,18 @@ class QqBotApiClient(
 
         val normalizedReplyId = replyToMsgId?.trim()?.takeIf(String::isNotEmpty)
         val cleanTemplateId = templateId.trim()
+        // PLAIN 模式绝不附带 keyboard 或 markdown 字段
+        val effectiveKeyboard = if (markdownMode == QqBotMarkdownMode.PLAIN) null else keyboard
         val firstPayload = buildMessageRequest(
             mode = markdownMode,
             markdownContent = markdownContent,
             plainContent = plainContent,
             templateId = cleanTemplateId,
             replyToMsgId = normalizedReplyId,
+            keyboard = effectiveKeyboard,
         )
 
-        val firstError = when (
+        var lastError = when (
             val firstAttempt = postMessageWithTokenRetry(
                 credentials = credentials,
                 initialToken = token,
@@ -197,27 +206,72 @@ class QqBotApiClient(
             )
         ) {
             is AttemptOutcome.Success ->
-                return QqBotSendResult.Success(messageId = firstAttempt.messageId, degradedToPlain = false)
+                return QqBotSendResult.Success(
+                    messageId = firstAttempt.messageId,
+                    degradedToPlain = false,
+                    degradedKeyboard = false,
+                )
 
             is AttemptOutcome.Error -> firstAttempt
         }
 
+        var keyboardStripped = false
+        val shouldFallbackStripKeyboard = firstPayload.msgType == QqBotApiEndpoints.MSG_TYPE_MARKDOWN &&
+            effectiveKeyboard != null &&
+            lastError.errCode in QqBotErrorCodes.KEYBOARD_FALLBACK_CODES
+
+        if (shouldFallbackStripKeyboard) {
+            keyboardStripped = true
+            Timber.i(
+                "QqBotApiClient: markdown+keyboard rejected (errCode=%s), degrading to markdown without keyboard",
+                lastError.errCode,
+            )
+            val mdOnlyPayload = buildMessageRequest(
+                mode = markdownMode,
+                markdownContent = markdownContent,
+                plainContent = plainContent,
+                templateId = cleanTemplateId,
+                replyToMsgId = normalizedReplyId,
+                keyboard = null,
+            )
+            val freshToken = (tokenManager.getAccessToken(credentials) as? QqBotTokenResult.Success)?.accessToken ?: token
+            when (
+                val mdOnlyAttempt = postMessageWithTokenRetry(
+                    credentials = credentials,
+                    initialToken = freshToken,
+                    openId = openId,
+                    sandbox = sandbox,
+                    requestBuilder = { mdOnlyPayload },
+                )
+            ) {
+                is AttemptOutcome.Success ->
+                    return QqBotSendResult.Success(
+                        messageId = mdOnlyAttempt.messageId,
+                        degradedToPlain = false,
+                        degradedKeyboard = true,
+                    )
+
+                is AttemptOutcome.Error -> lastError = mdOnlyAttempt
+            }
+        }
+
         val shouldFallbackToPlain = firstPayload.msgType == QqBotApiEndpoints.MSG_TYPE_MARKDOWN &&
-            firstError.errCode in QqBotErrorCodes.MARKDOWN_FALLBACK_CODES
+            lastError.errCode in QqBotErrorCodes.MARKDOWN_FALLBACK_CODES
 
         if (!shouldFallbackToPlain) {
-            return firstError.toSendResult()
+            return lastError.toSendResult()
         }
 
         Timber.i(
             "QqBotApiClient: markdown rejected (errCode=%s), auto-degrading to plain text card",
-            firstError.errCode,
+            lastError.errCode,
         )
 
         // 自动降级为 msg_type = 0 纯文本卡片；被动回复必须递增 msg_seq 避免 40054005 去重
         val fallbackPayload = QqBotSendMessageRequest(
             content = plainContent,
             msgType = QqBotApiEndpoints.MSG_TYPE_PLAIN,
+            keyboard = null,
             msgId = normalizedReplyId,
             msgSeq = normalizedReplyId?.let(seqAllocator::nextSeq),
         )
@@ -233,6 +287,7 @@ class QqBotApiClient(
             is AttemptOutcome.Success -> QqBotSendResult.Success(
                 messageId = fallbackAttempt.messageId,
                 degradedToPlain = true,
+                degradedKeyboard = keyboardStripped,
             )
 
             is AttemptOutcome.Error -> fallbackAttempt.toSendResult()
@@ -361,12 +416,14 @@ class QqBotApiClient(
         plainContent: String,
         templateId: String,
         replyToMsgId: String?,
+        keyboard: JsonObject? = null,
     ): QqBotSendMessageRequest {
         val seq = replyToMsgId?.let(seqAllocator::nextSeq)
         return when (mode) {
             QqBotMarkdownMode.PLAIN -> QqBotSendMessageRequest(
                 content = plainContent,
                 msgType = QqBotApiEndpoints.MSG_TYPE_PLAIN,
+                keyboard = null,
                 msgId = replyToMsgId,
                 msgSeq = seq,
             )
@@ -378,6 +435,7 @@ class QqBotApiClient(
                         customTemplateId = templateId,
                         params = listOf(QqBotMarkdownParam(key = "content", values = listOf(plainContent))),
                     ),
+                    keyboard = keyboard,
                     msgId = replyToMsgId,
                     msgSeq = seq,
                 )
@@ -385,6 +443,7 @@ class QqBotApiClient(
                 QqBotSendMessageRequest(
                     msgType = QqBotApiEndpoints.MSG_TYPE_MARKDOWN,
                     markdown = QqBotMarkdownBody(content = markdownContent),
+                    keyboard = keyboard,
                     msgId = replyToMsgId,
                     msgSeq = seq,
                 )
@@ -393,6 +452,7 @@ class QqBotApiClient(
             QqBotMarkdownMode.AUTO -> QqBotSendMessageRequest(
                 msgType = QqBotApiEndpoints.MSG_TYPE_MARKDOWN,
                 markdown = QqBotMarkdownBody(content = markdownContent),
+                keyboard = keyboard,
                 msgId = replyToMsgId,
                 msgSeq = seq,
             )

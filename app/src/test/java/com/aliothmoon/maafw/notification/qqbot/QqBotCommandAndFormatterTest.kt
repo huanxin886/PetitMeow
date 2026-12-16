@@ -26,6 +26,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -283,6 +284,332 @@ class QqBotCommandAndFormatterTest {
         )
         assertEquals(QqBotCommandOutcome.REPLIED_INFO, third)
         assertEquals(2, harness.calls.count { it.url.contains("/messages") })
+    }
+
+    @Test
+    fun menuStartStopFishingCommandsAndAliasesWorkForBoundOwner() = runTest {
+        val harness = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") ->
+                    200 to """{"access_token":"tok_full","expires_in":7200}"""
+
+                call.url.contains("/v2/users/") && call.url.endsWith("/messages") ->
+                    200 to """{"id":"ok_cmd"}"""
+
+                else -> 404 to "{}"
+            }
+        }
+        val apiClient = QqBotApiClient(harness.helper, QqBotTokenManager(harness.helper))
+        val fakeControl = FakeRemoteControlPort(
+            profiles = listOf(
+                QqBotProfileItem(1, "p1", "Coastal Fishing", isSelected = true, isRunning = true),
+                QqBotProfileItem(2, "p2", "Fixed Spot", isSelected = false, isRunning = false),
+                QqBotProfileItem(3, "p3", "Auto Cooking", isSelected = false, isRunning = false),
+            ),
+            running = true,
+        )
+        val handler = QqBotCommandHandler(
+            apiClient = apiClient,
+            statusSnapshotProvider = buildRichFishingSnapshotProvider(),
+            appVersion = "0.3.7-test",
+            zoneId = fixedZone,
+            remoteControlPort = fakeControl,
+        )
+        val settings = NotificationSettings(qqBotAppId = "102010", qqBotOwnerOpenId = "OWNER_OK")
+
+        // 1. /菜单（含全角空格与大写别名）
+        val menuRes = handler.handleEvent(
+            QqBotC2CMessageEvent("m_menu_1", QqBotC2CAuthor(userOpenId = "OWNER_OK"), " \u3000/\u83DC\u5355 "),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.REPLIED_MENU, menuRes)
+        val menuPayload = qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject
+        assertTrue("Menu should include inline keyboard", menuPayload.containsKey("keyboard"))
+        val menuMd = menuPayload["markdown"]!!.jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(menuMd.contains("Coastal Fishing"))
+        assertTrue(menuMd.contains("[Running]"))
+        assertTrue(menuMd.contains("[Idle]"))
+
+        // 2. /开始自动流 非数字参数 -> 拒绝且绝不调用 startProfile
+        val invalidArgRes = handler.handleEvent(
+            QqBotC2CMessageEvent("m_start_bad", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/\u5F00\u59CB\u81EA\u52A8\u6D41\u3000abc"),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.REPLIED_START, invalidArgRes)
+        assertEquals(0, fakeControl.startCalls.size)
+
+        // 3. /开始自动流 2（当前运行中）-> 防重入不覆盖
+        val busyStartRes = handler.handleEvent(
+            QqBotC2CMessageEvent("m_start_busy", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/START 2"),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.REPLIED_START, busyStartRes)
+        assertEquals(listOf(2), fakeControl.startCalls)
+        val busyMd = (qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject)["markdown"]!!
+            .jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(busyMd.contains("/stop"))
+
+        // 4. /停止自动流（运行中 -> 停止，空闲 -> 礼貌提示）
+        val stopRes = handler.handleEvent(
+            QqBotC2CMessageEvent("m_stop_1", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/\u505C\u6B62\u81EA\u52A8\u6D41"),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.REPLIED_STOP, stopRes)
+        assertEquals(1, fakeControl.stopCalls)
+
+        val stopIdleRes = handler.handleEvent(
+            QqBotC2CMessageEvent("m_stop_2", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/stop"),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.REPLIED_STOP, stopIdleRes)
+        val idleStopMd = (qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject)["markdown"]!!
+            .jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(idleStopMd.contains("No Running Task Flow"))
+
+        // 5. 空闲后 /开始自动流 99（越界）与 /开始自动流 2（成功）与无参启动
+        handler.handleEvent(
+            QqBotC2CMessageEvent("m_start_oob", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/\u5F00\u59CB 99"),
+            settings,
+            credentials,
+        )
+        val oobMd = (qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject)["markdown"]!!
+            .jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(oobMd.contains("1..3"))
+
+        handler.handleEvent(
+            QqBotC2CMessageEvent("m_start_ok", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/\u5F00\u59CB\u4EFB\u52A1 2"),
+            settings,
+            credentials,
+        )
+        val okStartMd = (qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject)["markdown"]!!
+            .jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(okStartMd.contains("Fixed Spot"))
+
+        // 重复 msg_id 幂等去重：绝不二次触发 startProfile
+        val startCountBeforeDup = fakeControl.startCalls.size
+        val dupStart = handler.handleEvent(
+            QqBotC2CMessageEvent("m_start_ok", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/\u5F00\u59CB\u4EFB\u52A1 2"),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.IGNORED_DUPLICATE, dupStart)
+        assertEquals(startCountBeforeDup, fakeControl.startCalls.size)
+
+        // 6. /钓鱼进度 & /钓鱼小结（含彩色稀有鱼种、停止原因与未识别提示）
+        val progRes = handler.handleEvent(
+            QqBotC2CMessageEvent("m_prog", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/\u9493\u9C7C\u8FDB\u5EA6"),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.REPLIED_FISHING_PROGRESS, progRes)
+        val progMd = (qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject)["markdown"]!!
+            .jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(progMd.contains("\uD83D\uDFE8"))
+        assertTrue(progMd.contains("\uD83D\uDFEA"))
+        assertTrue(progMd.contains("Golden Koi"))
+        assertTrue(progMd.contains("Not recorded"))
+        assertTrue(progMd.contains("2 unidentified"))
+
+        val sumRes = handler.handleEvent(
+            QqBotC2CMessageEvent("m_sum", QqBotC2CAuthor(userOpenId = "OWNER_OK"), "/\u9493\u9C7C\u5C0F\u7ED3"),
+            settings,
+            credentials,
+        )
+        assertEquals(QqBotCommandOutcome.REPLIED_FISHING_SUMMARY, sumRes)
+        val sumMd = (qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject)["markdown"]!!
+            .jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(sumMd.contains("Blue Tang"))
+        assertTrue(sumMd.contains("1280"))
+        assertTrue(sumMd.contains("2 unidentified"))
+    }
+
+    @Test
+    fun unboundAndUnauthorizedCallersAreDeniedWithZeroLeakAndZeroControlCalls() = runTest {
+        val harness = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") ->
+                    200 to """{"access_token":"tok_sec","expires_in":7200}"""
+
+                call.url.contains("/v2/users/") && call.url.endsWith("/messages") ->
+                    200 to """{"id":"ok_sec"}"""
+
+                else -> 404 to "{}"
+            }
+        }
+        val apiClient = QqBotApiClient(harness.helper, QqBotTokenManager(harness.helper))
+        val fakeControl = FakeRemoteControlPort(
+            profiles = listOf(QqBotProfileItem(1, "p1", "SecretProfileName", isSelected = true, isRunning = true)),
+            running = true,
+        )
+        val handler = QqBotCommandHandler(
+            apiClient = apiClient,
+            statusSnapshotProvider = buildRichFishingSnapshotProvider(),
+            appVersion = "0.3.7-test",
+            zoneId = fixedZone,
+            remoteControlPort = fakeControl,
+        )
+
+        // A. 未绑定主人 OpenID：任意消息（含普通文本与全部指令）均提醒查看绑定帮助 + 附 /info 按钮，零泄露、零控制调用
+        val unboundSettings = NotificationSettings(qqBotAppId = "102010", qqBotOwnerOpenId = "")
+        val unboundInputs = listOf("hello", "/\u83DC\u5355", "/\u5F00\u59CB\u81EA\u52A8\u6D41 1", "/\u9493\u9C7C\u8FDB\u5EA6", "/\u9493\u9C7C\u5C0F\u7ED3")
+        unboundInputs.forEachIndexed { idx, content ->
+            val outcome = handler.handleEvent(
+                QqBotC2CMessageEvent("unbound_$idx", QqBotC2CAuthor(userOpenId = "STRANGER_A"), content),
+                unboundSettings,
+                credentials,
+            )
+            assertEquals(QqBotCommandOutcome.REPLIED_DENIED_NOT_CONFIGURED, outcome)
+            val payload = qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject
+            assertTrue("Unbound reminder should attach /info quick button", payload.containsKey("keyboard"))
+            val body = payload["markdown"]!!.jsonObject["content"]!!.jsonPrimitive.content
+            assertTrue(body.contains("/info"))
+            assertFalse(body.contains("SecretProfileName"))
+            assertFalse(body.contains("Golden Koi"))
+        }
+
+        // B. 已绑定主人 OpenID，非授权账号发全部受保护指令 -> 一律拒绝、零泄露、零控制调用
+        val boundSettings = NotificationSettings(qqBotAppId = "102010", qqBotOwnerOpenId = "REAL_OWNER")
+        val privilegedInputs = listOf(
+            "/\u83DC\u5355",
+            "/\u72B6\u6001",
+            "/\u5F00\u59CB\u81EA\u52A8\u6D41 1",
+            "/\u505C\u6B62\u81EA\u52A8\u6D41",
+            "/\u9493\u9C7C\u8FDB\u5EA6",
+            "/\u9493\u9C7C\u5C0F\u7ED3",
+        )
+        privilegedInputs.forEachIndexed { idx, content ->
+            val outcome = handler.handleEvent(
+                QqBotC2CMessageEvent("unauth_$idx", QqBotC2CAuthor(userOpenId = "ATTACKER_B"), content),
+                boundSettings,
+                credentials,
+            )
+            assertEquals(QqBotCommandOutcome.REPLIED_DENIED_UNAUTHORIZED, outcome)
+            val payload = qqBotJson.parseToJsonElement(harness.calls.last().body) as JsonObject
+            assertFalse("Unauthorized denial should not attach keyboard", payload.containsKey("keyboard"))
+            val body = payload["markdown"]!!.jsonObject["content"]!!.jsonPrimitive.content
+            assertFalse(body.contains("SecretProfileName"))
+            assertFalse(body.contains("Golden Koi"))
+            assertFalse(body.contains("REAL_OWNER"))
+        }
+
+        assertEquals(0, fakeControl.startCalls.size)
+        assertEquals(0, fakeControl.stopCalls)
+    }
+
+    @Test
+    fun fishingFormatterOmitsUnidentifiedNoticeWhenZeroAndEscapesSpecialChars() {
+        val snap = QqBotFishingProgressSnapshot(
+            mode = com.aliothmoon.maafw.stats.FishingMode.COASTAL,
+            status = FishingSessionRecord.STATUS_INTERRUPTED,
+            durationSecs = 300L,
+            casts = 20,
+            catches = 15,
+            catchRatePct = 75.0,
+            estimatedCatchesPerHour = 180.0,
+            goldCount = 1,
+            purpleCount = 2,
+            normalCount = 12,
+            radiantCount = 0,
+            unknownCount = 0,
+            unidentifiedCount = 0,
+            rareSpecies = listOf(
+                com.aliothmoon.maafw.stats.SpeciesStatItem(
+                    name = "Gold*Fish_1",
+                    rarity = com.aliothmoon.maafw.stats.FishRarity.GOLD,
+                    count = 1,
+                    radiantCount = 0,
+                ),
+            ),
+            stopOrInterruptReason = "Bag full",
+        )
+        val rendered = QqBotFishingFormatter.formatFishingProgressReply(snap)
+        assertTrue(rendered.markdown.contains("Gold\\*Fish\\_1"))
+        assertTrue(rendered.markdown.contains("Bag full"))
+        assertFalse("Must not show unidentified notice when count == 0", rendered.markdown.contains("unidentified"))
+        assertFalse("Must not use GFM tables", rendered.markdown.contains("| --- |"))
+        assertFalse("Must not use fenced code blocks", rendered.markdown.contains("```"))
+        assertTrue(rendered.markdown.length <= QqBotMessageFormatter.MARKDOWN_MAX_CHARS)
+        assertTrue(rendered.plainText.length <= QqBotMessageFormatter.PLAIN_MAX_CHARS)
+    }
+
+    private class FakeRemoteControlPort(
+        private val profiles: List<QqBotProfileItem>,
+        private var running: Boolean,
+    ) : QqBotRemoteControlPort {
+        val startCalls = mutableListOf<Int?>()
+        var stopCalls: Int = 0
+
+        override suspend fun listProfiles(): List<QqBotProfileItem> = profiles
+
+        override suspend fun startProfile(oneBasedIndex: Int?): QqBotControlResult {
+            startCalls += oneBasedIndex
+            if (running) {
+                return QqBotControlResult.AlreadyRunning(profiles.firstOrNull { it.isRunning }?.name)
+            }
+            if (profiles.isEmpty()) return QqBotControlResult.NoProfiles
+            val idx = oneBasedIndex ?: 1
+            if (idx !in 1..profiles.size) return QqBotControlResult.InvalidIndex(idx, profiles.size)
+            running = true
+            return QqBotControlResult.Started(profiles[idx - 1].name, idx)
+        }
+
+        override suspend fun stopCurrentRun(): QqBotControlResult {
+            stopCalls++
+            if (!running) return QqBotControlResult.NotRunning
+            running = false
+            return QqBotControlResult.Stopped(profiles.firstOrNull()?.name, "CoastalFish")
+        }
+    }
+
+    private fun buildRichFishingSnapshotProvider(): QqBotStatusSnapshotProvider {
+        val nowMs = 1_765_786_000_000L
+        val fishingSession = FishingSessionRecord(
+            sessionId = "fs-rich-1",
+            dayKey = com.aliothmoon.maafw.stats.serverGameDayKey(nowMs, fixedZone),
+            mode = "coastal",
+            status = FishingSessionRecord.STATUS_STOPPED,
+            startedAtMs = nowMs - 1_200_000L,
+            updatedAtMs = nowMs,
+            endedAtMs = nowMs,
+            durationSecs = 1_200L,
+            casts = 62,
+            catches = 48,
+            goldRarityCatches = 2,
+            purpleRarityCatches = 5,
+            normalRarityCatches = 39,
+            radiantCatches = 1,
+            unknownRarityCatches = 2,
+            unidentifiedCatches = 2,
+            fishCounts = mapOf("Golden Koi" to 2, "Blue Tang" to 5, "Common Carp" to 39),
+            fishRarityHints = mapOf("Golden Koi" to "gold", "Blue Tang" to "purple", "Common Carp" to "normal"),
+            radiantFishCounts = mapOf("Golden Koi" to 1),
+            interruptReason = null,
+        )
+        val ledger = FishingStatsAggregator.aggregateSessions(listOf(fishingSession))
+        return QqBotStatusSnapshotProvider(
+            progressSnapshotProvider = { AuthoritativeRunSnapshot(appSessionId = "s-rich") },
+            runnerStateProvider = { RunnerState(phase = RunnerPhase.Idle) },
+            liveMetricsProvider = { LiveRunMetricsSnapshot() },
+            fishingLedgerProvider = { ledger },
+            backendProvider = { RemoteBackend.SHIZUKU },
+            effectiveRunModeProvider = { RunMode.BACKGROUND },
+            privilegedStateProvider = { PrivilegedServiceState.Connected },
+            activeProfileNameProvider = { "DailyProfile" },
+            profitEstimator = {
+                com.aliothmoon.maafw.notification.NotificationReport.ProfitEstimate(
+                    directWeightedCoins = 1280L,
+                    soupStrategyWeightedCoins = 1650L,
+                    soupPotCount = 3,
+                )
+            },
+            clock = { nowMs },
+            zoneId = fixedZone,
+        )
     }
 
     private fun buildRunningSnapshotProvider(): QqBotStatusSnapshotProvider {

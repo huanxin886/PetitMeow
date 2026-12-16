@@ -122,6 +122,85 @@ data class QqBotCommandLabels(
     val statusFishingTodayFmt: String = "%1\$d sessions - %2\$d/%3\$d (%4\$s%%)",
     val statusFishingRarityFmt: String = "Gold %1\$d - Purple %2\$d - Normal %3\$d - Radiant %4\$d",
     val statusFishingTotalFmt: String = "%1\$d days - %2\$d sessions - %3\$d catches (Radiant %4\$d)",
+    // Menu, remote control, keyboard & fishing progress/summary labels
+    val deniedUnboundSectionHelp: String = "Quick Binding Help",
+    val deniedUnboundGuide: String = "1. Send /info to get your OpenID\n2. Paste it into App Notification Settings -> QQ Official Bot -> Bound Receiver OpenID\n3. Send /menu to open interactive commands and quick buttons",
+    val menuTitle: String = "PetitMeow Control Menu",
+    val menuSubtitle: String = "Tap a quick button below or send a command to control tasks",
+    val menuSectionCommands: String = "Commands",
+    val menuSectionProfiles: String = "Task Flows / Profiles",
+    val menuCmdMenu: String = "/menu (/help) - Show this control menu and quick buttons",
+    val menuCmdStatus: String = "/status - Live queue progress, virtual display, and fishing overview",
+    val menuCmdStart: String = "/start [N] - Start active flow or flow #N",
+    val menuCmdStop: String = "/stop - Stop the currently running flow",
+    val menuCmdFishingProgress: String = "/fishing (/progress) - Current or latest fishing session progress",
+    val menuCmdFishingSummary: String = "/summary - Today's (06:00 day) fishing summary and profit",
+    val menuProfileRunningTag: String = "[Running]",
+    val menuProfileIdleTag: String = "[Idle]",
+    val menuProfileEmpty: String = "No executable profiles configured yet",
+    val menuMoreProfilesHint: String = "Profiles beyond #3 can be started via /start [N]",
+    val btnStartFmt: String = "Start %1\$d",
+    val btnStop: String = "\u25A0 Stop Current",
+    val btnStatus: String = "Status",
+    val btnMenu: String = "Menu",
+    val btnFishingProgress: String = "Fishing Progress",
+    val btnFishingSummary: String = "Fishing Summary",
+    val btnInfo: String = "Get OpenID (/info)",
+    val cmdDataStartPrefix: String = "/start",
+    val cmdDataStop: String = "/stop",
+    val cmdDataStatus: String = "/status",
+    val cmdDataMenu: String = "/menu",
+    val cmdDataFishingProgress: String = "/fishing",
+    val cmdDataFishingSummary: String = "/summary",
+    val cmdDataInfo: String = "/info",
+    val ctrlStartTitle: String = "Task Flow Started",
+    val ctrlStartBlockedTitle: String = "Cannot Start Task Flow",
+    val ctrlStartStartedFmt: String = "Started flow: %1\$s",
+    val ctrlStartAlreadyRunningFmt: String = "A task flow is already running (%1\$s). Send /stop first before starting another.",
+    val ctrlStartInvalidIndexFmt: String = "Profile index #%1\$d is out of range. Valid range: 1..%2\$d (send /menu to view).",
+    val ctrlStartInvalidArgFmt: String = "Invalid argument '%1\$s'. Send /start or /start [number].",
+    val ctrlStartNoProfiles: String = "No executable profiles are configured in the App.",
+    val ctrlStartRejectedFmt: String = "Launch blocked: %1\$s",
+    val ctrlStopTitle: String = "Stop Signal Sent",
+    val ctrlStopIdleTitle: String = "No Running Task Flow",
+    val ctrlStopIdleBody: String = "No task flow is currently running.",
+    val ctrlStopSentFmt: String = "Stop signal dispatched for %1\$s.",
+    val ctrlFieldPhase: String = "Stage",
+    val fishProgressTitle: String = "Fishing Progress",
+    val fishProgressNoSession: String = "No active or recent fishing session recorded yet.",
+    val fishSummaryTitle: String = "Today's Fishing Summary",
+    val fishSummaryNoData: String = "No fishing records found for today (06:00 game day).",
+    val fishFieldMode: String = "Mode",
+    val fishFieldSessionStatus: String = "Session",
+    val fishFieldElapsed: String = "Elapsed",
+    val fishFieldCastsCatches: String = "Casts / Catches",
+    val fishFieldRateSpeed: String = "Catch Rate / Speed",
+    val fishFieldRarity: String = "Rarity",
+    val fishFieldRareSpecies: String = "Rare Catches",
+    val fishFieldStopReason: String = "Stop Reason",
+    val fishFieldTotalSessions: String = "Sessions & Time",
+    val fishFieldProfit: String = "Estimated Profit",
+    val fishStatusRunning: String = "Running",
+    val fishStatusCompleted: String = "Completed",
+    val fishStatusStopped: String = "Stopped",
+    val fishStatusInterrupted: String = "Interrupted",
+    val fishStopReasonNotRecorded: String = "Not recorded",
+    val fishUnidentifiedNoticeFmt: String = "Recorded %1\$d unidentified catches; fish names and rare catch list are incomplete.",
+    val fishModeCoastal: String = "Coastal Patrol",
+    val fishModeRiver: String = "River",
+    val fishModeBazaarBridge: String = "Bazaar Bridge",
+    val fishModePond: String = "Inland Pond",
+    val fishModeSpot: String = "Fixed Spot",
+    val fishModeAssist: String = "Auto Reel Assist",
+    val fishRarityGoldShort: String = "Gold",
+    val fishRarityPurpleShort: String = "Purple",
+    val fishRarityNormalShort: String = "Normal",
+    val fishRarityRadiantShort: String = "Radiant",
+    val fishProfitDirectFmt: String = "Direct ~%1\$d coins",
+    val fishProfitSoupFmt: String = "Fish Soup ~%1\$d coins (%2\$d pots)",
+    val fishSessionCountFmt: String = "%1\$d sessions",
+    val fishCastsCatchesFmt: String = "%1\$d casts \u00B7 %2\$d catches",
+    val fishRateSpeedFmt: String = "%1\$s%% \u00B7 est. %2\$s/h",
     private val localizedRenderer: ((UiText) -> String)? = null,
 ) {
     fun formatAttempt(attempt: Int): String = localizedRenderer?.invoke(
@@ -175,6 +254,58 @@ data class QqBotCommandLabels(
         localizedRenderer?.invoke(
             uiTextOf(R.string.qqbot_status_fishing_total_fmt, days, sessions, catches, radiant),
         ) ?: safeFmt(statusFishingTotalFmt, days, sessions, catches, radiant)
+
+    fun formatBtnStart(index: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_btn_start_fmt, index),
+    ) ?: safeFmt(btnStartFmt, index)
+
+    fun formatCtrlStartStarted(profileName: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_start_started_fmt, profileName),
+    ) ?: safeFmt(ctrlStartStartedFmt, profileName)
+
+    fun formatCtrlStartAlreadyRunning(profileName: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_start_already_running_fmt, profileName),
+    ) ?: safeFmt(ctrlStartAlreadyRunningFmt, profileName)
+
+    fun formatCtrlStartInvalidIndex(requested: Int, total: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_start_invalid_index_fmt, requested, total),
+    ) ?: safeFmt(ctrlStartInvalidIndexFmt, requested, total)
+
+    fun formatCtrlStartInvalidArg(rawArg: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_start_invalid_arg_fmt, rawArg),
+    ) ?: safeFmt(ctrlStartInvalidArgFmt, rawArg)
+
+    fun formatCtrlStartRejected(reason: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_start_rejected_fmt, reason),
+    ) ?: safeFmt(ctrlStartRejectedFmt, reason)
+
+    fun formatCtrlStopSent(profileName: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_stop_sent_fmt, profileName),
+    ) ?: safeFmt(ctrlStopSentFmt, profileName)
+
+    fun formatFishUnidentifiedNotice(count: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_fish_unidentified_notice_fmt, count),
+    ) ?: safeFmt(fishUnidentifiedNoticeFmt, count)
+
+    fun formatFishProfitDirect(coins: Long): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_fish_profit_direct_fmt, coins),
+    ) ?: safeFmt(fishProfitDirectFmt, coins)
+
+    fun formatFishProfitSoup(coins: Long, pots: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_fish_profit_soup_fmt, coins, pots),
+    ) ?: safeFmt(fishProfitSoupFmt, coins, pots)
+
+    fun formatFishSessionCount(sessions: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_fish_session_count_fmt, sessions),
+    ) ?: safeFmt(fishSessionCountFmt, sessions)
+
+    fun formatFishCastsCatches(casts: Int, catches: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_fish_casts_catches_fmt, casts, catches),
+    ) ?: safeFmt(fishCastsCatchesFmt, casts, catches)
+
+    fun formatFishRateSpeed(rateText: String, speedText: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_fish_rate_speed_fmt, rateText, speedText),
+    ) ?: safeFmt(fishRateSpeedFmt, rateText, speedText)
 
     private fun safeFmt(pattern: String, vararg args: Any): String =
         runCatching { String.format(Locale.US, pattern, *args) }.getOrElse { args.joinToString(" ") }
@@ -267,6 +398,71 @@ data class QqBotCommandLabels(
             statusSectionFishing = renderText(uiTextOf(R.string.qqbot_status_section_fishing)),
             statusFieldFishingToday = renderText(uiTextOf(R.string.qqbot_status_field_fishing_today)),
             statusFieldFishingTotal = renderText(uiTextOf(R.string.qqbot_status_field_fishing_total)),
+            deniedUnboundSectionHelp = renderText(uiTextOf(R.string.qqbot_denied_unbound_section_help)),
+            deniedUnboundGuide = renderText(uiTextOf(R.string.qqbot_denied_unbound_guide)),
+            menuTitle = renderText(uiTextOf(R.string.qqbot_menu_title)),
+            menuSubtitle = renderText(uiTextOf(R.string.qqbot_menu_subtitle)),
+            menuSectionCommands = renderText(uiTextOf(R.string.qqbot_menu_section_commands)),
+            menuSectionProfiles = renderText(uiTextOf(R.string.qqbot_menu_section_profiles)),
+            menuCmdMenu = renderText(uiTextOf(R.string.qqbot_menu_cmd_menu)),
+            menuCmdStatus = renderText(uiTextOf(R.string.qqbot_menu_cmd_status)),
+            menuCmdStart = renderText(uiTextOf(R.string.qqbot_menu_cmd_start)),
+            menuCmdStop = renderText(uiTextOf(R.string.qqbot_menu_cmd_stop)),
+            menuCmdFishingProgress = renderText(uiTextOf(R.string.qqbot_menu_cmd_fishing_progress)),
+            menuCmdFishingSummary = renderText(uiTextOf(R.string.qqbot_menu_cmd_fishing_summary)),
+            menuProfileRunningTag = renderText(uiTextOf(R.string.qqbot_menu_profile_running_tag)),
+            menuProfileIdleTag = renderText(uiTextOf(R.string.qqbot_menu_profile_idle_tag)),
+            menuProfileEmpty = renderText(uiTextOf(R.string.qqbot_menu_profile_empty)),
+            menuMoreProfilesHint = renderText(uiTextOf(R.string.qqbot_menu_more_profiles_hint)),
+            btnStop = renderText(uiTextOf(R.string.qqbot_btn_stop)),
+            btnStatus = renderText(uiTextOf(R.string.qqbot_btn_status)),
+            btnMenu = renderText(uiTextOf(R.string.qqbot_btn_menu)),
+            btnFishingProgress = renderText(uiTextOf(R.string.qqbot_btn_fishing_progress)),
+            btnFishingSummary = renderText(uiTextOf(R.string.qqbot_btn_fishing_summary)),
+            btnInfo = renderText(uiTextOf(R.string.qqbot_btn_info)),
+            cmdDataStartPrefix = renderText(uiTextOf(R.string.qqbot_cmd_data_start_prefix)),
+            cmdDataStop = renderText(uiTextOf(R.string.qqbot_cmd_data_stop)),
+            cmdDataStatus = renderText(uiTextOf(R.string.qqbot_cmd_data_status)),
+            cmdDataMenu = renderText(uiTextOf(R.string.qqbot_cmd_data_menu)),
+            cmdDataFishingProgress = renderText(uiTextOf(R.string.qqbot_cmd_data_fishing_progress)),
+            cmdDataFishingSummary = renderText(uiTextOf(R.string.qqbot_cmd_data_fishing_summary)),
+            cmdDataInfo = renderText(uiTextOf(R.string.qqbot_cmd_data_info)),
+            ctrlStartTitle = renderText(uiTextOf(R.string.qqbot_ctrl_start_title)),
+            ctrlStartBlockedTitle = renderText(uiTextOf(R.string.qqbot_ctrl_start_blocked_title)),
+            ctrlStartNoProfiles = renderText(uiTextOf(R.string.qqbot_ctrl_start_no_profiles)),
+            ctrlStopTitle = renderText(uiTextOf(R.string.qqbot_ctrl_stop_title)),
+            ctrlStopIdleTitle = renderText(uiTextOf(R.string.qqbot_ctrl_stop_idle_title)),
+            ctrlStopIdleBody = renderText(uiTextOf(R.string.qqbot_ctrl_stop_idle_body)),
+            ctrlFieldPhase = renderText(uiTextOf(R.string.qqbot_ctrl_field_phase)),
+            fishProgressTitle = renderText(uiTextOf(R.string.qqbot_fish_progress_title)),
+            fishProgressNoSession = renderText(uiTextOf(R.string.qqbot_fish_progress_no_session)),
+            fishSummaryTitle = renderText(uiTextOf(R.string.qqbot_fish_summary_title)),
+            fishSummaryNoData = renderText(uiTextOf(R.string.qqbot_fish_summary_no_data)),
+            fishFieldMode = renderText(uiTextOf(R.string.qqbot_fish_field_mode)),
+            fishFieldSessionStatus = renderText(uiTextOf(R.string.qqbot_fish_field_session_status)),
+            fishFieldElapsed = renderText(uiTextOf(R.string.qqbot_fish_field_elapsed)),
+            fishFieldCastsCatches = renderText(uiTextOf(R.string.qqbot_fish_field_casts_catches)),
+            fishFieldRateSpeed = renderText(uiTextOf(R.string.qqbot_fish_field_rate_speed)),
+            fishFieldRarity = renderText(uiTextOf(R.string.qqbot_fish_field_rarity)),
+            fishFieldRareSpecies = renderText(uiTextOf(R.string.qqbot_fish_field_rare_species)),
+            fishFieldStopReason = renderText(uiTextOf(R.string.qqbot_fish_field_stop_reason)),
+            fishFieldTotalSessions = renderText(uiTextOf(R.string.qqbot_fish_field_total_sessions)),
+            fishFieldProfit = renderText(uiTextOf(R.string.qqbot_fish_field_profit)),
+            fishStatusRunning = renderText(uiTextOf(R.string.qqbot_fish_status_running)),
+            fishStatusCompleted = renderText(uiTextOf(R.string.qqbot_fish_status_completed)),
+            fishStatusStopped = renderText(uiTextOf(R.string.qqbot_fish_status_stopped)),
+            fishStatusInterrupted = renderText(uiTextOf(R.string.qqbot_fish_status_interrupted)),
+            fishStopReasonNotRecorded = renderText(uiTextOf(R.string.qqbot_fish_stop_reason_not_recorded)),
+            fishModeCoastal = renderText(uiTextOf(R.string.qqbot_fish_mode_coastal)),
+            fishModeRiver = renderText(uiTextOf(R.string.qqbot_fish_mode_river)),
+            fishModeBazaarBridge = renderText(uiTextOf(R.string.qqbot_fish_mode_bazaar_bridge)),
+            fishModePond = renderText(uiTextOf(R.string.qqbot_fish_mode_pond)),
+            fishModeSpot = renderText(uiTextOf(R.string.qqbot_fish_mode_spot)),
+            fishModeAssist = renderText(uiTextOf(R.string.qqbot_fish_mode_assist)),
+            fishRarityGoldShort = renderText(uiTextOf(R.string.notification_report_label_gold)),
+            fishRarityPurpleShort = renderText(uiTextOf(R.string.notification_report_label_purple)),
+            fishRarityNormalShort = renderText(uiTextOf(R.string.notification_report_label_normal)),
+            fishRarityRadiantShort = renderText(uiTextOf(R.string.notification_report_label_radiant)),
             localizedRenderer = renderText,
         )
     }
@@ -341,7 +537,7 @@ object QqBotCommandFormatter {
         )
     }
 
-    /** 格式化 `/状态` 权限拒绝卡片（严禁泄露任何运行状态或设备细节）。 */
+    /** 格式化权限拒绝与未绑定引导卡片（严禁泄露任何配置列表、运行状态或渔获数据）。 */
     fun formatAccessDeniedReply(
         notConfigured: Boolean,
         labels: QqBotCommandLabels = QqBotCommandLabels(),
@@ -351,11 +547,215 @@ object QqBotCommandFormatter {
         val md = buildString {
             append("## \uD83D\uDD12 ").append(e(labels.deniedTitle)).append("\n\n")
             append("> ").append(e(reason))
-        }
+            if (notConfigured && labels.deniedUnboundGuide.isNotBlank()) {
+                append("\n\n***\n\n")
+                append("### \uD83D\uDCD6 ").append(e(labels.deniedUnboundSectionHelp)).append('\n')
+                labels.deniedUnboundGuide.lineSequence().forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty()) {
+                        append("- ").append(e(trimmed)).append('\n')
+                    }
+                }
+            }
+        }.trimEnd()
         val plain = buildString {
             append('[').append(labels.deniedTitle).append("]\n")
             append(PLAIN_DIVIDER).append('\n')
             append(reason)
+            if (notConfigured && labels.deniedUnboundGuide.isNotBlank()) {
+                append("\n\n[").append(labels.deniedUnboundSectionHelp).append("]\n")
+                append(labels.deniedUnboundGuide)
+            }
+        }.trimEnd()
+        return QqBotRenderedMessage(
+            markdown = NotificationTextSanitizer.safeTruncateChars(md, QqBotMessageFormatter.MARKDOWN_MAX_CHARS),
+            plainText = NotificationTextSanitizer.safeTruncateChars(plain, QqBotMessageFormatter.PLAIN_MAX_CHARS),
+        )
+    }
+
+    /** 格式化 `/菜单` 交互控制台卡片（指令清单 + 1-based 方案状态列表，Markdown + 等宽纯文本双模态）。 */
+    fun formatMenuReply(
+        profiles: List<QqBotProfileItem>,
+        labels: QqBotCommandLabels = QqBotCommandLabels(),
+    ): QqBotRenderedMessage {
+        val e = QqBotMessageFormatter::escapeQqMarkdown
+        val cmds = listOf(
+            labels.menuCmdMenu,
+            labels.menuCmdStatus,
+            labels.menuCmdStart,
+            labels.menuCmdStop,
+            labels.menuCmdFishingProgress,
+            labels.menuCmdFishingSummary,
+            labels.helpCmdInfo,
+        )
+
+        val md = buildString {
+            append("## \uD83C\uDFAE ").append(e(labels.menuTitle)).append("\n\n")
+            append("> ").append(e(labels.menuSubtitle)).append("\n\n")
+            append("***\n\n")
+            append("### \uD83D\uDCE1 ").append(e(labels.menuSectionCommands)).append('\n')
+            cmds.forEach { cmd ->
+                append("- ").append(e(cmd)).append('\n')
+            }
+            append("\n### \uD83D\uDCC2 ").append(e(labels.menuSectionProfiles)).append('\n')
+            if (profiles.isEmpty()) {
+                append("- ").append(e(labels.menuProfileEmpty)).append('\n')
+            } else {
+                profiles.forEach { p ->
+                    val safeName = NotificationTextSanitizer.sanitizeInline(p.name, 48)
+                    val icon = if (p.isRunning) "\uD83D\uDFE2" else "\u26AA"
+                    val tag = if (p.isRunning) labels.menuProfileRunningTag else labels.menuProfileIdleTag
+                    append("- ").append(icon).append(' ').append(p.oneBasedIndex).append(". **")
+                        .append(e(safeName)).append("** `").append(tag).append("`\n")
+                }
+                if (profiles.size > QqBotKeyboardBuilder.MENU_MAX_PROFILE_BUTTONS) {
+                    append("\n> ").append(e(labels.menuMoreProfilesHint)).append('\n')
+                }
+            }
+        }.trimEnd()
+
+        val plain = buildString {
+            append('[').append(labels.menuTitle).append("]\n")
+            append(PLAIN_DIVIDER).append('\n')
+            append(labels.menuSubtitle).append("\n\n")
+            append('[').append(labels.menuSectionCommands).append("]\n")
+            cmds.forEach { cmd ->
+                append("\u2022 ").append(cmd).append('\n')
+            }
+            append('\n').append('[').append(labels.menuSectionProfiles).append("]\n")
+            if (profiles.isEmpty()) {
+                append("\u2022 ").append(labels.menuProfileEmpty).append('\n')
+            } else {
+                profiles.forEach { p ->
+                    val safeName = NotificationTextSanitizer.sanitizeInline(p.name, 48)
+                    val tag = if (p.isRunning) labels.menuProfileRunningTag else labels.menuProfileIdleTag
+                    append(String.format(Locale.US, "%2d. ", p.oneBasedIndex))
+                        .append(safeName).append(' ').append(tag).append('\n')
+                }
+                if (profiles.size > QqBotKeyboardBuilder.MENU_MAX_PROFILE_BUTTONS) {
+                    append("\u2022 ").append(labels.menuMoreProfilesHint).append('\n')
+                }
+            }
+        }.trimEnd()
+
+        return QqBotRenderedMessage(
+            markdown = NotificationTextSanitizer.safeTruncateChars(md, QqBotMessageFormatter.MARKDOWN_MAX_CHARS),
+            plainText = NotificationTextSanitizer.safeTruncateChars(plain, QqBotMessageFormatter.PLAIN_MAX_CHARS),
+        )
+    }
+
+    /** 格式化 `/开始自动流` 执行结果卡片。 */
+    fun formatStartResultReply(
+        result: QqBotControlResult,
+        labels: QqBotCommandLabels = QqBotCommandLabels(),
+    ): QqBotRenderedMessage {
+        val e = QqBotMessageFormatter::escapeQqMarkdown
+        val (icon, title, body) = when (result) {
+            is QqBotControlResult.Started -> {
+                val safeName = NotificationTextSanitizer.sanitizeInline(result.profileName, 56)
+                val label = if (result.oneBasedIndex != null) "#${result.oneBasedIndex} $safeName" else safeName
+                Triple("\u25B6\uFE0F", labels.ctrlStartTitle, labels.formatCtrlStartStarted(label))
+            }
+
+            is QqBotControlResult.AlreadyRunning -> {
+                val runningName = result.runningProfileName?.takeIf(String::isNotBlank) ?: labels.statusDefaultProfile
+                Triple("\u26A0\uFE0F", labels.ctrlStartBlockedTitle, labels.formatCtrlStartAlreadyRunning(runningName))
+            }
+
+            is QqBotControlResult.InvalidIndex -> Triple(
+                "\u26A0\uFE0F",
+                labels.ctrlStartBlockedTitle,
+                labels.formatCtrlStartInvalidIndex(result.requestedIndex, result.totalProfiles),
+            )
+
+            QqBotControlResult.NoProfiles -> Triple(
+                "\u26A0\uFE0F",
+                labels.ctrlStartBlockedTitle,
+                labels.ctrlStartNoProfiles,
+            )
+
+            is QqBotControlResult.Rejected -> Triple(
+                "\u274C",
+                labels.ctrlStartBlockedTitle,
+                labels.formatCtrlStartRejected(NotificationTextSanitizer.sanitizeInline(result.reason, 220)),
+            )
+
+            is QqBotControlResult.Stopped,
+            QqBotControlResult.NotRunning,
+            -> Triple("\u2139\uFE0F", labels.ctrlStartBlockedTitle, labels.ctrlStopIdleBody)
+        }
+
+        val md = "## $icon ${e(title)}\n\n> ${e(body)}"
+        val plain = "[$title]\n$PLAIN_DIVIDER\n$body"
+        return QqBotRenderedMessage(
+            markdown = NotificationTextSanitizer.safeTruncateChars(md, QqBotMessageFormatter.MARKDOWN_MAX_CHARS),
+            plainText = NotificationTextSanitizer.safeTruncateChars(plain, QqBotMessageFormatter.PLAIN_MAX_CHARS),
+        )
+    }
+
+    /** 格式化 `/开始自动流` 非法参数提示卡片。 */
+    fun formatInvalidStartArgReply(
+        rawArg: String,
+        labels: QqBotCommandLabels = QqBotCommandLabels(),
+    ): QqBotRenderedMessage {
+        val e = QqBotMessageFormatter::escapeQqMarkdown
+        val safeArg = NotificationTextSanitizer.sanitizeInline(rawArg, 32)
+        val body = labels.formatCtrlStartInvalidArg(safeArg)
+        val md = "## \u26A0\uFE0F ${e(labels.ctrlStartBlockedTitle)}\n\n> ${e(body)}"
+        val plain = "[${labels.ctrlStartBlockedTitle}]\n$PLAIN_DIVIDER\n$body"
+        return QqBotRenderedMessage(
+            markdown = NotificationTextSanitizer.safeTruncateChars(md, QqBotMessageFormatter.MARKDOWN_MAX_CHARS),
+            plainText = NotificationTextSanitizer.safeTruncateChars(plain, QqBotMessageFormatter.PLAIN_MAX_CHARS),
+        )
+    }
+
+    /** 格式化 `/停止自动流` 执行结果卡片。 */
+    fun formatStopResultReply(
+        result: QqBotControlResult,
+        labels: QqBotCommandLabels = QqBotCommandLabels(),
+    ): QqBotRenderedMessage {
+        val e = QqBotMessageFormatter::escapeQqMarkdown
+        val md: String
+        val plain: String
+        when (result) {
+            is QqBotControlResult.Stopped -> {
+                val safeName = NotificationTextSanitizer.sanitizeInline(
+                    result.profileName?.takeIf(String::isNotBlank) ?: labels.statusDefaultProfile,
+                    56,
+                )
+                val body = labels.formatCtrlStopSent(safeName)
+                val phase = result.phaseSummary?.takeIf(String::isNotBlank)?.let {
+                    NotificationTextSanitizer.sanitizeInline(it, 64)
+                }
+                md = buildString {
+                    append("## \u23F9\uFE0F ").append(e(labels.ctrlStopTitle)).append("\n\n")
+                    append("> ").append(e(body))
+                    if (phase != null) {
+                        append("\n\n***\n\n")
+                        append("- **").append(e(labels.ctrlFieldPhase)).append("**").append(e(labels.colonSep))
+                            .append(e(phase))
+                    }
+                }
+                plain = buildString {
+                    append('[').append(labels.ctrlStopTitle).append("]\n")
+                    append(PLAIN_DIVIDER).append('\n')
+                    append(body)
+                    if (phase != null) {
+                        append("\n\u2022 ").append(labels.ctrlFieldPhase).append(labels.colonSep).append(phase)
+                    }
+                }
+            }
+
+            is QqBotControlResult.Rejected -> {
+                val reason = NotificationTextSanitizer.sanitizeInline(result.reason, 200)
+                md = "## \u26A0\uFE0F ${e(labels.ctrlStopIdleTitle)}\n\n> ${e(reason)}"
+                plain = "[${labels.ctrlStopIdleTitle}]\n$PLAIN_DIVIDER\n$reason"
+            }
+
+            else -> {
+                md = "## \u2139\uFE0F ${e(labels.ctrlStopIdleTitle)}\n\n> ${e(labels.ctrlStopIdleBody)}"
+                plain = "[${labels.ctrlStopIdleTitle}]\n$PLAIN_DIVIDER\n${labels.ctrlStopIdleBody}"
+            }
         }
         return QqBotRenderedMessage(
             markdown = NotificationTextSanitizer.safeTruncateChars(md, QqBotMessageFormatter.MARKDOWN_MAX_CHARS),
@@ -368,19 +768,30 @@ object QqBotCommandFormatter {
         labels: QqBotCommandLabels = QqBotCommandLabels(),
     ): QqBotRenderedMessage {
         val e = QqBotMessageFormatter::escapeQqMarkdown
+        val lines = listOf(
+            labels.menuCmdMenu,
+            labels.menuCmdStatus,
+            labels.menuCmdStart,
+            labels.menuCmdStop,
+            labels.menuCmdFishingProgress,
+            labels.menuCmdFishingSummary,
+            labels.helpCmdInfo,
+        )
         val md = buildString {
             append("## \uD83E\uDD16 ").append(e(labels.helpTitle)).append("\n\n")
             append("> ").append(e(labels.helpSubtitle)).append("\n\n")
             append("***\n\n")
-            append("- ").append(e(labels.helpCmdInfo)).append('\n')
-            append("- ").append(e(labels.helpCmdStatus))
-        }
+            lines.forEach { line ->
+                append("- ").append(e(line)).append('\n')
+            }
+        }.trimEnd()
         val plain = buildString {
             append('[').append(labels.helpTitle).append("]\n")
             append(PLAIN_DIVIDER).append('\n')
-            append("\u2022 ").append(labels.helpCmdInfo).append('\n')
-            append("\u2022 ").append(labels.helpCmdStatus)
-        }
+            lines.forEach { line ->
+                append("\u2022 ").append(line).append('\n')
+            }
+        }.trimEnd()
         return QqBotRenderedMessage(
             markdown = NotificationTextSanitizer.safeTruncateChars(md, QqBotMessageFormatter.MARKDOWN_MAX_CHARS),
             plainText = NotificationTextSanitizer.safeTruncateChars(plain, QqBotMessageFormatter.PLAIN_MAX_CHARS),

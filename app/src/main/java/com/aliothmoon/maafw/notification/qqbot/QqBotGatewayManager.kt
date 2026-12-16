@@ -782,12 +782,29 @@ class QqBotGatewayManager(
                     }
                     if (outcome == QqBotCommandOutcome.REPLIED_INFO ||
                         outcome == QqBotCommandOutcome.REPLIED_STATUS ||
+                        outcome == QqBotCommandOutcome.REPLIED_MENU ||
+                        outcome == QqBotCommandOutcome.REPLIED_START ||
+                        outcome == QqBotCommandOutcome.REPLIED_STOP ||
+                        outcome == QqBotCommandOutcome.REPLIED_FISHING_PROGRESS ||
+                        outcome == QqBotCommandOutcome.REPLIED_FISHING_SUMMARY ||
                         outcome == QqBotCommandOutcome.REPLIED_HELP
                     ) {
                         val total = commandCounter.incrementAndGet()
                         _state.update { it.copy(receivedCommands = total) }
                     }
                 }
+            }
+
+            "INTERACTION_CREATE" -> {
+                val eventObj = data ?: return
+                val interaction = runCatching {
+                    qqBotJson.decodeFromJsonElement<QqBotInteractionEvent>(eventObj)
+                }.getOrNull() ?: return
+                Timber.d(
+                    "QqBotGatewayManager: interaction event observed (chatType=%d, hasButton=%s)",
+                    interaction.chatType,
+                    interaction.data?.buttonId?.isNotBlank() == true,
+                )
             }
         }
     }
