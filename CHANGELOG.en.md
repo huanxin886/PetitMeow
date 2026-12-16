@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-16
+
+> The `v0.3.8` stable release focuses on live-device stability and unattended fishing polish: it introduces **global unified Loomi Footprints claim scheduling**, **per-run ("Session") fishing statistics with single-session deletion**, and **coastal shoal/sand fish-shadow rejection**, while resolving dialogue-pill false clicks, mobile-map misrouting into Guide, bright-sea missed auto-eat & 4-stamina double-eat, pond `pond_water_ahead` false stops, task-switch black-screen/self-kill, silent virtual-display touch loss, preview touch lag, and fixed-fishing camera drift. The PI V2 resource pack now provides **32 tasks · 6 groups · 8 presets · 257 options**.
+
+### ✨ Features & Core Upgrades
+
+- **Global Unified Loomi Footprints Claim Schedule**: Added `Global_FootprintsUnifiedPolicy` (default scheduled daily at `05:50`, supporting interval/hybrid/realtime) alongside per-task "Use Unified Claim Time" toggles nested under `*_AutoClaimFootprints` across Fixed, Coastal, River, and Pond fishing (default on, completely hidden when the outer switch is off, while preserving full per-task schedules when turned off).
+- **Per-Run Fishing Statistics View & Session Management**: Added `SESSION` scope to the Fishing Stats screen with embedded mode filter chips, `< Previous / Next >` session navigation, clickable session cards with per-run profit badges syncing full KPI/rarity/profit/species panels, and transactional single-session deletion with rollback protection.
+- **Coastal Shoal & Beach Fish-Shadow Rejection**: Inverted the coastal fish-shadow ocean mask to keep pure deep ocean while subtracting tidal flats, shoals, and sand beaches, backed by a warm-sand fallback exclusion mask and strict water-gate rejection (no hollow rescue or 6px tolerance) without affecting inland river, pond, or bazaar fishing.
+
+### 🐛 Key Bug Fixes
+
+- **Dialogue Pill Isolation & Mobile Map Verification**: Narrowed `dialogue_choice` ROI and expanded top-right HUD detection away from action buttons and center toasts with zero-blind-click recovery guards; removed blind phone-map fallback coordinates, enforced phone-open verification, exact `"地图"` icon targeting excluding Guide/Memo/Codex, positive map-open validation, and automatic `×` exit on wrong fullscreen pages.
+- **Auto-Eat Dual Fixes & Pond Line Fishing Polish**: Fixed bright-sea quick-food slot deferral on fishing loops, moved rod equipping ahead of stamina checks, tightened bright-sand cream false blocks, and added a single-bite guard against 4-stamina double-eat; removed the fatal `pond_water_ahead` 8s stop in favor of soil-protected tangent nudging, expanded cast reach, and guarded toolbar OCR & pitch locking.
+- **Task-Switch Black Screen / Self-Kill & In-Place Virtual Display Touch Recovery**: Serialized display power control and unified queued-task `QueuedIdleHandoff` across power/collapse hooks, replacing production `finishAndRemoveTask()` with `moveAppTaskToBack()`; added L1–L3 in-place Shizuku/Root recovery for silent virtual-display touch loss (never recreating the display or touching physical Display `#0`, with 10s cooldown and circuit breaking), alongside preview touch-lag, sustained-press, and fixed-fishing post-catch water recentering fixes.
+
 ## [0.3.7] - 2026-12-16
 
 > The `v0.3.7` stable release consolidates all `beta.1`–`beta.4` milestones and adds the optional **`v037_fast_precise`** fishing cast strategy, **smooth coastal patrol yaw control & deep dock unstuck**, **narrow asphalt pond steering fix (Issue `#19`) with `inland_seg` v4 INT8 lazy loading**, and **whiteline woodcutting hardening**, alongside virtual-display touch & API 30 stale-frame recovery, streamed masked telemetry privacy closure, and daily-task reliability fixes. The PI V2 resource pack now provides **32 tasks · 6 groups · 8 presets · 250 options**.
