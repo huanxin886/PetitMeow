@@ -40,9 +40,16 @@ public final class DriverClass {
     public interface AutomationRunningChecker {
         boolean isAutomationActive();
     }
+    /** 虚拟屏直注入出现异常丢弃（如多指摇杆丢包）时的轻量异步通知回调。 */
+    public interface InputAnomalyListener {
+        void onInputAnomaly(int displayId, String reason);
+    }
     private static volatile AutomationRunningChecker automationRunningChecker;
+    private static volatile InputAnomalyListener inputAnomalyListener;
     /** 每次自动化停机/撤销触控时递增，用于使在途 shellFallback 手势即时失效 */
     private static final AtomicLong automationAbortEpoch = new AtomicLong(0L);
+    /** 虚拟屏（displayId > 0）自动化触控确认送达的累计计数，供静默无响应检测器观测。 */
+    private static final AtomicLong virtualDisplayDeliveredTouchCount = new AtomicLong(0L);
 
     /** Per-contact gesture attempt ledger so dropped DOWN never masquerades as a delivered swipe. */
     private static final class TouchAttempt {
@@ -70,6 +77,29 @@ public final class DriverClass {
         automationRunningChecker = checker;
     }
 
+    public static void setInputAnomalyListener(InputAnomalyListener listener) {
+        inputAnomalyListener = listener;
+    }
+
+    public static long getVirtualDisplayDeliveredTouchCount() {
+        return virtualDisplayDeliveredTouchCount.get();
+    }
+
+    private static void notifyInputAnomaly(int displayId, String reason) {
+        if (displayId <= 0) {
+            return;
+        }
+        InputAnomalyListener listener = inputAnomalyListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onInputAnomaly(displayId, reason);
+        } catch (RuntimeException e) {
+            Ln.w(TAG + ": inputAnomalyListener failed: " + e.getMessage());
+        }
+    }
+
     /**
      * 自动化停控或触控清理时立即作废所有在途触控尝试，防止迟到的 shellFallback touchUp
      * 在停机后补发一次全新的 dispatchTap / dispatchSwipe。
@@ -90,7 +120,9 @@ public final class DriverClass {
         attempts.clear();
         inputLeaseManager = null;
         automationRunningChecker = null;
+        inputAnomalyListener = null;
         automationAbortEpoch.set(0L);
+        virtualDisplayDeliveredTouchCount.set(0L);
         InputControlUtils.resetForTest();
     }
 
@@ -252,6 +284,10 @@ public final class DriverClass {
         }
         boolean secEx = InputControlUtils.wasLastDirectFailureSecurityException();
         int consecutive = InputControlUtils.getConsecutiveDirectFailures();
+        if (result == InputControlUtils.TouchResult.DROPPED && displayId > 0 && !secEx
+                && (contact > 0 || consecutive >= 2)) {
+            notifyInputAnomaly(displayId, "direct_touch_down_dropped_c" + contact + "_n" + consecutive);
+        }
         if (result == InputControlUtils.TouchResult.DROPPED
                 && contact == 0
                 && !isAutomationStopped()
@@ -312,6 +348,12 @@ public final class DriverClass {
             attempt.acceptedMoves++;
             return true;
         }
+        if (result == InputControlUtils.TouchResult.DROPPED
+                && displayId > 0
+                && !InputControlUtils.wasLastDirectFailureSecurityException()
+                && (contact > 0 || InputControlUtils.getConsecutiveDirectFailures() >= 2)) {
+            notifyInputAnomaly(displayId, "direct_touch_move_dropped_c" + contact);
+        }
         attempt.failed = true;
         return false;
     }
@@ -369,7 +411,11 @@ public final class DriverClass {
                 Ln.i(TAG + String.format(Locale.US,
                         ": touchUp %s backend=shell_fallback contact=%d at=(%d,%d) held=%dms display=%d delivered=%b moves=%d",
                         swipe ? "swipe" : "tap", contact, x, y, held, displayId, delivered, attempt.acceptedMoves));
-                return delivered && !attempt.failed;
+                boolean ok = delivered && !attempt.failed;
+                if (ok && displayId > 0) {
+                    virtualDisplayDeliveredTouchCount.incrementAndGet();
+                }
+                return ok;
             }
             long held = SystemClock.uptimeMillis() - attempt.downUptimeMs;
             float fps = GameFpsMonitor.currentFps();
@@ -384,7 +430,11 @@ public final class DriverClass {
             Ln.i(TAG + String.format(Locale.US,
                     ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d delivered=%b moves=%d",
                     swipe ? "swipe" : "tap", contact, x, y, held, fps, minHold, pad, displayId, delivered, attempt.acceptedMoves));
-            return delivered && !attempt.failed;
+            boolean ok = delivered && !attempt.failed;
+            if (ok && displayId > 0) {
+                virtualDisplayDeliveredTouchCount.incrementAndGet();
+            }
+            return ok;
         } finally {
             if (leaseMgr != null) {
                 if (attempt != null && attempt.lease != null) {

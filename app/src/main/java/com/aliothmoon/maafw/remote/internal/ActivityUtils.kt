@@ -344,6 +344,47 @@ object ActivityUtils {
     }
 
     /**
+     * 仅在指定虚拟屏 [displayId]（严格 `displayId > 0`）上将目标应用任务重新推至焦点：
+     * 优先反射调用 `IActivityTaskManager.setFocusedRootTask`（兼容 `setFocusedStack`），
+     * 不可用或任务已离屏时回退 `repinAppToDisplay`，绝不触碰物理主屏 `Display #0`。
+     */
+    @JvmStatic
+    fun focusTargetTaskOnDisplay(packageName: String?, displayId: Int): Boolean {
+        if (displayId <= Display.DEFAULT_DISPLAY || packageName.isNullOrBlank()) return false
+        val targetPackage = packageNameOf(packageName)
+        val taskId = runCatching { findTaskIdOnDisplay(targetPackage, displayId) }.getOrNull()
+        if (taskId != null) {
+            val atm = activityTaskManager
+            val method = setFocusedRootTaskMethod
+            if (atm != null && method != null) {
+                val ok = runCatching {
+                    method.invoke(atm, taskId)
+                    Ln.i("focusTargetTaskOnDisplay: ${method.name}($taskId) on display $displayId ($targetPackage)")
+                    true
+                }.onFailure {
+                    Ln.w("focusTargetTaskOnDisplay: ${method.name}($taskId) failed: ${it.javaClass.simpleName}")
+                }.getOrDefault(false)
+                if (ok) return true
+            }
+        }
+        return repinAppToDisplay(targetPackage, displayId)
+    }
+
+    private fun findTaskIdOnDisplay(packageName: String, displayId: Int): Int? {
+        val am = FakeContext.get().getSystemService(ActivityManager::class.java) ?: return null
+        @Suppress("DEPRECATION")
+        val tasks = am.getRunningTasks(100)
+        val matched = tasks.firstOrNull { task ->
+            val pkgMatches = task.topActivity?.packageName == packageName ||
+                task.baseActivity?.packageName == packageName
+            if (!pkgMatches) return@firstOrNull false
+            if (taskDisplayIdField == null) true else getTaskDisplayId(task) == displayId
+        } ?: return null
+        @Suppress("DEPRECATION")
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) matched.taskId else matched.id
+    }
+
+    /**
      * 把 [packageName] 的任务拉回 [displayId]：
      * 1. moveRootTaskToDisplay / moveStackToDisplay（hidden API，shell 有 MANAGE_ACTIVITY_TASKS）
      * 2. am display move-stack 命令兜底
@@ -567,6 +608,19 @@ object ActivityUtils {
             }.getOrNull()
         } ?: run {
             Ln.w("moveTaskToDisplayMethod: no candidate method found")
+            null
+        }
+    }
+
+    // API 31+: setFocusedRootTask；API 29/30: setFocusedStack
+    private val setFocusedRootTaskMethod by lazy {
+        val atm = activityTaskManager ?: return@lazy null
+        sequenceOf("setFocusedRootTask", "setFocusedStack").firstNotNullOfOrNull { name ->
+            runCatching {
+                atm.javaClass.getMethod(name, Int::class.javaPrimitiveType)
+            }.getOrNull()
+        } ?: run {
+            Ln.w("setFocusedRootTaskMethod: no candidate method found")
             null
         }
     }

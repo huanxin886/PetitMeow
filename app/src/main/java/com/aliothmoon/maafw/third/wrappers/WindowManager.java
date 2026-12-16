@@ -36,6 +36,8 @@ public final class WindowManager {
     private Method clearForcedDisplaySizeMethod;
 
     private Method syncInputTransactions;
+    private int syncInputTransactionsVersion = -1;
+    private boolean syncInputTransactionsProbed;
 
     private static final String TASK_FPS_CALLBACK_CLASS = "android.window.ITaskFpsCallback";
 
@@ -47,7 +49,7 @@ public final class WindowManager {
         return new WindowManager(manager);
     }
 
-    private WindowManager(IInterface manager) {
+    WindowManager(IInterface manager) {
         this.manager = manager;
     }
 
@@ -516,6 +518,47 @@ public final class WindowManager {
             return true;
         } catch (Throwable t) {
             Ln.w("WindowManager.setFocusedDisplay(" + displayId + ") downgraded: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /**
+     * 刷新 WindowManagerService -> InputFlinger 的输入窗口事务（容错多版本签名）：
+     * 依次探测 IWindowManager.syncInputTransactions(boolean) 与无参 syncInputTransactions()，
+     * 厂商 ROM 缺失方法或权限受限时安全回退 false，绝不抛异常崩溃。
+     */
+    public boolean syncInputTransactions() {
+        if (manager == null) {
+            return false;
+        }
+        try {
+            if (!syncInputTransactionsProbed) {
+                syncInputTransactionsProbed = true;
+                Class<?> cls = manager.getClass();
+                try {
+                    syncInputTransactions = cls.getMethod("syncInputTransactions", boolean.class);
+                    syncInputTransactionsVersion = 0;
+                } catch (NoSuchMethodException e) {
+                    try {
+                        syncInputTransactions = cls.getMethod("syncInputTransactions");
+                        syncInputTransactionsVersion = 1;
+                    } catch (NoSuchMethodException ignored) {
+                        syncInputTransactions = null;
+                        syncInputTransactionsVersion = -1;
+                    }
+                }
+            }
+            if (syncInputTransactions == null) {
+                return false;
+            }
+            if (syncInputTransactionsVersion == 0) {
+                syncInputTransactions.invoke(manager, false);
+            } else {
+                syncInputTransactions.invoke(manager);
+            }
+            return true;
+        } catch (Throwable t) {
+            Ln.w("WindowManager.syncInputTransactions downgraded: " + t.getClass().getSimpleName());
             return false;
         }
     }

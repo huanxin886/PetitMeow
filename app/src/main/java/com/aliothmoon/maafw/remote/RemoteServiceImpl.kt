@@ -41,6 +41,8 @@ import com.aliothmoon.maafw.remote.internal.PiMirror
 import com.aliothmoon.maafw.remote.internal.ProcessExitQuery
 import com.aliothmoon.maafw.remote.internal.SystemLogDump
 import com.aliothmoon.maafw.remote.internal.ThreadDump
+import com.aliothmoon.maafw.remote.internal.VirtualDisplayInputRecoverer
+import com.aliothmoon.maafw.remote.internal.VirtualDisplayInputRecoveryResult
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
@@ -138,6 +140,41 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val previewShellExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "preview-shell-touch").apply { isDaemon = true }
     }
+    private val inputRecoveryExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "vd-input-recovery").apply { isDaemon = true }
+    }
+    private val vdInputRecoverer = VirtualDisplayInputRecoverer(
+        abortPendingAutomationAttempts = DriverClass::abortPendingAutomationAttempts,
+        cancelVirtualDisplayTouches = InputControlUtils::cancelWithResult,
+        releaseAutomationLease = { inputLease.releaseByOwner(InputLeaseOwner.AUTOMATION) },
+        sendUserActivity = { vdId ->
+            runCatching {
+                ServiceManager.getPowerManager().userActivity(vdId)
+                true
+            }.getOrDefault(false)
+        },
+        focusTargetTaskOrRepin = { vdId ->
+            val pkg = resolveActiveVirtualDisplayPackage(vdId)
+            ActivityUtils.focusTargetTaskOnDisplay(pkg, vdId)
+        },
+        setWindowFocusedDisplay = { id ->
+            runCatching { ServiceManager.getWindowManager().setFocusedDisplay(id) }.getOrDefault(false)
+        },
+        setInputFocusedDisplay = { id ->
+            runCatching { ServiceManager.getInputManager().setFocusedDisplay(id) }.getOrDefault(false)
+        },
+        syncInputTransactions = {
+            runCatching { ServiceManager.getWindowManager().syncInputTransactions() }.getOrDefault(false)
+        },
+        shouldProtectPrimaryFocus = {
+            !VirtualDisplayManager.isFocusBoostEnabled() &&
+                runCatching { ServiceManager.getPowerManager().isScreenOn(Display.DEFAULT_DISPLAY) }.getOrDefault(true)
+        },
+        isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+        clearStickyDisplayIfMatches = ShellTouchFallback::clearStickyDisplayIfMatches,
+        dispatchNonStickyProbe = ::dispatchNonStickyInputProbe,
+        markVirtualDisplayNeedsRecreate = { pendingVirtualDisplayRecreate.set(true) },
+    )
 
     @Volatile
     private var logDir: String? = null
@@ -155,6 +192,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         DriverClass.setAutomationRunningChecker {
             !destroyed.get() && isTaskKeepAlive() && !automationStopRequested.get()
         }
+        DriverClass.setInputAnomalyListener(::scheduleAsyncInputRecovery)
         // 正常退出走 ProcessExit 的 halt 不经这里，只兜直接 System.exit 的路径
         Runtime.getRuntime().addShutdownHook(
             Thread { runCatching(::cleanup) }.apply { name = "remote-shutdown-hook" }
@@ -454,6 +492,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         StaleFrameGuard.stop()
         VirtualDisplayManager.stop()
         previewShellTracker.clear()
+        vdInputRecoverer.resetWindowForDisplayChange()
         DriverClass.abortPendingAutomationAttempts()
         inputLease.releaseAll()
         synchronized(keepAliveLock) {
@@ -958,6 +997,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                     targetPackageProvider = { AppWatchdog.targetPackage },
                     isColdStartActive = { runner.isColdStartTaskActive() },
                     onVerdict = ::handleStaleFrameVerdict,
+                    onSilentTouchUnresponsive = ::scheduleAsyncInputRecovery,
                 )
             },
             syncKeepAlive = ::syncUserActivityKeepAlive,
@@ -985,6 +1025,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
             ensureDisplayAwake = PowerController::ensureDisplayAwake,
             refreshDisplayReadback = { VirtualDisplayManager.refreshReadback(strictMatch = false)?.ok == true },
             repinAppToDisplay = ActivityUtils::repinAppToDisplay,
+            recoverInputInPlace = { vdId ->
+                vdInputRecoverer.recoverVirtualDisplayInputInPlace(
+                    displayId = vdId,
+                    reason = "stale_frame_controlled_recover",
+                    runProbeIfNeeded = true,
+                )
+            },
             markVirtualDisplayNeedsRecreate = { pendingVirtualDisplayRecreate.set(true) },
             reapplyFocusBoost = { vdId -> VirtualDisplayManager.applyFocusBoostIfEnabled(vdId) },
             syncKeepAlive = ::syncUserActivityKeepAlive,
@@ -1585,6 +1632,73 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun getLastSetupDiagnosis(): String = lastSetupDiagnosisJson
 
+    override fun recoverVirtualDisplayInputInPlace(displayId: Int, reason: String?): String {
+        val cleanReason = reason?.takeIf(String::isNotBlank) ?: "aidl_manual"
+        if (destroyed.get()) {
+            return VirtualDisplayInputRecoveryResult(
+                displayId = displayId,
+                reason = cleanReason,
+                executed = false,
+                recovered = false,
+                rejectedReason = "service_destroyed",
+            ).toJson()
+        }
+        if (displayId <= Display.DEFAULT_DISPLAY) {
+            return vdInputRecoverer.recoverVirtualDisplayInputInPlace(
+                displayId = displayId,
+                reason = cleanReason,
+                runProbeIfNeeded = true,
+            ).toJson()
+        }
+        val activeVd = activeVirtualDisplayId()
+        if (activeVd <= Display.DEFAULT_DISPLAY || displayId != activeVd) {
+            return VirtualDisplayInputRecoveryResult(
+                displayId = displayId,
+                reason = cleanReason,
+                executed = false,
+                recovered = false,
+                rejectedReason = "display_id_mismatch",
+            ).toJson()
+        }
+        return vdInputRecoverer.recoverVirtualDisplayInputInPlace(
+            displayId = displayId,
+            reason = cleanReason,
+            runProbeIfNeeded = true,
+        ).toJson()
+    }
+
+    private fun dispatchNonStickyInputProbe(displayId: Int): Boolean {
+        if (displayId <= Display.DEFAULT_DISPLAY || destroyed.get()) return false
+        if (displayId != activeVirtualDisplayId()) return false
+        val confirm = VirtualDisplayManager.getLastConfirmation()
+        val cfg = VirtualDisplayManager.getConfig()
+        val maxW = if (confirm != null && confirm.actualWidth > 0) confirm.actualWidth else cfg.width
+        val maxH = if (confirm != null && confirm.actualHeight > 0) confirm.actualHeight else cfg.height
+        val probeX = if (maxW > 2) maxW / 2 else 1
+        val probeY = 1
+        // 严格 allowSticky = false，严禁污染 stickyDisplayId，保留云手机 SecurityException 秒切逻辑
+        return ShellTouchFallback.dispatchTap(displayId, probeX, probeY, 20L, maxW, maxH, false)
+    }
+
+    private fun scheduleAsyncInputRecovery(displayId: Int, reason: String) {
+        if (destroyed.get() || displayId <= Display.DEFAULT_DISPLAY) return
+        if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return
+        if (displayId != activeVirtualDisplayId()) return
+        runCatching {
+            inputRecoveryExecutor.execute {
+                if (destroyed.get() || virtualDisplayMode.get() != DisplayMode.BACKGROUND) return@execute
+                if (displayId != activeVirtualDisplayId()) return@execute
+                vdInputRecoverer.recoverVirtualDisplayInputInPlace(
+                    displayId = displayId,
+                    reason = reason,
+                    runProbeIfNeeded = true,
+                )
+            }
+        }.onFailure { err ->
+            Ln.w("$TAG: failed to schedule async VD input recovery: ${err.message}")
+        }
+    }
+
     override fun getDisplayDiagnosticsJson(executionId: String?, targetPackage: String?): String {
         val modeName = if (virtualDisplayMode.get() == DisplayMode.PRIMARY) "foreground" else "background"
         val resolvedPkg = targetPackage?.takeIf { it.isNotBlank() } ?: AppWatchdog.targetPackage
@@ -1751,6 +1865,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
         runCatching { previewDetachExecutor.shutdownNow() }
         runCatching { previewShellExecutor.shutdownNow() }
+        DriverClass.setInputAnomalyListener(null)
+        runCatching { inputRecoveryExecutor.shutdownNow() }
         if (!NativeBridgeLib.LOADED) return
         val worker = Thread { NativeBridgeLib.shutdownPreview() }.apply {
             name = "preview-shutdown"
@@ -2194,6 +2310,7 @@ internal fun executeStaleFrameVerdict(
     ensureDisplayAwake: (Int) -> Boolean,
     refreshDisplayReadback: () -> Boolean,
     repinAppToDisplay: (packageName: String, displayId: Int) -> Boolean,
+    recoverInputInPlace: ((Int) -> VirtualDisplayInputRecoveryResult?)? = null,
     markVirtualDisplayNeedsRecreate: () -> Unit = {},
     reapplyFocusBoost: (Int) -> Unit = {},
     syncKeepAlive: () -> Unit = {},
@@ -2276,15 +2393,22 @@ internal fun executeStaleFrameVerdict(
                 if (awake && readbackOk && sameGeneration && targetPkg != null) {
                     repinOk = runCatching { repinAppToDisplay(targetPkg, vdId) }.getOrDefault(false)
                     if (repinOk) {
+                        val inputRecovery = runCatching { recoverInputInPlace?.invoke(vdId) }.getOrNull()
                         reapplyFocusBoost(vdId)
                         syncKeepAlive()
                         val action = if (onDisplayBefore) "inplace_repin_refresh" else "inplace_repin_redrift"
+                        val inputSuffix = if (inputRecovery != null) {
+                            " inputRecovered=${inputRecovery.recovered} syncTx=${inputRecovery.l2SyncInputTransactionsOk}"
+                        } else {
+                            ""
+                        }
                         val outcome = ControlledRecoveryOutcome(
                             attempted = true,
                             executed = true,
                             action = action,
-                            detail = "status=${verdict.status} vd=$vdId gen=$liveGen pkg=$targetPkg onDisplayBefore=$onDisplayBefore",
+                            detail = "status=${verdict.status} vd=$vdId gen=$liveGen pkg=$targetPkg onDisplayBefore=$onDisplayBefore$inputSuffix",
                             displayGeneration = liveGen,
+                            scheduledRecreateForNextStart = inputRecovery?.needsRecreateMarked == true,
                         )
                         logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed in-place: $outcome")
                         return outcome

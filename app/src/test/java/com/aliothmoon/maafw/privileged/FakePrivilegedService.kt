@@ -314,6 +314,14 @@ open class FakePrivilegedService : RemoteService {
         return holdAndSaveResult
     }
 
+    val recoverVirtualDisplayInputCalls: MutableList<Pair<Int, String?>> = mutableListOf()
+    var recoverVirtualDisplayInputResult: String = "{\"executed\":true,\"recovered\":true}"
+
+    override fun recoverVirtualDisplayInputInPlace(displayId: Int, reason: String?): String {
+        recoverVirtualDisplayInputCalls += displayId to reason
+        return recoverVirtualDisplayInputResult
+    }
+
     override fun pinchVirtualDisplay(
         cx: Int,
         cy: Int,
