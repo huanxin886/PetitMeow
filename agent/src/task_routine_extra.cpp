@@ -1266,26 +1266,103 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     const Point input_pt = detail::map_pt_720(*ctx.mapper, 580, 313);
     const Point confirm_fb = detail::map_pt_720(*ctx.mapper, 640, 458);
 
+    // 兑换成功点击结果确认后，部分版本会关闭兑换码弹窗退回「用户设置/账号」页；
+    // 每轮提交前确保弹窗处于打开状态，若已退回账号页则自动重新点击「前往兑换」。
+    auto ensure_modal_open_for_next = [&](bool& reopened_out) -> bool {
+        reopened_out = false;
+        auto mc = ctx.frames->capture();
+        if (!mc.ok() || mc.value.empty()) {
+            return false;
+        }
+        const ImageView mfv = mc.value.view();
+        if (check_redeem_net(mfv, /*require_visual_hint=*/true) < 0) {
+            return false;
+        }
+        if (is_modal_open(mfv)) {
+            return true;
+        }
+        // 若仍在设置页但不在账号页，先切回账号页。
+        Image cur_img = std::move(mc.value);
+        if (!is_in_account(cur_img.view()) && is_in_settings(cur_img.view())) {
+            Point acct_pt = detail::map_pt_720(*ctx.mapper, 70, 436);
+            if (ctx.vision) {
+                if (auto found = ctx.vision->claim.find_settings_account(cur_img.view(), settings_left_rail_roi, s, 0.72); found) {
+                    acct_pt = *found;
+                } else if (auto found_pc = ctx.vision->claim.find_settings_account(cur_img.view(), settings_top_pill_roi, s, 0.72); found_pc) {
+                    acct_pt = *found_pc;
+                }
+            }
+            (void)ctx.touch->click(acct_pt.x, acct_pt.y);
+            for (int poll = 0; poll < 4 && !ctx.should_stop(); ++poll) {
+                ctx.clock->sleep_s(0.30);
+                auto ac = ctx.frames->capture();
+                if (!ac.ok() || ac.value.empty()) return false;
+                cur_img = std::move(ac.value);
+                if (is_modal_open(cur_img.view())) {
+                    reopened_out = true;
+                    return true;
+                }
+                if (is_in_account(cur_img.view())) break;
+            }
+        }
+        if (ctx.should_stop()) return false;
+        if (!is_in_account(cur_img.view())) {
+            return false;
+        }
+        detail::emit_info(ctx, "兑换弹窗已关闭，正在重新点击「前往兑换」打开输入弹窗……");
+        auto go_btn = detail::find_ocr_roi(ctx, cur_img.view(), go_roi, {"前往兑换"});
+        detail::click_hit_or(ctx, go_btn, detail::map_pt_720(*ctx.mapper, 1054, 253));
+        for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
+            ctx.clock->sleep_s(0.30);
+            auto rc = ctx.frames->capture();
+            if (!rc.ok() || rc.value.empty()) return false;
+            if (is_modal_open(rc.value.view())) {
+                reopened_out = true;
+                return true;
+            }
+        }
+        return false;
+    };
+
     bool stopped_by_user = false;
     bool capture_failed_in_loop = false;
+    double last_submit_at = -1e9;
+    constexpr double kRedeemSubmitCooldownS = 5.2;
 
     for (std::size_t idx = 0; idx < codes.size(); ++idx) {
         if (ctx.should_stop()) { stopped_by_user = true; break; }
         const std::string& code = codes[idx];
         const std::string tag = "[" + std::to_string(idx + 1) + "/" + std::to_string(total_codes) + "] ";
 
+        bool modal_reopened = false;
         if (idx > 0) {
-            (void)ctx.touch->click(clear_pt.x, clear_pt.y);
-            ctx.clock->sleep_s(0.25);
-            // 等待上一条的内联红字气泡消退，避免误判当前码。
-            for (int w = 0; w < 3 && !ctx.should_stop(); ++w) {
-                auto cc = ctx.frames->capture();
-                if (!cc.ok() || !ClaimVision::has_redeem_inline_error_red(cc.value.view(), inline_err_roi, s)) {
-                    break;
-                }
-                ctx.clock->sleep_s(0.25);
+            if (!ensure_modal_open_for_next(modal_reopened)) {
+                if (network_fatal_triggered || !res.ok) break;
+                if (ctx.should_stop()) { stopped_by_user = true; break; }
+                ++res.total_attempted;
+                ++res.retryable_errors;
+                res.retryable_codes.push_back(code);
+                const int rem = std::max(0, total_codes - res.total_attempted);
+                detail::emit_warn(ctx, tag + code + " → 兑换弹窗已关闭且未能重新打开（已跳过提交，待重试）｜成功 " +
+                                           std::to_string(res.succeeded) +
+                                           " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
+                                           " / 失败待重试 " + std::to_string(res.retryable_errors) +
+                                           " / 待兑换 " + std::to_string(rem));
+                continue;
             }
-            if (ctx.should_stop()) { stopped_by_user = true; break; }
+            if (!modal_reopened) {
+                (void)ctx.touch->click(clear_pt.x, clear_pt.y);
+                ctx.clock->sleep_s(0.25);
+                // 等待上一条的内联红字气泡消退，避免误判当前码。
+                for (int w = 0; w < 3 && !ctx.should_stop(); ++w) {
+                    auto cc = ctx.frames->capture();
+                    if (!cc.ok() || !ClaimVision::has_redeem_inline_error_red(cc.value.view(), inline_err_roi, s)) {
+                        break;
+                    }
+                    ctx.clock->sleep_s(0.25);
+                }
+                if (ctx.should_stop()) { stopped_by_user = true; break; }
+            }
         }
         (void)ctx.touch->click(input_pt.x, input_pt.y);
         ctx.clock->sleep_s(0.40);
@@ -1305,7 +1382,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         (void)dismiss_unity_keyboard_bar(ctx);
         if (ctx.should_stop()) { stopped_by_user = true; break; }
 
-        // 等待兑换码弹窗仍在场且提交按钮无倒计时数字（最长 7.5s）。
+        // 等待兑换码弹窗仍在场、跨条 5s 冷却期届满且提交按钮无倒计时数字（最长 10.5s）。
         std::optional<OcrHit> submit_hit;
         bool submit_capture_failed = false;
         bool modal_seen_while_waiting = false;
@@ -1313,7 +1390,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         bool tried_blank_dismiss = false;
         int submit_absent_polls = 0;
         const double wait_start = ctx.clock->now_s();
-        const double wait_deadline = wait_start + 7.5;
+        const double wait_deadline = wait_start + 10.5;
         while (ctx.clock->now_s() <= wait_deadline && !ctx.should_stop()) {
             auto sc = ctx.frames->capture();
             if (!sc.ok() || sc.value.empty()) {
@@ -1326,16 +1403,26 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             }
             if (is_modal_open(sfv)) {
                 modal_seen_while_waiting = true;
+                const double now_poll = ctx.clock->now_s();
+                const bool in_submit_cooldown =
+                    (last_submit_at > -1e8) && ((now_poll - last_submit_at) < kRedeemSubmitCooldownS);
                 bool any_submit_text = false;
                 for (const auto& h : detail::ocr_roi(ctx, sfv, submit_roi)) {
                     if (h.text.find("兑换") != std::string::npos) {
                         any_submit_text = true;
                     }
                     if (!h.box.empty() && is_submit_ready_text(h.text)) {
-                        submit_hit = h;
-                        break;
-                    }
-                    if (!logged_cd && h.text.find("兑换") != std::string::npos) {
+                        if (!in_submit_cooldown) {
+                            submit_hit = h;
+                            break;
+                        }
+                        if (!logged_cd) {
+                            logged_cd = true;
+                            const double rem_cd = std::max(0.1, kRedeemSubmitCooldownS - (now_poll - last_submit_at));
+                            detail::emit_info(ctx, tag + code + " 等待 5s 兑换冷却（剩余约 " +
+                                                       std::to_string(static_cast<int>(std::ceil(rem_cd))) + "s）");
+                        }
+                    } else if (!logged_cd && h.text.find("兑换") != std::string::npos) {
                         logged_cd = true;
                         detail::emit_info(ctx, tag + code + " 等待冷却：" + h.text);
                     }
@@ -1398,6 +1485,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                                        " / 待兑换 " + std::to_string(rem));
             continue;
         }
+        last_submit_at = ctx.clock->now_s();
 
         // 轮询结果（最长 4.5s）：① 弹窗提示；② 内联红字提示。
         RedeemStatus status = RedeemStatus::Unknown;

@@ -723,6 +723,84 @@ PETIT_TEST(RedeemCodesMobileFullNavigationAndUnityBar) {
     EXPECT_TRUE(screen == Screen::World);
 }
 
+// 5b2. 兑换成功后点确认导致弹窗关闭退回账号页：下一条自动重新点「前往兑换」并严格守住 5s 冷却期。
+PETIT_TEST(RedeemCodesReopensModalAfterSuccessAndHonors5sCooldown) {
+    enum class Screen { SettingsAccount, Modal, ResultDialog };
+    Screen screen = Screen::Modal;
+    int reopen_clicks = 0;
+    int clear_clicks = 0;
+    std::vector<double> submit_times;
+
+    FakeClock clock;
+    struct StateTouch final : petit::ITouchBackend {
+        std::function<void(int, int)> on_click;
+        bool click(int x, int y, int, int) override {
+            if (on_click) on_click(x, y);
+            return true;
+        }
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    } touch_be;
+
+    touch_be.on_click = [&](int x, int y) {
+        if (screen == Screen::SettingsAccount && x >= 940 && x <= 1180 && y >= 210 && y <= 290) {
+            ++reopen_clicks;
+            screen = Screen::Modal;
+        } else if (screen == Screen::Modal && x >= 725 && x <= 775 && y >= 295 && y <= 335) {
+            ++clear_clicks;
+        } else if (screen == Screen::Modal && x >= 580 && x <= 700 && y >= 420 && y <= 485) {
+            submit_times.push_back(clock.now_s());
+            screen = Screen::ResultDialog;
+        } else if (screen == Screen::ResultDialog && x >= 580 && x <= 700 && y >= 420 && y <= 490) {
+            // 实机场景：点击兑换成功确认后弹窗关闭并退回「用户设置/账号」页。
+            screen = Screen::SettingsAccount;
+        }
+    };
+
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    RecordingInput input;
+    ScriptFrameSource frames{[](int) { return blank_frame(); }};
+    ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (screen == Screen::SettingsAccount) {
+            if (roi.y == 15 && roi.h == 85) return {{"设置 账号", {60, 30, 120, 30}, 0.99}};
+            if (roi.y == 165 && roi.h == 145) return {{"前往兑换", {941, 226, 227, 53}, 0.99}};
+            return {};
+        }
+        if (screen == Screen::Modal) {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            // 故意让 OCR 始终返回纯「兑换」（模拟漏读倒计时括号），验证代码仍按 5s 冷却期拦截提前提交。
+            if (roi.y == 405 && roi.h == 95) return {{"兑换", {600, 440, 80, 26}, 0.99}};
+            return {};
+        }
+        if (screen == Screen::ResultDialog) {
+            if (roi.y == 140 && roi.h == 380) return {{"兑换提示", {580, 200, 100, 30}, 0.99}};
+            if (roi.y == 210 && roi.h == 200) return {{"兑换成功，奖励已发至飞件箱", {460, 300, 260, 30}, 0.99}};
+            if (roi.y == 405 && roi.h == 105) return {{"确认", {600, 440, 80, 30}, 0.99}};
+            return {};
+        }
+        return {};
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr; ctx.clock = &clock;
+    ctx.mapper = &mapper; ctx.text_input = &input;
+
+    petit::RedeemCodesConfig cfg{};
+    cfg.use_builtin = false;
+    cfg.custom_codes = "XBGDhykbFX, XBGDtapHP";
+    const auto r = petit::run_redeem_codes(ctx, cfg);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.total_attempted, 2);
+    EXPECT_EQ(r.succeeded, 2);
+    EXPECT_EQ(reopen_clicks, 1);
+    EXPECT_EQ(clear_clicks, 0);
+    EXPECT_EQ(submit_times.size(), std::size_t{2});
+    EXPECT_TRUE((submit_times[1] - submit_times[0]) >= 5.0);
+}
+
 // 5c. ClaimVision 多尺度模板匹配：手机端 1.15x 放大图标可在 1.0x 未达标时命中。
 PETIT_TEST(ClaimVisionMultiScaleMatches115xMobileIcons) {
     petit::Image tpl(36, 36, 3);
