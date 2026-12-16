@@ -1432,11 +1432,12 @@ PETIT_TEST(fishing_cast_closed_loop_latency_overshoot_benchmark) {
     petit::VisionBundle vision;
     vision.bobber.set_templates(make_minimal_tpl(), {});
 
-    const std::array<petit::CastStrategy, 4> strategies = {
+    const std::array<petit::CastStrategy, 5> strategies = {
         petit::CastStrategy::V034Classic,
         petit::CastStrategy::MobileRefined,
         petit::CastStrategy::CenterRecheck,
         petit::CastStrategy::FlickCast,
+        petit::CastStrategy::V037FastPrecise,
     };
 
     auto run_sim = [&](petit::CastStrategy strat, int latency_ticks, double gain_ratio) {
@@ -1625,6 +1626,64 @@ PETIT_TEST(fishing_cast_inflight_compensation_tracks_moving_fish_under_latency) 
     EXPECT_TRUE(ar.cast_released);
     EXPECT_FALSE(ar.clamped);
     EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+}
+
+PETIT_TEST(v037_fast_precise_profile_parse_and_reachability_precheck) {
+    petit::CastStrategy parsed = petit::CastStrategy::V034Classic;
+    EXPECT_TRUE(petit::try_parse_cast_strategy("v037_fast_precise", parsed));
+    EXPECT_EQ(parsed, petit::CastStrategy::V037FastPrecise);
+    parsed = petit::CastStrategy::V034Classic;
+    EXPECT_TRUE(petit::try_parse_cast_strategy(" V037_FAST_PRECISE ", parsed, /*allow_normalize=*/true));
+    EXPECT_EQ(parsed, petit::CastStrategy::V037FastPrecise);
+    EXPECT_EQ(std::string(petit::cast_strategy_to_string(petit::CastStrategy::V037FastPrecise)), "v037_fast_precise");
+    const auto prof = petit::resolve_cast_strategy_profile(petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(prof.fast_damped_first_jump);
+    EXPECT_TRUE(prof.enable_reachability_precheck);
+    EXPECT_TRUE(prof.solid_nudge_allow_cold_start);
+    EXPECT_TRUE(prof.predictive_lead);
+    EXPECT_FALSE(prof.verify_fish_before_release);
+    EXPECT_TRUE(prof.loop_sleep_s < petit::resolve_cast_strategy_profile(petit::CastStrategy::V034Classic).loop_sleep_s);
+
+    // Reachability precheck: fish 360px away (beyond max stick travel ~207px at 720p) should clamp early without burning 6 frames.
+    const double est_gain = 1.0 / petit::kReticleBaseInvGain720;
+    petit::detail::reset_reticle_aim_calib_for_test(est_gain, est_gain, 3);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    RecordingTouch hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    int frame_calls = 0;
+    LambdaFrames frames([&](int) {
+        ++frame_calls;
+        return make_blank_frame();
+    });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        return make_ai_bobber(petit::BobberState::Miss, {640, 320}, 0.05, 0.90);
+    });
+    auto live_fish = [&](const petit::ImageView&) {
+        petit::FishShadow f{};
+        f.cx = 1000;
+        f.cy = 320;
+        return std::vector<petit::FishShadow>{f};
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {1000, 320}, 0.26, 3.0,
+        /*strict_hit=*/true, /*cancel_down=*/true, petit::OceanSide::None,
+        /*guard_competitor=*/false, {}, live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.clamped);
+    EXPECT_FALSE(ar.hit_fish);
+    EXPECT_TRUE(frame_calls <= 4);
 }
 
 int main() {

@@ -743,6 +743,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         detail::emit_info(ctx, "连续两次首段过冲，本次降级改用分段瞄准");
     }
     bool v034_first_miss_jump_done = false;
+    bool fast_jump_allowed = prof.fast_damped_first_jump && g_reticle_aim_calib.consume_allow_flick();
+    bool fast_jump_done = false;
+    std::optional<Point> fast_jump_start_bobber;
+    std::optional<Point> fast_jump_target_pt;
     bool direct_settling = false;
     bool last_step_was_direct = false;
     bool last_step_boundary_clipped = false;
@@ -993,6 +997,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             direct_settle_prev_gap_720.reset();
             direct_start_bobber.reset();
             direct_target_pt.reset();
+            fast_jump_start_bobber.reset();
+            fast_jump_target_pt.reset();
             direct_settle_samples = 0;
             last_step_was_direct = false;
             last_step_boundary_clipped = false;
@@ -1007,6 +1013,34 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             continue;
         }
         none_streak = 0;
+
+        // 0.3.7 阻尼首跳后的过冲自适应反馈：待浮标实际移动或直接实线命中后判定是否越过目标 >12px。
+        if (fast_jump_start_bobber.has_value() && fast_jump_target_pt.has_value()) {
+            const double moved_from_start = std::hypot(
+                static_cast<double>(bh.center.x - fast_jump_start_bobber->x),
+                static_cast<double>(bh.center.y - fast_jump_start_bobber->y));
+            if (bh.state == BobberState::Hit) {
+                g_reticle_aim_calib.record_flick_result(/*overshot=*/false);
+                fast_jump_start_bobber.reset();
+                fast_jump_target_pt.reset();
+            } else if (bh.state == BobberState::Red) {
+                g_reticle_aim_calib.reject_trial("red_ring");
+                fast_jump_start_bobber.reset();
+                fast_jump_target_pt.reset();
+            } else if (moved_from_start >= 8.0 * s) {
+                const double sx0 = static_cast<double>(fast_jump_start_bobber->x);
+                const double sy0 = static_cast<double>(fast_jump_start_bobber->y);
+                const double tx0 = static_cast<double>(fast_jump_target_pt->x);
+                const double ty0 = static_cast<double>(fast_jump_target_pt->y);
+                const double cx0 = static_cast<double>(bh.center.x);
+                const double cy0 = static_cast<double>(bh.center.y);
+                const bool crossed_x = ((sx0 - tx0) * (cx0 - tx0) < 0.0) && (std::abs(cx0 - tx0) > 12.0 * s);
+                const bool crossed_y = ((sy0 - ty0) * (cy0 - ty0) < 0.0) && (std::abs(cy0 - ty0) > 12.0 * s);
+                g_reticle_aim_calib.record_flick_result(crossed_x || crossed_y);
+                fast_jump_start_bobber.reset();
+                fast_jump_target_pt.reset();
+            }
+        }
 
         // FlickCast（PR #429/#536/#603）首段甩指后稳态观测：
         // 等待浮标惯性停稳（帧间漂移 <= 8px）后再放行增益校准与微调；检测明显回弹与越过目标的过冲。
@@ -1618,9 +1652,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     (has_live_fish_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
                 if (!mirage_far_empty) {
                     lost_hit_recover_tries = 0;
-                    // 按策略执行实线偏心收心（v034_classic 最多 1 次 ±18dp，mobile_refined 最多 2 次 ±26dp）。
+                    // 按策略执行实线偏心收心（v034_classic 最多 1 次 ±18dp，mobile_refined 最多 2 次 ±26dp，v037 允许冷启动收心）。
                     if (solid_center_nudges < prof.max_solid_center_nudges && bh.ai_used &&
-                        g_reticle_aim_calib.total_samples() >= 2) {
+                        (prof.solid_nudge_allow_cold_start || g_reticle_aim_calib.total_samples() >= 2)) {
                         const double edge_dx = (cur_fx - bh.center.x) / s;
                         const double edge_dy = (cur_fy - bh.center.y) / s;
                         const double edge_dist = std::hypot(edge_dx, edge_dy);
@@ -1837,6 +1871,51 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             last_sent_dy = 0.0;
         }
 
+        // 0.3.7 极速精准：结合甩枪分轴置信度阻尼系数与保向圆周映射，在首次 Miss (>60px) 时一步直推到位，
+        // 省略 120ms 强制静置等待，借助在途指令 FIFO 核销与 70ms 紧凑节拍立即进入残差微调收口。
+        if (prof.fast_damped_first_jump && fast_jump_allowed && !fast_jump_done &&
+            bh.state == BobberState::Miss && dist > 60.0) {
+            const double safe_kx = std::max(1.0, g_reticle_aim_calib.live_kx());
+            const double safe_ky = std::max(1.0, g_reticle_aim_calib.live_ky());
+            const double damped_frac = std::min(0.88, g_reticle_aim_calib.direct_fraction(ex, ey) * 0.90);
+            const MobileFlickStickTarget flick = compute_mobile_flick_stick_target(
+                stick_x, stick_y, ex * damped_frac, ey * damped_frac,
+                safe_kx, safe_ky, /*calibrated=*/true, kMaxStickRadius720);
+            const int raw_ax = static_cast<int>(std::lround(cast_pt.x + flick.next_sx * s));
+            const int raw_ay = static_cast<int>(std::lround(cast_pt.y + flick.next_sy * s));
+            const int ax = std::clamp(raw_ax, safe_x0, safe_x1);
+            const int ay = std::clamp(raw_ay, safe_y0, safe_y1);
+            const bool moved = (!authorize_release || !ctx.should_stop()) &&
+                               ctx.touch->move(0, ax, ay);
+            if (moved) {
+                fast_jump_done = true;
+                fast_jump_start_bobber = active_bobber_center;
+                fast_jump_target_pt = Point{
+                    static_cast<int>(std::lround(aim_tx)),
+                    static_cast<int>(std::lround(aim_ty)),
+                };
+                last_step_was_direct = true;
+                last_step_boundary_clipped = flick.boundary_clipped || (ax != raw_ax) || (ay != raw_ay);
+                g_reticle_aim_calib.record_trial_motion(/*is_direct=*/true, /*is_probing=*/false, /*is_retry=*/false);
+                last_sent_dx = static_cast<double>(ax - cur_ax) / s;
+                last_sent_dy = static_cast<double>(ay - cur_ay) / s;
+                push_in_flight(last_sent_dx, last_sent_dy, now);
+                stick_x = static_cast<double>(ax - cast_pt.x) / s;
+                stick_y = static_cast<double>(ay - cast_pt.y) / s;
+                cur_ax = ax;
+                cur_ay = ay;
+                detail::emit_info(ctx, "0.3.7阻尼首跳 [dist=" + std::to_string(static_cast<int>(std::lround(dist))) +
+                                           "px scale=" + std::to_string(static_cast<int>(std::lround(damped_frac * 100.0))) +
+                                           "% stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
+                                           std::to_string(static_cast<int>(std::lround(stick_y))) + ")" +
+                                           (flick.boundary_clipped ? " clipped" : "") + "]");
+                ctx.clock->sleep_s(prof.loop_sleep_s);
+                continue;
+            }
+            last_sent_dx = 0.0;
+            last_sent_dy = 0.0;
+        }
+
         // 扣除仍在采集/触控管线中尚未反映到画面的在途位移（同向非反转截断），防止 L=1..2 延迟叠加重复推杆导致过冲。
         if (!in_flight_moves.empty()) {
             double pend_x = 0.0;
@@ -1859,6 +1938,24 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 last_sent_dy = 0.0;
                 ctx.clock->sleep_s(prof.loop_sleep_s);
                 continue;
+            }
+        }
+
+        // Astra 10b §5.3 可达性预判：当前摇杆已接近外环 (>=0.92*R_max) 且扣除在途后目标仍显著超出可达扇区 (>1.15*R_max) 时，
+        // 提前判 clamped 退出，省去反复顶边空耗。
+        if (prof.enable_reachability_precheck && bh.state == BobberState::Miss && std::hypot(ex, ey) > 45.0) {
+            const double safe_kx = std::max(1.0, g_reticle_aim_calib.live_kx());
+            const double safe_ky = std::max(1.0, g_reticle_aim_calib.live_ky());
+            const double cur_stick_r = std::hypot(stick_x, stick_y);
+            const double req_stick_r = std::hypot(stick_x + ex / safe_kx, stick_y + ey / safe_ky);
+            if (cur_stick_r >= kMaxStickRadius720 * 0.92 && req_stick_r > kMaxStickRadius720 * 1.15) {
+                ++edge_clamp_streak;
+                res.clamped = true;
+                detail::emit_info(ctx, "0.3.7可达性预判超限 [dist=" +
+                                           std::to_string(static_cast<int>(std::lround(std::hypot(ex, ey)))) +
+                                           "px req_r=" + std::to_string(static_cast<int>(std::lround(req_stick_r))) +
+                                           "px]，提前结束并重靠岸");
+                break;
             }
         }
 

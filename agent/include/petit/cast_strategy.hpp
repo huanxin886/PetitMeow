@@ -8,12 +8,13 @@
 
 namespace petit {
 
-// 统一钓鱼抛竿策略（4 选 1，默认 V034Classic）。
+// 统一钓鱼抛竿策略（5 选 1，默认 V034Classic）。
 enum class CastStrategy {
-    V034Classic = 0,   // 0.3.4 经典算法（默认）：轻转、柔靠、宽容实线确认、保留全部 P0 修复
-    MobileRefined = 1, // 移动微调：严格鱼心距离护栏、双次偏心收心与停滞重靠岸
-    CenterRecheck = 2, // 落点复核微调（上游 PR #229/#246）：零提前量 + 松手前无遮罩全帧复核与原地重锚
-    FlickCast = 3,     // 甩枪直达（上游 PR #429 移动映射）：首段跨距射线圆周直达 + 稳态观测 + 复核松手
+    V034Classic = 0,     // 0.3.4 经典算法（默认）：轻转、柔靠、宽容实线确认、保留全部 P0 修复
+    MobileRefined = 1,   // 移动微调：严格鱼心距离护栏、双次偏心收心与停滞重靠岸
+    CenterRecheck = 2,   // 落点复核微调（上游 PR #229/#246）：零提前量 + 松手前无遮罩全帧复核与原地重锚
+    FlickCast = 3,       // 甩枪直达（上游 PR #429 移动映射）：首段跨距射线圆周直达 + 稳态观测 + 复核松手
+    V037FastPrecise = 4, // 0.3.7 极速精准（基于 0.3.4 + 甩枪阻尼首跳 + Astra 10b 在途补偿与可达性预判）
 };
 
 // 甩枪直达与落点复核的 720p 归一化算法常量（与上游 PR #229/#246/#429 对齐）。
@@ -249,6 +250,9 @@ struct CastStrategyProfile {
     // 2. 闭环瞄准与松手复核
     bool predictive_lead = true;
     bool direct_first_move = false;
+    bool fast_damped_first_jump = false;
+    bool enable_reachability_precheck = false;
+    bool solid_nudge_allow_cold_start = false;
     bool verify_fish_before_release = false;
     double loop_sleep_s = 0.12;
     bool enable_dist_stall_clamp = false;
@@ -276,11 +280,12 @@ inline constexpr const char* cast_strategy_to_string(CastStrategy strategy) noex
     case CastStrategy::MobileRefined: return "mobile_refined";
     case CastStrategy::CenterRecheck: return "center_recheck";
     case CastStrategy::FlickCast: return "flick_cast";
+    case CastStrategy::V037FastPrecise: return "v037_fast_precise";
     }
     return "v034_classic";
 }
 
-// 解析抛竿策略枚举：默认严格比对 4 个小写标准名（供 S1 配置校验）；allow_normalize=true 时允许去首尾空白与大小写归一化。
+// 解析抛竿策略枚举：默认严格比对 5 个小写标准名（供 S1 配置校验）；allow_normalize=true 时允许去首尾空白与大小写归一化。
 inline bool try_parse_cast_strategy(std::string_view raw,
                                     CastStrategy& out,
                                     bool allow_normalize = false) noexcept {
@@ -299,6 +304,10 @@ inline bool try_parse_cast_strategy(std::string_view raw,
         }
         if (s == "flick_cast") {
             out = CastStrategy::FlickCast;
+            return true;
+        }
+        if (s == "v037_fast_precise") {
+            out = CastStrategy::V037FastPrecise;
             return true;
         }
         return false;
@@ -444,6 +453,38 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.reel_immediate_hold_on_bite = true;
         p.stow_rod_after_coastal_attempt = false;
         p.post_cast_pitch_passes = 3;
+        return p;
+
+    case CastStrategy::V037FastPrecise:
+        // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，融合甩枪射线-圆周阻尼首跳（上限 0.90x 根治过冲）、
+        // 70ms 高频闭环（配合在途 FIFO 延迟补偿）、Astra 10b 不可达边界预判与冷启动单次快收心。
+        p.cam_center_tol_px = 68.0;
+        p.approach_trigger_dist_720 = 300.0;
+        p.approach_ideal_dist_720 = 240.0;
+
+        p.predictive_lead = true;
+        p.direct_first_move = false;
+        p.fast_damped_first_jump = true;
+        p.enable_reachability_precheck = true;
+        p.solid_nudge_allow_cold_start = true;
+        p.verify_fish_before_release = false;
+        p.loop_sleep_s = 0.070;
+        p.enable_dist_stall_clamp = false;
+        p.motion_clamp_min_sent_720 = 12.0;
+        p.enable_static_rock_fast_miss = false;
+        p.require_ai_solid_dist_gate = false;
+        p.strict_geometric_candidate = false;
+        p.max_solid_center_nudges = 1;
+        p.solid_nudge_min_edge_720 = 26.0;
+        p.solid_nudge_max_edge_720 = 100.0;
+        p.solid_nudge_cap_px_720 = 36.0;
+        p.solid_nudge_frac = 0.78;
+        p.solid_nudge_max_stick_step = 24.0;
+        p.solid_nudge_sleep_s = 0.060;
+
+        p.reel_immediate_hold_on_bite = true;
+        p.stow_rod_after_coastal_attempt = false;
+        p.post_cast_pitch_passes = 4;
         return p;
     }
 
