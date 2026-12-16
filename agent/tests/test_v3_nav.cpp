@@ -1691,6 +1691,268 @@ PETIT_TEST(WoodLineDetectorOptionCvAiAndFallback) {
     EXPECT_TRUE(saw_fallback_log);
 }
 
+PETIT_TEST(WoodLineSkippedEmptyStationContinuesToNextTree) {
+    // 站点 #1 仅有路旁沙土砖但外侧无树干（空桩/杂色误停）：必须安全跳过该站并继续沿白线前进，成功砍倒站点 #2。
+    using namespace petit;
+    NavMockTouch input;
+    TouchGuard guard(input, capability_for_backend(BackendMode::Shizuku));
+    NavFakeClock clock;
+    CoordMapper mapper;
+    // 帧序列：
+    // 0..1: 站点 #1（右侧沙土砖但无树干）-> harvest 复核无树干后返回 SkippedStation，进入 leaving 冷却
+    // 2..5: 普通直路前进（每帧背景平移提供真实位移，满足 steps_since_harvest > 0 && clear_steps >= 2 解除 leaving）
+    // 6.. : 站点 #2（右侧沙土砖 + 真实树干，挥斧后出现受击高亮）-> 成功砍倒 1 棵
+    NavScriptFrames frames([&](int i) {
+        Image frame(1280, 720, 3);
+        frame.fill_bgr(55, 168, 72);
+        // 用移动的纹理块模拟真实前行画面运动
+        for (int k = 0; k < 5; ++k) {
+            const int gy = (80 + k * 130 + i * 28) % 660;
+            frame.fill_rect_bgr({220, gy, 36, 26}, 38, 128, 52);
+            frame.fill_rect_bgr({1020, gy, 36, 26}, 38, 128, 52);
+        }
+        const int road = 640 - (i >= 8 ? 32 : 0);
+        frame.fill_rect_bgr({road - 40, 0, 80, 720}, 43, 85, 132);
+        frame.fill_rect_bgr({road - 4, 0, 8, 720}, 232, 232, 232);
+        if (i <= 1) {
+            // 站点 #1：无树干
+            frame.fill_rect_bgr({road + 40, 380, 76, 80}, 123, 180, 220);
+        } else if (i >= 6) {
+            // 站点 #2：有沙土砖 + 树干 + 受击高亮
+            frame.fill_rect_bgr({road + 40, 380, 76, 80}, 123, 180, 220);
+            const int trunk_left = road + 120;
+            for (int x = trunk_left; x < trunk_left + 30; ++x) {
+                const int shade = (x % 6 < 3) ? 0 : 12;
+                frame.fill_rect_bgr({x, 250, 1, 170}, 56 + shade / 2, 92 + shade, 128 + shade);
+            }
+            if (i >= 9) {
+                frame.fill_rect_bgr({trunk_left, 335, 30, 50}, 25, 169, 238);
+            }
+        }
+        return frame;
+    });
+    NavScriptOcr ocr([&](const Rect& roi) -> std::vector<OcrHit> {
+        const Point c = mapper.point("cast_button");
+        if (roi.center() == c) {
+            return {{"砍树", {c.x - 20, c.y + 40, 40, 14}, 0.98}};
+        }
+        return {};
+    });
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.mapper = &mapper;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.frames = &frames;
+    ctx.ocr = &ocr;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    nav::AutoWoodcuttingConfig cfg{};
+    cfg.hits_per_tree = 1;
+    cfg.max_trees = 1;
+    cfg.auto_eat = false;
+    cfg.now_epoch_sec_override = 1796616000LL;
+    EXPECT_TRUE(run_auto_woodcutting(ctx, cfg));
+    EXPECT_EQ(guard.active_count(), 0);
+    bool saw_skip = false;
+    for (const auto& line : logs) {
+        if (line.find("跳过该站") != std::string::npos) {
+            saw_skip = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_skip);
+}
+
+PETIT_TEST(WoodLineMultiHitCalmCooldownAndForwardPickupStep) {
+    // 多斧连砍（hits_per_tree=3）在挥斧冷却窗口画面静止时不应误报"未确认下一次挥斧窗口"；
+    // 树木倒下后应自动前移一小步补拾取并正常结束。
+    using namespace petit;
+    NavMockTouch input;
+    TouchGuard guard(input, capability_for_backend(BackendMode::Shizuku));
+    NavFakeClock clock;
+    CoordMapper mapper;
+    // 抓帧时序：
+    // 0: 巡走命中右侧站点 -> 停步
+    // 1: 停步后复核（静止帧即可通过）
+    // 2: 靠树步后复核
+    // 3: 第1斧后帧（树干受击高亮）
+    // 4: 第1斧冷却帧（与第3帧完全相同，测试静止冷却窗口不假失败）
+    // 5: 第2斧后帧（树干受击高亮位移变化）
+    // 6: 第2斧冷却帧（与第5帧完全相同）
+    // 7: 第3斧后帧（树干倒下消失，受击高亮/变化明显）
+    // 8+: 倒树后拾取与前移拾取帧（无树干）
+    NavScriptFrames frames([&](int i) {
+        Image frame(1280, 720, 3);
+        frame.fill_bgr(55, 168, 72);
+        const int road = 640 - (i >= 2 ? 32 : 0);
+        const int trunk_left = road + 120;
+        frame.fill_rect_bgr({road - 40, 0, 80, 720}, 43, 85, 132);
+        frame.fill_rect_bgr({road - 4, 0, 8, 720}, 232, 232, 232);
+        frame.fill_rect_bgr({road + 40, 380, 76, 80}, 123, 180, 220);
+        const bool tree_standing = (i <= 6);
+        if (tree_standing) {
+            for (int x = trunk_left; x < trunk_left + 30; ++x) {
+                const int shade = (x % 6 < 3) ? 0 : 12;
+                frame.fill_rect_bgr({x, 250, 1, 170}, 56 + shade / 2, 92 + shade, 128 + shade);
+            }
+            if (i == 3 || i == 4) {
+                frame.fill_rect_bgr({trunk_left, 335, 30, 50}, 25, 169, 238);
+            } else if (i == 5 || i == 6) {
+                frame.fill_rect_bgr({trunk_left, 305, 30, 60}, 20, 185, 245);
+            }
+        }
+        return frame;
+    });
+    NavScriptOcr ocr([&](const Rect& roi) -> std::vector<OcrHit> {
+        const Point c = mapper.point("cast_button");
+        if (roi.center() == c) {
+            return {{"砍树", {c.x - 20, c.y + 40, 40, 14}, 0.98}};
+        }
+        return {};
+    });
+    TaskContext ctx{};
+    ctx.mapper = &mapper;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.frames = &frames;
+    ctx.ocr = &ocr;
+
+    nav::AutoWoodcuttingConfig cfg{};
+    cfg.hits_per_tree = 3;
+    cfg.max_trees = 1;
+    cfg.auto_eat = false;
+    cfg.now_epoch_sec_override = 1796616000LL;
+    EXPECT_TRUE(run_auto_woodcutting(ctx, cfg));
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(WoodLineCornerOvershootOfftrackReacquireRecovers) {
+    // 沿白线直走后在直角弯冲出草地（Lost，右侧存在横向白线延伸臂）：
+    // 必须触发脱线重获/回线引导恢复上路并最终完成站点砍树，而不是提前失锁报错。
+    using namespace petit;
+    NavMockTouch input;
+    TouchGuard guard(input, capability_for_backend(BackendMode::Shizuku));
+    NavFakeClock clock;
+    CoordMapper mapper;
+    const Point feet{640, 428};
+    NavScriptFrames frames([&](int i) {
+        Image frame(1280, 720, 3);
+        frame.fill_bgr(55, 168, 72);
+        for (int k = 0; k < 4; ++k) {
+            const int gy = (60 + k * 150 + i * 32) % 660;
+            frame.fill_rect_bgr({180, gy, 34, 24}, 38, 128, 52);
+        }
+        if (i == 0) {
+            // 起点正常直路
+            frame.fill_rect_bgr({feet.x - 40, 0, 80, 720}, 43, 85, 132);
+            frame.fill_rect_bgr({feet.x - 4, 0, 8, 720}, 232, 232, 232);
+        } else if (i == 1) {
+            // 拐弯冲出草地：脚下无白线，脚右上方 120px 处有一条宽横向白线延续臂（触发 offtrack_reacquire / guide_back）
+            frame.fill_rect_bgr({feet.x + 95, feet.y - 165, 320, 76}, 43, 85, 132);
+            frame.fill_rect_bgr({feet.x + 100, feet.y - 130, 310, 10}, 235, 235, 235);
+        } else {
+            // 恢复回线并命中右侧站点
+            const int road = feet.x - (i >= 4 ? 32 : 0);
+            frame.fill_rect_bgr({road - 40, 0, 80, 720}, 43, 85, 132);
+            frame.fill_rect_bgr({road - 4, 0, 8, 720}, 232, 232, 232);
+            frame.fill_rect_bgr({road + 40, 380, 76, 80}, 123, 180, 220);
+            const int trunk_left = road + 120;
+            for (int x = trunk_left; x < trunk_left + 30; ++x) {
+                const int shade = (x % 6 < 3) ? 0 : 12;
+                frame.fill_rect_bgr({x, 250, 1, 170}, 56 + shade / 2, 92 + shade, 128 + shade);
+            }
+            if (i >= 5) {
+                frame.fill_rect_bgr({trunk_left, 335, 30, 50}, 25, 169, 238);
+            }
+        }
+        return frame;
+    });
+    NavScriptOcr ocr([&](const Rect& roi) -> std::vector<OcrHit> {
+        const Point c = mapper.point("cast_button");
+        if (roi.center() == c) {
+            return {{"砍树", {c.x - 20, c.y + 40, 40, 14}, 0.98}};
+        }
+        return {};
+    });
+    TaskContext ctx{};
+    ctx.mapper = &mapper;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.frames = &frames;
+    ctx.ocr = &ocr;
+
+    nav::AutoWoodcuttingConfig cfg{};
+    cfg.hits_per_tree = 1;
+    cfg.max_trees = 1;
+    cfg.auto_eat = false;
+    cfg.now_epoch_sec_override = 1796616000LL;
+    EXPECT_TRUE(run_auto_woodcutting(ctx, cfg));
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(WoodLinePreExistingPickupPillDoesNotMaskWhiffedChop) {
+    // 挥斧前画面已存在「拾取」胶囊（如摇果掉落），若本次挥斧挥空（树干无受击反馈，仅背景轻微波动），
+    // 绝不能被旧拾取胶囊误判为命中，必须返回 false 并报错"树干未响应"。
+    using namespace petit;
+    NavMockTouch input;
+    TouchGuard guard(input, capability_for_backend(BackendMode::Shizuku));
+    NavFakeClock clock;
+    CoordMapper mapper;
+    NavScriptFrames frames([&](int i) {
+        Image frame(1280, 720, 3);
+        frame.fill_bgr(55, 168, 72);
+        const int road = 640 - (i >= 2 ? 32 : 0);
+        const int trunk_left = road + 120;
+        frame.fill_rect_bgr({road - 40, 0, 80, 720}, 43, 85, 132);
+        frame.fill_rect_bgr({road - 4, 0, 8, 720}, 232, 232, 232);
+        frame.fill_rect_bgr({road + 40, 380, 76, 80}, 123, 180, 220);
+        for (int x = trunk_left; x < trunk_left + 30; ++x) {
+            const int shade = (x % 6 < 3) ? 0 : 12;
+            frame.fill_rect_bgr({x, 250, 1, 170}, 56 + shade / 2, 92 + shade, 128 + shade);
+        }
+        // 右侧拾取互动区放置深色胶囊（挥斧前后均存在），模拟摇树后尚未拾取的掉落物
+        frame.fill_rect_bgr({880, 360, 132, 34}, 28, 30, 34);
+        // 左侧草地背景波动确保 capture_settled(require_change=true) 通过，但右侧树干本身完全无受击高亮
+        frame.fill_rect_bgr({395, 295, 22, 22}, i % 2 ? 99 : 60, 40, 160);
+        return frame;
+    });
+    NavScriptOcr ocr([&](const Rect& roi) -> std::vector<OcrHit> {
+        const Point c = mapper.point("cast_button");
+        if (roi.center() == c) {
+            return {{"砍树", {c.x - 20, c.y + 40, 40, 14}, 0.98}};
+        }
+        if (roi.x >= 800 && roi.y >= 300 && roi.y <= 450) {
+            return {{"拾取", {roi.x + 10, roi.y + 6, 48, 20}, 0.96}};
+        }
+        return {};
+    });
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.mapper = &mapper;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.frames = &frames;
+    ctx.ocr = &ocr;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    nav::AutoWoodcuttingConfig cfg{};
+    cfg.hits_per_tree = 1;
+    cfg.max_trees = 1;
+    cfg.auto_eat = false;
+    cfg.now_epoch_sec_override = 1796616000LL;
+    EXPECT_FALSE(run_auto_woodcutting(ctx, cfg));
+    EXPECT_EQ(guard.active_count(), 0);
+    bool saw_whiff = false;
+    for (const auto& line : logs) {
+        if (line.find("树干未响应") != std::string::npos) {
+            saw_whiff = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_whiff);
+}
+
 // NAV-02：跨账号 6/7 层防串岛（含 privileged_sync_tree manifest 筛选与未烘焙模板拒落盘）。
 PETIT_TEST(BppNav02CrossAccountSixVsSevenLayerAndUnbakedTemplateGuard) {
     namespace bpp = nav::bpp;

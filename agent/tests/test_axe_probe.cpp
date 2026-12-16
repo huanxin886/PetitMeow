@@ -189,4 +189,46 @@ PETIT_TEST(axe_calibrated_mobile_template_requires_centered_match_and_cannot_ove
     EXPECT_FALSE(f.ready());
 }
 
+PETIT_TEST(axe_pure_icon_dimmed_warm_mobile_button_and_should_stop_guard) {
+    // 1. 暗光/暖色调移动端纯图标斧头按钮（low=192 >= 188, peak-low=20 <= 30）：
+    //    带按钮圆环时应正常放行；无按钮圆环或仅对称竖条时仍安全拒绝。
+    Fixture f;
+    f.paint_mobile_button_ring();
+    f.frame.fill_rect_bgr({f.center.x, f.center.y - 16, 4, 37}, 192, 200, 212);
+    f.frame.fill_rect_bgr({f.center.x - 14, f.center.y - 16, 17, 11}, 192, 200, 212);
+    EXPECT_TRUE(f.ready());
+
+    Fixture no_ring;
+    no_ring.frame.fill_rect_bgr({no_ring.center.x, no_ring.center.y - 16, 4, 37}, 192, 200, 212);
+    no_ring.frame.fill_rect_bgr({no_ring.center.x - 14, no_ring.center.y - 16, 17, 11}, 192, 200, 212);
+    EXPECT_FALSE(no_ring.ready());
+
+    // 2. 当任务已请求停止（should_stop() == true）时，校准模板匹配应立即中止并返回 false。
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() /
+        ("petit-axe-stop-" + std::to_string(reinterpret_cast<std::uintptr_t>(&f)));
+    const auto override_path = root / "images" / "exploration" / "axe_action_mobile_720.png";
+    EXPECT_TRUE(fs::create_directories(override_path.parent_path()));
+    struct Cleanup {
+        fs::path file;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove(file, ec);
+            fs::remove(file.parent_path(), ec);
+            fs::remove(file.parent_path().parent_path(), ec);
+            fs::remove(file.parent_path().parent_path().parent_path(), ec);
+        }
+    } cleanup{override_path};
+    const ResourceResolver resources({}, root);
+    Fixture stopped_f;
+    stopped_f.paint_axe();
+    stopped_f.ctx.resolver = &resources;
+    stopped_f.ctx.ocr = nullptr;
+    const Rect crop{stopped_f.center.x - 21, stopped_f.center.y - 22, 42, 44};
+    EXPECT_TRUE(nav::save_png_file(override_path, stopped_f.frame.subview(crop)).ok());
+    EXPECT_TRUE(stopped_f.ready());
+    stopped_f.ctx.is_stopping = [] { return true; };
+    EXPECT_FALSE(stopped_f.ready());
+}
+
 } // namespace

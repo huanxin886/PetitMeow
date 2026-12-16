@@ -61,7 +61,7 @@ bool has_axe_geometry(const ImageView& glyph) {
             const auto* p = small.ptr(x, y);
             const int peak = std::max({p[0], p[1], p[2]});
             const int low = std::min({p[0], p[1], p[2]});
-            if (low >= 200 && peak - low <= 25) {
+            if (low >= 188 && peak - low <= 30) {
                 mask.row(y)[x] = 255;
                 ++total;
             }
@@ -209,6 +209,7 @@ CalibrationState match_calibrated_axe(const TaskContext& ctx, const ImageView& g
     if (patch_gray_std(gray.view()) < 22.0) return CalibrationState::MismatchOrInvalid;
     const Image capture = to_gray8(glyph);
     for (double adjust : {1.0, 0.94, 1.06}) {
+        if (ctx.should_stop()) return CalibrationState::MismatchOrInvalid;
         const int w = static_cast<int>(std::lround(gray.width() * scale * adjust));
         const int h = static_cast<int>(std::lround(gray.height() * scale * adjust));
         if (w < 8 || h < 8 || w > capture.width() || h > capture.height()) continue;

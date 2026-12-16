@@ -370,4 +370,92 @@ PETIT_TEST(LineMaskAreaThresholdScalingParityAcross1080pAnd480x288) {
     }
 }
 
+PETIT_TEST(LineWoodStationClutterFilterAndAiLine720Sync) {
+    const CoordMapper map(1280, 720);
+    const Point feet = route_feet(map);
+    constexpr double kUp = -1.5707963267948966;
+
+    // 1. 路旁稀疏散落的沙土杂色斑块（fill ratio < 0.30）：必须被紧凑度门控滤除，不误触发站点停步；
+    //    同位置真实致密原始沙土砖（fill >= 0.30）：准确识别为右侧站点。
+    {
+        Image clutter(1280, 720, PixelFormat::BGR24, 0);
+        clutter.fill_bgr(55, 168, 72);
+        clutter.fill_rect_bgr({feet.x - 40, 0, 80, 720}, 43, 85, 132);
+        clutter.fill_rect_bgr({feet.x - 4, 0, 8, 720}, 232, 232, 232);
+        // 在右侧站点窗口绘制极稀疏 L 形/镂空网格杂色（大外接框 110x110 但总面积远低于 30% 填充率）
+        clutter.fill_rect_bgr({feet.x + 42, 340, 108, 6}, 123, 180, 220);
+        clutter.fill_rect_bgr({feet.x + 42, 340, 6, 108}, 123, 180, 220);
+        clutter.fill_rect_bgr({feet.x + 144, 442, 6, 6}, 123, 180, 220);
+        const auto obs_clutter = observe_route(
+            clutter.view(), map, kUp, "white_line", {}, 720, 420, 960, /*wood_stations=*/true);
+        EXPECT_EQ(obs_clutter.status, RouteStatus::Follow);
+        EXPECT_EQ(obs_clutter.station_side, 0);
+
+        // 替换为真实实心原始沙土砖 -> 立即命中右侧站点
+        Image real_station(1280, 720, PixelFormat::BGR24, 0);
+        real_station.fill_bgr(55, 168, 72);
+        real_station.fill_rect_bgr({feet.x - 40, 0, 80, 720}, 43, 85, 132);
+        real_station.fill_rect_bgr({feet.x - 4, 0, 8, 720}, 232, 232, 232);
+        real_station.fill_rect_bgr({feet.x + 40, 380, 76, 80}, 123, 180, 220);
+        const auto obs_real = observe_route(
+            real_station.view(), map, kUp, "white_line", {}, 720, 420, 960, /*wood_stations=*/true);
+        EXPECT_EQ(obs_real.status, RouteStatus::Follow);
+        EXPECT_EQ(obs_real.station_side, 1);
+    }
+
+    // 2. AI 白线模式下（prefer_neural_white_line=true, wood_stations=true），当画面中白线偏暗导致 CV 未提全、
+    //    仅靠神经白线掩膜 nn_wl 检出时，必须将 AI 白线同步至 painted_scene.line_720，保证沿线跟踪与站点识别一致。
+    {
+        Image dim_frame(1280, 720, PixelFormat::BGR24, 0);
+        dim_frame.fill_bgr(45, 128, 58);
+        dim_frame.fill_rect_bgr({feet.x - 40, 0, 80, 720}, 43, 85, 132);
+        // 刻意不画高反差白线（模拟树荫/暗光下 CV 漏检），仅画右侧沙土砖站点
+        dim_frame.fill_rect_bgr({feet.x + 40, 380, 76, 80}, 123, 180, 220);
+
+        Image nn_wl(1280, 720, PixelFormat::Gray8, 0);
+        for (int y = 20; y < 700; ++y) {
+            std::fill_n(nn_wl.row(y) + (feet.x - 5), 10, std::uint8_t{255});
+        }
+        Image soil(1280, 720, PixelFormat::Gray8, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::fill_n(soil.row(y) + (feet.x - 40), 80, std::uint8_t{255});
+        }
+
+        const auto obs_ai = observe_route(
+            dim_frame.view(), map, kUp, "white_line", {}, 720, 420, 960,
+            /*wood_stations=*/true, /*returning=*/false,
+            nn_wl.view(), {}, soil.view(), /*prefer_neural_white_line=*/true);
+        EXPECT_EQ(obs_ai.status, RouteStatus::Follow);
+        EXPECT_EQ(obs_ai.station_side, 1);
+    }
+}
+
+PETIT_TEST(LineCostumeExclusionPreservesSlenderOccludedVerticalLine) {
+    const CoordMapper map(1280, 720);
+    const Point feet = route_feet(map);
+    constexpr double kUp = -1.5707963267948966;
+
+    // 1. 窄直单宽土路白线在脚前方 ~175px 处被树冠遮断（min_y 在旧版 ey0-160 门限之内）：
+    //    因为形态细长且超出排除区顶边，角色装扮排除区不应误裁整段白线，仍应稳定 Follow。
+    {
+        Image f(1280, 720, PixelFormat::BGR24, 0);
+        f.fill_bgr(55, 168, 72);
+        f.fill_rect_bgr({feet.x - 38, feet.y - 180, 76, 360}, 43, 85, 132);
+        f.fill_rect_bgr({feet.x - 4, feet.y - 175, 8, 340}, 235, 235, 235);
+        const auto obs = observe_route(
+            f.view(), map, kUp, "white_line", {}, 720, 420, 960, /*wood_stations=*/true);
+        EXPECT_EQ(obs.status, RouteStatus::Follow);
+    }
+
+    // 2. 仅在角色身体排除区内出现白色装扮/翅膀色块（无线路）：仍必须严格抹除并判 Lost。
+    {
+        Image costume_only(1280, 720, PixelFormat::BGR24, 0);
+        costume_only.fill_bgr(55, 168, 72);
+        costume_only.fill_rect_bgr({feet.x - 24, feet.y - 95, 48, 65}, 242, 242, 242);
+        const auto obs = observe_route(
+            costume_only.view(), map, kUp, "white_line", {}, 720, 420, 960, /*wood_stations=*/true);
+        EXPECT_EQ(obs.status, RouteStatus::Lost);
+    }
+}
+
 } // namespace
