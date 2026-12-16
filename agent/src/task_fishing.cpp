@@ -1990,7 +1990,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                        std::to_string(consecutive_eat_failures) + "/" +
                                        std::to_string(cfg.max_eat_attempts) + "）");
             if (effective_force || consecutive_eat_failures >= cfg.max_eat_attempts) {
-                eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat));
+                const bool exhausted = consecutive_eat_failures >= cfg.max_eat_attempts;
+                eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat, exhausted));
                 res.message = detail::eat_stop_reason_cn(eat_diag.reason);
                 return FishingStopReason::EatCircuitBroken;
             }
@@ -2001,7 +2002,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             return FishingStopReason::OutOfStaminaNoFood;
         case EatOutcome::CircuitBroken:
             ++consecutive_eat_failures;
-            eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat));
+            eat_diag.set(detail::classify_eat_stop_reason(
+                er, false, cfg.auto_eat, consecutive_eat_failures >= cfg.max_eat_attempts));
             res.message = detail::eat_stop_reason_cn(eat_diag.reason);
             return FishingStopReason::EatCircuitBroken;
         case EatOutcome::Stopped:

@@ -90,6 +90,14 @@ PETIT_TEST(stamina_toast_latch_preserves_zero_hunger_and_rejection_retry) {
     overeat.attempts = 1;
     latch.on_eat_result(true, overeat, 0);
     EXPECT_TRUE(latch.consumed());
+
+    // 食物槽未配置食物时同样锁存本次吐司，避免在 3.2s~7.0s 窗口内逐拍打断巡逻。
+    latch.observe(true, true, false, false);
+    EXPECT_FALSE(latch.consumed());
+    AutoEatResult no_food{};
+    no_food.outcome = EatOutcome::NoFoodConfigured;
+    latch.on_eat_result(true, no_food, 0);
+    EXPECT_TRUE(latch.consumed());
 }
 
 int main() {

@@ -32,7 +32,9 @@ struct StaminaToastEatLatch {
             return;
         }
         if (!triggered_by_toast) return;
-        if (er.outcome == EatOutcome::AteRestored || er.outcome == EatOutcome::OvereatDismissed) {
+        if (er.outcome == EatOutcome::AteRestored ||
+            er.outcome == EatOutcome::OvereatDismissed ||
+            er.outcome == EatOutcome::NoFoodConfigured) {
             toast_consumed = true;
         }
     }

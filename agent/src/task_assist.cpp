@@ -1179,6 +1179,7 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     double last_hit = -1e9;
     int ticks = 0;
     NetworkReconnectGuard net_guard{};
+    double eat_cooldown_until = -1e9;
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
@@ -1219,17 +1220,28 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
             const auto fst = ctx.food->inspect(cap.value.view(), *ctx.mapper);
             const bool hud_ready = is_pre_eat_hud_ready(ctx, cap.value.view(), /*require_idle_hud=*/true);
             eat_toast_latch.observe(hud_ready, fst.food_slot_visible, fst.hunger_zero, fst.low_stamina_toast);
-            if (hud_ready && eat_toast_latch.should_trigger(fst.hunger_zero, fst.low_stamina_toast)) {
+            const bool slot_ready_for_toast = !fst.low_stamina_toast || fst.food_slot_visible;
+            if (ctx.clock->now_s() >= eat_cooldown_until &&
+                hud_ready &&
+                slot_ready_for_toast &&
+                eat_toast_latch.should_trigger(fst.hunger_zero, fst.low_stamina_toast)) {
                 const bool triggered_by_toast = !fst.hunger_zero && fst.low_stamina_toast;
                 if (joy.has_value()) joy->release_move();
                 const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false);
                 eat_toast_latch.on_eat_result(triggered_by_toast, er, ctx.food->bag_backoff().openings());
+                const double after_eat = ctx.clock->now_s();
                 if (er.outcome == EatOutcome::AteRestored) {
                     ++res.eat_actions;
+                    eat_cooldown_until = after_eat + 4.20;
+                } else if (er.outcome == EatOutcome::OvereatDismissed ||
+                           er.outcome == EatOutcome::NoFoodConfigured) {
+                    eat_cooldown_until = after_eat + 4.20;
                 } else if (er.outcome == EatOutcome::CaptureFailed) {
                     res.ok = false;
                     res.message = "补食截屏失败";
                     break;
+                } else if (er.outcome != EatOutcome::Stopped) {
+                    eat_cooldown_until = after_eat + 1.50;
                 }
                 if (ctx.should_stop()) break;
                 // 补体力后画面与目标状态可能已变化，必须重新截帧再做黄标判定，严禁复用吃前旧帧。

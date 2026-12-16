@@ -976,6 +976,9 @@ inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
     obj.set("phase", "fish_catch");
     obj.set("mode", std::string(m.mode));
     obj.set("session_id", std::string(m.session_id));
+    if (!m.session_id.empty() && m.catches > 0) {
+        obj.set("capture_id", std::string(m.session_id) + "#" + std::to_string(m.catches));
+    }
     obj.set("fish_name", m.fish_name);
     obj.set("is_radiant", m.is_radiant);
     obj.set("is_new", m.is_new);

@@ -2416,7 +2416,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         break;
                     }
                     if (aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina) {
-                        if (!cfg.fishing.auto_eat || !ctx.food || elapsed(ctx, deadline)) {
+                        if (elapsed(ctx, deadline)) {
+                            break;
+                        }
+                        if (!cfg.fishing.auto_eat || !ctx.food) {
                             const auto stop_r = !cfg.fishing.auto_eat
                                                     ? detail::EatStopReason::Disabled
                                                     : detail::EatStopReason::StateBlocked;
@@ -2443,6 +2446,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 meal = run_safe_eat_guarded(ctx, ecfg, true, 2.6, 0.12, &pre_blocked);
                                 out.eat_attempts += meal.attempts;
                             }
+                        }
+                        if (ctx.should_stop() || meal.outcome == EatOutcome::Stopped) {
+                            break;
                         }
                         if (pre_blocked ||
                             (meal.outcome != EatOutcome::AteRestored &&
@@ -2663,7 +2669,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     }
     const std::string_view pond_status =
         frames.failed() ? "interrupted"
-                        : (frames.externally_stopped() && !pond_network_fatal)
+                        : ((frames.externally_stopped() || ctx.should_stop()) && !pond_network_fatal)
                               ? "stopped"
                               : (out.ok ? "completed" : "interrupted");
     const std::string_view pond_interrupt_reason =
