@@ -1963,21 +1963,54 @@ ApproachFishResult approach_fish_in_topdown_view(
                 (void)stick.drag_camera(-peek_net_dx, 0.0, 4, 0.015, /*resume_move=*/false);
             }
         }
-        // 复检/微扫重新锁定且未抵岸未卡滞时，若仍偏远 (>215px) 补 1 步快速跟进拉入抛竿舒适区。
+        // 复检/微扫重新锁定且未抵岸未卡滞时，若仍偏远 (>245px) 补 1 步快速跟进拉入抛竿舒适区；
+        // 补步前同样执行水岸线安全预算校验，步后先清空旧可见态并仅在重新检出时恢复 fish_visible。
         if (fish_visible && !out.hit_waterline && !out.stalled && out.final_dist_720 > 245.0 && !ctx.should_stop()) {
             const double dx_f = (static_cast<double>(target.cx) - center_x) / s;
             const double dy_f = (static_cast<double>(target.cy) - player_y) / s;
             const double df = std::hypot(dx_f, dy_f);
             if (df > 1.0) {
-                const double dur_f = std::clamp((df - ideal_dist_720) / 285.0, 0.16, 0.34);
-                if (stick.step_move(std::atan2(dy_f, dx_f), 0.88, dur_f, /*release_after=*/true)) {
-                    ++out.steps_taken;
-                    ctx.clock->sleep_s(0.06);
-                    if (auto cf = ctx.frames->capture(); cf.ok() && !cf.value.empty()) {
-                        (void)try_pick(cf.value.view());
+                const double ux_f = dx_f / df;
+                const double uy_f = dy_f / df;
+                double safe_extra_px = df - ideal_dist_720;
+                if (water_mask_fn) {
+                    if (auto wcap = ctx.frames->capture(); wcap.ok() && !wcap.value.empty()) {
+                        last_frame = std::move(wcap.value);
+                        last_raw_wmask = water_mask_fn(last_frame.view());
+                        if (!last_raw_wmask.empty()) {
+                            const Image wmask = erode_mask_3x3(last_raw_wmask.view());
+                            const double ahead_water =
+                                sample_mask_ratio(wmask.view(), 640.0 + ux_f * 24.0, 420.0 + uy_f * 24.0, 12.0);
+                            double shore_dist_720 = df;
+                            const double ray_max = std::min(df, 340.0);
+                            for (double r = 16.0; r <= ray_max; r += 6.0) {
+                                if (sample_mask_ratio(wmask.view(), 640.0 + ux_f * r, 420.0 + uy_f * r, 6.0) >= 0.50) {
+                                    shore_dist_720 = r;
+                                    break;
+                                }
+                            }
+                            const double shore_limit_px = std::max(0.0, shore_dist_720 - 18.0);
+                            if (ahead_water >= 0.55 || shore_dist_720 <= 24.0 ||
+                                shore_limit_px < 32.0 || (shore_limit_px / 285.0) < 0.14) {
+                                out.hit_waterline = true;
+                            } else {
+                                safe_extra_px = std::min(safe_extra_px, shore_limit_px);
+                            }
+                        }
                     }
-                } else {
-                    out.stalled = true;
+                }
+                if (!out.hit_waterline && safe_extra_px >= 32.0 && (safe_extra_px / 285.0) >= 0.14) {
+                    const double dur_f = std::clamp(safe_extra_px / 285.0, 0.14, 0.34);
+                    if (stick.step_move(std::atan2(uy_f, ux_f), 0.88, dur_f, /*release_after=*/true)) {
+                        ++out.steps_taken;
+                        fish_visible = false;
+                        ctx.clock->sleep_s(0.06);
+                        if (auto cf = ctx.frames->capture(); cf.ok() && !cf.value.empty()) {
+                            (void)try_pick(cf.value.view());
+                        }
+                    } else {
+                        out.stalled = true;
+                    }
                 }
             }
         }

@@ -2343,6 +2343,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             cast_confirmed = (!idle_now && !zero_stamina && ctx.hud_probe != nullptr);
             if (!cast_confirmed) {
                 bool aimed_released = false;
+                bool attempted_aim = false;
                 const int next_cast = res.casts_attempted + 1;
                 if (cfg.auto_aim && has_effective_bobber_detector(ctx)) {
                     const FixedSpotDetection det = detect_fixed_spot_scene_and_fish(
@@ -2371,6 +2372,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                             make_fixed_spot_live_fish_fn(ctx, active_scene, cfg.use_onnx, cfg.target_quality);
                         const LocalFishDetectFn local_fish_fn =
                             make_fixed_spot_local_fish_fn(ctx, active_scene, cfg.use_onnx, cfg.target_quality);
+                        attempted_aim = true;
                         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
                             ctx, {target_fish.cx, target_fish.cy},
                             cfg.cast_hold_s, /*timeout_s=*/4.5,
@@ -2420,10 +2422,17 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         }
                     }
                 }
-                if (!aimed_released) {
-                    (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
-                    ctx.clock->sleep_s(cfg.cast_hold_s);
-                    (void)ctx.touch->up(0);
+                if (!aimed_released && !attempted_aim) {
+                    if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
+                        ctx.clock->sleep_s(cfg.cast_hold_s);
+                        if (!ctx.touch->up(0)) {
+                            ctx.touch->release_all();
+                        }
+                    } else {
+                        continue;
+                    }
+                } else if (!aimed_released) {
+                    continue;
                 }
             }
         }

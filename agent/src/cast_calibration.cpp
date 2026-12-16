@@ -178,11 +178,17 @@ bool atomic_write_json_text(const std::filesystem::path& dst_path, std::string_v
 
 } // namespace
 
-CastCalibrationKey CastCalibrationKey::make(CastStrategy strategy, int width, int height) {
+CastCalibrationKey CastCalibrationKey::make(CastStrategy strategy,
+                                            int width,
+                                            int height,
+                                            int short_side,
+                                            int dpi) {
     CastCalibrationKey key{};
     key.strategy = cast_strategy_to_string(strategy);
     key.width = width;
     key.height = height;
+    key.short_side = std::max(0, short_side);
+    key.dpi = std::max(0, dpi);
     return key;
 }
 
@@ -194,7 +200,11 @@ std::string CastCalibrationKey::entry_key() const {
     if (!valid()) {
         return {};
     }
-    return strategy + ":" + std::to_string(width) + "x" + std::to_string(height);
+    std::string key = strategy + ":" + std::to_string(width) + "x" + std::to_string(height);
+    if (short_side > 0 && dpi > 0) {
+        key += ":s" + std::to_string(short_side) + ":d" + std::to_string(dpi);
+    }
+    return key;
 }
 
 RollingMedianGainFilter::RollingMedianGainFilter(const CastGainPair& seed) {

@@ -25,13 +25,19 @@ inline constexpr std::size_t kCastCalibWindowSize = 5;
 inline constexpr double kCastCalibMaxStepRatio = 0.08;
 inline constexpr int kCastCalibSchemaVersion = 1;
 
-// 持久化隔离键：不同抛竿策略与不同画面分辨率互不串扰。
+// 持久化隔离键：不同抛竿策略、画面分辨率与物理显示规格（短边/DPI）互不串扰。
 struct CastCalibrationKey {
     std::string strategy;
     int width = 0;
     int height = 0;
+    int short_side = 0;
+    int dpi = 0;
 
-    static CastCalibrationKey make(CastStrategy strategy, int width, int height);
+    static CastCalibrationKey make(CastStrategy strategy,
+                                   int width,
+                                   int height,
+                                   int short_side = 0,
+                                   int dpi = 0);
 
     bool valid() const noexcept;
     std::string entry_key() const;

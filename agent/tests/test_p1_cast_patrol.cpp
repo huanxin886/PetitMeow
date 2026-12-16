@@ -1139,6 +1139,654 @@ PETIT_TEST(astra_02_01_inland_shift_sprint_range_backward_rejection_and_nyquist)
     EXPECT_NEAR(nbx, 0.0, 1e-9);
 }
 
+PETIT_TEST(fishing_cast_b2_b3_down_and_up_rejection_never_fake_released) {
+    struct RejectingTouch final : public petit::ITouchBackend {
+        bool allow_down = false;
+        bool allow_up = true;
+        int downs = 0;
+        int ups = 0;
+        int moves = 0;
+        bool touch_down(int, int, int, int) override {
+            ++downs;
+            return allow_down;
+        }
+        bool touch_move(int, int, int, int) override {
+            ++moves;
+            return true;
+        }
+        bool touch_up(int) override {
+            ++ups;
+            return allow_up;
+        }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    StepClock clock;
+    LambdaFrames frames([](int) { return make_blank_frame(); });
+
+    // 1) B2: 有浮标检测器时首次 down 被拒，必须返回 cancelled=true、cast_released=false，且不触发 up/move
+    {
+        RejectingTouch hw;
+        hw.allow_down = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vision;
+        vision.bobber.set_templates(make_minimal_tpl(), {});
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_EQ(hw.downs, 1);
+        EXPECT_EQ(hw.moves, 0);
+        EXPECT_EQ(hw.ups, 0);
+    }
+
+    // 2) B3: 无浮标检测器非严格回退，down 失败或 up 失败都不得伪报 Released
+    {
+        RejectingTouch hw;
+        hw.allow_down = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_EQ(hw.downs, 1);
+        EXPECT_EQ(hw.ups, 0);
+    }
+    {
+        RejectingTouch hw;
+        hw.allow_down = true;
+        hw.allow_up = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        EXPECT_EQ(hw.downs, 1);
+        EXPECT_TRUE(hw.ups >= 1);
+    }
+}
+
+PETIT_TEST(fishing_cast_b4_cancel_move_reject_and_non_pond_stop_before_up) {
+    struct ScriptedTouch final : public petit::ITouchBackend {
+        bool allow_move = true;
+        int downs = 0;
+        int moves = 0;
+        int ups = 0;
+        bool touch_down(int, int, int, int) override {
+            ++downs;
+            return true;
+        }
+        bool touch_move(int, int, int, int) override {
+            ++moves;
+            return allow_move;
+        }
+        bool touch_up(int) override {
+            ++ups;
+            return true;
+        }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+
+    // 1) B4 cancel_cast: 触发取消时若首段 move 失败，不盲发第二段 move，且安全抬指释放触点
+    {
+        StepClock clock;
+        LambdaFrames frames([](int) { return make_blank_frame(); });
+        ScriptedTouch hw;
+        hw.allow_move = false;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScopedBobberHook hook([](const petit::ImageView&, const petit::CoordMapper&,
+                                 std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            // None 态循环内不发 move，超时后直接进入 strict_hit -> cancel_cast()
+            petit::BobberHit bh{};
+            bh.state = petit::BobberState::None;
+            return bh;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 0.4, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+        // 仅在 cancel_cast 尝试首段 move 一次，失败后不再发第二段 move
+        EXPECT_EQ(hw.moves, 1);
+        EXPECT_EQ(hw.ups, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2) B4 non-pond finish_hit_cast: 在命中瞬间触发 should_stop()，不得标 HitCast，须抬指返回 Stopped
+    {
+        StepClock clock;
+        LambdaFrames frames([](int) { return make_blank_frame(); });
+        ScriptedTouch hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        bool stop_now = false;
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            stop_now = true;
+            return make_ai_bobber(petit::BobberState::Hit, {640, 300}, 0.95, 0.02);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+        ctx.is_stopping = [&]() { return stop_now; };
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 300}, 0.35, 3.0, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, /*guard_competitor=*/false, {});
+        EXPECT_EQ(ar.status, petit::AimCastStatus::Stopped);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_FALSE(ar.hit_fish);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_EQ(hw.ups, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(fishing_cast_b5_geometric_candidate_blocks_unobserved_fish) {
+    petit::CoordMapper mapper(1280, 720);
+    StepClock clock;
+    LambdaFrames frames([](int) { return make_blank_frame(); });
+    RecordingTouch hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+
+    ScopedBobberHook hook([](const petit::ImageView&, const petit::CoordMapper&,
+                             std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        petit::BobberHit bh{};
+        bh.state = petit::BobberState::Miss;
+        bh.center = {640, 300};
+        bh.score = 0.92;
+        bh.scale = 1.0;
+        bh.ring_cov = 0.78;
+        bh.ring_transitions = 4;
+        bh.ai_used = true;
+        bh.ai_label = petit::ReticleClass::Solid;
+        bh.ai_confidence = 0.62;
+        bh.ai_probs[static_cast<std::size_t>(petit::ReticleClass::Solid)] = 0.62;
+        bh.ai_probs[static_cast<std::size_t>(petit::ReticleClass::Miss)] = 0.25;
+        return bh;
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    // 实时鱼影检测从第一帧就返回空，几何兜底绝不得在从未实测鱼影时提前 HitCast
+    auto empty_fish = [](const petit::ImageView&) {
+        return std::vector<petit::FishShadow>{};
+    };
+
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {640, 300}, 0.35, 1.5, /*strict_hit=*/true, /*cancel_down=*/true,
+        petit::OceanSide::None, /*guard_competitor=*/false, {},
+        empty_fish, std::nullopt, petit::CastStrategy::V034Classic);
+    EXPECT_FALSE(ar.hit_fish);
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_EQ(ar.status, petit::AimCastStatus::Cancelled);
+}
+
+PETIT_TEST(cast_calibration_key_isolates_short_side_and_dpi) {
+    TempDirGuard tmp("calib_display_iso");
+    const std::filesystem::path cache_file = tmp.dir / "cast_calibration.json";
+    petit::CastCalibrationStore store(cache_file);
+
+    const auto key_720_240 = petit::CastCalibrationKey::make(petit::CastStrategy::V034Classic, 1280, 720, 720, 240);
+    const auto key_1080_280 = petit::CastCalibrationKey::make(petit::CastStrategy::V034Classic, 1280, 720, 1080, 280);
+    EXPECT_EQ(key_720_240.entry_key(), "v034_classic:1280x720:s720:d240");
+    EXPECT_EQ(key_1080_280.entry_key(), "v034_classic:1280x720:s1080:d280");
+    EXPECT_TRUE(key_720_240 != key_1080_280);
+
+    EXPECT_TRUE(store.save(key_720_240, petit::CastGainPair{1.72, 1.72}));
+    EXPECT_TRUE(store.save(key_1080_280, petit::CastGainPair{2.22, 2.22}));
+
+    const auto loaded_a = store.load(key_720_240);
+    const auto loaded_b = store.load(key_1080_280);
+    EXPECT_TRUE(loaded_a.has_value() && loaded_a->kx.has_value());
+    EXPECT_TRUE(loaded_b.has_value() && loaded_b->kx.has_value());
+    EXPECT_NEAR(*loaded_a->kx, 1.72, 1e-4);
+    EXPECT_NEAR(*loaded_b->kx, 2.22, 1e-4);
+}
+
+PETIT_TEST(fishing_cast_closed_loop_latency_overshoot_benchmark) {
+    struct PlantTouch final : public petit::ITouchBackend {
+        petit::Point origin{};
+        double cur_sx = 0.0;
+        double cur_sy = 0.0;
+        double pending_dx = 0.0;
+        double pending_dy = 0.0;
+        int move_count = 0;
+        bool touch_down(int, int x, int y, int) override {
+            origin = {x, y};
+            cur_sx = 0.0;
+            cur_sy = 0.0;
+            pending_dx = 0.0;
+            pending_dy = 0.0;
+            return true;
+        }
+        bool touch_move(int, int x, int y, int) override {
+            const double nsx = static_cast<double>(x - origin.x);
+            const double nsy = static_cast<double>(y - origin.y);
+            pending_dx += (nsx - cur_sx);
+            pending_dy += (nsy - cur_sy);
+            cur_sx = nsx;
+            cur_sy = nsy;
+            ++move_count;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    const double est_gain = 1.0 / petit::kReticleBaseInvGain720; // ~1.7241
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+
+    const std::array<petit::CastStrategy, 5> strategies = {
+        petit::CastStrategy::V034Classic,
+        petit::CastStrategy::MobileRefined,
+        petit::CastStrategy::CenterRecheck,
+        petit::CastStrategy::FlickCast,
+        petit::CastStrategy::V037FastPrecise,
+    };
+
+    auto run_sim = [&](petit::CastStrategy strat, int latency_ticks, double gain_ratio) {
+        petit::detail::reset_reticle_aim_calib_for_test(est_gain, est_gain, 3);
+        StepClock clock;
+        PlantTouch hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        const double fish_x = 760.0;
+        const double fish_y = 320.0;
+        double bob_x = 640.0; // initial error = +120px along +X
+        double bob_y = 320.0;
+        double max_overshoot_x = 0.0;
+        std::vector<std::pair<double, double>> delay_pipe;
+        const double true_gain = est_gain * gain_ratio;
+
+        auto advance_plant = [&]() {
+            delay_pipe.push_back({hw.pending_dx, hw.pending_dy});
+            hw.pending_dx = 0.0;
+            hw.pending_dy = 0.0;
+            if (static_cast<int>(delay_pipe.size()) > latency_ticks) {
+                const auto [dx, dy] = delay_pipe.front();
+                delay_pipe.erase(delay_pipe.begin());
+                bob_x += dx * true_gain;
+                bob_y += dy * true_gain;
+                max_overshoot_x = std::max(max_overshoot_x, bob_x - fish_x);
+            }
+        };
+
+        LambdaFrames frames([&](int) {
+            advance_plant();
+            return make_blank_frame();
+        });
+
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            const double dist = std::hypot(bob_x - fish_x, bob_y - fish_y);
+            const petit::Point bp{static_cast<int>(std::lround(bob_x)), static_cast<int>(std::lround(bob_y))};
+            if (dist <= 22.0) {
+                return make_ai_bobber(petit::BobberState::Hit, bp, 0.96, 0.02);
+            }
+            return make_ai_bobber(petit::BobberState::Miss, bp, 0.05, 0.90);
+        });
+
+        auto live_fish = [&](const petit::ImageView&) {
+            petit::FishShadow f{};
+            f.cx = static_cast<int>(std::lround(fish_x));
+            f.cy = static_cast<int>(std::lround(fish_y));
+            return std::vector<petit::FishShadow>{f};
+        };
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+
+        const double t0 = clock.now_s();
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {static_cast<int>(fish_x), static_cast<int>(fish_y)}, 0.26, 3.0,
+            /*strict_hit=*/true, /*cancel_down=*/true, petit::OceanSide::None,
+            /*guard_competitor=*/false, {}, live_fish, std::nullopt, strat);
+        const int aim_ms = static_cast<int>(std::lround((clock.now_s() - t0) * 1000.0));
+        return std::make_tuple(ar.hit_fish, max_overshoot_x, aim_ms, hw.move_count);
+    };
+
+    for (const auto strat : strategies) {
+        for (int L : {0, 1, 2}) {
+            for (double k : {0.8, 1.0, 1.2}) {
+                const auto [hit, ov, ms, moves] = run_sim(strat, L, k);
+                std::cout << "[BENCH] strat=" << petit::cast_strategy_to_string(strat)
+                          << " L=" << L << " k=" << k
+                          << " hit=" << (hit ? 1 : 0)
+                          << " overshoot=" << ov
+                          << " ms=" << ms
+                          << " moves=" << moves << "\n";
+                EXPECT_TRUE(hit);
+                if (strat != petit::CastStrategy::FlickCast) {
+                    EXPECT_TRUE(ov <= 10.0);
+                    if (k <= 1.0 + 1e-6) {
+                        EXPECT_TRUE(ov <= 2.0);
+                    }
+                } else {
+                    EXPECT_TRUE(ov <= 28.0);
+                }
+            }
+        }
+    }
+}
+
+PETIT_TEST(fishing_cast_inflight_compensation_tracks_moving_fish_under_latency) {
+    struct PlantTouch final : public petit::ITouchBackend {
+        petit::Point origin{};
+        double cur_sx = 0.0;
+        double cur_sy = 0.0;
+        double pending_dx = 0.0;
+        double pending_dy = 0.0;
+        bool touch_down(int, int x, int y, int) override {
+            origin = {x, y};
+            cur_sx = 0.0;
+            cur_sy = 0.0;
+            pending_dx = 0.0;
+            pending_dy = 0.0;
+            return true;
+        }
+        bool touch_move(int, int x, int y, int) override {
+            const double nsx = static_cast<double>(x - origin.x);
+            const double nsy = static_cast<double>(y - origin.y);
+            pending_dx += (nsx - cur_sx);
+            pending_dy += (nsy - cur_sy);
+            cur_sx = nsx;
+            cur_sy = nsy;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    const double est_gain = 1.0 / petit::kReticleBaseInvGain720;
+    petit::detail::reset_reticle_aim_calib_for_test(est_gain, est_gain, 3);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    PlantTouch hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    const double t0 = clock.now_s();
+    double bob_x = 640.0;
+    double bob_y = 320.0;
+    std::vector<std::pair<double, double>> delay_pipe;
+    constexpr int kLatencyTicks = 2;
+
+    auto fish_pos = [&]() -> std::pair<double, double> {
+        const double dt = std::max(0.0, clock.now_s() - t0);
+        return {740.0 + 35.0 * dt, 320.0 - 15.0 * dt};
+    };
+
+    LambdaFrames frames([&](int) {
+        delay_pipe.push_back({hw.pending_dx, hw.pending_dy});
+        hw.pending_dx = 0.0;
+        hw.pending_dy = 0.0;
+        if (static_cast<int>(delay_pipe.size()) > kLatencyTicks) {
+            const auto [dx, dy] = delay_pipe.front();
+            delay_pipe.erase(delay_pipe.begin());
+            bob_x += dx * est_gain;
+            bob_y += dy * est_gain;
+        }
+        return make_blank_frame();
+    });
+
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const auto [fx, fy] = fish_pos();
+        const double dist = std::hypot(bob_x - fx, bob_y - fy);
+        const petit::Point bp{static_cast<int>(std::lround(bob_x)), static_cast<int>(std::lround(bob_y))};
+        if (dist <= 22.0) {
+            return make_ai_bobber(petit::BobberState::Hit, bp, 0.96, 0.02);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, bp, 0.05, 0.90);
+    });
+
+    auto live_fish = [&](const petit::ImageView&) {
+        const auto [fx, fy] = fish_pos();
+        petit::FishShadow f{};
+        f.cx = static_cast<int>(std::lround(fx));
+        f.cy = static_cast<int>(std::lround(fy));
+        return std::vector<petit::FishShadow>{f};
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {740, 320}, 0.26, 3.0,
+        /*strict_hit=*/true, /*cancel_down=*/true, petit::OceanSide::None,
+        /*guard_competitor=*/false, {}, live_fish,
+        std::make_pair(35.0, -15.0), petit::CastStrategy::MobileRefined);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_FALSE(ar.clamped);
+    EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+}
+
+PETIT_TEST(v037_fast_precise_profile_parse_and_reachability_precheck) {
+    petit::CastStrategy parsed = petit::CastStrategy::V034Classic;
+    EXPECT_TRUE(petit::try_parse_cast_strategy("v037_fast_precise", parsed));
+    EXPECT_EQ(parsed, petit::CastStrategy::V037FastPrecise);
+    parsed = petit::CastStrategy::V034Classic;
+    EXPECT_TRUE(petit::try_parse_cast_strategy(" V037_FAST_PRECISE ", parsed, /*allow_normalize=*/true));
+    EXPECT_EQ(parsed, petit::CastStrategy::V037FastPrecise);
+    EXPECT_EQ(std::string(petit::cast_strategy_to_string(petit::CastStrategy::V037FastPrecise)), "v037_fast_precise");
+    const auto prof = petit::resolve_cast_strategy_profile(petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(prof.use_fixed_nominal_gain);
+    EXPECT_TRUE(prof.fast_damped_first_jump);
+    EXPECT_TRUE(prof.enable_reachability_precheck);
+    EXPECT_TRUE(prof.disable_near_miss_probing);
+    EXPECT_EQ(prof.max_solid_center_nudges, 0);
+    EXPECT_EQ(prof.fast_fish_miss_abort_ticks, 4);
+    EXPECT_TRUE(prof.predictive_lead);
+    EXPECT_FALSE(prof.verify_fish_before_release);
+    EXPECT_TRUE(prof.loop_sleep_s < petit::resolve_cast_strategy_profile(petit::CastStrategy::V034Classic).loop_sleep_s);
+
+    // Reachability precheck: fish 360px away (beyond max stick travel ~207px at 720p) should clamp early without burning 6 frames.
+    const double est_gain = 1.0 / petit::kReticleBaseInvGain720;
+    petit::detail::reset_reticle_aim_calib_for_test(est_gain, est_gain, 3);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    RecordingTouch hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    int frame_calls = 0;
+    LambdaFrames frames([&](int) {
+        ++frame_calls;
+        return make_blank_frame();
+    });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        return make_ai_bobber(petit::BobberState::Miss, {640, 320}, 0.05, 0.90);
+    });
+    auto live_fish = [&](const petit::ImageView&) {
+        petit::FishShadow f{};
+        f.cx = 1000;
+        f.cy = 320;
+        return std::vector<petit::FishShadow>{f};
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {1000, 320}, 0.26, 3.0,
+        /*strict_hit=*/true, /*cancel_down=*/true, petit::OceanSide::None,
+        /*guard_competitor=*/false, {}, live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.clamped);
+    EXPECT_FALSE(ar.hit_fish);
+    EXPECT_TRUE(frame_calls <= 4);
+}
+
+PETIT_TEST(v037_fast_precise_under_gain_converges_without_stall) {
+    // 欠增益场景验证：真实摇杆增益仅为标称增益的 55%（且 v037 关闭在线校准），
+    // 验证在途扣减不会引发最长 0.35s 的假到达停顿，仍能快速收敛命中。
+    struct PlantTouch final : public petit::ITouchBackend {
+        petit::Point origin{};
+        double cur_sx = 0.0;
+        double cur_sy = 0.0;
+        double pending_dx = 0.0;
+        double pending_dy = 0.0;
+        bool touch_down(int, int x, int y, int) override {
+            origin = {x, y};
+            cur_sx = 0.0;
+            cur_sy = 0.0;
+            pending_dx = 0.0;
+            pending_dy = 0.0;
+            return true;
+        }
+        bool touch_move(int, int x, int y, int) override {
+            const double nsx = static_cast<double>(x - origin.x);
+            const double nsy = static_cast<double>(y - origin.y);
+            pending_dx += (nsx - cur_sx);
+            pending_dy += (nsy - cur_sy);
+            cur_sx = nsx;
+            cur_sy = nsy;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    const double nominal_gain = 1.0 / petit::kReticleBaseInvGain720;
+    const double true_gain = nominal_gain * 0.55;
+    petit::detail::reset_reticle_aim_calib_for_test(nominal_gain, nominal_gain, 3);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    PlantTouch hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    double bob_x = 640.0;
+    double bob_y = 320.0;
+    constexpr double kFishX = 760.0;
+    constexpr double kFishY = 320.0;
+    std::vector<std::pair<double, double>> delay_pipe;
+    constexpr int kLatencyTicks = 1;
+
+    LambdaFrames frames([&](int) {
+        delay_pipe.push_back({hw.pending_dx, hw.pending_dy});
+        hw.pending_dx = 0.0;
+        hw.pending_dy = 0.0;
+        if (static_cast<int>(delay_pipe.size()) > kLatencyTicks) {
+            const auto [dx, dy] = delay_pipe.front();
+            delay_pipe.erase(delay_pipe.begin());
+            bob_x += dx * true_gain;
+            bob_y += dy * true_gain;
+        }
+        return make_blank_frame();
+    });
+
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const double dist = std::hypot(bob_x - kFishX, bob_y - kFishY);
+        const petit::Point bp{static_cast<int>(std::lround(bob_x)), static_cast<int>(std::lround(bob_y))};
+        if (dist <= 20.0) {
+            return make_ai_bobber(petit::BobberState::Hit, bp, 0.96, 0.02);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, bp, 0.05, 0.90);
+    });
+
+    auto live_fish = [&](const petit::ImageView&) {
+        petit::FishShadow f{};
+        f.cx = static_cast<int>(kFishX);
+        f.cy = static_cast<int>(kFishY);
+        return std::vector<petit::FishShadow>{f};
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    const double t0 = clock.now_s();
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {static_cast<int>(kFishX), static_cast<int>(kFishY)}, 0.26, 3.0,
+        /*strict_hit=*/true, /*cancel_down=*/true, petit::OceanSide::None,
+        /*guard_competitor=*/false, {}, live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    const double elapsed = clock.now_s() - t0;
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_FALSE(ar.clamped);
+    EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+    EXPECT_TRUE(elapsed < 1.2);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

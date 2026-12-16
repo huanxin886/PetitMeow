@@ -1986,6 +1986,17 @@
               }
             }
           }
+        },
+        {
+          "name": "v037_fast_precise",
+          "label": "0.3.7 极速精准",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
         }
       ]
     },
@@ -2975,6 +2986,17 @@
               }
             }
           }
+        },
+        {
+          "name": "v037_fast_precise",
+          "label": "0.3.7 极速精准",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
         }
       ]
     },
@@ -3740,6 +3762,17 @@
               }
             }
           }
+        },
+        {
+          "name": "v037_fast_precise",
+          "label": "0.3.7 极速精准",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
         }
       ]
     },
@@ -4394,6 +4427,17 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "v037_fast_precise",
+          "label": "0.3.7 极速精准",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v037_fast_precise"
               }
             }
           }
@@ -7934,6 +7978,17 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "v037_fast_precise",
+          "label": "0.3.7 极速精准",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v037_fast_precise"
               }
             }
           }
