@@ -192,6 +192,7 @@ add_library(petit_core STATIC
     src/nav/map_sweep_calib.cpp
     src/nav/task_nav_actions.cpp
     src/nav/task_woodcutting.cpp
+    src/nav/woodcut_hold.cpp
 )
 
 target_include_directories(petit_core PUBLIC
@@ -592,4 +593,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_coastal_smooth_yaw COMMAND test_coastal_smooth_yaw)
     petit_configure_test_env(test_coastal_smooth_yaw)
+
+    # 白线砍树长按连续挥斧离线独立单测
+    add_executable(test_woodcut_hold tests/test_woodcut_hold.cpp)
+    target_link_libraries(test_woodcut_hold PRIVATE petit_core)
+    target_include_directories(test_woodcut_hold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_woodcut_hold PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_woodcut_hold PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_woodcut_hold COMMAND test_woodcut_hold)
+    petit_configure_test_env(test_woodcut_hold)
 endif()

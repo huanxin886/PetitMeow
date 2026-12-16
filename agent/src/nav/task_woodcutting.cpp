@@ -12,6 +12,7 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
+#include "woodcut_hold.hpp"
 
 namespace petit {
 namespace {
@@ -531,58 +532,112 @@ private:
         }
 
         bool hit = false;
-        for (int i = 0; i < cfg.hits_per_tree && !stopped(); ++i) {
-            if (ctx.food) {
-                const auto fs = ctx.food->inspect(frame.view(), *ctx.mapper);
-                if (fs.hunger_zero || fs.low_stamina_toast) {
-                    if (!cfg.auto_eat || stopped()) {
-                        fail("体力不足，已停手");
-                        return HarvestOutcome::Fatal;
-                    }
-                    const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
-                    if ((eat.outcome != EatOutcome::AteRestored &&
-                         eat.outcome != EatOutcome::NotNeeded) ||
-                        !capture_settled(frame, 0.10, /*require_change=*/false)) {
-                        fail("补食未确认，已停手");
-                        return HarvestOutcome::Fatal;
-                    }
-                }
-            }
-            const auto t = trunk(frame.view(), check, true);
-            if (!t && hit) break;
-            if (!t || !route_axe_ready(ctx, frame.view())) {
+        if (cfg.chop_mode == "hold") {
+            const auto init_trunk = trunk(frame.view(), check, true);
+            if (!init_trunk || !route_axe_ready(ctx, frame.view())) {
                 fail("未能复核近处树干和斧头");
                 return HarvestOutcome::Fatal;
             }
-            const bool had_pickup_before = has_pickup_pill(frame.view());
-            if (stopped() || !joy.tap_slot("cast_button", 0.09, false)) {
-                fail("挥斧触控未受理");
+
+            nav::HoldChopOptions hold_opts{};
+            hold_opts.duration_s = cfg.hold_chop_seconds;
+            hold_opts.auto_eat = cfg.auto_eat;
+
+            nav::HoldChopCallbacks hold_cb{};
+            hold_cb.is_stopped = [this]() { return stopped(); };
+            hold_cb.capture_frame = [this]() { return capture(); };
+            hold_cb.has_trunk = [this, &check](const ImageView& view) {
+                return trunk(view, check, true).has_value();
+            };
+            hold_cb.has_pickup_pill = [this](const ImageView& view) {
+                return has_pickup_pill(view);
+            };
+            hold_cb.is_axe_ready = [this](const ImageView& view) {
+                return route_axe_ready(ctx, view);
+            };
+            hold_cb.has_hit_feedback = [init_bbox = init_trunk->bbox](const ImageView& before,
+                                                                      const ImageView& after) {
+                return nav::detect_chop_hit_feedback(before, after, init_bbox, false).hit;
+            };
+            hold_cb.is_low_stamina = [this](const ImageView& view) {
+                if (!ctx.food) return false;
+                const auto fs = ctx.food->inspect(view, *ctx.mapper);
+                return fs.hunger_zero || fs.low_stamina_toast;
+            };
+            hold_cb.try_auto_eat = [this](Image& cur) {
+                const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
+                return (eat.outcome == EatOutcome::AteRestored ||
+                        eat.outcome == EatOutcome::NotNeeded) &&
+                       capture_settled(cur, 0.10, /*require_change=*/false);
+            };
+            hold_cb.is_bag_full = [this](const ImageView& view) {
+                return ctx.ocr != nullptr &&
+                       detail::find_ocr_roi(ctx,
+                                            view,
+                                            ctx.mapper->roi("center_toast"),
+                                            {"背包已满", "背包空间不足", "行囊已满"});
+            };
+
+            const auto hr = nav::run_woodcut_hold_chop(ctx, joy, frame, hold_opts, hold_cb);
+            if (!hr.ok()) {
+                fail(hr.reason.empty() ? "长按挥斧中止" : hr.reason.c_str());
                 return HarvestOutcome::Fatal;
             }
-            Image before = frame.clone();
-            if (!capture_settled(frame, 0.42, /*require_change=*/true)) {
-                fail("挥斧后画面无更新");
-                return HarvestOutcome::Fatal;
-            }
-            if (ctx.ocr && detail::find_ocr_roi(ctx,
-                                                frame.view(),
-                                                ctx.mapper->roi("center_toast"),
-                                                {"背包已满", "背包空间不足", "行囊已满"})) {
-                fail("背包已满");
-                return HarvestOutcome::Fatal;
-            }
-            const auto feedback =
-                nav::detect_chop_hit_feedback(before.view(), frame.view(), t->bbox, false);
-            const bool new_pickup_appeared = !had_pickup_before && has_pickup_pill(frame.view());
-            if (!feedback.hit && !new_pickup_appeared) {
-                fail("树干未响应，停止补砍");
-                return HarvestOutcome::Fatal;
-            }
-            hit = true;
-            // 挥斧冷却窗口无需强制要求站立帧再次发生画面抖动，避免多斧连砍在低波动画面假失败。
-            if (i + 1 < cfg.hits_per_tree && !capture_settled(frame, 0.32, /*require_change=*/false)) {
-                fail("未确认下一次挥斧窗口");
-                return HarvestOutcome::Fatal;
+            hit = hr.hit_confirmed;
+        } else {
+            for (int i = 0; i < cfg.hits_per_tree && !stopped(); ++i) {
+                if (ctx.food) {
+                    const auto fs = ctx.food->inspect(frame.view(), *ctx.mapper);
+                    if (fs.hunger_zero || fs.low_stamina_toast) {
+                        if (!cfg.auto_eat || stopped()) {
+                            fail("体力不足，已停手");
+                            return HarvestOutcome::Fatal;
+                        }
+                        const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
+                        if ((eat.outcome != EatOutcome::AteRestored &&
+                             eat.outcome != EatOutcome::NotNeeded) ||
+                            !capture_settled(frame, 0.10, /*require_change=*/false)) {
+                            fail("补食未确认，已停手");
+                            return HarvestOutcome::Fatal;
+                        }
+                    }
+                }
+                const auto t = trunk(frame.view(), check, true);
+                if (!t && hit) break;
+                if (!t || !route_axe_ready(ctx, frame.view())) {
+                    fail("未能复核近处树干和斧头");
+                    return HarvestOutcome::Fatal;
+                }
+                const bool had_pickup_before = has_pickup_pill(frame.view());
+                if (stopped() || !joy.tap_slot("cast_button", 0.09, false)) {
+                    fail("挥斧触控未受理");
+                    return HarvestOutcome::Fatal;
+                }
+                Image before = frame.clone();
+                if (!capture_settled(frame, 0.42, /*require_change=*/true)) {
+                    fail("挥斧后画面无更新");
+                    return HarvestOutcome::Fatal;
+                }
+                if (ctx.ocr && detail::find_ocr_roi(ctx,
+                                                    frame.view(),
+                                                    ctx.mapper->roi("center_toast"),
+                                                    {"背包已满", "背包空间不足", "行囊已满"})) {
+                    fail("背包已满");
+                    return HarvestOutcome::Fatal;
+                }
+                const auto feedback =
+                    nav::detect_chop_hit_feedback(before.view(), frame.view(), t->bbox, false);
+                const bool new_pickup_appeared = !had_pickup_before && has_pickup_pill(frame.view());
+                if (!feedback.hit && !new_pickup_appeared) {
+                    fail("树干未响应，停止补砍");
+                    return HarvestOutcome::Fatal;
+                }
+                hit = true;
+                // 挥斧冷却窗口无需强制要求站立帧再次发生画面抖动，避免多斧连砍在低波动画面假失败。
+                if (i + 1 < cfg.hits_per_tree && !capture_settled(frame, 0.32, /*require_change=*/false)) {
+                    fail("未确认下一次挥斧窗口");
+                    return HarvestOutcome::Fatal;
+                }
             }
         }
         if (stopped()) {
@@ -655,6 +710,11 @@ bool run_auto_woodcutting(TaskContext& ctx, const Config& cfg) {
     }
     if (cfg.line_detector != "cv" && cfg.line_detector != "ai") {
         detail::emit_err(ctx, "白线砍树白线检测后端无效（仅支持 cv 或 ai）");
+        return false;
+    }
+    if ((cfg.chop_mode != "tap" && cfg.chop_mode != "hold") ||
+        !nav::is_valid_hold_chop_seconds(cfg.hold_chop_seconds)) {
+        detail::emit_err(ctx, "白线砍树挥斧模式或长按时长无效（时长需在 1.0~15.0 秒）");
         return false;
     }
     return WoodRun(ctx, cfg).run();

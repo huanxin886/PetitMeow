@@ -149,6 +149,8 @@ struct AutoWoodcuttingConfig {
     std::string line_detector = "cv";  // #578 白线检测后端："cv"（默认传统视觉）| "ai"（复用 4 类 inland_seg）
     int max_trees = 0;                 // 0 = 不限
     int hits_per_tree = 3;             // [1, 8]
+    std::string chop_mode = "tap";     // "tap"（默认计次点击）| "hold"（长按连续挥斧）
+    double hold_chop_seconds = 3.5;    // [1.0, 15.0]，仅 chop_mode == "hold" 生效
     bool auto_eat = true;
     double nav_timeout_per_tree_s = 45.0;
     double max_total_minutes = 60.0;
