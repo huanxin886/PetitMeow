@@ -1613,6 +1613,9 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
         bool has_home = true;
         bool moved_after_confirm = true;
         int offline_clicks = 0;
+        bool direct_top_return = false;
+        int top_home_clicks = 0;
+        int home_menu_opens = 0;
 
         bool touch_down(int, int, int, int) override { return true; }
         bool touch_move(int, int, int, int) override { return true; }
@@ -1674,7 +1677,13 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
                     return true;
                 }
             }
+            if (*page == UiPage::HomeReturn && std::abs(x - 728) <= 20 && std::abs(y - 48) <= 20) {
+                ++top_home_clicks;
+                if (direct_top_return) *page = UiPage::WorldB;
+                return true;
+            }
             if (*page == UiPage::HomeReturn && std::abs(x - 62) <= 20 && std::abs(y - 34) <= 20) {
+                ++home_menu_opens;
                 *page = UiPage::PhoneMenu;
                 return true;
             }
@@ -1692,6 +1701,7 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
     public:
         UiPage* page = nullptr;
         bool offer_home = false;
+        bool show_top_home = false;
         std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
             if (!page) return {};
             auto in_roi = [&](int x, int y) {
@@ -1725,6 +1735,12 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
                 case UiPage::HomeConfirm:
                     add("确认", 640, 360);
                     break;
+                case UiPage::HomeReturn:
+                    if (show_top_home) add("回家", 728, 48);
+                    break;
+                case UiPage::WorldB:
+                    add("活动中心", 880, 48);
+                    break;
                 default:
                     break;
             }
@@ -1737,7 +1753,11 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
         UiPage* page = nullptr;
         petit::Image world_a;
         petit::Image world_b;
+        const int* lose_frames_after_top_click = nullptr;
         petit::Result<petit::Image> capture() override {
+            if (lose_frames_after_top_click && *lose_frames_after_top_click > 0) {
+                return petit::Result<petit::Image>::failure("return-home frame lost");
+            }
             if (page && *page == UiPage::WorldB) return petit::Result<petit::Image>::success(world_b.clone());
             return petit::Result<petit::Image>::success(world_a.clone());
         }
@@ -1874,4 +1894,48 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
         EXPECT_TRUE(r_home_ok.recovered);
         EXPECT_EQ(r_home_ok.tier_used, 2);
     }
+    // 顶栏点击回执不等于返航。无响应须转菜单；无弹窗直返须有画面证据；失帧不重用旧坐标。
+    auto check_top_home = [&](bool direct_return, bool lose_frames) {
+        UiPage page = UiPage::WorldA;
+        V8Clock clk;
+        UnstuckTouch tb;
+        tb.page = &page;
+        tb.direct_top_return = direct_return;
+        petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        UnstuckFrames frames;
+        frames.page = &page;
+        frames.world_a = img_a.clone();
+        frames.world_b = img_b.clone();
+        if (lose_frames) frames.lose_frames_after_top_click = &tb.top_home_clicks;
+        UnstuckOcr ocr;
+        ocr.page = &page;
+        ocr.offer_home = true;
+        ocr.show_top_home = true;
+        UnstuckTextInput tin;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.text_input = &tin;
+
+        petit::nav::UnstuckConfig cfg{};
+        cfg.enable_visit_unstuck = true;
+        cfg.visit_star_code = "STAR999";
+        cfg.cooldown_s = 0.0;
+        petit::nav::UnstuckState st{};
+        const auto result = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_TRUE(result.attempted);
+        EXPECT_EQ(tb.top_home_clicks, (direct_return || lose_frames) ? 1 : 3);
+        EXPECT_EQ(tb.home_menu_opens, (direct_return || lose_frames) ? 0 : 1);
+        EXPECT_EQ(result.recovered, !lose_frames);
+        EXPECT_TRUE(page == (lose_frames ? UiPage::HomeReturn : UiPage::WorldB));
+    };
+    check_top_home(/*direct_return=*/false, /*lose_frames=*/false);
+    check_top_home(/*direct_return=*/true, /*lose_frames=*/false);
+    check_top_home(/*direct_return=*/false, /*lose_frames=*/true);
+
 }

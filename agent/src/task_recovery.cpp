@@ -2331,10 +2331,9 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             }
 
             bool return_home_clicked = false;
-            auto confirm_home_modal = [&](bool require_modal_or_home_gone) -> bool {
+            auto confirm_home_modal = [&](bool allow_legacy_no_modal) -> bool {
                 const Rect modal_ok_roi = detail::map_720(*ctx.mapper, 580.0, 380.0, 360.0, 140.0);
                 const Rect full_roi = detail::map_720(*ctx.mapper, 60.0, 60.0, 1160.0, 620.0);
-                bool home_still_visible = false;
                 for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
                     ctx.clock->sleep_s(0.45);
                     if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
@@ -2353,39 +2352,43 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             const Point cpt = detail::map_pt_720(*ctx.mapper, 768.0, 456.0);
                             return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
                         }
-                        home_still_visible = find_top_home_button(cfv).has_value();
-                        if (require_modal_or_home_gone && !home_still_visible) {
-                            return !ctx.should_stop();
-                        }
                     }
                 }
-                if (require_modal_or_home_gone && home_still_visible) {
-                    return false;
-                }
-                return !ctx.should_stop();
+                return allow_legacy_no_modal && !ctx.should_stop();
             };
 
+            bool top_home_click_sent = false;
             if (top_home_pt.has_value() && !ctx.should_stop()) {
                 // 实机主路径：直接点击好友星球顶栏「回家」(728,48) -> 确认框「确认」(768,456)；
                 // 若首击落在入场渐变动画未弹出确认框，自动重试最多 3 次，确保稳定触发返航。
                 for (int attempt = 0; attempt < 3 && !return_home_clicked && !ctx.should_stop(); ++attempt) {
                     Point click_pt = *top_home_pt;
                     if (attempt > 0) {
-                        if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
-                            if (auto fresh_pt = find_top_home_button(rc.value.view()); fresh_pt.has_value()) {
-                                click_pt = *fresh_pt;
-                            }
-                        }
+                        auto rc = ctx.frames->capture();
+                        if (!rc.ok() || rc.value.empty()) break;
+                        const auto fresh_pt = find_top_home_button(rc.value.view());
+                        if (!fresh_pt.has_value()) break;
+                        click_pt = *fresh_pt;
                     }
-                    if (ctx.touch->click(click_pt.x, click_pt.y)) {
-                        return_home_clicked = confirm_home_modal(/*require_modal_or_home_gone=*/(attempt < 2));
+                    if (!ctx.should_stop() && ctx.touch->click(click_pt.x, click_pt.y)) {
+                        top_home_click_sent = true;
+                        return_home_clicked = confirm_home_modal(/*allow_legacy_no_modal=*/false);
                     }
                     if (!return_home_clicked && attempt < 2) {
                         ctx.clock->sleep_s(0.60);
                     }
                 }
             }
-            if (!return_home_clicked && !ctx.should_stop() && detail::open_phone_menu(ctx) && !ctx.should_stop()) {
+            // 已见过顶栏回家时，仅在新帧仍确认身处好友星球时改走手机菜单。
+            // 顶栏消失或抓帧失败也可能是正在加载，不能盲点。
+            bool can_try_legacy_home = !saw_top_home;
+            if (!return_home_clicked && saw_top_home && !ctx.should_stop()) {
+                if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
+                    can_try_legacy_home = find_top_home_button(rc.value.view()).has_value();
+                }
+            }
+            if (!return_home_clicked && can_try_legacy_home &&
+                !ctx.should_stop() && detail::open_phone_menu(ctx) && !ctx.should_stop()) {
                 // 兜底路径：通过手机菜单查找「回家 / 返回星球 / 我的星球 / 离开星球」。
                 const Rect full_roi = detail::map_720(*ctx.mapper, 60.0, 60.0, 1160.0, 620.0);
                 if (auto hc = ctx.frames->capture(); hc.ok() && !hc.value.empty()) {
@@ -2394,7 +2397,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                         home.has_value()) {
                         const Point hpt = home->box.center();
                         if (!ctx.should_stop() && ctx.touch->click(hpt.x, hpt.y)) {
-                            return_home_clicked = confirm_home_modal(/*require_modal_or_home_gone=*/false);
+                            return_home_clicked = confirm_home_modal(/*allow_legacy_no_modal=*/true);
                         }
                     }
                 }
@@ -2402,7 +2405,9 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
 
             // 等待返航加载并实证回到本岛码头（支持返航过场「跳过」，且顶栏「回家」彻底消失、非弹窗/菜单）。
             bool verified_top_home_gone = false;
-            if (return_home_clicked && !ctx.should_stop()) {
+            // 无弹窗直返也受同一套返航画面验证约束；点击回执只允许开始观察。
+            const bool verify_direct_top_home = top_home_click_sent && !can_try_legacy_home;
+            if ((return_home_clicked || verify_direct_top_home) && !ctx.should_stop()) {
                 const double return_start = ctx.clock->now_s();
                 int ret_skip_clicks = 0;
                 nav::sleep_interruptible(ctx, 7.0);
@@ -2432,6 +2437,8 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             } else {
                                 home_gone_streak = 0;
                             }
+                        } else {
+                            home_gone_streak = 0;
                         }
                         nav::sleep_interruptible(ctx, 1.0);
                     }
@@ -2440,7 +2447,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
 
             close_residual_ui();
             bool verified_back_home = false;
-            if (return_home_clicked && !ctx.should_stop()) {
+            if ((return_home_clicked || verified_top_home_gone) && !ctx.should_stop()) {
                 // 硬防线：只要仍检测到好友星球顶栏「回家」图标，严禁假报已返回本岛！
                 bool still_on_friend_planet = false;
                 if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
