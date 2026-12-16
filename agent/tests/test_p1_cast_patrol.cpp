@@ -1645,6 +1645,8 @@ PETIT_TEST(v037_fast_precise_profile_parse_and_reachability_precheck) {
     EXPECT_EQ(prof.fast_fish_miss_abort_ticks, 4);
     EXPECT_TRUE(prof.predictive_lead);
     EXPECT_FALSE(prof.verify_fish_before_release);
+    EXPECT_TRUE(prof.approach_trigger_dist_720 >= 300.0);
+    EXPECT_TRUE(prof.approach_ideal_dist_720 >= 230.0);
     EXPECT_TRUE(prof.loop_sleep_s < petit::resolve_cast_strategy_profile(petit::CastStrategy::V034Classic).loop_sleep_s);
 
     // Reachability precheck: fish 360px away (beyond max stick travel ~207px at 720p) should clamp early without burning 6 frames.

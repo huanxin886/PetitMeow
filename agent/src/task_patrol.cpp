@@ -1992,8 +1992,11 @@ ApproachFishResult approach_fish_in_topdown_view(
             }
         }
 
-        const double move_px = std::clamp(safe_walk_px, 32.0, 130.0);
-        const double step_dur = std::clamp(move_px / 285.0, 0.14, 0.36);
+        const bool gentle_approach = (trigger_dist_720 >= 280.0);
+        const double max_move_px = gentle_approach ? 85.0 : 130.0;
+        const double max_step_dur = gentle_approach ? 0.24 : 0.36;
+        const double move_px = std::clamp(safe_walk_px, 32.0, max_move_px);
+        const double step_dur = std::clamp(move_px / 285.0, 0.14, max_step_dur);
         const double move_angle = std::atan2(commit_uy, commit_ux);
         if (step == 0) {
             detail::emit_info(ctx, "俯视角估算鱼影距离 " + std::to_string(static_cast<int>(std::lround(cur_est_dist))) +
@@ -2121,9 +2124,10 @@ ApproachFishResult approach_fish_in_topdown_view(
                 (void)stick.drag_camera(-peek_net_dx, 0.0, 4, 0.015, /*resume_move=*/false);
             }
         }
-        // 复检/微扫重新锁定且未抵岸未卡滞时，若仍偏远 (>245px) 补 1 步快速跟进拉入抛竿舒适区；
+        // 复检/微扫重新锁定且未抵岸未卡滞时，若仍偏远 (>max(245, trigger_dist_720)) 补 1 步快速跟进拉入抛竿舒适区；
         // 补步前同样执行水岸线安全预算校验，步后先清空旧可见态并仅在重新检出时恢复 fish_visible。
-        if (fish_visible && !out.hit_waterline && !out.stalled && out.final_dist_720 > 245.0 && !ctx.should_stop()) {
+        const double extra_step_thresh = std::max(245.0, trigger_dist_720);
+        if (fish_visible && !out.hit_waterline && !out.stalled && out.final_dist_720 > extra_step_thresh && !ctx.should_stop()) {
             const double dx_f = (static_cast<double>(target.cx) - center_x) / s;
             const double dy_f = (static_cast<double>(target.cy) - player_y) / s;
             const double df = std::hypot(dx_f, dy_f);
