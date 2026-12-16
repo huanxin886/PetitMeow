@@ -1,6 +1,7 @@
 #include "bridge_preview.h"
 
 #include "bridge_frame_buffer.h"
+#include "preview_history_pool.h"
 #include "preview_pacer.h"
 #include "preview_telemetry.h"
 
@@ -10,10 +11,11 @@
 #include <android/native_window_jni.h>
 #include <dlfcn.h>
 #include <media/NdkImageReader.h>
+#include <unistd.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 
 #include <atomic>
@@ -51,6 +53,15 @@
 #ifndef GL_GPU_DISJOINT_EXT
 #define GL_GPU_DISJOINT_EXT 0x8FBB
 #endif
+#ifndef EGL_OPENGL_ES3_BIT_KHR
+#define EGL_OPENGL_ES3_BIT_KHR 0x0040
+#endif
+#ifndef EGL_SYNC_NATIVE_FENCE_ANDROID
+#define EGL_SYNC_NATIVE_FENCE_ANDROID 0x3144
+#endif
+#ifndef EGL_NO_NATIVE_FENCE_FD_ANDROID
+#define EGL_NO_NATIVE_FENCE_FD_ANDROID (-1)
+#endif
 
 namespace {
 
@@ -65,11 +76,16 @@ using GlBeginQueryExtFn = void(GL_APIENTRY *)(GLenum, GLuint);
 using GlEndQueryExtFn = void(GL_APIENTRY *)(GLenum);
 using GlGetQueryObjectivExtFn = void(GL_APIENTRY *)(GLuint, GLenum, GLint *);
 using GlGetQueryObjectui64vExtFn = void(GL_APIENTRY *)(GLuint, GLenum, GLuint64 *);
+using AImageDeleteAsyncFn = void (*)(AImage *, int);
 
 PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC g_eglGetNativeClientBufferANDROID = nullptr;
 PFNEGLCREATEIMAGEKHRPROC g_eglCreateImageKHR = nullptr;
 PFNEGLDESTROYIMAGEKHRPROC g_eglDestroyImageKHR = nullptr;
 PFNGLEGLIMAGETARGETTEXTURE2DOESPROC g_glEGLImageTargetTexture2DOES = nullptr;
+PFNEGLCREATESYNCKHRPROC g_eglCreateSyncKHR = nullptr;
+PFNEGLDESTROYSYNCKHRPROC g_eglDestroySyncKHR = nullptr;
+PFNEGLDUPNATIVEFENCEFDANDROIDPROC g_eglDupNativeFenceFDANDROID = nullptr;
+AImageDeleteAsyncFn g_aImageDeleteAsync = nullptr;
 GetNextFrameIdAndroidFn g_eglGetNextFrameIdANDROID = nullptr;
 GetFrameTimestampsAndroidFn g_eglGetFrameTimestampsANDROID = nullptr;
 GlGenQueriesExtFn g_glGenQueriesEXT = nullptr;
@@ -84,8 +100,21 @@ struct EGLState {
     EGLConfig config = nullptr;
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
+    EGLint surfaceWidth = 0;
+    EGLint surfaceHeight = 0;
+    bool gles3Config = false;
+    bool gles3Active = false;
+    bool oesExternalEssl3Supported = false;
+    bool colorBufferFloatSupported = false;
+    bool nativeFenceSupported = false;
     GLuint program = 0;
+    GLuint blit2dProgram = 0;
     GLuint textureId = 0;
+    GLuint historyTex[2] = {0, 0};
+    GLuint historyFbo[2] = {0, 0};
+    int32_t historyWidth = 0;
+    int32_t historyHeight = 0;
+    DualHistoryPoolState historyPool;
     bool timestampsSupported = false;
     bool gpuTimerSupported = false;
     GLuint gpuTimerQueries[2] = {0, 0};
@@ -131,6 +160,15 @@ void main() {
 }
 )";
 
+const char *FRAGMENT_SHADER_2D_BLIT = R"(
+precision highp float;
+uniform sampler2D sTexture;
+varying vec2 fTexCoord;
+void main() {
+    gl_FragColor = texture2D(sTexture, fTexCoord);
+}
+)";
+
 jobject g_previewSurfaceObj = nullptr;
 std::mutex g_previewMutex;
 std::atomic<bool> g_hasPreview{false};
@@ -152,6 +190,9 @@ std::atomic<int32_t> g_displayRefreshMilliHz{0};
 std::atomic<bool> g_sourceDomainCalibrated{false};
 std::atomic<bool> g_gpuTimerSupportedAtomic{false};
 std::atomic<bool> g_gles3ActiveAtomic{false};
+std::atomic<bool> g_nativeFenceSupportedAtomic{false};
+std::atomic<bool> g_colorBufferFloatAtomic{false};
+std::atomic<bool> g_historyPoolAllocatedAtomic{false};
 std::atomic<bool> g_vsyncWaitActive{false};
 
 EGLState g_eglState;
@@ -438,6 +479,31 @@ void ReleasePreviewImage(AImage *image) {
     GetPreviewTelemetry().OnImageReleased();
 }
 
+void ReleasePreviewImageAsync(AImage *image, int fenceFd, bool hadFboCopy) {
+    if (!image) {
+        if (fenceFd >= 0) {
+            close(fenceFd);
+        }
+        return;
+    }
+    const FenceReleaseAction action = DecideFenceReleaseAction(
+            g_eglState.nativeFenceSupported,
+            g_aImageDeleteAsync != nullptr,
+            fenceFd);
+    if (action == FenceReleaseAction::kDeleteAsyncWithFence) {
+        g_aImageDeleteAsync(image, fenceFd);
+        GetPreviewTelemetry().OnImageReleased();
+        return;
+    }
+    if (action == FenceReleaseAction::kCloseFenceAndSyncDelete && fenceFd >= 0) {
+        close(fenceFd);
+    }
+    if (hadFboCopy) {
+        glFinish();
+    }
+    ReleasePreviewImage(image);
+}
+
 FrameIdentity CurrentActiveEpoch() {
     FrameIdentity epoch{};
     epoch.run_id = g_runId.load(std::memory_order_acquire);
@@ -598,7 +664,15 @@ bool EnsureEglDisplay() {
         return false;
     }
 
-    const EGLint configAttribs[] = {
+    const EGLint configAttribsEs3[] = {
+            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+            EGL_BLUE_SIZE, 8,
+            EGL_GREEN_SIZE, 8,
+            EGL_RED_SIZE, 8,
+            EGL_NONE
+    };
+    const EGLint configAttribsEs2[] = {
             EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
             EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
             EGL_BLUE_SIZE, 8,
@@ -608,8 +682,12 @@ bool EnsureEglDisplay() {
     };
     EGLConfig config = nullptr;
     EGLint numConfigs = 0;
-    if (eglChooseConfig(display, configAttribs, &config, 1, &numConfigs) == EGL_FALSE ||
-        numConfigs <= 0) {
+    bool es3Config = false;
+    if (eglChooseConfig(display, configAttribsEs3, &config, 1, &numConfigs) == EGL_TRUE &&
+        numConfigs > 0) {
+        es3Config = true;
+    } else if (eglChooseConfig(display, configAttribsEs2, &config, 1, &numConfigs) == EGL_FALSE ||
+               numConfigs <= 0) {
         LOGE("EnsureEglDisplay: eglChooseConfig failed, error=0x%x", eglGetError());
         GetPreviewTelemetry().OnEglError();
         return false;
@@ -623,8 +701,128 @@ bool EnsureEglDisplay() {
                 eglGetProcAddress("eglGetFrameTimestampsANDROID"));
     }
 
+    bool nativeFenceReady = false;
+    if (HasExtension(extensions, "EGL_KHR_fence_sync") &&
+        HasExtension(extensions, "EGL_ANDROID_native_fence_sync")) {
+        g_eglCreateSyncKHR = reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(
+                eglGetProcAddress("eglCreateSyncKHR"));
+        g_eglDestroySyncKHR = reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(
+                eglGetProcAddress("eglDestroySyncKHR"));
+        g_eglDupNativeFenceFDANDROID = reinterpret_cast<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>(
+                eglGetProcAddress("eglDupNativeFenceFDANDROID"));
+        nativeFenceReady = (g_eglCreateSyncKHR != nullptr &&
+                            g_eglDestroySyncKHR != nullptr &&
+                            g_eglDupNativeFenceFDANDROID != nullptr);
+    }
+    if (!g_aImageDeleteAsync) {
+        void *mediaLib = dlopen("libmediandk.so", RTLD_NOW | RTLD_LOCAL);
+        if (mediaLib) {
+            g_aImageDeleteAsync = reinterpret_cast<AImageDeleteAsyncFn>(
+                    dlsym(mediaLib, "AImage_deleteAsync"));
+        }
+    }
+
     g_eglState.display = display;
     g_eglState.config = config;
+    g_eglState.gles3Config = es3Config;
+    g_eglState.nativeFenceSupported = nativeFenceReady && (g_aImageDeleteAsync != nullptr);
+    g_nativeFenceSupportedAtomic.store(g_eglState.nativeFenceSupported, std::memory_order_release);
+    return true;
+}
+
+GLuint BuildProgram(const char *vertexSrc, const char *fragmentSrc) {
+    GLuint vShader = LoadShader(GL_VERTEX_SHADER, vertexSrc);
+    GLuint fShader = LoadShader(GL_FRAGMENT_SHADER, fragmentSrc);
+    if (vShader == 0 || fShader == 0) {
+        if (vShader != 0) glDeleteShader(vShader);
+        if (fShader != 0) glDeleteShader(fShader);
+        return 0;
+    }
+
+    GLuint program = glCreateProgram();
+    if (program == 0) {
+        glDeleteShader(vShader);
+        glDeleteShader(fShader);
+        GetPreviewTelemetry().OnEglError();
+        return 0;
+    }
+    glAttachShader(program, vShader);
+    glAttachShader(program, fShader);
+    glLinkProgram(program);
+    glDeleteShader(vShader);
+    glDeleteShader(fShader);
+
+    GLint linked = GL_FALSE;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (linked != GL_TRUE) {
+        char infoLog[256] = {};
+        glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
+        LOGE("BuildProgram: link failed: %s", infoLog);
+        glDeleteProgram(program);
+        GetPreviewTelemetry().OnEglError();
+        return 0;
+    }
+    return program;
+}
+
+void ReleaseHistoryFbos() {
+    if (g_eglState.historyFbo[0] != 0 || g_eglState.historyFbo[1] != 0) {
+        glDeleteFramebuffers(2, g_eglState.historyFbo);
+        g_eglState.historyFbo[0] = 0;
+        g_eglState.historyFbo[1] = 0;
+    }
+    if (g_eglState.historyTex[0] != 0 || g_eglState.historyTex[1] != 0) {
+        glDeleteTextures(2, g_eglState.historyTex);
+        g_eglState.historyTex[0] = 0;
+        g_eglState.historyTex[1] = 0;
+    }
+    g_eglState.historyWidth = 0;
+    g_eglState.historyHeight = 0;
+    g_eglState.historyPool.ReleaseResources();
+    g_historyPoolAllocatedAtomic.store(false, std::memory_order_release);
+}
+
+bool EnsureHistoryFbos(int32_t width, int32_t height) {
+    if (width <= 0 || height <= 0 || !g_eglState.gles3Active || g_eglState.blit2dProgram == 0) {
+        return false;
+    }
+    if (g_eglState.historyFbo[0] != 0 && g_eglState.historyFbo[1] != 0 &&
+        g_eglState.historyWidth == width && g_eglState.historyHeight == height) {
+        return true;
+    }
+
+    ReleaseHistoryFbos();
+
+    glGenTextures(2, g_eglState.historyTex);
+    glGenFramebuffers(2, g_eglState.historyFbo);
+    for (int i = 0; i < 2; ++i) {
+        glBindTexture(GL_TEXTURE_2D, g_eglState.historyTex[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, g_eglState.historyFbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, g_eglState.historyTex[i], 0);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            LOGE("EnsureHistoryFbos: slot %d incomplete (0x%x) for %dx%d",
+                 i, status, width, height);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            ReleaseHistoryFbos();
+            GetPreviewTelemetry().OnEglError();
+            return false;
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    g_eglState.historyWidth = width;
+    g_eglState.historyHeight = height;
+    g_historyPoolAllocatedAtomic.store(true, std::memory_order_release);
     return true;
 }
 
@@ -652,41 +850,14 @@ bool EnsureGlObjects() {
         return false;
     }
 
-    GLuint vShader = LoadShader(GL_VERTEX_SHADER, VERTEX_SHADER);
-    GLuint fShader = LoadShader(GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
-    if (vShader == 0 || fShader == 0) {
-        if (vShader != 0) glDeleteShader(vShader);
-        if (fShader != 0) glDeleteShader(fShader);
-        g_eglState.glInitFailed = true;
-        return false;
-    }
-
-    GLuint program = glCreateProgram();
+    GLuint program = BuildProgram(VERTEX_SHADER, FRAGMENT_SHADER);
     if (program == 0) {
-        glDeleteShader(vShader);
-        glDeleteShader(fShader);
         g_eglState.glInitFailed = true;
-        GetPreviewTelemetry().OnEglError();
-        return false;
-    }
-    glAttachShader(program, vShader);
-    glAttachShader(program, fShader);
-    glLinkProgram(program);
-    glDeleteShader(vShader);
-    glDeleteShader(fShader);
-
-    GLint linked = GL_FALSE;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (linked != GL_TRUE) {
-        char infoLog[256] = {};
-        glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
-        LOGE("EnsureGlObjects: link failed: %s", infoLog);
-        glDeleteProgram(program);
-        g_eglState.glInitFailed = true;
-        GetPreviewTelemetry().OnEglError();
         return false;
     }
     glUseProgram(program);
+
+    GLuint blit2dProgram = BuildProgram(VERTEX_SHADER, FRAGMENT_SHADER_2D_BLIT);
 
     GLuint textureId = 0;
     glGenTextures(1, &textureId);
@@ -697,10 +868,16 @@ bool EnsureGlObjects() {
     glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     g_eglState.program = program;
+    g_eglState.blit2dProgram = blit2dProgram;
     g_eglState.textureId = textureId;
 
-    // Probe GL_EXT_disjoint_timer_query honestly; never fabricate GPU timing support.
+    // Probe GL extensions honestly; never fabricate GPU timer or float FBO support.
     const char *glExtensions = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+    g_eglState.oesExternalEssl3Supported =
+            HasExtension(glExtensions, "GL_OES_EGL_image_external_essl3");
+    g_eglState.colorBufferFloatSupported =
+            HasExtension(glExtensions, "GL_EXT_color_buffer_float");
+    g_colorBufferFloatAtomic.store(g_eglState.colorBufferFloatSupported, std::memory_order_release);
     bool gpuTimerReady = false;
     if (HasExtension(glExtensions, "GL_EXT_disjoint_timer_query")) {
         g_glGenQueriesEXT = reinterpret_cast<GlGenQueriesExtFn>(eglGetProcAddress("glGenQueriesEXT"));
@@ -732,9 +909,16 @@ void DetachWindow() {
     if (g_eglState.surface == EGL_NO_SURFACE) {
         return;
     }
+    if (g_eglState.context != EGL_NO_CONTEXT &&
+        eglMakeCurrent(g_eglState.display, g_eglState.surface, g_eglState.surface,
+                       g_eglState.context) == EGL_TRUE) {
+        ReleaseHistoryFbos();
+    }
     eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroySurface(g_eglState.display, g_eglState.surface);
     g_eglState.surface = EGL_NO_SURFACE;
+    g_eglState.surfaceWidth = 0;
+    g_eglState.surfaceHeight = 0;
 }
 
 bool AttachWindow(ANativeWindow *window) {
@@ -750,15 +934,30 @@ bool AttachWindow(ANativeWindow *window) {
     }
 
     if (g_eglState.context == EGL_NO_CONTEXT) {
-        const EGLint contextAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-        g_eglState.context = eglCreateContext(
-                g_eglState.display, g_eglState.config, EGL_NO_CONTEXT, contextAttribs);
+        bool createdEs3 = false;
+        if (g_eglState.gles3Config) {
+            const EGLint contextAttribsEs3[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+            g_eglState.context = eglCreateContext(
+                    g_eglState.display, g_eglState.config, EGL_NO_CONTEXT, contextAttribsEs3);
+            if (g_eglState.context != EGL_NO_CONTEXT) {
+                createdEs3 = true;
+            } else {
+                LOGW("AttachWindow: GLES 3.0 context failed (0x%x), falling back to GLES 2.0",
+                     eglGetError());
+            }
+        }
+        if (g_eglState.context == EGL_NO_CONTEXT) {
+            const EGLint contextAttribsEs2[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+            g_eglState.context = eglCreateContext(
+                    g_eglState.display, g_eglState.config, EGL_NO_CONTEXT, contextAttribsEs2);
+        }
         if (g_eglState.context == EGL_NO_CONTEXT) {
             LOGE("AttachWindow: eglCreateContext failed, error=0x%x", eglGetError());
             GetPreviewTelemetry().OnEglError();
             eglDestroySurface(g_eglState.display, surface);
             return false;
         }
+        g_eglState.gles3Active = createdEs3;
     }
 
     if (eglMakeCurrent(g_eglState.display, surface, surface, g_eglState.context) == EGL_FALSE) {
@@ -789,10 +988,13 @@ bool AttachWindow(ANativeWindow *window) {
     g_eglState.timestampsSupported = timestampsReady;
 
     if (!EnsureGlObjects()) {
+        g_gles3ActiveAtomic.store(false, std::memory_order_release);
         GetPreviewTelemetry().SetCapabilities(timestampsReady, false, false);
         eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         return false;
     }
+    const bool es3Ready = g_eglState.gles3Active && (g_eglState.blit2dProgram != 0);
+    g_gles3ActiveAtomic.store(es3Ready, std::memory_order_release);
     GetPreviewTelemetry().SetCapabilities(
             timestampsReady,
             g_eglState.gpuTimerSupported,
@@ -802,6 +1004,8 @@ bool AttachWindow(ANativeWindow *window) {
     EGLint height = 0;
     eglQuerySurface(g_eglState.display, surface, EGL_WIDTH, &width);
     eglQuerySurface(g_eglState.display, surface, EGL_HEIGHT, &height);
+    g_eglState.surfaceWidth = width;
+    g_eglState.surfaceHeight = height;
     glViewport(0, 0, width, height);
 
     eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -813,15 +1017,32 @@ void DestroyEgl() {
     if (g_eglState.display == EGL_NO_DISPLAY) {
         return;
     }
-    if (g_eglState.surface != EGL_NO_SURFACE && g_eglState.context != EGL_NO_CONTEXT &&
-        g_eglState.gpuTimerSupported && g_glDeleteQueriesEXT) {
+    if (g_eglState.surface != EGL_NO_SURFACE && g_eglState.context != EGL_NO_CONTEXT) {
         if (eglMakeCurrent(g_eglState.display, g_eglState.surface, g_eglState.surface,
                            g_eglState.context) == EGL_TRUE) {
-            g_glDeleteQueriesEXT(2, g_eglState.gpuTimerQueries);
+            ReleaseHistoryFbos();
+            if (g_eglState.gpuTimerSupported && g_glDeleteQueriesEXT) {
+                g_glDeleteQueriesEXT(2, g_eglState.gpuTimerQueries);
+            }
+            if (g_eglState.blit2dProgram != 0) {
+                glDeleteProgram(g_eglState.blit2dProgram);
+                g_eglState.blit2dProgram = 0;
+            }
+            if (g_eglState.program != 0) {
+                glDeleteProgram(g_eglState.program);
+                g_eglState.program = 0;
+            }
+            if (g_eglState.textureId != 0) {
+                glDeleteTextures(1, &g_eglState.textureId);
+                g_eglState.textureId = 0;
+            }
         }
     }
     g_gpuTimerSupportedAtomic.store(false, std::memory_order_release);
     g_gles3ActiveAtomic.store(false, std::memory_order_release);
+    g_nativeFenceSupportedAtomic.store(false, std::memory_order_release);
+    g_colorBufferFloatAtomic.store(false, std::memory_order_release);
+    g_historyPoolAllocatedAtomic.store(false, std::memory_order_release);
     eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (g_eglState.surface != EGL_NO_SURFACE) {
         eglDestroySurface(g_eglState.display, g_eglState.surface);
@@ -851,10 +1072,40 @@ void ReleaseCurrent() {
     eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
-RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KHR *outFrameId) {
+void DrawTexturedQuad(GLuint program,
+                      GLenum texTarget,
+                      GLuint texId,
+                      const GLfloat texCoords[8]) {
+    static const GLfloat kVertices[8] = {-1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f};
+    glUseProgram(program);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(texTarget, texId);
+    const GLint samplerLoc = glGetUniformLocation(program, "sTexture");
+    if (samplerLoc >= 0) {
+        glUniform1i(samplerLoc, 0);
+    }
+    const GLint posLoc = glGetAttribLocation(program, "vPosition");
+    const GLint texLoc = glGetAttribLocation(program, "vTexCoord");
+    glEnableVertexAttribArray(posLoc);
+    glVertexAttribPointer(posLoc, 2, GL_FLOAT, GL_FALSE, 0, kVertices);
+    glEnableVertexAttribArray(texLoc);
+    glVertexAttribPointer(texLoc, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+RenderResult RenderPreview(AImage *rawImage,
+                           AHardwareBuffer *hb,
+                           bool useHistoryCopy,
+                           const PreviewFrameRecord &record,
+                           bool trackTelemetry,
+                           EGLuint64KHR *outFrameId,
+                           bool *outImageReleased) {
     RenderResult res{};
     if (outFrameId) {
         *outFrameId = 0;
+    }
+    if (outImageReleased) {
+        *outImageReleased = false;
     }
     if (g_eglState.surface == EGL_NO_SURFACE || !g_eglState.program || !hb) {
         res.dropReason = DropReason::kEglSurfaceUnavailable;
@@ -875,6 +1126,11 @@ RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KH
 
     if (trackTelemetry && g_eglState.timestampsSupported) {
         PollPendingTimestamps();
+    }
+
+    if (!useHistoryCopy && g_eglState.historyPool.IsAllocated() &&
+        CurrentRequestedMode() == PreviewMode::kPassthroughOff) {
+        ReleaseHistoryFbos();
     }
 
     EGLClientBuffer clientBuffer = g_eglGetNativeClientBufferANDROID(hb);
@@ -923,19 +1179,85 @@ RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KH
         }
     }
 
-    glClear(GL_COLOR_BUFFER_BIT);
-    GLfloat vertices[] = {-1, 1, -1, -1, 1, 1, 1, -1};
-    GLfloat texCoords[] = {0, 0, 0, 1, 1, 0, 1, 1};
+    static const GLfloat kOesTexCoords[8] = {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f};
+    static const GLfloat kFboTexCoords[8] = {0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f};
 
-    GLint posLoc = glGetAttribLocation(g_eglState.program, "vPosition");
-    GLint texLoc = glGetAttribLocation(g_eglState.program, "vTexCoord");
+    bool usedFboTransparentCopy = false;
+    if (useHistoryCopy && g_eglState.gles3Active && g_eglState.blit2dProgram != 0) {
+        AHardwareBuffer_Desc hbDesc{};
+        AHardwareBuffer_describe(hb, &hbDesc);
+        const int32_t texW = static_cast<int32_t>(hbDesc.width);
+        const int32_t texH = static_cast<int32_t>(hbDesc.height);
+        if (texW > 0 && texH > 0) {
+            const HistorySlotPlan plan = g_eglState.historyPool.BeginFrameCopy(
+                    texW, texH,
+                    record.id.display_generation,
+                    record.id.surface_epoch,
+                    record.id.mode_epoch);
+            const bool fboReady = !plan.needs_reallocate || EnsureHistoryFbos(texW, texH);
+            if (fboReady && g_eglState.historyFbo[plan.write_slot] != 0) {
+                // Pass 1: Lossless 1:1 sRGB OES -> GL_RGBA8 history FBO copy.
+                glBindFramebuffer(GL_FRAMEBUFFER, g_eglState.historyFbo[plan.write_slot]);
+                glViewport(0, 0, texW, texH);
+                DrawTexturedQuad(g_eglState.program, GL_TEXTURE_EXTERNAL_OES,
+                                 g_eglState.textureId, kOesTexCoords);
 
-    glEnableVertexAttribArray(posLoc);
-    glVertexAttribPointer(posLoc, 2, GL_FLOAT, GL_FALSE, 0, vertices);
-    glEnableVertexAttribArray(texLoc);
-    glVertexAttribPointer(texLoc, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
+                // Immediately insert Native Fence after the last OES read and release AImage
+                // asynchronously so AImageReader never stalls (maxImages < 5).
+                int fenceFd = EGL_NO_NATIVE_FENCE_FD_ANDROID;
+                if (g_eglState.nativeFenceSupported && g_eglCreateSyncKHR &&
+                    g_eglDupNativeFenceFDANDROID && g_eglDestroySyncKHR) {
+                    EGLSyncKHR sync = g_eglCreateSyncKHR(
+                            g_eglState.display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+                    if (sync != EGL_NO_SYNC_KHR) {
+                        glFlush();
+                        fenceFd = g_eglDupNativeFenceFDANDROID(g_eglState.display, sync);
+                        g_eglDestroySyncKHR(g_eglState.display, sync);
+                    }
+                }
+                g_eglDestroyImageKHR(g_eglState.display, image);
+                image = EGL_NO_IMAGE_KHR;
+                if (rawImage) {
+                    ReleasePreviewImageAsync(rawImage, fenceFd, true);
+                    if (outImageReleased) {
+                        *outImageReleased = true;
+                    }
+                } else if (fenceFd >= 0) {
+                    close(fenceFd);
+                }
 
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                HistoryFrameMeta meta{};
+                meta.width = texW;
+                meta.height = texH;
+                meta.display_generation = record.id.display_generation;
+                meta.surface_epoch = record.id.surface_epoch;
+                meta.mode_epoch = record.id.mode_epoch;
+                meta.source_timestamp_ns = record.source_timestamp_ns;
+                meta.present_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
+                meta.capture_seq = record.id.capture_seq;
+                meta.valid = true;
+                g_eglState.historyPool.CommitFrameCopy(plan.write_slot, meta);
+
+                // Pass 2: Blit GL_RGBA8 history slot to default window surface (1:1 sRGB).
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glViewport(0, 0, g_eglState.surfaceWidth, g_eglState.surfaceHeight);
+                glClear(GL_COLOR_BUFFER_BIT);
+                DrawTexturedQuad(g_eglState.blit2dProgram, GL_TEXTURE_2D,
+                                 g_eglState.historyTex[plan.write_slot], kFboTexCoords);
+                usedFboTransparentCopy = true;
+            }
+        }
+    }
+
+    if (!usedFboTransparentCopy) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (g_eglState.surfaceWidth > 0 && g_eglState.surfaceHeight > 0) {
+            glViewport(0, 0, g_eglState.surfaceWidth, g_eglState.surfaceHeight);
+        }
+        glClear(GL_COLOR_BUFFER_BIT);
+        DrawTexturedQuad(g_eglState.program, GL_TEXTURE_EXTERNAL_OES,
+                         g_eglState.textureId, kOesTexCoords);
+    }
 
     if (timerStarted) {
         g_glEndQueryEXT(GL_TIME_ELAPSED_EXT);
@@ -970,7 +1292,9 @@ RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KH
         }
     }
 
-    g_eglDestroyImageKHR(g_eglState.display, image);
+    if (image != EGL_NO_IMAGE_KHR) {
+        g_eglDestroyImageKHR(g_eglState.display, image);
+    }
     ReleaseCurrent();
     return res;
 }
@@ -979,7 +1303,8 @@ void RenderBlank() {
     if (g_eglState.surface == EGL_NO_SURFACE || !MakeSurfaceCurrent("RenderBlank")) {
         return;
     }
-
+    g_eglState.historyPool.InvalidateHistory();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     eglSwapBuffers(g_eglState.display, g_eglState.surface);
@@ -1092,9 +1417,17 @@ void RenderLoop() {
                     input.active_epoch = CurrentActiveEpoch();
 
                     const PacerDecision decision = pacer.Evaluate(input);
+                    const PreviewMode resolvedMode =
+                            (decision.effective_mode == PreviewMode::kRealFramePacing)
+                                    ? guarded.effective_mode
+                                    : decision.effective_mode;
+                    const ActiveModeReason resolvedReason =
+                            (decision.effective_mode == PreviewMode::kRealFramePacing)
+                                    ? guarded.effective_reason
+                                    : decision.effective_reason;
                     SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire),
-                                             decision.effective_mode,
-                                             decision.effective_reason);
+                                             resolvedMode,
+                                             resolvedReason);
 
                     if (decision.action == PacerAction::kPresentNow) {
                         item = g_renderQueue.front();
@@ -1192,6 +1525,7 @@ void RenderLoop() {
                 staleReason = DropReason::kStaleSurfaceEpoch;
             }
 
+            bool imageAlreadyReleased = false;
             if (staleReason != DropReason::kNone) {
                 if (telemetryOn) {
                     item.record.drop_reason = staleReason;
@@ -1202,8 +1536,15 @@ void RenderLoop() {
                 AHardwareBuffer *hb = nullptr;
                 if (AImage_getHardwareBuffer(item.image, &hb) == AMEDIA_OK && hb) {
                     const uint64_t telemetrySessionEpoch = telemetry.SessionEpoch();
+                    const PreviewMode effectiveNow = PreviewModeFromInt(
+                            g_effectiveMode.load(std::memory_order_acquire));
+                    const bool useHistoryCopy =
+                            (effectiveNow == PreviewMode::kTransparentCopy ||
+                             effectiveNow == PreviewMode::kOpticalFlow60);
                     EGLuint64KHR frameId = 0;
-                    const RenderResult res = RenderPreview(hb, telemetryOn, &frameId);
+                    const RenderResult res = RenderPreview(
+                            item.image, hb, useHistoryCopy, item.record,
+                            telemetryOn, &frameId, &imageAlreadyReleased);
                     if (res.submitted && notifyPacerPresented) {
                         const int64_t presentedNs = (res.swapEndNs != kUnknownInt64)
                                 ? res.swapEndNs
@@ -1236,7 +1577,9 @@ void RenderLoop() {
                 }
             }
 
-            ReleasePreviewImage(item.image);
+            if (!imageAlreadyReleased) {
+                ReleasePreviewImage(item.image);
+            }
             {
                 std::lock_guard<std::mutex> lock(g_renderMutex);
                 g_renderingImage = nullptr;
@@ -1540,6 +1883,9 @@ std::string GetPreviewStatusJson() {
     oss << "\"vsyncAvailable\":" << (g_vsyncMonitor.IsAvailable() ? "true" : "false") << ',';
     oss << "\"gpuTimerAvailable\":" << (g_gpuTimerSupportedAtomic.load(std::memory_order_acquire) ? "true" : "false") << ',';
     oss << "\"gles3Active\":" << (g_gles3ActiveAtomic.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"nativeFenceAvailable\":" << (g_nativeFenceSupportedAtomic.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"colorBufferFloatAvailable\":" << (g_colorBufferFloatAtomic.load(std::memory_order_acquire) ? "true" : "false") << ',';
+    oss << "\"historyPoolAllocated\":" << (g_historyPoolAllocatedAtomic.load(std::memory_order_acquire) ? "true" : "false") << ',';
     oss << "\"sourceDomainCalibrated\":" << (g_sourceDomainCalibrated.load(std::memory_order_acquire) ? "true" : "false") << ',';
     oss << "\"telemetryEnabled\":" << (GetPreviewTelemetry().IsEnabled() ? "true" : "false");
     oss << '}';

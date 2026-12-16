@@ -13,6 +13,7 @@ add_library(bridge SHARED
         bridge.h
         bridge_internal.h
         preview_contract.h
+        preview_history_pool.h
         preview_telemetry.h
         preview_telemetry.cpp
         preview_pacer.h
@@ -51,7 +52,7 @@ set_target_properties(agentexec PROPERTIES
         SUFFIX ".so"
         LINKER_LANGUAGE C)
 
-target_link_libraries(bridge log android jnigraphics mediandk EGL GLESv2 dl)
+target_link_libraries(bridge log android jnigraphics mediandk EGL GLESv3 dl)
 target_link_libraries(launcher log)
 
 # 无障碍 + MediaProjection 自定义控制器 JNI 桥接库（仅 App 进程使用）
