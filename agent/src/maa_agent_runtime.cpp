@@ -1,0 +1,719 @@
+#include "petit/maa_agent_runtime.hpp"
+
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "petit/bite_detector.hpp"
+#include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/dialogue_detector.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/food_vision.hpp"
+#include "petit/json_lite.hpp"
+#include "petit/maa_agent_adapters.hpp"
+#include "petit/ort_session.hpp"
+#include "petit/probe_runner.hpp"
+#include "petit/task_metric_stream.hpp"
+#include "petit/user_log.hpp"
+
+namespace petit::agent_rt {
+
+namespace {
+
+std::atomic<bool> g_signal_stop{false};
+
+void handle_termination_signal(int /*sig*/) {
+    g_signal_stop.store(true, std::memory_order_relaxed);
+}
+
+std::string get_env_str(const char* key, const char* fallback = "") {
+    if (const char* v = std::getenv(key); v != nullptr) {
+        return std::string(v);
+    }
+    return std::string(fallback);
+}
+
+void set_process_env_var(const std::string& key, const std::string& value) {
+#if defined(_WIN32)
+    (void)_putenv_s(key.c_str(), value.c_str());
+#else
+    (void)setenv(key.c_str(), value.c_str(), 1);
+#endif
+}
+
+void unset_process_env_var(const std::string& key) {
+#if defined(_WIN32)
+    (void)_putenv_s(key.c_str(), "");
+#else
+    (void)unsetenv(key.c_str());
+#endif
+}
+
+bool is_managed_env_key(std::string_view key) {
+    return key.rfind("PETIT_", 0) == 0 || key.rfind("PI_", 0) == 0;
+}
+
+void apply_managed_env_vars(const std::map<std::string, std::string>& env_map) {
+    static std::mutex g_env_mutex;
+    static std::vector<std::string> g_applied_keys;
+    std::lock_guard<std::mutex> lk(g_env_mutex);
+    for (const auto& prev_key : g_applied_keys) {
+        if (env_map.find(prev_key) == env_map.end()) {
+            unset_process_env_var(prev_key);
+        }
+    }
+    g_applied_keys.clear();
+    for (const auto& [k, v] : env_map) {
+        if (!is_managed_env_key(k)) continue;
+        set_process_env_var(k, v);
+        g_applied_keys.push_back(k);
+    }
+}
+
+void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTasker* tasker) {
+    const auto& api = *rt.api;
+    const auto ep = rt.inference_ep;
+    MaaTasker* effective_tasker = tasker ? tasker : (ctx ? api.ContextGetTasker(ctx) : nullptr);
+    MaaResource* res = effective_tasker ? api.TaskerGetResource(effective_tasker) : nullptr;
+    if (!res) {
+        if (ep != petit::InferenceEp::Auto) {
+            rt.log_diag("提示: 无法获取 MaaResource，跳过 InferenceEp=" +
+                        std::string(petit::inference_ep_to_string(ep)) + " 设置");
+        }
+        return;
+    }
+    const std::int32_t ep_val = petit::inference_ep_to_maa_value(ep);
+    static std::mutex g_ep_mutex;
+    static MaaResource* g_last_res = nullptr;
+    static std::int32_t g_last_ep_val = 0;
+    std::lock_guard<std::mutex> lk(g_ep_mutex);
+    if (g_last_res == res && g_last_ep_val == ep_val) {
+        return;
+    }
+    if (g_last_res != res && ep == petit::InferenceEp::Auto) {
+        g_last_res = res;
+        g_last_ep_val = ep_val;
+        return;
+    }
+    MaaInferenceExecutionProvider opt_val = ep_val;
+    const MaaBool ok = api.ResourceSetOption(
+        res,
+        MaaResOption_InferenceExecutionProvider,
+        &opt_val,
+        static_cast<MaaOptionValueSize>(sizeof(opt_val)));
+    g_last_res = res;
+    g_last_ep_val = ep_val;
+    if (ok == 0) {
+        rt.log_diag("提示: MaaResourceSetOption(InferenceExecutionProvider=" +
+                    std::string(petit::inference_ep_to_string(ep)) +
+                    ", val=" + std::to_string(ep_val) +
+                    ") 返回 false（资源可能已加载或当前构建不支持该 EP），保持现有后端");
+    } else {
+        rt.log_diag("已应用 InferenceExecutionProvider=" +
+                    std::string(petit::inference_ep_to_string(ep)) +
+                    " (val=" + std::to_string(ep_val) + ")");
+    }
+}
+
+struct ActionSession {
+    const MaaApiTable& api;
+    MaaTasker* tasker = nullptr;
+    MaaController* ctrl = nullptr;
+    SystemClock clock;
+    MaaTouchBackend touch_backend;
+    petit::TouchGuard touch_guard;
+    MaaTextInputProvider text_input;
+    MaaAppLauncher app_launcher;
+    MaaFrameSource frame_source;
+    MaaOcrProvider ocr;
+    petit::CoordMapper mapper;
+    petit::BiteDetector bite;
+    petit::FoodVision food;
+    petit::DialogueDetector dialogue;
+    petit::TemplateHudProbe hud_probe;
+    petit::VisionBundle vision;
+    petit::ViewportGeometrySettler viewport_settler;
+    const AgentRuntime* runtime_ref = nullptr;
+    petit::TaskContext task_ctx;
+
+    ActionSession(MaaContext* ctx, const AgentRuntime& rt, bool load_v2_vision)
+        : api(*rt.api),
+          tasker(api.ContextGetTasker(ctx)),
+          ctrl(tasker ? api.TaskerGetController(tasker) : nullptr),
+          clock(&rt),
+          touch_backend(api, ctrl),
+          touch_guard(touch_backend, rt.capability),
+          text_input(api, ctrl),
+          app_launcher(api, ctrl),
+          frame_source(api, ctrl),
+          ocr(api, ctx, tasker),
+          mapper(1280, 720, rt.safe_insets),
+          runtime_ref(&rt) {
+        apply_maa_inference_ep_once(rt, ctx, tasker);
+        viewport_settler.base_safe_insets = rt.safe_insets;
+        viewport_settler.ref_short_side = rt.safe_insets_ref_short_side;
+        auto first = frame_source.capture();
+        if (first.ok()) {
+            (void)viewport_settler.observe_frame(first.value.view(), mapper);
+        } else if (ctrl) {
+            int32_t rw = 0, rh = 0;
+            if (api.ControllerGetResolution(ctrl, &rw, &rh) && rw > 0 && rh > 0) {
+                const auto scaled_insets = petit::CoordMapper::scale_safe_insets(
+                    rt.safe_insets, rw, rh, rt.safe_insets_ref_short_side);
+                mapper.update_frame_geometry(rw, rh, scaled_insets);
+            }
+        }
+        if (auto pr = mapper.load_profiles(rt.resolver); !pr.ok()) {
+            rt.log_stderr("警告: 加载校准 profile 失败: " + pr.error);
+        }
+        {
+            const auto eff = mapper.safe_insets();
+            const auto sr = mapper.safe_rect();
+            const auto ep = mapper.bottom_anchored_point("eat_button");
+            rt.log_diag("视口映射: frame=" + std::to_string(mapper.frame_width()) + "x" +
+                        std::to_string(mapper.frame_height()) +
+                        " eff_insets=" + std::to_string(eff.left) + "," + std::to_string(eff.top) + "," +
+                        std::to_string(eff.right) + "," + std::to_string(eff.bottom) +
+                        " settled=" + std::to_string(viewport_settler.settled ? 1 : 0) +
+                        " safe_rect=" + std::to_string(sr.x) + "," + std::to_string(sr.y) + "," +
+                        std::to_string(sr.w) + "x" + std::to_string(sr.h) +
+                        " eat_button=(" + std::to_string(ep.x) + "," + std::to_string(ep.y) + ")");
+        }
+        (void)bite.load_from_resolver(rt.resolver, mapper.scale());
+        if (!viewport_settler.settled) {
+            frame_source.set_frame_observer([this](const petit::ImageView& fv) {
+                if (viewport_settler.settled || runtime_ref == nullptr) return;
+                bool size_changed = false;
+                bool scale_changed = false;
+                const bool changed = viewport_settler.observe_frame(fv, mapper, &size_changed, &scale_changed);
+                if (changed) {
+                    if (size_changed) {
+                        if (auto pr = mapper.load_profiles(runtime_ref->resolver); !pr.ok()) {
+                            runtime_ref->log_stderr("警告: 延迟刷新校准 profile 失败: " + pr.error);
+                        }
+                    }
+                    if (scale_changed || size_changed) {
+                        (void)bite.load_from_resolver(runtime_ref->resolver, mapper.scale());
+                    }
+                    const auto eff = mapper.safe_insets();
+                    const auto sr = mapper.safe_rect();
+                    runtime_ref->log_diag("视口延迟稳定刷新: frame=" + std::to_string(mapper.frame_width()) + "x" +
+                                          std::to_string(mapper.frame_height()) +
+                                          " eff_insets=" + std::to_string(eff.left) + "," + std::to_string(eff.top) + "," +
+                                          std::to_string(eff.right) + "," + std::to_string(eff.bottom) +
+                                          " safe_rect=" + std::to_string(sr.x) + "," + std::to_string(sr.y) + "," +
+                                          std::to_string(sr.w) + "x" + std::to_string(sr.h));
+                }
+                if (viewport_settler.settled) {
+                    frame_source.set_frame_observer({});
+                }
+            });
+        }
+        (void)food.load_from_resolver(rt.resolver);
+        (void)dialogue.load_from_resolver(rt.resolver);
+        (void)hud_probe.load_from_resolver(rt.resolver);
+        if (load_v2_vision) {
+            std::vector<std::string> warns;
+            vision.load_from_resolver(rt.resolver, &warns);
+            for (const auto& w : warns) {
+                rt.log_diag("提示(模板可选): " + w);
+            }
+        }
+        vision.bobber.set_reticle_classifier(&rt.coastal_ai.reticle);
+
+        task_ctx.frames = &frame_source;
+        task_ctx.touch = &touch_guard;
+        task_ctx.ocr = &ocr;
+        task_ctx.clock = &clock;
+        task_ctx.mapper = &mapper;
+        task_ctx.bite = &bite;
+        task_ctx.food = &food;
+        task_ctx.dialogue = &dialogue;
+        task_ctx.hud_probe = hud_probe.has_rod_template() ? &hud_probe : nullptr;
+        task_ctx.text_input = &text_input;
+        task_ctx.app_launcher = &app_launcher;
+        task_ctx.resolver = &rt.resolver;
+        task_ctx.vision = &vision;
+        task_ctx.coastal_ai = &rt.coastal_ai;
+        task_ctx.request_task_stop = [this]() {
+            if (tasker != nullptr) {
+                (void)api.TaskerPostStop(tasker);
+            }
+        };
+        task_ctx.is_stopping = [this]() {
+            return (runtime_ref != nullptr && runtime_ref->is_stop_requested()) ||
+                   (tasker != nullptr && api.TaskerStopping(tasker) != 0);
+        };
+        task_ctx.log = [rt_ptr = &rt](std::string_view msg) {
+            rt_ptr->log_from_ctx(msg);
+        };
+        if (!rt.result_dir.empty()) {
+            std::string active_exec_id;
+            if (const auto owner = petit::read_active_task_context(rt.result_dir); owner.has_value()) {
+                active_exec_id = owner->execution_id;
+                petit::bind_task_metrics(task_ctx, *owner);
+            }
+            const auto result_dir = rt.result_dir;
+            task_ctx.stop_attribution = [result_dir, active_exec_id]() {
+                return petit::read_stop_signal(result_dir, active_exec_id);
+            };
+        }
+    }
+};
+
+struct InProcSession {
+    MaaResource* resource = nullptr;
+    MaaApiTable api{};
+    AgentRuntime runtime{};
+    std::vector<const char*> registered_names;
+};
+
+} // namespace
+
+void AgentLogSink::emit_line(std::string_view line, bool from_stderr) const {
+    if (callback != nullptr) {
+        std::string owned(line);
+        callback(owned.c_str(), from_stderr ? 1 : 0, user_data);
+        return;
+    }
+    FILE* stream = from_stderr ? stderr : stdout;
+    std::fwrite(line.data(), 1, line.size(), stream);
+    std::fputc('\n', stream);
+    std::fflush(stream);
+}
+
+bool is_global_signal_stop() {
+    return g_signal_stop.load(std::memory_order_relaxed);
+}
+
+void set_global_signal_stop(bool value) {
+    g_signal_stop.store(value, std::memory_order_relaxed);
+}
+
+std::string_view safe_sv(const char* s) {
+    return s ? std::string_view(s) : std::string_view{};
+}
+
+bool AgentRuntime::is_stop_requested() const {
+    return stop_requested.load(std::memory_order_relaxed) || is_global_signal_stop();
+}
+
+void AgentRuntime::log_stderr(std::string_view msg) const {
+    std::string line = "[petit-agent] ";
+    line.append(msg.data(), msg.size());
+    log_sink.emit_line(line, true);
+}
+
+void AgentRuntime::log_diag(std::string_view msg) const {
+    std::string line = "[petit-agent] ";
+    line.append(msg.data(), msg.size());
+    log_sink.emit_line(line, false);
+}
+
+void AgentRuntime::log_user(const char* level, std::string_view msg) const {
+    std::string clean;
+    clean.reserve(msg.size());
+    for (char c : msg) {
+        if (c == '\r') continue;
+        clean.push_back((c == '\n') ? ' ' : c);
+    }
+    if (clean.empty()) return;
+    std::string line = "@@PETIT:";
+    line += (level != nullptr ? level : "INFO");
+    line += "@@ ";
+    line += clean;
+    log_sink.emit_line(line, false);
+}
+
+void AgentRuntime::log_from_ctx(std::string_view msg) const {
+    if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:SHOT@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:TASK_RESULT@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:RISK@@ ", 0) == 0) {
+        log_sink.emit_line(msg, false);
+        return;
+    }
+    const auto line = petit::classify_user_log(msg);
+    log_user(line.level, line.text);
+}
+
+void AgentRuntime::emit_structured_task_result(const StartGameResult& r, std::string_view action_name) const {
+    const auto active = petit::read_active_task_context(result_dir);
+    if (!active.has_value()) return;
+    const std::string json_payload = petit::format_start_game_result_json(r, *active, action_name);
+    (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
+    log_sink.emit_line("@@PETIT:TASK_RESULT@@ " + json_payload, false);
+}
+
+void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, std::string_view env_json) {
+    std::map<std::string, std::string> env_map;
+    if (!env_json.empty()) {
+        auto parsed = petit::parse_json(env_json);
+        if (parsed.ok() && parsed.value.is_object()) {
+            for (const auto& [k, v] : parsed.value.as_object()) {
+                if (v.is_string()) {
+                    env_map[k] = v.as_string();
+                } else if (v.is_number() || v.is_bool()) {
+                    env_map[k] = v.dump();
+                }
+            }
+        } else {
+            log_stderr("警告: env_json 解析失败，将回退进程环境变量");
+        }
+    }
+    if (!env_map.empty()) {
+        apply_managed_env_vars(env_map);
+    }
+
+    auto read_cfg = [&](const char* key, const char* fallback) -> std::string {
+        if (auto it = env_map.find(key); it != env_map.end()) {
+            return it->second;
+        }
+        return get_env_str(key, fallback);
+    };
+
+    std::filesystem::path base_pi = working_dir;
+    if (base_pi.empty()) {
+        std::error_code ec;
+        const auto cwd = std::filesystem::current_path(ec);
+        base_pi = ec ? std::filesystem::path(".") : cwd;
+    }
+    const auto pi_res_json = read_cfg("PI_RESOURCE", "");
+    std::filesystem::path ov_root;
+    const auto ov_env = read_cfg("PETIT_OVERRIDES_DIR", "");
+    if (!ov_env.empty()) {
+        ov_root = std::filesystem::path(ov_env);
+    }
+    if (!env_map.empty()) {
+        resolver = petit::ResourceResolver::from_pi_resource_json(base_pi, pi_res_json, std::move(ov_root));
+    } else {
+        resolver = petit::ResourceResolver::from_environment(base_pi);
+    }
+
+    const auto result_dir_env = read_cfg("PETIT_RESULT_DIR", "");
+    result_dir = result_dir_env.empty() ? std::filesystem::path{} : std::filesystem::path(result_dir_env);
+
+    const auto mode_str = read_cfg("PETIT_BACKEND_MODE", "shizuku");
+    capability = petit::capability_for_backend(petit::parse_backend_mode(mode_str));
+    display_mode = read_cfg("PETIT_DISPLAY_MODE", "virtual");
+    inference_ep = petit::parse_inference_ep(read_cfg("PETIT_INFERENCE_EP", "auto"));
+
+    const auto insets_str = read_cfg("PETIT_SAFE_INSETS", "0,0,0,0");
+    auto parsed_insets = petit::CoordMapper::parse_safe_insets(insets_str);
+    if (parsed_insets.ok()) {
+        safe_insets = parsed_insets.value;
+    } else {
+        log_stderr("警告: " + parsed_insets.error + "，已回退 0,0,0,0");
+        safe_insets = {};
+    }
+    safe_insets_ref_short_side = 0;
+    const auto ref_short_str = read_cfg("PETIT_SAFE_INSETS_REF_SHORT_SIDE", "");
+    if (!ref_short_str.empty()) {
+        try {
+            const int parsed_ref = std::stoi(ref_short_str);
+            if (parsed_ref > 0) {
+                safe_insets_ref_short_side = parsed_ref;
+            }
+        } catch (...) {
+            log_stderr("警告: PETIT_SAFE_INSETS_REF_SHORT_SIDE 非法: " + ref_short_str);
+        }
+    }
+
+    const auto ort = petit::probe_onnxruntime_library("libonnxruntime.so");
+    auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
+    ai_load_opts.load_beachcombing_detectors = false;
+    std::vector<std::string> ai_warnings;
+    (void)coastal_ai.load_from_resolver_with_options(resolver, ai_load_opts, &ai_warnings);
+    for (const auto& warn : ai_warnings) {
+        log_diag("AI模型回退提示: " + warn);
+    }
+    const auto& ort_rt = petit::OrtRuntime::instance();
+    const auto& fish_det_status = coastal_ai.load_report().fish_det;
+    const std::string fish_model_tag = fish_det_status.ready
+        ? ("ready:" + fish_det_status.filename)
+        : std::string("absent");
+
+    const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()
+        ? std::string("720p_default")
+        : ("overlay:" + resolver.overlay_resource_roots().back().filename().string());
+
+    log_diag("启动参数 v0.2 backend=" + std::string(petit::backend_mode_to_string(capability.mode)) +
+             " display=" + display_mode +
+             " res=" + res_bundle_tag +
+             " insets=" + insets_str +
+             " insets_ref_short=" + std::to_string(safe_insets_ref_short_side) +
+             " ep=" + std::string(petit::inference_ep_to_string(inference_ep)) +
+             " fish_onnx=" + fish_model_tag +
+             " ort=" + (ort.loaded ? (ort.version_string + "/api" + std::to_string(ort.negotiated_api_version))
+                                    : ("degraded:" + ort.error)));
+    log_diag("CoastalAiBundle 加载: ort=" +
+             (ort_rt.available()
+                  ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
+                  : ("degraded:" + ort_rt.last_error())) +
+             " " + coastal_ai.load_report().format_diag_summary());
+}
+
+void AgentRuntime::init_from_env() {
+    std::error_code ec;
+    const auto cwd = std::filesystem::current_path(ec);
+    init_from_config(ec ? std::filesystem::path(".") : cwd, {});
+}
+
+MaaBool run_guarded_action(MaaContext* context,
+                           const char* custom_action_param,
+                           void* trans_arg,
+                           const char* name,
+                           bool load_v2_vision,
+                           const std::function<bool(TaskContext&, std::string_view)>& fn,
+                           bool emit_generic_ack) {
+    const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
+    if (!context || !rt || !rt->api) return 0;
+    try {
+        ActionSession session(context, *rt, load_v2_vision);
+        if (!session.ctrl) {
+            rt->log_stderr(std::string(name) + ": 无法获取 MaaController");
+            return 0;
+        }
+        const std::string_view param_sv = safe_sv(custom_action_param);
+        if (emit_generic_ack &&
+            !petit::coastal::emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv)) {
+            return 0;
+        }
+        return fn(session.task_ctx, param_sv) ? 1 : 0;
+    } catch (const std::exception& e) {
+        rt->log_stderr(std::string(name) + " 异常: " + e.what());
+        return 0;
+    } catch (...) {
+        rt->log_stderr(std::string(name) + " 未知异常");
+        return 0;
+    }
+}
+
+MaaBool run_start_game_action(MaaContext* context,
+                              const char* custom_action_param,
+                              void* trans_arg) {
+    const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
+    if (!context || !rt || !rt->api) return 0;
+    try {
+        ActionSession session(context, *rt, true);
+        if (!session.ctrl) {
+            petit::StartGameResult fail{};
+            fail.success = false;
+            fail.world_ready = false;
+            fail.last_stage = petit::StartGameStage::CaptureFailed;
+            fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
+            fail.error_code = "CAPTURE_FAILED";
+            fail.message = "PetitStartGame: 无法获取 MaaController";
+            rt->emit_structured_task_result(fail, "PetitStartGame");
+            rt->log_stderr(fail.message);
+            return 0;
+        }
+        const std::string_view param_sv = safe_sv(custom_action_param);
+        (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, "PetitStartGame", param_sv);
+        const auto cfg = petit::StartGameConfig::from_json(param_sv);
+        const auto r = petit::run_start_game(session.task_ctx, cfg);
+        rt->emit_structured_task_result(r, "PetitStartGame");
+        if (!cfg.probe_only) {
+            const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +
+                                     "（耗时 " + std::to_string(static_cast<int>(r.elapsed_s)) + "s，点击开始 " +
+                                     std::to_string(r.start_clicks) + " / 进入 " + std::to_string(r.enter_clicks) +
+                                     " / 关弹窗 " + std::to_string(r.popups_dismissed) + "）：" + r.message;
+            const bool is_user_stop = (r.error_code == "TASK_CANCELLED");
+            rt->log_user(r.success ? "OK" : (is_user_stop ? "WARN" : "ERR"), line);
+        } else if (!r.success && !session.task_ctx.should_stop()) {
+            const std::string line = "主世界就绪检查未通过（耗时 " +
+                                     std::to_string(static_cast<int>(r.elapsed_s)) + "s）：" + r.message +
+                                     "；请先切回游戏主世界，或在任务队列中勾选「启动游戏」";
+            rt->log_user("WARN", line);
+        }
+        return r.success ? 1 : 0;
+    } catch (const std::exception& e) {
+        petit::StartGameResult fail{};
+        fail.success = false;
+        fail.world_ready = false;
+        fail.last_stage = petit::StartGameStage::CaptureFailed;
+        fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
+        fail.error_code = "AGENT_EXCEPTION";
+        fail.message = std::string("PetitStartGame 异常: ") + e.what();
+        rt->emit_structured_task_result(fail, "PetitStartGame");
+        rt->log_stderr(fail.message);
+        return 0;
+    } catch (...) {
+        petit::StartGameResult fail{};
+        fail.success = false;
+        fail.world_ready = false;
+        fail.last_stage = petit::StartGameStage::CaptureFailed;
+        fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
+        fail.error_code = "AGENT_EXCEPTION";
+        fail.message = "PetitStartGame 未知异常";
+        rt->emit_structured_task_result(fail, "PetitStartGame");
+        rt->log_stderr(fail.message);
+        return 0;
+    }
+}
+
+void* register_inproc_with_api(MaaResource* maa_resource,
+                               const MaaApiTable& api,
+                               const char* working_dir,
+                               const char* env_json,
+                               PetitAgentLogCallback log_cb,
+                               void* user_data) {
+    if (!maa_resource) return nullptr;
+    std::string missing;
+    if (!api.has_inproc_api(&missing)) {
+        AgentLogSink sink{log_cb, user_data};
+        sink.emit_line("[petit-agent] 进程内注册失败: 缺少 MaaFramework 符号 " + missing, true);
+        return nullptr;
+    }
+    auto session = std::make_unique<InProcSession>();
+    session->resource = maa_resource;
+    session->api = api;
+    session->runtime.api = &session->api;
+    session->runtime.log_sink = AgentLogSink{log_cb, user_data};
+    session->runtime.init_from_config(
+        (working_dir != nullptr && working_dir[0] != '\0')
+            ? std::filesystem::path(working_dir)
+            : std::filesystem::path{},
+        safe_sv(env_json));
+
+    std::size_t count = 0;
+    const ActionReg* actions = get_registered_actions(count);
+    session->registered_names.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!session->api.ResourceRegisterCustomAction(
+                maa_resource, actions[i].name, actions[i].cb, &session->runtime)) {
+            session->runtime.log_stderr(std::string("进程内注册自定义 Action 失败: ") + actions[i].name);
+            for (const char* name : session->registered_names) {
+                (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
+            }
+            return nullptr;
+        }
+        session->registered_names.push_back(actions[i].name);
+    }
+    session->runtime.log_diag("已进程内直连注册 " + std::to_string(count) +
+                              " 个自定义 Action（零 TCP 回环 / 零 ZeroMQ 帧拷贝）");
+    return session.release();
+}
+
+} // namespace petit::agent_rt
+
+extern "C" {
+
+PETIT_INPROC_API void* petit_agent_inproc_register(void* maa_resource,
+                                                   const char* working_dir,
+                                                   const char* env_json,
+                                                   PetitAgentLogCallback log_cb,
+                                                   void* user_data) {
+    if (!maa_resource) return nullptr;
+    petit::MaaApiTable api{};
+    std::string err;
+    if (!petit::load_inproc_maa_api(api, err)) {
+        petit::agent_rt::AgentLogSink sink{log_cb, user_data};
+        sink.emit_line("[petit-agent] 进程内注册失败: " + err, true);
+        return nullptr;
+    }
+    return petit::agent_rt::register_inproc_with_api(
+        static_cast<MaaResource*>(maa_resource), api, working_dir, env_json, log_cb, user_data);
+}
+
+PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
+    if (!handle) return;
+    std::unique_ptr<petit::agent_rt::InProcSession> session(
+        static_cast<petit::agent_rt::InProcSession*>(handle));
+    session->runtime.stop_requested.store(true, std::memory_order_relaxed);
+    if (session->resource && session->api.ResourceUnregisterCustomAction) {
+        for (const char* name : session->registered_names) {
+            (void)session->api.ResourceUnregisterCustomAction(session->resource, name);
+        }
+    }
+    session->runtime.log_diag("已注销 " + std::to_string(session->registered_names.size()) +
+                              " 个进程内自定义 Action");
+}
+
+PETIT_INPROC_API void petit_agent_inproc_request_stop(void* handle) {
+    if (!handle) return;
+    auto* session = static_cast<petit::agent_rt::InProcSession*>(handle);
+    session->runtime.stop_requested.store(true, std::memory_order_relaxed);
+}
+
+PETIT_INPROC_API void petit_agent_inproc_reset_stop(void* handle) {
+    if (!handle) return;
+    auto* session = static_cast<petit::agent_rt::InProcSession*>(handle);
+    session->runtime.stop_requested.store(false, std::memory_order_relaxed);
+}
+
+PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void) {
+    std::size_t count = 0;
+    (void)petit::agent_rt::get_registered_actions(count);
+    return static_cast<int32_t>(count);
+}
+
+PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {
+    if (argc >= 2 && argv[1] != nullptr && std::string_view(argv[1]) == "--probe") {
+        return petit::run_probe_cli(argc, argv);
+    }
+    if (argc < 2 || argv[argc - 1] == nullptr || argv[argc - 1][0] == '\0') {
+        std::fprintf(stderr, "usage: %s [args...] <socket_identifier>\n",
+                     argc > 0 ? argv[0] : "libpetit_agent.so");
+        return 2;
+    }
+    const char* identifier = argv[argc - 1];
+
+    std::signal(SIGINT, petit::agent_rt::handle_termination_signal);
+    std::signal(SIGTERM, petit::agent_rt::handle_termination_signal);
+
+    petit::MaaApiTable api{};
+    std::string err;
+    if (!petit::load_agent_server_maa_api(api, err)) {
+        std::fprintf(stderr, "[petit-agent] %s\n", err.c_str());
+        std::fflush(stderr);
+        return 1;
+    }
+
+    petit::agent_rt::AgentRuntime runtime;
+    runtime.api = &api;
+    runtime.init_from_env();
+
+    std::size_t count = 0;
+    const auto* actions = petit::agent_rt::get_registered_actions(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!api.AgentServerRegisterCustomAction(actions[i].name, actions[i].cb, &runtime)) {
+            runtime.log_stderr(std::string("注册自定义 Action 失败: ") + actions[i].name);
+            return 1;
+        }
+    }
+
+    runtime.log_diag("已注册 " + std::to_string(count) +
+                     " 个自定义 Action，连接 MaaAgentClient identifier=" + identifier);
+    if (!api.AgentServerStartUp(identifier)) {
+        runtime.log_stderr("MaaAgentServerStartUp 失败");
+        return 1;
+    }
+
+    std::atomic<bool> join_done{false};
+    std::thread stop_watchdog([&join_done, &api]() {
+        while (!join_done.load(std::memory_order_relaxed)) {
+            if (petit::agent_rt::is_global_signal_stop()) {
+                api.AgentServerShutDown();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
+
+    api.AgentServerJoin();
+    join_done.store(true, std::memory_order_relaxed);
+    if (stop_watchdog.joinable()) stop_watchdog.join();
+    api.AgentServerShutDown();
+    runtime.log_diag("Agent 正常退出");
+    return 0;
+}
+
+} // extern "C"

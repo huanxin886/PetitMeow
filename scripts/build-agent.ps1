@@ -404,40 +404,63 @@ if (-not $HostOnly) {
             @androidCcacheArgs
         if ($LASTEXITCODE -ne 0) { throw "Android CMake 配置失败（$targetAbi）。" }
 
-        Write-Host "[petit-agent] 编译 libpetit_agent.so ($targetAbi) ..."
-        & $cmake --build $androidBuildDir --target petit_agent --parallel
+        Write-Host "[petit-agent] 编译 libpetit_agent_inproc.so 与 libpetit_agent.so ($targetAbi) ..."
+        & $cmake --build $androidBuildDir --target petit_agent_inproc petit_agent --parallel
         if ($LASTEXITCODE -ne 0) { throw "Android 交叉编译失败（$targetAbi）。" }
 
+        $builtInProcSo = Join-Path $androidBuildDir "libpetit_agent_inproc.so"
         $builtSo = Join-Path $androidBuildDir "libpetit_agent.so"
+        if (-not (Test-Path $builtInProcSo)) {
+            throw "未找到构建产物：$builtInProcSo"
+        }
         if (-not (Test-Path $builtSo)) {
             throw "未找到构建产物：$builtSo"
         }
 
-        $variantSoPath = Join-Path $VariantArchiveRoot $AgentVariant $targetAbi "jniLibs" "libpetit_agent.so"
-        New-Item -ItemType Directory -Force -Path (Split-Path $variantSoPath) | Out-Null
+        $variantJniDir = Join-Path $VariantArchiveRoot $AgentVariant $targetAbi "jniLibs"
+        $variantInProcPath = Join-Path $variantJniDir "libpetit_agent_inproc.so"
+        $variantSoPath = Join-Path $variantJniDir "libpetit_agent.so"
+        New-Item -ItemType Directory -Force -Path $variantJniDir | Out-Null
+        Copy-Item -Force $builtInProcSo $variantInProcPath
         Copy-Item -Force $builtSo $variantSoPath
 
         if ($readelf) {
-            Write-Host "[petit-agent] 检查 $targetAbi ELF NEEDED 与 16KB LOAD 页对齐："
-            & $readelf -d $variantSoPath | Select-String "NEEDED|RUNPATH|RPATH" | ForEach-Object { Write-Host "  $_" }
-            $loadLines = @(& $readelf -lW $variantSoPath | Select-String "^\s*LOAD\s+")
-            if ($loadLines.Count -eq 0) {
-                throw "ELF 校验失败：未检测到任何 LOAD 段 ($variantSoPath)"
-            }
-            foreach ($line in $loadLines) {
-                Write-Host "  $line"
-                if ($line.Line -notmatch '0x4000\s*$') {
-                    throw "ELF 16KB 页对齐校验失败（期望末尾 0x4000）：$($line.Line)"
+            foreach ($elfPath in @($variantInProcPath, $variantSoPath)) {
+                $elfName = Split-Path -Leaf $elfPath
+                Write-Host "[petit-agent] 检查 $targetAbi $elfName ELF NEEDED 与 16KB LOAD 页对齐："
+                $neededLines = @(& $readelf -d $elfPath | Select-String "NEEDED|RUNPATH|RPATH")
+                foreach ($nl in $neededLines) { Write-Host "  $nl" }
+                if ($elfName -eq "libpetit_agent_inproc.so") {
+                    foreach ($nl in $neededLines) {
+                        if ($nl.Line -match 'libMaaFramework\.so|libMaaAgentServer\.so') {
+                            throw "ELF 依赖红线失败：libpetit_agent_inproc.so 禁止静态 NEEDED 依赖 MaaFramework/MaaAgentServer：$($nl.Line)"
+                        }
+                    }
+                }
+                $loadLines = @(& $readelf -lW $elfPath | Select-String "^\s*LOAD\s+")
+                if ($loadLines.Count -eq 0) {
+                    throw "ELF 校验失败：未检测到任何 LOAD 段 ($elfPath)"
+                }
+                foreach ($line in $loadLines) {
+                    Write-Host "  $line"
+                    if ($line.Line -notmatch '0x4000\s*$') {
+                        throw "ELF 16KB 页对齐校验失败（期望末尾 0x4000）：$($line.Line)"
+                    }
                 }
             }
         }
 
         $item = Get-Item $variantSoPath
         $hash = (Get-FileHash -Algorithm SHA256 $variantSoPath).Hash.ToLowerInvariant()
+        $inprocItem = Get-Item $variantInProcPath
+        $inprocHash = (Get-FileHash -Algorithm SHA256 $variantInProcPath).Hash.ToLowerInvariant()
         $stagedOutputs[$targetAbi] = @{
-            SourcePath = $variantSoPath
-            Sha256     = $hash
-            SizeBytes  = [int64]$item.Length
+            SourcePath       = $variantSoPath
+            Sha256           = $hash
+            SizeBytes        = [int64]$item.Length
+            InProcSourcePath = $variantInProcPath
+            InProcSha256     = $inprocHash
+            InProcSizeBytes  = [int64]$inprocItem.Length
         }
     }
 
@@ -453,14 +476,19 @@ if (-not $HostOnly) {
     foreach ($targetAbi in $TargetAbis) {
         $info = $stagedOutputs[$targetAbi]
         $distSoPath = Get-AgentDistSoPath -TargetAbi $targetAbi
-        New-Item -ItemType Directory -Force -Path (Split-Path $distSoPath) | Out-Null
+        $distJniDir = Split-Path $distSoPath
+        $distInProcPath = Join-Path $distJniDir "libpetit_agent_inproc.so"
+        New-Item -ItemType Directory -Force -Path $distJniDir | Out-Null
         Copy-Item -Force $info.SourcePath $distSoPath
+        Copy-Item -Force $info.InProcSourcePath $distInProcPath
         $abisRecord[$targetAbi] = @{
-            variant    = $AgentVariant
-            sha256     = $info.Sha256
-            size_bytes = $info.SizeBytes
+            variant           = $AgentVariant
+            sha256            = $info.Sha256
+            size_bytes        = $info.SizeBytes
+            inproc_sha256     = $info.InProcSha256
+            inproc_size_bytes = $info.InProcSizeBytes
         }
-        Write-Host "[petit-agent] 已输出：$distSoPath (variant=$AgentVariant, $($info.SizeBytes) bytes, SHA-256=$($info.Sha256))"
+        Write-Host "[petit-agent] 已输出：$distInProcPath ($($info.InProcSizeBytes) bytes) + $distSoPath ($($info.SizeBytes) bytes), variant=$AgentVariant"
     }
 
     $newManifest = @{
