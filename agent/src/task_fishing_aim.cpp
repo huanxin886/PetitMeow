@@ -824,6 +824,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     int ai_dashed_center_streak = 0;
     bool dashed_cancel_abort = false;
     int near_miss_streak = 0;
+    int v037_occluded_sweep_steps = 0;
     [[maybe_unused]] double last_d_body_720 = 1e9;
     double hit_refine_started_s = -1.0;
     int hit_refine_ticks = 0;
@@ -889,18 +890,33 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             ctx.touch->release_all();
         }
         if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.45);
+            ctx.clock->sleep_s(0.40);
             if (authorize_release && ctx.should_stop()) {
                 res.cancelled = true;
                 res.cast_released = false;
                 return;
             }
-            // 实机防护：手游在瞄准取消滑区失效时会直接举竿落水并隐藏工具槽/摇杆，若未回到空闲 HUD 则立即点按收竿。
+            // 实机防护：取消动画恢复空闲 HUD 需约 0.5~0.9s，先短轮询确认是否已回到空闲 HUD，
+            // 避免单帧过早误判触发 retract_cast_and_wait 反而误点抛竿键把钩甩进空水。
             if (ctx.frames && ctx.hud_probe) {
-                if (auto after_cap = ctx.frames->capture();
-                    after_cap.ok() && !after_cap.value.empty() &&
-                    !ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
-                    (void)retract_if_line_still_active(ctx, after_cap.value.view(), 0.10);
+                bool idle_restored = false;
+                Image last_after_cap;
+                for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
+                    if (auto after_cap = ctx.frames->capture();
+                        after_cap.ok() && !after_cap.value.empty()) {
+                        if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
+                            idle_restored = true;
+                            break;
+                        }
+                        last_after_cap = std::move(after_cap.value);
+                    }
+                    if (poll < 4) {
+                        ctx.clock->sleep_s(0.15);
+                    }
+                }
+                if (!idle_restored && !ctx.should_stop() && !last_after_cap.empty()) {
+                    detail::emit_info(ctx, "取消抛竿后仍未恢复空闲HUD，执行收竿兜底");
+                    (void)retract_if_line_still_active(ctx, last_after_cap.view(), 0.0);
                 }
             }
         }
@@ -1409,10 +1425,16 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
                            static_cast<double>(bh.center.y) - pred_now_y) / s;
             // v037 空水快撤：长按后从未在实时帧中观测到真实鱼影且连续失锁时提前取消；
-            // 当浮标已接近预瞄确认的鱼影（<=120px）时，瞄准白圈/弧线与水波会压低 ONNX 实时召回，
-            // 需预留足够闭环推杆窗口（>=6 拍且 >=1.25s）让游戏引擎判定实心命中，避免 0.4s 误杀真鱼。
-            const int empty_abort_ticks = (d_abort_720 > 120.0) ? 3 : 6;
-            const double empty_abort_min_s = (d_abort_720 > 120.0) ? 0.40 : 1.25;
+            // 远距 (>120px) 0.40s/3 拍快撤；近距 (<=120px) 预留闭环推杆与 4 点十字微扫窗口：
+            // 若已完成 4 点微扫仍无实线命中则 0.85s 立即收手，仍在推杆/微扫途中放宽至 12 拍/2.10s 避免误杀真鱼。
+            const int empty_abort_ticks =
+                (d_abort_720 > 120.0) ? 3
+                : (v037_occluded_sweep_steps >= 4) ? 6
+                : 12;
+            const double empty_abort_min_s =
+                (d_abort_720 > 120.0) ? 0.40
+                : (v037_occluded_sweep_steps >= 4) ? 0.85
+                : 2.10;
             if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
                 !ever_saw_real_fish && fish_miss_ticks >= empty_abort_ticks && (now - started) >= empty_abort_min_s) {
                 detail::emit_info(ctx, "瞄准起始未检出真实鱼影，快速取消抛竿");
@@ -1978,10 +2000,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     const double d_solid_to_pred_720 =
                         std::hypot(static_cast<double>(rbh.center.x) - cur_fx,
                                    static_cast<double>(rbh.center.y) - cur_fy) / s;
-                    // 实机 1 帧直达亮圈时，高亮实线白圈会直接遮盖深色鱼影导致帧内检鱼漏检；
-                    // 若已在起手前锁定鱼影且 2.2s 内在目标 95px 内连续 2 帧检出稳定实线亮圈，视为遮挡命中放行。
+                    // 实机 1 帧直达或微扫亮圈时，高亮实线白圈会直接遮盖深色鱼影导致帧内检鱼漏检；
+                    // 若已在起手前锁定鱼影且 2.8s 内在目标 95px 内连续 2 帧检出稳定实线亮圈，视为遮挡命中放行。
                     const bool pre_cast_occluded_fresh =
-                        !ever_saw_real_fish && ((rnow - started) <= 2.2) &&
+                        !ever_saw_real_fish && ((rnow - started) <= 2.8) &&
                         (d_solid_to_pred_720 <= 95.0);
                     const bool obs_fresh =
                         (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.6)) ||
@@ -2358,7 +2380,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         const double near_miss_max_dist = prof.verify_fish_before_release ? 34.0 : 32.0;
         const bool near_miss = (bh.state == BobberState::Miss) && (dist <= near_miss_max_dist);
         near_miss_streak = near_miss ? (near_miss_streak + 1) : 0;
-        if (near_miss && dist <= 12.0 && (!prof.verify_fish_before_release || near_miss_streak < 3)) {
+        const bool v037_occluded_sweep_ready =
+            prof.fast_damped_first_jump && !ever_saw_real_fish && near_miss && (near_miss_streak >= 2);
+        if (near_miss && dist <= 12.0 && !v037_occluded_sweep_ready &&
+            (!prof.verify_fish_before_release || near_miss_streak < 3)) {
             // 圈已经压住鱼身时任何偏移都只会制造 2->10->11->10 的极限环；保持不动等分类器自己复检。
             last_sent_dx = 0.0;
             last_sent_dy = 0.0;
@@ -2366,7 +2391,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             continue;
         }
         bool used_probing_sweep = false;
-        if (near_miss && !prof.disable_near_miss_probing) {
+        if (v037_occluded_sweep_ready) {
+            // v037 遮挡近距 4 点十字微扫（先纵向后横向，适配长按举竿镜头俯仰导致的 10~20px 偏移）。
+            constexpr std::array<std::pair<double, double>, 4> kV037OccludedSweep = {{
+                {0.0, -16.0}, {0.0, 16.0}, {16.0, 0.0}, {-16.0, 0.0},
+            }};
+            const auto [ox, oy] = kV037OccludedSweep[
+                static_cast<std::size_t>(v037_occluded_sweep_steps) % kV037OccludedSweep.size()];
+            ex += ox;
+            ey += oy;
+            ++v037_occluded_sweep_steps;
+            used_probing_sweep = true;
+        } else if (near_miss && !prof.disable_near_miss_probing) {
             if (prof.verify_fish_before_release && near_miss_streak >= 3) {
                 constexpr std::array<std::pair<double, double>, 6> kHexMicroSweep = {{
                     {6.0, 0.0}, {3.0, 5.2}, {-3.0, 5.2},

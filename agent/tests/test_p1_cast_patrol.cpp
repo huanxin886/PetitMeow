@@ -2398,6 +2398,67 @@ PETIT_TEST(V037PreCastOccludedSolidHitReleases) {
     EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
 }
 
+PETIT_TEST(V037OccludedTargetMicroSweepHitsShiftedFish) {
+    // 回归：长按举竿镜头俯仰导致鱼影纵向偏移 ~14px 且白圈遮挡实时 ONNX 检鱼时，
+    // v037 应触发 4 点十字微扫命中偏移鱼影并稳定放行，而非在 d_body<=19px 处停滞误撤。
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision;
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    const petit::Point cast_pt = mapper.cast_stick_center();
+    double cur_bx = 680.0;
+    double cur_by = 250.0;
+    struct SimSweepTouch final : public petit::ITouchBackend {
+        petit::Point origin;
+        double& bx;
+        double& by;
+        double last_sx = 0.0;
+        double last_sy = 0.0;
+        SimSweepTouch(petit::Point o, double& x, double& y) : origin(o), bx(x), by(y) {}
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            const double sx = static_cast<double>(x - origin.x);
+            const double sy = static_cast<double>(y - origin.y);
+            bx += (sx - last_sx) * 1.0;
+            by += (sy - last_sy) * 0.8;
+            last_sx = sx;
+            last_sy = sy;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw(cast_pt, cur_bx, cur_by);
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) { return make_blank_frame(1280, 720); });
+    // 真实鱼影因长按举竿视角俯仰上移 14px 至 (680, 236)，命中半径 10px
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+        const double d = std::hypot(cur_bx - 680.0, cur_by - 236.0);
+        if (d <= 10.0) {
+            return make_ai_bobber(petit::BobberState::Hit, pt, 0.96, 0.02);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, pt, 0.03, 0.95);
+    });
+    auto occluded_live_fish = [&](const petit::ImageView&) {
+        return std::vector<petit::FishShadow>{};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {680, 250}, 0.26, 5.5, true, true, petit::OceanSide::None, false, {},
+        occluded_live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    EXPECT_FALSE(ar.cancelled);
+    EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
