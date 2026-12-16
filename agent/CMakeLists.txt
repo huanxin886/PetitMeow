@@ -168,6 +168,7 @@ add_library(petit_core STATIC
     src/task_shop.cpp
     src/task_recovery.cpp
     src/network_recovery.cpp
+    src/reward_popup_guard.cpp
     src/runtime_shot.cpp
     src/nav/homography_stitch.cpp
     src/nav/spherical_stitch.cpp
@@ -592,4 +593,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_coastal_smooth_yaw COMMAND test_coastal_smooth_yaw)
     petit_configure_test_env(test_coastal_smooth_yaw)
+
+    # 领奖弹窗左侧空白避让、「持有」误触自愈与返回键兜底离线单测
+    add_executable(test_reward_popup_guard tests/test_reward_popup_guard.cpp)
+    target_link_libraries(test_reward_popup_guard PRIVATE petit_core)
+    target_include_directories(test_reward_popup_guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_reward_popup_guard PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_reward_popup_guard PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_reward_popup_guard COMMAND test_reward_popup_guard)
+    petit_configure_test_env(test_reward_popup_guard 30)
 endif()

@@ -216,6 +216,12 @@ public:
         return id != MaaInvalidId && MaaControllerWait(ctrl_, id) == MaaStatus_Succeeded;
     }
 
+    bool click_key(int keycode) override {
+        if (!ctrl_) return false;
+        const MaaCtrlId id = MaaControllerPostClickKey(ctrl_, keycode);
+        return id != MaaInvalidId && MaaControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    }
+
 private:
     MaaController* ctrl_ = nullptr;
 };

@@ -17,6 +17,7 @@
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/tasks.hpp"
+#include "reward_popup_guard.hpp"
 
 namespace petit {
 struct PierObstacleState;
@@ -398,24 +399,14 @@ inline bool close_phone_menu(TaskContext& ctx) {
     return false;
 }
 
-inline int dismiss_reward_popup(TaskContext& ctx, int max_taps = 4) {
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return 0;
-    int dismissed = 0;
-    const Point pt = ctx.mapper->point("reward_dismiss");
-    for (int i = 0; i < max_taps; ++i) {
-        if (ctx.should_stop()) break;
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) break;
-        const auto p_hits = ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("reward_prompt"));
-        const auto t_hits = ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("reward_title"));
-        if (!ClaimVision::is_reward_popup_prompt(p_hits) && !ClaimVision::is_reward_popup_title(t_hits)) {
-            break;
-        }
-        (void)ctx.touch->click(pt.x, pt.y);
-        ++dismissed;
-        ctx.clock->sleep_s(0.45);
+inline int dismiss_reward_popup(TaskContext& ctx, int max_taps = 4, bool assume_clicked = false) {
+    const RewardPopupGuardResult res = assume_clicked
+                                           ? guard_post_reward_click(ctx, max_taps, /*allow_back_fallback=*/true)
+                                           : guard_dismiss_reward_popup(ctx, max_taps, /*allow_back_fallback=*/true);
+    if (res.blocked_unsafe || res.limit_exceeded) {
+        return -1;
     }
-    return dismissed;
+    return res.dismissed_clicks + res.back_fallbacks;
 }
 
 inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts) {
@@ -573,12 +564,18 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
         *out_kind = is_monthly ? "monthly_card" : "reward_overlay";
     } else {
         emit_info(ctx, is_monthly
-                           ? "检测到「种星月卡 / 季卡」每日安全领奖弹窗，已点击任意处领取"
-                           : "检测到安全奖励遮挡弹窗，已点击继续关闭");
+                           ? "检测到「种星月卡 / 季卡」每日安全领奖弹窗，已点击左侧空白领取"
+                           : "检测到安全奖励遮挡弹窗，已点击左侧空白关闭");
     }
-    const Point pt = ctx.mapper->point("blocking_dismiss");
+    const Point pt = reward_blank_point(*ctx.mapper);
     (void)ctx.touch->click(pt.x, pt.y);
     ctx.clock->sleep_s(0.45);
+    if (ctx.frames) {
+        const auto gd = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
+        if (gd.blocked_unsafe || gd.limit_exceeded) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -666,8 +663,26 @@ inline bool close_subapp_and_phone_to_world(TaskContext& ctx,
     if (still_in_subapp(first_fv)) {
         click_close_x_or_fallback(ctx, first_fv, close_x_threshold);
         closed_subapp = true;
-    } else if (!close_phone_if_open) {
-        return true;
+    } else {
+        // 若子 App 页头被残留领奖弹窗/物品详情遮挡，先清弹窗再复核，防残留菜单阻断后续日常任务。
+        const auto guard = guard_dismiss_reward_popup(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
+        if (guard.had_popup && !ctx.should_stop()) {
+            auto after_guard = ctx.frames->capture();
+            if (after_guard.ok() && !after_guard.value.empty()) {
+                const ImageView afv = after_guard.value.view();
+                if (is_main_world_hud(ctx, afv)) return true;
+                if (is_phone_menu_open(ctx, afv)) {
+                    return close_phone_if_open ? close_phone_menu(ctx) : true;
+                }
+                if (still_in_subapp(afv)) {
+                    click_close_x_or_fallback(ctx, afv, close_x_threshold);
+                    closed_subapp = true;
+                }
+            }
+        }
+        if (!closed_subapp && !close_phone_if_open) {
+            return true;
+        }
     }
 
     const double start_t = ctx.clock->now_s();

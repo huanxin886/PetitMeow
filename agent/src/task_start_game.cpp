@@ -1159,19 +1159,31 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         return res;
                     }
                     res.last_stage = StartGameStage::PostEntryPopup;
-                    if (detail::click_hit_or(ctx, cont, ctx.mapper->point("reward_dismiss"))) {
+                    const Point target_pt = (is_monthly_card || has_strict_monthly_title ||
+                                             !cont.has_value() || cont->box.empty())
+                                                ? reward_blank_point(*ctx.mapper)
+                                                : cont->box.center();
+                    if (ctx.touch->click(target_pt.x, target_pt.y)) {
                         ++res.popups_dismissed;
                         if (is_monthly_card) {
-                            detail::emit_info(ctx, "检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
+                            detail::emit_info(ctx, "检测到「种星月卡每日福利」弹窗，已点击左侧空白领取（累计 " +
                                                        std::to_string(res.popups_dismissed) + " 个）");
                         } else {
-                            detail::emit_info(ctx, "关闭进游弹窗（" + cont->text + "，累计 " +
-                                                       std::to_string(res.popups_dismissed) + " 个）");
+                            detail::emit_info(ctx, "关闭进游弹窗（" +
+                                                       (cont.has_value() ? cont->text : std::string("领奖弹窗")) +
+                                                       "，累计 " + std::to_string(res.popups_dismissed) + " 个）");
                         }
                         if (abort_if_stopped()) {
                             return res;
                         }
-                        ctx.clock->sleep_s(0.8);
+                        ctx.clock->sleep_s(0.5);
+                        if (is_monthly_card || has_strict_monthly_title) {
+                            const auto follow = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
+                            res.popups_dismissed += follow.dismissed_clicks + follow.back_fallbacks;
+                        }
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
                         last_action_at = ctx.clock->now_s();
                     } else if (abort_if_stopped()) {
                         return res;

@@ -79,8 +79,9 @@ void CoordMapper::reset_defaults() {
     points_["rhythm_key_a"] = {Anchor::BottomCenter, -180.0, -110.0};    // (460, 610)
     points_["rhythm_key_w"] = {Anchor::BottomCenter, 0.0, -110.0};       // (640, 610)
     points_["rhythm_key_d"] = {Anchor::BottomCenter, 180.0, -110.0};     // (820, 610)
-    // 内部兼容点位（与 reward_dismiss 同坐标）。
+    // 内部兼容点位（与 reward_dismiss 同坐标）与领奖左侧空白安全点（对齐上游 #688，避开中央奖励图标）。
     points_["blocking_dismiss"] = {Anchor::BottomCenter, 0.0, -45.0};    // (640, 675)
+    points_["reward_blank"] = {Anchor::BottomLeft, 160.0, -180.0};       // (160, 540) 左侧空白安全点
 
     // 默认 ROI：33 个共享契约 v0.2 ROI（#5 原 17 个 + #19 新增 16 个）+ 3 个内部辅助 ROI。
     rois_["bite_search"] = {Anchor::Center, -560.0, -320.0, 1120.0, 620.0};          // (80, 40, 1120, 620)
@@ -121,6 +122,8 @@ void CoordMapper::reset_defaults() {
     rois_["dialogue_dots_geom"] = {Anchor::BottomCenter, -30.0, -54.0, 62.0, 22.0};  // (610, 666, 62, 22)
     rois_["blocking_prompt"] = {Anchor::BottomCenter, -280.0, -100.0, 560.0, 95.0};  // (360, 620, 560, 95)
     rois_["blocking_modal"] = {Anchor::Center, -360.0, -220.0, 720.0, 420.0};        // (280, 140, 720, 420)
+    // 领奖流程内误触物品详情「持有」限定 ROI（720P 基准 (740,210,220,150)，以屏幕中心为锚点适配宽屏）。
+    rois_["reward_item_owned"] = {Anchor::Center, 100.0, -150.0, 220.0, 150.0};      // (740, 210, 220, 150)
 }
 
 void CoordMapper::update_frame_geometry(int frame_width, int frame_height, Insets safe_insets) {

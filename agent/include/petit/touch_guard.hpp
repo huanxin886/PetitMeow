@@ -44,6 +44,8 @@ public:
     virtual bool click(int x, int y, int contact = 0, int pressure = 1) = 0;
     virtual bool swipe(int x1, int y1, int x2, int y2, int duration_ms,
                        int contact = 0, int pressure = 1) = 0;
+    // 可选系统按键注入（如 Android KEYCODE_BACK = 4）；默认返回 false，保持既有 Mock 兼容。
+    virtual bool click_key(int /*keycode*/) { return false; }
 };
 
 // RAII 触控安全守卫：严格追踪活跃触点 0..4，析构/异常/急停时强制全部释放，防止卡键断线。
@@ -65,6 +67,7 @@ public:
     bool click(int x, int y, int contact = 0, int pressure = 1);
     bool swipe(int x1, int y1, int x2, int y2, int duration_ms,
                int contact = 0, int pressure = 1);
+    bool click_key(int keycode);
 
     // 急停或任务退出时释放所有仍处于按下状态的触点，不抛异常。
     void release_all() noexcept;

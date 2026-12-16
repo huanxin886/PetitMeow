@@ -139,6 +139,14 @@ bool TouchGuard::swipe(int x1, int y1, int x2, int y2, int duration_ms, int cont
     return backend_.swipe(x1, y1, x2, y2, safe_dur, contact, pressure);
 }
 
+bool TouchGuard::click_key(int keycode) {
+    if (emergency_stopped_) {
+        return false;
+    }
+    if (!TouchCommandScope::permits(*this)) return false;
+    return backend_.click_key(keycode);
+}
+
 void TouchGuard::release_all() noexcept {
     for (int i = 0; i < kMaxContacts; ++i) {
         if (!active_[static_cast<std::size_t>(i)]) {

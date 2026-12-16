@@ -991,7 +991,10 @@ PETIT_TEST(Astra0220RoutineCaptureFailureAndNextFrameVerify) {
         bool mail_claimed = false;
         int claim_clicks = 0;
         touch_be.on_click = [&](int x, int y) {
-            if (popup_visible && std::abs(x - 640) <= 40 && std::abs(y - 675) <= 40) {
+            const bool hit_blank =
+                (std::abs(x - 640) <= 40 && std::abs(y - 675) <= 40) ||
+                (std::abs(x - 160) <= 40 && std::abs(y - 540) <= 40);
+            if (popup_visible && hit_blank) {
                 popup_visible = false;
             } else if (!popup_visible && y >= 615 && x >= 240 && x <= 500) {
                 ++claim_clicks;

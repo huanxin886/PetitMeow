@@ -737,9 +737,10 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
             continue;
         }
         if (is_reward_visible(ctx, cur_frame.view())) {
-            const Point dismiss = ShopVision::reward_dismiss_point(*ctx.mapper);
+            const Point dismiss = reward_blank_point(*ctx.mapper);
             (void)ctx.touch->click(dismiss.x, dismiss.y);
             ctx.clock->sleep_s(0.45);
+            const auto gd = guard_post_reward_click(ctx, /*max_taps=*/2, /*allow_back_fallback=*/true);
             auto next_cap = ctx.frames->capture();
             if (!next_cap.ok()) {
                 res.ok = false;
@@ -748,6 +749,15 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                 return res;
             }
             cur_frame = std::move(next_cap.value);
+            if (gd.limit_exceeded || (gd.blocked_unsafe && is_reward_visible(ctx, cur_frame.view()))) {
+                if (const int net_rc = check_shop_net(cur_frame.view(), /*require_visual_hint=*/false); net_rc < 0) {
+                    return res;
+                }
+                res.ok = false;
+                res.stop_reason = gd.blocked_unsafe ? "reward_popup_unsafe" : "reward_dismiss_timeout";
+                res.message = gd.stop_reason;
+                return res;
+            }
             continue;
         }
         bool net_aborted = false;
@@ -1120,35 +1130,35 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
             res.item_deals[target.name] += 1;
             ++res.total_deals;
 
-            // 仅在「获得物品」覆盖层可见时点击底部安全点关闭。
-            const double dismiss_deadline = ctx.clock->now_s() + kRewardDismissTimeoutS;
-            const Point dismiss_pt = ShopVision::reward_dismiss_point(*ctx.mapper);
-            int dismiss_clicks = 0;
-            bool dismissed_clean = false;
-            while (!ctx.should_stop() && ctx.clock->now_s() < dismiss_deadline) {
-                auto dcap = ctx.frames->capture();
-                if (!dcap.ok()) {
+            // 仅在「获得物品」覆盖层可见时走统一防误触领奖守卫关闭（左侧空白 (160,540) + 「持有」自愈 + 返回键兜底）。
+            const Point dismiss_pt = reward_blank_point(*ctx.mapper);
+            (void)ctx.touch->click(dismiss_pt.x, dismiss_pt.y);
+            ctx.clock->sleep_s(0.32);
+            Image latest_frame;
+            const auto gd = guard_post_reward_click(ctx, /*max_taps=*/4, /*allow_back_fallback=*/true, &latest_frame);
+            if (!latest_frame.empty()) {
+                cur_frame = std::move(latest_frame);
+            }
+            if (!ctx.should_stop() && !gd.cleared) {
+                if (!gd.blocked_unsafe && !gd.limit_exceeded) {
                     fatal_abort = "capture_failed";
-                    res.message = "截屏失败: " + dcap.error;
+                    res.message = "截屏失败: " + gd.stop_reason;
                     break;
                 }
-                cur_frame = std::move(dcap.value);
-                if (is_reward_visible(ctx, cur_frame.view())) {
-                    if (dismiss_clicks >= 5) break;
-                    ++dismiss_clicks;
-                    (void)ctx.touch->click(dismiss_pt.x, dismiss_pt.y);
-                    ctx.clock->sleep_s(0.32);
-                    continue;
+                if (!cur_frame.empty()) {
+                    if (const int net_rc = check_shop_net(cur_frame.view(), /*require_visual_hint=*/false); net_rc < 0) {
+                        break;
+                    }
                 }
-                dismissed_clean = true;
+                fatal_abort = gd.blocked_unsafe ? "reward_popup_unsafe" : "reward_dismiss_timeout";
+                if (gd.blocked_unsafe) {
+                    res.message = gd.stop_reason;
+                } else {
+                    detail::emit_warn(ctx, "关闭「获得物品」结算画面超时，安全停止");
+                }
                 break;
             }
             if (!fatal_abort.empty() || ctx.should_stop()) break;
-            if (!dismissed_clean) {
-                fatal_abort = "reward_dismiss_timeout";
-                detail::emit_warn(ctx, "关闭「获得物品」结算画面超时，安全停止");
-                break;
-            }
             if (round_idx % 5 == 0 || round_idx == res.loops) {
                 detail::emit_ok(ctx, "【" + target.name + "】已采购 " + std::to_string(round_idx) + "/" +
                                          std::to_string(res.loops) + " 轮");

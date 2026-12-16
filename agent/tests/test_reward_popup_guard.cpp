@@ -1,0 +1,523 @@
+#include "test_framework.hpp"
+
+#include <functional>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "petit/coord_mapper.hpp"
+#include "petit/image.hpp"
+#include "petit/tasks.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/touch_guard.hpp"
+#include "../src/reward_popup_guard.hpp"
+#include "../src/task_internal.hpp"
+
+namespace {
+
+class MockClock final : public petit::IClock {
+public:
+    double t = 0.0;
+    double now_s() const override { return t; }
+    void sleep_s(double s) override {
+        if (s > 0.0) t += s;
+    }
+};
+
+class MockTouch final : public petit::ITouchBackend {
+public:
+    std::vector<petit::Point> clicks;
+    std::vector<int> keys;
+    bool support_back_key = true;
+
+    bool touch_down(int, int, int, int) override { return true; }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+    bool click(int x, int y, int, int) override {
+        clicks.push_back({x, y});
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+    bool click_key(int keycode) override {
+        if (!support_back_key) return false;
+        keys.push_back(keycode);
+        return true;
+    }
+};
+
+class ScriptFrames final : public petit::IFrameSource {
+public:
+    explicit ScriptFrames(int count = 20) : max_frames_(count) {}
+    int captures = 0;
+    petit::Result<petit::Image> capture() override {
+        ++captures;
+        if (captures > max_frames_) {
+            return petit::Result<petit::Image>::failure("eof");
+        }
+        petit::Image img(1280, 720, 3);
+        // 把帧序号编码到首像素，方便 MockOcr 区分每次截屏。
+        img.data()[0] = static_cast<std::uint8_t>(captures & 0xFF);
+        return petit::Result<petit::Image>::success(std::move(img));
+    }
+
+private:
+    int max_frames_;
+};
+
+class ScriptOcr final : public petit::IOcrProvider {
+public:
+    using Fn = std::function<std::vector<petit::OcrHit>(int frame_idx, const petit::Rect& roi)>;
+    explicit ScriptOcr(Fn fn) : fn_(std::move(fn)) {}
+
+    std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect& roi) override {
+        const int idx = frame.empty() ? 0 : static_cast<int>(frame.data()[0]);
+        return fn_(idx, roi);
+    }
+
+private:
+    Fn fn_;
+};
+
+bool intersects(const petit::Rect& a, const petit::Rect& b) {
+    return a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+}
+
+PETIT_TEST(RewardBlankAnchorAndOwnedRoi) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Point blank = petit::reward_blank_point(mapper);
+    EXPECT_EQ(blank.x, 160);
+    EXPECT_EQ(blank.y, 540);
+    const petit::Rect owned = petit::reward_item_owned_roi(mapper);
+    EXPECT_EQ(owned.x, 740);
+    EXPECT_EQ(owned.y, 210);
+    EXPECT_EQ(owned.w, 220);
+    EXPECT_EQ(owned.h, 150);
+
+    // 校验「持有」文本与 ROI/置信度过滤规则。
+    EXPECT_TRUE(petit::is_item_owned_detail_hit({"持有 7", {845, 275, 58, 24}, 0.92}, owned));
+    EXPECT_TRUE(petit::is_item_owned_detail_hit({"持有：1,234", {820, 260, 80, 24}, 0.85}, owned));
+    EXPECT_FALSE(petit::is_item_owned_detail_hit({"持有物品", {845, 275, 68, 24}, 0.95}, owned));
+    EXPECT_FALSE(petit::is_item_owned_detail_hit({"持有 7", {350, 275, 58, 24}, 0.95}, owned));
+    EXPECT_FALSE(petit::is_item_owned_detail_hit({"持有 7", {845, 275, 58, 24}, 0.40}, owned));
+}
+
+PETIT_TEST(NormalCloseClicksLeftBlankAndVerifiesDisappeared) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    ScriptOcr ocr([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (idx == 1 && intersects(roi, mapper.roi("reward_title"))) {
+            return {{"获得物品", {560, 140, 160, 30}, 0.96}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const auto res = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_TRUE(res.cleared);
+    EXPECT_TRUE(res.had_popup);
+    EXPECT_FALSE(res.limit_exceeded);
+    EXPECT_EQ(res.dismissed_clicks, 1);
+    EXPECT_EQ(res.detail_recoveries, 0);
+    EXPECT_EQ(res.back_fallbacks, 0);
+    EXPECT_EQ(backend.clicks.size(), 1u);
+    EXPECT_EQ(backend.clicks[0].x, 160);
+    EXPECT_EQ(backend.clicks[0].y, 540);
+    EXPECT_EQ(frames.captures, 2);
+}
+
+PETIT_TEST(ItemDetailOwnedRecoveredOnceThenClosesReward) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    std::vector<std::string> logs;
+    ScriptOcr ocr([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (idx == 1 && intersects(roi, mapper.roi("reward_title"))) {
+            return {{"季卡每日赠礼", {500, 140, 200, 30}, 0.95}};
+        }
+        if (idx == 2 && intersects(roi, mapper.roi("reward_item_owned"))) {
+            return {{"持有 7", {845, 275, 58, 24}, 0.93}};
+        }
+        if (idx == 3 && intersects(roi, mapper.roi("reward_title"))) {
+            return {{"获得物品", {560, 140, 160, 30}, 0.95}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    const auto res = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_TRUE(res.cleared);
+    EXPECT_FALSE(res.limit_exceeded);
+    EXPECT_EQ(res.dismissed_clicks, 2);
+    EXPECT_EQ(res.detail_recoveries, 1);
+    EXPECT_EQ(backend.clicks.size(), 3u);
+    for (const auto& pt : backend.clicks) {
+        EXPECT_EQ(pt.x, 160);
+        EXPECT_EQ(pt.y, 540);
+    }
+    bool logged_detail = false;
+    for (const auto& l : logs) {
+        if (l.find("持有") != std::string::npos && l.find("1/2") != std::string::npos) {
+            logged_detail = true;
+        }
+    }
+    EXPECT_TRUE(logged_detail);
+}
+
+PETIT_TEST(ItemDetailConsecutiveHitsExceedLimitStopsSafely) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    ScriptOcr ocr([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (idx == 1 && intersects(roi, mapper.roi("reward_title"))) {
+            return {{"获得物品", {560, 140, 160, 30}, 0.95}};
+        }
+        if (idx >= 2 && intersects(roi, mapper.roi("reward_item_owned"))) {
+            return {{"持有 12", {845, 275, 64, 24}, 0.94}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const auto res = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_FALSE(res.cleared);
+    EXPECT_TRUE(res.limit_exceeded);
+    EXPECT_EQ(res.dismissed_clicks, 1);
+    EXPECT_EQ(res.detail_recoveries, 2);
+    EXPECT_EQ(backend.clicks.size(), 3u);
+    EXPECT_FALSE(res.stop_reason.empty());
+}
+
+PETIT_TEST(PersistentPopupTriggersBackKeyFallbackAfterLeftBlank) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    ScriptOcr ocr([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        // 第 1、2 帧仍停留在领奖弹窗，第 2 帧触发返回键兜底后第 3 帧消失。
+        if ((idx == 1 || idx == 2) && intersects(roi, mapper.roi("reward_title"))) {
+            return {{"获得物品", {560, 140, 160, 30}, 0.95}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const auto res = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_TRUE(res.cleared);
+    EXPECT_EQ(res.dismissed_clicks, 1);
+    EXPECT_EQ(res.back_fallbacks, 1);
+    EXPECT_EQ(backend.clicks.size(), 1u);
+    EXPECT_EQ(backend.clicks[0].x, 160);
+    EXPECT_EQ(backend.clicks[0].y, 540);
+    EXPECT_EQ(backend.keys.size(), 1u);
+    EXPECT_EQ(backend.keys[0], petit::kAndroidKeycodeBack);
+}
+
+PETIT_TEST(OwnedAloneAndUnsafePayScreenNeverClick) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    // 场景 A：背包页只出现「持有 7」而非领奖弹窗 -> 零点击。
+    ScriptOcr ocr_owned([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (intersects(roi, mapper.roi("reward_item_owned"))) {
+            return {{"持有 7", {845, 275, 58, 24}, 0.96}};
+        }
+        return {};
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr_owned;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const auto res_a = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_TRUE(res_a.cleared);
+    EXPECT_FALSE(res_a.had_popup);
+    EXPECT_EQ(backend.clicks.size(), 0u);
+
+    // 场景 B：含「立即购买」付费风险词 -> 零点击并标记 blocked_unsafe。
+    ScriptOcr ocr_pay([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (intersects(roi, mapper.roi("reward_title"))) {
+            return {{"种星月卡每日福利", {500, 140, 220, 30}, 0.96}};
+        }
+        if (intersects(roi, mapper.roi("reward_prompt"))) {
+            return {{"立即购买", {560, 620, 140, 30}, 0.95}};
+        }
+        return {};
+    });
+    ctx.ocr = &ocr_pay;
+    const auto res_b = petit::guard_dismiss_reward_popup(ctx, 4, true);
+    EXPECT_FALSE(res_b.cleared);
+    EXPECT_TRUE(res_b.blocked_unsafe);
+    EXPECT_EQ(backend.clicks.size(), 0u);
+}
+
+PETIT_TEST(CloseSubappClearsResidualRewardPopupBeforeClosingMail) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    // 帧 1-2：领奖弹窗遮挡飞件箱页头 -> guard 帧 2 识别弹窗并点左侧空白 (160,540)，帧 3 确认已消；
+    // 帧 4：after_guard 重新抓帧看到飞件箱页头 -> 点击关闭 X；
+    // 帧 5+：回到主世界 HUD（右上角「星海唤舟」）。
+    ScriptOcr ocr([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (idx <= 2 && intersects(roi, mapper.roi("reward_title"))) {
+            return {{"获得物品", {560, 140, 160, 30}, 0.96}};
+        }
+        if (idx >= 5 && intersects(roi, mapper.roi("top_right_hud"))) {
+            return {{"星海唤舟", {920, 40, 100, 30}, 0.95}};
+        }
+        return {};
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    auto still_in_mail = [](const petit::ImageView& fv) {
+        const int idx = fv.empty() ? 0 : static_cast<int>(fv.data()[0]);
+        return idx == 4;
+    };
+    const bool closed = petit::detail::close_subapp_and_phone_to_world(ctx, still_in_mail);
+    EXPECT_TRUE(closed);
+    // 至少包含一次左侧空白清弹窗 (160, 540) 与一次关闭飞件箱 X。
+    EXPECT_TRUE(backend.clicks.size() >= 2u);
+    EXPECT_EQ(backend.clicks[0].x, 160);
+    EXPECT_EQ(backend.clicks[0].y, 540);
+}
+
+PETIT_TEST(RoutinePostClaimOwnedOnlyDetailRecoveredOnFirstRound) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames(40);
+
+    bool claimed_clicked = false;
+    bool owned_detail_open = false;
+    bool mail_closed = false;
+    const petit::Rect header_roi = petit::detail::map_720(mapper, 30, 15, 360, 75);
+    const petit::Rect claim_roi = petit::detail::map_720(mapper, 240, 615, 260, 80);
+
+    class HookMailTouch final : public petit::ITouchBackend {
+    public:
+        std::vector<petit::Point> clicks;
+        bool& claimed_clicked;
+        bool& owned_detail_open;
+        bool& mail_closed;
+        HookMailTouch(bool& c, bool& o, bool& m)
+            : claimed_clicked(c), owned_detail_open(o), mail_closed(m) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool click_key(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            clicks.push_back({x, y});
+            if (!claimed_clicked && x >= 240 && x <= 500 && y >= 615) {
+                claimed_clicked = true;
+                owned_detail_open = true; // 点击领取后首帧直接弹出「持有 7」（无「获得物品」标题）
+            } else if (owned_detail_open && x == 160 && y == 540) {
+                owned_detail_open = false;
+            } else if (claimed_clicked && !owned_detail_open && x >= 1150 && y <= 100) {
+                mail_closed = true;
+            }
+            return true;
+        }
+    } mail_backend(claimed_clicked, owned_detail_open, mail_closed);
+    petit::TouchGuard mail_touch(mail_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    ScriptOcr ocr([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (mail_closed) {
+            if (intersects(roi, mapper.roi("top_right_hud"))) {
+                return {{"星海唤舟", {920, 40, 100, 30}, 0.95}};
+            }
+            return {};
+        }
+        if (owned_detail_open) {
+            if (intersects(roi, mapper.roi("reward_item_owned"))) {
+                return {{"持有 7", {845, 275, 58, 24}, 0.95}};
+            }
+            return {};
+        }
+        if (intersects(roi, header_roi)) {
+            return {{"飞件箱", {120, 40, 90, 30}, 0.98}};
+        }
+        if (!claimed_clicked && intersects(roi, claim_roi)) {
+            return {{"领取全部", {326, 650, 100, 32}, 0.98}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &mail_touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::ClaimMailConfig cfg{};
+    cfg.delete_read_mail = false;
+    const auto res = petit::run_claim_mail(ctx, cfg);
+    EXPECT_TRUE(res.ok);
+    EXPECT_FALSE(owned_detail_open);
+    EXPECT_EQ(res.claimed_count, 1);
+}
+
+PETIT_TEST(RoutinePostClaimUnsafePopupAbortsWithoutFalseClaimCount) {
+    MockClock clock;
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames(30);
+
+    bool claimed_clicked = false;
+    const petit::Rect header_roi = petit::detail::map_720(mapper, 30, 15, 360, 75);
+    const petit::Rect claim_roi = petit::detail::map_720(mapper, 240, 615, 260, 80);
+
+    class UnsafeMailTouch final : public petit::ITouchBackend {
+    public:
+        bool& claimed_clicked;
+        int blank_clicks = 0;
+        explicit UnsafeMailTouch(bool& c) : claimed_clicked(c) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool click_key(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (!claimed_clicked && x >= 240 && x <= 500 && y >= 615) {
+                claimed_clicked = true;
+            } else if (x == 160 && y == 540) {
+                ++blank_clicks;
+            }
+            return true;
+        }
+    } unsafe_backend(claimed_clicked);
+    petit::TouchGuard unsafe_touch(unsafe_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    ScriptOcr ocr([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (claimed_clicked) {
+            if (intersects(roi, mapper.roi("reward_title"))) {
+                return {{"种星月卡每日福利", {500, 140, 220, 30}, 0.96}};
+            }
+            if (intersects(roi, mapper.roi("reward_prompt"))) {
+                return {{"立即购买", {560, 620, 140, 30}, 0.96}};
+            }
+            return {};
+        }
+        if (intersects(roi, header_roi)) {
+            return {{"飞件箱", {120, 40, 90, 30}, 0.98}};
+        }
+        if (intersects(roi, claim_roi)) {
+            return {{"领取全部", {326, 650, 100, 32}, 0.98}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &unsafe_touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::ClaimMailConfig cfg{};
+    cfg.delete_read_mail = false;
+    const auto res = petit::run_claim_mail(ctx, cfg);
+    EXPECT_FALSE(res.ok);
+    EXPECT_EQ(res.claimed_count, 0);
+    EXPECT_EQ(unsafe_backend.blank_clicks, 0);
+    EXPECT_TRUE(res.message.find("清弹窗异常") != std::string::npos);
+}
+
+PETIT_TEST(DismissBlockingOverlayPropagatesPostClickGuardFailure) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames(20);
+
+    // 首帧传入「点击任意处领取」触发点击左侧空白，随后复核帧命中付费词「立即购买」-> 必须返回 false。
+    auto init_cap = frames.capture();
+    EXPECT_TRUE(init_cap.ok());
+    ScriptOcr ocr([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (idx == 1 && intersects(roi, mapper.roi("blocking_prompt"))) {
+            return {{"点击任意处领取", {560, 620, 180, 30}, 0.96}};
+        }
+        if (idx >= 2 && intersects(roi, mapper.roi("reward_title"))) {
+            return {{"种星月卡每日福利", {500, 140, 220, 30}, 0.97}};
+        }
+        if (idx >= 2 && intersects(roi, mapper.roi("reward_prompt"))) {
+            return {{"立即购买", {560, 620, 140, 30}, 0.97}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const bool ok = petit::detail::dismiss_blocking_overlay_if_safe(ctx, init_cap.value.view());
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(backend.clicks.size(), 1u);
+}
+
+} // namespace
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            ++passed;
+            std::cout << "[PASS] " << tc.name << "\n";
+        } catch (const std::exception& ex) {
+            ++failed;
+            std::cerr << "[FAIL] " << tc.name << ": " << ex.what() << "\n";
+        }
+    }
+    std::cout << "Summary: " << passed << " passed, " << failed << " failed\n";
+    return failed == 0 ? 0 : 1;
+}
