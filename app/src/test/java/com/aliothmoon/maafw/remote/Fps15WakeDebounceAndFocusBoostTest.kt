@@ -236,10 +236,11 @@ class Fps15WakeDebounceAndFocusBoostTest {
         assertTrue(defaultTier0 and stealDisabledBit != 0)
         assertEquals(60f, DisplayManager.resolveRequestedRefreshRate(120f, false), 0.001f)
 
-        // 开启增强：tier 0 省略 STEAL_TOP_FOCUS_DISABLED，tier 1 保留作为降级回退，中间档逐级剥离 DEVICE_DISPLAY_GROUP/OWN_FOCUS，末档兼容
+        // 开启增强：tier 0 省略 STEAL_TOP_FOCUS_DISABLED，tier 1 保留作为降级回退，中间档逐级剥离 DEVICE_DISPLAY_GROUP/OWN_FOCUS，
+        // Android 14+ 另有一档不含 TRUSTED 的 OWN_DISPLAY_GROUP 兼容档，末档兼容
         val boostTiers = VirtualDisplayManager.flagTiers(AndroidVersions.API_34_ANDROID_14, focusBoost = true)
             .map { it.fold(0, Int::or) }
-        assertEquals(5, boostTiers.size)
+        assertEquals(6, boostTiers.size)
         assertFalse(boostTiers[0] and stealDisabledBit != 0)
         assertTrue(boostTiers[1] and stealDisabledBit != 0)
         assertEquals(120f, DisplayManager.resolveRequestedRefreshRate(120f, true), 0.001f)
