@@ -46,6 +46,10 @@ import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
 import com.aliothmoon.maafw.notification.qqbot.QqBotStatusSnapshotProvider
 import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
+import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
+import com.aliothmoon.maafw.notification.remote.KookCommandListener
+import com.aliothmoon.maafw.notification.remote.RemoteCommandEngine
+import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.util.HttpClientHelper
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
@@ -121,6 +125,43 @@ val notificationModule = module {
             commandHandler = get(),
             wsConnector = get(),
             foregroundBridge = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+
+    // 跨渠道统一远程指令引擎与 Telegram / Discord / KOOK 双向指令监听器（全部默认关闭，零静默联网）
+    single {
+        val renderer = get<LocalizedTextRenderer>()
+        RemoteCommandEngine(
+            statusSnapshotProvider = get(),
+            remoteControlPort = get(),
+            appVersion = BuildConfig.VERSION_NAME,
+            renderText = renderer::render,
+        )
+    }
+    single {
+        TelegramCommandListener(
+            httpClient = get(),
+            settingsManager = get(),
+            engine = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+    single {
+        DiscordCommandListener(
+            httpClient = get(),
+            wsConnector = get(),
+            settingsManager = get(),
+            engine = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+    single {
+        KookCommandListener(
+            httpClient = get(),
+            wsConnector = get(),
+            settingsManager = get(),
+            engine = get(),
             appScope = get(named<AppCoroutineScope>()),
         )
     }

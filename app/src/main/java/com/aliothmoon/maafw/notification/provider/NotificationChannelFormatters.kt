@@ -74,6 +74,7 @@ object NotificationChannelFormatters {
             maxSize = SERVERCHAN_DESP_MAX_BYTES,
             measure = { it.encodeToByteArray().size },
             truncate = { text, limit -> NotificationTextSanitizer.safeTruncateUtf8(text, limit) },
+            useGfmTables = true,
         )
         return ServerChanPayload(title = title, desp = md)
     }
@@ -158,8 +159,8 @@ object NotificationChannelFormatters {
 
         val logs = effectiveLogTail(report)
         if (logs.isNotEmpty()) {
-            val header = "\n\n<b>${e(labels.sectionLogs)}</b>\n<pre>"
-            val footer = "</pre>"
+            val header = "\n\n<b>${e(labels.sectionLogs)}</b>\n<blockquote expandable><pre>"
+            val footer = "</pre></blockquote>"
             val remaining = TELEGRAM_HTML_MAX_CHARS - body.length - header.length - footer.length
             if (remaining > TRUNCATED_LINE.length + 16) {
                 val escapedLogBlock = fitLogTailLines(
@@ -449,6 +450,7 @@ object NotificationChannelFormatters {
             maxSize = GOTIFY_MAX_CHARS,
             measure = String::length,
             truncate = { text, limit -> NotificationTextSanitizer.safeTruncateChars(text, limit) },
+            useGfmTables = true,
         )
         return GotifyPayload(
             title = title,
@@ -489,6 +491,7 @@ object NotificationChannelFormatters {
         maxSize: Int,
         measure: (String) -> Int,
         truncate: (String, Int) -> String,
+        useGfmTables: Boolean = false,
     ): String {
         val labels = report.labels
         val blocks = mutableListOf<String>()
@@ -537,16 +540,33 @@ object NotificationChannelFormatters {
         }
 
         report.fishingSummary?.let { fish ->
+            val rawLines = NotificationReport.formatFishingLines(fish, labels, report.compact)
             val fishLines = buildList {
                 add("#### \uD83C\uDFA3 ${escape(labels.sectionFishing)}")
-                NotificationReport.formatFishingLines(fish, labels, report.compact).forEach { line ->
-                    val colonIdx = line.indexOf(labels.colonSeparator)
-                    if (colonIdx > 0) {
-                        val field = line.substring(0, colonIdx)
-                        val value = line.substring(colonIdx + labels.colonSeparator.length)
-                        add("- **${escape(field)}**${escape(labels.colonSeparator)}${escape(value)}")
-                    } else {
-                        add("- ${escape(line)}")
+                if (useGfmTables && rawLines.any { it.contains(labels.colonSeparator) }) {
+                    add("| ${escape(labels.sectionFishing)} | ${escape(labels.fieldStatus)} |")
+                    add("| :--- | :--- |")
+                    rawLines.forEach { line ->
+                        val colonIdx = line.indexOf(labels.colonSeparator)
+                        if (colonIdx > 0) {
+                            val field = escape(line.substring(0, colonIdx)).replace("|", "\\|")
+                            val value = escape(line.substring(colonIdx + labels.colonSeparator.length)).replace("|", "\\|")
+                            add("| **$field** | $value |")
+                        } else {
+                            val cell = escape(line).replace("|", "\\|")
+                            add("| - | $cell |")
+                        }
+                    }
+                } else {
+                    rawLines.forEach { line ->
+                        val colonIdx = line.indexOf(labels.colonSeparator)
+                        if (colonIdx > 0) {
+                            val field = line.substring(0, colonIdx)
+                            val value = line.substring(colonIdx + labels.colonSeparator.length)
+                            add("- **${escape(field)}**${escape(labels.colonSeparator)}${escape(value)}")
+                        } else {
+                            add("- ${escape(line)}")
+                        }
                     }
                 }
             }

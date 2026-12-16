@@ -105,6 +105,12 @@ object NotificationCardFormatters {
 
         report.tasks?.let { ts ->
             val taskText = buildString {
+                if (ts.total > 0) {
+                    val settled = (ts.succeeded + ts.failed + ts.cancelled).coerceIn(0, ts.total)
+                    val permille = (settled * 1_000L / ts.total).toInt()
+                    append('`').append(NotificationReport.renderProgressBar(permille)).append("` **")
+                        .append(ts.succeeded).append('/').append(ts.total).append("**\n")
+                }
                 append("**").append(e(NotificationReport.formatTaskCountLine(ts, labels))).append("**")
                 if (!report.compact && ts.items.isNotEmpty()) {
                     ts.items.take(MAX_TASK_ITEMS).forEach { item ->
@@ -247,6 +253,11 @@ object NotificationCardFormatters {
             addModule(buildJsonObject { put("type", "divider") })
             val lines = buildList {
                 add("**${e(labels.sectionTasks)}**  ${e(NotificationReport.formatTaskCountLine(ts, labels))}")
+                if (ts.total > 0) {
+                    val settled = (ts.succeeded + ts.failed + ts.cancelled).coerceIn(0, ts.total)
+                    val permille = (settled * 1_000L / ts.total).toInt()
+                    add("`${NotificationReport.renderProgressBar(permille)}` (${ts.succeeded}/${ts.total})")
+                }
                 if (!report.compact) {
                     ts.items.take(MAX_TASK_ITEMS).forEach { item ->
                         val mark = if (item.success) "\u2713" else "\u2717"
