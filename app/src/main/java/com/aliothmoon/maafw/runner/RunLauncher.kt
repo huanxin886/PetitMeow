@@ -205,10 +205,11 @@ class RunLauncher(
         signals: RunSignals = RunSignals(),
         progress: RunProgress = RunProgress { _, _ -> },
         startFromInstanceId: String? = null,
+        onlyInstanceId: String? = null,
     ): RunLaunchResult {
         waiting.incrementAndGet()
         val result = try {
-            dispatch(trigger, acknowledged, configurationId, requestId, whenBusy, steps, signals, progress, startFromInstanceId)
+            dispatch(trigger, acknowledged, configurationId, requestId, whenBusy, steps, signals, progress, startFromInstanceId, onlyInstanceId)
         } finally {
             waiting.decrementAndGet()
         }
@@ -225,6 +226,7 @@ class RunLauncher(
         signals: RunSignals,
         progress: RunProgress,
         startFromInstanceId: String?,
+        onlyInstanceId: String?,
     ): RunLaunchResult {
         if (whenBusy is WhenBusy.Queue) {
             var held = false
@@ -255,10 +257,13 @@ class RunLauncher(
             val targetId = configurationId ?: rawConfig.activeConfigurationId
             val targetTasks = targetId?.let { id ->
                 val allTasks = rawConfig.configuration(id)?.tasks.orEmpty()
-                if (startFromInstanceId == null) allTasks
-                else allTasks.dropWhile { it.instanceId != startFromInstanceId }
+                when {
+                    onlyInstanceId != null -> allTasks.filter { it.instanceId == onlyInstanceId }
+                    startFromInstanceId == null -> allTasks
+                    else -> allTasks.dropWhile { it.instanceId != startFromInstanceId }
+                }
             }.orEmpty()
-            val hasEnabledRedeemTask = targetTasks.any { it.enabled && it.taskName == REDEEM_TASK_NAME }
+            val hasEnabledRedeemTask = targetTasks.any { (onlyInstanceId != null || it.enabled) && it.taskName == REDEEM_TASK_NAME }
             val injectionProvider = redeemCodeInjection
             val redeemInjection = if (hasEnabledRedeemTask && injectionProvider != null) {
                 try {
@@ -314,6 +319,7 @@ class RunLauncher(
                 startFromInstanceId = startFromInstanceId,
                 basePipelineNodes = basePipelineNodes,
                 redeemInjection = redeemInjection,
+                onlyInstanceId = onlyInstanceId,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks

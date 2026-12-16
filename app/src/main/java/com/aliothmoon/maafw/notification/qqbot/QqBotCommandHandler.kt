@@ -77,6 +77,12 @@ enum class QqBotCommandOutcome {
     REPLIED_INFO,
     REPLIED_STATUS,
     REPLIED_MENU,
+    REPLIED_PROFILES,
+    REPLIED_FLOW,
+    REPLIED_SWITCH_PROFILE,
+    REPLIED_TOGGLE_TASK,
+    REPLIED_MOVE_TASK,
+    REPLIED_RUN_SINGLE,
     REPLIED_START,
     REPLIED_STOP,
     REPLIED_FISHING_PROGRESS,
@@ -285,6 +291,114 @@ class QqBotCommandHandler(
                 QqBotCommandOutcome.REPLIED_FISHING_SUMMARY
             }
 
+            in PROFILES_COMMANDS -> {
+                val profiles = remoteControlPort.listProfiles()
+                val rendered = QqBotFlowFormatter.formatProfilesReply(profiles, labels)
+                val keyboard = QqBotKeyboardBuilder.buildMenuKeyboard(profiles, labels)
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_PROFILES
+            }
+
+            in FLOW_COMMANDS -> {
+                val arg = parsed.arg
+                val rendered = if (arg.isEmpty()) {
+                    QqBotFlowFormatter.formatFlowReply(remoteControlPort.inspectProfileTasks(null), labels)
+                } else {
+                    val idx = arg.toIntOrNull()
+                    if (idx == null) {
+                        QqBotFlowFormatter.formatInvalidFlowArgReply(arg, labels)
+                    } else {
+                        QqBotFlowFormatter.formatFlowReply(remoteControlPort.inspectProfileTasks(idx), labels)
+                    }
+                }
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_FLOW
+            }
+
+            in SWITCH_PROFILE_COMMANDS -> {
+                val idx = parsed.arg.toIntOrNull()
+                val rendered = if (idx == null) {
+                    QqBotFlowFormatter.formatInvalidFlowArgReply(parsed.arg, labels)
+                } else {
+                    QqBotCommandFormatter.formatStartResultReply(remoteControlPort.switchActiveProfile(idx), labels)
+                }
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_SWITCH_PROFILE
+            }
+
+            in ENABLE_TASK_COMMANDS, in DISABLE_TASK_COMMANDS -> {
+                val enable = parsed.token in ENABLE_TASK_COMMANDS
+                val nums = parseIntArgs(parsed.arg)
+                val rendered = if (nums == null || nums.isEmpty()) {
+                    QqBotFlowFormatter.formatInvalidFlowArgReply(parsed.arg, labels)
+                } else {
+                    val result = remoteControlPort.setTaskEnabled(
+                        oneBasedTaskIndex = nums[0],
+                        enabled = enable,
+                        oneBasedProfileIndex = nums.getOrNull(1),
+                    )
+                    QqBotCommandFormatter.formatStartResultReply(result, labels)
+                }
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_TOGGLE_TASK
+            }
+
+            in MOVE_TASK_COMMANDS -> {
+                val nums = parseIntArgs(parsed.arg)
+                val rendered = if (nums == null || nums.size < 2) {
+                    QqBotFlowFormatter.formatInvalidFlowArgReply(parsed.arg, labels)
+                } else {
+                    val result = remoteControlPort.moveTask(
+                        fromOneBasedIndex = nums[0],
+                        toOneBasedIndex = nums[1],
+                        oneBasedProfileIndex = nums.getOrNull(2),
+                    )
+                    QqBotCommandFormatter.formatStartResultReply(result, labels)
+                }
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_MOVE_TASK
+            }
+
+            in RUN_SINGLE_COMMANDS -> {
+                val nums = parseIntArgs(parsed.arg)
+                val rendered: QqBotRenderedMessage
+                val isRunningNow: Boolean
+                if (nums == null || nums.isEmpty()) {
+                    rendered = QqBotFlowFormatter.formatInvalidFlowArgReply(parsed.arg, labels)
+                    isRunningNow = statusSnapshotProvider.currentPhase() == SessionLifecyclePhase.RUNNING
+                } else {
+                    val result = remoteControlPort.runSingleTask(
+                        oneBasedTaskIndex = nums[0],
+                        oneBasedProfileIndex = nums.getOrNull(1),
+                    )
+                    rendered = QqBotCommandFormatter.formatStartResultReply(result, labels)
+                    isRunningNow = result is QqBotControlResult.SingleTaskStarted ||
+                        result is QqBotControlResult.AlreadyRunning
+                }
+                val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
+                    isRunning = isRunningNow,
+                    labels = labels,
+                )
+                sendReply(credentials, settings, senderOpenId, msgId, rendered, keyboard)
+                QqBotCommandOutcome.REPLIED_RUN_SINGLE
+            }
+
             else -> {
                 val rendered = QqBotCommandFormatter.formatHelpReply(labels)
                 val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(
@@ -374,16 +488,56 @@ class QqBotCommandHandler(
         private const val CMD_SUMMARY_EN: String = "/summary"
         private const val CMD_FISHING_SUMMARY_ZH: String = "/\u9493\u9C7C\u5C0F\u7ED3"
 
-        private val INFO_COMMANDS = setOf(CMD_INFO_EN, CMD_INFO_ZH)
-        private val STATUS_COMMANDS = setOf(CMD_STATUS_EN, CMD_STATUS_ZH)
-        private val MENU_COMMANDS = setOf(CMD_MENU_EN, CMD_HELP_EN, CMD_MENU_ZH, CMD_HELP_ZH)
-        private val START_COMMANDS = setOf(CMD_START_EN, CMD_START_FLOW_ZH, CMD_START_TASK_ZH, CMD_START_SHORT_ZH)
-        private val STOP_COMMANDS = setOf(CMD_STOP_EN, CMD_STOP_FLOW_ZH, CMD_STOP_TASK_ZH, CMD_STOP_SHORT_ZH)
-        private val FISHING_PROGRESS_COMMANDS = setOf(CMD_PROGRESS_EN, CMD_FISHING_EN, CMD_FISHING_PROGRESS_ZH)
-        private val FISHING_SUMMARY_COMMANDS = setOf(CMD_SUMMARY_EN, CMD_FISHING_SUMMARY_ZH)
+        private const val CMD_PROFILES_EN: String = "/profiles"
+        private const val CMD_FLOWS_EN: String = "/flows"
+        private const val CMD_PROFILES_ZH: String = "/\u65B9\u6848"
 
-        private val PRIVILEGED_COMMANDS = STATUS_COMMANDS +
+        private const val CMD_FLOW_EN: String = "/flow"
+        private const val CMD_TASKS_EN: String = "/tasks"
+        private const val CMD_FLOW_ZH: String = "/\u4EFB\u52A1\u6D41"
+        private const val CMD_CURRENT_FLOW_ZH: String = "/\u5F53\u524D\u4EFB\u52A1\u6D41"
+
+        private const val CMD_SWITCH_EN: String = "/switch"
+        private const val CMD_SELECT_EN: String = "/select"
+        private const val CMD_SWITCH_ZH: String = "/\u5207\u6362\u65B9\u6848"
+
+        private const val CMD_ENABLE_EN: String = "/enable"
+        private const val CMD_ENABLE_ZH: String = "/\u542F\u7528\u4EFB\u52A1"
+
+        private const val CMD_DISABLE_EN: String = "/disable"
+        private const val CMD_DISABLE_ZH: String = "/\u7981\u7528\u4EFB\u52A1"
+
+        private const val CMD_MOVE_EN: String = "/move"
+        private const val CMD_MOVE_ZH: String = "/\u79FB\u52A8\u4EFB\u52A1"
+
+        private const val CMD_RUN_EN: String = "/run"
+        private const val CMD_RUN_SINGLE_ZH: String = "/\u5355\u8DD1\u4EFB\u52A1"
+        private const val CMD_LAUNCH_TASK_ZH: String = "/\u542F\u52A8\u4EFB\u52A1"
+
+        internal val INFO_COMMANDS = setOf(CMD_INFO_EN, CMD_INFO_ZH)
+        internal val STATUS_COMMANDS = setOf(CMD_STATUS_EN, CMD_STATUS_ZH)
+        internal val MENU_COMMANDS = setOf(CMD_MENU_EN, CMD_HELP_EN, CMD_MENU_ZH, CMD_HELP_ZH)
+        internal val START_COMMANDS = setOf(CMD_START_EN, CMD_START_FLOW_ZH, CMD_START_TASK_ZH, CMD_START_SHORT_ZH)
+        internal val STOP_COMMANDS = setOf(CMD_STOP_EN, CMD_STOP_FLOW_ZH, CMD_STOP_TASK_ZH, CMD_STOP_SHORT_ZH)
+        internal val FISHING_PROGRESS_COMMANDS = setOf(CMD_PROGRESS_EN, CMD_FISHING_EN, CMD_FISHING_PROGRESS_ZH)
+        internal val FISHING_SUMMARY_COMMANDS = setOf(CMD_SUMMARY_EN, CMD_FISHING_SUMMARY_ZH)
+        internal val PROFILES_COMMANDS = setOf(CMD_PROFILES_EN, CMD_FLOWS_EN, CMD_PROFILES_ZH)
+        internal val FLOW_COMMANDS = setOf(CMD_FLOW_EN, CMD_TASKS_EN, CMD_FLOW_ZH, CMD_CURRENT_FLOW_ZH)
+        internal val SWITCH_PROFILE_COMMANDS = setOf(CMD_SWITCH_EN, CMD_SELECT_EN, CMD_SWITCH_ZH)
+        internal val ENABLE_TASK_COMMANDS = setOf(CMD_ENABLE_EN, CMD_ENABLE_ZH)
+        internal val DISABLE_TASK_COMMANDS = setOf(CMD_DISABLE_EN, CMD_DISABLE_ZH)
+        internal val MOVE_TASK_COMMANDS = setOf(CMD_MOVE_EN, CMD_MOVE_ZH)
+        internal val RUN_SINGLE_COMMANDS = setOf(CMD_RUN_EN, CMD_RUN_SINGLE_ZH, CMD_LAUNCH_TASK_ZH)
+
+        internal val PRIVILEGED_COMMANDS = STATUS_COMMANDS +
             MENU_COMMANDS +
+            PROFILES_COMMANDS +
+            FLOW_COMMANDS +
+            SWITCH_PROFILE_COMMANDS +
+            ENABLE_TASK_COMMANDS +
+            DISABLE_TASK_COMMANDS +
+            MOVE_TASK_COMMANDS +
+            RUN_SINGLE_COMMANDS +
             START_COMMANDS +
             STOP_COMMANDS +
             FISHING_PROGRESS_COMMANDS +
@@ -391,6 +545,14 @@ class QqBotCommandHandler(
 
         private val MENTION_PREFIX_RE = Regex("""^(?:<@!?\w+>\s*)+""")
         private val WHITESPACE_RE = Regex("""[\s\u3000]+""")
+
+        internal fun parseIntArgs(rawArg: String): List<Int>? {
+            val trimmed = rawArg.replace('\u3000', ' ').trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val tokens = trimmed.split(WHITESPACE_RE)
+            val parsed = tokens.map { it.toIntOrNull() ?: return null }
+            return parsed
+        }
 
         /** 常量时间比对 `ownerOpenId` 与 `senderOpenId`，双方均须非空。 */
         fun isAuthorizedSender(ownerOpenId: String, senderOpenId: String): Boolean {

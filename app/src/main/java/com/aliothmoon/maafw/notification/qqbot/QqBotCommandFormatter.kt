@@ -201,6 +201,33 @@ data class QqBotCommandLabels(
     val fishSessionCountFmt: String = "%1\$d sessions",
     val fishCastsCatchesFmt: String = "%1\$d casts \u00B7 %2\$d catches",
     val fishRateSpeedFmt: String = "%1\$s%% \u00B7 est. %2\$s/h",
+    val menuCmdProfiles: String = "/profiles - List all profiles and task counts",
+    val menuCmdFlow: String = "/flow [N] - Inspect tasks in active or #N profile",
+    val menuCmdSwitch: String = "/switch <N> - Switch the active profile",
+    val menuCmdToggle: String = "/enable|/disable <taskN> [flowN] - Toggle a task",
+    val menuCmdMove: String = "/move <from> <to> - Reorder a task in the flow",
+    val menuCmdRunSingle: String = "/run <taskN> - Run a single task from the active flow",
+    val btnFlow: String = "Task Flow",
+    val cmdDataFlow: String = "/flow",
+    val cmdDataProfiles: String = "/profiles",
+    val profilesTitle: String = "Profiles",
+    val profilesActiveTag: String = "Active",
+    val profilesTaskCountFmt: String = "%1\$d/%2\$d enabled",
+    val flowTitleFmt: String = "Task Flow \u00B7 %1\$s",
+    val flowTaskEnabled: String = "On",
+    val flowTaskDisabled: String = "Off",
+    val flowEmpty: String = "No tasks configured in this profile.",
+    val flowHint: String = "Use /enable <N>, /disable <N>, /move <from> <to>, /run <N>",
+    val ctrlFlowUpdatedTitle: String = "Task Flow Updated",
+    val ctrlSwitchOkFmt: String = "Switched active profile to #%1\$d %2\$s.",
+    val ctrlTaskEnabledFmt: String = "Enabled #%2\$d %3\$s in %1\$s.",
+    val ctrlTaskDisabledFmt: String = "Disabled #%2\$d %3\$s in %1\$s.",
+    val ctrlTaskMovedFmt: String = "Moved %2\$s in %1\$s from #%3\$d to #%4\$d.",
+    val ctrlSingleStartedFmt: String = "Started single task #%2\$d %3\$s in %1\$s.",
+    val ctrlInvalidTaskIndexFmt: String = "Task index %1\$d is out of range (total %2\$d). Send /flow to check.",
+    val ctrlNoTasksInProfileFmt: String = "Profile %1\$s has no tasks.",
+    val ctrlBusyCannotModifyFmt: String = "%1\$s is currently running. Send /stop before editing the task flow.",
+    val ctrlInvalidFlowArgFmt: String = "Invalid arguments (%1\$s). Send /menu to view command usage.",
     private val localizedRenderer: ((UiText) -> String)? = null,
 ) {
     fun formatAttempt(attempt: Int): String = localizedRenderer?.invoke(
@@ -306,6 +333,55 @@ data class QqBotCommandLabels(
     fun formatFishRateSpeed(rateText: String, speedText: String): String = localizedRenderer?.invoke(
         uiTextOf(R.string.qqbot_fish_rate_speed_fmt, rateText, speedText),
     ) ?: safeFmt(fishRateSpeedFmt, rateText, speedText)
+
+    fun formatProfilesTaskCount(enabled: Int, total: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_profiles_task_count_fmt, enabled, total),
+    ) ?: safeFmt(profilesTaskCountFmt, enabled, total)
+
+    fun formatFlowTitle(profileName: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_flow_title_fmt, profileName),
+    ) ?: safeFmt(flowTitleFmt, profileName)
+
+    fun formatCtrlSwitchOk(index: Int, profileName: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_switch_ok_fmt, index, profileName),
+    ) ?: safeFmt(ctrlSwitchOkFmt, index, profileName)
+
+    fun formatCtrlTaskToggled(profileName: String, index: Int, taskName: String, enabled: Boolean): String =
+        if (enabled) {
+            localizedRenderer?.invoke(
+                uiTextOf(R.string.qqbot_ctrl_task_enabled_fmt, profileName, index, taskName),
+            ) ?: safeFmt(ctrlTaskEnabledFmt, profileName, index, taskName)
+        } else {
+            localizedRenderer?.invoke(
+                uiTextOf(R.string.qqbot_ctrl_task_disabled_fmt, profileName, index, taskName),
+            ) ?: safeFmt(ctrlTaskDisabledFmt, profileName, index, taskName)
+        }
+
+    fun formatCtrlTaskMoved(profileName: String, taskName: String, fromIndex: Int, toIndex: Int): String =
+        localizedRenderer?.invoke(
+            uiTextOf(R.string.qqbot_ctrl_task_moved_fmt, profileName, taskName, fromIndex, toIndex),
+        ) ?: safeFmt(ctrlTaskMovedFmt, profileName, taskName, fromIndex, toIndex)
+
+    fun formatCtrlSingleStarted(profileName: String, index: Int, taskName: String): String =
+        localizedRenderer?.invoke(
+            uiTextOf(R.string.qqbot_ctrl_single_started_fmt, profileName, index, taskName),
+        ) ?: safeFmt(ctrlSingleStartedFmt, profileName, index, taskName)
+
+    fun formatCtrlInvalidTaskIndex(requested: Int, total: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_invalid_task_index_fmt, requested, total),
+    ) ?: safeFmt(ctrlInvalidTaskIndexFmt, requested, total)
+
+    fun formatCtrlNoTasksInProfile(profileName: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_no_tasks_in_profile_fmt, profileName),
+    ) ?: safeFmt(ctrlNoTasksInProfileFmt, profileName)
+
+    fun formatCtrlBusyCannotModify(profileName: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_busy_cannot_modify_fmt, profileName),
+    ) ?: safeFmt(ctrlBusyCannotModifyFmt, profileName)
+
+    fun formatCtrlInvalidFlowArg(rawArg: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_ctrl_invalid_flow_arg_fmt, rawArg),
+    ) ?: safeFmt(ctrlInvalidFlowArgFmt, rawArg)
 
     private fun safeFmt(pattern: String, vararg args: Any): String =
         runCatching { String.format(Locale.US, pattern, *args) }.getOrElse { args.joinToString(" ") }
@@ -463,6 +539,22 @@ data class QqBotCommandLabels(
             fishRarityPurpleShort = renderText(uiTextOf(R.string.notification_report_label_purple)),
             fishRarityNormalShort = renderText(uiTextOf(R.string.notification_report_label_normal)),
             fishRarityRadiantShort = renderText(uiTextOf(R.string.notification_report_label_radiant)),
+            menuCmdProfiles = renderText(uiTextOf(R.string.qqbot_menu_cmd_profiles)),
+            menuCmdFlow = renderText(uiTextOf(R.string.qqbot_menu_cmd_flow)),
+            menuCmdSwitch = renderText(uiTextOf(R.string.qqbot_menu_cmd_switch)),
+            menuCmdToggle = renderText(uiTextOf(R.string.qqbot_menu_cmd_toggle)),
+            menuCmdMove = renderText(uiTextOf(R.string.qqbot_menu_cmd_move)),
+            menuCmdRunSingle = renderText(uiTextOf(R.string.qqbot_menu_cmd_run_single)),
+            btnFlow = renderText(uiTextOf(R.string.qqbot_btn_flow)),
+            cmdDataFlow = renderText(uiTextOf(R.string.qqbot_cmd_data_flow)),
+            cmdDataProfiles = renderText(uiTextOf(R.string.qqbot_cmd_data_profiles)),
+            profilesTitle = renderText(uiTextOf(R.string.qqbot_profiles_title)),
+            profilesActiveTag = renderText(uiTextOf(R.string.qqbot_profiles_active_tag)),
+            flowTaskEnabled = renderText(uiTextOf(R.string.qqbot_flow_task_enabled)),
+            flowTaskDisabled = renderText(uiTextOf(R.string.qqbot_flow_task_disabled)),
+            flowEmpty = renderText(uiTextOf(R.string.qqbot_flow_empty)),
+            flowHint = renderText(uiTextOf(R.string.qqbot_flow_hint)),
+            ctrlFlowUpdatedTitle = renderText(uiTextOf(R.string.qqbot_ctrl_flow_updated_title)),
             localizedRenderer = renderText,
         )
     }
@@ -582,7 +674,13 @@ object QqBotCommandFormatter {
         val cmds = listOf(
             labels.menuCmdMenu,
             labels.menuCmdStatus,
+            labels.menuCmdProfiles,
+            labels.menuCmdFlow,
+            labels.menuCmdSwitch,
+            labels.menuCmdToggle,
+            labels.menuCmdMove,
             labels.menuCmdStart,
+            labels.menuCmdRunSingle,
             labels.menuCmdStop,
             labels.menuCmdFishingProgress,
             labels.menuCmdFishingSummary,
@@ -657,9 +755,24 @@ object QqBotCommandFormatter {
                 Triple("\u25B6\uFE0F", labels.ctrlStartTitle, labels.formatCtrlStartStarted(label))
             }
 
+            is QqBotControlResult.SingleTaskStarted -> {
+                val safeProfile = NotificationTextSanitizer.sanitizeInline(result.profileName, 40)
+                val safeTask = NotificationTextSanitizer.sanitizeInline(result.taskName, 48)
+                Triple(
+                    "\u25B6\uFE0F",
+                    labels.ctrlStartTitle,
+                    labels.formatCtrlSingleStarted(safeProfile, result.oneBasedTaskIndex, safeTask),
+                )
+            }
+
             is QqBotControlResult.AlreadyRunning -> {
                 val runningName = result.runningProfileName?.takeIf(String::isNotBlank) ?: labels.statusDefaultProfile
                 Triple("\u26A0\uFE0F", labels.ctrlStartBlockedTitle, labels.formatCtrlStartAlreadyRunning(runningName))
+            }
+
+            is QqBotControlResult.BusyCannotModify -> {
+                val runningName = result.runningProfileName?.takeIf(String::isNotBlank) ?: labels.statusDefaultProfile
+                Triple("\u26A0\uFE0F", labels.ctrlStartBlockedTitle, labels.formatCtrlBusyCannotModify(runningName))
             }
 
             is QqBotControlResult.InvalidIndex -> Triple(
@@ -668,10 +781,53 @@ object QqBotCommandFormatter {
                 labels.formatCtrlStartInvalidIndex(result.requestedIndex, result.totalProfiles),
             )
 
+            is QqBotControlResult.InvalidTaskIndex -> Triple(
+                "\u26A0\uFE0F",
+                labels.ctrlStartBlockedTitle,
+                labels.formatCtrlInvalidTaskIndex(result.requestedIndex, result.totalTasks),
+            )
+
             QqBotControlResult.NoProfiles -> Triple(
                 "\u26A0\uFE0F",
                 labels.ctrlStartBlockedTitle,
                 labels.ctrlStartNoProfiles,
+            )
+
+            is QqBotControlResult.NoTasks -> Triple(
+                "\u26A0\uFE0F",
+                labels.ctrlStartBlockedTitle,
+                labels.formatCtrlNoTasksInProfile(NotificationTextSanitizer.sanitizeInline(result.profileName, 48)),
+            )
+
+            is QqBotControlResult.ProfileSwitched -> Triple(
+                "\u2705",
+                labels.ctrlFlowUpdatedTitle,
+                labels.formatCtrlSwitchOk(
+                    result.oneBasedIndex,
+                    NotificationTextSanitizer.sanitizeInline(result.profileName, 48),
+                ),
+            )
+
+            is QqBotControlResult.TaskToggled -> Triple(
+                "\u2705",
+                labels.ctrlFlowUpdatedTitle,
+                labels.formatCtrlTaskToggled(
+                    NotificationTextSanitizer.sanitizeInline(result.profileName, 40),
+                    result.oneBasedTaskIndex,
+                    NotificationTextSanitizer.sanitizeInline(result.taskName, 48),
+                    result.enabled,
+                ),
+            )
+
+            is QqBotControlResult.TaskMoved -> Triple(
+                "\u2705",
+                labels.ctrlFlowUpdatedTitle,
+                labels.formatCtrlTaskMoved(
+                    NotificationTextSanitizer.sanitizeInline(result.profileName, 40),
+                    NotificationTextSanitizer.sanitizeInline(result.taskName, 48),
+                    result.fromIndex,
+                    result.toIndex,
+                ),
             )
 
             is QqBotControlResult.Rejected -> Triple(
