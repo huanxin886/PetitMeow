@@ -107,6 +107,7 @@ private enum class StatsRange(@param:StringRes val labelRes: Int) {
     MONTH(R.string.fishing_stats_range_month),
     TODAY(R.string.fishing_stats_range_today),
     DAY(R.string.fishing_stats_range_day),
+    SESSION(R.string.fishing_stats_range_session),
 }
 
 private enum class TrendMetric(@param:StringRes val labelRes: Int) {
@@ -160,6 +161,7 @@ fun FishingStatsScreen(
     var rangeName by rememberSaveable { mutableStateOf(StatsRange.ALL.name) }
     var selectedMonthStr by rememberSaveable { mutableStateOf(currentYm.toString()) }
     var selectedDayKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSpecies by rememberSaveable { mutableStateOf<String?>(null) }
     var trendMetricName by rememberSaveable { mutableStateOf(TrendMetric.CATCHES.name) }
@@ -196,6 +198,7 @@ fun FishingStatsScreen(
 
     var showClearAllDialog by remember { mutableStateOf(false) }
     var pendingDeleteDay by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteSession by remember { mutableStateOf<FishingSessionRecord?>(null) }
 
     val range = remember(rangeName) { runCatching { StatsRange.valueOf(rangeName) }.getOrDefault(StatsRange.ALL) }
     val selectedYm = remember(selectedMonthStr) { parseYearMonthSafe(selectedMonthStr) }
@@ -222,21 +225,44 @@ fun FishingStatsScreen(
     }
     val maxNavYm = remember(currentYm, latestDataYm) { maxOf(currentYm, latestDataYm) }
 
-    // 按当前日期范围取基础场次集合，分别供全量过滤、模式对比与鱼种榜单重算
-    val rangeBaseSessions = remember(rawSnapshot, range, selectedMonthStr, effectiveDayKey, todayKey) {
+    // 分次视图可选场次序列（按时间倒序，响应模式筛选）及当前聚焦场次
+    val sessionCandidates = remember(rawSnapshot.allSessions, selectedMode) {
+        if (selectedMode == null) {
+            rawSnapshot.allSessions
+        } else {
+            rawSnapshot.allSessions.filter { it.fishingMode == selectedMode }
+        }
+    }
+    val selectedSessionIndex = remember(sessionCandidates, selectedSessionId) {
+        if (sessionCandidates.isEmpty()) {
+            -1
+        } else {
+            val idx = selectedSessionId?.let { targetId ->
+                sessionCandidates.indexOfFirst { it.sessionId == targetId }
+            } ?: -1
+            if (idx >= 0) idx else 0
+        }
+    }
+    val selectedSession = remember(sessionCandidates, selectedSessionIndex) {
+        sessionCandidates.getOrNull(selectedSessionIndex)
+    }
+
+    // 按当前日期/分次范围取基础场次集合，分别供全量过滤、模式对比与鱼种榜单重算
+    val rangeBaseSessions = remember(rawSnapshot, range, selectedMonthStr, effectiveDayKey, todayKey, selectedSession) {
         when (range) {
             StatsRange.ALL -> rawSnapshot.allSessions
             StatsRange.MONTH -> rawSnapshot.sessionsInMonth(selectedMonthStr)
             StatsRange.TODAY -> rawSnapshot.days[todayKey]?.sessions.orEmpty()
             StatsRange.DAY -> rawSnapshot.days[effectiveDayKey ?: todayKey]?.sessions.orEmpty()
+            StatsRange.SESSION -> listOfNotNull(selectedSession)
         }
     }
 
-    val activeSnapshot = remember(rangeBaseSessions, selectedMode, selectedSpecies) {
+    val activeSnapshot = remember(rangeBaseSessions, range, selectedMode, selectedSpecies) {
         FishingStatsAggregator.aggregateSessions(
             sessions = rangeBaseSessions,
             speciesFilter = selectedSpecies,
-            modeFilter = selectedMode,
+            modeFilter = if (range == StatsRange.SESSION) null else selectedMode,
         )
     }
     val profitEstimate = remember(activeSnapshot, profitEstimator, profitOptions) {
@@ -249,11 +275,11 @@ fun FishingStatsScreen(
             modeFilter = null,
         )
     }
-    val speciesRankSnapshot = remember(rangeBaseSessions, selectedMode) {
+    val speciesRankSnapshot = remember(rangeBaseSessions, range, selectedMode) {
         FishingStatsAggregator.aggregateSessions(
             sessions = rangeBaseSessions,
             speciesFilter = null,
-            modeFilter = selectedMode,
+            modeFilter = if (range == StatsRange.SESSION) null else selectedMode,
         )
     }
     val monthSnapshot = remember(rawSnapshot, selectedMonthStr, selectedMode, selectedSpecies) {
@@ -269,11 +295,18 @@ fun FishingStatsScreen(
         selectedMonthStr = dayKey.take(7)
         rangeName = StatsRange.DAY.name
     }
+    val selectSession: (FishingSessionRecord) -> Unit = { session ->
+        selectedSessionId = session.sessionId
+        selectedDayKey = session.dayKey
+        selectedMonthStr = session.dayKey.take(7)
+        rangeName = StatsRange.SESSION.name
+    }
     val toggleSpecies: (String) -> Unit = { name ->
         selectedSpecies = if (selectedSpecies == name) null else name
     }
     val resetFilters: () -> Unit = {
         rangeName = StatsRange.ALL.name
+        selectedSessionId = null
         selectedModeName = null
         selectedSpecies = null
         speciesTabName = SpeciesFilterTab.ALL.name
@@ -326,6 +359,38 @@ fun FishingStatsScreen(
                 }
             },
             onDismissRequest = { pendingDeleteDay = null },
+        )
+    }
+
+    pendingDeleteSession?.let { targetSession ->
+        val modeLabel = stringResource(modeLabelRes(targetSession.fishingMode))
+        val timeLabel = formatSessionTime(
+            startedAtMs = targetSession.startedAtMs,
+            endedAtMs = targetSession.endedAtMs,
+            rolloverSplit = targetSession.rolloverSplit,
+            singleDay = false,
+        )
+        MaaPromptDialog(
+            title = stringResource(R.string.fishing_stats_clear_session_title),
+            message = stringResource(R.string.fishing_stats_clear_session_message, modeLabel, timeLabel),
+            icon = MaaIcons.Delete,
+            iconTint = MaterialTheme.colorScheme.error,
+            titleColor = MaterialTheme.colorScheme.error,
+            confirmText = stringResource(R.string.common_delete),
+            dismissText = stringResource(R.string.dialog_cancel),
+            dismissOnOutsideClick = true,
+            onConfirm = {
+                pendingDeleteSession = null
+                if (FishingStatsBus.deleteSession(targetSession.sessionId)) {
+                    if (selectedSessionId == targetSession.sessionId) {
+                        selectedSessionId = null
+                    }
+                    Toast.makeText(context, R.string.fishing_stats_cleared_session, Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, R.string.fishing_stats_save_failed, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismissRequest = { pendingDeleteSession = null },
         )
     }
 
@@ -412,13 +477,24 @@ fun FishingStatsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
         ) {
-            // 1. 范围切换 + 月份导航 + 鱼种筛选胶囊
+            // 1. 范围切换 + 月份/分次导航 + 鱼种筛选胶囊
             item(key = "scope_controls") {
                 ScopeControlsSection(
                     range = range,
                     selectedYm = selectedYm,
                     canGoNextMonth = selectedYm < maxNavYm,
                     selectedDayKey = effectiveDayKey,
+                    selectedMode = selectedMode,
+                    availableModes = remember(rawSnapshot.allSessions) {
+                        FishingMode.entries.filter { m -> rawSnapshot.allSessions.any { it.fishingMode == m } }
+                    },
+                    selectedSession = selectedSession,
+                    selectedSessionIndex = selectedSessionIndex,
+                    totalSessionCandidates = sessionCandidates.size,
+                    selectedSessionProfitText = selectedSession?.let { sess ->
+                        val est = profitEstimator.estimateSession(sess, profitOptions)
+                        if (est.pricedCatches > 0) FishProfitEstimator.formatCoins(est.expectedCoins) else null
+                    },
                     selectedSpecies = selectedSpecies,
                     onSelectRange = { target ->
                         rangeName = target.name
@@ -434,6 +510,14 @@ fun FishingStatsScreen(
                                     ?: todayKey
                                 selectedDayKey = fallback
                                 selectedMonthStr = fallback.take(7)
+                            }
+                            StatsRange.SESSION -> {
+                                val current = selectedSession ?: sessionCandidates.firstOrNull()
+                                if (current != null) {
+                                    selectedSessionId = current.sessionId
+                                    selectedDayKey = current.dayKey
+                                    selectedMonthStr = current.dayKey.take(7)
+                                }
                             }
                             else -> Unit
                         }
@@ -452,6 +536,17 @@ fun FishingStatsScreen(
                             }
                         }
                     },
+                    onShiftSession = { delta ->
+                        // 与月份导航保持方向一致：左箭头 delta=-1 查看更早一场（index+1），右箭头 delta=+1 查看更新一场（index-1）
+                        if (sessionCandidates.isNotEmpty() && selectedSessionIndex >= 0) {
+                            val nextIdx = (selectedSessionIndex - delta).coerceIn(0, sessionCandidates.lastIndex)
+                            sessionCandidates.getOrNull(nextIdx)?.let(selectSession)
+                        }
+                    },
+                    onSelectMode = { mode ->
+                        selectedModeName = if (selectedMode == mode) null else mode?.name
+                    },
+                    onRequestDeleteSession = { pendingDeleteSession = it },
                     onClearSpecies = { selectedSpecies = null },
                 )
             }
@@ -500,38 +595,41 @@ fun FishingStatsScreen(
                     )
                 }
 
-                // 4a. 月度渔获日历热力图
-                item(key = "calendar_heatmap") {
-                    MonthlyCalendarCard(
-                        yearMonth = selectedYm,
-                        monthSnapshot = monthSnapshot,
-                        todayKey = todayKey,
-                        selectedDayKey = effectiveDayKey,
-                        onSelectDay = selectDay,
-                    )
-                }
+                // 4a/4b/5. 跨日日历、每日趋势与多模式对比在「分次」单场聚焦时隐藏，保持单次报表紧凑聚焦
+                if (range != StatsRange.SESSION) {
+                    // 4a. 月度渔获日历热力图
+                    item(key = "calendar_heatmap") {
+                        MonthlyCalendarCard(
+                            yearMonth = selectedYm,
+                            monthSnapshot = monthSnapshot,
+                            todayKey = todayKey,
+                            selectedDayKey = effectiveDayKey,
+                            onSelectDay = selectDay,
+                        )
+                    }
 
-                // 4b. 每日趋势柱状图
-                item(key = "daily_trend") {
-                    DailyTrendCard(
-                        yearMonth = selectedYm,
-                        monthSnapshot = monthSnapshot,
-                        metric = trendMetric,
-                        selectedDayKey = effectiveDayKey,
-                        onSelectMetric = { trendMetricName = it.name },
-                        onSelectDay = selectDay,
-                    )
-                }
+                    // 4b. 每日趋势柱状图
+                    item(key = "daily_trend") {
+                        DailyTrendCard(
+                            yearMonth = selectedYm,
+                            monthSnapshot = monthSnapshot,
+                            metric = trendMetric,
+                            selectedDayKey = effectiveDayKey,
+                            onSelectMetric = { trendMetricName = it.name },
+                            onSelectDay = selectDay,
+                        )
+                    }
 
-                // 5. 垂钓模式分类与对比
-                item(key = "mode_breakdown") {
-                    FishingModesCard(
-                        modeCompareSnapshot = modeCompareSnapshot,
-                        selectedMode = selectedMode,
-                        onSelectMode = { mode ->
-                            selectedModeName = if (selectedMode == mode) null else mode?.name
-                        },
-                    )
+                    // 5. 垂钓模式分类与对比
+                    item(key = "mode_breakdown") {
+                        FishingModesCard(
+                            modeCompareSnapshot = modeCompareSnapshot,
+                            selectedMode = selectedMode,
+                            onSelectMode = { mode ->
+                                selectedModeName = if (selectedMode == mode) null else mode?.name
+                            },
+                        )
+                    }
                 }
 
                 // 6. 鱼种全量分类榜单
@@ -547,16 +645,26 @@ fun FishingStatsScreen(
                     )
                 }
 
-                // 7. 选中日 / 近期场次流水
+                // 7. 选中日 / 分次切换 / 近期场次流水
                 item(key = "sessions_feed") {
+                    val feedSessions = if (range == StatsRange.SESSION) {
+                        sessionCandidates
+                    } else {
+                        activeSnapshot.allSessions
+                    }
                     SessionsFeedCard(
-                        sessions = activeSnapshot.allSessions,
+                        sessions = feedSessions,
                         dayHeaderKey = if (range == StatsRange.DAY || range == StatsRange.TODAY) effectiveDayKey else null,
+                        isSessionRange = range == StatsRange.SESSION,
+                        selectedSessionId = if (range == StatsRange.SESSION) selectedSession?.sessionId else null,
                         clearableDayKey = clearableDayKey,
                         hasFilters = hasFilters,
                         expanded = sessionsExpanded,
+                        profitEstimator = profitEstimator,
+                        profitOptions = profitOptions,
                         onToggleExpand = { sessionsExpanded = !sessionsExpanded },
                         onRequestDeleteDay = { pendingDeleteDay = it },
+                        onSelectSession = selectSession,
                         onSelectSpecies = toggleSpecies,
                         onResetFilters = resetFilters,
                     )
@@ -598,9 +706,18 @@ private fun ScopeControlsSection(
     selectedYm: YearMonth,
     canGoNextMonth: Boolean,
     selectedDayKey: String?,
+    selectedMode: FishingMode?,
+    availableModes: List<FishingMode>,
+    selectedSession: FishingSessionRecord?,
+    selectedSessionIndex: Int,
+    totalSessionCandidates: Int,
+    selectedSessionProfitText: String?,
     selectedSpecies: String?,
     onSelectRange: (StatsRange) -> Unit,
     onShiftMonth: (Int) -> Unit,
+    onShiftSession: (Int) -> Unit,
+    onSelectMode: (FishingMode?) -> Unit,
+    onRequestDeleteSession: (FishingSessionRecord) -> Unit,
     onClearSpecies: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -627,45 +744,195 @@ private fun ScopeControlsSection(
             }
         }
 
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(style.radii.inner),
-            color = innerTileContainerColor(),
-            border = innerTileBorder(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MaaDesignTokens.Spacing.xs, vertical = MaaDesignTokens.Spacing.xxs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                MaaIconButton(onClick = { onShiftMonth(-1) }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                        contentDescription = stringResource(R.string.fishing_stats_prev_month),
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                    )
-                }
-                Text(
-                    text = stringResource(
-                        R.string.fishing_stats_month_label,
-                        selectedYm.year,
-                        selectedYm.monthValue,
-                    ),
-                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurface,
-                )
-                MaaIconButton(
-                    enabled = canGoNextMonth,
-                    onClick = { onShiftMonth(1) },
+        if (range == StatsRange.SESSION) {
+            // 分次模式下内嵌模式筛选胶囊，方便按「巡逻海钓 / 鱼塘 / 定点」等直接翻看各次统计
+            if (availableModes.size >= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = MaaIcons.KeyboardArrowRight,
-                        contentDescription = stringResource(R.string.fishing_stats_next_month),
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                    MaaChoiceChip(
+                        label = stringResource(R.string.fishing_stats_mode_all),
+                        selected = selectedMode == null,
+                        onClick = { onSelectMode(null) },
                     )
+                    availableModes.forEach { mode ->
+                        MaaChoiceChip(
+                            label = stringResource(modeLabelRes(mode)),
+                            selected = selectedMode == mode,
+                            onClick = { onSelectMode(mode) },
+                        )
+                    }
+                }
+            }
+
+            // 分次切换导航条：左箭头切更早一场，右箭头切更新一场，中间显示当次序号、时间与收益摘要
+            val canGoOlder = selectedSessionIndex >= 0 && selectedSessionIndex < totalSessionCandidates - 1
+            val canGoNewer = selectedSessionIndex > 0
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(style.radii.inner),
+                color = innerTileContainerColor(),
+                border = innerTileBorder(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MaaDesignTokens.Spacing.xs, vertical = MaaDesignTokens.Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    MaaIconButton(
+                        enabled = canGoOlder,
+                        onClick = { onShiftSession(-1) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = stringResource(R.string.fishing_stats_prev_session),
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                    }
+                    if (selectedSession == null) {
+                        Text(
+                            text = stringResource(R.string.fishing_stats_session_nav_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        val timeText = formatSessionTime(
+                            startedAtMs = selectedSession.startedAtMs,
+                            endedAtMs = selectedSession.endedAtMs,
+                            rolloverSplit = selectedSession.rolloverSplit,
+                            singleDay = false,
+                        )
+                        val durationText = formatDuration(selectedSession.durationSecs)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = MaaDesignTokens.Spacing.xs),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.fishing_stats_session_nav_index,
+                                        selectedSessionIndex + 1,
+                                        totalSessionCandidates,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.primary,
+                                )
+                                Text(
+                                    text = stringResource(modeLabelRes(selectedSession.fishingMode)),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = buildString {
+                                    append(
+                                        stringResource(
+                                            R.string.fishing_stats_session_nav_summary,
+                                            timeText,
+                                            selectedSession.catches,
+                                            durationText,
+                                        ),
+                                    )
+                                    if (selectedSessionProfitText != null) {
+                                        append(" · ")
+                                        append(
+                                            stringResource(
+                                                R.string.fishing_stats_session_profit_inline,
+                                                selectedSessionProfitText,
+                                            ),
+                                        )
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (selectedSession != null) {
+                            MaaIconButton(onClick = { onRequestDeleteSession(selectedSession) }) {
+                                Icon(
+                                    imageVector = MaaIcons.Delete,
+                                    contentDescription = stringResource(R.string.fishing_stats_clear_session),
+                                    tint = scheme.error,
+                                    modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                                )
+                            }
+                        }
+                        MaaIconButton(
+                            enabled = canGoNewer,
+                            onClick = { onShiftSession(1) },
+                        ) {
+                            Icon(
+                                imageVector = MaaIcons.KeyboardArrowRight,
+                                contentDescription = stringResource(R.string.fishing_stats_next_session),
+                                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(style.radii.inner),
+                color = innerTileContainerColor(),
+                border = innerTileBorder(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MaaDesignTokens.Spacing.xs, vertical = MaaDesignTokens.Spacing.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    MaaIconButton(onClick = { onShiftMonth(-1) }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = stringResource(R.string.fishing_stats_prev_month),
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.fishing_stats_month_label,
+                            selectedYm.year,
+                            selectedYm.monthValue,
+                        ),
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                    MaaIconButton(
+                        enabled = canGoNextMonth,
+                        onClick = { onShiftMonth(1) },
+                    ) {
+                        Icon(
+                            imageVector = MaaIcons.KeyboardArrowRight,
+                            contentDescription = stringResource(R.string.fishing_stats_next_month),
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                    }
                 }
             }
         }
@@ -2522,18 +2789,23 @@ private fun SpeciesLeaderboardCard(
 private fun SessionsFeedCard(
     sessions: List<FishingSessionRecord>,
     dayHeaderKey: String?,
+    isSessionRange: Boolean,
+    selectedSessionId: String?,
     clearableDayKey: String?,
     hasFilters: Boolean,
     expanded: Boolean,
+    profitEstimator: FishProfitEstimator,
+    profitOptions: FishProfitOptions,
     onToggleExpand: () -> Unit,
     onRequestDeleteDay: (String) -> Unit,
+    onSelectSession: (FishingSessionRecord) -> Unit,
     onSelectSpecies: (String) -> Unit,
     onResetFilters: () -> Unit,
 ) {
-    val title = if (dayHeaderKey != null) {
-        stringResource(R.string.fishing_stats_sessions_day_title, dayHeaderKey)
-    } else {
-        stringResource(R.string.fishing_stats_sessions_title)
+    val title = when {
+        isSessionRange -> stringResource(R.string.fishing_stats_sessions_switch_title, sessions.size)
+        dayHeaderKey != null -> stringResource(R.string.fishing_stats_sessions_day_title, dayHeaderKey)
+        else -> stringResource(R.string.fishing_stats_sessions_title)
     }
     val visible = remember(sessions, expanded) {
         if (expanded || sessions.size <= INITIAL_SESSIONS_LIMIT) sessions else sessions.take(INITIAL_SESSIONS_LIMIT)
@@ -2573,11 +2845,26 @@ private fun SessionsFeedCard(
                 },
             )
         } else {
+            Text(
+                text = stringResource(R.string.fishing_stats_sessions_tap_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
                 visible.forEach { session ->
+                    val profitEstimate = remember(session, profitEstimator, profitOptions) {
+                        profitEstimator.estimateSession(session, profitOptions)
+                    }
                     SessionRecordTile(
                         session = session,
                         singleDayScope = dayHeaderKey != null,
+                        selected = selectedSessionId != null && session.sessionId == selectedSessionId,
+                        profitText = if (profitEstimate.pricedCatches > 0) {
+                            FishProfitEstimator.formatCoins(profitEstimate.expectedCoins)
+                        } else {
+                            null
+                        },
+                        onInspectSession = { onSelectSession(session) },
                         onSelectSpecies = onSelectSpecies,
                     )
                 }
@@ -2608,6 +2895,9 @@ private fun SessionsFeedCard(
 private fun SessionRecordTile(
     session: FishingSessionRecord,
     singleDayScope: Boolean,
+    selected: Boolean,
+    profitText: String?,
+    onInspectSession: () -> Unit,
     onSelectSpecies: (String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2648,10 +2938,16 @@ private fun SessionRecordTile(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .maaClickable(shape = shape, onClick = onInspectSession),
         shape = shape,
-        color = innerTileContainerColor(),
-        border = innerTileBorder(),
+        color = if (selected) scheme.primaryContainer.copy(alpha = 0.28f) else innerTileContainerColor(),
+        border = if (selected) {
+            BorderStroke(1.5.dp, scheme.primary.copy(alpha = 0.72f))
+        } else {
+            innerTileBorder()
+        },
     ) {
         Column(
             modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
@@ -2719,12 +3015,33 @@ private fun SessionRecordTile(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "${session.catches} ${stringResource(R.string.fishing_stats_unit_fish)}",
-                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.onSurface,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Text(
+                        text = "${session.catches} ${stringResource(R.string.fishing_stats_unit_fish)}",
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface,
+                    )
+                    if (profitText != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.warning.container.copy(alpha = 0.75f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.fishing_stats_session_profit_inline, profitText),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.warning.content,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
                     MiniCountPill(
                         label = stringResource(R.string.fishing_stats_rarity_gold_short),
@@ -2744,17 +3061,49 @@ private fun SessionRecordTile(
                 }
             }
 
-            Text(
-                text = stringResource(
-                    R.string.fishing_stats_session_rate_line,
-                    formatRate2(session.catchesPerMinute),
-                    formatRate1(session.estimatedCatchesPerHour),
-                    session.casts,
-                    formatRate1(session.catchRatePct),
-                ),
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                color = scheme.onSurfaceVariant,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.fishing_stats_session_rate_line,
+                        formatRate2(session.catchesPerMinute),
+                        formatRate1(session.estimatedCatchesPerHour),
+                        session.casts,
+                        formatRate1(session.catchRatePct),
+                    ),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (selected) {
+                                R.string.fishing_stats_session_selected_badge
+                            } else {
+                                R.string.fishing_stats_session_inspect
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.primary,
+                    )
+                    if (!selected) {
+                        Icon(
+                            imageVector = MaaIcons.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
 
             if (fishList.isNotEmpty()) {
                 val maxTags = 8

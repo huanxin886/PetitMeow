@@ -489,4 +489,52 @@ class FishingStatsStoreTest {
         assertEquals(0, legacy.reelTimeouts)
         assertEquals(3, legacy.timeouts)
     }
+
+    @Test
+    fun deleteSessionRemovesSingleRunPreservesSameDaySiblingsAndSuppressesRunningStream() {
+        var nowMs = epoch(2026, 12, 16, 14, 0)
+        val dir = File(tempFolder.root, "delete_session_single")
+        val store = FishingStatsStore(dir, clock = { nowMs }, zoneId = shanghai)
+
+        emit(store, """{"task":"coastal_fishing","phase":"fish_session_start","mode":"coastal","session_id":"c_run_1"}""")
+        nowMs = epoch(2026, 12, 16, 14, 10)
+        emit(
+            store,
+            """{"task":"coastal_fishing","phase":"fish_catch","mode":"coastal","session_id":"c_run_1","fish_name":"金枪鱼","casts":3,"catches":2,"duration_s":600.0}""",
+        )
+        emit(
+            store,
+            """{"task":"coastal_fishing","phase":"fish_session_end","mode":"coastal","session_id":"c_run_1","status":"completed","casts":3,"catches":2,"duration_s":600.0}""",
+        )
+
+        nowMs = epoch(2026, 12, 16, 15, 0)
+        emit(store, """{"task":"pond_fishing","phase":"fish_session_start","mode":"pond","session_id":"p_run_2"}""")
+        nowMs = epoch(2026, 12, 16, 15, 15)
+        emit(
+            store,
+            """{"task":"pond_fishing","phase":"fish_catch","mode":"pond","session_id":"p_run_2","fish_name":"鲤鱼","casts":5,"catches":4,"duration_s":900.0}""",
+        )
+
+        assertFalse(store.deleteSession(""))
+        assertFalse(store.deleteSession("non_existent"))
+        assertTrue(store.deleteSession("c_run_1"))
+
+        val afterFirstDelete = store.snapshot()
+        assertEquals(1, afterFirstDelete.totalSessions)
+        assertEquals(listOf("p_run_2"), afterFirstDelete.allSessions.map { it.sessionId })
+        assertEquals(4, afterFirstDelete.totalCatches)
+        assertEquals(4, afterFirstDelete.days.getValue("2026-12-16").catches)
+
+        // 删除进行中的场次后，后续同 session_id 遥测不得将其复活
+        assertTrue(store.deleteSession("p_run_2"))
+        nowMs = epoch(2026, 12, 16, 15, 20)
+        emit(
+            store,
+            """{"task":"pond_fishing","phase":"fish_catch","mode":"pond","session_id":"p_run_2","fish_name":"鲤鱼","casts":6,"catches":5,"duration_s":1200.0}""",
+        )
+        assertEquals(0, store.snapshot().totalSessions)
+
+        val reloaded = FishingStatsStore(dir, clock = { nowMs }, zoneId = shanghai)
+        assertEquals(0, reloaded.snapshot().totalSessions)
+    }
 }
