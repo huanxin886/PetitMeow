@@ -882,7 +882,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 safe_y1);
             const int start_ax = cur_ax;
             const int start_ay = cur_ay;
-            constexpr int kCancelSteps = 4;
+            constexpr int kCancelSteps = 6;
             bool reached_cancel = true;
             for (int step = 1; step <= kCancelSteps && !ctx.should_stop(); ++step) {
                 const int sx = start_ax + (cancel_x - start_ax) * step / kCancelSteps;
@@ -893,7 +893,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 cur_ax = sx;
                 cur_ay = sy;
-                ctx.clock->sleep_s(step < kCancelSteps ? 0.02 : 0.24);
+                ctx.clock->sleep_s(step < kCancelSteps ? 0.025 : 0.28);
             }
             (void)reached_cancel;
         }
@@ -907,12 +907,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 res.cast_released = false;
                 return;
             }
-            // 实机防护：取消动画恢复空闲 HUD 需约 0.4~0.75s，轮询最多 5 次 (总计 ~0.73s)，
-            // 首次见到空闲 HUD 即立即返回，避免过早误判触发 retract_if_line_still_active 浪费 3~4s。
+            // 实机防护：取消动画恢复空闲 HUD 需约 0.4~0.95s，轮询最多 7 次 (总计 ~0.97s)，
+            // 首次见到空闲 HUD 即立即返回，避免过早误判触发 retract_if_line_still_active 浪费 2~3s。
             if (ctx.frames && ctx.hud_probe) {
                 bool idle_restored = false;
                 Image last_after_cap;
-                for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
+                for (int poll = 0; poll < 7 && !ctx.should_stop(); ++poll) {
                     if (auto after_cap = ctx.frames->capture();
                         after_cap.ok() && !after_cap.value.empty()) {
                         if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
@@ -921,7 +921,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         }
                         last_after_cap = std::move(after_cap.value);
                     }
-                    if (poll < 4) {
+                    if (poll < 6) {
                         ctx.clock->sleep_s(0.12);
                     }
                 }
@@ -1455,17 +1455,16 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                            static_cast<double>(bh.center.y) - pred_now_y) / s;
             // v037 空水快撤：长按后从未在实时帧中观测到真实鱼影且连续失锁时提前取消；
             // 远距 (>120px) 0.40s/3 拍快撤；近距已贴到目标点 (<=24px) 且完成 2 步微扫仍无实线命中则 0.65s/4 拍快撤；
-            // 已完成 4 点微扫 0.85s/6 拍收手；仍在首跳推杆途中放宽至 8 拍/1.45s 避免误杀真鱼。
+            // 已完成 4 点微扫 0.85s/5 拍收手；中距首跳推杆后 0.95s/5 拍止损（避免空追 1.45s 假鱼影）。
             const int empty_abort_ticks =
                 (d_abort_720 > 120.0) ? 3
                 : (d_abort_720 <= 24.0 && v037_occluded_sweep_steps >= 2) ? 4
-                : (v037_occluded_sweep_steps >= 4) ? 6
-                : 8;
+                : 5;
             const double empty_abort_min_s =
                 (d_abort_720 > 120.0) ? 0.40
                 : (d_abort_720 <= 24.0 && v037_occluded_sweep_steps >= 2) ? 0.65
                 : (v037_occluded_sweep_steps >= 4) ? 0.85
-                : 1.45;
+                : 0.95;
             if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
                 !ever_saw_real_fish && fish_miss_ticks >= empty_abort_ticks && (now - started) >= empty_abort_min_s) {
                 detail::emit_info(ctx, "瞄准起始未检出真实鱼影，快速取消抛竿");
