@@ -7729,10 +7729,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         estimate_topdown_fish_dist_720(*ctx.mapper, {target.cx, target.cy})));
                     const double final_dx_720 = std::abs(static_cast<double>(target.cx) - cx_mid_pre) / s_cf_pre;
                     const double final_dy_up_720 = (static_cast<double>(safe_pre.y) + 420.0 * s_cf_pre - static_cast<double>(target.cy)) / s_cf_pre;
-                    // 高置信 ONNX 鱼影在俯视角靠岸走近 1..2 步后若被浅水浪花瞬时遮挡 (!ap.reacquired)，
-                    // 只要几何投影估距已落入 95..325px 舒适射程，直接切入抛竿瞄准镜由 strict_hit 二次复核，不再白白丢弃真鱼！
+                    // 高置信 ONNX 鱼影在俯视角靠岸走近 1..2 步后若仅被浅水浪花瞬时遮挡 1 步 (!ap.reacquired && ap.lost_steps <= 1)，
+                    // 只要几何投影估距已落入 95..325px 舒适射程，直接切入抛竿瞄准镜由 strict_hit 二次复核；
+                    // 若连续 >=2 步追近均未再见鱼影 (lost_steps >= 2)，说明鱼已游离/出画，直接跳过避免对空水盲瞄。
                     const bool allow_projected_aim_verify =
-                        (!ap.reacquired && has_bobber_tpl && cand.from_onnx && cand.score >= 0.45 &&
+                        (!ap.reacquired && ap.lost_steps <= 1 && has_bobber_tpl && cand.from_onnx && cand.score >= 0.45 &&
                          ap.steps_taken >= 1 && est_dist_720 >= 95 && est_dist_720 <= 325 &&
                          final_dx_720 <= 165.0 && final_dy_up_720 >= -10.0);
                     if (!ap.reacquired && !allow_projected_aim_verify) {

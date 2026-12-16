@@ -893,7 +893,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 cur_ax = sx;
                 cur_ay = sy;
-                ctx.clock->sleep_s(step < kCancelSteps ? 0.02 : 0.18);
+                ctx.clock->sleep_s(step < kCancelSteps ? 0.02 : 0.24);
             }
             (void)reached_cancel;
         }
@@ -907,12 +907,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 res.cast_released = false;
                 return;
             }
-            // 实机防护：取消动画恢复空闲 HUD 需约 0.4~0.7s，先短轮询确认是否已回到空闲 HUD，
-            // 避免单帧过早误判触发 retract_cast_and_wait 反而误点抛竿键把钩甩进空水。
+            // 实机防护：取消动画恢复空闲 HUD 需约 0.4~0.75s，轮询最多 5 次 (总计 ~0.73s)，
+            // 首次见到空闲 HUD 即立即返回，避免过早误判触发 retract_if_line_still_active 浪费 3~4s。
             if (ctx.frames && ctx.hud_probe) {
                 bool idle_restored = false;
                 Image last_after_cap;
-                for (int poll = 0; poll < 3 && !ctx.should_stop(); ++poll) {
+                for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
                     if (auto after_cap = ctx.frames->capture();
                         after_cap.ok() && !after_cap.value.empty()) {
                         if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
@@ -921,7 +921,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         }
                         last_after_cap = std::move(after_cap.value);
                     }
-                    if (poll < 2) {
+                    if (poll < 4) {
                         ctx.clock->sleep_s(0.12);
                     }
                 }
@@ -1447,16 +1447,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
                            static_cast<double>(bh.center.y) - pred_now_y) / s;
             // v037 空水快撤：长按后从未在实时帧中观测到真实鱼影且连续失锁时提前取消；
-            // 远距 (>120px) 0.40s/3 拍快撤；近距 (<=120px) 预留闭环推杆与 4 点十字微扫窗口：
-            // 若已完成 4 点微扫仍无实线命中则 0.85s 立即收手，仍在推杆/微扫途中放宽至 12 拍/2.10s 避免误杀真鱼。
+            // 远距 (>120px) 0.40s/3 拍快撤；近距已贴到目标点 (<=24px) 且完成 2 步微扫仍无实线命中则 0.65s/4 拍快撤；
+            // 已完成 4 点微扫 0.85s/6 拍收手；仍在首跳推杆途中放宽至 8 拍/1.45s 避免误杀真鱼。
             const int empty_abort_ticks =
                 (d_abort_720 > 120.0) ? 3
+                : (d_abort_720 <= 24.0 && v037_occluded_sweep_steps >= 2) ? 4
                 : (v037_occluded_sweep_steps >= 4) ? 6
-                : 12;
+                : 8;
             const double empty_abort_min_s =
                 (d_abort_720 > 120.0) ? 0.40
+                : (d_abort_720 <= 24.0 && v037_occluded_sweep_steps >= 2) ? 0.65
                 : (v037_occluded_sweep_steps >= 4) ? 0.85
-                : 2.10;
+                : 1.45;
             if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
                 !ever_saw_real_fish && fish_miss_ticks >= empty_abort_ticks && (now - started) >= empty_abort_min_s) {
                 detail::emit_info(ctx, "瞄准起始未检出真实鱼影，快速取消抛竿");
