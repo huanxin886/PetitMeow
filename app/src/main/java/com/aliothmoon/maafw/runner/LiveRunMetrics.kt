@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.HarvestStatsBus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -422,6 +423,7 @@ object LiveRunMetricsBus {
     fun recordMetric(payload: ParsedMetricPayload) {
         // 由有序 runner 事件收集器（TelemetryController）按实例/尝试归并实时指标，避免迟到批次污染状态。
         FishingStatsBus.onMetric(payload)
+        HarvestStatsBus.onMetric(payload)
         RedeemCodeSyncBus.onMetric(payload)
     }
 }

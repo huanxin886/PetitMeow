@@ -51,6 +51,8 @@ import com.aliothmoon.maafw.schedule.resyncScheduleAlarms
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.HarvestCatalog
+import com.aliothmoon.maafw.stats.HarvestStatsBus
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import java.io.File
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
@@ -147,6 +149,12 @@ class MaaFwApp : Application() {
         appScope.launch(Dispatchers.IO) {
             runCatching { FishingStatsBus.initialize(File(AppPaths.ROOT, "fishing_stats")) }
                 .onFailure { Timber.w(it, "fishing stats init failed") }
+            runCatching {
+                HarvestStatsBus.initialize(
+                    storageDir = File(AppPaths.ROOT, "harvest_stats"),
+                    catalogProvider = { HarvestCatalog.fromAssets(app) },
+                )
+            }.onFailure { Timber.w(it, "harvest stats init failed") }
             runCatching { RedeemCodeSyncBus.initialize(koin.get()) }
                 .onFailure { Timber.w(it, "redeem code sync bus init failed") }
         }
