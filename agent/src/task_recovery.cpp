@@ -996,6 +996,11 @@ struct DockCoastProbe {
     double raw_deep_ratio = 0.0;
     double ahead_water_ratio = 0.0;
     double feet_water_ratio = 0.0;
+    double pier_ratio = 0.0;
+    int pier_under_feet_px = 0;
+    int pier_near_feet_px = 0;
+    int pier_ahead_px = 0;
+    double inland_grass_ratio = 0.0;
     bool pier_detected = false;
     OceanSide side = OceanSide::None;
     std::optional<double> centroid_x_norm;
@@ -1012,7 +1017,13 @@ DockCoastProbe probe_dock_coast_frame(const TaskContext& ctx, const ImageView& f
         fv, seg_ai, ctx.mapper, /*allow_onnx=*/(seg_ai != nullptr), beach_seg, /*force_beach_seg=*/false);
     out.ocean_ratio = sc.ocean.ocean_ratio;
     out.raw_deep_ratio = sc.raw_deep_ocean_ratio;
-    out.pier_detected = (sc.pier_ratio >= 0.03);
+    out.pier_ratio = sc.pier_ratio;
+    out.inland_grass_ratio = sc.inland_grass_ratio;
+    const PierObstacleState pst = analyze_pier_obstacle(sc.pier_mask_small.view());
+    out.pier_under_feet_px = pst.under_feet_px;
+    out.pier_near_feet_px = pst.near_feet_px;
+    out.pier_ahead_px = pst.ahead_px;
+    out.pier_detected = (sc.pier_ratio >= 0.03) || (pst.near_feet_px >= 2000) || (pst.under_feet_px >= 1200);
     const ImageView mask = sc.raw_deep_mask_small.empty() ? sc.ocean.mask_small.view() : sc.raw_deep_mask_small.view();
     out.side = detect_ocean_side(mask);
     if (out.side == OceanSide::None) {
@@ -1811,7 +1822,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     (void)lock_top_down_pitch(ctx, stick, std::clamp(cfg.pitch_passes, 1, 8));
     if (ctx.should_stop()) return res;
 
-    // 2. 确定性直线走出木码头北端，迈入宽阔开阔沙滩。
+    // 2. 确定性直线走出木码头北端，迈入宽阔开阔沙滩；若仍在长/大码头木栈道上则视觉闭环续走直至彻底离桥。
     const double fwd_total = std::clamp(cfg.exit_dock_forward_s, 0.3, 4.0);
     const double fwd_seg = fwd_total * 0.5;
     for (int i = 0; i < 2 && !ctx.should_stop(); ++i) {
@@ -1819,8 +1830,50 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     }
     if (ctx.should_stop()) return res;
 
-    // 3. 留足横向安全缓冲空间（优先向东 E，前两段若遇玩家自建家具/树卡滞则立即自适应切换向西 W）。
-    const double buf_total = std::clamp(cfg.lateral_buffer_s, 0.4, 6.0);
+    int extra_dock_steps = 0;
+    {
+        auto is_still_on_dock = [](const DockCoastProbe& p) -> bool {
+            return p.pier_detected || p.pier_near_feet_px >= 1800 || p.pier_under_feet_px >= 1000 ||
+                   p.pier_ahead_px >= 5000;
+        };
+        Image prev_dock_f;
+        int dock_fwd_stalls = 0;
+        constexpr int kMaxExtraDockSteps = 8;
+        for (int ext = 0; ext < kMaxExtraDockSteps && !ctx.should_stop(); ++ext) {
+            auto dc = ctx.frames->capture();
+            if (!dc.ok() || dc.value.empty()) break;
+            const DockCoastProbe dp = probe_dock_coast_frame(ctx, dc.value.view());
+            if (!is_still_on_dock(dp) || dp.inland_grass_ratio >= 0.14) {
+                if (extra_dock_steps > 0 && dp.inland_grass_ratio < 0.10 && !ctx.should_stop()) {
+                    // 刚迈出大码头北端坡道口，再补 0.45s 缓冲步离栈道边缘，防止横移蹭回护栏。
+                    (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.45, /*release_after=*/true);
+                }
+                break;
+            }
+            if (!prev_dock_f.empty()) {
+                const double mad = compute_center_world_mad_gray(prev_dock_f.view(), dc.value.view());
+                if (mad >= 0.0 && mad < 2.5) {
+                    if (++dock_fwd_stalls >= 2) {
+                        detail::emit_info(ctx, "出大码头直行遇前方阻挡，提前转入横向缓冲绕离……");
+                        break;
+                    }
+                } else {
+                    dock_fwd_stalls = 0;
+                }
+            }
+            prev_dock_f = std::move(dc.value);
+            if (extra_dock_steps == 0) {
+                detail::emit_info(ctx, "检测到长/大码头延伸段，视觉闭环继续直行直至彻底走出码头……");
+            }
+            (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.55, /*release_after=*/true);
+            ++extra_dock_steps;
+        }
+    }
+    if (ctx.should_stop()) return res;
+
+    // 3. 留足横向安全缓冲空间（优先向东 E，任一段遇灯塔/玩家家具卡滞则立即自适应切换向西 W）。
+    const double base_buf_total = std::clamp(cfg.lateral_buffer_s, 0.4, 6.0);
+    const double buf_total = (extra_dock_steps > 0) ? std::min(6.0, base_buf_total + 1.0) : base_buf_total;
     constexpr int kBufferSegs = 4;
     const double buf_seg = buf_total / static_cast<double>(kBufferSegs);
     int buffer_dir = 1; // +1=东侧(angle=0), -1=西侧(angle=PI)
@@ -1833,7 +1886,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         const double ang = (buffer_dir > 0) ? 0.0 : VirtualJoystick::kPi;
         (void)stick.step_move(ang, 1.0, buf_seg, /*release_after=*/true);
         if (ctx.should_stop()) return res;
-        if (buffer_dir > 0 && i < 2 && cfg.lateral_stall_mad > 0.0) {
+        if (buffer_dir > 0 && cfg.lateral_stall_mad > 0.0) {
             if (auto ci = ctx.frames->capture(); ci.ok() && !ci.value.empty()) {
                 if (!prev_buf_frame.empty()) {
                     const double mad = compute_center_world_mad_gray(prev_buf_frame.view(), ci.value.view());
@@ -1845,7 +1898,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
                 }
                 prev_buf_frame = std::move(ci.value);
                 if (east_stalls >= 2) {
-                    // 东侧遇阻：切向西侧重新完整走出横向缓冲。
+                    // 东侧遇阻（如大码头灯塔/家具）：切向西侧重新完整走出横向缓冲。
                     buffer_dir = -1;
                     detail::emit_info(ctx, "码头东侧缓冲遇阻，自动切换西侧留足缓冲空间……");
                     for (int w = 0; w < kBufferSegs && !ctx.should_stop(); ++w) {
@@ -1874,7 +1927,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
 
     DockCoastProbe last_probe{};
     int blind_steps = 0;
-    const int max_steps = std::clamp(cfg.max_sea_walk_steps, 1, 10);
+    const int max_steps = std::clamp(cfg.max_sea_walk_steps + (extra_dock_steps > 0 ? 3 : 0), 1, 12);
     for (int step = 0; step < max_steps && !ctx.should_stop(); ++step) {
         double move_ang = -VirtualJoystick::kPi * 0.5;
         if (last_probe.centroid_x_norm.has_value() && last_probe.ocean_ratio >= 0.05) {
@@ -2241,7 +2294,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             int main_world_no_top_home_streak = 0;
             const double wait_friend_start = ctx.clock->now_s();
             nav::sleep_interruptible(ctx, 4.0);
-            while (!ctx.should_stop() && (ctx.clock->now_s() - wait_friend_start) < 35.0) {
+            while (!ctx.should_stop() && (ctx.clock->now_s() - wait_friend_start) < 55.0) {
                 if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                     const ImageView fv = fc.value.view();
                     if (auto hpt = find_top_home_button(fv); hpt.has_value()) {
@@ -2254,7 +2307,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                            (detail::is_main_world_hud(ctx, fv) ||
                                             has_main_world_corner_icons_visual(fv, *ctx.mapper));
                     // 仅在已离开「友呼」页签且非主世界 HUD 时点击过场「跳过」，防止误点友呼右上关闭 X。
-                    if (!in_youhu && !hud_ready && skip_clicks < 2) {
+                    if (!in_youhu && !hud_ready && skip_clicks < 3) {
                         if (auto skip_pt = find_corner_skip_button(ctx, fv); skip_pt.has_value()) {
                             (void)ctx.touch->click(skip_pt->x, skip_pt->y);
                             ++skip_clicks;
@@ -2278,9 +2331,10 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             }
 
             bool return_home_clicked = false;
-            auto confirm_home_modal = [&]() -> bool {
+            auto confirm_home_modal = [&](bool require_modal_or_home_gone) -> bool {
                 const Rect modal_ok_roi = detail::map_720(*ctx.mapper, 580.0, 380.0, 360.0, 140.0);
                 const Rect full_roi = detail::map_720(*ctx.mapper, 60.0, 60.0, 1160.0, 620.0);
+                bool home_still_visible = false;
                 for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
                     ctx.clock->sleep_s(0.45);
                     if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
@@ -2299,17 +2353,39 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             const Point cpt = detail::map_pt_720(*ctx.mapper, 768.0, 456.0);
                             return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
                         }
+                        home_still_visible = find_top_home_button(cfv).has_value();
+                        if (require_modal_or_home_gone && !home_still_visible) {
+                            return !ctx.should_stop();
+                        }
                     }
+                }
+                if (require_modal_or_home_gone && home_still_visible) {
+                    return false;
                 }
                 return !ctx.should_stop();
             };
 
             if (top_home_pt.has_value() && !ctx.should_stop()) {
-                // 实机主路径：直接点击好友星球顶栏「回家」(728,48) -> 确认框「确认」(768,456)。
-                if (ctx.touch->click(top_home_pt->x, top_home_pt->y)) {
-                    return_home_clicked = confirm_home_modal();
+                // 实机主路径：直接点击好友星球顶栏「回家」(728,48) -> 确认框「确认」(768,456)；
+                // 若首击落在入场渐变动画未弹出确认框，自动重试最多 3 次，确保稳定触发返航。
+                for (int attempt = 0; attempt < 3 && !return_home_clicked && !ctx.should_stop(); ++attempt) {
+                    Point click_pt = *top_home_pt;
+                    if (attempt > 0) {
+                        if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
+                            if (auto fresh_pt = find_top_home_button(rc.value.view()); fresh_pt.has_value()) {
+                                click_pt = *fresh_pt;
+                            }
+                        }
+                    }
+                    if (ctx.touch->click(click_pt.x, click_pt.y)) {
+                        return_home_clicked = confirm_home_modal(/*require_modal_or_home_gone=*/(attempt < 2));
+                    }
+                    if (!return_home_clicked && attempt < 2) {
+                        ctx.clock->sleep_s(0.60);
+                    }
                 }
-            } else if (!ctx.should_stop() && detail::open_phone_menu(ctx) && !ctx.should_stop()) {
+            }
+            if (!return_home_clicked && !ctx.should_stop() && detail::open_phone_menu(ctx) && !ctx.should_stop()) {
                 // 兜底路径：通过手机菜单查找「回家 / 返回星球 / 我的星球 / 离开星球」。
                 const Rect full_roi = detail::map_720(*ctx.mapper, 60.0, 60.0, 1160.0, 620.0);
                 if (auto hc = ctx.frames->capture(); hc.ok() && !hc.value.empty()) {
@@ -2318,25 +2394,35 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                         home.has_value()) {
                         const Point hpt = home->box.center();
                         if (!ctx.should_stop() && ctx.touch->click(hpt.x, hpt.y)) {
-                            return_home_clicked = confirm_home_modal();
+                            return_home_clicked = confirm_home_modal(/*require_modal_or_home_gone=*/false);
                         }
                     }
                 }
             }
 
-            // 等待返航加载并实证回到本岛码头（顶栏「回家」彻底消失且非弹窗/菜单）。
+            // 等待返航加载并实证回到本岛码头（支持返航过场「跳过」，且顶栏「回家」彻底消失、非弹窗/菜单）。
             bool verified_top_home_gone = false;
             if (return_home_clicked && !ctx.should_stop()) {
                 const double return_start = ctx.clock->now_s();
+                int ret_skip_clicks = 0;
                 nav::sleep_interruptible(ctx, 7.0);
                 if (saw_top_home) {
                     int home_gone_streak = 0;
-                    while (!ctx.should_stop() && (ctx.clock->now_s() - return_start) < 35.0) {
+                    while (!ctx.should_stop() && (ctx.clock->now_s() - return_start) < 55.0) {
                         if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
                             const ImageView rfv = rc.value.view();
                             const bool still_has_home = find_top_home_button(rfv).has_value();
                             const bool hud_ready = detail::is_main_world_hud(ctx, rfv) ||
                                                    has_main_world_corner_icons_visual(rfv, *ctx.mapper);
+                            if (!hud_ready && !still_has_home && ret_skip_clicks < 2) {
+                                if (auto skip_pt = find_corner_skip_button(ctx, rfv); skip_pt.has_value()) {
+                                    (void)ctx.touch->click(skip_pt->x, skip_pt->y);
+                                    ++ret_skip_clicks;
+                                    home_gone_streak = 0;
+                                    nav::sleep_interruptible(ctx, 1.5);
+                                    continue;
+                                }
+                            }
                             if (!still_has_home && hud_ready && !is_text_input_modal_open(rfv, *ctx.mapper)) {
                                 ++home_gone_streak;
                                 if (home_gone_streak >= 2) {
