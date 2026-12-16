@@ -223,49 +223,70 @@ bool try_parse_footprints_scope(std::string_view raw, FootprintsScope& out) noex
 void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConfig& out) {
     if (!obj.is_object()) return;
 
-    const JsonValue* mode_v = obj.find("footprints_trigger_mode");
-    if (mode_v && mode_v->is_string() && !mode_v->as_string().empty()) {
-        FootprintsTriggerMode parsed = out.trigger_mode;
-        if (try_parse_footprints_trigger_mode(mode_v->as_string(), parsed)) {
-            out.trigger_mode = parsed;
+    auto apply_timing_fields = [&](std::string_view mode_key,
+                                   std::string_view interval_key,
+                                   std::string_view time_key) {
+        const JsonValue* mode_v = obj.find(mode_key);
+        if (mode_v && mode_v->is_string() && !mode_v->as_string().empty()) {
+            FootprintsTriggerMode parsed = out.trigger_mode;
+            if (try_parse_footprints_trigger_mode(mode_v->as_string(), parsed)) {
+                out.trigger_mode = parsed;
+            }
         }
-    }
 
-    if (const JsonValue* iv = obj.find("footprints_interval_min"); iv != nullptr) {
-        const int mins = parse_int_or(iv, out.interval_minutes);
-        out.interval_minutes = std::clamp(mins, 5, 360);
-    }
+        if (const JsonValue* iv = obj.find(interval_key); iv != nullptr) {
+            const int mins = parse_int_or(iv, out.interval_minutes);
+            out.interval_minutes = std::clamp(mins, 5, 360);
+        }
 
-    const JsonValue* time_v = obj.find("footprints_schedule_time");
-    if (time_v != nullptr) {
-        if (time_v->is_string()) {
-            const std::string raw = trim_ascii(time_v->as_string());
-            if (raw.empty()) {
+        const JsonValue* time_v = obj.find(time_key);
+        if (time_v != nullptr) {
+            if (time_v->is_string()) {
+                const std::string raw = trim_ascii(time_v->as_string());
+                if (raw.empty()) {
+                    out.schedule_time = "05:50";
+                    out.schedule_hour = 5;
+                    out.schedule_minute = 50;
+                    out.schedule_time_valid = true;
+                } else {
+                    int h = 5;
+                    int m = 50;
+                    if (parse_footprints_hhmm(raw, h, m)) {
+                        out.schedule_hour = h;
+                        out.schedule_minute = m;
+                        out.schedule_time = format_footprints_hhmm(h, m);
+                        out.schedule_time_valid = true;
+                    } else {
+                        out.schedule_time = raw;
+                        out.schedule_hour = 5;
+                        out.schedule_minute = 50;
+                        out.schedule_time_valid = false;
+                    }
+                }
+            } else {
                 out.schedule_time = "05:50";
                 out.schedule_hour = 5;
                 out.schedule_minute = 50;
-                out.schedule_time_valid = true;
-            } else {
-                int h = 5;
-                int m = 50;
-                if (parse_footprints_hhmm(raw, h, m)) {
-                    out.schedule_hour = h;
-                    out.schedule_minute = m;
-                    out.schedule_time = format_footprints_hhmm(h, m);
-                    out.schedule_time_valid = true;
-                } else {
-                    out.schedule_time = raw;
-                    out.schedule_hour = 5;
-                    out.schedule_minute = 50;
-                    out.schedule_time_valid = false;
-                }
+                out.schedule_time_valid = false;
             }
-        } else {
-            out.schedule_time = "05:50";
-            out.schedule_hour = 5;
-            out.schedule_minute = 50;
-            out.schedule_time_valid = false;
         }
+    };
+
+    apply_timing_fields("footprints_trigger_mode",
+                        "footprints_interval_min",
+                        "footprints_schedule_time");
+
+    if (const JsonValue* unified_v = obj.find("footprints_use_unified_time");
+        unified_v && unified_v->is_bool()) {
+        out.use_unified_time = unified_v->as_bool();
+    }
+
+    // 开启「使用统一时间领取」时，以全局共享的 unified_footprints_* 覆盖单任务时间/策略，
+    // 避免在多条钓鱼任务间重复配置且减少钓鱼途中频繁打开界面。
+    if (out.use_unified_time) {
+        apply_timing_fields("unified_footprints_trigger_mode",
+                            "unified_footprints_interval_min",
+                            "unified_footprints_schedule_time");
     }
 
     if (const JsonValue* pol_v = obj.find("footprints_idle_policy"); pol_v && pol_v->is_string()) {
@@ -533,22 +554,23 @@ void FootprintsScheduler::record_attempt_result(const FootprintsAttemptOutcome& 
 }
 
 std::string FootprintsScheduler::describe_policy_cn() const {
+    const std::string prefix = cfg_.use_unified_time ? "[统一]" : "";
     const std::string scope_cn = cfg_.daily_only() ? "仅每日" : "常驻+每日";
     const std::string idle_cn =
         (cfg_.idle_policy == FootprintsIdlePolicy::PatrolGapOnly) ? "仅巡逻空隙" : "收竿/空隙";
     const std::string time_str = format_footprints_hhmm(cfg_.schedule_hour, cfg_.schedule_minute);
     switch (cfg_.trigger_mode) {
     case FootprintsTriggerMode::Interval:
-        return "每" + std::to_string(cfg_.interval_minutes) + "分钟(" + idle_cn + "/" + scope_cn + ")";
+        return prefix + "每" + std::to_string(cfg_.interval_minutes) + "分钟(" + idle_cn + "/" + scope_cn + ")";
     case FootprintsTriggerMode::Scheduled:
-        return "每日" + time_str + "定点(" + idle_cn + "/" + scope_cn + ")";
+        return prefix + "每日" + time_str + "定点(" + idle_cn + "/" + scope_cn + ")";
     case FootprintsTriggerMode::Hybrid:
-        return "每" + std::to_string(cfg_.interval_minutes) + "分钟+" + time_str + "兜底(" + idle_cn + "/" +
+        return prefix + "每" + std::to_string(cfg_.interval_minutes) + "分钟+" + time_str + "兜底(" + idle_cn + "/" +
                scope_cn + ")";
     case FootprintsTriggerMode::Realtime:
-        return "实时角标(" + idle_cn + "/" + scope_cn + ")";
+        return prefix + "实时角标(" + idle_cn + "/" + scope_cn + ")";
     }
-    return scope_cn;
+    return prefix + scope_cn;
 }
 
 } // namespace petit

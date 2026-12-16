@@ -298,6 +298,57 @@ PETIT_TEST(FootprintsSchedulerStateMachineAndConfigParsing) {
         EXPECT_FALSE(bad_time.footprints_schedule.schedule_time_valid);
         EXPECT_EQ(bad_time.footprints_schedule.schedule_hour, 5);
         EXPECT_EQ(bad_time.footprints_schedule.schedule_minute, 50);
+
+        // 3a-unified. 开启「使用统一时间领取」时由全局 unified_footprints_* 覆盖；关闭时仅生效任务独立配置。
+        const std::string unified_on_json = R"({
+            "auto_claim_footprints": true,
+            "footprints_use_unified_time": true,
+            "footprints_trigger_mode": "realtime",
+            "footprints_interval_min": 15,
+            "footprints_schedule_time": "23:10",
+            "unified_footprints_trigger_mode": "scheduled",
+            "unified_footprints_interval_min": 180,
+            "unified_footprints_schedule_time": "05:40",
+            "footprints_idle_policy": "patrol_gap_only",
+            "footprints_scope": "daily_only"
+        })";
+        const auto coastal_unified = petit::PatrolFishingConfig::from_json(unified_on_json);
+        EXPECT_TRUE(coastal_unified.footprints_schedule.use_unified_time);
+        EXPECT_TRUE(coastal_unified.footprints_schedule.trigger_mode == petit::FootprintsTriggerMode::Scheduled);
+        EXPECT_EQ(coastal_unified.footprints_schedule.interval_minutes, 180);
+        EXPECT_EQ(coastal_unified.footprints_schedule.schedule_time, std::string("05:40"));
+        EXPECT_TRUE(coastal_unified.footprints_schedule.schedule_time_valid);
+        EXPECT_TRUE(coastal_unified.footprints_schedule.idle_policy == petit::FootprintsIdlePolicy::PatrolGapOnly);
+        petit::FootprintsScheduler unified_sch(coastal_unified.footprints_schedule);
+        EXPECT_TRUE(unified_sch.describe_policy_cn().find("[统一]") == 0);
+
+        const auto pond_unified = petit::PondFishingConfig::from_json(unified_on_json);
+        EXPECT_TRUE(pond_unified.fishing.footprints_schedule.use_unified_time);
+        EXPECT_TRUE(pond_unified.fishing.footprints_schedule.trigger_mode == petit::FootprintsTriggerMode::Scheduled);
+        EXPECT_EQ(pond_unified.fishing.footprints_schedule.schedule_time, std::string("05:40"));
+
+        const std::string unified_off_json = R"({
+            "auto_claim_footprints": true,
+            "footprints_use_unified_time": false,
+            "footprints_trigger_mode": "interval",
+            "footprints_interval_min": 45,
+            "footprints_schedule_time": "22:30",
+            "unified_footprints_trigger_mode": "scheduled",
+            "unified_footprints_interval_min": 180,
+            "unified_footprints_schedule_time": "05:40"
+        })";
+        const auto pond_independent = petit::PondFishingConfig::from_json(unified_off_json);
+        EXPECT_FALSE(pond_independent.fishing.footprints_schedule.use_unified_time);
+        EXPECT_TRUE(pond_independent.fishing.footprints_schedule.trigger_mode == petit::FootprintsTriggerMode::Interval);
+        EXPECT_EQ(pond_independent.fishing.footprints_schedule.interval_minutes, 45);
+        EXPECT_EQ(pond_independent.fishing.footprints_schedule.schedule_time, std::string("22:30"));
+
+        const auto unified_bad_time = petit::PatrolFishingConfig::from_json(
+            R"({"auto_claim_footprints":true,"footprints_use_unified_time":true,"unified_footprints_trigger_mode":"scheduled","unified_footprints_schedule_time":"25:99"})");
+        EXPECT_TRUE(unified_bad_time.footprints_schedule.use_unified_time);
+        EXPECT_FALSE(unified_bad_time.footprints_schedule.schedule_time_valid);
+        EXPECT_EQ(unified_bad_time.footprints_schedule.schedule_hour, 5);
+        EXPECT_EQ(unified_bad_time.footprints_schedule.schedule_minute, 50);
     }
 
     // 3b. 间隔模式 + patrol_gap_only 时机避让。
