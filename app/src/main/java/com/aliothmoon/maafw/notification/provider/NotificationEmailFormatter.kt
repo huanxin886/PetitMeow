@@ -88,6 +88,14 @@ object NotificationEmailFormatter {
             buildString {
                 append("""<div style="margin-top:16px;">""")
                 append("""<div style="font-size:14px;font-weight:600;color:#111827;margin-bottom:8px;">${e(labels.sectionTasks)}</div>""")
+                if (ts.total > 0) {
+                    val settled = (ts.succeeded + ts.failed + ts.cancelled).coerceIn(0, ts.total)
+                    val pct = (settled * 100L / ts.total).toInt().coerceIn(0, 100)
+                    append(
+                        """<div style="height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin-bottom:8px;">""" +
+                            """<div style="width:$pct%;height:100%;background:$accentFg;"></div></div>""",
+                    )
+                }
                 append("""<div style="font-size:13px;color:#374151;margin-bottom:8px;">${e(NotificationReport.formatTaskCountLine(ts, labels))}</div>""")
                 if (!report.compact && ts.items.isNotEmpty()) {
                     append("""<table style="width:100%;border-collapse:collapse;font-size:13px;">""")

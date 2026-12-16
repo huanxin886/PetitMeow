@@ -6,6 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /**
  * QQ 机器人开放平台 API v2 端点与常量（对齐 2026-08-10 统一域名规范 `api.bot.qq.com`）。
@@ -88,6 +89,7 @@ internal data class QqBotSendMessageRequest(
     val content: String? = null,
     @SerialName("msg_type") val msgType: Int,
     val markdown: QqBotMarkdownBody? = null,
+    val keyboard: JsonObject? = null,
     @SerialName("msg_id") val msgId: String? = null,
     @SerialName("msg_seq") val msgSeq: Int? = null,
     @SerialName("event_id") val eventId: String? = null,
@@ -132,6 +134,16 @@ object QqBotErrorCodes {
         50056,
     )
 
+    /** 命中这些错误码时自动递增 `msg_seq` 剥离 `keyboard` 降级为纯 Markdown（随后必要时再降级纯文本）。 */
+    val KEYBOARD_FALLBACK_CODES: Set<Int> = MARKDOWN_FALLBACK_CODES + setOf(
+        304045,
+        304046,
+        40034012,
+        40034128,
+        40034129,
+        50057,
+    )
+
     val AUTH_FAILURE_CODES: Set<Int> = setOf(
         TOKEN_BOT_NOT_FOUND,
         TOKEN_APPID_INVALID,
@@ -156,6 +168,7 @@ sealed interface QqBotSendResult {
     data class Success(
         val messageId: String? = null,
         val degradedToPlain: Boolean = false,
+        val degradedKeyboard: Boolean = false,
     ) : QqBotSendResult
 
     data class Failed(
@@ -239,4 +252,20 @@ data class QqBotC2CMessageEvent(
     val author: QqBotC2CAuthor = QqBotC2CAuthor(),
     val content: String = "",
     val timestamp: String = "",
+)
+
+/** 预留 `INTERACTION_CREATE` 事件安全解析模型（不强依赖回调型高危权限）。 */
+@Serializable
+data class QqBotInteractionData(
+    val resolved: JsonObject? = null,
+    @SerialName("button_data") val buttonData: String = "",
+    @SerialName("button_id") val buttonId: String = "",
+)
+
+@Serializable
+data class QqBotInteractionEvent(
+    val id: String = "",
+    @SerialName("chat_type") val chatType: Int = 0,
+    @SerialName("user_openid") val userOpenId: String = "",
+    val data: QqBotInteractionData? = null,
 )

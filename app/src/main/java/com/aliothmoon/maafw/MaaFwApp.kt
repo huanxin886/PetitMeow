@@ -28,6 +28,9 @@ import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
+import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
+import com.aliothmoon.maafw.notification.remote.KookCommandListener
+import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
@@ -173,7 +176,21 @@ class MaaFwApp : Application() {
         // QQ 官方 Bot 私聊指令监听默认关闭，setup() 仅订阅设置流，未开启时严格零联网
         val qqBotGatewayManager = koin.get<QqBotGatewayManager>()
         qqBotGatewayManager.setup()
-        registerShutdownHooks(koin, mcpServerManager, qqBotGatewayManager)
+        // 多渠道双向远程指令监听默认关闭，startWatching() 仅订阅设置流，未开启时严格零联网
+        val telegramCommandListener = koin.get<TelegramCommandListener>()
+        val discordCommandListener = koin.get<DiscordCommandListener>()
+        val kookCommandListener = koin.get<KookCommandListener>()
+        telegramCommandListener.startWatching()
+        discordCommandListener.startWatching()
+        kookCommandListener.startWatching()
+        registerShutdownHooks(
+            koin,
+            mcpServerManager,
+            qqBotGatewayManager,
+            telegramCommandListener,
+            discordCommandListener,
+            kookCommandListener,
+        )
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
     }
@@ -182,6 +199,9 @@ class MaaFwApp : Application() {
         koin: Koin,
         mcpServerManager: McpServerManager,
         qqBotGatewayManager: QqBotGatewayManager,
+        telegramCommandListener: TelegramCommandListener,
+        discordCommandListener: DiscordCommandListener,
+        kookCommandListener: KookCommandListener,
     ) {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
@@ -196,6 +216,9 @@ class MaaFwApp : Application() {
                 stopMcpRuntime = {
                     mcpServerManager.shutdownRuntime()
                     qqBotGatewayManager.shutdownRuntime()
+                    telegramCommandListener.stop()
+                    discordCommandListener.stop()
+                    kookCommandListener.stop()
                 },
                 shutdownRemote = { budgetMs ->
                     RemoteServiceManager.shutdownAndUnbind(budgetMs)

@@ -375,6 +375,14 @@ private fun ProviderConfig(
                 placeholder = stringResource(R.string.notification_placeholder_optional),
                 onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(telegramTopicId = v) }) },
             )
+            RemoteListenerSwitchBlock(
+                checked = settings.telegramCommandListenerEnabled.toPrefBoolean(),
+                running = state.telegramListenerRunning,
+                hint = stringResource(R.string.notification_telegram_listener_hint),
+                onCheckedChange = { v ->
+                    onIntent(NotificationIntent.UpdateSettings { copy(telegramCommandListenerEnabled = v.toString()) })
+                },
+            )
         }
 
         "Discord" -> {
@@ -387,6 +395,14 @@ private fun ProviderConfig(
                 value = settings.discordUserId,
                 label = stringResource(R.string.notification_label_user_id),
                 onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(discordUserId = v) }) },
+            )
+            RemoteListenerSwitchBlock(
+                checked = settings.discordCommandListenerEnabled.toPrefBoolean(),
+                running = state.discordListenerRunning,
+                hint = stringResource(R.string.notification_discord_listener_hint),
+                onCheckedChange = { v ->
+                    onIntent(NotificationIntent.UpdateSettings { copy(discordCommandListenerEnabled = v.toString()) })
+                },
             )
         }
 
@@ -420,6 +436,14 @@ private fun ProviderConfig(
                 label = stringResource(R.string.notification_kook_direct_message),
                 checked = settings.kookDirectMessage.toPrefBoolean(),
                 onCheckedChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(kookDirectMessage = v.toString()) }) },
+            )
+            RemoteListenerSwitchBlock(
+                checked = settings.kookCommandListenerEnabled.toPrefBoolean(),
+                running = state.kookListenerRunning,
+                hint = stringResource(R.string.notification_kook_listener_hint),
+                onCheckedChange = { v ->
+                    onIntent(NotificationIntent.UpdateSettings { copy(kookCommandListenerEnabled = v.toString()) })
+                },
             )
         }
 
@@ -585,6 +609,40 @@ private fun ProviderConfig(
 
         "QQBot" -> QqBotConfigSection(state = state, onIntent = onIntent)
     }
+}
+
+@Composable
+private fun RemoteListenerSwitchBlock(
+    checked: Boolean,
+    running: Boolean,
+    hint: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    MaaSwitchRow(
+        label = stringResource(R.string.notification_remote_command_listener),
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+    )
+    val statusText = when {
+        running -> stringResource(R.string.notification_remote_listener_status_running)
+        checked -> stringResource(R.string.notification_remote_listener_status_waiting)
+        else -> stringResource(R.string.notification_remote_listener_status_off)
+    }
+    val statusColor = when {
+        running -> MaterialTheme.colorScheme.primary
+        checked -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(
+        text = statusText,
+        style = MaterialTheme.typography.labelMedium,
+        color = statusColor,
+    )
+    Text(
+        text = hint,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

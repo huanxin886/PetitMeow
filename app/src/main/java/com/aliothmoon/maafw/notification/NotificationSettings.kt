@@ -84,4 +84,10 @@ data class NotificationSettings(
     @PrefKey(default = "") val qqBotMarkdownTemplateId: String = "",
     /** 私聊 WebSocket 指令监听总开关：默认关闭，严守零静默联网红线 */
     @PrefKey(default = "false") val qqBotCommandListenerEnabled: String = "false",
+    /** Telegram Bot getUpdates 双向指令监听总开关：默认关闭，严守零静默联网红线 */
+    @PrefKey(default = "false") val telegramCommandListenerEnabled: String = "false",
+    /** Discord Bot Gateway v10 双向指令监听总开关：默认关闭，严守零静默联网红线 */
+    @PrefKey(default = "false") val discordCommandListenerEnabled: String = "false",
+    /** KOOK Bot WebSocket 双向指令监听总开关：默认关闭，严守零静默联网红线 */
+    @PrefKey(default = "false") val kookCommandListenerEnabled: String = "false",
 )

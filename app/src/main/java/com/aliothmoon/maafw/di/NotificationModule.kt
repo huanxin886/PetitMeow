@@ -34,16 +34,22 @@ import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
 import com.aliothmoon.maafw.notification.qqbot.AndroidQqBotGatewayForegroundBridge
+import com.aliothmoon.maafw.notification.qqbot.DefaultQqBotRemoteControlPort
 import com.aliothmoon.maafw.notification.qqbot.OkHttpQqBotWebSocketConnector
 import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
 import com.aliothmoon.maafw.notification.qqbot.QqBotApiEndpoints
 import com.aliothmoon.maafw.notification.qqbot.QqBotCommandHandler
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayForegroundBridge
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
+import com.aliothmoon.maafw.notification.qqbot.QqBotRemoteControlPort
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
 import com.aliothmoon.maafw.notification.qqbot.QqBotStatusSnapshotProvider
 import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
+import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
+import com.aliothmoon.maafw.notification.remote.KookCommandListener
+import com.aliothmoon.maafw.notification.remote.RemoteCommandEngine
+import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.util.HttpClientHelper
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
@@ -66,6 +72,11 @@ val notificationModule = module {
     single { QqBotTokenManager(get()) }
     single { QqBotApiClient(httpClient = get(), tokenManager = get()) }
     single {
+        val renderer = get<LocalizedTextRenderer>()
+        val context = androidContext()
+        val profitEstimator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            FishProfitEstimator.fromAssets(context)
+        }
         QqBotStatusSnapshotProvider.create(
             progressAggregator = get(),
             runnerPort = get(),
@@ -73,6 +84,23 @@ val notificationModule = module {
             configurationStore = get(),
             projectRepository = get(),
             appSettingsManager = get(),
+            profitEstimator = { sessions ->
+                buildNotificationProfitEstimate(
+                    sessions = sessions,
+                    estimator = profitEstimator,
+                    renderText = renderer::render,
+                )
+            },
+        )
+    }
+    single<QqBotRemoteControlPort> {
+        val renderer = get<LocalizedTextRenderer>()
+        DefaultQqBotRemoteControlPort(
+            configurationStore = get(),
+            runLauncherProvider = { get() },
+            runnerPort = get(),
+            progressAggregator = get(),
+            renderText = renderer::render,
         )
     }
     single<QqBotWebSocketConnector> { OkHttpQqBotWebSocketConnector(get()) }
@@ -85,6 +113,7 @@ val notificationModule = module {
             appVersion = BuildConfig.VERSION_NAME,
             renderText = renderer::render,
             isGatewayOnline = { get<QqBotGatewayManager>().state.value.isOnline },
+            remoteControlPort = get(),
         )
     }
     single {
@@ -96,6 +125,43 @@ val notificationModule = module {
             commandHandler = get(),
             wsConnector = get(),
             foregroundBridge = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+
+    // 跨渠道统一远程指令引擎与 Telegram / Discord / KOOK 双向指令监听器（全部默认关闭，零静默联网）
+    single {
+        val renderer = get<LocalizedTextRenderer>()
+        RemoteCommandEngine(
+            statusSnapshotProvider = get(),
+            remoteControlPort = get(),
+            appVersion = BuildConfig.VERSION_NAME,
+            renderText = renderer::render,
+        )
+    }
+    single {
+        TelegramCommandListener(
+            httpClient = get(),
+            settingsManager = get(),
+            engine = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+    single {
+        DiscordCommandListener(
+            httpClient = get(),
+            wsConnector = get(),
+            settingsManager = get(),
+            engine = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+    single {
+        KookCommandListener(
+            httpClient = get(),
+            wsConnector = get(),
+            settingsManager = get(),
+            engine = get(),
             appScope = get(named<AppCoroutineScope>()),
         )
     }

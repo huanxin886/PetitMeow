@@ -225,4 +225,147 @@ class QqBotApiClientAndProviderTest {
         assertFalse("Must not use GFM tables", md.contains("| --- |"))
         assertFalse("Must not use fenced code blocks", md.contains("```"))
     }
+
+    @Test
+    fun sendC2CMessageDegradesThreeTiersMarkdownKeyboardToMarkdownToPlainWithIncrementingMsgSeq() = runTest {
+        val attempt = AtomicInteger(0)
+        val harness = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") ->
+                    200 to """{"access_token":"tok_degrade","expires_in":7200}"""
+
+                call.url.contains("/v2/users/DEGRADE_USER/messages") -> {
+                    when (attempt.incrementAndGet()) {
+                        1 -> 400 to """{"err_code":40034012,"message":"keyboard permission denied"}"""
+                        2 -> 400 to """{"err_code":40034124,"message":"markdown permission denied"}"""
+                        else -> 200 to """{"id":"msg_plain_fallback_ok"}"""
+                    }
+                }
+
+                else -> 404 to "{}"
+            }
+        }
+        val apiClient = QqBotApiClient(harness.helper, QqBotTokenManager(harness.helper))
+        val keyboard = QqBotKeyboardBuilder.buildMenuKeyboard(
+            profiles = listOf(QqBotProfileItem(1, "p1", "Coastal", isSelected = true, isRunning = false)),
+        )
+
+        val res = apiClient.sendC2CMessage(
+            credentials = credentials,
+            targetOpenId = "DEGRADE_USER",
+            markdownContent = "## Menu",
+            plainContent = "[Menu]",
+            markdownMode = QqBotMarkdownMode.AUTO,
+            replyToMsgId = "evt_degrade_1",
+            keyboard = keyboard,
+        )
+
+        assertTrue(res is QqBotSendResult.Success)
+        val ok = res as QqBotSendResult.Success
+        assertTrue(ok.degradedKeyboard)
+        assertTrue(ok.degradedToPlain)
+
+        val sendCalls = harness.calls.filter { it.url.contains("/v2/users/DEGRADE_USER/messages") }
+        assertEquals(3, sendCalls.size)
+
+        val p1 = qqBotJson.parseToJsonElement(sendCalls[0].body) as JsonObject
+        val p2 = qqBotJson.parseToJsonElement(sendCalls[1].body) as JsonObject
+        val p3 = qqBotJson.parseToJsonElement(sendCalls[2].body) as JsonObject
+
+        // Tier 1: msg_type=2 + keyboard, msg_seq=1
+        assertEquals(2, p1["msg_type"]!!.jsonPrimitive.int)
+        assertTrue(p1.containsKey("keyboard"))
+        assertEquals(1, p1["msg_seq"]!!.jsonPrimitive.int)
+
+        // Tier 2: msg_type=2, keyboard stripped, msg_seq=2
+        assertEquals(2, p2["msg_type"]!!.jsonPrimitive.int)
+        assertFalse(p2.containsKey("keyboard"))
+        assertEquals(2, p2["msg_seq"]!!.jsonPrimitive.int)
+
+        // Tier 3: msg_type=0, keyboard & markdown stripped, msg_seq=3
+        assertEquals(0, p3["msg_type"]!!.jsonPrimitive.int)
+        assertFalse(p3.containsKey("keyboard"))
+        assertFalse(p3.containsKey("markdown"))
+        assertEquals("[Menu]", p3["content"]!!.jsonPrimitive.content)
+        assertEquals(3, p3["msg_seq"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun sendC2CMessagePlainModeSkipsMarkdownAndKeyboardDirectly() = runTest {
+        val harness = OfflineHttpHarness { call ->
+            when {
+                call.url.endsWith("/app/getAppAccessToken") ->
+                    200 to """{"access_token":"tok_plain","expires_in":7200}"""
+
+                call.url.contains("/v2/users/PLAIN_USER/messages") ->
+                    200 to """{"id":"msg_plain_only"}"""
+
+                else -> 404 to "{}"
+            }
+        }
+        val apiClient = QqBotApiClient(harness.helper, QqBotTokenManager(harness.helper))
+        val keyboard = QqBotKeyboardBuilder.buildQuickActionsKeyboard(isRunning = true)
+
+        val res = apiClient.sendC2CMessage(
+            credentials = credentials,
+            targetOpenId = "PLAIN_USER",
+            markdownContent = "## Ignored",
+            plainContent = "[Plain Card]",
+            markdownMode = QqBotMarkdownMode.PLAIN,
+            replyToMsgId = "evt_plain_1",
+            keyboard = keyboard,
+        )
+
+        assertTrue(res is QqBotSendResult.Success)
+        val ok = res as QqBotSendResult.Success
+        assertFalse(ok.degradedToPlain)
+        assertFalse(ok.degradedKeyboard)
+
+        val sendCalls = harness.calls.filter { it.url.contains("/v2/users/PLAIN_USER/messages") }
+        assertEquals(1, sendCalls.size)
+        val payload = qqBotJson.parseToJsonElement(sendCalls[0].body) as JsonObject
+        assertEquals(0, payload["msg_type"]!!.jsonPrimitive.int)
+        assertFalse(payload.containsKey("keyboard"))
+        assertFalse(payload.containsKey("markdown"))
+        assertEquals("[Plain Card]", payload["content"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun menuKeyboardConformsToQqPlatformLimitsAndCommandActionType() {
+        val fiveProfiles = (1..5).map { idx ->
+            QqBotProfileItem(
+                oneBasedIndex = idx,
+                profileId = "prof_$idx",
+                name = "Flow $idx",
+                isSelected = idx == 1,
+                isRunning = idx == 1,
+            )
+        }
+        val keyboard = QqBotKeyboardBuilder.buildMenuKeyboard(fiveProfiles)
+        val rows = keyboard["content"]!!.jsonObject["rows"]!!.let {
+            kotlinx.serialization.json.Json.decodeFromJsonElement(
+                kotlinx.serialization.builtins.ListSerializer(JsonObject.serializer()),
+                it,
+            )
+        }
+        assertEquals(3, rows.size)
+        assertTrue(rows.size <= QqBotKeyboardBuilder.MAX_ROWS)
+
+        val rowCounts = rows.map { row ->
+            val btns = kotlinx.serialization.json.Json.decodeFromJsonElement(
+                kotlinx.serialization.builtins.ListSerializer(JsonObject.serializer()),
+                row["buttons"]!!,
+            )
+            assertTrue(btns.size <= QqBotKeyboardBuilder.MAX_BUTTONS_PER_ROW)
+            btns.forEach { btn ->
+                val action = btn["action"]!!.jsonObject
+                assertEquals(2, action["type"]!!.jsonPrimitive.int)
+                assertEquals("true", action["enter"]!!.jsonPrimitive.content)
+                assertTrue(action["data"]!!.jsonPrimitive.content.startsWith("/"))
+            }
+            btns.size
+        }
+        // Row 1 capped at 3 start buttons; Row 2 has stop/status/menu (3); Row 3 has progress/summary (2)
+        assertEquals(listOf(3, 3, 2), rowCounts)
+    }
 }

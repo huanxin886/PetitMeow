@@ -122,6 +122,8 @@ data class ReportLabels(
     val labelMoreFormat: String = "+%1\$d more",
     val labelUnpricedFormat: String = "Excludes %1\$d unpriced/unidentified",
     val labelRadiantKeptFormat: String = "Kept %1\$d radiant",
+    val labelNotRecorded: String = "Not recorded",
+    val labelUnidentifiedNoticeFormat: String = "Recorded %1\$d unidentified catches; fish names and rare catch list are incomplete",
     val defaultProfitDisclaimer: String = "Estimate only (weighted by 1/2/3-star rates, not actual in-game payout)",
     val qmsgHeaderFormat: String = "[%1\$s]",
     val listSeparator: String = ", ",
@@ -141,6 +143,10 @@ data class ReportLabels(
     fun formatRadiantKept(count: Int): String = localizedRenderer?.invoke(
         uiTextOf(R.string.notification_report_label_radiant_kept_fmt, count),
     ) ?: NotificationReport.safeFormatCount(labelRadiantKeptFormat, count)
+
+    fun formatUnidentifiedNotice(count: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.notification_report_unidentified_notice_fmt, count),
+    ) ?: NotificationReport.safeFormatCount(labelUnidentifiedNoticeFormat, count)
 
     fun formatQmsgHeader(text: String): String = localizedRenderer?.invoke(
         uiTextOf(R.string.notification_report_qmsg_header_fmt, text),
@@ -196,6 +202,7 @@ data class ReportLabels(
             labelTimeouts = renderText(uiTextOf(R.string.notification_report_label_timeouts)),
             labelEats = renderText(uiTextOf(R.string.notification_report_label_eats)),
             labelCatchRate = renderText(uiTextOf(R.string.notification_report_label_catch_rate)),
+            labelNotRecorded = renderText(uiTextOf(R.string.notification_report_label_not_recorded)),
             defaultProfitDisclaimer = renderText(uiTextOf(R.string.notification_report_profit_disclaimer)),
             listSeparator = renderText(uiTextOf(R.string.common_list_separator)),
             colonSeparator = renderText(uiTextOf(R.string.notification_report_colon_sep)),
@@ -485,13 +492,18 @@ data class NotificationReport(
                 add("${labels.fieldFishingSpecial}${labels.colonSeparator}${specialParts.joinToString(" \u00B7 ")}")
             }
 
-            // 4. 稀有鱼明细（紧凑模式最多 3 种，详细模式最多 10 种）
+            // 4. 稀有鱼明细（带色块标识，紧凑模式最多 3 种，详细模式最多 10 种）
             if (fish.rareSpecies.isNotEmpty()) {
                 val limit = if (compact) 3 else 10
                 val shown = fish.rareSpecies.take(limit).map { item ->
+                    val badge = when (item.rarity.trim().lowercase(Locale.US)) {
+                        "gold" -> "\uD83D\uDFE8"
+                        "purple" -> "\uD83D\uDFEA"
+                        else -> if (item.radiantCount > 0) "\u2728" else ""
+                    }
                     val name = NotificationTextSanitizer.sanitizeInline(item.name, 40)
-                    val radiantSuffix = if (item.radiantCount > 0) " (${labels.labelRadiant}x${item.radiantCount})" else ""
-                    "${name}x${item.count}$radiantSuffix"
+                    val radiantSuffix = if (item.radiantCount > 0) " (\u2728${labels.labelRadiant}x${item.radiantCount})" else ""
+                    "$badge${name}x${item.count}$radiantSuffix"
                 }
                 val overflow = fish.remainingRareSpeciesCount + (fish.rareSpecies.size - shown.size).coerceAtLeast(0)
                 val rareText = buildString {
@@ -524,13 +536,30 @@ data class NotificationReport(
                 }
             }
 
-            // 6. 停止/中断原因与边界说明
-            fish.stopOrInterruptReason?.takeIf(String::isNotBlank)?.let { reason ->
-                add("${labels.fieldFishingReason}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeInline(reason, 120)}")
+            // 6. 停止/中断原因（无记录时明确输出本地化「未记录」，绝不留空猜测）与未识别渔获诚实提示
+            val stopReasonText = fish.stopOrInterruptReason?.takeIf(String::isNotBlank)?.let {
+                NotificationTextSanitizer.sanitizeInline(it, 120)
+            } ?: labels.labelNotRecorded
+            add("${labels.fieldFishingReason}${labels.colonSeparator}$stopReasonText")
+            val effectiveUnidentified = maxOf(fish.unidentifiedCount, fish.unknownCount)
+            if (effectiveUnidentified > 0) {
+                add(labels.formatUnidentifiedNotice(effectiveUnidentified))
             }
             fish.note?.takeIf(String::isNotBlank)?.let { note ->
                 add(NotificationTextSanitizer.sanitizeInline(note, 160))
             }
+        }
+
+        /** 渲染统一 10 格等宽进度条（0..1000 千分比），跨全渠道与 QQ Bot 保持一致。 */
+        fun renderProgressBar(permille: Int): String {
+            val clamped = permille.coerceIn(0, 1_000)
+            val pct = clamped / 10
+            val filled = (pct / 10).coerceIn(0, 10)
+            val bar = buildString(10) {
+                repeat(filled) { append('\u2588') }
+                repeat(10 - filled) { append('\u2591') }
+            }
+            return "[$bar] $pct%"
         }
 
         internal fun formatOneDecimal(value: Double): String =

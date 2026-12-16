@@ -167,6 +167,7 @@ object RunPlanBuilder {
         startFromInstanceId: String? = null,
         basePipelineNodes: Map<String, JsonObject> = emptyMap(),
         redeemInjection: RedeemCodeRunInjection? = null,
+        onlyInstanceId: String? = null,
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -227,13 +228,13 @@ object RunPlanBuilder {
         val runtimeTasks = mutableListOf<RuntimeTask>()
         val skippedTasks = mutableListOf<SkippedTask>()
         val seenInstanceIds = HashSet<String>()
-        val candidates = if (startFromInstanceId == null) {
-            runConfiguration.tasks
-        } else {
-            runConfiguration.tasks.dropWhile { it.instanceId != startFromInstanceId }
+        val candidates = when {
+            onlyInstanceId != null -> runConfiguration.tasks.filter { it.instanceId == onlyInstanceId }
+            startFromInstanceId == null -> runConfiguration.tasks
+            else -> runConfiguration.tasks.dropWhile { it.instanceId != startFromInstanceId }
         }
         for (configured in candidates) {
-            if (!configured.enabled) continue
+            if (onlyInstanceId == null && !configured.enabled) continue
             // 已不在项目里的任务也只跳过不报错：勾选框已锁，拦下整轮用户只能去删
             val task = definition.task(configured.taskName)
             if (task == null) {

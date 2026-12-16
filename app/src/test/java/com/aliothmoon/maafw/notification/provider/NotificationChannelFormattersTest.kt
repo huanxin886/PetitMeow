@@ -487,6 +487,68 @@ class NotificationChannelFormattersTest {
         assertFalse(legacyBody.contains("收线超时"))
     }
 
+    @Test
+    fun unifiedEnterpriseLayoutAcrossChannelsIncludesProgressBarRareBadgesAndConditionalUnidentifiedNotice() {
+        val withUnidentified = NotificationReport(
+            status = NotificationReportStatus.SUCCESS,
+            title = "Fishing Complete",
+            summary = "Coastal run finished",
+            profileName = "Coastal",
+            tasks = NotificationReport.TaskSummary(total = 10, succeeded = 7, failed = 0),
+            fishingSummary = NotificationReport.FishingSummary(
+                durationSecs = 900L,
+                sessions = 1,
+                casts = 40,
+                catches = 30,
+                catchesPerHour = 120.0,
+                catchRatePct = 75.0,
+                goldCount = 2,
+                purpleCount = 4,
+                normalCount = 21,
+                unknownCount = 3,
+                unidentifiedCount = 3,
+                rareSpecies = listOf(
+                    NotificationReport.RareCatchItem("Golden Koi", "gold", 2, 1),
+                    NotificationReport.RareCatchItem("Blue Tang", "purple", 4, 0),
+                ),
+                stopOrInterruptReason = null,
+            ),
+        )
+
+        val sc = NotificationChannelFormatters.formatServerChan(withUnidentified, zone)
+        assertTrue(sc.desp.contains("[███████░░░] 70%"))
+        assertTrue(sc.desp.contains("\uD83D\uDFE8Golden Koix2"))
+        assertTrue(sc.desp.contains("\uD83D\uDFEABlue Tangx4"))
+        assertTrue(sc.desp.contains("Not recorded"))
+        assertTrue(sc.desp.contains("3 unidentified"))
+
+        val tg = NotificationChannelFormatters.formatTelegramHtml(withUnidentified, zone)
+        assertTrue(tg.text.contains("[███████░░░] 70%"))
+        assertTrue(tg.text.contains("\uD83D\uDFE8Golden Koix2"))
+        assertTrue(tg.text.contains("3 unidentified"))
+
+        val dt = NotificationChannelFormatters.formatDingTalkMarkdown(withUnidentified, zone)
+        assertTrue(dt.markdownText.contains("[███████░░░] 70%"))
+        assertTrue(dt.markdownText.contains("\uD83D\uDFE8Golden Koix2"))
+
+        val qmsg = NotificationChannelFormatters.formatQmsgPlainCard(withUnidentified, zone)
+        assertFalse("Qmsg must not contain raw Markdown bold", qmsg.contains("**"))
+        assertFalse("Qmsg must not contain raw Markdown heading", qmsg.contains("### "))
+        assertTrue(qmsg.contains("3 unidentified"))
+
+        // 当 unidentifiedCount == 0 且 unknownCount == 0 时绝不输出未识别提示
+        val cleanFish = withUnidentified.copy(
+            fishingSummary = withUnidentified.fishingSummary!!.copy(
+                unknownCount = 0,
+                unidentifiedCount = 0,
+                stopOrInterruptReason = "Bag full",
+            ),
+        )
+        val scClean = NotificationChannelFormatters.formatServerChan(cleanFish, zone)
+        assertTrue(scClean.desp.contains("Bag full"))
+        assertFalse(scClean.desp.contains("unidentified"))
+    }
+
     private fun countOccurrences(haystack: String, needle: String): Int {
         var count = 0
         var idx = haystack.indexOf(needle)
