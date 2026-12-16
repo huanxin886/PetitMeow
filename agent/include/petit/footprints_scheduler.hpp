@@ -37,6 +37,7 @@ enum class FootprintsBoundaryKind {
 
 // 细分化钓鱼足迹自动领取配置（挂载于 FixedFishingConfig / PatrolFishingConfig）。
 struct FootprintsScheduleConfig {
+    bool use_unified_time = false;        // true=优先采用全局统一时间/策略，false=使用本任务独立设置
     FootprintsTriggerMode trigger_mode = FootprintsTriggerMode::Interval;
     int interval_minutes = 30;            // [5, 360]，默认 30 分钟
     std::string schedule_time = "05:50";  // 本地 HH:MM，默认 05:50
