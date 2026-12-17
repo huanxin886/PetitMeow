@@ -14,7 +14,12 @@
 #include "petit/paving.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "pond_cast_gate.hpp"
+#include "pond_patrol_guard.hpp"
+#include "pond_stall_watchdog.hpp"
+#include "pond_water_edge.hpp"
 #include "task_internal.hpp"
+#include "water_mask_common.hpp"
 
 namespace petit {
 namespace {
@@ -172,124 +177,6 @@ std::optional<double> pick_dry_bypass_angle(const ImageView& water,
     return std::nullopt;
 }
 
-// 保护耕土走廊并扣除砖路/白线路基掩膜后的有效水域掩膜（与 line_route 同一土路保护语义），
-// 防止斜角岸边砖路或树荫耕土被低分辨率水掩膜边界渗漏误判为前方水面。
-Image build_soil_protected_water_mask(const ImageView& water_mask,
-                                      const ImageView& neural_soil_mask,
-                                      const ImageView& road_mask = {},
-                                      int out_w = 0,
-                                      int out_h = 0) {
-    if (water_mask.empty() || water_mask.channels() != 1) {
-        return {};
-    }
-    const int dst_w = (out_w > 0) ? out_w : water_mask.width();
-    const int dst_h = (out_h > 0) ? out_h : water_mask.height();
-    auto align_nearest = [](const ImageView& src, int w, int h) -> Image {
-        if (src.empty() || src.channels() != 1 || w <= 0 || h <= 0) return {};
-        if (src.width() == w && src.height() == h) return Image::from_view(src);
-        return resize(src, w, h, InterpMode::Nearest);
-    };
-
-    Image protected_water;
-    const int soil_min_px = std::max(
-        1, static_cast<int>(std::lround(
-               600.0 * (static_cast<double>(neural_soil_mask.width()) * static_cast<double>(neural_soil_mask.height())) /
-               (1280.0 * 720.0))));
-    if (!neural_soil_mask.empty() && neural_soil_mask.channels() == 1 &&
-        count_nonzero(neural_soil_mask) >= soil_min_px) {
-        constexpr int kSoilW = 480;
-        constexpr int kSoilH = 270;
-        Image wa_s = align_nearest(water_mask, kSoilW, kSoilH);
-        const Image so_s = align_nearest(neural_soil_mask, kSoilW, kSoilH);
-        const Image k21 = make_ellipse_kernel(21, 21);
-        const Image soil_closed = erode_binary(dilate_binary(so_s.view(), k21.view()).view(), k21.view());
-
-        const int iw = kSoilW + 1;
-        std::vector<int> integral(static_cast<std::size_t>(kSoilH + 1) * static_cast<std::size_t>(iw), 0);
-        for (int y = 0; y < kSoilH; ++y) {
-            const std::uint8_t* srow = so_s.row(y);
-            int row_sum = 0;
-            const std::size_t cur_off = static_cast<std::size_t>(y + 1) * static_cast<std::size_t>(iw);
-            const std::size_t prev_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(iw);
-            for (int x = 0; x < kSoilW; ++x) {
-                row_sum += (srow[x] != 0) ? 1 : 0;
-                integral[cur_off + static_cast<std::size_t>(x + 1)] =
-                    integral[prev_off + static_cast<std::size_t>(x + 1)] + row_sum;
-            }
-        }
-        auto soil_sum = [&](int x0, int y0, int x1, int y1) -> int {
-            x0 = std::clamp(x0, 0, kSoilW);
-            x1 = std::clamp(x1, 0, kSoilW);
-            y0 = std::clamp(y0, 0, kSoilH);
-            y1 = std::clamp(y1, 0, kSoilH);
-            if (x1 <= x0 || y1 <= y0) return 0;
-            return integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
-                   integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
-                   integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)] +
-                   integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)];
-        };
-
-        static constexpr int kSandwichSteps[3] = {4, 8, 12};
-        constexpr int kWinR = 7;
-        for (int y = 0; y < kSoilH; ++y) {
-            std::uint8_t* wrow = wa_s.row(y);
-            const std::uint8_t* srow = so_s.row(y);
-            const std::uint8_t* crow = soil_closed.row(y);
-            for (int x = 0; x < kSoilW; ++x) {
-                if (wrow[x] == 0) continue;
-                if (srow[x] != 0) {
-                    wrow[x] = 0;
-                    continue;
-                }
-                if (crow[x] == 0) continue;
-                bool flanked = false;
-                for (const int d : kSandwichSteps) {
-                    if ((x >= d && x + d < kSoilW && srow[x - d] != 0 && srow[x + d] != 0) ||
-                        (y >= d && y + d < kSoilH && so_s.row(y - d)[x] != 0 && so_s.row(y + d)[x] != 0)) {
-                        flanked = true;
-                        break;
-                    }
-                    if (x >= d && x + d < kSoilW && y >= d && y + d < kSoilH &&
-                        ((so_s.row(y - d)[x - d] != 0 && so_s.row(y + d)[x + d] != 0) ||
-                         (so_s.row(y - d)[x + d] != 0 && so_s.row(y + d)[x - d] != 0))) {
-                        flanked = true;
-                        break;
-                    }
-                }
-                if (flanked) {
-                    wrow[x] = 0;
-                    continue;
-                }
-                const int x0 = std::max(0, x - kWinR);
-                const int y0 = std::max(0, y - kWinR);
-                const int x1 = std::min(kSoilW, x + kWinR + 1);
-                const int y1 = std::min(kSoilH, y + kWinR + 1);
-                const int win_area = (x1 - x0) * (y1 - y0);
-                if (win_area > 0 && soil_sum(x0, y0, x1, y1) * 100 >= win_area * 30) {
-                    wrow[x] = 0;
-                }
-            }
-        }
-        protected_water = align_nearest(wa_s.view(), dst_w, dst_h);
-    } else {
-        protected_water = align_nearest(water_mask, dst_w, dst_h);
-    }
-
-    // 扣除已确认的砖路/路线基面（3x3 轻膨胀覆盖 320x180 边界 1px 量化渗水）。
-    if (!protected_water.empty() && !road_mask.empty() && road_mask.channels() == 1) {
-        const Image road_s = align_nearest(road_mask, dst_w, dst_h);
-        const Image road_pad = dilate_binary(road_s.view(), make_rect_kernel(3, 3).view());
-        for (int y = 0; y < dst_h; ++y) {
-            const std::uint8_t* rrow = road_pad.row(y);
-            std::uint8_t* wrow = protected_water.row(y);
-            for (int x = 0; x < dst_w; ++x) {
-                if (rrow[x] != 0) wrow[x] = 0;
-            }
-        }
-    }
-    return protected_water;
-}
-
 // 遇前方水缘时的切线/干燥侧平滑微调：优先贴合路线切向，其次向干燥侧逐步偏转避开水缘，绝不直接致命停机。
 std::optional<double> pick_tangent_water_avoid_angle(const ImageView& water,
                                                      Size frame,
@@ -402,16 +289,25 @@ bool pond_scene_water_valid(const detail::PondSceneSegment& scene) {
 
 const InlandSegmenterAI* resolve_inland_seg_ai(const TaskContext& ctx,
                                                bool use_onnx,
-                                               std::string_view line_model = "v6",
+                                               std::string_view line_model = "v7",
                                                bool* used_v4_out = nullptr,
-                                               std::vector<std::string>* diag_warnings = nullptr) {
+                                               std::vector<std::string>* diag_warnings = nullptr,
+                                               std::string* active_version_out = nullptr,
+                                               bool* fell_back_out = nullptr) {
     if (used_v4_out != nullptr) {
         *used_v4_out = false;
+    }
+    if (active_version_out != nullptr) {
+        active_version_out->clear();
+    }
+    if (fell_back_out != nullptr) {
+        *fell_back_out = false;
     }
     if (!use_onnx || ctx.coastal_ai == nullptr) {
         return nullptr;
     }
-    return ctx.coastal_ai->resolve_inland_segmenter(line_model, ctx.resolver, used_v4_out, diag_warnings);
+    return ctx.coastal_ai->resolve_inland_segmenter(
+        line_model, ctx.resolver, used_v4_out, diag_warnings, active_version_out, fell_back_out);
 }
 
 bool is_safe_target(const detail::PondSceneSegment& scene,
@@ -1181,23 +1077,6 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     return PondPopupGuardOutcome::Ok;
 }
 
-std::string normalize_inland_line_model(std::string_view raw) {
-    std::string norm;
-    norm.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        if (!std::isspace(ch)) {
-            norm.push_back(static_cast<char>(std::tolower(ch)));
-        }
-    }
-    if (norm.empty() || norm == "v6") {
-        return "v6";
-    }
-    if (norm == "v4") {
-        return "v4";
-    }
-    return {};
-}
-
 PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     PondFishingConfig cfg;
     cfg.fishing = PatrolFishingConfig::from_json(json);
@@ -1261,6 +1140,25 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     if (const auto* material = root.value.find("route_material")) {
         cfg.route_material = material->as_string_or("");
         if (cfg.route_material.empty()) cfg.error = "invalid_route_material";
+    }
+    if (const auto* ps = root.value.find("patrol_source")) {
+        if (!ps->is_string()) {
+            cfg.error = "invalid_patrol_source";
+        } else {
+            const std::string normalized = normalize_pond_patrol_source(ps->as_string());
+            if (normalized.empty()) {
+                cfg.error = "invalid_patrol_source";
+            } else {
+                cfg.patrol_source = normalized;
+            }
+        }
+    }
+    if (const auto* wef = root.value.find("water_edge_fallback")) {
+        if (!wef->is_bool()) {
+            cfg.error = "invalid_water_edge_fallback";
+        } else {
+            cfg.water_edge_fallback = wef->as_bool();
+        }
     }
     if (const auto* lm = root.value.find("line_model")) {
         if (!lm->is_string()) {
@@ -1330,31 +1228,73 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                   ? static_cast<int>(((cfg.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
                                   : -1;
     bool using_v4_line_model = false;
+    std::string active_line_model;
+    bool line_model_fell_back = false;
     std::vector<std::string> line_model_warnings;
     const InlandSegmenterAI* inland_ai = resolve_inland_seg_ai(
-        ctx, cfg.fishing.use_onnx, cfg.line_model, &using_v4_line_model, &line_model_warnings);
+        ctx,
+        cfg.fishing.use_onnx,
+        cfg.line_model,
+        &using_v4_line_model,
+        &line_model_warnings,
+        &active_line_model,
+        &line_model_fell_back);
     for (const auto& warn : line_model_warnings) {
         if (ctx.log) {
             ctx.log("鱼塘白线模型提示: " + warn);
         }
     }
-    if (cfg.fishing.use_onnx && cfg.line_model == "v4" && ctx.log) {
-        if (using_v4_line_model) {
+    if (cfg.fishing.use_onnx && ctx.log) {
+        if (inland_ai == nullptr) {
+            ctx.log("鱼塘白线 AI 模型(" + cfg.line_model + ")不可用，已回退传统视觉 CV");
+        } else if (line_model_fell_back) {
+            ctx.log("鱼塘白线模型 " + cfg.line_model + " 不可用，已自动回退至 " + active_line_model);
+        } else if (using_v4_line_model) {
             ctx.log("鱼塘白线模型已切换至三类轻量经典 v4（320x192 + 经典白线融合）");
-        } else if (inland_ai != nullptr) {
-            ctx.log("鱼塘白线 v4 模型不可用，已自动回退至四类 v6 模型");
+        } else if (active_line_model == "v6") {
+            ctx.log("鱼塘白线模型已切换至四类 v6（480x288）");
+        } else {
+            ctx.log("鱼塘白线模型使用多光照四类 v7（480x288）");
         }
     }
+    const bool water_edge_requested = (cfg.patrol_source == "water_edge");
+    const bool water_edge_enabled = water_edge_requested && (inland_ai != nullptr) && (cfg.route_material == "white_line");
+    if (water_edge_requested && !water_edge_enabled && ctx.log) {
+        ctx.log("鱼塘贴岸水缘模式未满足条件（需 AI 水面分割且路线材质为白线），已自动回退白线巡逻");
+    } else if (water_edge_enabled && ctx.log) {
+        ctx.log("鱼塘巡逻路线来源：沿塘水岸（water_edge，丢失时" +
+                std::string(cfg.water_edge_fallback ? "允许回退白线" : "不自动回退白线") + "）");
+    }
+    int locked_water_side = 0;
+    std::string last_water_edge_fallback_reason;
+    PondCastGateStats cast_gate_stats;
+    double last_cast_gate_log_s = -1e9;
+    PondFastAimWindow fast_aim_window;
     auto segment_frame = [&](const ImageView& fv) {
         return detail::segment_pond_scene(fv, *ctx.mapper, inland_ai, cfg.fishing.use_onnx);
     };
     auto observe_pond_route = [&](const ImageView& fv, double cur_heading, const detail::PondSceneSegment& sc) {
+        if (water_edge_enabled) {
+            const ImageView wa_edge = pond_scene_water_valid(sc) ? sc.water.mask_small.view() : ImageView{};
+            auto we = observe_water_edge_route(fv, wa_edge, *ctx.mapper, cur_heading, locked_water_side);
+            if (we.observation.status == RouteStatus::Follow) {
+                last_water_edge_fallback_reason.clear();
+                return we.observation;
+            }
+            if (!cfg.water_edge_fallback) {
+                return we.observation;
+            }
+            if (ctx.log && we.fallback_reason != last_water_edge_fallback_reason) {
+                last_water_edge_fallback_reason = we.fallback_reason;
+                ctx.log("鱼塘贴岸水缘路线未命中（原因=" + we.fallback_reason + "），本帧回退白线寻路");
+            }
+        }
         const ImageView nn_wl = (cfg.route_material == "white_line") ? sc.white_line_mask.view() : ImageView{};
         const ImageView wa_m = (cfg.route_material == "white_line" && pond_scene_water_valid(sc))
                                    ? sc.water.mask_small.view()
                                    : ImageView{};
         const ImageView nn_soil = (cfg.route_material == "white_line") ? sc.soil_mask.view() : ImageView{};
-        // 对齐上游 #660：v6（4 类）优先纯神经+耕土掩膜；v4（3 类轻量经典）关闭 prefer_nn，启用经典 CV+NN 白线并集融合。
+        // v7/v6（4 类）优先纯神经+耕土掩膜；v4（3 类轻量经典）关闭 prefer_nn，启用经典 CV+NN 白线并集融合。
         const bool prefer_nn = (cfg.route_material == "white_line" && !nn_wl.empty() && !using_v4_line_model);
         return observe_route(fv, *ctx.mapper, cur_heading, cfg.route_material, cfg.custom_hsv,
                              server_minute, cfg.sunrise, cfg.sunset, false, false,
@@ -1407,9 +1347,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     int same_spot_ping_pong = 0;
     bool ping_pong_bypass_used = false;
 
-    // P0-3: pond_movement_stalled 有界自愈状态（先 reseat，再无水侧正交绕障微步，耗尽才停机）。
+    // P0-3 + 上游 #727 统一真卡顿看门狗与短周期物理自愈状态机（绝不双看门狗互抢，且绝无 35s 强停）：
     enum class StallHealStage { None, Reseated, Bypassing, Exhausted };
     StallHealStage stall_heal_stage = StallHealStage::None;
+    PondStallWatchdog stall_watchdog{};
+    stall_watchdog.init(start_s, 0, 0);
     int stall_reseat_count = 0;
     int stall_bypass_steps_total = 0;
     int stall_bypass_remaining = 0;
@@ -1425,12 +1367,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
     PondSprintState sprint_state{};
     detail::PondPivotLockState pivot_lock{};
+    PondPivotEscapeGuard pivot_escape_guard{};
+    PondMissingLineResetGuard missing_line_guard{};
     // #646 原地转向退出门限（18°）与 10 帧弯向记忆（TURN_HINT），供丢线/直角弯冲出时定向重获。
     constexpr double kPondPivotExitDeg = 18.0;
     constexpr int kPondTurnHintDecayFrames = 10;
     bool pivot_turn_active = false;
     int turn_hint_sign = 0;
     int turn_hint_ttl = 0;
+    auto clear_stale_turn_state = [&]() {
+        pivot_turn_active = false;
+        turn_hint_sign = 0;
+        turn_hint_ttl = 0;
+        pivot_lock.reset();
+        pivot_escape_guard.reset();
+        missing_line_guard.reset();
+    };
     detail::PondPopupGuardState popup_state{};
     popup_state.last_call_check_s = start_s;
     detail::HudFootprintsClaimState fp_state{};
@@ -1584,6 +1536,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 if (stall_heal_stage == StallHealStage::Exhausted &&
                     (reliable_still >= 2 || (observed_s - stall_episode_since) >= 2.5)) {
+                    stall_watchdog.mark_exhausted_stop();
                     release_sprint_hold(TouchReleaseReason::Risk);
                     const int elapsed_ms = static_cast<int>(std::lround((observed_s - stall_episode_since) * 1000.0));
                     const double vo_norm = std::hypot(last_motion_sample.vo_dx_px, last_motion_sample.vo_dy_px);
@@ -1608,6 +1561,37 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                 }
             }
+        }
+
+        // 上游 #727 运动感知 85s 真卡顿看门狗：仅当无抛竿/渔获进展且地面位移持续 < 2.5px 达 85s（跳过 gold_only 与短自愈期）
+        // 时执行 1 次无破坏脱困（停步、俯视角复位、短暂后退 0.45s、清转向/水侧锁），绝不强停任务。
+        const double wd_now = ctx.clock->now_s();
+        const double wd_motion_px = std::hypot(last_motion_sample.vo_dx_px, last_motion_sample.vo_dy_px);
+        const bool short_heal_active =
+            (stall_heal_stage != StallHealStage::None) || need_stall_reseat || need_stall_bypass_plan;
+        if (stall_watchdog.observe(wd_now, wd_motion_px, funnel.casts(), out.total_catches,
+                                   cfg.fishing.target_quality == "gold_only", short_heal_active) ==
+            PondWatchdogAction::LongStallRescue) {
+            const int idle_s = static_cast<int>(std::lround(stall_watchdog.idle_seconds(wd_now)));
+            stall_watchdog.mark_rescue_executed(wd_now);
+            detail::emit_warn(ctx, "防卡看门狗触发脱困：已连续 " + std::to_string(idle_s) +
+                                       "s 无有效位移与抛竿进展，执行俯视复位与后退 0.45s 并重置巡逻锁");
+            release_sprint_hold(TouchReleaseReason::Risk);
+            reset_stall_heal();
+            locked_water_side = 0;
+            pivot_turn_active = false;
+            turn_hint_sign = 0;
+            turn_hint_ttl = 0;
+            before_step = {};
+            if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+            }
+            if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                const double back_angle = std::remainder(heading + std::numbers::pi, 2.0 * std::numbers::pi);
+                (void)stick.step_move(back_angle, 0.72, 0.45, true);
+                ctx.clock->sleep_s(0.08);
+            }
+            continue;
         }
 
         // #547 移动端安全遮挡守卫（来电/滞留地图/拍照/对话误判逃生/模糊月卡季卡 3 帧恢复/12 帧收敛）；
@@ -1706,6 +1690,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 stall_heal_stage = StallHealStage::Reseated;
                 ++stall_reseat_count;
+                stall_watchdog.record_short_reseat();
                 reliable_still = 0;
                 reliable_still_since = ctx.clock->now_s();
                 if (stick.is_multitouch()) {
@@ -1876,6 +1861,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
             const double bearing_deg =
                 std::remainder(route.angle - heading, 2.0 * std::numbers::pi) * 180.0 / std::numbers::pi;
+            missing_line_guard.observe_follow(bearing_deg);
             pivot_lock.maybe_unlock_aligned(bearing_deg);
             if (route.bend && std::abs(bearing_deg) >= 35.0) {
                 // 移动端鱼塘为 2D 固定俯视摇杆跟线（无 PC 右键视角旋转），此处仅维护单调转向锁 lock_sign 与
@@ -1887,6 +1873,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 // #646 转正退出门限 PIVOT_EXIT_DEG = 18°：未转正前保持降速跟线，转正后恢复直道巡航。
                 pivot_turn_active = false;
             }
+            // #737 摇摆死锁破除：连续小角度左右翻转 >=3 次或原地卡转 >=10 帧且偏角可控时，强制退出 pivot 并清锁。
+            if (pivot_escape_guard.observe(pivot_turn_active, bearing_deg)) {
+                pivot_turn_active = false;
+                pivot_lock.reset();
+            }
             if (pivot_lock.lock_sign != 0) {
                 turn_hint_sign = pivot_lock.lock_sign;
                 turn_hint_ttl = kPondTurnHintDecayFrames;
@@ -1897,6 +1888,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 turn_hint_sign = 0;
             }
         } else if (!bypass_step_active && (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
+            if (missing_line_guard.observe_missing()) {
+                pivot_turn_active = false;
+                pivot_lock.reset();
+            }
             // 若刚从回线回到 Follow 仅推进 <=3 步（或累计位移 <40px）便再次失线，记录同位拉锯计数，阻断撞树死循环。
             if (returned_from_guide_back && follow_steps_after_gb > 0 &&
                 (follow_steps_after_gb <= 3 || follow_progress_after_gb < 40.0 * cur_scale)) {
@@ -2146,6 +2141,31 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                               : std::vector<FishShadow>{};
         skip_search_once = false;
         if (!candidates.empty()) {
+            const ImageView gate_water = scene.water.mask_small.view();
+            PondCastGateDecision first_reject{};
+            bool has_reject = false;
+            std::erase_if(candidates, [&](const FishShadow& fish) {
+                const auto dec = evaluate_pond_cast_gate(
+                    fish, geometry, route.feet, gate_water, ctx.mapper->scale(),
+                    locked_water_side, water_edge_enabled);
+                cast_gate_stats.record(dec.reason);
+                if (!dec.allowed && !has_reject) {
+                    first_reject = dec;
+                    has_reject = true;
+                }
+                return !dec.allowed;
+            });
+            if (candidates.empty() && has_reject && ctx.log) {
+                const double now_gate_s = ctx.clock->now_s();
+                if (now_gate_s - last_cast_gate_log_s >= 2.5) {
+                    last_cast_gate_log_s = now_gate_s;
+                    ctx.log(std::string("【出杆可达门控】本帧候选鱼影均不可达，继续沿岸推进（原因=") +
+                            pond_cast_gate_reason_name(first_reject.reason) +
+                            (first_reject.detail.empty() ? "" : ("，" + first_reject.detail)) + "）");
+                }
+            }
+        }
+        if (!candidates.empty()) {
             release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
             low_texture_steps = 0;
@@ -2218,11 +2238,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (release_verified) last_authorized_frame = Image::from_view(fv);
                         return release_verified;
                     };
-                    // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize。
+                    // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize；
+                    // 使用 PondFastAimWindow 自适应收缩普通鱼影瞄准超时，超时自动重置回退。
+                    const double aim_t0 = ctx.clock->now_s();
+                    const double aim_budget_s =
+                        std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - aim_t0);
                     auto aim = aim_and_cast_reticle_guarded(
-                        ctx, center(tracked), 0.2, std::min(5.5, deadline - ctx.clock->now_s()),
+                        ctx, center(tracked), 0.2, aim_budget_s,
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
                         cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                    const double aim_elapsed_s = ctx.clock->now_s() - aim_t0;
+                    const bool aim_timed_out = !aim.cast_released && aim_elapsed_s >= aim_budget_s * 0.90;
+                    fast_aim_window.observe(
+                        tracked, geometry, aim.cast_released && aim.hit_fish,
+                        aim_timed_out, aim_elapsed_s);
                     // #578 瞄准取消后原地单次切换另一条安全鱼影（屏蔽原目标 65px 半径，防盲目重瞄死循环）。
                     if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed &&
@@ -2486,9 +2515,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline) &&
                         (catch_limit <= 0 || out.total_catches < catch_limit)) {
                         release_sprint_hold(TouchReleaseReason::Interact);
+                        // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
+                        clear_stale_turn_state();
                         (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
                         before_step = {};
                         detail::emit_info(ctx, "钓完鱼已自动恢复俯视角，继续沿白线巡逻");
+                    } else {
+                        clear_stale_turn_state();
                     }
                     continue;
                 }
@@ -2674,6 +2707,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     }
     if (funnel.casts() > 0 || funnel.verify_rejects() > 0) {
         detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_s));
+    }
+    if (const std::string wd_summary = stall_watchdog.stats().format_summary_cn(); !wd_summary.empty()) {
+        detail::emit_info(ctx, wd_summary);
     }
     const std::string_view pond_status =
         frames.failed() ? "interrupted"

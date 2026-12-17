@@ -406,6 +406,7 @@
       ],
       "default_check": false,
       "option": [
+        "PondFish_PatrolSource",
         "PondFish_RouteMaterial",
         "PondFish_LineModel",
         "PondFish_SunHours",
@@ -8427,27 +8428,27 @@
     "TreeChopping_LineDetector": {
       "type": "select",
       "label": "白线检测方式",
-      "description": "默认使用传统视觉（CV）白线检测；选择 AI 可复用 4 类 inland_seg 模型协同耕土掩膜提取白线（缺失模型自动回退 CV）。",
-      "default_case": "cv",
+      "description": "默认使用 AI 增强：复用多光照 4 类 inland_seg（默认 v7）提取白线，并结合专用 3 类 chop_tile_seg 识别沙土砍树点（含树冠遮挡半块砖两帧复核，不依赖日照设置；缺失模型自动回退传统 CV）；也可切回传统视觉 CV。",
+      "default_case": "ai",
       "cases": [
         {
-          "name": "cv",
-          "label": "传统视觉 CV（默认）",
+          "name": "ai",
+          "label": "AI 增强（默认）",
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "line_detector": "cv"
+                "line_detector": "ai"
               }
             }
           }
         },
         {
-          "name": "ai",
-          "label": "AI 语义白线（复用 inland_seg）",
+          "name": "cv",
+          "label": "传统视觉 CV",
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "line_detector": "ai"
+                "line_detector": "cv"
               }
             }
           }
@@ -9532,15 +9533,56 @@
         }
       ]
     },
+    "PondFish_PatrolSource": {
+      "type": "select",
+      "label": "巡逻路线来源",
+      "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」，按分割水面陆地侧等距带贴岸巡逻（丢失时按配置回退白线并写日志）。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "沿白线（默认）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "water_edge",
+          "label": "沿塘水岸（雪天/白线被遮挡时可选，仅环塘）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "water_edge"
+              }
+            }
+          }
+        }
+      ]
+    },
     "PondFish_LineModel": {
       "type": "select",
       "label": "白线寻路模型",
-      "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用 4 类高精度 v6 模型（480×288，抗木桥与夜景干扰更强）；也可切换为 3 类经典轻量 v4 量化模型（320×192 + 经典白线融合，低配设备推理更快，适合对比经典寻路手感）。",
-      "default_case": "v6",
+      "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用多光照 4 类 v7 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；也可回切 4 类 v6 或 3 类轻量经典 v4 模型（缺失时按所选→v7→v6→v4→CV 自动回退）。",
+      "default_case": "v7",
       "cases": [
         {
+          "name": "v7",
+          "label": "多光照四类 v7（默认，480×288）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "line_model": "v7"
+              }
+            }
+          }
+        },
+        {
           "name": "v6",
-          "label": "四类高精度 v6（默认，480×288）",
+          "label": "四类经典 v6（480×288）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {

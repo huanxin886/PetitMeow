@@ -61,7 +61,7 @@ FixedAiHandles resolve_fixed_ai(const TaskContext& ctx, bool use_onnx) {
     }
     if (ctx.coastal_ai->segmenter.ready()) h.seg = &ctx.coastal_ai->segmenter;
     if (ctx.coastal_ai->beach_seg.ready()) h.beach = &ctx.coastal_ai->beach_seg;
-    if (ctx.coastal_ai->inland_seg.ready()) h.inland = &ctx.coastal_ai->inland_seg;
+    h.inland = ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver);
     if (ctx.coastal_ai->fish.ready()) h.fish = &ctx.coastal_ai->fish;
     return h;
 }

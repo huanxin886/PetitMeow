@@ -683,6 +683,7 @@ JsonValue build_coastal_ai_status_json(const CoastalAiBundle& bundle) {
     status.set("fish_det", bundle.fish.ready());
     const auto& rep = bundle.load_report();
     status.set("inland_seg", bundle.inland_seg.ready());
+    status.set("active_inland_version", bundle.active_inland_version());
     status.set("beach_seg", bundle.beach_seg.ready());
     status.set("beachcombing_det", bundle.beach_det.ready());
     status.set("beachcombing_det_crop", bundle.beach_crop_det.ready());

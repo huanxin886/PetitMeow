@@ -16,6 +16,7 @@
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/paving.hpp"
 #include "petit/water_vision.hpp"
+#include "water_mask_common.hpp"
 
 namespace petit {
 namespace {
@@ -1275,97 +1276,6 @@ int scale_mask_px_threshold_720(const ImageView& mask, int threshold_720) noexce
     const double ratio =
         (static_cast<double>(mask.width()) * static_cast<double>(mask.height())) / (1280.0 * 720.0);
     return std::max(1, static_cast<int>(std::lround(static_cast<double>(threshold_720) * ratio)));
-}
-
-// 防止深色树冠/强阴影被误判为 water_mask 后无条件擦除高耕土置信白线：
-// 仅当提供有效神经耕土掩膜 (>=600px@720p) 时，在 480x270 尺度识别高耕土置信走廊
-// （直接耕土重合，或位于 21x21 耕土闭运算走廊内且满足对侧耕土夹心或 15x15 局部耕土密度 >= 30%），
-// 解除走廊内伪水擦除；无耕土支撑的开放水域反光/瞄准圈仍 100% 强制擦除。
-Image build_soil_protected_water_mask(const ImageView& water_mask,
-                                      const ImageView& neural_soil_mask,
-                                      int out_w,
-                                      int out_h) {
-    if (water_mask.empty() || water_mask.channels() != 1 || out_w <= 0 || out_h <= 0) {
-        return {};
-    }
-    if (neural_soil_mask.empty() || neural_soil_mask.channels() != 1 ||
-        count_nonzero(neural_soil_mask) < scale_mask_px_threshold_720(neural_soil_mask, 600)) {
-        return align_binary_mask_nearest(water_mask, out_w, out_h);
-    }
-
-    Image wa_s = align_binary_mask_nearest(water_mask, kSoilCvW, kSoilCvH);
-    const Image so_s = align_binary_mask_nearest(neural_soil_mask, kSoilCvW, kSoilCvH);
-    const Image soil_closed = morph_close_ellipse_binary(so_s.view(), 21);
-
-    const int iw = kSoilCvW + 1;
-    std::vector<int> integral(static_cast<std::size_t>(kSoilCvH + 1) * static_cast<std::size_t>(iw), 0);
-    for (int y = 0; y < kSoilCvH; ++y) {
-        const std::uint8_t* srow = so_s.row(y);
-        int row_sum = 0;
-        const std::size_t cur_off = static_cast<std::size_t>(y + 1) * static_cast<std::size_t>(iw);
-        const std::size_t prev_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(iw);
-        for (int x = 0; x < kSoilCvW; ++x) {
-            row_sum += (srow[x] != 0) ? 1 : 0;
-            integral[cur_off + static_cast<std::size_t>(x + 1)] =
-                integral[prev_off + static_cast<std::size_t>(x + 1)] + row_sum;
-        }
-    }
-    auto soil_sum = [&](int x0, int y0, int x1, int y1) -> int {
-        x0 = std::clamp(x0, 0, kSoilCvW);
-        x1 = std::clamp(x1, 0, kSoilCvW);
-        y0 = std::clamp(y0, 0, kSoilCvH);
-        y1 = std::clamp(y1, 0, kSoilCvH);
-        if (x1 <= x0 || y1 <= y0) return 0;
-        return integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
-               integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
-               integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)] +
-               integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)];
-    };
-
-    static constexpr int kSandwichSteps[3] = {4, 8, 12};
-    constexpr int kWinR = 7;
-    for (int y = 0; y < kSoilCvH; ++y) {
-        std::uint8_t* wrow = wa_s.row(y);
-        const std::uint8_t* srow = so_s.row(y);
-        const std::uint8_t* crow = soil_closed.row(y);
-        for (int x = 0; x < kSoilCvW; ++x) {
-            if (wrow[x] == 0) continue;
-            if (srow[x] != 0) {
-                wrow[x] = 0;
-                continue;
-            }
-            if (crow[x] == 0) continue;
-            bool flanked = false;
-            for (const int d : kSandwichSteps) {
-                if ((x >= d && x + d < kSoilCvW && srow[x - d] != 0 && srow[x + d] != 0) ||
-                    (y >= d && y + d < kSoilCvH && so_s.row(y - d)[x] != 0 && so_s.row(y + d)[x] != 0)) {
-                    flanked = true;
-                    break;
-                }
-                if (x >= d && x + d < kSoilCvW && y >= d && y + d < kSoilCvH &&
-                    ((so_s.row(y - d)[x - d] != 0 && so_s.row(y + d)[x + d] != 0) ||
-                     (so_s.row(y - d)[x + d] != 0 && so_s.row(y + d)[x - d] != 0))) {
-                    flanked = true;
-                    break;
-                }
-            }
-            if (flanked) {
-                wrow[x] = 0;
-                continue;
-            }
-            const int x0 = std::max(0, x - kWinR);
-            const int y0 = std::max(0, y - kWinR);
-            const int x1 = std::min(kSoilCvW, x + kWinR + 1);
-            const int y1 = std::min(kSoilCvH, y + kWinR + 1);
-            const int win_area = (x1 - x0) * (y1 - y0);
-            if (win_area > 0 && soil_sum(x0, y0, x1, y1) * 100 >= win_area * 30) {
-                wrow[x] = 0;
-            }
-        }
-    }
-    return (out_w == kSoilCvW && out_h == kSoilCvH)
-               ? wa_s
-               : resize(wa_s.view(), out_w, out_h, InterpMode::Nearest);
 }
 
 Image build_inland_valid_land_mask(int kW,

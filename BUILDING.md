@@ -73,7 +73,7 @@ pwsh -NoProfile -File scripts/build-agent.ps1 -Clean -NdkDir "<path-to-android-s
 若需生成供 App 设置页通过 SAF 热导入或独立分发的离线资源包（文件名随 `resource/manifest.json` 的 `version` 自动生成，当前基线示例为 `0.3.5-beta.2`）：
 
 ```powershell
-# 完整版（含 PP-OCRv6 small、fish_det v6 FP32+INT8、coastal_seg 与 reticle_cls）-> dist/petitmeow-resource-v0.3.5-beta.2.zip + .sha256
+# 完整版（含 PP-OCRv6 small、fish_det v8 FP16-B+INT8、coastal_seg 与 reticle_cls）-> dist/petitmeow-resource-v0.3.5-beta.2.zip + .sha256
 pwsh -NoProfile -File scripts/build-resource-pack.ps1
 
 # 精简版（排除 resource/model/**/*.onnx，保留 keys.txt 与全部模板/锚点）-> dist/petitmeow-resource-v0.3.5-beta.2-lite.zip + .sha256
@@ -198,8 +198,8 @@ pwsh -NoProfile -File scripts/build-agent.ps1 -HostOnly
 | `resource/model/ocr/det.onnx` | PP-OCRv6 small 文本检测 | 是 | `9893172` | `66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/rec.onnx` | PP-OCRv6 small 文本识别 | 是 | `21146753` | `7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/keys.txt` | PP-OCRv6 词典 | 是 | `74947` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` | `MIT AND Apache-2.0` |
-| `resource/model/detect/fishing/fish_det.onnx` | 鱼影/金鱼主检测模型 v6（`dataset_v6_pond_fast`，FP32 ONNX） | 否 | `12706988` | `10da3517ec997fd383eb49cb952b1567393f792446de1bb0b7fffcaa6eccea5a` | `AGPL-3.0-only` |
-| `resource/model/detect/fishing/fish_det_int8.onnx` | 鱼影/金鱼检测静态 QDQ U8S8 INT8 变体（基于 `fish_det.onnx` v6 量化） | 否 | `3917404` | `dfb9f4d63788314a19f9d05f8ceb51381538d71b1060398e38a9f6bdad4b4ba8` | `AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det.onnx` | 鱼影/金鱼主检测模型 v8（多光照风格迁移增强，Opset 13 + FP16-B） | 否 | `6404834` | `b62904873e22a819858d0b766bd390ba69c96d8febcb29da9162aeb46380a9a1` | `AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det_int8.onnx` | 鱼影/金鱼检测静态 QDQ U8S8 INT8 变体（基于 `fish_det.onnx` v8 量化） | 否 | `3921885` | `5c71f886c5f3ade116d01d31f6ba08509fb35b707d194b85e7c8341bb0c01354` | `AGPL-3.0-only` |
 | `resource/model/coastal/reticle_cls.onnx` | 抛竿圈四分类（`MaaPetit@a326d64`） | 否 | `224536` | `e7160369df2fa05b7ab35d74a36c7e89321011c8842ce7de990cca0caf87911a` | `AGPL-3.0-only` |
 | `resource/model/coastal/coastal_seg.onnx` | 海岸水体与木码头分割（`MaaPetit@3754c25`） | 否 | `7650710` | `b49ca26a2c0bbe6cb72040467c52f22e1eeb0f78a113aa0fa7bdf8985c109d5f` | `AGPL-3.0-only` |
 | `resource/data/redeem_codes.json` | 11 个内置公测兑换码（`2026-12-04`） | 是 | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | `AGPL-3.0-only` |

@@ -19,7 +19,7 @@
 
 - **故意剔除的 PC 键帽模板（4 张，Android 无键盘键帽）**：`exploration/cook_skip_esc.png`、`exploration/food_z_key.png`、`exploration/interact_f.png`（手机端由炭棕交互胶囊快速检测器 `detect_dark_interact_pills` 替代）、`fishing/tool_tab.png`。
 - **模型与数据文件（7 视觉模型 × 双精度 = 14 份非 OCR `.onnx` + 3 份 OCR 资产，全部内置就绪）**：
-  - 钓鱼与海岸：`model/detect/fishing/fish_det.onnx`（v6 FP32，`12,706,988 B`）+ `fish_det_int8.onnx`（`3,917,404 B`）、`model/coastal/coastal_seg.onnx`（`7,650,710 B`）+ `coastal_seg_int8.onnx`（`2,349,824 B`）、`model/coastal/reticle_cls.onnx`（`224,536 B`）+ `reticle_cls_int8.onnx`（`71,470 B`）、`model/coastal/beach_seg.onnx`（`8,089,795 B`）+ `beach_seg_int8.onnx`（`2,463,175 B`）。
+  - 钓鱼与海岸：`model/detect/fishing/fish_det.onnx`（v8 FP16-B，`6,404,834 B`）+ `fish_det_int8.onnx`（`3,921,885 B`）、`model/coastal/coastal_seg.onnx`（`7,650,710 B`）+ `coastal_seg_int8.onnx`（`2,349,824 B`）、`model/coastal/reticle_cls.onnx`（`224,536 B`）+ `reticle_cls_int8.onnx`（`71,470 B`）、`model/coastal/beach_seg.onnx`（`8,089,795 B`）+ `beach_seg_int8.onnx`（`2,463,175 B`）。
   - 内陆与赶海：`model/inland/inland_seg.onnx`（`7,650,710 B`）+ `inland_seg_int8.onnx`（`2,597,763 B`）、`model/detect/beachcombing/beachcombing_det.onnx`（`6,424,825 B`）+ `beachcombing_det_int8.onnx`（`3,985,498 B`）、`model/detect/beachcombing/beachcombing_det_crop.onnx`（`6,347,959 B`）+ `beachcombing_det_crop_int8.onnx`（`3,831,738 B`）。
   - 必需 OCR 与图标：`model/ocr/det.onnx`（`9,893,172 B`）、`model/ocr/rec.onnx`（`21,146,753 B`）、`model/ocr/keys.txt`（`74,947 B`）、`icon.png`（`512×512 RGBA`）。
 

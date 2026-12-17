@@ -13,7 +13,7 @@
     "count": 35,
     "groups": 6,
     "presets": 8,
-    "options": 271
+    "options": 272
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -115,19 +115,19 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 12706988,
-      "sha256": "10da3517ec997fd383eb49cb952b1567393f792446de1bb0b7fffcaa6eccea5a",
+      "size": 6404834,
+      "sha256": "b62904873e22a819858d0b766bd390ba69c96d8febcb29da9162aeb46380a9a1",
       "license": "AGPL-3.0-only",
-      "source": "upstream fish detector v6 (dataset_v6_pond_fast, FP32 ONNX)"
+      "source": "architect9331/MaaPetit@42e1c429 resource/model/fish/fish_det.onnx (v8 multi-lighting style-augmented, Opset 13 + FP16-B)"
     },
     {
       "path": "resource/model/detect/fishing/fish_det_int8.onnx",
       "role": "fish_shadow_detector_int8",
       "required": false,
-      "size": 3917404,
-      "sha256": "dfb9f4d63788314a19f9d05f8ceb51381538d71b1060398e38a9f6bdad4b4ba8",
+      "size": 3921885,
+      "sha256": "5c71f886c5f3ade116d01d31f6ba08509fb35b707d194b85e7c8341bb0c01354",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v6 (balanced)"
+      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v8 (early-p3cls-head-tail)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",
@@ -166,6 +166,24 @@
       "source": "static QDQ U8S8 INT8 quantization of coastal_seg.onnx"
     },
     {
+      "path": "resource/model/inland/inland_seg_v7.onnx",
+      "role": "inland_water_line_segmenter_v7",
+      "required": false,
+      "size": 3829480,
+      "sha256": "758a5f431cbd0c9d21f760f059bb18bb334bf6f0bdb2489ac6478e38cbd74fc6",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit@593d6d06 resource/model/inland/inland_seg.onnx (v7 4-class 480x288 multi-lighting FP16-B ONNX)"
+    },
+    {
+      "path": "resource/model/inland/inland_seg_v7_int8.onnx",
+      "role": "inland_water_line_segmenter_v7_int8",
+      "required": false,
+      "size": 2978126,
+      "sha256": "63ab238484267c77b63223b3c25645daa581edc9987c67f732945333f16055b5",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of inland_seg_v7.onnx (shallow-decoder, 480x288 4-class)"
+    },
+    {
       "path": "resource/model/inland/inland_seg.onnx",
       "role": "inland_water_line_segmenter",
       "required": false,
@@ -200,6 +218,24 @@
       "sha256": "8acc71423ce7bdbee2d689373f41bdf0c69cb1c9531febe7d6fe21b737ef9d4f",
       "license": "AGPL-3.0-only",
       "source": "static QDQ U8S8 INT8 quantization of inland_seg_v4.onnx (320x192 3-class)"
+    },
+    {
+      "path": "resource/model/tree/chop_tile_seg.onnx",
+      "role": "chop_tile_segmenter",
+      "required": false,
+      "size": 3829161,
+      "sha256": "bd6853655070909d340b247fafcf89c021212ea6950d91287cdb7df723c21e3e",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit@0eccefd2 resource/model/tree/chop_tile_seg.onnx (3-class 480x288 FP16-B ONNX)"
+    },
+    {
+      "path": "resource/model/tree/chop_tile_seg_int8.onnx",
+      "role": "chop_tile_segmenter_int8",
+      "required": false,
+      "size": 2977461,
+      "sha256": "dbd71ab408fe2e1e047018416d94261954f97f06f7adc53774761e9821bddeea",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of chop_tile_seg.onnx (shallow-decoder, 480x288 3-class)"
     },
     {
       "path": "resource/model/coastal/beach_seg.onnx",

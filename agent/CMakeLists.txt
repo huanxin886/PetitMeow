@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121604)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121701)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -93,7 +93,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121604)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121701)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -109,6 +109,11 @@ add_library(petit_core STATIC
     src/eat_diagnostics.cpp
     src/frame_stamp.cpp
     src/line_route.cpp
+    src/water_mask_common.cpp
+    src/pond_water_edge.cpp
+    src/pond_cast_gate.cpp
+    src/pond_stall_watchdog.cpp
+    src/pond_patrol_guard.cpp
     src/paving.cpp
     src/task_pond.cpp
     src/image.cpp
@@ -131,6 +136,7 @@ add_library(petit_core STATIC
     src/ort_fish_engine.cpp
     src/ort_session.cpp
     src/coastal_ai.cpp
+    src/chop_tile_ai.cpp
     src/beach_vision.cpp
     src/water_vision.cpp
     src/water_river_vision.cpp
@@ -212,7 +218,7 @@ target_include_directories(petit_core SYSTEM PRIVATE
 )
 target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121604)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121701)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -782,4 +788,30 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_frame_stamp COMMAND test_frame_stamp)
     petit_configure_test_env(test_frame_stamp 40)
+
+    # 鱼塘贴岸水缘巡逻、出杆可达门控、真静止看门狗与摆头防锁离线独立单测
+    add_executable(test_pond_water_edge tests/test_pond_water_edge.cpp)
+    target_link_libraries(test_pond_water_edge PRIVATE petit_core)
+    target_include_directories(test_pond_water_edge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if (NOT MSVC)
+        target_compile_options(test_pond_water_edge PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_pond_water_edge PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_pond_water_edge COMMAND test_pond_water_edge)
+    petit_configure_test_env(test_pond_water_edge 40)
+
+    # #739 砍树点 3 类语义分割模型、树冠遮挡半块砖两帧复核与拐角脚下白线锚定离线单测
+    add_executable(test_chop_tile_ai tests/test_chop_tile_ai.cpp)
+    target_link_libraries(test_chop_tile_ai PRIVATE petit_core)
+    target_include_directories(test_chop_tile_ai PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if (NOT MSVC)
+        target_compile_options(test_chop_tile_ai PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_chop_tile_ai PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_chop_tile_ai COMMAND test_chop_tile_ai)
+    petit_configure_test_env(test_chop_tile_ai 60)
 endif()

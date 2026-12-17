@@ -55,7 +55,7 @@ class ModelVariantScannerTest {
             "resource/model/coastal/coastal_seg",
             "resource/model/detect/fishing/fish_det",
             "resource/model/coastal/reticle_cls",
-            "resource/model/inland/inland_seg",
+            "resource/model/inland/inland_seg_v7",
             "resource/model/coastal/beach_seg",
             "resource/model/detect/beachcombing/beachcombing_det",
             "resource/model/detect/beachcombing/beachcombing_det_crop",
@@ -230,5 +230,32 @@ class ModelVariantScannerTest {
             ModelPrecision.FP32,
             ModelVariantScanner.resolveEffectivePrecision(ModelPrecision.FP32, fishAfterExt.availablePrecisions),
         )
+    }
+
+    @Test
+    fun `inland_seg prefers v7 and falls back to v6 then v4 with version tag and fallback flag`() {
+        val spec = ModelVariantScanner.specFor(AiModelIds.INLAND_SEG)!!
+
+        val v7Root = temp.newFolder("pi_inland_v7")
+        writeModel(File(v7Root, "resource/model/inland/inland_seg_v7_int8.onnx"))
+        writeModel(File(v7Root, "resource/model/inland/inland_seg_int8.onnx"))
+        val v7 = ModelVariantScanner.scanModel(v7Root, spec)
+        assertEquals("v7", v7.activeVersionTag)
+        assertFalse(v7.versionFellBack)
+        assertEquals("inland_seg_v7_int8.onnx", v7.availableFiles[ModelPrecision.INT8])
+
+        val v6Root = temp.newFolder("pi_inland_v6_fallback")
+        writeModel(File(v6Root, "resource/model/inland/inland_seg_int8.onnx"))
+        val v6 = ModelVariantScanner.scanModel(v6Root, spec)
+        assertEquals("v6", v6.activeVersionTag)
+        assertTrue(v6.versionFellBack)
+        assertEquals("inland_seg_int8.onnx", v6.availableFiles[ModelPrecision.INT8])
+
+        val v4Root = temp.newFolder("pi_inland_v4_fallback")
+        writeModel(File(v4Root, "resource/model/inland/inland_seg_v4_int8.onnx"))
+        val v4 = ModelVariantScanner.scanModel(v4Root, spec)
+        assertEquals("v4", v4.activeVersionTag)
+        assertTrue(v4.versionFellBack)
+        assertEquals("inland_seg_v4_int8.onnx", v4.availableFiles[ModelPrecision.INT8])
     }
 }

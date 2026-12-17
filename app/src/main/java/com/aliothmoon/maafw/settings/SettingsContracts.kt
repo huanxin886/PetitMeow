@@ -51,6 +51,8 @@ data class ModelPrecisionItemUiState(
     val availableFiles: Map<ModelPrecision, String> = emptyMap(),
     val fallbackNotice: Boolean = false,
     val showOnlyWhenMultiple: Boolean = false,
+    val activeVersionTag: String? = null,
+    val versionFellBack: Boolean = false,
 ) {
     val isInstalled: Boolean get() = availablePrecisions.isNotEmpty()
 

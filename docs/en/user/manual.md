@@ -163,7 +163,7 @@ The `periodic` group includes **5 fishing tasks** and **1 scheduled coastal pick
 
 | Task ID | Label | Scenario & Starting Position | Defaults & Highlights |
 | :--- | :--- | :--- | :--- |
-| `PetitFixedFishing` | **Fixed Spot Fishing** | Rivers, ponds, or fixed shore spots; stand facing water holding a rod | Default `20` casts, 4 cast strategies (default `v034_classic`), `fish_det` v6 FP32/INT8 fusion, background-subtracted reeling, radiant screenshot (UID-masked) & auto-eat |
+| `PetitFixedFishing` | **Fixed Spot Fishing** | Rivers, ponds, or fixed shore spots; stand facing water holding a rod | Default `20` casts, 4 cast strategies (default `v034_classic`), `fish_det` v8 FP16-B/INT8 fusion, background-subtracted reeling, radiant screenshot (UID-masked) & auto-eat |
 | `PetitCoastalFishing` | **Coastal Patrol Fishing** | Home planet or island shore | Normal fishing by default (`PatrolOnly = off`); default-on `beach_seg` + `coastal_seg` 4-step safety dual-model synergy (isolating walkable shoals out of navigable deep-ocean mask); `loop` / `one_way`, **3-tier sprint** (`smart` default / `always` / `off`), 4 cast strategies, constant-speed yaw, two-tier unstuck, radiant screenshots & **keeps rod equipped after casts without repeatedly opening the toolbar** |
 | `PetitRiverFishing` | **River Patrol Fishing** | Freshwater riverbanks | Default `20` catches / `15` min; `loop` or `one_way`, 4 cast strategies, radiant screenshots; filters out map overlay frames |
 | `PetitInlandLakeFishing` | **Inland Lake Fishing** | Home-planet pond routes (Issue `#473`) | 13 options; integrates `inland_seg` (FP32/INT8) 3-class inland water & white-line segmentation alongside `PondFish_RouteMaterial` **7 road materials** (`white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`), 4 cast strategies (default `v034_classic`), bobber-splash polling, bounded return-to-road & no-sprint safety |
@@ -180,7 +180,7 @@ The `periodic` group includes **5 fishing tasks** and **1 scheduled coastal pick
   - **`flick_cast`**: Direct flick ray to outer circle + steady observation & release.
   Includes pre-cast body alignment (`|Δθ| <= 45°`), Anti-Windup clamping, `>=260ms` stationary anti-turn hold, `t=0.30s` red-knob early abort, and **keeping the rod equipped after coastal casts without repeatedly opening the toolbar**.
 - **Phase-Aligned Background Subtraction (Issue `#482`) & Red-Line Tension Control**: `ReelBackgroundModel` subtracts static red wooden piers, lamp posts, and pink sand; with `*_GentleRedline` enabled, Shizuku / Root runs `45ms / 115ms` pulses while Accessibility degrades safely to `85ms / 195ms`.
-- **7-Model Dual-Precision ONNX, Settings Switch & `<=50%` CPU Core Cap**: Legacy `fish_n_640.onnx` has been completely removed in favor of **all 7 vision models × base + static QDQ U8S8 INT8 variants (14 non-OCR `.onnx` files)**: `coastal_seg`, `fish_det` v6, `reticle_cls`, `inland_seg`, `beach_seg`, `beachcombing_det`, and `beachcombing_det_crop` (smooth pure-vision fallback when absent). Switch per-model precision inside the collapsible columnar **Settings → Performance & Thermal Guard → Per-Model Precision** drawer, bounded by a hard `<= 50%` real CPU core thread cap (`min 1`).
+- **7-Model Dual-Precision ONNX, Settings Switch & `<=50%` CPU Core Cap**: Legacy `fish_n_640.onnx` has been completely removed in favor of **all 7 vision models × base + static QDQ U8S8 INT8 variants (14 non-OCR `.onnx` files)**: `coastal_seg`, `fish_det` v8, `reticle_cls`, `inland_seg`, `beach_seg`, `beachcombing_det`, and `beachcombing_det_crop` (smooth pure-vision fallback when absent). Switch per-model precision inside the collapsible columnar **Settings → Performance & Thermal Guard → Per-Model Precision** drawer, bounded by a hard `<= 50%` real CPU core thread cap (`min 1`).
 - **Radiant Catch Auto-Screenshots, Call Hangup & Auto-Eat**: All 4 primary fishing tasks support `*_RadiantScreenshot` (with `*_RadiantScreenshotMaskUid` enabled by default to black out the bottom-right UID), 1.5s-throttled incoming-call hangup, monthly-card overlay guard, auto-eat, and the local fishing statistics ledger.
 
 ---
@@ -406,7 +406,7 @@ Check **Phone → Settings → Graphics (`画面`) → `UI缩进` (UI Inset)** i
 
 Legacy `fish_n_640.onnx` has been completely removed. All **7 optional vision models × base + static QDQ U8S8 INT8 variants (14 non-OCR `.onnx` files)** live relative to `<piRoot>/resource/`:
 
-- `model/detect/fishing/fish_det.onnx` & `fish_det_int8.onnx` (v6 fish & goldfish detector)
+- `model/detect/fishing/fish_det.onnx` & `fish_det_int8.onnx` (v8 fish & goldfish detector)
 - `model/coastal/coastal_seg.onnx` & `coastal_seg_int8.onnx` (coastal water & wooden-pier segmentation)
 - `model/coastal/reticle_cls.onnx` & `reticle_cls_int8.onnx` (4-class cast reticle classifier)
 - `model/coastal/beach_seg.onnx` & `beach_seg_int8.onnx` (4-class beach & shoal segmentation, default-on synergy with `coastal_seg`)

@@ -19,7 +19,7 @@
 
 - **Intentionally excluded PC keycap templates (4 files; Android has no keyboard keycaps)**: `exploration/cook_skip_esc.png`, `exploration/food_z_key.png`, `exploration/interact_f.png` (replaced on mobile by the fast charcoal-brown interact capsule detector `detect_dark_interact_pills`), and `fishing/tool_tab.png`.
 - **Models & data files (all 7 vision models × dual precision = 14 non-OCR `.onnx` + 3 OCR assets bundled)**:
-  - Fishing & coastal: `model/detect/fishing/fish_det.onnx` (v6 FP32, `12,706,988 B`) + `fish_det_int8.onnx` (`3,917,404 B`), `model/coastal/coastal_seg.onnx` (`7,650,710 B`) + `coastal_seg_int8.onnx` (`2,349,824 B`), `model/coastal/reticle_cls.onnx` (`224,536 B`) + `reticle_cls_int8.onnx` (`71,470 B`), `model/coastal/beach_seg.onnx` (`8,089,795 B`) + `beach_seg_int8.onnx` (`2,463,175 B`).
+  - Fishing & coastal: `model/detect/fishing/fish_det.onnx` (v8 FP16-B, `6,404,834 B`) + `fish_det_int8.onnx` (`3,921,885 B`), `model/coastal/coastal_seg.onnx` (`7,650,710 B`) + `coastal_seg_int8.onnx` (`2,349,824 B`), `model/coastal/reticle_cls.onnx` (`224,536 B`) + `reticle_cls_int8.onnx` (`71,470 B`), `model/coastal/beach_seg.onnx` (`8,089,795 B`) + `beach_seg_int8.onnx` (`2,463,175 B`).
   - Inland & beachcombing: `model/inland/inland_seg.onnx` (`7,650,710 B`) + `inland_seg_int8.onnx` (`2,597,763 B`), `model/detect/beachcombing/beachcombing_det.onnx` (`6,424,825 B`) + `beachcombing_det_int8.onnx` (`3,985,498 B`), `model/detect/beachcombing/beachcombing_det_crop.onnx` (`6,347,959 B`) + `beachcombing_det_crop_int8.onnx` (`3,831,738 B`).
   - Required OCR & icon: `model/ocr/det.onnx` (`9,893,172 B`), `model/ocr/rec.onnx` (`21,146,753 B`), `model/ocr/keys.txt` (`74,947 B`), `icon.png` (`512×512 RGBA`).
 

@@ -1675,7 +1675,7 @@ PETIT_TEST(WoodLineDetectorOptionCvAiAndFallback) {
     // 1. 解析默认值与 cv / ai（大小写兼容）及非法值拦截（后续合法 sun_hours 绝不可覆写 valid=false）。
     const auto def_cfg = nav::AutoWoodcuttingConfig::from_json("{}");
     EXPECT_TRUE(def_cfg.valid);
-    EXPECT_EQ(def_cfg.line_detector, std::string("cv"));
+    EXPECT_EQ(def_cfg.line_detector, std::string("ai"));
 
     const auto ai_cfg = nav::AutoWoodcuttingConfig::from_json(R"({"line_detector":"AI","sun_hours":"07:00-16:00"})");
     EXPECT_TRUE(ai_cfg.valid);

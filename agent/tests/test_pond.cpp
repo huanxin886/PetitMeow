@@ -1069,12 +1069,12 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
         EXPECT_EQ(static_cast<int>(res3->white_line_mask_small.row(5)[4]), 255);
     }
 
-    // 3. 真实 4 类 inland_seg.onnx 与 inland_seg_int8.onnx 端到端加载推理 + budget==1 严格串行线程门禁。
+    // 3. 真实 4 类默认 v7 inland_seg_v7.onnx 与 inland_seg_v7_int8.onnx 端到端加载推理 + budget==1 严格串行线程门禁。
 #ifdef PETIT_REPO_RESOURCE_DIR
     namespace fs = std::filesystem;
     const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
-    const fs::path fp32_path = repo_res / "model/inland/inland_seg.onnx";
-    const fs::path int8_path = repo_res / "model/inland/inland_seg_int8.onnx";
+    const fs::path fp32_path = repo_res / "model/inland/inland_seg_v7.onnx";
+    const fs::path int8_path = repo_res / "model/inland/inland_seg_v7_int8.onnx";
     if (OrtRuntime::instance().available() && fs::is_regular_file(fp32_path) && fs::is_regular_file(int8_path)) {
         ResourceResolver resolver(repo_res, fs::path{});
         const Image sample = make_pond_water_and_white_line(1280, 720);
@@ -1089,6 +1089,7 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
             EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
             EXPECT_FALSE(bundle.allow_parallel());
             EXPECT_TRUE(bundle.inland_seg.ready());
+            EXPECT_EQ(bundle.active_inland_version(), std::string("v7"));
             EXPECT_EQ(bundle.inland_seg.intra_threads(), 1);
             if (bundle.fish.ready()) {
                 EXPECT_EQ(bundle.fish.intra_threads(), 1);
@@ -1097,17 +1098,17 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
             EXPECT_TRUE(rep.ready);
             if (std::string(pref) == "fp32") {
                 EXPECT_FALSE(rep.fell_back);
-                EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+                EXPECT_EQ(rep.filename, std::string("inland_seg_v7.onnx"));
             } else {
                 const bool old_host_opset_limit =
                     rep.fell_back && rep.fallback_reason == "ort_load_failed" &&
                     rep.load_error.find("ai.onnx.ml") != std::string::npos;
                 if (old_host_opset_limit) {
-                    EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+                    EXPECT_EQ(rep.filename, std::string("inland_seg_v7.onnx"));
                     EXPECT_EQ(rep.resolved, ModelPrecision::Fp32);
                 } else {
                     EXPECT_FALSE(rep.fell_back);
-                    EXPECT_EQ(rep.filename, std::string("inland_seg_int8.onnx"));
+                    EXPECT_EQ(rep.filename, std::string("inland_seg_v7_int8.onnx"));
                     EXPECT_EQ(rep.resolved, ModelPrecision::Int8);
                 }
             }
@@ -1856,11 +1857,15 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
 }
 
 PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
-    // 1. 默认配置保持 v6，支持显式 v4 / v6（忽略大小写），严格拒绝非法模型名与非字符串。
+    // 1. 默认配置升级为 v7，支持显式 v7 / v6 / v4（忽略大小写），严格拒绝非法模型名与非字符串。
     {
         const auto def = PondFishingConfig::from_json("{}");
         EXPECT_TRUE(def.error.empty());
-        EXPECT_EQ(def.line_model, std::string("v6"));
+        EXPECT_EQ(def.line_model, std::string("v7"));
+
+        const auto v7 = PondFishingConfig::from_json(R"({"line_model":"V7"})");
+        EXPECT_TRUE(v7.error.empty());
+        EXPECT_EQ(v7.line_model, std::string("v7"));
 
         const auto v4 = PondFishingConfig::from_json(R"({"line_model":"V4"})");
         EXPECT_TRUE(v4.error.empty());
@@ -2425,4 +2430,56 @@ PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
     EXPECT_TRUE(res.error_code != std::string("pond_water_ahead"));
     EXPECT_TRUE(res.ok);
     EXPECT_TRUE(f.backend.operations >= 2);
+}
+
+PETIT_TEST(PondFishDetV8ThresholdCalibration) {
+    const InlandPondFishDetectOptions opts{};
+    EXPECT_NEAR(opts.conf_fish, 0.35, 1e-6);
+    EXPECT_NEAR(opts.conf_gold, 0.35, 1e-6);
+
+    // 端到端边界验证：默认 conf_fish=0.35 必须拒收旧阈值区间 0.30，放行 0.36。
+    struct ThresholdFishEngine final : IFishInferenceEngine {
+        bool is_loaded() const override { return true; }
+        Result<RawYoloTensor> run(const std::vector<float>&, int input_w, int input_h) override {
+            const double scale = std::min(static_cast<double>(input_w) / 1280.0,
+                                          static_cast<double>(input_h) / 720.0);
+            const double pad_x = static_cast<double>((input_w - static_cast<int>(std::lround(1280.0 * scale))) / 2);
+            const double pad_y = static_cast<double>((input_h - static_cast<int>(std::lround(720.0 * scale))) / 2);
+            const std::vector<FishDetection> dets = {
+                {520, 300, 560, 330, 0.30, 0},
+                {700, 300, 740, 330, 0.36, 0},
+            };
+            RawYoloTensor t{};
+            t.dim0 = 1;
+            t.dim1 = static_cast<int>(dets.size());
+            t.dim2 = 6;
+            for (const auto& d : dets) {
+                t.data.push_back(static_cast<float>(d.x1 * scale + pad_x));
+                t.data.push_back(static_cast<float>(d.y1 * scale + pad_y));
+                t.data.push_back(static_cast<float>(d.x2 * scale + pad_x));
+                t.data.push_back(static_cast<float>(d.y2 * scale + pad_y));
+                t.data.push_back(static_cast<float>(d.score));
+                t.data.push_back(static_cast<float>(d.class_id));
+            }
+            return Result<RawYoloTensor>::success(std::move(t));
+        }
+    };
+
+    const CoordMapper mapper(1280, 720);
+    Image frame(1280, 720, PixelFormat::BGR24, 0);
+    frame.fill_bgr(130, 120, 40);
+    RiverSegmentResult rv{};
+    rv.mask_small = Image(320, 180, 1, 0);
+    for (int y = 50; y < 140; ++y) {
+        std::fill_n(rv.mask_small.row(y) + 100, 130, std::uint8_t{255});
+    }
+    rv.river_ratio = 0.25;
+    rv.med_h = 40.0;
+
+    auto eng = std::make_shared<ThresholdFishEngine>();
+    FishDetector det(eng);
+    const auto hits = detect_inland_pond_fish_shadows(frame.view(), mapper, rv, nullptr, &det, opts);
+    EXPECT_EQ(hits.size(), std::size_t{1});
+    EXPECT_NEAR(hits.front().cx, 720.0, 4.0);
+    EXPECT_TRUE(hits.front().score >= 0.35);
 }
