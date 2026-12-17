@@ -344,4 +344,89 @@ class PermissionGrantHelperTest {
         )
         assertEquals("$otherExisting:$concurrentlyAdded:$fullId", storedServices)
     }
+
+    @Test
+    fun grantRestrictedSettingsPermission_android13Plus_binderFails_fallsBackToAppopsShell() {
+        val commands = mutableListOf<String>()
+        val ok = PermissionGrantHelper.grantRestrictedSettingsPermission(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = Build.VERSION_CODES.TIRAMISU,
+            allowBinderOp = { _, _ -> false },
+            shellExec = { cmd ->
+                commands += cmd
+                0
+            },
+        )
+        assertTrue(ok)
+        assertEquals(
+            listOf(
+                "appops set --uid $pkg ACCESS_RESTRICTED_SETTINGS allow",
+                "appops set $pkg ACCESS_RESTRICTED_SETTINGS allow",
+            ),
+            commands,
+        )
+    }
+
+    @Test
+    fun grantAccessibilityServiceViaShell_handlesNullInitialValueAndEnablesService() {
+        val serviceId = "io.github.huanxin886.petitmeow/com.aliothmoon.maafw.service.AccessibilityHelperService"
+        var storedServices = "null"
+        var storedEnabled = "null"
+        val writes = mutableListOf<String>()
+
+        val ok = PermissionGrantHelper.grantAccessibilityServiceViaShell(
+            serviceId = serviceId,
+            userId = 0,
+            shellExec = { cmd ->
+                writes += cmd
+                when {
+                    cmd.startsWith("settings put secure enabled_accessibility_services ") -> {
+                        storedServices = cmd.substringAfter("enabled_accessibility_services ").trim().trim('\'')
+                        0
+                    }
+                    cmd.startsWith("settings put secure accessibility_enabled ") -> {
+                        storedEnabled = cmd.substringAfter("accessibility_enabled ").trim()
+                        0
+                    }
+                    else -> 1
+                }
+            },
+            shellExecOutput = { cmd ->
+                when {
+                    cmd.contains("enabled_accessibility_services") -> RemoteUtils.ShellExecResult(0, "$storedServices\n")
+                    cmd.contains("accessibility_enabled") -> RemoteUtils.ShellExecResult(0, "$storedEnabled\n")
+                    else -> RemoteUtils.ShellExecResult(1, "")
+                }
+            },
+            sleepMs = {},
+        )
+
+        assertTrue(ok)
+        assertEquals(serviceId, storedServices)
+        assertEquals("1", storedEnabled)
+        assertEquals(
+            listOf(
+                "settings put secure enabled_accessibility_services '$serviceId'",
+                "settings put secure accessibility_enabled 1",
+            ),
+            writes,
+        )
+    }
+
+    @Test
+    fun grantAccessibilityServiceViaShell_rejectsUnsafeServiceId() {
+        val commands = mutableListOf<String>()
+        val ok = PermissionGrantHelper.grantAccessibilityServiceViaShell(
+            serviceId = "com.example/.Svc; rm -rf /",
+            shellExec = { cmd ->
+                commands += cmd
+                0
+            },
+            shellExecOutput = { RemoteUtils.ShellExecResult(0, "null") },
+            sleepMs = {},
+        )
+        assertFalse(ok)
+        assertTrue("非法组件名不得拼入 settings shell 命令", commands.isEmpty())
+    }
 }

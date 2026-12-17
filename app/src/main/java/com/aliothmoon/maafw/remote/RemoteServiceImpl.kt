@@ -1901,9 +1901,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
         ) {
             granted = granted or PrivilegedGrant.OVERLAY
         }
-        // 服务 id 不用过 binder 传：特权进程跑的就是这个 APK，直接引用常量即可
+        // 服务 id 不用过 binder 传：特权进程跑的就是这个 APK，直接引用常量即可；同时传入 packageName/uid 以便放行 Android 13+ 受限设置
         if (permissions and PrivilegedGrant.ACCESSIBILITY != 0 &&
-            PermissionGrantHelper.grantAccessibilityService(AccessibilityHelperService.SERVICE_ID)
+            PermissionGrantHelper.grantAccessibilityService(AccessibilityHelperService.SERVICE_ID, packageName, uid)
         ) {
             granted = granted or PrivilegedGrant.ACCESSIBILITY
         }
