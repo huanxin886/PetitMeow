@@ -207,4 +207,52 @@ class LogExportCollectorTest {
         assertEquals(listOf("log/maafw.log"), kept)
         assertEquals("Collector must never create or delete directories/files inside maafw.log dir (#631)", beforeEntries, afterEntries)
     }
+
+    @Test
+    fun `v6 compressed backups match uncompressed globs and tmp files are excluded`() {
+        write("log/maafw.log")
+        write("log/maafw.bak.2026.10.08-10.34.10.978.log.gz", ageDays = 1)
+        write("log/maafw.bak.2026.10.08-10.35.00.000.log.gz.tmp")
+        write("pi/debug/maafw.log")
+        write("pi/debug/maafw.bak.2026.10.08-10.34.10.978.log.gz", ageDays = 1)
+        write("pi/debug/maafw.bak.2026.10.08-10.35.00.000.log.tmp")
+
+        val ownKept = collect()
+        assertEquals(
+            setOf("log/maafw.log", "log/maafw.bak.2026.10.08-10.34.10.978.log.gz"),
+            ownKept.toSet(),
+        )
+
+        val piKept = collectPi("debug/**/*.log")
+        assertEquals(
+            setOf("pi/debug/maafw.log", "pi/debug/maafw.bak.2026.10.08-10.34.10.978.log.gz"),
+            piKept.toSet(),
+        )
+
+        val windowed = LogExportCollector.collectTimeWindowedFrameworkLogs(
+            roots = listOf(File(base, "log")),
+            piLogs = LogExportCollector.PiLogs(File(base, "pi"), listOf("debug/**/*.log")),
+        ).map { it.relativeTo(base).invariantSeparatorsPath }.toSet()
+        assertEquals(
+            setOf(
+                "log/maafw.log",
+                "log/maafw.bak.2026.10.08-10.34.10.978.log.gz",
+                "pi/debug/maafw.log",
+                "pi/debug/maafw.bak.2026.10.08-10.34.10.978.log.gz",
+            ),
+            windowed,
+        )
+
+        val plan = LogExportCollector.plan(
+            listOf(
+                File(base, "log/maafw.log"),
+                File(base, "log/maafw.bak.2026.10.08-10.34.10.978.log.gz"),
+            ),
+        )
+        assertEquals(listOf("log/maafw.log"), plan.required.map { it.relativeTo(base).invariantSeparatorsPath })
+        assertEquals(
+            listOf("log/maafw.bak.2026.10.08-10.34.10.978.log.gz"),
+            plan.optional.map { it.relativeTo(base).invariantSeparatorsPath },
+        )
+    }
 }

@@ -47,8 +47,11 @@ object LogExportCollector {
      */
     data class PiLogs(val root: File, val include: List<String>)
 
-    /** MaaFramework 轮转出的备份，份数不设上限 */
-    private val MAAFW_BACKUP = Regex("""maafw\.bak\..+\.log""")
+    /** MaaFramework 轮转出的备份，份数不设上限；v6 起轮转完压成 `.log.gz` */
+    private val MAAFW_BACKUP = Regex("""maafw\.bak\..+\.log(?:\.gz)?""")
+
+    /** v6 轮转、压缩写到一半的临时文件：不参与导出，避免夹带损坏半成品或上百 MB 孤儿 */
+    private val MAAFW_TEMP = Regex("""maafw\.bak\..+\.tmp""")
 
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg")
 
@@ -348,6 +351,7 @@ object LogExportCollector {
     }
 
     private fun isFrameworkLogFile(file: File): Boolean {
+        if (MAAFW_TEMP.matches(file.name)) return false
         val name = file.name.lowercase()
         return name == "maafw.log" || name == "maa.log" || MAAFW_BACKUP.matches(file.name)
     }
@@ -366,6 +370,7 @@ object LogExportCollector {
         val path = file.invariantSeparatorsPath
         // 上一次导出的 zip 不能再打进这一次，否则每导一次体积翻一倍
         if (path.contains("/$EXPORT_DIR_NAME/")) return false
+        if (MAAFW_TEMP.matches(file.name)) return false
         if (!isRolling(path)) return true
         return file.lastModified() >= rollingCutoff
     }
@@ -384,8 +389,11 @@ object LogExportCollector {
             .filter { it.isDirectory }
             .flatMap { it.walkTopDown() }
             .filter { file ->
+                if (MAAFW_TEMP.matches(file.name)) return@filter false
                 val relative = file.relativeTo(piLogs.root).invariantSeparatorsPath
-                patterns.any { it.matches(relative) }
+                // v6 把轮转备份就地压成 `.gz`，按原名写的 glob 也要认
+                val uncompressed = relative.removeSuffix(".gz")
+                patterns.any { it.matches(relative) || it.matches(uncompressed) }
             }
             .filter { it.isFile }
     }
