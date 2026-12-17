@@ -1318,27 +1318,31 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
         EXPECT_EQ(guard.active_count(), 0);
 
         // 2. 单指浮标瞄准与右上取消：在 Accessibility 单指模式下仅用 contact 0，
-        // 按真机实测抛竿摇杆中心 (1132,526) 起手、Anti-Windup 半径 <= 114px，取消滑至右上「✕」区 (1200,320) 等 0.20s 松手。
-        bool saw_cancel_pos = false;
+        // 按真机实测抛竿摇杆中心 (1132,526) 起手、Anti-Windup 半径 <= 114px，
+        // 取消经 6 步斜坡滑至右上「✕」区 (1218,336) 等 0.22s 松手。
+        std::size_t cancel_end_idx = tb.evs.size();
         double cancel_move_t = -1.0;
         double up_t = -1.0;
         for (std::size_t i = 0; i < tb.evs.size(); ++i) {
             const auto& e = tb.evs[i];
             EXPECT_EQ(e.c, 0);
-            if (e.op == "move" && e.x == 1200 && e.y == 320) {
-                saw_cancel_pos = true;
+            if (e.op == "move" && e.x == 1218 && e.y == 336 && cancel_end_idx == tb.evs.size()) {
+                cancel_end_idx = i;
                 cancel_move_t = e.t;
-            } else if (e.op == "move" && !saw_cancel_pos) {
-                // 取消前的瞄准移动（排除取消中点）须留在 <= 0.95*R_max (114px) Anti-Windup 安全半径内。
-                if (i + 2 < tb.evs.size() && !(tb.evs[i + 1].x == 1200 && tb.evs[i + 1].y == 320)) {
-                    EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= petit::kCastStickAntiWindupRadius720 + 1.0);
-                }
             } else if (e.op == "up") {
                 up_t = e.t;
             }
         }
-        EXPECT_TRUE(saw_cancel_pos);
-        EXPECT_TRUE((up_t - cancel_move_t) >= 0.199);
+        EXPECT_TRUE(cancel_end_idx < tb.evs.size());
+        const std::size_t cancel_ramp_start = cancel_end_idx >= 5 ? (cancel_end_idx - 5) : 0;
+        for (std::size_t i = 0; i < cancel_ramp_start; ++i) {
+            const auto& e = tb.evs[i];
+            if (e.op == "move") {
+                // 取消斜坡前的瞄准移动须留在 <= 0.95*R_max (114px) Anti-Windup 安全半径内。
+                EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= petit::kCastStickAntiWindupRadius720 + 1.0);
+            }
+        }
+        EXPECT_TRUE((up_t - cancel_move_t) >= 0.219);
     }
 }
 

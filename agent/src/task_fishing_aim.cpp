@@ -971,8 +971,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     res.final_fish = target_xy;
 
     auto cancel_cast = [&]() {
-        // 真机实测：长按抛竿时取消按钮「✕」位于抛竿键右上方 (1222,400)@720P（+90*s, -126*s），
-        // 滑入该区域后按钮亮红，停留 0.25s 再松手即可可靠取消抛竿，避免误抛空水。
+        // 真机实测：长按抛竿时取消按钮「✕」位于抛竿键右上方 (1218,336)@720P（+86*s, -190*s），
+        // 经 6 步斜坡滑入该区域后按钮亮红，停留 0.22s 再松手即可可靠取消抛竿，避免误抛空水。
         if (!ctx.should_stop()) {
             const int cancel_x_max = std::max(safe_x1, std::max(0, frame_w - 20));
             const int cancel_x = std::clamp(
