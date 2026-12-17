@@ -109,6 +109,7 @@ add_library(petit_core STATIC
     src/line_route.cpp
     src/water_mask_common.cpp
     src/pond_water_edge.cpp
+    src/pond_cast_gate.cpp
     src/paving.cpp
     src/task_pond.cpp
     src/image.cpp

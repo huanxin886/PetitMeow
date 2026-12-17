@@ -14,6 +14,7 @@
 #include "petit/paving.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "pond_cast_gate.hpp"
 #include "pond_water_edge.hpp"
 #include "task_internal.hpp"
 #include "water_mask_common.hpp"
@@ -1264,6 +1265,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     }
     int locked_water_side = 0;
     std::string last_water_edge_fallback_reason;
+    PondCastGateStats cast_gate_stats;
+    double last_cast_gate_log_s = -1e9;
+    PondFastAimWindow fast_aim_window;
     auto segment_frame = [&](const ImageView& fv) {
         return detail::segment_pond_scene(fv, *ctx.mapper, inland_ai, cfg.fishing.use_onnx);
     };
@@ -2080,6 +2084,31 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                               : std::vector<FishShadow>{};
         skip_search_once = false;
         if (!candidates.empty()) {
+            const ImageView gate_water = scene.water.mask_small.view();
+            PondCastGateDecision first_reject{};
+            bool has_reject = false;
+            std::erase_if(candidates, [&](const FishShadow& fish) {
+                const auto dec = evaluate_pond_cast_gate(
+                    fish, geometry, route.feet, gate_water, ctx.mapper->scale(),
+                    locked_water_side, water_edge_enabled);
+                cast_gate_stats.record(dec.reason);
+                if (!dec.allowed && !has_reject) {
+                    first_reject = dec;
+                    has_reject = true;
+                }
+                return !dec.allowed;
+            });
+            if (candidates.empty() && has_reject && ctx.log) {
+                const double now_gate_s = ctx.clock->now_s();
+                if (now_gate_s - last_cast_gate_log_s >= 2.5) {
+                    last_cast_gate_log_s = now_gate_s;
+                    ctx.log(std::string("【出杆可达门控】本帧候选鱼影均不可达，继续沿岸推进（原因=") +
+                            pond_cast_gate_reason_name(first_reject.reason) +
+                            (first_reject.detail.empty() ? "" : ("，" + first_reject.detail)) + "）");
+                }
+            }
+        }
+        if (!candidates.empty()) {
             release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
             low_texture_steps = 0;
@@ -2152,11 +2181,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (release_verified) last_authorized_frame = Image::from_view(fv);
                         return release_verified;
                     };
-                    // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize。
+                    // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize；
+                    // 使用 PondFastAimWindow 自适应收缩普通鱼影瞄准超时，超时自动重置回退。
+                    const double aim_t0 = ctx.clock->now_s();
+                    const double aim_budget_s =
+                        std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - aim_t0);
                     auto aim = aim_and_cast_reticle_guarded(
-                        ctx, center(tracked), 0.2, std::min(5.5, deadline - ctx.clock->now_s()),
+                        ctx, center(tracked), 0.2, aim_budget_s,
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
                         cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                    const double aim_elapsed_s = ctx.clock->now_s() - aim_t0;
+                    const bool aim_timed_out = !aim.cast_released && aim_elapsed_s >= aim_budget_s * 0.90;
+                    fast_aim_window.observe(
+                        tracked, geometry, aim.cast_released && aim.hit_fish,
+                        aim_timed_out, aim_elapsed_s);
                     // #578 瞄准取消后原地单次切换另一条安全鱼影（屏蔽原目标 65px 半径，防盲目重瞄死循环）。
                     if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed &&

@@ -4,6 +4,7 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/pond.hpp"
+#include "pond_cast_gate.hpp"
 #include "pond_water_edge.hpp"
 
 namespace {
@@ -117,12 +118,81 @@ void test_observe_water_edge_route_and_uturn() {
     check(lost.fallback_reason == "water_mask_missing", "missing water reports fallback_reason");
 }
 
+void test_cast_reach_gate_and_fast_aim() {
+    const petit::Size fsz{1280, 720};
+    const petit::Point feet{640, 450};
+    // 1280x720 的 1/4 水体掩膜：左侧池塘 x=[80..580), y=[120..720)
+    const Image water = make_rect_water_mask(320, 180, 20, 30, 145, 180);
+
+    // 1. 合法近岸鱼影：dx=-200, dy=-20，应放行
+    petit::FishShadow near_fish;
+    near_fish.box = {420, 415, 40, 30};
+    near_fish.score = 0.85;
+    const auto ok = petit::evaluate_pond_cast_gate(near_fish, fsz, feet, water.view(), 1.0, -1, true, nullptr);
+    check(ok.allowed && ok.reason == petit::PondCastGateReason::Allowed, "near fish allowed by cast gate");
+
+    // 2. 过远鱼影：dx=-540, dy=0（超过可达上限），应判定 TooFar
+    petit::FishShadow far_fish;
+    far_fish.box = {85, 435, 30, 30};
+    far_fish.score = 0.85;
+    const auto too_far = petit::evaluate_pond_cast_gate(far_fish, fsz, feet, water.view(), 1.0, -1, true, nullptr);
+    check(!too_far.allowed && too_far.reason == petit::PondCastGateReason::TooFar,
+          "far fish rejected as too_far");
+
+    // 3. 角度超限（角色正后方过低 dy > 220）：应判定 AngleOutOfRange
+    petit::FishShadow behind_fish;
+    behind_fish.box = {485, 685, 30, 30};
+    behind_fish.score = 0.85;
+    const auto bad_angle = petit::evaluate_pond_cast_gate(behind_fish, fsz, feet, water.view(), 1.0, -1, true, nullptr);
+    check(!bad_angle.allowed && bad_angle.reason == petit::PondCastGateReason::AngleOutOfRange,
+          "extreme behind fish rejected as angle_out_of_range");
+
+    // 4. 被陆地遮挡：在鱼影与岸边之间开一条宽陆地隔离带，应判定 Occluded
+    Image split_water = make_rect_water_mask(320, 180, 20, 30, 145, 155);
+    for (int y = 0; y < 180; ++y) {
+        std::uint8_t* row = split_water.row(y);
+        for (int x = 112; x < 145; ++x) {
+            row[x] = 0;
+        }
+    }
+    petit::FishShadow occluded_fish;
+    occluded_fish.box = {365, 415, 30, 30};
+    occluded_fish.score = 0.85;
+    const auto occ = petit::evaluate_pond_cast_gate(occluded_fish, fsz, feet, split_water.view(), 1.0, -1, true, nullptr);
+    check(!occ.allowed && occ.reason == petit::PondCastGateReason::Occluded,
+          "land-blocked fish rejected as occluded");
+
+    // 5. 与 cast_calibration 稳定倍率协同：较低有效倍率会保守收紧可达上限
+    petit::CastGainPair weak_gain;
+    weak_gain.kx = 1.2;
+    weak_gain.ky = 1.2;
+    const auto cal_dec = petit::evaluate_pond_cast_gate(near_fish, fsz, feet, water.view(), 1.0, -1, true, &weak_gain);
+    check(cal_dec.used_calibrated_gain, "cast gate reads calibrated gain when provided");
+    check(cal_dec.reach_limit_720 < ok.reach_limit_720, "lower calibrated gain tightens reach limit");
+
+    // 6. PondFastAimWindow：连续 4 次快速命中后收紧普通鱼影超时，发生超时后立刻清空回退
+    petit::PondFastAimWindow aim_win;
+    check(petit::PondFastAimWindow::eligible(near_fish, fsz), "normal near fish eligible for fast aim window");
+    const double base_t = aim_win.timeout_s(near_fish, fsz, 4.5);
+    check(std::abs(base_t - 4.5) < 1e-6, "default timeout used before 4 samples");
+    for (int i = 0; i < 4; ++i) {
+        aim_win.observe(near_fish, fsz, true, false, 0.85);
+    }
+    const double tight_t = aim_win.timeout_s(near_fish, fsz, 4.5);
+    check(tight_t <= 3.05 && tight_t >= 2.95, "fast aim window tightens timeout to 3.0s floor after 4 quick hits");
+    aim_win.observe(near_fish, fsz, false, true, tight_t);
+    check(aim_win.sample_count() == 0, "timeout clears fast aim window");
+    check(std::abs(aim_win.timeout_s(near_fish, fsz, 4.5) - 4.5) < 1e-6,
+          "after timeout fast aim window reverts to conservative default");
+}
+
 }  // namespace
 
 int main() {
     test_patrol_source_config_and_tuning_isolation();
     test_water_edge_ribbon_and_side();
     test_observe_water_edge_route_and_uturn();
+    test_cast_reach_gate_and_fast_aim();
     if (g_failed == 0) {
         std::cout << "[PASS] test_pond_water_edge\n";
         return 0;
