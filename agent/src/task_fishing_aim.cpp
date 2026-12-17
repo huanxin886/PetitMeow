@@ -1454,16 +1454,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
                            static_cast<double>(bh.center.y) - pred_now_y) / s;
             // v037 空水快撤：长按后从未在实时帧中观测到真实鱼影且连续失锁时提前取消；
-            // 远距 (>120px) 0.40s/3 拍快撤；近距已贴到目标点 (<=24px) 且完成 2 步微扫仍无实线命中则 0.65s/4 拍快撤；
-            // 已完成 4 点微扫 0.85s/5 拍收手；中距首跳推杆后 0.95s/5 拍止损（避免空追 1.45s 假鱼影）。
+            // 远距 (>120px) 0.40s/3 拍快撤；近距 (<=36px) 白圈易直接遮挡真实鱼影，需先放行完整 4 点十字微扫
+            // （含横向 ±24px）再于 0.90s/5 拍收手，避免仅扫完 2 步纵向就在 0.65s 误撤真鱼；
+            // 中距 (36..120px) 首跳推杆后 0.95s/5 拍止损（避免空追 1.45s 假鱼影）。
             const int empty_abort_ticks =
                 (d_abort_720 > 120.0) ? 3
-                : (d_abort_720 <= 24.0 && v037_occluded_sweep_steps >= 2) ? 4
+                : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 7
                 : 5;
             const double empty_abort_min_s =
                 (d_abort_720 > 120.0) ? 0.40
-                : (d_abort_720 <= 24.0 && v037_occluded_sweep_steps >= 2) ? 0.65
-                : (v037_occluded_sweep_steps >= 4) ? 0.85
+                : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 1.25
+                : (v037_occluded_sweep_steps >= 4) ? 0.90
                 : 0.95;
             if (prof.fast_damped_first_jump && strict_hit && bh.state != BobberState::Hit &&
                 !ever_saw_real_fish && fish_miss_ticks >= empty_abort_ticks && (now - started) >= empty_abort_min_s) {

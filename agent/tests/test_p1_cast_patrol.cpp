@@ -2019,6 +2019,15 @@ PETIT_TEST(v037_comprehensive_benchmark_suite) {
                     ++edge_miss;
                 }
             }
+            if (strat == petit::CastStrategy::V037FastPrecise && !(ar.hit_fish && rel_err <= 22.0) &&
+                std::getenv("PETIT_SUITE_VERBOSE") != nullptr) {
+                std::cout << "  [V037_MISS] group=" << c.group << " L=" << c.latency
+                          << " k=" << c.k_mult << " vx=" << c.vx << " vy=" << c.vy
+                          << " status=" << static_cast<int>(ar.status)
+                          << " clamped=" << ar.clamped
+                          << " ms=" << static_cast<int>(std::lround(ms))
+                          << " rel_err=" << rel_err << " ov=" << max_ov << "\n";
+            }
             sum_ms += ms;
             ms_list.push_back(ms);
             sum_err += rel_err;
@@ -2744,6 +2753,73 @@ PETIT_TEST(V037VelocityAlignedOccludedSweepCatchesMovingFish) {
     const auto ar = petit::aim_and_cast_reticle_guarded(
         ctx, {init_fish_x, init_fish_y}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
         occluded_fish, std::make_pair(51.0, -4.0), petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+}
+
+PETIT_TEST(V037OccludedCloseRangeHorizontalShiftCompletesFourStepSweep) {
+    // 回归：长按瞄准后浮标贴近静态鱼影 (<=24px) 且白圈完全遮挡鱼影（live_fish_detect_fn 全程返回空），
+    // 若真实命中区相对初检点横向偏移 +22px，前两步纵向微扫 (0,-24)/(0,+24) 不会命中，
+    // 不能在仅完成 2 步微扫时提前空水误撤，应放行完整 4 步十字微扫并在横向微扫步命中放杆。
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision{};
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    const petit::Point cast_pt = mapper.cast_stick_center();
+    const int init_fish_x = 730;
+    const int init_fish_y = 269;
+    const int real_fish_x = 752;
+    const int real_fish_y = 269;
+    double cur_bx = 730.0;
+    double cur_by = 285.0;
+
+    struct OccludedShiftHw : petit::ITouchBackend {
+        petit::Point origin;
+        double& bx;
+        double& by;
+        double last_sx = 0.0;
+        double last_sy = 0.0;
+        OccludedShiftHw(petit::Point o, double& x, double& y) : origin(o), bx(x), by(y) {}
+        bool touch_down(int, int, int, int = 1) override { last_sx = 0.0; last_sy = 0.0; return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            const double sx = static_cast<double>(x - origin.x);
+            const double sy = static_cast<double>(y - origin.y);
+            bx += (sx - last_sx) * 1.4;
+            by += (sy - last_sy) * 1.1;
+            last_sx = sx;
+            last_sy = sy;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw(cast_pt, cur_bx, cur_by);
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.18);
+        return make_blank_frame(1280, 720);
+    });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+        const double d = std::hypot(cur_bx - real_fish_x, cur_by - real_fish_y);
+        if (d <= 14.0) {
+            return make_ai_bobber(petit::BobberState::Hit, pt, 0.99, 0.01);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, pt, 0.01, 0.99);
+    });
+    auto occluded_fish = [&](const petit::ImageView&) {
+        return std::vector<petit::FishShadow>{};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {init_fish_x, init_fish_y}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
+        occluded_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
     EXPECT_TRUE(ar.hit_fish);
     EXPECT_TRUE(ar.cast_released);
 }
