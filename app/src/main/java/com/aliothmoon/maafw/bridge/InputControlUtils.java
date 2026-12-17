@@ -148,6 +148,7 @@ public final class InputControlUtils {
      */
     private static List<TouchPointerSequence.Pointer> slots = Collections.emptyList();
     private static long gestureDownTime = 0;
+    private static long lastEventTimeMs = 0L;
     /**
      * 解锁注入期间 >0：失败日志不带键码与坐标、不回调触控预览，PIN 与手势轨迹不能进可导出的日志；
      * 进程级而非线程级，任务线程此刻的失败日志也会打出 slots
@@ -156,6 +157,7 @@ public final class InputControlUtils {
     private static final String REDACTED = "<redacted>";
     private static final AtomicLong directDropCount = new AtomicLong(0L);
     private static final AtomicLong directSecurityExceptionCount = new AtomicLong(0L);
+    private static final AtomicLong cancelFirstCount = new AtomicLong(0L);
     private static final AtomicInteger consecutiveDirectFailures = new AtomicInteger(0);
     private static final AtomicBoolean lastDirectFailureWasSecurityException = new AtomicBoolean(false);
     private static final AtomicReference<String> lastRejectionReason = new AtomicReference<>(null);
@@ -428,6 +430,19 @@ public final class InputControlUtils {
         return next;
     }
 
+    private static long nextMonotonicEventTime() {
+        long now = SystemClock.uptimeMillis();
+        if (now <= lastEventTimeMs) {
+            now = lastEventTimeMs + 1L;
+        }
+        lastEventTimeMs = now;
+        return now;
+    }
+
+    public static long getCancelFirstCount() {
+        return cancelFirstCount.get();
+    }
+
     private static void cancelGesture(int displayId) {
         cancelGestureWithResult(displayId);
     }
@@ -436,17 +451,21 @@ public final class InputControlUtils {
         if (slots.isEmpty()) {
             return true;
         }
-        MotionEvent cancel = obtainEvent(slots, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, -1);
-        TouchResult result = inject(cancel, slots, displayId, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC, 0);
+        MotionEvent cancel = obtainEvent(slots, nextMonotonicEventTime(), MotionEvent.ACTION_CANCEL, -1);
+        TouchResult result = inject(cancel, slots, displayId, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, 0);
         slots = Collections.emptyList();
         return result == TouchResult.DELIVERED;
     }
 
     private static TouchResult injectStep(TouchPointerSequence.Step step, int displayId) {
         if (step.getCancelFirst()) {
+            long cfCount = cancelFirstCount.incrementAndGet();
+            Ln.w(TAG + ": touch cancelFirst triggered count=" + cfCount
+                    + " displayId=" + displayId
+                    + " slots=" + formatPointers(slots));
             cancelGesture(displayId);
         }
-        long now = SystemClock.uptimeMillis();
+        long now = nextMonotonicEventTime();
         if (slots.isEmpty()) {
             gestureDownTime = now;
         }
@@ -461,12 +480,12 @@ public final class InputControlUtils {
                 ? Collections.<TouchPointerSequence.Pointer>emptyList()
                 : masked == TouchPointerSequence.ACTION_POINTER_UP ? without(pointers, index) : pointers;
 
-        // DOWN 必须 WAIT_FOR_FINISH，确保起始状态被系统接收
+        // DOWN 与 UP/POINTER_UP 均使用 WAIT_FOR_FINISH，确保多指并发抬手/重按在 InputDispatcher 侧严格保序，避免异步插队引发静默 ACTION_CANCEL
         TouchResult result = inject(
                 obtainEvent(pointers, now, encodeAction(masked, index), isUp ? index : -1),
                 pointers,
                 displayId,
-                isDown ? InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH
+                (isDown || isUp) ? InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH
                         : InputManager.INJECT_INPUT_EVENT_MODE_ASYNC,
                 index);
         // 未送达则槽位不动；之后同 contact 再按下会先整体 CANCEL 自愈
@@ -501,8 +520,10 @@ public final class InputControlUtils {
     static synchronized void resetForTest() {
         slots = Collections.emptyList();
         gestureDownTime = 0;
+        lastEventTimeMs = 0L;
         directDropCount.set(0L);
         directSecurityExceptionCount.set(0L);
+        cancelFirstCount.set(0L);
         consecutiveDirectFailures.set(0);
         lastDirectFailureWasSecurityException.set(false);
         lastRejectionReason.set(null);
