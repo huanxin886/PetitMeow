@@ -150,6 +150,9 @@ class PermissionManager internal constructor(
     @Volatile
     private var autoRebindStreak: Int = 0
 
+    @Volatile
+    private var accessibilityRegrantAttempts: Int = 0
+
     override val readiness: StateFlow<ShizukuReadiness> = combine(
         accessPort.state,
         appSettings.skipShizukuCheck,
@@ -227,6 +230,7 @@ class PermissionManager internal constructor(
         // 特权进程一上线就代授，省掉用户逐个点系统页；存活稳定后清零自动重连计数（collectLatest 防止重连被旧 10s 休眠阻塞）
         scope.launch {
             serviceConnected.filter { it }.collectLatest {
+                accessibilityRegrantAttempts = 0
                 grantViaPrivileged(PrivilegedGrant.ALL)
                 enableXiaomiAdbInputIfRoot()
                 delay(10_000L)
@@ -256,16 +260,32 @@ class PermissionManager internal constructor(
                     }
                 }
         }
-        // 无障碍可能被系统省电策略或用户中途关掉；Shizuku/Root 在线时定期补授，
-        // 让用户永远不需要再去系统设置里手动开。已连上就跳过，正常路径下这里不会发任何 binder
+        // 无障碍可能被系统省电策略中途关掉；Shizuku/Root 在线时最多静默补授 2 次（带退避），
+        // 避免无上限每 60 秒反复删写 ENABLED_ACCESSIBILITY_SERVICES 触发系统/HyperOS 频繁弹窗骚扰。
         scope.launch {
             while (isActive) {
-                delay(ACCESSIBILITY_REGRANT_INTERVAL_MS)
+                val intervalMs = if (accessibilityRegrantAttempts == 0) {
+                    ACCESSIBILITY_REGRANT_INTERVAL_MS
+                } else {
+                    ACCESSIBILITY_REGRANT_BACKOFF_MS
+                }
+                delay(intervalMs)
                 if (accessPort.state.value.configuredBackend == RemoteBackend.ACCESSIBILITY) continue
                 if (servicePort.serviceOrNull() == null) continue
-                if (AccessibilityHelperService.isConnected.value) continue
-                Timber.i("Accessibility service offline; re-granting via privileged backend")
+                if (AccessibilityHelperService.isConnected.value) {
+                    accessibilityRegrantAttempts = 0
+                    continue
+                }
+                if (accessibilityRegrantAttempts >= MAX_ACCESSIBILITY_REGRANT_ATTEMPTS) continue
+                accessibilityRegrantAttempts += 1
+                Timber.i(
+                    "Accessibility service offline; silent re-grant attempt #%d via privileged backend",
+                    accessibilityRegrantAttempts,
+                )
                 grantViaPrivileged(PrivilegedGrant.ACCESSIBILITY)
+                if (AccessibilityHelperService.isConnected.value) {
+                    accessibilityRegrantAttempts = 0
+                }
             }
         }
     }
@@ -390,6 +410,9 @@ class PermissionManager internal constructor(
      * 特权未就绪或代授未真生效时返回 false，由调用方安全回退至系统权限页。
      */
     override suspend fun quickGrant(permission: SystemPermission): Boolean {
+        if (permission == SystemPermission.Accessibility) {
+            accessibilityRegrantAttempts = 0
+        }
         val bit = permission.grantBit
         val granted = grantViaPrivileged(bit) ?: return false
         return (granted and bit != 0) && _systemPermissions.value.isGranted(permission)
@@ -732,8 +755,12 @@ class PermissionManager internal constructor(
         /** 系统绑定无障碍服务是异步的，3 秒等不到就当没连上，不卡住授权流程 */
         const val ACCESSIBILITY_BIND_TIMEOUT_MS = 3_000L
 
-        /** 无障碍掉线后的补授间隔；已连上时直接跳过，不产生任何 binder 调用 */
+        /** 无障碍掉线后的首次补授间隔；已连上时直接跳过，不产生任何 binder 调用 */
         const val ACCESSIBILITY_REGRANT_INTERVAL_MS = 60_000L
+        /** 首次补授未连上时的退避间隔，避免每分钟重复刺激系统无障碍弹窗 */
+        const val ACCESSIBILITY_REGRANT_BACKOFF_MS = 180_000L
+        /** 连续静默补授无障碍的上限，超限后暂停后台轮询直至特权重连或手动触发 */
+        const val MAX_ACCESSIBILITY_REGRANT_ATTEMPTS = 2
         const val AUTO_REBIND_DELAY_MS = 1_500L
         const val RESUME_REBIND_COOLDOWN_MS = 3_000L
         const val MAX_AUTO_REBIND_STREAK = 2

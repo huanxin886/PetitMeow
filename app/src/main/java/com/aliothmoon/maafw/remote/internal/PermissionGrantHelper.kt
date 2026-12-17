@@ -11,20 +11,79 @@ import com.aliothmoon.maafw.util.userIdOf
 object PermissionGrantHelper {
     private const val TAG = "PermissionGrantHelper"
     private const val MANAGE_STORAGE_OP_NAME = "MANAGE_EXTERNAL_STORAGE"
+    private const val RESTRICTED_SETTINGS_OP_NAME = "ACCESS_RESTRICTED_SETTINGS"
+    private const val WRITE_SECURE_SETTINGS_PERMISSION = "android.permission.WRITE_SECURE_SETTINGS"
     /** 已列在 ENABLED_ACCESSIBILITY_SERVICES 但服务未绑定时，先移除再写回的触发重绑间隔 */
     private const val ACCESSIBILITY_REBIND_DELAY_MS = 150L
     private val accessibilityGrantLock = Any()
     private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$")
+    private val COMPONENT_ID_REGEX = Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
     private val APPOPS_ALLOW_REGEX =
         Regex("""(?im)(?:^|:\s*)MANAGE_EXTERNAL_STORAGE\s*:\s*allow\b""")
 
 
-    fun grantAccessibilityService(serviceId: String): Boolean {
+    /**
+     * Android 13+ 侧载应用默认被「受限设置」拦截，导致无障碍服务无法静默绑定或反复触发系统弹窗；
+     * 优先走 binder AppOps，受限时回退 `appops set`（兼容 `--uid` 与包级命令）。
+     */
+    fun grantRestrictedSettingsPermission(packageName: String, uid: Int): Boolean =
+        grantRestrictedSettingsPermission(
+            packageName = packageName,
+            uid = uid,
+            sdkInt = Build.VERSION.SDK_INT,
+            allowBinderOp = { pkg, targetUid -> allow(pkg, targetUid, AppOps.ACCESS_RESTRICTED_SETTINGS) },
+            shellExec = RemoteUtils::shellExec,
+        )
+
+    internal fun grantRestrictedSettingsPermission(
+        packageName: String,
+        uid: Int,
+        sdkInt: Int,
+        allowBinderOp: (String, Int) -> Boolean,
+        shellExec: (String) -> Int,
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.TIRAMISU) return true
+        if (allowBinderOp(packageName, uid)) {
+            Ln.i("$TAG: Restricted settings allowed via binder AppOps for $packageName")
+            return true
+        }
+        if (!isSafePackageName(packageName)) {
+            Ln.w("$TAG: Rejecting unsafe packageName for restricted settings: $packageName")
+            return false
+        }
+        val userId = userIdOf(uid)
+        val userFlag = if (userId > 0) "--user $userId " else ""
+        val uidRc = runCatching {
+            shellExec("appops set ${userFlag}--uid $packageName $RESTRICTED_SETTINGS_OP_NAME allow")
+        }.getOrDefault(-1)
+        val pkgRc = runCatching {
+            shellExec("appops set ${userFlag}$packageName $RESTRICTED_SETTINGS_OP_NAME allow")
+        }.getOrDefault(-1)
+        val ok = uidRc == 0 || pkgRc == 0
+        if (ok) {
+            Ln.i("$TAG: Restricted settings allowed via appops shell for $packageName")
+        } else {
+            Ln.w("$TAG: Failed to allow restricted settings for $packageName (uidRc=$uidRc, pkgRc=$pkgRc)")
+        }
+        return ok
+    }
+
+    fun grantAccessibilityService(
+        serviceId: String,
+        packageName: String? = null,
+        uid: Int = -1,
+    ): Boolean {
         val trimmed = serviceId.trim()
         if (trimmed.isEmpty()) {
             return false
         }
-        return try {
+        // 先放行 Android 13+ 受限设置并尽量补授 WRITE_SECURE_SETTINGS，避免系统拒绑或反复弹受限提示
+        if (!packageName.isNullOrBlank() && uid >= 0) {
+            runCatching { grantRestrictedSettingsPermission(packageName, uid) }
+                .onFailure { Ln.w("$TAG: grantRestrictedSettingsPermission failed: $it") }
+            runCatching { grantRuntimePermission(packageName, WRITE_SECURE_SETTINGS_PERMISSION, uid) }
+        }
+        val contentResolverOk = try {
             val contentResolver = FakeContext.get().contentResolver
             grantAccessibilityService(
                 serviceId = trimmed,
@@ -58,9 +117,71 @@ object PermissionGrantHelper {
                 sleepMs = { delayMs -> Thread.sleep(delayMs) },
             )
         } catch (e: Exception) {
-            Ln.e("$TAG: Failed to enable accessibility service: $e")
+            Ln.w("$TAG: ContentResolver accessibility grant failed, falling back to settings shell: $e")
             false
         }
+        if (contentResolverOk) return true
+
+        val userId = if (uid >= 0) userIdOf(uid) else 0
+        return grantAccessibilityServiceViaShell(
+            serviceId = trimmed,
+            userId = userId,
+            shellExec = RemoteUtils::shellExec,
+            shellExecOutput = RemoteUtils::shellExecOutput,
+            sleepMs = { delayMs -> Thread.sleep(delayMs) },
+        )
+    }
+
+    /**
+     * `settings` 命令回退路径（纯 JVM 可测）：当 Android 15+/16+/17 或 Shizuku uid=2000 下
+     * `FakeContext.contentResolver` 写入 `Settings.Secure` 受限时，直接通过特权 shell
+     * 读写 `enabled_accessibility_services` 与 `accessibility_enabled`，实现零弹窗自授权。
+     */
+    internal fun grantAccessibilityServiceViaShell(
+        serviceId: String,
+        userId: Int = 0,
+        shellExec: (String) -> Int,
+        shellExecOutput: (String) -> RemoteUtils.ShellExecResult,
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+    ): Boolean {
+        val trimmed = serviceId.trim()
+        if (!COMPONENT_ID_REGEX.matches(trimmed)) {
+            Ln.w("$TAG: Rejecting unsafe accessibility serviceId for shell fallback: $trimmed")
+            return false
+        }
+        val userFlag = if (userId > 0) "--user $userId " else ""
+        fun parseSettingsString(res: RemoteUtils.ShellExecResult): String {
+            if (res.exitCode != 0) return ""
+            val line = res.output.trim()
+            return if (line.equals("null", ignoreCase = true)) "" else line
+        }
+        fun quoteSingle(raw: String): String = "'" + raw.replace("'", "'\"'\"'") + "'"
+        return grantAccessibilityService(
+            serviceId = trimmed,
+            readEnabledServices = {
+                parseSettingsString(shellExecOutput("settings get ${userFlag}secure enabled_accessibility_services"))
+            },
+            writeEnabledServices = { value ->
+                // 校验合入后的每个条目都满足安全字符集，防止原有脏值注入 shell
+                val safe = value.isEmpty() || parseEnabledAccessibilityServices(value).all { COMPONENT_ID_REGEX.matches(it) }
+                if (!safe) {
+                    Ln.w("$TAG: Rejecting unsafe enabled_accessibility_services payload for shell write")
+                    false
+                } else if (value.isEmpty()) {
+                    shellExec("settings put ${userFlag}secure enabled_accessibility_services ''") == 0
+                } else {
+                    shellExec("settings put ${userFlag}secure enabled_accessibility_services ${quoteSingle(value)}") == 0
+                }
+            },
+            readAccessibilityEnabled = {
+                parseSettingsString(shellExecOutput("settings get ${userFlag}secure accessibility_enabled"))
+                    .toIntOrNull() ?: 0
+            },
+            writeAccessibilityEnabled = { value ->
+                shellExec("settings put ${userFlag}secure accessibility_enabled $value") == 0
+            },
+            sleepMs = sleepMs,
+        )
     }
 
     /**
