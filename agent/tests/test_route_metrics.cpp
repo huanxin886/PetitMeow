@@ -431,3 +431,20 @@ PETIT_TEST(route_metrics_m06_deduct_pause_ignores_nested_pause_and_clamps_monoto
     EXPECT_EQ(counters->find("stall_count")->as_int(), 1);
     EXPECT_EQ(counters->find("stall_ms")->as_int(), 2000);
 }
+
+PETIT_TEST(ClassifyRouteVo_RespectsAdaptiveRequiredInlierCells) {
+    Image prev(160, 120, 3, 45);
+    Image cur = prev.clone();
+    cur.fill_rect_bgr({52, 35, 35, 40}, 150, 170, 160);
+
+    nav::VoObservation vo{};
+    vo.valid = true;
+    vo.texture_score = 0.35;
+    vo.inlier_cells = 3;
+    vo.required_inlier_cells = 3;
+    vo.dx_px = 4.0;
+    EXPECT_EQ(classify_route_vo(prev.view(), cur.view(), vo), MovementEvidence::Progress);
+
+    vo.inlier_cells = 2;
+    EXPECT_EQ(classify_route_vo(prev.view(), cur.view(), vo), MovementEvidence::Unknown);
+}

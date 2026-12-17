@@ -2689,19 +2689,22 @@ bool route_cruise(TaskContext& ctx,
 
 // route_frame_changed 的唯一实现定义在 route_metrics.cpp，避免跨模块 ODR 重复定义。
 
-RouteMotionSample route_motion_detail(const ImageView& prev, const ImageView& cur) {
+RouteMotionSample route_motion_detail(const ImageView& prev,
+                                      const ImageView& cur,
+                                      const ImageView& exclude_mask) {
     RouteMotionSample sample{};
     sample.frame_changed = route_frame_changed(prev, cur);
     if (!sample.frame_changed) {
         sample.status = RouteMotionStatus::Unknown;
         return sample;
     }
-    const auto vo = nav::VisualOdometry2D{}.estimate(prev, cur);
+    const auto vo = nav::VisualOdometry2D{}.estimate(prev, cur, exclude_mask);
     sample.vo_dx_px = vo.dx_px;
     sample.vo_dy_px = vo.dy_px;
     sample.texture_score = vo.texture_score;
     sample.inlier_cells = vo.inlier_cells;
-    if (!vo.valid || vo.match_failed || vo.texture_score < 0.15 || vo.inlier_cells < 4) {
+    if (!vo.valid || vo.match_failed || vo.texture_score < 0.15 ||
+        vo.inlier_cells < std::max(1, vo.required_inlier_cells)) {
         sample.low_texture_vo = true;
         sample.status = RouteMotionStatus::Unknown;
         return sample;

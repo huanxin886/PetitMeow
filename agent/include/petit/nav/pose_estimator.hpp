@@ -171,7 +171,9 @@ struct VoObservation {
     int inliers = 0;
     int total_patches = 0;
     int inlier_cells = 0;
+    int required_inlier_cells = 4;
     double inlier_span_px = 0.0;
+    double valid_mask_ratio = 1.0;
     bool valid = false;
     bool match_failed = false;  // 失配/超限跳变/空间聚团被拒，StallDetector 严禁计卡死
 };
@@ -181,7 +183,9 @@ class VisualOdometry2D {
 public:
     explicit VisualOdometry2D(VoConfig cfg = {}) : cfg_(cfg) {}
 
-    VoObservation estimate(const ImageView& prev_frame, const ImageView& cur_frame) const;
+    VoObservation estimate(const ImageView& prev_frame,
+                           const ImageView& cur_frame,
+                           const ImageView& exclude_mask = {}) const;
     const VoConfig& config() const { return cfg_; }
 
 private:

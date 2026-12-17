@@ -147,7 +147,9 @@ bool route_cruise(TaskContext& ctx,
                   bool smooth_bend_mode = false,
                   bool sprint_requested = false);
 bool route_frame_changed(const ImageView& prev, const ImageView& cur) noexcept;
-RouteMotionSample route_motion_detail(const ImageView& prev, const ImageView& cur);
+RouteMotionSample route_motion_detail(const ImageView& prev,
+                                      const ImageView& cur,
+                                      const ImageView& exclude_mask = {});
 RouteMotionStatus route_motion(const ImageView& prev, const ImageView& cur);
 
 } // namespace petit

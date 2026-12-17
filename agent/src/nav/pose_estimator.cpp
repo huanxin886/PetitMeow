@@ -31,6 +31,7 @@ Image ensure_gray8_local(const ImageView& view) {
 
 double patch_zncc(const ImageView& prev_g,
                   const ImageView& cur_g,
+                  const ImageView& mask,
                   int px,
                   int py,
                   int qx,
@@ -40,12 +41,18 @@ double patch_zncc(const ImageView& prev_g,
         qx - rad < 0 || qy - rad < 0 || qx + rad >= cur_g.width() || qy + rad >= cur_g.height()) {
         return -1.0;
     }
+    const bool has_mask = !mask.empty() && mask.width() == prev_g.width() &&
+                          mask.height() == prev_g.height() &&
+                          mask.width() == cur_g.width() && mask.height() == cur_g.height();
     double sp = 0.0, sq = 0.0, spp = 0.0, sqq = 0.0, spq = 0.0;
     int cnt = 0;
     for (int dy = -rad; dy <= rad; dy += 2) {
         const std::uint8_t* pr = prev_g.row(py + dy);
         const std::uint8_t* qr = cur_g.row(qy + dy);
+        const std::uint8_t* pmr = has_mask ? mask.row(py + dy) : nullptr;
+        const std::uint8_t* qmr = has_mask ? mask.row(qy + dy) : nullptr;
         for (int dx = -rad; dx <= rad; dx += 2) {
+            if (has_mask && (pmr[px + dx] == 0 || qmr[qx + dx] == 0)) continue;
             const double pv = static_cast<double>(pr[px + dx]);
             const double qv = static_cast<double>(qr[qx + dx]);
             sp += pv;
@@ -177,7 +184,8 @@ Image VisualOdometry2D::build_valid_mask(const ImageView& frame) const {
 }
 
 VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
-                                         const ImageView& cur_frame) const {
+                                         const ImageView& cur_frame,
+                                         const ImageView& exclude_mask) const {
     VoObservation obs{};
     if (prev_frame.empty() || cur_frame.empty()) {
         obs.match_failed = true;
@@ -212,7 +220,59 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
     const double inv_sx = 1.0 / std::max(1e-6, work_scale_x);
     const double inv_sy = 1.0 / std::max(1e-6, work_scale_y);
 
-    const Image mask = build_valid_mask(pv_work.view());
+    Image mask = build_valid_mask(pv_work.view());
+    const Image mask_cur = build_valid_mask(cv_work.view());
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* mr = mask.row(y);
+        const std::uint8_t* cr = mask_cur.row(y);
+        for (int x = 0; x < w; ++x) {
+            mr[x] = (mr[x] != 0 && cr[x] != 0) ? 255 : 0;
+        }
+    }
+    if (!exclude_mask.empty()) {
+        Image ex_resized;
+        ImageView ex_view = exclude_mask;
+        if (exclude_mask.width() != w || exclude_mask.height() != h) {
+            ex_resized = resize(exclude_mask, w, h, InterpMode::Nearest);
+            ex_view = ex_resized.view();
+        }
+        const int ex_ch = std::max(1, ex_view.channels());
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t* mr = mask.row(y);
+            const std::uint8_t* er = ex_view.row(y);
+            for (int x = 0; x < w; ++x) {
+                if (er[static_cast<std::size_t>(x) * static_cast<std::size_t>(ex_ch)] != 0) {
+                    mr[x] = 0;
+                }
+            }
+        }
+    }
+
+    const int mask_mx = std::clamp(static_cast<int>(std::lround(w * cfg_.hud_margin_x_ratio)), 0, w / 3);
+    const int mask_my = std::clamp(static_cast<int>(std::lround(h * cfg_.hud_margin_y_ratio)), 0, h / 3);
+    const int mask_cw = static_cast<int>(std::lround(w * cfg_.center_char_w_ratio));
+    const int mask_ch = static_cast<int>(std::lround(h * cfg_.center_char_h_ratio));
+    const Rect mask_center{(w - mask_cw) / 2, (h - mask_ch) / 2, mask_cw, mask_ch};
+    int usable_px = 0;
+    int valid_px = 0;
+    for (int y = mask_my; y < h - mask_my; ++y) {
+        const std::uint8_t* mr = mask.row(y);
+        const bool y_in_c = (y >= mask_center.y && y < mask_center.bottom());
+        for (int x = mask_mx; x < w - mask_mx; ++x) {
+            if (y_in_c && x >= mask_center.x && x < mask_center.right()) continue;
+            ++usable_px;
+            if (mr[x] != 0) ++valid_px;
+        }
+    }
+    obs.valid_mask_ratio = (usable_px > 0)
+                               ? (static_cast<double>(valid_px) / static_cast<double>(usable_px))
+                               : 0.0;
+    const int req_cells = (obs.valid_mask_ratio < 0.35)
+                              ? 2
+                              : (obs.valid_mask_ratio < 0.55 ? std::min(cfg_.min_inlier_cells_48, 3)
+                                                             : cfg_.min_inlier_cells_48);
+    obs.required_inlier_cells = req_cells;
+
     const Image prev_g = ensure_gray8_local(pv_work.view());
     const Image cur_g = ensure_gray8_local(cv_work.view());
 
@@ -237,19 +297,39 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
         return obs;
     }
 
-    Image mp(w, h, PixelFormat::Gray8, static_cast<std::uint8_t>(std::clamp(mean_p, 0.0, 255.0)));
-    Image mc(w, h, PixelFormat::Gray8, static_cast<std::uint8_t>(std::clamp(mean_c, 0.0, 255.0)));
+    // 对 mask 做 1 次 5x5 盒滤波软羽化（alpha ∈ [0,1]），消除硬阶跃边界导致的相位相关零位移锁死。
+    std::vector<std::uint8_t> hbox(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
     for (int y = 0; y < h; ++y) {
         const std::uint8_t* mr = mask.row(y);
+        std::uint8_t* hr = hbox.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            int s = 0;
+            for (int dx = -2; dx <= 2; ++dx) {
+                s += (mr[std::clamp(x + dx, 0, w - 1)] != 0) ? 1 : 0;
+            }
+            hr[x] = static_cast<std::uint8_t>(s);
+        }
+    }
+
+    Image mp(w, h, PixelFormat::Gray8, 0);
+    Image mc(w, h, PixelFormat::Gray8, 0);
+    for (int y = 0; y < h; ++y) {
         const std::uint8_t* pr = prev_g.row(y);
         const std::uint8_t* cr = cur_g.row(y);
         std::uint8_t* dpr = mp.row(y);
         std::uint8_t* dcr = mc.row(y);
         for (int x = 0; x < w; ++x) {
-            if (mr[x] != 0) {
-                dpr[x] = pr[x];
-                dcr[x] = cr[x];
+            int sum25 = 0;
+            for (int dy = -2; dy <= 2; ++dy) {
+                const int ny = std::clamp(y + dy, 0, h - 1);
+                sum25 += hbox[static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
+                              static_cast<std::size_t>(x)];
             }
+            const double alpha = static_cast<double>(sum25) / 25.0;
+            const double vp = alpha * static_cast<double>(pr[x]) + (1.0 - alpha) * mean_p;
+            const double vc = alpha * static_cast<double>(cr[x]) + (1.0 - alpha) * mean_c;
+            dpr[x] = static_cast<std::uint8_t>(std::clamp(std::lround(vp), 0L, 255L));
+            dcr[x] = static_cast<std::uint8_t>(std::clamp(std::lround(vc), 0L, 255L));
         }
     }
 
@@ -272,10 +352,15 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
     const int mx = std::max(prad + 1, static_cast<int>(std::lround(w * cfg_.hud_margin_x_ratio)));
     const int my = std::max(prad + 1, static_cast<int>(std::lround(h * cfg_.hud_margin_y_ratio)));
 
-    const int sample_cols = std::clamp(std::max(cfg_.grid_cols * 2, 10), 6, 16);
-    const int sample_rows = std::clamp(std::max(cfg_.grid_rows * 2, 6), 4, 12);
+    int sample_cols = std::clamp(std::max(cfg_.grid_cols * 2, 10), 6, 16);
+    int sample_rows = std::clamp(std::max(cfg_.grid_rows * 2, 6), 4, 12);
+    if (obs.valid_mask_ratio < 0.55) {
+        sample_cols = std::max(sample_cols, 14);
+        sample_rows = std::max(sample_rows, 10);
+    }
     std::map<std::pair<int, int>, std::vector<PatchSeed>> buckets;
 
+    const int patch_total = (2 * prad + 1) * (2 * prad + 1);
     for (int r = 0; r < sample_rows; ++r) {
         const int py = my + static_cast<int>(std::lround(
                                 (r + 0.5) * static_cast<double>(std::max(1, h - 2 * my)) / sample_rows));
@@ -284,6 +369,14 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
                                     (c + 0.5) * static_cast<double>(std::max(1, w - 2 * mx)) / sample_cols));
             if (px < prad || py < prad || px + prad >= w || py + prad >= h) continue;
             if (mask.row(py)[px] == 0) continue;
+            int patch_valid = 0;
+            for (int dy = -prad; dy <= prad; ++dy) {
+                const std::uint8_t* mr = mask.row(py + dy);
+                for (int dx = -prad; dx <= prad; ++dx) {
+                    if (mr[px + dx] != 0) ++patch_valid;
+                }
+            }
+            if (static_cast<double>(patch_valid) < 0.70 * static_cast<double>(patch_total)) continue;
             const Rect pr{px - prad, py - prad, 2 * prad + 1, 2 * prad + 1};
             const double pstd = patch_gray_std(prev_g.view(), pr);
             if (pstd < 5.0) continue;
@@ -313,7 +406,9 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
     }
 
     std::vector<std::pair<Vec2d, Vec2d>> matches;
+    std::vector<double> match_tex_stds;
     matches.reserve(seeds.size());
+    match_tex_stds.reserve(seeds.size());
     const int tried = static_cast<int>(seeds.size());
 
     for (const PatchSeed& sd : seeds) {
@@ -324,7 +419,7 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
         double best_s = -1.0;
         for (int oy = -srad; oy <= srad; oy += 2) {
             for (int ox = -srad; ox <= srad; ox += 2) {
-                const double s = patch_zncc(prev_g.view(), cur_g.view(),
+                const double s = patch_zncc(prev_g.view(), cur_g.view(), mask.view(),
                                             px, py, px + init_dx + ox, py + init_dy + oy, prad);
                 if (s > best_s) {
                     best_s = s;
@@ -338,7 +433,7 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
         for (int oy = -1; oy <= 1; ++oy) {
             for (int ox = -1; ox <= 1; ++ox) {
                 if (ox == 0 && oy == 0) continue;
-                const double s = patch_zncc(prev_g.view(), cur_g.view(),
+                const double s = patch_zncc(prev_g.view(), cur_g.view(), mask.view(),
                                             px, py, best_qx + ox, best_qy + oy, prad);
                 if (s > best_s) {
                     best_s = s;
@@ -350,6 +445,7 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
         if (best_s >= 0.55) {
             matches.push_back({Vec2d{static_cast<double>(px), static_cast<double>(py)},
                                Vec2d{static_cast<double>(fx), static_cast<double>(fy)}});
+            match_tex_stds.push_back(sd.tex_std);
         }
     }
 
@@ -380,10 +476,11 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
             }
         }
         if (best_inliers.size() >= 2u) {
-            // 内点空间跨度门控：要求 >= 4 个 48x48 等效分格且跨度 >= 120px（按分辨率同比缩放）。
+            // 自适应内点空间跨度门控：随有效陆地占比缩放最小分格数与跨度，低占比放宽时严控内点数与比例。
             const double cell48_w = std::max(12.0, 48.0 * scale640_x);
             const double cell48_h = std::max(12.0, 48.0 * scale640_y);
-            const double min_span = cfg_.min_inlier_span_640 * scale640;
+            const double span_scale = std::clamp(std::sqrt(obs.valid_mask_ratio / 0.65), 0.60, 1.0);
+            const double min_span = cfg_.min_inlier_span_640 * scale640 * span_scale;
             std::set<std::pair<int, int>> inl_cells;
             double min_ix = 1e18, max_ix = -1e18, min_iy = 1e18, max_iy = -1e18;
             for (std::size_t idx : best_inliers) {
@@ -399,8 +496,12 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
             const double span_px = std::hypot(max_ix - min_ix, max_iy - min_iy);
             obs.inlier_cells = n_cells;
             obs.inlier_span_px = span_px * std::min(inv_sx, inv_sy);
+            const double inl_ratio = static_cast<double>(best_inliers.size()) /
+                                     static_cast<double>(std::max(1, tried));
+            const bool relaxed_ok = (req_cells >= cfg_.min_inlier_cells_48) ||
+                                    (best_inliers.size() >= 4u && inl_ratio >= 0.35);
 
-            if (n_cells >= cfg_.min_inlier_cells_48 && span_px >= min_span) {
+            if (n_cells >= req_cells && span_px >= min_span && relaxed_ok) {
                 const Rigid2D refined = fit_rigid_2d(matches, best_inliers, center);
                 const double dx_raw = refined.tx * inv_sx;
                 const double dy_raw = refined.ty * inv_sy;
@@ -415,8 +516,24 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
                 obs.dy_px = dy_raw;
                 obs.d_yaw_deg = refined.d_yaw_deg;
                 obs.inliers = static_cast<int>(best_inliers.size());
-                obs.inlier_ratio = static_cast<double>(best_inliers.size()) /
-                                   static_cast<double>(std::max(1, tried));
+                obs.inlier_ratio = inl_ratio;
+                if (best_inliers.size() >= 4u) {
+                    std::vector<double> inl_stds;
+                    inl_stds.reserve(best_inliers.size());
+                    for (std::size_t idx : best_inliers) {
+                        inl_stds.push_back(match_tex_stds[idx]);
+                    }
+                    std::sort(inl_stds.begin(), inl_stds.end());
+                    const std::size_t n_s = inl_stds.size();
+                    const double inl_std = ((n_s & 1u) == 1u)
+                                               ? inl_stds[n_s / 2u]
+                                               : 0.5 * (inl_stds[n_s / 2u - 1u] + inl_stds[n_s / 2u]);
+                    if (inl_std >= 8.0) {
+                        obs.texture_score = std::max(
+                            obs.texture_score,
+                            std::clamp((inl_std - 5.0) / 20.0, 0.20, 0.60));
+                    }
+                }
                 const double resp_conf = std::clamp(obs.response * 2.5, 0.0, 1.0);
                 const double match_conf = std::clamp(0.65 * obs.inlier_ratio + 0.35 * resp_conf, 0.0, 1.0);
                 obs.w_vo = std::clamp(cfg_.max_weight * obs.texture_score * match_conf,
@@ -439,6 +556,12 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
 
     // 块匹配不足时回退 Hann 相位相关。
     if (pc.valid && pc.response >= 0.06) {
+        if (obs.valid_mask_ratio < 0.65 && std::hypot(pc.dx, pc.dy) < 0.5) {
+            obs.valid = false;
+            obs.match_failed = true;
+            obs.w_vo = 0.0;
+            return obs;
+        }
         const double dx_raw = pc.dx * inv_sx;
         const double dy_raw = pc.dy * inv_sy;
         if (!std::isfinite(dx_raw) || !std::isfinite(dy_raw) ||
