@@ -4,12 +4,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -17,10 +25,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.stats.FishProfitEstimator
+import com.aliothmoon.maafw.stats.FishProfitOptions
 import com.aliothmoon.maafw.stats.FishRarity
+import com.aliothmoon.maafw.stats.FishingLedgerSnapshot
+import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
+import com.aliothmoon.maafw.ui.components.maaClickable
 import java.util.Locale
 
 /**
@@ -135,6 +148,59 @@ internal fun FishPriceDetailDialog(
                     Text(stringResource(R.string.stats_chart_price_close))
                 }
             },
+        )
+    }
+}
+
+@Composable
+internal fun FishPriceDetailDialogHost(
+    inspectedFishName: String?,
+    rawSnapshot: FishingLedgerSnapshot,
+    selectedSession: FishingSessionRecord?,
+    todayKey: String,
+    profitEstimator: FishProfitEstimator,
+    profitOptions: FishProfitOptions,
+    onDismiss: () -> Unit,
+) {
+    if (inspectedFishName == null) return
+    val cardData = remember(
+        inspectedFishName,
+        rawSnapshot,
+        selectedSession,
+        todayKey,
+        profitEstimator,
+        profitOptions,
+    ) {
+        FishingStatsChartCalculator.buildFishPriceCardData(
+            fishName = inspectedFishName,
+            rawSnapshot = rawSnapshot,
+            currentSession = selectedSession ?: rawSnapshot.allSessions.firstOrNull(),
+            todayKey = todayKey,
+            estimator = profitEstimator,
+            options = profitOptions,
+        )
+    }
+    FishPriceDetailDialog(data = cardData, onDismiss = onDismiss)
+}
+
+@Composable
+internal fun FishPriceInfoButton(onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.maaClickable(
+            shape = RoundedCornerShape(4.dp),
+            onClick = onClick,
+        ),
+        shape = RoundedCornerShape(4.dp),
+        color = scheme.primaryContainer.copy(alpha = 0.55f),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = stringResource(R.string.stats_chart_price_stars_label),
+            tint = scheme.primary,
+            modifier = Modifier
+                .padding(horizontal = 5.dp, vertical = 2.dp)
+                .size(13.dp),
         )
     }
 }

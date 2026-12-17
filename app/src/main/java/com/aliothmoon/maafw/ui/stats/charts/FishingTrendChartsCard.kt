@@ -1,8 +1,10 @@
 package com.aliothmoon.maafw.ui.stats.charts
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,8 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
@@ -27,11 +31,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.stats.EatDiagnostics
+import com.aliothmoon.maafw.stats.FishProfitEstimator
+import com.aliothmoon.maafw.stats.FishProfitOptions
+import com.aliothmoon.maafw.stats.FishingLedgerSnapshot
+import com.aliothmoon.maafw.stats.FishingMode
+import com.aliothmoon.maafw.stats.FishingSessionRecord
+import com.aliothmoon.maafw.stats.FishingStatsAggregator
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
+import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -350,4 +362,137 @@ private fun formatCurveValue(value: Double, kind: TrendCurveKind): String = when
     TrendCurveKind.HOURLY_RATE -> String.format(Locale.US, "%.1f/h", value)
     TrendCurveKind.ESTIMATED_PROFIT -> value.roundToLong().toString()
     TrendCurveKind.RARE_RATE -> String.format(Locale.US, "%.1f%%", value)
+}
+
+internal enum class TrendRangeScope {
+    ALL,
+    MONTH,
+    DAY,
+    SESSION,
+}
+
+internal data class FishingTrendChartState(
+    val periodComparison: PeriodComparison?,
+    val curvePoints: List<TrendPoint>,
+)
+
+@Composable
+internal fun rememberFishingTrendChartState(
+    rawSnapshot: FishingLedgerSnapshot,
+    activeSnapshot: FishingLedgerSnapshot,
+    scope: TrendRangeScope,
+    selectedMode: FishingMode?,
+    selectedSpecies: String?,
+    selectedSession: FishingSessionRecord?,
+    selectedSessionIndex: Int,
+    sessionCandidates: List<FishingSessionRecord>,
+    effectiveDayKey: String?,
+    todayKey: String,
+    curveKind: TrendCurveKind,
+    profitEstimator: FishProfitEstimator,
+    profitOptions: FishProfitOptions,
+): FishingTrendChartState {
+    val filteredLedger = remember(rawSnapshot.allSessions, scope, selectedMode, selectedSpecies) {
+        FishingStatsAggregator.aggregateSessions(
+            sessions = rawSnapshot.allSessions,
+            speciesFilter = selectedSpecies,
+            modeFilter = if (scope == TrendRangeScope.SESSION) null else selectedMode,
+        )
+    }
+    val periodComparison = remember(
+        scope,
+        selectedSession,
+        selectedSessionIndex,
+        sessionCandidates,
+        activeSnapshot.allSessions,
+        filteredLedger,
+        effectiveDayKey,
+        todayKey,
+        profitEstimator,
+        profitOptions,
+    ) {
+        when (scope) {
+            TrendRangeScope.SESSION -> FishingStatsChartCalculator.compareSessions(
+                current = selectedSession,
+                previous = sessionCandidates.getOrNull(selectedSessionIndex + 1),
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+            TrendRangeScope.DAY -> {
+                val targetKey = effectiveDayKey ?: todayKey
+                val prevKey = runCatching { LocalDate.parse(targetKey).minusDays(1).toString() }.getOrNull()
+                FishingStatsChartCalculator.compareDays(
+                    current = filteredLedger.days[targetKey],
+                    yesterday = prevKey?.let { filteredLedger.days[it] },
+                    estimator = profitEstimator,
+                    options = profitOptions,
+                )
+            }
+            TrendRangeScope.MONTH -> FishingStatsChartCalculator.compareSessions(
+                current = activeSnapshot.allSessions.getOrNull(0),
+                previous = activeSnapshot.allSessions.getOrNull(1),
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+            TrendRangeScope.ALL -> FishingStatsChartCalculator.compareSessions(
+                current = filteredLedger.allSessions.getOrNull(0),
+                previous = filteredLedger.allSessions.getOrNull(1),
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+        }
+    }
+    val curvePoints = remember(
+        scope,
+        sessionCandidates,
+        activeSnapshot.days,
+        filteredLedger.days,
+        curveKind,
+        profitEstimator,
+        profitOptions,
+    ) {
+        when (scope) {
+            TrendRangeScope.SESSION -> FishingStatsChartCalculator.buildSessionCurvePoints(
+                sessions = sessionCandidates,
+                kind = curveKind,
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+            TrendRangeScope.MONTH -> FishingStatsChartCalculator.buildDayCurvePoints(
+                days = activeSnapshot.days.values,
+                kind = curveKind,
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+            else -> FishingStatsChartCalculator.buildDayCurvePoints(
+                days = filteredLedger.days.values,
+                kind = curveKind,
+                estimator = profitEstimator,
+                options = profitOptions,
+            )
+        }
+    }
+    return FishingTrendChartState(
+        periodComparison = periodComparison,
+        curvePoints = curvePoints,
+    )
+}
+
+@Composable
+internal fun EatDiagnosticsAdviceBanner(interruptReason: String?) {
+    val eatAdviceRes = EatDiagnostics.resolveAdviceRes(interruptReason) ?: return
+    val palette = MaaTheme.palette
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(palette.warning.container.copy(alpha = 0.55f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = stringResource(eatAdviceRes),
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.warning.content,
+        )
+    }
 }

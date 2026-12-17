@@ -1,12 +1,16 @@
 package com.aliothmoon.maafw.overlay
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.provider.Settings
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -171,6 +175,7 @@ class FloatingMinimapController(
     private val _state = MutableStateFlow(FloatingMinimapState())
     private val panoCacheTracker = PanoCacheTracker(maxSidePx = FLOATING_PANO_MAX_SIDE_PX)
     private var pollJob: Job? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
     private var loadGeneration = 0L
     private var watermarkReady = false
     private var siblingWatermarkUpdatedAtMs = 0L
@@ -216,9 +221,11 @@ class FloatingMinimapController(
                 islandId = targetId,
                 mode = FloatingMinimapMode.RUN,
                 quickTool = FloatingQuickTool.DRAG_WINDOW,
+                collapsed = false,
             )
         }
         ensureInstalled()
+        registerScreenStateReceiver()
         viewModelOwner.start()
         FloatingX.controlOrNull(MINIMAP_TAG)?.show()
         applyModeWindowFlags(FloatingMinimapMode.RUN, FloatingQuickTool.DRAG_WINDOW)
@@ -245,6 +252,7 @@ class FloatingMinimapController(
     /** 关闭并卸载小地图相关浮窗（不影响 [OverlayController] 的其他标签）。 */
     fun dismiss() {
         stopPolling()
+        unregisterScreenStateReceiver()
         loadGeneration++
         panoCacheTracker.reset()
         watermarkReady = false
@@ -279,6 +287,40 @@ class FloatingMinimapController(
     /** 收起或退后台时暂停实时调试订阅。 */
     fun setCollapsed(collapsed: Boolean) {
         _state.update { it.copy(collapsed = collapsed) }
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> setCollapsed(true)
+                    Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> setCollapsed(false)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            screenStateReceiver = receiver
+        }.onFailure {
+            Timber.w(it, "Failed to register screen state receiver for floating overlay")
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        val receiver = screenStateReceiver ?: return
+        screenStateReceiver = null
+        runCatching { context.unregisterReceiver(receiver) }
     }
 
     fun setMode(mode: FloatingMinimapMode) {
@@ -445,6 +487,7 @@ class FloatingMinimapController(
                             onExpand = {
                                 val id = cur.islandId
                                 setMode(FloatingMinimapMode.RUN)
+                                setCollapsed(true)
                                 onExpandFullScreen(id)
                             },
                             onClose = ::dismiss,
@@ -500,7 +543,10 @@ class FloatingMinimapController(
                                 )
                             }
                             IconButton(
-                                onClick = { onExpandFullScreen(cur.islandId) },
+                                onClick = {
+                                    setCollapsed(true)
+                                    onExpandFullScreen(cur.islandId)
+                                },
                                 modifier = Modifier.size(22.dp),
                             ) {
                                 Icon(

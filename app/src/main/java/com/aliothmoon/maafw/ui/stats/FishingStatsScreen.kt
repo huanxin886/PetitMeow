@@ -96,12 +96,15 @@ import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
-import com.aliothmoon.maafw.ui.stats.charts.FishPriceDetailDialog
-import com.aliothmoon.maafw.ui.stats.charts.FishingStatsChartCalculator
+import com.aliothmoon.maafw.ui.stats.charts.EatDiagnosticsAdviceBanner
+import com.aliothmoon.maafw.ui.stats.charts.FishPriceDetailDialogHost
+import com.aliothmoon.maafw.ui.stats.charts.FishPriceInfoButton
 import com.aliothmoon.maafw.ui.stats.charts.FishingTrendCurvesCard
 import com.aliothmoon.maafw.ui.stats.charts.PeriodComparisonCard
 import com.aliothmoon.maafw.ui.stats.charts.RadiantNormalSplitBar
 import com.aliothmoon.maafw.ui.stats.charts.TrendCurveKind
+import com.aliothmoon.maafw.ui.stats.charts.TrendRangeScope
+import com.aliothmoon.maafw.ui.stats.charts.rememberFishingTrendChartState
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -280,86 +283,27 @@ fun FishingStatsScreen(
     val profitEstimate = remember(activeSnapshot, profitEstimator, profitOptions) {
         profitEstimator.estimateSnapshot(activeSnapshot, profitOptions)
     }
-    val filteredLedger = remember(rawSnapshot.allSessions, range, selectedMode, selectedSpecies) {
-        FishingStatsAggregator.aggregateSessions(
-            sessions = rawSnapshot.allSessions,
-            speciesFilter = selectedSpecies,
-            modeFilter = if (range == StatsRange.SESSION) null else selectedMode,
-        )
+    val trendScope = when (range) {
+        StatsRange.SESSION -> TrendRangeScope.SESSION
+        StatsRange.TODAY, StatsRange.DAY -> TrendRangeScope.DAY
+        StatsRange.MONTH -> TrendRangeScope.MONTH
+        StatsRange.ALL -> TrendRangeScope.ALL
     }
-    val periodComparison = remember(
-        range,
-        selectedSession,
-        selectedSessionIndex,
-        sessionCandidates,
-        activeSnapshot.allSessions,
-        filteredLedger,
-        effectiveDayKey,
-        todayKey,
-        profitEstimator,
-        profitOptions,
-    ) {
-        when (range) {
-            StatsRange.SESSION -> FishingStatsChartCalculator.compareSessions(
-                current = selectedSession,
-                previous = sessionCandidates.getOrNull(selectedSessionIndex + 1),
-                estimator = profitEstimator,
-                options = profitOptions,
-            )
-            StatsRange.TODAY, StatsRange.DAY -> {
-                val targetKey = effectiveDayKey ?: todayKey
-                val prevKey = runCatching { LocalDate.parse(targetKey).minusDays(1).toString() }.getOrNull()
-                FishingStatsChartCalculator.compareDays(
-                    current = filteredLedger.days[targetKey],
-                    yesterday = prevKey?.let { filteredLedger.days[it] },
-                    estimator = profitEstimator,
-                    options = profitOptions,
-                )
-            }
-            StatsRange.MONTH -> FishingStatsChartCalculator.compareSessions(
-                current = activeSnapshot.allSessions.getOrNull(0),
-                previous = activeSnapshot.allSessions.getOrNull(1),
-                estimator = profitEstimator,
-                options = profitOptions,
-            )
-            StatsRange.ALL -> FishingStatsChartCalculator.compareSessions(
-                current = filteredLedger.allSessions.getOrNull(0),
-                previous = filteredLedger.allSessions.getOrNull(1),
-                estimator = profitEstimator,
-                options = profitOptions,
-            )
-        }
-    }
-    val curvePoints = remember(
-        range,
-        sessionCandidates,
-        activeSnapshot.days,
-        filteredLedger.days,
-        curveKind,
-        profitEstimator,
-        profitOptions,
-    ) {
-        when (range) {
-            StatsRange.SESSION -> FishingStatsChartCalculator.buildSessionCurvePoints(
-                sessions = sessionCandidates,
-                kind = curveKind,
-                estimator = profitEstimator,
-                options = profitOptions,
-            )
-            StatsRange.MONTH -> FishingStatsChartCalculator.buildDayCurvePoints(
-                days = activeSnapshot.days.values,
-                kind = curveKind,
-                estimator = profitEstimator,
-                options = profitOptions,
-            )
-            else -> FishingStatsChartCalculator.buildDayCurvePoints(
-                days = filteredLedger.days.values,
-                kind = curveKind,
-                estimator = profitEstimator,
-                options = profitOptions,
-            )
-        }
-    }
+    val (periodComparison, curvePoints) = rememberFishingTrendChartState(
+        rawSnapshot = rawSnapshot,
+        activeSnapshot = activeSnapshot,
+        scope = trendScope,
+        selectedMode = selectedMode,
+        selectedSpecies = selectedSpecies,
+        selectedSession = selectedSession,
+        selectedSessionIndex = selectedSessionIndex,
+        sessionCandidates = sessionCandidates,
+        effectiveDayKey = effectiveDayKey,
+        todayKey = todayKey,
+        curveKind = curveKind,
+        profitEstimator = profitEstimator,
+        profitOptions = profitOptions,
+    )
     val modeCompareSnapshot = remember(rangeBaseSessions, selectedSpecies) {
         FishingStatsAggregator.aggregateSessions(
             sessions = rangeBaseSessions,
@@ -404,22 +348,15 @@ fun FishingStatsScreen(
         speciesTabName = SpeciesFilterTab.ALL.name
     }
 
-    inspectedFishName?.let { fishName ->
-        val cardData = remember(fishName, rawSnapshot, selectedSession, todayKey, profitEstimator, profitOptions) {
-            FishingStatsChartCalculator.buildFishPriceCardData(
-                fishName = fishName,
-                rawSnapshot = rawSnapshot,
-                currentSession = selectedSession ?: rawSnapshot.allSessions.firstOrNull(),
-                todayKey = todayKey,
-                estimator = profitEstimator,
-                options = profitOptions,
-            )
-        }
-        FishPriceDetailDialog(
-            data = cardData,
-            onDismiss = { inspectedFishName = null },
-        )
-    }
+    FishPriceDetailDialogHost(
+        inspectedFishName = inspectedFishName,
+        rawSnapshot = rawSnapshot,
+        selectedSession = selectedSession,
+        todayKey = todayKey,
+        profitEstimator = profitEstimator,
+        profitOptions = profitOptions,
+        onDismiss = { inspectedFishName = null },
+    )
 
     if (showClearAllDialog) {
         MaaPromptDialog(
@@ -2842,23 +2779,7 @@ private fun SpeciesLeaderboardCard(
                                                 onClick = { onInspectSpecies(item.name) },
                                             ),
                                     )
-                                    Surface(
-                                        modifier = Modifier.maaClickable(
-                                            shape = RoundedCornerShape(4.dp),
-                                            onClick = { onInspectSpecies(item.name) },
-                                        ),
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = scheme.primaryContainer.copy(alpha = 0.55f),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Info,
-                                            contentDescription = stringResource(R.string.stats_chart_price_stars_label),
-                                            tint = scheme.primary,
-                                            modifier = Modifier
-                                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                                                .size(13.dp),
-                                        )
-                                    }
+                                    FishPriceInfoButton(onClick = { onInspectSpecies(item.name) })
                                     if (item.radiantCount > 0) {
                                         Row(
                                             modifier = Modifier
@@ -3265,22 +3186,7 @@ private fun SessionRecordTile(
                 }
             }
 
-            val eatAdviceRes = com.aliothmoon.maafw.stats.EatDiagnostics.resolveAdviceRes(session.interruptReason)
-            if (eatAdviceRes != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.warning.container.copy(alpha = 0.55f))
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = stringResource(eatAdviceRes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.warning.content,
-                    )
-                }
-            }
+            EatDiagnosticsAdviceBanner(session.interruptReason)
 
             if (fishList.isNotEmpty()) {
                 val maxTags = 8
