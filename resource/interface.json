@@ -245,6 +245,23 @@
       ]
     },
     {
+      "name": "PetitVisitStarCode",
+      "entry": "PetitVisitStarCode",
+      "label": "星码拜访",
+      "description": "独立的星码星球拜访任务入口：输入目标星码（界面与日志脱敏保护），支持自动跳过飞行动画与拜访状态判定。",
+      "group": [
+        "routine"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "StarVisit_Code",
+        "StarVisit_SkipAnimation"
+      ]
+    },
+    {
       "name": "PetitRedeemCodes",
       "entry": "PetitRedeemCodes",
       "label": "批量兑换礼包码",
@@ -1903,6 +1920,56 @@
             "PetitExtendedDaily": {
               "custom_action_param": {
                 "luca_tree_enabled": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "StarVisit_Code": {
+      "type": "input",
+      "label": "目标星球星码",
+      "description": "输入 4–32 位字母数字星码；日志中自动脱敏，不输出明文。",
+      "inputs": [
+        {
+          "name": "star_code",
+          "label": "星码（支持连字符）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitVisitStarCode": {
+          "custom_action_param": {
+            "star_code": "{star_code}"
+          }
+        }
+      }
+    },
+    "StarVisit_SkipAnimation": {
+      "type": "switch",
+      "label": "自动跳过飞行动画",
+      "description": "拜访过场检测到跳过按钮时自动点击加速到达。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（默认）",
+          "pipeline_override": {
+            "PetitVisitStarCode": {
+              "custom_action_param": {
+                "skip_animation": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitVisitStarCode": {
+              "custom_action_param": {
+                "skip_animation": false
               }
             }
           }

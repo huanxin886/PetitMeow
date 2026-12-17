@@ -65,6 +65,17 @@
     },
     "timeout": 900000
   },
+  "PetitVisitStarCode": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitVisitStarCode",
+    "custom_action_param": {
+      "star_code": "",
+      "skip_animation": true,
+      "max_wait_s": 30
+    },
+    "timeout": 180000
+  },
   "PetitRedeemCodes": {
     "recognition": "DirectHit",
     "action": "Custom",
