@@ -1250,6 +1250,32 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("max_total_minutes")) {
         c.max_total_minutes = std::clamp(f->as_double(c.max_total_minutes), 0.1, 360.0);
     }
+    if (const auto* f = o.find("custom_stop"); f && f->is_bool()) {
+        c.custom_stop = f->as_bool();
+    }
+    auto parse_non_neg_double = [](const JsonValue* v) -> double {
+        if (!v) return 0.0;
+        if (v->is_number()) return std::max(0.0, v->as_double(0.0));
+        if (v->is_string() && !v->as_string().empty()) {
+            try { return std::max(0.0, std::stod(v->as_string())); } catch (...) { return 0.0; }
+        }
+        return 0.0;
+    };
+    if (const auto* f = o.find("custom_target_trees")) {
+        c.custom_target_trees = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(f))), 0, 999);
+    }
+    if (const auto* f = o.find("custom_max_duration_minutes")) {
+        c.custom_max_duration_minutes = std::clamp(parse_non_neg_double(f), 0.0, 1440.0);
+    }
+    if (const auto* f = o.find("max_steps")) {
+        c.max_steps = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(f))), 0, 9999);
+    }
+    if (const auto* f = o.find("custom_max_steps")) {
+        c.custom_max_steps = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(f))), 0, 9999);
+    }
+    if (const auto* f = o.find("auto_jump"); f && f->is_bool()) {
+        c.auto_jump = f->as_bool();
+    }
     if (const auto* f = o.find("package"); f && f->is_string()) {
         c.package = normalize_android_package_name(f->as_string());
     }

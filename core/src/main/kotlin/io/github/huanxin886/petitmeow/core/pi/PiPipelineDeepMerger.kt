@@ -179,6 +179,7 @@ object PiPipelineDeepMerger {
         "gentle_redline",
         "avoid_competition",
         "enable_visit_unstuck",
+        "auto_jump",
     )
 
     private val VALID_PATROL_MODES = setOf("loop", "one_way")

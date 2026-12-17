@@ -2587,7 +2587,8 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
         } else {
             idle_joy_streak = 0;
         }
-        if (ctx.mapper != nullptr && (ctx.clock->now_s() - last_jump_s) >= 0.55 &&
+        if (nav.auto_jump_on_prompt() &&
+            ctx.mapper != nullptr && (ctx.clock->now_s() - last_jump_s) >= 0.55 &&
             JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
             (void)stick.tap_slot("jump_button", 0.05, /*resume_move=*/true);
             last_jump_s = ctx.clock->now_s();
@@ -4725,12 +4726,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     nav::NavSessionOptions nav_opt{};
     nav_opt.use_cached_map = eff_use_cached_map;
     nav_opt.island_id = cfg.island_id;
+    nav_opt.auto_jump_on_prompt = cfg.auto_jump;
     nav_opt.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
     nav_opt.unstuck.visit_star_code = cfg.visit_star_code;
     // 纯海岸视觉模式（use_map=false）严禁接入大地图/缓存定位，保证全过程零开图。
     if (use_map_enabled) {
         (void)nav.try_attach(ctx, "coastal_fishing", nav_opt);
     }
+    nav.set_auto_jump_on_prompt(cfg.auto_jump);
     nav::NavIdleGuard nav_idle_guard{&nav};
     // 开局俯视角锁定（保持 6 遍稳定压至顶俯视，避免后续轻抬头导致俯视角偏平；摇杆圆心校准复用主循环首帧 fv）。
     (void)lock_top_down_pitch(ctx, stick, 6);
@@ -8118,8 +8121,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             coastal_fish_confirm_pt.reset();
         }
 
-        // 2. 跳跃提示即时响应。
-        if (JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
+        // 2. 跳跃提示即时响应（仅开启自动跳跃开关时生效）。
+        if (cfg.auto_jump && JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
             (void)stick.tap_slot("jump_button", 0.04);
         }
 
@@ -11210,7 +11213,9 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     nav::NavSessionOptions nav_opt{};
     nav_opt.use_cached_map = cfg.use_cached_map;
     nav_opt.island_id = cfg.island_id;
+    nav_opt.auto_jump_on_prompt = cfg.auto_jump;
     (void)nav.try_attach(ctx, "river_fishing", nav_opt);
+    nav.set_auto_jump_on_prompt(cfg.auto_jump);
     nav::NavIdleGuard nav_idle_guard{&nav};
     (void)lock_top_down_pitch(ctx, stick);
 
@@ -11222,7 +11227,13 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     FishingFunnel funnel{};
     bool river_startup_fp_checked = false;
     double last_river_fp_poll_t = -1e9;
-    const double deadline = start_t + std::max(1.0, cfg.patrol_minutes * 60.0);
+    const bool use_custom_stop = cfg.custom_stop;
+    const int eff_max_catches = cfg.effective_max_catches();
+    const double eff_patrol_minutes =
+        use_custom_stop
+            ? ((cfg.custom_max_duration_minutes > 0.0) ? cfg.custom_max_duration_minutes : kUnboundedStopMinutes)
+            : cfg.patrol_minutes;
+    const double deadline = start_t + std::max(1.0, eff_patrol_minutes * 60.0);
     const bool one_way = (cfg.patrol_mode == "one_way");
     double last_hb_t = start_t;
     double last_call_check_t = -1e9;
@@ -11231,8 +11242,11 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     bool river_rod_checked = false;
     NetworkReconnectGuard net_guard{};
     detail::emit_info(ctx, "开始河流巡逻钓鱼（步行禁疾跑）：模式=" + std::string(one_way ? "单程" : "往返") +
-                               "，时长=" + std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
-                               "分钟，目标=" + (cfg.max_catches > 0 ? (std::to_string(cfg.max_catches) + "条") : std::string("不限")));
+                               "，时长=" +
+                               ((use_custom_stop && cfg.custom_max_duration_minutes <= 0.0)
+                                    ? std::string("不限(24h兜底)")
+                                    : (std::to_string(static_cast<int>(std::lround(eff_patrol_minutes))) + "分钟")) +
+                               "，目标=" + (eff_max_catches > 0 ? (std::to_string(eff_max_catches) + "条") : std::string("不限")));
 
     PatrolSessionStats session_stats{"river_fishing", "river", {}, start_t, 0, 0, 0};
     bool session_interrupted = false;
@@ -11272,8 +11286,9 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     nav_trk.init(nav, start_t);
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
-        if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
-            res.message = "已达目标上鱼数（" + std::to_string(res.total_catches) + " 条）";
+        if (eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
+            res.message = (use_custom_stop ? "已达自定义目标上鱼数（" : "已达目标上鱼数（") +
+                          std::to_string(res.total_catches) + " 条）";
             break;
         }
 
@@ -11710,7 +11725,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             }
         }
 
-        if (JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
+        if (cfg.auto_jump && JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
             (void)stick.tap_slot("jump_button", 0.04);
         }
 
@@ -11767,7 +11782,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
         res.interrupt_reason.clear();
         res.message = "已手动停止";
     } else if (res.message.empty()) {
-        res.message = "河流巡逻时长到期";
+        res.message = use_custom_stop ? "已达自定义最长时长" : "河流巡逻时长到期";
     }
     const std::string_view final_status =
         manual_stopped ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed");

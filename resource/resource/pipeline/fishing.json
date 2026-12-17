@@ -64,7 +64,8 @@
       "patrol_only": false,
       "use_map": true,
       "sprint_mode": "smart",
-      "continuous_sprint": true
+      "continuous_sprint": true,
+      "auto_jump": false
     },
     "timeout": 14400000
   },
@@ -86,6 +87,10 @@
       "footprints_schedule_time": "05:50",
       "footprints_idle_policy": "after_catch_or_gap",
       "footprints_scope": "daily_only",
+      "custom_stop": false,
+      "custom_target_catches": 0,
+      "custom_max_duration_minutes": 0,
+      "auto_jump": false,
       "ocr_catch_name": true,
       "auto_radiant_screenshot": false,
       "radiant_screenshot_dir": "",
@@ -148,6 +153,10 @@
       "footprints_schedule_time": "05:50",
       "footprints_idle_policy": "after_catch_or_gap",
       "footprints_scope": "daily_only",
+      "custom_stop": false,
+      "custom_target_catches": 0,
+      "custom_max_duration_minutes": 0,
+      "auto_jump": false,
       "ocr_catch_name": true,
       "auto_radiant_screenshot": false,
       "radiant_screenshot_dir": "",

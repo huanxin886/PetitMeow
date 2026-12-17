@@ -11400,3 +11400,24 @@ PETIT_TEST(v10_startup_coast_veto_requires_positive_independent_inland_evidence)
     scene.raw_deep_ocean_ratio = 0.015;
     EXPECT_FALSE(detail::has_classic_startup_inland_evidence(scene));
 }
+
+PETIT_TEST(v10_patrol_config_validates_auto_jump_strict_bool) {
+    const auto ok_def = parse_and_validate_patrol_fishing_config("{}", 165.0, "PetitCoastalFishing");
+    EXPECT_TRUE(ok_def.ok);
+    EXPECT_FALSE(ok_def.config.auto_jump);
+
+    const auto ok_true = parse_and_validate_patrol_fishing_config(
+        R"({"auto_jump":true})", 165.0, "PetitCoastalFishing");
+    EXPECT_TRUE(ok_true.ok);
+    EXPECT_TRUE(ok_true.config.auto_jump);
+
+    const auto bad_str = parse_and_validate_patrol_fishing_config(
+        R"({"auto_jump":"true"})", 165.0, "PetitCoastalFishing");
+    EXPECT_FALSE(bad_str.ok);
+    EXPECT_EQ(bad_str.reject_code, std::string("CONFIG_TYPE_MISMATCH"));
+
+    const auto bad_int = parse_and_validate_patrol_fishing_config(
+        R"({"auto_jump":1})", 165.0, "PetitCoastalFishing");
+    EXPECT_FALSE(bad_int.ok);
+    EXPECT_EQ(bad_int.reject_code, std::string("CONFIG_TYPE_MISMATCH"));
+}

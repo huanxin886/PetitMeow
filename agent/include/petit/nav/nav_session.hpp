@@ -171,6 +171,7 @@ struct NavSessionOptions {
     bool assume_min_zoom = true;           // 无障碍单指模式默认跳过 8s 手动捏合等待
     double manual_zoom_grace_s = 0.0;
     double match_ncc_thresh = 0.78;
+    bool auto_jump_on_prompt = false;      // 碰到右下角黄色跳跃图标时是否自动按跳（默认关闭，由各任务开关显式启用）
     UnstuckConfig unstuck{};
 };
 
@@ -178,6 +179,8 @@ struct NavSessionOptions {
 class NavSession {
 public:
     NavSession() = default;
+    bool auto_jump_on_prompt() const noexcept { return options_.auto_jump_on_prompt; }
+    void set_auto_jump_on_prompt(bool enabled) noexcept { options_.auto_jump_on_prompt = enabled; }
 
     // 开关关闭、无缓存或开图无法匹配任何缓存岛屿时返回 false（active() == false）；
     // 开关关闭或无缓存时保证零次开图点击，完全回退旧逻辑。
