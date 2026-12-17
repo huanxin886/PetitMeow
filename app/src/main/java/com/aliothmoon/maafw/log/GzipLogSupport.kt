@@ -145,6 +145,9 @@ internal object GzipLogSupport {
                 out.write(buffer, 0, n)
                 remaining -= n
             }
+            if (remaining != 0L) {
+                throw IOException("File truncated during STORED copy: ${file.name}")
+            }
         }
         out.closeEntry()
     }
@@ -153,7 +156,7 @@ internal object GzipLogSupport {
      * Decompresses a `.log.gz` file up to [maxDecompressedBytes], redacts secrets line-by-line,
      * and writes plain UTF-8 text into the currently open [ZipOutputStream] entry.
      *
-     * Validates the GZIP header before opening the zip entry via [onEntryReady].
+     * Opens GZIPInputStream first so corrupt headers fail before putNextEntry is called.
      */
     fun writeRedactedGzipEntry(
         file: File,

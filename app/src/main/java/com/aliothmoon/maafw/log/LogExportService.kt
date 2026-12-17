@@ -678,7 +678,11 @@ class LogExportService(
                 for (file in frameworkFiles) {
                     val isGzip = GzipLogSupport.isGzippedLog(file)
                     val entryName = if (isGzip) "framework/${file.name.removeSuffix(".gz")}" else "framework/${file.name}"
-                    val estimated = if (isGzip) file.length() else (file.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    val estimated = if (isGzip) {
+                        minOf(file.length(), MAX_UNIFIED_LOGCAT_BYTES)
+                    } else {
+                        (file.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    }
                     if (counter.count + estimated > maxZipBytes) {
                         overBudgetCount++
                         missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
@@ -686,11 +690,17 @@ class LogExportService(
                     }
                     runCatching {
                         val raw = if (isGzip) {
-                            GzipLogSupport.readBoundedTail(
+                            val tail = GzipLogSupport.readBoundedTail(
                                 file = file,
                                 maxTailBytes = MAX_UNIFIED_LOGCAT_BYTES.toInt(),
                                 maxDecompressedBytes = GzipLogSupport.DEFAULT_MAX_DECOMPRESSED_BYTES,
-                            ).text
+                            )
+                            if (tail.truncated) {
+                                val prefix = if (tail.text.endsWith("\n") || tail.text.isEmpty()) tail.text else "${tail.text}\n"
+                                "$prefix... [truncated gzip framework log] ...\n"
+                            } else {
+                                tail.text
+                            }
                         } else {
                             file.readText(Charsets.UTF_8)
                         }

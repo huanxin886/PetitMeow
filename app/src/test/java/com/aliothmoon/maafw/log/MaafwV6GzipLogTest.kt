@@ -4,6 +4,7 @@ import android.content.Context
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.telemetry.DiagnosticLogTail
 import com.aliothmoon.maafw.telemetry.LogEvidenceSource
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -173,5 +174,45 @@ class MaafwV6GzipLogTest {
             "Corrupt .log.gz must degrade gracefully with warning",
             result.warnings.any { it.startsWith("read_log_failed:maafw.bak.2026.10.08-10.35.00.000.log.gz:") },
         )
+    }
+
+    @Test
+    fun `diagnostic bundle includes redacted log gz and marks truncation when exceeding decompression cap`() = runTest {
+        writeGzip("log/maafw.bak.2026.10.08-10.34.10.978.log.gz", "token=secret1234\nnormal line\n")
+        // Write a highly compressible >4 MiB payload (exceeds DEFAULT_MAX_DECOMPRESSED_BYTES)
+        val oversized = File(base, "log/maafw.bak.2026.10.08-10.35.10.000.log.gz").apply {
+            parentFile?.mkdirs()
+            GZIPOutputStream(FileOutputStream(this)).use { gz ->
+                val block = ("row-payload-secret1234-" + "a".repeat(100) + "\n").toByteArray(Charsets.UTF_8)
+                var written = 0L
+                val target = GzipLogSupport.DEFAULT_MAX_DECOMPRESSED_BYTES + 64L * 1024L
+                while (written < target) {
+                    gz.write(block)
+                    written += block.size
+                }
+            }
+        }
+        assertTrue(oversized.exists())
+
+        val bundle = service(secrets = listOf("secret1234")).exportDiagnosticBundle(
+            scope = DiagnosticExportScope.CurrentRun,
+            includeEvidence = false,
+            includeFrameworkLogs = true,
+        )!!
+
+        ZipFile(bundle).use { archive ->
+            val smallEntry = archive.getEntry("framework/maafw.bak.2026.10.08-10.34.10.978.log")
+            assertNotNull("Expected normal .log.gz unpacked into framework/", smallEntry)
+            val smallBody = archive.getInputStream(smallEntry).readBytes().decodeToString()
+            assertFalse("Secret must be redacted in diagnostic bundle", "secret1234" in smallBody)
+            assertTrue("Expected intact non-secret text", "normal line" in smallBody)
+            assertFalse("Small log should not carry truncation marker", "[truncated gzip framework log]" in smallBody)
+
+            val largeEntry = archive.getEntry("framework/maafw.bak.2026.10.08-10.35.10.000.log")
+            assertNotNull("Expected oversized .log.gz unpacked into framework/", largeEntry)
+            val largeBody = archive.getInputStream(largeEntry).readBytes().decodeToString()
+            assertFalse("Secret must be redacted in truncated log", "secret1234" in largeBody)
+            assertTrue("Oversized log must carry explicit truncation marker", "... [truncated gzip framework log] ..." in largeBody)
+        }
     }
 }
