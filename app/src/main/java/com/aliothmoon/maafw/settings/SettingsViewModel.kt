@@ -188,6 +188,8 @@ class SettingsViewModel(
                 availableFiles = variant?.availableFiles.orEmpty(),
                 fallbackNotice = ModelVariantScanner.didFallback(stored, available),
                 showOnlyWhenMultiple = spec.showOnlyWhenMultiple,
+                activeVersionTag = variant?.activeVersionTag,
+                versionFellBack = variant?.versionFellBack == true,
             )
         }
         InferenceSettingsUiState(

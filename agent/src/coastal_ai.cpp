@@ -2023,6 +2023,36 @@ bool load_inland_seg_with_auto_budget(InlandSegmenterAI& model,
 
 } // namespace
 
+std::string normalize_inland_line_model(std::string_view raw) {
+    std::string norm;
+    norm.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (!std::isspace(ch)) {
+            norm.push_back(static_cast<char>(std::tolower(ch)));
+        }
+    }
+    if (norm.empty() || norm == "v7") {
+        return "v7";
+    }
+    if (norm == "v6") {
+        return "v6";
+    }
+    if (norm == "v4") {
+        return "v4";
+    }
+    return {};
+}
+
+InlandLineModelSpec inland_line_model_spec(std::string_view version) noexcept {
+    if (version == "v6" || version == "V6") {
+        return InlandLineModelSpec{"v6", "inland_seg", "inland_seg"};
+    }
+    if (version == "v4" || version == "V4") {
+        return InlandLineModelSpec{"v4", "inland_seg_v4", "inland_seg_v4"};
+    }
+    return InlandLineModelSpec{"v7", "inland_seg_v7", "inland_seg_v7"};
+}
+
 ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
                                            std::string_view dir,
                                            std::string_view stem,
@@ -2127,10 +2157,89 @@ std::string CoastalAiLoadReport::format_diag_summary() const {
            " coastal_seg=" + format_model_status_tag(coastal_seg) +
            " fish_det=" + format_model_status_tag(fish_det) +
            " inland_seg=" + format_model_status_tag(inland_seg) +
+           (active_inland_version.empty() ? std::string{} : ("[" + active_inland_version + "]")) +
            " beach_seg=" + format_model_status_tag(beach_seg) +
            " beachcombing_det=" + format_model_status_tag(beachcombing_det) +
            " beachcombing_det_crop=" + format_model_status_tag(beachcombing_det_crop);
 }
+
+namespace {
+
+bool load_inland_seg_chain(InlandSegmenterAI& model,
+                           const ResourceResolver& resolver,
+                           std::string_view requested_version,
+                           std::string_view precision_pref,
+                           int threads,
+                           CoastalAiModelLoadStatus& out_status,
+                           std::string& active_version_out,
+                           std::vector<std::string>* diag_warnings,
+                           bool* version_fell_back_out = nullptr) {
+    if (version_fell_back_out != nullptr) {
+        *version_fell_back_out = false;
+    }
+    const std::string primary_ver = normalize_inland_line_model(requested_version);
+    const std::string req = primary_ver.empty() ? std::string("v7") : primary_ver;
+
+    std::vector<std::string_view> order;
+    order.push_back(req);
+    for (std::string_view fb : {std::string_view("v7"), std::string_view("v6"), std::string_view("v4")}) {
+        if (std::find(order.begin(), order.end(), fb) == order.end()) {
+            order.push_back(fb);
+        }
+    }
+
+    // 切换版本前先释放旧实例，确保单实例按需常驻，避免多版本 ORT 会话并存占内存。
+    model.reset();
+    active_version_out.clear();
+
+    CoastalAiModelLoadStatus last_status{};
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        const InlandLineModelSpec spec = inland_line_model_spec(order[i]);
+        CoastalAiModelLoadStatus attempt{};
+        std::vector<std::string> attempt_warns;
+        if (load_inland_seg_with_auto_budget(model,
+                                             resolver,
+                                             precision_pref,
+                                             threads,
+                                             attempt,
+                                             &attempt_warns,
+                                             spec.model_id,
+                                             spec.stem)) {
+            const bool ver_fell_back = (i > 0);
+            if (ver_fell_back) {
+                attempt.fell_back = true;
+                if (attempt.fallback_reason.empty()) {
+                    attempt.fallback_reason = "version_fallback:" + req + "->" + std::string(spec.version);
+                }
+                if (diag_warnings != nullptr) {
+                    diag_warnings->push_back("内陆分割模型 " + req + " 不可用，已自动回退至 " +
+                                             std::string(spec.version) + " (" + attempt.filename + ")");
+                }
+            } else if (diag_warnings != nullptr) {
+                for (auto& w : attempt_warns) {
+                    diag_warnings->push_back(std::move(w));
+                }
+            }
+            out_status = std::move(attempt);
+            active_version_out = spec.version;
+            if (version_fell_back_out != nullptr) {
+                *version_fell_back_out = ver_fell_back;
+            }
+            return true;
+        }
+        if (i == 0) {
+            last_status = std::move(attempt);
+        }
+    }
+
+    out_status = std::move(last_status);
+    if (out_status.model_id.empty()) {
+        out_status.model_id = inland_line_model_spec(req).model_id;
+    }
+    return false;
+}
+
+} // namespace
 
 bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int intra_threads) {
     const int threads = std::max(1, intra_threads);
@@ -2154,13 +2263,9 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
     load_report_.inference.hard_cap_threads = std::max(safe_seg + safe_fish, safe_reticle);
     load_report_.inference.configured_threads = load_report_.inference.hard_cap_threads;
     load_report_.allow_parallel = allow_parallel_;
-    inland_seg_v4.reset();
-    inland_seg_v4_load_attempted_ = false;
+    active_inland_version_.clear();
     deferred_inland_seg_precision_ = "auto";
     deferred_inland_seg_threads_ = safe_seg;
-    load_report_.inland_seg_v4.model_id = "inland_seg_v4";
-    load_report_.inland_seg_v4.requested = ModelPrecision::Auto;
-    load_report_.inland_seg_v4.intra_threads = safe_seg;
 
     bool any_loaded = false;
     if (load_single_model_with_fallback(
@@ -2175,8 +2280,9 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
             fish, resolver, "fish_det", "detect/fishing", {"fishing"}, "fish_det", "auto", safe_fish, load_report_.fish_det, nullptr)) {
         any_loaded = true;
     }
-    if (load_inland_seg_with_auto_budget(
-            inland_seg, resolver, "auto", safe_seg, load_report_.inland_seg, nullptr)) {
+    if (load_inland_seg_chain(
+            inland_seg, resolver, "v7", "auto", safe_seg, load_report_.inland_seg, active_inland_version_, nullptr)) {
+        load_report_.active_inland_version = active_inland_version_;
         any_loaded = true;
     }
     if (load_single_model_with_fallback(
@@ -2205,13 +2311,9 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
     load_report_ = {};
     load_report_.inference = safe_cfg;
     load_report_.allow_parallel = allow_parallel_;
-    inland_seg_v4.reset();
-    inland_seg_v4_load_attempted_ = false;
+    active_inland_version_.clear();
     deferred_inland_seg_precision_ = opts.inland_seg_precision;
     deferred_inland_seg_threads_ = safe_cfg.effective_budget();
-    load_report_.inland_seg_v4.model_id = "inland_seg_v4";
-    load_report_.inland_seg_v4.requested = parse_model_precision(opts.inland_seg_precision);
-    load_report_.inland_seg_v4.intra_threads = safe_cfg.effective_budget();
     deferred_beach_det_precision_ = opts.beachcombing_det_precision;
     deferred_beach_crop_precision_ = opts.beachcombing_det_crop_precision;
 
@@ -2252,12 +2354,15 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         diag_warnings)) {
         any_loaded = true;
     }
-    if (load_inland_seg_with_auto_budget(inland_seg,
-                                         resolver,
-                                         opts.inland_seg_precision,
-                                         safe_cfg.effective_budget(),
-                                         load_report_.inland_seg,
-                                         diag_warnings)) {
+    if (load_inland_seg_chain(inland_seg,
+                              resolver,
+                              "v7",
+                              opts.inland_seg_precision,
+                              safe_cfg.effective_budget(),
+                              load_report_.inland_seg,
+                              active_inland_version_,
+                              diag_warnings)) {
+        load_report_.active_inland_version = active_inland_version_;
         any_loaded = true;
     }
     if (opts.enable_beach_seg) {
@@ -2360,50 +2465,93 @@ bool CoastalAiBundle::ensure_beachcombing_detectors_loaded(const ResourceResolve
     return any_ready;
 }
 
-bool CoastalAiBundle::ensure_inland_seg_v4_loaded(const ResourceResolver& resolver,
-                                                  std::vector<std::string>* diag_warnings) const {
-    if (lazy_inland_v4_mu_ == nullptr) {
-        lazy_inland_v4_mu_ = std::make_unique<std::mutex>();
+std::string CoastalAiBundle::active_inland_version() const {
+    if (lazy_inland_mu_ == nullptr) {
+        lazy_inland_mu_ = std::make_unique<std::mutex>();
     }
-    std::lock_guard<std::mutex> lock(*lazy_inland_v4_mu_);
-    if (inland_seg_v4.ready()) {
-        return true;
-    }
-    if (inland_seg_v4_load_attempted_) {
-        return false;
-    }
-    inland_seg_v4_load_attempted_ = true;
-    const int threads = std::max(1, deferred_inland_seg_threads_);
-    return load_inland_seg_with_auto_budget(inland_seg_v4,
-                                            resolver,
-                                            deferred_inland_seg_precision_,
-                                            threads,
-                                            load_report_.inland_seg_v4,
-                                            diag_warnings,
-                                            "inland_seg_v4",
-                                            "inland_seg_v4");
+    std::lock_guard<std::mutex> lock(*lazy_inland_mu_);
+    return active_inland_version_;
 }
 
 const InlandSegmenterAI* CoastalAiBundle::resolve_inland_segmenter(
     std::string_view line_model,
     const ResourceResolver* resolver,
     bool* used_v4_out,
-    std::vector<std::string>* diag_warnings) const {
+    std::vector<std::string>* diag_warnings,
+    std::string* active_version_out,
+    bool* fell_back_out) const {
     if (used_v4_out != nullptr) {
         *used_v4_out = false;
     }
-    if (line_model == "v4" || line_model == "V4") {
-        if (!inland_seg_v4.ready() && resolver != nullptr) {
-            (void)ensure_inland_seg_v4_loaded(*resolver, diag_warnings);
-        }
-        if (inland_seg_v4.ready()) {
-            if (used_v4_out != nullptr) {
-                *used_v4_out = true;
-            }
-            return &inland_seg_v4;
-        }
+    if (active_version_out != nullptr) {
+        active_version_out->clear();
     }
-    return inland_seg.ready() ? &inland_seg : nullptr;
+    if (fell_back_out != nullptr) {
+        *fell_back_out = false;
+    }
+
+    if (lazy_inland_mu_ == nullptr) {
+        lazy_inland_mu_ = std::make_unique<std::mutex>();
+    }
+    std::lock_guard<std::mutex> lock(*lazy_inland_mu_);
+
+    const std::string normalized = normalize_inland_line_model(line_model);
+    const std::string requested = normalized.empty() ? std::string("v7") : normalized;
+
+    // 已常驻且正是所选版本时零切换开销直接返回。
+    if (inland_seg.ready() && active_inland_version_ == requested) {
+        if (used_v4_out != nullptr) {
+            *used_v4_out = (active_inland_version_ == "v4");
+        }
+        if (active_version_out != nullptr) {
+            *active_version_out = active_inland_version_;
+        }
+        return &inland_seg;
+    }
+
+    // 有 resolver 时执行单实例按需切换（先释放旧版本再按 所选 -> v7 -> v6 -> v4 回退加载）。
+    if (resolver != nullptr) {
+        bool ver_fell_back = false;
+        const int threads = std::max(1, deferred_inland_seg_threads_);
+        if (load_inland_seg_chain(inland_seg,
+                                  *resolver,
+                                  requested,
+                                  deferred_inland_seg_precision_,
+                                  threads,
+                                  load_report_.inland_seg,
+                                  active_inland_version_,
+                                  diag_warnings,
+                                  &ver_fell_back)) {
+            load_report_.active_inland_version = active_inland_version_;
+            if (used_v4_out != nullptr) {
+                *used_v4_out = (active_inland_version_ == "v4");
+            }
+            if (active_version_out != nullptr) {
+                *active_version_out = active_inland_version_;
+            }
+            if (fell_back_out != nullptr) {
+                *fell_back_out = ver_fell_back;
+            }
+            return &inland_seg;
+        }
+        load_report_.active_inland_version.clear();
+        return nullptr;
+    }
+
+    // 无 resolver 但已有常驻实例时直接复用并标记是否版本回退。
+    if (inland_seg.ready()) {
+        if (used_v4_out != nullptr) {
+            *used_v4_out = (active_inland_version_ == "v4");
+        }
+        if (active_version_out != nullptr) {
+            *active_version_out = active_inland_version_;
+        }
+        if (fell_back_out != nullptr) {
+            *fell_back_out = (!active_inland_version_.empty() && active_inland_version_ != requested);
+        }
+        return &inland_seg;
+    }
+    return nullptr;
 }
 
 CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(

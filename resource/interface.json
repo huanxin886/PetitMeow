@@ -8001,7 +8001,7 @@
     "TreeChopping_LineDetector": {
       "type": "select",
       "label": "白线检测方式",
-      "description": "默认使用传统视觉（CV）白线检测；选择 AI 可复用 4 类 inland_seg 模型协同耕土掩膜提取白线（缺失模型自动回退 CV）。",
+      "description": "默认使用传统视觉（CV）白线检测；选择 AI 可复用多光照 4 类 inland_seg（默认 v7）协同耕土掩膜提取白线（缺失模型按 v7→v6→v4→CV 自动回退）。",
       "default_case": "cv",
       "cases": [
         {
@@ -9059,12 +9059,23 @@
     "PondFish_LineModel": {
       "type": "select",
       "label": "白线寻路模型",
-      "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用 4 类高精度 v6 模型（480×288，抗木桥与夜景干扰更强）；也可切换为 3 类经典轻量 v4 量化模型（320×192 + 经典白线融合，低配设备推理更快，适合对比经典寻路手感）。",
-      "default_case": "v6",
+      "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用多光照 4 类 v7 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；也可回切 4 类 v6 或 3 类轻量经典 v4 模型（缺失时按所选→v7→v6→v4→CV 自动回退）。",
+      "default_case": "v7",
       "cases": [
         {
+          "name": "v7",
+          "label": "多光照四类 v7（默认，480×288）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "line_model": "v7"
+              }
+            }
+          }
+        },
+        {
           "name": "v6",
-          "label": "四类高精度 v6（默认，480×288）",
+          "label": "四类经典 v6（480×288）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {

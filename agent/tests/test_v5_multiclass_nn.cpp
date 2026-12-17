@@ -645,6 +645,8 @@ PETIT_TEST(M5ProbeWaterVisionReportsAnonymousNnModels) {
     for (const char* expected_name : {
              "coastal_seg_int8.onnx",
              "reticle_cls_int8.onnx",
+             "inland_seg_v7.onnx",
+             "inland_seg_v7_int8.onnx",
              "inland_seg.onnx",
              "inland_seg_int8.onnx",
              "beach_seg.onnx",

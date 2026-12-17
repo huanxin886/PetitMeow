@@ -2223,6 +2223,8 @@
     <string name="settings_ai_precision_single_variant">Current precision: %1$s (only variant in pack)</string>
     <string name="settings_ai_precision_absent">Model not installed (falls back to classical vision)</string>
     <string name="settings_ai_precision_fallback_notice">Previously selected precision is absent in this pack; fell back automatically</string>
+    <string name="pond_edge_model_version_fallback_badge">%1$s fallback</string>
+    <string name="pond_edge_model_version_fallback_notice">Default model version is missing; fell back to %1$s</string>
     <string name="settings_ai_precision_fp32">FP32</string>
     <string name="settings_ai_precision_fp16">FP16</string>
     <string name="settings_ai_precision_int8">INT8</string>

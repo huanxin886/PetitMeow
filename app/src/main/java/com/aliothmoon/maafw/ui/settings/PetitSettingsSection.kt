@@ -764,7 +764,30 @@ private fun ModelPrecisionEntryCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         ModelIdMonospaceTag(modelId = item.modelId)
+                        if (item.isInstalled && item.activeVersionTag != null) {
+                            MaaToneBadge(
+                                text = if (item.versionFellBack) {
+                                    stringResource(
+                                        R.string.pond_edge_model_version_fallback_badge,
+                                        item.activeVersionTag,
+                                    )
+                                } else {
+                                    item.activeVersionTag
+                                },
+                                tone = if (item.versionFellBack) MaaTheme.palette.warning else MaaTheme.palette.info,
+                            )
+                        }
                         MaaToneBadge(text = statusBadgeText, tone = statusBadgeTone)
+                    }
+                    if (item.versionFellBack && item.activeVersionTag != null) {
+                        Text(
+                            text = stringResource(
+                                R.string.pond_edge_model_version_fallback_notice,
+                                item.activeVersionTag,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.tertiary.copy(alpha = textAlpha),
+                        )
                     }
                     if (item.fallbackNotice) {
                         Text(
@@ -833,9 +856,37 @@ private fun ModelPrecisionEntryCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        ModelIdMonospaceTag(modelId = item.modelId)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ModelIdMonospaceTag(modelId = item.modelId)
+                            if (item.isInstalled && item.activeVersionTag != null) {
+                                MaaToneBadge(
+                                    text = if (item.versionFellBack) {
+                                        stringResource(
+                                            R.string.pond_edge_model_version_fallback_badge,
+                                            item.activeVersionTag,
+                                        )
+                                    } else {
+                                        item.activeVersionTag
+                                    },
+                                    tone = if (item.versionFellBack) MaaTheme.palette.warning else MaaTheme.palette.info,
+                                )
+                            }
+                        }
                     }
                     MaaToneBadge(text = statusBadgeText, tone = statusBadgeTone)
+                }
+                if (item.versionFellBack && item.activeVersionTag != null) {
+                    Text(
+                        text = stringResource(
+                            R.string.pond_edge_model_version_fallback_notice,
+                            item.activeVersionTag,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.tertiary.copy(alpha = textAlpha),
+                    )
                 }
 
                 when {

@@ -46,6 +46,8 @@ data class ManagedModelSpec(
     val envKey: String,
     val showOnlyWhenMultiple: Boolean = false,
     val legacyRelativeDirs: List<String> = emptyList(),
+    val defaultVersionTag: String? = null,
+    val fallbackStems: List<Pair<String, String>> = emptyList(),
 ) {
     val searchRelativeDirs: List<String>
         get() = listOf(relativeDir) + legacyRelativeDirs
@@ -55,6 +57,8 @@ data class ManagedModelSpec(
 data class ScannedModelVariants(
     val spec: ManagedModelSpec,
     val availableFiles: Map<ModelPrecision, String>,
+    val activeVersionTag: String? = spec.defaultVersionTag,
+    val versionFellBack: Boolean = false,
 ) {
     val availablePrecisions: List<ModelPrecision>
         get() = ModelPrecision.CONCRETE_ORDER.filter { it in availableFiles }
@@ -113,8 +117,13 @@ object ModelVariantScanner {
         ManagedModelSpec(
             modelId = AiModelIds.INLAND_SEG,
             relativeDir = "inland",
-            stem = "inland_seg",
+            stem = "inland_seg_v7",
             envKey = PetitAgentEnv.KEY_MODEL_PRECISION_INLAND_SEG,
+            defaultVersionTag = "v7",
+            fallbackStems = listOf(
+                "v6" to "inland_seg",
+                "v4" to "inland_seg_v4",
+            ),
         ),
         ManagedModelSpec(
             modelId = AiModelIds.BEACH_SEG,
@@ -151,17 +160,54 @@ object ModelVariantScanner {
     fun scanModel(piRoot: File, spec: ManagedModelSpec): ScannedModelVariants {
         val searchDirs = collectSearchDirs(piRoot, spec)
         if (searchDirs.isEmpty()) {
-            return ScannedModelVariants(spec = spec, availableFiles = emptyMap())
+            return ScannedModelVariants(
+                spec = spec,
+                availableFiles = emptyMap(),
+                activeVersionTag = null,
+                versionFellBack = false,
+            )
         }
+        val primary = scanStem(searchDirs, spec.stem)
+        if (primary.isNotEmpty() || spec.fallbackStems.isEmpty()) {
+            return ScannedModelVariants(
+                spec = spec,
+                availableFiles = primary,
+                activeVersionTag = if (primary.isNotEmpty()) spec.defaultVersionTag else null,
+                versionFellBack = false,
+            )
+        }
+        for ((versionTag, fbStem) in spec.fallbackStems) {
+            val fallback = scanStem(searchDirs, fbStem)
+            if (fallback.isNotEmpty()) {
+                return ScannedModelVariants(
+                    spec = spec,
+                    availableFiles = fallback,
+                    activeVersionTag = versionTag,
+                    versionFellBack = true,
+                )
+            }
+        }
+        return ScannedModelVariants(
+            spec = spec,
+            availableFiles = emptyMap(),
+            activeVersionTag = null,
+            versionFellBack = false,
+        )
+    }
+
+    private fun scanStem(
+        searchDirs: List<File>,
+        stem: String,
+    ): LinkedHashMap<ModelPrecision, String> {
         val available = LinkedHashMap<ModelPrecision, String>()
         for (precision in ModelPrecision.CONCRETE_ORDER) {
-            val candidates = buildCandidates(spec.stem, precision, searchDirs)
+            val candidates = buildCandidates(stem, precision, searchDirs)
             val matched = findFirstValidCandidate(searchDirs, candidates)
             if (matched != null) {
                 available[precision] = matched
             }
         }
-        return ScannedModelVariants(spec = spec, availableFiles = available)
+        return available
     }
 
     /**

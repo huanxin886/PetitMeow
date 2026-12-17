@@ -652,15 +652,15 @@ PETIT_TEST(P0_3_StallSelfHealReseatDryOrthogonalBypassAndExhaustedStop) {
 // P1: inland_seg 在 "auto" + 低核预算 (<=1 核) 且存在 inland_seg_int8.onnx 时优先 INT8；显式 fp32 仍 100% 尊重。
 PETIT_TEST(P1_AutoLowCoreInlandSegPrefersInt8AndRespectsExplicitFp32) {
     const fs::path repo_res = resolve_repo_resource_dir();
-    const fs::path fp32_path = repo_res / "model/inland/inland_seg.onnx";
-    const fs::path int8_path = repo_res / "model/inland/inland_seg_int8.onnx";
+    const fs::path fp32_path = repo_res / "model/inland/inland_seg_v7.onnx";
+    const fs::path int8_path = repo_res / "model/inland/inland_seg_v7_int8.onnx";
     if (!OrtRuntime::instance().available() || !fs::is_regular_file(fp32_path) || !fs::is_regular_file(int8_path)) {
         return;
     }
 
     const ResourceResolver resolver(repo_res, fs::path{});
 
-    // 1. "auto" + budget == 1 (2 核设备硬封顶 <=50%) -> 优先选中 inland_seg_int8.onnx
+    // 1. "auto" + budget == 1 (2 核设备硬封顶 <=50%) -> 优先选中 inland_seg_v7_int8.onnx
     {
         CoastalAiBundle bundle;
         CoastalAiLoadOptions opts{};
@@ -679,12 +679,12 @@ PETIT_TEST(P1_AutoLowCoreInlandSegPrefersInt8AndRespectsExplicitFp32) {
             rep.load_error.find("ai.onnx.ml") != std::string::npos;
         if (!old_host_opset) {
             EXPECT_FALSE(rep.fell_back);
-            EXPECT_EQ(rep.filename, std::string("inland_seg_int8.onnx"));
+            EXPECT_EQ(rep.filename, std::string("inland_seg_v7_int8.onnx"));
             EXPECT_EQ(rep.resolved, ModelPrecision::Int8);
         }
     }
 
-    // 2. 用户显式 "fp32" + budget == 1 -> 100% 尊重用户配置，加载 inland_seg.onnx
+    // 2. 用户显式 "fp32" + budget == 1 -> 100% 尊重用户配置，加载 inland_seg_v7.onnx
     {
         CoastalAiBundle bundle;
         CoastalAiLoadOptions opts{};
@@ -698,7 +698,7 @@ PETIT_TEST(P1_AutoLowCoreInlandSegPrefersInt8AndRespectsExplicitFp32) {
         EXPECT_FALSE(rep.fell_back);
         EXPECT_EQ(rep.requested, ModelPrecision::Fp32);
         EXPECT_EQ(rep.resolved, ModelPrecision::Fp32);
-        EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+        EXPECT_EQ(rep.filename, std::string("inland_seg_v7.onnx"));
     }
 
     // 3. "auto" + 高核预算 (budget == 4) -> 保持 FP32
@@ -715,7 +715,7 @@ PETIT_TEST(P1_AutoLowCoreInlandSegPrefersInt8AndRespectsExplicitFp32) {
         EXPECT_FALSE(rep.fell_back);
         EXPECT_EQ(rep.requested, ModelPrecision::Auto);
         EXPECT_EQ(rep.resolved, ModelPrecision::Fp32);
-        EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+        EXPECT_EQ(rep.filename, std::string("inland_seg_v7.onnx"));
     }
 
     // 4. "auto" + budget == 1 但资源包仅含 FP32（无 INT8）-> 无感加载 FP32 且不标 fell_back
@@ -724,7 +724,7 @@ PETIT_TEST(P1_AutoLowCoreInlandSegPrefersInt8AndRespectsExplicitFp32) {
         const fs::path dst_dir = tmp.path / "resource/model/inland";
         std::error_code ec;
         fs::create_directories(dst_dir, ec);
-        fs::copy_file(fp32_path, dst_dir / "inland_seg.onnx", fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(fp32_path, dst_dir / "inland_seg_v7.onnx", fs::copy_options::overwrite_existing, ec);
         EXPECT_FALSE(ec);
 
         const ResourceResolver fp32_only_res(tmp.path / "resource", fs::path{});
@@ -741,21 +741,21 @@ PETIT_TEST(P1_AutoLowCoreInlandSegPrefersInt8AndRespectsExplicitFp32) {
         EXPECT_FALSE(rep.fell_back);
         EXPECT_EQ(rep.requested, ModelPrecision::Auto);
         EXPECT_EQ(rep.resolved, ModelPrecision::Fp32);
-        EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+        EXPECT_EQ(rep.filename, std::string("inland_seg_v7.onnx"));
         EXPECT_TRUE(warnings.empty());
     }
 
-    // 5. 宿主机 ORT 兼容无 opset 限制的端到端校验：当合法 inland_seg_int8.onnx 可被 ORT 加载时，
-    //    "auto" + budget == 1 零回退直接就绪 inland_seg_int8.onnx（resolved=Int8, requested=Auto）；
+    // 5. 宿主机 ORT 兼容无 opset 限制的端到端校验：当合法 inland_seg_v7_int8.onnx 可被 ORT 加载时，
+    //    "auto" + budget == 1 零回退直接就绪 inland_seg_v7_int8.onnx（resolved=Int8, requested=Auto）；
     //    同时验证 "fp32" + budget == 1 与 "auto" + budget == 4 均精确选 FP32。
     {
         ScopedTempDir tmp("host_int8_direct");
         const fs::path dst_dir = tmp.path / "resource/model/inland";
         std::error_code ec;
         fs::create_directories(dst_dir, ec);
-        fs::copy_file(fp32_path, dst_dir / "inland_seg.onnx", fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(fp32_path, dst_dir / "inland_seg_v7.onnx", fs::copy_options::overwrite_existing, ec);
         EXPECT_FALSE(ec);
-        fs::copy_file(fp32_path, dst_dir / "inland_seg_int8.onnx", fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(int8_path, dst_dir / "inland_seg_v7_int8.onnx", fs::copy_options::overwrite_existing, ec);
         EXPECT_FALSE(ec);
 
         const ResourceResolver both_res(tmp.path / "resource", fs::path{});
@@ -772,7 +772,7 @@ PETIT_TEST(P1_AutoLowCoreInlandSegPrefersInt8AndRespectsExplicitFp32) {
         EXPECT_FALSE(rep_low.fell_back);
         EXPECT_EQ(rep_low.requested, ModelPrecision::Auto);
         EXPECT_EQ(rep_low.resolved, ModelPrecision::Int8);
-        EXPECT_EQ(rep_low.filename, std::string("inland_seg_int8.onnx"));
+        EXPECT_EQ(rep_low.filename, std::string("inland_seg_v7_int8.onnx"));
         EXPECT_EQ(rep_low.intra_threads, 1);
         EXPECT_TRUE(warnings.empty());
     }

@@ -125,9 +125,23 @@ private:
     OrtSession session_;
 };
 
-// ---- 2b. 内陆白线 + 内陆水域 + 耕种土路 4 类语义分割（inland_seg.onnx v6, [1,3,288,480] -> [1,4,288,480]） ----
+// ---- 2b. 内陆白线 + 内陆水域 + 耕种土路语义分割（默认 v7 4 类多光照 480x288，保留 v6 480x288 与 v4 3 类 320x192 可选） ----
 // 通道语义：0 = background, 1 = white_line (p1 >= 0.42, 严禁开运算), 2 = inland_water (p2 >= 0.50, 3x3 椭圆开运算),
 //          3 = tilled_soil (p3 >= 0.45, 3x3 椭圆开运算并按 water_mask 擦除；兼容旧 3 类模型输出)。
+
+struct InlandLineModelSpec {
+    std::string_view version;    // "v7" | "v6" | "v4"
+    const char* model_id;        // "inland_seg_v7" | "inland_seg" | "inland_seg_v4"
+    std::string_view stem;       // "inland_seg_v7" | "inland_seg" | "inland_seg_v4"
+    int input_w = 480;
+    int input_h = 288;
+    bool is_v4_classic = false;
+};
+
+// 归一化内陆白线分割模型选择器：空串与 "v7" 返回 "v7"，支持 "v6"/"v4"，未知值返回空串。
+std::string normalize_inland_line_model(std::string_view raw);
+// 根据版本键返回对应模型规格（非法或空值默认返回 v7）。
+InlandLineModelSpec inland_line_model_spec(std::string_view version) noexcept;
 
 struct InlandSegResult {
     Image white_line_mask;       // 上采样至 out_w x out_h 的二值白线掩膜 (0/255，已按水体擦除)
@@ -572,7 +586,7 @@ struct CoastalAiLoadReport {
     CoastalAiModelLoadStatus coastal_seg{};
     CoastalAiModelLoadStatus fish_det{};
     CoastalAiModelLoadStatus inland_seg{};
-    CoastalAiModelLoadStatus inland_seg_v4{};
+    std::string active_inland_version;
     CoastalAiModelLoadStatus beach_seg{};
     CoastalAiModelLoadStatus beachcombing_det{};
     CoastalAiModelLoadStatus beachcombing_det_crop{};
@@ -611,9 +625,8 @@ struct CoastalAiBundle {
     ReticleClassifierAI reticle;
     CoastalSegmenterAI segmenter;
     FishDetectorOnnx fish;
-    InlandSegmenterAI inland_seg;
-    // 经典 3 类轻量白线模型 v4（320x192），默认不随进程启动预加载，仅用户切至 line_model=v4 时按需懒加载。
-    mutable InlandSegmenterAI inland_seg_v4{InlandSegmenterAI::kV4InputW, InlandSegmenterAI::kV4InputH};
+    // 单实例按需常驻内陆分割模型（默认 v7 480x288；切换 v6/v4 时释放旧实例后再加载，避免多版本并存占内存）。
+    mutable InlandSegmenterAI inland_seg;
     BeachSegmenterAI beach_seg;
     mutable BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
     mutable BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
@@ -631,15 +644,15 @@ struct CoastalAiBundle {
     // 按需线程安全懒加载赶海双检测器（load_beachcombing_detectors=false 初始化后首次进入赶海时调用，严守同一 effective_budget）。
     bool ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
                                               std::vector<std::string>* diag_warnings = nullptr) const;
-    // 按需线程安全懒加载经典 3 类轻量 v4 内陆分割模型（复用 inland_seg 精度偏好与核数预算）。
-    bool ensure_inland_seg_v4_loaded(const ResourceResolver& resolver,
-                                     std::vector<std::string>* diag_warnings = nullptr) const;
-    // 按 line_model（"v6" 或 "v4"）解析可用内陆分割模型；选 "v4" 时按需懒加载并在缺失时回退 v6。
-    const InlandSegmenterAI* resolve_inland_segmenter(std::string_view line_model,
+    // 统一内陆分割模型解析入口：默认 v7，按需切换 v6/v4（切换时释放旧版本）；缺失或失败时按 所选 -> v7 -> v6 -> v4 逐级回退。
+    const InlandSegmenterAI* resolve_inland_segmenter(std::string_view line_model = "v7",
                                                       const ResourceResolver* resolver = nullptr,
                                                       bool* used_v4_out = nullptr,
-                                                      std::vector<std::string>* diag_warnings = nullptr) const;
+                                                      std::vector<std::string>* diag_warnings = nullptr,
+                                                      std::string* active_version_out = nullptr,
+                                                      bool* fell_back_out = nullptr) const;
 
+    std::string active_inland_version() const;
     bool allow_parallel() const noexcept { return allow_parallel_; }
     const CoastalAiLoadReport& load_report() const noexcept { return load_report_; }
 
@@ -654,8 +667,8 @@ struct CoastalAiBundle {
 private:
     bool allow_parallel_ = true;
     mutable CoastalAiLoadReport load_report_{};
-    mutable std::unique_ptr<std::mutex> lazy_inland_v4_mu_ = std::make_unique<std::mutex>();
-    mutable bool inland_seg_v4_load_attempted_ = false;
+    mutable std::unique_ptr<std::mutex> lazy_inland_mu_ = std::make_unique<std::mutex>();
+    mutable std::string active_inland_version_;
     mutable std::unique_ptr<std::mutex> lazy_beach_det_mu_ = std::make_unique<std::mutex>();
     std::string deferred_inland_seg_precision_ = "auto";
     int deferred_inland_seg_threads_ = 1;

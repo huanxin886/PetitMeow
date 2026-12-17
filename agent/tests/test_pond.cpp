@@ -1069,12 +1069,12 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
         EXPECT_EQ(static_cast<int>(res3->white_line_mask_small.row(5)[4]), 255);
     }
 
-    // 3. 真实 4 类 inland_seg.onnx 与 inland_seg_int8.onnx 端到端加载推理 + budget==1 严格串行线程门禁。
+    // 3. 真实 4 类默认 v7 inland_seg_v7.onnx 与 inland_seg_v7_int8.onnx 端到端加载推理 + budget==1 严格串行线程门禁。
 #ifdef PETIT_REPO_RESOURCE_DIR
     namespace fs = std::filesystem;
     const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
-    const fs::path fp32_path = repo_res / "model/inland/inland_seg.onnx";
-    const fs::path int8_path = repo_res / "model/inland/inland_seg_int8.onnx";
+    const fs::path fp32_path = repo_res / "model/inland/inland_seg_v7.onnx";
+    const fs::path int8_path = repo_res / "model/inland/inland_seg_v7_int8.onnx";
     if (OrtRuntime::instance().available() && fs::is_regular_file(fp32_path) && fs::is_regular_file(int8_path)) {
         ResourceResolver resolver(repo_res, fs::path{});
         const Image sample = make_pond_water_and_white_line(1280, 720);
@@ -1089,6 +1089,7 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
             EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
             EXPECT_FALSE(bundle.allow_parallel());
             EXPECT_TRUE(bundle.inland_seg.ready());
+            EXPECT_EQ(bundle.active_inland_version(), std::string("v7"));
             EXPECT_EQ(bundle.inland_seg.intra_threads(), 1);
             if (bundle.fish.ready()) {
                 EXPECT_EQ(bundle.fish.intra_threads(), 1);
@@ -1097,17 +1098,17 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
             EXPECT_TRUE(rep.ready);
             if (std::string(pref) == "fp32") {
                 EXPECT_FALSE(rep.fell_back);
-                EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+                EXPECT_EQ(rep.filename, std::string("inland_seg_v7.onnx"));
             } else {
                 const bool old_host_opset_limit =
                     rep.fell_back && rep.fallback_reason == "ort_load_failed" &&
                     rep.load_error.find("ai.onnx.ml") != std::string::npos;
                 if (old_host_opset_limit) {
-                    EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+                    EXPECT_EQ(rep.filename, std::string("inland_seg_v7.onnx"));
                     EXPECT_EQ(rep.resolved, ModelPrecision::Fp32);
                 } else {
                     EXPECT_FALSE(rep.fell_back);
-                    EXPECT_EQ(rep.filename, std::string("inland_seg_int8.onnx"));
+                    EXPECT_EQ(rep.filename, std::string("inland_seg_v7_int8.onnx"));
                     EXPECT_EQ(rep.resolved, ModelPrecision::Int8);
                 }
             }
@@ -1856,11 +1857,15 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
 }
 
 PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
-    // 1. 默认配置保持 v6，支持显式 v4 / v6（忽略大小写），严格拒绝非法模型名与非字符串。
+    // 1. 默认配置升级为 v7，支持显式 v7 / v6 / v4（忽略大小写），严格拒绝非法模型名与非字符串。
     {
         const auto def = PondFishingConfig::from_json("{}");
         EXPECT_TRUE(def.error.empty());
-        EXPECT_EQ(def.line_model, std::string("v6"));
+        EXPECT_EQ(def.line_model, std::string("v7"));
+
+        const auto v7 = PondFishingConfig::from_json(R"({"line_model":"V7"})");
+        EXPECT_TRUE(v7.error.empty());
+        EXPECT_EQ(v7.line_model, std::string("v7"));
 
         const auto v4 = PondFishingConfig::from_json(R"({"line_model":"V4"})");
         EXPECT_TRUE(v4.error.empty());
