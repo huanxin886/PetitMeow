@@ -207,6 +207,24 @@
       ]
     },
     {
+      "name": "PetitAlbumSync",
+      "entry": "PetitAlbumSync",
+      "label": "同步图鉴进度",
+      "description": "自动翻页扫描万象收藏图鉴（水生/陆地/海岸），识别已收集物种并同步到本地游戏图鉴与断点续扫进度。",
+      "group": [
+        "routine"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "AlbumSync_Categories",
+        "AlbumSync_Speed",
+        "AlbumSync_Overwrite"
+      ]
+    },
+    {
       "name": "PetitClaimBazaarDaily",
       "entry": "PetitClaimBazaarDaily",
       "label": "领取星空街市日常",
@@ -1624,6 +1642,140 @@
           }
         }
       }
+    },
+    "AlbumSync_Categories": {
+      "type": "select",
+      "label": "同步图鉴分类",
+      "description": "选择要扫描同步的万象收藏分类，默认依次同步全部三个分类（水生/陆地/海岸）。",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "全部（水生 / 陆地 / 海岸）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "fish",
+          "label": "仅水生图鉴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "fish"
+              }
+            }
+          }
+        },
+        {
+          "name": "insect",
+          "label": "仅陆地图鉴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "insect"
+              }
+            }
+          }
+        },
+        {
+          "name": "shore",
+          "label": "仅海岸图鉴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "shore"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AlbumSync_Speed": {
+      "type": "select",
+      "label": "翻页速度档位",
+      "description": "控制图鉴翻页与 OCR 采样等待节奏；若设备较慢或出现漏识别，可下调为慢速或稳健。",
+      "default_case": "1",
+      "cases": [
+        {
+          "name": "0",
+          "label": "0 - 慢速（最稳）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "1",
+          "label": "1 - 标准（推荐）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "2 - 较快",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "3 - 极速",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AlbumSync_Overwrite": {
+      "type": "switch",
+      "label": "覆盖已有手动标记",
+      "description": "默认采用增量并集合并（不丢失已同步与手动标记）；开启后本次全量同步将覆盖所选分类的旧记录。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "增量合并（推荐）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "overwrite": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "覆盖所选分类",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "overwrite": true
+              }
+            }
+          }
+        }
+      ]
     },
     "BazaarDaily_MaxRounds": {
       "type": "input",
