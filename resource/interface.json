@@ -488,6 +488,9 @@
       "default_check": false,
       "option": [
         "Cooking_Mode",
+        "Cooking_Plan",
+        "Cooking_PlanFallback",
+        "Cooking_ExploreUnmastered",
         "Cooking_MaxQuality",
         "Cooking_MaxBatch",
         "Cooking_MaxRounds",
@@ -6396,6 +6399,86 @@
             "PetitAutoCooking": {
               "custom_action_param": {
                 "auto_confirm": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_Plan": {
+      "type": "input",
+      "label": "烹饪食谱计划",
+      "description": "可选的多菜谱执行计划（留空则沿用当前已选菜谱）；支持按菜系、厨具与食材库存反推并手动调整轮数与顺序。",
+      "inputs": [
+        {
+          "name": "cooking_plan",
+          "label": "食谱计划序列",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoCooking": {
+          "custom_action_param": {
+            "cooking_plan": "{cooking_plan}"
+          }
+        }
+      }
+    },
+    "Cooking_PlanFallback": {
+      "type": "switch",
+      "label": "库存识别失败回退已选菜谱",
+      "description": "当食材库存或食谱界面识别失败时，自动安全回退到当前已选菜谱继续烹饪（默认开启）。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "plan_fallback_to_selected": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（识别失败即停机）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "plan_fallback_to_selected": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_ExploreUnmastered": {
+      "type": "switch",
+      "label": "探索未掌握食谱（默认关闭）",
+      "description": "计划模式下优先尝试解锁或提升熟练度未满的食谱（默认关闭，需配合烹饪计划使用）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "explore_unmastered": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "explore_unmastered": false
               }
             }
           }

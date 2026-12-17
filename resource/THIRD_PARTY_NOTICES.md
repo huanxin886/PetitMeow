@@ -50,6 +50,8 @@
 | `resource/model/detect/beachcombing/beachcombing_det_crop.onnx` | 赶海局部裁窗复核检测模型（512×512 裁窗，FP16 权重 ONNX） | 否（可选） | `6347959` | `d750c9553f526627e0697801fbb112003ca426bd9b2aef34ea64975c1d951af2` | `architect9331/MaaPetit` 上游权重（`AGPL-3.0-only`） |
 | `resource/model/detect/beachcombing/beachcombing_det_crop_int8.onnx` | 赶海局部裁窗复核检测 INT8 量化模型（静态 QDQ U8S8 INT8） | 否（可选） | `3831738` | `98b0ebdaeb59eb239e54ebcfc2ffbbc4b21ad92bd8835f10eb4f90f4d241d197` | 基于 `beachcombing_det_crop.onnx` 量化衍生（`AGPL-3.0-only`） |
 | `resource/data/redeem_codes.json` | 内置公测兑换码清单（11 项，更新于 `2026-12-04`） | 是（兑换任务） | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | 只读复制自 `architect9331/MaaPetit` `resource/data/redeem_codes.json`（`AGPL-3.0-only`，仅本地离线读取） |
+| `resource/data/cuisine_recipes.json` | 烹饪食谱与食材配比清单（165 道菜谱，更新于 `2026-12-16`） | 是（烹饪计划） | `124423` | `e9c2b293fcac3616af6a21e4532a0f2c0cee8a46f9d80a2470ffbe096c7811c2` | 只读复制自 `architect9331/MaaPetit` `resource/data/cuisine_recipes.json`（`AGPL-3.0-only`，仅本地离线读取） |
+| `resource/data/cuisine_unlocks.json` | 烹饪食谱解锁条件表（146 项，更新于 `2026-12-16`） | 是（烹饪计划） | `6175` | `299c9d1218ac220dd64fa2d8fdb10cabbe966b1743ca10ae64ffda09479500a5` | 只读复制自 `architect9331/MaaPetit` `resource/data/cuisine_unlocks.json`（`AGPL-3.0-only`，仅本地离线读取） |
 | `resource/icon.png` | 默认应用与 PI 图标 | 否 | `290787` | `fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda` | 本项目手绘粗蜡笔风缇卡图标（保留《星布谷地》原角色及相关权利人权益） |
 | `app/src/main/assets/data/fish_prices.json` | 离线渔获收益估算纯数值鱼价表（139 种水生生物 1/2/3 星碎钱回收价与时鱼汤标记，APK 内置资产） | 否（收益估算） | `11591` | `a70647fb0058c61ef5aded25b9b8cbb0a3b87620ca9086152adb56fd2bd7ddc5` | 仅提取自种星手帐 [loomix.fun](https://loomix.fun) `20261208-g1.0.0-f43-r001` 纯数值字段（`CC BY-NC-SA 4.0`，独立于程序源码 `AGPL-3.0-only`，仅限非商用并同协议共享） |
 
