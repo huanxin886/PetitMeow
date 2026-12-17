@@ -73,7 +73,7 @@ Outputs `agent-dist/<abi>/jniLibs/libpetit_agent.so` (default `arm64-v8a`, also 
 To produce standalone archives for SAF hot-import in Settings or separate distribution (archive version is derived dynamically from `resource/manifest.json`, e.g., `0.3.5-beta.2`):
 
 ```powershell
-# Full pack (PP-OCRv6 small, fish_det v6 FP32+INT8, coastal_seg & reticle_cls) -> dist/petitmeow-resource-v0.3.5-beta.2.zip + .sha256
+# Full pack (PP-OCRv6 small, fish_det v8 FP16-B+INT8, coastal_seg & reticle_cls) -> dist/petitmeow-resource-v0.3.5-beta.2.zip + .sha256
 pwsh -NoProfile -File scripts/build-resource-pack.ps1
 
 # Lite pack (excludes resource/model/**/*.onnx; keeps keys.txt, templates & anchors) -> dist/petitmeow-resource-v0.3.5-beta.2-lite.zip + .sha256
@@ -198,8 +198,8 @@ All paths are relative to `resource/` (extracted `<piRoot>`). Both packing and `
 | `resource/model/ocr/det.onnx` | PP-OCRv6 small text detection | Yes | `9893172` | `66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/rec.onnx` | PP-OCRv6 small text recognition | Yes | `21146753` | `7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/keys.txt` | PP-OCRv6 dictionary | Yes | `74947` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` | `MIT AND Apache-2.0` |
-| `resource/model/detect/fishing/fish_det.onnx` | Primary fish/golden-fish detector v6 (`dataset_v6_pond_fast`, FP32 ONNX) | No | `12706988` | `10da3517ec997fd383eb49cb952b1567393f792446de1bb0b7fffcaa6eccea5a` | `AGPL-3.0-only` |
-| `resource/model/detect/fishing/fish_det_int8.onnx` | Static QDQ U8S8 INT8 variant quantized from `fish_det.onnx` v6 | No | `3917404` | `dfb9f4d63788314a19f9d05f8ceb51381538d71b1060398e38a9f6bdad4b4ba8` | `AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det.onnx` | Primary fish/golden-fish detector v8 (multi-lighting style-augmented, Opset 13 + FP16-B) | No | `6404834` | `b62904873e22a819858d0b766bd390ba69c96d8febcb29da9162aeb46380a9a1` | `AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det_int8.onnx` | Static QDQ U8S8 INT8 variant quantized from `fish_det.onnx` v8 | No | `3921885` | `5c71f886c5f3ade116d01d31f6ba08509fb35b707d194b85e7c8341bb0c01354` | `AGPL-3.0-only` |
 | `resource/model/coastal/reticle_cls.onnx` | Cast-reticle 4-class classifier (`MaaPetit@a326d64`) | No | `224536` | `e7160369df2fa05b7ab35d74a36c7e89321011c8842ce7de990cca0caf87911a` | `AGPL-3.0-only` |
 | `resource/model/coastal/coastal_seg.onnx` | Coastal water & wooden-pier segmentation (`MaaPetit@3754c25`) | No | `7650710` | `b49ca26a2c0bbe6cb72040467c52f22e1eeb0f78a113aa0fa7bdf8985c109d5f` | `AGPL-3.0-only` |
 | `resource/data/redeem_codes.json` | 11 built-in open-beta gift codes (`2026-12-04`) | Yes | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | `AGPL-3.0-only` |
