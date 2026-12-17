@@ -503,6 +503,202 @@ PETIT_TEST(DismissBlockingOverlayPropagatesPostClickGuardFailure) {
     EXPECT_EQ(backend.clicks.size(), 1u);
 }
 
+PETIT_TEST(StartGameMonthlyCardPostClickLimitOrUnsafeLatchesStop) {
+    class NonBlankFrames final : public petit::IFrameSource {
+    public:
+        int captures = 0;
+        petit::Result<petit::Image> capture() override {
+            ++captures;
+            petit::Image img(1280, 720, 3, 120); // 中灰帧，避免被误判为纯黑/纯白开屏
+            img.data()[0] = static_cast<std::uint8_t>(captures & 0xFF);
+            return petit::Result<petit::Image>::success(std::move(img));
+        }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+
+    // 场景 A：点击「进入游戏」后出现月卡弹窗，首击后持续卡在「持有 9」超限 -> 锁存止损，仅允许 1+2=3 次空白点击。
+    {
+        MockClock clock;
+        NonBlankFrames frames;
+        bool enter_clicked = false;
+        bool monthly_clicked_once = false;
+        class HookStartTouch final : public petit::ITouchBackend {
+        public:
+            int blank_clicks = 0;
+            bool& enter_clicked;
+            bool& monthly_clicked_once;
+            HookStartTouch(bool& e, bool& m) : enter_clicked(e), monthly_clicked_once(m) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click_key(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (!enter_clicked && x >= 560 && x <= 720) {
+                    enter_clicked = true;
+                } else if (x == 160 && y == 540) {
+                    ++blank_clicks;
+                    monthly_clicked_once = true;
+                }
+                return true;
+            }
+        } start_backend(enter_clicked, monthly_clicked_once);
+        petit::TouchGuard start_touch(start_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        ScriptOcr ocr([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!enter_clicked) {
+                if (intersects(roi, mapper.roi("center_dialog"))) {
+                    return {{"进入游戏", {580, 520, 120, 36}, 0.98}};
+                }
+                return {};
+            }
+            if (monthly_clicked_once && intersects(roi, mapper.roi("reward_item_owned"))) {
+                return {{"持有 9", {845, 275, 58, 24}, 0.96}};
+            }
+            if (intersects(roi, mapper.roi("reward_title"))) {
+                return {{"种星月卡每日福利", {500, 180, 220, 30}, 0.97}};
+            }
+            if (intersects(roi, mapper.roi("reward_prompt"))) {
+                return {{"点击任意处领取", {560, 640, 180, 30}, 0.97}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &start_touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 10.0;
+        cfg.poll_interval_s = 0.5;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(start_backend.blank_clicks, 3);
+    }
+
+    // 场景 B：点击「进入游戏」后月卡首击揭出含「微信支付」的下层弹窗 -> blocked_unsafe 锁存，后续零重击（总共仅首击 1 次）。
+    {
+        MockClock clock;
+        NonBlankFrames frames;
+        bool enter_clicked = false;
+        bool monthly_clicked_once = false;
+        class UnsafeStartTouch final : public petit::ITouchBackend {
+        public:
+            int blank_clicks = 0;
+            bool& enter_clicked;
+            bool& monthly_clicked_once;
+            UnsafeStartTouch(bool& e, bool& m) : enter_clicked(e), monthly_clicked_once(m) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click_key(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (!enter_clicked && x >= 560 && x <= 720) {
+                    enter_clicked = true;
+                } else if (x == 160 && y == 540) {
+                    ++blank_clicks;
+                    monthly_clicked_once = true;
+                }
+                return true;
+            }
+        } unsafe_backend(enter_clicked, monthly_clicked_once);
+        petit::TouchGuard unsafe_touch(unsafe_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        ScriptOcr ocr([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!enter_clicked) {
+                if (intersects(roi, mapper.roi("center_dialog"))) {
+                    return {{"进入游戏", {580, 520, 120, 36}, 0.98}};
+                }
+                return {};
+            }
+            if (intersects(roi, mapper.roi("reward_title"))) {
+                return {{"种星月卡每日福利", {500, 180, 220, 30}, 0.97}};
+            }
+            if (intersects(roi, mapper.roi("reward_prompt"))) {
+                if (monthly_clicked_once) {
+                    return {{"微信支付", {560, 640, 140, 30}, 0.97}};
+                }
+                return {{"点击任意处领取", {560, 640, 180, 30}, 0.97}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &unsafe_touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 10.0;
+        cfg.poll_interval_s = 0.5;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(unsafe_backend.blank_clicks, 1);
+    }
+}
+
+PETIT_TEST(CloseSubappRejectsFailedGuardAndClearsPostRewardOwnedDetail) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+
+    // 场景 A：close_phone_if_open=false（如从设置页启动）且残留弹窗命中付费风险词 -> 必须返回 false 且零点击。
+    ScriptFrames frames_unsafe(10);
+    ScriptOcr ocr_unsafe([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (intersects(roi, mapper.roi("reward_title"))) {
+            return {{"种星月卡每日福利", {500, 140, 220, 30}, 0.96}};
+        }
+        if (intersects(roi, mapper.roi("reward_prompt"))) {
+            return {{"立即购买", {560, 620, 140, 30}, 0.96}};
+        }
+        return {};
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames_unsafe;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr_unsafe;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const bool ok_unsafe = petit::detail::close_subapp_and_phone_to_world(
+        ctx, [](const petit::ImageView&) { return false; }, /*close_phone_if_open=*/false);
+    EXPECT_FALSE(ok_unsafe);
+    EXPECT_EQ(backend.clicks.size(), 0u);
+
+    // 场景 B：assume_post_reward=true 时首轮即可清掉遮挡子页页头的纯「持有 7」卡片，再点关闭 X 回到主世界。
+    ScriptFrames frames_owned(15);
+    ScriptOcr ocr_owned([&](int idx, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (idx <= 2 && intersects(roi, mapper.roi("reward_item_owned"))) {
+            return {{"持有 7", {845, 275, 58, 24}, 0.96}};
+        }
+        if (idx >= 5 && intersects(roi, mapper.roi("top_right_hud"))) {
+            return {{"星海唤舟", {920, 40, 100, 30}, 0.95}};
+        }
+        return {};
+    });
+    ctx.frames = &frames_owned;
+    ctx.ocr = &ocr_owned;
+    const bool ok_owned = petit::detail::close_subapp_and_phone_to_world(
+        ctx,
+        [](const petit::ImageView& fv) { return !fv.empty() && static_cast<int>(fv.data()[0]) == 4; },
+        /*close_phone_if_open=*/true,
+        0.78,
+        2.0,
+        /*assume_post_reward=*/true);
+    EXPECT_TRUE(ok_owned);
+    EXPECT_TRUE(backend.clicks.size() >= 2u);
+    EXPECT_EQ(backend.clicks[0].x, 160);
+    EXPECT_EQ(backend.clicks[0].y, 540);
+}
+
 } // namespace
 
 int main() {

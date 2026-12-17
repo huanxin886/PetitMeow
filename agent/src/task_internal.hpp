@@ -419,10 +419,11 @@ inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts)
     return contains_any_keyword(texts, kMonthlyKeywords);
 }
 
-// 关闭安全领奖/月卡/好友互动总结遮挡弹窗（命中付费/续费/充值/消耗/前往/退出关键词时严禁自动点击）。
+// 关闭安全领奖/月卡/好友互动总结遮挡弹窗（命中付费/续费/充值/支付/消耗/前往/退出关键词时严禁自动点击）。
 inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
                                              const ImageView& frame,
-                                             std::string* out_kind = nullptr) {
+                                             std::string* out_kind = nullptr,
+                                             bool* out_guard_tripped = nullptr) {
     if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
         return false;
     }
@@ -476,7 +477,8 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
         ctx.clock->sleep_s(0.55);
         return true;
     }
-    if (contains_any_keyword(combined, blocking_overlay_forbid_keywords())) {
+    if (contains_any_keyword(combined, blocking_overlay_forbid_keywords()) ||
+        contains_any_keyword(combined, {"支付"})) {
         return false;
     }
     // 同步电脑端 MaaPetit #228：钓鱼途中弹出的只读新手教学卡片（如「什么是紧绷红线」+ 底部「学会了/知道了」单按钮）自动点击按钮关闭。
@@ -573,6 +575,9 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
     if (ctx.frames) {
         const auto gd = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
         if (gd.blocked_unsafe || gd.limit_exceeded) {
+            if (out_guard_tripped != nullptr) {
+                *out_guard_tripped = true;
+            }
             return false;
         }
     }
@@ -646,7 +651,8 @@ inline bool close_subapp_and_phone_to_world(TaskContext& ctx,
                                             StillInSubappFn&& still_in_subapp,
                                             bool close_phone_if_open = true,
                                             double close_x_threshold = 0.78,
-                                            double wait_timeout_s = 2.0) {
+                                            double wait_timeout_s = 2.0,
+                                            bool assume_post_reward = false) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
         return false;
     }
@@ -664,20 +670,27 @@ inline bool close_subapp_and_phone_to_world(TaskContext& ctx,
         click_close_x_or_fallback(ctx, first_fv, close_x_threshold);
         closed_subapp = true;
     } else {
-        // 若子 App 页头被残留领奖弹窗/物品详情遮挡，先清弹窗再复核，防残留菜单阻断后续日常任务。
-        const auto guard = guard_dismiss_reward_popup(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
+        // 若子 App 页头被残留领奖弹窗（或刚执行过领奖后的残留「持有」物品详情）遮挡，先清弹窗再复核；
+        // 守卫命中付费风险或超限未清掉时立即返回 false，防止在 close_phone_if_open=false 路径下误报已退出。
+        const auto guard = assume_post_reward
+                               ? guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true)
+                               : guard_dismiss_reward_popup(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
+        if (!guard.cleared || guard.blocked_unsafe || guard.limit_exceeded) {
+            return false;
+        }
         if (guard.had_popup && !ctx.should_stop()) {
             auto after_guard = ctx.frames->capture();
-            if (after_guard.ok() && !after_guard.value.empty()) {
-                const ImageView afv = after_guard.value.view();
-                if (is_main_world_hud(ctx, afv)) return true;
-                if (is_phone_menu_open(ctx, afv)) {
-                    return close_phone_if_open ? close_phone_menu(ctx) : true;
-                }
-                if (still_in_subapp(afv)) {
-                    click_close_x_or_fallback(ctx, afv, close_x_threshold);
-                    closed_subapp = true;
-                }
+            if (!after_guard.ok() || after_guard.value.empty()) {
+                return false;
+            }
+            const ImageView afv = after_guard.value.view();
+            if (is_main_world_hud(ctx, afv)) return true;
+            if (is_phone_menu_open(ctx, afv)) {
+                return close_phone_if_open ? close_phone_menu(ctx) : true;
+            }
+            if (still_in_subapp(afv)) {
+                click_close_x_or_fallback(ctx, afv, close_x_threshold);
+                closed_subapp = true;
             }
         }
         if (!closed_subapp && !close_phone_if_open) {

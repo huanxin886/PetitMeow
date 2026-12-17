@@ -368,12 +368,16 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
     }
 
     if (res.ok && !ctx.should_stop()) {
-        // 退出飞件箱前先清残留领奖弹窗，再关子页与手机菜单，避免残留菜单导致后续活动领奖找不到入口。
-        if (dismiss_routine_reward_popup(ctx, res, "飞件箱退出前", 3, /*assume_clicked=*/false) >= 0 &&
+        // 退出飞件箱前先清残留领奖弹窗（含领后可能残留的纯「持有」详情卡），再关子页与手机菜单。
+        const bool had_mail_claim = (res.claimed_count > 0 || res.popups_dismissed > 0);
+        if (dismiss_routine_reward_popup(ctx, res, "飞件箱退出前", 3, /*assume_clicked=*/had_mail_claim) >= 0 &&
             !ctx.should_stop()) {
-            if (!detail::close_subapp_and_phone_to_world(ctx, in_mail) && !ctx.should_stop()) {
+            if (!detail::close_subapp_and_phone_to_world(
+                    ctx, in_mail, /*close_phone_if_open=*/true, 0.78, 2.0, had_mail_claim) &&
+                !ctx.should_stop()) {
                 detail::emit_warn(ctx, "飞件箱退出后未确认回到主世界，尝试补关残留菜单");
-                (void)detail::close_subapp_and_phone_to_world(ctx, in_mail);
+                (void)detail::close_subapp_and_phone_to_world(
+                    ctx, in_mail, /*close_phone_if_open=*/true, 0.78, 2.0, had_mail_claim);
             }
         }
     }
@@ -618,7 +622,9 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
     }
 
     if (res.ok && !ctx.should_stop()) {
-        (void)detail::close_subapp_and_phone_to_world(ctx, in_events);
+        const bool had_event_claim = (res.claimed_count > 0 || res.popups_dismissed > 0);
+        (void)detail::close_subapp_and_phone_to_world(
+            ctx, in_events, /*close_phone_if_open=*/true, 0.78, 2.0, had_event_claim);
     }
     if (!res.ok) {
         if (res.message.empty()) res.message = "活动中心安全领奖失败";
@@ -2917,7 +2923,9 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         auto in_main_desk = [&](const ImageView& fv) {
             return is_encyclopedia_main_desk_frame(ctx, fv);
         };
-        (void)detail::close_subapp_and_phone_to_world(ctx, in_main_desk);
+        const bool had_ency_claim = (res.claimed_count > 0 || res.popups_dismissed > 0);
+        (void)detail::close_subapp_and_phone_to_world(
+            ctx, in_main_desk, /*close_phone_if_open=*/true, 0.78, 2.0, had_ency_claim);
     }
     if (!res.ok) {
         if (res.message.empty()) res.message = "万象收藏领取失败";

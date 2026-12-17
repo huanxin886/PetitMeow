@@ -20,7 +20,6 @@ constexpr int kMaxScrollStepsPerTab = 6;
 constexpr double kModalOpenTimeoutS = 2.8;
 constexpr double kBuySettleTimeoutS = 5.0;
 constexpr double kRewardGraceAfterCloseS = 2.2;
-constexpr double kRewardDismissTimeoutS = 3.0;
 
 std::string trim_ascii(std::string_view s) {
     std::size_t a = 0;
