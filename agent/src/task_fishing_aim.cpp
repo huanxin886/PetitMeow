@@ -2492,8 +2492,32 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const int raw_ay = static_cast<int>(std::lround(cast_pt.y + flick.next_sy * s));
             const int ax = std::clamp(raw_ax, safe_x0, safe_x1);
             const int ay = std::clamp(raw_ay, safe_y0, safe_y1);
-            const bool moved = (!authorize_release || !ctx.should_stop()) &&
-                               ctx.touch->move(0, ax, ay);
+            bool moved = false;
+            if (!authorize_release || !ctx.should_stop()) {
+                // Unity UI IBeginDragHandler 在首次跨越 pixelDragThreshold 的 ACTION_MOVE 上仅触发 OnBeginDrag，
+                // 单次大跳瞬移会导致准星卡死 500~620ms 直到下一次 MOVE 才动。从摇杆零点起跳时拆分为 3 段微斜坡
+                // （唤醒拖曳 -> 触发 OnDrag -> 落点）仅耗 24ms，彻底消除首跳冻结。
+                const double jump_px = std::hypot(static_cast<double>(ax - cur_ax), static_cast<double>(ay - cur_ay));
+                if (std::hypot(stick_x, stick_y) < 4.0 && jump_px >= 16.0 * s) {
+                    const double frac1 = std::clamp(std::max(0.20, (14.0 * s) / jump_px), 0.20, 0.50);
+                    const int mid1_x = std::clamp(static_cast<int>(std::lround(cur_ax + (ax - cur_ax) * frac1)), safe_x0, safe_x1);
+                    const int mid1_y = std::clamp(static_cast<int>(std::lround(cur_ay + (ay - cur_ay) * frac1)), safe_y0, safe_y1);
+                    const int mid2_x = std::clamp(static_cast<int>(std::lround(cur_ax + (ax - cur_ax) * 0.65)), safe_x0, safe_x1);
+                    const int mid2_y = std::clamp(static_cast<int>(std::lround(cur_ay + (ay - cur_ay) * 0.65)), safe_y0, safe_y1);
+                    bool ok = ctx.touch->move(0, mid1_x, mid1_y);
+                    if (ok) {
+                        ctx.clock->sleep_s(0.012);
+                        ok = (!authorize_release || !ctx.should_stop()) && ctx.touch->move(0, mid2_x, mid2_y);
+                    }
+                    if (ok) {
+                        ctx.clock->sleep_s(0.012);
+                        ok = (!authorize_release || !ctx.should_stop()) && ctx.touch->move(0, ax, ay);
+                    }
+                    moved = ok;
+                } else {
+                    moved = ctx.touch->move(0, ax, ay);
+                }
+            }
             if (moved) {
                 fast_jump_done = true;
                 last_step_was_direct = true;
@@ -2504,7 +2528,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 last_sent_dx = static_cast<double>(ax - cur_ax) / s;
                 last_sent_dy = static_cast<double>(ay - cur_ay) / s;
-                push_in_flight(last_sent_dx, last_sent_dy, now);
+                push_in_flight(last_sent_dx, last_sent_dy, ctx.clock->now_s());
                 stick_x = static_cast<double>(ax - cast_pt.x) / s;
                 stick_y = static_cast<double>(ay - cast_pt.y) / s;
                 cur_ax = ax;

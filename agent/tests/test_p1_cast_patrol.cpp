@@ -2953,8 +2953,8 @@ PETIT_TEST(V037SessionGainPriorAcceleratesSecondCastOnAnisotropicDevice) {
     const auto r2 = run_cast(550, 270, moves2);
     EXPECT_TRUE(r2.hit_fish);
     EXPECT_TRUE(r2.cast_released);
-    // 第 2 竿继承本机各向异性会话先验，1 步直达命中且步数严格少于冷启动首竿。
-    EXPECT_TRUE(moves2 <= 1);
+    // 第 2 竿继承本机各向异性会话先验，单次首跳（含 3 段拖曳唤醒微斜坡）即命中，且步数严格少于冷启动首竿。
+    EXPECT_TRUE(moves2 <= 3);
     EXPECT_TRUE(moves2 < moves1);
     petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
 }
@@ -3042,9 +3042,91 @@ PETIT_TEST(V037EndToEndLowYGainCommitsWithoutFallbackTo250) {
     const auto r2 = run_low_y_cast(590, 285, m2);
     EXPECT_TRUE(r2.hit_fish);
     EXPECT_TRUE(r2.cast_released);
-    // 第 2 竿继承端到端提交的 ky=0.65 先验，1 步直达命中。
-    EXPECT_TRUE(m2 <= 1);
+    // 第 2 竿继承端到端提交的 ky=0.65 先验，单次首跳（含 3 段微斜坡）即命中。
+    EXPECT_TRUE(m2 <= 3);
     EXPECT_TRUE(m2 < m1);
+    petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
+}
+
+PETIT_TEST(V037FirstJumpEmitsDragRampToAvoidUnityBeginDragFreeze) {
+    petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision{};
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    const petit::Point cast_pt = mapper.cast_stick_center();
+
+    StepClock clock;
+    double cur_bx = 640.0;
+    double cur_by = 340.0;
+    int move_count = 0;
+
+    // 模拟 Unity UI IBeginDragHandler：touch_down 后的第 1 次 ACTION_MOVE 仅唤醒拖曳，不移动准星；
+    // 只有第 2 次及之后的 ACTION_MOVE (OnDrag) 才会按摇杆位置驱动准星。
+    struct UnityBeginDragHw : petit::ITouchBackend {
+        petit::Point origin;
+        double& bx;
+        double& by;
+        int& moves;
+        bool drag_started = false;
+        UnityBeginDragHw(petit::Point o, double& x, double& y, int& m) : origin(o), bx(x), by(y), moves(m) {}
+        bool touch_down(int, int, int, int = 1) override { drag_started = false; return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            ++moves;
+            if (!drag_started) {
+                drag_started = true;
+                return true; // 模拟 OnBeginDrag 吞掉首包位移
+            }
+            const double sx = static_cast<double>(x - origin.x);
+            const double sy = static_cast<double>(y - origin.y);
+            bx = 640.0 + sx * 1.72;
+            by = 340.0 + sy * 1.72;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw(cast_pt, cur_bx, cur_by, move_count);
+
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        return make_blank_frame(1280, 720);
+    });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+        const double d = std::hypot(cur_bx - 790.0, cur_by - 340.0);
+        if (d <= 25.0) {
+            return make_ai_bobber(petit::BobberState::Hit, pt, 0.99, 0.01);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, pt, 0.01, 0.99);
+    });
+    auto live_fish = [&](const petit::ImageView&) {
+        petit::FishShadow f{};
+        f.cx = 790;
+        f.cy = 340;
+        f.score = 0.85;
+        return std::vector<petit::FishShadow>{f};
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    const double t0 = clock.now_s();
+    const auto r = petit::aim_and_cast_reticle_guarded(
+        ctx, {790, 340}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
+        live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    const double elapsed_s = clock.now_s() - t0;
+
+    EXPECT_TRUE(r.hit_fish);
+    EXPECT_TRUE(r.cast_released);
+    // 3 段微斜坡确保首跳即穿过 OnBeginDrag + OnDrag，无 620ms 卡死冻结。
+    EXPECT_TRUE(move_count >= 3);
+    EXPECT_TRUE(elapsed_s < 0.70);
     petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
 }
 
