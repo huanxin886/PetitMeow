@@ -181,21 +181,25 @@ object VirtualDisplayManager {
     private val imePolicyController = VirtualDisplayImePolicyController(warnedOnce = imeUntrustedWarnedOnce)
     private val focusBoostEnabled = AtomicBoolean(false)
 
-    /** 动态同步活跃虚拟屏的 IME 策略：人工预览可见且非自动化时切 FALLBACK_DISPLAY，否则切 HIDE */
+    /** 动态同步活跃虚拟屏的 IME 策略：锁内实时读取状态，人工预览可见且非自动化时切 FALLBACK_DISPLAY，否则切 HIDE */
     fun syncImePolicy(
-        previewAttached: Boolean,
-        previewPipOrHidden: Boolean,
-        automationRunning: Boolean,
+        previewAttachedProvider: () -> Boolean,
+        previewPipOrHiddenProvider: () -> Boolean,
+        automationRunningProvider: () -> Boolean,
     ): ImePolicyResult = imePolicyController.sync(
         sdkInt = Build.VERSION.SDK_INT,
-        displayId = displayId.get(),
-        generation = generationTracker.activeGeneration,
-        requestedFlags = lastRequestedFlags.get(),
-        effectiveDisplayFlags = lastConfirmation.get()?.effectiveFlags,
-        previewAttached = previewAttached,
-        previewPipOrHidden = previewPipOrHidden,
-        automationRunning = automationRunning,
-        invokeSetPolicy = { id, policy -> ServiceManager.getWindowManager().setDisplayImePolicy(id, policy) },
+        readSnapshot = {
+            VirtualDisplayImePolicyController.ImePolicySnapshot(
+                displayId = displayId.get(),
+                generation = generationTracker.activeGeneration,
+                requestedFlags = lastRequestedFlags.get(),
+                effectiveDisplayFlags = lastConfirmation.get()?.effectiveFlags,
+                previewAttached = previewAttachedProvider(),
+                previewPipOrHidden = previewPipOrHiddenProvider(),
+                automationRunning = automationRunningProvider(),
+            )
+        },
+        invokeSetPolicy = { id, policy -> ServiceManager.getWindowManager().setDisplayImePolicyOrThrow(id, policy) },
     )
     private val focusBoostApplied = AtomicBoolean(false)
     private val focusBoostState = AtomicReference("off")
@@ -792,7 +796,7 @@ object VirtualDisplayManager {
             effectiveDisplayFlags = effectiveFlags,
             warnedOnce = imeUntrustedWarnedOnce,
             logWarn = { Ln.w(it) },
-            invokeSetHide = { wm.setDisplayImePolicy(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) },
+            invokeSetHide = { wm.setDisplayImePolicyOrThrow(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) },
         )
         if (imeOutcome.applied) {
             imePolicyController.recordInitialPolicy(vdId, generation, WindowManager.DISPLAY_IME_POLICY_HIDE)
@@ -970,11 +974,7 @@ object VirtualDisplayManager {
     }
 
     /**
-     * VD-02：非受信任虚拟屏 IME 隐藏策略兼容处理器。
-     * 1. API < 31 无 HIDE 档，静默跳过；
-     * 2. 请求或实际 display flags 不含 TRUSTED 时直接按能力跳过并仅记录单次显式警告，
-     *    避免进入反射包装触发 SecurityException 错误刷屏；
-     * 3. 即便带 TRUSTED 仍被 ROM 抛出 SecurityException，也降级为单次显式警告，不掩盖后续建屏/窗口/出帧错误。
+     * VD-02：非受信任虚拟屏 IME 隐藏策略兼容处理器，委托给 [VirtualDisplayImePolicyController.applyDisplayImePolicy]。
      */
     internal fun applyImeHidePolicy(
         sdkInt: Int,
@@ -984,48 +984,16 @@ object VirtualDisplayManager {
         warnedOnce: AtomicBoolean = imeUntrustedWarnedOnce,
         logWarn: (String) -> Unit = { Ln.w(it) },
         invokeSetHide: () -> Unit,
-    ): ImePolicyResult {
-        if (sdkInt < AndroidVersions.API_31_ANDROID_12) {
-            return ImePolicyResult(applied = false, skipped = true, warningCode = null, detail = "api_below_31")
-        }
-        val trustedRequested = (requestedFlags and VIRTUAL_DISPLAY_FLAG_TRUSTED) != 0
-        val trustedEffective = effectiveDisplayFlags == null || (effectiveDisplayFlags and DISPLAY_FLAG_TRUSTED) != 0
-        if (!trustedRequested || !trustedEffective) {
-            if (warnedOnce.compareAndSet(false, true)) {
-                logWarn(
-                    "VD-02 [$IME_WARNING_UNTRUSTED_SKIPPED]: display $displayId is untrusted " +
-                        "(sdk=$sdkInt, reqTrusted=$trustedRequested, effTrusted=$trustedEffective), " +
-                        "skipping setDisplayImePolicy(HIDE); non-fatal and unrelated to white-screen rendering",
-                )
-            }
-            return ImePolicyResult(
-                applied = false,
-                skipped = true,
-                warningCode = IME_WARNING_UNTRUSTED_SKIPPED,
-                detail = "untrusted_display_skipped",
-            )
-        }
-        return try {
-            invokeSetHide()
-            ImePolicyResult(applied = true, skipped = false, warningCode = null, detail = "applied")
-        } catch (t: Throwable) {
-            val root = if (t is InvocationTargetException && t.targetException != null) t.targetException else t
-            val isSecurity = root is SecurityException
-            val code = if (isSecurity) IME_WARNING_UNTRUSTED_SKIPPED else null
-            if (!isSecurity || warnedOnce.compareAndSet(false, true)) {
-                logWarn(
-                    "VD-02 [${code ?: "IME_POLICY_FAILED"}]: setDisplayImePolicy(HIDE) on display $displayId " +
-                        "downgraded: ${root.message}",
-                )
-            }
-            ImePolicyResult(
-                applied = false,
-                skipped = false,
-                warningCode = code,
-                detail = root.message ?: root.javaClass.simpleName,
-            )
-        }
-    }
+    ): ImePolicyResult = VirtualDisplayImePolicyController.applyDisplayImePolicy(
+        sdkInt = sdkInt,
+        displayId = displayId,
+        policy = WindowManager.DISPLAY_IME_POLICY_HIDE,
+        requestedFlags = requestedFlags,
+        effectiveDisplayFlags = effectiveDisplayFlags,
+        warnedOnce = warnedOnce,
+        logWarn = logWarn,
+        invokeSetPolicy = invokeSetHide,
+    )
 
     /** 优先采用 DisplayInfo.renderFrameRate，无效时兜底 Display.refreshRate */
     internal fun resolveRenderFrameRate(displayInfoRate: Float, displayRefreshRate: Float): Float = when {

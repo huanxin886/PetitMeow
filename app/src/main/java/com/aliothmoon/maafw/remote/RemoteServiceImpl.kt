@@ -537,11 +537,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun syncVirtualDisplayImePolicy(automationRunningOverride: Boolean? = null) {
         if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return
-        val attached = synchronized(keepAliveLock) { previewSurfaceAttached }
         VirtualDisplayManager.syncImePolicy(
-            previewAttached = attached,
-            previewPipOrHidden = previewPipOrHidden,
-            automationRunning = automationRunningOverride ?: isTaskKeepAlive(),
+            previewAttachedProvider = { synchronized(keepAliveLock) { previewSurfaceAttached } },
+            previewPipOrHiddenProvider = { previewPipOrHidden },
+            automationRunningProvider = { automationRunningOverride ?: isTaskKeepAlive() },
         )
     }
 
@@ -1054,6 +1053,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
                     }
                 }
             },
+            onBeforeRunnerStartBackground = {
+                syncVirtualDisplayImePolicy(automationRunningOverride = true)
+            },
             onRunStartedBackground = {
                 syncVirtualDisplayImePolicy(automationRunningOverride = true)
                 backgroundDisplayId()?.let { vdId ->
@@ -1094,7 +1096,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 )
             },
             syncKeepAlive = ::syncUserActivityKeepAlive,
-            syncBgrConsumerOnReject = ::syncBgrConsumerActive,
+            syncBgrConsumerOnReject = {
+                syncBgrConsumerActive()
+                syncVirtualDisplayImePolicy()
+            },
         )
     }
 
@@ -2334,12 +2339,14 @@ internal fun executeStartRun(
     syncKeepAlive: () -> Unit,
     syncBgrConsumerOnReject: () -> Unit,
     ensureDisplayAwake: () -> Unit = {},
+    onBeforeRunnerStartBackground: () -> Unit = {},
     onRunStartedBackground: () -> Unit = {},
 ): Boolean {
     val isBackground = displayMode == DisplayMode.BACKGROUND
     setBgrConsumerActive(true)
     if (isBackground) {
         ensureDisplayAwake()
+        onBeforeRunnerStartBackground()
         blankIfVacant()
     }
     val started = try {

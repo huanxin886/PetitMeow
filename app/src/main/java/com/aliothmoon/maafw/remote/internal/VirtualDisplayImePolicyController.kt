@@ -45,6 +45,73 @@ internal class VirtualDisplayImePolicyController(
         }
     }
 
+    internal data class ImePolicySnapshot(
+        val displayId: Int,
+        val generation: Long,
+        val requestedFlags: Int,
+        val effectiveDisplayFlags: Int?,
+        val previewAttached: Boolean,
+        val previewPipOrHidden: Boolean,
+        val automationRunning: Boolean,
+    )
+
+    /** 在锁内原子读取最新状态并同步活跃虚拟屏的 IME 策略，避免跨 Binder 线程旧快照覆盖新状态 */
+    fun sync(
+        sdkInt: Int,
+        readSnapshot: () -> ImePolicySnapshot,
+        invokeSetPolicy: (displayId: Int, policy: Int) -> Unit,
+    ): VirtualDisplayManager.ImePolicyResult {
+        synchronized(lock) {
+            val snapshot = readSnapshot()
+            if (snapshot.displayId <= 0 || snapshot.generation <= 0L) {
+                return VirtualDisplayManager.ImePolicyResult(
+                    applied = false,
+                    skipped = true,
+                    warningCode = null,
+                    detail = "no_active_virtual_display",
+                )
+            }
+            val desiredPolicy = resolveDesiredPolicy(
+                previewAttached = snapshot.previewAttached,
+                previewPipOrHidden = snapshot.previewPipOrHidden,
+                automationRunning = snapshot.automationRunning,
+            )
+            if (lastDisplayId == snapshot.displayId &&
+                lastGeneration == snapshot.generation &&
+                lastAppliedPolicy == desiredPolicy
+            ) {
+                return VirtualDisplayManager.ImePolicyResult(
+                    applied = false,
+                    skipped = true,
+                    warningCode = null,
+                    detail = "unchanged_${policyName(desiredPolicy)}",
+                )
+            }
+            val result = applyDisplayImePolicy(
+                sdkInt = sdkInt,
+                displayId = snapshot.displayId,
+                policy = desiredPolicy,
+                requestedFlags = snapshot.requestedFlags,
+                effectiveDisplayFlags = snapshot.effectiveDisplayFlags,
+                warnedOnce = warnedOnce,
+                logWarn = logWarn,
+                invokeSetPolicy = { invokeSetPolicy(snapshot.displayId, desiredPolicy) },
+            )
+            if (result.applied) {
+                lastDisplayId = snapshot.displayId
+                lastGeneration = snapshot.generation
+                lastAppliedPolicy = desiredPolicy
+                logInfo(
+                    "VD IME policy switched: displayId=${snapshot.displayId} gen=${snapshot.generation}" +
+                        " policy=${policyName(desiredPolicy)}" +
+                        " (preview=${snapshot.previewAttached} pipOrHidden=${snapshot.previewPipOrHidden}" +
+                        " automation=${snapshot.automationRunning})",
+                )
+            }
+            return result
+        }
+    }
+
     /** 根据当前预览/PiP/自动化状态同步活跃虚拟屏的 IME 策略 */
     fun sync(
         sdkInt: Int,
@@ -56,51 +123,21 @@ internal class VirtualDisplayImePolicyController(
         previewPipOrHidden: Boolean,
         automationRunning: Boolean,
         invokeSetPolicy: (displayId: Int, policy: Int) -> Unit,
-    ): VirtualDisplayManager.ImePolicyResult {
-        if (displayId <= 0 || generation <= 0L) {
-            return VirtualDisplayManager.ImePolicyResult(
-                applied = false,
-                skipped = true,
-                warningCode = null,
-                detail = "no_active_virtual_display",
-            )
-        }
-        val desiredPolicy = resolveDesiredPolicy(
-            previewAttached = previewAttached,
-            previewPipOrHidden = previewPipOrHidden,
-            automationRunning = automationRunning,
-        )
-        synchronized(lock) {
-            if (lastDisplayId == displayId && lastGeneration == generation && lastAppliedPolicy == desiredPolicy) {
-                return VirtualDisplayManager.ImePolicyResult(
-                    applied = false,
-                    skipped = true,
-                    warningCode = null,
-                    detail = "unchanged_${policyName(desiredPolicy)}",
-                )
-            }
-            val result = applyDisplayImePolicy(
-                sdkInt = sdkInt,
+    ): VirtualDisplayManager.ImePolicyResult = sync(
+        sdkInt = sdkInt,
+        readSnapshot = {
+            ImePolicySnapshot(
                 displayId = displayId,
-                policy = desiredPolicy,
+                generation = generation,
                 requestedFlags = requestedFlags,
                 effectiveDisplayFlags = effectiveDisplayFlags,
-                warnedOnce = warnedOnce,
-                logWarn = logWarn,
-                invokeSetPolicy = { invokeSetPolicy(displayId, desiredPolicy) },
+                previewAttached = previewAttached,
+                previewPipOrHidden = previewPipOrHidden,
+                automationRunning = automationRunning,
             )
-            if (result.applied) {
-                lastDisplayId = displayId
-                lastGeneration = generation
-                lastAppliedPolicy = desiredPolicy
-                logInfo(
-                    "VD IME policy switched: displayId=$displayId gen=$generation policy=${policyName(desiredPolicy)}" +
-                        " (preview=$previewAttached pipOrHidden=$previewPipOrHidden automation=$automationRunning)",
-                )
-            }
-            return result
-        }
-    }
+        },
+        invokeSetPolicy = invokeSetPolicy,
+    )
 
     companion object {
         private const val POLICY_NONE = -1
