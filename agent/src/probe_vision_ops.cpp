@@ -154,6 +154,14 @@ JsonValue build_anonymous_nn_models_json(const ResourceResolver& resolver) {
                build_anonymous_nn_model_entry(resolver, "reticle_cls_int8.onnx",
                                               "coastal/reticle_cls_int8.onnx",
                                               ""));
+    models.set("inland_seg_v7.onnx",
+               build_anonymous_nn_model_entry(resolver, "inland_seg_v7.onnx",
+                                              "inland/inland_seg_v7.onnx",
+                                              ""));
+    models.set("inland_seg_v7_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "inland_seg_v7_int8.onnx",
+                                              "inland/inland_seg_v7_int8.onnx",
+                                              ""));
     models.set("inland_seg.onnx",
                build_anonymous_nn_model_entry(resolver, "inland_seg.onnx",
                                               "inland/inland_seg.onnx",

@@ -49,8 +49,8 @@ public:
 
     bool run() {
         const bool want_ai_line = (cfg.line_detector == "ai");
-        inland_ai = (want_ai_line && ctx.coastal_ai != nullptr && ctx.coastal_ai->inland_seg.ready())
-                        ? &ctx.coastal_ai->inland_seg
+        inland_ai = (want_ai_line && ctx.coastal_ai != nullptr)
+                        ? ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver)
                         : nullptr;
         if (want_ai_line && inland_ai != nullptr) {
             detail::emit_info(

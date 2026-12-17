@@ -18,7 +18,7 @@ inline constexpr int kPondBlurredRodOccludedTicks = 3;
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
     std::string route_material = "white_line";
-    std::string line_model = "v6";           // #660 内陆白线分割模型："v6"(4 类 480x288 默认) 或 "v4"(3 类轻量经典 320x192)
+    std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
     std::string custom_hsv;
     bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
     bool auto_lock_pitch = true;             // 开局与钓完鱼返回主世界后自动压至俯视角，防止 3/4 视角导致白线与鱼影失真

@@ -2371,6 +2371,8 @@
     <string name="settings_ai_precision_single_variant">当前精度：%1$s（资源包仅含此版本）</string>
     <string name="settings_ai_precision_absent">未安装模型（将自动退回纯视觉算法）</string>
     <string name="settings_ai_precision_fallback_notice">原选精度文件在当前资源包中不存在，已自动回退</string>
+    <string name="pond_edge_model_version_fallback_badge">%1$s 回退</string>
+    <string name="pond_edge_model_version_fallback_notice">默认模型版本缺失，已自动回退至 %1$s</string>
     <string name="settings_ai_precision_fp32">FP32</string>
     <string name="settings_ai_precision_fp16">FP16</string>
     <string name="settings_ai_precision_int8">INT8</string>
