@@ -5,6 +5,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/pond.hpp"
 #include "pond_cast_gate.hpp"
+#include "pond_stall_watchdog.hpp"
 #include "pond_water_edge.hpp"
 
 namespace {
@@ -186,6 +187,44 @@ void test_cast_reach_gate_and_fast_aim() {
           "after timeout fast aim window reverts to conservative default");
 }
 
+void test_unified_stall_watchdog() {
+    petit::PondStallWatchdog wd;
+    wd.init(100.0, 0, 0);
+
+    // 1. 35s 静止绝不触发强停或脱困（彻底移除 35s 强停语义）
+    check(wd.observe(135.0, 0.0, 0, 0, false, false) == petit::PondWatchdogAction::None,
+          "35s motionless does not trigger rescue");
+
+    // 2. 持续 90s 无抛竿但地面位移正常（>= 2.5px），正常巡逻绝不误触发
+    check(wd.observe(190.0, 4.2, 0, 0, false, false) == petit::PondWatchdogAction::None,
+          "moving patrol without casts does not trigger rescue");
+
+    // 3. gold_only 模式下即使静止 >= 85s 也不触发
+    check(wd.observe(280.0, 0.0, 0, 0, true, false) == petit::PondWatchdogAction::None,
+          "gold_only skips long-stall rescue");
+
+    // 4. 短周期自愈（reseat/bypass）进行中不并发触发长周期脱困
+    check(wd.observe(280.0, 0.0, 0, 0, false, true) == petit::PondWatchdogAction::None,
+          "short_heal_active defers long-stall rescue");
+
+    // 5. 真卡顿：无位移且无抛竿进展 >= 85s，触发 1 次 LongStallRescue
+    check(wd.observe(280.0, 0.5, 0, 0, false, false) == petit::PondWatchdogAction::LongStallRescue,
+          "true 85s motionless stall triggers LongStallRescue");
+    wd.mark_rescue_executed(280.0);
+    check(wd.stats().long_rescue_count == 1, "rescue count incremented to 1");
+
+    // 6. 同一次卡顿周期内不再重复触发（上限 1 次）
+    check(wd.observe(370.0, 0.0, 0, 0, false, false) == petit::PondWatchdogAction::None,
+          "max 1 rescue per stall episode");
+
+    // 7. 恢复真实运动后重置周期并记一次脱困恢复
+    check(wd.observe(375.0, 5.0, 0, 0, false, false) == petit::PondWatchdogAction::None,
+          "resumed motion stays None");
+    check(wd.episode_rescues() == 0, "episode rescues reset after motion");
+    check(wd.stats().long_rescue_recovered == 1, "recovery counted after resumed motion");
+    check(!wd.stats().format_summary_cn().empty(), "summary string formatted when rescues occurred");
+}
+
 }  // namespace
 
 int main() {
@@ -193,6 +232,7 @@ int main() {
     test_water_edge_ribbon_and_side();
     test_observe_water_edge_route_and_uturn();
     test_cast_reach_gate_and_fast_aim();
+    test_unified_stall_watchdog();
     if (g_failed == 0) {
         std::cout << "[PASS] test_pond_water_edge\n";
         return 0;

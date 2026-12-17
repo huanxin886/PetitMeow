@@ -15,6 +15,7 @@
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "pond_cast_gate.hpp"
+#include "pond_stall_watchdog.hpp"
 #include "pond_water_edge.hpp"
 #include "task_internal.hpp"
 #include "water_mask_common.hpp"
@@ -1345,9 +1346,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     int same_spot_ping_pong = 0;
     bool ping_pong_bypass_used = false;
 
-    // P0-3: pond_movement_stalled 有界自愈状态（先 reseat，再无水侧正交绕障微步，耗尽才停机）。
+    // P0-3 + 上游 #727 统一真卡顿看门狗与短周期物理自愈状态机（绝不双看门狗互抢，且绝无 35s 强停）：
     enum class StallHealStage { None, Reseated, Bypassing, Exhausted };
     StallHealStage stall_heal_stage = StallHealStage::None;
+    PondStallWatchdog stall_watchdog{};
+    stall_watchdog.init(start_s, 0, 0);
     int stall_reseat_count = 0;
     int stall_bypass_steps_total = 0;
     int stall_bypass_remaining = 0;
@@ -1522,6 +1525,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 if (stall_heal_stage == StallHealStage::Exhausted &&
                     (reliable_still >= 2 || (observed_s - stall_episode_since) >= 2.5)) {
+                    stall_watchdog.mark_exhausted_stop();
                     release_sprint_hold(TouchReleaseReason::Risk);
                     const int elapsed_ms = static_cast<int>(std::lround((observed_s - stall_episode_since) * 1000.0));
                     const double vo_norm = std::hypot(last_motion_sample.vo_dx_px, last_motion_sample.vo_dy_px);
@@ -1546,6 +1550,37 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                 }
             }
+        }
+
+        // 上游 #727 运动感知 85s 真卡顿看门狗：仅当无抛竿/渔获进展且地面位移持续 < 2.5px 达 85s（跳过 gold_only 与短自愈期）
+        // 时执行 1 次无破坏脱困（停步、俯视角复位、短暂后退 0.45s、清转向/水侧锁），绝不强停任务。
+        const double wd_now = ctx.clock->now_s();
+        const double wd_motion_px = std::hypot(last_motion_sample.vo_dx_px, last_motion_sample.vo_dy_px);
+        const bool short_heal_active =
+            (stall_heal_stage != StallHealStage::None) || need_stall_reseat || need_stall_bypass_plan;
+        if (stall_watchdog.observe(wd_now, wd_motion_px, funnel.casts(), out.total_catches,
+                                   cfg.fishing.target_quality == "gold_only", short_heal_active) ==
+            PondWatchdogAction::LongStallRescue) {
+            const int idle_s = static_cast<int>(std::lround(stall_watchdog.idle_seconds(wd_now)));
+            stall_watchdog.mark_rescue_executed(wd_now);
+            detail::emit_warn(ctx, "防卡看门狗触发脱困：已连续 " + std::to_string(idle_s) +
+                                       "s 无有效位移与抛竿进展，执行俯视复位与后退 0.45s 并重置巡逻锁");
+            release_sprint_hold(TouchReleaseReason::Risk);
+            reset_stall_heal();
+            locked_water_side = 0;
+            pivot_turn_active = false;
+            turn_hint_sign = 0;
+            turn_hint_ttl = 0;
+            before_step = {};
+            if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+            }
+            if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                const double back_angle = std::remainder(heading + std::numbers::pi, 2.0 * std::numbers::pi);
+                (void)stick.step_move(back_angle, 0.72, 0.45, true);
+                ctx.clock->sleep_s(0.08);
+            }
+            continue;
         }
 
         // #547 移动端安全遮挡守卫（来电/滞留地图/拍照/对话误判逃生/模糊月卡季卡 3 帧恢复/12 帧收敛）；
@@ -1644,6 +1679,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 stall_heal_stage = StallHealStage::Reseated;
                 ++stall_reseat_count;
+                stall_watchdog.record_short_reseat();
                 reliable_still = 0;
                 reliable_still_since = ctx.clock->now_s();
                 if (stick.is_multitouch()) {
@@ -2623,6 +2659,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     }
     if (funnel.casts() > 0 || funnel.verify_rejects() > 0) {
         detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_s));
+    }
+    if (const std::string wd_summary = stall_watchdog.stats().format_summary_cn(); !wd_summary.empty()) {
+        detail::emit_info(ctx, wd_summary);
     }
     const std::string_view pond_status =
         frames.failed() ? "interrupted"
