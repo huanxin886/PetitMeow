@@ -8244,39 +8244,48 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         const bool sprint_active_for_pier =
             cfg.effective_continuous_sprint() &&
             (vis_sprinting_now_pier || sprint_state.last_visual_sprinting || recent_sprint_tap_for_pier);
+        const int eff_feet_px = std::max(pier_state.near_feet_px, pier_state.under_feet_px);
+        const bool feet_on_real_pier =
+            (eff_feet_px >= 10000) ||
+            (eff_feet_px >= 1500 &&
+             (pier_state.ahead_px >= 8000 || pier_state.side_front_px >= 7000));
         const bool pier_y_near = (pier_state.pier_bottom_y_720.value_or(0.0) >= 240.0);
         const bool pier_early_warning =
             (pier_y_near &&
              ((pier_state.ahead_px >= 8500) ||
               (pier_state.side_front_px >= 6500 && pier_state.ahead_px >= 3000))) ||
-            (pier_state.near_feet_px >= 1200) ||
-            (pier_state.under_feet_px >= 800);
+            feet_on_real_pier;
         const bool pier_sprint_urgent =
             sprint_active_for_pier &&
             (pier_state.detected || pier_state.ahead_px >= 11000 ||
              (pier_state.side_front_px >= 7000 && pier_state.ahead_px >= 3000) ||
-             pier_state.near_feet_px >= 1100);
+             feet_on_real_pier);
         if (pier_state.under_feet_px > 0) {
             ++pier_under_feet_streak;
         } else {
             pier_under_feet_streak = 0;
         }
-        // 绕桥/掉头失败后的冷却期，脚底触板 (under_feet_px > 0) 或正前大坡道 (ahead_px >= 32k) 第 1 帧即硬穿透冷却；
-        // 绕桥成功后的 18s 常规冷却期，仅正前大坡道 (>=32k) 或连续 2 帧明显脚底触板 (>=2200px，或 >=900px 且 ahead>=18k) 才穿透，
-        // 兼顾高疾跑速度下的防误入保护与避免边缘碎斑重复触发。
+        // 绕桥/掉头失败后的冷却期，真实脚底触板或正前大坡道 (ahead_px >= 32k) 第 1 帧即硬穿透冷却；
+        // 绕桥成功后的 18s 常规冷却期，仅正前大坡道 (>=32k) 或连续 2 帧真实脚底触板 (>=10k，或 >=1500px 且 ahead>=12k) 才穿透，
+        // 兼顾高疾跑速度下的防误入保护与避免湿沙/礁石阴影碎斑 (ahead=0~5k, feet=3~8k) 误触发打断疾跑。
         const bool pier_cooldown_penetrate =
             (pier_state.ahead_px >= 32000) ||
-            (pier_cooldown_from_failure && pier_state.under_feet_px > 0) ||
+            (pier_cooldown_from_failure && feet_on_real_pier) ||
             (pier_under_feet_streak >= 2 &&
-             (pier_state.under_feet_px >= 2200 ||
-              (pier_state.under_feet_px >= 900 && pier_state.ahead_px >= 18000)));
-        if ((s3_dec.pier_in_no_go_zone || pier_state.detected || pier_sprint_urgent || pier_cooldown_penetrate) &&
+             (pier_state.under_feet_px >= 10000 ||
+              (pier_state.under_feet_px >= 1500 && pier_state.ahead_px >= 12000)));
+        const bool pier_signal_valid =
+            feet_on_real_pier ||
+            (pier_state.ahead_px >= 8500) ||
+            (pier_state.side_front_px >= 7000 && pier_state.ahead_px >= 3000) ||
+            (pier_state.total_px >= 14000 && pier_state.ahead_px >= 4000);
+        if (pier_signal_valid &&
+            (s3_dec.pier_in_no_go_zone || pier_state.detected || pier_sprint_urgent || pier_cooldown_penetrate) &&
             side != OceanSide::None &&
             (now >= pier_bypass_cooldown_until || pier_cooldown_penetrate)) {
-            const int eff_feet_px = std::max(pier_state.near_feet_px, pier_state.under_feet_px);
             const bool urgent_pier =
-                (eff_feet_px >= 2500) || (pier_state.under_feet_px > 0) ||
-                (pier_state.ahead_px >= 48000) || pier_sprint_urgent;
+                feet_on_real_pier ||
+                (pier_state.ahead_px >= 24000) || pier_sprint_urgent;
             pier_seen_ticks = urgent_pier ? std::max(2, pier_seen_ticks + 1) : (pier_seen_ticks + 1);
             if (pier_seen_ticks >= 2) {
                 pier_seen_ticks = 0;
@@ -8724,11 +8733,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 pier_state.in_no_go_zone ||
                 pier_state.ahead_px >= 12000 || pier_state.near_feet_px >= 1200 ||
                 scene.inland_grass_ratio >= 0.08 || scene.inland_snow_ratio >= 0.10;
+            const int soft_keep_max_streak = (scene.tidal_ratio >= 0.30) ? 3 : 2;
             const bool will_soft_keep_lost_peek =
                 stick.is_multitouch() && side != OceanSide::None &&
                 !on_true_inland_turf && !true_bridge_jump_glide &&
                 !pier_or_inland_risk_peek_pre &&
-                (lost_coast_streak >= 1 && lost_coast_streak <= 2);
+                (lost_coast_streak >= 1 && lost_coast_streak <= soft_keep_max_streak);
             // 远海地平线返岸：多指保活窗口内优先走下方不断触 lost_peek 拉回海面，仅单指或第 2 拍以上才松杆走远海返岸。
             if (((!will_soft_keep_lost_peek && lost_coast_streak == 1) || lost_coast_streak == 2) &&
                 coast.horizon_ocean_ratio >= 0.08 && !will_soft_keep_lost_peek) {
@@ -8871,15 +8881,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             // - 多指第 1 拍（或浅滩/浪花边第 1..2 拍）严禁松左摇杆断疾跑，改为保活前推 + 柔和 slew_camera (±75px) 拉回海面，彻底消灭 pivot<->lost_peek 乒乓；
             // - 仅干沙滩第 2 拍或单指模式才松杆停冲并用较柔和步幅偏转视角；
             // - 第 3 拍主动向海侧/浅滩横切走近 (return_seaward_after_bypass，带码头防踩)，找回水线后沿原方向续巡。
-            if (lost_coast_streak >= 1 && lost_coast_streak <= 2 && side != OceanSide::None &&
+            if (lost_coast_streak >= 1 && lost_coast_streak <= soft_keep_max_streak && side != OceanSide::None &&
                 !on_true_inland_turf && !true_bridge_jump_glide && !ctx.should_stop()) {
                 glide_until = -1e9;
                 // 浅滩前方已见高占比深水 (>=25%) 时严禁继续向深水侧偏头，改为向内陆侧偏转找回绕弯走廊（L/R 对称）。
                 const bool tidal_bay_ahead =
                     scene.on_tidal_flat && (coast.ahead_corridor_water_ratio >= 0.25);
-                // 单拍偶发丢海保活不停步：严禁在木码头附近、已见内陆草地 (>=3%) 或彻底无海无浅滩 (oc<3% && tr<15%) 时盲冲；
-                // 其余场景（距上次保活 >=2.0s）保持持杆不停步，叠加较强向海侧压弯 (±0.30rad) 与 ±105px 偏航迅速拉回海面；
-                // 第 2 拍或有草地/码头/彻底丢海风险立即松杆停冲并回看海面，杜绝误入内陆草地或码头。
                 const bool pier_or_inland_risk_peek =
                     pier_state.in_no_go_zone ||
                     pier_state.ahead_px >= 12000 || pier_state.near_feet_px >= 1200 ||
@@ -8887,12 +8894,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool soft_keep_move =
                     stick.is_multitouch() &&
                     !pier_or_inland_risk_peek &&
-                    (lost_coast_streak <= 2);
+                    (lost_coast_streak <= soft_keep_max_streak);
                 const double peek_mag =
                     soft_keep_move
                         ? ((!tidal_bay_ahead && coast.ocean_ratio < 0.08)
-                               ? ((scene.tidal_ratio >= 0.35) ? 115.0 : 125.0)
-                               : ((scene.tidal_ratio >= 0.35) ? 76.0 : 92.0))
+                               ? ((scene.tidal_ratio >= 0.35) ? 78.0 : 96.0)
+                               : ((scene.tidal_ratio >= 0.35) ? 64.0 : 80.0))
                         : 115.0;
                 const double peek_dx = tidal_bay_ahead
                                            ? ((side == OceanSide::Left) ? peek_mag : -peek_mag)
@@ -8955,7 +8962,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 }
                 continue;
             }
-            if (lost_coast_streak == 3 && side != OceanSide::None &&
+            if (lost_coast_streak == (soft_keep_max_streak + 1) && side != OceanSide::None &&
                 !on_true_inland_turf && !true_bridge_jump_glide && !ctx.should_stop()) {
                 glide_until = -1e9;
                 stick.release_camera(TouchReleaseReason::StaleFrame);
@@ -9630,8 +9637,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 // 只要无木码头/巨石/深度内陆草地（>=12%）且前方水墙未彻底封死（<72%）、弯角 <96°，
                 // 全程保持左摇杆满顶不断触、疾跑不断档，靠高速 slew_camera 顺弯侧滑。
                 const bool pier_block_roll =
-                    s3_dec.pier_in_no_go_zone || pier_early_warning ||
-                    pier_state.ahead_px >= 14000 || pier_state.near_feet_px >= 1800;
+                    pier_signal_valid &&
+                    (s3_dec.pier_in_no_go_zone || pier_early_warning ||
+                     pier_state.ahead_px >= 14000 || feet_on_real_pier);
                 const bool boulder_block_roll = (close_boulder_sec >= 0.35) || massive_boulder_face;
                 const bool inland_block_roll =
                     scene.inland_grass_ratio >= 0.22 || scene.inland_snow_ratio >= 0.22;
@@ -10170,9 +10178,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     (coast.ocean_ratio >= 0.04) || scene.on_tidal_flat;
                 // 仅当木码头真正逼近近前走廊时才禁疾跑/刹车，远距地平线小块像素不再无故打断满速疾跑。
                 const bool pier_close_for_sprint =
-                    pier_state.in_no_go_zone ||
-                    pier_state.ahead_px >= 8000 || pier_state.side_front_px >= 6500 ||
-                    pier_state.near_feet_px >= 1100;
+                    pier_signal_valid &&
+                    (pier_state.in_no_go_zone ||
+                     pier_state.ahead_px >= 8000 || pier_state.side_front_px >= 6500 ||
+                     feet_on_real_pier);
                 // 贴海侧滑全程保持满顶外圈疾跑不断触：常规弯道与离岸波动绝不松杆降速，仅近距木码头/巨石硬障才刹车。
                 const bool pier_early_brake =
                     pier_early_warning && sprinting_or_dark_tap_pre && stick.is_move_held() &&
