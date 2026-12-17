@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.notification.remote.wechat
 
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -81,6 +82,8 @@ class WeChatClawBotApiClient(
                 }
                 parseUpdatesBody(rawBody, currentCursor, resp.code)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Timber.w("WeChatClawBotApiClient: getupdates error %s", t.javaClass.simpleName)
             WeChatUpdatesResult(ok = false, nextCursor = currentCursor)
@@ -111,6 +114,8 @@ class WeChatClawBotApiClient(
                 }
                 parseSendBody(rawBody, resp.code)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Timber.w("WeChatClawBotApiClient: sendmessage error %s", t.javaClass.simpleName)
             WeChatSendResult(ok = false)
