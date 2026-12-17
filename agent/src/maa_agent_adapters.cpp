@@ -1,0 +1,224 @@
+#include "petit/maa_agent_adapters.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <thread>
+
+#include "petit/json_lite.hpp"
+
+namespace petit::agent_rt {
+
+namespace {
+
+std::string fetch_reco_detail_json(const MaaApiTable& api, MaaTasker* tasker, MaaRecoId rid) {
+    if (!tasker || rid == MaaInvalidId) return {};
+    MaaStringBuffer* detail_buf = api.StringBufferCreate();
+    if (!detail_buf) return {};
+    MaaBool hit = 0;
+    const MaaBool got = api.TaskerGetRecognitionDetail(
+        tasker, rid, nullptr, nullptr, &hit, nullptr, detail_buf, nullptr, nullptr);
+    std::string detail_json;
+    if (got && !api.StringBufferIsEmpty(detail_buf)) {
+        detail_json.assign(api.StringBufferGet(detail_buf),
+                           static_cast<std::size_t>(api.StringBufferSize(detail_buf)));
+    }
+    api.StringBufferDestroy(detail_buf);
+    return detail_json;
+}
+
+MaaImageBuffer* make_cv8uc3_buffer(const MaaApiTable& api, const petit::ImageView& bgr) {
+    if (bgr.empty() || bgr.channels() != 3 || bgr.stride() != bgr.width() * 3) return nullptr;
+    MaaImageBuffer* img_buf = api.ImageBufferCreate();
+    if (!img_buf) return nullptr;
+    constexpr int32_t kCv8UC3 = 16;
+    api.ImageBufferSetRawData(img_buf,
+                              const_cast<std::uint8_t*>(bgr.data()),
+                              bgr.width(),
+                              bgr.height(),
+                              kCv8UC3);
+    return img_buf;
+}
+
+} // namespace
+
+double SystemClock::now_s() const {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration<double>(now).count();
+}
+
+void SystemClock::sleep_s(double seconds) {
+    if (seconds <= 0.0) return;
+    double remaining = seconds;
+    while (remaining > 0.0 && !(rt_ && rt_->is_stop_requested())) {
+        const double slice = std::min(remaining, 0.05);
+        std::this_thread::sleep_for(std::chrono::duration<double>(slice));
+        remaining -= slice;
+    }
+}
+
+bool MaaTouchBackend::touch_down(int contact, int x, int y, int pressure) {
+    if (!ctrl_) return false;
+    const MaaCtrlId id = api_.ControllerPostTouchDown(ctrl_, contact, x, y, pressure);
+    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+}
+
+bool MaaTouchBackend::touch_move(int contact, int x, int y, int pressure) {
+    if (!ctrl_) return false;
+    const MaaCtrlId id = api_.ControllerPostTouchMove(ctrl_, contact, x, y, pressure);
+    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+}
+
+bool MaaTouchBackend::touch_up(int contact) {
+    if (!ctrl_) return false;
+    const MaaCtrlId id = api_.ControllerPostTouchUp(ctrl_, contact);
+    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+}
+
+bool MaaTouchBackend::click(int x, int y, int contact, int pressure) {
+    if (!ctrl_) return false;
+    // 显式 down -> 按住 130ms -> up，确保游戏 UI 判定为有效点击而非悬停。
+    constexpr int kClickHoldMs = 130;
+    const MaaCtrlId down_id = api_.ControllerPostTouchDown(ctrl_, contact, x, y, pressure);
+    if (down_id == MaaInvalidId || api_.ControllerWait(ctrl_, down_id) != MaaStatus_Succeeded) {
+        return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(kClickHoldMs));
+    const MaaCtrlId up_id = api_.ControllerPostTouchUp(ctrl_, contact);
+    if (up_id == MaaInvalidId || api_.ControllerWait(ctrl_, up_id) != MaaStatus_Succeeded) {
+        const MaaCtrlId retry_up_id = api_.ControllerPostTouchUp(ctrl_, contact);
+        if (retry_up_id != MaaInvalidId) {
+            (void)api_.ControllerWait(ctrl_, retry_up_id);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool MaaTouchBackend::swipe(int x1, int y1, int x2, int y2, int duration_ms, int contact, int pressure) {
+    if (!ctrl_) return false;
+    const MaaCtrlId id = api_.ControllerPostSwipeV2(ctrl_, x1, y1, x2, y2, duration_ms, contact, pressure);
+    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+}
+
+bool MaaTouchBackend::click_key(int keycode) {
+    if (!ctrl_) return false;
+    const MaaCtrlId id = api_.ControllerPostClickKey(ctrl_, keycode);
+    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+}
+
+bool MaaTextInputProvider::input_text(std::string_view text) {
+    if (!ctrl_ || text.empty()) return false;
+    const std::string owned(text);
+    const MaaCtrlId id = api_.ControllerPostInputText(ctrl_, owned.c_str());
+    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+}
+
+bool MaaAppLauncher::start_app(std::string_view package_or_intent) {
+    if (!ctrl_ || package_or_intent.empty()) return false;
+    const std::string owned(package_or_intent);
+    const MaaCtrlId id = api_.ControllerPostStartApp(ctrl_, owned.c_str());
+    return id != MaaInvalidId && api_.ControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+}
+
+petit::Result<petit::Image> MaaFrameSource::capture() {
+    if (!ctrl_) return petit::Result<petit::Image>::failure("MaaController 为空");
+    const MaaCtrlId cid = api_.ControllerPostScreencap(ctrl_);
+    if (cid == MaaInvalidId || api_.ControllerWait(ctrl_, cid) != MaaStatus_Succeeded) {
+        return petit::Result<petit::Image>::failure("MaaControllerPostScreencap 失败");
+    }
+    MaaImageBuffer* buf = api_.ImageBufferCreate();
+    if (!buf) return petit::Result<petit::Image>::failure("MaaImageBufferCreate 返回空");
+    const MaaBool ok = api_.ControllerCachedImage(ctrl_, buf);
+    if (!ok || api_.ImageBufferIsEmpty(buf)) {
+        api_.ImageBufferDestroy(buf);
+        return petit::Result<petit::Image>::failure("MaaControllerCachedImage 为空");
+    }
+    const int32_t w = api_.ImageBufferWidth(buf);
+    const int32_t h = api_.ImageBufferHeight(buf);
+    const int32_t c = api_.ImageBufferChannels(buf);
+    const auto* raw = static_cast<const std::uint8_t*>(api_.ImageBufferGetRawData(buf));
+    if (!raw || w <= 0 || h <= 0 || (c != 1 && c != 3 && c != 4)) {
+        api_.ImageBufferDestroy(buf);
+        return petit::Result<petit::Image>::failure("MaaImageBuffer 几何或通道数不受支持");
+    }
+    petit::Image img = petit::Image::from_raw(raw, w, h, c);
+    api_.ImageBufferDestroy(buf);
+    if (on_frame_captured_) {
+        auto cb = on_frame_captured_;
+        cb(img.view());
+    }
+    return petit::Result<petit::Image>::success(std::move(img));
+}
+
+std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& frame, const petit::Rect& roi) {
+    std::vector<petit::OcrHit> out;
+    if (!ctx_ || !tasker_ || frame.empty() || roi.empty()) return out;
+    const petit::Rect region = roi.clamped(frame.width(), frame.height());
+    if (region.empty()) return out;
+    petit::Image bgr_owned;
+    petit::ImageView bgr_view = frame;
+    if (frame.channels() != 3 || frame.stride() != frame.width() * 3) {
+        bgr_owned = petit::to_bgr24(frame);
+        bgr_view = bgr_owned.view();
+    }
+    MaaImageBuffer* img_buf = make_cv8uc3_buffer(api_, bgr_view);
+    if (!img_buf) return out;
+
+    petit::JsonValue roi_arr = petit::JsonValue::array();
+    roi_arr.push_back(region.x);
+    roi_arr.push_back(region.y);
+    roi_arr.push_back(region.w);
+    roi_arr.push_back(region.h);
+
+    petit::JsonValue direct_param = petit::JsonValue::object();
+    direct_param.set("roi", roi_arr);
+
+    MaaRecoId rid = api_.ContextRunRecognitionDirect(ctx_, "OCR", direct_param.dump().c_str(), img_buf);
+    if (rid == MaaInvalidId) {
+        petit::JsonValue node_cfg = petit::JsonValue::object();
+        node_cfg.set("recognition", "OCR");
+        node_cfg.set("roi", roi_arr);
+        petit::JsonValue override_root = petit::JsonValue::object();
+        override_root.set("PetitOcrRegion", std::move(node_cfg));
+        rid = api_.ContextRunRecognition(ctx_, "PetitOcrRegion", override_root.dump().c_str(), img_buf);
+    }
+    api_.ImageBufferDestroy(img_buf);
+
+    const std::string detail_json = fetch_reco_detail_json(api_, tasker_, rid);
+    if (detail_json.empty()) return out;
+    auto parsed = petit::parse_json(detail_json);
+    if (!parsed.ok() || !parsed.value.is_object()) return out;
+    const auto* arr = parsed.value.find("filtered");
+    bool from_all = false;
+    if (!arr || !arr->is_array() || arr->as_array().empty()) {
+        arr = parsed.value.find("all");
+        from_all = true;
+    }
+    if (!arr || !arr->is_array()) return out;
+
+    for (const auto& item : arr->as_array()) {
+        if (!item.is_object()) continue;
+        const auto* tv = item.find("text");
+        if (!tv || !tv->is_string() || tv->as_string().empty()) continue;
+        petit::OcrHit oh{};
+        oh.text = tv->as_string();
+        if (const auto* sv = item.find("score"); sv && sv->is_number()) {
+            oh.score = sv->as_double(1.0);
+        }
+        if (const auto* bv = item.find("box"); bv && bv->is_array() && bv->as_array().size() >= 4) {
+            const auto& b = bv->as_array();
+            oh.box = {b[0].as_int(), b[1].as_int(), b[2].as_int(), b[3].as_int()};
+        }
+        const bool compact_short_badge =
+            (oh.text.size() <= 4u && oh.box.w >= 5 && oh.box.h >= 5 && oh.box.w <= 64 && oh.box.h <= 48);
+        if (from_all && oh.score < (compact_short_badge ? 0.42 : 0.55)) continue;
+        out.push_back(std::move(oh));
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const petit::OcrHit& a, const petit::OcrHit& b) { return a.score > b.score; });
+    return out;
+}
+
+} // namespace petit::agent_rt

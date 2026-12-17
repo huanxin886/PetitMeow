@@ -19,6 +19,8 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.maa.MaaGlobalOption
 import com.aliothmoon.maafw.maa.MaaLoggingLevel
 import com.aliothmoon.maafw.maa.MaaStatus
+import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
+import com.aliothmoon.maafw.maa.PetitInProcAgentSession
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.remote.AgentLaunchException
 import com.aliothmoon.maafw.remote.AgentLaunchRequest
@@ -112,6 +114,9 @@ class LocalAccessibilityRunnerPort(
         /** 采集截帧用：worker 建好 controller 后挂上，收尾时清掉；不参与生命周期决策 */
         @Volatile
         var controller: Pointer? = null
+
+        @Volatile
+        var inProcAgents: List<PetitInProcAgentSession> = emptyList()
 
         @Volatile
         var watchdogJob: kotlinx.coroutines.Job? = null
@@ -301,6 +306,7 @@ class LocalAccessibilityRunnerPort(
             onCancelGestures()
         }
         withContext(MaaDispatchers.IO) {
+            run.inProcAgents.forEach { it.requestStop() }
             val lib = MaaFrameworkLoader.library
             val tsk = synchronized(run.lock) { run.tasker }
             if (lib != null && tsk != null && activeRun.get() === run) {
@@ -378,6 +384,7 @@ class LocalAccessibilityRunnerPort(
             onCancelGestures()
         }
         withContext(MaaDispatchers.IO) {
+            run.inProcAgents.forEach { it.requestStop() }
             val lib = MaaFrameworkLoader.library
             val tsk = synchronized(run.lock) { run.tasker }
             if (lib != null && tsk != null && activeRun.get() === run) {
@@ -411,6 +418,7 @@ class LocalAccessibilityRunnerPort(
         var controllerAddr = 0L
         var tasker: Pointer? = null
         val activeAgents = mutableListOf<Pair<Pointer, AgentSession>>()
+        val inProcAgents = mutableListOf<PetitInProcAgentSession>()
         val taskResults = mutableListOf<TaskResult>()
         val resultChannel = AgentResultChannel(File(appContext.cacheDir, "petit-run-results")).also {
             it.ensureReadyAndPrune()
@@ -480,8 +488,12 @@ class LocalAccessibilityRunnerPort(
             }
 
             if (plan.agents.isNotEmpty()) {
+                val inProcLib = PetitInProcAgentLoader.library
                 val agentLib = MaaAgentClientLoader.library
-                if (agentLib == null) {
+                val allCanUseInProc = inProcLib != null && plan.agents.all {
+                    PetitInProcAgentSession.isPetitAgentExecutable(it.childExec, it.childArgs)
+                }
+                if (agentLib == null && !allCanUseInProc) {
                     finalResult = ExecutionResult.Failed(uiTextOf(R.string.msg_fail_agent_launch_any))
                     return
                 }
@@ -501,13 +513,14 @@ class LocalAccessibilityRunnerPort(
                     putAll(plan.piEnv)
                     putAll(petitEnv)
                 }
+                val onAgentOutput: (String, Boolean) -> Unit = { line, fromStderr ->
+                    if (!fromStderr) {
+                        resultChannel.onDirectAgentOutput(line)
+                    }
+                    emit(executionId, run.currentTaskLabel.get(), RunnerEvent.AgentOutput(line, fromStderr))
+                }
                 val host = ExecAgentHost(
-                    onOutput = { line, fromStderr ->
-                        if (!fromStderr) {
-                            resultChannel.onDirectAgentOutput(line)
-                        }
-                        emit(executionId, run.currentTaskLabel.get(), RunnerEvent.AgentOutput(line, fromStderr))
-                    },
+                    onOutput = onAgentOutput,
                     onExit = { exit ->
                         emit(
                             executionId,
@@ -523,15 +536,43 @@ class LocalAccessibilityRunnerPort(
                     },
                 )
                 for ((index, agent) in plan.agents.withIndex()) {
-                    val client = agentLib.MaaAgentClientCreateTcp(0)
-                    if (client == null || agentLib.MaaAgentClientBindResource(client, resource).toInt() == 0) {
-                        client?.let(agentLib::MaaAgentClientDestroy)
+                    if (inProcLib != null &&
+                        PetitInProcAgentSession.isPetitAgentExecutable(agent.childExec, agent.childArgs)
+                    ) {
+                        val inProc = PetitInProcAgentSession.register(
+                            lib = inProcLib,
+                            resource = resource,
+                            workingDir = piRoot.absolutePath,
+                            piEnv = mergedEnv,
+                            onOutputLine = onAgentOutput,
+                        )
+                        if (inProc != null) {
+                            inProcAgents += inProc
+                            run.inProcAgents = inProcAgents.toList()
+                            Timber.i("LocalAccessibilityRunnerPort: agent[%d] registered in-process (zero TCP loopback)", index)
+                            emit(
+                                executionId,
+                                run.currentTaskLabel.get(),
+                                RunnerEvent.AgentConnected(index, plan.agents.size, inProc.executable, agentName(index)),
+                            )
+                            continue
+                        }
+                        Timber.w("LocalAccessibilityRunnerPort: agent[%d] in-process register failed, falling back to TCP", index)
+                    }
+                    val rpcLib = agentLib
+                    if (rpcLib == null) {
                         finalResult = ExecutionResult.Failed(agentFailureText(index))
                         return
                     }
-                    val identifier = readIdentifier(lib, agentLib, client)
+                    val client = rpcLib.MaaAgentClientCreateTcp(0)
+                    if (client == null || rpcLib.MaaAgentClientBindResource(client, resource).toInt() == 0) {
+                        client?.let(rpcLib::MaaAgentClientDestroy)
+                        finalResult = ExecutionResult.Failed(agentFailureText(index))
+                        return
+                    }
+                    val identifier = readIdentifier(lib, rpcLib, client)
                     if (identifier == null) {
-                        agentLib.MaaAgentClientDestroy(client)
+                        rpcLib.MaaAgentClientDestroy(client)
                         finalResult = ExecutionResult.Failed(agentFailureText(index))
                         return
                     }
@@ -549,14 +590,14 @@ class LocalAccessibilityRunnerPort(
                         )
                     } catch (e: AgentLaunchException) {
                         Timber.e(e, "LocalAccessibilityRunnerPort: agent[%d] launch failed", index)
-                        agentLib.MaaAgentClientDestroy(client)
+                        rpcLib.MaaAgentClientDestroy(client)
                         finalResult = ExecutionResult.Failed(agentFailureText(index))
                         return
                     }
-                    val connected = awaitAgentConnect(run, agentLib, client, session)
+                    val connected = awaitAgentConnect(run, rpcLib, client, session)
                     if (!connected) {
                         runCatching { session.close() }
-                        agentLib.MaaAgentClientDestroy(client)
+                        rpcLib.MaaAgentClientDestroy(client)
                         finalResult = when {
                             run.failureStopRequested.get() -> ExecutionResult.CompletedWithFailures(
                                 taskResults = emptyList(),
@@ -568,7 +609,7 @@ class LocalAccessibilityRunnerPort(
                         }
                         return
                     }
-                    agentLib.MaaAgentClientSetTimeout(client, AGENT_REQUEST_TIMEOUT_MS)
+                    rpcLib.MaaAgentClientSetTimeout(client, AGENT_REQUEST_TIMEOUT_MS)
                     activeAgents += client to session
                     emit(
                         executionId,
@@ -643,7 +684,7 @@ class LocalAccessibilityRunnerPort(
                 plan = plan,
                 coordinator = coordinator,
                 resultChannel = resultChannel,
-                hasAgents = activeAgents.isNotEmpty(),
+                hasAgents = activeAgents.isNotEmpty() || inProcAgents.isNotEmpty(),
                 flushAgents = { activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } } },
                 releaseTouches = { if (activeRun.get() === run) onCancelGestures() },
                 taskResultsOut = taskResults,
@@ -671,6 +712,9 @@ class LocalAccessibilityRunnerPort(
                 if (lib != null && tasker != null) {
                     runCatching { lib.MaaTaskerDestroy(tasker) }
                 }
+                // 进程内自定义 Action 必须在 MaaTaskerDestroy 之后、MaaResourceDestroy 之前注销
+                inProcAgents.forEach { runCatching { it.close() } }
+                run.inProcAgents = emptyList()
                 if (lib != null && controller != null) {
                     runCatching { lib.MaaControllerDestroy(controller) }
                 }

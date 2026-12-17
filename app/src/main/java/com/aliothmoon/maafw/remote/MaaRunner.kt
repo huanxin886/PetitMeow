@@ -11,6 +11,8 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.maa.MaaGlobalOption
 import com.aliothmoon.maafw.maa.MaaLoggingLevel
 import com.aliothmoon.maafw.maa.MaaStatus
+import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
+import com.aliothmoon.maafw.maa.PetitInProcAgentSession
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.runner.AgentPayload
@@ -130,9 +132,65 @@ class MaaRunner(
     @Volatile
     private var saveOnError = true
 
-    private class ActiveAgent(val client: Pointer, val session: AgentSession) {
-        /** 这个 client 当前登记着的对象；null 表示还没登记 */
+    private class InProcOutputRelay(
+        private val onImmediateLine: (line: String, fromStderr: Boolean) -> Unit,
+        private val onBatchedOutput: (batch: String, fromStderr: Boolean) -> Unit,
+    ) : AutoCloseable {
+        private val flusher = Executors.newSingleThreadScheduledExecutor { target ->
+            Thread(target, "inproc-agent-out-flush").apply { isDaemon = true }
+        }
+        private val stdoutBatcher = AgentOutputBatcher(false, flusher, onBatchedOutput)
+        private val stderrBatcher = AgentOutputBatcher(true, flusher, onBatchedOutput)
+
+        fun accept(line: String, fromStderr: Boolean) {
+            val tag = if (fromStderr) "agent!" else "agent|"
+            Ln.i("$tag ${line.stripAnsiEscapes()}")
+            onImmediateLine(line, fromStderr)
+            if (fromStderr) stderrBatcher.add(line) else stdoutBatcher.add(line)
+        }
+
+        fun flush() {
+            stdoutBatcher.flush()
+            stderrBatcher.flush()
+        }
+
+        override fun close() {
+            flush()
+            flusher.shutdownNow()
+        }
+    }
+
+    private class ActiveAgent(
+        val client: Pointer? = null,
+        val session: AgentSession? = null,
+        val inProc: PetitInProcAgentSession? = null,
+        val inProcOutput: InProcOutputRelay? = null,
+    ) {
+        /** 这个 client 当前登记着的对象；null 表示还没登记（进程内直连不走 client sink） */
         var sinks: SinkTargets? = null
+
+        val executable: String
+            get() = inProc?.executable ?: session?.executable.orEmpty()
+
+        fun isAlive(agentLib: MaaAgentClientLibrary?): Boolean =
+            inProc?.isAlive()
+                ?: (session?.isAlive() == true &&
+                    client != null &&
+                    agentLib != null &&
+                    agentLib.MaaAgentClientAlive(client).toInt() != 0)
+
+        fun flushOutput() {
+            session?.flushOutput()
+            inProcOutput?.flush()
+        }
+
+        fun requestStop() {
+            inProc?.requestStop()
+        }
+
+        fun resetStop() {
+            inProc?.resetStop()
+        }
     }
 
     /** JNA Pointer 按地址判等 */
@@ -331,6 +389,7 @@ class MaaRunner(
                     reason = "",
                 )
             }
+            agents.forEach { it.requestStop() }
             tasker?.let(lib::MaaTaskerPostStop)
         }
         return true
@@ -374,6 +433,7 @@ class MaaRunner(
                 errorCode = effectiveCode,
                 reason = effectiveReason,
             )
+            agents.forEach { it.requestStop() }
             tasker?.let(lib::MaaTaskerPostStop)
         }
         return true
@@ -493,7 +553,7 @@ class MaaRunner(
                 coordinator = coordinator,
                 resultChannel = channel,
                 hasAgents = agents.isNotEmpty(),
-                flushAgents = { agents.forEach { runCatching { it.session.flushOutput() } } },
+                flushAgents = { agents.forEach { runCatching { it.flushOutput() } } },
                 refreshTaskerBeforeTask = if (payload.displayMode == DisplayMode.PRIMARY) {
                     { activeTasker -> refreshPrimaryTaskerIfResolutionChanged(lib, payload, activeTasker) }
                 } else {
@@ -533,7 +593,7 @@ class MaaRunner(
             runCatching(onRunFinished)
                 .onFailure { Ln.w("MaaRunner: onRunFinished failed: ${it.message}") }
             // agent 输出按窗口攒批，晚于终局到 app 就进不了这一轮的日志；同一线程先交，顺序不会乱
-            agents.forEach { runCatching { it.session.flushOutput() } }
+            agents.forEach { runCatching { it.flushOutput() } }
             notify { onRunSummaryJson(executionId, summaryJson) }
             notify { onFinished(finalSummary.runOutcome, finalSummary.reason) }
         }
@@ -1144,7 +1204,8 @@ class MaaRunner(
      * 拆的时候还没改过去的，由 [releaseAgentsRegisteredOn] 连 agent 一起收掉
      */
     private fun registerAgentSinks(): String? {
-        if (agents.isEmpty()) return null
+        val remoteAgents = agents.filter { it.client != null }
+        if (remoteAgents.isEmpty()) return null
         val agentLib = MaaAgentClientLoader.library
             ?: return "libMaaAgentClient.so not loaded, cannot register agent sinks"
         val res = resource
@@ -1155,10 +1216,11 @@ class MaaRunner(
         }
         val targets = SinkTargets(res, ctrl, tsk)
         agents.forEachIndexed { index, agent ->
+            val client = agent.client ?: return@forEachIndexed
             if (agent.sinks == targets) return@forEachIndexed
-            val registered = agentLib.MaaAgentClientRegisterResourceSink(agent.client, res).toInt() != 0 &&
-                agentLib.MaaAgentClientRegisterControllerSink(agent.client, ctrl).toInt() != 0 &&
-                agentLib.MaaAgentClientRegisterTaskerSink(agent.client, tsk).toInt() != 0
+            val registered = agentLib.MaaAgentClientRegisterResourceSink(client, res).toInt() != 0 &&
+                agentLib.MaaAgentClientRegisterControllerSink(client, ctrl).toInt() != 0 &&
+                agentLib.MaaAgentClientRegisterTaskerSink(client, tsk).toInt() != 0
             if (!registered) {
                 // 可能只登记了一半，agent.sinks 已经对不上，整批收掉下一轮重拉
                 releaseAgents()
@@ -1183,8 +1245,14 @@ class MaaRunner(
             releaseAgents()
             return null
         }
+        val inProcLib = PetitInProcAgentLoader.library
         val agentLib = MaaAgentClientLoader.library
-            ?: return agentLaunchFailed("libMaaAgentClient.so not loaded, cannot launch agents")
+        val allCanUseInProc = inProcLib != null && payload.agents.all {
+            PetitInProcAgentSession.isPetitAgentExecutable(it.childExec, it.childArgs)
+        }
+        if (agentLib == null && !allCanUseInProc) {
+            return agentLaunchFailed("libMaaAgentClient.so not loaded, cannot launch agents")
+        }
 
         val resultDir = resolveWritableResultDir()
         val reusable = canReuseLoadedAgents(
@@ -1196,10 +1264,11 @@ class MaaRunner(
             requestedPiEnv = payload.piEnv,
             activeCount = agents.size,
             allAlive = {
-                agents.all { it.session.isAlive() && agentLib.MaaAgentClientAlive(it.client).toInt() != 0 }
+                agents.all { it.isAlive(agentLib) }
             },
         )
         if (reusable) {
+            agents.forEach { it.resetStop() }
             notifyAgentsConnected()
             return null
         }
@@ -1211,19 +1280,52 @@ class MaaRunner(
         releaseTasker(lib)
         releaseAgents()
 
+        val res = resource ?: return agentLaunchFailed("MaaResource not ready for agent registration")
         val workingDir = projectRoot ?: return agentLaunchFailed("PI root not ready, agent has no working directory")
         val agentPiEnv = payload.piEnv + (AgentResultChannel.ENV_RESULT_DIR to resultDir.absolutePath)
         val started = mutableListOf<ActiveAgent>()
         payload.agents.forEachIndexed { index, agent ->
-            val client = agentLib.MaaAgentClientCreateTcp(AUTO_PORT)
+            if (inProcLib != null &&
+                PetitInProcAgentSession.isPetitAgentExecutable(agent.childExec, agent.childArgs)
+            ) {
+                val outputRelay = InProcOutputRelay(
+                    onImmediateLine = { line, fromStderr ->
+                        if (!fromStderr) {
+                            activeResultChannel.get()?.onDirectAgentOutput(line)
+                        }
+                    },
+                    onBatchedOutput = { batch, fromStderr ->
+                        notify { onAgentOutput(batch, fromStderr) }
+                    },
+                )
+                val inProc = PetitInProcAgentSession.register(
+                    lib = inProcLib,
+                    resource = res,
+                    workingDir = workingDir,
+                    piEnv = agentPiEnv,
+                    onOutputLine = outputRelay::accept,
+                )
+                if (inProc != null) {
+                    Ln.i("MaaRunner: agent[$index] registered in-process (zero TCP loopback)")
+                    notify { onAgentConnected(index, payload.agents.size, inProc.executable) }
+                    started += ActiveAgent(inProc = inProc, inProcOutput = outputRelay)
+                    return@forEachIndexed
+                }
+                outputRelay.close()
+                Ln.w("MaaRunner: agent[$index] in-process register failed, falling back to MaaAgentClient TCP")
+            }
+
+            val rpcLib = agentLib
+                ?: return failAgents(started, index, "libMaaAgentClient.so not loaded for fallback")
+            val client = rpcLib.MaaAgentClientCreateTcp(AUTO_PORT)
                 ?: return failAgents(started, index, "MaaAgentClientCreateTcp failed")
-            if (agentLib.MaaAgentClientBindResource(client, resource).toInt() == 0) {
-                agentLib.MaaAgentClientDestroy(client)
+            if (rpcLib.MaaAgentClientBindResource(client, res).toInt() == 0) {
+                rpcLib.MaaAgentClientDestroy(client)
                 return failAgents(started, index, "agent resource binding failed")
             }
-            val identifier = readIdentifier(lib, agentLib, client)
+            val identifier = readIdentifier(lib, rpcLib, client)
                 ?: run {
-                    agentLib.MaaAgentClientDestroy(client)
+                    rpcLib.MaaAgentClientDestroy(client)
                     return failAgents(started, index, "reading agent identifier failed")
                 }
             val session = try {
@@ -1239,35 +1341,35 @@ class MaaRunner(
                     ),
                 )
             } catch (e: AgentLaunchException) {
-                agentLib.MaaAgentClientDestroy(client)
+                rpcLib.MaaAgentClientDestroy(client)
                 return failAgents(started, index, e.message.orEmpty())
             }
 
-            when (awaitAgentConnect(agentLib, client, session, AGENT_CONNECT_TIMEOUT_MILLIS, ::isStopRequested)) {
+            when (awaitAgentConnect(rpcLib, client, session, AGENT_CONNECT_TIMEOUT_MILLIS, ::isStopRequested)) {
                 AgentConnectOutcome.CONNECTED -> Unit
                 AgentConnectOutcome.EXITED_EARLY -> {
                     session.close()
-                    agentLib.MaaAgentClientDestroy(client)
+                    rpcLib.MaaAgentClientDestroy(client)
                     return failAgents(started, index, "agent exited before connecting: ${agent.childExec}")
                 }
                 AgentConnectOutcome.CANCELLED -> {
                     session.close()
-                    agentLib.MaaAgentClientDestroy(client)
+                    rpcLib.MaaAgentClientDestroy(client)
                     return failAgents(started, index, "agent connect cancelled: ${agent.childExec}")
                 }
                 AgentConnectOutcome.TIMED_OUT -> {
                     session.close()
-                    agentLib.MaaAgentClientDestroy(client)
+                    rpcLib.MaaAgentClientDestroy(client)
                     return failAgents(started, index, "agent connection timed out: ${agent.childExec}")
                 }
             }
             // 上面的超时只给连接用。留着它会卡住每次 custom 调用：识别算过 30s 就被判超时，
             // 而 agent 算完仍会回包，这个迟到的回包会被下一次同类请求当成自己的（框架不核对 req_id），
             // 之后请求与回包整体错位，agent 拿着已销毁的 context 反调时特权进程直接崩
-            agentLib.MaaAgentClientSetTimeout(client, AGENT_REQUEST_TIMEOUT_MILLIS)
+            rpcLib.MaaAgentClientSetTimeout(client, AGENT_REQUEST_TIMEOUT_MILLIS)
             Ln.i("MaaRunner: agent[$index] connected, identifier=$identifier")
             notify { onAgentConnected(index, payload.agents.size, session.executable) }
-            started += ActiveAgent(client, session)
+            started += ActiveAgent(client = client, session = session)
         }
 
         agents = started
@@ -1281,8 +1383,8 @@ class MaaRunner(
     private fun notifyAgentsConnected() {
         val alive = agents
         alive.forEachIndexed { index, active ->
-            Ln.i("MaaRunner: agent[$index] reused, exec=${active.session.executable}")
-            notify { onAgentConnected(index, alive.size, active.session.executable) }
+            Ln.i("MaaRunner: agent[$index] reused, exec=${active.executable}")
+            notify { onAgentConnected(index, alive.size, active.executable) }
         }
     }
 
@@ -1318,18 +1420,27 @@ class MaaRunner(
     }
 
     private fun releaseAgent(agent: ActiveAgent) {
+        if (agent.inProc != null) {
+            runCatching { agent.inProc.close() }
+            runCatching { agent.inProcOutput?.close() }
+            return
+        }
         val agentLib = MaaAgentClientLoader.library
-        agent.session.expectExit()
+        val session = agent.session
+        val client = agent.client
+        session?.expectExit()
         // Disconnect 要等 child 回 ShutDown。child 已经没了就不发：ZMQ 未必察觉对端断开，会按请求超时等满，
         // 这期间下一轮起不来、destroy 也退不掉。还活着却不回的，超时后交给 close 去杀
-        if (agent.session.isAlive()) {
+        if (session?.isAlive() == true && client != null) {
             runCatching {
-                agentLib?.MaaAgentClientSetTimeout(agent.client, AGENT_SHUTDOWN_TIMEOUT_MILLIS)
-                agentLib?.MaaAgentClientDisconnect(agent.client)
+                agentLib?.MaaAgentClientSetTimeout(client, AGENT_SHUTDOWN_TIMEOUT_MILLIS)
+                agentLib?.MaaAgentClientDisconnect(client)
             }
         }
-        runCatching { agent.session.close() }
-        runCatching { agentLib?.MaaAgentClientDestroy(agent.client) }
+        runCatching { session?.close() }
+        if (client != null) {
+            runCatching { agentLib?.MaaAgentClientDestroy(client) }
+        }
     }
 
     /**

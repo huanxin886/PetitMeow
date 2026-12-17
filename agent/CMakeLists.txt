@@ -245,51 +245,81 @@ if (PETIT_BUILD_AGENT_BIN)
     if (NOT MAA_SDK_INCLUDE_DIR OR NOT EXISTS "${MAA_SDK_INCLUDE_DIR}/MaaAgentServer/MaaAgentServerAPI.h")
         message(FATAL_ERROR "MAA_SDK_INCLUDE_DIR must point to MaaFramework v5.16.x include/ directory")
     endif()
-    find_library(MAA_AGENT_SERVER_LIB
-        NAMES MaaAgentServer
-        PATHS "${MAA_SDK_LIB_DIR}"
-        NO_DEFAULT_PATH
-        NO_CMAKE_FIND_ROOT_PATH
+
+    # 进程内核心共享库（libpetit_agent_inproc.so）：
+    # 所有 MaaFramework / MaaAgentServer C 符号均在运行期通过 dlopen/dlsym 动态解析，
+    # 绝不在链接期依赖 libMaaFramework.so 或 libMaaAgentServer.so，从而一份二进制同时服务
+    # 进程内直连（零 TCP 回环 / 零 ZeroMQ）与遗留 CLI 子进程/离线探针，且零符号冲突、零体积翻倍。
+    add_library(petit_agent_inproc SHARED
+        src/maa_api_dispatch.cpp
+        src/maa_agent_adapters.cpp
+        src/maa_agent_runtime.cpp
+        src/maa_agent_actions.cpp
     )
-    if (NOT MAA_AGENT_SERVER_LIB)
-        message(FATAL_ERROR "Cannot find libMaaAgentServer.so in MAA_SDK_LIB_DIR='${MAA_SDK_LIB_DIR}'")
+    set_target_properties(petit_agent_inproc PROPERTIES
+        OUTPUT_NAME "libpetit_agent_inproc"
+        PREFIX ""
+        SUFFIX ".so"
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_compile_definitions(petit_agent_inproc PRIVATE
+        PETIT_HAS_MAA_SDK=1
+        PETIT_INPROC_AGENT_EXPORTS=1
+    )
+    target_include_directories(petit_agent_inproc PRIVATE "${MAA_SDK_INCLUDE_DIR}")
+    target_link_libraries(petit_agent_inproc PRIVATE petit_core)
+    if (NOT MSVC)
+        target_compile_options(petit_agent_inproc PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden)
+        if (CMAKE_BUILD_TYPE STREQUAL "Release")
+            target_compile_options(petit_agent_inproc PRIVATE -O2 -ffunction-sections -fdata-sections)
+        endif()
+    endif()
+    petit_apply_android_release_lto(petit_agent_inproc)
+
+    if (ANDROID)
+        target_link_options(petit_agent_inproc PRIVATE
+            -Wl,-z,max-page-size=16384
+            -Wl,-rpath,$ORIGIN
+            -Wl,--gc-sections
+        )
+        if (CMAKE_BUILD_TYPE STREQUAL "Release")
+            target_link_options(petit_agent_inproc PRIVATE
+                -Os
+                -flto=thin
+                -Wl,--icf=safe
+                -Wl,--exclude-libs,ALL
+                -Wl,--strip-debug
+            )
+        endif()
     endif()
 
-    # MaaFwApp nativeLibs 约定：单文件可执行 ELF 命名为 libpetit_agent.so，由 libagentexec.so execv 启动。
-    # 仅链接 libMaaAgentServer.so（内部已导出全部 MaaContext/MaaController/MaaBuffer RPC stub），
-    # 严禁同时链接 libMaaFramework.so 以免符号冲突。
-    add_executable(petit_agent src/maa_agent_main.cpp)
+    # MaaFwApp nativeLibs 约定：轻薄 CLI 可执行桩 libpetit_agent.so（约 6KB），
+    # 仅链接 libpetit_agent_inproc.so 并转调 petit_agent_cli_main，完整保留 --probe 与子进程回退兼容。
+    add_executable(petit_agent src/maa_agent_cli_stub.cpp)
     set_target_properties(petit_agent PROPERTIES
         OUTPUT_NAME "libpetit_agent"
         PREFIX ""
         SUFFIX ".so"
         POSITION_INDEPENDENT_CODE ON
     )
-    target_include_directories(petit_agent PRIVATE "${MAA_SDK_INCLUDE_DIR}")
-    target_link_libraries(petit_agent PRIVATE petit_core "${MAA_AGENT_SERVER_LIB}")
+    target_include_directories(petit_agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(petit_agent PRIVATE petit_agent_inproc)
     if (NOT MSVC)
         target_compile_options(petit_agent PRIVATE -Wall -Wextra -Wpedantic)
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
             target_compile_options(petit_agent PRIVATE -O2 -ffunction-sections -fdata-sections)
         endif()
     endif()
-    petit_apply_android_release_lto(petit_agent)
 
     if (ANDROID)
-        target_link_libraries(petit_agent PRIVATE log)
-        # Android 15+ 要求 ELF LOAD 段满足 16KB 页对齐；$ORIGIN 便于从 nativeLibraryDir 解析同目录 .so。
         target_link_options(petit_agent PRIVATE
             -Wl,-z,max-page-size=16384
             -Wl,-rpath,$ORIGIN
             -Wl,--gc-sections
         )
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
-            # 开启 -Os ThinLTO、安全 ICF 折叠与隐藏静态库符号导出；仅剥离 DWARF debug_info，保留 .dynsym/.symtab 供 llvm-addr2line 符号化定位。
             target_link_options(petit_agent PRIVATE
                 -Os
-                -flto=thin
-                -Wl,--icf=safe
-                -Wl,--exclude-libs,ALL
                 -Wl,--strip-debug
             )
         endif()
@@ -718,4 +748,24 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_star_visit_intl COMMAND test_star_visit_intl)
     petit_configure_test_env(test_star_visit_intl 40)
+
+    # 进程内 Agent 动态符号派发、35 Action 注册/回滚与生命周期离线单测
+    add_executable(test_inproc_agent
+        tests/test_inproc_agent.cpp
+        src/maa_api_dispatch.cpp
+        src/maa_agent_adapters.cpp
+        src/maa_agent_runtime.cpp
+        src/maa_agent_actions.cpp
+    )
+    target_compile_definitions(test_inproc_agent PRIVATE PETIT_INPROC_AGENT_STATIC=1)
+    target_link_libraries(test_inproc_agent PRIVATE petit_core)
+    target_include_directories(test_inproc_agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_inproc_agent PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_inproc_agent PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_inproc_agent COMMAND test_inproc_agent)
+    petit_configure_test_env(test_inproc_agent)
 endif()

@@ -1,0 +1,84 @@
+#pragma once
+
+#include <functional>
+#include <string_view>
+#include <vector>
+
+#include "petit/maa_agent_runtime.hpp"
+#include "petit/maa_api_dispatch.hpp"
+#include "petit/tasks.hpp"
+
+namespace petit::agent_rt {
+
+class SystemClock final : public petit::IClock {
+public:
+    explicit SystemClock(const AgentRuntime* rt) : rt_(rt) {}
+    double now_s() const override;
+    void sleep_s(double seconds) override;
+
+private:
+    const AgentRuntime* rt_ = nullptr;
+};
+
+class MaaTouchBackend final : public petit::ITouchBackend {
+public:
+    MaaTouchBackend(const MaaApiTable& api, MaaController* ctrl) : api_(api), ctrl_(ctrl) {}
+    bool touch_down(int contact, int x, int y, int pressure) override;
+    bool touch_move(int contact, int x, int y, int pressure) override;
+    bool touch_up(int contact) override;
+    bool click(int x, int y, int contact, int pressure) override;
+    bool swipe(int x1, int y1, int x2, int y2, int duration_ms, int contact, int pressure) override;
+    bool click_key(int keycode) override;
+
+private:
+    const MaaApiTable& api_;
+    MaaController* ctrl_ = nullptr;
+};
+
+class MaaTextInputProvider final : public petit::IInputTextProvider {
+public:
+    MaaTextInputProvider(const MaaApiTable& api, MaaController* ctrl) : api_(api), ctrl_(ctrl) {}
+    bool input_text(std::string_view text) override;
+
+private:
+    const MaaApiTable& api_;
+    MaaController* ctrl_ = nullptr;
+};
+
+class MaaAppLauncher final : public petit::IAppLauncher {
+public:
+    MaaAppLauncher(const MaaApiTable& api, MaaController* ctrl) : api_(api), ctrl_(ctrl) {}
+    bool start_app(std::string_view package_or_intent) override;
+
+private:
+    const MaaApiTable& api_;
+    MaaController* ctrl_ = nullptr;
+};
+
+class MaaFrameSource final : public petit::IFrameSource {
+public:
+    MaaFrameSource(const MaaApiTable& api, MaaController* ctrl) : api_(api), ctrl_(ctrl) {}
+    void set_frame_observer(std::function<void(const petit::ImageView&)> cb) {
+        on_frame_captured_ = std::move(cb);
+    }
+    petit::Result<petit::Image> capture() override;
+
+private:
+    const MaaApiTable& api_;
+    MaaController* ctrl_ = nullptr;
+    std::function<void(const petit::ImageView&)> on_frame_captured_;
+};
+
+class MaaOcrProvider final : public petit::IOcrProvider {
+public:
+    MaaOcrProvider(const MaaApiTable& api, MaaContext* ctx, MaaTasker* tasker)
+        : api_(api), ctx_(ctx), tasker_(tasker) {}
+    std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect& roi) override;
+
+private:
+    const MaaApiTable& api_;
+    MaaContext* ctx_ = nullptr;
+    MaaTasker* tasker_ = nullptr;
+};
+
+} // namespace petit::agent_rt

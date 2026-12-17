@@ -333,6 +333,7 @@ internal suspend fun executeVerifyRuntimeHealth(platform: CapabilityPlatform): J
     withContext(Dispatchers.IO) {
         val piRoot = platform.piRootOrNull()
         val agentReady = platform.probeBridge.isAvailable()
+        val inprocAgentReady = platform.probeBridge.isInProcAvailable()
         val maafwReady = platform.isMaaFrameworkLoaded()
         val info = platform.deviceInfo()
         val telemetryOff = !info.telemetryEnabled
@@ -397,6 +398,7 @@ internal suspend fun executeVerifyRuntimeHealth(platform: CapabilityPlatform): J
         buildJsonObject {
             put("healthy", healthy)
             put("agent_so_ready", agentReady)
+            put("inproc_agent_so_ready", inprocAgentReady)
             put("maafw_ready", maafwReady)
             put("interface_ready", interfaceOk)
             put(
