@@ -661,28 +661,31 @@ CastBodyPreAlignOutcome ensure_body_facing_fish_before_cast(
     }
     if (need_step_back) {
         const double back_angle = assess.pre_align_stick_angle_rad + VirtualJoystick::kPi;
-        if (stick.step_move(back_angle, 0.85, 0.10, /*release_after=*/true)) {
+        if (stick.step_move(back_angle, 0.85, 0.11, /*release_after=*/true)) {
             out.stepped_back_from_near_deadzone = true;
             if (!ctx.should_stop()) {
-                ctx.clock->sleep_s(0.04);
+                // 后退步松手后预留短暂止步缓冲，避免 180° 反向回推与后退惯性粘连导致转不过身。
+                ctx.clock->sleep_s(0.06);
             }
         }
     }
     if (ctx.should_stop()) {
         return out;
     }
-    // 红球早停触发 force_align 时原有估计朝向可能已失真，即使 |Δθ|<=45° 也按上限 0.12s 短推确保实体转正面向鱼影。
+    // 180° 后退回身需要更长的回推时长 (0.18s) 与转身稳定等待 (0.18s)，避免角色未转正就按下抛竿扔向岸边；
+    // 红球早停触发 force_align 或常规大偏角预对准同样预留 0.16s 消化角色物理转身延迟。
     const double push_s = need_step_back
-                              ? 0.09
+                              ? 0.18
                               : (force_align && !assess.needs_body_pre_align)
                                     ? kCastPreAlignMaxPushS
                                     : std::clamp(assess.pre_align_push_s, kCastPreAlignMinPushS, kCastPreAlignMaxPushS);
+    const double settle_s = need_step_back ? 0.18 : 0.16;
     if (stick.step_move(assess.pre_align_stick_angle_rad, 0.85, push_s, /*release_after=*/true)) {
         out.aligned_pushed = true;
         out.push_duration_s = push_s;
         out.new_body_heading_screen_deg = assess.fish_screen_deg;
         if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.05);
+            ctx.clock->sleep_s(settle_s);
         }
         if (need_step_back) {
             detail::emit_info(ctx, "鱼影落入近距盲区（d=" +

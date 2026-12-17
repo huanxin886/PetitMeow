@@ -470,9 +470,10 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.cam_face_align_dx = 140.0;
         p.cam_step_sleep_s = 0.090;
         p.cam_max_iters = 2;
-        p.face_step_dur_s = 0.075;
-        p.face_step_big_turn_dur_s = 0.095;
-        p.face_settle_s = 0.030;
+        p.face_step_mag = 0.85;
+        p.face_step_dur_s = 0.13;
+        p.face_step_big_turn_dur_s = 0.16;
+        p.face_settle_s = 0.14;
         p.approach_trigger_dist_720 = 285.0;
         p.approach_ideal_dist_720 = 225.0;
         p.far_ahead_dist_720 = 340.0;

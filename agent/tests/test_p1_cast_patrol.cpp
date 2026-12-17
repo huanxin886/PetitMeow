@@ -3350,6 +3350,72 @@ PETIT_TEST(V037SessionGainPriorRejectsInflatedHighGain) {
     petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
 }
 
+PETIT_TEST(V037BodyTurnSettleAndNearDeadzoneBackstepRecovery) {
+    // 1. V037FastPrecise 面向微步必须有足够摇杆幅度、持续时间与转身动画等待，
+    //    避免角色转身延迟导致抛竿时仍背对水面。
+    const auto prof = petit::resolve_cast_strategy_profile(petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(prof.face_step_mag >= 0.80);
+    EXPECT_TRUE(prof.face_step_dur_s >= 0.12);
+    EXPECT_TRUE(prof.face_step_big_turn_dur_s >= 0.15);
+    EXPECT_TRUE(prof.face_settle_s >= 0.12);
+
+    // 2. 近距盲区（d < 145px）后退一步后必须留出停稳缓冲 + 足够长的 180° 回头推杆 + 转身动画 settle。
+    {
+        StepClock clock;
+        struct NoopTouch final : petit::ITouchBackend {
+            bool touch_down(int, int, int, int = 1) override { return true; }
+            bool touch_move(int, int, int, int = 1) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int = 0, int = 1) override { return true; }
+            bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+        } hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+
+        const double t0 = clock.now_s();
+        const auto pa = petit::ensure_body_facing_fish_before_cast(
+            ctx, stick, {640, 320}, 0.0, false, /*adjust_too_close_sector=*/true);
+        const double elapsed = clock.now_s() - t0;
+        EXPECT_TRUE(pa.stepped_back_from_near_deadzone);
+        EXPECT_TRUE(pa.aligned_pushed);
+        EXPECT_TRUE(pa.push_duration_s >= 0.18 - 1e-6);
+        EXPECT_TRUE(elapsed >= 0.50);
+    }
+
+    // 3. 强对齐（force_align）保留 kCastPreAlignMaxPushS 推杆时长，同时等待足够转身动画 settle。
+    {
+        StepClock clock;
+        struct NoopTouch final : petit::ITouchBackend {
+            bool touch_down(int, int, int, int = 1) override { return true; }
+            bool touch_move(int, int, int, int = 1) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int = 0, int = 1) override { return true; }
+            bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+        } hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+
+        const double t0 = clock.now_s();
+        const auto pa = petit::ensure_body_facing_fish_before_cast(
+            ctx, stick, {640, 260}, 0.0, /*mid_oblique_pitch=*/false,
+            /*adjust_too_close_sector=*/false, /*force_align=*/true);
+        const double elapsed = clock.now_s() - t0;
+        EXPECT_TRUE(pa.aligned_pushed);
+        EXPECT_TRUE(std::abs(pa.push_duration_s - petit::kCastPreAlignMaxPushS) < 1e-6);
+        EXPECT_TRUE(elapsed >= petit::kCastPreAlignMaxPushS + 0.15);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
