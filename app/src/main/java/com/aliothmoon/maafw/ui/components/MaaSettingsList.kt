@@ -367,7 +367,7 @@ private fun SettingInfoToggle(expanded: Boolean, onToggle: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = MaaIcons.Help,
+            imageVector = MaaIcons.Error,
             contentDescription = label,
             tint = if (expanded) {
                 MaterialTheme.colorScheme.primary
@@ -376,6 +376,61 @@ private fun SettingInfoToggle(expanded: Boolean, onToggle: () -> Unit) {
             },
             modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
         )
+    }
+}
+
+/**
+ * 可折叠抽屉设置行：收起态仅占标准 56dp 行高（不残留空 footer 底部留白），
+ * 行尾展示可选 [badge] 与 [MaaExpandChevron]，展开后平滑显示 [content]。
+ */
+@Composable
+fun MaaExpandableSettingRow(
+    title: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    description: String? = null,
+    info: String? = null,
+    value: String? = null,
+    enabled: Boolean = true,
+    footerInset: Boolean = true,
+    badge: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        MaaSettingRow(
+            title = title,
+            icon = icon,
+            description = description,
+            info = info,
+            value = value,
+            enabled = enabled,
+            onClick = { onExpandedChange(!expanded) },
+            trailing = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    badge?.invoke()
+                    MaaExpandChevron(expanded = expanded)
+                }
+            },
+        )
+        AnimatedVisibility(
+            visible = expanded,
+            enter = CardExpand,
+            exit = CardCollapse,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (icon != null && footerInset) Modifier.padding(start = TextInset) else Modifier)
+                    .padding(bottom = MaaDesignTokens.Spacing.md),
+            ) {
+                content()
+            }
+        }
     }
 }
 

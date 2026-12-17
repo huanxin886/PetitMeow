@@ -725,6 +725,15 @@
 
     <!-- 设置页「日志」分组入口 -->
     <string name="settings_section_log">日志信息</string>
+    <string name="settings_section_log_diagnostics">日志与诊断</string>
+    <string name="settings_log_verbosity_title">日志详细程度</string>
+    <string name="settings_log_verbosity_info">控制运行日志显示的级别，以及识别失败时是否保存调试图像。仅影响日志与排查，不会开启开发者调试模式。</string>
+    <string name="settings_log_verbosity_errors_only">仅错误</string>
+    <string name="settings_log_verbosity_tag_debug">调试</string>
+    <string name="settings_log_verbosity_tag_info">信息</string>
+    <string name="settings_log_verbosity_tag_warn">警告</string>
+    <string name="settings_log_verbosity_tag_image">调试图</string>
+    <string name="settings_save_on_error_desc">识别或任务失败时自动保存现场截图，便于排查问题</string>
     <string name="settings_log_debug">Debug · 调试</string>
     <string name="settings_log_debug_desc">显示详细诊断。仅展示已有日志，不会开启开发者调试。</string>
     <string name="settings_log_info">Info · 信息</string>
@@ -2181,6 +2190,11 @@
     <string name="schedule_countdown_minutes">%1$d分钟后</string>
     <string name="schedule_next_trigger_with_countdown">%1$s（%2$s）</string>
     <string name="settings_section_performance_guard">性能与温控守卫</string>
+    <string name="settings_section_runtime_permissions">运行与权限</string>
+    <string name="settings_section_performance_inference">性能、预览与推理</string>
+    <string name="settings_section_data_backup">数据、资源与备份</string>
+    <string name="settings_thermal_guard_value_live">%1$s°C · %2$s</string>
+    <string name="calib_reset_info">抛竿过程会自动学习不同分辨率与策略下的落点倍率（kx / ky）。如更换设备、改分辨率或落点偏离，可在此按策略或全部重置。</string>
     <string name="settings_thermal_guard_title">智能温控与风控硬熔断</string>
     <string name="settings_thermal_guard_desc_base">42°C 温控预警 · 45°C 暂停降温 · 顶号/验证码立即停机熔断</string>
     <string name="settings_thermal_tier_normal">温度正常</string>
