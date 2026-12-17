@@ -397,7 +397,7 @@ class LiveRunMetricsAccumulator(
                     }
                 }
             }
-            val nextPhase = payload.phase ?: current.phase
+            val nextPhase = payload.phase?.takeUnless { it == "cast_result" } ?: current.phase
             val nextPhaseStartedAt = when {
                 nextPhase == null -> 0L
                 nextPhase != current.phase || current.phaseStartedAtMs == 0L -> now
@@ -437,30 +437,49 @@ class LiveRunMetricsAccumulator(
         prevReelTo: Double,
         prevTimeouts: Double,
     ) {
-        val explicitResult = payload.extras["cast_result"]?.trim()?.takeIf(String::isNotEmpty)
-        val entry = when {
-            payload.phase == "fish_catch" -> RecentCastResult(
-                timestampMs = nowMs,
-                outcome = "catch",
-                fishName = payload.extras["fish_name"]?.trim()?.takeIf(String::isNotEmpty),
-                isRadiant = payload.extras["is_radiant"] == "true",
-            )
-            explicitResult != null -> RecentCastResult(
-                timestampMs = nowMs,
-                outcome = explicitResult,
-                fishName = payload.extras["fish_name"]?.trim()?.takeIf(String::isNotEmpty),
-                isRadiant = payload.extras["is_radiant"] == "true",
-            )
-            (counters["escaped"] ?: 0.0) > prevEscaped -> RecentCastResult(nowMs, "escaped")
-            (counters["bite_timeouts"] ?: 0.0) > prevBiteTo -> RecentCastResult(nowMs, "bite_timeout")
-            (counters["reel_timeouts"] ?: 0.0) > prevReelTo -> RecentCastResult(nowMs, "reel_timeout")
-            (counters["timeouts"] ?: 0.0) > prevTimeouts -> RecentCastResult(nowMs, "timeout")
-            else -> null
-        } ?: return
-        if (recentCasts.size >= MAX_RECENT_CASTS) {
-            recentCasts.removeFirst()
+        fun pushCast(entry: RecentCastResult) {
+            if (recentCasts.size >= MAX_RECENT_CASTS) {
+                recentCasts.removeFirst()
+            }
+            recentCasts.addLast(entry)
         }
-        recentCasts.addLast(entry)
+
+        val explicitResult = payload.extras["cast_result"]?.trim()?.takeIf(String::isNotEmpty)
+        if (explicitResult != null) {
+            pushCast(
+                RecentCastResult(
+                    timestampMs = nowMs,
+                    outcome = explicitResult,
+                    fishName = payload.extras["fish_name"]?.trim()?.takeIf(String::isNotEmpty),
+                    isRadiant = payload.extras["is_radiant"] == "true",
+                ),
+            )
+            return
+        }
+
+        val dEscaped = ((counters["escaped"] ?: prevEscaped) - prevEscaped).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        val dBiteTo = ((counters["bite_timeouts"] ?: prevBiteTo) - prevBiteTo).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        val dReelTo = ((counters["reel_timeouts"] ?: prevReelTo) - prevReelTo).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        val dGenericTo = if (dBiteTo == 0 && dReelTo == 0) {
+            ((counters["timeouts"] ?: prevTimeouts) - prevTimeouts).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        } else {
+            0
+        }
+        repeat(dEscaped) { pushCast(RecentCastResult(nowMs, "escaped")) }
+        repeat(dBiteTo) { pushCast(RecentCastResult(nowMs, "bite_timeout")) }
+        repeat(dReelTo) { pushCast(RecentCastResult(nowMs, "reel_timeout")) }
+        repeat(dGenericTo) { pushCast(RecentCastResult(nowMs, "timeout")) }
+
+        if (payload.phase == "fish_catch") {
+            pushCast(
+                RecentCastResult(
+                    timestampMs = nowMs,
+                    outcome = "catch",
+                    fishName = payload.extras["fish_name"]?.trim()?.takeIf(String::isNotEmpty),
+                    isRadiant = payload.extras["is_radiant"] == "true",
+                ),
+            )
+        }
     }
 
     fun reset() {

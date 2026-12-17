@@ -42,15 +42,17 @@ class LiveDebugPanelTest {
         now = 17_000L
         acc.mergeMetric(
             ParsedMetricPayload(
-                phase = "fishing_wait_bite",
-                counters = mapOf("escaped" to 1.0),
+                phase = "cast_result",
+                counters = mapOf("escaped" to 1.0, "bite_timeouts" to 0.0, "reel_timeouts" to 0.0),
+                extras = mapOf("cast_result" to "escaped"),
             ),
         )
 
         val ui = buildLiveDebugUiState(acc.snapshot(), nowMs = 20_500L, maxRecentCasts = 5)
-        assertEquals("fishing_wait_bite", ui.phase)
-        assertEquals(3_500L, ui.phaseElapsedMs)
-        assertEquals("3.5s", formatLiveDebugElapsed(ui.phaseElapsedMs))
+        // cast_result 瞬时事件不应重置当前阶段名与阶段耗时起点
+        assertEquals("fish_catch", ui.phase)
+        assertEquals(5_000L, ui.phaseElapsedMs)
+        assertEquals("5.0s", formatLiveDebugElapsed(ui.phaseElapsedMs))
         assertTrue(ui.hasFps)
         assertEquals(14.0, ui.fpsCurrent, 1e-6)
         assertEquals(2, ui.recentCasts.size)
@@ -59,6 +61,26 @@ class LiveDebugPanelTest {
         assertEquals("catch", ui.recentCasts[1].outcome)
         assertEquals("锦鲤", ui.recentCasts[1].fishName)
         assertTrue(ui.recentCasts[1].isRadiant)
+    }
+
+    @Test
+    fun fishCatchPreservesPriorCumulativeEscapeAndTimeoutDeltas() {
+        var now = 1_000L
+        val acc = LiveRunMetricsAccumulator(clock = { now })
+        acc.beginRun("run-delta", startedAtMs = now)
+
+        // 模拟未单独发 cast_result 时，fish_catch 一次带出前序 2 次脱钩 + 1 次等咬超时增量
+        now = 5_000L
+        acc.mergeMetric(
+            ParsedMetricPayload(
+                phase = "fish_catch",
+                counters = mapOf("escaped" to 2.0, "bite_timeouts" to 1.0, "timeouts" to 1.0),
+                extras = mapOf("fish_name" to "青鱼"),
+            ),
+        )
+        val casts = acc.snapshot().recentCastResults
+        assertEquals(listOf("escaped", "escaped", "bite_timeout", "catch"), casts.map { it.outcome })
+        assertEquals("青鱼", casts.last().fishName)
     }
 
     @Test

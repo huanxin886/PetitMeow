@@ -2371,9 +2371,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 funnel.record_catch();
                             } else if (reel == detail::PondReelOutcome::Miss) {
                                 // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。
-                                if (escaped > esc_before || out.reel_timeouts > reel_to_before) {
+                                if (escaped > esc_before) {
+                                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                                  "escaped", escaped, out.bite_timeouts, out.reel_timeouts);
+                                    funnel.record_hooked_lost();
+                                } else if (out.reel_timeouts > reel_to_before) {
+                                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                                  "reel_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_hooked_lost();
                                 } else if (out.bite_timeouts > bite_to_before) {
+                                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                                  "bite_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_empty_cast();
                                 } else {
                                     funnel.record_hooked_lost();

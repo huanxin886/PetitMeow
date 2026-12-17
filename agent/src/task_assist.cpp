@@ -537,12 +537,18 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 res.food_bag_circuit_broken = true;
                 return;
             }
+            const bool latch_armed = eat_toast_latch.consumed();
+            if (!latch_armed && now < eat_cooldown_until) return;
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
-            const bool hud_ready = is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true);
-            // 仅在清晰空闲 HUD 且吐司彻底消退时解锁单次吐司锁存；进食动画遮挡 HUD 期间不解锁。
-            eat_toast_latch.observe(hud_ready, fst.food_slot_visible, fst.hunger_zero, fst.low_stamina_toast);
+            const bool need_eat_signal = fst.hunger_zero || fst.low_stamina_toast;
+            bool hud_ready = false;
+            if (latch_armed) {
+                hud_ready = is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true);
+                // 仅在清晰空闲 HUD 且吐司彻底消退时解锁单次吐司锁存；进食动画遮挡 HUD 期间不解锁。
+                eat_toast_latch.observe(hud_ready, fst.food_slot_visible, fst.hunger_zero, fst.low_stamina_toast);
+            }
             if (now < eat_cooldown_until) return;
-            if (!fst.hunger_zero && !fst.low_stamina_toast) {
+            if (!need_eat_signal) {
                 eat_no_gain_streak = 0;
                 return;
             }
@@ -554,6 +560,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 return;
             }
             // 使用工具/抛竿或打开地图/来电/好友总结/对话/菜单时直接跳过，既不盲点也不累加无提升计数。
+            if (!latch_armed) {
+                hud_ready = is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true);
+            }
             if (!hud_ready) return;
             const int prev_openings = backoff.openings();
             const bool triggered_by_toast = !fst.hunger_zero && fst.low_stamina_toast;

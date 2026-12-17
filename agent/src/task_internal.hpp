@@ -995,6 +995,31 @@ inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
     emit_metric_json(ctx, obj);
 }
 
+/** 轻量单竿失败事件（脱钩/等咬超时/收线超时），供悬浮窗实时调试面板即时记录，不进入账本入账阶段。 */
+inline void emit_fish_cast_result(TaskContext& ctx,
+                                  std::string_view task,
+                                  std::string_view mode,
+                                  std::string_view session_id,
+                                  std::string_view cast_result,
+                                  int escaped,
+                                  int bite_timeouts,
+                                  int reel_timeouts) {
+    if (!ctx.log || cast_result.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(task));
+    obj.set("phase", "cast_result");
+    obj.set("mode", std::string(mode));
+    if (!session_id.empty()) {
+        obj.set("session_id", std::string(session_id));
+    }
+    obj.set("cast_result", std::string(cast_result));
+    obj.set("escaped", escaped);
+    obj.set("bite_timeouts", bite_timeouts);
+    obj.set("reel_timeouts", reel_timeouts);
+    obj.set("timeouts", bite_timeouts + reel_timeouts);
+    emit_metric_json(ctx, obj);
+}
+
 struct FishSessionEndMetric {
     std::string_view task;
     std::string_view mode;

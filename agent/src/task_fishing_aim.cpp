@@ -2404,6 +2404,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 break;
             } else if (rr.outcome == ReelOutcome::Timeout) {
                 ++res.reel_timeouts;
+                detail::emit_fish_cast_result(ctx, "auto_reel", "auto_reel", session_guard.session_id(),
+                                              "reel_timeout", 0, 0, res.reel_timeouts);
                 detail::emit_warn(ctx, "收线拉鱼超时，鱼已脱钩（累计收线超时 " + std::to_string(res.reel_timeouts) + " 次）");
             }
             ctx.clock->sleep_s(0.35);

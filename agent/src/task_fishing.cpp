@@ -2031,6 +2031,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         }
         if (settled.outcome != detail::SettledReelOutcome::Caught) {
             ++res.escaped;
+            detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
+                                          "escaped", res.escaped, res.bite_timeouts, res.reel_timeouts);
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                        (settled.confirmed_by_line_snap_ocr
                                             ? " 竿检测到断线/脱钩提示，不计入钓获条数"
@@ -2885,6 +2887,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.bite_timeouts;
+            detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
+                                          "bite_timeout", res.escaped, res.bite_timeouts, res.reel_timeouts);
             funnel.record_empty_cast();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
@@ -2926,6 +2930,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.reel_timeouts;
+            detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
+                                          "reel_timeout", res.escaped, res.bite_timeouts, res.reel_timeouts);
             funnel.record_hooked_lost();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
