@@ -86,8 +86,16 @@ internal fun LiveStylePreviewTray(
             barColor = RunProgressSnapshots.BAR_COLOR,
         )
     }
+    val hiddenLabel = stringResource(R.string.live_style_preview_chip_hidden)
     val chipText = remember(style, sampleContent) { style.chipText(sampleContent) }
-    val islandTexts = remember(style, sampleContent, appName) { style.islandTexts(sampleContent, appName) }
+    val islandPreview = remember(style, sampleContent, appName, hiddenLabel) {
+        resolveIslandPreviewModel(
+            style = style,
+            content = sampleContent,
+            appName = appName,
+            hiddenLabel = hiddenLabel,
+        )
+    }
     val scheme = MaterialTheme.colorScheme
     val trayShape = RoundedCornerShape(MaaTheme.style.radii.card)
 
@@ -146,9 +154,10 @@ internal fun LiveStylePreviewTray(
             ) {
                 FluidIslandPreview(
                     accent = accent,
-                    title = islandTexts.leftTitle.ifBlank { sampleTask },
-                    subtitle = islandTexts.leftContent.ifBlank { islandTexts.aod },
-                    trackerIcon = style.trackerIcon,
+                    title = islandPreview.title,
+                    subtitle = islandPreview.subtitle,
+                    mutedTitle = islandPreview.mutedTitle,
+                    trackerIcon = islandPreview.trackerIcon,
                     customBitmap = icon,
                 )
             }
@@ -349,6 +358,7 @@ private fun FluidIslandPreview(
     subtitle: String,
     trackerIcon: LiveTrackerIcon,
     customBitmap: Bitmap?,
+    mutedTitle: Boolean = false,
 ) {
     val islandShape = RoundedCornerShape(18.dp)
     Column(
@@ -387,7 +397,7 @@ private fun FluidIslandPreview(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge,
-                    color = ObsidianTextPrimary,
+                    color = if (mutedTitle) ObsidianTextSecondary else ObsidianTextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -587,5 +597,48 @@ private fun LiveTrackerBadge(
                 )
             }
         }
+    }
+}
+
+/**
+ * 超级岛预览行展示模型，使文案与图标映射规则可独立单测。
+ */
+internal data class IslandPreviewModel(
+    val title: String,
+    val subtitle: String,
+    val mutedTitle: Boolean,
+    val trackerIcon: LiveTrackerIcon,
+)
+
+/**
+ * 将 [LiveStyle] 与示例帧映射为超级岛预览数据：
+ * - 不将 AOD 文本回填到副标题，也不把 NONE 档位回填为任务名，与 `RunNotificationFactory.islandExtras` 保持一致；
+ * - 超级岛没有 Android 16 进度圆点，[LiveTrackerIcon.DEFAULT] 沿用应用图标。
+ */
+internal fun resolveIslandPreviewModel(
+    style: LiveStyle,
+    content: RunNotificationContent,
+    appName: String,
+    hiddenLabel: String,
+): IslandPreviewModel {
+    val texts = style.islandTexts(content, appName)
+    val effectiveIcon = when (style.trackerIcon) {
+        LiveTrackerIcon.DEFAULT -> LiveTrackerIcon.APP
+        LiveTrackerIcon.APP, LiveTrackerIcon.CUSTOM -> style.trackerIcon
+    }
+    return if (texts.leftTitle.isEmpty() && texts.leftContent.isEmpty()) {
+        IslandPreviewModel(
+            title = hiddenLabel,
+            subtitle = "",
+            mutedTitle = true,
+            trackerIcon = effectiveIcon,
+        )
+    } else {
+        IslandPreviewModel(
+            title = texts.leftTitle,
+            subtitle = texts.leftContent,
+            mutedTitle = false,
+            trackerIcon = effectiveIcon,
+        )
     }
 }
