@@ -149,6 +149,7 @@ add_library(petit_core STATIC
     src/claim_vision.cpp
     src/footprints_scheduler.cpp
     src/fishing_funnel.cpp
+    src/movement_steps_common.cpp
     src/rhythm_vision.cpp
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
@@ -675,4 +676,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_harvest_catalog COMMAND test_harvest_catalog)
     petit_configure_test_env(test_harvest_catalog)
+
+    # S6 公共移动步骤解析、校验与序列化独立离线单测（对齐上游 #744）
+    add_executable(test_movement_steps_common tests/test_movement_steps_common.cpp)
+    target_link_libraries(test_movement_steps_common PRIVATE petit_core)
+    target_include_directories(test_movement_steps_common PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_movement_steps_common PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_movement_steps_common PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_movement_steps_common COMMAND test_movement_steps_common)
+    petit_configure_test_env(test_movement_steps_common)
 endif()
