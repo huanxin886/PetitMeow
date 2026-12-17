@@ -20,16 +20,30 @@ enum class PreviewSmoothnessMode(val nativeMode: Int) {
     REAL_FRAME_PACING(NativeBridgeLib.PREVIEW_MODE_REAL_FRAME_PACING),
 
     /** 光流补帧 60 FPS（危险）：GLES 3.0 低分辨块匹配/光流中点插帧，上限 60 FPS */
-    OPTICAL_FLOW_60FPS(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS);
+    OPTICAL_FLOW_60FPS(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS),
+
+    /** 光流补帧 120 FPS（高风险）：需 >=90Hz 高刷屏，支持多子帧光流缓存复用，上限 120 FPS */
+    OPTICAL_FLOW_120FPS(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_120FPS);
 
     val requiresRiskConfirmation: Boolean
         get() = this != OFF
+
+    val isOpticalFlow: Boolean
+        get() = this == OPTICAL_FLOW_60FPS || this == OPTICAL_FLOW_120FPS
+
+    val maxTargetFps: Int
+        get() = when (this) {
+            OPTICAL_FLOW_120FPS -> 120
+            OPTICAL_FLOW_60FPS -> 60
+            REAL_FRAME_PACING, OFF -> 0
+        }
 
     companion object {
         fun parse(raw: String?): PreviewSmoothnessMode = when (raw) {
             OFF.name -> OFF
             REAL_FRAME_PACING.name -> REAL_FRAME_PACING
             OPTICAL_FLOW_60FPS.name -> OPTICAL_FLOW_60FPS
+            OPTICAL_FLOW_120FPS.name -> OPTICAL_FLOW_120FPS
             else -> OFF
         }
     }
@@ -52,8 +66,18 @@ data class PreviewStatusSnapshot(
     val isDegraded: Boolean
         get() = requestedMode != "passthrough_off" && effectiveMode != requestedMode
 
+    val isOpticalFlow120Active: Boolean
+        get() = effectiveMode == "optical_flow_120fps"
+
     val isOpticalFlowActive: Boolean
-        get() = effectiveMode == "optical_flow_60fps"
+        get() = effectiveMode == "optical_flow_60fps" || effectiveMode == "optical_flow_120fps"
+
+    val effectiveMaxFps: Int
+        get() = when (effectiveMode) {
+            "optical_flow_120fps" -> 120
+            "optical_flow_60fps" -> 60
+            else -> 0
+        }
 
     val isPacingActive: Boolean
         get() = effectiveMode == "real_frame_pacing"

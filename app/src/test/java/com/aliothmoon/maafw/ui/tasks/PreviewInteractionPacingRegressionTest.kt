@@ -387,28 +387,28 @@ class PreviewInteractionPacingRegressionTest {
             applyPreviewFrameRateHint(
                 surface = validSurface,
                 sdkInt = Build.VERSION_CODES.Q,
-                applyHint = { hintCalls++ },
+                applyHint = { _, _ -> hintCalls++ },
             ),
         )
         assertFalse(
             applyPreviewFrameRateHint(
                 surface = releasedSurface,
                 sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-                applyHint = { hintCalls++ },
+                applyHint = { _, _ -> hintCalls++ },
             ),
         )
         assertTrue(
             applyPreviewFrameRateHint(
                 surface = validSurface,
                 sdkInt = Build.VERSION_CODES.R,
-                applyHint = { hintCalls++ },
+                applyHint = { _, _ -> hintCalls++ },
             ),
         )
         assertFalse(
             applyPreviewFrameRateHint(
                 surface = validSurface,
                 sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-                applyHint = { throw IllegalStateException("surface detached during PiP transition") },
+                applyHint = { _, _ -> throw IllegalStateException("surface detached during PiP transition") },
             ),
         )
         assertEquals(1, hintCalls)

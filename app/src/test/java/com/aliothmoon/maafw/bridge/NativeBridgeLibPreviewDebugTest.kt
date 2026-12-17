@@ -173,6 +173,10 @@ class NativeBridgeLibPreviewDebugTest {
         assertEquals(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS, NativeBridgeLib.getPreviewSmoothnessMode())
         assertTrue(NativeBridgeLib.isPreviewPacingDebugEnabled())
 
+        NativeBridgeLib.setPreviewSmoothnessMode(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_120FPS)
+        assertEquals(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_120FPS, NativeBridgeLib.getPreviewSmoothnessMode())
+        assertTrue(NativeBridgeLib.isPreviewPacingDebugEnabled())
+
         NativeBridgeLib.setPreviewGuardState(true, false, true, false)
         assertEquals("""{"effectiveMode":"optical_flow_60fps"}""", NativeBridgeLib.getPreviewStatusJson())
 
@@ -184,6 +188,7 @@ class NativeBridgeLibPreviewDebugTest {
         assertEquals(
             listOf(
                 "mode:3",
+                "mode:4",
                 "guard:true,false,true,false",
                 "status",
                 "mode:0",

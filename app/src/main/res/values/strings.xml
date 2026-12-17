@@ -3054,13 +3054,15 @@
     <string name="settings_preview_smoothness_off">原画直通（默认）</string>
     <string name="settings_preview_smoothness_pacing">真帧稳帧（实验性）</string>
     <string name="settings_preview_smoothness_optical_flow">光流补帧 60 FPS（危险）</string>
-    <string name="settings_preview_smoothness_risk_desc">仅作用于 Shizuku / Root 后台虚拟屏预览，严禁影响任务识别。开启光流补帧将增加 GPU 显存带宽（720P 约 +553 MB/s，1080P 约 +1244 MB/s）、机身发热与 16.7~33.3 ms 展示延迟（触控交互自动 0ms 直通），42°C 自动降级、45°C 或驱动异常自动回退原画直通。</string>
+    <string name="settings_preview_smoothness_optical_flow_120">光流补帧 120 FPS（高风险）</string>
+    <string name="settings_preview_smoothness_risk_desc">仅作用于 Shizuku / Root 后台虚拟屏预览，严禁影响任务识别。开启光流补帧将增加 GPU 显存带宽（720P 约 +553 MB/s，1080P 约 +1244 MB/s）、机身发热与 16.7~33.3 ms 展示延迟（触控交互自动 0ms 直通），120 FPS 模式需 90Hz 及以上高刷屏，42°C 自动逐级降级、45°C 或驱动异常自动回退原画直通。</string>
     <string name="settings_preview_smoothness_accessibility_disabled">当前为无障碍后端，预览稳帧与光流补帧仅支持 Shizuku / Root 特权虚拟屏预览，已自动禁用并保持原画直通。</string>
     <string name="settings_preview_smoothness_confirm_title">确认开启危险预览增强？</string>
     <string name="settings_preview_smoothness_confirm_pacing_msg">真帧稳帧会按屏幕 VSync 节奏调整预览帧上屏时机，不生成插值帧，可能引入 16.7~33.3 ms 额外展示延迟（触控预览时自动直通）。如出现驱动兼容异常或 45°C 高温将自动回退原画直通。</string>
     <string name="settings_preview_smoothness_confirm_optical_flow_msg">光流补帧 60 FPS 属于高风险 GPU 渲染模式：720P 预计额外消耗约 +553 MB/s、1080P 约 +1244 MB/s GPU 带宽并明显增加发热与功耗，引入约 16.7~33.3 ms 展示延迟（触控预览时自动 0ms 直通）。部分驱动可能出现伪影或黑屏，42°C 将自动降级、45°C 或异常自动回退原画直通。随时可切回「原画直通」立即释放显存。</string>
+    <string name="settings_preview_smoothness_confirm_optical_flow_120_msg">光流补帧 120 FPS 属于高风险高刷 GPU 渲染模式：仅在 90Hz 及以上屏幕生效（低刷屏自动回落 60 FPS 补帧），同源帧对内复用光流场并最多合成 3 帧子帧，会进一步增加 GPU 功耗与机身发热（触控预览时仍保持 0ms 直通）。42°C 将自动先降级至 60 FPS 补帧，45°C、超出 GPU 预算或驱动异常将自动回退。随时可切回「原画直通」立即释放显存。</string>
     <string name="settings_preview_smoothness_confirm_action">了解风险并开启</string>
-    <string name="search_keywords_preview_smoothness">预览 稳帧 补帧 插帧 光流 60fps 60帧 危险 gpu memc</string>
+    <string name="search_keywords_preview_smoothness">预览 稳帧 补帧 插帧 光流 60fps 60帧 120fps 120帧 危险 gpu memc</string>
     <string name="settings_dev_preview_telemetry_title">预览管线 P0 遥测采集</string>
     <string name="settings_dev_preview_telemetry_desc">默认关闭；仅用于开发者采集预览帧节奏、丢帧原因与 GPU 耗时摘要，关闭后零开销</string>
     <string name="settings_dev_preview_telemetry_export_title">导出预览遥测摘要 JSON</string>
