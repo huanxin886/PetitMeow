@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "petit/exploration_vision.hpp"
+#include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
@@ -687,6 +688,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         detail::emit_ok(ctx, "自动拾取/采集：「" + matched_label + "」（" +
                                                  std::string(pickup_trigger_mode_to_string(pickup_mode)) +
                                                  "，累计 " + std::to_string(res.pickups) + "）");
+                        HarvestToastOcr::observe_pickup_event(ctx, matched_label, "", "exploration_assist");
                     } else {
                         ctx.vision->pickup.remember_rejected(ph->signature_36x10, now);
                         ++res.pickups_rejected;
@@ -716,6 +718,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         detail::emit_ok(ctx, "自动拾取/采集：「" + *allowed_label + "」（" +
                                                  std::string(pickup_trigger_mode_to_string(pickup_mode)) +
                                                  "，累计 " + std::to_string(res.pickups) + "）");
+                        HarvestToastOcr::observe_pickup_event(ctx, *allowed_label, "", "exploration_assist");
                         break;
                     }
                     // 非安全词（NPC/坐下/收回/拾取雪球等）写入短期签名缓存，避免重复 OCR 或误触。
@@ -734,6 +737,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         detail::emit_ok(ctx, "自动拾取/采集：「" + h.text + "」（" +
                                                  std::string(pickup_trigger_mode_to_string(pickup_mode)) +
                                                  "，累计 " + std::to_string(res.pickups) + "）");
+                        HarvestToastOcr::observe_pickup_event(ctx, h.text, "", "exploration_assist");
                         break;
                     }
                     if (pfilter.block_snowball && h.text.find("雪球") != std::string::npos) {
@@ -783,6 +787,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                 detail::emit_ok(ctx, "赶海钳长按捕获 +1（图标 " + std::to_string(th->center.x) + "," +
                                                          std::to_string(th->center.y) + "，累计 " +
                                                          std::to_string(res.tongs_caught) + "）");
+                                HarvestToastOcr::observe_pickup_event(ctx, "", "shore", "exploration_assist");
                             }
                         }
                     }
@@ -805,6 +810,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                 detail::emit_ok(ctx, "捕虫网长按捕获 +1（图标 " + std::to_string(bh->center.x) + "," +
                                                          std::to_string(bh->center.y) + "，累计 " +
                                                          std::to_string(res.bugs_caught) + "）");
+                                HarvestToastOcr::observe_pickup_event(ctx, "", "insect", "exploration_assist");
                             }
                         }
                     }
@@ -1245,6 +1251,8 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
                         detail::emit_ok(ctx, label + "长按捕获 +1（图标 " + std::to_string(hit->center.x) + "," +
                                                  std::to_string(hit->center.y) + "，累计 " +
                                                  std::to_string(now_cnt) + "）");
+                        HarvestToastOcr::observe_pickup_event(
+                            ctx, "", is_bug ? "insect" : "shore", is_bug ? "auto_bug_catch" : "auto_tongs");
                         if (nav.active()) {
                             nav.notify_event_completed();
                             nav.publish_state(hit_status, std::nullopt, {}, false);

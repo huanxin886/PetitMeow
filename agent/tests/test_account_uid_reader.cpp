@@ -87,6 +87,7 @@ int main() {
 
         const std::string salt = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         const auto det = petit::AccountUidReader::detect_account_hash(ctx, frame.view(), salt);
+        expect_true(det.status == petit::AccountUidStatus::Recognized, "status should be Recognized");
         expect_true(det.recognized, "should recognize valid 9-digit UID");
         expect_true(det.account_hash.rfind("acct_", 0) == 0 && det.account_hash.size() == 21,
                     "account_hash should be acct_<16hex>");
@@ -105,6 +106,43 @@ int main() {
                 expect_eq_str(p_phase ? p_phase->as_string() : "", "account_uid", "phase");
                 expect_eq_str(p_hash ? p_hash->as_string() : "", det.account_hash, "account_hash");
             }
+        }
+    }
+
+    // 5. 三态区分：无 UID 标签（如子界面）静默不发 metric；截断/畸形标签发 unrecognized
+    {
+        StubOcr ocr;
+        ocr.hits = {
+            petit::OcrHit{"水生图鉴", petit::Rect{1060, 688, 100, 22}, 0.95},
+        };
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image frame(1280, 720, 3);
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        const std::string salt = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const auto no_label = petit::AccountUidReader::detect_account_hash(ctx, frame.view(), salt);
+        expect_true(no_label.status == petit::AccountUidStatus::NoLabel, "sub-screen should be NoLabel");
+        expect_true(!no_label.recognized, "NoLabel must not be recognized");
+        petit::AccountUidReader::emit_account_metric(ctx, no_label);
+        expect_true(logs.empty(), "NoLabel MUST NOT emit account_uid metric");
+
+        ocr.hits = {
+            petit::OcrHit{"UID:", petit::Rect{1050, 688, 50, 22}, 0.95},
+            petit::OcrHit{"123456", petit::Rect{1105, 688, 90, 22}, 0.95},
+        };
+        const auto trunc = petit::AccountUidReader::detect_account_hash(ctx, frame.view(), salt);
+        expect_true(trunc.status == petit::AccountUidStatus::MalformedOrTruncated,
+                    "truncated 6-digit UID should be MalformedOrTruncated");
+        expect_true(!trunc.recognized, "truncated UID must not be recognized");
+        petit::AccountUidReader::emit_account_metric(ctx, trunc);
+        expect_true(logs.size() == 1, "MalformedOrTruncated should emit unrecognized metric");
+        if (!logs.empty()) {
+            expect_true(logs[0].find("\"unrecognized\"") != std::string::npos,
+                        "MalformedOrTruncated metric should carry unrecognized");
         }
     }
 

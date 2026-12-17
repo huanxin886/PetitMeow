@@ -802,6 +802,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     detail::emit_ok(ctx, "赶海钳长按捕获 +1（图标 " + std::to_string(th->center.x) + "," +
                                              std::to_string(th->center.y) + "，累计 " +
                                              std::to_string(res.tongs_caught) + "）");
+                    if (!ctx.should_stop()) {
+                        ctx.clock->sleep_s(0.35);
+                        HarvestToastOcr::observe_pickup_event(ctx, "", "shore", "coastal_pickup");
+                    }
                     last_tongs_t = ctx.clock->now_s();
                     continue;
                 }

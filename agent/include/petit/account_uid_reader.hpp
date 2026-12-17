@@ -12,8 +12,22 @@
 
 namespace petit {
 
+// 右下角 UID OCR 识别状态（区分无 UID 标签的子界面与标签截断/畸形）
+enum class AccountUidStatus {
+    NoLabel,
+    MalformedOrTruncated,
+    Recognized,
+};
+
+// 从 OCR 文本提取 UID 的结构化结果
+struct UidTextMatch {
+    AccountUidStatus status = AccountUidStatus::NoLabel;
+    std::string uid;
+};
+
 // 右下角 UID OCR 识别结果（绝不对外暴露明文 UID，仅输出本地加盐哈希或 "unrecognized"）
 struct AccountUidDetection {
+    AccountUidStatus status = AccountUidStatus::NoLabel;
     bool recognized = false;
     // "acct_<16hex>" 或 "unrecognized"
     std::string account_hash = "unrecognized";
@@ -30,6 +44,9 @@ public:
 
     // 严格 9 位 ASCII 数字校验（对齐 #731：拒绝截断 6-8 位与尾部噪声 10+ 位）
     static bool is_valid_game_uid(std::string_view text);
+
+    // 从右下角有序 OCR 文本解析 UID 状态（区分 NoLabel / MalformedOrTruncated / Recognized）
+    static UidTextMatch parse_uid_from_texts(const std::vector<std::string>& texts);
 
     // 从右下角有序 OCR 文本提取严格 9 位 UID；截断或超长返回 std::nullopt
     static std::optional<std::string> extract_uid_from_texts(const std::vector<std::string>& texts);
@@ -49,8 +66,15 @@ public:
                                                    std::string_view salt,
                                                    double min_score = kMinOcrScore);
 
-    // 上报 @@PETIT:METRIC@@ {"phase":"account_uid","account_hash":"..."}（严禁携带明文 UID）
+    // 上报 @@PETIT:METRIC@@ {"phase":"account_uid","account_hash":"..."}（NoLabel 时静默跳过，严禁携带明文 UID）
     static void emit_account_metric(TaskContext& ctx, const AccountUidDetection& detection);
+
+    // 在任务动作或进游就绪入口尝试执行一次会话级去重 UID 识别并上报（NoLabel 不覆盖当前账号并带节流）
+    static void maybe_detect_for_execution(TaskContext& ctx,
+                                           const std::filesystem::path& result_dir);
+
+    // 仅供单元测试重置进程级去重/节流缓存
+    static void reset_execution_cache_for_test();
 };
 
 } // namespace petit

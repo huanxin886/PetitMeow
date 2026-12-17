@@ -210,6 +210,13 @@ int main() {
         expect_true(miss.has_value() && miss->matched, "lazy tag miss should fall back to toast OCR");
         expect_true(frames.captures == 1, "lazy tag miss should capture exactly 1 frame");
         expect_true(ocr.calls == 1, "lazy tag miss should call OCR once");
+
+        // 通用交互动词（如「拾取」「采集」）在 Toast OCR 为空时不得作为未识别物种上报
+        ocr.hits.clear();
+        const std::size_t logs_before = logs.size();
+        const auto verb_only = hook.observe_pickup_result_lazy(ctx, "拾取", "shore", "sess_lazy");
+        expect_true(!verb_only.has_value(), "generic interact verb must not emit unrecognized species");
+        expect_true(logs.size() == logs_before, "generic interact verb must not emit metric");
     }
 
     if (g_failures == 0) {

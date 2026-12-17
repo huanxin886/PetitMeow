@@ -66,6 +66,12 @@ public:
                                                                  std::string_view kind_hint = "shore",
                                                                  std::string_view session_id = {});
 
+    // 线程局部便捷入口：一行接入各拾取/捕虫/赶海钳任务（按需懒加载目录 + 惰性截帧 + 去重上报）
+    static void observe_pickup_event(TaskContext& ctx,
+                                     std::string_view pickup_tag_text = {},
+                                     std::string_view kind_hint = "shore",
+                                     std::string_view session_id = {});
+
     // 输出与 Kotlin HarvestStatsStore.onMetric 对齐的 @@PETIT:METRIC@@ JSON 行
     static void emit_harvest_metric(TaskContext& ctx,
                                     const HarvestObservation& obs,

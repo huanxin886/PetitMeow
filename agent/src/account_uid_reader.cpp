@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <random>
 
 #include "petit/json_lite.hpp"
+#include "petit/tasks_v2.hpp"
 
 namespace petit {
 
@@ -35,7 +39,7 @@ bool is_ascii_alpha(char c) noexcept {
 }
 
 // 在单个字符串中查找带标签的 UID（支持 UID:/ID:/1D:/LD: 及常见中英文分隔符）
-std::optional<std::string> find_labelled_uid_digits(std::string_view text) {
+UidTextMatch find_labelled_uid_digits(std::string_view text) {
     const std::size_t n = text.size();
     for (std::size_t i = 0; i < n; ++i) {
         // 匹配可选前导 U/u/J/j/V/v + (I/i/L/l/1) + (D/d)
@@ -76,15 +80,21 @@ std::optional<std::string> find_labelled_uid_digits(std::string_view text) {
         }
         const std::size_t d_len = pos - d_start;
         if (d_len > 0) {
-            // 严格 9 位校验：截断 (<9) 或尾部噪声 (>=10) 一律拒绝，防止 #449 / #731 串账
+            // 严格 9 位校验：截断 (<9) 或尾部噪声 (>=10) 标记为 MalformedOrTruncated，防止 #449 / #731 串账
             if (d_len == AccountUidReader::kUidExactLength) {
-                return std::string(text.substr(d_start, d_len));
+                return UidTextMatch{AccountUidStatus::Recognized, std::string(text.substr(d_start, d_len))};
             }
-            return std::nullopt;
+            return UidTextMatch{AccountUidStatus::MalformedOrTruncated, {}};
         }
     }
-    return std::nullopt;
+    return UidTextMatch{AccountUidStatus::NoLabel, {}};
 }
+
+std::mutex g_uid_exec_mu;
+std::string g_resolved_exec_key;
+std::string g_last_nolabel_exec_key;
+std::chrono::steady_clock::time_point g_last_nolabel_at{};
+constexpr auto kNoLabelRetryCooldown = std::chrono::seconds(30);
 
 } // namespace
 
@@ -102,22 +112,42 @@ bool AccountUidReader::is_valid_game_uid(std::string_view text) {
     return true;
 }
 
-std::optional<std::string> AccountUidReader::extract_uid_from_texts(const std::vector<std::string>& texts) {
-    if (texts.empty()) return std::nullopt;
+UidTextMatch AccountUidReader::parse_uid_from_texts(const std::vector<std::string>& texts) {
+    if (texts.empty()) return {};
 
+    bool saw_malformed = false;
     std::string joined;
     for (const auto& t : texts) {
         const std::string c = compact_ws(t);
         if (c.empty()) continue;
-        if (auto hit = find_labelled_uid_digits(c); hit.has_value()) {
+        const auto hit = find_labelled_uid_digits(c);
+        if (hit.status == AccountUidStatus::Recognized) {
             return hit;
+        }
+        if (hit.status == AccountUidStatus::MalformedOrTruncated) {
+            saw_malformed = true;
         }
         joined += c;
     }
     if (!joined.empty()) {
-        if (auto hit = find_labelled_uid_digits(joined); hit.has_value()) {
+        const auto hit = find_labelled_uid_digits(joined);
+        if (hit.status == AccountUidStatus::Recognized) {
             return hit;
         }
+        if (hit.status == AccountUidStatus::MalformedOrTruncated) {
+            saw_malformed = true;
+        }
+    }
+    if (saw_malformed) {
+        return UidTextMatch{AccountUidStatus::MalformedOrTruncated, {}};
+    }
+    return {};
+}
+
+std::optional<std::string> AccountUidReader::extract_uid_from_texts(const std::vector<std::string>& texts) {
+    const auto parsed = parse_uid_from_texts(texts);
+    if (parsed.status == AccountUidStatus::Recognized && !parsed.uid.empty()) {
+        return parsed.uid;
     }
     return std::nullopt;
 }
@@ -271,21 +301,95 @@ AccountUidDetection AccountUidReader::detect_account_hash(TaskContext& ctx,
         texts.push_back(item.second);
     }
 
-    const auto uid = extract_uid_from_texts(texts);
-    if (!uid.has_value()) {
+    const auto parsed = parse_uid_from_texts(texts);
+    out.status = parsed.status;
+    if (parsed.status != AccountUidStatus::Recognized) {
         return out;
     }
-    out.account_hash = hash_uid_with_salt(*uid, salt);
+    out.account_hash = hash_uid_with_salt(parsed.uid, salt);
     out.recognized = (out.account_hash != "unrecognized");
+    if (!out.recognized) {
+        out.status = AccountUidStatus::MalformedOrTruncated;
+    }
     return out;
 }
 
 void AccountUidReader::emit_account_metric(TaskContext& ctx, const AccountUidDetection& detection) {
     if (!ctx.log) return;
+    // 无 UID 标签（例如图鉴/烹饪/弹窗子页面）时静默跳过，避免覆盖当前活跃账号
+    if (detection.status == AccountUidStatus::NoLabel) return;
     JsonValue obj = JsonValue::object();
     obj.set("phase", std::string("account_uid"));
     obj.set("account_hash", detection.recognized ? detection.account_hash : std::string("unrecognized"));
     ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+}
+
+void AccountUidReader::maybe_detect_for_execution(TaskContext& ctx,
+                                                  const std::filesystem::path& result_dir) {
+    try {
+        if (const char* multi = std::getenv("PETIT_MULTI_ACCOUNT_STATS")) {
+            const std::string_view v(multi);
+            if (v == "0" || v == "false" || v == "FALSE") return;
+        }
+        if (!ctx.frames || !ctx.ocr || !ctx.mapper || ctx.should_stop()) return;
+
+        std::string exec_key = "default";
+        if (!result_dir.empty()) {
+            if (const auto active = read_active_task_context(result_dir);
+                active.has_value() && !active->execution_id.empty()) {
+                exec_key = active->execution_id;
+            }
+        }
+        const auto now = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> lock(g_uid_exec_mu);
+            if (g_resolved_exec_key == exec_key) return;
+            if (g_last_nolabel_exec_key == exec_key &&
+                (now - g_last_nolabel_at) < kNoLabelRetryCooldown) {
+                return;
+            }
+        }
+
+        std::filesystem::path salt_path;
+        if (const char* env_salt = std::getenv("PETIT_ACCOUNT_SALT_FILE");
+            env_salt && env_salt[0] != '\0') {
+            salt_path = std::filesystem::path(env_salt);
+        } else if (const char* user_dir = std::getenv("PI_USER_DATA_DIR");
+                   user_dir && user_dir[0] != '\0') {
+            salt_path = std::filesystem::path(user_dir) / "account_salt.bin";
+        } else {
+            return;
+        }
+
+        const std::string salt = load_or_create_local_salt(salt_path);
+        if (salt.empty()) return;
+
+        const auto frame_res = ctx.frames->capture();
+        if (!frame_res.ok() || frame_res.value.empty()) return;
+
+        const auto det = detect_account_hash(ctx, frame_res.value.view(), salt);
+        if (det.status == AccountUidStatus::NoLabel) {
+            std::lock_guard<std::mutex> lock(g_uid_exec_mu);
+            g_last_nolabel_exec_key = exec_key;
+            g_last_nolabel_at = now;
+            return;
+        }
+
+        emit_account_metric(ctx, det);
+        {
+            std::lock_guard<std::mutex> lock(g_uid_exec_mu);
+            g_resolved_exec_key = exec_key;
+        }
+    } catch (...) {
+        // 账号归属识别为非关键附加能力，任何异常不得影响主任务执行
+    }
+}
+
+void AccountUidReader::reset_execution_cache_for_test() {
+    std::lock_guard<std::mutex> lock(g_uid_exec_mu);
+    g_resolved_exec_key.clear();
+    g_last_nolabel_exec_key.clear();
+    g_last_nolabel_at = std::chrono::steady_clock::time_point{};
 }
 
 } // namespace petit

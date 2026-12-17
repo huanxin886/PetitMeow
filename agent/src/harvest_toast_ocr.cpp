@@ -241,8 +241,18 @@ std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result(TaskCon
         }
     }
 
-    // 3. 若均未命中但开启了未识别原文保留，则保留 pickup_tag 原文供后续补词
-    if (!obs.has_value() && cfg_.emit_unrecognized && !trimmed_tag.empty()) {
+    // 3. 若均未命中但开启了未识别原文保留，则保留非通用交互动词的 pickup_tag 原文供后续补词
+    auto is_generic_interact_verb = [](std::string_view text) {
+        static constexpr std::string_view kVerbs[] = {
+            "拾取", "采集", "采摘", "摇树", "挖掘", "打开", "抓取", "捕捉", "互动", "对话", "摸",
+        };
+        for (std::string_view v : kVerbs) {
+            if (text == v) return true;
+        }
+        return false;
+    };
+    if (!obs.has_value() && cfg_.emit_unrecognized && !trimmed_tag.empty() &&
+        !is_generic_interact_verb(trimmed_tag)) {
         HarvestObservation raw_obs{};
         raw_obs.matched = false;
         raw_obs.kind = kind_hint.empty() ? std::string("shore") : std::string(kind_hint);
@@ -264,6 +274,15 @@ std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result(TaskCon
 
     emit_harvest_metric(ctx, *obs, session_id);
     return obs;
+}
+
+void HarvestToastOcr::observe_pickup_event(TaskContext& ctx,
+                                           std::string_view pickup_tag_text,
+                                           std::string_view kind_hint,
+                                           std::string_view session_id) {
+    if (ctx.should_stop() || ctx.resolver == nullptr) return;
+    static thread_local HarvestToastOcr s_hook;
+    (void)s_hook.observe_pickup_result_lazy(ctx, pickup_tag_text, kind_hint, session_id);
 }
 
 void HarvestToastOcr::emit_harvest_metric(TaskContext& ctx,
