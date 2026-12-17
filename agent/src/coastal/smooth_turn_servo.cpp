@@ -675,12 +675,12 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
         }
         dx = clampd(dx, -inland_cap, inland_cap);
     }
-    // 侧滑模式低海面占比主动向海托底：当海面占比 < 31% 且前方走廊非水墙、非木码头预警时，
+    // 侧滑模式低海面占比主动向海托底：当海面占比 < 32% 且前方走廊非水墙、非木码头预警时，
     // 禁止被大角向陆 bearing 抵消成 yaw=0px 停滞，保证每拍至少施加向海最小回拉偏航，稳稳落进 30%~46% 目标带。
     if (cfg_.collider_slide_mode && sea_sign != 0.0 && !in.pier_early_warning &&
-        in.ocean_ratio >= 0.0 && in.ocean_ratio < 0.31 &&
+        in.ocean_ratio >= 0.0 && in.ocean_ratio < 0.32 &&
         in.ahead_corridor_water_ratio < 0.28) {
-        const double min_sea_dx = clampd((0.31 - in.ocean_ratio) * 200.0, 12.0, 46.0);
+        const double min_sea_dx = clampd((0.32 - in.ocean_ratio) * 220.0, 16.0, 56.0);
         if (dx * sea_sign < min_sea_dx) {
             dx = sea_sign * min_sea_dx;
         }
