@@ -34,6 +34,8 @@
 #include "petit/shop_craft.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_metric_stream.hpp"
+#include "petit/task_routine_ext.hpp"
+#include "petit/task_star_visit.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/user_log.hpp"
@@ -853,6 +855,16 @@ DEFINE_ACTION(act_claim_bazaar_daily, "PetitClaimBazaarDaily", true, {
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_claim_summary_cn("街市每日交游", r));
     return r.ok;
 })
+DEFINE_ACTION(act_extended_daily, "PetitExtendedDaily", true, {
+    const auto r = petit::run_extended_daily(ctx, petit::ExtendedDailyConfig::from_json(p));
+    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_visit_star_code, "PetitVisitStarCode", true, {
+    const auto r = petit::run_star_code_visit(ctx, petit::StarVisitConfig::from_json(p));
+    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_redeem_codes, "PetitRedeemCodes", true, {
     const auto r = petit::run_redeem_codes(ctx, petit::RedeemCodesConfig::from_json(p));
     const char* lvl = r.ok ? (r.retryable_errors > 0 ? "WARN" : "OK") : (ctx.should_stop() ? "WARN" : "ERR");
@@ -1091,6 +1103,8 @@ int main(int argc, char** argv) {
         {"PetitClaimFootprints", act_claim_footprints},
         {"PetitClaimEncyclopedia", act_claim_encyclopedia},
         {"PetitClaimBazaarDaily", act_claim_bazaar_daily},
+        {"PetitExtendedDaily", act_extended_daily},
+        {"PetitVisitStarCode", act_visit_star_code},
         {"PetitRedeemCodes", act_redeem_codes},
         {"PetitNpcChat", act_npc_chat},
         {"PetitFixedFishing", act_fixed_fishing},

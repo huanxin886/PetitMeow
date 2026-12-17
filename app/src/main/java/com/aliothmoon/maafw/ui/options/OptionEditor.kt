@@ -354,6 +354,14 @@ private fun InputFields(
         )
         return
     }
+    if (option.name == com.aliothmoon.maafw.cooking.COOKING_PLAN_OPTION) {
+        CookingPlanEditor(
+            option = option,
+            locked = locked,
+            onSetOption = onSetOption,
+        )
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
         option.inputs.forEach { field ->
             // 仅合法候选立即提交；UI 先拒，Builder 再验

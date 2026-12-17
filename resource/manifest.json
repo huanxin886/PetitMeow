@@ -10,10 +10,10 @@
     "overrides_dir": "overrides"
   },
   "tasks": {
-    "count": 33,
+    "count": 35,
     "groups": 6,
     "presets": 8,
-    "options": 259
+    "options": 271
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -59,6 +59,28 @@
       "sha256": "523e260693d9ad538fb31de70719197006856211b592d86f69960f62e9c7f31f",
       "license": "AGPL-3.0-only",
       "source": "upstream creature catalog (317 species, 27 handbook sets)"
+    },
+    {
+      "path": "resource/data/cuisine_recipes.json",
+      "role": "cuisine_recipes",
+      "required": true,
+      "count": 165,
+      "updated_at": "2026-12-16",
+      "size": 124423,
+      "sha256": "e9c2b293fcac3616af6a21e4532a0f2c0cee8a46f9d80a2470ffbe096c7811c2",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit resource/data/cuisine_recipes.json"
+    },
+    {
+      "path": "resource/data/cuisine_unlocks.json",
+      "role": "cuisine_unlocks",
+      "required": true,
+      "count": 146,
+      "updated_at": "2026-12-16",
+      "size": 6175,
+      "sha256": "299c9d1218ac220dd64fa2d8fdb10cabbe966b1743ca10ae64ffda09479500a5",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit resource/data/cuisine_unlocks.json"
     }
   ],
   "models": [

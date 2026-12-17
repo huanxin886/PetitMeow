@@ -31,6 +31,7 @@ import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
 import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
 import com.aliothmoon.maafw.notification.remote.KookCommandListener
 import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatCommandListener
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
@@ -216,9 +217,11 @@ class MaaFwApp : Application() {
         val telegramCommandListener = koin.get<TelegramCommandListener>()
         val discordCommandListener = koin.get<DiscordCommandListener>()
         val kookCommandListener = koin.get<KookCommandListener>()
+        val weChatCommandListener = koin.get<WeChatCommandListener>()
         telegramCommandListener.startWatching()
         discordCommandListener.startWatching()
         kookCommandListener.startWatching()
+        weChatCommandListener.startWatching()
         registerShutdownHooks(
             koin,
             mcpServerManager,
@@ -226,6 +229,7 @@ class MaaFwApp : Application() {
             telegramCommandListener,
             discordCommandListener,
             kookCommandListener,
+            weChatCommandListener,
         )
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
@@ -238,6 +242,7 @@ class MaaFwApp : Application() {
         telegramCommandListener: TelegramCommandListener,
         discordCommandListener: DiscordCommandListener,
         kookCommandListener: KookCommandListener,
+        weChatCommandListener: WeChatCommandListener,
     ) {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
@@ -255,6 +260,7 @@ class MaaFwApp : Application() {
                     telegramCommandListener.stop()
                     discordCommandListener.stop()
                     kookCommandListener.stop()
+                    weChatCommandListener.stop()
                 },
                 shutdownRemote = { budgetMs ->
                     RemoteServiceManager.shutdownAndUnbind(budgetMs)

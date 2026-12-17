@@ -164,6 +164,9 @@ add_library(petit_core STATIC
     src/task_start_game.cpp
     src/task_routine.cpp
     src/task_routine_extra.cpp
+    src/task_routine_ext.cpp
+    src/task_star_visit.cpp
+    src/intl_lexicon.cpp
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
@@ -689,4 +692,30 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_movement_steps_common COMMAND test_movement_steps_common)
     petit_configure_test_env(test_movement_steps_common)
+
+    # S7 扩展日常子任务配置与算法离线独立单测
+    add_executable(test_daily_ext tests/test_daily_ext.cpp)
+    target_link_libraries(test_daily_ext PRIVATE petit_core)
+    target_include_directories(test_daily_ext PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_daily_ext PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_daily_ext PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_daily_ext COMMAND test_daily_ext)
+    petit_configure_test_env(test_daily_ext 40)
+
+    # S7 独立星码拜访与国际化 OCR 词库结构离线独立单测
+    add_executable(test_star_visit_intl tests/test_star_visit_intl.cpp)
+    target_link_libraries(test_star_visit_intl PRIVATE petit_core)
+    target_include_directories(test_star_visit_intl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_star_visit_intl PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_star_visit_intl PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_star_visit_intl COMMAND test_star_visit_intl)
+    petit_configure_test_env(test_star_visit_intl 40)
 endif()

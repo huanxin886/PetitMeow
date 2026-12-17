@@ -2704,6 +2704,27 @@
     <string name="custom_seq_recovery_reset_default">恢复默认路线</string>
     <string name="custom_seq_recovery_sprint_toggle">疾跑</string>
 
+    <!-- cooking plan editor -->
+    <string name="cook_plan_summary_fmt">计划 %1$d 道 · 共 %2$d 轮 · 预估体力 %3$d</string>
+    <string name="cook_plan_empty_hint">当前计划为空，运行时将沿用游戏内已选菜谱。可从下方菜谱目录点选或自定义添加。</string>
+    <string name="cook_plan_catalog_title_fmt">离线食谱目录（共 %1$d 道）</string>
+    <string name="cook_plan_appliance_any">全部厨具</string>
+    <string name="cook_plan_appliance_pot">砂锅</string>
+    <string name="cook_plan_appliance_oven">烤箱</string>
+    <string name="cook_plan_appliance_juicer">榨汁机</string>
+    <string name="cook_plan_search_label">按菜名、标签或食材检索</string>
+    <string name="cook_plan_custom_label">添加自定义菜谱名</string>
+    <string name="cook_plan_action_add">添加</string>
+    <string name="cook_plan_action_clear">清空</string>
+    <string name="cook_plan_entry_meta_fmt">%1$s · %2$d 轮</string>
+    <string name="cook_plan_action_dec_rounds">减少轮数</string>
+    <string name="cook_plan_action_inc_rounds">增加轮数</string>
+    <string name="cook_plan_action_move_up">上移</string>
+    <string name="cook_plan_action_move_down">下移</string>
+    <string name="cook_plan_action_remove_desc">移除 %1$s</string>
+    <string name="cook_plan_error_invalid_name">菜谱名不能为空或包含非法分隔符</string>
+    <string name="cook_plan_error_limit_fmt">计划最多支持 %1$d 道菜谱</string>
+
     <!-- p0-fps15-fix -->
     <string name="preview_low_fps_migrate_hint_fmt">虚拟屏持续低帧（%1$d FPS），建议切回主屏手操</string>
     <string name="preview_low_fps_migrate_hint_generic">虚拟屏持续低帧，建议切回主屏手操</string>
@@ -2739,6 +2760,14 @@
     <string name="qqbot_info_subtitle">以下为您当前的身份标识与网关连接概览（敏感凭据已隐藏）</string>
     <string name="qqbot_info_field_openid">您的 OpenID</string>
     <string name="qqbot_info_field_binding">绑定状态</string>
+
+    <!-- WeChat ClawBot remote channel -->
+    <string name="wechat_channel_title">微信 ClawBot 远程指令</string>
+    <string name="wechat_channel_desc">默认关闭且零静默联网；启用后通过本地加密 Token 长轮询接收斜杠指令，支持 REVOKED 自动挂起绑定。</string>
+    <string name="wechat_status_revoked">远端绑定已撤销，已自动挂起监听</string>
+    <string name="wechat_field_base_url">网关基础地址</string>
+    <string name="wechat_field_owner_id">管理员用户 ID</string>
+    <string name="wechat_field_bot_token">Bot 访问令牌（加密存储）</string>
     <string name="qqbot_info_field_version">应用版本</string>
     <string name="qqbot_info_field_gateway">网关通道</string>
     <string name="qqbot_info_field_overview">运行概览</string>
