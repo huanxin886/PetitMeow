@@ -38,7 +38,7 @@ jobs:
       contents: read
     with:
       run_preflight: true
-      run_unit_tests: false
+      run_unit_tests: true
       build_apk: true
       build_resource_packs: false
       upload_artifacts: true
