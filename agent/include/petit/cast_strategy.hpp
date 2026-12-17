@@ -530,8 +530,8 @@ inline MobileFlickStickTarget compute_mobile_flick_stick_target(
     const double safe_sy = std::isfinite(sy) ? sy : 0.0;
     const double safe_ex = std::isfinite(ex_720) ? ex_720 : 0.0;
     const double safe_ey = std::isfinite(ey_720) ? ey_720 : 0.0;
-    const double safe_kx = (std::isfinite(kx) && kx >= 1.0) ? std::min(kx, 8.0) : 2.5;
-    const double safe_ky = (std::isfinite(ky) && ky >= 1.0) ? std::min(ky, 8.0) : 2.5;
+    const double safe_kx = (std::isfinite(kx) && kx >= 0.45) ? std::min(kx, 8.0) : 2.5;
+    const double safe_ky = (std::isfinite(ky) && ky >= 0.45) ? std::min(ky, 8.0) : 2.5;
     const double safe_max_r = (std::isfinite(max_r) && max_r > 0.0) ? max_r : kCastStickAntiWindupRadius720;
 
     const double f = calibrated ? 1.0 : kCastDirectUncalibratedScale;

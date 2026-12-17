@@ -2959,6 +2959,95 @@ PETIT_TEST(V037SessionGainPriorAcceleratesSecondCastOnAnisotropicDevice) {
     petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
 }
 
+PETIT_TEST(V037EndToEndLowYGainCommitsWithoutFallbackTo250) {
+    petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision{};
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    const petit::Point cast_pt = mapper.cast_stick_center();
+
+    // 验证 compute_mobile_flick_stick_target 对真机低纵轴增益 ky=0.65 不再误回退至 2.5
+    const auto flick_low_y = petit::compute_mobile_flick_stick_target(0.0, 0.0, 0.0, -65.0, 1.25, 0.65, true);
+    EXPECT_TRUE(flick_low_y.next_sy <= -95.0);
+
+    auto run_low_y_cast = [&](int fish_x, int fish_y, int& out_moves) -> petit::AimCastOutcome {
+        StepClock clock;
+        double cur_bx = 640.0;
+        double cur_by = 340.0;
+        out_moves = 0;
+
+        struct LowYHw : petit::ITouchBackend {
+            petit::Point origin;
+            double& bx;
+            double& by;
+            int& moves;
+            double last_sx = 0.0;
+            double last_sy = 0.0;
+            LowYHw(petit::Point o, double& x, double& y, int& m) : origin(o), bx(x), by(y), moves(m) {}
+            bool touch_down(int, int, int, int = 1) override { last_sx = 0.0; last_sy = 0.0; return true; }
+            bool touch_move(int, int x, int y, int = 1) override {
+                const double sx = static_cast<double>(x - origin.x);
+                const double sy = static_cast<double>(y - origin.y);
+                // 模拟真机 RMX3888 720P 虚拟屏实测低纵轴增益 kx=1.20, ky=0.65
+                bx += (sx - last_sx) * 1.20;
+                by += (sy - last_sy) * 0.65;
+                last_sx = sx;
+                last_sy = sy;
+                ++moves;
+                return true;
+            }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int = 0, int = 1) override { return true; }
+            bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+        } hw(cast_pt, cur_bx, cur_by, out_moves);
+
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.05);
+            return make_blank_frame(1280, 720);
+        });
+        ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                                  std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+            const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+            const double d = std::hypot(cur_bx - fish_x, cur_by - fish_y);
+            if (d <= 20.0) {
+                return make_ai_bobber(petit::BobberState::Hit, pt, 0.99, 0.01);
+            }
+            return make_ai_bobber(petit::BobberState::Miss, pt, 0.01, 0.99);
+        });
+        auto live_fish = [&](const petit::ImageView&) {
+            petit::FishShadow f{};
+            f.cx = fish_x;
+            f.cy = fish_y;
+            f.score = 0.85;
+            return std::vector<petit::FishShadow>{f};
+        };
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vision;
+        return petit::aim_and_cast_reticle_guarded(
+            ctx, {fish_x, fish_y}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
+            live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    };
+
+    int m1 = 0;
+    const auto r1 = run_low_y_cast(690, 285, m1);
+    EXPECT_TRUE(r1.hit_fish);
+    EXPECT_TRUE(r1.cast_released);
+
+    int m2 = 0;
+    const auto r2 = run_low_y_cast(590, 285, m2);
+    EXPECT_TRUE(r2.hit_fish);
+    EXPECT_TRUE(r2.cast_released);
+    // 第 2 竿继承端到端提交的 ky=0.65 先验，1 步直达命中。
+    EXPECT_TRUE(m2 <= 1);
+    EXPECT_TRUE(m2 < m1);
+    petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

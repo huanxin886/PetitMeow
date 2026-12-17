@@ -43,7 +43,7 @@ public:
 
     Seed seed_for_cast(int w, int h, int short_side, int dpi, double default_gain) {
         ensure_key(w, h, short_side, dpi);
-        const double lo = std::max(0.55, default_gain * 0.55);
+        const double lo = std::min(0.45, default_gain * 0.30);
         const double hi = default_gain * 1.25;
         Seed out{default_gain, default_gain, false, false};
         if (!win_x_.empty()) {
@@ -60,7 +60,7 @@ public:
     void commit_hit(int w, int h, int short_side, int dpi, double default_gain,
                     double kx, bool obs_x, double ky, bool obs_y) {
         ensure_key(w, h, short_side, dpi);
-        const double lo = std::max(0.50, default_gain * 0.50);
+        const double lo = std::min(0.45, default_gain * 0.30);
         const double hi = default_gain * 1.30;
         if (obs_x && std::isfinite(kx)) {
             push_sample(win_x_, std::clamp(kx, lo, hi));
@@ -741,6 +741,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     double cast_kx = v037_seed.kx;
     double cast_ky = v037_seed.ky;
     const bool v037_has_session_prior = v037_seed.has_x || v037_seed.has_y;
+    std::optional<Point> v037_origin_bobber;
+    bool v037_ever_clipped = false;
     bool cast_gain_calibrated = false;
     bool cast_kx_axis_obs = false;
     bool cast_ky_axis_obs = false;
@@ -1076,9 +1078,30 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.final_bobber = bobber;
         res.last_frame = std::move(frame);
         finalize_trial(true, "");
-        if (prof.fast_damped_first_jump && !use_online_calib && (cast_kx_axis_obs || cast_ky_axis_obs)) {
-            g_v037_session_gain.commit_hit(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
-                                           cast_kx, cast_kx_axis_obs, cast_ky, cast_ky_axis_obs);
+        if (prof.fast_damped_first_jump && !use_online_calib) {
+            double commit_kx = cast_kx;
+            bool commit_obs_x = cast_kx_axis_obs;
+            double commit_ky = cast_ky;
+            bool commit_obs_y = cast_ky_axis_obs;
+            // Round 22: 端到端真实位移 (bobber - origin_bobber) / stick 直接测量每竿物理增益，
+            // 彻底绕开分帧在途拆分造成的 partial 漏报，确保实机 ky=0.60~0.87 / kx=1.1~1.5 100% 写入会话先验。
+            if (v037_origin_bobber.has_value() && !v037_ever_clipped &&
+                std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.94) {
+                const double total_drx = static_cast<double>(bobber.x - v037_origin_bobber->x) / s;
+                const double total_dry = static_cast<double>(bobber.y - v037_origin_bobber->y) / s;
+                if (std::abs(stick_x) >= 12.0 && std::abs(total_drx) >= 6.0 && (total_drx * stick_x > 0.0)) {
+                    commit_kx = total_drx / stick_x;
+                    commit_obs_x = true;
+                }
+                if (std::abs(stick_y) >= 12.0 && std::abs(total_dry) >= 6.0 && (total_dry * stick_y > 0.0)) {
+                    commit_ky = total_dry / stick_y;
+                    commit_obs_y = true;
+                }
+            }
+            if (commit_obs_x || commit_obs_y) {
+                g_v037_session_gain.commit_hit(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
+                                               commit_kx, commit_obs_x, commit_ky, commit_obs_y);
+            }
         }
         PETIT_DBG_LOG(ctx, "[AIM] HitCast ms=" +
                                std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - started) * 1000.0))) +
@@ -1221,6 +1244,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             continue;
         }
         none_streak = 0;
+        if (!v037_origin_bobber.has_value() && bh.state != BobberState::Red &&
+            std::hypot(stick_x, stick_y) < 1.0) {
+            v037_origin_bobber = bh.center;
+        }
 
         // FlickCast（PR #429/#536/#603）首段甩指后稳态观测：
         // 等待浮标惯性停稳（帧间漂移 <= 8px）后再放行增益校准与微调；检测明显回弹与越过目标的过冲。
@@ -2106,8 +2133,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 const double edge_dy_720 = (target_cy - static_cast<double>(rbh.center.y)) / s;
                                 const double edge_dist_720 = std::hypot(edge_dx_720, edge_dy_720);
                                 const double step_frac = (edge_dist_720 > 1e-3) ? std::min(1.0, 64.0 / edge_dist_720) : 1.0;
-                                const double safe_kx = std::max(0.8, active_kx());
-                                const double safe_ky = std::max(0.8, active_ky());
+                                const double safe_kx = std::max(0.50, active_kx());
+                                const double safe_ky = std::max(0.50, active_ky());
                                 const AntiWindupStickStep aw_step = compute_reticle_anti_windup_step(
                                     stick_x, stick_y,
                                     edge_dx_720 * step_frac, edge_dy_720 * step_frac,
@@ -2453,8 +2480,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         if (prof.fast_damped_first_jump && !fast_jump_done &&
             bh.state != BobberState::Red && bh.state != BobberState::Hit &&
             dist > prof.fast_first_jump_min_dist_720) {
-            const double safe_kx = std::max(0.8, active_kx());
-            const double safe_ky = std::max(0.8, active_ky());
+            const double safe_kx = std::max(0.50, active_kx());
+            const double safe_ky = std::max(0.50, active_ky());
             const double damped_frac = cast_gain_calibrated
                 ? 0.94
                 : (v037_has_session_prior ? 0.92 : prof.fast_first_jump_frac);
@@ -2471,6 +2498,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 fast_jump_done = true;
                 last_step_was_direct = true;
                 last_step_boundary_clipped = flick.boundary_clipped || (ax != raw_ax) || (ay != raw_ay);
+                if (last_step_boundary_clipped) v037_ever_clipped = true;
                 if (use_online_calib) {
                     g_reticle_aim_calib.record_trial_motion(/*is_direct=*/true, /*is_probing=*/false, /*is_retry=*/false);
                 }
