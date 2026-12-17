@@ -8,7 +8,7 @@
        agent-dist/<abi>/jniLibs/libpetit_agent.so，默认 arm64-v8a 与 x86_64 各一份。
     3) 按 debug / release 构建变体隔离 CMake 构建目录与独立归档副本，并在
        agent-dist/.variant-manifest.json 记录活动槽位变体与 SHA-256，阻断 Debug/Release 混包。
-    若 .maa-cache/v5.16.1-sdk 未解压但缓存里有 MAA-android-<arch>-v5.16.1.zip，
+    若 .maa-cache/v6.0.0-sdk 未解压但缓存里有 MAA-android-<arch>-v6.0.0.zip，
     会自动解压头文件以支持干净复现；MaaFramework 同时发布 aarch64 与 x86_64 两套产物。
 .PARAMETER Abi
     目标 ABI：arm64-v8a（真机）、x86_64（模拟器）或 all（两者，默认）。
@@ -32,7 +32,7 @@ param(
     [string]$BuildType = "Release",
     [string]$NdkDir = "",
     [int]$ApiLevel = 28,
-    [string]$MaaVersion = "v5.16.1",
+    [string]$MaaVersion = "v6.0.0",
     # 默认 both：agent-dist 必须覆盖 APK 会打包的每个 ABI，profile 的 agent.abi 也按这两个写
     [ValidateSet("arm64-v8a", "x86_64", "all")]
     [string]$Abi = "all",

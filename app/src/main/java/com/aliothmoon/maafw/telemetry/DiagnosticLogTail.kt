@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.telemetry
 
+import com.aliothmoon.maafw.log.GzipLogSupport
 import com.aliothmoon.maafw.log.LogExportCollector
 import io.sentry.SentryLogEvent
 import io.sentry.SentryLogLevel
@@ -104,7 +105,11 @@ internal class LogEvidenceSource(
                     root = if (prefix.isEmpty()) piRoot else File(piRoot, prefix),
                     prefix = "pi/$base",
                     skipDirs = SCREENSHOT_DIR_NAMES,
-                    accepts = { relative -> patterns.any { it.matches(base + relative) } },
+                    accepts = { relative ->
+                        val full = base + relative
+                        val uncompressed = full.removeSuffix(".gz")
+                        patterns.any { it.matches(full) || it.matches(uncompressed) }
+                    },
                 )
             }
             return listOf(shell) + agents
@@ -120,10 +125,11 @@ internal class LogStartSnapshot(
 )
 
 internal class LogSlice(
-    val source: RandomAccessFile,
+    val source: RandomAccessFile?,
     val archiveName: String,
     val start: Long,
     val end: Long,
+    val gzipFile: File? = null,
 )
 
 internal class LogSelection(
@@ -131,7 +137,7 @@ internal class LogSelection(
     val warnings: List<String>,
 ) : Closeable {
     override fun close() {
-        logs.forEach { runCatching { it.source.close() } }
+        logs.forEach { runCatching { it.source?.close() } }
     }
 }
 
@@ -154,7 +160,7 @@ internal object DiagnosticLogTail {
     private val ALLOWED_LOG_EXTENSIONS = setOf("log", "txt", "out", "err")
     private val BLOCKED_EXTENSIONS = setOf(
         "png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "avif",
-        "zip", "gz", "tar", "7z", "onnx", "so", "bin", "db", "apk", "dmp",
+        "zip", "gz", "tar", "7z", "onnx", "so", "bin", "db", "apk", "dmp", "tmp",
     )
 
     private data class FoundLog(val file: File, val archiveName: String)
@@ -200,11 +206,36 @@ internal object DiagnosticLogTail {
                 truncated = true
                 break
             }
+            val gzipFile = slice.gzipFile
+            if (gzipFile != null) {
+                val readBudget = minOf(MAX_LOG_FILE_BYTES, remaining).toInt()
+                val result = try {
+                    GzipLogSupport.readBoundedTail(
+                        file = gzipFile,
+                        maxTailBytes = readBudget,
+                        maxDecompressedBytes = GzipLogSupport.DEFAULT_MAX_DECOMPRESSED_BYTES,
+                    )
+                } catch (e: IOException) {
+                    warnings += "read_log_failed:${slice.archiveName}:${e.message}"
+                    continue
+                }
+                if (result.text.isBlank()) continue
+                selectedRawBytes += result.rawBytes
+                truncated = truncated || result.truncated
+                entries += DiagnosticLog(
+                    source = slice.archiveName,
+                    kind = logKind(slice.archiveName),
+                    content = result.text,
+                    rawBytes = result.rawBytes,
+                )
+                continue
+            }
+            val raf = slice.source ?: continue
             val selectedLength = slice.end - slice.start
             val readLength = minOf(selectedLength, MAX_LOG_FILE_BYTES, remaining)
             if (readLength <= 0) continue
             val bytes = try {
-                slice.source.readRange(slice.end - readLength, readLength.toInt())
+                raf.readRange(slice.end - readLength, readLength.toInt())
             } catch (e: IOException) {
                 warnings += "read_log_failed:${slice.archiveName}:${e.message}"
                 continue
@@ -232,6 +263,12 @@ internal object DiagnosticLogTail {
         val length = found.file.length()
         val modified = modifiedSince(found.file.lastModified(), start.startedAt)
         val previous = start.logLengths[name]
+        if (GzipLogSupport.isGzippedLog(found.file)) {
+            if (length == 0L) return null
+            if (previous == null && !modified) return null
+            if (previous != null && length == previous && !modified) return null
+            return LogSlice(source = null, archiveName = name, start = 0L, end = length, gzipFile = found.file)
+        }
         val from = when {
             length == 0L -> return null
             previous == null -> {
@@ -303,6 +340,8 @@ internal object DiagnosticLogTail {
 
     internal fun isTextLogFile(file: File): Boolean {
         val name = file.name.lowercase()
+        if (name.endsWith(".tmp")) return false
+        if (name.endsWith(".log.gz")) return true
         val ext = file.extension.lowercase()
         if (ext in BLOCKED_EXTENSIONS) return false
         if (ext in ALLOWED_LOG_EXTENSIONS) return true

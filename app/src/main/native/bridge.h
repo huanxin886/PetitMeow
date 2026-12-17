@@ -21,6 +21,24 @@ struct FrameInfo {
     void *frame_ref;
 };
 
+#define FRAME_STAMP_PROTOCOL_VERSION 1u
+#define FRAME_STAMP_FLAG_VALID 1u
+#define FRAME_STAMP_FLAG_BLANK_SEEDED 2u
+
+struct FrameStamp {
+    uint32_t protocol_version;
+    uint32_t flags;
+    int64_t generation;
+    int64_t monotonic_ns;
+    int64_t frame_seq;
+};
+
+struct FrameInfoV2 {
+    uint32_t protocol_version;
+    FrameInfo base;
+    FrameStamp stamp;
+};
+
 enum MethodType {
     START_GAME = 1,
     STOP_GAME = 2,
@@ -74,6 +92,8 @@ struct MethodParam {
 };
 
 BRIDGE_API FrameInfo GetLockedPixels(void);
+BRIDGE_API FrameInfoV2 GetLockedPixelsWithStamp(void);
+BRIDGE_API int GetLatestFrameStamp(FrameStamp *out_stamp);
 BRIDGE_API int UnlockPixels(FrameInfo info);
 BRIDGE_API int DispatchInputMessage(MethodParam param);
 

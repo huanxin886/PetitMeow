@@ -687,7 +687,7 @@ class LogExportService(
                 }
             }
 
-            // 可选时间窗框架日志（maafw.log 与轮转 maafw.bak.*.log）
+            // 可选时间窗框架日志（maafw.log 与轮转 maafw.bak.*.log / .log.gz）
             if (includeFrameworkLogs) {
                 val frameworkFiles = LogExportCollector.collectTimeWindowedFrameworkLogs(
                     roots = roots(),
@@ -696,15 +696,34 @@ class LogExportService(
                     windowEndMs = snapshot.endedAtEpochMs,
                 )
                 for (file in frameworkFiles) {
-                    val entryName = "framework/${file.name}"
-                    val estimated = (file.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    val isGzip = GzipLogSupport.isGzippedLog(file)
+                    val entryName = if (isGzip) "framework/${file.name.removeSuffix(".gz")}" else "framework/${file.name}"
+                    val estimated = if (isGzip) {
+                        minOf(file.length(), MAX_UNIFIED_LOGCAT_BYTES)
+                    } else {
+                        (file.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    }
                     if (counter.count + estimated > maxZipBytes) {
                         overBudgetCount++
                         missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
                         continue
                     }
                     runCatching {
-                        val raw = file.readText(Charsets.UTF_8)
+                        val raw = if (isGzip) {
+                            val tail = GzipLogSupport.readBoundedTail(
+                                file = file,
+                                maxTailBytes = MAX_UNIFIED_LOGCAT_BYTES.toInt(),
+                                maxDecompressedBytes = GzipLogSupport.DEFAULT_MAX_DECOMPRESSED_BYTES,
+                            )
+                            if (tail.truncated) {
+                                val prefix = if (tail.text.endsWith("\n") || tail.text.isEmpty()) tail.text else "${tail.text}\n"
+                                "$prefix... [truncated gzip framework log] ...\n"
+                            } else {
+                                tail.text
+                            }
+                        } else {
+                            file.readText(Charsets.UTF_8)
+                        }
                         val clean = ObservabilityRedactor.redactText(
                             SecretRedaction.redact(raw, dynamicSecrets),
                             dynamicSecrets,
@@ -856,17 +875,26 @@ class LogExportService(
         skipped: MutableList<String>,
     ): Boolean {
         val name = file.relativeTo(base).invariantSeparatorsPath
-        val gunzip = secrets.isNotEmpty() && isGzippedText(file)
         return try {
-            openLogInput(file, gunzip).use { input ->
-                val entry = ZipEntry(if (gunzip) name.dropLast(".gz".length) else name).apply { time = file.lastModified() }
-                out.putNextEntry(entry)
-                if (secrets.isNotEmpty() && (gunzip || isText(file))) {
-                    copyRedacted(input, out, secrets)
-                } else {
-                    input.copyTo(out, BUFFER_SIZE)
+            when {
+                GzipLogSupport.isGzippedLog(file) && secrets.isNotEmpty() -> {
+                    GzipLogSupport.writeRedactedGzipEntry(file, name.removeSuffix(".gz"), out, secrets)
                 }
-                out.closeEntry()
+                GzipLogSupport.isGzippedLog(file) -> {
+                    GzipLogSupport.copyStoredGzipEntry(file, name, out)
+                }
+                else -> {
+                    file.inputStream().use { input ->
+                        val entry = ZipEntry(name).apply { time = file.lastModified() }
+                        out.putNextEntry(entry)
+                        if (secrets.isNotEmpty() && isText(file)) {
+                            copyRedacted(input, out, secrets)
+                        } else {
+                            input.copyTo(out, BUFFER_SIZE)
+                        }
+                        out.closeEntry()
+                    }
+                }
             }
             true
         } catch (e: IOException) {

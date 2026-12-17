@@ -3,7 +3,9 @@
 #include <jni.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -94,7 +96,14 @@ struct BgrFrameStore {
     int32_t width = 0;
     int32_t height = 0;
     uint64_t seq = 0;
+    int64_t generation = 0;
+    int64_t monotonic_ns = -1;
 };
+
+int64_t CustomCtrlMonotonicNowNs() {
+    using namespace std::chrono;
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+}
 
 BgrFrameStore g_frame_store;
 
@@ -415,8 +424,25 @@ MaaBool CbInactive(void* trans_arg) {
 
 MaaBool CbGetInfo(void*, MaaStringBuffer* buffer) {
     if (!buffer || !g_api.string_buffer_set_ex) return 0;
-    static constexpr const char kInfo[] = "{\"type\":\"android_accessibility\",\"capture\":\"media_projection\"}";
-    return g_api.string_buffer_set_ex(buffer, kInfo, sizeof(kInfo) - 1);
+    int64_t generation = 0;
+    int64_t monotonic_ns = -1;
+    uint64_t seq = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_frame_store.mutex);
+        generation = g_frame_store.generation;
+        monotonic_ns = g_frame_store.monotonic_ns;
+        seq = g_frame_store.seq;
+    }
+    char info[256];
+    const int len = std::snprintf(
+        info, sizeof(info),
+        "{\"type\":\"android_accessibility\",\"capture\":\"media_projection\","
+        "\"frame_stamp_v\":1,\"generation\":%lld,\"monotonic_ns\":%lld,\"frame_seq\":%llu}",
+        static_cast<long long>(generation),
+        static_cast<long long>(monotonic_ns),
+        static_cast<unsigned long long>(seq));
+    if (len <= 0 || static_cast<size_t>(len) >= sizeof(info)) return 0;
+    return g_api.string_buffer_set_ex(buffer, info, static_cast<MaaSize>(len));
 }
 
 void NativePushRgbaFrame(
@@ -453,6 +479,7 @@ void NativePushRgbaFrame(
     g_frame_store.width = width;
     g_frame_store.height = height;
     g_frame_store.seq += 1;
+    g_frame_store.monotonic_ns = CustomCtrlMonotonicNowNs();
 }
 
 void NativePushBgrFrame(JNIEnv* env, jclass, jbyteArray bgr_array, jint width, jint height) {
@@ -476,6 +503,7 @@ void NativePushBgrFrame(JNIEnv* env, jclass, jbyteArray bgr_array, jint width, j
     g_frame_store.width = width;
     g_frame_store.height = height;
     g_frame_store.seq += 1;
+    g_frame_store.monotonic_ns = CustomCtrlMonotonicNowNs();
 }
 
 void NativeClearFrame(JNIEnv*, jclass) {
@@ -485,6 +513,8 @@ void NativeClearFrame(JNIEnv*, jclass) {
     g_frame_store.width = 0;
     g_frame_store.height = 0;
     g_frame_store.seq = 0;
+    g_frame_store.generation += 1;
+    g_frame_store.monotonic_ns = -1;
 }
 
 jlong NativeCreateController(JNIEnv* env, jclass, jobject bridge_obj) {

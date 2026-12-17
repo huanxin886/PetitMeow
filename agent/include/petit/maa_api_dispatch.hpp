@@ -86,6 +86,7 @@ struct MaaApiTable {
     MaaStatus(MAA_CALL* ControllerWait)(const MaaController*, MaaCtrlId) = nullptr;
     MaaBool(MAA_CALL* ControllerCachedImage)(const MaaController*, MaaImageBuffer*) = nullptr;
     MaaBool(MAA_CALL* ControllerGetResolution)(const MaaController*, int32_t*, int32_t*) = nullptr;
+    MaaBool(MAA_CALL* ControllerGetInfo)(const MaaController*, MaaStringBuffer*) = nullptr;
 
     // ImageBuffer
     MaaImageBuffer*(MAA_CALL* ImageBufferCreate)(void) = nullptr;

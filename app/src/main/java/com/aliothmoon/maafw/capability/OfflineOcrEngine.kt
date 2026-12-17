@@ -33,7 +33,7 @@ import java.util.zip.Deflater
 import kotlin.math.roundToInt
 
 /**
- * 离线 OCR 所需的 `libMaaFramework.so` 扩展 JNA 声明（对照 `.maa-cache/v5.16.1-sdk/include/MaaFramework/`）。
+ * 离线 OCR 所需的 `libMaaFramework.so` 扩展 JNA 声明（对照 `.maa-cache/v6.0.0-sdk/include/MaaFramework/`）。
  * ProGuard 必须 keep：`-keep class com.aliothmoon.maafw.capability.CapabilityOcrMaaLibrary** { *; }`
  * （契约 §8）。
  */

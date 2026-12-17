@@ -38,6 +38,12 @@
 -keep class com.aliothmoon.maafw.remote.RemoteServiceImpl { *; }
 -keep class com.aliothmoon.maafw.remote.LogcatCaptureServiceImpl { *; }
 -keep class com.aliothmoon.maafw.root.** { *; }
+# 动态代理（Proxy.newProxyInstance 绑定 ITaskStackListener / ITaskFpsCallback）
+-keep class com.aliothmoon.maafw.remote.internal.DisplayPinEnforcer** { *; }
+-keep class com.aliothmoon.maafw.remote.internal.GameFpsMonitor** { *; }
+# Shizuku 特权通道与 Binder 代理
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
 # 隐藏 API 的反射壳；反射目标是 framework，但这条路只在特权进程里跑，不值得赌
 -keep class com.aliothmoon.maafw.third.** { *; }
 

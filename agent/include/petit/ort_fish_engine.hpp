@@ -14,7 +14,7 @@
 
 namespace petit {
 
-// 推理执行后端选项（映射 MaaFramework v5.16.1 MaaInferenceExecutionProviderEnum: Auto=0, CPU=1, NCNN=6）。
+// 推理执行后端选项（映射 MaaFramework v6.0.0 MaaInferenceExecutionProviderEnum: Auto=0, CPU=1, NCNN=6）。
 enum class InferenceEp {
     Auto,
     Cpu,

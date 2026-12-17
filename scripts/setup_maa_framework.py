@@ -5,7 +5,7 @@
 
 用法:
     python scripts/setup_maa_framework.py                  # 取 latest release
-    python scripts/setup_maa_framework.py --tag v5.13.0    # 取指定 tag
+    python scripts/setup_maa_framework.py --tag v6.0.0     # 取指定 tag
     python scripts/setup_maa_framework.py --skip-download  # 不联网，用缓存里最新的版本重新铺（可配 --tag）
     python scripts/setup_maa_framework.py --abi arm64-v8a  # 只处理一个 ABI
     python scripts/setup_maa_framework.py --force          # 内容一致也重新铺
@@ -70,9 +70,12 @@ CACHE_DIR = ".maa-cache"
 VERSION_FILE = ".maafwversion"
 
 # 缺了这些库 native 侧起不来，暂存阶段即硬校验拦截
+# libMaaControlUnit.so（v6.0 #1631）与 libncnn.so 是 libMaaFramework.so 的 DT_NEEDED
 REQUIRED_SO = {
     "libMaaFramework.so",
     "libMaaUtils.so",
+    "libMaaControlUnit.so",
+    "libncnn.so",
     "libMaaAndroidNativeControlUnit.so",
 }
 
@@ -80,9 +83,8 @@ REQUIRED_SO = {
 ZIP_VERSION_RE = re.compile(r"-android-(?:aarch64|x86_64)-(v[0-9A-Za-z.\-+]+)\.zip$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
-# 外壳支持的最低 MaaFramework 版本；bridge 无条件读 TouchArgs.contact（#1447，v5.13.0-beta.3 起），
-# 更旧的产物不会报错，只会让多指静默退化成单指
-MIN_VERSION = (5, 13, 0)
+# 外壳支持的最低 MaaFramework 版本：停止判定靠 v6.0（#1660）的 Cancelled(6000)，更旧的会把被停任务当成失败
+MIN_VERSION = (6, 0, 0)
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.\-]+)?(\+[0-9A-Za-z.\-]+)?$")
 
 
@@ -97,7 +99,7 @@ def min_version_text() -> str:
 
 
 def is_supported_version(tag: str) -> bool:
-    """解析不出版本号的 tag 一律不认；5.13.0-beta.x 按 semver 排在 5.13.0 之前"""
+    """解析不出版本号的 tag 一律不认；MIN_VERSION 自己的 pre-release（如 6.0.0-beta.x）按 semver 排在它之前，也不认"""
     m = SEMVER_RE.match(tag)
     if not m:
         return False

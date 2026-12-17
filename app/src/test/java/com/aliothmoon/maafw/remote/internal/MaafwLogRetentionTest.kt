@@ -41,7 +41,7 @@ class MaafwLogRetentionTest {
         }
 
     private fun backup(dir: String, index: Int, ageDays: Long): File =
-        write("$dir/maafw.bak.2026.10.0$index-10.00.00.000.log", ageDays)
+        write("$dir/maafw.bak.2026.10.0$index-10.00.00.000.log.gz", ageDays)
 
     private fun prune(include: List<String> = listOf("debug/**/*.log")): Int =
         MaafwLogRetention.prune(File(base, "log"), LogExportCollector.PiLogs(File(base, "pi"), include), now)
@@ -140,5 +140,39 @@ class MaafwLogRetentionTest {
     fun `missing dirs are not an error`() {
         assertEquals(0, MaafwLogRetention.prune(null, null, now))
         assertEquals(0, prune())
+    }
+
+    @Test
+    fun `pending uncompressed log backups are left to framework while stale tmp orphans are pruned`() {
+        write("log/maafw.log")
+        val pendingLog = write("log/maafw.bak.2026.10.01-10.00.00.000.log", ageDays = 10)
+        val activeTmp = File(base, "log/maafw.bak.2026.10.02-10.00.00.000.log.gz.tmp").apply {
+            parentFile?.mkdirs()
+            writeText("in-progress")
+            setLastModified(now - hour) // < 6h: active
+        }
+        val staleTmp = File(base, "log/maafw.bak.2026.10.03-10.00.00.000.log.gz.tmp").apply {
+            parentFile?.mkdirs()
+            writeText("orphan")
+            setLastModified(now - 8 * hour) // >= 6h: stale orphan
+        }
+        write("pi/debug/maafw.log")
+        val agentStaleTmp = File(base, "pi/debug/maafw.bak.2026.10.04-10.00.00.000.log.tmp").apply {
+            parentFile?.mkdirs()
+            writeText("agent-orphan")
+            setLastModified(now - 10 * hour)
+        }
+        val agentActiveTmp = File(base, "pi/debug/maafw.bak.2026.10.05-10.00.00.000.log.gz.tmp").apply {
+            parentFile?.mkdirs()
+            writeText("agent-active")
+            setLastModified(now - hour)
+        }
+
+        assertEquals(2, prune())
+        assertTrue("Pending uncompressed .log backup belongs to framework", pendingLog.exists())
+        assertTrue("Active .tmp must not be deleted", activeTmp.exists())
+        assertFalse("Stale shell .tmp orphan should be deleted", staleTmp.exists())
+        assertFalse("Stale agent .tmp orphan should be deleted", agentStaleTmp.exists())
+        assertTrue("Active agent .tmp must not be deleted", agentActiveTmp.exists())
     }
 }

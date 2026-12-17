@@ -16,6 +16,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/footprints_scheduler.hpp"
+#include "petit/frame_stamp.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/radiant_screenshot.hpp"
@@ -56,11 +57,39 @@ inline constexpr double base_frame_interval_s(ActivityPhase phase) {
     return (fps > 0.0) ? (1.0 / fps) : 0.0;
 }
 
+struct StampedFrame {
+    Image image;
+    FrameStamp stamp;
+};
+
 // 纯接口解耦：便于生产环境对接 MaaAgentServer，离线单元测试注入确定性 Mock。
 class IFrameSource {
 public:
     virtual ~IFrameSource() = default;
     virtual Result<Image> capture() = 0;
+
+    // 跨桥帧代次透传入口：旧实现默认回落为未知 FrameStamp，保证向后兼容。
+    virtual Result<StampedFrame> capture_stamped() {
+        auto img = capture();
+        if (!img.ok()) {
+            return Result<StampedFrame>::failure(img.error);
+        }
+        return Result<StampedFrame>::success(StampedFrame{std::move(img.value), FrameStamp::unknown()});
+    }
+
+    // 关键判断点（如等咬钩、收线确认）按新鲜度策略过滤超时旧帧/旧代次帧。
+    virtual Result<StampedFrame> capture_fresh(
+        std::int64_t now_monotonic_ns,
+        const FrameFreshnessPolicy& policy) {
+        auto stamped = capture_stamped();
+        if (!stamped.ok()) return stamped;
+        const auto verdict = evaluate_frame_freshness(stamped.value.stamp, now_monotonic_ns, policy);
+        if (!verdict.accepted()) {
+            return Result<StampedFrame>::failure(
+                std::string("stale_frame:") + frame_freshness_name(verdict.status));
+        }
+        return stamped;
+    }
 };
 
 class IOcrProvider {

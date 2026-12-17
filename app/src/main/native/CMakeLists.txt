@@ -74,7 +74,7 @@ target_link_libraries(launcher log)
 # 无障碍 + MediaProjection 自定义控制器 JNI 桥接库（仅 App 进程使用）
 add_library(custom_controller SHARED custom_controller.cpp)
 set_source_files_properties(custom_controller.cpp PROPERTIES COMPILE_OPTIONS "-O2")
-set(MAA_SDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.maa-cache/v5.16.1-sdk/include")
+set(MAA_SDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.maa-cache/v6.0.0-sdk/include")
 if (EXISTS "${MAA_SDK_INCLUDE_DIR}/MaaFramework/Instance/MaaCustomController.h")
     target_include_directories(custom_controller PRIVATE "${MAA_SDK_INCLUDE_DIR}")
     target_compile_definitions(custom_controller PRIVATE HAS_MAA_FRAMEWORK_HEADERS=1)

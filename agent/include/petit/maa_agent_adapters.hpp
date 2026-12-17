@@ -62,8 +62,13 @@ public:
         on_frame_captured_ = std::move(cb);
     }
     petit::Result<petit::Image> capture() override;
+    petit::Result<petit::StampedFrame> capture_stamped() override;
+    petit::Result<petit::StampedFrame> capture_fresh(
+        std::int64_t now_monotonic_ns,
+        const petit::FrameFreshnessPolicy& policy) override;
 
 private:
+    petit::FrameStamp query_controller_frame_stamp() const;
     const MaaApiTable& api_;
     MaaController* ctrl_ = nullptr;
     std::function<void(const petit::ImageView&)> on_frame_captured_;

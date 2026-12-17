@@ -62,7 +62,12 @@ bool load_common_syms(void* handle, MaaApiTable& t, std::string& err) {
            load_sym(handle, "MaaTaskerGetRecognitionDetail", t.TaskerGetRecognitionDetail, err) &&
            load_sym(handle, "MaaTaskerPostStop", t.TaskerPostStop, err) &&
            load_sym(handle, "MaaTaskerStopping", t.TaskerStopping, err) &&
-           load_sym(handle, "MaaResourceSetOption", t.ResourceSetOption, err);
+           load_sym(handle, "MaaResourceSetOption", t.ResourceSetOption, err) &&
+           ([&]() {
+               std::string ignored;
+               (void)load_sym(handle, "MaaControllerGetInfo", t.ControllerGetInfo, ignored);
+               return true;
+           }());
 }
 #endif
 
