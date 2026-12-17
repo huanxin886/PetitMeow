@@ -2426,3 +2426,9 @@ PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
     EXPECT_TRUE(res.ok);
     EXPECT_TRUE(f.backend.operations >= 2);
 }
+
+PETIT_TEST(PondFishDetV8ThresholdCalibration) {
+    const InlandPondFishDetectOptions opts{};
+    EXPECT_NEAR(opts.conf_fish, 0.35, 1e-6);
+    EXPECT_NEAR(opts.conf_gold, 0.35, 1e-6);
+}
