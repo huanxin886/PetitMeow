@@ -160,6 +160,7 @@ object MaaMsg {
     const val NODE_PIPELINE_NODE_STARTING = "Node.PipelineNode.Starting"
     const val NODE_PIPELINE_NODE_SUCCEEDED = "Node.PipelineNode.Succeeded"
     const val NODE_PIPELINE_NODE_FAILED = "Node.PipelineNode.Failed"
+    const val NODE_PIPELINE_NODE_CANCELLED = "Node.PipelineNode.Cancelled"
 
     const val NODE_ACTION_STARTING = "Node.Action.Starting"
     const val NODE_ACTION_SUCCEEDED = "Node.Action.Succeeded"

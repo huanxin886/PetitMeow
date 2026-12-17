@@ -42,6 +42,10 @@ class RunLogComposer(
     /** 当前任务开始的时刻；串行投递，同时只有一个任务在跑，不必按 task_id 建表 */
     private var taskStartedAt: Long? = null
 
+    /** 本任务期间是否收到框架的 post_stop 标记；用于将停机后的任务终态延迟到 TaskFinished 区分用户取消与 Agent 停机 */
+    private var stopSeenInTask = false
+    private var pendingStop: PendingStop? = null
+
     fun reset() {
         lastKind = null
         lastText = null
@@ -51,11 +55,14 @@ class RunLogComposer(
         resourceStarted = 0
         resourceSucceeded = 0
         taskStartedAt = null
+        stopSeenInTask = false
+        pendingStop = null
     }
 
     /** 返回 null 表示这条不展示（认不出的回调、被去重掉的，或洪泛期的 agent 输出） */
     fun compose(event: RunnerEvent, id: Long, atMillis: Long, context: RunLogContext): RunLogEntry? {
         val composed = when (event) {
+            is RunnerEvent.TaskFinished -> resolvePendingStop(event) ?: return null
             is RunnerEvent.Marker -> return null
 
             is RunnerEvent.Log -> {
@@ -205,7 +212,12 @@ class RunLogComposer(
 
         // 停止时框架投递的空任务（Tasker::post_stop），不是用户的任务；
         // 它的开始 / 完成会套上当前任务名，在末尾多出一对「开始 / 完成」
-        if (event.message in TASK_MESSAGES && details.string("entry") == STOP_MARK_ENTRY) return null
+        if (event.message in TASK_MESSAGES && details.string("entry") == STOP_MARK_ENTRY) {
+            if (event.message == TASK_STARTING && taskStartedAt != null) {
+                stopSeenInTask = true
+            }
+            return null
+        }
 
         return when (event.message) {
             CONTROLLER_STARTING, CONTROLLER_SUCCEEDED, CONTROLLER_FAILED -> {
@@ -247,6 +259,8 @@ class RunLogComposer(
 
             TASK_STARTING -> {
                 taskStartedAt = atMillis
+                stopSeenInTask = false
+                pendingStop = null
                 if (isImplicitWorldProbe(context, details)) {
                     Composed(
                         RunLogKind.Info,
@@ -264,10 +278,15 @@ class RunLogComposer(
 
             TASK_SUCCEEDED -> {
                 if (isImplicitWorldProbe(context, details)) {
+                    stopSeenInTask = false
                     Composed(
                         RunLogKind.Info,
                         withElapsed(uiTextOf(R.string.run_log_world_probe_succeeded), atMillis),
                     )
+                } else if (stopSeenInTask || details.isCancelledStatus()) {
+                    stopSeenInTask = false
+                    pendingStop = PendingStop(context.taskLabel(details), event.details, atMillis)
+                    null
                 } else {
                     val label = context.taskLabel(details)
                     Composed(
@@ -280,11 +299,16 @@ class RunLogComposer(
 
             TASK_FAILED -> {
                 if (isImplicitWorldProbe(context, details)) {
+                    stopSeenInTask = false
                     Composed(
                         RunLogKind.Error,
                         withElapsed(uiTextOf(R.string.run_log_world_probe_failed), atMillis),
                         event.details,
                     )
+                } else if (stopSeenInTask || details.isCancelledStatus()) {
+                    stopSeenInTask = false
+                    pendingStop = PendingStop(context.taskLabel(details), event.details, atMillis)
+                    null
                 } else {
                     val label = context.taskLabel(details)
                     Composed(
@@ -323,6 +347,30 @@ class RunLogComposer(
         if (recentStderr.isEmpty()) return null
         return recentStderr.joinToString("\n").also { recentStderr.clear() }
     }
+
+    private fun resolvePendingStop(event: RunnerEvent.TaskFinished): Composed? {
+        val stop = pendingStop ?: return null
+        pendingStop = null
+        return if (event.cancelled) {
+            Composed(
+                RunLogKind.Info,
+                withElapsed(uiTextOf(R.string.run_log_task_cancelled, stop.label), stop.atMillis),
+            )
+        } else {
+            Composed(
+                RunLogKind.Error,
+                withElapsed(uiTextOf(R.string.run_log_task_failed, stop.label), stop.atMillis),
+                stop.details,
+                RunLogTaskMark(RunLogTaskEdge.Failed, stop.label),
+            )
+        }
+    }
+
+    private data class PendingStop(
+        val label: String,
+        val details: String,
+        val atMillis: Long,
+    )
 
     private data class Composed(
         val kind: RunLogKind,
@@ -409,5 +457,8 @@ internal fun JsonObject?.string(key: String): String? =
 /** `action` 的取值官方是 `Connect`，宽容收一个小写写法 */
 private fun JsonObject?.isConnectAction(): Boolean =
     this.string("action")?.equals("Connect", ignoreCase = true) == true
+
+private fun JsonObject?.isCancelledStatus(): Boolean =
+    this.string("status")?.equals("cancelled", ignoreCase = true) == true
 
 private const val UNKNOWN_SUBJECT = "?"
