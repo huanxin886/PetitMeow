@@ -42,7 +42,7 @@ on:
       maa_version:
         description: MaaFramework Android 预编译版本 tag
         type: string
-        default: v5.16.1
+        default: v6.0.0
       ndk_version:
         description: Android NDK 版本（要求 NDK 29+ 以保证 16KB 页对齐）
         type: string

@@ -243,7 +243,7 @@ endif()
 
 if (PETIT_BUILD_AGENT_BIN)
     if (NOT MAA_SDK_INCLUDE_DIR OR NOT EXISTS "${MAA_SDK_INCLUDE_DIR}/MaaAgentServer/MaaAgentServerAPI.h")
-        message(FATAL_ERROR "MAA_SDK_INCLUDE_DIR must point to MaaFramework v5.16.x include/ directory")
+        message(FATAL_ERROR "MAA_SDK_INCLUDE_DIR must point to MaaFramework v6.0.x include/ directory")
     endif()
 
     # 进程内核心共享库（libpetit_agent_inproc.so）：
