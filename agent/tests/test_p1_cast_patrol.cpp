@@ -2824,6 +2824,56 @@ PETIT_TEST(V037OccludedCloseRangeHorizontalShiftCompletesFourStepSweep) {
     EXPECT_TRUE(ar.cast_released);
 }
 
+PETIT_TEST(V037CenteredSlowSolidHitSkipsRedundantVerifyFishDetect) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision{};
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    const petit::Point cast_pt = mapper.cast_stick_center();
+    constexpr int fish_x = 640;
+    constexpr int fish_y = 290;
+
+    struct StaticHitHw : petit::ITouchBackend {
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw;
+    (void)cast_pt;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        return make_blank_frame(1280, 720);
+    });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        return make_ai_bobber(petit::BobberState::Hit, petit::Point{fish_x + 6, fish_y - 4}, 0.99, 0.01);
+    });
+    int full_fish_calls = 0;
+    auto live_fish = [&](const petit::ImageView&) {
+        ++full_fish_calls;
+        petit::FishShadow f{};
+        f.cx = fish_x;
+        f.cy = fish_y;
+        f.score = 0.85;
+        return std::vector<petit::FishShadow>{f};
+    };
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {fish_x, fish_y}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
+        live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    // 主循环 1 次检鱼 + verify_pass==0 命中快通道直接松手，不再重复全帧鱼影推理。
+    EXPECT_EQ(full_fish_calls, 1);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

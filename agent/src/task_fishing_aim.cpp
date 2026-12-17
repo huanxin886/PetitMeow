@@ -1915,7 +1915,37 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     prev_bobber_scale = rbh.scale;
                     res.final_bobber = rbh.center;
 
-                    const auto full_fishes = live_fish_detect_fn(rfv);
+                    // Round 20 抛竿判定加速：主循环刚观测到慢速/静止鱼影且已稳态居中 (<15.5px)，
+                    // 复核帧已确认连续第 2 帧实线亮圈且浮标无滑移 (<=12px) 时，跳过重复全帧鱼影推理直接松手，
+                    // 保留 S4 单帧假实线与 S6 惊鱼变虚线拦截的同时节省 50~110ms 判定耗时。
+                    if (verify_pass == 0 && drift_720 <= 12.0 &&
+                        ever_saw_real_fish && last_sync_saw_fish &&
+                        (rnow - last_real_fish_obs_t) <= 0.22 &&
+                        fish_sp_720 < 20.0) {
+                        const double cur_d_720 = std::hypot(
+                            static_cast<double>(rbh.center.x) - cur_fx,
+                            static_cast<double>(rbh.center.y) - cur_fy) / s;
+                        if (cur_d_720 < 15.5) {
+                            verified_bobber = rbh.center;
+                            verified_frame = std::move(rcap.value);
+                            confirmed_v037_hit = true;
+                            break;
+                        }
+                    }
+
+                    // 优先复用局部裁窗检鱼提速，无近邻命中时再回退全海面检鱼以捕获惊鱼逃逸。
+                    std::vector<FishShadow> full_fishes;
+                    if (local_fish_detect_fn) {
+                        const int crop_half = std::max(120, static_cast<int>(std::lround(150.0 * s)));
+                        const int cx0 = std::clamp(rbh.center.x - crop_half, 0, std::max(0, rfv.width() - 1));
+                        const int cy0 = std::clamp(rbh.center.y - crop_half, 0, std::max(0, rfv.height() - 1));
+                        const int cx1 = std::clamp(rbh.center.x + crop_half, cx0 + 1, rfv.width());
+                        const int cy1 = std::clamp(rbh.center.y + crop_half, cy0 + 1, rfv.height());
+                        full_fishes = local_fish_detect_fn(rfv, Rect{cx0, cy0, cx1 - cx0, cy1 - cy0});
+                    }
+                    if (full_fishes.empty()) {
+                        full_fishes = live_fish_detect_fn(rfv);
+                    }
                     const FishShadow* nearby = nullptr;
                     double nearby_d_720 = kCastVerifyRadius720 + 1.0;
                     const FishShadow* relocated = nullptr;
@@ -1953,7 +1983,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 static_cast<double>(rbh.center.x) - pfx,
                                 static_cast<double>(rbh.center.y) - pfy) / s;
                         }
-                        if (std::max(nearby_d_720, pred_d_720) >= 12.5 && remain_s > 0.22) {
+                        const double nudge_thresh_720 = (v_sp_720 >= 20.0) ? 12.5 : 15.5;
+                        if (std::max(nearby_d_720, pred_d_720) >= nudge_thresh_720 && remain_s > 0.22) {
                             // 若上一拍刚发出的收心指令仍在 L=1..2 管线在途，先等其落地再决定是否补推，杜绝重复收心过冲。
                             if (v037_nudges > 0 && drift_720 < 4.0 && v037_nudge_waits < 2 &&
                                 !in_flight_moves.empty() && (rnow - in_flight_moves.back().ts) <= 0.14) {
