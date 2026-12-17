@@ -110,12 +110,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: 检出仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.checkout_ref }}
 
       - name: 配置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -174,7 +174,7 @@ jobs:
 
       - name: 缓存 Python ONNX Runtime pip 包
         if: inputs.run_unit_tests
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/pip
           key: pip-ort-${{ runner.os }}-py312-v1
@@ -247,20 +247,20 @@ jobs:
       BUILD_NDK_VERSION: ${{ inputs.ndk_version }}
     steps:
       - name: 完整检出仓库（保留提交计数与 tag）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.checkout_ref }}
           fetch-depth: 0
           fetch-tags: true
 
       - name: 配置 JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: 配置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -286,7 +286,7 @@ jobs:
           echo "[OK] ANDROID_HOME=${sdk_root} (sdkmanager $(${sdk_bin}/sdkmanager --version))"
 
       - name: 缓存 Android NDK 与 CMake
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ${{ env.ANDROID_HOME }}/ndk/${{ inputs.ndk_version }}
@@ -308,7 +308,7 @@ jobs:
             "ndk;${NDK_VERSION}"
 
       - name: 缓存 MaaFramework Android 预编译包
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .maa-cache/MAA-android-*-${{ inputs.maa_version }}.zip
           # 两个 ABI 的产物都要缓存：agent .so 按 abi 各编一份，缓存键不再跟 release_abi 走
@@ -335,7 +335,7 @@ jobs:
           & ./scripts/build-agent.ps1 -VerifyVariantOnly -ExpectedVariant release -Abi all
 
       - name: 配置 Gradle 与构建缓存
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: 解析版本元数据
         id: meta
@@ -398,7 +398,7 @@ jobs:
 
       - name: 失败时上传 JUnit 测试报告
         if: failure() && inputs.run_unit_tests
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_name }}-junit-report
           path: |
@@ -638,7 +638,7 @@ jobs:
 
       - name: 上传构建产物 Artifact
         if: inputs.upload_artifacts && (inputs.build_apk || inputs.build_resource_packs)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_name }}
           path: ci-dist/
