@@ -90,4 +90,8 @@ data class NotificationSettings(
     @PrefKey(default = "false") val discordCommandListenerEnabled: String = "false",
     /** KOOK Bot WebSocket 双向指令监听总开关：默认关闭，严守零静默联网红线 */
     @PrefKey(default = "false") val kookCommandListenerEnabled: String = "false",
+    /** 微信 ClawBot 双向指令监听总开关：默认关闭，严守零静默联网红线（Bot Token 走独立加密存储） */
+    @PrefKey(default = "false") val wechatCommandListenerEnabled: String = "false",
+    @PrefKey(default = "") val wechatApiBaseUrl: String = "",
+    @PrefKey(default = "") val wechatOwnerUserId: String = "",
 )

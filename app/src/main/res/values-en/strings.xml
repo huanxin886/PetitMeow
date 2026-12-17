@@ -2578,6 +2578,14 @@
     <string name="qqbot_info_subtitle">Your sender identity and gateway status (sensitive credentials hidden)</string>
     <string name="qqbot_info_field_openid">Your OpenID</string>
     <string name="qqbot_info_field_binding">Binding Status</string>
+
+    <!-- WeChat ClawBot remote channel -->
+    <string name="wechat_channel_title">WeChat ClawBot Remote Commands</string>
+    <string name="wechat_channel_desc">Off by default with zero silent network traffic. When enabled, polls slash commands with an encrypted token and suspends local binding on REVOKED.</string>
+    <string name="wechat_status_revoked">Remote binding revoked; listener suspended</string>
+    <string name="wechat_field_base_url">Gateway Base URL</string>
+    <string name="wechat_field_owner_id">Admin User ID</string>
+    <string name="wechat_field_bot_token">Bot Access Token (Encrypted)</string>
     <string name="qqbot_info_field_version">App Version</string>
     <string name="qqbot_info_field_gateway">Gateway</string>
     <string name="qqbot_info_field_overview">Runtime Overview</string>

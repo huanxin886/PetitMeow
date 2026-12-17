@@ -50,6 +50,9 @@ import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
 import com.aliothmoon.maafw.notification.remote.KookCommandListener
 import com.aliothmoon.maafw.notification.remote.RemoteCommandEngine
 import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatClawBotApiClient
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatCommandListener
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatSecretStore
 import com.aliothmoon.maafw.util.HttpClientHelper
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
@@ -160,6 +163,17 @@ val notificationModule = module {
         KookCommandListener(
             httpClient = get(),
             wsConnector = get(),
+            settingsManager = get(),
+            engine = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+    single { WeChatSecretStore.create(androidContext()) }
+    single { WeChatClawBotApiClient(get()) }
+    single {
+        WeChatCommandListener(
+            apiClient = get(),
+            secretStore = get(),
             settingsManager = get(),
             engine = get(),
             appScope = get(named<AppCoroutineScope>()),
