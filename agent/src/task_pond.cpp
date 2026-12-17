@@ -2388,13 +2388,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                              offset_point_along(gb->synthetic.feet, gb->angle, 27.0, cur_scale));
                     const bool m_tgt = !scene_water_view.empty() &&
                                        mask_at(scene_water_view, geometry, gb->target);
-                    // 站在水边石沿上时，14px 近探针可能落入水缘分割溢边；若 27px 与目标白线点均为干燥陆地，则允许回线脱岸。
-                    const bool wet_ahead = m_tgt || m27;
+                    const bool m_back = !scene_water_view.empty() &&
+                                        mask_at(scene_water_view, geometry,
+                                                offset_point_along(gb->synthetic.feet, gb->angle + std::numbers::pi,
+                                                                   27.0, cur_scale));
+                    // 站在水边石沿上时，14/27px 近探针可能落入冷色石沿的水缘分割溢边；
+                    // 若脚后反方向 27px 为水域（背水退岸）、目标白线点干燥且距线 <=120px，则放行回线脱岸；
+                    // 跨池塘对岸回线（脚后干燥或目标涉水或距线过远）仍严格拦截。
+                    const bool stepping_away_from_water =
+                        m_back && !m_tgt && gb->dist_px <= 120.0 * cur_scale;
+                    const bool wet_ahead = m_tgt || (m27 && !stepping_away_from_water);
                     last_gb_diag = gb_src + ":d=" + std::to_string(static_cast<int>(std::lround(gb->dist_px))) +
                                    ",tgt=(" + std::to_string(gb->target.x) + "," + std::to_string(gb->target.y) + ")" +
                                    ",w14=" + std::to_string(m14 ? 1 : 0) +
                                    ",w27=" + std::to_string(m27 ? 1 : 0) +
                                    ",wt=" + std::to_string(m_tgt ? 1 : 0) +
+                                   ",wb=" + std::to_string(m_back ? 1 : 0) +
                                    ",rev=" + std::to_string(reversal ? 1 : 0) +
                                    ",ni=" + std::to_string(next_no_improve);
                     PETIT_DBG_LOG(ctx, "[鱼塘回线] " + last_gb_diag);
