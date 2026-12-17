@@ -1664,7 +1664,9 @@ void center_camera_on_fish(TaskContext& ctx,
                                        std::to_string(static_cast<int>(std::lround(bearing_deg))) +
                                        "°，drag_dx=" + std::to_string(static_cast<int>(std::lround(step_dx))) + "）");
         }
-        (void)stick.drag_camera(step_dx, 0.0, 5, 0.018, /*resume_move=*/false);
+        const int drag_steps = prof.fast_damped_first_jump ? 4 : 5;
+        const double drag_step_s = prof.fast_damped_first_jump ? 0.014 : 0.018;
+        (void)stick.drag_camera(step_dx, 0.0, drag_steps, drag_step_s, /*resume_move=*/false);
         out_total_cam_dx += step_dx;
         rotated_any = true;
         ctx.clock->sleep_s(prof.cam_step_sleep_s);
@@ -1732,7 +1734,10 @@ void center_camera_on_fish(TaskContext& ctx,
                 (face_angle + VirtualJoystick::kPi * 0.5) * kRadToDeg;
         }
         ctx.clock->sleep_s(prof.face_settle_s);
-        if (detect_fn && ctx.frames && !ctx.should_stop()) {
+        // 0.3.7 极速精准在转镜后已执行一次鲜帧检测，原地微转向（75~95ms）位移极小且紧接着瞄准首帧即会重新检测，
+        // 跳过此处冗余全帧 ONNX 推理可直省 250~450ms [ALIGN] 定位延迟。
+        const bool skip_post_face_detect = (prof.fast_damped_first_jump && rotated_any);
+        if (!skip_post_face_detect && detect_fn && ctx.frames && !ctx.should_stop()) {
             if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                 const auto fresh = detect_fn(fc.value.view());
                 if (!fresh.empty()) {
