@@ -563,12 +563,13 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
             }
         }
         if (in.ocean_ratio >= 0.0) {
+            const double low_floor = std::max(cfg_.ocean_ratio_min_target, 0.34);
             const double oab_aw_cap =
-                (in.ocean_ratio < 0.26) ? std::max(cfg_.slide_corridor_relief_thr, 0.42)
+                (in.ocean_ratio < 0.30) ? std::max(cfg_.slide_corridor_relief_thr, 0.44)
                                         : cfg_.slide_corridor_relief_thr;
-            if (!in.pier_early_warning && in.ocean_ratio < cfg_.ocean_ratio_min_target &&
+            if (!in.pier_early_warning && in.ocean_ratio < low_floor &&
                 in.ahead_corridor_water_ratio < oab_aw_cap) {
-                const double deficit = cfg_.ocean_ratio_min_target - in.ocean_ratio;
+                const double deficit = low_floor - in.ocean_ratio;
                 const double obs_scale = (in.pier_nearby || in.boulder_ahead) ? 0.75 : 1.0;
                 ocean_area_bias =
                     clampd(deficit * cfg_.ocean_ratio_low_gain * obs_scale, 0.0, cfg_.ocean_ratio_low_max_deg) *
@@ -674,12 +675,12 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
         }
         dx = clampd(dx, -inland_cap, inland_cap);
     }
-    // 侧滑模式低海面占比主动向海托底：当海面占比 < 26% 且前方走廊非水墙、非木码头预警时，
-    // 禁止被大角向陆 bearing 抵消成 yaw=0px 停滞，保证每拍至少施加向海最小回拉偏航，快速回到 30%~46% 目标带。
+    // 侧滑模式低海面占比主动向海托底：当海面占比 < 31% 且前方走廊非水墙、非木码头预警时，
+    // 禁止被大角向陆 bearing 抵消成 yaw=0px 停滞，保证每拍至少施加向海最小回拉偏航，稳稳落进 30%~46% 目标带。
     if (cfg_.collider_slide_mode && sea_sign != 0.0 && !in.pier_early_warning &&
-        in.ocean_ratio >= 0.0 && in.ocean_ratio < 0.26 &&
-        in.ahead_corridor_water_ratio < 0.24) {
-        const double min_sea_dx = clampd((0.26 - in.ocean_ratio) * 180.0, 14.0, 42.0);
+        in.ocean_ratio >= 0.0 && in.ocean_ratio < 0.31 &&
+        in.ahead_corridor_water_ratio < 0.28) {
+        const double min_sea_dx = clampd((0.31 - in.ocean_ratio) * 200.0, 12.0, 46.0);
         if (dx * sea_sign < min_sea_dx) {
             dx = sea_sign * min_sea_dx;
         }
