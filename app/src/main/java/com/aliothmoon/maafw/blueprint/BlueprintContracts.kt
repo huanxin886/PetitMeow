@@ -489,6 +489,7 @@ enum class BlueprintValidationErrorCode {
     DUPLICATE_TARGET_ID,
     UNSUPPORTED_TARGET_KIND,
     EMPTY_TARGET_PROPERTIES,
+    INVALID_TARGET_PROPERTY_FOR_KIND,
     TARGET_OUTSIDE_SCOPE,
     PROTECTED_ZONE_CONFLICT,
     CONFLICTING_TARGET_OVERLAP,
@@ -580,7 +581,7 @@ object BlueprintValidator {
         }
 
         val targetsById = LinkedHashMap<String, BlueprintTarget>()
-        val claimedTerrainProps = HashMap<WorldCell, Pair<String, BlueprintTargetSet>>()
+        val terrainClaimTracker = BlueprintValidationGates.TerrainCellClaimTracker()
         val claimedObjectCells = HashMap<WorldCell, String>()
 
         for (target in blueprint.targets) {
@@ -610,6 +611,8 @@ object BlueprintValidator {
                     message = "Target ${target.id} must declare at least one set property",
                     targetId = target.id,
                 )
+            } else {
+                BlueprintValidationGates.validateTargetPropertiesForKind(target, issues)
             }
 
             val rect = target.boundingRect()
@@ -653,16 +656,7 @@ object BlueprintValidator {
                     )
                 }
                 if (target.kind == BlueprintContractConstants.TARGET_KIND_TERRAIN) {
-                    val prev = claimedTerrainProps[cell]
-                    if (prev != null && prev.second.conflictsWith(target.set)) {
-                        issues += BlueprintValidationIssue(
-                            code = BlueprintValidationErrorCode.CONFLICTING_TARGET_OVERLAP,
-                            message = "Terrain target ${target.id} conflicts with ${prev.first} at (${cell.gx}, ${cell.gz})",
-                            targetId = target.id,
-                        )
-                    } else if (prev == null) {
-                        claimedTerrainProps[cell] = target.id to target.set
-                    }
+                    terrainClaimTracker.checkAndRecord(cell, target.id, target.set, issues)
                 } else if (target.kind == BlueprintContractConstants.TARGET_KIND_OBJECT) {
                     val prevObj = claimedObjectCells.putIfAbsent(cell, target.id)
                     if (prevObj != null && prevObj != target.id) {
