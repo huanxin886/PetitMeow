@@ -4,8 +4,10 @@ import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.roundToInt
 
 /**
  * 内置预览稳帧与光流补帧模式（App 级全局危险性设置，默认严格 OFF，零旧键别名）。
@@ -20,16 +22,30 @@ enum class PreviewSmoothnessMode(val nativeMode: Int) {
     REAL_FRAME_PACING(NativeBridgeLib.PREVIEW_MODE_REAL_FRAME_PACING),
 
     /** 光流补帧 60 FPS（危险）：GLES 3.0 低分辨块匹配/光流中点插帧，上限 60 FPS */
-    OPTICAL_FLOW_60FPS(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS);
+    OPTICAL_FLOW_60FPS(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS),
+
+    /** 光流补帧 120 FPS（高风险）：需 >=90Hz 高刷屏，支持多子帧光流缓存复用，上限 120 FPS */
+    OPTICAL_FLOW_120FPS(NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_120FPS);
 
     val requiresRiskConfirmation: Boolean
         get() = this != OFF
+
+    val isOpticalFlow: Boolean
+        get() = this == OPTICAL_FLOW_60FPS || this == OPTICAL_FLOW_120FPS
+
+    val maxTargetFps: Int
+        get() = when (this) {
+            OPTICAL_FLOW_120FPS -> 120
+            OPTICAL_FLOW_60FPS -> 60
+            REAL_FRAME_PACING, OFF -> 0
+        }
 
     companion object {
         fun parse(raw: String?): PreviewSmoothnessMode = when (raw) {
             OFF.name -> OFF
             REAL_FRAME_PACING.name -> REAL_FRAME_PACING
             OPTICAL_FLOW_60FPS.name -> OPTICAL_FLOW_60FPS
+            OPTICAL_FLOW_120FPS.name -> OPTICAL_FLOW_120FPS
             else -> OFF
         }
     }
@@ -48,12 +64,26 @@ data class PreviewStatusSnapshot(
     val pipOrHidden: Boolean = false,
     val staleGuardBlocked: Boolean = false,
     val gles3Active: Boolean = false,
+    val displayRefreshHz: Double? = null,
 ) {
     val isDegraded: Boolean
         get() = requestedMode != "passthrough_off" && effectiveMode != requestedMode
 
+    val isOpticalFlow120Active: Boolean
+        get() = effectiveMode == "optical_flow_120fps"
+
     val isOpticalFlowActive: Boolean
-        get() = effectiveMode == "optical_flow_60fps"
+        get() = effectiveMode == "optical_flow_60fps" || effectiveMode == "optical_flow_120fps"
+
+    val effectiveMaxFps: Int
+        get() = when (effectiveMode) {
+            "optical_flow_120fps" -> {
+                val hz = displayRefreshHz
+                if (hz != null && hz.isFinite() && hz > 0.0) minOf(120, hz.roundToInt()) else 120
+            }
+            "optical_flow_60fps" -> 60
+            else -> 0
+        }
 
     val isPacingActive: Boolean
         get() = effectiveMode == "real_frame_pacing"
@@ -73,6 +103,7 @@ data class PreviewStatusSnapshot(
                     pipOrHidden = obj["pipOrHidden"]?.jsonPrimitive?.booleanOrNull ?: false,
                     staleGuardBlocked = obj["staleGuardBlocked"]?.jsonPrimitive?.booleanOrNull ?: false,
                     gles3Active = obj["gles3Active"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    displayRefreshHz = obj["displayRefreshHz"]?.jsonPrimitive?.doubleOrNull,
                 )
             }.getOrNull()
         }

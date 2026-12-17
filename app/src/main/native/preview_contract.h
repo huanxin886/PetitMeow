@@ -35,7 +35,23 @@ enum class PreviewMode : int32_t {
     kRealFramePacing = 1,
     kTransparentCopy = 2,
     kOpticalFlow60 = 3,
+    kOpticalFlow120 = 4,
 };
+
+inline bool IsOpticalFlowMode(PreviewMode mode) {
+    return mode == PreviewMode::kOpticalFlow60 || mode == PreviewMode::kOpticalFlow120;
+}
+
+inline double OpticalFlowMaxOutputFps(PreviewMode mode) {
+    switch (mode) {
+        case PreviewMode::kOpticalFlow120:
+            return 120.0;
+        case PreviewMode::kOpticalFlow60:
+            return 60.0;
+        default:
+            return 0.0;
+    }
+}
 
 inline PreviewMode PreviewModeFromInt(int32_t raw) {
     switch (raw) {
@@ -45,6 +61,8 @@ inline PreviewMode PreviewModeFromInt(int32_t raw) {
             return PreviewMode::kTransparentCopy;
         case 3:
             return PreviewMode::kOpticalFlow60;
+        case 4:
+            return PreviewMode::kOpticalFlow120;
         case 0:
         default:
             return PreviewMode::kPassthroughOff;
@@ -117,27 +135,41 @@ inline GuardedModeResult ResolveGuardedPreviewMode(
 
     PreviewMode candidate = requested;
     ActiveModeReason reason = ActiveModeReason::kUserEnabled;
-    if (guard.thermal_throttle && candidate == PreviewMode::kOpticalFlow60) {
-        candidate = PreviewMode::kRealFramePacing;
-        reason = ActiveModeReason::kThermalOrBudgetFallback;
+
+    // 120 FPS 档位需要 >= 90Hz 屏幕才具备超 60 FPS 呈现能力，否则平滑降级到 60 FPS
+    if (candidate == PreviewMode::kOpticalFlow120 &&
+        display_refresh_milli_hz > 0 && display_refresh_milli_hz < 90000) {
+        candidate = PreviewMode::kOpticalFlow60;
+        reason = ActiveModeReason::kRefreshRateUnsupported;
     }
 
-    if (candidate == PreviewMode::kOpticalFlow60 && memc_shader_failed) {
+    // 温控节流阶梯降级：120 FPS -> 60 FPS，60 FPS -> 真帧稳帧（45°C 以上已在上方强退直通）
+    if (guard.thermal_throttle) {
+        if (candidate == PreviewMode::kOpticalFlow120) {
+            candidate = PreviewMode::kOpticalFlow60;
+            reason = ActiveModeReason::kThermalOrBudgetFallback;
+        } else if (candidate == PreviewMode::kOpticalFlow60) {
+            candidate = PreviewMode::kRealFramePacing;
+            reason = ActiveModeReason::kThermalOrBudgetFallback;
+        }
+    }
+
+    if (IsOpticalFlowMode(candidate) && memc_shader_failed) {
         if (display_refresh_milli_hz > 0) {
             return {PreviewMode::kRealFramePacing, ActiveModeReason::kShaderCompileFallback};
         }
         return {PreviewMode::kPassthroughOff, ActiveModeReason::kShaderCompileFallback};
     }
 
-    if ((candidate == PreviewMode::kTransparentCopy || candidate == PreviewMode::kOpticalFlow60) &&
+    if ((candidate == PreviewMode::kTransparentCopy || IsOpticalFlowMode(candidate)) &&
         !gles3_pipeline_ready) {
-        if (display_refresh_milli_hz > 0 && candidate == PreviewMode::kOpticalFlow60) {
+        if (display_refresh_milli_hz > 0 && IsOpticalFlowMode(candidate)) {
             return {PreviewMode::kRealFramePacing, ActiveModeReason::kExtensionMissingFallback};
         }
         return {PreviewMode::kPassthroughOff, ActiveModeReason::kExtensionMissingFallback};
     }
 
-    if ((candidate == PreviewMode::kRealFramePacing || candidate == PreviewMode::kOpticalFlow60) &&
+    if ((candidate == PreviewMode::kRealFramePacing || IsOpticalFlowMode(candidate)) &&
         display_refresh_milli_hz <= 0) {
         return {PreviewMode::kPassthroughOff, ActiveModeReason::kRefreshRateUnsupported};
     }
@@ -338,6 +370,8 @@ inline const char *PreviewModeName(PreviewMode mode) {
             return "transparent_copy";
         case PreviewMode::kOpticalFlow60:
             return "optical_flow_60fps";
+        case PreviewMode::kOpticalFlow120:
+            return "optical_flow_120fps";
     }
     return "unknown";
 }

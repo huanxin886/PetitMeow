@@ -23,6 +23,7 @@ enum class ExperimentGroup : int32_t {
     kBPacing = 2,
     kCTransparentCopy = 3,
     kDOpticalFlow60 = 4,
+    kEOpticalFlow120 = 5,
 };
 
 inline const char *ExperimentGroupName(ExperimentGroup group) {
@@ -37,6 +38,8 @@ inline const char *ExperimentGroupName(ExperimentGroup group) {
             return "C";
         case ExperimentGroup::kDOpticalFlow60:
             return "D";
+        case ExperimentGroup::kEOpticalFlow120:
+            return "E";
     }
     return "unknown";
 }

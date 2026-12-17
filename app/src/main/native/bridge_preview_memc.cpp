@@ -214,6 +214,7 @@ uniform sampler2D uSceneDiff;
 uniform vec2 uFlowToUv;
 uniform float uSceneCutThreshold;
 uniform float uMinConfidence;
+uniform float uAlpha;
 in vec2 vUv;
 out vec4 outColor;
 
@@ -260,13 +261,13 @@ void main() {
         outColor = currSrgb;
         return;
     }
-    vec2 halfShiftUv = flowPx * uFlowToUv * 0.5;
-    vec2 uvPrev = clamp(vUv - halfShiftUv, vec2(0.001), vec2(0.999));
-    vec2 uvCurr = clamp(vUv + halfShiftUv, vec2(0.001), vec2(0.999));
+    float t = clamp(uAlpha, 0.05, 0.95);
+    vec2 uvPrev = clamp(vUv - flowPx * uFlowToUv * t, vec2(0.001), vec2(0.999));
+    vec2 uvCurr = clamp(vUv + flowPx * uFlowToUv * (1.0 - t), vec2(0.001), vec2(0.999));
 
     vec3 linPrev = SrgbToLinear(texture(uPrevTex, uvPrev).rgb);
     vec3 linCurr = SrgbToLinear(texture(uCurrTex, uvCurr).rgb);
-    vec3 midSrgb = LinearToSrgb(0.5 * (linPrev + linCurr));
+    vec3 midSrgb = LinearToSrgb(mix(linPrev, linCurr, t));
     outColor = vec4(midSrgb, 1.0);
 }
 )";
@@ -459,6 +460,9 @@ void PreviewMemcPipeline::Release() {
     initialized_ = false;
     init_failed_ = false;
     using_float_coarse_flow_ = false;
+    cached_flow_valid_ = false;
+    cached_prev_tex_ = 0;
+    cached_curr_tex_ = 0;
 }
 
 void PreviewMemcPipeline::DrawFullScreenQuad(GLuint program) const {
@@ -479,89 +483,102 @@ bool PreviewMemcPipeline::RenderMidpoint(GLuint prevTex,
                                          int32_t surfaceWidth,
                                          int32_t surfaceHeight,
                                          float sceneCutThreshold,
-                                         float minConfidenceThreshold) {
+                                         float minConfidenceThreshold,
+                                         float alpha,
+                                         bool reuseCachedFlow) {
     if (!initialized_ || prevTex == 0 || currTex == 0 ||
         surfaceWidth <= 0 || surfaceHeight <= 0) {
         return false;
     }
 
-    const GLuint srcTextures[2] = {prevTex, currTex};
+    const bool canReuseFlow = reuseCachedFlow &&
+                              cached_flow_valid_ &&
+                              cached_prev_tex_ == prevTex &&
+                              cached_curr_tex_ == currTex;
 
-    // Pass 1A & 1B: Build 320x180 and 160x90 R8 luma pyramid for T_{n-1} and T_n.
-    for (int i = 0; i < 2; ++i) {
-        glBindFramebuffer(GL_FRAMEBUFFER, luma_full_fbo_[i]);
-        glViewport(0, 0, kLumaFullW, kLumaFullH);
-        glUseProgram(prog_luma_extract_);
+    if (!canReuseFlow) {
+        const GLuint srcTextures[2] = {prevTex, currTex};
+
+        // Pass 1A & 1B: Build 320x180 and 160x90 R8 luma pyramid for T_{n-1} and T_n.
+        for (int i = 0; i < 2; ++i) {
+            glBindFramebuffer(GL_FRAMEBUFFER, luma_full_fbo_[i]);
+            glViewport(0, 0, kLumaFullW, kLumaFullH);
+            glUseProgram(prog_luma_extract_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, srcTextures[i]);
+            glUniform1i(glGetUniformLocation(prog_luma_extract_, "uSrcTex"), 0);
+            DrawFullScreenQuad(prog_luma_extract_);
+
+            glBindFramebuffer(GL_FRAMEBUFFER, luma_half_fbo_[i]);
+            glViewport(0, 0, kLumaHalfW, kLumaHalfH);
+            glUseProgram(prog_luma_downsample_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, luma_full_tex_[i]);
+            glUniform1i(glGetUniformLocation(prog_luma_downsample_, "uSrcLuma"), 0);
+            glUniform2f(glGetUniformLocation(prog_luma_downsample_, "uSrcTexel"),
+                        1.0f / static_cast<float>(kLumaFullW),
+                        1.0f / static_cast<float>(kLumaFullH));
+            DrawFullScreenQuad(prog_luma_downsample_);
+        }
+
+        // Pass 1C: 16x9 regional diff for global scene-cut guard.
+        glBindFramebuffer(GL_FRAMEBUFFER, scene_diff_fbo_);
+        glViewport(0, 0, kSceneDiffW, kSceneDiffH);
+        glUseProgram(prog_scene_diff_);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, srcTextures[i]);
-        glUniform1i(glGetUniformLocation(prog_luma_extract_, "uSrcTex"), 0);
-        DrawFullScreenQuad(prog_luma_extract_);
+        glBindTexture(GL_TEXTURE_2D, luma_half_tex_[0]);
+        glUniform1i(glGetUniformLocation(prog_scene_diff_, "uPrevHalf"), 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, luma_half_tex_[1]);
+        glUniform1i(glGetUniformLocation(prog_scene_diff_, "uCurrHalf"), 1);
+        glUniform2f(glGetUniformLocation(prog_scene_diff_, "uCellStep"),
+                    0.33f / static_cast<float>(kSceneDiffW),
+                    0.33f / static_cast<float>(kSceneDiffH));
+        DrawFullScreenQuad(prog_scene_diff_);
 
-        glBindFramebuffer(GL_FRAMEBUFFER, luma_half_fbo_[i]);
+        // Pass 2A: Coarse block-matching (160x90).
+        glBindFramebuffer(GL_FRAMEBUFFER, coarse_flow_fbo_);
         glViewport(0, 0, kLumaHalfW, kLumaHalfH);
-        glUseProgram(prog_luma_downsample_);
+        glUseProgram(prog_coarse_flow_);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, luma_full_tex_[i]);
-        glUniform1i(glGetUniformLocation(prog_luma_downsample_, "uSrcLuma"), 0);
-        glUniform2f(glGetUniformLocation(prog_luma_downsample_, "uSrcTexel"),
+        glBindTexture(GL_TEXTURE_2D, luma_half_tex_[0]);
+        glUniform1i(glGetUniformLocation(prog_coarse_flow_, "uPrevHalf"), 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, luma_half_tex_[1]);
+        glUniform1i(glGetUniformLocation(prog_coarse_flow_, "uCurrHalf"), 1);
+        glUniform2f(glGetUniformLocation(prog_coarse_flow_, "uTexel"),
+                    1.0f / static_cast<float>(kLumaHalfW),
+                    1.0f / static_cast<float>(kLumaHalfH));
+        glUniform1i(glGetUniformLocation(prog_coarse_flow_, "uPacked8"),
+                    using_float_coarse_flow_ ? 0 : 1);
+        DrawFullScreenQuad(prog_coarse_flow_);
+
+        // Pass 2B: Fine refinement + HUD static mask + occlusion/confidence (320x180).
+        glBindFramebuffer(GL_FRAMEBUFFER, fine_flow_fbo_);
+        glViewport(0, 0, kLumaFullW, kLumaFullH);
+        glUseProgram(prog_fine_flow_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, luma_full_tex_[0]);
+        glUniform1i(glGetUniformLocation(prog_fine_flow_, "uPrevFull"), 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, luma_full_tex_[1]);
+        glUniform1i(glGetUniformLocation(prog_fine_flow_, "uCurrFull"), 1);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, coarse_flow_tex_);
+        glUniform1i(glGetUniformLocation(prog_fine_flow_, "uCoarseFlow"), 2);
+        glUniform2f(glGetUniformLocation(prog_fine_flow_, "uTexel"),
                     1.0f / static_cast<float>(kLumaFullW),
                     1.0f / static_cast<float>(kLumaFullH));
-        DrawFullScreenQuad(prog_luma_downsample_);
+        glUniform1i(glGetUniformLocation(prog_fine_flow_, "uCoarsePacked8"),
+                    using_float_coarse_flow_ ? 0 : 1);
+        DrawFullScreenQuad(prog_fine_flow_);
+
+        cached_prev_tex_ = prevTex;
+        cached_curr_tex_ = currTex;
+        cached_flow_valid_ = true;
     }
 
-    // Pass 1C: 16x9 regional diff for global scene-cut guard.
-    glBindFramebuffer(GL_FRAMEBUFFER, scene_diff_fbo_);
-    glViewport(0, 0, kSceneDiffW, kSceneDiffH);
-    glUseProgram(prog_scene_diff_);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, luma_half_tex_[0]);
-    glUniform1i(glGetUniformLocation(prog_scene_diff_, "uPrevHalf"), 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, luma_half_tex_[1]);
-    glUniform1i(glGetUniformLocation(prog_scene_diff_, "uCurrHalf"), 1);
-    glUniform2f(glGetUniformLocation(prog_scene_diff_, "uCellStep"),
-                0.33f / static_cast<float>(kSceneDiffW),
-                0.33f / static_cast<float>(kSceneDiffH));
-    DrawFullScreenQuad(prog_scene_diff_);
-
-    // Pass 2A: Coarse block-matching (160x90).
-    glBindFramebuffer(GL_FRAMEBUFFER, coarse_flow_fbo_);
-    glViewport(0, 0, kLumaHalfW, kLumaHalfH);
-    glUseProgram(prog_coarse_flow_);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, luma_half_tex_[0]);
-    glUniform1i(glGetUniformLocation(prog_coarse_flow_, "uPrevHalf"), 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, luma_half_tex_[1]);
-    glUniform1i(glGetUniformLocation(prog_coarse_flow_, "uCurrHalf"), 1);
-    glUniform2f(glGetUniformLocation(prog_coarse_flow_, "uTexel"),
-                1.0f / static_cast<float>(kLumaHalfW),
-                1.0f / static_cast<float>(kLumaHalfH));
-    glUniform1i(glGetUniformLocation(prog_coarse_flow_, "uPacked8"),
-                using_float_coarse_flow_ ? 0 : 1);
-    DrawFullScreenQuad(prog_coarse_flow_);
-
-    // Pass 2B: Fine refinement + HUD static mask + occlusion/confidence (320x180).
-    glBindFramebuffer(GL_FRAMEBUFFER, fine_flow_fbo_);
-    glViewport(0, 0, kLumaFullW, kLumaFullH);
-    glUseProgram(prog_fine_flow_);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, luma_full_tex_[0]);
-    glUniform1i(glGetUniformLocation(prog_fine_flow_, "uPrevFull"), 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, luma_full_tex_[1]);
-    glUniform1i(glGetUniformLocation(prog_fine_flow_, "uCurrFull"), 1);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, coarse_flow_tex_);
-    glUniform1i(glGetUniformLocation(prog_fine_flow_, "uCoarseFlow"), 2);
-    glUniform2f(glGetUniformLocation(prog_fine_flow_, "uTexel"),
-                1.0f / static_cast<float>(kLumaFullW),
-                1.0f / static_cast<float>(kLumaFullH));
-    glUniform1i(glGetUniformLocation(prog_fine_flow_, "uCoarsePacked8"),
-                using_float_coarse_flow_ ? 0 : 1);
-    DrawFullScreenQuad(prog_fine_flow_);
-
-    // Pass 3: Strict midpoint (t = 0.5) W3C sRGB linear synthesis to default surface.
+    // Pass 3: W3C sRGB linear synthesis at phase alpha to default surface.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, surfaceWidth, surfaceHeight);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -583,6 +600,7 @@ bool PreviewMemcPipeline::RenderMidpoint(GLuint prevTex,
                 1.0f / static_cast<float>(kLumaFullH));
     glUniform1f(glGetUniformLocation(prog_synthesize_, "uSceneCutThreshold"), sceneCutThreshold);
     glUniform1f(glGetUniformLocation(prog_synthesize_, "uMinConfidence"), minConfidenceThreshold);
+    glUniform1f(glGetUniformLocation(prog_synthesize_, "uAlpha"), alpha);
     DrawFullScreenQuad(prog_synthesize_);
 
     glActiveTexture(GL_TEXTURE0);

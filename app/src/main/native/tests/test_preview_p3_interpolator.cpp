@@ -189,6 +189,162 @@ void TestShaderCompileFallbackDegradesToRealFramePacing() {
     assert(noRefresh.effective_reason == ActiveModeReason::kShaderCompileFallback);
 }
 
+void Test120FpsCap60To120Midpoint() {
+    InterpolationScheduler sched;
+    const int64_t t0 = 5000000000LL;
+    const int64_t interval60 = 16666667LL;  // 60 FPS real source
+    sched.OnRealFramePresented(t0, t0, 1, 30, 5);
+    sched.OnRealFramePresented(t0 + interval60, t0 + interval60, 1, 30, 5);
+
+    InterpScheduleInput in{};
+    in.now_monotonic_ns = t0 + interval60 + 2000000LL;
+    in.effective_mode = PreviewMode::kOpticalFlow120;
+    in.has_valid_history_pair = true;
+    in.display_generation = 1;
+    in.surface_epoch = 30;
+    in.mode_epoch = 5;
+    in.display_refresh_milli_hz = 120000;
+
+    // 60 FPS source on 120 Hz screen -> wait for 1 midpoint (alpha = 0.5).
+    const InterpDecision waitDec = sched.Evaluate(in);
+    assert(waitDec.action == InterpAction::kWaitUntilMidpoint);
+    assert(std::fabs(waitDec.alpha - 0.5f) < 1e-5f);
+    assert(!waitDec.reuse_cached_flow);
+
+    in.now_monotonic_ns = waitDec.target_present_monotonic_ns;
+    const InterpDecision emitDec = sched.Evaluate(in);
+    assert(emitDec.action == InterpAction::kEmitSyntheticMidpoint);
+    assert(std::fabs(emitDec.alpha - 0.5f) < 1e-5f);
+    assert(!emitDec.reuse_cached_flow);
+
+    sched.OnSyntheticFrameEmitted(in.now_monotonic_ns);
+    // Must not emit a 2nd synthetic frame for a 60 FPS pair.
+    in.now_monotonic_ns += 4000000LL;
+    assert(sched.Evaluate(in).action == InterpAction::kNone);
+}
+
+void Test120FpsCap30To120MultiSubframeAndFlowReuse() {
+    InterpolationScheduler sched;
+    const int64_t t0 = 6000000000LL;
+    const int64_t interval30 = 33333333LL;  // 30 FPS real source
+    sched.OnRealFramePresented(t0, t0, 1, 31, 6);
+    sched.OnRealFramePresented(t0 + interval30, t0 + interval30, 1, 31, 6);
+
+    InterpScheduleInput in{};
+    in.effective_mode = PreviewMode::kOpticalFlow120;
+    in.has_valid_history_pair = true;
+    in.display_generation = 1;
+    in.surface_epoch = 31;
+    in.mode_epoch = 6;
+    in.display_refresh_milli_hz = 120000;
+
+    // 30 FPS -> 120 FPS: 3 subframes at alpha = 0.25, 0.50, 0.75.
+    const float expectedAlphas[3] = {0.25f, 0.50f, 0.75f};
+    const bool expectedReuse[3] = {false, true, true};
+    int64_t cursorNs = t0 + interval30 + 1000000LL;
+
+    for (int i = 0; i < 3; ++i) {
+        in.now_monotonic_ns = cursorNs;
+        const InterpDecision waitDec = sched.Evaluate(in);
+        assert(waitDec.action == InterpAction::kWaitUntilMidpoint);
+        assert(std::fabs(waitDec.alpha - expectedAlphas[i]) < 1e-4f);
+        assert(waitDec.reuse_cached_flow == expectedReuse[i]);
+
+        in.now_monotonic_ns = waitDec.target_present_monotonic_ns;
+        const InterpDecision emitDec = sched.Evaluate(in);
+        assert(emitDec.action == InterpAction::kEmitSyntheticMidpoint);
+        assert(std::fabs(emitDec.alpha - expectedAlphas[i]) < 1e-4f);
+        assert(emitDec.reuse_cached_flow == expectedReuse[i]);
+
+        sched.OnSyntheticFrameEmitted(in.now_monotonic_ns);
+        cursorNs = in.now_monotonic_ns + 1000000LL;
+    }
+
+    assert(sched.TotalSyntheticEmitted() == 3);
+    // Hard cap: no 4th synthetic frame for this real pair.
+    in.now_monotonic_ns = cursorNs + 2000000LL;
+    assert(sched.Evaluate(in).action == InterpAction::kNone);
+}
+
+void Test120FpsGuardedSteppedFallback() {
+    PreviewGuardState guard{};
+    // Normal 120 Hz screen -> kOpticalFlow120 active.
+    const auto active120 = ResolveGuardedPreviewMode(
+            PreviewMode::kOpticalFlow120, true, false, guard, 120000, true, false);
+    assert(active120.effective_mode == PreviewMode::kOpticalFlow120);
+    assert(active120.effective_reason == ActiveModeReason::kUserEnabled);
+
+    // 60 Hz screen (< 90 Hz) -> stepped fallback to kOpticalFlow60.
+    const auto lowRefresh = ResolveGuardedPreviewMode(
+            PreviewMode::kOpticalFlow120, true, false, guard, 60000, true, false);
+    assert(lowRefresh.effective_mode == PreviewMode::kOpticalFlow60);
+    assert(lowRefresh.effective_reason == ActiveModeReason::kRefreshRateUnsupported);
+
+    // Thermal throttle (42°C) -> stepped fallback from 120 FPS to 60 FPS.
+    guard.thermal_throttle = true;
+    const auto throttled120 = ResolveGuardedPreviewMode(
+            PreviewMode::kOpticalFlow120, true, false, guard, 120000, true, false);
+    assert(throttled120.effective_mode == PreviewMode::kOpticalFlow60);
+    assert(throttled120.effective_reason == ActiveModeReason::kThermalOrBudgetFallback);
+
+    // Thermal critical (45°C) -> immediate passthrough OFF.
+    guard.thermal_critical = true;
+    const auto critical120 = ResolveGuardedPreviewMode(
+            PreviewMode::kOpticalFlow120, true, false, guard, 120000, true, false);
+    assert(critical120.effective_mode == PreviewMode::kPassthroughOff);
+    assert(critical120.effective_reason == ActiveModeReason::kThermalOrBudgetFallback);
+
+    // Touch preempt -> immediate passthrough OFF.
+    guard = PreviewGuardState{};
+    const auto touched120 = ResolveGuardedPreviewMode(
+            PreviewMode::kOpticalFlow120, true, true, guard, 120000, true, false);
+    assert(touched120.effective_mode == PreviewMode::kPassthroughOff);
+    assert(touched120.effective_reason == ActiveModeReason::kTouchPreempted);
+}
+
+void Test120FpsBypassWhenDesiredSlotsZeroAndAbortCurrentPair() {
+    InterpolationScheduler sched;
+    const int64_t t0 = 20000000000LL;
+    const int64_t interval60 = 16666667LL;  // 60 FPS source
+    sched.OnRealFramePresented(t0, t0, 1, 1, 1);
+    sched.OnRealFramePresented(t0 + interval60, t0 + interval60, 1, 1, 1);
+
+    InterpScheduleInput in{};
+    in.effective_mode = PreviewMode::kOpticalFlow120;
+    in.has_valid_history_pair = true;
+    in.display_generation = 1;
+    in.surface_epoch = 1;
+    in.mode_epoch = 1;
+    in.display_refresh_milli_hz = 90000;  // 90 Hz screen + 60 FPS source -> desiredSlots == 0
+    in.now_monotonic_ns = t0 + interval60 + interval60 / 2;
+    const auto d90 = sched.Evaluate(in);
+    assert(d90.action == InterpAction::kNone);
+
+    // 120 Hz screen + 90 FPS source -> desiredSlots == 0 -> kNone
+    sched.Reset();
+    const int64_t interval90 = 11111111LL;
+    sched.OnRealFramePresented(t0, t0, 1, 1, 1);
+    sched.OnRealFramePresented(t0 + interval90, t0 + interval90, 1, 1, 1);
+    in.display_refresh_milli_hz = 120000;
+    in.now_monotonic_ns = t0 + interval90 + interval90 / 2;
+    const auto d120_90 = sched.Evaluate(in);
+    assert(d120_90.action == InterpAction::kNone);
+
+    // AbortCurrentPair() blocks remaining subframes for the pair without incrementing TotalSyntheticEmitted()
+    sched.Reset();
+    const int64_t interval30 = 33333333LL;
+    sched.OnRealFramePresented(t0, t0, 1, 1, 1);
+    sched.OnRealFramePresented(t0 + interval30, t0 + interval30, 1, 1, 1);
+    in.now_monotonic_ns = t0 + interval30 + interval30 / 4;
+    const auto beforeAbort = sched.Evaluate(in);
+    assert(beforeAbort.action == InterpAction::kEmitSyntheticMidpoint);
+    const uint64_t countBefore = sched.TotalSyntheticEmitted();
+    sched.AbortCurrentPair();
+    assert(sched.TotalSyntheticEmitted() == countBefore);
+    const auto afterAbort = sched.Evaluate(in);
+    assert(afterAbort.action == InterpAction::kNone);
+}
+
 }  // namespace
 
 int main() {
@@ -198,6 +354,10 @@ int main() {
     TestQualityGuardsAndW3cSrgbLinearBlend();
     TestGpuBudgetTripAndRecovery();
     TestShaderCompileFallbackDegradesToRealFramePacing();
+    Test120FpsCap60To120Midpoint();
+    Test120FpsCap30To120MultiSubframeAndFlowReuse();
+    Test120FpsGuardedSteppedFallback();
+    Test120FpsBypassWhenDesiredSlotsZeroAndAbortCurrentPair();
     std::cout << "test_preview_p3_interpolator: ALL PASSED\n";
     return 0;
 }

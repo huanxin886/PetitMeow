@@ -114,7 +114,7 @@ GuardedModeResult ResolveCurrentGuardedMode(PreviewMode reqMode, bool surfaceAtt
             refreshMHz,
             g_gles3ActiveAtomic.load(std::memory_order_acquire),
             g_memcShaderFailedAtomic.load(std::memory_order_acquire));
-    if (res.effective_mode == PreviewMode::kOpticalFlow60 &&
+    if (IsOpticalFlowMode(res.effective_mode) &&
         g_gpuBudgetTrippedAtomic.load(std::memory_order_acquire)) {
         res.effective_mode = (refreshMHz > 0) ? PreviewMode::kRealFramePacing : PreviewMode::kPassthroughOff;
         res.effective_reason = ActiveModeReason::kThermalOrBudgetFallback;

@@ -229,6 +229,8 @@ void PreviewTelemetryCollector::SetModeState(
         group_ = ExperimentGroup::kCTransparentCopy;
     } else if (effective_mode == PreviewMode::kOpticalFlow60) {
         group_ = ExperimentGroup::kDOpticalFlow60;
+    } else if (effective_mode == PreviewMode::kOpticalFlow120) {
+        group_ = ExperimentGroup::kEOpticalFlow120;
     } else {
         group_ = ExperimentGroup::kA1Passthrough;
     }

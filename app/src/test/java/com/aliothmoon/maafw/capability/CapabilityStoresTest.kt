@@ -269,6 +269,49 @@ class CapabilityStoresTest {
     }
 
     @Test
+    fun `OfflineOcrEngine falls back to MaaCustomControllerCreate when DbgController is absent`() = kotlinx.coroutines.runBlocking {
+        val piRoot = File(tempFolder.root, "pi").apply {
+            File(this, "resource").mkdirs()
+        }
+        val imgFile = File(tempFolder.root, "sample.png").apply {
+            writeBytes(OfflineOcrEngine.buildSolidPng(16, 16))
+        }
+        var customCreated = false
+        val fakeRes = io.mockk.mockk<com.sun.jna.Pointer>(relaxed = true)
+        val fakeCustomCtrl = io.mockk.mockk<com.sun.jna.Pointer>(relaxed = true)
+        val fakeTasker = io.mockk.mockk<com.sun.jna.Pointer>(relaxed = true)
+        val fakeLib = io.mockk.mockk<CapabilityOcrMaaLibrary>(relaxed = true)
+        io.mockk.every { fakeLib.MaaResourceCreate() } returns fakeRes
+        io.mockk.every { fakeLib.MaaResourcePostBundle(any(), any()) } returns 1L
+        io.mockk.every { fakeLib.MaaResourceWait(any(), any()) } returns com.aliothmoon.maafw.maa.MaaStatus.SUCCEEDED
+        io.mockk.every { fakeLib.MaaDbgControllerCreate(any()) } returns null
+        io.mockk.every { fakeLib.MaaControllerPostConnection(fakeCustomCtrl) } returns 2L
+        io.mockk.every { fakeLib.MaaControllerWait(fakeCustomCtrl, 2L) } returns com.aliothmoon.maafw.maa.MaaStatus.SUCCEEDED
+        io.mockk.every { fakeLib.MaaTaskerCreate() } returns fakeTasker
+        io.mockk.every { fakeLib.MaaTaskerBindResource(fakeTasker, fakeRes) } returns 1.toByte()
+        io.mockk.every { fakeLib.MaaTaskerBindController(fakeTasker, fakeCustomCtrl) } returns 1.toByte()
+        io.mockk.every { fakeLib.MaaTaskerInited(fakeTasker) } returns 1.toByte()
+        io.mockk.every { fakeLib.MaaImageBufferCreate() } returns null
+
+        val engine = OfflineOcrEngine(
+            piRootProvider = { piRoot },
+            cacheDirProvider = { tempFolder.root },
+            libraryLoader = { fakeLib },
+            customControllerCreator = {
+                customCreated = true
+                fakeCustomCtrl to Any()
+            },
+        )
+        val res = engine.recognize(imgFile.absolutePath, roi = listOf(0, 0, 16, 16))
+        assertTrue("MaaCustomControllerCreate fallback must be invoked when DbgController returns null", customCreated)
+        assertEquals("MaaImageBufferCreate returned null", res.exceptionOrNull()?.message)
+        io.mockk.verify(exactly = 1) { fakeLib.MaaControllerPostConnection(fakeCustomCtrl) }
+        io.mockk.verify(exactly = 1) { fakeLib.MaaTaskerBindController(fakeTasker, fakeCustomCtrl) }
+        engine.invalidate()
+        io.mockk.verify(exactly = 1) { fakeLib.MaaControllerDestroy(fakeCustomCtrl) }
+    }
+
+    @Test
     fun `PageLoopStore clamps values and persists round-trip`() {
         val file = File(tempFolder.root, "page_loops.json")
         val store = PageLoopStore(file)

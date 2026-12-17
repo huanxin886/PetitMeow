@@ -4,10 +4,12 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
+import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.Structure
 import com.sun.jna.ptr.ByteByReference
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.LongByReference
@@ -47,6 +49,7 @@ interface CapabilityOcrMaaLibrary : Library {
     fun MaaResourceWait(res: Pointer?, id: Long): Int
 
     fun MaaDbgControllerCreate(readPath: String): Pointer?
+    fun MaaCustomControllerCreate(controller: CustomControllerCallbacks, callbackArg: Pointer?): Pointer?
     fun MaaControllerDestroy(ctrl: Pointer?)
     fun MaaControllerPostConnection(ctrl: Pointer?): Long
     fun MaaControllerWait(ctrl: Pointer?, id: Long): Int
@@ -93,6 +96,7 @@ interface CapabilityOcrMaaLibrary : Library {
     fun MaaStringBufferCreate(): Pointer?
     fun MaaStringBufferDestroy(handle: Pointer?)
     fun MaaStringBufferGet(handle: Pointer?): String?
+    fun MaaStringBufferSet(handle: Pointer?, str: String): Byte
 
     fun MaaImageBufferCreate(): Pointer?
     fun MaaImageBufferDestroy(handle: Pointer?)
@@ -100,6 +104,73 @@ interface CapabilityOcrMaaLibrary : Library {
 
     fun MaaRectCreate(): Pointer?
     fun MaaRectDestroy(handle: Pointer?)
+
+    fun interface BoolNoArgCallback : Callback {
+        fun invoke(transArg: Pointer?): Byte
+    }
+
+    fun interface RequestUuidCallback : Callback {
+        fun invoke(transArg: Pointer?, buffer: Pointer?): Byte
+    }
+
+    fun interface GetFeaturesCallback : Callback {
+        fun invoke(transArg: Pointer?): Long
+    }
+
+    fun interface ScreencapCallback : Callback {
+        fun invoke(transArg: Pointer?, buffer: Pointer?): Byte
+    }
+
+    /**
+     * 对齐 `MaaCustomControllerCallbacks`（21 个函数指针字段），
+     * 供 MaaFramework v6.0.0 未打包 `libMaaDbgControlUnit.so` 时作为零体积离线 OCR 占位控制器。
+     */
+    @Structure.FieldOrder(
+        "connect",
+        "connected",
+        "request_uuid",
+        "get_features",
+        "start_app",
+        "stop_app",
+        "screencap",
+        "click",
+        "swipe",
+        "touch_down",
+        "touch_move",
+        "touch_up",
+        "click_key",
+        "input_text",
+        "key_down",
+        "key_up",
+        "scroll",
+        "relative_move",
+        "shell",
+        "inactive",
+        "get_info",
+    )
+    class CustomControllerCallbacks : Structure() {
+        @JvmField var connect: BoolNoArgCallback? = null
+        @JvmField var connected: BoolNoArgCallback? = null
+        @JvmField var request_uuid: RequestUuidCallback? = null
+        @JvmField var get_features: GetFeaturesCallback? = null
+        @JvmField var start_app: Pointer? = null
+        @JvmField var stop_app: Pointer? = null
+        @JvmField var screencap: ScreencapCallback? = null
+        @JvmField var click: Pointer? = null
+        @JvmField var swipe: Pointer? = null
+        @JvmField var touch_down: Pointer? = null
+        @JvmField var touch_move: Pointer? = null
+        @JvmField var touch_up: Pointer? = null
+        @JvmField var click_key: Pointer? = null
+        @JvmField var input_text: Pointer? = null
+        @JvmField var key_down: Pointer? = null
+        @JvmField var key_up: Pointer? = null
+        @JvmField var scroll: Pointer? = null
+        @JvmField var relative_move: Pointer? = null
+        @JvmField var shell: Pointer? = null
+        @JvmField var inactive: BoolNoArgCallback? = null
+        @JvmField var get_info: Pointer? = null
+    }
 }
 
 /**
@@ -112,6 +183,11 @@ class OfflineOcrEngine(
     private val piRootProvider: () -> File,
     private val cacheDirProvider: () -> File,
     private val libraryLoader: () -> CapabilityOcrMaaLibrary? = { loadDefaultLibrary(cacheDirProvider()) },
+    private val customControllerCreator: (CapabilityOcrMaaLibrary) -> Pair<Pointer?, Any?> = { lib ->
+        val callbacks = buildOfflineCustomControllerCallbacks(lib)
+        lib.MaaCustomControllerCreate(callbacks, null) to callbacks
+    },
+    private val encodedImageSetter: (CapabilityOcrMaaLibrary, Pointer?, ByteArray) -> Boolean = ::setEncodedImageBuffer,
 ) {
     private data class Session(
         val lib: CapabilityOcrMaaLibrary,
@@ -119,6 +195,8 @@ class OfflineOcrEngine(
         val resource: Pointer,
         val controller: Pointer,
         val tasker: Pointer,
+        /** 持有自定义控制器回调结构体强引用，防止 JNA 回调跳板在会话存活期被 GC 回收 */
+        val customCallbacks: Any? = null,
     )
 
     private val lock = Any()
@@ -191,6 +269,7 @@ class OfflineOcrEngine(
         var res: Pointer? = null
         var ctrl: Pointer? = null
         var tasker: Pointer? = null
+        var customCallbacks: Any? = null
         try {
             res = lib.MaaResourceCreate()
                 ?: throw IllegalStateException("MaaResourceCreate returned null")
@@ -202,11 +281,17 @@ class OfflineOcrEngine(
                 }
             }
 
+            // 优先尝试 DbgController（若运行期存在 libMaaDbgControlUnit.so），缺失时回退内置 CustomController
             ctrl = lib.MaaDbgControllerCreate(seedDir.absolutePath)
-                ?: throw IllegalStateException("MaaDbgControllerCreate returned null")
+            if (ctrl == null) {
+                val (customCtrl, callbacks) = customControllerCreator(lib)
+                customCallbacks = callbacks
+                ctrl = customCtrl
+                    ?: throw IllegalStateException("MaaDbgControllerCreate and MaaCustomControllerCreate returned null")
+            }
             val connId = lib.MaaControllerPostConnection(ctrl)
             if (connId == INVALID_ID || lib.MaaControllerWait(ctrl, connId) != MaaStatus.SUCCEEDED) {
-                throw IllegalStateException("MaaDbgController connection failed")
+                throw IllegalStateException("Offline OCR controller connection failed")
             }
 
             tasker = lib.MaaTaskerCreate()
@@ -218,7 +303,7 @@ class OfflineOcrEngine(
                 throw IllegalStateException("MaaTasker initialization failed for offline OCR")
             }
 
-            val created = Session(lib, piPath, res, ctrl, tasker)
+            val created = Session(lib, piPath, res, ctrl, tasker, customCallbacks)
             cachedSession = created
             return created
         } catch (t: Throwable) {
@@ -252,10 +337,7 @@ class OfflineOcrEngine(
         val detailBuf = lib.MaaStringBufferCreate()
         val rectBuf = lib.MaaRectCreate()
         try {
-            val encodedOk = Memory(encodedImage.size.toLong()).use { mem ->
-                mem.write(0L, encodedImage, 0, encodedImage.size)
-                lib.MaaImageBufferSetEncoded(imgBuf, mem, encodedImage.size.toLong()).toInt() != 0
-            }
+            val encodedOk = encodedImageSetter(lib, imgBuf, encodedImage)
             if (!encodedOk) {
                 throw IOException("MaaImageBufferSetEncoded failed to decode image")
             }
@@ -380,6 +462,42 @@ class OfflineOcrEngine(
                         cachedLib = it
                     }
                 }.getOrNull()
+            }
+        }
+
+        private fun setEncodedImageBuffer(
+            lib: CapabilityOcrMaaLibrary,
+            imgBuf: Pointer?,
+            encodedImage: ByteArray,
+        ): Boolean = Memory(encodedImage.size.toLong()).use { mem ->
+            mem.write(0L, encodedImage, 0, encodedImage.size)
+            lib.MaaImageBufferSetEncoded(imgBuf, mem, encodedImage.size.toLong()).toInt() != 0
+        }
+
+        private fun buildOfflineCustomControllerCallbacks(
+            lib: CapabilityOcrMaaLibrary,
+        ): CapabilityOcrMaaLibrary.CustomControllerCallbacks {
+            val seedPng = buildSolidPng(16, 16)
+            return CapabilityOcrMaaLibrary.CustomControllerCallbacks().apply {
+                connect = CapabilityOcrMaaLibrary.BoolNoArgCallback { 1.toByte() }
+                connected = CapabilityOcrMaaLibrary.BoolNoArgCallback { 1.toByte() }
+                request_uuid = CapabilityOcrMaaLibrary.RequestUuidCallback { _, buffer ->
+                    if (buffer != null) {
+                        runCatching { lib.MaaStringBufferSet(buffer, "petit-offline-ocr") }
+                    }
+                    1.toByte()
+                }
+                get_features = CapabilityOcrMaaLibrary.GetFeaturesCallback { 0L }
+                screencap = CapabilityOcrMaaLibrary.ScreencapCallback { _, buffer ->
+                    if (buffer == null) return@ScreencapCallback 0.toByte()
+                    runCatching {
+                        Memory(seedPng.size.toLong()).use { mem ->
+                            mem.write(0L, seedPng, 0, seedPng.size)
+                            lib.MaaImageBufferSetEncoded(buffer, mem, seedPng.size.toLong())
+                        }
+                    }.getOrDefault(0.toByte())
+                }
+                inactive = CapabilityOcrMaaLibrary.BoolNoArgCallback { 1.toByte() }
             }
         }
 

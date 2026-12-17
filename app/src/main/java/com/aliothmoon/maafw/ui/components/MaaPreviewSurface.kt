@@ -30,13 +30,16 @@ import kotlinx.coroutines.launch
  */
 private const val FIXED_SIZE_DELAY_MS = 50L
 
-/** 预览 Surface 期望帧率提示（Hz）：避免合成器在非活跃前台态主动压低预览刷新率 */
+/** 预览 Surface 默认期望帧率提示（Hz）：避免合成器在非活跃前台态主动压低预览刷新率 */
 internal const val PREVIEW_TARGET_FRAME_RATE_HZ = 60f
 
+/** 光流补帧 120 FPS 模式下的 Surface 期望帧率提示（Hz） */
+internal const val PREVIEW_HIGH_TARGET_FRAME_RATE_HZ = 120f
+
 @RequiresApi(Build.VERSION_CODES.R)
-private fun setSurfaceFrameRateApi30(surface: Surface) {
+private fun setSurfaceFrameRateApi30(surface: Surface, frameRateHz: Float) {
     surface.setFrameRate(
-        PREVIEW_TARGET_FRAME_RATE_HZ,
+        frameRateHz,
         Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
     )
 }
@@ -46,17 +49,23 @@ private fun setSurfaceFrameRateApi30(surface: Surface) {
  */
 internal fun applyPreviewFrameRateHint(
     surface: Surface?,
+    targetFrameRateHz: Float = PREVIEW_TARGET_FRAME_RATE_HZ,
     sdkInt: Int = Build.VERSION.SDK_INT,
-    applyHint: (Surface) -> Unit = { target ->
+    applyHint: (Surface, Float) -> Unit = { target, hz ->
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            setSurfaceFrameRateApi30(target)
+            setSurfaceFrameRateApi30(target, hz)
         }
     },
 ): Boolean {
     if (sdkInt < Build.VERSION_CODES.R || surface == null) return false
+    val safeHz = if (targetFrameRateHz.isFinite() && targetFrameRateHz > 0f) {
+        targetFrameRateHz
+    } else {
+        PREVIEW_TARGET_FRAME_RATE_HZ
+    }
     return runCatching {
         if (!surface.isValid) return false
-        applyHint(surface)
+        applyHint(surface, safeHz)
         true
     }.getOrDefault(false)
 }
@@ -83,12 +92,14 @@ fun MaaPreviewSurface(
     onSurfaceAvailable: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     modifier: Modifier = Modifier,
+    targetFrameRateHz: Float = PREVIEW_TARGET_FRAME_RATE_HZ,
     overlay: @Composable () -> Unit = {},
 ) {
     val currentResolution by rememberUpdatedState(resolution)
     val currentCreated by rememberUpdatedState(onSurfaceCreated)
     val currentAvailable by rememberUpdatedState(onSurfaceAvailable)
     val currentDestroyed by rememberUpdatedState(onSurfaceDestroyed)
+    val currentTargetFrameRateHz by rememberUpdatedState(targetFrameRateHz)
     val scope = rememberCoroutineScope()
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -101,7 +112,7 @@ fun MaaPreviewSurface(
                             holder.setFormat(PixelFormat.RGBA_8888)
                             holder.addCallback(object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(holder: SurfaceHolder) {
-                                    applyPreviewFrameRateHint(holder.surface)
+                                    applyPreviewFrameRateHint(holder.surface, currentTargetFrameRateHz)
                                     currentCreated()
                                     scope.launch {
                                         delay(FIXED_SIZE_DELAY_MS)
@@ -118,7 +129,7 @@ fun MaaPreviewSurface(
                                 ) {
                                     val res = currentResolution
                                     if (width == res.width && height == res.height) {
-                                        applyPreviewFrameRateHint(holder.surface)
+                                        applyPreviewFrameRateHint(holder.surface, currentTargetFrameRateHz)
                                         currentAvailable(holder.surface)
                                     }
                                 }
@@ -128,6 +139,9 @@ fun MaaPreviewSurface(
                                 }
                             })
                         }
+                    },
+                    update = { surfaceView ->
+                        applyPreviewFrameRateHint(surfaceView.holder.surface, currentTargetFrameRateHz)
                     },
                 )
             }

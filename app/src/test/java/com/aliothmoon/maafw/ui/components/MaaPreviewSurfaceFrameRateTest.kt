@@ -20,7 +20,7 @@ class MaaPreviewSurfaceFrameRateTest {
         val ok = applyPreviewFrameRateHint(
             surface = surface,
             sdkInt = Build.VERSION_CODES.Q,
-            applyHint = { applied++ },
+            applyHint = { _, _ -> applied++ },
         )
 
         assertFalse(ok)
@@ -37,34 +37,42 @@ class MaaPreviewSurfaceFrameRateTest {
             applyPreviewFrameRateHint(
                 surface = null,
                 sdkInt = Build.VERSION_CODES.R,
-                applyHint = { applied++ },
+                applyHint = { _, _ -> applied++ },
             ),
         )
         assertFalse(
             applyPreviewFrameRateHint(
                 surface = invalidSurface,
                 sdkInt = Build.VERSION_CODES.R,
-                applyHint = { applied++ },
+                applyHint = { _, _ -> applied++ },
             ),
         )
         assertEquals(0, applied)
     }
 
     @Test
-    fun `applies frame rate hint on API 30 plus for valid surface`() {
+    fun `applies frame rate hint on API 30 plus for valid surface including 120Hz`() {
         val surface = mockk<Surface>()
         every { surface.isValid } returns true
-        val received = mutableListOf<Surface>()
+        val received = mutableListOf<Pair<Surface, Float>>()
 
-        val ok = applyPreviewFrameRateHint(
+        val ok60 = applyPreviewFrameRateHint(
             surface = surface,
             sdkInt = Build.VERSION_CODES.R,
-            applyHint = { received += it },
+            applyHint = { target, hz -> received += target to hz },
+        )
+        val ok120 = applyPreviewFrameRateHint(
+            surface = surface,
+            targetFrameRateHz = PREVIEW_HIGH_TARGET_FRAME_RATE_HZ,
+            sdkInt = Build.VERSION_CODES.R,
+            applyHint = { target, hz -> received += target to hz },
         )
 
-        assertTrue(ok)
-        assertEquals(listOf(surface), received)
+        assertTrue(ok60)
+        assertTrue(ok120)
+        assertEquals(listOf(surface to 60f, surface to 120f), received)
         assertEquals(60f, PREVIEW_TARGET_FRAME_RATE_HZ, 0.001f)
+        assertEquals(120f, PREVIEW_HIGH_TARGET_FRAME_RATE_HZ, 0.001f)
     }
 
     @Test
@@ -75,7 +83,7 @@ class MaaPreviewSurfaceFrameRateTest {
         val ok = applyPreviewFrameRateHint(
             surface = surface,
             sdkInt = Build.VERSION_CODES.TIRAMISU,
-            applyHint = { throw IllegalStateException("surface released concurrently") },
+            applyHint = { _, _ -> throw IllegalStateException("surface released concurrently") },
         )
 
         assertFalse(ok)

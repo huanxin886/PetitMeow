@@ -115,6 +115,7 @@ public class NativeBridgeLib {
     public static final int PREVIEW_MODE_REAL_FRAME_PACING = 1;
     public static final int PREVIEW_MODE_TRANSPARENT_COPY = 2;
     public static final int PREVIEW_MODE_OPTICAL_FLOW_60FPS = 3;
+    public static final int PREVIEW_MODE_OPTICAL_FLOW_120FPS = 4;
 
     private static volatile boolean previewTelemetryDebugEnabled = false;
     private static volatile boolean previewPacingDebugEnabled = false;
@@ -303,7 +304,7 @@ public class NativeBridgeLib {
     }
 
     public static void setPreviewSmoothnessMode(int mode) {
-        int clamped = (mode >= PREVIEW_MODE_OFF && mode <= PREVIEW_MODE_OPTICAL_FLOW_60FPS)
+        int clamped = (mode >= PREVIEW_MODE_OFF && mode <= PREVIEW_MODE_OPTICAL_FLOW_120FPS)
                 ? mode
                 : PREVIEW_MODE_OFF;
         PreviewDebugBridge bridge = previewDebugBridge;

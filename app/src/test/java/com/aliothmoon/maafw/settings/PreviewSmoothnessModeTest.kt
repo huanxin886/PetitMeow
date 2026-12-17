@@ -23,13 +23,14 @@ class PreviewSmoothnessModeTest {
     }
 
     @Test
-    fun `parse enforces strict 3-tier enum with zero legacy aliases`() {
+    fun `parse enforces strict 4-tier enum with zero legacy aliases`() {
         assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse(null))
         assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse(""))
         assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("OFF"))
         assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("off"))
         assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("PASSTHROUGH"))
         assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("60FPS"))
+        assertEquals(PreviewSmoothnessMode.OFF, PreviewSmoothnessMode.parse("120FPS"))
         assertEquals(
             PreviewSmoothnessMode.REAL_FRAME_PACING,
             PreviewSmoothnessMode.parse("REAL_FRAME_PACING"),
@@ -38,6 +39,10 @@ class PreviewSmoothnessModeTest {
             PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
             PreviewSmoothnessMode.parse("OPTICAL_FLOW_60FPS"),
         )
+        assertEquals(
+            PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+            PreviewSmoothnessMode.parse("OPTICAL_FLOW_120FPS"),
+        )
     }
 
     @Test
@@ -45,6 +50,11 @@ class PreviewSmoothnessModeTest {
         assertFalse(PreviewSmoothnessMode.OFF.requiresRiskConfirmation)
         assertTrue(PreviewSmoothnessMode.REAL_FRAME_PACING.requiresRiskConfirmation)
         assertTrue(PreviewSmoothnessMode.OPTICAL_FLOW_60FPS.requiresRiskConfirmation)
+        assertTrue(PreviewSmoothnessMode.OPTICAL_FLOW_120FPS.requiresRiskConfirmation)
+        assertTrue(PreviewSmoothnessMode.OPTICAL_FLOW_60FPS.isOpticalFlow)
+        assertTrue(PreviewSmoothnessMode.OPTICAL_FLOW_120FPS.isOpticalFlow)
+        assertEquals(60, PreviewSmoothnessMode.OPTICAL_FLOW_60FPS.maxTargetFps)
+        assertEquals(120, PreviewSmoothnessMode.OPTICAL_FLOW_120FPS.maxTargetFps)
 
         assertEquals(
             NativeBridgeLib.PREVIEW_MODE_OFF,
@@ -57,6 +67,10 @@ class PreviewSmoothnessModeTest {
         assertEquals(
             NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_60FPS,
             PreviewSmoothnessMode.OPTICAL_FLOW_60FPS.nativeMode,
+        )
+        assertEquals(
+            NativeBridgeLib.PREVIEW_MODE_OPTICAL_FLOW_120FPS,
+            PreviewSmoothnessMode.OPTICAL_FLOW_120FPS.nativeMode,
         )
     }
 
@@ -236,6 +250,97 @@ class PreviewSmoothnessModeTest {
                 source = GameFpsSourceKind.TASK_FPS,
                 mode = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS,
                 status = genericFallback,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+
+        val interp120Active = PreviewStatusSnapshot(
+            requestedMode = "optical_flow_120fps",
+            effectiveMode = "optical_flow_120fps",
+            effectiveReason = "user_enabled",
+            gles3Active = true,
+        )
+        assertTrue(interp120Active.isOpticalFlowActive)
+        assertTrue(interp120Active.isOpticalFlow120Active)
+        assertEquals(120, interp120Active.effectiveMaxFps)
+        assertEquals(
+            "60 → 120 FPS · 补帧",
+            formatDualStateFpsBadgeText(
+                fps = 60f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+                status = interp120Active,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+        assertEquals(
+            "30 → 120 FPS · 补帧",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.FRAME_COUNT,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+                status = interp120Active,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+        val thermalStepped120 = interp120Active.copy(
+            effectiveMode = "optical_flow_60fps",
+            effectiveReason = "thermal_or_budget_fallback",
+            thermalThrottle = true,
+        )
+        assertEquals(
+            "60 FPS · 温控降级",
+            formatDualStateFpsBadgeText(
+                fps = 60f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+                status = thermalStepped120,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+
+        // 90 Hz screen caps effectiveMaxFps at 90: 30 FPS -> 90 FPS, 60 FPS -> no interpolation ("60 FPS")
+        val parsed90 = PreviewStatusSnapshot.parseOrNull(
+            """{"requestedMode":"optical_flow_120fps","effectiveMode":"optical_flow_120fps","effectiveReason":"user_enabled","gles3Active":true,"displayRefreshHz":90.0}""",
+        )!!
+        assertEquals(90, parsed90.effectiveMaxFps)
+        assertEquals(
+            "30 → 90 FPS · 补帧",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.FRAME_COUNT,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+                status = parsed90,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+        assertEquals(
+            "60 FPS · SF",
+            formatDualStateFpsBadgeText(
+                fps = 60f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+                status = parsed90,
                 interpTag = "补帧",
                 pacingTag = "稳帧",
                 touchTag = "触控直通",

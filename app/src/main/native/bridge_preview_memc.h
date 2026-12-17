@@ -27,14 +27,25 @@ public:
     bool IsInitialized() const { return initialized_; }
     bool IsUsingFloatCoarseFlow() const { return using_float_coarse_flow_; }
 
-    // Renders strict midpoint (t = 0.5) synthetic frame from prevTex (T_{n-1}) and currTex (T_n)
+    // Must be called whenever a new real frame overwrites a history texture slot or history is invalidated.
+    void InvalidateFlowCache() {
+        cached_flow_valid_ = false;
+        cached_prev_tex_ = 0;
+        cached_curr_tex_ = 0;
+    }
+
+    // Renders synthetic frame at phase alpha in (0, 1) from prevTex (T_{n-1}) and currTex (T_n)
     // to default framebuffer 0 at (surfaceWidth x surfaceHeight).
+    // When reuseCachedFlow is true and (prevTex, currTex) matches the last computed flow pair,
+    // Pass 1-2 optical flow estimation is skipped to cut multi-subframe GPU cost.
     bool RenderMidpoint(GLuint prevTex,
                         GLuint currTex,
                         int32_t surfaceWidth,
                         int32_t surfaceHeight,
                         float sceneCutThreshold,
-                        float minConfidenceThreshold);
+                        float minConfidenceThreshold,
+                        float alpha = 0.5f,
+                        bool reuseCachedFlow = false);
 
 private:
     bool BuildAllPrograms();
@@ -44,6 +55,9 @@ private:
     bool initialized_ = false;
     bool init_failed_ = false;
     bool using_float_coarse_flow_ = false;
+    bool cached_flow_valid_ = false;
+    GLuint cached_prev_tex_ = 0;
+    GLuint cached_curr_tex_ = 0;
 
     GLuint prog_luma_extract_ = 0;
     GLuint prog_luma_downsample_ = 0;

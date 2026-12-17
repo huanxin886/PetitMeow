@@ -493,6 +493,7 @@ private fun PreviewSmoothnessSettingRow(
         PreviewSmoothnessMode.OFF to stringResource(R.string.settings_preview_smoothness_off),
         PreviewSmoothnessMode.REAL_FRAME_PACING to stringResource(R.string.settings_preview_smoothness_pacing),
         PreviewSmoothnessMode.OPTICAL_FLOW_60FPS to stringResource(R.string.settings_preview_smoothness_optical_flow),
+        PreviewSmoothnessMode.OPTICAL_FLOW_120FPS to stringResource(R.string.settings_preview_smoothness_optical_flow_120),
     )
     val infoText = if (isPrivilegedBackend) {
         stringResource(R.string.settings_preview_smoothness_risk_desc)
@@ -519,7 +520,10 @@ private fun PreviewSmoothnessSettingRow(
                     enabled = isPrivilegedBackend,
                     onSelect = { target ->
                         if (target == selectedMode) return@MaaSingleChoiceFlow
-                        if (selectedMode == PreviewSmoothnessMode.OFF && target.requiresRiskConfirmation) {
+                        val needsConfirm =
+                            (selectedMode == PreviewSmoothnessMode.OFF && target.requiresRiskConfirmation) ||
+                                target == PreviewSmoothnessMode.OPTICAL_FLOW_120FPS
+                        if (needsConfirm) {
                             pendingConfirmMode = target
                         } else {
                             onSelectMode(target)
@@ -538,10 +542,13 @@ private fun PreviewSmoothnessSettingRow(
                 text = {
                     Text(
                         stringResource(
-                            if (target == PreviewSmoothnessMode.OPTICAL_FLOW_60FPS) {
-                                R.string.settings_preview_smoothness_confirm_optical_flow_msg
-                            } else {
-                                R.string.settings_preview_smoothness_confirm_pacing_msg
+                            when (target) {
+                                PreviewSmoothnessMode.OPTICAL_FLOW_120FPS ->
+                                    R.string.settings_preview_smoothness_confirm_optical_flow_120_msg
+                                PreviewSmoothnessMode.OPTICAL_FLOW_60FPS ->
+                                    R.string.settings_preview_smoothness_confirm_optical_flow_msg
+                                else ->
+                                    R.string.settings_preview_smoothness_confirm_pacing_msg
                             },
                         ),
                     )

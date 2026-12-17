@@ -94,6 +94,8 @@ import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaCardSurface
 import com.aliothmoon.maafw.ui.components.MaaPreviewSurface
 import com.aliothmoon.maafw.ui.components.MaaTouchOverlay
+import com.aliothmoon.maafw.ui.components.PREVIEW_HIGH_TARGET_FRAME_RATE_HZ
+import com.aliothmoon.maafw.ui.components.PREVIEW_TARGET_FRAME_RATE_HZ
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
 import kotlinx.coroutines.Job
@@ -134,6 +136,14 @@ internal fun rememberMovablePreview(
     var lastSentSurface by remember { mutableStateOf<PlatformSurface?>(null) }
     return remember {
         movableContentOf {
+            val sessionVm = rememberOptionalSessionViewModel()
+            val smoothnessMode = sessionVm?.previewSmoothnessMode?.collectAsStateWithLifecycle()?.value
+                ?: PreviewSmoothnessMode.OFF
+            val surfaceTargetHz = if (smoothnessMode == PreviewSmoothnessMode.OPTICAL_FLOW_120FPS) {
+                PREVIEW_HIGH_TARGET_FRAME_RATE_HZ
+            } else {
+                PREVIEW_TARGET_FRAME_RATE_HZ
+            }
             MaaPreviewSurface(
                 resolution = currentResolution,
                 surfaceEpoch = currentSurfaceEpoch(),
@@ -150,6 +160,7 @@ internal fun rememberMovablePreview(
                     currentDestroyed()
                 },
                 modifier = Modifier.fillMaxSize(),
+                targetFrameRateHz = surfaceTargetHz,
             ) {
                 // 小窗内不画触摸轨迹：画面已缩到巴掌大，轨迹只会糊住画面（对齐 MaaMeow）
                 // 独立成叶子 Composable 并节流高频 MOVE 刷新，避免触点变化牵连 FPS 角标与预览树重组
@@ -200,11 +211,19 @@ internal fun formatDualStateFpsBadgeText(
     val rounded = fps.roundToInt()
     return when {
         status.touchActive -> "$rounded FPS · $touchTag"
-        status.thermalCritical || (status.thermalThrottle && mode == PreviewSmoothnessMode.OPTICAL_FLOW_60FPS) ->
+        status.thermalCritical || (status.thermalThrottle && mode.isOpticalFlow) ->
             "$rounded FPS · $thermalTag"
         status.isDegraded -> "$rounded FPS · $degradedTag"
         status.isOpticalFlowActive -> {
-            val targetOut = (rounded * 2).coerceIn(rounded, 60)
+            val cap = status.effectiveMaxFps.coerceAtLeast(60)
+            val maxMult = if (cap >= 90) 4 else 2
+            val targetOut = if (rounded > 0 && rounded < cap) {
+                val mult = cap / rounded
+                if (mult >= 2) (rounded * mult.coerceAtMost(maxMult)).coerceIn(rounded, cap)
+                else rounded
+            } else {
+                rounded
+            }
             if (rounded > 0 && targetOut > rounded) "$rounded → $targetOut FPS · $interpTag"
             else formatFpsBadgeText(fps, source)
         }
