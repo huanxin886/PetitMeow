@@ -167,6 +167,7 @@ add_library(petit_core STATIC
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
     src/task_cook.cpp
+    src/cooking_plan_runner.cpp
     src/task_craft.cpp
     src/task_shop.cpp
     src/task_recovery.cpp
@@ -621,4 +622,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_star_visit_intl COMMAND test_star_visit_intl)
     petit_configure_test_env(test_star_visit_intl 40)
+
+    # S7 烹饪计划执行器与非 16:9 缩放单测
+    add_executable(test_cooking_plan_runner tests/test_cooking_plan_runner.cpp)
+    target_link_libraries(test_cooking_plan_runner PRIVATE petit_core)
+    target_include_directories(test_cooking_plan_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_cooking_plan_runner PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_cooking_plan_runner PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_cooking_plan_runner COMMAND test_cooking_plan_runner)
+    petit_configure_test_env(test_cooking_plan_runner 40)
 endif()
