@@ -1,4 +1,5 @@
 #include "petit/tasks_v2.hpp"
+#include "stamina_toast_latch.hpp"
 #include "task_internal.hpp"
 
 #include <algorithm>
@@ -326,6 +327,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double eat_cooldown_until = -1e9;
     double eat_guard_until = -1e9;
     int eat_no_gain_streak = 0;
+    detail::StaminaToastEatLatch eat_toast_latch{};
     double last_fish_t = -1e9;
     double last_pickup_t = -1e9;
     double last_jump_t = -1e9;
@@ -535,10 +537,22 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 res.food_bag_circuit_broken = true;
                 return;
             }
-            if (now < eat_cooldown_until) return;
+            const bool latch_armed = eat_toast_latch.consumed();
+            if (!latch_armed && now < eat_cooldown_until) return;
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
-            if (!fst.hunger_zero && !fst.low_stamina_toast) {
+            const bool need_eat_signal = fst.hunger_zero || fst.low_stamina_toast;
+            bool hud_ready = false;
+            if (latch_armed) {
+                hud_ready = is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true);
+                // 仅在清晰空闲 HUD 且吐司彻底消退时解锁单次吐司锁存；进食动画遮挡 HUD 期间不解锁。
+                eat_toast_latch.observe(hud_ready, fst.food_slot_visible, fst.hunger_zero, fst.low_stamina_toast);
+            }
+            if (now < eat_cooldown_until) return;
+            if (!need_eat_signal) {
                 eat_no_gain_streak = 0;
+                return;
+            }
+            if (!eat_toast_latch.should_trigger(fst.hunger_zero, fst.low_stamina_toast)) {
                 return;
             }
             // 挥斧/挥工具短暂隐藏快捷食物槽期间不盲点、不累加无提升计数、不误报食物耗尽。
@@ -546,13 +560,18 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 return;
             }
             // 使用工具/抛竿或打开地图/来电/好友总结/对话/菜单时直接跳过，既不盲点也不累加无提升计数。
-            if (!is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) return;
+            if (!latch_armed) {
+                hud_ready = is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true);
+            }
+            if (!hud_ready) return;
             const int prev_openings = backoff.openings();
+            const bool triggered_by_toast = !fst.hunger_zero && fst.low_stamina_toast;
             bool pre_blocked = false;
             const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false, 1.2, 0.12, &pre_blocked);
             if (pre_blocked || er.slot_hidden_deferred) return;
             eat_ran_this_tick = true;
             last_eat_t = ctx.clock->now_s();
+            eat_toast_latch.on_eat_result(triggered_by_toast, er, backoff.openings());
             if (er.food_bag_misopened) {
                 ++res.food_bag_misopens;
             }
@@ -569,6 +588,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 if (prev_openings > 0 && backoff.openings() == 0) {
                     detail::emit_info(ctx, "探索伴随连续 2 次成功恢复体力，已重置便携餐食包误开计数");
                 }
+            } else if (er.outcome == EatOutcome::OvereatDismissed) {
+                eat_no_gain_streak = 0;
+                eat_guard_until = last_eat_t + 1.20;
+                eat_cooldown_until = last_eat_t + 2.40;
             } else if (er.food_bag_misopened) {
                 // 探索伴随模式：第 1 次误开 1.0s 短冷却，第 2 次误开延长冷却至 4.2s。
                 ++eat_no_gain_streak;
@@ -1136,6 +1159,7 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     std::size_t wp_idx = 0;
     int wp_stall_steps = 0;
     std::int64_t last_override_rev = 0;
+    detail::StaminaToastEatLatch eat_toast_latch{};
     {
         nav::NavSessionOptions opt{};
         opt.use_cached_map = cfg.use_cached_map;
@@ -1164,6 +1188,7 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     double last_hit = -1e9;
     int ticks = 0;
     NetworkReconnectGuard net_guard{};
+    double eat_cooldown_until = -1e9;
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
@@ -1200,17 +1225,32 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
         } else if (nr.recovered()) {
             continue;
         }
-        if (cfg.auto_eat && ctx.food && is_pre_eat_hud_ready(ctx, cap.value.view(), /*require_idle_hud=*/true)) {
+        if (cfg.auto_eat && ctx.food) {
             const auto fst = ctx.food->inspect(cap.value.view(), *ctx.mapper);
-            if (fst.hunger_zero || fst.low_stamina_toast) {
+            const bool hud_ready = is_pre_eat_hud_ready(ctx, cap.value.view(), /*require_idle_hud=*/true);
+            eat_toast_latch.observe(hud_ready, fst.food_slot_visible, fst.hunger_zero, fst.low_stamina_toast);
+            const bool slot_ready_for_toast = !fst.low_stamina_toast || fst.food_slot_visible;
+            if (ctx.clock->now_s() >= eat_cooldown_until &&
+                hud_ready &&
+                slot_ready_for_toast &&
+                eat_toast_latch.should_trigger(fst.hunger_zero, fst.low_stamina_toast)) {
+                const bool triggered_by_toast = !fst.hunger_zero && fst.low_stamina_toast;
                 if (joy.has_value()) joy->release_move();
                 const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false);
+                eat_toast_latch.on_eat_result(triggered_by_toast, er, ctx.food->bag_backoff().openings());
+                const double after_eat = ctx.clock->now_s();
                 if (er.outcome == EatOutcome::AteRestored) {
                     ++res.eat_actions;
+                    eat_cooldown_until = after_eat + 4.20;
+                } else if (er.outcome == EatOutcome::OvereatDismissed ||
+                           er.outcome == EatOutcome::NoFoodConfigured) {
+                    eat_cooldown_until = after_eat + 4.20;
                 } else if (er.outcome == EatOutcome::CaptureFailed) {
                     res.ok = false;
                     res.message = "补食截屏失败";
                     break;
+                } else if (er.outcome != EatOutcome::Stopped) {
+                    eat_cooldown_until = after_eat + 1.50;
                 }
                 if (ctx.should_stop()) break;
                 // 补体力后画面与目标状态可能已变化，必须重新截帧再做黄标判定，严禁复用吃前旧帧。

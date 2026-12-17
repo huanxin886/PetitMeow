@@ -2371,9 +2371,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 funnel.record_catch();
                             } else if (reel == detail::PondReelOutcome::Miss) {
                                 // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。
-                                if (escaped > esc_before || out.reel_timeouts > reel_to_before) {
+                                if (escaped > esc_before) {
+                                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                                  "escaped", escaped, out.bite_timeouts, out.reel_timeouts);
+                                    funnel.record_hooked_lost();
+                                } else if (out.reel_timeouts > reel_to_before) {
+                                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                                  "reel_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_hooked_lost();
                                 } else if (out.bite_timeouts > bite_to_before) {
+                                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                                  "bite_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_empty_cast();
                                 } else {
                                     funnel.record_hooked_lost();
@@ -2416,8 +2424,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         break;
                     }
                     if (aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina) {
-                        if (!cfg.fishing.auto_eat || !ctx.food || elapsed(ctx, deadline)) {
-                            fail("pond_stamina", "体力不足，鱼塘钓鱼已停止");
+                        if (elapsed(ctx, deadline)) {
+                            break;
+                        }
+                        if (!cfg.fishing.auto_eat || !ctx.food) {
+                            const auto stop_r = !cfg.fishing.auto_eat
+                                                    ? detail::EatStopReason::Disabled
+                                                    : detail::EatStopReason::StateBlocked;
+                            fail(detail::eat_stop_reason_code(stop_r),
+                                 std::string(detail::eat_stop_reason_cn(stop_r)) + "，鱼塘钓鱼已停止");
                             break;
                         }
                         auto live_frame = ctx.frames->capture();
@@ -2440,10 +2455,18 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 out.eat_attempts += meal.attempts;
                             }
                         }
+                        if (ctx.should_stop() || meal.outcome == EatOutcome::Stopped) {
+                            break;
+                        }
                         if (pre_blocked ||
                             (meal.outcome != EatOutcome::AteRestored &&
                              meal.outcome != EatOutcome::OvereatDismissed)) {
-                            fail("pond_stamina", "补食未确认，鱼塘钓鱼已停止");
+                            const auto stop_r = detail::classify_eat_stop_reason(
+                                meal, pre_blocked, cfg.fishing.auto_eat);
+                            const std::string code = detail::eat_stop_reason_code(stop_r);
+                            const std::string desc = detail::eat_stop_reason_cn(stop_r);
+                            fail(code.empty() ? "pond_stamina" : code,
+                                 (desc.empty() ? "补食未确认" : desc) + "，鱼塘钓鱼已停止");
                             break;
                         }
                     }
@@ -2654,13 +2677,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     }
     const std::string_view pond_status =
         frames.failed() ? "interrupted"
-                        : (frames.externally_stopped() && !pond_network_fatal)
+                        : ((frames.externally_stopped() || ctx.should_stop()) && !pond_network_fatal)
                               ? "stopped"
                               : (out.ok ? "completed" : "interrupted");
-    session.finish(pond_status,
-                   (pond_status == "interrupted" && pond_network_fatal)
-                       ? std::string_view("network_fatal")
-                       : std::string_view{});
+    const std::string_view pond_interrupt_reason =
+        (pond_status == "interrupted" && pond_network_fatal)
+            ? std::string_view("network_fatal")
+            : ((pond_status == "interrupted" &&
+                detail::parse_eat_stop_reason(out.error_code) != detail::EatStopReason::None)
+                   ? std::string_view(out.error_code)
+                   : std::string_view{});
+    session.finish(pond_status, pond_interrupt_reason);
     return out;
 }
 

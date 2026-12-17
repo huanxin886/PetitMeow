@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -95,6 +96,15 @@ import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
+import com.aliothmoon.maafw.ui.stats.charts.EatDiagnosticsAdviceBanner
+import com.aliothmoon.maafw.ui.stats.charts.FishPriceDetailDialogHost
+import com.aliothmoon.maafw.ui.stats.charts.FishPriceInfoButton
+import com.aliothmoon.maafw.ui.stats.charts.FishingTrendCurvesCard
+import com.aliothmoon.maafw.ui.stats.charts.PeriodComparisonCard
+import com.aliothmoon.maafw.ui.stats.charts.RadiantNormalSplitBar
+import com.aliothmoon.maafw.ui.stats.charts.TrendCurveKind
+import com.aliothmoon.maafw.ui.stats.charts.TrendRangeScope
+import com.aliothmoon.maafw.ui.stats.charts.rememberFishingTrendChartState
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -164,7 +174,9 @@ fun FishingStatsScreen(
     var selectedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSpecies by rememberSaveable { mutableStateOf<String?>(null) }
+    var inspectedFishName by remember { mutableStateOf<String?>(null) }
     var trendMetricName by rememberSaveable { mutableStateOf(TrendMetric.CATCHES.name) }
+    var curveKindName by rememberSaveable { mutableStateOf(TrendCurveKind.CATCHES.name) }
     var speciesTabName by rememberSaveable { mutableStateOf(SpeciesFilterTab.ALL.name) }
     var speciesExpanded by rememberSaveable { mutableStateOf(false) }
     var sessionsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -207,6 +219,9 @@ fun FishingStatsScreen(
     }
     val trendMetric = remember(trendMetricName) {
         runCatching { TrendMetric.valueOf(trendMetricName) }.getOrDefault(TrendMetric.CATCHES)
+    }
+    val curveKind = remember(curveKindName) {
+        runCatching { TrendCurveKind.valueOf(curveKindName) }.getOrDefault(TrendCurveKind.CATCHES)
     }
     val speciesTab = remember(speciesTabName) {
         runCatching { SpeciesFilterTab.valueOf(speciesTabName) }.getOrDefault(SpeciesFilterTab.ALL)
@@ -268,6 +283,27 @@ fun FishingStatsScreen(
     val profitEstimate = remember(activeSnapshot, profitEstimator, profitOptions) {
         profitEstimator.estimateSnapshot(activeSnapshot, profitOptions)
     }
+    val trendScope = when (range) {
+        StatsRange.SESSION -> TrendRangeScope.SESSION
+        StatsRange.TODAY, StatsRange.DAY -> TrendRangeScope.DAY
+        StatsRange.MONTH -> TrendRangeScope.MONTH
+        StatsRange.ALL -> TrendRangeScope.ALL
+    }
+    val (periodComparison, curvePoints) = rememberFishingTrendChartState(
+        rawSnapshot = rawSnapshot,
+        activeSnapshot = activeSnapshot,
+        scope = trendScope,
+        selectedMode = selectedMode,
+        selectedSpecies = selectedSpecies,
+        selectedSession = selectedSession,
+        selectedSessionIndex = selectedSessionIndex,
+        sessionCandidates = sessionCandidates,
+        effectiveDayKey = effectiveDayKey,
+        todayKey = todayKey,
+        curveKind = curveKind,
+        profitEstimator = profitEstimator,
+        profitOptions = profitOptions,
+    )
     val modeCompareSnapshot = remember(rangeBaseSessions, selectedSpecies) {
         FishingStatsAggregator.aggregateSessions(
             sessions = rangeBaseSessions,
@@ -311,6 +347,16 @@ fun FishingStatsScreen(
         selectedSpecies = null
         speciesTabName = SpeciesFilterTab.ALL.name
     }
+
+    FishPriceDetailDialogHost(
+        inspectedFishName = inspectedFishName,
+        rawSnapshot = rawSnapshot,
+        selectedSession = selectedSession,
+        todayKey = todayKey,
+        profitEstimator = profitEstimator,
+        profitOptions = profitOptions,
+        onDismiss = { inspectedFishName = null },
+    )
 
     if (showClearAllDialog) {
         MaaPromptDialog(
@@ -595,6 +641,23 @@ fun FishingStatsScreen(
                     )
                 }
 
+                // 3c. 环比增减徽章卡片（支持较上一场 / 较昨天）
+                periodComparison?.let { comp ->
+                    item(key = "period_comparison") {
+                        PeriodComparisonCard(comparison = comp)
+                    }
+                }
+
+                // 3d. 纯 Compose 4 曲线趋势图（分次与按日双视图）
+                item(key = "trend_curves") {
+                    FishingTrendCurvesCard(
+                        points = curvePoints,
+                        isSessionView = range == StatsRange.SESSION,
+                        activeKind = curveKind,
+                        onSelectKind = { curveKindName = it.name },
+                    )
+                }
+
                 // 4a/4b/5. 跨日日历、每日趋势与多模式对比在「分次」单场聚焦时隐藏，保持单次报表紧凑聚焦
                 if (range != StatsRange.SESSION) {
                     // 4a. 月度渔获日历热力图
@@ -641,6 +704,7 @@ fun FishingStatsScreen(
                         expanded = speciesExpanded,
                         onSelectTab = { speciesTabName = it.name },
                         onToggleSpecies = toggleSpecies,
+                        onInspectSpecies = { inspectedFishName = it },
                         onToggleExpand = { speciesExpanded = !speciesExpanded },
                     )
                 }
@@ -2589,6 +2653,7 @@ private fun SpeciesLeaderboardCard(
     expanded: Boolean,
     onSelectTab: (SpeciesFilterTab) -> Unit,
     onToggleSpecies: (String) -> Unit,
+    onInspectSpecies: (String) -> Unit,
     onToggleExpand: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2630,6 +2695,10 @@ private fun SpeciesLeaderboardCard(
             text = stringResource(R.string.fishing_stats_species_tap_hint),
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
+        )
+        RadiantNormalSplitBar(
+            totalCatches = snapshot.totalCatches,
+            radiantCatches = snapshot.radiantCatches,
         )
         Row(
             modifier = Modifier
@@ -2700,11 +2769,17 @@ private fun SpeciesLeaderboardCard(
                                         text = item.name,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = scheme.onSurface,
+                                        color = scheme.primary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .maaClickable(
+                                                shape = RoundedCornerShape(4.dp),
+                                                onClick = { onInspectSpecies(item.name) },
+                                            ),
                                     )
+                                    FishPriceInfoButton(onClick = { onInspectSpecies(item.name) })
                                     if (item.radiantCount > 0) {
                                         Row(
                                             modifier = Modifier
@@ -2908,17 +2983,23 @@ private fun SessionRecordTile(
         FishingSessionRecord.STATUS_RUNNING -> R.string.fishing_stats_session_status_running to palette.success
         FishingSessionRecord.STATUS_STOPPED -> R.string.fishing_stats_session_status_stopped to palette.warning
         FishingSessionRecord.STATUS_INTERRUPTED -> {
-            val reasonRes = when (session.interruptReason?.lowercase()) {
-                FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
-                FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
-                FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
-                FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
-                FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
-                FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
-                FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
-                else -> R.string.fishing_stats_session_status_interrupted
+            val reasonRes = com.aliothmoon.maafw.stats.EatDiagnostics.resolveLabelRes(session.interruptReason)
+                ?: when (session.interruptReason?.lowercase()) {
+                    FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
+                    FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
+                    FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
+                    FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
+                    FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
+                    FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
+                    FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
+                    else -> R.string.fishing_stats_session_status_interrupted
+                }
+            val tone = if (com.aliothmoon.maafw.stats.EatDiagnostics.isEatReason(session.interruptReason)) {
+                palette.warning
+            } else {
+                palette.neutral
             }
-            reasonRes to palette.neutral
+            reasonRes to tone
         }
         else -> {
             val completedRes = if (session.rolloverSplit) {
@@ -3104,6 +3185,8 @@ private fun SessionRecordTile(
                     }
                 }
             }
+
+            EatDiagnosticsAdviceBanner(session.interruptReason)
 
             if (fishList.isNotEmpty()) {
                 val maxTags = 8

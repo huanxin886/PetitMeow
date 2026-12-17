@@ -2259,6 +2259,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                                (cfg.max_catches > 0 ? (std::to_string(cfg.max_catches) + " 条") : std::string("持续")) +
                                "，请手动抛竿）");
 
+    detail::EatDiagnostics eat_diag{};
     detail::FishSessionMetricGuard session_guard(
         ctx, "auto_reel", "assist", start_t, [&]() {
             detail::FishSessionEndMetric m{};
@@ -2403,6 +2404,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 break;
             } else if (rr.outcome == ReelOutcome::Timeout) {
                 ++res.reel_timeouts;
+                detail::emit_fish_cast_result(ctx, "auto_reel", "auto_reel", session_guard.session_id(),
+                                              "reel_timeout", 0, 0, res.reel_timeouts);
                 detail::emit_warn(ctx, "收线拉鱼超时，鱼已脱钩（累计收线超时 " + std::to_string(res.reel_timeouts) + " 次）");
             }
             ctx.clock->sleep_s(0.35);
@@ -2425,13 +2428,15 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                         break;
                     }
                     if (er.outcome == EatOutcome::NoFoodConfigured) {
+                        eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat));
                         res.reason = FishingStopReason::OutOfStaminaNoFood;
-                        res.message = er.message;
+                        res.message = detail::eat_stop_reason_cn(eat_diag.reason);
                         break;
                     }
                     if (er.outcome == EatOutcome::CircuitBroken) {
+                        eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat));
                         res.reason = FishingStopReason::EatCircuitBroken;
-                        res.message = er.message;
+                        res.message = detail::eat_stop_reason_cn(eat_diag.reason);
                         break;
                     }
                     if (er.outcome == EatOutcome::CaptureFailed) {
@@ -2457,7 +2462,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         if (!res.summary.empty()) res.summary += "｜";
         res.summary += "【焕彩】×" + std::to_string(radiant_catches);
     }
-    session_guard.finish(detail::fishing_stop_reason_to_metric_status(res.reason));
+    session_guard.finish(detail::fishing_stop_reason_to_metric_status(res.reason),
+                         detail::resolve_fishing_interrupt_reason(res.reason, eat_diag.reason));
     return res;
 }
 

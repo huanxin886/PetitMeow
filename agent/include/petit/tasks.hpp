@@ -205,6 +205,7 @@ struct AutoEatResult {
     bool food_bag_misopened = false;
     bool food_bag_circuit_broken = false;
     bool slot_hidden_deferred = false;
+    std::string stop_reason_code; // 细分进食停止原因码（eat_*），成功时为空
     std::string message;
 };
 

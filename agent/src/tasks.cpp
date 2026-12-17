@@ -922,6 +922,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     if (backoff.paused()) {
         res.outcome = EatOutcome::CircuitBroken;
         res.food_bag_circuit_broken = true;
+        res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::BagCircuitBroken);
         res.message = "连续 " + std::to_string(backoff.limit()) +
                       " 次进食误开便携餐食包，已暂停自动进食，请检查快捷食物槽配置后手动恢复";
         detail::emit_warn(ctx, res.message);
@@ -1007,6 +1008,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         if (backoff.paused()) {
             res.outcome = EatOutcome::CircuitBroken;
             res.food_bag_circuit_broken = true;
+            res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::BagCircuitBroken);
             res.message = "连续 " + std::to_string(backoff.limit()) +
                           " 次进食误开便携餐食包，已触发熔断暂停自动进食";
             return res;
@@ -1031,12 +1033,14 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             if (backoff.paused()) {
                 res.outcome = EatOutcome::CircuitBroken;
                 res.food_bag_circuit_broken = true;
+                res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::BagCircuitBroken);
                 res.message = "连续 " + std::to_string(backoff.limit()) +
                               " 次进食误开便携餐食包，已触发熔断暂停自动进食";
                 return res;
             }
             if (!closed || settled.empty()) {
                 res.outcome = EatOutcome::CircuitBroken;
+                res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::BagCloseUnconfirmed);
                 res.message = "误开便携餐食包未能安全关闭，触发熔断";
                 detail::emit_warn(ctx, res.message);
                 return res;
@@ -1079,6 +1083,9 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                     if (!close_misopened_bag(wait_bag, settled) || backoff.paused()) {
                         res.outcome = EatOutcome::CircuitBroken;
                         res.food_bag_circuit_broken = backoff.paused();
+                        res.stop_reason_code = detail::eat_stop_reason_code(
+                            backoff.paused() ? detail::EatStopReason::BagCircuitBroken
+                                             : detail::EatStopReason::BagCloseUnconfirmed);
                         res.message = backoff.paused()
                                           ? "连续 " + std::to_string(backoff.limit()) +
                                                 " 次进食误开便携餐食包，已触发熔断暂停自动进食"
@@ -1145,6 +1152,9 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         }
         if ((st.hunger_zero || st.low_stamina_toast) && st.food_slot_visible && !st.food_configured) {
             res.outcome = EatOutcome::NoFoodConfigured;
+            res.stop_reason_code = detail::eat_stop_reason_code(
+                res.attempts > 0 ? detail::EatStopReason::FoodExhausted
+                                 : detail::EatStopReason::FoodNotConfigured);
             res.message = "快捷食物槽为空，停止自动吃食";
             detail::emit_warn(ctx, res.message);
             return res;
@@ -1156,6 +1166,9 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             if (ctx.food->match_empty_slot(cap.value.view(), *ctx.mapper) >=
                 FoodVision::kEmptySlotGrayCcThreshold) {
                 res.outcome = EatOutcome::NoFoodConfigured;
+                res.stop_reason_code = detail::eat_stop_reason_code(
+                    res.attempts > 0 ? detail::EatStopReason::FoodExhausted
+                                     : detail::EatStopReason::FoodNotConfigured);
                 res.message = "快捷食物槽为空，停止自动吃食";
                 detail::emit_warn(ctx, res.message);
                 return res;
@@ -1250,12 +1263,14 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                 if (backoff.paused()) {
                     res.outcome = EatOutcome::CircuitBroken;
                     res.food_bag_circuit_broken = true;
+                    res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::BagCircuitBroken);
                     res.message = "连续 " + std::to_string(backoff.limit()) +
                                   " 次进食误开便携餐食包，已触发熔断暂停自动进食";
                     return res;
                 }
                 if (!closed) {
                     res.outcome = EatOutcome::CircuitBroken;
+                    res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::BagCloseUnconfirmed);
                     res.message = "误开便携餐食包未能安全关闭，触发熔断";
                     detail::emit_warn(ctx, res.message);
                     return res;
@@ -1342,6 +1357,11 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     }
 
     res.outcome = EatOutcome::CircuitBroken;
+    res.stop_reason_code = detail::eat_stop_reason_code(
+        last_click_failed
+            ? detail::EatStopReason::ClickFailed
+            : (res.food_bag_misopened ? detail::EatStopReason::BagMisopened
+                                      : detail::EatStopReason::Unconfirmed));
     res.message = last_click_failed
                       ? "连续点击进食按钮均注入失败，触发熔断"
                       : "连续尝试吃食达到上限仍未恢复体力或未观测到生效反馈，触发熔断";

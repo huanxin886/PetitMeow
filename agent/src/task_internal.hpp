@@ -17,6 +17,7 @@
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/tasks.hpp"
+#include "eat_diagnostics.hpp"
 #include "reward_popup_guard.hpp"
 
 namespace petit {
@@ -1003,6 +1004,9 @@ inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
     obj.set("phase", "fish_catch");
     obj.set("mode", std::string(m.mode));
     obj.set("session_id", std::string(m.session_id));
+    if (!m.session_id.empty() && m.catches > 0) {
+        obj.set("capture_id", std::string(m.session_id) + "#" + std::to_string(m.catches));
+    }
     obj.set("fish_name", m.fish_name);
     obj.set("is_radiant", m.is_radiant);
     obj.set("is_new", m.is_new);
@@ -1016,6 +1020,31 @@ inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
     obj.set("reel_timeouts", m.reel_timeouts);
     obj.set("timeouts", std::max(m.timeouts, m.bite_timeouts + m.reel_timeouts));
     obj.set("duration_s", round_metric_1dp(m.duration_s));
+    emit_metric_json(ctx, obj);
+}
+
+/** 轻量单竿失败事件（脱钩/等咬超时/收线超时），供悬浮窗实时调试面板即时记录，不进入账本入账阶段。 */
+inline void emit_fish_cast_result(TaskContext& ctx,
+                                  std::string_view task,
+                                  std::string_view mode,
+                                  std::string_view session_id,
+                                  std::string_view cast_result,
+                                  int escaped,
+                                  int bite_timeouts,
+                                  int reel_timeouts) {
+    if (!ctx.log || cast_result.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(task));
+    obj.set("phase", "cast_result");
+    obj.set("mode", std::string(mode));
+    if (!session_id.empty()) {
+        obj.set("session_id", std::string(session_id));
+    }
+    obj.set("cast_result", std::string(cast_result));
+    obj.set("escaped", escaped);
+    obj.set("bite_timeouts", bite_timeouts);
+    obj.set("reel_timeouts", reel_timeouts);
+    obj.set("timeouts", bite_timeouts + reel_timeouts);
     emit_metric_json(ctx, obj);
 }
 

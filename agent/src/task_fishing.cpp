@@ -564,6 +564,7 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
             *out_pre_check_blocked = true;
         }
         res.outcome = EatOutcome::NotNeeded;
+        res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::PreWaitTimeout);
         res.message = "进食前等待空闲主界面超时（仍在使用工具或存在界面遮挡），本次跳过补食";
         detail::emit_warn(ctx, res.message);
         return res;
@@ -1915,11 +1916,16 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         return std::nullopt;
     };
 
+    detail::EatDiagnostics eat_diag{};
     auto try_fallback_eat = [&](bool force, const ImageView& ref_frame = {}) -> std::optional<FishingStopReason> {
         if (!cfg.auto_eat || ctx.food == nullptr) {
+            eat_diag.set(!cfg.auto_eat ? detail::EatStopReason::Disabled : detail::EatStopReason::StateBlocked);
+            res.message = detail::eat_stop_reason_cn(eat_diag.reason);
             return FishingStopReason::OutOfStaminaNoFood;
         }
         if (consecutive_eat_failures >= cfg.max_eat_attempts) {
+            eat_diag.set(detail::EatStopReason::MaxAttemptsReached);
+            res.message = detail::eat_stop_reason_cn(eat_diag.reason);
             return FishingStopReason::EatCircuitBroken;
         }
         ctx.touch->release_all();
@@ -1966,6 +1972,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                        std::to_string(consecutive_eat_failures) + "/" +
                                        std::to_string(cfg.max_eat_attempts) + "）");
             if (effective_force || consecutive_eat_failures >= cfg.max_eat_attempts) {
+                eat_diag.set(detail::EatStopReason::PreWaitTimeout);
+                res.message = detail::eat_stop_reason_cn(eat_diag.reason);
                 return FishingStopReason::EatCircuitBroken;
             }
             return std::nullopt;
@@ -1974,6 +1982,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         case EatOutcome::AteRestored:
         case EatOutcome::OvereatDismissed:
             consecutive_eat_failures = 0;
+            eat_diag.reason = detail::EatStopReason::None;
             return std::nullopt;
         case EatOutcome::NotNeeded:
             ++consecutive_eat_failures;
@@ -1981,13 +1990,21 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                        std::to_string(consecutive_eat_failures) + "/" +
                                        std::to_string(cfg.max_eat_attempts) + "）");
             if (effective_force || consecutive_eat_failures >= cfg.max_eat_attempts) {
+                const bool exhausted = consecutive_eat_failures >= cfg.max_eat_attempts;
+                eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat, exhausted));
+                res.message = detail::eat_stop_reason_cn(eat_diag.reason);
                 return FishingStopReason::EatCircuitBroken;
             }
             return std::nullopt;
         case EatOutcome::NoFoodConfigured:
+            eat_diag.set(detail::classify_eat_stop_reason(er, false, cfg.auto_eat));
+            res.message = detail::eat_stop_reason_cn(eat_diag.reason);
             return FishingStopReason::OutOfStaminaNoFood;
         case EatOutcome::CircuitBroken:
             ++consecutive_eat_failures;
+            eat_diag.set(detail::classify_eat_stop_reason(
+                er, false, cfg.auto_eat, consecutive_eat_failures >= cfg.max_eat_attempts));
+            res.message = detail::eat_stop_reason_cn(eat_diag.reason);
             return FishingStopReason::EatCircuitBroken;
         case EatOutcome::Stopped:
             return FishingStopReason::Stopped;
@@ -2014,6 +2031,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         }
         if (settled.outcome != detail::SettledReelOutcome::Caught) {
             ++res.escaped;
+            detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
+                                          "escaped", res.escaped, res.bite_timeouts, res.reel_timeouts);
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                        (settled.confirmed_by_line_snap_ocr
                                             ? " 竿检测到断线/脱钩提示，不计入钓获条数"
@@ -2868,6 +2887,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.bite_timeouts;
+            detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
+                                          "bite_timeout", res.escaped, res.bite_timeouts, res.reel_timeouts);
             funnel.record_empty_cast();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
@@ -2909,6 +2930,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.reel_timeouts;
+            detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
+                                          "reel_timeout", res.escaped, res.bite_timeouts, res.reel_timeouts);
             funnel.record_hooked_lost();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
@@ -2977,9 +3000,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_t));
     }
     session_guard.finish(detail::fishing_stop_reason_to_metric_status(res.reason),
-                         (res.reason == FishingStopReason::NetworkFatal)
-                             ? std::string_view("network_fatal")
-                             : std::string_view{});
+                         detail::resolve_fishing_interrupt_reason(res.reason, eat_diag.reason));
     return res;
 }
 

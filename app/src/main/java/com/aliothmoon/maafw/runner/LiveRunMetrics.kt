@@ -216,12 +216,21 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
     )
 }
 
+/** 单次抛竿/鱼获实时结果记录（供悬浮窗实时调试面板展示最近 N 次抛竿）。 */
+data class RecentCastResult(
+    val timestampMs: Long,
+    val outcome: String,
+    val fishName: String? = null,
+    val isRadiant: Boolean = false,
+)
+
 /** Immutable snapshot of live execution telemetry consumed by UI strips and diagnostics. */
 data class LiveRunMetricsSnapshot(
     val runId: String? = null,
     val activeTaskName: String? = null,
     val activeTaskLabel: String? = null,
     val phase: String? = null,
+    val phaseStartedAtMs: Long = 0L,
     val startedAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
     val fps: FpsStats = FpsStats(),
@@ -241,6 +250,7 @@ data class LiveRunMetricsSnapshot(
     // 包含父子重叠阶段耗时，各阶段不可直接相加；默认仅在本地使用。
     val routeTimingCounters: Map<String, Double> = emptyMap(),
     val modelTimings: List<ModelTimingEntry> = emptyList(),
+    val recentCastResults: List<RecentCastResult> = emptyList(),
 ) {
     val hasMetrics: Boolean
         get() = fps.hasSamples ||
@@ -279,6 +289,7 @@ class LiveRunMetricsAccumulator(
     private val counters = LinkedHashMap<String, Double>()
     private val matchScores = LinkedHashMap<String, Double>()
     private val modelMetrics = ModelInferenceMetricsStore()
+    private val recentCasts = ArrayDeque<RecentCastResult>(MAX_RECENT_CASTS)
     private var current = LiveRunMetricsSnapshot.EMPTY
 
     private val _state = MutableStateFlow(LiveRunMetricsSnapshot.EMPTY)
@@ -290,6 +301,7 @@ class LiveRunMetricsAccumulator(
             counters.clear()
             matchScores.clear()
             modelMetrics.reset()
+            recentCasts.clear()
             current = LiveRunMetricsSnapshot(
                 runId = runId,
                 startedAtMs = startedAtMs,
@@ -304,10 +316,12 @@ class LiveRunMetricsAccumulator(
             val now = clock()
             counters.clear()
             matchScores.clear()
+            recentCasts.clear()
             current = current.copy(
                 activeTaskName = taskName,
                 activeTaskLabel = taskLabel?.takeIf(String::isNotBlank) ?: taskName,
                 phase = null,
+                phaseStartedAtMs = 0L,
                 startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                 updatedAtMs = now,
                 gateMs = null,
@@ -322,6 +336,7 @@ class LiveRunMetricsAccumulator(
                 counters = emptyMap(),
                 matchScores = emptyMap(),
                 routeTimingCounters = emptyMap(),
+                recentCastResults = emptyList(),
             )
             _state.value = current
         }
@@ -371,6 +386,10 @@ class LiveRunMetricsAccumulator(
                 }
             }
             payload.fps?.let(fpsTracker::record)
+            val prevEscaped = counters["escaped"] ?: 0.0
+            val prevBiteTo = counters["bite_timeouts"] ?: 0.0
+            val prevReelTo = counters["reel_timeouts"] ?: 0.0
+            val prevTimeouts = counters["timeouts"] ?: 0.0
             if (payload.counters.isNotEmpty()) {
                 payload.counters.forEach { (k, v) ->
                     if (counters.size < MAX_MAP_ENTRIES || k in counters) {
@@ -378,6 +397,14 @@ class LiveRunMetricsAccumulator(
                     }
                 }
             }
+            recordCastOutcomeLocked(
+                payload = payload,
+                nowMs = now,
+                prevEscaped = prevEscaped,
+                prevBiteTo = prevBiteTo,
+                prevReelTo = prevReelTo,
+                prevTimeouts = prevTimeouts,
+            )
             if (payload.matchScores.isNotEmpty()) {
                 payload.matchScores.forEach { (k, v) ->
                     if (matchScores.size < MAX_MAP_ENTRIES || k in matchScores) {
@@ -385,9 +412,16 @@ class LiveRunMetricsAccumulator(
                     }
                 }
             }
+            val nextPhase = payload.phase?.takeUnless { it == "cast_result" } ?: current.phase
+            val nextPhaseStartedAt = when {
+                nextPhase == null -> 0L
+                nextPhase != current.phase || current.phaseStartedAtMs == 0L -> now
+                else -> current.phaseStartedAtMs
+            }
             current = current.copy(
                 activeTaskName = current.activeTaskName ?: payload.task,
-                phase = payload.phase ?: current.phase,
+                phase = nextPhase,
+                phaseStartedAtMs = nextPhaseStartedAt,
                 startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                 updatedAtMs = now,
                 fps = if (payload.fps != null) fpsTracker.snapshot() else current.fps,
@@ -404,8 +438,62 @@ class LiveRunMetricsAccumulator(
                 stepCount = payload.stepCount ?: current.stepCount,
                 counters = counters.toMap(),
                 matchScores = matchScores.toMap(),
+                recentCastResults = recentCasts.toList(),
             )
             _state.value = current
+        }
+    }
+
+    private fun recordCastOutcomeLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        prevEscaped: Double,
+        prevBiteTo: Double,
+        prevReelTo: Double,
+        prevTimeouts: Double,
+    ) {
+        fun pushCast(entry: RecentCastResult) {
+            if (recentCasts.size >= MAX_RECENT_CASTS) {
+                recentCasts.removeFirst()
+            }
+            recentCasts.addLast(entry)
+        }
+
+        val explicitResult = payload.extras["cast_result"]?.trim()?.takeIf(String::isNotEmpty)
+        if (explicitResult != null) {
+            pushCast(
+                RecentCastResult(
+                    timestampMs = nowMs,
+                    outcome = explicitResult,
+                    fishName = payload.extras["fish_name"]?.trim()?.takeIf(String::isNotEmpty),
+                    isRadiant = payload.extras["is_radiant"] == "true",
+                ),
+            )
+            return
+        }
+
+        val dEscaped = ((counters["escaped"] ?: prevEscaped) - prevEscaped).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        val dBiteTo = ((counters["bite_timeouts"] ?: prevBiteTo) - prevBiteTo).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        val dReelTo = ((counters["reel_timeouts"] ?: prevReelTo) - prevReelTo).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        val dGenericTo = if (dBiteTo == 0 && dReelTo == 0) {
+            ((counters["timeouts"] ?: prevTimeouts) - prevTimeouts).toInt().coerceIn(0, MAX_RECENT_CASTS)
+        } else {
+            0
+        }
+        repeat(dEscaped) { pushCast(RecentCastResult(nowMs, "escaped")) }
+        repeat(dBiteTo) { pushCast(RecentCastResult(nowMs, "bite_timeout")) }
+        repeat(dReelTo) { pushCast(RecentCastResult(nowMs, "reel_timeout")) }
+        repeat(dGenericTo) { pushCast(RecentCastResult(nowMs, "timeout")) }
+
+        if (payload.phase == "fish_catch") {
+            pushCast(
+                RecentCastResult(
+                    timestampMs = nowMs,
+                    outcome = "catch",
+                    fishName = payload.extras["fish_name"]?.trim()?.takeIf(String::isNotEmpty),
+                    isRadiant = payload.extras["is_radiant"] == "true",
+                ),
+            )
         }
     }
 
@@ -415,6 +503,7 @@ class LiveRunMetricsAccumulator(
             counters.clear()
             matchScores.clear()
             modelMetrics.reset()
+            recentCasts.clear()
             current = LiveRunMetricsSnapshot.EMPTY
             _state.value = current
         }
@@ -424,6 +513,7 @@ class LiveRunMetricsAccumulator(
 
     private companion object {
         const val MAX_MAP_ENTRIES = 32
+        const val MAX_RECENT_CASTS = 8
     }
 }
 
