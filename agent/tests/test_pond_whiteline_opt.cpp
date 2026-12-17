@@ -4,7 +4,11 @@
 #include "../src/pond_cast_gate.hpp"
 #include "../src/pond_patrol_guard.hpp"
 #include "../src/pond_stall_watchdog.hpp"
+#include "petit/image.hpp"
+#include "petit/line_route.hpp"
+#include "petit/nav/pose_estimator.hpp"
 
+#include <cmath>
 #include <iostream>
 #include <string>
 
@@ -267,6 +271,369 @@ PETIT_TEST(PondWaterCameraYaw_FacesWaterCentroidAndRespectsDeadband) {
     const double dx_behind =
         compute_pond_water_camera_yaw_dx720(760.0, 560.0, 640.0, 415.0, 0.215, 22.0, 220.0);
     EXPECT_NEAR(dx_behind, 220.0, 1e-6);
+}
+
+PETIT_TEST(PondWaterContinuousSlew_ProportionalDeadbandAndCap) {
+    // 1. 水域在正前方 ±10° 内（dx=20, dy_up=215 -> ~5.3°），保持静止不抖动。
+    EXPECT_NEAR(compute_pond_continuous_water_slew_dx720(660.0, 200.0, 640.0, 415.0), 0.0, 1e-6);
+
+    // 2. 水域小偏右 ~15°（dx=58, dy_up=215），返回温和正值向右追水。
+    const double slew_small_r = compute_pond_continuous_water_slew_dx720(698.0, 200.0, 640.0, 415.0);
+    EXPECT_TRUE(slew_small_r > 20.0 && slew_small_r < 45.0);
+
+    // 3. 水域大偏左 ~60°，返回负值且限幅 -55px720。
+    const double slew_big_l = compute_pond_continuous_water_slew_dx720(260.0, 200.0, 640.0, 415.0);
+    EXPECT_NEAR(slew_big_l, -55.0, 1e-6);
+}
+
+PETIT_TEST(RouteMotionDetail_ExcludeWaterMaskRecoversLandDisplacement) {
+    // 构造 640x360 灰度纹理帧：上半 60% 为静止伪水域高频纹理（不移动），下半 40% 为陆地纹理（水平平移 +10px）。
+    constexpr int kW = 640;
+    constexpr int kH = 360;
+    constexpr int kWaterH = 216;
+    Image prev(kW, kH, PixelFormat::BGR24, 0);
+    Image cur(kW, kH, PixelFormat::BGR24, 0);
+    Image water_mask(kW / 2, kH / 2, PixelFormat::Gray8, 0);
+
+    auto tex_val = [](int x, int y) -> std::uint8_t {
+        const int v = ((x * 13 + y * 29) ^ ((x / 7) * 53 + (y / 5) * 97)) & 0xFF;
+        return static_cast<std::uint8_t>(40 + (v % 175));
+    };
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* pr = prev.row(y);
+        std::uint8_t* cr = cur.row(y);
+        for (int x = 0; x < kW; ++x) {
+            const std::uint8_t pv = tex_val(x, y);
+            const std::uint8_t cv = (y < kWaterH) ? tex_val(x, y) : tex_val((x + 10) % kW, y);
+            pr[x * 3 + 0] = pv;
+            pr[x * 3 + 1] = pv;
+            pr[x * 3 + 2] = pv;
+            cr[x * 3 + 0] = cv;
+            cr[x * 3 + 1] = cv;
+            cr[x * 3 + 2] = cv;
+        }
+    }
+    for (int y = 0; y < kWaterH / 2; ++y) {
+        std::uint8_t* mr = water_mask.row(y);
+        for (int x = 0; x < kW / 2; ++x) {
+            mr[x] = 255;
+        }
+    }
+
+    // 传入缩小的水域排除掩码后，VO 仅在下半陆地区域估计，准确识别出约 10px 有效位移。
+    const auto with_mask = route_motion_detail(prev.view(), cur.view(), water_mask.view());
+    EXPECT_TRUE(with_mask.frame_changed);
+    EXPECT_EQ(with_mask.status, RouteMotionStatus::Progress);
+    EXPECT_TRUE(std::hypot(with_mask.vo_dx_px, with_mask.vo_dy_px) >= 6.0);
+}
+
+PETIT_TEST(RouteMotionDetail_Water60PercentNarrowShoreRecoversProgress) {
+    constexpr int kW = 640;
+    constexpr int kH = 360;
+    constexpr int kWaterX = 230;
+    constexpr int kWaterY = 155;
+    Image prev(kW, kH, PixelFormat::BGR24, 0);
+    Image cur(kW, kH, PixelFormat::BGR24, 0);
+    Image water_mask(kW, kH, PixelFormat::Gray8, 0);
+
+    auto land_tex = [](int x, int y) -> std::uint8_t {
+        const int v = ((x * 17 + y * 31) ^ ((x / 5) * 59 + (y / 7) * 101)) & 0xFF;
+        return static_cast<std::uint8_t>(40 + (v % 175));
+    };
+    auto water_ripple = [](int x, int y, int seed) -> std::uint8_t {
+        const int v = ((x * 23 + y * 41 + seed * 97) ^ ((x * 3 + seed) * 19 + y * 13)) & 0xFF;
+        return static_cast<std::uint8_t>(v % 60);
+    };
+
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* pr = prev.row(y);
+        std::uint8_t* cr = cur.row(y);
+        std::uint8_t* mr = water_mask.row(y);
+        for (int x = 0; x < kW; ++x) {
+            const bool is_water = (y < kWaterY || x < kWaterX);
+            if (is_water) {
+                mr[x] = 255;
+                const std::uint8_t rp = water_ripple(x, y, 1);
+                const std::uint8_t rc = water_ripple(x, y, 7);
+                pr[x * 3 + 0] = static_cast<std::uint8_t>(165 + rp);
+                pr[x * 3 + 1] = static_cast<std::uint8_t>(115 + rp / 2);
+                pr[x * 3 + 2] = static_cast<std::uint8_t>(45 + rp / 3);
+                cr[x * 3 + 0] = static_cast<std::uint8_t>(165 + rc);
+                cr[x * 3 + 1] = static_cast<std::uint8_t>(115 + rc / 2);
+                cr[x * 3 + 2] = static_cast<std::uint8_t>(45 + rc / 3);
+            } else {
+                const std::uint8_t pv = land_tex(x, y);
+                const std::uint8_t cv = land_tex(x - 5, y);
+                pr[x * 3 + 0] = pv;
+                pr[x * 3 + 1] = pv;
+                pr[x * 3 + 2] = pv;
+                cr[x * 3 + 0] = cv;
+                cr[x * 3 + 1] = cv;
+                cr[x * 3 + 2] = cv;
+            }
+        }
+    }
+
+    const auto detail = route_motion_detail(prev.view(), cur.view(), water_mask.view());
+    const auto vo = nav::VisualOdometry2D{}.estimate(prev.view(), cur.view(), water_mask.view());
+    EXPECT_TRUE(detail.frame_changed);
+    EXPECT_EQ(detail.status, RouteMotionStatus::Progress);
+    EXPECT_TRUE(vo.valid_mask_ratio < 0.55);
+    EXPECT_TRUE(vo.inlier_cells >= vo.required_inlier_cells);
+}
+
+PETIT_TEST(RouteMotionDetail_LowTextureGrassWithWhiteLineNotFalseUnknown) {
+    constexpr int kW = 640;
+    constexpr int kH = 360;
+    Image prev(kW, kH, PixelFormat::BGR24, 0);
+    Image cur(kW, kH, PixelFormat::BGR24, 0);
+
+    // 10 个分散在 4 象限的清晰陆地特征块（避开 HUD 边距与中心角色框），搭配主白线与大片平滑草地。
+    struct FeatureBox {
+        int x;
+        int y;
+        int size;
+    };
+    const FeatureBox features[] = {
+        {110, 75, 34},  {200, 80, 34},  {410, 75, 34},  {500, 82, 34},
+        {115, 165, 34}, {485, 165, 34}, {115, 250, 34}, {215, 255, 34},
+        {405, 250, 34}, {495, 252, 34},
+    };
+
+    auto sample_scene = [&](int x, int y, std::uint8_t& b, std::uint8_t& g, std::uint8_t& r) {
+        // 大片低纹理平滑草地底色（BGR，避开蓝色水面色域）。
+        b = 58;
+        g = 118;
+        r = 64;
+        // 清晰折线白线（含横向与斜向拐角）。
+        const int line_y = (x < 340) ? 115 : (115 + (x - 340) / 2);
+        if (std::abs(y - line_y) <= 6 && x >= 85 && x <= 555) {
+            const int grain = ((x * 11 + y * 19) & 15);
+            b = static_cast<std::uint8_t>(226 + grain);
+            g = static_cast<std::uint8_t>(232 + grain);
+            r = static_cast<std::uint8_t>(230 + grain);
+            return;
+        }
+        // 分散陆地特征纹理（石块/木桩/路径标）。
+        for (const auto& f : features) {
+            if (x >= f.x && x < f.x + f.size && y >= f.y && y < f.y + f.size) {
+                const int lx = x - f.x;
+                const int ly = y - f.y;
+                const int v = ((lx * 29 + ly * 43) ^ ((lx / 4) * 67 + (ly / 4) * 89)) & 0xFF;
+                const std::uint8_t lum = static_cast<std::uint8_t>(35 + (v % 185));
+                b = lum;
+                g = lum;
+                r = lum;
+                return;
+            }
+        }
+    };
+
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* pr = prev.row(y);
+        std::uint8_t* cr = cur.row(y);
+        for (int x = 0; x < kW; ++x) {
+            sample_scene(x, y, pr[x * 3 + 0], pr[x * 3 + 1], pr[x * 3 + 2]);
+            const int sx = (x - 6 < 0) ? 0 : (x - 6);
+            sample_scene(sx, y, cr[x * 3 + 0], cr[x * 3 + 1], cr[x * 3 + 2]);
+        }
+    }
+
+    const auto detail = route_motion_detail(prev.view(), cur.view());
+    EXPECT_TRUE(detail.frame_changed);
+    EXPECT_TRUE(detail.texture_score >= 0.15);
+    EXPECT_EQ(detail.status, RouteMotionStatus::Progress);
+}
+
+PETIT_TEST(VisualOdometry_SingleFloatingIconStillRejectedUnderAdaptiveCells) {
+    constexpr int kW = 640;
+    constexpr int kH = 360;
+    constexpr int kWaterW = 320;
+    Image prev(kW, kH, PixelFormat::BGR24, 95);
+    Image cur(kW, kH, PixelFormat::BGR24, 95);
+    Image water_mask(kW, kH, PixelFormat::Gray8, 0);
+
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* mr = water_mask.row(y);
+        for (int x = 0; x < kWaterW; ++x) {
+            mr[x] = 255;
+        }
+    }
+
+    // 仅在陆地单个 40x40 区域绘制高纹理浮动图标并平移 +10px，其余陆地完全静止。
+    auto icon_tex = [](int lx, int ly) -> std::uint8_t {
+        const int v = ((lx * 37 + ly * 53) ^ ((lx / 3) * 71 + (ly / 3) * 97)) & 0xFF;
+        return static_cast<std::uint8_t>(20 + (v % 220));
+    };
+    for (int ly = 0; ly < 40; ++ly) {
+        std::uint8_t* pr = prev.row(160 + ly);
+        std::uint8_t* cr = cur.row(160 + ly);
+        for (int lx = 0; lx < 40; ++lx) {
+            const std::uint8_t v = icon_tex(lx, ly);
+            const int px = 420 + lx;
+            const int cx = 430 + lx;
+            pr[px * 3 + 0] = v;
+            pr[px * 3 + 1] = v;
+            pr[px * 3 + 2] = v;
+            cr[cx * 3 + 0] = v;
+            cr[cx * 3 + 1] = v;
+            cr[cx * 3 + 2] = v;
+        }
+    }
+
+    const auto vo = nav::VisualOdometry2D{}.estimate(prev.view(), cur.view(), water_mask.view());
+    EXPECT_TRUE(vo.valid_mask_ratio < 0.55);
+    EXPECT_TRUE(!vo.valid || vo.match_failed || std::hypot(vo.dx_px, vo.dy_px) < 1.2);
+}
+
+PETIT_TEST(PondWaterCameraTracker_ZoneScalingAndDeadbandRelease) {
+    PondWaterCameraTracker tracker;
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+
+    // 1. Ahead 连续 2 拍：第 1 拍不释放，第 2 拍触发 should_release_camera=true。
+    const auto a1 = tracker.evaluate(650.0, 200.0, kFeetX, kFeetY);
+    EXPECT_EQ(a1.zone, PondWaterZone::Ahead);
+    EXPECT_FALSE(a1.should_slew);
+    EXPECT_FALSE(a1.should_release_camera);
+    const auto a2 = tracker.evaluate(650.0, 200.0, kFeetX, kFeetY);
+    EXPECT_EQ(a2.zone, PondWaterZone::Ahead);
+    EXPECT_FALSE(a2.should_slew);
+    EXPECT_TRUE(a2.should_release_camera);
+
+    // 2. Side 每拍无冷却平滑输出（<=75px）。
+    const auto s1 = tracker.evaluate(710.0, 200.0, kFeetX, kFeetY);
+    EXPECT_EQ(s1.zone, PondWaterZone::Side);
+    EXPECT_TRUE(s1.should_slew);
+    EXPECT_FALSE(s1.should_release_camera);
+    EXPECT_FALSE(s1.prefer_stop_realign);
+    EXPECT_TRUE(s1.dx_720 > 10.0 && s1.dx_720 <= 75.0);
+
+    const auto s2 = tracker.evaluate(860.0, 250.0, kFeetX, kFeetY);
+    EXPECT_EQ(s2.zone, PondWaterZone::Side);
+    EXPECT_TRUE(s2.should_slew);
+    EXPECT_NEAR(s2.dx_720, 75.0, 1e-6);
+
+    // 3. Behind 放宽至 <=115px 且连续 2 拍触发 prefer_stop_realign=true。
+    const auto b1 = tracker.evaluate(760.0, 560.0, kFeetX, kFeetY);
+    EXPECT_EQ(b1.zone, PondWaterZone::Behind);
+    EXPECT_TRUE(b1.should_slew);
+    EXPECT_FALSE(b1.prefer_stop_realign);
+    EXPECT_TRUE(b1.dx_720 > 75.0 && b1.dx_720 <= 115.0);
+
+    const auto b2 = tracker.evaluate(760.0, 560.0, kFeetX, kFeetY);
+    EXPECT_EQ(b2.zone, PondWaterZone::Behind);
+    EXPECT_TRUE(b2.should_slew);
+    EXPECT_TRUE(b2.prefer_stop_realign);
+    EXPECT_NEAR(b2.dx_720, 115.0, 1e-6);
+
+    // 4. observe_skipped() 复位计数并触发 should_release_camera=true。
+    const auto sk = tracker.observe_skipped();
+    EXPECT_EQ(sk.zone, PondWaterZone::None);
+    EXPECT_FALSE(sk.should_slew);
+    EXPECT_TRUE(sk.should_release_camera);
+    EXPECT_EQ(tracker.deadband_streak(), 0);
+    EXPECT_EQ(tracker.behind_streak(), 0);
+    EXPECT_EQ(tracker.slew_since_vo(), 0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_Behind180HysteresisNoOscillation) {
+    PondWaterCameraTracker tracker;
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+    // dy_up = -150 -> water_y = feet_y + 150 = 565。
+    constexpr double kWaterY = kFeetY + 150.0;
+
+    const auto d1 = tracker.evaluate(kFeetX + 3.0, kWaterY, kFeetX, kFeetY);
+    const auto d2 = tracker.evaluate(kFeetX - 3.0, kWaterY, kFeetX, kFeetY);
+    const auto d3 = tracker.evaluate(kFeetX + 3.0, kWaterY, kFeetX, kFeetY);
+
+    EXPECT_EQ(d1.zone, PondWaterZone::Behind);
+    EXPECT_EQ(d2.zone, PondWaterZone::Behind);
+    EXPECT_EQ(d3.zone, PondWaterZone::Behind);
+    EXPECT_TRUE(d1.should_slew && d2.should_slew && d3.should_slew);
+    EXPECT_TRUE(d1.dx_720 > 0.0);
+    EXPECT_TRUE(d2.dx_720 > 0.0);
+    EXPECT_TRUE(d3.dx_720 > 0.0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_YieldsForVoWithoutDeadlock) {
+    PondWaterCameraTracker tracker;
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+
+    // 连续 8 拍侧方大偏角：前 6 拍持续滑镜，第 7 拍让出 1 拍观测 VO，第 8 拍自动恢复。
+    for (int i = 0; i < 6; ++i) {
+        const auto d = tracker.evaluate(860.0, 250.0, kFeetX, kFeetY);
+        EXPECT_EQ(d.zone, PondWaterZone::Side);
+        EXPECT_TRUE(d.should_slew);
+        EXPECT_TRUE(d.dx_720 > 0.0 && d.dx_720 <= 75.0);
+    }
+    const auto yield_tick = tracker.evaluate(860.0, 250.0, kFeetX, kFeetY);
+    EXPECT_EQ(yield_tick.zone, PondWaterZone::Side);
+    EXPECT_FALSE(yield_tick.should_slew);
+    EXPECT_NEAR(yield_tick.dx_720, 0.0, 1e-6);
+
+    const auto resume_tick = tracker.evaluate(860.0, 250.0, kFeetX, kFeetY);
+    EXPECT_EQ(resume_tick.zone, PondWaterZone::Side);
+    EXPECT_TRUE(resume_tick.should_slew);
+    EXPECT_TRUE(resume_tick.dx_720 > 0.0 && resume_tick.dx_720 <= 75.0);
+}
+
+PETIT_TEST(PondWeightedWaterCentroid_NearShoreDominatesAndFiltersTinyCornerNoise) {
+    constexpr int kMW = 480;
+    constexpr int kMH = 288;
+    const Size frame{1280, 720};
+
+    // 1. 角落仅 25 像素（<0.25%）返回 std::nullopt。
+    Image noise_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    for (int y = 0; y < 5; ++y) {
+        std::uint8_t* row = noise_mask.row(y);
+        for (int x = 0; x < 5; ++x) {
+            row[x] = 255;
+        }
+    }
+    EXPECT_FALSE(
+        compute_weighted_water_centroid_720(noise_mask.view(), frame, 1.0, 640.0, 415.0).has_value());
+
+    // 2. 近岸右侧（1800 px, 权重 3.0）与远处左侧大片水域（2500 px, 权重 0.4）并存，
+    //    尽管远处左侧面积更大，加权质心仍显著偏向近岸右侧（x > 640）。
+    Image dual_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    for (int y = 136; y < 176; ++y) {
+        std::uint8_t* row = dual_mask.row(y);
+        for (int x = 270; x < 315; ++x) {
+            row[x] = 255;
+        }
+    }
+    for (int y = 20; y < 70; ++y) {
+        std::uint8_t* row = dual_mask.row(y);
+        for (int x = 15; x < 65; ++x) {
+            row[x] = 255;
+        }
+    }
+    const auto centroid =
+        compute_weighted_water_centroid_720(dual_mask.view(), frame, 1.0, 640.0, 415.0);
+    EXPECT_TRUE(centroid.has_value());
+    EXPECT_TRUE(centroid->x > 640.0);
+}
+
+PETIT_TEST(PondCameraYawRotation_AllQuadrantsAndOptionalAngles) {
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 第一象限 (+45°) 右转 +30° -> +15°
+    EXPECT_NEAR(rotate_pond_angle_by_camera_yaw(kPi / 4.0, 30.0), kPi / 12.0, 1e-6);
+    // 第二象限 (+135°) 左转 -90° -> +225° 归一化为 -135°
+    EXPECT_NEAR(rotate_pond_angle_by_camera_yaw(3.0 * kPi / 4.0, -90.0), -3.0 * kPi / 4.0, 1e-6);
+    // 第三象限 (-135°) 右转 +90° -> -225° 归一化为 +135°
+    EXPECT_NEAR(rotate_pond_angle_by_camera_yaw(-3.0 * kPi / 4.0, 90.0), 3.0 * kPi / 4.0, 1e-6);
+    // 第四象限 (-45°) 右转 +60° -> -105°
+    EXPECT_NEAR(rotate_pond_angle_by_camera_yaw(-kPi / 4.0, 60.0), -7.0 * kPi / 12.0, 1e-6);
+
+    // std::nullopt 透传与有值旋转。
+    EXPECT_FALSE(rotate_pond_optional_angle_by_camera_yaw(std::nullopt, 45.0).has_value());
+    const auto rot_opt = rotate_pond_optional_angle_by_camera_yaw(std::optional<double>{kPi / 2.0}, 45.0);
+    EXPECT_TRUE(rot_opt.has_value());
+    EXPECT_NEAR(*rot_opt, kPi / 4.0, 1e-6);
 }
 
 int main() {

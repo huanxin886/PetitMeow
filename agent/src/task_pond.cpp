@@ -900,9 +900,14 @@ bool detail::is_blurred_rod_occluded(IHudProbe& hud, const ImageView& frame, con
 
 namespace {
 
-bool dismiss_stuck_mobile_map_in_pond(TaskContext& ctx, const ImageView& frame) {
+bool dismiss_stuck_mobile_map_in_pond(TaskContext& ctx,
+                                      const ImageView& frame,
+                                      VirtualJoystick* stick = nullptr) {
     if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty() || !is_map_overlay_frame(frame)) {
         return false;
+    }
+    if (stick != nullptr && stick->is_camera_held()) {
+        stick->release_camera(TouchReleaseReason::Interact);
     }
     // 移动端严禁发送键盘 M / Esc / keyevent 4；仅点击右上角地图关闭按钮 (1212, 54)。
     const Point close_pt = detail::map_pt_720(*ctx.mapper, nav::kMobileMapCloseX, nav::kMobileMapCloseY);
@@ -919,7 +924,7 @@ bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
     if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
         return false;
     }
-    if (dismiss_stuck_mobile_map_in_pond(ctx, frame)) {
+    if (dismiss_stuck_mobile_map_in_pond(ctx, frame, &stick)) {
         return true;
     }
     if (dismiss_photo_mode_if_open(ctx, frame, &stick)) {
@@ -1001,6 +1006,10 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     const double now = ctx.clock->now_s();
 
     // 1. 节流检测右上角「友邻来电」胶囊并纯触控挂断。
+    if (stick.is_camera_held() && (now - state.last_call_check_s) >= 1.5 &&
+        detect_incoming_call_popup(frame, *ctx.mapper).has_value()) {
+        stick.release_camera(TouchReleaseReason::Interact);
+    }
     if (dismiss_incoming_call_if_present(ctx, frame, state.last_call_check_s, 1.5)) {
         stick.release_all(TouchReleaseReason::Interact);
         state.reset_after_overlay();
@@ -1008,7 +1017,7 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     }
 
     // 2. 滞留世界地图或误入拍照模式（零 OCR 极速检测，移动端纯触控关闭）。
-    if (dismiss_stuck_mobile_map_in_pond(ctx, frame) || dismiss_photo_mode_if_open(ctx, frame, &stick)) {
+    if (dismiss_stuck_mobile_map_in_pond(ctx, frame, &stick) || dismiss_photo_mode_if_open(ctx, frame, &stick)) {
         stick.release_all(TouchReleaseReason::Interact);
         state.reset_after_overlay();
         return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
@@ -1371,6 +1380,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     double prev_heading = heading;
     Result<Image> after{};
     Image before_step;
+    Image before_step_water_mask;
+    double before_step_s = -1e9;
+    int before_step_ticks = 0;
+    double before_step_move_angle = heading;
+    auto clear_motion_anchor = [&]() {
+        before_step = {};
+        before_step_water_mask = {};
+        before_step_s = -1e9;
+        before_step_ticks = 0;
+        before_step_move_angle = heading;
+    };
+    auto set_motion_anchor = [&](const ImageView& img, const ImageView& water_m, double now_s, double move_ang) {
+        before_step = img.empty() ? Image{} : Image::from_view(img);
+        before_step_water_mask = water_m.empty() ? Image{} : Image::from_view(water_m);
+        before_step_s = now_s;
+        before_step_ticks = 0;
+        before_step_move_angle = move_ang;
+    };
     bool fishing_last_tick = false;
     bool skip_search_once = false;
     int guide_back_steps = 0;
@@ -1397,7 +1424,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     PondStallWatchdog stall_watchdog{};
     stall_watchdog.init(start_s, 0, 0);
     PondReseatProgressGuard reseat_guard{};
-    bool startup_water_cam_aligned = false;
+    PondWaterCameraTracker water_cam_tracker{};
+    bool need_water_cam_realign = true;
     double last_water_cam_align_s = -1e9;
     int stall_reseat_count = 0;
     int stall_bypass_steps_total = 0;
@@ -1474,6 +1502,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         need_stall_reseat = false;
         need_stall_bypass_plan = false;
     };
+    auto apply_camera_yaw_rotation = [&](double yaw_deg) {
+        heading = rotate_pond_angle_by_camera_yaw(heading, yaw_deg);
+        last_move_angle = rotate_pond_angle_by_camera_yaw(last_move_angle, yaw_deg);
+        last_guide_back_angle = rotate_pond_optional_angle_by_camera_yaw(last_guide_back_angle, yaw_deg);
+        last_reacquire_angle = rotate_pond_optional_angle_by_camera_yaw(last_reacquire_angle, yaw_deg);
+        recent_gb_angle = rotate_pond_optional_angle_by_camera_yaw(recent_gb_angle, yaw_deg);
+        blocked_heading_hint = rotate_pond_optional_angle_by_camera_yaw(blocked_heading_hint, yaw_deg);
+        stall_bypass_base_angle = rotate_pond_angle_by_camera_yaw(stall_bypass_base_angle, yaw_deg);
+        has_prev_route = false;
+        clear_motion_anchor();
+    };
 
     bool pond_network_fatal = false;
     detail::emit_info(ctx, cfg.enable_sprint
@@ -1514,7 +1553,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
             if (nr.recovered()) {
                 release_sprint_hold(TouchReleaseReason::Interact);
-                before_step = {};
+                clear_motion_anchor();
                 ui_blocked_frames = 0;
                 route_lost_frames = 0;
                 dead_end_ticks = 0;
@@ -1541,7 +1580,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
         bool pending_low_texture_verify = false;
         if (!before_step.empty()) {
-            const auto motion = route_motion_detail(before_step.view(), frame);
+            const auto motion = route_motion_detail(before_step.view(), frame, before_step_water_mask.view());
             if (!motion.frame_changed) {
                 release_sprint_hold(TouchReleaseReason::StaleFrame);
                 reliable_still = 0;
@@ -1556,24 +1595,32 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 continue;
             }
             unchanged_moves = 0;
+            const double observed_s = ctx.clock->now_s();
+            const double anchor_elapsed_s =
+                (before_step_s > -1e8) ? std::max(0.0, observed_s - before_step_s) : 0.35;
             if (motion.status == RouteMotionStatus::Unknown && motion.low_texture_vo) {
                 // 画面已刷新但低纹理场景 VO 不可信：先观察路线连续性，避免 3 帧直接误熔断 ([H-05])。
                 reliable_still = 0;
                 pending_low_texture_verify = true;
+                if (++before_step_ticks >= 2 || anchor_elapsed_s >= 0.55) {
+                    clear_motion_anchor();
+                }
             } else if (motion.status == RouteMotionStatus::NoProgress) {
                 last_motion_sample = motion;
                 stick.set_sprinting_state(false);
                 sprint_state.last_visual_sprinting = false;
                 low_texture_steps = 0;
                 stall_progress_confirm = 0;
-                const double observed_s = ctx.clock->now_s();
                 if (reliable_still++ == 0) {
                     reliable_still_since = observed_s;
                     if (stall_heal_stage == StallHealStage::None) {
                         stall_episode_since = observed_s;
                     }
                 }
-                before_step = {};
+                // 保留 before_step 锚帧跨 2 拍累积微小位移，避免慢走/过弯单拍 <1.2px 被每拍清零误判停滞。
+                if (++before_step_ticks >= 2 || anchor_elapsed_s >= 0.35) {
+                    clear_motion_anchor();
+                }
                 const double stage_elapsed = observed_s - reliable_still_since;
                 const bool stage_stalled = (reliable_still >= 2 && stage_elapsed >= 0.9) || reliable_still >= 3;
                 if (stall_heal_stage == StallHealStage::None && stage_stalled) {
@@ -1620,12 +1667,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
             } else {
                 last_motion_sample = motion;
-                reliable_still = 0;
-                low_texture_steps = 0;
-                before_step = {};
                 const double vo_norm_px = std::hypot(motion.vo_dx_px, motion.vo_dy_px);
                 const double vo_norm_720 = vo_norm_px / std::max(0.25, ctx.mapper->scale());
                 const bool real_step = reseat_guard.observe_moved(vo_norm_720);
+                if (!(stall_heal_stage == StallHealStage::Bypassing && stall_bypass_remaining == 0 && !real_step)) {
+                    reliable_still = 0;
+                }
+                low_texture_steps = 0;
+                clear_motion_anchor();
                 if (returned_from_guide_back) {
                     follow_progress_after_gb += vo_norm_px;
                 }
@@ -1665,10 +1714,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             pivot_turn_active = false;
             turn_hint_sign = 0;
             turn_hint_ttl = 0;
-            before_step = {};
+            clear_motion_anchor();
             last_water_cam_align_s = -1e9;
             if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline)) {
                 (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                need_water_cam_realign = true;
+                water_cam_tracker.reset();
             }
             if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                 const double back_angle = std::remainder(heading + std::numbers::pi, 2.0 * std::numbers::pi);
@@ -1693,6 +1744,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         }
         if (overlay_guard == detail::PondPopupGuardOutcome::Continue) {
             release_sprint_hold(TouchReleaseReason::Interact);
+            clear_motion_anchor();
             reliable_still = 0;
             need_stall_reseat = false;
             need_stall_bypass_plan = false;
@@ -1703,6 +1755,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
         if (!is_pre_eat_hud_ready(ctx, frame, false)) {
             release_sprint_hold(TouchReleaseReason::Interact);
+            clear_motion_anchor();
             reliable_still = 0;
             need_stall_reseat = false;
             need_stall_bypass_plan = false;
@@ -1728,14 +1781,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         // 同步按 -rot_rad 旋转内部 heading 以保持沿白线方向连续性，避免侧身撞向陆地突起石头或鱼影出框。
         const double cam_align_now = ctx.clock->now_s();
         const bool want_water_cam_align =
-            cfg.auto_lock_pitch && scene.from_onnx && !scene_water_view.empty() &&
+            cfg.auto_lock_pitch && cfg.fishing.use_onnx && !scene_water_view.empty() &&
             !need_stall_reseat && !need_stall_bypass_plan &&
             stall_bypass_remaining == 0 && stall_heal_stage == StallHealStage::None &&
-            (!startup_water_cam_aligned || (cam_align_now - last_water_cam_align_s) >= 6.0);
+            (need_water_cam_realign ||
+             (!stick.is_multitouch() && (cam_align_now - last_water_cam_align_s) >= 1.5));
         if (want_water_cam_align) {
-            const int max_passes = startup_water_cam_aligned ? 1 : 3;
-            const double deadband_deg = startup_water_cam_aligned ? 40.0 : 20.0;
-            const double max_step_dx = startup_water_cam_aligned ? 130.0 : 220.0;
+            const int max_passes = need_water_cam_realign ? 3 : 1;
+            const double deadband_deg = need_water_cam_realign ? 15.0 : 18.0;
+            const double max_step_dx = need_water_cam_realign ? 220.0 : 140.0;
             const double deg_per_px = stick.effective_deg_per_camera_px720();
             const double feet_x_720 = static_cast<double>(cur_feet.x) / std::max(0.25, cur_scale);
             const double feet_y_720 = static_cast<double>(cur_feet.y) / std::max(0.25, cur_scale);
@@ -1744,7 +1798,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             detail::PondSceneSegment align_scene_buf{};
             Image align_frame_buf;
             for (int pass = 0; pass < max_passes && !ctx.should_stop() && !elapsed(ctx, deadline); ++pass) {
-                const auto wc = water_mask_centroid_720(align_water, geometry, cur_scale);
+                const auto wc = compute_weighted_water_centroid_720(
+                    align_water, geometry, cur_scale, feet_x_720, feet_y_720);
                 if (!wc.has_value()) break;
                 const double yaw_dx = compute_pond_water_camera_yaw_dx720(
                     wc->x, wc->y, feet_x_720, feet_y_720, deg_per_px, deadband_deg, max_step_dx);
@@ -1755,9 +1810,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                std::to_string(static_cast<int>(std::lround(yaw_dx))) + "）");
                 }
                 (void)stick.drag_camera(yaw_dx, 0.0, 5, 0.016, /*resume_move=*/false);
-                const double rot_rad = yaw_dx * deg_per_px * std::numbers::pi / 180.0;
-                heading = std::remainder(heading - rot_rad, 2.0 * std::numbers::pi);
-                last_move_angle = std::remainder(last_move_angle - rot_rad, 2.0 * std::numbers::pi);
+                apply_camera_yaw_rotation(yaw_dx * deg_per_px);
                 turned_any = true;
                 ctx.clock->sleep_s(0.12);
                 if (pass + 1 < max_passes && !ctx.should_stop() && !elapsed(ctx, deadline)) {
@@ -1769,10 +1822,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     align_water = align_scene_buf.water.mask_small.view();
                 }
             }
-            startup_water_cam_aligned = true;
+            need_water_cam_realign = false;
+            water_cam_tracker.reset();
             last_water_cam_align_s = ctx.clock->now_s();
             if (turned_any) {
-                before_step = {};
                 after = {};
                 continue;
             }
@@ -1853,12 +1906,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 reliable_still = 0;
                 reliable_still_since = ctx.clock->now_s();
                 if (stick.is_multitouch()) {
-                    before_step = Image::from_view(frame);
+                    set_motion_anchor(frame, scene_water_view, ctx.clock->now_s(), last_move_angle);
                     if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                         ctx.clock->sleep_s(kPondSprintStepDurS);
                     }
                     continue;
                 }
+                clear_motion_anchor();
             } else if (wet_for_reseat) {
                 release_sprint_hold(TouchReleaseReason::Risk);
                 stall_heal_stage = StallHealStage::Reseated;
@@ -2278,6 +2332,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         }
         if (route.status != RouteStatus::Follow) {
             release_sprint_hold(TouchReleaseReason::NormalHold);
+            clear_motion_anchor();
             reliable_still = 0;
             stable_follow_ticks = 0;
             canopy_missing_ticks = 0;
@@ -2337,7 +2392,6 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 fail("pond_motion_unverified", "低纹理路段连续推进未确认进展，已停止推进");
                 break;
             }
-            before_step = {};
         }
 
         const bool rod_equipped_now = frame_rod_equipped.has_value()
@@ -2345,6 +2399,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                           : ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper);
         if (!rod_equipped_now) {
             release_sprint_hold(TouchReleaseReason::Interact);
+            clear_motion_anchor();
             // #547 半透明/模糊月卡/季卡遮挡复核：曾确认手持钓竿且工具栏仍可见却脱竿时，先尝试移动端安全关闭/跳过钮。
             if (rod_seen_once &&
                 try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/true)) {
@@ -2424,6 +2479,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         std::optional<LineObservation> cached_after_route;
         if (!candidates.empty()) {
             release_sprint_hold(TouchReleaseReason::Interact);
+            clear_motion_anchor();
             reliable_still = 0;
             low_texture_steps = 0;
             ctx.clock->sleep_s(0.14);
@@ -2823,10 +2879,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
                         clear_stale_turn_state();
                         (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
-                        before_step = {};
+                        need_water_cam_realign = true;
+                        water_cam_tracker.reset();
+                        clear_motion_anchor();
                         detail::emit_info(ctx, "钓完鱼已自动恢复俯视角，继续沿白线巡逻");
                     } else {
                         clear_stale_turn_state();
+                        clear_motion_anchor();
                     }
                     continue;
                 }
@@ -2876,6 +2935,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     pond_startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
                 pond_startup_fp_checked = true;
                 last_pond_fp_poll_s = fp_now;
+                if (stick.is_camera_held()) {
+                    stick.release_camera(TouchReleaseReason::Interact);
+                }
                 const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, step_frame, fp_state, boundary);
                 out.footprints_claimed = fp_state.total_claimed;
                 if (fp_r.triggered && !ctx.should_stop()) {
@@ -2884,7 +2946,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         fail("pond_footprints_unclosed", "足迹领奖后未能确认返回主世界 HUD，停止鱼塘钓鱼");
                         break;
                     }
-                    before_step = {};
+                    clear_motion_anchor();
                     continue;
                 }
             }
@@ -2912,8 +2974,6 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 detail::emit_info(ctx, "路线前方紧贴水缘，保持低速推进并交由停滞自愈兜底");
             }
         }
-        before_step = Image::from_view(step_frame);
-        after = {};
         // P0-1 解耦「持续持杆推摇杆」与「副指点击疾跑」：
         // - 多指后端（Shizuku/Root）无论 enable_sprint 开关与否、直道或平缓弯道均经 route_cruise -> drive_cruise
         //   持续按住 contact 0 平滑更新角度与幅值，彻底消除逐帧 release_all + sleep_s(0.10) 的 ~571ms 抬指空窗；
@@ -2924,8 +2984,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             move_step.bend || pivot_turn_active || guiding_back || canopy_coasting || bypass_step_active ||
             water_edge_nudged;
         const bool want_sprint = cfg.enable_sprint && continuous_hold && !gentle_mode && dead_end_ticks == 0;
+        const bool step_visual_sprinting =
+            want_sprint ? detect_is_sprinting(step_frame, *ctx.mapper) : false;
+        if (before_step.empty() || bypass_step_active || guiding_back ||
+            std::abs(std::remainder(move_step.angle - before_step_move_angle, 2.0 * std::numbers::pi)) > 0.785) {
+            set_motion_anchor(step_frame, safe_water, ctx.clock->now_s(), move_step.angle);
+        }
+        after = {};
         last_move_angle = move_step.angle;
         last_move_mag = gentle_mode ? 0.86 : 1.0;
+        bool slewed_camera_this_tick = false;
         if (continuous_hold) {
             if (!route_cruise(ctx, stick, move_step, gentle_mode, want_sprint)) {
                 release_sprint_hold(TouchReleaseReason::Risk);
@@ -2947,9 +3015,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     sprint_state.last_hold_gen = cur_gen;
                     sprint_state.same_gen_dark_taps = 0;
                 }
-                // [NF-01] 上方已执行 after = {} 释放旧帧内存，此处严禁再读悬垂视图 step_frame，改为生命周期安全的 before_step.view()。
-                const bool visual_sprinting = detect_is_sprinting(before_step.view(), *ctx.mapper);
-                if (visual_sprinting) {
+                if (step_visual_sprinting) {
                     sprint_state.last_visual_sprinting = true;
                     sprint_state.same_gen_dark_taps = 0;
                     stick.set_sprinting_state(true);
@@ -2975,6 +3041,43 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 sprint_state.last_visual_sprinting = false;
                 stick.set_sprinting_state(false);
             }
+            double slew_spent_s = 0.0;
+            PondWaterSlewDecision slew_dec{};
+            if (cfg.auto_lock_pitch && cfg.fishing.use_onnx && !safe_water.empty() &&
+                stall_heal_stage == StallHealStage::None && stall_bypass_remaining == 0) {
+                const double deg_per_px = stick.effective_deg_per_camera_px720();
+                const double feet_x_720 = static_cast<double>(move_step.feet.x) / std::max(0.25, cur_scale);
+                const double feet_y_720 = static_cast<double>(move_step.feet.y) / std::max(0.25, cur_scale);
+                if (const auto wc = compute_weighted_water_centroid_720(
+                        safe_water, geometry, cur_scale, feet_x_720, feet_y_720);
+                    wc.has_value()) {
+                    slew_dec = water_cam_tracker.evaluate(wc->x, wc->y, feet_x_720, feet_y_720, deg_per_px);
+                } else {
+                    slew_dec = water_cam_tracker.observe_skipped();
+                }
+            } else {
+                slew_dec = water_cam_tracker.observe_skipped();
+            }
+            if (slew_dec.prefer_stop_realign) {
+                need_water_cam_realign = true;
+            }
+            if (slew_dec.should_slew) {
+                const auto sr = stick.slew_camera(slew_dec.dx_720, 0.0, /*keep_contact_held=*/true);
+                if (sr.ok && std::abs(sr.expected_yaw_deg) > 1e-3) {
+                    apply_camera_yaw_rotation(sr.expected_yaw_deg);
+                    move_step.heading = rotate_pond_angle_by_camera_yaw(move_step.heading, sr.expected_yaw_deg);
+                    move_step.angle = rotate_pond_angle_by_camera_yaw(move_step.angle, sr.expected_yaw_deg);
+                    last_move_angle = move_step.angle;
+                    if (std::abs(sr.expected_yaw_deg) >= 5.0 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                        (void)route_cruise(ctx, stick, move_step, gentle_mode, want_sprint);
+                    }
+                    last_water_cam_align_s = ctx.clock->now_s();
+                    slew_spent_s = std::max(0.0, sr.actual_segment_ms * 0.001);
+                    slewed_camera_this_tick = true;
+                }
+            } else if (slew_dec.should_release_camera && stick.is_camera_held()) {
+                stick.release_camera(TouchReleaseReason::NormalHold);
+            }
             const double step_bearing_deg =
                 std::abs(std::remainder(move_step.angle - (-std::numbers::pi / 2.0), 2.0 * std::numbers::pi)) *
                 (180.0 / std::numbers::pi);
@@ -2982,8 +3085,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             const double step_slice_s =
                 sharp_steering ? kPondSharpBendCruiseStepDurS
                                : (gentle_mode ? kPondBendCruiseStepDurS : kPondSprintStepDurS);
-            if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
-                ctx.clock->sleep_s(step_slice_s);
+            const double rem_slice_s = std::max(0.0, step_slice_s - slew_spent_s);
+            if (rem_slice_s > 0.005 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                ctx.clock->sleep_s(rem_slice_s);
             }
         } else {
             release_sprint_hold(TouchReleaseReason::NormalHold);
@@ -2994,9 +3098,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 break;
             }
         }
-        prev_nearest = move_step.nearest;
-        prev_heading = move_step.heading;
-        has_prev_route = true;
+        if (!slewed_camera_this_tick) {
+            prev_nearest = move_step.nearest;
+            prev_heading = move_step.heading;
+            has_prev_route = true;
+        }
         heading = move_step.heading;
         moved = true;
         if (!continuous_hold) {

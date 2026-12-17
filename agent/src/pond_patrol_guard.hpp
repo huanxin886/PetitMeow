@@ -4,7 +4,13 @@
 #include <optional>
 #include <vector>
 
+#include "petit/image.hpp"
+#include "petit/nav/nav_types.hpp"
+#include "petit/types.hpp"
+
 namespace petit {
+
+using nav::Vec2d;
 
 // 上游 #737 (07af18d9) 与 #646 (fdb62a72) 鱼塘摇摆死锁/停步残留转向修复常量：
 inline constexpr int kPondPivotEscapeFlipStreak = 3;
@@ -164,5 +170,82 @@ double compute_pond_water_camera_yaw_dx720(double water_x_720,
                                            double deg_per_px_720 = 0.215,
                                            double deadband_deg = 22.0,
                                            double max_step_dx_720 = 220.0) noexcept;
+
+// 巡逻中连续微调鱼塘镜头朝向水面质心所需的单拍 720p 水平滑镜增量 (dx_720)：
+// 供 VirtualJoystick::slew_camera(..., keep_contact_held=true) 在不松开左摇杆的前提下平滑追水；
+// 水面位于角色右侧返回正值向右转镜，左侧返回负值向左转镜；死区内或幅值不足返回 0.0。
+double compute_pond_continuous_water_slew_dx720(double water_x_720,
+                                                double water_y_720,
+                                                double feet_x_720,
+                                                double feet_y_720,
+                                                double deg_per_px_720 = 0.215,
+                                                double deadband_deg = 10.0,
+                                                double gain = 0.45,
+                                                double max_step_dx_720 = 55.0) noexcept;
+
+enum class PondWaterZone { None, Ahead, Side, Behind };
+
+struct PondWaterSlewDecision {
+    double dx_720 = 0.0;
+    bool should_slew = false;
+    bool should_release_camera = false;
+    bool prefer_stop_realign = false;
+    PondWaterZone zone = PondWaterZone::None;
+};
+
+// 持续面向水域视角追踪器：
+// - Ahead (dy_up > 0 && |bearing| <= 10°): 死区不滑镜，连续 >= 2 拍释放 contact 1；
+// - Side  (dy_up > 0 && 10° < |bearing| <= 75°): 无冷却每拍平滑追水 (gain=0.55, max_step=75, min=10)；
+// - Behind (dy_up <= 0 || |bearing| > 75°): 180° 符号迟滞 (|bearing| >= 150° 沿 last_yaw_sign_ 转出)，
+//   gain=0.75, max_step=115，连续 >= 2 拍标记 prefer_stop_realign=true；
+// - 防 VO 饿死：连续追水 6 拍后第 7 拍主动让出 1 拍观测 VO，第 8 拍自动恢复。
+class PondWaterCameraTracker {
+public:
+    void reset() noexcept;
+
+    PondWaterSlewDecision evaluate(double water_x_720,
+                                   double water_y_720,
+                                   double feet_x_720,
+                                   double feet_y_720,
+                                   double deg_per_px_720 = 0.215) noexcept;
+
+    // 绕障、无水掩膜或停滞跳过追水时调用，复位计数并要求释放 contact 1。
+    PondWaterSlewDecision observe_skipped() noexcept;
+
+    int deadband_streak() const noexcept { return deadband_streak_; }
+    int behind_streak() const noexcept { return behind_streak_; }
+    int slew_since_vo() const noexcept { return slew_since_vo_; }
+    int last_yaw_sign() const noexcept { return last_yaw_sign_; }
+
+private:
+    int deadband_streak_ = 0;
+    int behind_streak_ = 0;
+    int slew_since_vo_ = 0;
+    int last_yaw_sign_ = 0;
+};
+
+// 按水平转镜角 (yaw_deg，向右为正) 旋转图像平面方向角（弧度），归一化至 (-pi, pi]。
+double rotate_pond_angle_by_camera_yaw(double angle_rad, double yaw_deg) noexcept;
+
+std::optional<double> rotate_pond_optional_angle_by_camera_yaw(std::optional<double> angle_rad,
+                                                               double yaw_deg) noexcept;
+
+// 近岸加权水面质心计算（720p 坐标系）：
+// 过滤掩膜覆盖率不足 (< max(24, mw*mh/400)) 的单角噪点，并对近岸像素赋予更高权重
+// (<=280px: 3.0, <=460px: 1.5, >460px: 0.4)。
+std::optional<Vec2d> compute_weighted_water_centroid_720(const ImageView& water_mask,
+                                                         const Rect& geometry,
+                                                         double scale,
+                                                         double feet_x_720,
+                                                         double feet_y_720) noexcept;
+
+inline std::optional<Vec2d> compute_weighted_water_centroid_720(const ImageView& water_mask,
+                                                                Size frame,
+                                                                double scale,
+                                                                double feet_x_720,
+                                                                double feet_y_720) noexcept {
+    return compute_weighted_water_centroid_720(
+        water_mask, Rect{0, 0, frame.width, frame.height}, scale, feet_x_720, feet_y_720);
+}
 
 }  // namespace petit

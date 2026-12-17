@@ -1006,6 +1006,9 @@ bool VirtualJoystick::reseat(double angle_rad, double magnitude, double settle_s
     if (check_stop_and_cleanup()) {
         return false;
     }
+    if (camera_held_ || touch_.is_pressed(kCameraContact)) {
+        release_camera(TouchReleaseReason::Risk);
+    }
     release_move(TouchReleaseReason::Risk);
     if (touch_.is_pressed(kMoveContact)) {
         return false;
