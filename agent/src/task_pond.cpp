@@ -1465,6 +1465,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     PondReseatProgressGuard reseat_guard{};
     PondWaterCameraTracker water_cam_tracker{};
     bool need_water_cam_realign = true;
+    bool just_water_cam_aligned = false;
     double last_water_cam_align_s = -1e9;
     int stall_reseat_count = 0;
     int stall_bypass_steps_total = 0;
@@ -1865,6 +1866,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             water_cam_tracker.reset();
             last_water_cam_align_s = ctx.clock->now_s();
             if (turned_any) {
+                just_water_cam_aligned = true;
                 after = {};
                 continue;
             }
@@ -1889,7 +1891,34 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     break;
                 }
             }
+        } else if (moved && (fishing_last_tick || just_water_cam_aligned) &&
+                   route.status != RouteStatus::Follow && cfg.route_material == "white_line") {
+            // 钓后恢复俯视角或水域视角对齐（drag_dx）后，角色常停在白线拐角处，旧 heading 可能落入
+            // 来路剔除区返回 End/Lost；按与当前航向由近及远探测无水侧正交与反向臂，避免误判脱线中止。
+            int preferred_sign = (pivot_lock.lock_sign != 0) ? pivot_lock.lock_sign : turn_hint_sign;
+            if (preferred_sign == 0) {
+                preferred_sign = select_dry_orthogonal_side(scene_water_view, geometry, cur_feet, heading, cur_scale);
+            }
+            const int first_sign = (preferred_sign != 0) ? preferred_sign : -1;
+            const double cand_headings[3] = {
+                std::remainder(heading + static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
+                               2.0 * std::numbers::pi),
+                std::remainder(heading - static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
+                               2.0 * std::numbers::pi),
+                std::remainder(heading + std::numbers::pi, 2.0 * std::numbers::pi),
+            };
+            for (const double cand_h : cand_headings) {
+                auto resolved = observe_pond_route(frame, cand_h, scene);
+                if (resolved.status == RouteStatus::Follow &&
+                    !ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
+                    route = std::move(resolved);
+                    heading = route.heading;
+                    detail::emit_info(ctx, "钓后/转视角自动重锁脚下白线方向，继续沿线巡逻");
+                    break;
+                }
+            }
         }
+        just_water_cam_aligned = false;
         // 回线或拐弯垂直回到单条横向/纵向白线时，旧航向与左右双臂夹角约 90°（< 110° 来路剔除阈值），
         // observe_route 会因双臂并存返回 Ambiguous 并跳过所有自救通道。按转向记忆或无水侧探测正交航向：
         // 仅当正交航向能消解为唯一 Follow 臂且前方无水时采纳（360° 满载环与真三岔口仍维持 Ambiguous）。
@@ -2694,57 +2723,64 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (release_verified) last_authorized_frame = Image::from_view(fv);
                         return release_verified;
                     };
-                    // 预对准短推左摇杆后角色与镜头会发生小幅位移，重采一帧刷新水面分割、路线掩膜与鱼影屏幕坐标，
-                    // 避免瞄准环继续追逐转身前的旧空水坐标。
+                    // 预对准短推左摇杆后角色与镜头会发生小幅位移，重采最多两帧刷新水面分割、路线掩膜与鱼影屏幕坐标，
+                    // 避免单帧动态模糊漏检或瞄准环继续追逐转身前的旧空水坐标。
                     auto reacquire_after_align = [&]() {
-                        if (ctx.should_stop() || elapsed(ctx, deadline)) return;
-                        auto post = frames.capture();
-                        if (!post.ok() || !frame_geometry_ok(ctx, post.value.view(), geometry, safe)) return;
-                        const auto post_fv = post.value.view();
-                        auto post_scene = segment_frame(post_fv);
-                        auto post_route = observe_pond_route(post_fv, heading, post_scene);
-                        const bool post_direct = (post_route.status == RouteStatus::Follow);
-                        const bool post_usable = post_direct || pond_scene_water_valid(post_scene);
-                        if (!post_usable) return;
-                        if (!post_direct) {
-                            post_route.feet = confirmed_route.feet;
-                            if (post_route.mask.empty() && !confirmed_route.mask.empty()) {
-                                post_route.mask = confirmed_route.mask.clone();
-                            }
-                        }
-                        const auto post_fish = pond_fish(
-                            ctx, cfg, post_fv, post_scene, post_route.feet,
-                            post_route.mask.view(), /*confirming=*/true);
-                        confirmed_scene = std::move(post_scene);
-                        confirmed_route = std::move(post_route);
-                        last_live_frame = post.value.clone();
-                        last_authorized_frame = post.value.clone();
-                        if (!post_fish.empty()) {
-                            confirmed_fish = post_fish;
-                            const double re_r = 220.0 * ctx.mapper->scale();
-                            auto rematched = match_pond_fish_for_confirm(
-                                tracked, post_fish, re_r, cfg.fishing.target_quality);
-                            if (!rematched) {
-                                const FishShadow* nearest = nullptr;
-                                double best_d = re_r;
-                                for (const auto& f : post_fish) {
-                                    const double d = distance(center(f), center(tracked));
-                                    if (d < best_d) {
-                                        best_d = d;
-                                        nearest = &f;
-                                    }
+                        for (int attempt = 0; attempt < 2; ++attempt) {
+                            if (ctx.should_stop() || elapsed(ctx, deadline)) return;
+                            auto post = frames.capture();
+                            if (!post.ok() || !frame_geometry_ok(ctx, post.value.view(), geometry, safe)) return;
+                            const auto post_fv = post.value.view();
+                            auto post_scene = segment_frame(post_fv);
+                            auto post_route = observe_pond_route(post_fv, heading, post_scene);
+                            const bool post_direct = (post_route.status == RouteStatus::Follow);
+                            const bool post_usable = post_direct || pond_scene_water_valid(post_scene);
+                            if (!post_usable) return;
+                            if (!post_direct) {
+                                post_route.feet = confirmed_route.feet;
+                                if (post_route.mask.empty() && !confirmed_route.mask.empty()) {
+                                    post_route.mask = confirmed_route.mask.clone();
                                 }
-                                if (nearest) rematched = *nearest;
                             }
-                            if (rematched) {
-                                const Point old_pt = center(tracked);
-                                tracked = *rematched;
-                                detail::emit_info(
-                                    ctx, "预对准后刷新鱼影坐标 (" + std::to_string(old_pt.x) + "," +
-                                             std::to_string(old_pt.y) + ")->(" + std::to_string(tracked.cx) +
-                                             "," + std::to_string(tracked.cy) + ")");
+                            const auto post_fish = pond_fish(
+                                ctx, cfg, post_fv, post_scene, post_route.feet,
+                                post_route.mask.view(), /*confirming=*/true);
+                            confirmed_scene = std::move(post_scene);
+                            confirmed_route = std::move(post_route);
+                            last_live_frame = post.value.clone();
+                            last_authorized_frame = post.value.clone();
+                            if (!post_fish.empty()) {
+                                confirmed_fish = post_fish;
+                                const double re_r = 220.0 * ctx.mapper->scale();
+                                auto rematched = match_pond_fish_for_confirm(
+                                    tracked, post_fish, re_r, cfg.fishing.target_quality);
+                                if (!rematched) {
+                                    const FishShadow* nearest = nullptr;
+                                    double best_d = re_r;
+                                    for (const auto& f : post_fish) {
+                                        const double d = distance(center(f), center(tracked));
+                                        if (d < best_d) {
+                                            best_d = d;
+                                            nearest = &f;
+                                        }
+                                    }
+                                    if (nearest) rematched = *nearest;
+                                }
+                                if (rematched) {
+                                    const Point old_pt = center(tracked);
+                                    tracked = *rematched;
+                                    detail::emit_info(
+                                        ctx, "预对准后刷新鱼影坐标 (" + std::to_string(old_pt.x) + "," +
+                                                 std::to_string(old_pt.y) + ")->(" + std::to_string(tracked.cx) +
+                                                 "," + std::to_string(tracked.cy) + ")");
+                                }
+                                return;
+                            }
+                            if (attempt == 0 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                                ctx.clock->sleep_s(0.12);
                             }
                         }
+                        detail::emit_info(ctx, "预对准后两帧未复检到鱼影，沿用原坐标继续瞄准");
                     };
                     // 按下抛竿前检查角色身体朝向与目标鱼影夹角：超过 ±45° 时仅做原地短推转向（禁止后退以免脱离白线），
                     // 避免背对水域按下抛竿导致落点圈刷在白砖路面上全程零检出（aim_cancelled）。
@@ -2808,6 +2844,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         aim_timed_out, aim_elapsed_s);
                     if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed) {
+                        detail::emit_info(
+                            ctx, "[鱼塘瞄准诊断] status=" + std::to_string(static_cast<int>(aim.status)) +
+                                     " ms=" + std::to_string(static_cast<int>(std::lround(aim_elapsed_s * 1000.0))) +
+                                     " knob_red=" + std::to_string(aim.invalid_knob_early_abort ? 1 : 0) +
+                                     " clamped=" + std::to_string(aim.clamped ? 1 : 0) +
+                                     " saw_live=" + std::to_string(saw_live_fish ? 1 : 0) +
+                                     " bob=(" + std::to_string(aim.final_bobber.x) + "," +
+                                     std::to_string(aim.final_bobber.y) + ") fish=(" +
+                                     std::to_string(aim.final_fish.x) + "," +
+                                     std::to_string(aim.final_fish.y) + ")");
                         const double cancel_now_s = ctx.clock->now_s();
                         const Point cancelled_pt = center(tracked);
                         fail_skip_zone.add(cancelled_pt, tracked.is_gold, cancel_now_s, ctx.mapper->scale());
