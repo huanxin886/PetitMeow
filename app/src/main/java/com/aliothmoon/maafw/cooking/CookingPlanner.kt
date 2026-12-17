@@ -140,7 +140,7 @@ object CookingPlanner {
         }
 
         val result = ArrayList<CookingPlanEntry>()
-        for (token in trimmed.split(",", "，", "\n", ";")) {
+        for (token in trimmed.split(",", "\uFF0C", "\n", ";")) {
             val part = token.trim()
             if (part.isEmpty()) continue
             val segs = part.split(":")

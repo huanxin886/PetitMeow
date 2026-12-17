@@ -2508,6 +2508,27 @@
     <string name="shop_item_cool_black_backpack">酷黑双肩包</string>
     <string name="shop_item_handmade_cactus_hat">手工仙人掌帽</string>
 
+    <!-- cooking plan editor -->
+    <string name="cook_plan_summary_fmt">计划 %1$d 道 · 共 %2$d 轮 · 预估体力 %3$d</string>
+    <string name="cook_plan_empty_hint">当前计划为空，运行时将沿用游戏内已选菜谱。可从下方菜谱目录点选或自定义添加。</string>
+    <string name="cook_plan_catalog_title_fmt">离线食谱目录（共 %1$d 道）</string>
+    <string name="cook_plan_appliance_any">全部厨具</string>
+    <string name="cook_plan_appliance_pot">砂锅</string>
+    <string name="cook_plan_appliance_oven">烤箱</string>
+    <string name="cook_plan_appliance_juicer">榨汁机</string>
+    <string name="cook_plan_search_label">按菜名、标签或食材检索</string>
+    <string name="cook_plan_custom_label">添加自定义菜谱名</string>
+    <string name="cook_plan_action_add">添加</string>
+    <string name="cook_plan_action_clear">清空</string>
+    <string name="cook_plan_entry_meta_fmt">%1$s · %2$d 轮</string>
+    <string name="cook_plan_action_dec_rounds">减少轮数</string>
+    <string name="cook_plan_action_inc_rounds">增加轮数</string>
+    <string name="cook_plan_action_move_up">上移</string>
+    <string name="cook_plan_action_move_down">下移</string>
+    <string name="cook_plan_action_remove_desc">移除 %1$s</string>
+    <string name="cook_plan_error_invalid_name">菜谱名不能为空或包含非法分隔符</string>
+    <string name="cook_plan_error_limit_fmt">计划最多支持 %1$d 道菜谱</string>
+
     <!-- p0-fps15-fix -->
     <string name="preview_low_fps_migrate_hint_fmt">虚拟屏持续低帧（%1$d FPS），建议切回主屏手操</string>
     <string name="preview_low_fps_migrate_hint_generic">虚拟屏持续低帧，建议切回主屏手操</string>

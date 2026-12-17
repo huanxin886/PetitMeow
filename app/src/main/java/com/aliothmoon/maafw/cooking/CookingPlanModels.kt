@@ -19,9 +19,9 @@ enum class CookingAppliance(val id: String) {
     companion object {
         fun fromRaw(raw: String?): CookingAppliance {
             return when (raw?.trim()?.lowercase(Locale.ROOT).orEmpty()) {
-                "pot", "砂锅", "灶台" -> POT
-                "oven", "烤箱", "烧烤" -> OVEN
-                "juicer", "榨汁机", "饮品" -> JUICER
+                "pot" -> POT
+                "oven" -> OVEN
+                "juicer" -> JUICER
                 else -> ANY
             }
         }
@@ -58,8 +58,8 @@ enum class CookingQuality(val id: String, val rank: Int) {
     companion object {
         fun fromRaw(raw: String?): CookingQuality {
             return when (raw?.trim()?.lowercase(Locale.ROOT).orEmpty()) {
-                "gold", "金色" -> GOLD
-                "purple", "紫色" -> PURPLE
+                "gold" -> GOLD
+                "purple" -> PURPLE
                 else -> NORMAL
             }
         }

@@ -2522,6 +2522,27 @@
     <string name="shop_item_cool_black_backpack">Cool Black Backpack</string>
     <string name="shop_item_handmade_cactus_hat">Handmade Cactus Hat</string>
 
+    <!-- cooking plan editor -->
+    <string name="cook_plan_summary_fmt">Plan: %1$d dishes · %2$d rounds · est. %3$d stamina</string>
+    <string name="cook_plan_empty_hint">Plan is empty; cooking will use the currently selected recipe in-game. Pick from the catalog below or add a custom recipe.</string>
+    <string name="cook_plan_catalog_title_fmt">Offline Recipe Catalog (%1$d dishes)</string>
+    <string name="cook_plan_appliance_any">All Appliances</string>
+    <string name="cook_plan_appliance_pot">Pot</string>
+    <string name="cook_plan_appliance_oven">Oven</string>
+    <string name="cook_plan_appliance_juicer">Juicer</string>
+    <string name="cook_plan_search_label">Search by dish, tag, or ingredient</string>
+    <string name="cook_plan_custom_label">Add custom recipe name</string>
+    <string name="cook_plan_action_add">Add</string>
+    <string name="cook_plan_action_clear">Clear</string>
+    <string name="cook_plan_entry_meta_fmt">%1$s · %2$d rounds</string>
+    <string name="cook_plan_action_dec_rounds">Decrease rounds</string>
+    <string name="cook_plan_action_inc_rounds">Increase rounds</string>
+    <string name="cook_plan_action_move_up">Move up</string>
+    <string name="cook_plan_action_move_down">Move down</string>
+    <string name="cook_plan_action_remove_desc">Remove %1$s</string>
+    <string name="cook_plan_error_invalid_name">Recipe name cannot be empty or contain separators</string>
+    <string name="cook_plan_error_limit_fmt">Plan supports at most %1$d recipes</string>
+
     <!-- p0-fps15-fix -->
     <string name="preview_low_fps_migrate_hint_fmt">Low FPS on virtual display (%1$d FPS). Switch to main screen?</string>
     <string name="preview_low_fps_migrate_hint_generic">Low FPS on virtual display. Switch to main screen?</string>
