@@ -31,6 +31,8 @@ def _minimal_so_entries(tag_bytes: bytes) -> dict[str, bytes]:
     return {
         "bin/libMaaFramework.so": b"MAA_FW_" + tag_bytes,
         "bin/libMaaUtils.so": b"MAA_UT_" + tag_bytes,
+        "bin/libMaaControlUnit.so": b"MAA_CB_" + tag_bytes,
+        "bin/libncnn.so": b"MAA_NC_" + tag_bytes,
         "bin/libMaaAndroidNativeControlUnit.so": b"MAA_CU_" + tag_bytes,
         "bin/libMaaAgentServer.so": b"MAA_AG_" + tag_bytes,
         "bin/libc++_shared.so": b"EXCLUDED_" + tag_bytes,
@@ -57,6 +59,14 @@ class _FakeHttpResponse(io.BytesIO):
 
 
 class SetupMaaFrameworkTests(unittest.TestCase):
+    def test_min_version_requires_v6_0_0_stable_and_required_so(self) -> None:
+        self.assertEqual(mod.MIN_VERSION, (6, 0, 0))
+        self.assertFalse(mod.is_supported_version("v5.16.1"))
+        self.assertFalse(mod.is_supported_version("v6.0.0-beta.1"))
+        self.assertTrue(mod.is_supported_version("v6.0.0"))
+        self.assertTrue(mod.is_supported_version("v6.0.1"))
+        self.assertTrue({"libMaaControlUnit.so", "libncnn.so"}.issubset(mod.REQUIRED_SO))
+
     def test_parse_sha256_digest_and_find_android_assets(self) -> None:
         valid_hex = "a" * 64
         self.assertEqual(mod.parse_sha256_digest(f"sha256:{valid_hex.upper()}"), valid_hex)
