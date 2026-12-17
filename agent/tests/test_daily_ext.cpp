@@ -66,6 +66,91 @@ PETIT_TEST(ExtendedDailyRunSkipsSafelyWhenDisabled) {
     EXPECT_EQ(res.subtasks_executed, 0);
 }
 
+namespace {
+
+class StubFrameSource final : public IFrameSource {
+public:
+    Result<Image> capture() override {
+        Image img(1280, 720, 3, 0);
+        return Result<Image>::success(std::move(img));
+    }
+};
+
+class StubOcr final : public IOcrProvider {
+public:
+    std::vector<OcrHit> hits;
+    std::vector<OcrHit> recognize(const ImageView&, const Rect&) override {
+        return hits;
+    }
+};
+
+class StubTouch final : public ITouchBackend {
+public:
+    int click_count = 0;
+    Point last_click{};
+    bool touch_down(int, int, int, int) override { return true; }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+    bool click(int x, int y, int, int) override {
+        ++click_count;
+        last_click = Point{x, y};
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+class StubClock final : public IClock {
+public:
+    double t = 0.0;
+    double now_s() const override { return t; }
+    void sleep_s(double seconds) override { t += seconds; }
+};
+
+} // namespace
+
+PETIT_TEST(ExtendedDailyExecutesMatchedSubtaskAndSkipsCompleted) {
+    StubFrameSource frames;
+    StubOcr ocr;
+    StubTouch touch_backend;
+    TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+    StubClock clock;
+    CoordMapper mapper(1280, 720);
+
+    TaskContext ctx;
+    ctx.frames = &frames;
+    ctx.ocr = &ocr;
+    ctx.touch = &touch;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    ocr.hits = {
+        OcrHit{"露卡树", Rect{600, 300, 120, 40}, 0.96},
+    };
+    const auto cfg = ExtendedDailyConfig::from_json(R"({
+        "luca_tree_enabled": true,
+        "rebel_stone_enabled": true
+    })");
+    const auto res = run_extended_daily(ctx, cfg);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.subtasks_planned, 2);
+    EXPECT_EQ(res.subtasks_executed, 1);
+    EXPECT_EQ(res.subtasks_skipped, 1);
+    EXPECT_EQ(touch_backend.click_count, 1);
+    EXPECT_EQ(res.executed_ids.size(), 1u);
+    EXPECT_EQ(res.executed_ids[0], std::string("luca_tree"));
+
+    // 当画面出现"今日已完成"且 skip_completed_today=true 时应跳过不点击
+    touch_backend.click_count = 0;
+    ocr.hits = {
+        OcrHit{"今日已完成", Rect{500, 200, 160, 40}, 0.98},
+        OcrHit{"露卡树", Rect{600, 300, 120, 40}, 0.96},
+    };
+    const auto res_done = run_extended_daily(ctx, cfg);
+    EXPECT_TRUE(res_done.ok);
+    EXPECT_EQ(res_done.subtasks_executed, 0);
+    EXPECT_EQ(touch_backend.click_count, 0);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
