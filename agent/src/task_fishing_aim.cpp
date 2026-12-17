@@ -948,6 +948,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     double best_hit_t = -1.0;
     int lost_hit_recover_tries = 0;
     int none_streak = 0;
+    [[maybe_unused]] int dbg_none_frames = 0;
+    bool zero_detect_nudged = false;
+    bool zero_detect_repressed = false;
     int red_streak = 0;
     double red_started_s = -1.0;
     BobberState last_seen_state = BobberState::None;
@@ -1232,6 +1235,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
 
         if (bh.state == BobberState::None) {
+            ++dbg_none_frames;
             hit_confirm_streak = 0;
             miss_center_streak = 0;
             near_miss_streak = 0;
@@ -1251,6 +1255,47 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             if (++none_streak >= 2) {
                 prev_bobber.reset();
                 prev_bobber_scale = 1.0;
+            }
+            // 全程从未检出浮标时的零检出自愈：先轻推唤醒遮挡落点圈，再做一次抬手重按，仍无检出则提前早退。
+            if (!v037_origin_bobber.has_value() && !prev_bobber.has_value()) {
+                const double zero_elapsed = now - started;
+                if (!zero_detect_nudged && none_streak >= 3 && std::hypot(stick_x, stick_y) < 1.0) {
+                    const double cx = static_cast<double>(fv.width()) * 0.5;
+                    const double cy = static_cast<double>(fv.height()) * 0.5;
+                    double vx = static_cast<double>(target_xy.x) - cx;
+                    double vy = static_cast<double>(target_xy.y) - cy;
+                    const double vn = std::hypot(vx, vy);
+                    if (vn < 1.0) {
+                        vx = 0.0;
+                        vy = -1.0;
+                    } else {
+                        vx /= vn;
+                        vy /= vn;
+                    }
+                    stick_x = vx * 20.0;
+                    stick_y = vy * 20.0;
+                    cur_ax = std::clamp(
+                        cast_pt.x + static_cast<int>(std::lround(stick_x * s)), safe_x0, safe_x1);
+                    cur_ay = std::clamp(
+                        cast_pt.y + static_cast<int>(std::lround(stick_y * s)), safe_y0, safe_y1);
+                    (void)ctx.touch->move(0, cur_ax, cur_ay);
+                    zero_detect_nudged = true;
+                } else if (!zero_detect_repressed && zero_elapsed >= 1.5) {
+                    (void)ctx.touch->up(0);
+                    ctx.clock->sleep_s(0.15);
+                    if (ctx.should_stop()) break;
+                    if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) break;
+                    ctx.clock->sleep_s(0.32);
+                    stick_x = 0.0;
+                    stick_y = 0.0;
+                    cur_ax = std::clamp(cast_pt.x, safe_x0, safe_x1);
+                    cur_ay = std::clamp(cast_pt.y, safe_y0, safe_y1);
+                    zero_detect_repressed = true;
+                    none_streak = 0;
+                    continue;
+                } else if (zero_detect_repressed && zero_elapsed >= 2.5) {
+                    break;
+                }
             }
             ctx.clock->sleep_s(0.06);
             continue;
@@ -2819,6 +2864,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     PETIT_DBG_LOG(ctx, "[AIM] Exit status=" + std::to_string(static_cast<int>(res.status)) +
                            " ms=" + std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - started) * 1000.0))) +
                            " frames=" + std::to_string(dbg_aim_frames) +
+                           " none_frames=" + std::to_string(dbg_none_frames) +
                            " d_body=" + std::to_string(static_cast<int>(std::lround(last_d_body_720))) +
                            "px clamps(edge=" + std::to_string(edge_clamp_streak) +
                            ",mot=" + std::to_string(motion_clamp_streak) +

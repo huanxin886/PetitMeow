@@ -184,10 +184,10 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
     std::array<double, 72> best_bilateral{};
     std::array<double, 72> best_v_ons{};
 
-    // 真实游戏模板浮标图标位于水面椭圆环心上方 ~8*s*vs px；同时测试 0 偏移兼容居中合成单测环。
-    const double y_offsets[2] = {8.0 * s * vs, 0.0};
-    constexpr double kRxBases[7] = {48.0, 52.0, 56.0, 60.0, 64.0, 68.0, 72.0};
-    constexpr double kArBases[5] = {0.48, 0.56, 0.64, 0.72, 0.80};
+    // 真实游戏模板浮标图标位于水面椭圆环心上方 ~8*s*vs px；俯视角下偏心缩短且落点环趋近正圆（ar=0.88~0.96）。
+    const double y_offsets[3] = {8.0 * s * vs, 4.0 * s * vs, 0.0};
+    constexpr double kRxBases[8] = {42.0, 48.0, 52.0, 56.0, 60.0, 64.0, 68.0, 72.0};
+    constexpr double kArBases[7] = {0.48, 0.56, 0.64, 0.72, 0.80, 0.88, 0.96};
     constexpr double kDrOffsets[5] = {-2.0, -1.0, 0.0, 1.0, 2.0};
 
     std::vector<double> contrasts;
@@ -815,7 +815,7 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
         const int rcx = cand.center.x;
         const int rcy = std::clamp(
             cand.center.y + static_cast<int>(std::lround(8.0 * ui_s * v_scale)), 0, fh - 1);
-        if (ai_ready && (ring_st != BobberState::None || cand.score >= 0.72)) {
+        if (ai_ready && (ring_st != BobberState::None || cand.score >= 0.62)) {
             if (const auto cls = active_ai->classify(frame_bgr, rcx, rcy, ui_s, v_scale); cls.has_value()) {
                 cand.ai_used = true;
                 cand.ai_label = cls->label;
@@ -841,16 +841,17 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                         resolved = BobberState::Miss;
                     }
                 } else {
-                    // 亮浅水/强反光或阴影低对比度环时的 AI 兜底（已要求模板分 >= 0.72）。
+                    // 亮浅水/强反光或俯视池塘低对比度环时的 AI 兜底：
+                    // 保持 Hit 实线释放门槛 p_solid >= 0.85 不变，仅适度放宽用于启动闭环推杆的 Miss/Red 准入。
                     if (p_solid >= 0.85) {
                         resolved = BobberState::Hit;
                         cand.ring_cov = p_solid;
                         cand.ring_transitions = 0;
-                    } else if (p_miss >= 0.85) {
+                    } else if (p_miss >= 0.72 && p_none < 0.50) {
                         resolved = BobberState::Miss;
                         cand.ring_cov = p_miss;
                         cand.ring_transitions = 30;
-                    } else if (p_red >= 0.80) {
+                    } else if (p_red >= 0.70 && p_none < 0.50) {
                         resolved = BobberState::Red;
                         cand.score = p_red;
                         cand.ring_cov = p_red;

@@ -1169,6 +1169,51 @@ PETIT_TEST(P0_PondWaterAheadRemovedUsesTangentAvoidAndStallFallback) {
     }
 }
 
+PETIT_TEST(P0_TopDownNearCircularWhiteRingDetectedOnDarkPondWater) {
+    // 验证 auto_lock_pitch=true 俯视角下水面近正圆白环（ar=0.94, rx=52）能被 BobberDetector 检出（修复 aim_cancelled）。
+    constexpr int kW = 1280;
+    constexpr int kH = 720;
+    Image frame(kW, kH, PixelFormat::BGR24, 0);
+    // 深绿内陆鱼塘水面底色 (B=58, G=92, R=44)
+    frame.fill_rect_bgr({0, 0, kW, kH}, 58, 92, 44);
+
+    // 构造 30x38 合成浮标中心模板（暗底亮十字浮标）并贴到 (640, 280)
+    Image tpl(30, 38, PixelFormat::BGR24, 0);
+    tpl.fill_rect_bgr({0, 0, 30, 38}, 58, 92, 44);
+    tpl.fill_rect_bgr({12, 6, 6, 26}, 245, 245, 245);
+    tpl.fill_rect_bgr({7, 15, 16, 6}, 245, 245, 245);
+
+    const int cx = 640;
+    const int cy = 280;
+    for (int y = 0; y < tpl.height(); ++y) {
+        for (int x = 0; x < tpl.width(); ++x) {
+            const std::uint8_t* src = tpl.ptr(x, y);
+            std::uint8_t* dst = frame.ptr(cx - 15 + x, cy - 19 + y);
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+        }
+    }
+
+    // 在 (cx, cy + 4) 绘制俯视角近正圆实线白环（rx=52, ry=49 -> ar≈0.942）
+    constexpr double kPi = 3.14159265358979323846;
+    const double rx = 52.0;
+    const double ry = 49.0;
+    const double rcy = static_cast<double>(cy) + 4.0;
+    for (int i = 0; i < 360; ++i) {
+        const double a = (2.0 * kPi * i) / 360.0;
+        const int px = static_cast<int>(std::lround(cx + rx * std::cos(a)));
+        const int py = static_cast<int>(std::lround(rcy + ry * std::sin(a)));
+        frame.fill_rect_bgr({px - 1, py - 1, 3, 3}, 250, 250, 250);
+    }
+
+    BobberDetector det;
+    det.set_templates(tpl, tpl);
+    CoordMapper mapper(kW, kH);
+    const BobberHit hit = det.detect(frame.view(), mapper, Point{cx, cy}, nullptr, /*use_onnx=*/false);
+    EXPECT_TRUE(hit.state == BobberState::Hit);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
