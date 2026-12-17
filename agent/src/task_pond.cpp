@@ -346,7 +346,8 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
                     const CoordMapper& mapper,
                     Point feet,
                     Point target,
-                    const ImageView& route = {}) {
+                    const ImageView& route = {},
+                    double cast_dist_hysteresis_720 = 0.0) {
     constexpr Rect kBody720 = {-30, -50, 60, 61};
     const double scale = mapper.scale();
     const int bx = target.x - feet.x;
@@ -358,9 +359,10 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
     const auto water = scene.water.mask_small.view();
     // 白线/路基排斥严格绕开 water_mask，绝不因水面白色瞄准圈或白波误遮水中鱼影。
     const bool blocked_by_road = mask_at(route, scene.size, target) && !mask_at(water, scene.size, target);
+    const double max_cast_dist_720 = kCastDistance720 + std::max(0.0, cast_dist_hysteresis_720);
     return pond_scene_water_valid(scene) && mask_at(scene.hud_valid.view(), scene.size, target) &&
            !blocked_by_road &&
-           distance(feet, target) <= kCastDistance720 * scale &&
+           distance(feet, target) <= max_cast_dist_720 * scale &&
            detail::pond_has_single_shore(water, scene.size, feet, target, scale);
 }
 
@@ -379,6 +381,10 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
     InlandPondFishDetectOptions popts{};
     popts.use_onnx = cfg.fishing.use_onnx;
     popts.target_quality = cfg.fishing.target_quality;
+    if (confirming) {
+        popts.conf_fish = 0.28;
+        popts.conf_gold = 0.28;
+    }
     popts.max_y_720 = 720.0;
     popts.water_tol_px_720 = 28.0;
     popts.dedup_dist_px_720 = 38.0;
@@ -386,12 +392,45 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
     popts.confirming = confirming;
     popts.route_exclusion_mask = route;
 
+    const double cast_hyst_720 = confirming ? 25.0 : 0.0;
     auto candidates = detect_inland_pond_fish_shadows(
         frame, *ctx.mapper, scene.water, fish_ai, ctx.fish_detector, popts);
     std::erase_if(candidates, [&](const FishShadow& fish) {
-        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route);
+        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720);
     });
     return candidates;
+}
+
+// 复核态匹配封装：先走严格同品质 detail::match_pond_fish；若目标策略为 all/gold_priority 且因 1-2px
+// 框抖动导致 Small/Medium/Large 跨档，则允许同 is_gold 跨尺寸兜底并保持 0.25*radius 歧义安全边际。
+std::optional<FishShadow> match_pond_fish_for_confirm(const FishShadow& target,
+                                                      const std::vector<FishShadow>& candidates,
+                                                      double radius,
+                                                      std::string_view target_quality) {
+    if (auto exact = detail::match_pond_fish(target, candidates, radius); exact.has_value()) {
+        return exact;
+    }
+    if (!std::isfinite(radius) || radius <= 0.0) return std::nullopt;
+    if (target_quality != "all" && target_quality != "gold_priority") {
+        return std::nullopt;
+    }
+    const FishShadow* best = nullptr;
+    double nearest = std::numeric_limits<double>::infinity();
+    double second = nearest;
+    for (const auto& f : candidates) {
+        if (f.is_gold != target.is_gold) continue;
+        const double d = distance(center(f), center(target));
+        if (d > radius) continue;
+        if (d < nearest) {
+            second = nearest;
+            nearest = d;
+            best = &f;
+        } else {
+            second = std::min(second, d);
+        }
+    }
+    if (!best || second - nearest < 0.25 * radius) return std::nullopt;
+    return *best;
 }
 
 // 落水后的真实浮漂：委托 4 边围水 + 白帽联合校验 find_inland_red_white_bobber 并按落点半径收紧。
@@ -2478,11 +2517,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         std::optional<detail::PondSceneSegment> cached_after_scene;
         std::optional<LineObservation> cached_after_route;
         if (!candidates.empty()) {
+            const bool was_in_motion = stick.is_move_held() || stick.is_camera_held();
             release_sprint_hold(TouchReleaseReason::Interact);
             clear_motion_anchor();
             reliable_still = 0;
             low_texture_steps = 0;
-            ctx.clock->sleep_s(0.14);
+            ctx.clock->sleep_s(was_in_motion ? 0.18 : 0.14);
             if (ctx.should_stop() || elapsed(ctx, deadline)) break;
             auto confirm = ctx.frames->capture();
             if (ctx.should_stop()) break;
@@ -2494,30 +2534,79 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             if (route_frame_changed(frame, cf) && ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper)) {
                 auto confirmed_scene = segment_frame(cf);
                 auto confirmed_route = observe_pond_route(cf, heading, confirmed_scene);
-                const bool confirm_route_direct = (confirmed_route.status == RouteStatus::Follow);
-                const bool confirm_route_usable =
+                bool confirm_route_direct = (confirmed_route.status == RouteStatus::Follow);
+                bool confirm_route_usable =
                     confirm_route_direct ||
                     (route.status == RouteStatus::Follow && pond_scene_water_valid(confirmed_scene));
                 if (!confirm_route_direct && confirm_route_usable) {
-                    // 停步 0.14s 复核帧仅因夜间/边缘单帧路线抖动丢线时，沿用已确认脚位与路面掩膜完成鱼影二次核验，
+                    // 停步复核帧仅因夜间/边缘单帧路线抖动丢线时，沿用已确认脚位与路面掩膜完成鱼影二次核验，
                     // 仍由 pond_fish / is_safe_target 严格校验水域与防跨陆桥门控。
                     confirmed_route.feet = route.feet;
                     if (confirmed_route.mask.empty() && !route.mask.empty()) {
                         confirmed_route.mask = route.mask.clone();
                     }
                 }
-                const auto confirmed_fish = confirm_route_usable
-                                                ? pond_fish(ctx, cfg, cf, confirmed_scene,
-                                                            confirmed_route.feet,
-                                                            confirmed_route.mask.view(),
-                                                            /*confirming=*/true)
-                                                : std::vector<FishShadow>{};
-                const auto locked = confirm_route_usable
-                                        ? detail::match_pond_fish(
-                                              candidates.front(),
-                                              confirmed_fish,
-                                              kLockRadius720 * ctx.mapper->scale())
-                                        : std::nullopt;
+                auto confirmed_fish = confirm_route_usable
+                                          ? pond_fish(ctx, cfg, cf, confirmed_scene,
+                                                      confirmed_route.feet,
+                                                      confirmed_route.mask.view(),
+                                                      /*confirming=*/true)
+                                          : std::vector<FishShadow>{};
+                const double first_match_radius =
+                    (was_in_motion ? 85.0 : kLockRadius720) * ctx.mapper->scale();
+                std::optional<FishShadow> locked;
+                if (confirm_route_usable) {
+                    for (const auto& cand : candidates) {
+                        locked = match_pond_fish_for_confirm(
+                            cand, confirmed_fish, first_match_radius, cfg.fishing.target_quality);
+                        if (locked.has_value()) break;
+                    }
+                }
+                // 动转静惯性偏大导致首帧未匹配，但停稳后的 confirm 帧已检出安全鱼影时：
+                // 保持静止 0.12s 再抓 cf2 做严格 42px 静对静二次复核，避免白白起步错失近岸鱼影。
+                if (!locked && confirm_route_usable && !confirmed_fish.empty() &&
+                    !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.45) {
+                    ctx.clock->sleep_s(0.12);
+                    if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                        auto confirm2 = ctx.frames->capture();
+                        if (confirm2.ok() && frame_geometry_ok(ctx, confirm2.value.view(), geometry, safe)) {
+                            const auto cf2 = confirm2.value.view();
+                            if (route_frame_changed(cf, cf2) && ctx.hud_probe->is_rod_equipped(cf2, *ctx.mapper)) {
+                                auto scene2 = segment_frame(cf2);
+                                auto route2 = observe_pond_route(cf2, heading, scene2);
+                                const bool route2_direct = (route2.status == RouteStatus::Follow);
+                                const bool route2_usable =
+                                    route2_direct || pond_scene_water_valid(scene2);
+                                if (!route2_direct && route2_usable) {
+                                    route2.feet = confirmed_route.feet;
+                                    if (route2.mask.empty() && !confirmed_route.mask.empty()) {
+                                        route2.mask = confirmed_route.mask.clone();
+                                    }
+                                }
+                                if (route2_usable) {
+                                    const auto fish2 = pond_fish(
+                                        ctx, cfg, cf2, scene2, route2.feet, route2.mask.view(),
+                                        /*confirming=*/true);
+                                    const double strict_radius = kLockRadius720 * ctx.mapper->scale();
+                                    for (const auto& prev_f : confirmed_fish) {
+                                        locked = match_pond_fish_for_confirm(
+                                            prev_f, fish2, strict_radius, cfg.fishing.target_quality);
+                                        if (locked.has_value()) break;
+                                    }
+                                    if (locked.has_value()) {
+                                        confirm = std::move(confirm2);
+                                        cf = confirm.value.view();
+                                        confirmed_scene = std::move(scene2);
+                                        confirmed_route = std::move(route2);
+                                        confirm_route_direct = route2_direct;
+                                        confirm_route_usable = route2_usable;
+                                        confirmed_fish = fish2;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (locked && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.3) {
                     ++out.fish_sighted;
                     bool release_verified = false;
@@ -2893,7 +2982,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         PondSkipAuditReason::ConfirmFailed, center(candidates.front()),
                         candidates.front().is_gold, ctx.clock->now_s(), ctx.mapper->scale());
                     line.has_value() && ctx.log) {
-                    ctx.log(*line);
+                    double min_d = std::numeric_limits<double>::infinity();
+                    for (const auto& f : confirmed_fish) {
+                        min_d = std::min(min_d, distance(center(f), center(candidates.front())));
+                    }
+                    const std::string min_d_str =
+                        std::isfinite(min_d) ? std::to_string(static_cast<int>(std::lround(min_d))) : "inf";
+                    ctx.log(*line + " moving=" + (was_in_motion ? "1" : "0") +
+                            " cf_n=" + std::to_string(confirmed_fish.size()) +
+                            " min_d=" + min_d_str);
                 }
                 // 复用已完成的 confirm 帧场景分割与白线规划结果，消除回落巡逻时的冗余 ONNX 推理。
                 cached_after_scene = std::move(confirmed_scene);
