@@ -1998,8 +1998,8 @@ ApproachFishResult approach_fish_in_topdown_view(
         }
 
         const bool gentle_approach = (trigger_dist_720 >= 270.0) || (max_steps <= 2 && trigger_dist_720 >= 200.0);
-        const double max_move_px = gentle_approach ? 85.0 : 130.0;
-        const double max_step_dur = gentle_approach ? 0.24 : 0.36;
+        const double max_move_px = gentle_approach ? 120.0 : 130.0;
+        const double max_step_dur = gentle_approach ? 0.32 : 0.36;
         const double move_px = std::clamp(safe_walk_px, 32.0, max_move_px);
         const double step_dur = std::clamp(move_px / 285.0, 0.14, max_step_dur);
         const double move_angle = std::atan2(commit_uy, commit_ux);
@@ -2020,7 +2020,7 @@ ApproachFishResult approach_fish_in_topdown_view(
             break;
         }
         ++out.steps_taken;
-        ctx.clock->sleep_s(0.06);
+        ctx.clock->sleep_s(gentle_approach ? 0.04 : 0.06);
         if (ctx.should_stop()) break;
 
         auto cap = ctx.frames->capture();

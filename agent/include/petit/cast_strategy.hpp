@@ -473,7 +473,7 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.face_step_dur_s = 0.075;
         p.face_step_big_turn_dur_s = 0.095;
         p.face_settle_s = 0.030;
-        p.approach_trigger_dist_720 = 275.0;
+        p.approach_trigger_dist_720 = 285.0;
         p.approach_ideal_dist_720 = 225.0;
         p.far_ahead_dist_720 = 340.0;
         p.far_ahead_cy_720 = 175.0;
