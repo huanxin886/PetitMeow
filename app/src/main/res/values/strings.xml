@@ -2468,9 +2468,9 @@
 
     <!-- explore-auto-sprint -->
     <string name="auto_sprint_option_title">探索自动疾跑</string>
-    <string name="auto_sprint_option_desc">摇杆持续推至外圈后自动补点疾跑键，低体力、室内或钓鱼时自动抑制（默认关闭）</string>
+    <string name="auto_sprint_option_desc">摇杆持续推至外圈后自动补点疾跑键，低体力、钓鱼、对话或非主世界界面自动抑制（默认关闭）</string>
     <string name="auto_sprint_status_active">自动疾跑已触发</string>
-    <string name="auto_sprint_status_suppressed">自动疾跑已抑制（低体力/室内/钓鱼/对话）</string>
+    <string name="auto_sprint_status_suppressed">自动疾跑已抑制（低体力/钓鱼/对话/非主世界）</string>
 
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">全部页签</string>

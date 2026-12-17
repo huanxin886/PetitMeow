@@ -5543,7 +5543,7 @@
     "Explore_AutoSprint": {
       "type": "switch",
       "label": "自动疾跑（实验性）",
-      "description": "摇杆持续推至外圈后自动补点疾跑键；低体力、室内、钓鱼或对话保护期自动抑制（默认关闭）。",
+      "description": "摇杆持续推至外圈后自动补点疾跑键；低体力、钓鱼、对话保护期或非主世界界面自动抑制（默认关闭）。",
       "default_case": "off",
       "cases": [
         {

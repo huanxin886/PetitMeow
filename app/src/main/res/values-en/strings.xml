@@ -2482,9 +2482,9 @@
 
     <!-- explore-auto-sprint -->
     <string name="auto_sprint_option_title">Exploration Auto Sprint</string>
-    <string name="auto_sprint_option_desc">Automatically tap sprint after holding the joystick on the outer ring; suppressed during low stamina, indoors, or fishing (off by default)</string>
+    <string name="auto_sprint_option_desc">Automatically tap sprint after holding the joystick on the outer ring; suppressed during low stamina, fishing, dialogue, or non-main-world HUD (off by default)</string>
     <string name="auto_sprint_status_active">Auto sprint engaged</string>
-    <string name="auto_sprint_status_suppressed">Auto sprint suppressed (low stamina/indoors/fishing/dialogue)</string>
+    <string name="auto_sprint_status_suppressed">Auto sprint suppressed (low stamina/fishing/dialogue/non-main-world)</string>
 
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">All Tabs</string>
