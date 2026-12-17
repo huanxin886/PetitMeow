@@ -478,7 +478,7 @@ Image normalize_inland_water_for_fish_det(const ImageView& frame_bgr,
 struct InlandPondFishDetectOptions {
     bool use_onnx = true;
     std::string_view target_quality = "all";
-    double conf_fish = 0.28;
+    double conf_fish = 0.35; // 对齐上游 #747 fish_det v8 多光照风格迁移增强阈值校准
     double conf_gold = 0.35;
     double min_y_720 = 55.0;
     double max_y_720 = 720.0;        // 放开内陆下俯鱼塘下底视野（解除 575.0 硬裁切）
