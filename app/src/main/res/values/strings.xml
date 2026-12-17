@@ -2466,6 +2466,12 @@
     <string name="notification_report_status_schedule_failed">定时失败</string>
     <string name="notification_report_status_test">测试推送</string>
 
+    <!-- explore-auto-sprint -->
+    <string name="auto_sprint_option_title">探索自动疾跑</string>
+    <string name="auto_sprint_option_desc">摇杆持续推至外圈后自动补点疾跑键，低体力、室内或钓鱼时自动抑制（默认关闭）</string>
+    <string name="auto_sprint_status_active">自动疾跑已触发</string>
+    <string name="auto_sprint_status_suppressed">自动疾跑已抑制（低体力/室内/钓鱼/对话）</string>
+
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">全部页签</string>
     <string name="shop_buy_tab_memo">备忘所需</string>

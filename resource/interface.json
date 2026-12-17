@@ -457,6 +457,7 @@
         "Explore_EnableAutoReel",
         "Explore_EnablePickup",
         "Explore_EnableAutoJump",
+        "Explore_AutoSprint",
         "Explore_EnableTongs",
         "Explore_EnableBugCatch",
         "Explore_EnableCooking",
@@ -5539,6 +5540,36 @@
         }
       ]
     },
+    "Explore_AutoSprint": {
+      "type": "switch",
+      "label": "自动疾跑（实验性）",
+      "description": "摇杆持续推至外圈后自动补点疾跑键；低体力、室内、钓鱼或对话保护期自动抑制（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_auto_sprint": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_auto_sprint": true
+              }
+            }
+          }
+        }
+      ]
+    },
     "Explore_EnableTongs": {
       "type": "switch",
       "label": "自动钳子赶海",
@@ -9879,6 +9910,7 @@
             "Explore_EnableAutoReel": "on",
             "Explore_EnablePickup": "on",
             "Explore_EnableAutoJump": "on",
+            "Explore_AutoSprint": "off",
             "Explore_EnableTongs": "on",
             "Explore_EnableBugCatch": "on",
             "Explore_EnableCooking": "on",
