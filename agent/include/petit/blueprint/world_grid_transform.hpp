@@ -242,9 +242,10 @@ TransformResult<RasterCoverageGrid> rasterize_polygons_isolated(
     int subsamples = kDefaultRasterSubsamples);
 
 // 统计两份同尺寸覆盖率网格发生变化的格数（用于核对主岛 3,195 格覆盖变化）。
-std::size_t count_changed_coverage_cells(const RasterCoverageGrid& a,
-                                         const RasterCoverageGrid& b,
-                                         float eps = 1e-6f) noexcept;
+// B0-B：异尺寸或空网格返回失败而非 0u，防止调用方把非法输入误判为零差异。
+TransformResult<std::size_t> count_changed_coverage_cells(const RasterCoverageGrid& a,
+                                                          const RasterCoverageGrid& b,
+                                                          float eps = 1e-6f);
 
 // --------------------------- 3x3 孔洞质心误差与统计汇总 ---------------------------
 

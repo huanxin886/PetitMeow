@@ -679,6 +679,7 @@ struct RawRebuildIslandResult {
     std::size_t square_in_openarea = 0;
     std::size_t changed_coverage_cells = 0;
     std::size_t wp_uv_mismatch_vertices = 0;
+    std::size_t csv_compared_pairs = 0;
     std::size_t csv_missing_pairs = 0;
     double max_pointwise_diff_vs_csv = 0.0;
     bool parse_ok = false;
@@ -782,7 +783,12 @@ RawRebuildIslandResult run_raw_surface_ab(
         r.parse_ok = false;
         return r;
     }
-    r.changed_coverage_cells = bp::count_changed_coverage_cells(g_cur.value, g_cand.value);
+    const auto diff_res = bp::count_changed_coverage_cells(g_cur.value, g_cand.value);
+    if (!diff_res.ok) {
+        r.parse_ok = false;
+        return r;
+    }
+    r.changed_coverage_cells = diff_res.value;
 
     std::vector<bp::AlignmentSampleRow> cur_rows;
     std::vector<bp::AlignmentSampleRow> cand_rows;
@@ -803,6 +809,7 @@ RawRebuildIslandResult run_raw_surface_ab(
                 ++r.csv_missing_pairs;
                 continue;
             }
+            ++r.csv_compared_pairs;
             const auto& [csv_cur, csv_cand] = it->second;
             r.max_pointwise_diff_vs_csv = std::max({
                 r.max_pointwise_diff_vs_csv,
@@ -1315,7 +1322,23 @@ PETIT_TEST(BlueprintGridSynthetic6x6RasterABAndZeroWeightRejection) {
     const auto cand = bp::rasterize_polygons_isolated(
         polys, tf, bp::RasterSamplingMode::CandidateHalfCellFixed, 6);
     EXPECT_TRUE(legacy.ok && cand.ok);
-    EXPECT_TRUE(bp::count_changed_coverage_cells(legacy.value, cand.value) > 0u);
+    const auto diff_res = bp::count_changed_coverage_cells(legacy.value, cand.value);
+    EXPECT_TRUE(diff_res.ok);
+    EXPECT_TRUE(diff_res.value > 0u);
+
+    // B0-B: 异尺寸与空网格必须返回错误而非 0u。
+    bp::RasterCoverageGrid smaller{};
+    smaller.width = legacy.value.width - 1;
+    smaller.height = legacy.value.height;
+    smaller.coverage.assign(static_cast<std::size_t>(smaller.width * smaller.height), 0.0f);
+    const auto mismatch_res = bp::count_changed_coverage_cells(legacy.value, smaller);
+    EXPECT_FALSE(mismatch_res.ok);
+    EXPECT_EQ(mismatch_res.error, bp::TransformError::InvalidParameter);
+
+    bp::RasterCoverageGrid empty_grid{};
+    const auto empty_res = bp::count_changed_coverage_cells(legacy.value, empty_grid);
+    EXPECT_FALSE(empty_res.ok);
+    EXPECT_EQ(empty_res.error, bp::TransformError::InvalidParameter);
 
     const auto leg_ch = bp::evaluate_hole_centroid_3x3(legacy.value, tf, chamfer_cell);
     const auto cand_ch = bp::evaluate_hole_centroid_3x3(cand.value, tf, chamfer_cell);
@@ -1410,6 +1433,13 @@ PETIT_TEST(BlueprintGridTwoIslandCsvRecomputeAndRawIndependentRebuild) {
         EXPECT_NEAR(csv41.candidate.median_offset_row, 0.0, 5e-6);
         EXPECT_NEAR(csv41.candidate.median_distance_cells, 0.09374998323619266, 5e-6);
         EXPECT_NEAR(csv41.candidate.p95_distance_cells, 0.19452445278481553, 5e-6);
+    } else {
+        // B0-A: 缺 CSV 样本时显式标注 SKIP；设置 PETIT_REQUIRE_B0_CSV=1 时拒绝零比对通过。
+        const char* req = std::getenv("PETIT_REQUIRE_B0_CSV");
+        const bool require_csv = (req != nullptr && std::string_view(req) == "1");
+        std::cout << "[SKIP] B0 CSV artifacts missing (csv31=" << csv31.file_found
+                  << ", csv41=" << csv41.file_found << ")\n";
+        EXPECT_FALSE(require_csv);
     }
 
     // 原始配套只读样本存在时，执行真正端到端独立重建并逐点核对 CSV 与 offline-evidence.json。
@@ -1436,6 +1466,15 @@ PETIT_TEST(BlueprintGridTwoIslandCsvRecomputeAndRawIndependentRebuild) {
             EXPECT_TRUE(run.parse_ok);
             EXPECT_EQ(run.wp_uv_mismatch_vertices, static_cast<std::size_t>(0));
             EXPECT_EQ(run.csv_missing_pairs, static_cast<std::size_t>(0));
+        }
+        // B0-A: 仅当本地 CSV 存在时要求至少完成正数对逐点比对，防止缺 CSV 时零比对静默通过。
+        if (csv31.file_found) {
+            EXPECT_EQ(r31_s0.csv_compared_pairs, r31_s0.chamfer_count);
+            EXPECT_TRUE(r31_s0.csv_compared_pairs > static_cast<std::size_t>(0));
+        }
+        if (csv41.file_found) {
+            EXPECT_EQ(r41_s0.csv_compared_pairs, r41_s0.chamfer_count);
+            EXPECT_TRUE(r41_s0.csv_compared_pairs > static_cast<std::size_t>(0));
         }
 
         // 2_10000031 Surface 0 (979558961)
