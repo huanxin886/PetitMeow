@@ -194,9 +194,9 @@ public:
     static constexpr double kCameraStartDwellS = 0.025;          // 25ms 起手驻留
     static constexpr double kCameraEndDwellS = 0.020;            // 20ms 尾驻留
     static constexpr double kCameraSegmentGapS = 0.120;          // 120ms 段间保护
-    static constexpr double kMoveStartDwellS = 0.018;            // 18ms 默认左摇杆落指驻留（高帧稳态）
-    static constexpr double kMoveStartDwellReseatStep1S = 0.075; // 75ms 首次重按/低帧阶梯驻留（跨 15 FPS 66.7ms 帧窗）
-    static constexpr double kMoveStartDwellReseatStep2S = 0.090; // 90ms 连续重按阶梯驻留上限（跨 ~11 FPS 帧窗）
+    static constexpr double kMoveStartDwellS = 0.065;            // 65ms 默认左摇杆落指驻留（稳定跨过 30 FPS 完整 2 帧防同帧合并吞触）
+    static constexpr double kMoveStartDwellReseatStep1S = 0.080; // 80ms 首次重按/低帧阶梯驻留（跨 15 FPS 66.7ms 帧窗）
+    static constexpr double kMoveStartDwellReseatStep2S = 0.100; // 100ms 连续重按阶梯驻留上限（跨 ~10 FPS 帧窗）
     static constexpr double kMoveStartDwellMaxS = 0.250;         // 可配置低帧驻留硬上限
     static constexpr double kCameraDegPerPx720 = kCameraBaseDegPerPx720;
     static constexpr double kMaxCameraSegDx720 = 220.0;

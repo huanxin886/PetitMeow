@@ -1245,6 +1245,15 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
             release_move(TouchReleaseReason::Risk);
             return false;
         }
+        // 起手外圈二次确认脉冲：防止首个 MOVE 恰落帧边界时丢失推起，同时严格维持 >=95% 外圈半径契约。
+        if (!sleep_guarded(0.018)) {
+            return false;
+        }
+        const Point confirm_pt = stick_target(angle_rad + 0.008, eff_mag);
+        if (!tracked_move(kMoveContact, confirm_pt.x, confirm_pt.y, target_r, TouchReleaseReason::NormalHold)) {
+            release_move(TouchReleaseReason::Risk);
+            return false;
+        }
         moving_ = true;
         current_angle_ = angle_rad;
         current_mag_ = eff_mag;
@@ -1261,6 +1270,10 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
         motion_intent_ = "sharp_turn";
         release_move(TouchReleaseReason::SharpTurn);
         if (touch_.is_pressed(kMoveContact) || check_stop_and_cleanup()) {
+            return false;
+        }
+        // 给游戏 1 帧间隔消化 OnPointerUp，防止 UP->DOWN 零间隔导致新摇杆触点被吞。
+        if (!sleep_guarded(0.035)) {
             return false;
         }
         if (!tracked_down(kMoveContact, c.x, c.y, target_r, TouchReleaseReason::NormalHold)) {
@@ -1372,9 +1385,7 @@ void VirtualJoystick::release_move(TouchReleaseReason reason) noexcept {
         current_mag_ = 0.0;
         move_full_outer_since_s_ = -1.0;
         last_release_reason_ = reason;
-        if (reason == TouchReleaseReason::NormalHold && reseat_dwell_level_ > 0) {
-            --reseat_dwell_level_;
-        }
+        // 保持会话内已抬升的 reseat_dwell_level_，禁止 NormalHold 自动降级回退，避免每钓完一条鱼重新踩低帧吞触。
     } else {
         // 08-H: 抬指失败时保持真实按压态，避免上层误判已松杆。
         moving_ = touch_.is_pressed(kMoveContact);

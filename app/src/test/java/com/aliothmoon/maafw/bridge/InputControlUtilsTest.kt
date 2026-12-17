@@ -277,4 +277,73 @@ class InputControlUtilsTest {
             upLogs.single().contains("at=(1218,336)"),
         )
     }
+
+    @Test
+    fun `boundary touch events use WAIT_FOR_FINISH and strictly monotonic eventTime under Shizuku multitouch`() {
+        val capturedEventTimes = mutableListOf<Long>()
+        val capturedModes = mutableListOf<Int>()
+        InputControlUtils.eventFactory = InputControlUtils.EventFactory { _, eventTime, action, _, _, coords ->
+            capturedEventTimes += eventTime
+            mockk(relaxed = true) {
+                every { getX(any()) } returns coords[0].x
+                every { getY(any()) } returns coords[0].y
+                every { actionMasked } returns (action and MotionEvent.ACTION_MASK)
+                every { getPointerId(any()) } returns 0
+            }
+        }
+        every { inputManager.injectInputEvent(any(), any()) } answers {
+            capturedModes += secondArg<Int>()
+            true
+        }
+
+        // SystemClock.uptimeMillis() 固定返回 5000L，验证同毫秒连续多指事件仍严格递增
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(180, 520, 0, 2))
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.moveResult(180, 368, 0, 2))
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(760, 320, 1, 2))
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.moveResult(820, 320, 1, 2))
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.upResult(820, 320, 1, 2))
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.upResult(180, 368, 0, 2))
+
+        assertEquals(
+            listOf(
+                InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, // DOWN c0
+                InputManager.INJECT_INPUT_EVENT_MODE_ASYNC,           // MOVE c0
+                InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, // POINTER_DOWN c1
+                InputManager.INJECT_INPUT_EVENT_MODE_ASYNC,           // MOVE c1
+                InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, // POINTER_UP c1
+                InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, // UP c0
+            ),
+            capturedModes,
+        )
+        for (i in 1 until capturedEventTimes.size) {
+            assertTrue(
+                "eventTime must strictly increase: prev=${capturedEventTimes[i - 1]}, curr=${capturedEventTimes[i]}",
+                capturedEventTimes[i] > capturedEventTimes[i - 1],
+            )
+        }
+    }
+
+    @Test
+    fun `duplicate down triggers cancelFirst telemetry and synchronous CANCEL`() {
+        val capturedModes = mutableListOf<Int>()
+        every { inputManager.injectInputEvent(any(), any()) } answers {
+            capturedModes += secondArg<Int>()
+            true
+        }
+
+        assertEquals(0L, InputControlUtils.getCancelFirstCount())
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(180, 520, 0, 2))
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(180, 520, 0, 2))
+
+        assertEquals(1L, InputControlUtils.getCancelFirstCount())
+        assertEquals(
+            listOf(
+                InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, // 1st DOWN
+                InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, // CANCEL
+                InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, // 2nd DOWN
+            ),
+            capturedModes,
+        )
+        verify(atLeast = 1) { Ln.w(match<String> { it.contains("cancelFirst") }) }
+    }
 }
