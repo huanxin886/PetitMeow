@@ -291,9 +291,7 @@ private fun DisplaySection(
 ) {
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_display_notifications),
-        revealToken = sectionRevealToken(SettingsSections.DISPLAY)
-            ?: sectionRevealToken(SettingsSections.NOTIFICATION)
-            ?: sectionRevealToken(SettingsSections.OTHER),
+        revealToken = sectionRevealToken(SettingsSections.DISPLAY),
     ) {
         SettingSearchTarget(SettingAnchors.THEME) {
             val modes = listOf(
@@ -477,8 +475,7 @@ private fun LogAndDiagnosticsSection(
 
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_log_diagnostics),
-        revealToken = sectionRevealToken(SettingsSections.LOG)
-            ?: sectionRevealToken(SettingsSections.OTHER),
+        revealToken = sectionRevealToken(SettingsSections.LOG),
     ) {
         MaaExpandableSettingRow(
             title = stringResource(R.string.settings_log_verbosity_title),
@@ -708,8 +705,7 @@ private fun RuntimeAndPermissionsSection(
     val locked = state.configurationLocked
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_runtime_permissions),
-        revealToken = sectionRevealToken(SettingsSections.OTHER)
-            ?: sectionRevealToken(SettingsSections.DURATION),
+        revealToken = sectionRevealToken(SettingsSections.OTHER),
     ) {
         SettingSearchTarget(SettingAnchors.BACKEND) {
             val selectedBackend = settingsState.remoteAccess.configuredBackend

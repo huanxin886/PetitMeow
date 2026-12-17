@@ -155,15 +155,13 @@ object SettingSearchIndex {
     private fun section(key: String, titleRes: Int) = SettingLocation.Section(key, uiTextOf(titleRes))
 
     private val update = section(SettingsSections.UPDATE, R.string.settings_section_update)
-    private val display = section(SettingsSections.DISPLAY, R.string.settings_section_display)
-    private val duration = section(SettingsSections.DURATION, R.string.settings_section_duration_limit)
-    private val notification = section(SettingsSections.NOTIFICATION, R.string.settings_section_notification)
-    private val log = section(SettingsSections.LOG, R.string.settings_section_log)
-    private val backup = section(SettingsSections.BACKUP, R.string.settings_section_backup)
+    private val display = section(SettingsSections.DISPLAY, R.string.settings_section_display_notifications)
+    private val log = section(SettingsSections.LOG, R.string.settings_section_log_diagnostics)
+    private val backup = section(SettingsSections.BACKUP, R.string.settings_section_data_backup)
     private val pi = section(SettingsSections.PI, R.string.settings_section_pi)
     private val mcp = section(SettingsSections.MCP, R.string.mcp_settings_title)
-    private val ai = section(SettingsSections.AI, R.string.ai_settings_title)
-    private val other = section(SettingsSections.OTHER, R.string.settings_section_other)
+    private val ai = section(SettingsSections.AI, R.string.settings_section_performance_inference)
+    private val other = section(SettingsSections.OTHER, R.string.settings_section_runtime_permissions)
     private val about = section(SettingsSections.ABOUT, R.string.settings_about)
 
     private val notificationPage = SettingLocation.Page(
@@ -213,8 +211,8 @@ object SettingSearchIndex {
         entry(R.string.settings_ui_scale, display, SettingAnchors.UI_SCALE, R.string.settings_ui_scale_desc, R.string.search_keywords_ui_scale),
         entry(R.string.wallpaper_title, display, SettingAnchors.WALLPAPER, R.string.wallpaper_desc, R.string.search_keywords_wallpaper),
         entry(R.string.settings_language, display, SettingAnchors.LANGUAGE, keywordsRes = R.string.search_keywords_language),
-        entry(R.string.settings_duration_limit_enabled, duration, SettingAnchors.DURATION_LIMIT, keywordsRes = R.string.search_keywords_duration),
-        entry(R.string.notification_settings_title, notification, SettingAnchors.NOTIFICATION_SETTINGS, keywordsRes = R.string.search_keywords_notification),
+        entry(R.string.settings_duration_limit_enabled, other, SettingAnchors.DURATION_LIMIT, keywordsRes = R.string.search_keywords_duration),
+        entry(R.string.notification_settings_title, display, SettingAnchors.NOTIFICATION_SETTINGS, keywordsRes = R.string.search_keywords_notification),
         entry(R.string.config_export_title, backup, SettingAnchors.EXPORT_CONFIG, R.string.config_export_desc, R.string.search_keywords_backup),
         entry(R.string.config_import_title, backup, SettingAnchors.IMPORT_CONFIG, R.string.config_import_desc, R.string.search_keywords_backup),
         entry(R.string.config_import_share_code_title, backup, SettingAnchors.IMPORT_SHARE_CODE, R.string.config_import_share_code_desc, R.string.search_keywords_backup),
@@ -261,13 +259,13 @@ object SettingSearchIndex {
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),
         entry(
             R.string.settings_preview_smoothness_title,
-            other,
+            ai,
             SettingAnchors.PREVIEW_SMOOTHNESS,
             R.string.settings_preview_smoothness_risk_desc,
             R.string.search_keywords_preview_smoothness,
         ),
-        entry(R.string.settings_pip_on_home, other, SettingAnchors.PIP_ON_HOME, R.string.settings_pip_on_home_desc, condition = SearchCondition.PIP_SUPPORTED),
-        entry(R.string.settings_telemetry, other, SettingAnchors.TELEMETRY, R.string.settings_telemetry_desc, keywordsRes = R.string.search_keywords_telemetry),
+        entry(R.string.settings_pip_on_home, display, SettingAnchors.PIP_ON_HOME, R.string.settings_pip_on_home_desc, condition = SearchCondition.PIP_SUPPORTED),
+        entry(R.string.settings_telemetry, log, SettingAnchors.TELEMETRY, R.string.settings_telemetry_desc, keywordsRes = R.string.search_keywords_telemetry),
         entry(R.string.settings_about, about, SettingAnchors.ABOUT, keywordsRes = R.string.search_keywords_about),
 
         entry(R.string.wallpaper_enable, wallpaperPage, SettingAnchors.WALLPAPER_ENABLE, R.string.wallpaper_desc, R.string.search_keywords_wallpaper),

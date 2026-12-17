@@ -225,8 +225,7 @@ internal fun PerformanceAndInferenceSection(
 
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_performance_inference),
-        revealToken = sectionRevealToken(SettingsSections.AI)
-            ?: sectionRevealToken(SettingsSections.OTHER),
+        revealToken = sectionRevealToken(SettingsSections.AI),
     ) {
         MaaSettingSwitchRow(
             title = stringResource(R.string.settings_thermal_guard_title),

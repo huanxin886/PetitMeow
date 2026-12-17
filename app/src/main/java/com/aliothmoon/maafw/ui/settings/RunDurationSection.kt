@@ -1,9 +1,7 @@
 package com.aliothmoon.maafw.ui.settings
 
 import com.aliothmoon.maafw.settings.search.SettingAnchors
-import com.aliothmoon.maafw.settings.search.SettingsSections
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
-import com.aliothmoon.maafw.ui.settings.search.sectionRevealToken
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -21,7 +19,6 @@ import com.aliothmoon.maafw.settings.SettingsUiState
 import com.aliothmoon.maafw.ui.components.ITextFieldWithFocus
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.ui.components.MaaSettingSwitchRow
-import com.aliothmoon.maafw.ui.components.MaaSettingsSection
 
 private val MINUTE_INPUT_MAX_LENGTH = RunDurationLimit.MAX_MINUTES.toString().length
 
