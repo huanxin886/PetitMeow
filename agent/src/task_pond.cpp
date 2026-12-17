@@ -2562,16 +2562,29 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (locked.has_value()) break;
                     }
                 }
-                // 动转静惯性偏大导致首帧未匹配，但停稳后的 confirm 帧已检出安全鱼影时：
-                // 保持静止 0.12s 再抓 cf2 做严格 42px 静对静二次复核，避免白白起步错失近岸鱼影。
-                if (!locked && confirm_route_usable && !confirmed_fish.empty() &&
+                // 动转静惯性偏大导致首帧未匹配，或停稳首帧单帧漏检时：
+                // 保持静止 0.14s 再抓 cf2（若虚拟屏缓存未刷新则补抓一次），完成静对静复核或减速漏检恢复。
+                bool cf2_ran = false;
+                bool cf2_changed = false;
+                std::size_t cf2_fish_n = 0;
+                if (!locked && confirm_route_usable && (!confirmed_fish.empty() || was_in_motion) &&
                     !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.45) {
-                    ctx.clock->sleep_s(0.12);
+                    ctx.clock->sleep_s(0.14);
                     if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                         auto confirm2 = ctx.frames->capture();
+                        if (confirm2.ok() && frame_geometry_ok(ctx, confirm2.value.view(), geometry, safe) &&
+                            !route_frame_changed(cf, confirm2.value.view()) &&
+                            !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.30) {
+                            ctx.clock->sleep_s(0.14);
+                            if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                                confirm2 = ctx.frames->capture();
+                            }
+                        }
                         if (confirm2.ok() && frame_geometry_ok(ctx, confirm2.value.view(), geometry, safe)) {
                             const auto cf2 = confirm2.value.view();
-                            if (route_frame_changed(cf, cf2) && ctx.hud_probe->is_rod_equipped(cf2, *ctx.mapper)) {
+                            cf2_changed = route_frame_changed(cf, cf2);
+                            if (cf2_changed && ctx.hud_probe->is_rod_equipped(cf2, *ctx.mapper)) {
+                                cf2_ran = true;
                                 auto scene2 = segment_frame(cf2);
                                 auto route2 = observe_pond_route(cf2, heading, scene2);
                                 const bool route2_direct = (route2.status == RouteStatus::Follow);
@@ -2587,11 +2600,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     const auto fish2 = pond_fish(
                                         ctx, cfg, cf2, scene2, route2.feet, route2.mask.view(),
                                         /*confirming=*/true);
-                                    const double strict_radius = kLockRadius720 * ctx.mapper->scale();
-                                    for (const auto& prev_f : confirmed_fish) {
-                                        locked = match_pond_fish_for_confirm(
-                                            prev_f, fish2, strict_radius, cfg.fishing.target_quality);
-                                        if (locked.has_value()) break;
+                                    cf2_fish_n = fish2.size();
+                                    if (!confirmed_fish.empty()) {
+                                        const double strict_radius = kLockRadius720 * ctx.mapper->scale();
+                                        for (const auto& prev_f : confirmed_fish) {
+                                            locked = match_pond_fish_for_confirm(
+                                                prev_f, fish2, strict_radius, cfg.fishing.target_quality);
+                                            if (locked.has_value()) break;
+                                        }
+                                    } else {
+                                        for (const auto& cand : candidates) {
+                                            locked = match_pond_fish_for_confirm(
+                                                cand, fish2, first_match_radius, cfg.fishing.target_quality);
+                                            if (locked.has_value()) break;
+                                        }
                                     }
                                     if (locked.has_value()) {
                                         confirm = std::move(confirm2);
@@ -2652,6 +2674,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (release_verified) last_authorized_frame = Image::from_view(fv);
                         return release_verified;
                     };
+                    // 按下抛竿前检查角色身体朝向与目标鱼影夹角：超过 ±45° 时仅做原地短推转向（禁止后退以免脱离白线），
+                    // 避免背对水域按下抛竿导致落点圈刷在白砖路面上全程零检出（aim_cancelled）。
+                    auto angle_rad_to_screen_deg = [](double angle_rad) {
+                        double deg = (angle_rad + std::numbers::pi * 0.5) * (180.0 / std::numbers::pi);
+                        while (deg > 180.0) deg -= 360.0;
+                        while (deg < -180.0) deg += 360.0;
+                        return deg;
+                    };
+                    const double body_heading_deg = angle_rad_to_screen_deg(last_move_angle);
+                    const auto pre_align = ensure_body_facing_fish_before_cast(
+                        ctx, stick, center(tracked), body_heading_deg,
+                        /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
+                        /*force_align=*/false);
+                    if (pre_align.aligned_pushed) {
+                        last_move_angle = std::atan2(
+                            static_cast<double>(center(tracked).y - confirmed_route.feet.y),
+                            static_cast<double>(center(tracked).x - confirmed_route.feet.x));
+                    }
                     // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize；
                     // 使用 PondFastAimWindow 自适应收缩普通鱼影瞄准超时，超时自动重置回退。
                     const double aim_t0 = ctx.clock->now_s();
@@ -2661,6 +2701,30 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         ctx, center(tracked), 0.2, aim_budget_s,
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
                         cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                    // 若未曾触发预转向且首轮因无浮标/无效摇杆失败（常见于开局角色初始朝向与默认 heading 不一致），
+                    // 强制短推朝鱼影转身一次并原地重试。
+                    if (!aim.cast_released && !pre_align.aligned_pushed &&
+                        !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
+                        (aim.status == AimCastStatus::Cancelled || aim.status == AimCastStatus::CastRejected) &&
+                        deadline - ctx.clock->now_s() >= 1.5) {
+                        const auto forced_align = ensure_body_facing_fish_before_cast(
+                            ctx, stick, center(tracked), body_heading_deg,
+                            /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
+                            /*force_align=*/true);
+                        if (forced_align.aligned_pushed) {
+                            last_move_angle = std::atan2(
+                                static_cast<double>(center(tracked).y - confirmed_route.feet.y),
+                                static_cast<double>(center(tracked).x - confirmed_route.feet.x));
+                            release_verified = false;
+                            const double retry_t0 = ctx.clock->now_s();
+                            const double retry_budget_s =
+                                std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - retry_t0);
+                            aim = aim_and_cast_reticle_guarded(
+                                ctx, center(tracked), 0.2, retry_budget_s,
+                                true, true, OceanSide::None, false, {}, live, std::nullopt,
+                                cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                        }
+                    }
                     const double aim_elapsed_s = ctx.clock->now_s() - aim_t0;
                     const bool aim_timed_out = !aim.cast_released && aim_elapsed_s >= aim_budget_s * 0.90;
                     fast_aim_window.observe(
@@ -2988,8 +3052,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                     const std::string min_d_str =
                         std::isfinite(min_d) ? std::to_string(static_cast<int>(std::lround(min_d))) : "inf";
+                    const bool feet_wet =
+                        mask_at(confirmed_scene.water.mask_small.view(), confirmed_scene.size, confirmed_route.feet);
                     ctx.log(*line + " moving=" + (was_in_motion ? "1" : "0") +
+                            " usable=" + (confirm_route_usable ? "1" : "0") +
+                            " feet_wet=" + (feet_wet ? "1" : "0") +
                             " cf_n=" + std::to_string(confirmed_fish.size()) +
+                            " cf2_ran=" + (cf2_ran ? "1" : "0") +
+                            " cf2_chg=" + (cf2_changed ? "1" : "0") +
+                            " cf2_n=" + std::to_string(cf2_fish_n) +
                             " min_d=" + min_d_str);
                 }
                 // 复用已完成的 confirm 帧场景分割与白线规划结果，消除回落巡逻时的冗余 ONNX 推理。
