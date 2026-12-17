@@ -1,4 +1,6 @@
-package com.aliothmoon.maafw.customseq
+package com.aliothmoon.maafw.ui.customseq
+
+import com.aliothmoon.maafw.customseq.*
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
@@ -26,7 +28,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -434,7 +436,7 @@ private fun CustomSequenceStepCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    OutlinedButton(
+                    MaaOutlinedButton(
                         onClick = { onTestStep(step) },
                         enabled = !locked && !hasError,
                     ) {
@@ -569,7 +571,7 @@ private fun TapStepEditorFields(
             modifier = Modifier.weight(1f),
         )
     }
-    OutlinedButton(
+    MaaOutlinedButton(
         onClick = onPickScreenshotPoint,
         enabled = !locked,
         modifier = Modifier.fillMaxWidth(),

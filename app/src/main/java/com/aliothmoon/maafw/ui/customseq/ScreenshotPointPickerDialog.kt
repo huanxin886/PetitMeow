@@ -1,5 +1,6 @@
-package com.aliothmoon.maafw.customseq
+package com.aliothmoon.maafw.ui.customseq
 
+import com.aliothmoon.maafw.customseq.ContentAreaCoordMapper
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
