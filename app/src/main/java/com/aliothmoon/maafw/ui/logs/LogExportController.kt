@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
@@ -113,6 +114,28 @@ fun LogExportController(
         }
     }
 
+    val saveAllLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(MIME_ZIP),
+    ) { uri ->
+        if (uri == null) {
+            busy = false
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            try {
+                val name = service.exportFullLogsTo(uri)
+                onMessage(name?.let { savedFormat.format(it) } ?: failedText)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Timber.w(t, "save full logs archive failed")
+                onMessage(failedText)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     if (!visible) return
 
     MaaModalSheet(onDismiss = onDismiss) { modifier ->
@@ -167,6 +190,23 @@ fun LogExportController(
                             busy = false
                             onMessage(failedText)
                         }
+                    }
+                },
+            )
+            ExportAction(
+                label = stringResource(R.string.log_export_save_all),
+                icon = Icons.Outlined.Inventory2,
+                onClick = {
+                    onDismiss()
+                    if (busy) return@ExportAction
+                    busy = true
+                    onMessage(runningText)
+                    try {
+                        saveAllLauncher.launch(service.suggestedFileName())
+                    } catch (t: Throwable) {
+                        Timber.w(t, "launch document picker for full logs export failed")
+                        busy = false
+                        onMessage(failedText)
                     }
                 },
             )

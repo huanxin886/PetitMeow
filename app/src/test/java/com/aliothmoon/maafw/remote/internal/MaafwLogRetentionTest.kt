@@ -86,6 +86,7 @@ class MaafwLogRetentionTest {
             write("log/app.log", ageDays = 30),
             write("log/maafw.bak.2026.10.01-10.00.00.000.log.txt", ageDays = 30),
             write("log/on_error/maafw.bak.2026.10.01-10.00.00.000.log", ageDays = 30),
+            write("log/maafw.bak.2026.10.01-10.00.00.000.log.gz.2026.10.01-10.00.05.000.tmp", ageDays = 30),
         )
 
         assertEquals(3, prune())
