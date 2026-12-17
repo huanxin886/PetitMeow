@@ -667,6 +667,7 @@
     <string name="run_log_world_probe_starting">Checking whether game world is ready</string>
     <string name="run_log_world_probe_succeeded">Game world is ready</string>
     <string name="run_log_world_probe_failed">Game world HUD not detected; switch to the game or enable \"Start Game\" in the queue</string>
+    <string name="run_log_world_probe_cancelled">Stopped checking whether game world is ready</string>
     <string name="run_log_task_elapsed">%1$s (took %2$s)</string>
     <string name="run_log_elapsed_hms">%1$dh %2$dm %3$ds</string>
     <string name="run_log_elapsed_ms">%1$dm %2$ds</string>

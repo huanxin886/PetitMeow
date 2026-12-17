@@ -656,6 +656,7 @@
     <string name="run_log_world_probe_starting">正在检查游戏主世界是否就绪</string>
     <string name="run_log_world_probe_succeeded">游戏主世界已就绪</string>
     <string name="run_log_world_probe_failed">未检测到游戏主世界画面，请先切回游戏前台或在队列中勾选「启动游戏」</string>
+    <string name="run_log_world_probe_cancelled">已停止检查游戏主世界</string>
     <string name="run_log_task_elapsed">%1$s（用时 %2$s）</string>
     <string name="run_log_elapsed_hms">%1$d 小时 %2$d 分 %3$d 秒</string>
     <string name="run_log_elapsed_ms">%1$d 分 %2$d 秒</string>

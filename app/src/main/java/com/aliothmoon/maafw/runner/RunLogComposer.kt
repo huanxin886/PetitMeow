@@ -276,7 +276,7 @@ class RunLogComposer(
                     when {
                         details?.int("status") == MaaStatus.CANCELLED -> Composed(
                             RunLogKind.Info,
-                            withElapsed(uiTextOf(R.string.run_log_task_cancelled, context.taskLabel(details)), atMillis),
+                            withElapsed(uiTextOf(R.string.run_log_world_probe_cancelled), atMillis),
                         )
 
                         event.message == TASK_SUCCEEDED -> Composed(

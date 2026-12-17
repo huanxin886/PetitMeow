@@ -498,9 +498,26 @@ class RunLogComposerTest {
             failed.text,
         )
 
+        // v6 取消隐式主世界探针时不应裸露内部入口名 PetitStartGame
+        composer.compose(RunnerEvent.Callback("Tasker.Task.Starting", probeDetails), 3, 5_000, probeContext)
+        val cancelledDetails = """{"entry":"PetitStartGame","status":6000}"""
+        val cancelled = composer.compose(RunnerEvent.Callback("Tasker.Task.Failed", cancelledDetails), 4, 7_000, probeContext)!!
+        assertEquals(RunLogKind.Info, cancelled.kind)
+        assertNull(cancelled.task)
+        assertEquals(
+            UiText.Resource(
+                R.string.run_log_task_elapsed,
+                listOf(
+                    UiText.Resource(R.string.run_log_world_probe_cancelled),
+                    UiText.Resource(R.string.run_log_elapsed_s, listOf(2L)),
+                ),
+            ),
+            cancelled.text,
+        )
+
         // 显式勾选启动游戏时 currentTaskName 非空，仍走正常任务卡片文案
         val explicitContext = RunLogContext(currentTaskName = "启动游戏")
-        val explicitFailed = composer.compose(RunnerEvent.Callback("Tasker.Task.Failed", probeDetails), 3, 9_000, explicitContext)!!
+        val explicitFailed = composer.compose(RunnerEvent.Callback("Tasker.Task.Failed", probeDetails), 5, 9_000, explicitContext)!!
         assertEquals(UiText.Resource(R.string.run_log_task_failed, listOf("启动游戏")), explicitFailed.text)
         assertEquals(RunLogTaskMark(RunLogTaskEdge.Failed, "启动游戏"), explicitFailed.task)
     }

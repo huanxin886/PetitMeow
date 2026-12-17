@@ -83,6 +83,62 @@ class MaaStatusCancelledV6Test {
     }
 
     @Test
+    fun `RunDispatchCoordinator settles providesWorldReady task cancelled 6000 in Q3 and Q4b`() {
+        val startTask = DispatchTaskSpec(
+            index = 0,
+            taskName = "启动游戏",
+            entry = "PetitStartGame",
+            taskInstanceId = "start-1",
+            taskAttempt = 1,
+            providesWorldReady = true,
+        )
+
+        // Q3: 业务回执成功且确认主世界，但外层框架因用户主动停止返回 CANCELLED(6000)
+        run {
+            val c = RunDispatchCoordinator("exec-world-q3", frozenDisplayGeneration = 1L)
+            c.markUserStopRequested()
+            val receipt = AgentTaskResultWire(
+                executionId = "exec-world-q3",
+                taskInstanceId = "start-1",
+                taskAttempt = 1,
+                action = "PetitStartGame",
+                outcome = TaskOutcome.SUCCEEDED.name,
+                success = true,
+                hudConfirmed = true,
+                worldReady = true,
+                displayGeneration = 1L,
+            )
+            val s = c.settleExecutedTask(startTask, MaaStatus.CANCELLED, receipt = receipt)
+            assertEquals(TaskOutcome.CANCELLED.name, s.outcome.outcome)
+            assertTrue(s.outcome.cancelled)
+            assertEquals(RunErrorCode.TASK_CANCELLED, s.outcome.errorCode)
+            assertTrue(s.haltRemainingTasks)
+            assertEquals(RunOutcome.CANCELLED, c.buildRunSummary().runOutcome)
+        }
+
+        // Q4b: 无业务回执 + 用户主动停止 + 框架返回 CANCELLED(6000) -> 取消而非失败
+        run {
+            val c = RunDispatchCoordinator("exec-world-q4b-cancel", frozenDisplayGeneration = 1L)
+            c.markUserStopRequested()
+            val s = c.settleExecutedTask(startTask, MaaStatus.CANCELLED, receipt = null)
+            assertEquals(TaskOutcome.CANCELLED.name, s.outcome.outcome)
+            assertTrue(s.outcome.cancelled)
+            assertEquals(RunErrorCode.TASK_CANCELLED, s.outcome.errorCode)
+            assertTrue(s.haltRemainingTasks)
+            assertEquals(RunOutcome.CANCELLED, c.buildRunSummary().runOutcome)
+        }
+
+        // Q4b: 无业务回执 + 用户未停止 + 框架返回 CANCELLED(6000) -> 失败
+        run {
+            val c = RunDispatchCoordinator("exec-world-q4b-fail", frozenDisplayGeneration = 1L)
+            val s = c.settleExecutedTask(startTask, MaaStatus.CANCELLED, receipt = null)
+            assertEquals(TaskOutcome.FAILED.name, s.outcome.outcome)
+            assertFalse(s.outcome.cancelled)
+            assertEquals(RunOutcome.COMPLETED_WITH_FAILURES, c.buildRunSummary().runOutcome)
+        }
+    }
+
+    @Test
     fun `MaaRunner re-issues PostStop when stop lands between pre-check and PostTask and halts on 6000`() {
         val resultDir = temp.newFolder("race-res")
         val postedEntries = mutableListOf<String>()
