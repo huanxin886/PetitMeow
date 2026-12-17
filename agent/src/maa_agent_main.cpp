@@ -31,6 +31,7 @@
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/shop_craft.hpp"
+#include "petit/task_album_sync.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_metric_stream.hpp"
 #include "petit/tasks_v2.hpp"
@@ -817,6 +818,11 @@ DEFINE_ACTION(act_claim_encyclopedia, "PetitClaimEncyclopedia", true, {
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_claim_summary_cn("万象收藏", r));
     return r.ok;
 })
+DEFINE_ACTION(act_album_sync, "PetitAlbumSync", true, {
+    const auto r = petit::run_album_sync(ctx, petit::AlbumSyncConfig::from_json(p));
+    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_claim_bazaar_daily, "PetitClaimBazaarDaily", true, {
     const auto r = petit::run_claim_bazaar_daily(ctx, petit::ClaimBazaarDailyConfig::from_json(p));
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_claim_summary_cn("街市每日交游", r));
@@ -1043,13 +1049,14 @@ int main(int argc, char** argv) {
     runtime.init_from_env();
 
     struct ActionReg { const char* name; MaaCustomActionCallback cb; };
-    // 注册全量 32 个自定义 Action（含手工制作 PetitAssistCrafting 与商店批量采购 PetitShopBulkBuy）。
+    // 注册全量 33 个自定义 Action（含图鉴进度同步 PetitAlbumSync）。
     const ActionReg kActions[] = {
         {"PetitStartGame", act_start_game},
         {"PetitClaimMail", act_claim_mail},
         {"PetitClaimEvents", act_claim_events},
         {"PetitClaimFootprints", act_claim_footprints},
         {"PetitClaimEncyclopedia", act_claim_encyclopedia},
+        {"PetitAlbumSync", act_album_sync},
         {"PetitClaimBazaarDaily", act_claim_bazaar_daily},
         {"PetitRedeemCodes", act_redeem_codes},
         {"PetitNpcChat", act_npc_chat},

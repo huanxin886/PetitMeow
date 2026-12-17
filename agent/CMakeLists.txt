@@ -155,6 +155,7 @@ add_library(petit_core STATIC
     src/harvest_catalog.cpp
     src/harvest_toast_ocr.cpp
     src/account_uid_reader.cpp
+    src/task_album_sync.cpp
     src/tasks.cpp
     src/cast_calibration.cpp
     src/task_fishing.cpp
@@ -634,4 +635,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_account_uid_reader COMMAND test_account_uid_reader)
     petit_configure_test_env(test_account_uid_reader)
+
+    # 万象收藏生物图鉴同步（翻页触底、断点续扫、指标上报）离线单测
+    add_executable(test_task_album_sync tests/test_task_album_sync.cpp)
+    target_link_libraries(test_task_album_sync PRIVATE petit_core)
+    target_include_directories(test_task_album_sync PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_task_album_sync PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_task_album_sync PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_task_album_sync COMMAND test_task_album_sync)
+    petit_configure_test_env(test_task_album_sync)
 endif()
