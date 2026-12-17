@@ -43,18 +43,19 @@ public:
 
     Seed seed_for_cast(int w, int h, int short_side, int dpi, double default_gain) {
         ensure_key(w, h, short_side, dpi);
-        // 实机物理对称性：仅纵轴受 3D 俯仰透视压缩 (ky≈0.60~0.88)，横轴 kx 正常 >=1.10；
-        // 对 X 轴施加强下限 (max(1.05, 0.62*default)) 防止岸边/弧界隐式限位将 kx 毒化为 0.72~0.84 导致下竿 2x 过冲与误判超距。
+        // 实机物理对称性：仅纵轴受 3D 俯仰透视压缩 (ky≈0.60~0.95*default)，横轴 kx 正常落在 [1.05, 1.05*default]；
+        // 同时收紧上限 (hi_x=1.05*default, hi_y=0.95*default) 防止小摇杆噪点将先验推高到 216% 导致下竿欠冲 50%。
         const double lo_x = std::max(1.05, default_gain * 0.62);
         const double lo_y = std::min(0.45, default_gain * 0.30);
-        const double hi = default_gain * 1.25;
+        const double hi_x = default_gain * 1.05;
+        const double hi_y = default_gain * 0.95;
         Seed out{default_gain, default_gain, false, false};
         if (!win_x_.empty()) {
-            out.kx = std::clamp(median_of(win_x_), lo_x, hi);
+            out.kx = std::clamp(median_of(win_x_), lo_x, hi_x);
             out.has_x = true;
         }
         if (!win_y_.empty()) {
-            out.ky = std::clamp(median_of(win_y_), lo_y, hi);
+            out.ky = std::clamp(median_of(win_y_), lo_y, hi_y);
             out.has_y = true;
         }
         return out;
@@ -65,12 +66,16 @@ public:
         ensure_key(w, h, short_side, dpi);
         const double lo_x = std::max(1.05, default_gain * 0.62);
         const double lo_y = std::min(0.45, default_gain * 0.30);
-        const double hi = default_gain * 1.30;
-        if (obs_x && std::isfinite(kx) && kx >= lo_x) {
-            push_sample(win_x_, std::clamp(kx, lo_x, hi));
+        const double max_accept_x = default_gain * 1.15;
+        const double max_accept_y = default_gain * 1.05;
+        const double hi_x = default_gain * 1.05;
+        const double hi_y = default_gain * 0.95;
+        // 异常高增益毛刺（通常来自小摇杆分母或起手浮标抖动）直接拒收，避免钳位后灌入中位数窗口毒化后续首跳。
+        if (obs_x && std::isfinite(kx) && kx >= lo_x && kx <= max_accept_x) {
+            push_sample(win_x_, std::clamp(kx, lo_x, hi_x));
         }
-        if (obs_y && std::isfinite(ky) && ky >= lo_y) {
-            push_sample(win_y_, std::clamp(ky, lo_y, hi));
+        if (obs_y && std::isfinite(ky) && ky >= lo_y && ky <= max_accept_y) {
+            push_sample(win_y_, std::clamp(ky, lo_y, hi_y));
         }
     }
 
@@ -1087,17 +1092,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             bool commit_obs_x = cast_kx_axis_obs;
             double commit_ky = cast_ky;
             bool commit_obs_y = cast_ky_axis_obs;
-            // Round 22/32: 端到端真实位移 (bobber - origin_bobber) / stick 直接测量每竿物理增益，
-            // 仅在摇杆未逼近满行程边界 (<0.86*R_max) 时采信，避免抛竿弧界隐式限位毒化会话先验。
+            // Round 22/32/34: 端到端真实位移 (bobber - origin_bobber) / stick 直接测量每竿物理增益，
+            // 仅在摇杆处于线性中段 (|stick|>=22px, |r|<0.86*R_max) 时采信，杜绝小分母噪点或边界限位毒化会话先验。
             if (v037_origin_bobber.has_value() && !v037_ever_clipped &&
                 std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.86) {
                 const double total_drx = static_cast<double>(bobber.x - v037_origin_bobber->x) / s;
                 const double total_dry = static_cast<double>(bobber.y - v037_origin_bobber->y) / s;
-                if (std::abs(stick_x) >= 12.0 && std::abs(total_drx) >= 6.0 && (total_drx * stick_x > 0.0)) {
+                if (std::abs(stick_x) >= 22.0 && std::abs(total_drx) >= 14.0 && (total_drx * stick_x > 0.0)) {
                     commit_kx = total_drx / stick_x;
                     commit_obs_x = true;
                 }
-                if (std::abs(stick_y) >= 12.0 && std::abs(total_dry) >= 6.0 && (total_dry * stick_y > 0.0)) {
+                if (std::abs(stick_y) >= 22.0 && std::abs(total_dry) >= 14.0 && (total_dry * stick_y > 0.0)) {
                     commit_ky = total_dry / stick_y;
                     commit_obs_y = true;
                 }
@@ -1387,7 +1392,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const double min_cos = cast_gain_calibrated ? 0.78 : 0.68;
                 if (cal_mag >= min_mag && dr_mag >= min_mag && dot > min_cos * cal_mag * dr_mag) {
                     const double k_lo = std::min(0.45, default_gain * 0.28);
-                    const double k_hi = default_gain * 1.35;
+                    const double k_hi = default_gain * 1.12;
                     const double est_iso = std::clamp(dr_mag / cal_mag, k_lo, k_hi);
                     const double axis_min_cal = cast_gain_calibrated ? 10.0 : 8.0;
                     const bool clean_x = (!partial_x && std::abs(cal_dx) >= axis_min_cal && std::abs(drx) >= 6.0 && (cal_dx * drx > 0.0));
