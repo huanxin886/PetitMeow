@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+## [0.3.10-beta.2] - 2026-12-17
+
+> The `v0.3.10-beta.2` preview delivers the **zero-TCP in-process Agent architecture**, **MaaFramework v6.0.0 upgrade with Release R8 shrinking**, **120 FPS optical-flow preview interpolation**, **drawer-based Settings UI refactor**, **full S1–S7 feature parity (INT8 vision models, fishing stats charts, UID & album auto-sync, custom movement sequences, auto-sprint, Warm Paper theme)**, and **v037 fast-precise cast tuning & `touchUp(0,0)` fix**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 291 options**.
+
+### ✨ Features & Architecture
+
+- **In-Process Agent & MaaFramework v6.0.0**: Registered all 37 custom Actions directly in-process to eliminate `127.0.0.1` loopback TCP frame copies; upgraded to MaaFramework v6.0.0 (`arm64-v8a` / `x86_64`), added monotonic `FrameStamp` with display-generation resets, and enabled Release R8 shrinking/obfuscation.
+- **120 FPS Preview Interpolation Tier**: Expanded preview smoothness to 4 tiers with `kOpticalFlow120` 3-subframe interpolation and `Surface.setFrameRate(120f)`, featuring automatic stepped fallback below 90 Hz or above 42°C.
+- **Feature Parity & Vision Upgrades**: Shipped INT8 vision models (inland water segmentation v7, fish detection v8, chop tile segmentation) and pond water-edge 2D pathing; added fishing stats charts, 9-digit UID management & album auto-sync, custom movement sequences with in-place recovery editor, exploration auto-sprint, custom max-steps guard & auto-jump for white-line woodcutting, `WARM_PAPER` theme, and 5-channel notification enhancements; refactored Settings into a drawer layout with synced search sections.
+
+### 🐛 Fixes
+
+- **v037 Fast-Precise Cast & `touchUp(0,0)` Fix**: Added `V037SessionGainPrior`, 2D Euclidean deadbeat convergence, 3-step drag ramp, 6-step cancel ramp to `(1218,336)`, HUD cast-button arc mask, and tuned river approach distance; fixed `DriverClass` to preserve the last valid XY coordinates on `touchUp(0,0)` sentinel events.
+- **v6 Offline OCR Fallback & Log Export Hardening**: Fixed offline OCR failing with a null debug controller when `libMaaDbgControlUnit.so` is absent in MaaFramework v6 by falling back to a built-in `MaaCustomController`; hardened log exports with `.tmp` filtering, `.log.gz` support, and `PostStop` race protection.
+
 ## [0.3.10-beta.1] - 2026-12-16
 
 > The `v0.3.10-beta.1` preview lands **built-in preview frame pacing and optical-flow interpolation (an opt-in dangerous setting, off by default)** and fixes the game being launched onto or drifting to the physical main display on MuMu and some Android 15 devices, which was then misreported as a virtual display disconnect.
