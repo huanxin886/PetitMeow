@@ -2508,6 +2508,56 @@
     <string name="shop_item_cool_black_backpack">酷黑双肩包</string>
     <string name="shop_item_handmade_cactus_hat">手工仙人掌帽</string>
 
+    <!-- s6-custom-sequence-editor -->
+    <string name="custom_seq_summary_fmt">共 %1$d 步（预计 %2$s 秒）</string>
+    <string name="custom_seq_action_load_default_move">载入默认移动</string>
+    <string name="custom_seq_action_clear">清空</string>
+    <string name="custom_seq_pure_move_mode">纯移动模式（仅方向与等待）</string>
+    <string name="custom_seq_add_move">移动</string>
+    <string name="custom_seq_add_wait">等待</string>
+    <string name="custom_seq_add_tap">坐标点击</string>
+    <string name="custom_seq_add_ocr_tap">找字点击</string>
+    <string name="custom_seq_validation_error_fmt">当前有 %1$d 处步骤配置不合法，修正后自动保存</string>
+    <string name="custom_seq_empty_hint">暂无步骤，点击上方按钮添加移动、等待、坐标点击或找字点击。</string>
+    <string name="custom_seq_action_drag">长按拖动排序</string>
+    <string name="custom_seq_action_move_up">上移</string>
+    <string name="custom_seq_action_move_down">下移</string>
+    <string name="custom_seq_action_duplicate">复制</string>
+    <string name="custom_seq_action_delete">删除</string>
+    <string name="custom_seq_action_test_step">试运行单步</string>
+    <string name="custom_seq_dir_forward">前进</string>
+    <string name="custom_seq_dir_backward">后退</string>
+    <string name="custom_seq_dir_left">左移</string>
+    <string name="custom_seq_dir_right">右移</string>
+    <string name="custom_seq_dir_wait">原地等待</string>
+    <string name="custom_seq_field_seconds">持续时长（秒，0.01~30）</string>
+    <string name="custom_seq_field_wait_seconds">等待时长（秒，0.01~30）</string>
+    <string name="custom_seq_field_coord_u">横向比例 U（0~1）</string>
+    <string name="custom_seq_field_coord_v">纵向比例 V（0~1）</string>
+    <string name="custom_seq_action_pick_point">从截图选点</string>
+    <string name="custom_seq_field_ocr_text">目标文字</string>
+    <string name="custom_seq_ocr_match_exact">完全匹配</string>
+    <string name="custom_seq_ocr_match_contains">包含匹配</string>
+    <string name="custom_seq_on_miss_stop">未找到则停止</string>
+    <string name="custom_seq_on_miss_skip">未找到则跳过</string>
+    <string name="custom_seq_field_ocr_timeout_seconds">查找超时（秒，0.3~30）</string>
+    <string name="custom_seq_step_move_summary_fmt">%1$s %2$s 秒</string>
+    <string name="custom_seq_step_wait_summary_fmt">等待 %1$s 秒</string>
+    <string name="custom_seq_step_tap_summary_fmt">点击 (%1$d%%, %2$d%%)</string>
+    <string name="custom_seq_step_ocr_summary_fmt">找字点击「%1$s」</string>
+    <string name="custom_seq_picker_title">截图选点（仅编辑坐标）</string>
+    <string name="custom_seq_picker_coords_fmt">已选位置：宽 %1$s%% · 高 %2$s%%</string>
+    <string name="custom_seq_picker_no_frame">暂无实时截图，可直接点选相对画幅位置或点击刷新</string>
+    <string name="custom_seq_picker_refresh">刷新截图</string>
+    <string name="custom_seq_picker_cancel">取消</string>
+    <string name="custom_seq_picker_confirm">确认坐标</string>
+    <string name="custom_seq_recovery_summary_fmt">复位移动共 %1$d 步（合计 %2$s 秒）</string>
+    <string name="custom_seq_recovery_empty_hint">暂无移动步骤，点击下方按钮添加复位后的移动或等待步骤。</string>
+    <string name="custom_seq_recovery_invalid_hint">原配置格式异常，可点击下方按钮清空并重新编排。</string>
+    <string name="custom_seq_recovery_clear_invalid">清空无效路线</string>
+    <string name="custom_seq_recovery_reset_default">恢复默认路线</string>
+    <string name="custom_seq_recovery_sprint_toggle">疾跑</string>
+
     <!-- p0-fps15-fix -->
     <string name="preview_low_fps_migrate_hint_fmt">虚拟屏持续低帧（%1$d FPS），建议切回主屏手操</string>
     <string name="preview_low_fps_migrate_hint_generic">虚拟屏持续低帧，建议切回主屏手操</string>

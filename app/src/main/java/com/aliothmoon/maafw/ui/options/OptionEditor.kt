@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.customseq.CUSTOM_SEQ_STEPS_OPTION
+import com.aliothmoon.maafw.customseq.CustomSequenceOptionEditor
 import com.aliothmoon.maafw.domain.OptionCaseState
 import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionKind
@@ -328,6 +330,14 @@ private fun InputFields(
 ) {
     if (option.name == SHOP_BUY_ITEMS_LIST_OPTION) {
         ShopBuyListEditor(
+            option = option,
+            locked = locked,
+            onSetOption = onSetOption,
+        )
+        return
+    }
+    if (option.name == CUSTOM_SEQ_STEPS_OPTION) {
+        CustomSequenceOptionEditor(
             option = option,
             locked = locked,
             onSetOption = onSetOption,

@@ -2522,6 +2522,56 @@
     <string name="shop_item_cool_black_backpack">Cool Black Backpack</string>
     <string name="shop_item_handmade_cactus_hat">Handmade Cactus Hat</string>
 
+    <!-- s6-custom-sequence-editor -->
+    <string name="custom_seq_summary_fmt">%1$d steps (est. %2$ss)</string>
+    <string name="custom_seq_action_load_default_move">Load Default Move</string>
+    <string name="custom_seq_action_clear">Clear</string>
+    <string name="custom_seq_pure_move_mode">Pure movement mode (direction &amp; wait only)</string>
+    <string name="custom_seq_add_move">Move</string>
+    <string name="custom_seq_add_wait">Wait</string>
+    <string name="custom_seq_add_tap">Tap Point</string>
+    <string name="custom_seq_add_ocr_tap">OCR Tap</string>
+    <string name="custom_seq_validation_error_fmt">%1$d step(s) have invalid settings; fix to save</string>
+    <string name="custom_seq_empty_hint">No steps yet. Tap a button above to add move, wait, tap, or OCR tap.</string>
+    <string name="custom_seq_action_drag">Long-press to drag reorder</string>
+    <string name="custom_seq_action_move_up">Move up</string>
+    <string name="custom_seq_action_move_down">Move down</string>
+    <string name="custom_seq_action_duplicate">Duplicate</string>
+    <string name="custom_seq_action_delete">Delete</string>
+    <string name="custom_seq_action_test_step">Test Step</string>
+    <string name="custom_seq_dir_forward">Forward</string>
+    <string name="custom_seq_dir_backward">Backward</string>
+    <string name="custom_seq_dir_left">Left</string>
+    <string name="custom_seq_dir_right">Right</string>
+    <string name="custom_seq_dir_wait">Wait</string>
+    <string name="custom_seq_field_seconds">Duration (seconds, 0.01~30)</string>
+    <string name="custom_seq_field_wait_seconds">Wait duration (seconds, 0.01~30)</string>
+    <string name="custom_seq_field_coord_u">Horizontal U (0~1)</string>
+    <string name="custom_seq_field_coord_v">Vertical V (0~1)</string>
+    <string name="custom_seq_action_pick_point">Pick from Screenshot</string>
+    <string name="custom_seq_field_ocr_text">Target text</string>
+    <string name="custom_seq_ocr_match_exact">Exact match</string>
+    <string name="custom_seq_ocr_match_contains">Contains</string>
+    <string name="custom_seq_on_miss_stop">Stop on miss</string>
+    <string name="custom_seq_on_miss_skip">Skip on miss</string>
+    <string name="custom_seq_field_ocr_timeout_seconds">Timeout (seconds, 0.3~30)</string>
+    <string name="custom_seq_step_move_summary_fmt">%1$s %2$ss</string>
+    <string name="custom_seq_step_wait_summary_fmt">Wait %1$ss</string>
+    <string name="custom_seq_step_tap_summary_fmt">Tap (%1$d%%, %2$d%%)</string>
+    <string name="custom_seq_step_ocr_summary_fmt">OCR Tap "%1$s"</string>
+    <string name="custom_seq_picker_title">Pick Point from Screenshot</string>
+    <string name="custom_seq_picker_coords_fmt">Selected: W %1$s%% · H %2$s%%</string>
+    <string name="custom_seq_picker_no_frame">No live screenshot available. Tap relative position or refresh.</string>
+    <string name="custom_seq_picker_refresh">Refresh</string>
+    <string name="custom_seq_picker_cancel">Cancel</string>
+    <string name="custom_seq_picker_confirm">Confirm</string>
+    <string name="custom_seq_recovery_summary_fmt">Recovery route: %1$d steps (total %2$ss)</string>
+    <string name="custom_seq_recovery_empty_hint">No movement steps. Add a direction or wait step below.</string>
+    <string name="custom_seq_recovery_invalid_hint">Stored route is invalid. Clear it to rebuild visually.</string>
+    <string name="custom_seq_recovery_clear_invalid">Clear invalid route</string>
+    <string name="custom_seq_recovery_reset_default">Reset Default Route</string>
+    <string name="custom_seq_recovery_sprint_toggle">Sprint</string>
+
     <!-- p0-fps15-fix -->
     <string name="preview_low_fps_migrate_hint_fmt">Low FPS on virtual display (%1$d FPS). Switch to main screen?</string>
     <string name="preview_low_fps_migrate_hint_generic">Low FPS on virtual display. Switch to main screen?</string>
