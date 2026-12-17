@@ -111,6 +111,7 @@ add_library(petit_core STATIC
     src/pond_water_edge.cpp
     src/pond_cast_gate.cpp
     src/pond_stall_watchdog.cpp
+    src/pond_patrol_guard.cpp
     src/paving.cpp
     src/task_pond.cpp
     src/image.cpp

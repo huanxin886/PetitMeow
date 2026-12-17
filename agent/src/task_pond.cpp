@@ -15,6 +15,7 @@
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "pond_cast_gate.hpp"
+#include "pond_patrol_guard.hpp"
 #include "pond_stall_watchdog.hpp"
 #include "pond_water_edge.hpp"
 #include "task_internal.hpp"
@@ -1366,12 +1367,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
     PondSprintState sprint_state{};
     detail::PondPivotLockState pivot_lock{};
+    PondPivotEscapeGuard pivot_escape_guard{};
+    PondMissingLineResetGuard missing_line_guard{};
     // #646 原地转向退出门限（18°）与 10 帧弯向记忆（TURN_HINT），供丢线/直角弯冲出时定向重获。
     constexpr double kPondPivotExitDeg = 18.0;
     constexpr int kPondTurnHintDecayFrames = 10;
     bool pivot_turn_active = false;
     int turn_hint_sign = 0;
     int turn_hint_ttl = 0;
+    auto clear_stale_turn_state = [&]() {
+        pivot_turn_active = false;
+        turn_hint_sign = 0;
+        turn_hint_ttl = 0;
+        pivot_lock.reset();
+        pivot_escape_guard.reset();
+        missing_line_guard.reset();
+    };
     detail::PondPopupGuardState popup_state{};
     popup_state.last_call_check_s = start_s;
     detail::HudFootprintsClaimState fp_state{};
@@ -1850,6 +1861,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
             const double bearing_deg =
                 std::remainder(route.angle - heading, 2.0 * std::numbers::pi) * 180.0 / std::numbers::pi;
+            missing_line_guard.observe_follow(bearing_deg);
             pivot_lock.maybe_unlock_aligned(bearing_deg);
             if (route.bend && std::abs(bearing_deg) >= 35.0) {
                 // 移动端鱼塘为 2D 固定俯视摇杆跟线（无 PC 右键视角旋转），此处仅维护单调转向锁 lock_sign 与
@@ -1861,6 +1873,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 // #646 转正退出门限 PIVOT_EXIT_DEG = 18°：未转正前保持降速跟线，转正后恢复直道巡航。
                 pivot_turn_active = false;
             }
+            // #737 摇摆死锁破除：连续小角度左右翻转 >=3 次或原地卡转 >=10 帧且偏角可控时，强制退出 pivot 并清锁。
+            if (pivot_escape_guard.observe(pivot_turn_active, bearing_deg)) {
+                pivot_turn_active = false;
+                pivot_lock.reset();
+            }
             if (pivot_lock.lock_sign != 0) {
                 turn_hint_sign = pivot_lock.lock_sign;
                 turn_hint_ttl = kPondTurnHintDecayFrames;
@@ -1871,6 +1888,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 turn_hint_sign = 0;
             }
         } else if (!bypass_step_active && (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
+            if (missing_line_guard.observe_missing()) {
+                pivot_turn_active = false;
+                pivot_lock.reset();
+            }
             // 若刚从回线回到 Follow 仅推进 <=3 步（或累计位移 <40px）便再次失线，记录同位拉锯计数，阻断撞树死循环。
             if (returned_from_guide_back && follow_steps_after_gb > 0 &&
                 (follow_steps_after_gb <= 3 || follow_progress_after_gb < 40.0 * cur_scale)) {
@@ -2471,9 +2492,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline) &&
                         (catch_limit <= 0 || out.total_catches < catch_limit)) {
                         release_sprint_hold(TouchReleaseReason::Interact);
+                        // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
+                        clear_stale_turn_state();
                         (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
                         before_step = {};
                         detail::emit_info(ctx, "钓完鱼已自动恢复俯视角，继续沿白线巡逻");
+                    } else {
+                        clear_stale_turn_state();
                     }
                     continue;
                 }

@@ -5,6 +5,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/pond.hpp"
 #include "pond_cast_gate.hpp"
+#include "pond_patrol_guard.hpp"
 #include "pond_stall_watchdog.hpp"
 #include "pond_water_edge.hpp"
 
@@ -225,6 +226,40 @@ void test_unified_stall_watchdog() {
     check(!wd.stats().format_summary_cn().empty(), "summary string formatted when rescues occurred");
 }
 
+void test_swing_deadlock_and_missing_line_guards() {
+    // 1. #737 小角度左右翻转 >=3 次触发摇摆死锁破除
+    petit::PondPivotEscapeGuard pivot_guard;
+    check(!pivot_guard.observe(true, 15.0), "initial pivot sample does not trigger");
+    check(!pivot_guard.observe(true, -14.0), "flip 1 does not trigger");
+    check(!pivot_guard.observe(true, 16.0), "flip 2 does not trigger");
+    check(pivot_guard.observe(true, -12.0), "flip 3 at <=22 deg breaks swing deadlock");
+    check(pivot_guard.flip_streak() == 0 && pivot_guard.pivot_ticks() == 0,
+          "pivot escape guard resets after breaking deadlock");
+
+    // 2. #737 原地卡转 >=10 帧且 |bearing| <= 35° 触发破除
+    for (int i = 0; i < 9; ++i) {
+        check(!pivot_guard.observe(true, 28.0), "ticks 1..9 do not trigger max-tick escape");
+    }
+    check(pivot_guard.observe(true, 28.0), "tick 10 at <=35 deg triggers max-tick escape");
+
+    // 3. #737 单帧丢线（前帧直行稳定 <=45°）不重置方向锁，连续 2 帧才重置
+    petit::PondMissingLineResetGuard miss_guard;
+    miss_guard.observe_follow(12.0);
+    check(!miss_guard.observe_missing(), "single missing frame after stable follow is tolerated");
+    check(miss_guard.observe_missing(), "2 consecutive missing frames confirm reset");
+    miss_guard.observe_follow(60.0);
+    check(miss_guard.observe_missing(), "missing frame after >45 deg bend resets immediately");
+
+    // 4. #737 距离跳变与渐进扇区扫描校验
+    check(petit::pond_calibration_jump_valid(100.0, 145.0, 45.0), "moderate dist jump & bearing accepted");
+    check(!petit::pond_calibration_jump_valid(100.0, 175.0, 45.0), ">60px dist jump rejected");
+    check(!petit::pond_calibration_jump_valid(100.0, 110.0, 95.0), ">91.5 deg synthetic bearing rejected");
+    check(petit::pond_progressive_search_sector_step(0) == 1 &&
+              petit::pond_progressive_search_sector_step(2) == -3 &&
+              petit::pond_progressive_search_sector_step(16) == 0,
+          "progressive sector sweep matches #737 pattern and caps at 16");
+}
+
 }  // namespace
 
 int main() {
@@ -233,6 +268,7 @@ int main() {
     test_observe_water_edge_route_and_uturn();
     test_cast_reach_gate_and_fast_aim();
     test_unified_stall_watchdog();
+    test_swing_deadlock_and_missing_line_guards();
     if (g_failed == 0) {
         std::cout << "[PASS] test_pond_water_edge\n";
         return 0;
