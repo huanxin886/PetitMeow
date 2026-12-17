@@ -1669,7 +1669,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         // 统一实线框确认门禁：
         // - AI 可用时若分类器明确判为虚线/非实线或实线置信显著偏低，严禁 centered_now / refined_close_enough 绕过抛竿；
         // - 纯几何路径（无 AI）同样必须通过实线覆盖率与连续性校验，杜绝虚线框假 Hit 盲抛。
-        auto is_verified_solid_reticle = [](const BobberHit& h) -> bool {
+        auto is_verified_solid_reticle = [&](const BobberHit& h) -> bool {
             if (h.state != BobberState::Hit) return false;
             if (h.ai_used) {
                 const double p_sol = h.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)];
@@ -1677,7 +1677,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const double eff_sol =
                     (h.ai_label == ReticleClass::Solid) ? std::max(p_sol, h.ai_confidence) : p_sol;
                 if (h.ai_label != ReticleClass::Solid && p_sol < 0.72) return false;
-                if (eff_sol < 0.55) return false;
+                // v037 已强制执行连续 2 帧二次复核（verify_pass），当模型 argmax 明确判为 Solid 且 p_miss < 0.42 时，
+                // 放宽实线门槛至 0.48（避免强反光/水波下 52% 居中真命中被拒收导致额外绕圈 800ms）。
+                const double min_solid_conf =
+                    (prof.fast_damped_first_jump && h.ai_label == ReticleClass::Solid && p_ms < 0.42) ? 0.48 : 0.55;
+                if (eff_sol < min_solid_conf) return false;
                 if (h.ai_label != ReticleClass::Solid && p_ms >= 0.40) return false;
                 return true;
             }

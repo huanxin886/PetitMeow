@@ -3130,6 +3130,51 @@ PETIT_TEST(V037FirstJumpEmitsDragRampToAvoidUnityBeginDragFreeze) {
     petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
 }
 
+PETIT_TEST(V037ArgmaxSolidAt50PctEntersVerifyAndReleasesFast) {
+    petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision{};
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+
+    StepClock clock;
+    RecordingTouch hw;
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    int frames_read = 0;
+    LambdaFrames frames([&](int) {
+        ++frames_read;
+        clock.sleep_s(0.05);
+        return make_blank_frame(1280, 720);
+    });
+    // 模拟强反光水面下居中实线置信度 52%（argmax=Solid, p_miss=0.30）：v037 应直接进入复核并在第 2 帧秒放。
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        return make_ai_bobber(petit::BobberState::Hit, {640, 300}, 0.52, 0.30);
+    });
+    auto live_fish = [&](const petit::ImageView&) {
+        petit::FishShadow f{};
+        f.cx = 640;
+        f.cy = 300;
+        f.score = 0.85;
+        return std::vector<petit::FishShadow>{f};
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+
+    const auto r = petit::aim_and_cast_reticle_guarded(
+        ctx, {640, 300}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
+        live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+
+    EXPECT_TRUE(r.hit_fish);
+    EXPECT_TRUE(r.cast_released);
+    EXPECT_TRUE(frames_read <= 3);
+    petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
