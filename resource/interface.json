@@ -223,6 +223,28 @@
       ]
     },
     {
+      "name": "PetitExtendedDaily",
+      "entry": "PetitExtendedDaily",
+      "label": "扩展日常子任务（试验）",
+      "description": "开发者分组下的扩展日常合集（星锚限购、云果委托、作物行情比价、七八照相、反叛石、NPC 赠礼、露卡树）；所有子项严格默认关闭，按需单独开启。",
+      "group": [
+        "developer"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "DailyExt_StarAnchorLimit",
+        "DailyExt_YunguoCommission",
+        "DailyExt_CropMarketMinRatio",
+        "DailyExt_Photo78",
+        "DailyExt_RebelStone",
+        "DailyExt_NpcGift",
+        "DailyExt_LucaTree"
+      ]
+    },
+    {
       "name": "PetitRedeemCodes",
       "entry": "PetitRedeemCodes",
       "label": "批量兑换礼包码",
@@ -1649,6 +1671,243 @@
           }
         }
       }
+    },
+    "DailyExt_StarAnchorLimit": {
+      "type": "select",
+      "label": "星锚每日购买上限",
+      "description": "默认不购买（0）；开启后每日最多购买指定数量星锚并受当日上限约束。",
+      "default_case": "0",
+      "cases": [
+        {
+          "name": "0",
+          "label": "关闭（0，默认）",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "star_anchor_enabled": false,
+                "star_anchor_limit": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "1",
+          "label": "最多 1 个",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "star_anchor_enabled": true,
+                "star_anchor_limit": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "最多 3 个",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "star_anchor_enabled": true,
+                "star_anchor_limit": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyExt_YunguoCommission": {
+      "type": "switch",
+      "label": "云果委托（默认关闭）",
+      "description": "启用云果星际快递委托检查与提交（默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "yunguo_commission_enabled": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "yunguo_commission_enabled": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyExt_CropMarketMinRatio": {
+      "type": "select",
+      "label": "作物行情比价阈值",
+      "description": "默认关闭；开启后仅在当日行情达到设定溢价比例时出售对应作物。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "crop_market_enabled": false
+              }
+            }
+          }
+        },
+        {
+          "name": "150",
+          "label": "150% 及以上",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "crop_market_enabled": true,
+                "crop_market_min_ratio": 150
+              }
+            }
+          }
+        },
+        {
+          "name": "200",
+          "label": "200% 及以上",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "crop_market_enabled": true,
+                "crop_market_min_ratio": 200
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyExt_Photo78": {
+      "type": "switch",
+      "label": "七八照相与小角落浏览（默认关闭）",
+      "description": "启用七八照相与小角落每日浏览打卡（默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "photo_78_enabled": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "photo_78_enabled": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyExt_RebelStone": {
+      "type": "switch",
+      "label": "反叛石每日收集（默认关闭）",
+      "description": "启用反叛石每日互动收集（默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "rebel_stone_enabled": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "rebel_stone_enabled": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyExt_NpcGift": {
+      "type": "switch",
+      "label": "NPC 社交赠礼（默认关闭）",
+      "description": "启用每日 NPC 社交赠礼（默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "npc_gift_enabled": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "npc_gift_enabled": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyExt_LucaTree": {
+      "type": "switch",
+      "label": "露卡树每日互动（默认关闭）",
+      "description": "启用露卡树每日互动领取（默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "luca_tree_enabled": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExtendedDaily": {
+              "custom_action_param": {
+                "luca_tree_enabled": false
+              }
+            }
+          }
+        }
+      ]
     },
     "Redeem_UseBuiltin": {
       "type": "switch",

@@ -45,6 +45,26 @@
     },
     "timeout": 600000
   },
+  "PetitExtendedDaily": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitExtendedDaily",
+    "custom_action_param": {
+      "star_anchor_enabled": false,
+      "star_anchor_limit": 0,
+      "yunguo_commission_enabled": false,
+      "yunguo_max_orders": 2,
+      "crop_market_enabled": false,
+      "crop_market_min_ratio": 150,
+      "photo_78_enabled": false,
+      "photo_78_browse_count": 5,
+      "rebel_stone_enabled": false,
+      "npc_gift_enabled": false,
+      "luca_tree_enabled": false,
+      "skip_completed_today": true
+    },
+    "timeout": 900000
+  },
   "PetitRedeemCodes": {
     "recognition": "DirectHit",
     "action": "Custom",
