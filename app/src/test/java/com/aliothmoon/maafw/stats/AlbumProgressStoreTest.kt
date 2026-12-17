@@ -131,4 +131,42 @@ class AlbumProgressStoreTest {
         assertNull(reloaded.state.value.checkpoint)
         assertEquals(3, reloaded.state.value.collectedCount)
     }
+
+    @Test
+    fun scopedOverwriteOnlyClearsScannedCategoriesAndHandlesCountersPage() {
+        val catalog = loadRepoCatalog()
+        val store = AlbumProgressStore(tempDir(), catalog)
+
+        // 先同时勾选一条鱼、一只昆虫、一个海岸贝壳
+        val fishSpecies = catalog.species.first { it.harvestKind == HarvestKind.FISH }
+        val insectSpecies = catalog.species.first { it.harvestKind == HarvestKind.INSECT }
+        val shoreSpecies = catalog.species.first { it.harvestKind == HarvestKind.SHORE }
+        store.toggleCollected(fishSpecies.id)
+        store.toggleCollected(insectSpecies.id)
+        store.toggleCollected(shoreSpecies.id)
+        assertEquals(3, store.state.value.collectedCount)
+
+        // 进度事件 page 走 counters["page"] 时也能正确记录断点
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_PROGRESS,
+                counters = mapOf("page" to 4.0),
+                extras = mapOf("category" to "fish", "names" to ""),
+            ),
+        )
+        assertEquals(4, store.state.value.checkpoint?.pageIndex)
+
+        // 仅覆盖同步 fish 分类为空列表：应仅清空 fish，保留 insect 和 shore
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                extras = mapOf("categories" to "fish", "names" to "", "overwrite" to "true"),
+            ),
+        )
+        assertNull(store.state.value.checkpoint)
+        assertEquals(2, store.state.value.collectedCount)
+        assertFalse(fishSpecies.id in store.state.value.collectedIds)
+        assertTrue(insectSpecies.id in store.state.value.collectedIds)
+        assertTrue(shoreSpecies.id in store.state.value.collectedIds)
+    }
 }

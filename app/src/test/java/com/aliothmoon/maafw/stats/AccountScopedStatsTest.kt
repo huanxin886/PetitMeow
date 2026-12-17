@@ -202,7 +202,10 @@ class AccountScopedStatsTest {
         assertEquals(14, hourly.bestHour)
         assertEquals(3, hourly.bestHourCount)
         assertEquals("蓝鳍金枪鱼", hourly.lastCatch?.fishName)
-        assertEquals("purple", hourly.lastCatch?.rarity)
+        assertEquals(
+            FishRarityCatalog.resolveRarity("蓝鳍金枪鱼", "purple").wire,
+            hourly.lastCatch?.rarity,
+        )
         assertTrue(hourly.lastCatch?.isRadiant == true)
 
         // 验证通知报告格式化包含最近钓获行
@@ -244,5 +247,55 @@ class AccountScopedStatsTest {
         assertTrue(reloaded.renameAccount(key, "   "))
         assertEquals("", reloaded.registryState.value.accounts.first { it.accountKey == key }.alias)
         assertNull(reloaded.hourlyState.value.bestHour)
+    }
+
+    @Test
+    fun accountUidMetric_acceptsCanonicalAndLegacyPhaseAndExposesSaltFile() {
+        val root = tempRoot()
+        val mgr = AccountScopedStats(
+            statsRootDir = File(root, "accounts"),
+            legacyFishingDir = File(root, "legacy_fish"),
+            legacyHarvestDir = File(root, "legacy_harvest"),
+        )
+        val saltFile = mgr.ensureSaltFile()
+        assertTrue(saltFile.exists())
+        assertEquals(64, saltFile.readText(Charsets.UTF_8).trim().length)
+
+        val hashed = AccountScopedStats.computeSaltedAccountKey("123456789", saltFile.readText(Charsets.UTF_8).trim())
+        mgr.onMetric(
+            ParsedMetricPayload(
+                phase = "account_uid",
+                extras = mapOf("account_hash" to hashed, "status" to "ok"),
+            ),
+        )
+        assertEquals(hashed, mgr.registryState.value.activeAccountKey)
+
+        // 兼容旧 phase 名 account_uid_detected
+        mgr.onMetric(
+            ParsedMetricPayload(
+                phase = AccountScopedStats.PHASE_ACCOUNT_UID_LEGACY,
+                extras = mapOf("status" to "truncated"),
+            ),
+        )
+        assertEquals(AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY, mgr.registryState.value.activeAccountKey)
+    }
+
+    @Test
+    fun fishCatchMetric_usesCatalogCanonicalNameAndToastRarity() {
+        val root = tempRoot()
+        val mgr = AccountScopedStats(
+            statsRootDir = File(root, "accounts"),
+            legacyFishingDir = File(root, "legacy_fish"),
+            legacyHarvestDir = File(root, "legacy_harvest"),
+        )
+        mgr.onMetric(
+            ParsedMetricPayload(
+                phase = FishingStatsStore.PHASE_CATCH,
+                extras = mapOf("species" to "锦鲤", "toast_rarity" to "gold", "rarity" to "unknown"),
+            ),
+        )
+        val last = mgr.hourlyState.value.lastCatch
+        assertEquals("gold", last?.rarity)
+        assertEquals(FishRarityCatalog.canonicalDisplayName("锦鲤"), last?.fishName)
     }
 }

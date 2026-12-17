@@ -155,6 +155,12 @@ class AccountScopedStats(
         loadOrCreateSaltLocked()
     }
 
+    /** 确保本地盐文件已初始化并返回路径（供本机 Agent 共享同一盐值）。 */
+    fun ensureSaltFile(): File = synchronized(lock) {
+        loadOrCreateSaltLocked()
+        saltFile
+    }
+
     fun reload() {
         synchronized(lock) {
             accountsByKey.clear()
@@ -328,8 +334,8 @@ class AccountScopedStats(
 
     fun onMetric(payload: ParsedMetricPayload) {
         when (payload.phase) {
-            PHASE_ACCOUNT_UID -> {
-                val hash = payload.extras["account_hash"]
+            PHASE_ACCOUNT_UID, PHASE_ACCOUNT_UID_LEGACY -> {
+                val hash = payload.extras["account_hash"] ?: payload.extras["account_key"]
                 if (!hash.isNullOrBlank()) {
                     onSaltedAccountHashDetected(hash)
                 } else {
@@ -337,17 +343,23 @@ class AccountScopedStats(
                 }
             }
             FishingStatsStore.PHASE_CATCH -> {
-                val fishName = payload.extras["fish_name"]
+                val rawName = payload.extras["fish_name"]
                     ?: payload.extras["species"]
                     ?: payload.extras["name"]
                     ?: return
-                val rarity = payload.extras["rarity"] ?: "normal"
+                val canonicalName = FishRarityCatalog.canonicalDisplayName(rawName).ifBlank { rawName.trim() }
+                if (canonicalName.isEmpty()) return
+                val observedHint = payload.extras["toast_rarity"] ?: payload.extras["rarity"]
+                val resolvedRarity = FishRarityCatalog.resolveRarity(
+                    name = canonicalName,
+                    observedHint = observedHint,
+                ).wire
                 val isRadiant = payload.extras["is_radiant"] == "true" || payload.extras["radiant"] == "1"
                 val isNew = payload.extras["is_new"] == "true" || payload.extras["new"] == "1"
                 val mode = payload.extras["mode"] ?: "spot"
                 recordFishCatch(
-                    fishName = fishName,
-                    rarity = rarity,
+                    fishName = canonicalName,
+                    rarity = resolvedRarity,
                     isRadiant = isRadiant,
                     isNew = isNew,
                     mode = mode,
@@ -505,7 +517,8 @@ class AccountScopedStats(
         const val INDEX_FILE_NAME = "account_index.json"
         const val SALT_FILE_NAME = "account_salt.bin"
         const val HOURLY_FILE_NAME = "hourly_stats.json"
-        const val PHASE_ACCOUNT_UID = "account_uid_detected"
+        const val PHASE_ACCOUNT_UID = "account_uid"
+        const val PHASE_ACCOUNT_UID_LEGACY = "account_uid_detected"
 
         private val VALID_ACCOUNT_KEY_REGEX = Regex("^acct_[0-9a-f]{16}$")
 
@@ -612,6 +625,8 @@ object AccountScopedStatsBus {
     }
 
     fun currentManager(): AccountScopedStats? = synchronized(lock) { manager }
+
+    fun ensureSaltFile(): File? = synchronized(lock) { manager?.ensureSaltFile() }
 
     private fun syncFlowsLocked(active: AccountScopedStats) {
         _registryState.value = active.registryState.value

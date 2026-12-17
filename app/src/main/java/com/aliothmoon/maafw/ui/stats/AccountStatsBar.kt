@@ -67,6 +67,17 @@ internal fun AccountSwitcherBar(
     val activeEntry = remember(registry.accounts, registry.activeAccountKey) {
         registry.accounts.firstOrNull { it.accountKey == registry.activeAccountKey }
     }
+    val isUnrecognizedActive = registry.activeAccountKey == AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY
+    val unrecognizedLabel = stringResource(R.string.account_unrecognized_label)
+    val removableTarget = activeEntry ?: if (isUnrecognizedActive) {
+        AccountProfileEntry(
+            accountKey = AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY,
+            slotNumber = 0,
+            alias = unrecognizedLabel,
+        )
+    } else {
+        null
+    }
 
     MaaCard(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -85,18 +96,20 @@ internal fun AccountSwitcherBar(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (activeEntry != null) {
+                if (removableTarget != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-                        TextButton(
-                            onClick = {
-                                renameInput = activeEntry.alias
-                                renamingTarget = activeEntry
-                            },
-                        ) {
-                            Text(text = stringResource(R.string.account_rename_action))
+                        if (activeEntry != null) {
+                            TextButton(
+                                onClick = {
+                                    renameInput = activeEntry.alias
+                                    renamingTarget = activeEntry
+                                },
+                            ) {
+                                Text(text = stringResource(R.string.account_rename_action))
+                            }
                         }
                         TextButton(
-                            onClick = { removeStepOneTarget = activeEntry },
+                            onClick = { removeStepOneTarget = removableTarget },
                         ) {
                             Text(
                                 text = stringResource(R.string.account_remove_action),

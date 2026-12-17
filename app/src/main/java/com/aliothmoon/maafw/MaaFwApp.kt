@@ -168,6 +168,7 @@ class MaaFwApp : Application() {
                 )
             }.onFailure { Timber.w(it, "album progress init failed") }
             runCatching {
+                settings.loaded.first { it }
                 AccountScopedStatsBus.initialize(
                     statsRootDir = statsRootDir,
                     legacyFishingDir = legacyFishingDir,
@@ -178,7 +179,6 @@ class MaaFwApp : Application() {
                         AlbumProgressBus.switchStorageDir(albumDir)
                     },
                 )
-                settings.loaded.first { it }
                 AccountScopedStatsBus.setMultiAccountEnabled(settings.multiAccountStatsEnabled.value)
             }.onFailure { Timber.w(it, "account scoped stats init failed") }
             runCatching { RedeemCodeSyncBus.initialize(koin.get()) }

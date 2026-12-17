@@ -232,7 +232,9 @@ val notificationModule = module {
                             renderText = renderer::render,
                         )
                     },
-                    lastCatchName = AccountScopedStatsBus.hourlyState.value.lastCatch?.fishName,
+                    lastCatchName = AccountScopedStatsBus.hourlyState.value.lastCatch
+                        ?.takeIf { rec -> rec.timestampMs in runStartMs..runEndMs }
+                        ?.fishName,
                 )
             },
         )

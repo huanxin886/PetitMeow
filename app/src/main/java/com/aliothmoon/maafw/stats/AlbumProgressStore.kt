@@ -181,12 +181,15 @@ class AlbumProgressStore(
 
     /**
      * 将图鉴同步 OCR 产出的生物名称列表匹配到 317 目录并合入进度。
-     * - 默认采用合并模式（不误删手动勾选）；`overwrite=true` 时以本次全量同步结果为准。
+     * - 默认采用合并模式（不误删手动勾选）；
+     * - `overwrite=true` 且传入 `categories` 时，仅覆盖所选分类的旧记录，保留未扫描分类；
+     * - `overwrite=true` 且 `categories == null` 时覆盖全部 317 物种记录。
      */
     fun applySyncNames(
         rawNames: Collection<String>,
         overwrite: Boolean = false,
         source: String = "album_sync",
+        categories: Set<HarvestKind>? = null,
     ): AlbumSyncApplyResult = synchronized(lock) {
         val matchedIds = LinkedHashSet<String>()
         val unmatched = mutableListOf<String>()
@@ -200,7 +203,9 @@ class AlbumProgressStore(
                 fuzzyMatchEditDistanceOne(direct.normalizedText)
             }
             if (resolved != null) {
-                matchedIds.add(resolved.id)
+                if (categories == null || resolved.harvestKind in categories) {
+                    matchedIds.add(resolved.id)
+                }
             } else {
                 unmatched.add(trimmed)
             }
@@ -209,10 +214,22 @@ class AlbumProgressStore(
         var removed = 0
         if (overwrite) {
             val prev = collectedSet.toSet()
-            removed = prev.count { it !in matchedIds }
-            added = matchedIds.count { it !in prev }
-            collectedSet.clear()
-            collectedSet.addAll(matchedIds)
+            if (categories == null || categories.isEmpty()) {
+                removed = prev.count { it !in matchedIds }
+                added = matchedIds.count { it !in prev }
+                collectedSet.clear()
+                collectedSet.addAll(matchedIds)
+            } else {
+                // 仅清空所选分类下的旧记录，完整保留未参与本次扫描的其他分类
+                val scopedPrev = prev.filter { id ->
+                    val kind = catalog.byId[id]?.harvestKind
+                    kind != null && kind in categories
+                }.toSet()
+                removed = scopedPrev.count { it !in matchedIds }
+                added = matchedIds.count { it !in prev }
+                collectedSet.removeAll(scopedPrev)
+                collectedSet.addAll(matchedIds)
+            }
         } else {
             for (id in matchedIds) {
                 if (collectedSet.add(id)) added += 1
@@ -280,7 +297,9 @@ class AlbumProgressStore(
         when (payload.phase) {
             PHASE_ALBUM_SYNC_PROGRESS -> {
                 val category = payload.extras["category"] ?: "fish"
-                val pageIndex = payload.extras["page"]?.toIntOrNull() ?: 0
+                val pageIndex = payload.extras["page"]?.toIntOrNull()
+                    ?: payload.counters["page"]?.toInt()
+                    ?: 0
                 val rawNames = payload.extras["names"]
                     ?.split('|')
                     ?.map { it.trim() }
@@ -300,9 +319,19 @@ class AlbumProgressStore(
                     ?.map { it.trim() }
                     ?.filter { it.isNotEmpty() }
                     .orEmpty()
-                if (rawNames.isNotEmpty()) {
-                    val overwrite = payload.extras["overwrite"] == "true" || payload.extras["overwrite"] == "1"
-                    applySyncNames(rawNames, overwrite = overwrite, source = "album_sync")
+                val overwrite = payload.extras["overwrite"] == "true" || payload.extras["overwrite"] == "1"
+                val scannedKinds = payload.extras["categories"]
+                    ?.split(',', '|')
+                    ?.mapNotNull { HarvestKind.fromWire(it) }
+                    ?.toSet()
+                    ?.takeIf { it.isNotEmpty() }
+                if (overwrite || rawNames.isNotEmpty()) {
+                    applySyncNames(
+                        rawNames = rawNames,
+                        overwrite = overwrite,
+                        source = "album_sync",
+                        categories = scannedKinds,
+                    )
                 }
                 clearCheckpoint()
             }
