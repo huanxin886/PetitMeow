@@ -10,6 +10,7 @@
       "enable_auto_reel": true,
       "enable_pickup": true,
       "enable_auto_jump": true,
+      "enable_auto_sprint": false,
       "enable_tongs": true,
       "enable_bug_catch": true,
       "enable_cooking": true,

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/explore_auto_sprint.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
@@ -258,6 +259,7 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     gb("enable_auto_reel", cfg.enable_auto_reel);
     gb("enable_pickup", cfg.enable_pickup);
     gb("enable_auto_jump", cfg.enable_auto_jump);
+    gb("enable_auto_sprint", cfg.enable_auto_sprint);
     gb("enable_tongs", cfg.enable_tongs);
     gb("enable_bug_catch", cfg.enable_bug_catch);
     gb("enable_cooking", cfg.enable_cooking);
@@ -332,6 +334,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_fish_t = -1e9;
     double last_pickup_t = -1e9;
     double last_jump_t = -1e9;
+    ExploreAutoSprintConfig auto_sprint_cfg{};
+    auto_sprint_cfg.enabled = cfg.enable_auto_sprint;
+    ExploreAutoSprintController auto_sprint_ctrl(auto_sprint_cfg);
     double last_tongs_t = -1e9;
     double last_bug_t = -1e9;
     double last_cook_t = -1e9;
@@ -777,6 +782,15 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 (void)ctx.touch->click(jp.x, jp.y);
                 ++res.jumps;
                 last_jump_t = now;
+            }
+        }
+
+        // 优先级 6b：自动疾跑（#146，默认关闭；与摇杆外圈驻留协同，按需检测低体力/钓鱼/对话/非主世界界面）。
+        if (cfg.enable_auto_sprint) {
+            const auto sdec = auto_sprint_ctrl.step_assist_frame(
+                ctx, fv, now, dlg_exit_t, last_fish_t, in_eat_guard);
+            if (sdec.should_tap_sprint) {
+                ++res.auto_sprint_taps;
             }
         }
 
