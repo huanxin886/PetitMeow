@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <optional>
+#include <vector>
 
 namespace petit {
 
@@ -62,6 +64,64 @@ private:
     int missing_streak_ = 0;
     double last_follow_bearing_deg_ = 0.0;
     bool has_follow_bearing_ = false;
+};
+
+// 上游 #758 鱼塘直角弯接近几何与抗误读守卫常量：
+// 防止浅色地面将白线拐弯远端单帧读歪，导致冲过拐点或提前转弯。
+inline constexpr double kPondCornerMinRunPx = 60.0;
+inline constexpr double kPondCornerMaxSlope = 0.45;
+inline constexpr double kPondCornerMaxAheadPx = 200.0;
+inline constexpr double kPondCornerMinProgressPx = 8.0;
+inline constexpr int kPondCornerStallTaps = 2;
+inline constexpr int kPondCornerMaxSteps = 6;
+
+struct PondCornerPoint {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// 计算当前帧拐弯前出腿斜率 (far.y - near.y) / (far.x - near.x)；
+// 丢线、死胡同、横跨 < 60px、方向与玩家相背或斜率超限时返回 std::nullopt。
+std::optional<double> pond_corner_leg_slope(PondCornerPoint near_xy,
+                                            PondCornerPoint far_xy,
+                                            PondCornerPoint player_xy,
+                                            bool found,
+                                            bool at_dead_end,
+                                            double max_slope = kPondCornerMaxSlope) noexcept;
+
+// 计算玩家距离前方拐弯白线延长线的垂直提前量（像素）；
+// 可传入多帧中位数斜率覆盖单帧读数，抑制单帧浅色地面扰动。
+std::optional<double> pond_corner_ahead_px(PondCornerPoint near_xy,
+                                           PondCornerPoint far_xy,
+                                           PondCornerPoint player_xy,
+                                           bool found,
+                                           bool at_dead_end,
+                                           std::optional<double> leg_slope_override = std::nullopt,
+                                           double max_slope = kPondCornerMaxSlope) noexcept;
+
+// #758 直角弯多帧斜率中位数 + 连续停滞保护守卫：
+// 1. 斜率集合自带一个水平 0.0 先验（median([*slopes, 0.0])），单帧误读自动衰减、真实斜坡 2 帧收敛；
+// 2. 需连续 >= 2 次点按未推进 (< 8px) 或总步数达到上限 (6) 才放弃接近并回退常规巡逻；
+// 3. 暂停/丢线/死胡同时调用 reset() 清空历史斜率与停滞计数。
+class PondCornerApproachGuard {
+public:
+    void reset() noexcept;
+    void observe_slope(std::optional<double> slope);
+    double effective_slope() const;
+
+    // 记录一次接近点按前后的 ahead_px，返回 true 表示可继续接近，false 表示应放弃回退。
+    bool record_tap_progress(double prev_ahead_px, double cur_ahead_px) noexcept;
+
+    bool skipped() const noexcept { return skipped_; }
+    int stall_taps() const noexcept { return stall_taps_; }
+    int steps() const noexcept { return steps_; }
+    std::size_t slope_count() const noexcept { return slopes_.size(); }
+
+private:
+    std::vector<double> slopes_;
+    int stall_taps_ = 0;
+    int steps_ = 0;
+    bool skipped_ = false;
 };
 
 }  // namespace petit
