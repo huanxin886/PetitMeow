@@ -10,7 +10,7 @@
 
 namespace petit {
 
-// #563 钓鱼诊断漏斗的阶段耗时枚举。
+// #563 钓鱼诊断漏斗的阶段耗时枚举（追加阶段放在 Count 之前，保持既有枚举值不变）。
 enum class FunnelStage : std::size_t {
     Capture = 0,
     Recognition = 1,
@@ -18,7 +18,12 @@ enum class FunnelStage : std::size_t {
     WaitBite = 3,
     Reel = 4,
     Cycle = 5,
-    Count = 6,
+    PatrolNav = 6,
+    FindFish = 7,
+    AlignApproach = 8,
+    AimFirstLocate = 9,
+    AimSecondVerify = 10,
+    Count = 11,
 };
 
 struct StageLatencyStats {
@@ -105,6 +110,20 @@ private:
     int last_periodic_casts_ = 0;
 
     std::array<ReservoirLatencyTracker, static_cast<std::size_t>(FunnelStage::Count)> stages_;
+};
+
+// 线程局部活动漏斗绑定：便于底层瞄准/收线等公共函数自动向当前钓鱼任务的漏斗写入阶段耗时，无需改动公开签名。
+FishingFunnel* active_fishing_funnel() noexcept;
+
+class ScopedFishingFunnelBinding {
+public:
+    explicit ScopedFishingFunnelBinding(FishingFunnel* funnel) noexcept;
+    ~ScopedFishingFunnelBinding() noexcept;
+    ScopedFishingFunnelBinding(const ScopedFishingFunnelBinding&) = delete;
+    ScopedFishingFunnelBinding& operator=(const ScopedFishingFunnelBinding&) = delete;
+
+private:
+    FishingFunnel* prev_ = nullptr;
 };
 
 } // namespace petit

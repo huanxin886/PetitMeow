@@ -12,6 +12,7 @@
 
 #include "petit/cast_calibration.hpp"
 #include "petit/fish_tracker.hpp"
+#include "petit/fishing_funnel.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -776,6 +777,37 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             (void)g_reticle_aim_calib.commit_cast(hit_cast_success, ctx.should_stop(), reason, calib_store_ptr);
         }
     };
+    struct AimPhaseTelemetry {
+        double aim_started_s = 0.0;
+        double cap_ms = 0.0;
+        int cap_calls = 0;
+        double bobber_ms = 0.0;
+        int bobber_calls = 0;
+        double fish_ms = 0.0;
+        int fish_calls = 0;
+        double first_hit_ms = -1.0;
+        double verify2_ms = 0.0;
+        int verify2_passes = 0;
+        int verify2_nudges = 0;
+        int verify2_relocates = 0;
+        double cancel_ms = 0.0;
+        int loop_frames = 0;
+    } telem{};
+    telem.aim_started_s = ctx.clock->now_s();
+    [[maybe_unused]] auto aim_status_str = [](AimCastStatus st) noexcept -> const char* {
+        switch (st) {
+        case AimCastStatus::HitCast: return "hit_cast";
+        case AimCastStatus::Released: return "released";
+        case AimCastStatus::Cancelled: return "cancelled";
+        case AimCastStatus::Clamped: return "clamped";
+        case AimCastStatus::CastRejected: return "rejected";
+        case AimCastStatus::CompetitorAborted: return "competitor";
+        case AimCastStatus::StaminaExhausted: return "stamina";
+        case AimCastStatus::CaptureFailed: return "capture_failed";
+        case AimCastStatus::Stopped: return "stopped";
+        }
+        return "unknown";
+    };
     struct TrialRollbackGuard {
         std::function<void()> on_exit;
         ~TrialRollbackGuard() noexcept {
@@ -783,7 +815,40 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 try { on_exit(); } catch (...) {}
             }
         }
-    } trial_guard{[&]() { finalize_trial(false, "uncommitted"); }};
+    } trial_guard{[&]() {
+        finalize_trial(false, "uncommitted");
+        const double total_ms = std::max(0.0, (ctx.clock->now_s() - telem.aim_started_s) * 1000.0);
+        if (auto* f = active_fishing_funnel()) {
+            f->record_stage_ms(FunnelStage::Aim, total_ms);
+            if (telem.first_hit_ms >= 0.0) {
+                f->record_stage_ms(FunnelStage::AimFirstLocate, telem.first_hit_ms);
+            }
+            if (telem.verify2_passes > 0) {
+                f->record_stage_ms(FunnelStage::AimSecondVerify, telem.verify2_ms);
+            }
+        }
+        PETIT_DBG_LOG(
+            ctx,
+            "[TELEM][AIM] strat=" + std::string(cast_strategy_to_string(cast_strategy)) +
+                " status=" + std::string(aim_status_str(res.status)) +
+                " total_ms=" + std::to_string(static_cast<int>(std::lround(total_ms))) +
+                " locate1_ms=" + std::to_string(telem.first_hit_ms >= 0.0 ? static_cast<int>(std::lround(telem.first_hit_ms)) : -1) +
+                " verify2_ms=" + std::to_string(static_cast<int>(std::lround(telem.verify2_ms))) +
+                " cap_ms=" + std::to_string(static_cast<int>(std::lround(telem.cap_ms))) +
+                " cap_n=" + std::to_string(telem.cap_calls) +
+                " model_ms=" + std::to_string(static_cast<int>(std::lround(telem.bobber_ms + telem.fish_ms))) +
+                " bobber_ms=" + std::to_string(static_cast<int>(std::lround(telem.bobber_ms))) +
+                " bobber_n=" + std::to_string(telem.bobber_calls) +
+                " fish_ms=" + std::to_string(static_cast<int>(std::lround(telem.fish_ms))) +
+                " fish_n=" + std::to_string(telem.fish_calls) +
+                " v_pass=" + std::to_string(telem.verify2_passes) +
+                " v_nudge=" + std::to_string(telem.verify2_nudges) +
+                " v_reloc=" + std::to_string(telem.verify2_relocates) +
+                " cancel_ms=" + std::to_string(static_cast<int>(std::lround(telem.cancel_ms))) +
+                " frames=" + std::to_string(telem.loop_frames) +
+                " kx=" + std::to_string(static_cast<int>(std::lround(active_kx() * 100.0))) +
+                "% ky=" + std::to_string(static_cast<int>(std::lround(active_ky() * 100.0))) + "%");
+    }};
     const Rect safe = ctx.mapper->safe_rect();
     const int safe_x0 = std::clamp(safe.x, 0, frame_w - 1);
     const int safe_y0 = std::clamp(safe.y, 0, frame_h - 1);
@@ -794,10 +859,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             ? &ctx.coastal_ai->reticle
             : nullptr;
     auto detect_bobber_now = [&](const ImageView& fv, std::optional<Point> pred) -> BobberHit {
-        if (g_bobber_detect_test_hook) {
-            return g_bobber_detect_test_hook(fv, *ctx.mapper, pred, reticle_ai);
+        const double t0 = ctx.clock->now_s();
+        BobberHit out = g_bobber_detect_test_hook
+                            ? g_bobber_detect_test_hook(fv, *ctx.mapper, pred, reticle_ai)
+                            : ctx.vision->bobber.detect(fv, *ctx.mapper, pred, reticle_ai, use_onnx);
+        const double dt_ms = std::max(0.0, (ctx.clock->now_s() - t0) * 1000.0);
+        telem.bobber_ms += dt_ms;
+        ++telem.bobber_calls;
+        if (auto* f = active_fishing_funnel(); f && dt_ms > 0.0) {
+            f->record_stage_ms(FunnelStage::Recognition, dt_ms);
         }
-        return ctx.vision->bobber.detect(fv, *ctx.mapper, pred, reticle_ai, use_onnx);
+        return out;
     };
 
     auto check_aim_toasts = [&](const ImageView& fv, bool allow_ocr, bool* out_cast_rejected) -> bool {
@@ -975,6 +1047,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     res.final_fish = target_xy;
 
     auto cancel_cast = [&]() {
+        const double cancel_t0 = ctx.clock->now_s();
         // 真机实测：长按抛竿时取消按钮「✕」位于抛竿键右上方 (1218,336)@720P（+86*s, -190*s），
         // 经 6 步斜坡滑入该区域后按钮亮红，停留 0.22s 再松手即可可靠取消抛竿，避免误抛空水。
         if (!ctx.should_stop()) {
@@ -1040,6 +1113,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
         res.cancelled = true;
         res.cast_released = false;
+        telem.cancel_ms += std::max(0.0, (ctx.clock->now_s() - cancel_t0) * 1000.0);
     };
 
     auto finish_hit_cast = [&](Point bobber, Image frame) -> AimCastOutcome {
@@ -1135,9 +1209,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 #endif
     bool capture_aborted = false;
     while ((ctx.clock->now_s() - started) < timeout_s && !ctx.should_stop()) {
+        const double cap_t0 = ctx.clock->now_s();
         auto cap = ctx.frames->capture();
+        const double cap_dt_ms = std::max(0.0, (ctx.clock->now_s() - cap_t0) * 1000.0);
+        telem.cap_ms += cap_dt_ms;
+        ++telem.cap_calls;
+        if (auto* f = active_fishing_funnel(); f && cap_dt_ms > 0.0) {
+            f->record_stage_ms(FunnelStage::Capture, cap_dt_ms);
+        }
         if (!cap.ok()) { capture_aborted = true; break; }
         ++aim_loop_frames;
+        ++telem.loop_frames;
         PETIT_IF_DEBUG(++dbg_aim_frames;);
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
@@ -1520,9 +1602,16 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 std::clamp(static_cast<int>(std::lround(pred_now_x)), 0, std::max(0, fv.width() - 1)),
                 std::clamp(static_cast<int>(std::lround(pred_now_y)), 0, std::max(0, fv.height() - 1)),
             };
+            const double fish_t0 = ctx.clock->now_s();
             const AimLocalCropMatchResult match_res = detect_aim_fish_coarse_to_fine(
                 fv, pred_pt, bh.center, bh.state, s, match_r, allow_local_crop,
                 local_fish_detect_fn, live_fish_detect_fn);
+            const double fish_dt_ms = std::max(0.0, (ctx.clock->now_s() - fish_t0) * 1000.0);
+            telem.fish_ms += fish_dt_ms;
+            ++telem.fish_calls;
+            if (auto* f = active_fishing_funnel(); f && fish_dt_ms > 0.0) {
+                f->record_stage_ms(FunnelStage::Recognition, fish_dt_ms);
+            }
             if (match_res.matched.has_value()) {
                 const FishShadow& matched_fish = *match_res.matched;
                 const bool was_first_live_snap = first_live_snap;
@@ -1770,10 +1859,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             return finish_hit_cast(bh.center, std::move(cap.value));
         }
         if (bh.state == BobberState::Hit && reticle_solid_verified) {
+            if (telem.first_hit_ms < 0.0) {
+                telem.first_hit_ms = std::max(0.0, (ctx.clock->now_s() - telem.aim_started_s) * 1000.0);
+            }
             // 一旦进入 Hit 态即关闭首段甩枪，后续走常规微调或落点复核。
             direct_pending = false;
 
             if (prof.verify_fish_before_release && live_fish_detect_fn) {
+                const double v2_t0 = ctx.clock->now_s();
                 // 上游 PR #229/#246 落点复核微调：保持按住 contact 0 重抓全视野无遮罩帧，
                 // 校验 100px 内近邻鱼影（偏心 >=28px 最多柔和居中 1 次再复核）、40px 内亮圈遮挡豁免，
                 // 或在鱼影游离至 100..210px / 实线闪灭时原地重锚继续瞄准。
@@ -1785,7 +1878,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 Point anchor_bobber = bh.center;
 
                 for (int verify_pass = 0; verify_pass < 2 && !ctx.should_stop(); ++verify_pass) {
+                    ++telem.verify2_passes;
+                    const double vcap_t0 = ctx.clock->now_s();
                     auto rcap = ctx.frames->capture();
+                    const double vcap_dt_ms = std::max(0.0, (ctx.clock->now_s() - vcap_t0) * 1000.0);
+                    telem.cap_ms += vcap_dt_ms;
+                    ++telem.cap_calls;
+                    if (auto* f = active_fishing_funnel(); f && vcap_dt_ms > 0.0) {
+                        f->record_stage_ms(FunnelStage::Capture, vcap_dt_ms);
+                    }
                     if (!rcap.ok()) {
                         capture_aborted = true;
                         break;
@@ -2014,6 +2115,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     break;
                 }
 
+                telem.verify2_ms += std::max(0.0, (ctx.clock->now_s() - v2_t0) * 1000.0);
+                if (relocated_target) {
+                    ++telem.verify2_relocates;
+                }
                 if (capture_aborted || stale_recheck_abort) {
                     break;
                 }
@@ -2029,6 +2134,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 // relocated_target=true 时不松手，直接落入下方摇杆追踪立刻推向新锚点。
             } else if (prof.fast_damped_first_jump && live_fish_detect_fn) {
+                const double v2_t0 = ctx.clock->now_s();
                 // v037 极速二次判定 + 主动收心微调（借鉴 PC PR #707 全比例收心并结合本竿增益）：
                 // 保持按住 contact 0 重抓复核帧，拦截单帧假实线（S4）与逃逸（S6）；若偏心 >=18px 则全比例快速收心再复核。
                 bool confirmed_v037_hit = false;
@@ -2041,7 +2147,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 Point anchor_bobber = bh.center;
 
                 for (int verify_pass = 0; verify_pass < 4 && !ctx.should_stop(); ++verify_pass) {
+                    ++telem.verify2_passes;
+                    const double vcap_t0 = ctx.clock->now_s();
                     auto rcap = ctx.frames->capture();
+                    const double vcap_dt_ms = std::max(0.0, (ctx.clock->now_s() - vcap_t0) * 1000.0);
+                    telem.cap_ms += vcap_dt_ms;
+                    ++telem.cap_calls;
+                    if (auto* f = active_fishing_funnel(); f && vcap_dt_ms > 0.0) {
+                        f->record_stage_ms(FunnelStage::Capture, vcap_dt_ms);
+                    }
                     if (!rcap.ok()) {
                         capture_aborted = true;
                         break;
@@ -2156,6 +2270,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     }
 
                     // 优先复用局部裁窗检鱼提速，无近邻命中时再回退全海面检鱼以捕获惊鱼逃逸。
+                    const double vfish_t0 = ctx.clock->now_s();
                     std::vector<FishShadow> full_fishes;
                     if (local_fish_detect_fn) {
                         const int crop_half = std::max(120, static_cast<int>(std::lround(150.0 * s)));
@@ -2167,6 +2282,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     }
                     if (full_fishes.empty()) {
                         full_fishes = live_fish_detect_fn(rfv);
+                    }
+                    const double vfish_dt_ms = std::max(0.0, (ctx.clock->now_s() - vfish_t0) * 1000.0);
+                    telem.fish_ms += vfish_dt_ms;
+                    ++telem.fish_calls;
+                    if (auto* f = active_fishing_funnel(); f && vfish_dt_ms > 0.0) {
+                        f->record_stage_ms(FunnelStage::Recognition, vfish_dt_ms);
                     }
                     const FishShadow* nearby = nullptr;
                     double nearby_d_720 = kCastVerifyRadius720 + 1.0;
@@ -2375,6 +2496,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     break;
                 }
 
+                telem.verify2_ms += std::max(0.0, (ctx.clock->now_s() - v2_t0) * 1000.0);
+                telem.verify2_nudges += v037_nudges;
+                if (relocated_v037) {
+                    ++telem.verify2_relocates;
+                }
                 if (capture_aborted || stale_v037_abort) {
                     break;
                 }
