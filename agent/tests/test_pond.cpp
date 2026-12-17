@@ -2431,4 +2431,50 @@ PETIT_TEST(PondFishDetV8ThresholdCalibration) {
     const InlandPondFishDetectOptions opts{};
     EXPECT_NEAR(opts.conf_fish, 0.35, 1e-6);
     EXPECT_NEAR(opts.conf_gold, 0.35, 1e-6);
+
+    // 端到端边界验证：默认 conf_fish=0.35 必须拒收旧阈值区间 0.30，放行 0.36。
+    struct ThresholdFishEngine final : IFishInferenceEngine {
+        bool is_loaded() const override { return true; }
+        Result<RawYoloTensor> run(const std::vector<float>&, int input_w, int input_h) override {
+            const double scale = std::min(static_cast<double>(input_w) / 1280.0,
+                                          static_cast<double>(input_h) / 720.0);
+            const double pad_x = static_cast<double>((input_w - static_cast<int>(std::lround(1280.0 * scale))) / 2);
+            const double pad_y = static_cast<double>((input_h - static_cast<int>(std::lround(720.0 * scale))) / 2);
+            const std::vector<FishDetection> dets = {
+                {520, 300, 560, 330, 0.30, 0},
+                {700, 300, 740, 330, 0.36, 0},
+            };
+            RawYoloTensor t{};
+            t.dim0 = 1;
+            t.dim1 = static_cast<int>(dets.size());
+            t.dim2 = 6;
+            for (const auto& d : dets) {
+                t.data.push_back(static_cast<float>(d.x1 * scale + pad_x));
+                t.data.push_back(static_cast<float>(d.y1 * scale + pad_y));
+                t.data.push_back(static_cast<float>(d.x2 * scale + pad_x));
+                t.data.push_back(static_cast<float>(d.y2 * scale + pad_y));
+                t.data.push_back(static_cast<float>(d.score));
+                t.data.push_back(static_cast<float>(d.class_id));
+            }
+            return Result<RawYoloTensor>::success(std::move(t));
+        }
+    };
+
+    const CoordMapper mapper(1280, 720);
+    Image frame(1280, 720, PixelFormat::BGR24, 0);
+    frame.fill_bgr(130, 120, 40);
+    RiverSegmentResult rv{};
+    rv.mask_small = Image(320, 180, 1, 0);
+    for (int y = 50; y < 140; ++y) {
+        std::fill_n(rv.mask_small.row(y) + 100, 130, std::uint8_t{255});
+    }
+    rv.river_ratio = 0.25;
+    rv.med_h = 40.0;
+
+    auto eng = std::make_shared<ThresholdFishEngine>();
+    FishDetector det(eng);
+    const auto hits = detect_inland_pond_fish_shadows(frame.view(), mapper, rv, nullptr, &det, opts);
+    EXPECT_EQ(hits.size(), std::size_t{1});
+    EXPECT_NEAR(hits.front().cx, 720.0, 4.0);
+    EXPECT_TRUE(hits.front().score >= 0.35);
 }

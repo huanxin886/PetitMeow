@@ -53,7 +53,11 @@ petit::Image make_deterministic_coastal_frame_1280x720() {
             }
             const double fdx = static_cast<double>(x - 900) / 32.0;
             const double fdy = static_cast<double>(y - 360) / 14.0;
-            if (fdx * fdx + fdy * fdy <= 1.0) {
+            // 附带三角鱼尾轮廓（与 test_v11_fish_l1_engine.cpp 一致），避免 v8 多光照抗误检模型将纯椭圆当作岸边暗斑拒收。
+            const bool in_tail =
+                (x >= 926 && x <= 944 &&
+                 std::abs(static_cast<double>(y - 360)) <= 2.5 + (x - 926) * 0.55);
+            if (fdx * fdx + fdy * fdy <= 1.0 || in_tail) {
                 b = 62;
                 g = 40;
                 r = 18;
@@ -556,13 +560,15 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
     const auto t4 = std::chrono::steady_clock::now();
     const auto fish_boxes = bundle.fish.detect(frame.view(), 0.20, 0.26, 0.45);
     const auto t5 = std::chrono::steady_clock::now();
-    // v8 多光照风格迁移增强模型对纯色合成椭圆具备更强抗误检能力，不再强制对合成椭圆打高分；
-    // 若检出候选框，则仍校验类别/有限性/分数范围。
-    for (const auto& box : fish_boxes) {
-        EXPECT_TRUE(box.class_id == 0 || box.class_id == 1);
-        EXPECT_TRUE(std::isfinite(box.score));
-        EXPECT_TRUE(box.score >= 0.20 && box.score <= 1.0);
-    }
+    EXPECT_TRUE(!fish_boxes.empty());
+    EXPECT_EQ(fish_boxes[0].class_id, 0);
+    EXPECT_FALSE(fish_boxes[0].is_gold);
+    EXPECT_TRUE(std::isfinite(fish_boxes[0].score));
+    EXPECT_TRUE(fish_boxes[0].score >= 0.50 && fish_boxes[0].score <= 1.0);
+    const double det_cx = 0.5 * (fish_boxes[0].x1 + fish_boxes[0].x2);
+    const double det_cy = 0.5 * (fish_boxes[0].y1 + fish_boxes[0].y2);
+    EXPECT_NEAR(det_cx, 900.0, 14.0);
+    EXPECT_NEAR(det_cy, 360.0, 14.0);
 
     // 均匀黄昏粉紫沙滩负样本必须零误报鱼影
     petit::Image blank_shadow_sand(1280, 720, petit::PixelFormat::BGR24, 0);
@@ -593,7 +599,7 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
             EXPECT_TRUE(sg >= -1e-4f && sg <= 1.0001f);
             max_fish_conf = std::max(max_fish_conf, sf);
         }
-        EXPECT_TRUE(max_fish_conf > 0.0f);
+        EXPECT_TRUE(max_fish_conf >= 0.50f);
 
         std::vector<float> out_repeat;
         std::vector<int64_t> shape_repeat;
