@@ -12,6 +12,8 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/paving.hpp"
+#include "petit/route_metrics.hpp"
+#include "petit/runtime_shot.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "pond_cast_audit.hpp"
@@ -1504,6 +1506,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     detail::HudFootprintsClaimState fp_state{};
     fp_state.configure_scheduler(cfg.fishing.footprints_schedule, start_s);
     FishingFunnel funnel{};
+    RouteMetrics route_metrics(ctx, "PetitInlandLakeFishing");
+    RuntimeShotThrottle shot_throttle(RuntimeShotThrottle::kDefaultWindowS);
+    std::string last_gb_diag = "none";
     bool pond_startup_fp_checked = false;
     double last_pond_fp_poll_s = -1e9;
     constexpr int kPondStartupPitchPasses = 5;
@@ -1571,8 +1576,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             break;
         }
         const double cap_t0 = ctx.clock->now_s();
+        auto cap_metric = route_metrics.measure(RoutePhase::Capture);
         auto cap = after.value.empty() ? ctx.frames->capture() : std::move(after);
         after = {};
+        cap_metric.finish(cap.ok() ? RouteResult::Ok : RouteResult::Failed);
         if (ctx.should_stop()) break;
         funnel.record_stage_s(FunnelStage::Capture, std::max(0.0, ctx.clock->now_s() - cap_t0));
         if (!cap.ok() || !frame_geometry_ok(ctx, cap.value.view(), geometry, safe)) {
@@ -1747,6 +1754,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             stall_watchdog.mark_rescue_executed(wd_now);
             detail::emit_warn(ctx, "防卡看门狗触发脱困：已连续 " + std::to_string(idle_s) +
                                        "s 无有效位移与抛竿进展，执行俯视复位与后退 0.45s 并重置巡逻锁");
+            emit_stuck_shot(ctx, "pond_stall_watchdog", "idle_escape", nullptr, &shot_throttle);
             release_sprint_hold(TouchReleaseReason::Risk);
             reset_stall_heal();
             fail_skip_zone.clear();
@@ -2335,19 +2343,34 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
 
             // 上游 PR #517：抛竿退岸或开局略偏离白线站在水边时，若距路线超出正常挂线半径，
-            // 先尝试朝最近可信路线走回去（神经掩膜夜间稀疏时回退经典 CV 白线），
+            // 先尝试朝最近可信路线走回去（含近距 12px 兜底与经典 CV 回退），
             // 仅对 guide_back_to_line 施加 kMaxGuideBackSteps 步数上限与同位拉锯上限。
             if (!guiding_back && !canopy_coasting && guide_back_steps < kMaxGuideBackSteps &&
                 same_spot_ping_pong < 2 &&
                 (route.status == RouteStatus::Lost ||
                  (route.status == RouteStatus::End && (!moved || fishing_last_tick || guide_back_steps > 0)))) {
+                const GuideBackConfig near_cfg{420.0, 12.0, 120};
+                std::string gb_src = "nn";
                 auto gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
                                              cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset,
                                              precomputed_wl.view());
+                if (!gb.has_value() && !precomputed_wl.empty()) {
+                    gb_src = "nn_near";
+                    gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
+                                            cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset,
+                                            precomputed_wl.view(), near_cfg);
+                }
                 if (!gb.has_value() && cfg.route_material == "white_line" && !precomputed_wl.empty()) {
+                    gb_src = "cv";
                     gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
                                             cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset,
                                             ImageView{});
+                    if (!gb.has_value()) {
+                        gb_src = "cv_near";
+                        gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
+                                                cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset,
+                                                ImageView{}, near_cfg);
+                    }
                 }
                 if (gb.has_value()) {
                     const bool reversal =
@@ -2357,8 +2380,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     const bool stalled_dist =
                         guide_back_steps > 0 && gb->dist_px >= last_guide_back_dist - 3.0 * cur_scale;
                     const int next_no_improve = stalled_dist ? (guide_back_no_improve + 1) : 0;
-                    const bool wet_ahead =
-                        ray_hits_water(scene_water_view, geometry, gb->synthetic.feet, gb->angle, cur_scale, false);
+                    const bool m14 = !scene_water_view.empty() &&
+                                     mask_at(scene_water_view, geometry,
+                                             offset_point_along(gb->synthetic.feet, gb->angle, 14.0, cur_scale));
+                    const bool m27 = !scene_water_view.empty() &&
+                                     mask_at(scene_water_view, geometry,
+                                             offset_point_along(gb->synthetic.feet, gb->angle, 27.0, cur_scale));
+                    const bool m_tgt = !scene_water_view.empty() &&
+                                       mask_at(scene_water_view, geometry, gb->target);
+                    // 站在水边石沿上时，14px 近探针可能落入水缘分割溢边；若 27px 与目标白线点均为干燥陆地，则允许回线脱岸。
+                    const bool wet_ahead = m_tgt || m27;
+                    last_gb_diag = gb_src + ":d=" + std::to_string(static_cast<int>(std::lround(gb->dist_px))) +
+                                   ",tgt=(" + std::to_string(gb->target.x) + "," + std::to_string(gb->target.y) + ")" +
+                                   ",w14=" + std::to_string(m14 ? 1 : 0) +
+                                   ",w27=" + std::to_string(m27 ? 1 : 0) +
+                                   ",wt=" + std::to_string(m_tgt ? 1 : 0) +
+                                   ",rev=" + std::to_string(reversal ? 1 : 0) +
+                                   ",ni=" + std::to_string(next_no_improve);
+                    PETIT_DBG_LOG(ctx, "[鱼塘回线] " + last_gb_diag);
                     if (!reversal && next_no_improve < 2 && !wet_ahead) {
                         const bool retreating_opposite =
                             std::abs(std::remainder(gb->angle - heading, 2.0 * std::numbers::pi)) > 2.0;
@@ -2377,11 +2416,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         }
                         stable_follow_ticks = 0;
                         canopy_missing_ticks = 0;
-                        detail::emit_info(ctx, "偏离鱼塘路线，启动安全回线引导（距线约 " +
+                        detail::emit_info(ctx, "偏离鱼塘路线，启动安全回线引导（来源=" + gb_src + "，距线约 " +
                                                    std::to_string(static_cast<int>(std::lround(gb->dist_px))) +
                                                    "px，第 " + std::to_string(guide_back_steps) + "/" +
                                                    std::to_string(kMaxGuideBackSteps) + " 步）");
+                    } else {
+                        detail::emit_warn(ctx, "[鱼塘回线被拒] " + last_gb_diag);
                     }
+                } else {
+                    last_gb_diag = "nullopt";
+                    PETIT_DBG_LOG(ctx, "[鱼塘回线] nullopt (precomputed_empty=" +
+                                           std::to_string(precomputed_wl.empty() ? 1 : 0) + ")");
                 }
             }
 
@@ -2436,10 +2481,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                    std::to_string(scene.from_onnx ? 1 : 0) +
                                                    " wl_px=" + std::to_string(wl_nz) +
                                                    " soil_px=" + std::to_string(scene.soil_px) +
-                                                   " water_px=" + std::to_string(scene.water_px));
+                                                   " water_px=" + std::to_string(scene.water_px) +
+                                                   " gb=" + last_gb_diag);
                         detail::emit_warn(ctx, "开局未能识别脚下路线（当前材质=" + cfg.route_material +
                                                    "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
                     }
+                    emit_stuck_shot(ctx, "pond_route_end_lost", moved ? "post_move" : "startup", nullptr, &shot_throttle);
                     fail("pond_route_lost", "未能重新确认脚下路线，请站上路线并对准前方后重试");
                 }
                 break;
@@ -2467,10 +2514,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                            " onnx=" + std::to_string(scene.from_onnx ? 1 : 0) +
                                            " wl_px=" + std::to_string(wl_nz) +
                                            " soil_px=" + std::to_string(scene.soil_px) +
-                                           " water_px=" + std::to_string(scene.water_px));
+                                           " water_px=" + std::to_string(scene.water_px) +
+                                           " gb=" + last_gb_diag);
                 detail::emit_warn(ctx, "开局未能识别脚下路线（当前材质=" + cfg.route_material +
                                            "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
             }
+            emit_stuck_shot(ctx, route.status == RouteStatus::Ambiguous ? "pond_route_ambiguous" : "pond_route_lost",
+                            moved ? "post_move" : "startup", nullptr, &shot_throttle);
             fail(route.status == RouteStatus::Ambiguous ? "pond_route_ambiguous" : "pond_route_lost",
                  route.status == RouteStatus::Ambiguous
                      ? "脚下白线出现多分支歧义，未能确认唯一前进方向，请对准单一前进路线后重试"
@@ -2694,7 +2744,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                 }
                 if (locked && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.3) {
+                    auto fishing_metric = route_metrics.measure(RoutePhase::Fishing);
                     ++out.fish_sighted;
+                    emit_fish_shot(ctx, "pond_fish_locked", locked->is_gold ? "gold" : "normal", nullptr, &shot_throttle);
+                    PETIT_DBG_LOG(ctx, "[鱼塘锁鱼] pos=(" + std::to_string(center(*locked).x) + "," +
+                                           std::to_string(center(*locked).y) + ") gold=" +
+                                           std::to_string(locked->is_gold ? 1 : 0) + " score=" +
+                                           std::to_string(static_cast<int>(std::lround(locked->score * 100.0))));
                     bool release_verified = false;
                     bool saw_live_fish = false;
                     double last_live_fish_t = -1e9;
@@ -2889,6 +2945,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                      std::to_string(aim.final_bobber.y) + ") fish=(" +
                                      std::to_string(aim.final_fish.x) + "," +
                                      std::to_string(aim.final_fish.y) + ")");
+                        detail::emit_warn(ctx, "[鱼塘瞄准取消] 首次瞄准未抛竿，已加入跳过区");
+                        emit_cast_shot(ctx, "pond_aim_cancelled", "primary", nullptr, &shot_throttle);
                         const double cancel_now_s = ctx.clock->now_s();
                         const Point cancelled_pt = center(tracked);
                         fail_skip_zone.add(cancelled_pt, tracked.is_gold, cancel_now_s, ctx.mapper->scale());
@@ -2949,6 +3007,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 alt_timed_out, alt_elapsed_s);
                             if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                                 aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed) {
+                                detail::emit_warn(ctx, "[鱼塘瞄准取消] 次优鱼影换鱼重试仍未抛竿，elapsed=" +
+                                                           std::to_string(static_cast<int>(std::lround(alt_elapsed_s * 1000.0))) +
+                                                           "ms hit=" + std::to_string(aim.hit_fish ? 1 : 0) +
+                                                           " clamped=" + std::to_string(aim.clamped ? 1 : 0) +
+                                                           " bob=(" + std::to_string(aim.final_bobber.x) + "," +
+                                                           std::to_string(aim.final_bobber.y) + ") fish=(" +
+                                                           std::to_string(aim.final_fish.x) + "," +
+                                                           std::to_string(aim.final_fish.y) + ")");
+                                emit_cast_shot(ctx, "pond_aim_cancelled", "alt_retry", nullptr, &shot_throttle);
                                 const double alt_cancel_s = ctx.clock->now_s();
                                 fail_skip_zone.add(center(tracked), tracked.is_gold, alt_cancel_s, ctx.mapper->scale());
                                 if (const auto line = skip_audit.observe(
@@ -3080,20 +3147,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                           start_s, escaped, timeouts, early_bite_hit);
                             if (reel == detail::PondReelOutcome::Caught) {
                                 funnel.record_catch();
+                                emit_fishing_shot(ctx, "pond_catch", tracked.is_gold ? "gold" : "normal", nullptr, &shot_throttle);
                             } else if (reel == detail::PondReelOutcome::Miss) {
                                 // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。
                                 if (escaped > esc_before) {
                                     detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
                                                                   "escaped", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_hooked_lost();
+                                    emit_fishing_shot(ctx, "pond_escaped", "escaped", nullptr, &shot_throttle);
                                 } else if (out.reel_timeouts > reel_to_before) {
                                     detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
                                                                   "reel_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_hooked_lost();
+                                    emit_fishing_shot(ctx, "pond_reel_timeout", "reel_timeout", nullptr, &shot_throttle);
                                 } else if (out.bite_timeouts > bite_to_before) {
                                     detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
                                                                   "bite_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_empty_cast();
+                                    emit_fishing_shot(ctx, "pond_bite_timeout", "bite_timeout", nullptr, &shot_throttle);
                                 } else {
                                     funnel.record_hooked_lost();
                                 }
@@ -3121,6 +3192,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             detail::emit_warn(ctx, "抛竿后未确认水中浮漂，已尝试安全收竿（连续 " +
                                                        std::to_string(consecutive_float_unverified) + "/" +
                                                        std::to_string(kMaxConsecutiveFloatUnverified) + " 次）");
+                            emit_cast_shot(ctx, "pond_float_unverified", "unverified", nullptr, &shot_throttle);
                             if (consecutive_float_unverified >= kMaxConsecutiveFloatUnverified) {
                                 fail("pond_float_unverified", "连续抛竿未能确认水中浮漂，已停止触控");
                                 break;
