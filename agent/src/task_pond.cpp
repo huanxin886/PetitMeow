@@ -14,6 +14,7 @@
 #include "petit/paving.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "pond_cast_audit.hpp"
 #include "pond_cast_gate.hpp"
 #include "pond_patrol_guard.hpp"
 #include "pond_stall_watchdog.hpp"
@@ -1267,6 +1268,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     int locked_water_side = 0;
     std::string last_water_edge_fallback_reason;
     PondCastGateStats cast_gate_stats;
+    PondFailSkipZone fail_skip_zone;
+    PondSkipAuditTracker skip_audit;
     double last_cast_gate_log_s = -1e9;
     PondFastAimWindow fast_aim_window;
     auto segment_frame = [&](const ImageView& fv) {
@@ -1472,6 +1475,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 stable_follow_ticks = 0;
                 canopy_missing_ticks = 0;
                 reset_stall_heal();
+                fail_skip_zone.clear();
                 rod_select_attempted = false;
                 return 1;
             }
@@ -1583,6 +1587,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                        "s 无有效位移与抛竿进展，执行俯视复位与后退 0.45s 并重置巡逻锁");
             release_sprint_hold(TouchReleaseReason::Risk);
             reset_stall_heal();
+            fail_skip_zone.clear();
             locked_water_side = 0;
             pivot_turn_active = false;
             turn_hint_sign = 0;
@@ -2146,24 +2151,45 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                               : std::vector<FishShadow>{};
         skip_search_once = false;
         if (!candidates.empty()) {
+            const double gate_now_s = ctx.clock->now_s();
+            const double gate_scale = ctx.mapper->scale();
+            fail_skip_zone.prune(gate_now_s);
             const ImageView gate_water = scene.water.mask_small.view();
             PondCastGateDecision first_reject{};
             bool has_reject = false;
             std::erase_if(candidates, [&](const FishShadow& fish) {
+                const Point fpt = center(fish);
+                const double skip_left = fail_skip_zone.remaining_s(fpt, fish.is_gold, gate_now_s, gate_scale);
+                if (skip_left > 0.0) {
+                    if (const auto line = skip_audit.observe(
+                            PondSkipAuditReason::FilterSkipZone, fpt, fish.is_gold, gate_now_s, gate_scale,
+                            "剩余 " + std::to_string(static_cast<int>(std::lround(skip_left))) + "s");
+                        line.has_value() && ctx.log) {
+                        ctx.log(*line);
+                    }
+                    return true;
+                }
                 const auto dec = evaluate_pond_cast_gate(
-                    fish, geometry, route.feet, gate_water, ctx.mapper->scale(),
+                    fish, geometry, route.feet, gate_water, gate_scale,
                     locked_water_side, water_edge_enabled);
                 cast_gate_stats.record(dec.reason);
-                if (!dec.allowed && !has_reject) {
-                    first_reject = dec;
-                    has_reject = true;
+                if (!dec.allowed) {
+                    if (const auto line = skip_audit.observe(
+                            pond_skip_audit_reason_from_gate(dec.reason), fpt, fish.is_gold,
+                            gate_now_s, gate_scale, dec.detail);
+                        line.has_value() && ctx.log) {
+                        ctx.log(*line);
+                    }
+                    if (!has_reject) {
+                        first_reject = dec;
+                        has_reject = true;
+                    }
                 }
                 return !dec.allowed;
             });
             if (candidates.empty() && has_reject && ctx.log) {
-                const double now_gate_s = ctx.clock->now_s();
-                if (now_gate_s - last_cast_gate_log_s >= 2.5) {
-                    last_cast_gate_log_s = now_gate_s;
+                if (gate_now_s - last_cast_gate_log_s >= 2.5) {
+                    last_cast_gate_log_s = gate_now_s;
                     ctx.log(std::string("【出杆可达门控】本帧候选鱼影均不可达，继续沿岸推进（原因=") +
                             pond_cast_gate_reason_name(first_reject.reason) +
                             (first_reject.detail.empty() ? "" : ("，" + first_reject.detail)) + "）");
@@ -2257,15 +2283,31 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     fast_aim_window.observe(
                         tracked, geometry, aim.cast_released && aim.hit_fish,
                         aim_timed_out, aim_elapsed_s);
+                    if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
+                        aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed) {
+                        const double cancel_now_s = ctx.clock->now_s();
+                        const Point cancelled_pt = center(tracked);
+                        fail_skip_zone.add(cancelled_pt, tracked.is_gold, cancel_now_s, ctx.mapper->scale());
+                        if (const auto line = skip_audit.observe(
+                                PondSkipAuditReason::AimCancelled, cancelled_pt, tracked.is_gold,
+                                cancel_now_s, ctx.mapper->scale());
+                            line.has_value() && ctx.log) {
+                            ctx.log(*line);
+                        }
+                    }
                     // #578 瞄准取消后原地单次切换另一条安全鱼影（屏蔽原目标 65px 半径，防盲目重瞄死循环）。
                     if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed &&
                         !aim.stamina_exhausted && deadline - ctx.clock->now_s() >= 0.5) {
                         const Point cancelled_pt = center(tracked);
                         const double skip_r = 65.0 * ctx.mapper->scale();
+                        const double alt_now_s = ctx.clock->now_s();
                         const FishShadow* alt_fish = nullptr;
                         for (const auto& cand : confirmed_fish) {
                             if (distance(center(cand), cancelled_pt) <= skip_r) continue;
+                            if (fail_skip_zone.contains(center(cand), cand.is_gold, alt_now_s, ctx.mapper->scale())) {
+                                continue;
+                            }
                             if (!is_safe_target(confirmed_scene, *ctx.mapper, confirmed_route.feet,
                                                 center(cand), confirmed_route.mask.view())) {
                                 continue;
@@ -2281,6 +2323,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 ctx, center(tracked), 0.2, std::min(5.5, deadline - ctx.clock->now_s()),
                                 true, true, OceanSide::None, false, {}, live, std::nullopt,
                                 cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                            if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
+                                aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed) {
+                                const double alt_cancel_s = ctx.clock->now_s();
+                                fail_skip_zone.add(center(tracked), tracked.is_gold, alt_cancel_s, ctx.mapper->scale());
+                                if (const auto line = skip_audit.observe(
+                                        PondSkipAuditReason::AimCancelled, center(tracked), tracked.is_gold,
+                                        alt_cancel_s, ctx.mapper->scale(), "alt_retry");
+                                    line.has_value() && ctx.log) {
+                                    ctx.log(*line);
+                                }
+                            }
                         }
                     }
                     fishing_last_tick = true;
@@ -2440,6 +2493,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 (void)retract_if_line_still_active(ctx, recover.value.view(), 0.15);
                             }
                             ++consecutive_float_unverified;
+                            fail_skip_zone.add(aim.final_bobber, tracked.is_gold, ctx.clock->now_s(), ctx.mapper->scale());
                             detail::emit_warn(ctx, "抛竿后未确认水中浮漂，已尝试安全收竿（连续 " +
                                                        std::to_string(consecutive_float_unverified) + "/" +
                                                        std::to_string(kMaxConsecutiveFloatUnverified) + " 次）");
@@ -2529,6 +2583,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         clear_stale_turn_state();
                     }
                     continue;
+                }
+                if (const auto line = skip_audit.observe(
+                        PondSkipAuditReason::ConfirmFailed, center(candidates.front()),
+                        candidates.front().is_gold, ctx.clock->now_s(), ctx.mapper->scale());
+                    line.has_value() && ctx.log) {
+                    ctx.log(*line);
                 }
             }
             after = std::move(confirm);
@@ -2715,6 +2775,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     }
     if (const std::string wd_summary = stall_watchdog.stats().format_summary_cn(); !wd_summary.empty()) {
         detail::emit_info(ctx, wd_summary);
+    }
+    if (const std::string audit_summary = skip_audit.format_summary_cn(); !audit_summary.empty()) {
+        detail::emit_info(ctx, audit_summary);
     }
     const std::string_view pond_status =
         frames.failed() ? "interrupted"

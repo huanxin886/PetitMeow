@@ -112,6 +112,7 @@ add_library(petit_core STATIC
     src/water_mask_common.cpp
     src/pond_water_edge.cpp
     src/pond_cast_gate.cpp
+    src/pond_cast_audit.cpp
     src/pond_stall_watchdog.cpp
     src/pond_patrol_guard.cpp
     src/paving.cpp
@@ -927,4 +928,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_custom_sequence COMMAND test_custom_sequence)
     petit_configure_test_env(test_custom_sequence)
+
+    # 鱼塘白线巡逻与钓鱼优化（失败跳过区、候选审计、拐点斜率中位数与连钓/缓存复用）独立离线单测
+    add_executable(test_pond_whiteline_opt tests/test_pond_whiteline_opt.cpp)
+    target_link_libraries(test_pond_whiteline_opt PRIVATE petit_core)
+    target_include_directories(test_pond_whiteline_opt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_pond_whiteline_opt PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_pond_whiteline_opt PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_pond_whiteline_opt COMMAND test_pond_whiteline_opt)
+    petit_configure_test_env(test_pond_whiteline_opt)
 endif()
