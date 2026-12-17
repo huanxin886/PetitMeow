@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/fish_det_lut.hpp"
 #include "petit/image.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/resource_resolver.hpp"
@@ -333,12 +334,29 @@ public:
     static constexpr int kInputW = 640;
     static constexpr int kInputH = 384;
 
+    FishDetectorOnnx() = default;
+    FishDetectorOnnx(const FishDetectorOnnx&) = delete;
+    FishDetectorOnnx& operator=(const FishDetectorOnnx&) = delete;
+    FishDetectorOnnx(FishDetectorOnnx&&) noexcept = default;
+    FishDetectorOnnx& operator=(FishDetectorOnnx&&) noexcept = default;
+
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 2,
               std::string* err_out = nullptr);
-    void reset() noexcept { session_.reset(); }
+    void reset() noexcept {
+        session_.reset();
+        try {
+            lut_controller_.reset();
+        } catch (...) {
+        }
+    }
     bool ready() const noexcept { return session_.loaded(); }
     int intra_threads() const noexcept { return session_.intra_threads(); }
+
+    void set_lut_config(const FishDetLutConfig& cfg) { lut_controller_.set_config(cfg); }
+    FishDetLutConfig lut_config() const { return lut_controller_.config(); }
+    void reset_lut_state() { lut_controller_.reset(); }
+    const FishDetLutController& lut_controller() const noexcept { return lut_controller_; }
 
     std::vector<FishDetBox> detect(const ImageView& bgr_frame,
                                    double conf_fish = 0.20,
@@ -375,14 +393,16 @@ public:
         const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{});
 
     static std::vector<float> preprocess_letterbox(const ImageView& bgr_frame,
-                                                   FishLetterboxMeta* out_meta = nullptr);
+                                                   FishLetterboxMeta* out_meta = nullptr,
+                                                   const FishDetLutTable* lut = nullptr);
     static std::vector<float> preprocess_letterbox_roi(
         const ImageView& bgr_frame,
         const Rect& roi_rect,
         FishLetterboxMeta* out_meta = nullptr,
         const ImageView& water_mask_small = {},
         const ImageView& pier_mask_small = {},
-        const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{});
+        const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{},
+        const FishDetLutTable* lut = nullptr);
     static std::vector<FishDetBox> decode_output(const float* raw_output,
                                                  const std::vector<int64_t>& out_shape,
                                                  const FishLetterboxMeta& meta,
@@ -393,6 +413,7 @@ public:
 
 private:
     OrtSession session_;
+    mutable FishDetLutController lut_controller_;
 };
 
 // ---- 3b. 赶海 15 类 YOLOv8 检测器（beachcombing_det.onnx [1,3,544,960] & beachcombing_det_crop.onnx [1,3,384,384]） ----
@@ -559,8 +580,9 @@ struct CoastalAiLoadOptions {
     std::string beachcombing_det_crop_precision = "auto";
     bool enable_beach_seg = true;
     bool load_beachcombing_detectors = true;
+    bool fish_det_lut_enabled = false;
 
-    // 读取 PETIT_ORT_THREADS 与全部 7 项 PETIT_MODEL_PRECISION_* 环境变量。
+    // 读取 PETIT_ORT_THREADS、PETIT_FISH_DET_LUT 与全部 7 项 PETIT_MODEL_PRECISION_* 环境变量。
     static CoastalAiLoadOptions from_env(int real_cores_override = 0) noexcept;
 };
 
