@@ -431,9 +431,19 @@ std::vector<FishDetection> FishDetector::detect(const ImageView& frame,
     }
 
     const double s = std::max(0.25, mapper.scale());
+    const Rect safe = mapper.safe_rect();
     const Rect valid_roi = mapper.roi("fish_detect").clamped(frame.width(), frame.height());
     const double max_side = opts.max_box_side_720 * s;
     const double min_area = opts.min_box_area_720 * s * s;
+
+    // 移动端 HUD 排除区（与 ort_fish_engine::mask_hud_for_fish_detect 对齐）：
+    // 左下摇杆 (x<=390, y>=405)、右下动作钮簇 (x>=960, y>=520)、右下主抛竿大圆钮上半弧 (x>=1035, y>=445)@720P。
+    const int hud_bl_x1 = safe.x + static_cast<int>(std::lround(390.0 * s));
+    const int hud_bl_y0 = safe.bottom() - static_cast<int>(std::lround((720.0 - 405.0) * s));
+    const int hud_br_x0 = safe.right() - static_cast<int>(std::lround((1280.0 - 960.0) * s));
+    const int hud_br_y0 = safe.bottom() - static_cast<int>(std::lround((720.0 - 520.0) * s));
+    const int hud_cast_x0 = safe.right() - static_cast<int>(std::lround((1280.0 - 1035.0) * s));
+    const int hud_cast_y0 = safe.bottom() - static_cast<int>(std::lround((720.0 - 445.0) * s));
 
     // 仅在调用方显式传入自适应 water_mask 时才做水域过滤；严禁硬编码晴天 B-G>=12 掩膜。
     Image dilated_water;
@@ -456,6 +466,11 @@ std::vector<FishDetection> FishDetector::detect(const ImageView& frame,
         if (opts.respect_fish_detect_roi &&
             (ctr.x < valid_roi.x || ctr.x >= valid_roi.right() ||
              ctr.y < valid_roi.y || ctr.y >= valid_roi.bottom())) {
+            continue;
+        }
+        if ((ctr.x <= hud_bl_x1 && ctr.y >= hud_bl_y0) ||
+            (ctr.x >= hud_br_x0 && ctr.y >= hud_br_y0) ||
+            (ctr.x >= hud_cast_x0 && ctr.y >= hud_cast_y0)) {
             continue;
         }
         if (use_water) {
