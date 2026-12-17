@@ -1,4 +1,5 @@
 #include "petit/task_album_sync.hpp"
+#include "task_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,11 +28,14 @@ constexpr std::array<SpeedProfile, 4> kSpeedProfiles = {{
 
 constexpr double kStableDeltaThreshold = 2.5;
 constexpr double kMinNameOcrScore = 0.55;
+constexpr double kSettlePollIntervalS = 0.15;
+constexpr int kMaxSettlePolls = 3;
+constexpr int kMaxScrollTopSwipes = 3;
 
-std::string join_pipe(const std::vector<std::string>& items) {
+std::string join_delim(const std::vector<std::string>& items, char delim) {
     std::string out;
     for (std::size_t i = 0; i < items.size(); ++i) {
-        if (i > 0) out.push_back('|');
+        if (i > 0) out.push_back(delim);
         out += items[i];
     }
     return out;
@@ -54,6 +58,101 @@ bool has_reward_popup_text(const std::vector<OcrHit>& hits) {
     return false;
 }
 
+bool is_creature_album_page(TaskContext& ctx, const ImageView& fv) {
+    if (fv.empty() || !ctx.ocr || !ctx.mapper) return false;
+    const Rect sub_header_roi = detail::map_720(*ctx.mapper, 70, 15, 220, 75);
+    if (detail::find_ocr_roi(ctx, fv, sub_header_roi, {"生物"}).has_value()) {
+        return true;
+    }
+    const Rect tabs_roi = detail::map_720(*ctx.mapper, 520, 15, 240, 60);
+    return detail::find_ocr_roi(ctx, fv, tabs_roi, {"水生", "陆地", "海岸"}).has_value();
+}
+
+// 入口确认与自动导航：已在生物图鉴页直接放行；在万象收藏主桌点「生物」；否则开手机点「万象收藏」再进「生物」。
+bool ensure_creature_album_page(TaskContext& ctx) {
+    auto cap = ctx.frames->capture();
+    if (!cap.ok() || cap.value.empty()) return false;
+    if (is_creature_album_page(ctx, cap.value.view())) return true;
+
+    const Rect home_creature_roi = detail::map_720(*ctx.mapper, 460, 440, 280, 160);
+    auto try_enter_creature_from_home = [&](const ImageView& fv) -> bool {
+        const auto hit = detail::find_ocr_roi(ctx, fv, home_creature_roi, {"生物"});
+        if (!hit.has_value()) return false;
+        const Point pt = !hit->box.empty() ? hit->box.center() : album_creature_card_point(*ctx.mapper);
+        (void)ctx.touch->click(pt.x, pt.y);
+        ctx.clock->sleep_s(0.75);
+        auto verify = ctx.frames->capture();
+        return verify.ok() && !verify.value.empty() && is_creature_album_page(ctx, verify.value.view());
+    };
+
+    if (try_enter_creature_from_home(cap.value.view())) return true;
+
+    if (detail::open_phone_menu(ctx)) {
+        auto pc = ctx.frames->capture();
+        if (pc.ok() && !pc.value.empty()) {
+            const auto app = detail::find_ocr_roi(ctx, pc.value.view(), ctx.mapper->roi("phone_apps"), {"万象收藏"});
+            if (app.has_value()) {
+                const Point app_pt = !app->box.empty() ? app->box.center() : album_creature_card_point(*ctx.mapper);
+                (void)ctx.touch->click(app_pt.x, app_pt.y);
+                ctx.clock->sleep_s(0.85);
+                auto home_cap = ctx.frames->capture();
+                if (home_cap.ok() && !home_cap.value.empty()) {
+                    if (is_creature_album_page(ctx, home_cap.value.view())) return true;
+                    if (try_enter_creature_from_home(home_cap.value.view())) return true;
+                    // 万象收藏主桌 OCR 偶发漏字时回退点击「生物」锚点并复核标题
+                    const Point fallback_pt = album_creature_card_point(*ctx.mapper);
+                    (void)ctx.touch->click(fallback_pt.x, fallback_pt.y);
+                    ctx.clock->sleep_s(0.75);
+                    auto verify = ctx.frames->capture();
+                    return verify.ok() && !verify.value.empty() && is_creature_album_page(ctx, verify.value.view());
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// 切换大类后先回顶，确保从顶部第 0 页起扫；若相邻帧已静止立即提前结束。
+void scroll_category_to_top(TaskContext& ctx) {
+    const auto [from_pt, to_pt] = album_scroll_top_points(*ctx.mapper);
+    Image prev;
+    if (auto init = ctx.frames->capture(); init.ok() && !init.value.empty()) {
+        prev = std::move(init.value);
+    }
+    for (int i = 0; i < kMaxScrollTopSwipes && !ctx.should_stop(); ++i) {
+        (void)ctx.touch->swipe(from_pt.x, from_pt.y, to_pt.x, to_pt.y, 280);
+        ctx.clock->sleep_s(0.25);
+        auto curr = ctx.frames->capture();
+        if (!curr.ok() || curr.value.empty()) break;
+        if (!prev.empty() && album_grid_frame_delta(prev.view(), curr.value.view()) < kStableDeltaThreshold) {
+            break;
+        }
+        prev = std::move(curr.value);
+    }
+}
+
+// 翻页后轮询直到网格画面静止，若惯性持续滑动则自动降速一档防跳页。
+bool wait_until_grid_settled(TaskContext& ctx, double initial_settle_s, int& current_speed) {
+    ctx.clock->sleep_s(initial_settle_s);
+    auto a = ctx.frames->capture();
+    if (!a.ok() || a.value.empty()) return false;
+    Image prev = std::move(a.value);
+    for (int poll = 0; poll < kMaxSettlePolls && !ctx.should_stop(); ++poll) {
+        ctx.clock->sleep_s(kSettlePollIntervalS);
+        auto b = ctx.frames->capture();
+        if (!b.ok() || b.value.empty()) return false;
+        const double delta = album_grid_frame_delta(prev.view(), b.value.view());
+        if (delta < kStableDeltaThreshold) {
+            return true;
+        }
+        prev = std::move(b.value);
+    }
+    if (current_speed > 0) {
+        --current_speed;
+    }
+    return false;
+}
+
 void emit_album_progress(TaskContext& ctx,
                          std::string_view category,
                          int page_index,
@@ -63,17 +162,19 @@ void emit_album_progress(TaskContext& ctx,
     obj.set("phase", std::string("album_sync_progress"));
     obj.set("category", std::string(category));
     obj.set("page", std::to_string(page_index));
-    obj.set("names", join_pipe(page_names));
+    obj.set("names", join_delim(page_names, '|'));
     ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
 }
 
 void emit_album_done(TaskContext& ctx,
                      const std::vector<std::string>& all_names,
+                     const std::vector<std::string>& scanned_categories,
                      bool overwrite) {
     if (!ctx.log) return;
     JsonValue obj = JsonValue::object();
     obj.set("phase", std::string("album_sync_done"));
-    obj.set("names", join_pipe(all_names));
+    obj.set("names", join_delim(all_names, '|'));
+    obj.set("categories", join_delim(scanned_categories, ','));
     obj.set("overwrite", overwrite);
     obj.set("total_matched", static_cast<double>(all_names.size()));
     ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
@@ -107,6 +208,9 @@ AlbumSyncConfig AlbumSyncConfig::from_json(std::string_view json_text) {
     }
     if (const auto* rp = root.find("resume_page"); rp && rp->is_number()) {
         cfg.resume_page = std::max(0, static_cast<int>(std::lround(rp->as_double())));
+    }
+    if (const auto* ve = root.find("verify_entry"); ve && ve->is_bool()) {
+        cfg.verify_entry = ve->as_bool();
     }
 
     if (const auto* cats = root.find("categories")) {
@@ -159,6 +263,25 @@ Point album_reward_dismiss_point(const CoordMapper& mapper) {
     return mapper.map_point(PointSpec{Anchor::BottomCenter, 0.0, -64.0});
 }
 
+Point album_creature_card_point(const CoordMapper& mapper) {
+    // 1280x720 万象收藏主桌「生物」入口卡片中心 (602, 522)
+    return mapper.map_point(PointSpec{Anchor::Center, -38.0, 162.0});
+}
+
+std::pair<Point, Point> album_swipe_down_points(const CoordMapper& mapper, double dist_720) {
+    // 对齐上游 album_sync.py 右侧面板安全滑区：x=810 (+170)，y=450 (+90) -> 450-dist
+    const Point from_pt = mapper.map_point(PointSpec{Anchor::Center, 170.0, 90.0});
+    const Point to_pt = mapper.map_point(PointSpec{Anchor::Center, 170.0, 90.0 - dist_720});
+    return {from_pt, to_pt};
+}
+
+std::pair<Point, Point> album_scroll_top_points(const CoordMapper& mapper) {
+    // 对齐上游 album_sync.py 回顶手势：x=810 (+170)，y=200 (-160) -> 515 (+155)
+    const Point from_pt = mapper.map_point(PointSpec{Anchor::Center, 170.0, -160.0});
+    const Point to_pt = mapper.map_point(PointSpec{Anchor::Center, 170.0, 155.0});
+    return {from_pt, to_pt};
+}
+
 double album_grid_frame_delta(const ImageView& prev_bgr, const ImageView& curr_bgr) {
     if (prev_bgr.empty() || curr_bgr.empty()) return 255.0;
     if (prev_bgr.width() != curr_bgr.width() || prev_bgr.height() != curr_bgr.height()) return 255.0;
@@ -203,7 +326,13 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         }
     }
 
-    const auto& prof = kSpeedProfiles[static_cast<std::size_t>(std::clamp(cfg.speed, 0, 3))];
+    if (cfg.verify_entry && !ensure_creature_album_page(ctx)) {
+        res.ok = false;
+        res.message = "未能进入万象收藏-生物图鉴页，请确认已处于主世界或生物图鉴界面";
+        return res;
+    }
+
+    int current_speed = std::clamp(cfg.speed, 0, 3);
     std::unordered_set<std::string> seen_names;
     bool skipping_resume = !cfg.resume_category.empty();
 
@@ -225,6 +354,13 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         (void)ctx.touch->click(tab_pt.x, tab_pt.y);
         ctx.clock->sleep_s(0.45);
         ++res.categories_scanned;
+        res.scanned_categories.push_back(cat);
+
+        // 非断点续扫中途页时先回顶，保证从顶部起扫
+        const bool resuming_mid_category = (cat == cfg.resume_category && cfg.resume_page > 0);
+        if (!resuming_mid_category) {
+            scroll_category_to_top(ctx);
+        }
 
         Image prev_frame;
         int stable_streak = 0;
@@ -291,17 +427,16 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             }
             prev_frame = std::move(cap.value);
 
-            // 向下翻页（手势向上滑）
-            const double half_d = prof.swipe_dist_720 * 0.5;
-            const Point p_from = ctx.mapper->map_point(PointSpec{Anchor::Center, 0.0, half_d});
-            const Point p_to = ctx.mapper->map_point(PointSpec{Anchor::Center, 0.0, -half_d});
+            // 右侧面板向下翻页（手势向上滑）+ 惯性静止轮询（不稳自动降速）
+            const auto& prof = kSpeedProfiles[static_cast<std::size_t>(std::clamp(current_speed, 0, 3))];
+            const auto [p_from, p_to] = album_swipe_down_points(*ctx.mapper, prof.swipe_dist_720);
             (void)ctx.touch->swipe(p_from.x, p_from.y, p_to.x, p_to.y, prof.swipe_ms);
-            ctx.clock->sleep_s(prof.settle_s);
+            (void)wait_until_grid_settled(ctx, prof.settle_s, current_speed);
         }
     }
 
     if (!res.stopped) {
-        emit_album_done(ctx, res.collected_names, cfg.overwrite);
+        emit_album_done(ctx, res.collected_names, res.scanned_categories, cfg.overwrite);
         res.ok = true;
         res.message = "图鉴同步完成（大类 " + std::to_string(res.categories_scanned) +
                       "，翻页 " + std::to_string(res.pages_scanned) +

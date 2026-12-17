@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
@@ -26,6 +27,8 @@ struct AlbumSyncConfig {
     // 断点续扫起点（非空时跳过前置大类，避免重翻已扫页面）
     std::string resume_category;
     int resume_page = 0;
+    // 是否在扫描前自动校验/导航至「万象收藏 -> 生物」页面（默认开启）
+    bool verify_entry = true;
 
     static AlbumSyncConfig from_json(std::string_view json_text);
 };
@@ -37,6 +40,7 @@ struct AlbumSyncResult {
     int categories_scanned = 0;
     int pages_scanned = 0;
     int popups_dismissed = 0;
+    std::vector<std::string> scanned_categories;
     std::vector<std::string> collected_names;
     std::string message;
 };
@@ -45,6 +49,9 @@ struct AlbumSyncResult {
 Point album_category_tab_point(const CoordMapper& mapper, std::string_view category);
 Rect album_grid_ocr_roi(const CoordMapper& mapper);
 Point album_reward_dismiss_point(const CoordMapper& mapper);
+Point album_creature_card_point(const CoordMapper& mapper);
+std::pair<Point, Point> album_swipe_down_points(const CoordMapper& mapper, double dist_720);
+std::pair<Point, Point> album_scroll_top_points(const CoordMapper& mapper);
 
 // 计算相邻两帧在图鉴网格区的平均像素变化量（用于翻页触底判定）
 double album_grid_frame_delta(const ImageView& prev_bgr, const ImageView& curr_bgr);

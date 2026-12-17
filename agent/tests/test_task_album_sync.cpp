@@ -59,9 +59,13 @@ public:
 
 class MockTouch final : public petit::ITouchBackend {
 public:
+    struct SwipeRec {
+        int x1, y1, x2, y2, ms;
+    };
     int clicks = 0;
     int swipes = 0;
     std::vector<petit::Point> click_points;
+    std::vector<SwipeRec> swipe_records;
     bool touch_down(int, int, int, int) override { return true; }
     bool touch_move(int, int, int, int) override { return true; }
     bool touch_up(int) override { return true; }
@@ -70,8 +74,9 @@ public:
         click_points.push_back(petit::Point{x, y});
         return true;
     }
-    bool swipe(int, int, int, int, int, int, int) override {
+    bool swipe(int x1, int y1, int x2, int y2, int ms, int, int) override {
         ++swipes;
+        swipe_records.push_back(SwipeRec{x1, y1, x2, y2, ms});
         return true;
     }
 };
@@ -90,8 +95,14 @@ public:
 class SeqOcr final : public petit::IOcrProvider {
 public:
     std::vector<std::vector<petit::OcrHit>> pages;
+    bool on_creature_header = true;
     std::size_t idx = 0;
-    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override {
+    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+        // 顶栏标题/分类 ROI（y < 100）：模拟「生物」图鉴页入口校验
+        if (roi.y < 100) {
+            if (!on_creature_header) return {};
+            return {petit::OcrHit{"生物", petit::Rect{90, 25, 60, 30}, 0.96}};
+        }
         if (pages.empty()) return {};
         const auto& out = pages[std::min(idx, pages.size() - 1)];
         ++idx;
@@ -126,18 +137,29 @@ int main() {
         const auto fish_pt = petit::album_category_tab_point(mapper, "fish");
         const auto insect_pt = petit::album_category_tab_point(mapper, "insect");
         const auto shore_pt = petit::album_category_tab_point(mapper, "shore");
+        const auto card_pt = petit::album_creature_card_point(mapper);
+        const auto [down_from, down_to] = petit::album_swipe_down_points(mapper, 176.0);
+        const auto [top_from, top_to] = petit::album_scroll_top_points(mapper);
         expect_true(fish_pt.x == 582 && fish_pt.y == 44, "fish tab @ 1280x720");
         expect_true(insect_pt.x == 640 && insect_pt.y == 44, "insect tab @ 1280x720");
         expect_true(shore_pt.x == 696 && shore_pt.y == 44, "shore tab @ 1280x720");
+        expect_true(card_pt.x == 602 && card_pt.y == 522, "creature card @ 1280x720");
+        expect_true(down_from.x == 810 && down_from.y == 450 && down_to.x == 810 && down_to.y == 274,
+                    "right-panel downward swipe @ 1280x720");
+        expect_true(top_from.x == 810 && top_from.y == 200 && top_to.x == 810 && top_to.y == 515,
+                    "right-panel scroll-to-top swipe @ 1280x720");
     }
 
-    // 3. 端到端扫描：翻页、去重、触底停止与 progress/done 指标上报
+    // 3. 端到端扫描：回顶、右侧面板翻页、静止轮询、触底停止与 progress/done(含 categories) 上报
     {
         FakeClock clock;
         MockTouch touch;
         petit::TouchGuard guard(touch, petit::BackendCapability{});
         SeqFrames frames;
-        frames.greens = {40, 120, 120, 120}; // 第 1 页变化，第 2-3 页静止触发触底
+        // 0: 入口检测; 1-2: 回顶 init+curr(相同立刻停); 3: 第0页(g=40); 4-5: settle(120,120 稳定);
+        // 6: 第1页(g=120); 7-8: settle(120,120 稳定); 9: 第2页(g=120, streak=1);
+        // 10-11: settle(120,120 稳定); 12: 第3页(g=120, streak=2 触底停止)
+        frames.greens = {40, 40, 40, 40, 120, 120, 120, 120, 120, 120, 120, 120, 120};
         std::string fish1, fish2;
         for (const auto& sp : cat.all()) {
             if (sp.kind == "fish") {
@@ -175,14 +197,20 @@ int main() {
         expect_true(res.categories_scanned == 1, "1 category scanned");
         expect_true(res.collected_names.size() == 2, "2 unique fish recognized");
         expect_true(touch.clicks == 1, "clicked fish tab once");
+        expect_true(!touch.swipe_records.empty() && touch.swipe_records[0].x1 == 810,
+                    "swipes should use right-panel x=810");
 
         bool saw_progress = false;
-        bool saw_done = false;
+        bool saw_done_with_categories = false;
         for (const auto& l : logs) {
             if (l.find("album_sync_progress") != std::string::npos) saw_progress = true;
-            if (l.find("album_sync_done") != std::string::npos) saw_done = true;
+            if (l.find("album_sync_done") != std::string::npos &&
+                l.find("\"categories\":\"fish\"") != std::string::npos) {
+                saw_done_with_categories = true;
+            }
         }
-        expect_true(saw_progress && saw_done, "should emit progress and done metrics");
+        expect_true(saw_progress && saw_done_with_categories,
+                    "should emit progress and done metrics with scanned categories");
     }
 
     // 4. 断点续扫：resume_category="shore" 时跳过 fish 与 insect 不重翻
@@ -191,7 +219,7 @@ int main() {
         MockTouch touch;
         petit::TouchGuard guard(touch, petit::BackendCapability{});
         SeqFrames frames;
-        frames.greens = {80, 80, 80};
+        frames.greens = {80, 80, 80, 80, 80, 80, 80};
         SeqOcr ocr;
         ocr.pages = {{petit::OcrHit{"盘鲍", petit::Rect{150, 200, 100, 24}, 0.95}}};
         petit::CoordMapper mapper(1280, 720);
@@ -212,6 +240,38 @@ int main() {
         expect_true(res.categories_scanned == 1, "only shore scanned on resume");
         expect_true(touch.click_points.size() == 1 && touch.click_points[0].x == 696,
                     "should click shore tab directly without re-scanning fish/insect");
+    }
+
+    // 5. 入口保护：未处于生物图鉴页且无法导航进入时安全失败，不盲点也不发 done
+    {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        SeqFrames frames;
+        frames.greens = {50, 50, 50, 50};
+        SeqOcr ocr;
+        ocr.on_creature_header = false;
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        petit::AlbumSyncConfig cfg{};
+        cfg.categories = {"fish"};
+        const auto res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(!res.ok, "album sync must fail cleanly when not on creature page");
+        expect_true(res.categories_scanned == 0, "must not scan categories when entry check fails");
+        bool saw_done = false;
+        for (const auto& l : logs) {
+            if (l.find("album_sync_done") != std::string::npos) saw_done = true;
+        }
+        expect_true(!saw_done, "must not emit album_sync_done on entry failure");
     }
 
     if (g_failures == 0) {
