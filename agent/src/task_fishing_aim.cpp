@@ -43,15 +43,18 @@ public:
 
     Seed seed_for_cast(int w, int h, int short_side, int dpi, double default_gain) {
         ensure_key(w, h, short_side, dpi);
-        const double lo = std::min(0.45, default_gain * 0.30);
+        // 实机物理对称性：仅纵轴受 3D 俯仰透视压缩 (ky≈0.60~0.88)，横轴 kx 正常 >=1.10；
+        // 对 X 轴施加强下限 (max(1.05, 0.62*default)) 防止岸边/弧界隐式限位将 kx 毒化为 0.72~0.84 导致下竿 2x 过冲与误判超距。
+        const double lo_x = std::max(1.05, default_gain * 0.62);
+        const double lo_y = std::min(0.45, default_gain * 0.30);
         const double hi = default_gain * 1.25;
         Seed out{default_gain, default_gain, false, false};
         if (!win_x_.empty()) {
-            out.kx = std::clamp(median_of(win_x_), lo, hi);
+            out.kx = std::clamp(median_of(win_x_), lo_x, hi);
             out.has_x = true;
         }
         if (!win_y_.empty()) {
-            out.ky = std::clamp(median_of(win_y_), lo, hi);
+            out.ky = std::clamp(median_of(win_y_), lo_y, hi);
             out.has_y = true;
         }
         return out;
@@ -60,13 +63,14 @@ public:
     void commit_hit(int w, int h, int short_side, int dpi, double default_gain,
                     double kx, bool obs_x, double ky, bool obs_y) {
         ensure_key(w, h, short_side, dpi);
-        const double lo = std::min(0.45, default_gain * 0.30);
+        const double lo_x = std::max(1.05, default_gain * 0.62);
+        const double lo_y = std::min(0.45, default_gain * 0.30);
         const double hi = default_gain * 1.30;
-        if (obs_x && std::isfinite(kx)) {
-            push_sample(win_x_, std::clamp(kx, lo, hi));
+        if (obs_x && std::isfinite(kx) && kx >= lo_x) {
+            push_sample(win_x_, std::clamp(kx, lo_x, hi));
         }
-        if (obs_y && std::isfinite(ky)) {
-            push_sample(win_y_, std::clamp(ky, lo, hi));
+        if (obs_y && std::isfinite(ky) && ky >= lo_y) {
+            push_sample(win_y_, std::clamp(ky, lo_y, hi));
         }
     }
 
@@ -1083,10 +1087,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             bool commit_obs_x = cast_kx_axis_obs;
             double commit_ky = cast_ky;
             bool commit_obs_y = cast_ky_axis_obs;
-            // Round 22: 端到端真实位移 (bobber - origin_bobber) / stick 直接测量每竿物理增益，
-            // 彻底绕开分帧在途拆分造成的 partial 漏报，确保实机 ky=0.60~0.87 / kx=1.1~1.5 100% 写入会话先验。
+            // Round 22/32: 端到端真实位移 (bobber - origin_bobber) / stick 直接测量每竿物理增益，
+            // 仅在摇杆未逼近满行程边界 (<0.86*R_max) 时采信，避免抛竿弧界隐式限位毒化会话先验。
             if (v037_origin_bobber.has_value() && !v037_ever_clipped &&
-                std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.94) {
+                std::hypot(stick_x, stick_y) < kMaxStickRadius720 * 0.86) {
                 const double total_drx = static_cast<double>(bobber.x - v037_origin_bobber->x) / s;
                 const double total_dry = static_cast<double>(bobber.y - v037_origin_bobber->y) / s;
                 if (std::abs(stick_x) >= 12.0 && std::abs(total_drx) >= 6.0 && (total_drx * stick_x > 0.0)) {
