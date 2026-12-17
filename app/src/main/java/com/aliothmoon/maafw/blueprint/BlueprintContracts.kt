@@ -489,6 +489,7 @@ enum class BlueprintValidationErrorCode {
     DUPLICATE_TARGET_ID,
     UNSUPPORTED_TARGET_KIND,
     EMPTY_TARGET_PROPERTIES,
+    INVALID_TARGET_PROPERTY_FOR_KIND,
     TARGET_OUTSIDE_SCOPE,
     PROTECTED_ZONE_CONFLICT,
     CONFLICTING_TARGET_OVERLAP,
@@ -580,7 +581,7 @@ object BlueprintValidator {
         }
 
         val targetsById = LinkedHashMap<String, BlueprintTarget>()
-        val claimedTerrainProps = HashMap<WorldCell, Pair<String, BlueprintTargetSet>>()
+        val terrainClaimTracker = BlueprintValidationGates.TerrainCellClaimTracker()
         val claimedObjectCells = HashMap<WorldCell, String>()
 
         for (target in blueprint.targets) {
@@ -610,6 +611,8 @@ object BlueprintValidator {
                     message = "Target ${target.id} must declare at least one set property",
                     targetId = target.id,
                 )
+            } else {
+                BlueprintValidationGates.validateTargetPropertiesForKind(target, issues)
             }
 
             val rect = target.boundingRect()
@@ -653,16 +656,7 @@ object BlueprintValidator {
                     )
                 }
                 if (target.kind == BlueprintContractConstants.TARGET_KIND_TERRAIN) {
-                    val prev = claimedTerrainProps[cell]
-                    if (prev != null && prev.second.conflictsWith(target.set)) {
-                        issues += BlueprintValidationIssue(
-                            code = BlueprintValidationErrorCode.CONFLICTING_TARGET_OVERLAP,
-                            message = "Terrain target ${target.id} conflicts with ${prev.first} at (${cell.gx}, ${cell.gz})",
-                            targetId = target.id,
-                        )
-                    } else if (prev == null) {
-                        claimedTerrainProps[cell] = target.id to target.set
-                    }
+                    terrainClaimTracker.checkAndRecord(cell, target.id, target.set, issues)
                 } else if (target.kind == BlueprintContractConstants.TARGET_KIND_OBJECT) {
                     val prevObj = claimedObjectCells.putIfAbsent(cell, target.id)
                     if (prevObj != null && prevObj != target.id) {
@@ -1380,6 +1374,7 @@ object ObservationDiffEngine {
             failureCategories += DiffFailureCategory.COORDINATE_VERSION_MISMATCH
             pauseReasons += "Coordinate version mismatch; all inputs must use ${BlueprintContractConstants.COORDINATE_VERSION_V1}"
         }
+        BlueprintDiffGates.validateSnapshotGridSpecs(baseline, current, pauseReasons, failureCategories)
         if (!baseline.manifestConsistent || !current.manifestConsistent) {
             failureCategories += DiffFailureCategory.SNAPSHOT_INCONSISTENT_ASYNC_READ
             val detail = listOfNotNull(baseline.consistencyFailureReason, current.consistencyFailureReason)
@@ -1443,18 +1438,14 @@ object ObservationDiffEngine {
             failureCategories = failureCategories,
         )
 
-        // 4. 物件目标按实例差分
+        // 4. 物件目标按实例差分（KT-01：缺失 OBJECTS 层按 MISSING 处理，与 KNOWN_EMPTY 严格区分）
         val objectTargets = blueprint.targets.filter { it.kind == BlueprintContractConstants.TARGET_KIND_OBJECT }
         val objectLayerEvidence = current.layers[BlueprintLayerKind.OBJECTS]
-        if (objectTargets.isNotEmpty() && objectLayerEvidence != null) {
-            when (objectLayerEvidence.availability) {
-                LayerAvailability.MISSING, LayerAvailability.UNREADABLE ->
-                    failureCategories += DiffFailureCategory.MISSING_REQUIRED_LAYER
-                LayerAvailability.INTERPOLATED, LayerAvailability.UNVERIFIED ->
-                    failureCategories += DiffFailureCategory.INTERPOLATED_OR_UNVERIFIED_DATA
-                LayerAvailability.PRESENT, LayerAvailability.KNOWN_EMPTY -> Unit
-            }
-        }
+        BlueprintDiffGates.recordObjectsLayerFailureIfNeeded(
+            hasObjectTargets = objectTargets.isNotEmpty(),
+            objectLayerEvidence = objectLayerEvidence,
+            failureCategories = failureCategories,
+        )
 
         val objectTargetDiffs = evaluateObjectTargets(
             blueprint = blueprint,
@@ -1648,8 +1639,23 @@ object ObservationDiffEngine {
         conflicts: MutableList<UnexpectedChangeConflict>,
         failureCategories: MutableSet<DiffFailureCategory>,
     ) {
-        val baseById = baseline.objects.filter { it.availability == LayerAvailability.PRESENT }.associateBy { it.instanceId }
-        val currById = current.objects.filter { it.availability == LayerAvailability.PRESENT }.associateBy { it.instanceId }
+        val baseAvail = BlueprintDiffGates.effectiveObjectsAvailability(baseline.layers[BlueprintLayerKind.OBJECTS])
+        val currAvail = BlueprintDiffGates.effectiveObjectsAvailability(current.layers[BlueprintLayerKind.OBJECTS])
+        if (!BlueprintDiffGates.isObjectsLayerObservable(baseAvail) ||
+            !BlueprintDiffGates.isObjectsLayerObservable(currAvail)
+        ) {
+            return
+        }
+        val baseById = if (baseAvail == LayerAvailability.KNOWN_EMPTY) {
+            emptyMap()
+        } else {
+            baseline.objects.filter { it.availability == LayerAvailability.PRESENT }.associateBy { it.instanceId }
+        }
+        val currById = if (currAvail == LayerAvailability.KNOWN_EMPTY) {
+            emptyMap()
+        } else {
+            current.objects.filter { it.availability == LayerAvailability.PRESENT }.associateBy { it.instanceId }
+        }
         val allIds = (baseById.keys + currById.keys).sorted()
         for (id in allIds) {
             val b = baseById[id]
@@ -1868,10 +1874,14 @@ object ObservationDiffEngine {
         conflicts: MutableList<UnexpectedChangeConflict>,
         failureCategories: MutableSet<DiffFailureCategory>,
     ): List<ObjectTargetDiffItem> {
-        val layerUnavailable = objectLayerEvidence != null && objectLayerEvidence.availability != LayerAvailability.PRESENT
-        val unavailableObjAvailability = objectLayerEvidence?.availability
+        val effectiveObjAvailability = BlueprintDiffGates.effectiveObjectsAvailability(objectLayerEvidence)
+        val layerUnavailable = !BlueprintDiffGates.isObjectsLayerObservable(effectiveObjAvailability)
         val baselinePresent = baseline.objects.filter { it.availability == LayerAvailability.PRESENT }
-        val currentPresent = current.objects.filter { it.availability == LayerAvailability.PRESENT }
+        val currentPresent = if (effectiveObjAvailability == LayerAvailability.KNOWN_EMPTY) {
+            emptyList()
+        } else {
+            current.objects.filter { it.availability == LayerAvailability.PRESENT }
+        }
         val baselineIds = baselinePresent.map { it.instanceId }.toSet()
 
         // 两阶段归因：先收集所有已被任一目标精确占地认领的实例，避免它们污染其他目标的偏位候选池
@@ -1892,7 +1902,7 @@ object ObservationDiffEngine {
                     expectedAnchor = expectedAnchor,
                     expectedFootprint = expectedFootprintList,
                     state = TargetProgressState.UNKNOWN,
-                    reason = "Objects layer is $unavailableObjAvailability; cannot verify object instance",
+                    reason = "Objects layer is $effectiveObjAvailability; cannot verify object instance",
                 )
             }
 
@@ -1944,17 +1954,34 @@ object ObservationDiffEngine {
                         reason = "Footprint confirmed; model pending verification: ${attrMatch.reason}",
                     )
 
-                    MatchOutcome.NOT_SATISFIED -> ObjectTargetDiffItem(
-                        targetId = target.id,
-                        expectedAnchor = expectedAnchor,
-                        expectedFootprint = expectedFootprintList,
-                        state = TargetProgressState.MISPLACED,
-                        footprintConfirmed = true,
-                        matchedInstanceId = matchedCurr.instanceId,
-                        misplacedDeltaGx = 0,
-                        misplacedDeltaGz = 0,
-                        reason = "Footprint matched but rotation or attributes differ: ${attrMatch.reason}",
-                    )
+                    MatchOutcome.NOT_SATISFIED -> {
+                        val wasBaselineSatisfied = matchedBase != null &&
+                            matchObjectAttributes(matchedBase, target.set).outcome == MatchOutcome.SATISFIED
+                        if (wasBaselineSatisfied) {
+                            BlueprintDiffGates.buildInPlaceRegressionConflictItem(
+                                target = target,
+                                expectedAnchor = expectedAnchor,
+                                expectedFootprintList = expectedFootprintList,
+                                matchedBase = matchedBase,
+                                matchedCurr = matchedCurr,
+                                mismatchReason = attrMatch.reason,
+                                conflicts = conflicts,
+                                failureCategories = failureCategories,
+                            )
+                        } else {
+                            ObjectTargetDiffItem(
+                                targetId = target.id,
+                                expectedAnchor = expectedAnchor,
+                                expectedFootprint = expectedFootprintList,
+                                state = TargetProgressState.MISPLACED,
+                                footprintConfirmed = true,
+                                matchedInstanceId = matchedCurr.instanceId,
+                                misplacedDeltaGx = 0,
+                                misplacedDeltaGz = 0,
+                                reason = "Footprint matched but rotation or attributes differ: ${attrMatch.reason}",
+                            )
+                        }
+                    }
 
                     MatchOutcome.SATISFIED -> {
                         val wasAlreadyPresent = matchedBase != null &&

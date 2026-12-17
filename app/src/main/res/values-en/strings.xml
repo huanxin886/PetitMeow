@@ -139,6 +139,10 @@
     <string name="settings_duration_limit_enabled">Stop automatically after timeout</string>
     <string name="settings_duration_limit_minutes">Maximum run duration (minutes)</string>
     <string name="settings_duration_limit_hint">%1$d–%2$d minutes; changes while a run is in progress apply to the next run</string>
+    <string name="queue_resilience_continue_on_failure_title">Continue queue after task failure</string>
+    <string name="queue_resilience_continue_on_failure_desc">Off by default. When enabled, a failed task is skipped so remaining tasks can still run, with a consecutive-failure circuit breaker</string>
+    <string name="queue_resilience_circuit_breaker_tripped">Consecutive failure limit reached (%1$d/%2$d); remaining queue halted</string>
+    <string name="queue_resilience_skipped_failed_summary">Skipped failed tasks: %1$s</string>
     <string name="settings_section_other">Other</string>
     <string name="settings_pip_on_home">Auto picture-in-picture while running</string>
     <string name="settings_pip_on_home_desc">While a background-mode task is running and you are on the Tasks page, pressing Home or swiping to the desktop shrinks the app into a picture-in-picture window showing the virtual display. The target app cannot be controlled inside the window</string>
@@ -723,6 +727,7 @@
     <string name="log_export_title">Export logs</string>
     <string name="log_export_share">Share</string>
     <string name="log_export_save">Save to device</string>
+    <string name="log_export_save_all">Save all logs to device</string>
     <string name="log_export_running">Packing…</string>
     <string name="log_export_failed">Export failed</string>
     <string name="log_export_saved">Saved as %1$s</string>
@@ -1688,6 +1693,7 @@
     <string name="diag_export_zip_button">Export Offline Debug ZIP</string>
     <string name="diag_refresh">Refresh diagnostics</string>
     <!-- map-ui (Wave 1) -->
+    <string name="map_cache_inconsistent_rebuild">Map cache manifest or elevation data is inconsistent; cached data was rejected. Please rebuild the island map.</string>
     <string name="map_editor_title">Island Map Editor</string>
     <string name="map_select_island">Select island</string>
     <string name="map_island_item_meta">%1$d trees · rev #%2$d</string>

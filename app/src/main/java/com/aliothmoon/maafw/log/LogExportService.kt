@@ -47,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.time.Instant
 import java.util.Date
 import java.util.Locale
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -116,9 +117,14 @@ class LogExportService(
     private val nowProvider: () -> Long = System::currentTimeMillis,
 ) {
 
-    /** 返回 null = 打包失败；没有日志时也保留设备信息快照（保留旧导出行为兼容既有测试） */
-    suspend fun exportZip(): File? = withContext(MaaDispatchers.IO) {
-        val files = LogExportCollector.collect(roots(), nowProvider(), piLogs())
+    /**
+     * 返回 null = 打包失败；没有日志时也保留设备信息快照（保留旧导出行为兼容既有测试）
+     *
+     * [sizeLimited] = false 不过体积预算，只给存到本机用；7 天窗口照旧
+     */
+    suspend fun exportZip(sizeLimited: Boolean = true): File? = withContext(MaaDispatchers.IO) {
+        val pi = piLogs()
+        val files = LogExportCollector.collect(roots(), nowProvider(), pi)
         if (files.isEmpty()) {
             Timber.w("no log files to export, packing device info only")
         }
@@ -128,7 +134,12 @@ class LogExportService(
             // 只留最新一份：旧包对用户没用，留着纯占空间
             dir.listFiles()?.forEach { it.delete() }
             val zip = File(dir, "maafw_logs_${STAMP.format(Date(nowProvider()))}.zip")
-            writeZip(zip, files, SecretRedaction.redactable(secrets()))
+            writeZip(
+                zip = zip,
+                plan = LogExportCollector.plan(files, pi?.root),
+                secrets = SecretRedaction.redactable(secrets()),
+                limit = if (sizeLimited) maxZipBytes else Long.MAX_VALUE,
+            )
             zip
         }.onFailure { Timber.w(it, "export logs failed") }.getOrNull()
     }
@@ -252,6 +263,10 @@ class LogExportService(
     suspend fun exportDiagnosticTo(target: Uri, scope: DiagnosticExportScope): String? =
         exportFileToUri(exportDiagnosticBundle(scope), target)
 
+    /** 跳过体积预算保存全部 7 天日志到用户经 SAF 选的位置；写完立即删除内部临时 zip */
+    suspend fun exportFullLogsTo(target: Uri): String? =
+        exportFileToUri(exportZip(sizeLimited = false), target)
+
     fun suggestedFileName(): String = "maafw_logs_${STAMP.format(Date(nowProvider()))}.zip"
 
     fun suggestedDiagnosticFileName(scope: DiagnosticExportScope): String =
@@ -264,7 +279,12 @@ class LogExportService(
                 archive.inputStream().use { it.copyTo(out) }
             } ?: return@runCatching null
             context.contentResolver.displayName(target) ?: archive.name
-        }.onFailure { Timber.w(it, "write to export target failed: %s", target) }.getOrNull()
+        }.onFailure { Timber.w(it, "write to export target failed: %s", target) }
+            .also {
+                // 已经写到用户选的位置，内部这份没用了；不限体积的包可能上百 MB，别留着占空间
+                archive.delete()
+            }
+            .getOrNull()
     }
 
     private data class ResolvedBundleContext(
@@ -756,9 +776,8 @@ class LogExportService(
         }
     }
 
-    private fun writeZip(zip: File, files: List<File>, secrets: List<String>) {
+    private fun writeZip(zip: File, plan: LogExportCollector.Plan, secrets: List<String>, limit: Long) {
         val base = baseDir()
-        val plan = LogExportCollector.plan(files)
         val includeDebugArtifacts = debugMode()
         // 量的是压缩后的字节
         val counter = CountingOutputStream(BufferedOutputStream(FileOutputStream(zip)))
@@ -785,11 +804,24 @@ class LogExportService(
                 }
             }
             plan.required.forEach(::append)
-            // 写进去就退不出来，只能先估：文本按已写的压缩比，截图压不动按原大小
+            // 错图是失败现场，先拿剩下预算的一半；另一半留给别的目录
+            val errorShotLimit = if (limit == Long.MAX_VALUE) {
+                Long.MAX_VALUE
+            } else {
+                counter.count + (limit - counter.count).coerceAtLeast(0L) / 2
+            }
+            val packed = HashSet<File>()
+            for (file in plan.errorShots) {
+                if (counter.count + file.length() > errorShotLimit) break
+                append(file)
+                packed += file
+            }
+            // 写进去就退不出来，只能先估：文本按已写的压缩比，截图和 .gz 压不动按原大小
             val dropped = mutableListOf<File>()
             for (file in plan.optional) {
+                if (file in packed) continue
                 val estimate = if (isText(file)) ratio.estimate(file.length()) else file.length()
-                if (counter.count + estimate > maxZipBytes) dropped += file else append(file)
+                if (counter.count + estimate > limit) dropped += file else append(file)
             }
             if (dropped.isNotEmpty()) {
                 Timber.i("export size budget reached, dropped %d older files", dropped.size)
@@ -824,11 +856,12 @@ class LogExportService(
         skipped: MutableList<String>,
     ): Boolean {
         val name = file.relativeTo(base).invariantSeparatorsPath
+        val gunzip = secrets.isNotEmpty() && isGzippedText(file)
         return try {
-            file.inputStream().use { input ->
-                val entry = ZipEntry(name).apply { time = file.lastModified() }
+            openLogInput(file, gunzip).use { input ->
+                val entry = ZipEntry(if (gunzip) name.dropLast(".gz".length) else name).apply { time = file.lastModified() }
                 out.putNextEntry(entry)
-                if (secrets.isNotEmpty() && isText(file)) {
+                if (secrets.isNotEmpty() && (gunzip || isText(file))) {
                     copyRedacted(input, out, secrets)
                 } else {
                     input.copyTo(out, BUFFER_SIZE)
@@ -845,6 +878,21 @@ class LogExportService(
     }
 
     private fun isText(file: File): Boolean = file.extension.lowercase() in TEXT_EXTENSIONS
+
+    private fun isGzippedText(file: File): Boolean =
+        file.extension.equals("gz", ignoreCase = true) &&
+            file.nameWithoutExtension.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
+
+    private fun openLogInput(file: File, gunzip: Boolean): InputStream {
+        val raw = file.inputStream()
+        if (!gunzip) return raw
+        return try {
+            GZIPInputStream(raw, BUFFER_SIZE)
+        } catch (e: IOException) {
+            raw.close()
+            throw e
+        }
+    }
 
     /** 逐行替换，大文件不整份读进内存，换行统一成 LF；writer 只 flush 不 close，close 会把整个 zip 流关掉 */
     private fun copyRedacted(input: InputStream, out: ZipOutputStream, secrets: List<String>) {
@@ -945,8 +993,8 @@ class LogExportService(
     }
 
     private companion object {
-        /** GitHub issue 附件上限 25MB，留一点给 zip 的中央目录 */
-        const val MAX_ZIP_BYTES = 24L * 1024 * 1024
+        /** GitHub issue 附件上限 25MB，按十进制 25,000,000 算才不会超；再留一点给 zip 的中央目录 */
+        const val MAX_ZIP_BYTES = 24_000_000L
         private const val MAX_UNIFIED_LOGCAT_BYTES = 2L * 1024 * 1024
         const val OVER_BUDGET = "over export size budget"
         const val MIN_RATIO_SAMPLE_BYTES = 64L * 1024

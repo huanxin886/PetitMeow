@@ -27,8 +27,8 @@ internal object MaafwLogRetention {
 
     private const val AGENT_MAX_TOTAL_BYTES = 64L * 1024 * 1024
 
-    /** 框架的命名 `maafw.bak.{yyyy.MM.dd-HH.mm.ss.SSS}.log`，比导出时认的更严 */
-    private val BACKUP_NAME = Regex("""maafw\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{3}\.log""")
+    /** 框架的命名 `maafw.bak.{yyyy.MM.dd-HH.mm.ss.SSS}.log(.gz)`，比导出时认的更严；自动排除 `.tmp` 半成品 */
+    private val BACKUP_NAME = Regex("""maafw\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{3}\.log(?:\.gz)?""")
 
     private const val CURRENT_LOG = "maafw.log"
 

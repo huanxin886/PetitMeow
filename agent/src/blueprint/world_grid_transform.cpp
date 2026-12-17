@@ -870,15 +870,24 @@ TransformResult<RasterCoverageGrid> rasterize_polygons_isolated(
     return TransformResult<RasterCoverageGrid>::success(std::move(out));
 }
 
-std::size_t count_changed_coverage_cells(const RasterCoverageGrid& a,
-                                         const RasterCoverageGrid& b,
-                                         float eps) noexcept {
-    if (a.width != b.width || a.height != b.height || a.empty() || b.empty()) return 0u;
+TransformResult<std::size_t> count_changed_coverage_cells(const RasterCoverageGrid& a,
+                                                          const RasterCoverageGrid& b,
+                                                          float eps) {
+    if (a.empty() || b.empty()) {
+        return TransformResult<std::size_t>::failure(
+            TransformError::InvalidParameter,
+            "count_changed_coverage_cells: empty coverage grid");
+    }
+    if (a.width != b.width || a.height != b.height || a.coverage.size() != b.coverage.size()) {
+        return TransformResult<std::size_t>::failure(
+            TransformError::InvalidParameter,
+            "count_changed_coverage_cells: grid dimensions mismatch");
+    }
     std::size_t changed = 0;
     for (std::size_t i = 0; i < a.coverage.size(); ++i) {
         if (std::abs(a.coverage[i] - b.coverage[i]) > eps) ++changed;
     }
-    return changed;
+    return TransformResult<std::size_t>::success(changed);
 }
 
 HoleCentroidSample evaluate_hole_centroid_3x3(const RasterCoverageGrid& grid,

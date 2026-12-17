@@ -674,6 +674,109 @@ class IslandMapRepositoryAndFilterTest {
         assertTrue("Unexpected temp files after second backup: $strayTmp2", strayTmp2.isEmpty())
     }
 
+    @Test
+    fun `NAV-04 generation manifest and elevation validation accepts consistent cache and rejects mismatches`() {
+        val piRoot = tempFolder.newFolder("pi_nav04_gen")
+        val repo = IslandMapRepository(piRoot)
+        val id = "isle_gen_ok"
+        val dir = File(IslandMapRepository.islandsRoot(piRoot), id).apply { mkdirs() }
+
+        val metaFile = File(dir, IslandMapRepository.FILE_PANO_META).apply {
+            writeText(
+                """{"island_id":"$id","tile_size_px":32,"grid_w":4,"grid_h":3,"pano_w":128,"pano_h":96}""",
+                Charsets.UTF_8,
+            )
+        }
+        val gridFile = File(dir, IslandMapRepository.FILE_GRID_BIN).apply {
+            writeBytes(buildGridBin(magic = "PMGD", version = 1, w = 4, h = 3))
+        }
+        val elevFile = File(dir, IslandMapRepository.FILE_ELEVATION_BIN).apply {
+            writeBytes(buildGridBin(magic = "PMEL", version = 1, w = 4, h = 3))
+        }
+
+        fun writeManifest(schemaVersion: Int = 1, overrideGridHash: String? = null) {
+            val (metaSz, metaHash) = IslandGenerationValidator.computeFileFnv1a64Hex(metaFile)
+            val (gridSz, gridHash) = IslandGenerationValidator.computeFileFnv1a64Hex(gridFile)
+            val (elevSz, elevHash) = IslandGenerationValidator.computeFileFnv1a64Hex(elevFile)
+            File(dir, IslandMapRepository.FILE_GENERATION).writeText(
+                """
+                {
+                  "schema_version": $schemaVersion,
+                  "island_id": "$id",
+                  "generation_id": "gen_001",
+                  "rebuild_tier": "b_only",
+                  "terrain_only": true,
+                  "committed_at_ms": 1734000000000,
+                  "files": [
+                    {"name": "pano_meta.json", "size": $metaSz, "fnv1a64": "$metaHash", "required": true},
+                    {"name": "grid.bin", "size": $gridSz, "fnv1a64": "${overrideGridHash ?: gridHash}", "required": true},
+                    {"name": "elevation.bin", "size": $elevSz, "fnv1a64": "$elevHash", "required": false}
+                  ]
+                }
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+        }
+
+        // 1) 正例：generation.json + elevation.bin 全部一致，允许加载
+        writeManifest()
+        val okRes = repo.verifyIslandCache(id)
+        assertTrue("Expected consistent cache to pass: ${okRes.reason}", okRes.valid)
+        assertFalse(okRes.needsRebuild)
+        assertNotNull(repo.loadIslandBundle(id))
+
+        // 2) 反例：grid.bin 摘要被篡改 -> 拒用缓存并提示重建
+        writeManifest(overrideGridHash = "0000000000000000")
+        val badHashRes = repo.verifyIslandCache(id)
+        assertFalse(badHashRes.valid)
+        assertTrue(badHashRes.needsRebuild)
+        assertNull(repo.loadIslandBundle(id))
+
+        // 3) 反例：generation.json schema_version 不支持 -> 拒用缓存
+        writeManifest(schemaVersion = 99)
+        val badVerRes = repo.verifyIslandCache(id)
+        assertFalse(badVerRes.valid)
+        assertTrue(badVerRes.needsRebuild)
+        assertNull(repo.loadIslandBundle(id))
+
+        // 4) 反例：elevation.bin 尺寸与 grid.bin 不一致 -> 拒用缓存
+        elevFile.writeBytes(buildGridBin(magic = "PMEL", version = 1, w = 5, h = 3))
+        writeManifest()
+        val badDimRes = repo.verifyIslandCache(id)
+        assertFalse(badDimRes.valid)
+        assertTrue(badDimRes.needsRebuild)
+        assertNull(repo.loadIslandBundle(id))
+
+        // 5) 反例：elevation.bin 版本不支持 -> 拒用缓存
+        elevFile.writeBytes(buildGridBin(magic = "PMEL", version = 2, w = 4, h = 3))
+        writeManifest()
+        val badElevVer = repo.verifyIslandCache(id)
+        assertFalse(badElevVer.valid)
+        assertTrue(badElevVer.needsRebuild)
+        assertNull(repo.loadIslandBundle(id))
+
+        // 6) 向后兼容：移除 generation.json 与损坏 elevation.bin 的旧缓存允许正常读取
+        File(dir, IslandMapRepository.FILE_GENERATION).delete()
+        elevFile.delete()
+        val legacyRes = repo.verifyIslandCache(id)
+        assertTrue("Expected legacy cache without generation.json to remain valid", legacyRes.valid)
+        assertNotNull(repo.loadIslandBundle(id))
+    }
+
+    private fun buildGridBin(magic: String, version: Int, w: Int, h: Int): ByteArray {
+        val payload = ByteArray(w * h) { (it % 4).toByte() }
+        val buf = java.nio.ByteBuffer.allocate(24 + payload.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf.put(magic.toByteArray(Charsets.US_ASCII))
+        buf.putShort(version.toShort())
+        buf.putShort(0) // uncompressed
+        buf.putInt(w)
+        buf.putInt(h)
+        buf.putFloat(32f)
+        buf.putInt(payload.size)
+        buf.put(payload)
+        return buf.array()
+    }
+
     private fun assertSyntheticSolve(
         width: Int,
         height: Int,

@@ -47,6 +47,10 @@ data class RunPlanPayload(
     val strictDisplayVerification: Boolean = true,
     /** 本轮冻结配置摘要哈希 */
     val configHash: String = "",
+    /** 可选队列容错开关（Issue #20）：默认 false 保持严格失败中止；开启后单任务失败时允许继续后续任务 */
+    val continueOnFailure: Boolean = false,
+    /** 开启 [continueOnFailure] 时的最大连续失败熔断上限 */
+    val maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
 )
 
 @Serializable

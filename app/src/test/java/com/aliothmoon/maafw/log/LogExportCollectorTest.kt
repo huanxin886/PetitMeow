@@ -207,4 +207,37 @@ class LogExportCollectorTest {
         assertEquals(listOf("log/maafw.log"), kept)
         assertEquals("Collector must never create or delete directories/files inside maafw.log dir (#631)", beforeEntries, afterEntries)
     }
+
+    @Test
+    fun `half-written framework temp files are never packed and on_error respects rolling window`() {
+        write("log/maafw.log")
+        write("log/maafw.bak.2026.12.16-10.00.00.000.log.tmp")
+        write("log/maafw.bak.2026.12.16-10.00.00.000.log.gz.2026.12.16-10.00.05.000.tmp")
+        write("log/maafw.bak.2026.12.16-09.00.00.000.log.gz")
+        write("log/on_error/shot_new.png", ageDays = 1)
+        write("log/on_error/shot_old.png", ageDays = 8)
+
+        val kept = collect().toSet()
+        assertEquals(
+            setOf("log/maafw.log", "log/maafw.bak.2026.12.16-09.00.00.000.log.gz", "log/on_error/shot_new.png"),
+            kept,
+        )
+    }
+
+    @Test
+    fun `plan separates errorShots and budgets non-maafw agent logs`() {
+        val files = listOf(
+            write("log/maafw.log"),
+            write("pi/debug/maafw.log"),
+            write("pi/debug/go-service.log", ageDays = 2),
+            write("log/on_error/a.png", ageDays = 2),
+            write("log/on_error/b.png", ageDays = 0),
+        )
+        val plan = LogExportCollector.plan(files, File(base, "pi"))
+        fun List<File>.names() = map { it.relativeTo(base).invariantSeparatorsPath }
+
+        assertEquals(listOf("log/maafw.log", "pi/debug/maafw.log"), plan.required.names())
+        assertEquals(listOf("log/on_error/b.png", "log/on_error/a.png"), plan.errorShots.names())
+        assertTrue("pi/debug/go-service.log" in plan.optional.names())
+    }
 }

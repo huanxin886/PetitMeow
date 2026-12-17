@@ -240,6 +240,7 @@ data class LiveRunMetricsSnapshot(
     val matchScores: Map<String, Double> = emptyMap(),
     // 包含父子重叠阶段耗时，各阶段不可直接相加；默认仅在本地使用。
     val routeTimingCounters: Map<String, Double> = emptyMap(),
+    val modelTimings: List<ModelTimingEntry> = emptyList(),
 ) {
     val hasMetrics: Boolean
         get() = fps.hasSamples ||
@@ -248,6 +249,7 @@ data class LiveRunMetricsSnapshot(
             targetsTotal != null ||
             counters.isNotEmpty() ||
             routeTimingCounters.isNotEmpty() ||
+            modelTimings.isNotEmpty() ||
             matchScores.isNotEmpty() ||
             errorCode != null
 
@@ -276,6 +278,7 @@ class LiveRunMetricsAccumulator(
     private val fpsTracker = SlidingFpsTracker(windowSize)
     private val counters = LinkedHashMap<String, Double>()
     private val matchScores = LinkedHashMap<String, Double>()
+    private val modelMetrics = ModelInferenceMetricsStore()
     private var current = LiveRunMetricsSnapshot.EMPTY
 
     private val _state = MutableStateFlow(LiveRunMetricsSnapshot.EMPTY)
@@ -286,6 +289,7 @@ class LiveRunMetricsAccumulator(
             fpsTracker.reset()
             counters.clear()
             matchScores.clear()
+            modelMetrics.reset()
             current = LiveRunMetricsSnapshot(
                 runId = runId,
                 startedAtMs = startedAtMs,
@@ -354,6 +358,17 @@ class LiveRunMetricsAccumulator(
                     return
                 }
                 "route_stall_begin" -> return
+                MODEL_INFERENCE_SUMMARY_EVENT -> {
+                    val entry = payload.toModelTimingEntry() ?: return
+                    modelMetrics.record(entry)
+                    current = current.copy(
+                        modelTimings = modelMetrics.snapshot(),
+                        startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+                        updatedAtMs = now,
+                    )
+                    _state.value = current
+                    return
+                }
             }
             payload.fps?.let(fpsTracker::record)
             if (payload.counters.isNotEmpty()) {
@@ -399,6 +414,7 @@ class LiveRunMetricsAccumulator(
             fpsTracker.reset()
             counters.clear()
             matchScores.clear()
+            modelMetrics.reset()
             current = LiveRunMetricsSnapshot.EMPTY
             _state.value = current
         }
