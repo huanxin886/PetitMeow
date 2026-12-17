@@ -1674,6 +1674,7 @@
     <string name="diag_export_zip_button">一键导出离线调试 ZIP</string>
     <string name="diag_refresh">刷新诊断数据</string>
     <!-- map-ui (Wave 1) -->
+    <string name="map_cache_inconsistent_rebuild">地图缓存清单或高程文件不一致，已拒用旧缓存，请重新初始化建图。</string>
     <string name="map_editor_title">岛屿地图编辑</string>
     <string name="map_select_island">选择岛屿</string>
     <string name="map_island_item_meta">%1$d 棵树 · 修订 #%2$d</string>

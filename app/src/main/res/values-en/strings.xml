@@ -1688,6 +1688,7 @@
     <string name="diag_export_zip_button">Export Offline Debug ZIP</string>
     <string name="diag_refresh">Refresh diagnostics</string>
     <!-- map-ui (Wave 1) -->
+    <string name="map_cache_inconsistent_rebuild">Map cache manifest or elevation data is inconsistent; cached data was rejected. Please rebuild the island map.</string>
     <string name="map_editor_title">Island Map Editor</string>
     <string name="map_select_island">Select island</string>
     <string name="map_island_item_meta">%1$d trees · rev #%2$d</string>

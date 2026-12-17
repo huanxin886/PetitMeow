@@ -320,10 +320,32 @@ class IslandMapRepository(
             .getOrNull()
     }
 
+    /** 校验岛屿 `generation.json` 与 `elevation.bin` 一致性（NAV-04）。 */
+    fun verifyIslandCache(islandId: String): IslandCacheVerificationResult {
+        if (!isSafeIslandId(islandId)) {
+            return IslandCacheVerificationResult(valid = false, reason = "Unsafe island_id: $islandId", needsRebuild = false)
+        }
+        val dir = islandDirOrNull(islandId)
+            ?: return IslandCacheVerificationResult(valid = false, reason = "Island directory unavailable", needsRebuild = false)
+        if (!dir.isDirectory) {
+            return IslandCacheVerificationResult(valid = false, reason = "Island directory not found", needsRebuild = false)
+        }
+        return IslandGenerationValidator.verifyIslandDirectory(dir, expectedIslandId = islandId)
+    }
+
     fun loadIslandBundle(islandId: String): IslandMapBundle? {
         if (!isSafeIslandId(islandId)) return null
         val dir = islandDirOrNull(islandId) ?: return null
         if (!dir.isDirectory) return null
+        val verification = IslandGenerationValidator.verifyIslandDirectory(dir, expectedIslandId = islandId)
+        if (!verification.valid) {
+            Timber.w(
+                "Refusing inconsistent island cache for %s (%s); please rebuild map cache",
+                islandId,
+                verification.reason,
+            )
+            return null
+        }
         val meta = readMetaFile(File(dir, FILE_PANO_META), fallbackId = islandId)
         val objects = readObjectsFile(File(dir, FILE_OBJECTS))
         val overrides = readOverridesFile(File(dir, FILE_USER_OVERRIDES), fallbackId = islandId)
@@ -822,6 +844,16 @@ class IslandMapRepository(
             }
         }
 
+        if (FILE_GENERATION in stagedNames || FILE_ELEVATION_BIN in stagedNames) {
+            val check = IslandGenerationValidator.verifyIslandDirectory(
+                dir = sourceDir,
+                expectedIslandId = if (targetIslandIdOverride == null) resolvedId else null,
+            )
+            if (!check.valid) {
+                throw IOException("Inconsistent island generation/elevation cache: ${check.reason}")
+            }
+        }
+
         return resolvedId
     }
 
@@ -936,11 +968,15 @@ class IslandMapRepository(
         const val FILE_CALIBRATION = "calibration.json"
         const val FILE_DAILY_PROGRESS = "daily_progress.json"
         const val FILE_MINIMAP_STATE = "minimap_state.json"
+        const val FILE_GENERATION = "generation.json"
+        const val FILE_ELEVATION_BIN = "elevation.bin"
 
         val ALLOWED_ISLAND_FILES: Set<String> = setOf(
             FILE_PANO_RECT,
             FILE_PANO_META,
             FILE_GRID_BIN,
+            FILE_ELEVATION_BIN,
+            FILE_GENERATION,
             FILE_OBJECTS,
             FILE_USER_OVERRIDES,
             FILE_CALIBRATION,
@@ -951,6 +987,7 @@ class IslandMapRepository(
         private val BASE_MAP_FILES: Set<String> = setOf(
             FILE_PANO_RECT,
             FILE_GRID_BIN,
+            FILE_ELEVATION_BIN,
             FILE_OBJECTS,
             FILE_CALIBRATION,
         )
