@@ -24,6 +24,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/model_metrics.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/ort_fish_engine.hpp"
 #include "petit/ort_session.hpp"
@@ -686,6 +687,21 @@ bool emit_generic_config_ack_v2_if_present(const petit::TaskContext& ctx,
     return petit::coastal::emit_generic_config_ack_v2_if_present(ctx, action_name, param_sv);
 }
 
+void emit_model_metric_line(const std::string& line) {
+    if (line.empty()) return;
+    std::fwrite(line.data(), 1, line.size(), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
+std::string resolve_metrics_task_name(const AgentRuntime& rt, const char* fallback_action) {
+    if (const auto active = petit::read_active_task_context(rt.result_dir);
+        active.has_value() && !active->task_name.empty()) {
+        return active->task_name;
+    }
+    return (fallback_action != nullptr && fallback_action[0] != '\0') ? std::string(fallback_action) : std::string("unknown");
+}
+
 template <typename Fn>
 MaaBool run_guarded(MaaContext* context,
                     const char* custom_action_param,
@@ -702,6 +718,10 @@ MaaBool run_guarded(MaaContext* context,
             log_stderr(std::string(name) + ": 无法获取 MaaController");
             return 0;
         }
+        petit::ModelMetricsScope model_metrics_scope(
+            resolve_metrics_task_name(*rt, name),
+            (name != nullptr) ? std::string(name) : std::string("unknown"),
+            emit_model_metric_line);
         const std::string_view param_sv = safe_sv(custom_action_param);
         if (emit_generic_ack &&
             !emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv)) {
@@ -755,6 +775,10 @@ MaaBool MAA_CALL act_start_game(MaaContext* context, MaaTaskId, const char*, con
             return 0;
         }
         const std::string_view param_sv = safe_sv(param);
+        petit::ModelMetricsScope model_metrics_scope(
+            resolve_metrics_task_name(*rt, "PetitStartGame"),
+            "PetitStartGame",
+            emit_model_metric_line);
         (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, "PetitStartGame", param_sv);
         const auto cfg = petit::StartGameConfig::from_json(param_sv);
         const auto r = petit::run_start_game(session.task_ctx, cfg);

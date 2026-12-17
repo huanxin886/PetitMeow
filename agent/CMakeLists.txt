@@ -152,6 +152,7 @@ add_library(petit_core STATIC
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
     src/route_metrics.cpp
+    src/model_metrics.cpp
     src/tasks.cpp
     src/cast_calibration.cpp
     src/task_fishing.cpp
@@ -592,4 +593,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_coastal_smooth_yaw COMMAND test_coastal_smooth_yaw)
     petit_configure_test_env(test_coastal_smooth_yaw)
+
+    # G-10 模型级推理耗时统计（per-model / per-action 分桶、p50/p95、冷启动计数与开关）离线独立单测
+    add_executable(test_model_metrics tests/test_model_metrics.cpp)
+    target_link_libraries(test_model_metrics PRIVATE petit_core)
+    target_include_directories(test_model_metrics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_model_metrics PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_model_metrics PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_model_metrics COMMAND test_model_metrics)
+    petit_configure_test_env(test_model_metrics)
 endif()

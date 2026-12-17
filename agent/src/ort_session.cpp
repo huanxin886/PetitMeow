@@ -1,9 +1,11 @@
 #include "petit/ort_session.hpp"
+#include "petit/model_metrics.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <bitset>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -397,6 +399,7 @@ struct OrtSession::Impl {
     ::OrtSession* session = nullptr;
     bool xnnpack_enabled = false;
     int intra_threads = 0;
+    std::string model_name;
 
     void release() noexcept {
         if (session != nullptr && api != nullptr && g_ort_runtime_alive.load(std::memory_order_acquire)) {
@@ -406,6 +409,7 @@ struct OrtSession::Impl {
         api = nullptr;
         xnnpack_enabled = false;
         intra_threads = 0;
+        model_name.clear();
     }
 
     ~Impl() { release(); }
@@ -605,6 +609,17 @@ bool OrtSession::load(const std::filesystem::path& model_path,
     impl_->session = new_session.release();
     impl_->xnnpack_enabled = xnnpack_attached;
     impl_->intra_threads = threads;
+    {
+        const auto u8stem = model_path.stem().u8string();
+        std::string stem(u8stem.begin(), u8stem.end());
+        const auto parent_u8 = model_path.parent_path().filename().u8string();
+        std::string parent(parent_u8.begin(), parent_u8.end());
+        if (!parent.empty() && parent != "model" && parent != "models" && parent != "." && parent != "..") {
+            impl_->model_name = parent + "/" + stem;
+        } else {
+            impl_->model_name = stem.empty() ? "ort_model" : stem;
+        }
+    }
     return true;
 }
 
@@ -680,10 +695,14 @@ bool OrtSession::run_float(const char* input_name,
     const ::OrtValue* input_values[1] = {input_val.get()};
     ::OrtValue* raw_outputs[1] = {nullptr};
 
+    const auto t0 = std::chrono::steady_clock::now();
     const bool run_ok = consume_status(
         api,
         api->Run(impl_->session, nullptr, input_names, input_values, 1u, output_names, 1u, raw_outputs),
         err_out);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    ModelMetricsRegistry::instance().record(impl_->model_name, elapsed_ms, run_ok && raw_outputs[0] != nullptr);
     ValueGuard output_val(api, raw_outputs[0]);
     if (!run_ok || output_val.get() == nullptr) {
         return false;
