@@ -1496,7 +1496,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 ? tracker.predict_position(now, s)
                 : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
             const double match_r = (first_live_snap ? 250.0 : 165.0) * s;
-            const bool allow_local_crop = !first_live_snap && last_sync_saw_fish && (fish_miss_ticks == 0) &&
+            // v037 进瞄前刚完成鱼影锁定，首帧同样优先走局部裁窗（未命中/近边自动回退全海面），直省首跳前 40~70ms。
+            const bool allow_local_crop = (prof.fast_damped_first_jump || !first_live_snap) &&
+                                          last_sync_saw_fish && (fish_miss_ticks == 0) &&
                                           static_cast<bool>(local_fish_detect_fn);
             const Point pred_pt{
                 std::clamp(static_cast<int>(std::lround(pred_now_x)), 0, std::max(0, fv.width() - 1)),
