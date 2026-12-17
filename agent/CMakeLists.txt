@@ -107,6 +107,7 @@ petit_apply_android_release_lto(petit_blueprint_b0)
 add_library(petit_core STATIC
     src/axe_probe.cpp
     src/line_route.cpp
+    src/water_mask_common.cpp
     src/paving.cpp
     src/task_pond.cpp
     src/image.cpp

@@ -15,6 +15,7 @@
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "task_internal.hpp"
+#include "water_mask_common.hpp"
 
 namespace petit {
 namespace {
@@ -170,124 +171,6 @@ std::optional<double> pick_dry_bypass_angle(const ImageView& water,
         }
     }
     return std::nullopt;
-}
-
-// 保护耕土走廊并扣除砖路/白线路基掩膜后的有效水域掩膜（与 line_route 同一土路保护语义），
-// 防止斜角岸边砖路或树荫耕土被低分辨率水掩膜边界渗漏误判为前方水面。
-Image build_soil_protected_water_mask(const ImageView& water_mask,
-                                      const ImageView& neural_soil_mask,
-                                      const ImageView& road_mask = {},
-                                      int out_w = 0,
-                                      int out_h = 0) {
-    if (water_mask.empty() || water_mask.channels() != 1) {
-        return {};
-    }
-    const int dst_w = (out_w > 0) ? out_w : water_mask.width();
-    const int dst_h = (out_h > 0) ? out_h : water_mask.height();
-    auto align_nearest = [](const ImageView& src, int w, int h) -> Image {
-        if (src.empty() || src.channels() != 1 || w <= 0 || h <= 0) return {};
-        if (src.width() == w && src.height() == h) return Image::from_view(src);
-        return resize(src, w, h, InterpMode::Nearest);
-    };
-
-    Image protected_water;
-    const int soil_min_px = std::max(
-        1, static_cast<int>(std::lround(
-               600.0 * (static_cast<double>(neural_soil_mask.width()) * static_cast<double>(neural_soil_mask.height())) /
-               (1280.0 * 720.0))));
-    if (!neural_soil_mask.empty() && neural_soil_mask.channels() == 1 &&
-        count_nonzero(neural_soil_mask) >= soil_min_px) {
-        constexpr int kSoilW = 480;
-        constexpr int kSoilH = 270;
-        Image wa_s = align_nearest(water_mask, kSoilW, kSoilH);
-        const Image so_s = align_nearest(neural_soil_mask, kSoilW, kSoilH);
-        const Image k21 = make_ellipse_kernel(21, 21);
-        const Image soil_closed = erode_binary(dilate_binary(so_s.view(), k21.view()).view(), k21.view());
-
-        const int iw = kSoilW + 1;
-        std::vector<int> integral(static_cast<std::size_t>(kSoilH + 1) * static_cast<std::size_t>(iw), 0);
-        for (int y = 0; y < kSoilH; ++y) {
-            const std::uint8_t* srow = so_s.row(y);
-            int row_sum = 0;
-            const std::size_t cur_off = static_cast<std::size_t>(y + 1) * static_cast<std::size_t>(iw);
-            const std::size_t prev_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(iw);
-            for (int x = 0; x < kSoilW; ++x) {
-                row_sum += (srow[x] != 0) ? 1 : 0;
-                integral[cur_off + static_cast<std::size_t>(x + 1)] =
-                    integral[prev_off + static_cast<std::size_t>(x + 1)] + row_sum;
-            }
-        }
-        auto soil_sum = [&](int x0, int y0, int x1, int y1) -> int {
-            x0 = std::clamp(x0, 0, kSoilW);
-            x1 = std::clamp(x1, 0, kSoilW);
-            y0 = std::clamp(y0, 0, kSoilH);
-            y1 = std::clamp(y1, 0, kSoilH);
-            if (x1 <= x0 || y1 <= y0) return 0;
-            return integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
-                   integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x1)] -
-                   integral[static_cast<std::size_t>(y1) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)] +
-                   integral[static_cast<std::size_t>(y0) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(x0)];
-        };
-
-        static constexpr int kSandwichSteps[3] = {4, 8, 12};
-        constexpr int kWinR = 7;
-        for (int y = 0; y < kSoilH; ++y) {
-            std::uint8_t* wrow = wa_s.row(y);
-            const std::uint8_t* srow = so_s.row(y);
-            const std::uint8_t* crow = soil_closed.row(y);
-            for (int x = 0; x < kSoilW; ++x) {
-                if (wrow[x] == 0) continue;
-                if (srow[x] != 0) {
-                    wrow[x] = 0;
-                    continue;
-                }
-                if (crow[x] == 0) continue;
-                bool flanked = false;
-                for (const int d : kSandwichSteps) {
-                    if ((x >= d && x + d < kSoilW && srow[x - d] != 0 && srow[x + d] != 0) ||
-                        (y >= d && y + d < kSoilH && so_s.row(y - d)[x] != 0 && so_s.row(y + d)[x] != 0)) {
-                        flanked = true;
-                        break;
-                    }
-                    if (x >= d && x + d < kSoilW && y >= d && y + d < kSoilH &&
-                        ((so_s.row(y - d)[x - d] != 0 && so_s.row(y + d)[x + d] != 0) ||
-                         (so_s.row(y - d)[x + d] != 0 && so_s.row(y + d)[x - d] != 0))) {
-                        flanked = true;
-                        break;
-                    }
-                }
-                if (flanked) {
-                    wrow[x] = 0;
-                    continue;
-                }
-                const int x0 = std::max(0, x - kWinR);
-                const int y0 = std::max(0, y - kWinR);
-                const int x1 = std::min(kSoilW, x + kWinR + 1);
-                const int y1 = std::min(kSoilH, y + kWinR + 1);
-                const int win_area = (x1 - x0) * (y1 - y0);
-                if (win_area > 0 && soil_sum(x0, y0, x1, y1) * 100 >= win_area * 30) {
-                    wrow[x] = 0;
-                }
-            }
-        }
-        protected_water = align_nearest(wa_s.view(), dst_w, dst_h);
-    } else {
-        protected_water = align_nearest(water_mask, dst_w, dst_h);
-    }
-
-    // 扣除已确认的砖路/路线基面（3x3 轻膨胀覆盖 320x180 边界 1px 量化渗水）。
-    if (!protected_water.empty() && !road_mask.empty() && road_mask.channels() == 1) {
-        const Image road_s = align_nearest(road_mask, dst_w, dst_h);
-        const Image road_pad = dilate_binary(road_s.view(), make_rect_kernel(3, 3).view());
-        for (int y = 0; y < dst_h; ++y) {
-            const std::uint8_t* rrow = road_pad.row(y);
-            std::uint8_t* wrow = protected_water.row(y);
-            for (int x = 0; x < dst_w; ++x) {
-                if (rrow[x] != 0) wrow[x] = 0;
-            }
-        }
-    }
-    return protected_water;
 }
 
 // 遇前方水缘时的切线/干燥侧平滑微调：优先贴合路线切向，其次向干燥侧逐步偏转避开水缘，绝不直接致命停机。
