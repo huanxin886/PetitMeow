@@ -225,6 +225,50 @@ PETIT_TEST(PondStallWatchdog_ShortBypassStepCountedInSummary) {
     EXPECT_TRUE(with_reseat.find("reseat=1") != std::string::npos);
 }
 
+PETIT_TEST(PondReseatProgressGuard_IgnoresMicroJitterAndEscalatesOnTimeout) {
+    PondReseatProgressGuard guard;
+    EXPECT_FALSE(guard.active());
+    EXPECT_FALSE(guard.should_escalate_to_bypass(100.0));
+
+    guard.begin(10.0);
+    EXPECT_TRUE(guard.active());
+    // < 5px 微抖不计入脱困位移。
+    EXPECT_FALSE(guard.observe_moved(2.4));
+    EXPECT_FALSE(guard.observe_moved(4.9));
+    EXPECT_NEAR(guard.progress_px_720(), 0.0, 1e-6);
+    EXPECT_FALSE(guard.confirmed_escaped());
+    EXPECT_FALSE(guard.should_escalate_to_bypass(12.0));
+    // 超过 2.8s 仍无真实位移（哪怕穿插微抖或低纹理帧），必须升级正交绕障。
+    EXPECT_TRUE(guard.should_escalate_to_bypass(13.0));
+
+    // 累计有效推进 >= 18px 后确认已脱困，不再升级。
+    EXPECT_TRUE(guard.observe_moved(9.5));
+    EXPECT_FALSE(guard.confirmed_escaped());
+    EXPECT_TRUE(guard.observe_moved(9.5));
+    EXPECT_TRUE(guard.confirmed_escaped());
+    EXPECT_FALSE(guard.should_escalate_to_bypass(15.0));
+}
+
+PETIT_TEST(PondWaterCameraYaw_FacesWaterCentroidAndRespectsDeadband) {
+    // 1. 水域已在角色正前方（误差 < 22°），不转镜。
+    EXPECT_NEAR(compute_pond_water_camera_yaw_dx720(660.0, 200.0, 640.0, 415.0, 0.215, 22.0, 220.0), 0.0, 1e-6);
+
+    // 2. 水域在右侧（如卡石截图 x=1050, y=350），返回正值向右转镜且限幅 <= 220px。
+    const double dx_right =
+        compute_pond_water_camera_yaw_dx720(1050.0, 350.0, 640.0, 415.0, 0.215, 22.0, 220.0);
+    EXPECT_TRUE(dx_right > 150.0 && dx_right <= 220.0);
+
+    // 3. 水域在左侧，返回负值向左转镜。
+    const double dx_left =
+        compute_pond_water_camera_yaw_dx720(220.0, 340.0, 640.0, 415.0, 0.215, 22.0, 220.0);
+    EXPECT_TRUE(dx_left < -150.0 && dx_left >= -220.0);
+
+    // 4. 水域在角色身后右偏（y=560 > feet_y=415），应大步向右转镜（限幅 220px）。
+    const double dx_behind =
+        compute_pond_water_camera_yaw_dx720(760.0, 560.0, 640.0, 415.0, 0.215, 22.0, 220.0);
+    EXPECT_NEAR(dx_behind, 220.0, 1e-6);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

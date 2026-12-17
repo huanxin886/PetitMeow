@@ -167,4 +167,69 @@ bool PondCornerApproachGuard::record_tap_progress(double prev_ahead_px, double c
     return !skipped_;
 }
 
+void PondReseatProgressGuard::reset() noexcept {
+    active_ = false;
+    started_s_ = 0.0;
+    progress_px_720_ = 0.0;
+}
+
+void PondReseatProgressGuard::begin(double now_s) noexcept {
+    active_ = true;
+    started_s_ = now_s;
+    progress_px_720_ = 0.0;
+}
+
+bool PondReseatProgressGuard::observe_moved(double vo_norm_px_720) noexcept {
+    if (!std::isfinite(vo_norm_px_720) || vo_norm_px_720 < kPondReseatMinStepProgressPx720) {
+        return false;
+    }
+    if (active_) {
+        progress_px_720_ += vo_norm_px_720;
+    }
+    return true;
+}
+
+bool PondReseatProgressGuard::confirmed_escaped() const noexcept {
+    return active_ && progress_px_720_ >= kPondReseatEscapeProgressPx720;
+}
+
+bool PondReseatProgressGuard::should_escalate_to_bypass(double now_s) const noexcept {
+    if (!active_) {
+        return false;
+    }
+    return (now_s - started_s_) >= kPondReseatEscalationTimeoutS &&
+           progress_px_720_ < kPondReseatEscapeProgressPx720;
+}
+
+double compute_pond_water_camera_yaw_dx720(double water_x_720,
+                                           double water_y_720,
+                                           double feet_x_720,
+                                           double feet_y_720,
+                                           double deg_per_px_720,
+                                           double deadband_deg,
+                                           double max_step_dx_720) noexcept {
+    if (!std::isfinite(water_x_720) || !std::isfinite(water_y_720) ||
+        !std::isfinite(feet_x_720) || !std::isfinite(feet_y_720)) {
+        return 0.0;
+    }
+    const double dx = water_x_720 - feet_x_720;
+    const double dy_up = feet_y_720 - water_y_720;
+    if (std::hypot(dx, dy_up) < 12.0) {
+        return 0.0;
+    }
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    const double bearing_deg = std::atan2(dx, dy_up) * kRadToDeg;
+    if (std::abs(bearing_deg) <= std::max(0.0, deadband_deg)) {
+        return 0.0;
+    }
+    const double eff_deg_per_px = std::clamp(deg_per_px_720, 0.08, 1.0);
+    const double capped_max = std::clamp(max_step_dx_720, 40.0, 280.0);
+    const double raw_dx = (bearing_deg / eff_deg_per_px) * 0.85;
+    const double clamped = std::clamp(raw_dx, -capped_max, capped_max);
+    if (std::abs(clamped) < 28.0) {
+        return 0.0;
+    }
+    return clamped;
+}
+
 }  // namespace petit

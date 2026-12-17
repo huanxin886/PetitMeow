@@ -124,4 +124,45 @@ private:
     bool skipped_ = false;
 };
 
+// 停滞重按 (reseat) 后的真实位移进展守卫：
+// 防止角色顶在突起石头/树干上时，因单帧低纹理 VO(Unknown) 或 <5px 画面微抖反复清零 reliable_still，
+// 导致长期停留在 Reseated 阶段无法升级至无水侧正交绕障。
+inline constexpr double kPondReseatMinStepProgressPx720 = 5.0;
+inline constexpr double kPondReseatEscapeProgressPx720 = 18.0;
+inline constexpr double kPondReseatEscalationTimeoutS = 2.8;
+
+class PondReseatProgressGuard {
+public:
+    void reset() noexcept;
+    void begin(double now_s) noexcept;
+
+    // 仅累计 >= 5px (720p) 的有效 VO 位移，忽略原位微抖；返回本次是否为有效推进步。
+    bool observe_moved(double vo_norm_px_720) noexcept;
+
+    // 累计有效位移达到脱困阈值 (>= 18px) 返回 true。
+    bool confirmed_escaped() const noexcept;
+
+    // 重按后超过 2.8s 仍未累计足够真实位移，立即升级无水侧正交绕障。
+    bool should_escalate_to_bypass(double now_s) const noexcept;
+
+    bool active() const noexcept { return active_; }
+    double progress_px_720() const noexcept { return progress_px_720_; }
+
+private:
+    bool active_ = false;
+    double started_s_ = 0.0;
+    double progress_px_720_ = 0.0;
+};
+
+// 计算将鱼塘镜头水平转向水面质心所需的 720p 右手滑动增量 (dx_720)：
+// 水面位于角色右侧 (water_x > feet_x) 返回正值向右转镜，左侧返回负值向左转镜；
+// 水面已在前方 deadband_deg 扇区内返回 0.0。
+double compute_pond_water_camera_yaw_dx720(double water_x_720,
+                                           double water_y_720,
+                                           double feet_x_720,
+                                           double feet_y_720,
+                                           double deg_per_px_720 = 0.215,
+                                           double deadband_deg = 22.0,
+                                           double max_step_dx_720 = 220.0) noexcept;
+
 }  // namespace petit
