@@ -60,6 +60,12 @@ public:
                                                             std::string_view kind_hint = "shore",
                                                             std::string_view session_id = {});
 
+    // 惰性截帧版本：若 pickup_tag_text 已直接命中目录，零截帧零 OCR；仅在未命中时按需触发一次 ctx.frames->capture()
+    std::optional<HarvestObservation> observe_pickup_result_lazy(TaskContext& ctx,
+                                                                 std::string_view pickup_tag_text = {},
+                                                                 std::string_view kind_hint = "shore",
+                                                                 std::string_view session_id = {});
+
     // 输出与 Kotlin HarvestStatsStore.onMetric 对齐的 @@PETIT:METRIC@@ JSON 行
     static void emit_harvest_metric(TaskContext& ctx,
                                     const HarvestObservation& obs,

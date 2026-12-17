@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "petit/account_uid_reader.hpp"
 #include "petit/bite_detector.hpp"
 #include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
@@ -687,6 +688,57 @@ bool emit_generic_config_ack_v2_if_present(const petit::TaskContext& ctx,
     return petit::coastal::emit_generic_config_ack_v2_if_present(ctx, action_name, param_sv);
 }
 
+std::mutex g_account_uid_mu;
+std::string g_recognized_account_exec_key;
+
+// 在主世界就绪或动作入口尝试做一次右下角 UID OCR 并输出加盐哈希（不落盘/不输出明文 UID，单次 execution 内识别成功后去重）
+void maybe_detect_and_emit_account_uid(petit::TaskContext& ctx,
+                                       const AgentRuntime& rt) {
+    try {
+        if (const char* multi = std::getenv("PETIT_MULTI_ACCOUNT_STATS")) {
+            const std::string_view v(multi);
+            if (v == "0" || v == "false" || v == "FALSE") return;
+        }
+        if (!ctx.frames || !ctx.ocr || !ctx.mapper || ctx.should_stop()) return;
+
+        std::string exec_key = "default";
+        if (const auto active = petit::read_active_task_context(rt.result_dir);
+            active.has_value() && !active->execution_id.empty()) {
+            exec_key = active->execution_id;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_account_uid_mu);
+            if (g_recognized_account_exec_key == exec_key) return;
+        }
+
+        std::filesystem::path salt_path;
+        if (const char* env_salt = std::getenv("PETIT_ACCOUNT_SALT_FILE");
+            env_salt && env_salt[0] != '\0') {
+            salt_path = std::filesystem::path(env_salt);
+        } else if (const char* user_dir = std::getenv("PI_USER_DATA_DIR");
+                   user_dir && user_dir[0] != '\0') {
+            salt_path = std::filesystem::path(user_dir) / "account_salt.bin";
+        } else {
+            return;
+        }
+
+        const std::string salt = petit::AccountUidReader::load_or_create_local_salt(salt_path);
+        if (salt.empty()) return;
+
+        const auto frame_res = ctx.frames->capture();
+        if (!frame_res.ok() || frame_res.value.empty()) return;
+
+        const auto det = petit::AccountUidReader::detect_account_hash(ctx, frame_res.value.view(), salt);
+        petit::AccountUidReader::emit_account_metric(ctx, det);
+        if (det.recognized) {
+            std::lock_guard<std::mutex> lock(g_account_uid_mu);
+            g_recognized_account_exec_key = exec_key;
+        }
+    } catch (...) {
+        // 账号归属识别为非关键附加能力，任何异常不得影响主任务执行
+    }
+}
+
 template <typename Fn>
 MaaBool run_guarded(MaaContext* context,
                     const char* custom_action_param,
@@ -708,6 +760,7 @@ MaaBool run_guarded(MaaContext* context,
             !emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv)) {
             return 0;
         }
+        maybe_detect_and_emit_account_uid(session.task_ctx, *rt);
         return fn(session.task_ctx, param_sv) ? 1 : 0;
     } catch (const std::exception& e) {
         log_stderr(std::string(name) + " 异常: " + e.what());
@@ -759,6 +812,9 @@ MaaBool MAA_CALL act_start_game(MaaContext* context, MaaTaskId, const char*, con
         (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, "PetitStartGame", param_sv);
         const auto cfg = petit::StartGameConfig::from_json(param_sv);
         const auto r = petit::run_start_game(session.task_ctx, cfg);
+        if (r.world_ready) {
+            maybe_detect_and_emit_account_uid(session.task_ctx, *rt);
+        }
         emit_structured_task_result(*rt, r, "PetitStartGame");
         if (!cfg.probe_only) {
             const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +

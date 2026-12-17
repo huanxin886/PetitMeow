@@ -871,12 +871,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                                  std::to_string(res.items_picked) + "）");
                         ctx.clock->sleep_s(0.38);
                         if (!ctx.should_stop()) {
-                            // 仅在拾取发生后按需触发物种 Toast/标签 OCR 归类上报（不增加空闲帧开销）
+                            // 仅在拾取发生后按需触发物种 Toast/标签 OCR 归类上报（标签命中时零截帧零 OCR）
                             static thread_local HarvestToastOcr s_pickup_harvest_ocr;
-                            const auto post_cap = ctx.frames ? ctx.frames->capture() : Result<Image>::failure("no_frame");
-                            const ImageView post_fv = post_cap.ok() ? post_cap.value.view() : fv;
-                            (void)s_pickup_harvest_ocr.observe_pickup_result(
-                                ctx, post_fv, target_tag->text, "shore", "coastal_pickup");
+                            (void)s_pickup_harvest_ocr.observe_pickup_result_lazy(
+                                ctx, target_tag->text, "shore", "coastal_pickup");
                             const auto rec = recover_from_accidental_dialogue(ctx, &stick, 8.0, true);
                             if (rec.was_blocked) {
                                 last_pitch_t = ctx.clock->now_s();

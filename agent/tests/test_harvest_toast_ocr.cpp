@@ -166,6 +166,52 @@ int main() {
         }
     }
 
+    // 5. 惰性截帧 + 时钟回拨防卡死
+    {
+        class CountingFrameSource final : public petit::IFrameSource {
+        public:
+            int captures = 0;
+            petit::Result<petit::Image> capture() override {
+                ++captures;
+                return petit::Result<petit::Image>::success(petit::Image(1280, 720, 3));
+            }
+        };
+
+        petit::HarvestToastOcr hook;
+        hook.set_catalog(cat);
+        FakeClock clock;
+        StubOcr ocr;
+        CountingFrameSource frames;
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.ocr = &ocr;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        // 标签直接命中时零截帧零 OCR
+        const auto hit = hook.observe_pickup_result_lazy(ctx, "兰花螳螂", "insect", "sess_lazy");
+        expect_true(hit.has_value() && hit->matched, "lazy tag hit should succeed");
+        expect_true(frames.captures == 0, "lazy tag hit must not capture frame");
+        expect_true(ocr.calls == 0, "lazy tag hit must not call OCR");
+
+        // 时钟回拨后同一物种不应永久被去重锁死
+        clock.now = 1.0;
+        const auto after_rollback = hook.observe_pickup_result_lazy(ctx, "兰花螳螂", "insect", "sess_lazy");
+        expect_true(after_rollback.has_value() && after_rollback->matched,
+                    "clock rollback should reset dedup entry");
+
+        // 标签未命中时按需触发 1 次截帧和 1 次 OCR
+        ocr.hits = {petit::OcrHit{"盘鲍", petit::Rect{90, 405, 80, 24}, 0.91}};
+        const auto miss = hook.observe_pickup_result_lazy(ctx, "未知拾取物", "shore", "sess_lazy");
+        expect_true(miss.has_value() && miss->matched, "lazy tag miss should fall back to toast OCR");
+        expect_true(frames.captures == 1, "lazy tag miss should capture exactly 1 frame");
+        expect_true(ocr.calls == 1, "lazy tag miss should call OCR once");
+    }
+
     if (g_failures == 0) {
         std::cout << "[PASS] test_harvest_toast_ocr (all checks passed)\n";
         return 0;

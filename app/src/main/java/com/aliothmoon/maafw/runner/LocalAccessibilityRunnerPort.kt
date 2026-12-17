@@ -28,6 +28,7 @@ import com.aliothmoon.maafw.remote.AgentSession
 import com.aliothmoon.maafw.remote.ExecAgentHost
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.sun.jna.Memory
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CancellationException
@@ -485,6 +486,10 @@ class LocalAccessibilityRunnerPort(
                     finalResult = ExecutionResult.Failed(uiTextOf(R.string.msg_fail_agent_launch_any))
                     return
                 }
+                val saltSynced = PetitAgentEnv.syncAccountSaltToPiRoot(
+                    piRoot = piRoot,
+                    sourceSaltFile = AccountScopedStatsBus.ensureSaltFile(),
+                )
                 val petitEnv = PetitAgentEnv.build(
                     backend = RemoteBackend.ACCESSIBILITY,
                     runMode = RunMode.FOREGROUND,
@@ -494,6 +499,8 @@ class LocalAccessibilityRunnerPort(
                     modelPrecisions = modelPrecisionsProvider(),
                     displayDpi = PetitAgentEnv.readForegroundDisplayDpi(appContext),
                     displayShortSide = PetitAgentEnv.readForegroundDisplayShortSide(appContext),
+                    accountSaltFile = if (saltSynced) PetitAgentEnv.accountSaltFile(piRoot).absolutePath else null,
+                    multiAccountStatsEnabled = AccountScopedStatsBus.registryState.value.multiAccountEnabled,
                 )
                 val mergedEnv = buildMap {
                     put(PiAgentEnv.USER_DATA_DIR_KEY, piRoot.absolutePath)

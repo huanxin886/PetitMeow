@@ -165,20 +165,41 @@ std::optional<HarvestObservation> HarvestToastOcr::parse_ocr_hits(const std::vec
 
 bool HarvestToastOcr::is_duplicate_and_mark(const std::string& dedup_key, double now_s) {
     if (dedup_key.empty()) return false;
-    // 清理过期条目避免长跑内存增长
+    // 清理过期或时钟回拨条目，避免长跑内存增长与回拨卡死
     for (auto it = recent_seen_s_.begin(); it != recent_seen_s_.end();) {
-        if ((now_s - it->second) > std::max(cfg_.dedup_window_s * 4.0, 30.0)) {
+        if (now_s < it->second || (now_s - it->second) > std::max(cfg_.dedup_window_s * 4.0, 30.0)) {
             it = recent_seen_s_.erase(it);
         } else {
             ++it;
         }
     }
     const auto it = recent_seen_s_.find(dedup_key);
-    if (it != recent_seen_s_.end() && (now_s - it->second) < cfg_.dedup_window_s) {
+    if (it != recent_seen_s_.end() && now_s >= it->second && (now_s - it->second) < cfg_.dedup_window_s) {
         return true;
     }
     recent_seen_s_[dedup_key] = now_s;
     return false;
+}
+
+std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result_lazy(TaskContext& ctx,
+                                                                              std::string_view pickup_tag_text,
+                                                                              std::string_view kind_hint,
+                                                                              std::string_view session_id) {
+    if (!catalog_attempted_ && catalog_.empty() && ctx.resolver != nullptr) {
+        (void)load_default_catalog(*ctx.resolver);
+    }
+    const std::string trimmed_tag = trim_ws(pickup_tag_text);
+    if (!trimmed_tag.empty() && !catalog_.empty() && catalog_.match(trimmed_tag, kind_hint).matched) {
+        // 标签直接命中 317 目录，零截帧零 OCR
+        return observe_pickup_result(ctx, ImageView{}, pickup_tag_text, kind_hint, session_id);
+    }
+    if (ctx.frames != nullptr && ctx.ocr != nullptr && ctx.mapper != nullptr && !ctx.should_stop()) {
+        auto cap = ctx.frames->capture();
+        if (cap.ok()) {
+            return observe_pickup_result(ctx, cap.value.view(), pickup_tag_text, kind_hint, session_id);
+        }
+    }
+    return observe_pickup_result(ctx, ImageView{}, pickup_tag_text, kind_hint, session_id);
 }
 
 std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result(TaskContext& ctx,
