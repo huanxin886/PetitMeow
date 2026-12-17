@@ -24,6 +24,89 @@ namespace {
 // 并按 (strategy, width, height) 持久化至可写 overrides 缓存目录。
 CastAdaptiveCalibrator g_reticle_aim_calib;
 
+// Round 21: v037 纯内存会话级各向异性增益先验（不落盘、按分辨率与物理规格隔离、仅由干净 HitCast 轴观测喂入）。
+// 解决实机 720P 虚拟屏真实 kx≈1.1~1.5、ky≈1.0~1.25 低于标称 1.72 导致每竿首跳固定欠冲 35~50% 的问题。
+class V037SessionGainPrior {
+public:
+    struct Seed {
+        double kx = 1.72;
+        double ky = 1.72;
+        bool has_x = false;
+        bool has_y = false;
+    };
+
+    void reset() {
+        key_w_ = key_h_ = key_short_ = key_dpi_ = 0;
+        win_x_.clear();
+        win_y_.clear();
+    }
+
+    Seed seed_for_cast(int w, int h, int short_side, int dpi, double default_gain) {
+        ensure_key(w, h, short_side, dpi);
+        const double lo = std::max(0.55, default_gain * 0.55);
+        const double hi = default_gain * 1.25;
+        Seed out{default_gain, default_gain, false, false};
+        if (!win_x_.empty()) {
+            out.kx = std::clamp(median_of(win_x_), lo, hi);
+            out.has_x = true;
+        }
+        if (!win_y_.empty()) {
+            out.ky = std::clamp(median_of(win_y_), lo, hi);
+            out.has_y = true;
+        }
+        return out;
+    }
+
+    void commit_hit(int w, int h, int short_side, int dpi, double default_gain,
+                    double kx, bool obs_x, double ky, bool obs_y) {
+        ensure_key(w, h, short_side, dpi);
+        const double lo = std::max(0.50, default_gain * 0.50);
+        const double hi = default_gain * 1.30;
+        if (obs_x && std::isfinite(kx)) {
+            push_sample(win_x_, std::clamp(kx, lo, hi));
+        }
+        if (obs_y && std::isfinite(ky)) {
+            push_sample(win_y_, std::clamp(ky, lo, hi));
+        }
+    }
+
+private:
+    static constexpr std::size_t kWindow = 5;
+    int key_w_ = 0;
+    int key_h_ = 0;
+    int key_short_ = 0;
+    int key_dpi_ = 0;
+    std::deque<double> win_x_;
+    std::deque<double> win_y_;
+
+    void ensure_key(int w, int h, int short_side, int dpi) {
+        if (w != key_w_ || h != key_h_ || short_side != key_short_ || dpi != key_dpi_) {
+            key_w_ = w;
+            key_h_ = h;
+            key_short_ = short_side;
+            key_dpi_ = dpi;
+            win_x_.clear();
+            win_y_.clear();
+        }
+    }
+
+    static void push_sample(std::deque<double>& dq, double v) {
+        if (dq.size() >= kWindow) dq.pop_front();
+        dq.push_back(v);
+    }
+
+    static double median_of(const std::deque<double>& dq) {
+        std::array<double, kWindow> tmp{};
+        const std::size_t n = std::min(dq.size(), kWindow);
+        for (std::size_t i = 0; i < n; ++i) tmp[i] = dq[i];
+        std::sort(tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n));
+        if (n % 2 == 1) return tmp[n / 2];
+        return 0.5 * (tmp[n / 2 - 1] + tmp[n / 2]);
+    }
+};
+
+V037SessionGainPrior g_v037_session_gain;
+
 using BobberDetectHookFn =
     std::function<BobberHit(const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*)>;
 BobberDetectHookFn g_bobber_detect_test_hook;
@@ -41,6 +124,7 @@ void set_bobber_detect_test_hook(BobberDetectHookFn hook) {
 
 void reset_reticle_aim_calib_for_test(double kx, double ky, int n) {
     g_reticle_aim_calib.reset_for_test(kx, ky, n);
+    g_v037_session_gain.reset();
 }
 
 std::tuple<double, double, int> get_reticle_aim_calib_for_test() {
@@ -649,9 +733,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     if (use_online_calib) {
         g_reticle_aim_calib.begin_cast(calib_key, default_gain, default_gain, calib_store_ptr);
     }
-    // v037 仅限本竿内部使用的局部有效增益：不读写全局持久化表，消除跨竿漂移同时快速适配欠/过增益与各向异性机型。
-    double cast_kx = default_gain;
-    double cast_ky = default_gain;
+    // v037 单竿局部有效增益 + 会话级滚动中位数先验（纯内存不落盘）：首竿用标称增益，后续竿直接继承本机实测各向异性增益。
+    const V037SessionGainPrior::Seed v037_seed =
+        (!use_online_calib && prof.fast_damped_first_jump)
+            ? g_v037_session_gain.seed_for_cast(frame_w, frame_h, phys_short_side, eff_dpi, default_gain)
+            : V037SessionGainPrior::Seed{default_gain, default_gain, false, false};
+    double cast_kx = v037_seed.kx;
+    double cast_ky = v037_seed.ky;
+    const bool v037_has_session_prior = v037_seed.has_x || v037_seed.has_y;
     bool cast_gain_calibrated = false;
     bool cast_kx_axis_obs = false;
     bool cast_ky_axis_obs = false;
@@ -987,6 +1076,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.final_bobber = bobber;
         res.last_frame = std::move(frame);
         finalize_trial(true, "");
+        if (prof.fast_damped_first_jump && !use_online_calib && (cast_kx_axis_obs || cast_ky_axis_obs)) {
+            g_v037_session_gain.commit_hit(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
+                                           cast_kx, cast_kx_axis_obs, cast_ky, cast_ky_axis_obs);
+        }
         PETIT_DBG_LOG(ctx, "[AIM] HitCast ms=" +
                                std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - started) * 1000.0))) +
                                " bob=(" + std::to_string(bobber.x) + "," + std::to_string(bobber.y) +
@@ -2362,7 +2455,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             dist > prof.fast_first_jump_min_dist_720) {
             const double safe_kx = std::max(0.8, active_kx());
             const double safe_ky = std::max(0.8, active_ky());
-            const double damped_frac = cast_gain_calibrated ? 0.94 : prof.fast_first_jump_frac;
+            const double damped_frac = cast_gain_calibrated
+                ? 0.94
+                : (v037_has_session_prior ? 0.92 : prof.fast_first_jump_frac);
             const MobileFlickStickTarget flick = compute_mobile_flick_stick_target(
                 stick_x, stick_y, ex * damped_frac, ey * damped_frac,
                 safe_kx, safe_ky, /*calibrated=*/true, kMaxStickRadius720);
