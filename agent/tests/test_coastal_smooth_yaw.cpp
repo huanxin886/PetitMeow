@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iostream>
 
+#include "petit/coastal/large_dock_escape.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
 
 namespace {
@@ -395,6 +396,116 @@ PETIT_TEST(collider_slide_mode_corridor_water_wall_relief_prevents_head_on_ram) 
     EXPECT_TRUE(std::abs((out_r.walk_angle_rad + kPi * 0.5) + (out_l.walk_angle_rad + kPi * 0.5)) < 1e-6);
     EXPECT_TRUE(out_r.yaw_dx_px < 0.0 && out_l.yaw_dx_px > 0.0);
     EXPECT_TRUE(std::abs(out_r.yaw_dx_px + out_l.yaw_dx_px) < 1e-6);
+}
+
+PETIT_TEST(large_dock_escape_prefers_landward_wooden_ramp_over_seaside_railing) {
+    // 模拟好友家大码头 8 向环扫：
+    // k=0/1 面向海侧栏杆（海面 20%-35%，草地 0%）；
+    // k=4 面向陆侧出口木坡道（海面 0%，草地 14%，前方木板 240k 且 in_no_go_zone=true）；
+    // k=5 面向侧面空栏杆（海面 5%，草地 0%，木板较少）。
+    std::vector<LargeDockScanSample> samples(8);
+    samples[0] = {.ocean_ratio = 0.25, .raw_deep_ocean_ratio = 0.22, .inland_grass_ratio = 0.0, .ahead_px = 40000};
+    samples[1] = {.ocean_ratio = 0.35, .raw_deep_ocean_ratio = 0.30, .inland_grass_ratio = 0.0, .ahead_px = 20000};
+    samples[2] = {.ocean_ratio = 0.18, .raw_deep_ocean_ratio = 0.15, .inland_grass_ratio = 0.0, .ahead_px = 80000};
+    samples[3] = {.ocean_ratio = 0.02, .raw_deep_ocean_ratio = 0.01, .inland_grass_ratio = 0.03, .ahead_px = 180000, .in_no_go_zone = true};
+    samples[4] = {.ocean_ratio = 0.0, .raw_deep_ocean_ratio = 0.0, .inland_grass_ratio = 0.14, .ahead_px = 240000, .in_no_go_zone = true};
+    samples[5] = {.ocean_ratio = 0.05, .raw_deep_ocean_ratio = 0.04, .inland_grass_ratio = 0.0, .ahead_px = 30000};
+    samples[6] = {.ocean_ratio = 0.12, .raw_deep_ocean_ratio = 0.10, .inland_grass_ratio = 0.0, .ahead_px = 60000};
+    samples[7] = {.ocean_ratio = 0.20, .raw_deep_ocean_ratio = 0.18, .inland_grass_ratio = 0.0, .ahead_px = 50000};
+
+    const auto choice = select_large_dock_exit_heading(samples);
+    EXPECT_TRUE(choice.valid);
+    EXPECT_TRUE(choice.best_index == 4);
+    EXPECT_TRUE(choice.min_ocean < 0.01);
+    EXPECT_TRUE(choice.max_ocean >= 0.34);
+    EXPECT_TRUE(compute_shortest_scan_turn_steps(6, 8) == -2);
+    EXPECT_TRUE(compute_shortest_scan_turn_steps(2, 8) == 2);
+}
+
+PETIT_TEST(large_dock_escape_trapped_and_clear_gates_prevent_false_success) {
+    // 好友家大码头出生点：脚下 60k，属于大码头受困，绝不能判为已离板。
+    const LargeDockScanSample on_large_dock{
+        .ocean_ratio = 0.21,
+        .inland_grass_ratio = 0.0,
+        .under_feet_px = 60000,
+        .near_feet_px = 60000,
+        .ahead_px = 245000,
+        .total_px = 310000,
+        .in_no_go_zone = true,
+    };
+    EXPECT_TRUE(is_trapped_on_large_dock(on_large_dock));
+    EXPECT_FALSE(is_clear_of_large_dock(on_large_dock));
+
+    // 小码头岸边接近：脚下 0，前方 15k，不属于大码头内部受困（继续走小码头绕行）。
+    const LargeDockScanSample approaching_small_pier{
+        .ocean_ratio = 0.34,
+        .under_feet_px = 0,
+        .near_feet_px = 800,
+        .ahead_px = 15000,
+        .total_px = 22000,
+        .in_no_go_zone = true,
+    };
+    EXPECT_FALSE(is_trapped_on_large_dock(approaching_small_pier));
+    EXPECT_TRUE(is_clear_of_large_dock(approaching_small_pier));
+
+    // 停滞滑墙角度随连续卡顿阶梯放大，左右对称。
+    const double d1 = compute_large_dock_stall_dodge_angle(kFwdRad, 1, 1);
+    const double d2 = compute_large_dock_stall_dodge_angle(kFwdRad, 2, 1);
+    const double d2_neg = compute_large_dock_stall_dodge_angle(kFwdRad, 2, -1);
+    EXPECT_TRUE(std::abs(d2 - kFwdRad) > std::abs(d1 - kFwdRad));
+    EXPECT_TRUE(std::abs((d2 - kFwdRad) + (d2_neg - kFwdRad)) < 1e-6);
+
+    // 正对陆地出口首次剐蹭只侧移不转镜头，连续停滞或无陆地时才转镜头找开口。
+    const LargeDockScanSample land_ahead{.ocean_ratio = 0.0, .inland_grass_ratio = 0.25};
+    const LargeDockScanSample sea_ahead{.ocean_ratio = 0.35, .inland_grass_ratio = 0.0};
+    EXPECT_FALSE(should_rotate_camera_on_large_dock_stall(land_ahead, 1));
+    EXPECT_TRUE(should_rotate_camera_on_large_dock_stall(land_ahead, 2));
+    EXPECT_TRUE(should_rotate_camera_on_large_dock_stall(sea_ahead, 1));
+
+    // 动态 360° 环扫步数与精确反向回退步数（避免 360° 误差把出口转成反方向海面）。
+    EXPECT_EQ(compute_large_dock_scan_steps(0.215), 9);
+    EXPECT_EQ(compute_large_dock_scan_steps(0.112), 14);
+    EXPECT_EQ(compute_exact_scan_rewind_steps(1, 8), -7);
+    EXPECT_EQ(compute_exact_scan_rewind_steps(8, 8), 0);
+
+    // 闭环环扫早停与回退锁定的直出陆地判定：高草地且几乎无海面时直接锁定，避免开环回退漂移。
+    const LargeDockScanSample direct_exit{.ocean_ratio = 0.0, .raw_deep_ocean_ratio = 0.0, .inland_grass_ratio = 0.45};
+    const LargeDockScanSample rewind_exit{.ocean_ratio = 0.02, .raw_deep_ocean_ratio = 0.01, .inland_grass_ratio = 0.18};
+    const LargeDockScanSample sea_contaminated{.ocean_ratio = 0.08, .raw_deep_ocean_ratio = 0.02, .inland_grass_ratio = 0.50};
+    EXPECT_TRUE(is_direct_large_dock_exit(direct_exit));
+    EXPECT_FALSE(is_direct_large_dock_exit(rewind_exit));
+    EXPECT_TRUE(is_direct_large_dock_exit(rewind_exit, kLargeDockRewindLockMinGrass));
+    EXPECT_FALSE(is_direct_large_dock_exit(sea_contaminated));
+
+    // 三面环海大码头：即便海侧旁存在 92% 绿顶棚/围栏灌木，圆周海面质心反方向仍应锁定正背海陆侧出口。
+    const std::vector<LargeDockScanSample> three_sided_pier{
+        {.ocean_ratio = 0.45, .raw_deep_ocean_ratio = 0.40, .inland_grass_ratio = 0.0},  // k=0 海(南偏东)
+        {.ocean_ratio = 0.55, .raw_deep_ocean_ratio = 0.50, .inland_grass_ratio = 0.0},  // k=1 正海(南)
+        {.ocean_ratio = 0.45, .raw_deep_ocean_ratio = 0.40, .inland_grass_ratio = 0.0},  // k=2 海(南偏西)
+        {.ocean_ratio = 0.0, .raw_deep_ocean_ratio = 0.0, .inland_grass_ratio = 0.92},   // k=3 侧边绿顶船棚/围栏灌木
+        {.ocean_ratio = 0.0, .raw_deep_ocean_ratio = 0.0, .inland_grass_ratio = 0.10},   // k=4 偏陆
+        {.ocean_ratio = 0.0, .raw_deep_ocean_ratio = 0.0, .inland_grass_ratio = 0.15},   // k=5 正背海陆侧斜坡(北)
+        {.ocean_ratio = 0.0, .raw_deep_ocean_ratio = 0.0, .inland_grass_ratio = 0.05},   // k=6 偏陆
+        {.ocean_ratio = 0.20, .raw_deep_ocean_ratio = 0.15, .inland_grass_ratio = 0.0},  // k=7 海侧边
+        {.ocean_ratio = 0.45, .raw_deep_ocean_ratio = 0.40, .inland_grass_ratio = 0.0},  // k=8 闭合回 k=0
+    };
+    const LargeDockHeadingChoice pier_choice = select_large_dock_exit_heading(three_sided_pier);
+    EXPECT_TRUE(pier_choice.valid);
+    EXPECT_EQ(pier_choice.best_index, 5);
+
+    // 9 采样闭合环（8 步拖拽，ring_n=8）：k=8 闭合回起点应返回 0，k=5 最短回转 -3 步而非 -4 步。
+    EXPECT_EQ(compute_shortest_scan_turn_steps(8, 8), 0);
+    EXPECT_EQ(compute_shortest_scan_turn_steps(5, 8), -3);
+    EXPECT_EQ(compute_shortest_scan_turn_steps(7, 8), -1);
+
+    // 抓帧失败样本（valid=false）不污染海面极值与圆周质心；全无效或空序列返回 valid=false。
+    EXPECT_FALSE(select_large_dock_exit_heading({}).valid);
+    std::vector<LargeDockScanSample> with_failed_capture = three_sided_pier;
+    with_failed_capture[5] = {.ocean_ratio = 1.0, .raw_deep_ocean_ratio = 1.0, .valid = false};
+    const LargeDockHeadingChoice filtered_choice = select_large_dock_exit_heading(with_failed_capture);
+    EXPECT_TRUE(filtered_choice.valid);
+    EXPECT_TRUE(filtered_choice.max_ocean < 0.60);
+    EXPECT_TRUE(filtered_choice.best_index != 5);
 }
 
 } // namespace
