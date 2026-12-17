@@ -516,6 +516,8 @@ struct PatrolFishingConfig {
     std::string visit_star_code;
     // 海岸巡逻长时间无鱼获自动停止阈值（分钟，默认 5；0 关闭；纯巡逻模式不生效）。
     int no_catch_stop_minutes = 5;
+    // 巡逻/寻路途中碰到右下角黄色跳跃图标时是否自动按跳（默认关闭）。
+    bool auto_jump = false;
 
     bool effective_use_map() const { return use_map; }
     PatrolSprintMode effective_sprint_mode() const {

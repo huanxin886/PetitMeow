@@ -190,6 +190,7 @@ void NavSession::reset_reprobe_calib_window(double anchor_x,
 
 bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const NavSessionOptions& opt) {
     reset_state();
+    options_.auto_jump_on_prompt = opt.auto_jump_on_prompt;
     if (!opt.use_cached_map) return false;
     const fs::path pi_root = resolve_pi_root(ctx, opt.pi_root);
     if (list_cached_island_ids(pi_root).empty()) return false;
@@ -973,6 +974,7 @@ bool NavSession::step_along_path(TaskContext& ctx,
 
     double last_jump_s = -1e9;
     auto try_auto_jump_on_prompt = [&](const Image& frame, bool resume_move) -> bool {
+        if (!options_.auto_jump_on_prompt) return false;
         if (frame.empty() || ctx.should_stop()) return false;
         const double now_s = ctx.clock->now_s();
         if ((now_s - last_jump_s) < 0.55) return false;
@@ -1084,7 +1086,8 @@ bool NavSession::step_along_path(TaskContext& ctx,
                 move_t0 = ctx.clock->now_s();
                 (void)joy.push(mid_stick, 1.0);
                 const Image& pre_jump_f_mid = have_ref_in_prev_buf ? prev_buf : (step > 0 ? out_cur_frame : prev_frame);
-                if (!pre_jump_f_mid.empty() && ::petit::JumpPromptDetector::is_visible(pre_jump_f_mid.view(), *ctx.mapper) &&
+                if (options_.auto_jump_on_prompt && !pre_jump_f_mid.empty() &&
+                    ::petit::JumpPromptDetector::is_visible(pre_jump_f_mid.view(), *ctx.mapper) &&
                     (ctx.clock->now_s() - last_jump_s) >= 0.55) {
                     (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
                     last_jump_s = ctx.clock->now_s();
@@ -1102,7 +1105,8 @@ bool NavSession::step_along_path(TaskContext& ctx,
                 const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
                 move_t0 = ctx.clock->now_s();
                 const Image& pre_jump_f = have_ref_in_prev_buf ? prev_buf : (step > 0 ? out_cur_frame : prev_frame);
-                if (!pre_jump_f.empty() && ::petit::JumpPromptDetector::is_visible(pre_jump_f.view(), *ctx.mapper) &&
+                if (options_.auto_jump_on_prompt && !pre_jump_f.empty() &&
+                    ::petit::JumpPromptDetector::is_visible(pre_jump_f.view(), *ctx.mapper) &&
                     (ctx.clock->now_s() - last_jump_s) >= 0.55) {
                     (void)joy.push(stick_angle, 1.0);
                     (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);

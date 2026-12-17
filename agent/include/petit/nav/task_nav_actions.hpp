@@ -154,10 +154,27 @@ struct AutoWoodcuttingConfig {
     bool auto_eat = true;
     double nav_timeout_per_tree_s = 45.0;
     double max_total_minutes = 60.0;
+    int max_steps = 0;                        // 单趟最大步数保护上限（0 = 不限）
+    bool custom_stop = false;
+    int custom_target_trees = 0;              // 0 = 不限
+    double custom_max_duration_minutes = 0.0; // 0 = 不限（双 0 走 24 小时兜底）
+    int custom_max_steps = 0;                 // 自定义单趟最大步数保护上限（0 = 不限）
+    bool auto_jump = false;                   // 巡走碰到右下角黄色跳跃图标时是否自动按跳（默认关闭）
     std::int64_t now_epoch_sec_override = 0; // 仅测试注入，0 使用系统当前 epoch
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
     int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）
     bool valid = true;
+
+    int effective_max_trees() const noexcept {
+        return custom_stop ? custom_target_trees : max_trees;
+    }
+    double effective_max_total_minutes() const noexcept {
+        if (!custom_stop) return max_total_minutes;
+        return (custom_max_duration_minutes > 0.0) ? custom_max_duration_minutes : kUnboundedStopMinutes;
+    }
+    int effective_max_steps() const noexcept {
+        return custom_stop ? custom_max_steps : max_steps;
+    }
 
     static AutoWoodcuttingConfig from_json(std::string_view json_text);
 };

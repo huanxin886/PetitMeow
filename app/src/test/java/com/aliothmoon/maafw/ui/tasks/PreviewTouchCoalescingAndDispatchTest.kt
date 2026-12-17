@@ -225,48 +225,4 @@ class PreviewTouchCoalescingAndDispatchTest {
         assertEquals("15 FPS · CAP", formatFpsBadgeText(14.8f, GameFpsSourceKind.FRAME_COUNT))
         assertEquals("30 FPS", formatFpsBadgeText(30f, GameFpsSourceKind.UNKNOWN))
     }
-
-    @Test
-    fun `low fps primary migrate banner respects migration gate PiP and dismiss state`() {
-        assertTrue(
-            shouldShowLowFpsMigrateHint(
-                showMigrateAction = true,
-                lowFpsHint = true,
-                dismissed = false,
-                isInPip = false,
-            ),
-        )
-        assertFalse(
-            shouldShowLowFpsMigrateHint(
-                showMigrateAction = false,
-                lowFpsHint = true,
-                dismissed = false,
-                isInPip = false,
-            ),
-        )
-        assertFalse(
-            shouldShowLowFpsMigrateHint(
-                showMigrateAction = true,
-                lowFpsHint = false,
-                dismissed = false,
-                isInPip = false,
-            ),
-        )
-        assertFalse(
-            shouldShowLowFpsMigrateHint(
-                showMigrateAction = true,
-                lowFpsHint = true,
-                dismissed = true,
-                isInPip = false,
-            ),
-        )
-        assertFalse(
-            shouldShowLowFpsMigrateHint(
-                showMigrateAction = true,
-                lowFpsHint = true,
-                dismissed = false,
-                isInPip = true,
-            ),
-        )
-    }
 }

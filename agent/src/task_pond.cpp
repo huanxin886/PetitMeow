@@ -1090,7 +1090,6 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     cfg.fishing.enable_sprint = false;
     cfg.fishing.auto_claim_footprints = false;
     cfg.fishing.patrol_only = false;
-    cfg.fishing.custom_stop = false;
 
     const auto root = parse_json(json);
     if (!root.ok() || !root.value.is_object()) {
@@ -1435,9 +1434,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             detail::emit_info(ctx, "鱼塘沿线钓鱼开局已自动压至俯视角");
         }
     }
+    double last_auto_jump_s = -1e9;
     while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
         if (catch_limit > 0 && out.total_catches >= catch_limit) {
-            out.message = "达到鱼塘钓鱼数量上限";
+            out.message = cfg.fishing.custom_stop ? "已达自定义钓获条数" : "达到鱼塘钓鱼数量上限";
             break;
         }
         const double cap_t0 = ctx.clock->now_s();
@@ -1451,6 +1451,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         }
         if (ctx.should_stop() || elapsed(ctx, deadline)) break;
         const auto frame = cap.value.view();
+        if (cfg.fishing.auto_jump && (ctx.clock->now_s() - last_auto_jump_s) >= 0.55 &&
+            JumpPromptDetector::is_visible(frame, *ctx.mapper)) {
+            (void)stick.tap_slot("jump_button", 0.04);
+            last_auto_jump_s = ctx.clock->now_s();
+        }
         auto handle_net_boundary = [&](bool require_visual_hint) -> int {
             const auto nr = require_visual_hint
                                 ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true, 8.0)

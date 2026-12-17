@@ -44,7 +44,7 @@ public:
           width(c.mapper->frame_width()),
           height(c.mapper->frame_height()),
           scale(safe.h / 720.0),
-          deadline(now() + 60.0 * cfg.max_total_minutes),
+          deadline(now() + 60.0 * cfg.effective_max_total_minutes()),
           station_deadline(now() + cfg.nav_timeout_per_tree_s) {
         joy.set_external_stop_probe([this] { return stopped(); });
     }
@@ -100,6 +100,10 @@ public:
         bool has_prev_route = false;
         Point prev_nearest{};
         double prev_heading = heading;
+        int trip_steps = 0;
+        double last_auto_jump_s = -1e9;
+        const int eff_max_trees = cfg.effective_max_trees();
+        const int eff_max_steps = cfg.effective_max_steps();
 
         while (!stopped()) {
             if (now() >= station_deadline) {
@@ -108,6 +112,11 @@ public:
             Image frame = capture();
             if (frame.empty()) {
                 return fail("截图失败或显示区域已改变");
+            }
+            if (cfg.auto_jump && (now() - last_auto_jump_s) >= 0.55 &&
+                JumpPromptDetector::is_visible(frame.view(), *ctx.mapper)) {
+                (void)joy.tap_slot("jump_button", 0.04);
+                last_auto_jump_s = now();
             }
             if (const auto nr = net_guard_.check_throttled(
                     ctx, frame.view(), &joy, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
@@ -303,8 +312,8 @@ public:
                 if (outcome == HarvestOutcome::Done) {
                     ++done;
                     detail::emit_info(ctx, "站点命中已确认，本次完成 " + std::to_string(done) + " 棵");
-                    if (cfg.max_trees > 0 && done >= cfg.max_trees) {
-                        return complete("已达到采集上限");
+                    if (eff_max_trees > 0 && done >= eff_max_trees) {
+                        return complete(cfg.custom_stop ? "已达到自定义砍树上限" : "已达到采集上限");
                     }
                     if (route.status == RouteStatus::End) {
                         return complete("已完成开放路线末站");
@@ -335,6 +344,10 @@ public:
             if (stopped() || !route_step(ctx, joy, step_route)) {
                 return fail("移动触控未完成");
             }
+            ++trip_steps;
+            if (eff_max_steps > 0 && trip_steps >= eff_max_steps) {
+                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+            }
             if (leaving) {
                 ++steps_since_harvest;
             }
@@ -346,6 +359,9 @@ public:
             heading = route.heading;
             moved = true;
             previous = std::move(frame);
+        }
+        if (cfg.custom_stop && now() >= deadline) {
+            return complete("已达自定义最长时长");
         }
         return fail("运行时间已到");
     }

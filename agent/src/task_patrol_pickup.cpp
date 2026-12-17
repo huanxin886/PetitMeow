@@ -1409,6 +1409,7 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
     nav::NavSessionOptions nav_opt{};
     nav_opt.use_cached_map = cfg.use_cached_map;
     nav_opt.island_id = cfg.island_id;
+    nav_opt.auto_jump_on_prompt = cfg.allow_jump;
 
     if (is_coast_target) {
         detail::emit_info(ctx, "开始自动寻路前往海边……");

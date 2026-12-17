@@ -412,9 +412,10 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) continue;
 
-        // 直行途中遇到 1 层台子/小溪亮出黄色跳跃圆钮：保持前推并发按跳翻越，不误判为卡滞。
+        // 直行途中遇到 1 层台子/小溪亮出黄色跳跃圆钮：仅在开启自动跳跃时保持前推并发按跳翻越。
         bool auto_jumped = false;
-        if (ctx.mapper != nullptr && ctx.clock != nullptr && (ctx.clock->now_s() - last_jump_s) >= 0.55 &&
+        if (nav != nullptr && nav->auto_jump_on_prompt() &&
+            ctx.mapper != nullptr && ctx.clock != nullptr && (ctx.clock->now_s() - last_jump_s) >= 0.55 &&
             ::petit::JumpPromptDetector::is_visible(cap.value.view(), *ctx.mapper)) {
             (void)joy.tap_slot("jump_button", 0.05, !release_now);
             last_jump_s = ctx.clock->now_s();
@@ -1102,8 +1103,9 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                 const bool did_reprobe =
                     (ctx.clock->now_s() + 2.5 < tier2_deadline) ? maybe_reprobe(ctx, true, false) : false;
                 if (!did_reprobe && !ctx.should_stop()) {
-                    // 优先检查脚前是否亮出黄色跳跃圆钮（卡在 1 层台子/小溪边）：直接前推并并发按跳翻越！
+                    // 仅在开启自动跳跃时检查脚前黄色跳跃圆钮并并发按跳翻越，否则直接走侧移绕障。
                     const bool jump_ready =
+                        options_.auto_jump_on_prompt &&
                         !last_frame.empty() && ctx.mapper != nullptr &&
                         ::petit::JumpPromptDetector::is_visible(last_frame.view(), *ctx.mapper);
                     if (jump_ready) {

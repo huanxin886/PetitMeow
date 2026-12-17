@@ -54,6 +54,11 @@
       "auto_eat": true,
       "nav_timeout_per_tree_s": 45,
       "max_total_minutes": 60,
+      "custom_stop": false,
+      "custom_target_trees": 0,
+      "custom_max_duration_minutes": 0,
+      "custom_max_steps": 0,
+      "auto_jump": false,
       "sun_hours": "07:00-16:00"
     },
     "timeout": 21600000

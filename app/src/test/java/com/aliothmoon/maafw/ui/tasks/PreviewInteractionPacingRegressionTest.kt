@@ -416,16 +416,7 @@ class PreviewInteractionPacingRegressionTest {
     }
 
     @Test
-    fun previewBadgeAndPrimaryMigrationGuardFollowRunningAndWatchdogTransitions() {
-        // Active background task never allows primary-display migration and surfaces fault states.
-        assertFalse(
-            canShowMigrateToPrimaryButton(
-                backend = RemoteBackend.SHIZUKU,
-                privilegedConnected = true,
-                running = true,
-                watchdogState = WatchdogState.READY,
-            ),
-        )
+    fun previewBadgeFollowsRunningAndWatchdogTransitions() {
         assertEquals(
             PreviewBadgeStatus.RUNNING,
             resolvePreviewBadgeStatus(WatchdogState.READY, running = true),
@@ -437,24 +428,6 @@ class PreviewInteractionPacingRegressionTest {
         assertEquals(
             PreviewBadgeStatus.DISPLAY_DRIFT,
             resolvePreviewBadgeStatus(WatchdogState.DISPLAY_DRIFT, running = true),
-        )
-
-        // Idle privileged session allows migration only when watchdog confirms READY.
-        assertTrue(
-            canShowMigrateToPrimaryButton(
-                backend = RemoteBackend.ROOT,
-                privilegedConnected = true,
-                running = false,
-                watchdogState = WatchdogState.READY,
-            ),
-        )
-        assertFalse(
-            canShowMigrateToPrimaryButton(
-                backend = RemoteBackend.ACCESSIBILITY,
-                privilegedConnected = true,
-                running = false,
-                watchdogState = WatchdogState.READY,
-            ),
         )
         assertEquals(
             PreviewBadgeStatus.READY,

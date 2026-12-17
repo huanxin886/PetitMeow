@@ -2748,6 +2748,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
     if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
     if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
+    if (const auto* v = obj.find("auto_jump"); v && v->is_bool()) cfg.auto_jump = v->as_bool();
     return cfg;
 }
 
@@ -2890,7 +2891,8 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("continuous_sprint", res.config.continuous_sprint) ||
         !read_strict_bool("use_cached_map", res.config.use_cached_map) ||
         !read_strict_bool("auto_nav_to_coast", res.config.auto_nav_to_coast) ||
-        !read_strict_bool("enable_visit_unstuck", res.config.enable_visit_unstuck)) {
+        !read_strict_bool("enable_visit_unstuck", res.config.enable_visit_unstuck) ||
+        !read_strict_bool("auto_jump", res.config.auto_jump)) {
         return reject(res.reject_code, res.reject_reason);
     }
     parse_footprints_schedule_json(obj, res.config.footprints_schedule);

@@ -2177,6 +2177,21 @@ PETIT_TEST(CoastSkyBandRejectAndIdleHudWorldInteractPillsSafe) {
         nav::NavSessionOptions opt{};
         opt.island_id = iid;
         opt.allow_initial_map_open = false;
+        // 默认关闭 auto_jump_on_prompt：碰到黄色跳跃图标绝不自动按跳
+        EXPECT_FALSE(opt.auto_jump_on_prompt);
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+        ns.pose_estimator_mut().reset(4.5, 6.5, 90.0, 0.2, 3.0, true);
+        {
+            const std::vector<nav::TileCoord> path0{{4, 6}, {5, 6}, {6, 6}};
+            petit::VirtualJoystick joy0(guard, mapper, clk);
+            petit::Image cur0;
+            (void)ns.step_along_path(ctx, joy0, ledge_frame, cur0, path0, 2, "to_coast", true);
+            joy0.release_all();
+            EXPECT_EQ(tb.c2_downs, 0);
+            tb.c0_ups = 0;
+        }
+        // 显式开启 auto_jump_on_prompt=true：保持 contact 0 不抬指并用 contact 2 并发按跳
+        opt.auto_jump_on_prompt = true;
         EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
         ns.pose_estimator_mut().reset(4.5, 6.5, 90.0, 0.2, 3.0, true);
 

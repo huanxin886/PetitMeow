@@ -397,24 +397,7 @@ internal fun LivePreview(
     modifier: Modifier = Modifier,
     /** 卡片在 window 中的位置，给画中画的进入动画用 */
     onBoundsChanged: ((Rect?) -> Unit)? = null,
-    canMigrateToPrimary: Boolean? = null,
-    onMigrateToPrimary: (() -> Unit)? = null,
 ) {
-    val sessionVm = rememberOptionalSessionViewModel()
-    val sessionState = sessionVm?.uiState?.collectAsStateWithLifecycle()?.value
-    val showMigrateAction = !LocalIsInPip.current && (
-        canMigrateToPrimary ?: sessionState?.let {
-            canShowMigrateToPrimaryButton(
-                backend = it.remoteAccess.configuredBackend,
-                privilegedConnected = it.privilegedServiceConnected,
-                running = running,
-                watchdogState = watchdogState,
-            )
-        } ?: false
-    )
-    val triggerMigrate: () -> Unit = onMigrateToPrimary ?: {
-        sessionVm?.onIntent(SessionIntent.MigrateToPrimaryForManualPlay)
-    }
     // 尺寸靠 aspectRatio 算而不是 BoxWithConstraints：后者是 SubcomposeLayout，
     // 测量期的首次组合撞上 movableContent 搬家会拿到已停用的节点（Apply is called on
     // deactivated node），翻页动画强制 remeasure 时必崩。matchHeightConstraintsFirst
@@ -431,14 +414,6 @@ internal fun LivePreview(
             MaaCardSurface(modifier = cardModifier.then(boundsReporting)) {
                 Box(Modifier.fillMaxSize()) {
                     LivePreviewIdleArt()
-                    if (showMigrateAction) {
-                        MigrateToPrimaryPillButton(
-                            onClick = triggerMigrate,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(MaaDesignTokens.Spacing.sm),
-                        )
-                    }
                 }
             }
             return@Box
@@ -456,81 +431,14 @@ internal fun LivePreview(
                         .align(Alignment.TopEnd)
                         .padding(MaaDesignTokens.Spacing.sm),
                 )
-                if (showMigrateAction) {
-                    MigrateToPrimaryPillButton(
-                        onClick = triggerMigrate,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(MaaDesignTokens.Spacing.sm),
-                    )
-                }
             }
         }
     }
 }
 
-/**
- * 预览页「切回主屏手操」按钮的门控条件：
- * 仅在 Root/Shizuku 特权后端已连接、未跑自动任务且后台虚拟屏存在活跃应用（READY）时开放，
- * 严守后台自动运行期绝不触碰 Display #0 的隔离铁律。
- */
-internal fun canShowMigrateToPrimaryButton(
-    backend: RemoteBackend,
-    privilegedConnected: Boolean,
-    running: Boolean,
-    watchdogState: WatchdogState,
-): Boolean = backend.isPrivileged &&
-    privilegedConnected &&
-    !running &&
-    watchdogState == WatchdogState.READY
-
-internal fun canShowMigrateToPrimaryButton(state: SessionUiState): Boolean =
-    canShowMigrateToPrimaryButton(
-        backend = state.remoteAccess.configuredBackend,
-        privilegedConnected = state.privilegedServiceConnected,
-        running = state.runner.phase.isBusy,
-        watchdogState = state.watchdogState,
-    )
-
 @Composable
 private fun rememberOptionalSessionViewModel(): SessionViewModel? = remember {
     runCatching { GlobalContext.getOrNull()?.getOrNull<SessionViewModel>() }.getOrNull()
-}
-
-@Composable
-private fun MigrateToPrimaryPillButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
-        color = Color.Black.copy(alpha = 0.62f),
-        contentColor = Color.White,
-    ) {
-        Row(
-            modifier = Modifier.padding(
-                horizontal = MaaDesignTokens.Spacing.sm,
-                vertical = MaaDesignTokens.Spacing.xs,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Smartphone,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(MaaDesignTokens.IconSize.xs),
-            )
-            Text(
-                text = stringResource(R.string.preview_action_migrate_primary),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                maxLines = 1,
-            )
-        }
-    }
 }
 
 internal enum class PreviewBadgeStatus {
@@ -573,81 +481,6 @@ private fun WatchdogStatusBadge(status: PreviewBadgeStatus, modifier: Modifier =
         Box(Modifier.size(MaaDesignTokens.IconSize.dotMd).clip(CircleShape).background(dotColor))
         Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = Color.White)
-    }
-}
-
-/**
- * 轻量低帧主屏引导胶囊门控：仅在允许切回主屏（特权已连 + 非运行期 + READY）、
- * 持续检测到手操低帧、非画中画且用户未手动关闭时展示，绝不擅自自动切回主屏。
- */
-internal fun shouldShowLowFpsMigrateHint(
-    showMigrateAction: Boolean,
-    lowFpsHint: Boolean,
-    dismissed: Boolean,
-    isInPip: Boolean,
-): Boolean = !isInPip && showMigrateAction && lowFpsHint && !dismissed
-
-@Composable
-private fun LowFpsPrimaryMigrateBanner(
-    currentFps: Float?,
-    onMigrate: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val fpsInt = currentFps?.takeIf { it > 0f }?.roundToInt()
-    val hintText = if (fpsInt != null) {
-        stringResource(R.string.preview_low_fps_migrate_hint_fmt, fpsInt)
-    } else {
-        stringResource(R.string.preview_low_fps_migrate_hint_generic)
-    }
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
-        color = Color.Black.copy(alpha = 0.74f),
-        contentColor = Color.White,
-    ) {
-        Row(
-            modifier = Modifier.padding(
-                horizontal = MaaDesignTokens.Spacing.sm,
-                vertical = MaaDesignTokens.Spacing.xs,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-        ) {
-            Text(
-                text = hintText,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.92f),
-                maxLines = 1,
-            )
-            Surface(
-                onClick = onMigrate,
-                shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ) {
-                Text(
-                    text = stringResource(R.string.preview_low_fps_migrate_action),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(
-                        horizontal = MaaDesignTokens.Spacing.sm,
-                        vertical = MaaDesignTokens.Spacing.xs,
-                    ),
-                    maxLines = 1,
-                )
-            }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = stringResource(R.string.preview_low_fps_hint_dismiss),
-                    tint = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.size(MaaDesignTokens.IconSize.xs),
-                )
-            }
-        }
     }
 }
 
@@ -753,9 +586,6 @@ internal fun FullscreenPreview(
     onExit: () -> Unit,
     onTouch: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
     content: @Composable () -> Unit,
-    canMigrateToPrimary: Boolean? = null,
-    onMigrateToPrimary: (() -> Unit)? = null,
-    lowFpsHintOverride: Boolean? = null,
     activeVirtualDisplayId: Int? = null,
     hadActiveVirtualDisplay: Boolean = false,
     runMode: RunMode? = null,
@@ -766,13 +596,6 @@ internal fun FullscreenPreview(
     val activity = LocalContext.current.findActivity()
     val sessionVm = rememberOptionalSessionViewModel()
     val sessionState = sessionVm?.uiState?.collectAsStateWithLifecycle()?.value
-    val observedLowFpsHint = sessionVm?.manualLowFpsHint?.collectAsStateWithLifecycle()?.value ?: false
-    val observedFps = sessionVm?.gameFps?.collectAsStateWithLifecycle()?.value
-    val lowFpsHint = lowFpsHintOverride ?: observedLowFpsHint
-    var lowFpsBannerDismissed by remember { mutableStateOf(false) }
-    LaunchedEffect(lowFpsHint) {
-        if (!lowFpsHint) lowFpsBannerDismissed = false
-    }
     val effectiveRunMode = runMode ?: sessionState?.runMode
     val effectivePrivilegedConnected = privilegedConnected ?: sessionState?.privilegedServiceConnected
     val effectiveWatchdogState = watchdogState ?: sessionState?.watchdogState
@@ -794,17 +617,6 @@ internal fun FullscreenPreview(
         )
     } else {
         PreviewInteractiveState.INTERACTIVE
-    }
-    val showMigrateAction = canMigrateToPrimary ?: sessionState?.let(::canShowMigrateToPrimaryButton) ?: false
-    val showLowFpsBanner = interactiveState == PreviewInteractiveState.INTERACTIVE &&
-        shouldShowLowFpsMigrateHint(
-            showMigrateAction = showMigrateAction,
-            lowFpsHint = lowFpsHint,
-            dismissed = lowFpsBannerDismissed,
-            isInPip = LocalIsInPip.current,
-        )
-    val triggerMigrate: () -> Unit = onMigrateToPrimary ?: {
-        sessionVm?.onIntent(SessionIntent.MigrateToPrimaryForManualPlay)
     }
 
     DisposableEffect(activity) {
@@ -855,44 +667,18 @@ internal fun FullscreenPreview(
                 modifier = Modifier.align(Alignment.Center),
             )
         }
-        if (showLowFpsBanner) {
-            // 置于顶部居中避开双手拇指操作区与左右角标/按钮，非模态不阻挡全屏手操
-            LowFpsPrimaryMigrateBanner(
-                currentFps = observedFps,
-                onMigrate = {
-                    onExit()
-                    triggerMigrate()
-                },
-                onDismiss = { lowFpsBannerDismissed = true },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = MaaDesignTokens.Spacing.sm),
-            )
-        }
-        Row(
+        IconButton(
+            onClick = onExit,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(MaaDesignTokens.Spacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
         ) {
-            if (showMigrateAction) {
-                MigrateToPrimaryPillButton(
-                    onClick = {
-                        // 先退出全屏预览恢复方向与系统栏，同时将游戏无损热迁回主屏 Display #0
-                        onExit()
-                        triggerMigrate()
-                    },
-                )
-            }
-            IconButton(onClick = onExit) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = stringResource(R.string.tasks_preview_exit_fullscreen),
-                    tint = Color.White,
-                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                )
-            }
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = stringResource(R.string.tasks_preview_exit_fullscreen),
+                tint = Color.White,
+                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+            )
         }
     }
 }
