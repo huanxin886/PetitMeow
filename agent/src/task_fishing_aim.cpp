@@ -844,10 +844,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     // #712 手机端长按抛竿单指摇杆真实中心 (1132,526)@720P（用户校准优先），静止等待 >=260ms 越过 Unity 250ms 长按门槛；
     // 在 Anti-Windup 安全半径 <= 0.95*R_max (114*s) 内 move(0, ax, ay) 增量闭环微调，绝不超拉撞墙；
-    // 真机实测取消按钮「✕」位于抛竿键右上方 (1222,400)@720P（+90,-126），滑入红亮区松手取消抛竿并复检 is_idle_hud。
+    // 真机实测取消按钮「✕」位于抛竿键正右上方 (1218,336)@720P（+86,-190），滑入红亮区松手即可零兜底秒取消。
     constexpr double kMaxStickRadius720 = kReticleMaxStickRadius720;
-    constexpr double kCancelOffsetX720 = 90.0;
-    constexpr double kCancelOffsetY720 = -126.0;
+    constexpr double kCancelOffsetX720 = 86.0;
+    constexpr double kCancelOffsetY720 = -190.0;
 
     if (authorize_release && ctx.should_stop()) {
         res.cancelled = true;
@@ -984,7 +984,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
                 cur_ax = sx;
                 cur_ay = sy;
-                ctx.clock->sleep_s(step < kCancelSteps ? 0.025 : 0.28);
+                ctx.clock->sleep_s(step < kCancelSteps ? 0.020 : 0.22);
             }
             (void)reached_cancel;
         }
@@ -992,7 +992,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             ctx.touch->release_all();
         }
         if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.25);
+            ctx.clock->sleep_s(0.18);
             if (authorize_release && ctx.should_stop()) {
                 res.cancelled = true;
                 res.cast_released = false;

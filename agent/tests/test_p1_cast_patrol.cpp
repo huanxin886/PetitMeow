@@ -2366,8 +2366,8 @@ PETIT_TEST(V037EmptyWaterFastAbortUsesRealCancelZone) {
     EXPECT_FALSE(ar.cast_released);
     EXPECT_TRUE(elapsed < 2.0);
     EXPECT_TRUE(!hw.moves.empty());
-    EXPECT_EQ(hw.moves.back().x, 1222);
-    EXPECT_EQ(hw.moves.back().y, 400);
+    EXPECT_EQ(hw.moves.back().x, 1218);
+    EXPECT_EQ(hw.moves.back().y, 336);
 }
 
 PETIT_TEST(V037PreCastOccludedSolidHitReleases) {
