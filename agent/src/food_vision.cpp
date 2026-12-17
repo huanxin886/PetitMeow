@@ -33,6 +33,17 @@ const std::vector<std::string_view>& no_stamina_keywords() {
     return kList;
 }
 
+const std::vector<std::string_view>& coop_stamina_depleted_keywords() {
+    // #260/#265: 联机生机值耗尽无法通过进食恢复，命中后应直接安全停机而非反复吃食物。
+    static const std::vector<std::string_view> kList = {
+        "联机生机值已耗尽",
+        "生机值已耗尽",
+        "今日联机生机值已达上限",
+        "联机生机已耗尽",
+    };
+    return kList;
+}
+
 const std::vector<std::string_view>& bag_full_keywords() {
     static const std::vector<std::string_view> kList = {
         "背包已满", "背包空间不足", "背包满了", "鱼竿损坏", "工具耐久", "鱼饵不足", "没有鱼饵",
@@ -41,8 +52,9 @@ const std::vector<std::string_view>& bag_full_keywords() {
 }
 
 const std::vector<std::string_view>& reject_cast_keywords() {
+    // #265: 移除过宽/过时误判词："太远"（易误伤无关距离提示）、"不可钓鱼"/"不能钓鱼"（旧版冗余词）。
     static const std::vector<std::string_view> kList = {
-        "离水面近一点", "无法钓鱼", "不可钓鱼", "不能钓鱼", "太远",
+        "离水面近一点", "无法钓鱼",
     };
     return kList;
 }
@@ -139,6 +151,10 @@ bool contains_any_keyword(const std::vector<std::string>& texts,
 
 bool is_no_stamina_texts(const std::vector<std::string>& texts) {
     return contains_any_keyword(texts, no_stamina_keywords());
+}
+
+bool is_coop_stamina_depleted_texts(const std::vector<std::string>& texts) {
+    return contains_any_keyword(texts, coop_stamina_depleted_keywords());
 }
 
 bool is_bag_full_texts(const std::vector<std::string>& texts) {

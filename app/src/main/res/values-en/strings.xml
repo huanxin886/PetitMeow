@@ -1664,6 +1664,9 @@
     <string name="diag_hint_vd_disconnected">Virtual display disconnected or target app left the display. Check Shizuku/Root status, disable battery optimization, and retry.</string>
     <string name="diag_hint_white_splash">Game splash screen or startup timed out. Increase launch timeout, check network/hotfix updates, or launch once manually.</string>
     <string name="diag_hint_low_stamina">Low character stamina detected. Restore stamina/food or enable the auto-eat assist option before retrying.</string>
+    <string name="coop_stamina_depleted_title">Co-op Vitality Depleted</string>
+    <string name="coop_stamina_depleted_hint">Co-op vitality is depleted. The task stopped safely to avoid idle looping or unnecessary auto-eat.</string>
+    <string name="coop_stamina_stop_reason">Daily co-op vitality depleted; task stopped early</string>
     <string name="diag_hint_a11y_pinch">Accessibility mode has limited pinch/zoom gesture support on some ROMs. Switch to Shizuku/Root virtual display or adjust camera zoom manually.</string>
     <string name="diag_hint_adb_input">Simulated touch input was blocked. Enable \"USB debugging (Security settings)\" in Developer Options (a reboot may be required).</string>
     <string name="diag_hint_agent_crash">Native Agent exited unexpectedly. Expand the stderr tail below or export an offline debug ZIP for analysis.</string>
