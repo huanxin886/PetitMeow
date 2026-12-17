@@ -683,6 +683,10 @@ class MaaRunner(
                 }
                 continue
             }
+            // Close the race window where stop() / stopForFailure() ran between pre-dispatch check and PostTask.
+            if (isStopRequested()) {
+                lib.MaaTaskerPostStop(activeTasker)
+            }
 
             val status = try {
                 lib.MaaTaskerWait(activeTasker, taskId)
@@ -761,6 +765,9 @@ class MaaRunner(
                 receipt = null,
                 currentDisplayGeneration = resolveCurrentDisplayGeneration(),
             )
+        }
+        if (isStopRequested()) {
+            lib.MaaTaskerPostStop(currentTasker)
         }
         val status = lib.MaaTaskerWait(currentTasker, taskId)
         flushAgents()
