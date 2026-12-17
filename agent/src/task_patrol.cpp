@@ -1664,7 +1664,9 @@ void center_camera_on_fish(TaskContext& ctx,
                                        std::to_string(static_cast<int>(std::lround(bearing_deg))) +
                                        "°，drag_dx=" + std::to_string(static_cast<int>(std::lround(step_dx))) + "）");
         }
-        (void)stick.drag_camera(step_dx, 0.0, 5, 0.018, /*resume_move=*/false);
+        const int drag_steps = prof.fast_damped_first_jump ? 4 : 5;
+        const double drag_step_s = prof.fast_damped_first_jump ? 0.014 : 0.018;
+        (void)stick.drag_camera(step_dx, 0.0, drag_steps, drag_step_s, /*resume_move=*/false);
         out_total_cam_dx += step_dx;
         rotated_any = true;
         ctx.clock->sleep_s(prof.cam_step_sleep_s);
@@ -1732,7 +1734,10 @@ void center_camera_on_fish(TaskContext& ctx,
                 (face_angle + VirtualJoystick::kPi * 0.5) * kRadToDeg;
         }
         ctx.clock->sleep_s(prof.face_settle_s);
-        if (detect_fn && ctx.frames && !ctx.should_stop()) {
+        // 0.3.7 极速精准在转镜后已执行一次鲜帧检测，原地微转向（75~95ms）位移极小且紧接着瞄准首帧即会重新检测，
+        // 跳过此处冗余全帧 ONNX 推理可直省 250~450ms [ALIGN] 定位延迟。
+        const bool skip_post_face_detect = (prof.fast_damped_first_jump && rotated_any);
+        if (!skip_post_face_detect && detect_fn && ctx.frames && !ctx.should_stop()) {
             if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                 const auto fresh = detect_fn(fc.value.view());
                 if (!fresh.empty()) {
@@ -1992,8 +1997,11 @@ ApproachFishResult approach_fish_in_topdown_view(
             }
         }
 
-        const double move_px = std::clamp(safe_walk_px, 32.0, 130.0);
-        const double step_dur = std::clamp(move_px / 285.0, 0.14, 0.36);
+        const bool gentle_approach = (trigger_dist_720 >= 270.0) || (max_steps <= 2 && trigger_dist_720 >= 200.0);
+        const double max_move_px = gentle_approach ? 120.0 : 130.0;
+        const double max_step_dur = gentle_approach ? 0.32 : 0.36;
+        const double move_px = std::clamp(safe_walk_px, 32.0, max_move_px);
+        const double step_dur = std::clamp(move_px / 285.0, 0.14, max_step_dur);
         const double move_angle = std::atan2(commit_uy, commit_ux);
         if (step == 0) {
             detail::emit_info(ctx, "俯视角估算鱼影距离 " + std::to_string(static_cast<int>(std::lround(cur_est_dist))) +
@@ -2012,7 +2020,7 @@ ApproachFishResult approach_fish_in_topdown_view(
             break;
         }
         ++out.steps_taken;
-        ctx.clock->sleep_s(0.06);
+        ctx.clock->sleep_s(gentle_approach ? 0.04 : 0.06);
         if (ctx.should_stop()) break;
 
         auto cap = ctx.frames->capture();
@@ -2121,9 +2129,10 @@ ApproachFishResult approach_fish_in_topdown_view(
                 (void)stick.drag_camera(-peek_net_dx, 0.0, 4, 0.015, /*resume_move=*/false);
             }
         }
-        // 复检/微扫重新锁定且未抵岸未卡滞时，若仍偏远 (>245px) 补 1 步快速跟进拉入抛竿舒适区；
+        // 复检/微扫重新锁定且未抵岸未卡滞时，若仍偏远 (>max(245, trigger_dist_720)) 补 1 步快速跟进拉入抛竿舒适区；
         // 补步前同样执行水岸线安全预算校验，步后先清空旧可见态并仅在重新检出时恢复 fish_visible。
-        if (fish_visible && !out.hit_waterline && !out.stalled && out.final_dist_720 > 245.0 && !ctx.should_stop()) {
+        const double extra_step_thresh = std::max(245.0, trigger_dist_720);
+        if (fish_visible && !out.hit_waterline && !out.stalled && out.final_dist_720 > extra_step_thresh && !ctx.should_stop()) {
             const double dx_f = (static_cast<double>(target.cx) - center_x) / s;
             const double dy_f = (static_cast<double>(target.cy) - player_y) / s;
             const double df = std::hypot(dx_f, dy_f);
@@ -2216,6 +2225,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     stick.release_camera(TouchReleaseReason::Interact);
     auto fishing_timing = RouteMetrics::measure_active(ctx, RoutePhase::Fishing);
     bool stamina_retried = false;
+    bool invalid_knob_retried = false;
     bool clamped_turn_retried = false;
     int escaped_retries = 0;
     constexpr int kMaxEscapedRetries = 2;
@@ -2333,9 +2343,10 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             fishing_timing.finish(RouteResult::Cancelled);
             return FishAttemptResult::CompetitorAborted;
         }
-        // #712 t=0.30s 右下红球极速早停后自动强制转向面对鱼影并重瞄一次，避免白丢有效鱼影。
-        if (ar.invalid_knob_early_abort && !clamped_turn_retried && !ctx.should_stop()) {
-            clamped_turn_retried = true;
+        // #712 t=0.30s 右下红球极速早停后自动强制转向面对鱼影并重瞄一次，避免白丢有效鱼影；
+        // 使用独立 invalid_knob_retried 标志不占用后续 Clamped 超距重试额度，并刷新鱼影坐标与必要转镜居中，避免重试斜抛超距。
+        if (ar.invalid_knob_early_abort && !invalid_knob_retried && !ctx.should_stop()) {
+            invalid_knob_retried = true;
             const double cur_heading_deg = tracked_body_heading_deg.value_or(0.0);
             const auto forced_align = ensure_body_facing_fish_before_cast(
                 ctx, stick, {target.cx, target.cy}, cur_heading_deg,
@@ -2343,6 +2354,43 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             tracked_body_heading_deg = forced_align.new_body_heading_screen_deg;
             if (refresh_aim_cache_fn) {
                 refresh_aim_cache_fn();
+            }
+            if (live_detect_fn && ctx.frames && ctx.mapper && !ctx.should_stop()) {
+                if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
+                    const auto fresh = live_detect_fn(fc.value.view());
+                    const double s_rf = std::max(0.25, ctx.mapper->scale());
+                    const FishShadow* best_f = nullptr;
+                    double best_d = 1e18;
+                    for (const auto& f : fresh) {
+                        const double d = std::hypot(static_cast<double>(f.cx - target.cx),
+                                                    static_cast<double>(f.cy - target.cy));
+                        if (d < best_d) {
+                            best_d = d;
+                            best_f = &f;
+                        }
+                    }
+                    if (best_f != nullptr && best_d <= 240.0 * s_rf) {
+                        target = *best_f;
+                    }
+                    const Rect safe_rf = ctx.mapper->safe_rect();
+                    const double mid_x_rf = static_cast<double>(safe_rf.x) + static_cast<double>(safe_rf.w) * 0.5;
+                    if (std::abs(static_cast<double>(target.cx) - mid_x_rf) / s_rf > 110.0) {
+                        double extra_cam_dx = (io_aim_cam_dx != nullptr) ? *io_aim_cam_dx : 0.0;
+                        double recentered_deg = 9999.0;
+                        center_camera_on_fish(ctx, stick, target, detect_fn, extra_cam_dx,
+                                              prof.clamp_retry_cam_max_total_dx, 2, cfg.cast_strategy,
+                                              std::nullopt, &recentered_deg);
+                        if (io_aim_cam_dx != nullptr) {
+                            *io_aim_cam_dx = extra_cam_dx;
+                        }
+                        if (recentered_deg < 9000.0) {
+                            tracked_body_heading_deg = recentered_deg;
+                        }
+                        if (refresh_aim_cache_fn) {
+                            refresh_aim_cache_fn();
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -2370,10 +2418,13 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             center_camera_on_fish(ctx, stick, target, detect_fn, extra_cam_dx,
                                   prof.clamp_retry_cam_max_total_dx, prof.clamp_retry_cam_max_iters, cfg.cast_strategy);
             if (approach_water_mask_fn) {
+                const double retry_trigger_720 = prof.fast_damped_first_jump ? 215.0 : 155.0;
+                const double retry_ideal_720 = prof.fast_damped_first_jump ? 185.0 : 130.0;
+                const int retry_max_steps = prof.fast_damped_first_jump ? 1 : 4;
                 const auto ap_retry = approach_fish_in_topdown_view(
                     ctx, stick, target, detect_fn, approach_water_mask_fn,
-                    /*trigger_dist_720=*/155.0, /*ideal_dist_720=*/130.0,
-                    /*max_steps=*/4, &extra_cam_dx);
+                    retry_trigger_720, retry_ideal_720,
+                    retry_max_steps, &extra_cam_dx);
                 if (prof.recenter_after_approach && ap_retry.reacquired && ctx.mapper && !ctx.should_stop()) {
                     const double s_r = std::max(0.25, ctx.mapper->scale());
                     const Rect safe_r = ctx.mapper->safe_rect();
@@ -7732,10 +7783,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         estimate_topdown_fish_dist_720(*ctx.mapper, {target.cx, target.cy})));
                     const double final_dx_720 = std::abs(static_cast<double>(target.cx) - cx_mid_pre) / s_cf_pre;
                     const double final_dy_up_720 = (static_cast<double>(safe_pre.y) + 420.0 * s_cf_pre - static_cast<double>(target.cy)) / s_cf_pre;
-                    // 高置信 ONNX 鱼影在俯视角靠岸走近 1..2 步后若被浅水浪花瞬时遮挡 (!ap.reacquired)，
-                    // 只要几何投影估距已落入 95..325px 舒适射程，直接切入抛竿瞄准镜由 strict_hit 二次复核，不再白白丢弃真鱼！
+                    // 高置信 ONNX 鱼影在俯视角靠岸走近 1..2 步后若仅被浅水浪花瞬时遮挡 1 步 (!ap.reacquired && ap.lost_steps <= 1)，
+                    // 只要几何投影估距已落入 95..325px 舒适射程，直接切入抛竿瞄准镜由 strict_hit 二次复核；
+                    // 若连续 >=2 步追近均未再见鱼影 (lost_steps >= 2)，说明鱼已游离/出画，直接跳过避免对空水盲瞄。
                     const bool allow_projected_aim_verify =
-                        (!ap.reacquired && has_bobber_tpl && cand.from_onnx && cand.score >= 0.45 &&
+                        (!ap.reacquired && ap.lost_steps <= 1 && has_bobber_tpl && cand.from_onnx && cand.score >= 0.45 &&
                          ap.steps_taken >= 1 && est_dist_720 >= 95 && est_dist_720 <= 325 &&
                          final_dx_720 <= 165.0 && final_dy_up_720 >= -10.0);
                     if (!ap.reacquired && !allow_projected_aim_verify) {
@@ -11509,13 +11561,18 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                                                          river_fish_ai);
                     };
                     double river_aim_cam_dx = 0.0;
+                    double river_aligned_deg = 9999.0;
                     center_camera_on_fish(ctx, stick, river_target, reacquire_fn, river_aim_cam_dx,
-                                          /*max_total_cam_dx=*/460.0, /*max_iters=*/3, cfg.cast_strategy);
+                                          /*max_total_cam_dx=*/460.0, /*max_iters=*/3, cfg.cast_strategy,
+                                          std::nullopt, &river_aligned_deg);
+                    const std::optional<double> river_body_heading =
+                        (river_aligned_deg < 9000.0) ? std::optional<double>(river_aligned_deg) : std::nullopt;
                     auto river_water_mask_fn = [&](const ImageView& rf) -> Image {
                         return segment_river_water(rf, ref_ptr).mask_small;
                     };
+                    // 河道靠岸理想距离保持在 168px（高于 145px 近距盲区线），避免先走近再被迫 180° 后退导致回不过头。
                     approach_fish_in_topdown_view(ctx, stick, river_target, reacquire_fn, river_water_mask_fn,
-                                                  /*trigger_dist_720=*/165.0, /*ideal_dist_720=*/135.0, /*max_steps=*/5);
+                                                  /*trigger_dist_720=*/195.0, /*ideal_dist_720=*/168.0, /*max_steps=*/5);
                     const int est_river_dist = static_cast<int>(std::lround(
                         estimate_topdown_fish_dist_720(*ctx.mapper, {river_target.cx, river_target.cy})));
                     detail::emit_info(ctx, "两帧确认 " + std::to_string(fishes.size()) + " 条河鱼影，俯视估距 " +
@@ -11532,7 +11589,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                         /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
                         /*cancel_down=*/false, side, reacquire_fn,
                         /*guard_competitor=*/false, {}, 1e18, &river_aim_cam_dx,
-                        {}, {}, river_water_mask_fn, &session_stats);
+                        {}, {}, river_water_mask_fn, &session_stats, river_body_heading);
                     const int r_delta_casts = std::max(0, res.casts_attempted - r_casts_before);
                     for (int dc = 0; dc < r_delta_casts; ++dc) funnel.record_cast();
                     if (f_res == FishAttemptResult::Caught) {

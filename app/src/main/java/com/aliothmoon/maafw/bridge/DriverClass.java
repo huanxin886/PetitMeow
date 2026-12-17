@@ -345,6 +345,8 @@ public final class DriverClass {
         }
         InputControlUtils.TouchResult result = InputControlUtils.moveResult(x, y, contact, displayId);
         if (result == InputControlUtils.TouchResult.DELIVERED) {
+            attempt.lastX = x;
+            attempt.lastY = y;
             attempt.acceptedMoves++;
             return true;
         }
@@ -374,6 +376,11 @@ public final class DriverClass {
             if (!attempt.acceptedDown) {
                 return false;
             }
+            // MaaControllerPostTouchUp 不带坐标，bridge_input 透传 (0,0) 占位；
+            // 若直接以 (0,0) 注入 ACTION_UP，TouchPointerSequence 会把抬手点覆盖到屏幕左上角，
+            // 导致拖入取消按钮「✕」(1218,336) 松手时被 Unity 判为移出取消区而误抛空竿。
+            int upX = (x == 0 && y == 0) ? attempt.lastX : x;
+            int upY = (x == 0 && y == 0) ? attempt.lastY : y;
             if (attempt.shellFallback) {
                 boolean epochRevoked = attempt.abortEpoch != automationAbortEpoch.get();
                 boolean leaseRevoked = leaseMgr != null
@@ -395,22 +402,22 @@ public final class DriverClass {
                 int maxH = (confirm != null && confirm.getActualHeight() > 0)
                         ? confirm.getActualHeight()
                         : (cfg != null ? cfg.getHeight() : 0);
-                boolean swipe = attempt.acceptedMoves > 0 || attempt.startX != x || attempt.startY != y;
+                boolean swipe = attempt.acceptedMoves > 0 || attempt.startX != upX || attempt.startY != upY;
                 boolean delivered = swipe
                         ? ShellTouchFallback.dispatchSwipe(
-                                displayId, attempt.startX, attempt.startY, x, y, held, maxW, maxH,
+                                displayId, attempt.startX, attempt.startY, upX, upY, held, maxW, maxH,
                                 attempt.allowStickyFallback)
                         : ShellTouchFallback.dispatchTap(
-                                displayId, x, y, held, maxW, maxH, attempt.allowStickyFallback);
+                                displayId, upX, upY, held, maxW, maxH, attempt.allowStickyFallback);
                 if (delivered) {
-                    int clampedX = ShellTouchFallback.clampCoord(x, maxW);
-                    int clampedY = ShellTouchFallback.clampCoord(y, maxH);
+                    int clampedX = ShellTouchFallback.clampCoord(upX, maxW);
+                    int clampedY = ShellTouchFallback.clampCoord(upY, maxH);
                     InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_DOWN, 0);
                     InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_UP, 0);
                 }
                 Ln.i(TAG + String.format(Locale.US,
                         ": touchUp %s backend=shell_fallback contact=%d at=(%d,%d) held=%dms display=%d delivered=%b moves=%d",
-                        swipe ? "swipe" : "tap", contact, x, y, held, displayId, delivered, attempt.acceptedMoves));
+                        swipe ? "swipe" : "tap", contact, upX, upY, held, displayId, delivered, attempt.acceptedMoves));
                 boolean ok = delivered && !attempt.failed;
                 if (ok && displayId > 0) {
                     virtualDisplayDeliveredTouchCount.incrementAndGet();
@@ -424,12 +431,12 @@ public final class DriverClass {
             if (pad > 0) {
                 SystemClock.sleep(pad);
             }
-            InputControlUtils.TouchResult result = InputControlUtils.upResult(x, y, contact, displayId);
+            InputControlUtils.TouchResult result = InputControlUtils.upResult(upX, upY, contact, displayId);
             boolean delivered = result == InputControlUtils.TouchResult.DELIVERED;
             boolean swipe = attempt.acceptedMoves > 0;
             Ln.i(TAG + String.format(Locale.US,
                     ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d delivered=%b moves=%d",
-                    swipe ? "swipe" : "tap", contact, x, y, held, fps, minHold, pad, displayId, delivered, attempt.acceptedMoves));
+                    swipe ? "swipe" : "tap", contact, upX, upY, held, fps, minHold, pad, displayId, delivered, attempt.acceptedMoves));
             boolean ok = delivered && !attempt.failed;
             if (ok && displayId > 0) {
                 virtualDisplayDeliveredTouchCount.incrementAndGet();

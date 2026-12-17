@@ -58,6 +58,8 @@ Image build_hud_valid_mask_small(int w, int h, bool bazaar_layout, const CoordMa
     int bl_y = 0;
     int br_x = 0;
     int br_y = 0;
+    int cast_x = 0;
+    int cast_y = 0;
 
     if (mapper != nullptr) {
         // 按 safe_rect 真实边角与 MatchHeight 缩放系数映射到 (w, h)，消除 20:9 与挖孔 safe_insets 掩膜偏移。
@@ -71,28 +73,33 @@ Image build_hud_valid_mask_small(int w, int h, bool bazaar_layout, const CoordMa
         top_y = static_cast<int>(std::lround((safe.y + (bazaar_layout ? 92.0 : 90.0) * s) * fy));
         tl_x = static_cast<int>(std::lround((safe.x + (bazaar_layout ? 384.0 : 335.0) * s) * fx));
         tl_y = static_cast<int>(std::lround((safe.y + (bazaar_layout ? 270.0 : 245.0) * s) * fy));
-        // 手机端左下固定摇杆 390*s × 315*s，右下动作按钮簇 320*s × 200*s（均锚定 safe_rect 边角并覆盖外侧安全边距）。
+        // 手机端左下固定摇杆 390*s × 315*s，右下动作按钮簇 320*s × 200*s，抛竿主按钮上沿圆弧 245*s × 275*s（均锚定 safe_rect 边角并覆盖外侧安全边距）。
         bl_x = static_cast<int>(std::lround((safe.x + 390.0 * s) * fx));
         bl_y = static_cast<int>(std::lround((safe.bottom() - 315.0 * s) * fy));
         br_x = static_cast<int>(std::lround((safe.right() - 320.0 * s) * fx));
         br_y = static_cast<int>(std::lround((safe.bottom() - 200.0 * s) * fy));
+        cast_x = static_cast<int>(std::lround((safe.right() - 245.0 * s) * fx));
+        cast_y = static_cast<int>(std::lround((safe.bottom() - 275.0 * s) * fy));
     } else {
         const double sx = static_cast<double>(w) / 1280.0;
         const double sy = static_cast<double>(h) / 720.0;
         top_y = static_cast<int>(std::lround((bazaar_layout ? 92.0 : 90.0) * sy));
         tl_x = static_cast<int>(std::lround((bazaar_layout ? 384.0 : 335.0) * sx));
         tl_y = static_cast<int>(std::lround((bazaar_layout ? 270.0 : 245.0) * sy));
-        // 手机端左下固定摇杆外圈与功能键覆盖至等效 1280x720 的 (x <= 390, y >= 405)。
+        // 手机端左下固定摇杆外圈与功能键覆盖至等效 1280x720 的 (x <= 390, y >= 405)，抛竿主按钮上沿圆弧覆盖 (x >= 1035, y >= 445)。
         bl_x = static_cast<int>(std::lround(390.0 * sx));
         bl_y = static_cast<int>(std::lround(405.0 * sy));
         br_x = static_cast<int>(std::lround(960.0 * sx));
         br_y = static_cast<int>(std::lround(520.0 * sy));
+        cast_x = static_cast<int>(std::lround(1035.0 * sx));
+        cast_y = static_cast<int>(std::lround(445.0 * sy));
     }
 
     for (int y = 0; y < h; ++y) {
         std::uint8_t* r = m.row(y);
         for (int x = 0; x < w; ++x) {
-            if (y < top_y || (y < tl_y && x < tl_x) || (y >= bl_y && x <= bl_x) || (y >= br_y && x >= br_x)) {
+            if (y < top_y || (y < tl_y && x < tl_x) || (y >= bl_y && x <= bl_x) ||
+                (y >= br_y && x >= br_x) || (y >= cast_y && x >= cast_x)) {
                 r[x] = 0;
             }
         }

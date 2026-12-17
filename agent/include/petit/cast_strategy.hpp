@@ -460,26 +460,39 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         return p;
 
     case CastStrategy::V037FastPrecise:
-        // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，去除冗余在线校准、实线后收心与近距探测微调；
-        // 使用物理短边/DPI 归一化标称增益 + 85% 确定性阻尼首跳（>45px）+ 60ms 高频在途 FIFO 闭环 + 可达性/丢鱼快退。
-        p.cam_center_tol_px = 72.0;
-        p.approach_trigger_dist_720 = 310.0;
-        p.approach_ideal_dist_720 = 245.0;
+        // 0.3.7 极速精准：以 0.3.4 流畅底盘为基准，去除全局在线校准漂移与近距探测微调；
+        // 见鱼即停（high_conf=0.34）+ 正前扇区 (|dx|<=145px) 零转镜零移步直抛 + 侧向大步单次转镜 (320px/95ms)
+        // + 可达射程内 (<=275px) 零靠岸直抛 + 88% 阻尼首跳（>32px）+ 单竿分轴 EMA 增益自适应（兼容真机 ky≈0.62）
+        // + 36ms 高频在途 FIFO 刹车 + 二次判定收心/惊鱼重锚 + 空水快撤，兼顾比电脑端更快更准的落点收敛。
+        p.high_conf_instant_score = 0.34;
+        p.cam_max_step_dx = 320.0;
+        p.cam_center_tol_px = 145.0;
+        p.cam_face_align_dx = 140.0;
+        p.cam_step_sleep_s = 0.090;
+        p.cam_max_iters = 2;
+        p.face_step_mag = 0.85;
+        p.face_step_dur_s = 0.13;
+        p.face_step_big_turn_dur_s = 0.16;
+        p.face_settle_s = 0.14;
+        p.approach_trigger_dist_720 = 285.0;
+        p.approach_ideal_dist_720 = 225.0;
+        p.far_ahead_dist_720 = 340.0;
+        p.far_ahead_cy_720 = 175.0;
 
         p.predictive_lead = true;
         p.direct_first_move = false;
         p.use_fixed_nominal_gain = true;
         p.fast_damped_first_jump = true;
-        p.fast_first_jump_min_dist_720 = 45.0;
-        p.fast_first_jump_frac = 0.85;
+        p.fast_first_jump_min_dist_720 = 32.0;
+        p.fast_first_jump_frac = 0.88;
         p.enable_reachability_precheck = true;
         p.disable_near_miss_probing = true;
         p.fast_fish_miss_abort_ticks = 4;
         p.verify_fish_before_release = false;
-        p.loop_sleep_s = 0.060;
+        p.loop_sleep_s = 0.022;
         p.enable_dist_stall_clamp = false;
         p.motion_clamp_min_sent_720 = 12.0;
-        p.enable_static_rock_fast_miss = false;
+        p.enable_static_rock_fast_miss = true;
         p.require_ai_solid_dist_gate = false;
         p.strict_geometric_candidate = false;
         p.max_solid_center_nudges = 0;
@@ -521,8 +534,8 @@ inline MobileFlickStickTarget compute_mobile_flick_stick_target(
     const double safe_sy = std::isfinite(sy) ? sy : 0.0;
     const double safe_ex = std::isfinite(ex_720) ? ex_720 : 0.0;
     const double safe_ey = std::isfinite(ey_720) ? ey_720 : 0.0;
-    const double safe_kx = (std::isfinite(kx) && kx >= 1.0) ? std::min(kx, 8.0) : 2.5;
-    const double safe_ky = (std::isfinite(ky) && ky >= 1.0) ? std::min(ky, 8.0) : 2.5;
+    const double safe_kx = (std::isfinite(kx) && kx >= 0.45) ? std::min(kx, 8.0) : 2.5;
+    const double safe_ky = (std::isfinite(ky) && ky >= 0.45) ? std::min(ky, 8.0) : 2.5;
     const double safe_max_r = (std::isfinite(max_r) && max_r > 0.0) ? max_r : kCastStickAntiWindupRadius720;
 
     const double f = calibrated ? 1.0 : kCastDirectUncalibratedScale;

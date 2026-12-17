@@ -257,4 +257,24 @@ class InputControlUtilsTest {
         assertTrue(InputControlUtils.cancelWithResult(0))
         assertFalse(InputControlUtils.hasActiveContacts())
     }
+
+    @Test
+    fun `touchUp with zero sentinel preserves last delivered move coordinates`() {
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+        val upLogs = mutableListOf<String>()
+        every { Ln.i(any<String>()) } answers {
+            val msg = firstArg<String>()
+            if (msg.contains("touchUp")) upLogs += msg
+        }
+
+        assertTrue(DriverClass.touchDown(1132, 526, 0, 2))
+        assertTrue(DriverClass.touchMove(1218, 336, 0, 2))
+        assertTrue(DriverClass.touchUp(0, 0, 0, 2))
+        assertFalse(InputControlUtils.hasActiveSlot(0))
+        assertEquals(1, upLogs.size)
+        assertTrue(
+            "touchUp(0,0) sentinel must resolve to last move (1218,336), log=${upLogs.single()}",
+            upLogs.single().contains("at=(1218,336)"),
+        )
+    }
 }
