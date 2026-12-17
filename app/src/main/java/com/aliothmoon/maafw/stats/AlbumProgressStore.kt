@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import timber.log.Timber
 
 /** 图鉴同步断点（用于中断后续传，避免从头重复翻页）。 */
@@ -433,8 +436,40 @@ class AlbumProgressStore(
 
     companion object {
         const val PROGRESS_FILE_NAME = "album_progress.json"
+        const val ALBUM_SYNC_TASK_ENTRY = "PetitAlbumSync"
         const val PHASE_ALBUM_SYNC_PROGRESS = "album_sync_progress"
         const val PHASE_ALBUM_SYNC_DONE = "album_sync_done"
+
+        /** 构造图鉴断点续扫 patch；overwrite=true 时跳过注入以从头全量覆盖。 */
+        fun buildResumePatch(
+            existingPatches: List<JsonObject>,
+            checkpoint: AlbumSyncCheckpoint?,
+        ): JsonObject? {
+            val cp = checkpoint ?: return null
+            val cat = cp.category.trim()
+            if (cat.isEmpty()) return null
+            val overwrite = existingPatches.asReversed().firstNotNullOfOrNull { patch ->
+                val node = patch[ALBUM_SYNC_TASK_ENTRY] as? JsonObject ?: return@firstNotNullOfOrNull null
+                val cap = node["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
+                val prim = cap["overwrite"] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+                prim.booleanOrNull ?: prim.content.equals("true", ignoreCase = true)
+            } ?: false
+            if (overwrite) return null
+            return JsonObject(
+                mapOf(
+                    ALBUM_SYNC_TASK_ENTRY to JsonObject(
+                        mapOf(
+                            "custom_action_param" to JsonObject(
+                                mapOf(
+                                    "resume_category" to JsonPrimitive(cat),
+                                    "resume_page" to JsonPrimitive(cp.pageIndex.coerceAtLeast(0)),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
 
         /** 上游 #748 游戏内图鉴大类顺序：水生 -> 陆地 -> 海岸。 */
         val HANDBOOK_KIND_ORDER: List<HarvestKind> = listOf(

@@ -242,6 +242,56 @@ int main() {
                     "should click shore tab directly without re-scanning fish/insect");
     }
 
+    // 4b. 中途断点续扫（resume_page > 0）：仍须先回顶以保证快进页数确定性，跳过前置页并仅上报后续页
+    {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        SeqFrames frames;
+        // 0: 入口检测; 1-2: 回顶 init+curr(相同停); 3: 第0页(g=40); 4-5: settle(120,120);
+        // 6: 第1页(g=120); 7-8: settle(120,120); 9: 第2页(g=120, streak=1 触底)
+        frames.greens = {40, 40, 40, 40, 120, 120, 120, 120, 120, 120};
+        std::string fish1, fish2;
+        for (const auto& sp : cat.all()) {
+            if (sp.kind == "fish") {
+                if (fish1.empty()) fish1 = sp.name;
+                else if (fish2.empty() && sp.name != fish1) {
+                    fish2 = sp.name;
+                    break;
+                }
+            }
+        }
+        SeqOcr ocr;
+        ocr.pages = {
+            {petit::OcrHit{fish1, petit::Rect{150, 200, 100, 24}, 0.95}},
+            {petit::OcrHit{fish2, petit::Rect{150, 200, 100, 24}, 0.95}},
+            {petit::OcrHit{fish2, petit::Rect{150, 200, 100, 24}, 0.95}},
+        };
+        petit::CoordMapper mapper(1280, 720);
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+
+        petit::AlbumSyncConfig cfg{};
+        cfg.categories = {"fish"};
+        cfg.resume_category = "fish";
+        cfg.resume_page = 1;
+        cfg.boundary_repeats = 1;
+
+        const auto res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(res.ok, "mid-category resume sync should succeed");
+        expect_true(res.collected_names.size() == 1 && res.collected_names[0] == fish2,
+                    "should skip page 0 and record page 1 species");
+        // 首笔滑动必为回顶手势（y1 < y2），随后才向下翻页（y1 > y2）
+        expect_true(touch.swipe_records.size() >= 2 &&
+                        touch.swipe_records[0].y1 < touch.swipe_records[0].y2 &&
+                        touch.swipe_records[1].y1 > touch.swipe_records[1].y2,
+                    "should reset to top before fast-forwarding resume_page");
+    }
+
     // 5. 入口保护：未处于生物图鉴页且无法导航进入时安全失败，不盲点也不发 done
     {
         FakeClock clock;

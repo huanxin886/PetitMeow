@@ -356,11 +356,8 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         ++res.categories_scanned;
         res.scanned_categories.push_back(cat);
 
-        // 非断点续扫中途页时先回顶，保证从顶部起扫
-        const bool resuming_mid_category = (cat == cfg.resume_category && cfg.resume_page > 0);
-        if (!resuming_mid_category) {
-            scroll_category_to_top(ctx);
-        }
+        // 始终先回顶，确保断点续扫时按页数快进起点确定（不因上次停留位置叠加翻页导致漏页）
+        scroll_category_to_top(ctx);
 
         Image prev_frame;
         int stable_streak = 0;

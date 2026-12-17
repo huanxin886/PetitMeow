@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
+import com.aliothmoon.maafw.stats.AlbumProgressBus
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
@@ -320,6 +321,7 @@ class RunLauncher(
                 basePipelineNodes = basePipelineNodes,
                 redeemInjection = redeemInjection,
                 onlyInstanceId = onlyInstanceId,
+                albumSyncCheckpoint = AlbumProgressBus.state.value.checkpoint,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks
