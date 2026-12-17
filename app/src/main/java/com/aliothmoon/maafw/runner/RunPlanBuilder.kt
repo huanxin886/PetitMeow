@@ -18,6 +18,8 @@ import com.aliothmoon.maafw.domain.validateInputCandidate
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
+import com.aliothmoon.maafw.stats.AlbumProgressStore
+import com.aliothmoon.maafw.stats.AlbumSyncCheckpoint
 import com.aliothmoon.maafw.telemetry.TelemetrySummary
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
@@ -168,6 +170,7 @@ object RunPlanBuilder {
         basePipelineNodes: Map<String, JsonObject> = emptyMap(),
         redeemInjection: RedeemCodeRunInjection? = null,
         onlyInstanceId: String? = null,
+        albumSyncCheckpoint: AlbumSyncCheckpoint? = null,
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -300,6 +303,9 @@ object RunPlanBuilder {
             )
             if (task.entry == REDEEM_TASK_ENTRY && redeemInjection != null) {
                 buildRedeemInjectionPatch(patches, redeemInjection)?.let { patches += it }
+            }
+            if (task.entry == AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY && albumSyncCheckpoint != null) {
+                AlbumProgressStore.buildResumePatch(patches, albumSyncCheckpoint)?.let { patches += it }
             }
             val mergedPatches = buildMergedPatches(basePipelineNodes, task.entry, patches)
             val summaryExtras = validateAndBuildTaskSummaryExtras(

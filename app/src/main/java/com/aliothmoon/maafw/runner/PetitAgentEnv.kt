@@ -34,6 +34,8 @@ object PetitAgentEnv {
     const val KEY_MODEL_PRECISION_BEACH_SEG = "PETIT_MODEL_PRECISION_BEACH_SEG"
     const val KEY_MODEL_PRECISION_BEACHCOMBING_DET = "PETIT_MODEL_PRECISION_BEACHCOMBING_DET"
     const val KEY_MODEL_PRECISION_BEACHCOMBING_DET_CROP = "PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP"
+    const val KEY_ACCOUNT_SALT_FILE = "PETIT_ACCOUNT_SALT_FILE"
+    const val KEY_MULTI_ACCOUNT_STATS = "PETIT_MULTI_ACCOUNT_STATS"
 
     private const val MIN_VALID_DISPLAY_DPI = 80
     private const val MAX_VALID_DISPLAY_DPI = 1200
@@ -42,6 +44,7 @@ object PetitAgentEnv {
 
     const val OVERRIDES_DIR_NAME = "overrides"
     const val RUNTIME_DIR_NAME = "runtime"
+    const val ACCOUNT_SALT_FILE_NAME = "account_salt.bin"
 
     data class SafeInsets(
         val left: Int = 0,
@@ -93,11 +96,33 @@ object PetitAgentEnv {
 
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
 
+    fun accountSaltFile(piRoot: File): File = File(piRoot, ACCOUNT_SALT_FILE_NAME)
+
+    /**
+     * 将主应用侧本地加盐文件同步复制到 [piRoot]/account_salt.bin，供非镜像与 Shizuku/Root 镜像模式共享同一份本地 salt。
+     * 失败时静默返回 false，不阻塞主任务启动。
+     */
+    fun syncAccountSaltToPiRoot(piRoot: File, sourceSaltFile: File?): Boolean {
+        if (sourceSaltFile == null || !sourceSaltFile.isFile) return false
+        return runCatching {
+            val target = accountSaltFile(piRoot)
+            if (sourceSaltFile.canonicalPath == target.canonicalPath) return@runCatching true
+            target.parentFile?.mkdirs()
+            val bytes = sourceSaltFile.readBytes()
+            if (bytes.isEmpty()) return@runCatching false
+            if (!target.isFile || !target.readBytes().contentEquals(bytes)) {
+                target.writeBytes(bytes)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     /**
      * 构造 PetitMeow 共享环境变量；前台携带有效 [SafeInsets.refShortSide] 时附带参考短边供 C++ 按帧高缩放，
      * 传入有效 [displayDpi]（80..1200）时透传 `PETIT_DISPLAY_DPI`，传入有效 [displayShortSide]（360..4320）
      * 时透传 `PETIT_DISPLAY_SHORT_SIDE`，供 C++ 在框架 720p 截帧下仍按真实物理短边换算 DPI 补偿灵敏度与速度上限；
-     * [inferenceThreads] 非空时注入 `PETIT_ORT_THREADS`；[modelPrecisions] 按模型 ID 映射注入 `PETIT_MODEL_PRECISION_*`。
+     * [inferenceThreads] 非空时注入 `PETIT_ORT_THREADS`；[modelPrecisions] 按模型 ID 映射注入 `PETIT_MODEL_PRECISION_*`；
+     * [accountSaltFile] / [multiAccountStatsEnabled] 供 C++ 侧 UID 识别器共享本地加盐文件与多账号开关。
      */
     fun build(
         backend: RemoteBackend,
@@ -108,6 +133,8 @@ object PetitAgentEnv {
         modelPrecisions: Map<String, String> = emptyMap(),
         displayDpi: Int = 0,
         displayShortSide: Int? = null,
+        accountSaltFile: String? = null,
+        multiAccountStatsEnabled: Boolean? = null,
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
@@ -135,6 +162,12 @@ object PetitAgentEnv {
                         put(spec.envKey, raw)
                     }
                 }
+            }
+            if (!accountSaltFile.isNullOrBlank()) {
+                put(KEY_ACCOUNT_SALT_FILE, accountSaltFile)
+            }
+            if (multiAccountStatsEnabled != null) {
+                put(KEY_MULTI_ACCOUNT_STATS, if (multiAccountStatsEnabled) "1" else "0")
             }
         }
     }

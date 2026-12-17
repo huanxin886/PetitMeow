@@ -28,6 +28,7 @@ import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.remote.AgentRuntimeDescriptor
 import com.aliothmoon.maafw.remote.AgentRuntimeEntry
 import com.aliothmoon.maafw.remote.internal.PathDiagnosis
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.MaaDispatchers
 import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import kotlinx.coroutines.CancellationException
@@ -860,6 +861,10 @@ class MaaFrameworkRunnerPort(
             }
         }
         var effectivePiRoot = piRoot
+        val saltSynced = PetitAgentEnv.syncAccountSaltToPiRoot(
+            piRoot = piRoot,
+            sourceSaltFile = AccountScopedStatsBus.ensureSaltFile(),
+        )
         val initialSetupOk = service.setup(piRoot.absolutePath, AppPaths.LOG_DIR.absolutePath, debugMode())
         // A-01 / PI-01：拉取远端脱敏 stat 诊断并与主应用本地视图对照记录；旧远端不支持时安全降级
         val initialComparison = runCatching {
@@ -1042,6 +1047,8 @@ class MaaFrameworkRunnerPort(
                 modelPrecisions = modelPrecisionsProvider(),
                 displayDpi = effectiveDisplayDpi,
                 displayShortSide = effectiveDisplayShortSide,
+                accountSaltFile = if (saltSynced) PetitAgentEnv.accountSaltFile(effectivePiRoot).absolutePath else null,
+                multiAccountStatsEnabled = AccountScopedStatsBus.registryState.value.multiAccountEnabled,
             ),
             executionId = executionId,
             displayGeneration = frozenDisplayGeneration,

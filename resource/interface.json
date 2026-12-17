@@ -207,6 +207,24 @@
       ]
     },
     {
+      "name": "PetitAlbumSync",
+      "entry": "PetitAlbumSync",
+      "label": "同步图鉴进度",
+      "description": "自动翻页扫描万象收藏图鉴（水生/陆地/海岸），识别已收集物种并同步到本地游戏图鉴与断点续扫进度。",
+      "group": [
+        "routine"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "AlbumSync_Categories",
+        "AlbumSync_Speed",
+        "AlbumSync_Overwrite"
+      ]
+    },
+    {
       "name": "PetitClaimBazaarDaily",
       "entry": "PetitClaimBazaarDaily",
       "label": "领取星空街市日常",
@@ -497,6 +515,7 @@
         "Explore_EnableAutoReel",
         "Explore_EnablePickup",
         "Explore_EnableAutoJump",
+        "Explore_AutoSprint",
         "Explore_EnableTongs",
         "Explore_EnableBugCatch",
         "Explore_EnableCooking",
@@ -734,7 +753,7 @@
       "name": "PetitAutoRecovery",
       "entry": "PetitAutoRecovery",
       "label": "自动复位",
-      "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球后返航本岛并执行自定义步进）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
+      "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球或开启指定星空码直连拜访后返航本岛并执行自定义步进；指定星空码失败即停不回退好友列表）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
       "group": [
         "assist"
       ],
@@ -744,6 +763,7 @@
       "default_check": false,
       "option": [
         "AutoRecovery_CustomMovement",
+        "AutoRecovery_UseStarCode",
         "AutoRecovery_Movements"
       ]
     },
@@ -807,7 +827,9 @@
         "TreeChopping_LineDetector",
         "Wood_SunHours",
         "Wood_MaxTrees",
+        "Wood_ChopMode",
         "Wood_HitsPerTree",
+        "Wood_HoldChopSeconds",
         "Wood_AutoEat",
         "Wood_NavTimeoutPerTreeS",
         "Wood_MaxTotalMinutes"
@@ -831,6 +853,22 @@
         "Blueprint_BatchLimit",
         "Blueprint_ConflictPolicy",
         "Blueprint_VerifyIslandMatch"
+      ]
+    },
+    {
+      "name": "PetitCustomSequence",
+      "entry": "PetitCustomSequence",
+      "label": "自定义动作序列",
+      "description": "按可视化编排的移动、等待、归一化坐标点击与 OCR 找字点击步骤顺序执行，支持单步试运行预览、虚拟屏隔离校验与排班 / QQ Bot 远程触发。",
+      "group": [
+        "assist"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "CustomSeq_StepsJson"
       ]
     },
     {
@@ -1684,6 +1722,140 @@
           }
         }
       }
+    },
+    "AlbumSync_Categories": {
+      "type": "select",
+      "label": "同步图鉴分类",
+      "description": "选择要扫描同步的万象收藏分类，默认依次同步全部三个分类（水生/陆地/海岸）。",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "全部（水生 / 陆地 / 海岸）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "fish",
+          "label": "仅水生图鉴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "fish"
+              }
+            }
+          }
+        },
+        {
+          "name": "insect",
+          "label": "仅陆地图鉴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "insect"
+              }
+            }
+          }
+        },
+        {
+          "name": "shore",
+          "label": "仅海岸图鉴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "shore"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AlbumSync_Speed": {
+      "type": "select",
+      "label": "翻页速度档位",
+      "description": "控制图鉴翻页与 OCR 采样等待节奏；若设备较慢或出现漏识别，可下调为慢速或稳健。",
+      "default_case": "1",
+      "cases": [
+        {
+          "name": "0",
+          "label": "0 - 慢速（最稳）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "1",
+          "label": "1 - 标准（推荐）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "2 - 较快",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "3 - 极速",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "speed": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AlbumSync_Overwrite": {
+      "type": "switch",
+      "label": "覆盖已有手动标记",
+      "description": "默认采用增量并集合并（不丢失已同步与手动标记）；开启后本次全量同步将覆盖所选分类的旧记录。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "增量合并（推荐）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "overwrite": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "覆盖所选分类",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "overwrite": true
+              }
+            }
+          }
+        }
+      ]
     },
     "BazaarDaily_MaxRounds": {
       "type": "input",
@@ -5886,6 +6058,36 @@
         }
       ]
     },
+    "Explore_AutoSprint": {
+      "type": "switch",
+      "label": "自动疾跑（实验性）",
+      "description": "摇杆持续推至外圈后自动补点疾跑键；低体力、钓鱼、对话保护期或非主世界界面自动抑制（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_auto_sprint": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_auto_sprint": true
+              }
+            }
+          }
+        }
+      ]
+    },
     "Explore_EnableTongs": {
       "type": "switch",
       "label": "自动钳子赶海",
@@ -8329,6 +8531,36 @@
         }
       }
     },
+    "Wood_ChopMode": {
+      "type": "select",
+      "label": "挥斧方式",
+      "description": "默认使用计次点击（逐斧确认命中）；长按模式将持续按住挥斧键并在树倒或出现掉落物时提前松手。",
+      "default_case": "tap",
+      "cases": [
+        {
+          "name": "tap",
+          "label": "计次点击（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "chop_mode": "tap"
+              }
+            }
+          }
+        },
+        {
+          "name": "hold",
+          "label": "长按连续挥斧",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "chop_mode": "hold"
+              }
+            }
+          }
+        }
+      ]
+    },
     "Wood_HitsPerTree": {
       "type": "input",
       "label": "每棵树挥斧次数",
@@ -8347,6 +8579,28 @@
         "PetitAutoWoodcutting": {
           "custom_action_param": {
             "hits_per_tree": "{hits_per_tree}"
+          }
+        }
+      }
+    },
+    "Wood_HoldChopSeconds": {
+      "type": "input",
+      "label": "长按连续挥斧时长（秒）",
+      "description": "仅「挥斧方式」选择长按连续挥斧时生效，支持 1–15 秒（可含小数，默认 3.5）；树倒或出现掉落物时将提前松手。",
+      "inputs": [
+        {
+          "name": "hold_chop_seconds",
+          "label": "长按秒数（1–15）",
+          "pipeline_type": "string",
+          "default": "3.5",
+          "verify": "^([1-9](\\.[0-9]{1,2})?|1[0-4](\\.[0-9]{1,2})?|15(\\.0{1,2})?)$",
+          "pattern_msg": "请输入 1 到 15 之间的数字（最多 2 位小数）"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "hold_chop_seconds": "{hold_chop_seconds}"
           }
         }
       }
@@ -8585,6 +8839,61 @@
         }
       ]
     },
+    "AutoRecovery_UseStarCode": {
+      "type": "switch",
+      "label": "使用指定星空码复位",
+      "description": "默认关闭（通过好友列表拜访复位）；开启后仅使用下方指定的星空码拜访，失败即停止且不回退好友列表。仅作用于独立「自动复位」任务，不改变海岸巡逻内部复位方式。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（好友列表拜访，默认）",
+          "pipeline_override": {
+            "PetitAutoRecovery": {
+              "custom_action_param": {
+                "use_star_code": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅使用指定星空码）",
+          "option": [
+            "AutoRecovery_StarCode"
+          ],
+          "pipeline_override": {
+            "PetitAutoRecovery": {
+              "custom_action_param": {
+                "use_star_code": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AutoRecovery_StarCode": {
+      "type": "input",
+      "label": "自动复位指定星空码",
+      "description": "仅在开启「使用指定星空码复位」时生效：输入 8 位字母与数字组合（至少 1 位字母）。按隐私字段遮罩显示并加密存储，绝不写入日志、诊断、遥测或通知。",
+      "inputs": [
+        {
+          "name": "star_code",
+          "label": "星空码（8 位字母数字）",
+          "pipeline_type": "string",
+          "password": true,
+          "verify": "^(?:|(?=.*[A-Za-z])[A-Za-z0-9]{8})$",
+          "pattern_msg": "请留空或输入 8 位字母与数字组合（至少包含 1 位字母）"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoRecovery": {
+          "custom_action_param": {
+            "star_code": "{star_code}"
+          }
+        }
+      }
+    },
     "AutoRecovery_Movements": {
       "type": "input",
       "label": "自定义移动步骤",
@@ -8787,6 +9096,26 @@
           }
         }
       ]
+    },
+    "CustomSeq_StepsJson": {
+      "type": "input",
+      "label": "自定义动作步骤",
+      "description": "使用可视化编辑器编排移动、等待、截图选点与找字点击步骤（兼容纯移动步骤数组格式），保存前自动执行强校验。",
+      "inputs": [
+        {
+          "name": "steps_json",
+          "label": "动作序列 JSON",
+          "pipeline_type": "string",
+          "default": "{\"schemaVersion\":1,\"name\":\"\",\"steps\":[{\"id\":\"s1\",\"type\":\"move\",\"direction\":\"backward\",\"durationMs\":700},{\"id\":\"s2\",\"type\":\"move\",\"direction\":\"right\",\"durationMs\":1000}]}"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCustomSequence": {
+          "custom_action_param": {
+            "steps_json": "{steps_json}"
+          }
+        }
+      }
     },
     "PondFish_MaxCatches": {
       "type": "input",
@@ -10397,6 +10726,7 @@
             "Explore_EnableAutoReel": "on",
             "Explore_EnablePickup": "on",
             "Explore_EnableAutoJump": "on",
+            "Explore_AutoSprint": "off",
             "Explore_EnableTongs": "on",
             "Explore_EnableBugCatch": "on",
             "Explore_EnableCooking": "on",

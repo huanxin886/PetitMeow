@@ -97,6 +97,33 @@ class PasswordInputTest {
         assertFalse(inputs.single { it.name == "user" }.password)
     }
 
+    @Test
+    fun `真实 interface_json 中 AutoRecovery_StarCode 启用 password 且零诊断告警并按条件挂载`() {
+        val candidates = listOf(
+            java.io.File("../resource/interface.json"),
+            java.io.File("resource/interface.json"),
+        )
+        val file = candidates.firstOrNull { it.isFile } ?: error("未找到 resource/interface.json")
+        val raw = file.readText(Charsets.UTF_8)
+        val result = loadWithLocale("zh-CN", MapProjectSource(mapOf("interface.json" to raw))) as ProjectLoadResult.Ready
+
+        val starCodeWarnings = result.diagnostics.filter {
+            "AutoRecovery_StarCode" in it.message.args() || "star_code" in it.message.args()
+        }
+        assertTrue("AutoRecovery_StarCode 不得触发任何 PiParser 告警: $starCodeWarnings", starCodeWarnings.isEmpty())
+
+        val starCodeOpt = result.definition.options.getValue("AutoRecovery_StarCode") as OptionDefinition.Input
+        val field = starCodeOpt.fields.single { it.name == "star_code" }
+        assertTrue(field.password)
+        assertEquals("", field.default)
+
+        val switchOpt = result.definition.options.getValue("AutoRecovery_UseStarCode") as OptionDefinition.Switch
+        val onCase = switchOpt.cases.single { it.name == "on" }
+        val offCase = switchOpt.cases.single { it.name == "off" }
+        assertEquals(listOf("AutoRecovery_StarCode"), onCase.childOptionNames)
+        assertTrue(offCase.childOptionNames.isEmpty())
+    }
+
     private fun UiText.args(): List<String> = when (this) {
         is UiText.Resource -> args.flatMap { if (it is UiText) it.args() else listOf(it.toString()) }
         else -> emptyList()

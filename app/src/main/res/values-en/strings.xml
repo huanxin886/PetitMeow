@@ -2644,6 +2644,12 @@
     <string name="notification_report_status_schedule_failed">Schedule Failed</string>
     <string name="notification_report_status_test">Test</string>
 
+    <!-- explore-auto-sprint -->
+    <string name="auto_sprint_option_title">Exploration Auto Sprint</string>
+    <string name="auto_sprint_option_desc">Automatically tap sprint after holding the joystick on the outer ring; suppressed during low stamina, fishing, dialogue, or non-main-world HUD (off by default)</string>
+    <string name="auto_sprint_status_active">Auto sprint engaged</string>
+    <string name="auto_sprint_status_suppressed">Auto sprint suppressed (low stamina/fishing/dialogue/non-main-world)</string>
+
     <!-- p1-shop-craft -->
     <string name="shop_buy_tab_all">All Tabs</string>
     <string name="shop_buy_tab_memo">Memo Wishlist</string>
@@ -2703,6 +2709,9 @@
     <string name="custom_seq_action_duplicate">Duplicate</string>
     <string name="custom_seq_action_delete">Delete</string>
     <string name="custom_seq_action_test_step">Test Step</string>
+    <string name="custom_seq_test_step_preview_fmt">Step #%1$d prepared in zero-touch dry-run preview (no virtual display)</string>
+    <string name="custom_seq_test_step_live_fmt">Step #%1$d dispatched to virtual display #%2$d</string>
+    <string name="custom_seq_test_step_blocked_display_zero">Blocked: single-step touch injection on main Display #0 is forbidden</string>
     <string name="custom_seq_dir_forward">Forward</string>
     <string name="custom_seq_dir_backward">Backward</string>
     <string name="custom_seq_dir_left">Left</string>

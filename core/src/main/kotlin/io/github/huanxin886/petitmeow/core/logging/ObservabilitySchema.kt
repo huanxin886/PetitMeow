@@ -599,6 +599,7 @@ object ObservabilityRedactor {
             """uid|player_?uid|user_?id|account_?id|""" +
             """shizuku_?token|binder_?token|auth_?token|access_?token|refresh_?token|session_?token|token|""" +
             """api_?key|secret_?key|private_?key|client_?secret|secret|password|passwd|pwd|authorization|cookie|cdk|""" +
+            """visit_?star_?code|star_?code|""" +
             """lock_?pin|unlock_?pin|pin_?code|pin|lockscreen|unlock_?gesture|gesture_?points|lock_?pattern|""" +
             """raw_?ocr|ocr_?text|full_?ocr|screen_?text|full_?text|recognized_?text|ocr_?lines|""" +
             """device_?address|adb_?address|connect_?address|endpoint|serial|device_?serial|ip_?address|ipv4|ipv6|mac_?address|bssid|ssid""" +
@@ -639,7 +640,7 @@ object ObservabilityRedactor {
         """(?i)\b(?:sk-[a-z0-9_-]{12,}|ghp_[a-z0-9]{16,}|akia[0-9a-z]{16}|bearer\s+[a-z0-9._~+/=-]{10,})\b""",
     )
     private val SECRET_KV_RE = Regex(
-        """(?i)("?(?:\b(?:shizuku_?token|binder_?token|api_?key|access_?token|auth_?token|secret_?key|password|passwd|pwd|token|secret|authorization|cookie)\b)"?\s*[:=]\s*)(?!"?\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
+        """(?i)("?(?:\b(?:shizuku_?token|binder_?token|api_?key|access_?token|auth_?token|secret_?key|visit_?star_?code|star_?code|password|passwd|pwd|token|secret|authorization|cookie)\b)"?\s*[:=]\s*)(?!"?\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
     )
     private val PIN_KV_RE = Regex(
         """(?i)("?(?:\b(?:unlock_?pin|lock_?pin|lockscreen_?(?:pin|password|code)|pin_?code|pin|unlock_?gesture)\b)"?\s*[:=]\s*)(?!"?\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",

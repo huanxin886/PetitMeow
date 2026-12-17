@@ -57,8 +57,8 @@ import kotlin.math.roundToInt
 
 /**
  * 自定义动作序列可视化编辑器（渲染于 OptionEditor 的 CustomSeq_StepsJson 分派分支）。
- * 支持移动/等待/截图选点点击/OCR 找字点击的增删改、复制、拖拽/按钮排序与合法性校验；
- * 安全分支中 onTestStep 默认为 null（不注入任何触控）。
+ * 支持移动/等待/截图选点点击/OCR 找字点击的增删改、复制、拖拽/按钮排序、合法性校验，
+ * 以及通过 CustomSequenceDryRunBridge 触发单步试运行（严格拦截主屏 Display #0）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,6 +68,8 @@ fun CustomSequenceOptionEditor(
     onSetOption: (String, OptionValue) -> Unit,
     modifier: Modifier = Modifier,
     screenshotProvider: (() -> Bitmap?)? = null,
+    activeDisplayId: Int? = null,
+    onDispatchSingleStepTest: ((SingleStepTestBuildResult.Ready) -> Unit)? = null,
     onTestStep: ((CustomSequenceStep) -> Unit)? = null,
 ) {
     val field = option.inputs.firstOrNull()
@@ -80,6 +82,7 @@ fun CustomSequenceOptionEditor(
     var pureMovementOnly by remember { mutableStateOf(false) }
     var pickingTapStepIndex by remember { mutableStateOf<Int?>(null) }
     var pickerBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var lastTestFeedback by remember { mutableStateOf<SingleStepTestBuildResult?>(null) }
 
     val validation = remember(doc) { CustomSequenceValidator.validate(doc) }
     val issueByIndex = remember(validation) {
@@ -249,6 +252,36 @@ fun CustomSequenceOptionEditor(
             )
         }
 
+        when (val fb = lastTestFeedback) {
+            is SingleStepTestBuildResult.Ready -> {
+                val msg = if (fb.mode == SingleStepTestMode.LIVE_VIRTUAL_DISPLAY && fb.displayId != null) {
+                    stringResource(R.string.custom_seq_test_step_live_fmt, fb.stepIndex + 1, fb.displayId)
+                } else {
+                    stringResource(R.string.custom_seq_test_step_preview_fmt, fb.stepIndex + 1)
+                }
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            is SingleStepTestBuildResult.RejectedDisplayZero -> {
+                Text(
+                    text = stringResource(R.string.custom_seq_test_step_blocked_display_zero),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            is SingleStepTestBuildResult.Invalid -> {
+                Text(
+                    text = fb.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            null -> Unit
+        }
+
         if (doc.steps.isEmpty()) {
             Text(
                 text = stringResource(R.string.custom_seq_empty_hint),
@@ -288,7 +321,19 @@ fun CustomSequenceOptionEditor(
                         pickerBitmap = screenshotProvider?.invoke()
                         pickingTapStepIndex = index
                     },
-                    onTestStep = onTestStep,
+                    onTestStep = { targetStep ->
+                        val built = CustomSequenceDryRunBridge.buildSingleStepRequest(
+                            document = doc,
+                            stepIndex = index,
+                            displayId = activeDisplayId,
+                            forceDryRun = onDispatchSingleStepTest == null && onTestStep == null,
+                        )
+                        lastTestFeedback = built
+                        if (built is SingleStepTestBuildResult.Ready) {
+                            onDispatchSingleStepTest?.invoke(built)
+                            onTestStep?.invoke(targetStep)
+                        }
+                    },
                 )
             }
         }

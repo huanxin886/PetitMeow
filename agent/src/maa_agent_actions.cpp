@@ -10,11 +10,14 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/pond.hpp"
 #include "petit/shop_craft.hpp"
+#include "petit/task_album_sync.hpp"
+#include "petit/task_custom_sequence.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_routine_ext.hpp"
 #include "petit/task_star_visit.hpp"
 #include "petit/tasks_v2.hpp"
 #include "recovery_in_place.hpp"
+#include "recovery_star_code.hpp"
 
 namespace petit::agent_rt {
 
@@ -110,6 +113,11 @@ DEFINE_ACTION(act_claim_footprints, "PetitClaimFootprints", true, {
 DEFINE_ACTION(act_claim_encyclopedia, "PetitClaimEncyclopedia", true, {
     const auto r = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_claim_summary_cn("万象收藏", r));
+    return r.ok;
+})
+DEFINE_ACTION(act_album_sync, "PetitAlbumSync", true, {
+    const auto r = petit::run_album_sync(ctx, petit::AlbumSyncConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
 DEFINE_ACTION(act_claim_bazaar_daily, "PetitClaimBazaarDaily", true, {
@@ -208,7 +216,10 @@ DEFINE_ACTION(act_exploration_assist, "PetitExplorationAssist", true, {
                              "，补食 " + std::to_string(r.eat_actions) + "，烹饪 " +
                              std::to_string(r.cook_actions) + "，演奏 " + std::to_string(r.rhythm_songs) +
                              "，足迹 " + std::to_string(r.footprints_claimed) + "，收藏 " +
-                             std::to_string(r.encyclopedia_claimed);
+                             std::to_string(r.encyclopedia_claimed) +
+                             (r.auto_sprint_taps > 0
+                                  ? ("，疾跑 " + std::to_string(r.auto_sprint_taps))
+                                  : std::string());
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), line);
     return r.ok;
 })
@@ -288,6 +299,22 @@ DEFINE_ACTION(act_auto_navigate, "PetitAutoNavigate", true, {
     return r.ok;
 })
 DEFINE_ACTION(act_auto_recovery, "PetitAutoRecovery", true, {
+    const auto flow_cfg = petit::AutoRecoveryConfig::from_json(p);
+    if (flow_cfg.ok() && flow_cfg.value.flow == petit::AutoRecoveryFlow::InPlaceMove) {
+        const auto r = petit::run_auto_recovery(ctx, flow_cfg.value);
+        const char* lvl = r.ok ? "OK"
+                               : (((!r.network_fatal && ctx.should_stop()) || r.stalled_early_stop || r.precheck_failed)
+                                      ? "WARN"
+                                      : "ERR");
+        rt->log_user(lvl, r.summary.empty() ? r.message : r.summary);
+        return r.ok;
+    }
+    const auto star_cfg = petit::AutoRecoveryStarCodeConfig::from_json(p);
+    if (star_cfg.use_star_code) {
+        const auto r = petit::run_auto_recovery_with_star_code(ctx, star_cfg);
+        rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.summary);
+        return r.ok;
+    }
     const auto r = petit::run_auto_recovery(ctx, p);
     const char* lvl = r.ok ? "OK"
                            : (((!r.network_fatal && ctx.should_stop()) || r.stalled_early_stop || r.precheck_failed)
@@ -338,6 +365,23 @@ DEFINE_ACTION(act_planet_blueprint_build, "PetitPlanetBlueprintBuild", false, {
     rt->log_user(lvl, petit::blueprint::format_blueprint_build_summary_cn(r));
     return r.ok;
 })
+DEFINE_ACTION(act_custom_sequence, "PetitCustomSequence", true, {
+    const auto parsed = petit::CustomSequenceConfig::from_json(p);
+    if (!parsed.ok()) {
+        rt->log_user("ERR", std::string("自定义动作序列配置非法：") + parsed.error);
+        return false;
+    }
+    const auto r = petit::run_custom_sequence(ctx, parsed.value);
+    const char* lvl = r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR");
+    const std::string line = std::string("自定义动作序列 [") +
+                             petit::custom_step_outcome_to_string(r.final_outcome) + "]：" +
+                             r.message + "（步骤=" + std::to_string(r.steps_executed) +
+                             "，移动=" + std::to_string(r.moves_executed) +
+                             "，点击=" + std::to_string(r.taps_sent) +
+                             "，跳过=" + std::to_string(r.ocr_skipped) + "）";
+    rt->log_user(lvl, line);
+    return r.ok;
+})
 
 #undef DEFINE_ACTION
 
@@ -347,6 +391,7 @@ const ActionReg kActions[] = {
     {"PetitClaimEvents", act_claim_events},
     {"PetitClaimFootprints", act_claim_footprints},
     {"PetitClaimEncyclopedia", act_claim_encyclopedia},
+    {"PetitAlbumSync", act_album_sync},
     {"PetitClaimBazaarDaily", act_claim_bazaar_daily},
     {"PetitExtendedDaily", act_extended_daily},
     {"PetitVisitStarCode", act_visit_star_code},
@@ -377,6 +422,7 @@ const ActionReg kActions[] = {
     {"PetitAutoWoodcutting", act_auto_woodcutting},
     {"PetitCoastalMicroStep", act_coastal_micro_step},
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
+    {"PetitCustomSequence", act_custom_sequence},
 };
 
 } // namespace

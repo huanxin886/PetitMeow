@@ -206,6 +206,8 @@ internal fun resolveEffectivePiEnv(
     modelPrecisions: Map<String, String> = emptyMap(),
     displayDpi: Int = 0,
     displayShortSide: Int? = null,
+    accountSaltFile: String? = null,
+    multiAccountStatsEnabled: Boolean? = null,
 ): Map<String, String> {
     if (plan.agents.isEmpty()) return plan.piEnv
     val mirrored = localPiRoot.absolutePath != effectivePiRoot.absolutePath
@@ -218,6 +220,8 @@ internal fun resolveEffectivePiEnv(
         modelPrecisions = modelPrecisions,
         displayDpi = displayDpi,
         displayShortSide = displayShortSide,
+        accountSaltFile = accountSaltFile,
+        multiAccountStatsEnabled = multiAccountStatsEnabled,
     )
     return buildMap {
         put(PiAgentEnv.USER_DATA_DIR_KEY, effectivePiRoot.absolutePath)

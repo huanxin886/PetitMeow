@@ -157,12 +157,17 @@ add_library(petit_core STATIC
     src/footprints_scheduler.cpp
     src/fishing_funnel.cpp
     src/movement_steps_common.cpp
+    src/task_custom_sequence_config.cpp
+    src/task_custom_sequence.cpp
     src/rhythm_vision.cpp
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
     src/route_metrics.cpp
     src/model_metrics.cpp
     src/harvest_catalog.cpp
+    src/harvest_toast_ocr.cpp
+    src/account_uid_reader.cpp
+    src/task_album_sync.cpp
     src/tasks.cpp
     src/cast_calibration.cpp
     src/task_fishing.cpp
@@ -177,11 +182,14 @@ add_library(petit_core STATIC
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
+    src/explore_auto_sprint.cpp
     src/task_cook.cpp
     src/task_craft.cpp
     src/task_shop.cpp
     src/task_recovery.cpp
     src/recovery_in_place.cpp
+    src/visit_failure_reasons.cpp
+    src/recovery_star_code.cpp
     src/network_recovery.cpp
     src/reward_popup_guard.cpp
     src/runtime_shot.cpp
@@ -208,6 +216,7 @@ add_library(petit_core STATIC
     src/nav/map_sweep_calib.cpp
     src/nav/task_nav_actions.cpp
     src/nav/task_woodcutting.cpp
+    src/nav/woodcut_hold.cpp
 )
 
 target_include_directories(petit_core PUBLIC
@@ -814,4 +823,108 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_chop_tile_ai COMMAND test_chop_tile_ai)
     petit_configure_test_env(test_chop_tile_ai 60)
+
+    # 白线砍树长按连续挥斧离线独立单测
+    add_executable(test_woodcut_hold tests/test_woodcut_hold.cpp)
+    target_link_libraries(test_woodcut_hold PRIVATE petit_core)
+    target_include_directories(test_woodcut_hold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_woodcut_hold PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_woodcut_hold PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_woodcut_hold COMMAND test_woodcut_hold)
+    petit_configure_test_env(test_woodcut_hold)
+
+    # 拜访失败原因公共词表与客户端版本不一致识别独立离线单测
+    add_executable(test_visit_failure_reasons tests/test_visit_failure_reasons.cpp)
+    target_link_libraries(test_visit_failure_reasons PRIVATE petit_core)
+    target_include_directories(test_visit_failure_reasons PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_visit_failure_reasons PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_visit_failure_reasons PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_visit_failure_reasons COMMAND test_visit_failure_reasons)
+    petit_configure_test_env(test_visit_failure_reasons)
+
+    # 独立自动复位指定星空码拜访与零隐私泄漏离线单测
+    add_executable(test_recovery_star_code tests/test_recovery_star_code.cpp)
+    target_link_libraries(test_recovery_star_code PRIVATE petit_core)
+    target_include_directories(test_recovery_star_code PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_recovery_star_code PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_recovery_star_code PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_recovery_star_code COMMAND test_recovery_star_code)
+    petit_configure_test_env(test_recovery_star_code)
+
+    # 拾取提示/Toast 物种 OCR 钩子与去重上报离线单测
+    add_executable(test_harvest_toast_ocr tests/test_harvest_toast_ocr.cpp)
+    target_link_libraries(test_harvest_toast_ocr PRIVATE petit_core)
+    target_include_directories(test_harvest_toast_ocr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_harvest_toast_ocr PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_harvest_toast_ocr PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_harvest_toast_ocr COMMAND test_harvest_toast_ocr)
+    petit_configure_test_env(test_harvest_toast_ocr)
+
+    # 右下角 UID OCR、严格 9 位截断保护与本地加盐 SHA-256 隐私哈希离线单测
+    add_executable(test_account_uid_reader tests/test_account_uid_reader.cpp)
+    target_link_libraries(test_account_uid_reader PRIVATE petit_core)
+    target_include_directories(test_account_uid_reader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_account_uid_reader PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_account_uid_reader PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_account_uid_reader COMMAND test_account_uid_reader)
+    petit_configure_test_env(test_account_uid_reader)
+
+    # 万象收藏生物图鉴同步（翻页触底、断点续扫、指标上报）离线单测
+    add_executable(test_task_album_sync tests/test_task_album_sync.cpp)
+    target_link_libraries(test_task_album_sync PRIVATE petit_core)
+    target_include_directories(test_task_album_sync PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_task_album_sync PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_task_album_sync PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_task_album_sync COMMAND test_task_album_sync)
+    petit_configure_test_env(test_task_album_sync)
+
+    # 常驻探索自动疾跑控制器（#146）与虚拟摇杆外圈驻留协同离线独立单测
+    add_executable(test_explore_auto_sprint tests/test_explore_auto_sprint.cpp)
+    target_link_libraries(test_explore_auto_sprint PRIVATE petit_core)
+    target_include_directories(test_explore_auto_sprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_explore_auto_sprint PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_explore_auto_sprint PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_explore_auto_sprint COMMAND test_explore_auto_sprint)
+    petit_configure_test_env(test_explore_auto_sprint)
+
+    # S6 自定义动作序列执行器（MOVE/WAIT/TAP/OCR_TAP、Display #0 防护与 dry_run）独立离线单测
+    add_executable(test_custom_sequence tests/test_custom_sequence.cpp)
+    target_link_libraries(test_custom_sequence PRIVATE petit_core)
+    target_include_directories(test_custom_sequence PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_custom_sequence PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_custom_sequence PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_custom_sequence COMMAND test_custom_sequence)
+    petit_configure_test_env(test_custom_sequence)
 endif()

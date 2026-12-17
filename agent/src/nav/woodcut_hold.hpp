@@ -1,0 +1,82 @@
+#pragma once
+
+#include <functional>
+#include <string>
+#include <string_view>
+
+#include "petit/image.hpp"
+#include "petit/tasks.hpp"
+#include "petit/virtual_joystick.hpp"
+
+namespace petit::nav {
+
+inline constexpr double kMinHoldChopSeconds = 1.0;
+inline constexpr double kMaxHoldChopSeconds = 15.0;
+inline constexpr double kDefaultHoldChopSeconds = 3.5;
+inline constexpr double kDefaultHoldChopPollIntervalS = 0.25;
+
+enum class HoldChopStatus {
+    CompletedDuration,
+    EarlyReleasedTreeFelled,
+    EarlyReleasedPickupDrop,
+    LowStamina,
+    BagFull,
+    Stopped,
+    TouchFailed,
+    FrameFailed,
+    AxeNotReady,
+    InvalidConfig,
+};
+
+struct HoldChopOptions {
+    double duration_s = kDefaultHoldChopSeconds;
+    double poll_interval_s = kDefaultHoldChopPollIntervalS;
+    bool auto_eat = true;
+};
+
+struct HoldChopCallbacks {
+    std::function<bool()> is_stopped;
+    std::function<Image()> capture_frame;
+    std::function<bool(const ImageView&)> has_trunk;
+    std::function<bool(const ImageView&)> has_pickup_pill;
+    std::function<bool(const ImageView&)> is_axe_ready;
+    // 可选：检测长按期间树干区域受击反馈；提供时需命中反馈（或树倒/新掉落）才置 hit_confirmed。
+    std::function<bool(const ImageView& before, const ImageView& after)> has_hit_feedback;
+    // 返回 true 表示当前处于零饥饿或低体力提示状态。
+    std::function<bool(const ImageView&)> is_low_stamina;
+    // 返回 true 表示补食成功且画面恢复可用（需在内部更新 frame）。
+    std::function<bool(Image&)> try_auto_eat;
+    // 返回 true 表示检测到背包已满提示。
+    std::function<bool(const ImageView&)> is_bag_full;
+};
+
+struct HoldChopResult {
+    HoldChopStatus status = HoldChopStatus::InvalidConfig;
+    double elapsed_s = 0.0;
+    int poll_count = 0;
+    bool hit_confirmed = false;
+    bool released_cleanly = true;
+    std::string reason;
+
+    bool ok() const noexcept {
+        return status == HoldChopStatus::CompletedDuration ||
+               status == HoldChopStatus::EarlyReleasedTreeFelled ||
+               status == HoldChopStatus::EarlyReleasedPickupDrop;
+    }
+};
+
+// 解析与校验长按挥斧时长（支持 1.0~15.0 秒）。
+bool is_valid_hold_chop_seconds(double seconds) noexcept;
+
+// 解析并归一化砍树模式："tap"（默认计次点击）或 "hold"（长按连续挥斧）。
+bool parse_chop_mode(std::string_view raw, std::string& out_normalized) noexcept;
+
+// 执行白线砍树长按连续挥斧：
+// - 通过 RAII 触控守卫保证任意退出路径（树倒/掉落物/低体力/背包满/停机/异常）必定松手，绝不残留按下状态。
+HoldChopResult run_woodcut_hold_chop(TaskContext& ctx,
+                                     VirtualJoystick& joy,
+                                     Image& frame,
+                                     const HoldChopOptions& opts,
+                                     const HoldChopCallbacks& cb);
+
+} // namespace petit::nav

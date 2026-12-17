@@ -12,7 +12,9 @@
 #include <string>
 #include <vector>
 
+#include "petit/explore_auto_sprint.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
@@ -257,6 +259,7 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     gb("enable_auto_reel", cfg.enable_auto_reel);
     gb("enable_pickup", cfg.enable_pickup);
     gb("enable_auto_jump", cfg.enable_auto_jump);
+    gb("enable_auto_sprint", cfg.enable_auto_sprint);
     gb("enable_tongs", cfg.enable_tongs);
     gb("enable_bug_catch", cfg.enable_bug_catch);
     gb("enable_cooking", cfg.enable_cooking);
@@ -331,6 +334,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_fish_t = -1e9;
     double last_pickup_t = -1e9;
     double last_jump_t = -1e9;
+    ExploreAutoSprintConfig auto_sprint_cfg{};
+    auto_sprint_cfg.enabled = cfg.enable_auto_sprint;
+    ExploreAutoSprintController auto_sprint_ctrl(auto_sprint_cfg);
     double last_tongs_t = -1e9;
     double last_bug_t = -1e9;
     double last_cook_t = -1e9;
@@ -710,6 +716,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         detail::emit_ok(ctx, "自动拾取/采集：「" + matched_label + "」（" +
                                                  std::string(pickup_trigger_mode_to_string(pickup_mode)) +
                                                  "，累计 " + std::to_string(res.pickups) + "）");
+                        HarvestToastOcr::observe_pickup_event(ctx, matched_label, "", "exploration_assist");
                     } else {
                         ctx.vision->pickup.remember_rejected(ph->signature_36x10, now);
                         ++res.pickups_rejected;
@@ -739,6 +746,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         detail::emit_ok(ctx, "自动拾取/采集：「" + *allowed_label + "」（" +
                                                  std::string(pickup_trigger_mode_to_string(pickup_mode)) +
                                                  "，累计 " + std::to_string(res.pickups) + "）");
+                        HarvestToastOcr::observe_pickup_event(ctx, *allowed_label, "", "exploration_assist");
                         break;
                     }
                     // 非安全词（NPC/坐下/收回/拾取雪球等）写入短期签名缓存，避免重复 OCR 或误触。
@@ -757,6 +765,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         detail::emit_ok(ctx, "自动拾取/采集：「" + h.text + "」（" +
                                                  std::string(pickup_trigger_mode_to_string(pickup_mode)) +
                                                  "，累计 " + std::to_string(res.pickups) + "）");
+                        HarvestToastOcr::observe_pickup_event(ctx, h.text, "", "exploration_assist");
                         break;
                     }
                     if (pfilter.block_snowball && h.text.find("雪球") != std::string::npos) {
@@ -773,6 +782,15 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 (void)ctx.touch->click(jp.x, jp.y);
                 ++res.jumps;
                 last_jump_t = now;
+            }
+        }
+
+        // 优先级 6b：自动疾跑（#146，默认关闭；与摇杆外圈驻留协同，按需检测低体力/钓鱼/对话/非主世界界面）。
+        if (cfg.enable_auto_sprint) {
+            const auto sdec = auto_sprint_ctrl.step_assist_frame(
+                ctx, fv, now, dlg_exit_t, last_fish_t, in_eat_guard);
+            if (sdec.should_tap_sprint) {
+                ++res.auto_sprint_taps;
             }
         }
 
@@ -806,6 +824,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                 detail::emit_ok(ctx, "赶海钳长按捕获 +1（图标 " + std::to_string(th->center.x) + "," +
                                                          std::to_string(th->center.y) + "，累计 " +
                                                          std::to_string(res.tongs_caught) + "）");
+                                HarvestToastOcr::observe_pickup_event(ctx, "", "shore", "exploration_assist");
                             }
                         }
                     }
@@ -828,6 +847,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                 detail::emit_ok(ctx, "捕虫网长按捕获 +1（图标 " + std::to_string(bh->center.x) + "," +
                                                          std::to_string(bh->center.y) + "，累计 " +
                                                          std::to_string(res.bugs_caught) + "）");
+                                HarvestToastOcr::observe_pickup_event(ctx, "", "insect", "exploration_assist");
                             }
                         }
                     }
@@ -1285,6 +1305,8 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
                         detail::emit_ok(ctx, label + "长按捕获 +1（图标 " + std::to_string(hit->center.x) + "," +
                                                  std::to_string(hit->center.y) + "，累计 " +
                                                  std::to_string(now_cnt) + "）");
+                        HarvestToastOcr::observe_pickup_event(
+                            ctx, "", is_bug ? "insect" : "shore", is_bug ? "auto_bug_catch" : "auto_tongs");
                         if (nav.active()) {
                             nav.notify_event_completed();
                             nav.publish_state(hit_status, std::nullopt, {}, false);
