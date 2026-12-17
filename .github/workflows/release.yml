@@ -41,7 +41,7 @@ jobs:
       base_tag: ${{ steps.notes.outputs.base_tag }}
     steps:
       - name: 完整检出目标提交（用于校验是否属于 main 分支）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
@@ -146,7 +146,7 @@ jobs:
 
       - name: 上传分类更新说明
         if: steps.meta.outputs.should_release == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-changelog-${{ github.run_id }}
           path: ${{ runner.temp }}/release-changelog.md
@@ -215,14 +215,14 @@ jobs:
       actions: write
     steps:
       - name: 下载构建产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: petitmeow-release-${{ needs.prepare.outputs.version_name }}-*
           path: release-assets
           merge-multiple: true
 
       - name: 下载分类更新说明
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-changelog-${{ github.run_id }}
           path: ${{ runner.temp }}

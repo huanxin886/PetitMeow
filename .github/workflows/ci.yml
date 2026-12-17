@@ -67,13 +67,13 @@ jobs:
       reason: ${{ steps.check.outputs.reason }}
     steps:
       - name: 完整检出仓库（保留提交历史与 tag）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
           fetch-tags: true
 
       - name: 配置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -177,7 +177,7 @@ jobs:
 
       - name: 上传变更日志
         if: steps.check.outputs.should_publish == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-release-changelog-${{ github.run_id }}
           path: ${{ runner.temp }}/changelog.md
@@ -243,14 +243,14 @@ jobs:
       actions: write
     steps:
       - name: 下载构建产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: petitmeow-release-${{ needs.prepare.outputs.release_version }}-*
           path: release-assets
           merge-multiple: true
 
       - name: 下载变更日志
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ci-release-changelog-${{ github.run_id }}
           path: ${{ runner.temp }}
