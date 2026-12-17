@@ -14,6 +14,7 @@
 #include "petit/paving.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "pond_water_edge.hpp"
 #include "task_internal.hpp"
 #include "water_mask_common.hpp"
 
@@ -1137,6 +1138,25 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         cfg.route_material = material->as_string_or("");
         if (cfg.route_material.empty()) cfg.error = "invalid_route_material";
     }
+    if (const auto* ps = root.value.find("patrol_source")) {
+        if (!ps->is_string()) {
+            cfg.error = "invalid_patrol_source";
+        } else {
+            const std::string normalized = normalize_pond_patrol_source(ps->as_string());
+            if (normalized.empty()) {
+                cfg.error = "invalid_patrol_source";
+            } else {
+                cfg.patrol_source = normalized;
+            }
+        }
+    }
+    if (const auto* wef = root.value.find("water_edge_fallback")) {
+        if (!wef->is_bool()) {
+            cfg.error = "invalid_water_edge_fallback";
+        } else {
+            cfg.water_edge_fallback = wef->as_bool();
+        }
+    }
     if (const auto* lm = root.value.find("line_model")) {
         if (!lm->is_string()) {
             cfg.error = "invalid_line_model";
@@ -1234,10 +1254,35 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             ctx.log("鱼塘白线模型使用多光照四类 v7（480x288）");
         }
     }
+    const bool water_edge_requested = (cfg.patrol_source == "water_edge");
+    const bool water_edge_enabled = water_edge_requested && (inland_ai != nullptr) && (cfg.route_material == "white_line");
+    if (water_edge_requested && !water_edge_enabled && ctx.log) {
+        ctx.log("鱼塘贴岸水缘模式未满足条件（需 AI 水面分割且路线材质为白线），已自动回退白线巡逻");
+    } else if (water_edge_enabled && ctx.log) {
+        ctx.log("鱼塘巡逻路线来源：沿塘水岸（water_edge，丢失时" +
+                std::string(cfg.water_edge_fallback ? "允许回退白线" : "不自动回退白线") + "）");
+    }
+    int locked_water_side = 0;
+    std::string last_water_edge_fallback_reason;
     auto segment_frame = [&](const ImageView& fv) {
         return detail::segment_pond_scene(fv, *ctx.mapper, inland_ai, cfg.fishing.use_onnx);
     };
     auto observe_pond_route = [&](const ImageView& fv, double cur_heading, const detail::PondSceneSegment& sc) {
+        if (water_edge_enabled) {
+            const ImageView wa_edge = pond_scene_water_valid(sc) ? sc.water.mask_small.view() : ImageView{};
+            auto we = observe_water_edge_route(fv, wa_edge, *ctx.mapper, cur_heading, locked_water_side);
+            if (we.observation.status == RouteStatus::Follow) {
+                last_water_edge_fallback_reason.clear();
+                return we.observation;
+            }
+            if (!cfg.water_edge_fallback) {
+                return we.observation;
+            }
+            if (ctx.log && we.fallback_reason != last_water_edge_fallback_reason) {
+                last_water_edge_fallback_reason = we.fallback_reason;
+                ctx.log("鱼塘贴岸水缘路线未命中（原因=" + we.fallback_reason + "），本帧回退白线寻路");
+            }
+        }
         const ImageView nn_wl = (cfg.route_material == "white_line") ? sc.white_line_mask.view() : ImageView{};
         const ImageView wa_m = (cfg.route_material == "white_line" && pond_scene_water_valid(sc))
                                    ? sc.water.mask_small.view()

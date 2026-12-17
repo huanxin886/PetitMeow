@@ -367,6 +367,7 @@
       ],
       "default_check": false,
       "option": [
+        "PondFish_PatrolSource",
         "PondFish_RouteMaterial",
         "PondFish_LineModel",
         "PondFish_SunHours",
@@ -9050,6 +9051,36 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "enable_sprint": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_PatrolSource": {
+      "type": "select",
+      "label": "巡逻路线来源",
+      "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」，按分割水面陆地侧等距带贴岸巡逻（丢失时按配置回退白线并写日志）。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "沿白线（默认）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "water_edge",
+          "label": "沿塘水岸（雪天/白线被遮挡时可选，仅环塘）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "water_edge"
               }
             }
           }
