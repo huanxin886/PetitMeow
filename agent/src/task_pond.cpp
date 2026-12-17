@@ -1763,6 +1763,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 bypass_step_active = true;
                 --stall_bypass_remaining;
                 ++stall_bypass_steps_total;
+                stall_watchdog.record_short_bypass_step();
                 dead_end_ticks = 0;
                 canopy_missing_ticks = 0;
             } else {
@@ -1835,6 +1836,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 route.bend = true;
                                 bypass_step_active = true;
                                 ++stall_bypass_steps_total;
+                                stall_watchdog.record_short_bypass_step();
                                 dead_end_ticks = 0;
                                 canopy_missing_ticks = 0;
                                 stable_follow_ticks = 0;
@@ -2196,6 +2198,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
             }
         }
+        std::optional<detail::PondSceneSegment> cached_after_scene;
+        std::optional<LineObservation> cached_after_route;
         if (!candidates.empty()) {
             release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
@@ -2210,8 +2214,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
             auto cf = confirm.value.view();
             if (route_frame_changed(frame, cf) && ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper)) {
-                const auto confirmed_scene = segment_frame(cf);
-                const auto confirmed_route = observe_pond_route(cf, heading, confirmed_scene);
+                auto confirmed_scene = segment_frame(cf);
+                auto confirmed_route = observe_pond_route(cf, heading, confirmed_scene);
                 const auto confirmed_fish = confirmed_route.status == RouteStatus::Follow
                                                 ? pond_fish(ctx, cfg, cf, confirmed_scene,
                                                             confirmed_route.feet,
@@ -2319,10 +2323,18 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             tracked = *alt_fish;
                             release_verified = false;
                             detail::emit_info(ctx, "鱼塘首条鱼瞄准取消，原地切换同屏次优鱼影重试一次");
+                            const double alt_t0 = ctx.clock->now_s();
+                            const double alt_budget_s =
+                                std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - alt_t0);
                             aim = aim_and_cast_reticle_guarded(
-                                ctx, center(tracked), 0.2, std::min(5.5, deadline - ctx.clock->now_s()),
+                                ctx, center(tracked), 0.2, alt_budget_s,
                                 true, true, OceanSide::None, false, {}, live, std::nullopt,
                                 cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                            const double alt_elapsed_s = ctx.clock->now_s() - alt_t0;
+                            const bool alt_timed_out = !aim.cast_released && alt_elapsed_s >= alt_budget_s * 0.90;
+                            fast_aim_window.observe(
+                                tracked, geometry, aim.cast_released && aim.hit_fish,
+                                alt_timed_out, alt_elapsed_s);
                             if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                                 aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed) {
                                 const double alt_cancel_s = ctx.clock->now_s();
@@ -2590,14 +2602,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     line.has_value() && ctx.log) {
                     ctx.log(*line);
                 }
+                // 复用已完成的 confirm 帧场景分割与白线规划结果，消除回落巡逻时的冗余 ONNX 推理。
+                cached_after_scene = std::move(confirmed_scene);
+                cached_after_route = std::move(confirmed_route);
             }
             after = std::move(confirm);
         }
 
-        const auto after_scene = !after.value.empty() ? segment_frame(after.value.view()) : detail::PondSceneSegment{};
-        const auto step_route = !after.value.empty()
-                                    ? observe_pond_route(after.value.view(), heading, after_scene)
-                                    : LineObservation{};
+        const auto after_scene =
+            !after.value.empty()
+                ? (cached_after_scene.has_value() ? std::move(*cached_after_scene) : segment_frame(after.value.view()))
+                : detail::PondSceneSegment{};
+        const auto step_route =
+            !after.value.empty()
+                ? (cached_after_route.has_value() ? std::move(*cached_after_route)
+                                                  : observe_pond_route(after.value.view(), heading, after_scene))
+                : LineObservation{};
         const auto& step = after.value.empty() ? route : step_route;
         if (step.status != RouteStatus::Follow) {
             release_sprint_hold(TouchReleaseReason::NormalHold);
