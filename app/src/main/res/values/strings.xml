@@ -942,6 +942,19 @@
     <string name="live_style_hint">实时更新需要 Android 16 及以上且系统支持，内容过长时系统会按空间截断；「最新日志」显示当前执行的最新日志行</string>
     <string name="live_style_hint_island">本机以超级岛展示，上面的内容与图标会用在超级岛与状态栏，岛内文本过长时系统会按空间截断；「最新日志」显示当前执行的最新日志行</string>
     <string name="live_style_hint_plain">标准通知栏不显示状态栏短文本，这里只列出会生效的项</string>
+    <string name="live_style_preview_title">实时效果预览</string>
+    <string name="live_style_preview_active_tag">当前生效</string>
+    <string name="live_style_preview_capsule_label">状态栏胶囊</string>
+    <string name="live_style_preview_island_label">流体云 / 超级岛</string>
+    <string name="live_style_preview_plain_label">系统任务通知</string>
+    <string name="live_style_preview_sample_task">海滩自动钓鱼</string>
+    <string name="live_style_preview_sample_progress">3/5</string>
+    <string name="live_style_preview_sample_percent">68%</string>
+    <string name="live_style_preview_sample_log">抛竿等待咬钩</string>
+    <string name="live_style_preview_sample_eta">当前进度 68% · 3/5</string>
+    <string name="live_style_preview_chip_hidden">胶囊文本已隐藏</string>
+    <string name="live_style_preview_stop">停止</string>
+    <string name="live_style_preview_now">刚刚</string>
     <string name="notification_section_internal">本机通知</string>
     <string name="notification_enable">任务结束时提醒</string>
     <string name="notification_popup">弹出横幅</string>
@@ -1793,12 +1806,14 @@
     <string name="cal_auto_msg_applied">已应用四角自动校准并保存：%1$s</string>
     <!-- UI Theme Style Presets -->
     <string name="ui_style_picker_hint">跟随亮暗模式，点击即刻全应用生效</string>
-    <string name="ui_style_search_keywords">原生星布 Arc 精密视界 风格 主题 样式 外观 平铺账本 Classic Arc Studio</string>
+    <string name="ui_style_search_keywords">原生星布 Arc 精密视界 暖纸星屿 暖纸 风格 主题 样式 外观 平铺账本 Classic Arc Studio Warm Paper</string>
     <string name="ui_style_active_badge">当前</string>
     <string name="ui_style_default_name">原生星布</string>
     <string name="ui_style_default_desc">暖石纸感卡片 · 均衡圆角</string>
     <string name="ui_style_arc_name">Arc 精密视界</string>
     <string name="ui_style_arc_desc">克制单蓝 · 平铺账本 · 零弹动效</string>
+    <string name="warm_paper_style_name">暖纸星屿</string>
+    <string name="warm_paper_style_desc">三层暖纸微立体 · 露卡青与暖琥珀</string>
     <string name="ui_style_preview_metric_label">今日鱼获</string>
     <string name="ui_style_preview_cta">开始任务</string>
     <!-- Debug Log Console -->

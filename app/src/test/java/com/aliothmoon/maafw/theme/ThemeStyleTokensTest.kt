@@ -25,10 +25,11 @@ class ThemeStyleTokensTest {
     }
 
     @Test
-    fun `exactly two canonical ThemeStyle entries exist`() {
-        assertEquals(listOf(ThemeStyle.DEFAULT, ThemeStyle.ARC), ThemeStyle.entries)
+    fun `three canonical ThemeStyle entries exist including WARM_PAPER`() {
+        assertEquals(listOf(ThemeStyle.DEFAULT, ThemeStyle.ARC, ThemeStyle.WARM_PAPER), ThemeStyle.entries)
         assertEquals("DEFAULT", ThemeStyle.DEFAULT.name)
         assertEquals("ARC", ThemeStyle.ARC.name)
+        assertEquals("WARM_PAPER", ThemeStyle.WARM_PAPER.name)
     }
 
     @Test
@@ -294,11 +295,13 @@ class ThemeStyleTokensTest {
     }
 
     @Test
-    fun `parseThemeStyle accepts DEFAULT and ARC and falls back unknown values to DEFAULT without throwing`() {
+    fun `parseThemeStyle accepts DEFAULT, ARC, and WARM_PAPER and falls back unknown values to DEFAULT without throwing`() {
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("DEFAULT"))
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("  DEFAULT  "))
         assertEquals(ThemeStyle.ARC, parseThemeStyle("ARC"))
         assertEquals(ThemeStyle.ARC, parseThemeStyle("  ARC  "))
+        assertEquals(ThemeStyle.WARM_PAPER, parseThemeStyle("WARM_PAPER"))
+        assertEquals(ThemeStyle.WARM_PAPER, parseThemeStyle("  WARM_PAPER  "))
 
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle(""))
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("   "))
@@ -306,6 +309,25 @@ class ThemeStyleTokensTest {
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("RETIRED_PRESET"))
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("arc"))
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("default"))
+        assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("warm_paper"))
+    }
+
+    @Test
+    fun `WARM_PAPER style provides layered tokens, tabular figures, and legible contrast`() {
+        val tokens = styleTokensOf(ThemeStyle.WARM_PAPER)
+        assertEquals(MaaSurfacePhilosophy.CLASSIC_CARDS, tokens.surfacePhilosophy)
+        assertFalse(tokens.isArcFlatLedger)
+        assertEquals(MaaNavBarStyle.CLASSIC_FLAT, tokens.navBarStyle)
+        assertEquals(16.dp, tokens.radii.card)
+        assertEquals(12.dp, tokens.radii.button)
+        assertTrue(tokens.useTabularFigures)
+        assertTrue(tokens.showSheetHandle)
+
+        val light = colorSchemeOf(ThemeStyle.WARM_PAPER, dark = false)
+        val dark = colorSchemeOf(ThemeStyle.WARM_PAPER, dark = true)
+        assertTrue("WarmPaperLight text/bg >= 4.5", contrastRatio(light.onBackground, light.background) >= 4.5f)
+        assertTrue("WarmPaperDark text/bg >= 4.5", contrastRatio(dark.onBackground, dark.background) >= 4.5f)
+        assertEquals("tnum", typographyOf(ThemeStyle.WARM_PAPER).bodyMedium.fontFeatureSettings)
     }
 
     @Test

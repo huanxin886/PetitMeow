@@ -123,10 +123,12 @@ private val BlueDark = createDarkColorScheme(
  * 可选主题风格
  * - DEFAULT：暖石色 + 钴蓝经典卡片布局
  * - ARC：Arc 精密视界（深色优先 / 浅色同等完整、克制单蓝、平铺账本与零弹动效）
+ * - WARM_PAPER：星屿暖纸三层微立体 + 露卡青 / 暖琥珀克制点缀 + 等宽数字
  */
 enum class ThemeStyle {
     DEFAULT,
     ARC,
+    WARM_PAPER,
 }
 
 /** 盘上是已下线或非法值时无异常回落 [ThemeStyle.DEFAULT] */
@@ -202,6 +204,72 @@ private val ArcDark = darkColorScheme(
     onErrorContainer = Color(0xFFFECACA),
 )
 
+// Warm Paper 星屿暖纸：三层暖纸微立体（暖纸底 #F6F2EA / 内凹暖麻槽 #ECE6DA / 微浮白瓷卡 #FFFDF9）
+// 露卡青 #2D8A80 做运行与主操作强调，暖琥珀 #D99B26 做克制星光点缀
+private val WarmPaperLight = lightColorScheme(
+    primary = Color(0xFF2D8A80),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD8F0EC),
+    onPrimaryContainer = Color(0xFF124640),
+    secondary = Color(0xFF7A6E5F),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFECE6DA),
+    onSecondaryContainer = Color(0xFF231F1A),
+    tertiary = Color(0xFFD99B26),
+    onTertiary = Color(0xFF231F1A),
+    tertiaryContainer = Color(0xFFFAF0D4),
+    onTertiaryContainer = Color(0xFF6E4B07),
+    background = Color(0xFFF6F2EA),
+    onBackground = Color(0xFF231F1A),
+    surface = Color(0xFFFFFDF9),
+    onSurface = Color(0xFF231F1A),
+    surfaceVariant = Color(0xFFECE6DA),
+    onSurfaceVariant = Color(0xFF6F665B),
+    surfaceContainerLowest = Color(0xFFFFFDF9),
+    surfaceContainerLow = Color(0xFFF2ECE1),
+    surfaceContainer = Color(0xFFF6F2EA),
+    surfaceContainerHigh = Color(0xFFECE6DA),
+    surfaceContainerHighest = Color(0xFFE2DACB),
+    outline = Color(0xFFDDD5C6),
+    outlineVariant = Color(0xFFE9E2D4),
+    error = Color(0xFFC83A32),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFCE2DF),
+    onErrorContainer = Color(0xFF68120D),
+)
+
+private val WarmPaperDark = darkColorScheme(
+    primary = Color(0xFF45B8AA),
+    onPrimary = Color(0xFF0A2421),
+    primaryContainer = Color(0xFF173D38),
+    onPrimaryContainer = Color(0xFFC9F2EC),
+    secondary = Color(0xFFA89E91),
+    onSecondary = Color(0xFF181613),
+    secondaryContainer = Color(0xFF262A33),
+    onSecondaryContainer = Color(0xFFF2EDE4),
+    tertiary = Color(0xFFE5B54A),
+    onTertiary = Color(0xFF231A06),
+    tertiaryContainer = Color(0xFF47350E),
+    onTertiaryContainer = Color(0xFFFCE8B2),
+    background = Color(0xFF14161B),
+    onBackground = Color(0xFFF2EDE4),
+    surface = Color(0xFF1C1F26),
+    onSurface = Color(0xFFF2EDE4),
+    surfaceVariant = Color(0xFF262A33),
+    onSurfaceVariant = Color(0xFFA29B90),
+    surfaceContainerLowest = Color(0xFF101216),
+    surfaceContainerLow = Color(0xFF181B21),
+    surfaceContainer = Color(0xFF1F232B),
+    surfaceContainerHigh = Color(0xFF282C36),
+    surfaceContainerHighest = Color(0xFF333844),
+    outline = Color(0xFF343945),
+    outlineVariant = Color(0xFF272B34),
+    error = Color(0xFFF27970),
+    onError = Color(0xFF440B07),
+    errorContainer = Color(0xFF611914),
+    onErrorContainer = Color(0xFFFDE0DD),
+)
+
 /** 徽章/状态用的语义配色对：content + container */
 data class MaaTone(val content: Color, val container: Color)
 
@@ -265,6 +333,24 @@ private val ArcDarkMaaPalette = MaaPalette(
     switchOff = Color(0xFF6C717D),
 )
 
+private val WarmPaperLightMaaPalette = MaaPalette(
+    success = MaaTone(Color(0xFF2D8A80), Color(0xFFD8F0EC)),
+    warning = MaaTone(Color(0xFFB87C14), Color(0xFFFAF0D4)),
+    info = MaaTone(Color(0xFF3D6FA8), Color(0xFFE0ECF8)),
+    violet = MaaTone(Color(0xFF8C5A7C), Color(0xFFF3E6EE)),
+    neutral = MaaTone(Color(0xFF6F665B), Color(0xFFECE6DA)),
+    switchOff = Color(0xFFB5AC9E),
+)
+
+private val WarmPaperDarkMaaPalette = MaaPalette(
+    success = MaaTone(Color(0xFF45B8AA), Color(0xFF173D38)),
+    warning = MaaTone(Color(0xFFE5B54A), Color(0xFF47350E)),
+    info = MaaTone(Color(0xFF74A8DF), Color(0xFF1A314C)),
+    violet = MaaTone(Color(0xFFC892B5), Color(0xFF3C2334)),
+    neutral = MaaTone(Color(0xFFA29B90), Color(0xFF262A33)),
+    switchOff = Color(0xFF7B756B),
+)
+
 val LocalMaaPalette = staticCompositionLocalOf { LightMaaPalette }
 
 val LocalMaaStyleTokens = staticCompositionLocalOf { DefaultStyleTokens }
@@ -313,6 +399,7 @@ internal fun colorSchemeOf(style: ThemeStyle, dark: Boolean, pureBlack: Boolean 
     val scheme = when (style) {
         ThemeStyle.DEFAULT -> if (dark) BlueDark else BlueLight
         ThemeStyle.ARC -> if (dark) ArcDark else ArcLight
+        ThemeStyle.WARM_PAPER -> if (dark) WarmPaperDark else WarmPaperLight
     }
     return if (dark && pureBlack) scheme.toPureBlack(style) else scheme
 }
@@ -347,6 +434,18 @@ private fun ColorScheme.toPureBlack(style: ThemeStyle): ColorScheme = when (styl
         primaryContainer = Color(0xFF1E293B),
         outline = Color(0xFF3B3C3E),
         outlineVariant = Color(0xFF2C2C2C),
+    )
+    ThemeStyle.WARM_PAPER -> copy(
+        background = PureBlack,
+        surface = PureBlack,
+        surfaceDim = PureBlack,
+        surfaceContainerLowest = PureBlack,
+        surfaceContainerLow = PureBlack,
+        surfaceVariant = Color(0xFF15171C),
+        surfaceContainer = Color(0xFF181B21),
+        surfaceContainerHigh = Color(0xFF22262E),
+        outline = Color(0xFF3A3F4B),
+        outlineVariant = Color(0xFF272B34),
     )
 }
 
@@ -389,6 +488,7 @@ internal fun cardBorderOf(scheme: ColorScheme, tokens: MaaStyleTokens): BorderSt
 internal fun paletteOf(style: ThemeStyle, dark: Boolean): MaaPalette = when (style) {
     ThemeStyle.DEFAULT -> if (dark) DarkMaaPalette else LightMaaPalette
     ThemeStyle.ARC -> if (dark) ArcDarkMaaPalette else ArcLightMaaPalette
+    ThemeStyle.WARM_PAPER -> if (dark) WarmPaperDarkMaaPalette else WarmPaperLightMaaPalette
 }
 
 @Composable

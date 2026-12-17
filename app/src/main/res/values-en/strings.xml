@@ -955,6 +955,19 @@
     <string name="live_style_hint">Live Updates need Android 16 or later with system support; long text may be truncated by the system. \"Latest log\" shows the current run\'s latest log line</string>
     <string name="live_style_hint_island">This device shows the run as a HyperIsland; the content and icon above apply to the island and the status bar, and long island text may be truncated by the system. \"Latest log\" shows the current run\'s latest log line</string>
     <string name="live_style_hint_plain">Standard notifications have no status bar text, so only the options that take effect are listed</string>
+    <string name="live_style_preview_title">Live preview</string>
+    <string name="live_style_preview_active_tag">Active</string>
+    <string name="live_style_preview_capsule_label">Status bar capsule</string>
+    <string name="live_style_preview_island_label">Fluid Cloud / HyperIsland</string>
+    <string name="live_style_preview_plain_label">Task notification</string>
+    <string name="live_style_preview_sample_task">Auto Fishing</string>
+    <string name="live_style_preview_sample_progress">3/5</string>
+    <string name="live_style_preview_sample_percent">68%</string>
+    <string name="live_style_preview_sample_log">Waiting for bite</string>
+    <string name="live_style_preview_sample_eta">Progress 68% · 3/5</string>
+    <string name="live_style_preview_chip_hidden">Capsule text hidden</string>
+    <string name="live_style_preview_stop">Stop</string>
+    <string name="live_style_preview_now">Now</string>
     <string name="notification_section_internal">On this device</string>
     <string name="notification_enable">Notify when a run ends</string>
     <string name="notification_popup">Show as a banner</string>
@@ -1807,12 +1820,14 @@
     <string name="cal_auto_msg_applied">Applied 4-corner auto-cal and saved: %1$s</string>
     <!-- UI Theme Style Presets -->
     <string name="ui_style_picker_hint">Syncs with light/dark mode and applies instantly</string>
-    <string name="ui_style_search_keywords">Classic Arc Studio theme style appearance flat ledger</string>
+    <string name="ui_style_search_keywords">Classic Arc Studio Warm Paper theme style appearance flat ledger</string>
     <string name="ui_style_active_badge">Active</string>
     <string name="ui_style_default_name">Classic</string>
     <string name="ui_style_default_desc">Warm stone cards · Balanced corners</string>
     <string name="ui_style_arc_name">Arc Studio</string>
     <string name="ui_style_arc_desc">Single blue · Flat ledger · Zero bounce</string>
+    <string name="warm_paper_style_name">Warm Paper</string>
+    <string name="warm_paper_style_desc">Layered warm paper · Teal &amp; amber accents</string>
     <string name="ui_style_preview_metric_label">Today</string>
     <string name="ui_style_preview_cta">Start</string>
     <!-- Debug Log Console -->

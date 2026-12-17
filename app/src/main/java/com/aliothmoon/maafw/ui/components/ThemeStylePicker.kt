@@ -74,12 +74,14 @@ private const val SpecimenMetricValue = "128"
 fun themeStyleNameRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.DEFAULT -> R.string.ui_style_default_name
     ThemeStyle.ARC -> R.string.ui_style_arc_name
+    ThemeStyle.WARM_PAPER -> R.string.warm_paper_style_name
 }
 
 @StringRes
 fun themeStyleDescRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.DEFAULT -> R.string.ui_style_default_desc
     ThemeStyle.ARC -> R.string.ui_style_arc_desc
+    ThemeStyle.WARM_PAPER -> R.string.warm_paper_style_desc
 }
 
 /**
@@ -111,24 +113,34 @@ fun ThemeStylePicker(
     ) {
         val sideBySide = maxWidth >= TwoColumnCutoff && presets.size >= 2
         if (sideBySide) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(StyleCardGap),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(StyleCardGap),
             ) {
-                presets.forEach { preset ->
-                    ArchitecturalStyleCard(
-                        preset = preset,
-                        selected = preset == selected,
-                        isDark = isDark,
-                        pureBlack = pureBlack,
-                        enabled = enabled,
-                        onClick = { onSelect(preset) },
+                presets.chunked(2).forEach { rowPresets ->
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(StyleCardGap),
+                    ) {
+                        rowPresets.forEach { preset ->
+                            ArchitecturalStyleCard(
+                                preset = preset,
+                                selected = preset == selected,
+                                isDark = isDark,
+                                pureBlack = pureBlack,
+                                enabled = enabled,
+                                onClick = { onSelect(preset) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                            )
+                        }
+                        if (rowPresets.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         } else {

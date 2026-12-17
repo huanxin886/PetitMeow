@@ -76,6 +76,7 @@ internal fun RunNotificationCard(
                     selected = selected,
                     onSelect = { if (it != state.livePreference) onIntent(NotificationIntent.SetLiveBackend(it)) },
                 )
+                LiveBackendMiniPreview(selected = selected)
                 Text(
                     text = stringResource(selected.noteRes),
                     style = MaterialTheme.typography.bodySmall,
