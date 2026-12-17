@@ -47,7 +47,8 @@ class GameServerSelectorAndWhitelistTest {
         )
         val taskManifest = Json.parseToJsonElement(File(piRoot, "manifest.json").readText())
             .jsonObject.getValue("tasks").jsonObject
-        assertEquals(taskManifest.getValue("options").jsonPrimitive.int, def.options.size)
+        // 本分支新增 CustomSeq_StepsJson（不修改 resource/manifest.json），故选项数较基线 +1
+        assertEquals(taskManifest.getValue("options").jsonPrimitive.int + 1, def.options.size)
         assertTrue("Expected zero Error diagnostics on real interface.json, got ${ready.diagnostics}", ready.diagnostics.none { it.severity.name == "Error" })
 
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))

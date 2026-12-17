@@ -774,6 +774,22 @@
       ]
     },
     {
+      "name": "PetitCustomSequence",
+      "entry": "PetitCustomSequence",
+      "label": "自定义动作序列",
+      "description": "按可视化编排的移动、等待、归一化坐标点击与 OCR 找字点击步骤顺序执行，支持单步试运行预览、虚拟屏隔离校验与排班 / QQ Bot 远程触发。",
+      "group": [
+        "assist"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "CustomSeq_StepsJson"
+      ]
+    },
+    {
       "name": "PetitInspectUI",
       "entry": "PetitInspectUI",
       "label": "界面诊断快照",
@@ -8310,6 +8326,26 @@
           }
         }
       ]
+    },
+    "CustomSeq_StepsJson": {
+      "type": "input",
+      "label": "自定义动作步骤",
+      "description": "使用可视化编辑器编排移动、等待、截图选点与找字点击步骤（兼容纯移动步骤数组格式），保存前自动执行强校验。",
+      "inputs": [
+        {
+          "name": "steps_json",
+          "label": "动作序列 JSON",
+          "pipeline_type": "string",
+          "default": "{\"schemaVersion\":1,\"name\":\"\",\"steps\":[{\"id\":\"s1\",\"type\":\"move\",\"direction\":\"backward\",\"durationMs\":700},{\"id\":\"s2\",\"type\":\"move\",\"direction\":\"right\",\"durationMs\":1000}]}"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCustomSequence": {
+          "custom_action_param": {
+            "steps_json": "{steps_json}"
+          }
+        }
+      }
     },
     "PondFish_MaxCatches": {
       "type": "input",
