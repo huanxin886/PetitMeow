@@ -488,7 +488,7 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.disable_near_miss_probing = true;
         p.fast_fish_miss_abort_ticks = 4;
         p.verify_fish_before_release = false;
-        p.loop_sleep_s = 0.036;
+        p.loop_sleep_s = 0.022;
         p.enable_dist_stall_clamp = false;
         p.motion_clamp_min_sent_720 = 12.0;
         p.enable_static_rock_fast_miss = true;

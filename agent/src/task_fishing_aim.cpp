@@ -2110,7 +2110,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 static_cast<double>(rbh.center.x) - pfx,
                                 static_cast<double>(rbh.center.y) - pfy) / s;
                         }
-                        const double nudge_thresh_720 = (v_sp_720 >= 20.0) ? 12.5 : 15.5;
+                        const double nudge_thresh_720 = (v_sp_720 >= 25.0) ? 14.0 : 18.0;
                         if (std::max(nearby_d_720, pred_d_720) >= nudge_thresh_720 && remain_s > 0.22) {
                             // 若上一拍刚发出的收心指令仍在 L=1..2 管线在途，先等其落地再决定是否补推，杜绝重复收心过冲。
                             if (v037_nudges > 0 && drift_720 < 4.0 && v037_nudge_waits < 2 &&
@@ -2162,7 +2162,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                         stick_y = static_cast<double>(nay - cast_pt.y) / s;
                                         cur_ax = nax;
                                         cur_ay = nay;
-                                        ctx.clock->sleep_s(0.024);
+                                        ctx.clock->sleep_s(0.016);
                                         continue;
                                     }
                                     last_sent_dx = 0.0;
