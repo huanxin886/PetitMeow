@@ -41,6 +41,21 @@ PETIT_TEST(IntlLexiconBaselineLookup) {
     EXPECT_FALSE(lexicon_matches_any("无关文案", LexiconDomain::MapTabs, ClientLocale::Auto));
 }
 
+PETIT_TEST(IntlLexiconEnglishClientCoverage) {
+    EXPECT_TRUE(lexicon_matches_any("Display Area Load", LexiconDomain::MapHeader, ClientLocale::En));
+    EXPECT_TRUE(lexicon_matches_any("display area load", LexiconDomain::MapHeader, ClientLocale::Auto));
+    EXPECT_TRUE(lexicon_matches_any("Neighbors", LexiconDomain::MapTabs, ClientLocale::En));
+    EXPECT_TRUE(lexicon_matches_any("Facilities", LexiconDomain::MapTabs, ClientLocale::En));
+    EXPECT_TRUE(lexicon_matches_any("Houses", LexiconDomain::MapTabs, ClientLocale::En));
+    EXPECT_TRUE(lexicon_matches_any("Starry Market", LexiconDomain::WorldLandmarks, ClientLocale::En));
+    EXPECT_TRUE(lexicon_matches_any("Claim All", LexiconDomain::DailyUi, ClientLocale::En));
+    EXPECT_TRUE(lexicon_matches_any("Co-op Vitality Depleted", LexiconDomain::CoopStatus, ClientLocale::Auto));
+
+    // ZhHans 模式下不应误命中仅属于 En 的词库
+    EXPECT_FALSE(lexicon_matches_any("Display Area Load", LexiconDomain::MapHeader, ClientLocale::ZhHans));
+    EXPECT_FALSE(lexicon_matches_any("Neighbors", LexiconDomain::MapTabs, ClientLocale::ZhHans));
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

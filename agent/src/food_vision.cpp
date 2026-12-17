@@ -1,4 +1,5 @@
 #include "petit/food_vision.hpp"
+#include "petit/intl_lexicon.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -154,7 +155,15 @@ bool is_no_stamina_texts(const std::vector<std::string>& texts) {
 }
 
 bool is_coop_stamina_depleted_texts(const std::vector<std::string>& texts) {
-    return contains_any_keyword(texts, coop_stamina_depleted_keywords());
+    if (contains_any_keyword(texts, coop_stamina_depleted_keywords())) {
+        return true;
+    }
+    for (const auto& t : texts) {
+        if (lexicon_matches_any(t, LexiconDomain::CoopStatus, ClientLocale::Auto)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool is_bag_full_texts(const std::vector<std::string>& texts) {

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
+#include "petit/intl_lexicon.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "player_locator_detail.hpp"
 
@@ -250,6 +251,10 @@ std::string clean_name_token(std::string_view raw,
     const std::string low = ascii_lower(out);
     for (const auto sw : kUiNameStopwords) {
         if (low.find(sw) != std::string::npos) return {};
+    }
+    if (lexicon_matches_any(out, LexiconDomain::MapHeader, ClientLocale::En) ||
+        lexicon_matches_any(out, LexiconDomain::MapTabs, ClientLocale::En)) {
+        return {};
     }
     if (!planet_name.empty()) {
         const std::string plow = ascii_lower(planet_name);
