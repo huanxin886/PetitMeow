@@ -27,7 +27,7 @@ private val MINUTE_INPUT_MAX_LENGTH = RunDurationLimit.MAX_MINUTES.toString().le
 
 /** 分钟数在任务受理时冻结，运行中改的只影响下一轮，所以控件不跟着运行锁定 */
 @Composable
-internal fun RunDurationSection(
+internal fun RunDurationRow(
     state: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
@@ -35,23 +35,23 @@ internal fun RunDurationSection(
     // 失焦才钳位提交：逐键钳位会让人刚敲下「8」就被改成别的数。以已存值为 key，读盘晚到也能同步进来
     var draft by remember(saved) { mutableStateOf(saved.toString()) }
 
-    MaaSettingsSection(
-        title = stringResource(R.string.settings_section_duration_limit),
-        revealToken = sectionRevealToken(SettingsSections.DURATION),
-    ) {
-        SettingSearchTarget(SettingAnchors.DURATION_LIMIT) {
-            MaaSettingSwitchRow(
-                title = stringResource(R.string.settings_duration_limit_enabled),
-                icon = MaaIcons.Timer,
-                checked = state.runDurationLimitEnabled,
-                onCheckedChange = { onSettingsIntent(SettingsIntent.SetRunDurationLimitEnabled(it)) },
-                footer = if (state.runDurationLimitEnabled) {
-                    { MinutesField(draft, onDraftChange = { draft = it }, saved = saved, onSettingsIntent = onSettingsIntent) }
-                } else {
-                    null
-                },
-            )
-        }
+    SettingSearchTarget(SettingAnchors.DURATION_LIMIT) {
+        MaaSettingSwitchRow(
+            title = stringResource(R.string.settings_duration_limit_enabled),
+            icon = MaaIcons.Timer,
+            info = stringResource(
+                R.string.settings_duration_limit_hint,
+                RunDurationLimit.MIN_MINUTES,
+                RunDurationLimit.MAX_MINUTES,
+            ),
+            checked = state.runDurationLimitEnabled,
+            onCheckedChange = { onSettingsIntent(SettingsIntent.SetRunDurationLimitEnabled(it)) },
+            footer = if (state.runDurationLimitEnabled) {
+                { MinutesField(draft, onDraftChange = { draft = it }, saved = saved, onSettingsIntent = onSettingsIntent) }
+            } else {
+                null
+            },
+        )
     }
 }
 
