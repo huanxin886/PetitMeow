@@ -19,6 +19,9 @@ typedef struct {
     uint8_t *bgr_data;
     size_t bgr_size;
     int64_t frame_count;
+    int64_t display_generation;
+    int64_t monotonic_ns;
+    bool is_blank_seeded;
     int width;
     int height;
     int index;

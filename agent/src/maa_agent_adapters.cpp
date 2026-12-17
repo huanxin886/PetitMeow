@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <thread>
 
+#include "petit/frame_stamp.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit::agent_rt {
@@ -123,17 +125,23 @@ bool MaaAppLauncher::start_app(std::string_view package_or_intent) {
 }
 
 petit::Result<petit::Image> MaaFrameSource::capture() {
-    if (!ctrl_) return petit::Result<petit::Image>::failure("MaaController 为空");
+    auto stamped = capture_stamped();
+    if (!stamped.ok()) return petit::Result<petit::Image>::failure(stamped.error);
+    return petit::Result<petit::Image>::success(std::move(stamped.value.image));
+}
+
+petit::Result<petit::StampedFrame> MaaFrameSource::capture_stamped() {
+    if (!ctrl_) return petit::Result<petit::StampedFrame>::failure("MaaController 为空");
     const MaaCtrlId cid = api_.ControllerPostScreencap(ctrl_);
     if (cid == MaaInvalidId || api_.ControllerWait(ctrl_, cid) != MaaStatus_Succeeded) {
-        return petit::Result<petit::Image>::failure("MaaControllerPostScreencap 失败");
+        return petit::Result<petit::StampedFrame>::failure("MaaControllerPostScreencap 失败");
     }
     MaaImageBuffer* buf = api_.ImageBufferCreate();
-    if (!buf) return petit::Result<petit::Image>::failure("MaaImageBufferCreate 返回空");
+    if (!buf) return petit::Result<petit::StampedFrame>::failure("MaaImageBufferCreate 返回空");
     const MaaBool ok = api_.ControllerCachedImage(ctrl_, buf);
     if (!ok || api_.ImageBufferIsEmpty(buf)) {
         api_.ImageBufferDestroy(buf);
-        return petit::Result<petit::Image>::failure("MaaControllerCachedImage 为空");
+        return petit::Result<petit::StampedFrame>::failure("MaaControllerCachedImage 为空");
     }
     const int32_t w = api_.ImageBufferWidth(buf);
     const int32_t h = api_.ImageBufferHeight(buf);
@@ -141,15 +149,51 @@ petit::Result<petit::Image> MaaFrameSource::capture() {
     const auto* raw = static_cast<const std::uint8_t*>(api_.ImageBufferGetRawData(buf));
     if (!raw || w <= 0 || h <= 0 || (c != 1 && c != 3 && c != 4)) {
         api_.ImageBufferDestroy(buf);
-        return petit::Result<petit::Image>::failure("MaaImageBuffer 几何或通道数不受支持");
+        return petit::Result<petit::StampedFrame>::failure("MaaImageBuffer 几何或通道数不受支持");
     }
     petit::Image img = petit::Image::from_raw(raw, w, h, c);
     api_.ImageBufferDestroy(buf);
+    const petit::FrameStamp stamp = query_controller_frame_stamp();
     if (on_frame_captured_) {
         auto cb = on_frame_captured_;
         cb(img.view());
     }
-    return petit::Result<petit::Image>::success(std::move(img));
+    return petit::Result<petit::StampedFrame>::success(
+        petit::StampedFrame{std::move(img), stamp});
+}
+
+petit::Result<petit::StampedFrame> MaaFrameSource::capture_fresh(
+    std::int64_t now_monotonic_ns,
+    const petit::FrameFreshnessPolicy& policy) {
+    auto stamped = capture_stamped();
+    if (!stamped.ok()) return stamped;
+    const auto verdict = petit::evaluate_frame_freshness(
+        stamped.value.stamp, now_monotonic_ns, policy);
+    if (!verdict.accepted()) {
+        std::cerr << "[frame_stamp] rejecting stale frame: reason="
+                  << petit::frame_freshness_name(verdict.status)
+                  << " gen=" << stamped.value.stamp.generation
+                  << " age_ns=" << verdict.age_ns
+                  << " seq=" << stamped.value.stamp.frame_seq << "\n";
+        return petit::Result<petit::StampedFrame>::failure(
+            std::string("stale_frame:") + petit::frame_freshness_name(verdict.status));
+    }
+    return stamped;
+}
+
+petit::FrameStamp MaaFrameSource::query_controller_frame_stamp() const {
+    if (!ctrl_ || !api_.ControllerGetInfo) return petit::FrameStamp::unknown();
+    MaaStringBuffer* info_buf = api_.StringBufferCreate();
+    if (!info_buf) return petit::FrameStamp::unknown();
+    petit::FrameStamp stamp = petit::FrameStamp::unknown();
+    if (api_.ControllerGetInfo(ctrl_, info_buf) && !api_.StringBufferIsEmpty(info_buf)) {
+        std::string_view sv(
+            api_.StringBufferGet(info_buf),
+            static_cast<std::size_t>(api_.StringBufferSize(info_buf)));
+        stamp = petit::parse_frame_stamp_json(sv);
+    }
+    api_.StringBufferDestroy(info_buf);
+    return stamp;
 }
 
 std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& frame, const petit::Rect& roi) {

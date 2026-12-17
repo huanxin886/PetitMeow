@@ -107,6 +107,7 @@ petit_apply_android_release_lto(petit_blueprint_b0)
 add_library(petit_core STATIC
     src/axe_probe.cpp
     src/eat_diagnostics.cpp
+    src/frame_stamp.cpp
     src/line_route.cpp
     src/paving.cpp
     src/task_pond.cpp
@@ -768,4 +769,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_inproc_agent COMMAND test_inproc_agent)
     petit_configure_test_env(test_inproc_agent)
+
+    # Astra 09-N 跨框架帧代次透传与旧帧拒绝离线单测
+    add_executable(test_frame_stamp tests/test_frame_stamp.cpp)
+    target_link_libraries(test_frame_stamp PRIVATE petit_core)
+    target_include_directories(test_frame_stamp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_frame_stamp PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_frame_stamp PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_frame_stamp COMMAND test_frame_stamp)
+    petit_configure_test_env(test_frame_stamp 40)
 endif()

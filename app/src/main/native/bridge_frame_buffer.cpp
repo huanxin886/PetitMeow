@@ -54,13 +54,17 @@ static int64_t g_deferred_frame_seq = 0;
 static int64_t g_deferred_frame_ms = 0;
 static int64_t g_deferred_generation = 0;
 
-static int64_t MonotonicNowMs() {
+static int64_t MonotonicNowNs() {
     struct timespec ts{};
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-        return static_cast<int64_t>(ts.tv_sec) * 1000LL + static_cast<int64_t>(ts.tv_nsec) / 1000000LL;
+        return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
     }
     using namespace std::chrono;
-    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+static int64_t MonotonicNowMs() {
+    return MonotonicNowNs() / 1000000LL;
 }
 
 struct SampledContentStats {
@@ -354,6 +358,9 @@ static constexpr int64_t BLANK_FRAME_COUNT = -1;
 static void FillBlankFrame(FrameBuffer *buf) {
     memset(buf->bgr_data, 0, buf->bgr_size);
     buf->frame_count = BLANK_FRAME_COUNT;
+    buf->display_generation = g_display_generation.load(std::memory_order_acquire);
+    buf->monotonic_ns = -1;
+    buf->is_blank_seeded = true;
 }
 
 static bool ClearDeferredHardwareBufferInternal(bool checkExpectedCount, int64_t expectedFrameCount) {
@@ -599,14 +606,18 @@ static bool ConvertHardwareBufferToFrameLocked(
     const int64_t seq = incrementFrameCount
             ? (g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1)
             : deferredSeq;
-    const int64_t nowMs = incrementFrameCount ? MonotonicNowMs() : deferredTimestampMs;
+    const int64_t nowNs = incrementFrameCount ? MonotonicNowNs() : (deferredTimestampMs * 1000000LL);
+    const int64_t nowMs = nowNs / 1000000LL;
+    const int64_t activeGen = g_display_generation.load(std::memory_order_acquire);
     target->frame_count = seq > 0 ? seq : 1;
+    target->display_generation = (expectedGeneration >= 0) ? expectedGeneration : activeGen;
+    target->monotonic_ns = nowNs;
+    target->is_blank_seeded = false;
 
     if (!CommitWriteBuffer(target)) {
         return false;
     }
 
-    const int64_t activeGen = g_display_generation.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> hlock(g_health_mutex);
         if (expectedGeneration < 0 || g_health_state.display_generation == expectedGeneration) {
@@ -825,6 +836,66 @@ bool BlankFrame(int64_t expectedFrameCount) {
         g_health_state.is_blank_seeded = true;
     }
     return true;
+}
+
+BRIDGE_API FrameInfoV2 GetLockedPixelsWithStamp() {
+    if (g_has_deferred_frame.load(std::memory_order_acquire)) {
+        MaterializeDeferredHardwareBuffer();
+    }
+    FrameInfoV2 result{};
+    result.protocol_version = FRAME_STAMP_PROTOCOL_VERSION;
+    result.stamp.protocol_version = FRAME_STAMP_PROTOCOL_VERSION;
+    result.stamp.flags = 0u;
+    result.stamp.generation = -1;
+    result.stamp.monotonic_ns = -1;
+    result.stamp.frame_seq = -1;
+
+    const FrameBuffer *frame = LockCurrentFrame();
+    if (!frame) {
+        return result;
+    }
+    if (!frame->bgr_data) {
+        UnlockFrame(frame);
+        return result;
+    }
+
+    g_buffer_read_count.fetch_add(1, std::memory_order_relaxed);
+    result.base.width = frame->width;
+    result.base.height = frame->height;
+    result.base.stride = frame->width * 3;
+    result.base.length = static_cast<uint32_t>(frame->bgr_size);
+    result.base.data = frame->bgr_data;
+    result.base.frame_ref = const_cast<FrameBuffer *>(frame);
+
+    result.stamp.generation = frame->display_generation;
+    result.stamp.monotonic_ns = frame->monotonic_ns;
+    result.stamp.frame_seq = frame->frame_count;
+    result.stamp.flags = FRAME_STAMP_FLAG_VALID |
+                         (frame->is_blank_seeded ? FRAME_STAMP_FLAG_BLANK_SEEDED : 0u);
+    return result;
+}
+
+BRIDGE_API int GetLatestFrameStamp(FrameStamp *out_stamp) {
+    if (!out_stamp) {
+        return -1;
+    }
+    out_stamp->protocol_version = FRAME_STAMP_PROTOCOL_VERSION;
+    out_stamp->flags = 0u;
+    out_stamp->generation = -1;
+    out_stamp->monotonic_ns = -1;
+    out_stamp->frame_seq = -1;
+
+    std::lock_guard<std::mutex> hlock(g_health_mutex);
+    out_stamp->generation = g_health_state.display_generation;
+    out_stamp->frame_seq = g_health_state.produced_frame_seq;
+    if (g_health_state.last_new_frame_monotonic_ms > 0) {
+        out_stamp->monotonic_ns = g_health_state.last_new_frame_monotonic_ms * 1000000LL;
+        out_stamp->flags |= FRAME_STAMP_FLAG_VALID;
+    }
+    if (g_health_state.is_blank_seeded) {
+        out_stamp->flags |= FRAME_STAMP_FLAG_BLANK_SEEDED;
+    }
+    return 0;
 }
 
 BRIDGE_API FrameInfo GetLockedPixels() {
