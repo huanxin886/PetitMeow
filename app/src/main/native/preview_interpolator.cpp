@@ -63,7 +63,7 @@ void InterpolationScheduler::Reset() {
     display_generation_ = 0;
     surface_epoch_ = 0;
     mode_epoch_ = 0;
-    synthetic_emitted_for_pair_ = false;
+    synthetics_emitted_for_pair_ = 0;
 }
 
 void InterpolationScheduler::OnRealFramePresented(int64_t presentMonotonicNs,
@@ -93,7 +93,9 @@ void InterpolationScheduler::OnRealFramePresented(int64_t presentMonotonicNs,
         int64_t intervalNs = presentMonotonicNs - prev_real_present_ns_;
         if (sourceTimestampNs > 0 && prev_source_ts_ns_ > 0) {
             const int64_t srcDelta = sourceTimestampNs - prev_source_ts_ns_;
-            if (srcDelta >= cfg_.min_source_interval_ns / 2 &&
+            const int64_t minValidDelta =
+                    std::min(cfg_.min_source_interval_ns, cfg_.high_fps_min_source_interval_ns) / 2;
+            if (srcDelta >= minValidDelta &&
                 srcDelta <= cfg_.max_source_interval_ns * 2) {
                 intervalNs = srcDelta;
             }
@@ -112,12 +114,12 @@ void InterpolationScheduler::OnRealFramePresented(int64_t presentMonotonicNs,
     curr_real_present_ns_ = presentMonotonicNs;
     curr_source_ts_ns_ = sourceTimestampNs;
     has_curr_real_ = true;
-    synthetic_emitted_for_pair_ = false;
+    synthetics_emitted_for_pair_ = 0;
 }
 
 InterpDecision InterpolationScheduler::Evaluate(const InterpScheduleInput &input) const {
     InterpDecision decision{};
-    if (input.effective_mode != PreviewMode::kOpticalFlow60 ||
+    if (!IsOpticalFlowMode(input.effective_mode) ||
         !input.has_valid_history_pair ||
         input.queue_has_real_frame ||
         input.touch_active ||
@@ -126,7 +128,7 @@ InterpDecision InterpolationScheduler::Evaluate(const InterpScheduleInput &input
         gpu_budget_tripped_) {
         return decision;
     }
-    if (!has_prev_real_ || !has_curr_real_ || synthetic_emitted_for_pair_) {
+    if (!has_prev_real_ || !has_curr_real_) {
         return decision;
     }
     if (input.display_generation != display_generation_ ||
@@ -137,25 +139,58 @@ InterpDecision InterpolationScheduler::Evaluate(const InterpScheduleInput &input
     if (input.now_monotonic_ns <= 0 || estimated_interval_ns_ == kUnknownInt64) {
         return decision;
     }
-    if (estimated_interval_ns_ < cfg_.min_source_interval_ns ||
+
+    const bool is120Cap = (input.effective_mode == PreviewMode::kOpticalFlow120);
+    const int64_t minSrcIntervalNs =
+            is120Cap ? cfg_.high_fps_min_source_interval_ns : cfg_.min_source_interval_ns;
+    if (estimated_interval_ns_ < minSrcIntervalNs ||
         estimated_interval_ns_ > cfg_.max_source_interval_ns) {
         return decision;
     }
 
-    const int64_t minOutputPeriodNs = (cfg_.max_output_fps > 0.0)
-            ? static_cast<int64_t>(std::llround(1000000000.0 / cfg_.max_output_fps))
-            : 16666667LL;
-    const int64_t halfIntervalNs = std::max(estimated_interval_ns_ / 2, minOutputPeriodNs);
-    const int64_t targetNs = curr_real_present_ns_ + halfIntervalNs;
+    double targetCapFps = is120Cap ? cfg_.high_fps_max_output_fps : cfg_.max_output_fps;
+    if (targetCapFps <= 0.0) {
+        targetCapFps = is120Cap ? 120.0 : 60.0;
+    }
+    if (input.display_refresh_milli_hz > 0) {
+        const double displayHz = static_cast<double>(input.display_refresh_milli_hz) / 1000.0;
+        if (displayHz > 0.0) {
+            targetCapFps = std::min(targetCapFps, displayHz);
+        }
+    }
 
-    // Never emit if we are already past ~85% of the interval (next real frame is imminent).
+    const int64_t minOutputPeriodNs = static_cast<int64_t>(std::llround(1000000000.0 / targetCapFps));
+    int32_t maxSyntheticsForPair = 1;
+    if (is120Cap) {
+        // 按目标帧率上限与源帧率估算子帧数量（如 30->120 为 3 帧，30->90 为 2 帧，60->120 为 1 帧）
+        const double sourceFps = 1000000000.0 / static_cast<double>(estimated_interval_ns_);
+        const int32_t desiredSlots = static_cast<int32_t>(std::floor(targetCapFps / sourceFps + 0.15)) - 1;
+        const int32_t hardCap = std::clamp(cfg_.max_synthetics_per_pair_120, 1, 3);
+        maxSyntheticsForPair = std::clamp(desiredSlots, 1, hardCap);
+    }
+
+    if (synthetics_emitted_for_pair_ >= maxSyntheticsForPair) {
+        return decision;
+    }
+
+    const int32_t nextSlot = synthetics_emitted_for_pair_ + 1;  // 1..maxSyntheticsForPair
+    const int32_t totalSegments = maxSyntheticsForPair + 1;
+    const float alpha = static_cast<float>(nextSlot) / static_cast<float>(totalSegments);
+    const int64_t idealOffsetNs =
+            (estimated_interval_ns_ * static_cast<int64_t>(nextSlot)) /
+            static_cast<int64_t>(totalSegments);
+    const int64_t minOffsetNs = minOutputPeriodNs * static_cast<int64_t>(nextSlot);
+    const int64_t targetNs = curr_real_present_ns_ + std::max(idealOffsetNs, minOffsetNs);
+
+    // 接近下一真实帧（超过 85% 周期）绝不强行补帧，避免挤压真帧上屏
     const int64_t lateCutoffNs = curr_real_present_ns_ + (estimated_interval_ns_ * 85) / 100;
-    if (input.now_monotonic_ns >= lateCutoffNs) {
+    if (input.now_monotonic_ns >= lateCutoffNs || targetNs >= lateCutoffNs) {
         return decision;
     }
 
     decision.target_present_monotonic_ns = targetNs;
-    decision.alpha = 0.5f;
+    decision.alpha = alpha;
+    decision.reuse_cached_flow = (synthetics_emitted_for_pair_ > 0);
     if (input.now_monotonic_ns + cfg_.midpoint_lead_margin_ns >= targetNs) {
         decision.action = InterpAction::kEmitSyntheticMidpoint;
     } else {
@@ -166,7 +201,7 @@ InterpDecision InterpolationScheduler::Evaluate(const InterpScheduleInput &input
 }
 
 void InterpolationScheduler::OnSyntheticFrameEmitted(int64_t /*presentMonotonicNs*/) {
-    synthetic_emitted_for_pair_ = true;
+    ++synthetics_emitted_for_pair_;
     ++total_synthetic_emitted_;
 }
 

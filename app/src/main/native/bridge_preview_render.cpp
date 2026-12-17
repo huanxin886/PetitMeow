@@ -279,7 +279,9 @@ void RenderBlank() {
     ReleaseCurrent();
 }
 
-bool RenderSyntheticMidpoint(const InterpolationConfig &cfg) {
+bool RenderSyntheticMidpoint(const InterpolationConfig &cfg,
+                             float alpha,
+                             bool reuseCachedFlow) {
     if (g_eglState.surface == EGL_NO_SURFACE || !g_eglState.gles3Active ||
         !g_eglState.historyPool.HasValidHistoryPair()) {
         return false;
@@ -335,7 +337,9 @@ bool RenderSyntheticMidpoint(const InterpolationConfig &cfg) {
             g_eglState.surfaceWidth,
             g_eglState.surfaceHeight,
             cfg.scene_cut_sad_threshold,
-            cfg.min_confidence_threshold);
+            cfg.min_confidence_threshold,
+            alpha,
+            reuseCachedFlow);
 
     if (timerStarted) {
         g_glEndQueryEXT(GL_TIME_ELAPSED_EXT);

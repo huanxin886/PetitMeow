@@ -33,6 +33,8 @@ void RenderLoop() {
         CandidateFrameMeta presentedMeta{};
         bool notifyPacerPresented = false;
         bool emitSyntheticMidpoint = false;
+        float emitAlpha = 0.5f;
+        bool emitReuseFlow = false;
         ANativeWindow *nextWindow = nullptr;
         bool detach = false;
         bool blank = false;
@@ -52,6 +54,7 @@ void RenderLoop() {
                 in.display_generation = g_displayGeneration.load(std::memory_order_acquire);
                 in.surface_epoch = g_surfaceEpoch.load(std::memory_order_acquire);
                 in.mode_epoch = g_modeEpoch.load(std::memory_order_acquire);
+                in.display_refresh_milli_hz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
                 return in;
             };
 
@@ -75,6 +78,8 @@ void RenderLoop() {
                         buildInterpInput(preNowNs, preGuarded.effective_mode));
                 if (preDec.action == InterpAction::kEmitSyntheticMidpoint) {
                     emitSyntheticMidpoint = true;
+                    emitAlpha = preDec.alpha;
+                    emitReuseFlow = preDec.reuse_cached_flow;
                 } else if (preDec.action == InterpAction::kWaitUntilMidpoint &&
                            preDec.wait_until_monotonic_ns > preNowNs) {
                     const uint64_t observedRev = g_controlRevision;
@@ -101,6 +106,8 @@ void RenderLoop() {
                                 buildInterpInput(postNowNs, postGuarded.effective_mode));
                         if (postDec.action == InterpAction::kEmitSyntheticMidpoint) {
                             emitSyntheticMidpoint = true;
+                            emitAlpha = postDec.alpha;
+                            emitReuseFlow = postDec.reuse_cached_flow;
                         } else {
                             continue;
                         }
@@ -157,7 +164,7 @@ void RenderLoop() {
             if (!detach && !nextWindow && !blank && !g_renderQueue.empty()) {
                 // 只要当前有效模式退出历史帧路径（含温控/GPU预算/Shader失败降级至 kRealFramePacing），立即失效旧历史对防恢复时残影
                 const bool keepHistory =
-                        (guarded.effective_mode == PreviewMode::kOpticalFlow60 ||
+                        (IsOpticalFlowMode(guarded.effective_mode) ||
                          guarded.effective_mode == PreviewMode::kTransparentCopy);
                 if (!keepHistory && g_eglState.historyPool.HasCurrentFrame()) {
                     g_eglState.historyPool.InvalidateHistory();
@@ -249,7 +256,7 @@ void RenderLoop() {
 
         if (emitSyntheticMidpoint) {
             const bool telemetryOn = telemetry.IsEnabled();
-            if (RenderSyntheticMidpoint(interpolator.GetConfig())) {
+            if (RenderSyntheticMidpoint(interpolator.GetConfig(), emitAlpha, emitReuseFlow)) {
                 const int64_t synthNowNs = PreviewTelemetryCollector::MonotonicNowNs();
                 interpolator.OnSyntheticFrameEmitted(synthNowNs);
                 // 消费后立即清零，防止查询未就绪时重复累加旧样本导致误熔断
@@ -352,7 +359,7 @@ void RenderLoop() {
                             g_effectiveMode.load(std::memory_order_acquire));
                     const bool useHistoryCopy =
                             (effectiveNow == PreviewMode::kTransparentCopy ||
-                             effectiveNow == PreviewMode::kOpticalFlow60);
+                             IsOpticalFlowMode(effectiveNow));
                     EGLuint64KHR frameId = 0;
                     const RenderResult res = RenderPreview(
                             item.image, hb, useHistoryCopy, item.record,

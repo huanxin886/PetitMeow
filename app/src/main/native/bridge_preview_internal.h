@@ -228,7 +228,9 @@ RenderResult RenderPreview(AImage *rawImage, AHardwareBuffer *hb, bool useHistor
                            const PreviewFrameRecord &record, bool trackTelemetry,
                            EGLuint64KHR *outFrameId, bool *outImageReleased);
 void RenderBlank();
-bool RenderSyntheticMidpoint(const InterpolationConfig &cfg);
+bool RenderSyntheticMidpoint(const InterpolationConfig &cfg,
+                             float alpha = 0.5f,
+                             bool reuseCachedFlow = false);
 
 // Render thread loop (bridge_preview_loop.cpp)
 void RenderLoop();
