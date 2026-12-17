@@ -26,5 +26,15 @@
       "allow_jump": true
     },
     "timeout": 660000
+  },
+  "PetitAutoRecovery": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitAutoRecovery",
+    "custom_action_param": {
+      "flow": "visit_return_move",
+      "movements": "[[\"backward\",2.0],[\"right\",0.7],[\"backward\",2.5],[\"right\",2.0]]"
+    },
+    "timeout": 600000
   }
 }

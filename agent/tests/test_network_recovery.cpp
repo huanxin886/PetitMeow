@@ -1560,9 +1560,10 @@ PETIT_TEST(KickoutThrottleWindowShopRedeemAndSubtaskPropagation) {
         EXPECT_EQ(res.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
         EXPECT_TRUE(stopped);
         EXPECT_TRUE(has_risk_log_line(logs));
-        // 仅允许首帧关奖励的 1 次底部安全点击（y>=600），严禁点击顶号弹窗左侧「退出游戏」（y<550）。
+        // 仅允许首帧关奖励的 1 次左侧/底部空白安全点击（严禁点击顶号弹窗「退出游戏」x=460..580, y=438..474）。
         EXPECT_EQ(touch_be.clicks.size(), std::size_t{1});
-        EXPECT_TRUE(touch_be.clicks[0].y >= 600);
+        EXPECT_TRUE(touch_be.clicks[0].y >= 600 ||
+                    (touch_be.clicks[0].x <= 240 && touch_be.clicks[0].y >= 500));
         EXPECT_TRUE((clock.now_s() - 300.0) < 2.0);
     }
 

@@ -37,6 +37,7 @@
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/user_log.hpp"
+#include "recovery_in_place.hpp"
 
 namespace {
 
@@ -214,6 +215,12 @@ public:
     bool swipe(int x1, int y1, int x2, int y2, int duration_ms, int contact, int pressure) override {
         if (!ctrl_) return false;
         const MaaCtrlId id = MaaControllerPostSwipeV2(ctrl_, x1, y1, x2, y2, duration_ms, contact, pressure);
+        return id != MaaInvalidId && MaaControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+    }
+
+    bool click_key(int keycode) override {
+        if (!ctrl_) return false;
+        const MaaCtrlId id = MaaControllerPostClickKey(ctrl_, keycode);
         return id != MaaInvalidId && MaaControllerWait(ctrl_, id) == MaaStatus_Succeeded;
     }
 
@@ -1001,6 +1008,15 @@ DEFINE_ACTION(act_auto_navigate, "PetitAutoNavigate", true, {
     log_user((r.ok && r.arrived) ? "OK" : (ctx.should_stop() ? "WARN" : (r.ok ? "WARN" : "ERR")), line);
     return r.ok;
 })
+DEFINE_ACTION(act_auto_recovery, "PetitAutoRecovery", true, {
+    const auto r = petit::run_auto_recovery(ctx, p);
+    const char* lvl = r.ok ? "OK"
+                           : (((!r.network_fatal && ctx.should_stop()) || r.stalled_early_stop || r.precheck_failed)
+                                  ? "WARN"
+                                  : "ERR");
+    log_user(lvl, r.summary.empty() ? r.message : r.summary);
+    return r.ok;
+})
 DEFINE_ACTION(act_inspect_ui, "PetitInspectUI", false, {
     const auto r = petit::run_inspect_ui(ctx, petit::InspectUiConfig::from_json(p));
     log_user(r.ok ? "OK" : "ERR", "界面诊断（OCR " + std::to_string(r.ocr_hits_total) + " 条）：" + r.message);
@@ -1095,6 +1111,7 @@ int main(int argc, char** argv) {
         {"PetitAutoEat", act_auto_eat},
         {"PetitAutoDialogue", act_auto_dialogue},
         {"PetitAutoNavigate", act_auto_navigate},
+        {"PetitAutoRecovery", act_auto_recovery},
         {"PetitInspectUI", act_inspect_ui},
         {"PetitIslandMapInit", act_island_map_init},
         {"PetitIslandMapUpdate", act_island_map_update},

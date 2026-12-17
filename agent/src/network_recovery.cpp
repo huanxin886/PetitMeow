@@ -653,11 +653,16 @@ PostReconnectOverlayResult try_dismiss_post_reconnect_overlay(TaskContext& ctx, 
     }
     for (const auto& h : popup_hits) {
         if (contains_any_kw(h.text, kContinuePopupKeywords)) {
-            const Point fallback = ctx.mapper->has_point("reward_dismiss")
-                                       ? ctx.mapper->point("reward_dismiss")
-                                       : ctx.mapper->map_point({Anchor::BottomCenter, 0.0, -60.0});
-            const Point pt = !h.box.empty() ? h.box.center() : fallback;
+            const Point pt = reward_blank_point(*ctx.mapper);
             (void)ctx.touch->click(pt.x, pt.y);
+            ctx.clock->sleep_s(0.45);
+            if (ctx.frames) {
+                const auto gd = guard_post_reward_click(ctx, /*max_taps=*/2, /*allow_back_fallback=*/true);
+                if (gd.blocked_unsafe || gd.limit_exceeded) {
+                    out.dismissed = false;
+                    return out;
+                }
+            }
             out.dismissed = true;
             return out;
         }

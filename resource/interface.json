@@ -688,6 +688,23 @@
       ]
     },
     {
+      "name": "PetitAutoRecovery",
+      "entry": "PetitAutoRecovery",
+      "label": "自动复位",
+      "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球后返航本岛并执行自定义步进）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
+      "group": [
+        "assist"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "AutoRecovery_CustomMovement",
+        "AutoRecovery_Movements"
+      ]
+    },
+    {
       "name": "PetitIslandMapInit",
       "entry": "PetitIslandMapInit",
       "label": "初始化岛屿地图",
@@ -8124,6 +8141,56 @@
         "PetitCoastalPickup": {
           "custom_action_param": {
             "visit_star_code": "{visit_star_code}"
+          }
+        }
+      }
+    },
+    "AutoRecovery_CustomMovement": {
+      "type": "select",
+      "label": "复位流程",
+      "description": "「拜访回家并移动」（默认）：先拜访好友星球再回家等待主世界 HUD，然后执行下方自定义步进；「原地脱困」：跳过手机/拜访/回家，直接原地按自定义步进脱离卡位（适合鱼塘卡视角等场景）。",
+      "default_case": "visit_return_move",
+      "cases": [
+        {
+          "name": "visit_return_move",
+          "label": "拜访回家并移动（默认）",
+          "pipeline_override": {
+            "PetitAutoRecovery": {
+              "custom_action_param": {
+                "flow": "visit_return_move"
+              }
+            }
+          }
+        },
+        {
+          "name": "in_place_move",
+          "label": "原地脱困（跳过拜访）",
+          "pipeline_override": {
+            "PetitAutoRecovery": {
+              "custom_action_param": {
+                "flow": "in_place_move"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AutoRecovery_Movements": {
+      "type": "input",
+      "label": "自定义移动步骤",
+      "description": "JSON 数组格式，每步为 [方向, 秒数]，方向支持 forward/backward/left/right/wait（或 off），秒数范围 0.01~30.0（最多两位小数），最多 20 步。",
+      "inputs": [
+        {
+          "name": "movements",
+          "label": "步骤列表（JSON）",
+          "pipeline_type": "string",
+          "default": "[[\"backward\",2.0],[\"right\",0.7],[\"backward\",2.5],[\"right\",2.0]]"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoRecovery": {
+          "custom_action_param": {
+            "movements": "{movements}"
           }
         }
       }

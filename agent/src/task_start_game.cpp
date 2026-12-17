@@ -100,6 +100,7 @@ struct StartBroadcastGuard {
     int pure_visual_clicks = 0;
     Image last_visual_gray;
     bool tripped = false;
+    bool reward_guard_tripped = false;
 };
 
 Image extract_start_broadcast_core_gray(const ImageView& frame_bgr, const CoordMapper& mapper) {
@@ -256,10 +257,10 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
         }
     }
 
-    // 4. 安全奖励/月卡遮挡弹窗（自动拦截付费禁词）。
-    if (ctx.should_stop()) return false;
+    // 4. 安全奖励/月卡遮挡弹窗（自动拦截付费禁词；一旦后置守卫命中风险或超限，锁存停止自动重击）。
+    if (ctx.should_stop() || bcast_guard.reward_guard_tripped) return false;
     std::string overlay_kind;
-    if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &overlay_kind)) {
+    if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &overlay_kind, &bcast_guard.reward_guard_tripped)) {
         res.last_stage = StartGameStage::PostEntryPopup;
         ++res.popups_dismissed;
         detail::emit_info(ctx, overlay_kind == "monthly_card"
@@ -1125,19 +1126,25 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         const bool check_popups = clicked_enter || (clicked_start && (now - first_start_click_at) >= 5.0);
         if (check_popups && now - last_action_at >= 1.2) {
             const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
+            const auto title_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_title"));
             if (abort_if_stopped()) {
                 return res;
             }
             std::vector<std::string> combined_texts;
-            combined_texts.reserve(prompt_hits.size() + dlg_hits.size());
+            combined_texts.reserve(prompt_hits.size() + title_hits.size() + dlg_hits.size());
             for (const auto& h : prompt_hits) {
+                if (!h.text.empty()) combined_texts.push_back(h.text);
+            }
+            for (const auto& h : title_hits) {
                 if (!h.text.empty()) combined_texts.push_back(h.text);
             }
             for (const auto& h : dlg_hits) {
                 if (!h.text.empty()) combined_texts.push_back(h.text);
             }
-            // 防付费误点护栏：命中购买/续费/充值/价格/开通/订阅/商城/退出等关键词时严禁任意处点击领取。
-            if (!contains_any_keyword(combined_texts, blocking_overlay_forbid_keywords())) {
+            // 防付费误点护栏：命中购买/续费/充值/支付/价格/开通/订阅/商城/退出等关键词或后置守卫已熔断时严禁继续自动点击。
+            if (!bcast_guard.reward_guard_tripped &&
+                !contains_any_keyword(combined_texts, blocking_overlay_forbid_keywords()) &&
+                !contains_any_keyword(combined_texts, {"支付"})) {
                 const bool is_monthly_card = detail::is_monthly_card_overlay_texts(combined_texts);
                 const bool has_strict_monthly_title =
                     contains_any_keyword(combined_texts, {"种星月卡每日福利", "季卡每日赠礼"});
@@ -1159,19 +1166,36 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         return res;
                     }
                     res.last_stage = StartGameStage::PostEntryPopup;
-                    if (detail::click_hit_or(ctx, cont, ctx.mapper->point("reward_dismiss"))) {
+                    const Point target_pt = (is_monthly_card || has_strict_monthly_title ||
+                                             !cont.has_value() || cont->box.empty())
+                                                ? reward_blank_point(*ctx.mapper)
+                                                : cont->box.center();
+                    if (ctx.touch->click(target_pt.x, target_pt.y)) {
                         ++res.popups_dismissed;
                         if (is_monthly_card) {
-                            detail::emit_info(ctx, "检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
+                            detail::emit_info(ctx, "检测到「种星月卡每日福利」弹窗，已点击左侧空白领取（累计 " +
                                                        std::to_string(res.popups_dismissed) + " 个）");
                         } else {
-                            detail::emit_info(ctx, "关闭进游弹窗（" + cont->text + "，累计 " +
-                                                       std::to_string(res.popups_dismissed) + " 个）");
+                            detail::emit_info(ctx, "关闭进游弹窗（" +
+                                                       (cont.has_value() ? cont->text : std::string("领奖弹窗")) +
+                                                       "，累计 " + std::to_string(res.popups_dismissed) + " 个）");
                         }
                         if (abort_if_stopped()) {
                             return res;
                         }
-                        ctx.clock->sleep_s(0.8);
+                        ctx.clock->sleep_s(0.5);
+                        if (is_monthly_card || has_strict_monthly_title) {
+                            const auto follow = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
+                            res.popups_dismissed += follow.dismissed_clicks + follow.back_fallbacks;
+                            if (follow.blocked_unsafe || follow.limit_exceeded) {
+                                bcast_guard.reward_guard_tripped = true;
+                                detail::emit_warn(ctx, "进游领奖弹窗守卫触发止损（" + follow.stop_reason +
+                                                           "），已停止对该弹窗继续自动点击");
+                            }
+                        }
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
                         last_action_at = ctx.clock->now_s();
                     } else if (abort_if_stopped()) {
                         return res;
@@ -1179,7 +1203,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                     continue;
                 }
                 std::string overlay_kind;
-                if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &overlay_kind)) {
+                if (detail::dismiss_blocking_overlay_if_safe(
+                        ctx, fv, &overlay_kind, &bcast_guard.reward_guard_tripped)) {
                     res.last_stage = StartGameStage::PostEntryPopup;
                     ++res.popups_dismissed;
                     detail::emit_info(ctx, overlay_kind == "monthly_card"
