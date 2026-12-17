@@ -18,6 +18,8 @@ inline constexpr int kPondBlurredRodOccludedTicks = 3;
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
     std::string route_material = "white_line";
+    std::string patrol_source = "white_line"; // #707/#727 巡逻路线来源："white_line"(默认) / "water_edge"(贴岸水缘)
+    bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志
     std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
     std::string custom_hsv;
     bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）

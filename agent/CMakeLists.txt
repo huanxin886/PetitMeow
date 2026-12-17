@@ -109,6 +109,11 @@ add_library(petit_core STATIC
     src/eat_diagnostics.cpp
     src/frame_stamp.cpp
     src/line_route.cpp
+    src/water_mask_common.cpp
+    src/pond_water_edge.cpp
+    src/pond_cast_gate.cpp
+    src/pond_stall_watchdog.cpp
+    src/pond_patrol_guard.cpp
     src/paving.cpp
     src/task_pond.cpp
     src/image.cpp
@@ -782,4 +787,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_frame_stamp COMMAND test_frame_stamp)
     petit_configure_test_env(test_frame_stamp 40)
+
+    # 鱼塘贴岸水缘巡逻、出杆可达门控、真静止看门狗与摆头防锁离线独立单测
+    add_executable(test_pond_water_edge tests/test_pond_water_edge.cpp)
+    target_link_libraries(test_pond_water_edge PRIVATE petit_core)
+    target_include_directories(test_pond_water_edge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if (NOT MSVC)
+        target_compile_options(test_pond_water_edge PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_pond_water_edge PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_pond_water_edge COMMAND test_pond_water_edge)
+    petit_configure_test_env(test_pond_water_edge 40)
 endif()
