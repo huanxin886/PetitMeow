@@ -1382,6 +1382,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     // P0-2: 树冠短遮挡前向惯性与同位 guide_back -> Follow -> 撞障 180° 拉锯阻断状态。
     int stable_follow_ticks = 0;
     int canopy_missing_ticks = 0;
+    int water_edge_bridge_steps = 0;
     bool returned_from_guide_back = false;
     int follow_steps_after_gb = 0;
     double follow_progress_after_gb = 0.0;
@@ -2035,6 +2036,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         if (!bypass_step_active && route.status == RouteStatus::Follow) {
             dead_end_ticks = 0;
             canopy_missing_ticks = 0;
+            water_edge_bridge_steps = 0;
             ++stable_follow_ticks;
             if (returned_from_guide_back) {
                 ++follow_steps_after_gb;
@@ -2230,6 +2232,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                    std::to_string(static_cast<int>(std::lround(gb->dist_px))) +
                                                    "px，第 " + std::to_string(guide_back_steps) + "/" +
                                                    std::to_string(kMaxGuideBackSteps) + " 步）");
+                    }
+                }
+            }
+
+            // 浓密树冠遮挡白线桥接：已建立巡逻且 ONNX 水面清晰可见，但白线被树冠完全盖住时，
+            // 临时借用贴岸水缘寻路（water_edge，上限 12 步且严格防涉水）顺岸穿过树荫并自动重接白线。
+            if (!guiding_back && !canopy_coasting && moved && scene.from_onnx &&
+                !scene_water_view.empty() && cfg.route_material == "white_line" &&
+                route.status == RouteStatus::Lost && water_edge_bridge_steps < 12) {
+                auto we = observe_water_edge_route(frame, scene_water_view, *ctx.mapper, heading, locked_water_side);
+                if (we.observation.status == RouteStatus::Follow &&
+                    !ray_hits_water(scene_water_view, geometry, cur_feet, we.observation.angle, cur_scale, false)) {
+                    route = std::move(we.observation);
+                    canopy_coasting = true;
+                    ++water_edge_bridge_steps;
+                    dead_end_ticks = 0;
+                    if (water_edge_bridge_steps == 1) {
+                        detail::emit_info(ctx, "树冠大面积遮挡白线，临时沿池塘水缘桥接穿越树荫");
                     }
                 }
             }
