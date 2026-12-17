@@ -885,6 +885,7 @@ struct ExplorationAssistConfig {
     bool enable_auto_reel = true;
     bool enable_pickup = true;
     bool enable_auto_jump = true;
+    bool enable_auto_sprint = false; // 默认关闭（#146 自动疾跑，需与虚拟摇杆外圈协同）
     bool enable_tongs = true;
     bool enable_bug_catch = true;
     bool enable_cooking = true;
@@ -921,6 +922,7 @@ struct ExplorationAssistResult {
     int pickups = 0;
     int pickups_rejected = 0;
     int jumps = 0;
+    int auto_sprint_taps = 0;
     int tongs_caught = 0;
     int bugs_caught = 0;
     int cook_actions = 0;

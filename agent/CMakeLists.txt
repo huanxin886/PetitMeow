@@ -163,6 +163,7 @@ add_library(petit_core STATIC
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
+    src/explore_auto_sprint.cpp
     src/task_cook.cpp
     src/task_craft.cpp
     src/task_shop.cpp
@@ -592,4 +593,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_coastal_smooth_yaw COMMAND test_coastal_smooth_yaw)
     petit_configure_test_env(test_coastal_smooth_yaw)
+
+    # 常驻探索自动疾跑控制器（#146）与虚拟摇杆外圈驻留协同离线独立单测
+    add_executable(test_explore_auto_sprint tests/test_explore_auto_sprint.cpp)
+    target_link_libraries(test_explore_auto_sprint PRIVATE petit_core)
+    target_include_directories(test_explore_auto_sprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_explore_auto_sprint PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_explore_auto_sprint PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_explore_auto_sprint COMMAND test_explore_auto_sprint)
+    petit_configure_test_env(test_explore_auto_sprint)
 endif()
