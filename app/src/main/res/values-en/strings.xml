@@ -2888,4 +2888,5 @@
     <string name="preview_fps_tag_touch">Touch Direct</string>
     <string name="preview_fps_tag_thermal">Thermal</string>
     <string name="preview_fps_tag_degraded">Fallback</string>
+    <string name="account_switch_locked_running">Account ledger is locked while a task is running; stop the task to switch</string>
 </resources>

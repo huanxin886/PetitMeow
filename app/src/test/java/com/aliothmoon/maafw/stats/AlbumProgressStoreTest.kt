@@ -169,4 +169,26 @@ class AlbumProgressStoreTest {
         assertTrue(insectSpecies.id in store.state.value.collectedIds)
         assertTrue(shoreSpecies.id in store.state.value.collectedIds)
     }
+
+    @Test
+    fun reloadFallsBackToBakWhenPrimaryJsonCorrupted() {
+        val catalog = loadRepoCatalog()
+        val dir = tempDir()
+        val store = AlbumProgressStore(dir, catalog)
+        val first = catalog.species[0]
+        val second = catalog.species[1]
+
+        store.toggleCollected(first.id)
+        store.toggleCollected(second.id)
+
+        val primary = File(dir, AlbumProgressStore.PROGRESS_FILE_NAME)
+        val bak = File(dir, "${AlbumProgressStore.PROGRESS_FILE_NAME}.bak")
+        assertTrue(primary.isFile)
+        assertTrue(bak.isFile)
+
+        primary.writeText("{corrupted-json", Charsets.UTF_8)
+        val recovered = AlbumProgressStore(dir, catalog)
+        assertTrue(first.id in recovered.state.value.collectedIds)
+        assertEquals(1, recovered.state.value.collectedCount)
+    }
 }

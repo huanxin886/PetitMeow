@@ -97,6 +97,7 @@ class AccountScopedStats(
     private val legacyHarvestDir: File = File(statsRootDir.parentFile ?: statsRootDir, "harvest_stats"),
     private val clock: () -> Long = System::currentTimeMillis,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val isRunActive: () -> Boolean = { false },
     private val onSwitchAccountDirs: (fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _ -> },
 ) {
     private val lock = Any()
@@ -243,13 +244,14 @@ class AccountScopedStats(
         registerAndSwitchHashLocked(key)
     }
 
-    /** 手动在统计页顶部切换当前查看/记录的账号。 */
+    /** 手动在统计页顶部切换当前查看/记录的账号（任务运行中锁定，防止串写与会话孤儿）。 */
     fun selectAccount(accountKey: String): Boolean = synchronized(lock) {
         if (!multiAccountEnabled && accountKey != DEFAULT_ACCOUNT_KEY) return false
         val allowed = accountKey == DEFAULT_ACCOUNT_KEY ||
             accountKey == UNRECOGNIZED_ACCOUNT_KEY ||
             accountsByKey.containsKey(accountKey)
         if (!allowed) return false
+        if (isRunActive() && accountKey != activeAccountKey) return false
         switchToKeyLocked(accountKey)
         true
     }
@@ -270,6 +272,7 @@ class AccountScopedStats(
      */
     fun removeAccount(accountKey: String): Boolean = synchronized(lock) {
         if (accountKey == DEFAULT_ACCOUNT_KEY) return false
+        if (isRunActive() && accountKey == activeAccountKey) return false
         val isUnrecognized = accountKey == UNRECOGNIZED_ACCOUNT_KEY
         val existed = if (isUnrecognized) {
             File(File(statsRootDir, "accounts"), UNRECOGNIZED_ACCOUNT_KEY).exists()
@@ -566,6 +569,7 @@ object AccountScopedStatsBus {
         legacyHarvestDir: File,
         clock: () -> Long = System::currentTimeMillis,
         zoneId: ZoneId = ZoneId.systemDefault(),
+        isRunActive: () -> Boolean = { false },
         onSwitchAccountDirs: (fishingDir: File, harvestDir: File, albumDir: File) -> Unit = { _, _, _ -> },
     ): AccountScopedStats {
         val created = AccountScopedStats(
@@ -574,6 +578,7 @@ object AccountScopedStatsBus {
             legacyHarvestDir = legacyHarvestDir,
             clock = clock,
             zoneId = zoneId,
+            isRunActive = isRunActive,
             onSwitchAccountDirs = onSwitchAccountDirs,
         )
         synchronized(lock) {

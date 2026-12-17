@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.stats.AccountProfileEntry
 import com.aliothmoon.maafw.stats.AccountScopedStats
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
@@ -57,6 +58,9 @@ internal fun AccountSwitcherBar(
 ) {
     val context = LocalContext.current
     val registry by AccountScopedStatsBus.registryState.collectAsStateWithLifecycle()
+    val liveMetrics by LiveRunMetricsBus.state.collectAsStateWithLifecycle()
+    val isRunActive = liveMetrics.runId != null
+    val switchLockedMessage = stringResource(R.string.account_switch_locked_running)
     if (!registry.multiAccountEnabled) return
 
     var renamingTarget by remember { mutableStateOf<AccountProfileEntry?>(null) }
@@ -109,11 +113,16 @@ internal fun AccountSwitcherBar(
                             }
                         }
                         TextButton(
+                            enabled = !isRunActive,
                             onClick = { removeStepOneTarget = removableTarget },
                         ) {
                             Text(
                                 text = stringResource(R.string.account_remove_action),
-                                color = MaterialTheme.colorScheme.error,
+                                color = if (isRunActive) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
                             )
                         }
                     }
@@ -126,9 +135,15 @@ internal fun AccountSwitcherBar(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
             ) {
+                val onSelectAccount: (String) -> Unit = { targetKey ->
+                    val switched = AccountScopedStatsBus.selectAccount(targetKey)
+                    if (!switched && isRunActive && targetKey != registry.activeAccountKey) {
+                        Toast.makeText(context, switchLockedMessage, Toast.LENGTH_SHORT).show()
+                    }
+                }
                 MaaChoiceChip(
                     selected = registry.activeAccountKey == AccountScopedStats.DEFAULT_ACCOUNT_KEY,
-                    onClick = { AccountScopedStatsBus.selectAccount(AccountScopedStats.DEFAULT_ACCOUNT_KEY) },
+                    onClick = { onSelectAccount(AccountScopedStats.DEFAULT_ACCOUNT_KEY) },
                     label = stringResource(R.string.account_default_label),
                 )
                 registry.accounts.forEach { entry ->
@@ -137,7 +152,7 @@ internal fun AccountSwitcherBar(
                     }
                     MaaChoiceChip(
                         selected = registry.activeAccountKey == entry.accountKey,
-                        onClick = { AccountScopedStatsBus.selectAccount(entry.accountKey) },
+                        onClick = { onSelectAccount(entry.accountKey) },
                         label = label,
                     )
                 }
@@ -146,7 +161,7 @@ internal fun AccountSwitcherBar(
                 ) {
                     MaaChoiceChip(
                         selected = registry.activeAccountKey == AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY,
-                        onClick = { AccountScopedStatsBus.selectAccount(AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY) },
+                        onClick = { onSelectAccount(AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY) },
                         label = stringResource(R.string.account_unrecognized_label),
                     )
                 }

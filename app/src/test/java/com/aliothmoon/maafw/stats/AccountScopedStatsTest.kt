@@ -298,4 +298,36 @@ class AccountScopedStatsTest {
         assertEquals("gold", last?.rarity)
         assertEquals(FishRarityCatalog.canonicalDisplayName("锦鲤"), last?.fishName)
     }
+
+    @Test
+    fun manualSelectAndRemoveActiveAccount_blockedWhileRunActive() {
+        val root = tempRoot()
+        var running = false
+        var switchCount = 0
+        val mgr = AccountScopedStats(
+            statsRootDir = File(root, "accounts"),
+            legacyFishingDir = File(root, "legacy_fish"),
+            legacyHarvestDir = File(root, "legacy_harvest"),
+            isRunActive = { running },
+            onSwitchAccountDirs = { _, _, _ -> switchCount += 1 },
+        )
+        val key1 = mgr.onRawUidDetected("111111111")
+        val key2 = mgr.onRawUidDetected("222222222")
+        assertTrue(mgr.selectAccount(key1))
+        val switchesBefore = switchCount
+
+        running = true
+        assertFalse(mgr.selectAccount(key2))
+        assertEquals(key1, mgr.registryState.value.activeAccountKey)
+        assertEquals(switchesBefore, switchCount)
+        assertFalse(mgr.removeAccount(key1))
+        assertEquals(2, mgr.registryState.value.accounts.size)
+
+        // 停止运行后恢复手动切换与删除
+        running = false
+        assertTrue(mgr.selectAccount(key2))
+        assertEquals(key2, mgr.registryState.value.activeAccountKey)
+        assertTrue(mgr.removeAccount(key1))
+        assertEquals(1, mgr.registryState.value.accounts.size)
+    }
 }

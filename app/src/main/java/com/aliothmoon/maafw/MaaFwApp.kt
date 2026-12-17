@@ -41,6 +41,7 @@ import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.privileged.callWithTimeout
+import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunnerPort
@@ -167,12 +168,13 @@ class MaaFwApp : Application() {
                     catalogProvider = { sharedCatalog },
                 )
             }.onFailure { Timber.w(it, "album progress init failed") }
+            settings.loaded.first { it }
             runCatching {
-                settings.loaded.first { it }
                 AccountScopedStatsBus.initialize(
                     statsRootDir = statsRootDir,
                     legacyFishingDir = legacyFishingDir,
                     legacyHarvestDir = legacyHarvestDir,
+                    isRunActive = { LiveRunMetricsBus.state.value.runId != null },
                     onSwitchAccountDirs = { fishingDir, harvestDir, albumDir ->
                         FishingStatsBus.switchStorageDir(fishingDir)
                         HarvestStatsBus.switchStorageDir(harvestDir)

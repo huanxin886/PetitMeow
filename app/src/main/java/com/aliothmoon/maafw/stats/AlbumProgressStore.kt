@@ -2,6 +2,9 @@ package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,6 +107,7 @@ class AlbumProgressStore(
     }
 
     private val progressFile = File(storageDir, PROGRESS_FILE_NAME)
+    private val backupFile = File(storageDir, "$PROGRESS_FILE_NAME.bak")
     private val collectedSet = LinkedHashSet<String>()
     private var checkpoint: AlbumSyncCheckpoint? = null
     private var lastSyncAtMs: Long = 0L
@@ -120,7 +124,7 @@ class AlbumProgressStore(
     fun reload() {
         synchronized(lock) {
             collectedSet.clear()
-            val parsed = readFileOrNull(progressFile)
+            val parsed = readFileOrNull(progressFile) ?: readFileOrNull(backupFile)
             if (parsed != null && parsed.schemaVersion > 0) {
                 for (id in parsed.collectedIds) {
                     if (catalog.byId.containsKey(id)) {
@@ -399,9 +403,18 @@ class AlbumProgressStore(
             )
             val tmp = File(storageDir, "$PROGRESS_FILE_NAME.tmp")
             tmp.writeText(json.encodeToString(payload), Charsets.UTF_8)
-            if (!tmp.renameTo(progressFile)) {
-                progressFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
+            if (progressFile.exists()) {
+                runCatching { progressFile.copyTo(backupFile, overwrite = true) }
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    progressFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), progressFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
             true
         }.onFailure { err ->
