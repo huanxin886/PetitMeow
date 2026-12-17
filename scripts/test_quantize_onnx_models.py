@@ -87,6 +87,7 @@ class PureStdlibAndCliTests(unittest.TestCase):
             "inland_seg",
             "inland_seg_v7",
             "inland_seg_v4",
+            "chop_tile_seg",
             "beach_seg",
             "reticle_cls",
             "beachcombing_det",

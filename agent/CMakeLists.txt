@@ -136,6 +136,7 @@ add_library(petit_core STATIC
     src/ort_fish_engine.cpp
     src/ort_session.cpp
     src/coastal_ai.cpp
+    src/chop_tile_ai.cpp
     src/beach_vision.cpp
     src/water_vision.cpp
     src/water_river_vision.cpp
@@ -800,4 +801,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_pond_water_edge COMMAND test_pond_water_edge)
     petit_configure_test_env(test_pond_water_edge 40)
+
+    # #739 砍树点 3 类语义分割模型、树冠遮挡半块砖两帧复核与拐角脚下白线锚定离线单测
+    add_executable(test_chop_tile_ai tests/test_chop_tile_ai.cpp)
+    target_link_libraries(test_chop_tile_ai PRIVATE petit_core)
+    target_include_directories(test_chop_tile_ai PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if (NOT MSVC)
+        target_compile_options(test_chop_tile_ai PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_chop_tile_ai PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_chop_tile_ai COMMAND test_chop_tile_ai)
+    petit_configure_test_env(test_chop_tile_ai 60)
 endif()

@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "../chop_tile_ai.hpp"
 #include "../task_internal.hpp"
 #include "petit/axe_probe.hpp"
 #include "petit/coastal_ai.hpp"
@@ -52,9 +53,25 @@ public:
         inland_ai = (want_ai_line && ctx.coastal_ai != nullptr)
                         ? ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver)
                         : nullptr;
+        chop_tile_ai_.reset();
+        tile_tracker_.reset();
+        if (want_ai_line && ctx.resolver != nullptr) {
+            std::vector<std::string> tile_warnings;
+            std::string tile_file;
+            const int threads = (ctx.coastal_ai != nullptr)
+                                    ? std::max(1, ctx.coastal_ai->load_report().inference.single_model_threads())
+                                    : 1;
+            if (chop_tile_ai_.load_from_resolver(*ctx.resolver, "auto", threads, &tile_warnings, &tile_file)) {
+                detail::emit_info(
+                    ctx, "白线砍树：已启用砍树点 AI 语义分割模型（" + tile_file + "），支持树冠遮挡半块砖两帧复核进站。");
+            } else {
+                detail::emit_warn(
+                    ctx, "白线砍树：砍树点 AI 语义分割模型未就绪，砍树点识别自动回退传统颜色规则。");
+            }
+        }
         if (want_ai_line && inland_ai != nullptr) {
             detail::emit_info(
-                ctx, "白线砍树（AI 白线模式）：复用 4 类 inland_seg 识别白线与耕土，靠原始沙土站点停步。不开地图，不写旧岛屿进度。");
+                ctx, "白线砍树（AI 增强模式）：复用 4 类 inland_seg 识别白线与耕土，结合砍树点 AI 模型停步。不开地图，不写旧岛屿进度。");
         } else {
             if (want_ai_line) {
                 detail::emit_warn(
@@ -370,23 +387,36 @@ private:
                             bool returning = false,
                             Image* out_recovery_wl = nullptr) {
         const int minute = server_minute();
+        std::optional<ChopTileSegResult> tile_seg;
+        if (chop_tile_ai_.ready()) {
+            tile_seg = chop_tile_ai_.segment(
+                frame, frame.width(), frame.height(),
+                ChopTileSegmenterAI::kDefaultTileThr,
+                ChopTileSegmenterAI::kDefaultSoilThr,
+                /*mask_hud_and_player=*/true,
+                ctx.mapper);
+        }
+        const bool use_ai_tiles = tile_seg.has_value() && !tile_seg->tile_mask.empty();
+
+        LineObservation obs{};
+        bool observed = false;
         if (inland_ai != nullptr) {
             if (auto seg = inland_ai->segment(frame, frame.width(), frame.height());
                 seg.has_value() && !seg->white_line_mask.empty()) {
-                auto obs = observe_route(frame,
-                                         *ctx.mapper,
-                                         heading,
-                                         "white_line",
-                                         {},
-                                         minute,
-                                         cfg.sunrise,
-                                         cfg.sunset,
-                                         true,
-                                         returning,
-                                         seg->white_line_mask.view(),
-                                         seg->water_mask_small.view(),
-                                         seg->soil_mask.view(),
-                                         /*prefer_neural_white_line=*/true);
+                obs = observe_route(frame,
+                                    *ctx.mapper,
+                                    heading,
+                                    "white_line",
+                                    {},
+                                    minute,
+                                    cfg.sunrise,
+                                    cfg.sunset,
+                                    /*wood_stations=*/!use_ai_tiles,
+                                    returning,
+                                    seg->white_line_mask.view(),
+                                    seg->water_mask_small.view(),
+                                    seg->soil_mask.view(),
+                                    /*prefer_neural_white_line=*/true);
                 if (out_recovery_wl != nullptr &&
                     (obs.status == RouteStatus::Lost || obs.status == RouteStatus::End)) {
                     *out_recovery_wl = fuse_inland_white_line_mask(frame,
@@ -396,19 +426,38 @@ private:
                                                                    /*include_soil_sandwich=*/true,
                                                                    seg->soil_mask.view());
                 }
-                return obs;
+                observed = true;
             }
         }
-        return observe_route(frame,
-                             *ctx.mapper,
-                             heading,
-                             "white_line",
-                             {},
-                             minute,
-                             cfg.sunrise,
-                             cfg.sunset,
-                             true,
-                             returning);
+        if (!observed) {
+            obs = observe_route(frame,
+                                *ctx.mapper,
+                                heading,
+                                "white_line",
+                                {},
+                                minute,
+                                cfg.sunrise,
+                                cfg.sunset,
+                                /*wood_stations=*/!use_ai_tiles,
+                                returning);
+        }
+
+        if (use_ai_tiles && !returning &&
+            (obs.status == RouteStatus::Follow || obs.status == RouteStatus::End)) {
+            const auto fresh = extract_chop_tile_candidates(
+                tile_seg->tile_mask.view(), obs.feet, obs.heading, scale);
+            const auto trusted = tile_tracker_.update_and_filter(fresh);
+            const auto pick = pick_trusted_chop_station(trusted);
+            if (pick.ambiguous) {
+                obs.status = RouteStatus::Ambiguous;
+                obs.station_side = 0;
+                obs.station = {};
+            } else if (pick.found) {
+                obs.station_side = pick.side;
+                obs.station = pick.station;
+            }
+        }
+        return obs;
     }
     bool capture_settled(Image& frame, double delay, bool require_change) {
         wait(delay);
@@ -631,6 +680,8 @@ private:
     double heading = -kPi / 2.0;
     int done = 0;
     const InlandSegmenterAI* inland_ai = nullptr;
+    ChopTileSegmenterAI chop_tile_ai_{};
+    ChopTileTrustTracker tile_tracker_{};
     NetworkReconnectGuard net_guard_{};
 };
 

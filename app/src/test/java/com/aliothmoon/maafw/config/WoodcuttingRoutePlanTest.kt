@@ -77,7 +77,7 @@ class WoodcuttingRoutePlanTest {
             assertEquals("07:00-16:00", param.getValue("sun_hours").jsonPrimitive.content)
             val fresh = woodParam(plan(singleTask(), hd))
             assertEquals("all", fresh.getValue("species_mode").jsonPrimitive.content)
-            assertEquals("cv", fresh.getValue("line_detector").jsonPrimitive.content)
+            assertEquals("ai", fresh.getValue("line_detector").jsonPrimitive.content)
             assertEquals("07:00-16:00", fresh.getValue("sun_hours").jsonPrimitive.content)
         }
         val legacyPreset = preset.copy(tasks = listOf(ConfiguredTask("PetitIslandMapInit", false)) + preset.tasks)

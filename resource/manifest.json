@@ -220,6 +220,24 @@
       "source": "static QDQ U8S8 INT8 quantization of inland_seg_v4.onnx (320x192 3-class)"
     },
     {
+      "path": "resource/model/tree/chop_tile_seg.onnx",
+      "role": "chop_tile_segmenter",
+      "required": false,
+      "size": 3829161,
+      "sha256": "bd6853655070909d340b247fafcf89c021212ea6950d91287cdb7df723c21e3e",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit@0eccefd2 resource/model/tree/chop_tile_seg.onnx (3-class 480x288 FP16-B ONNX)"
+    },
+    {
+      "path": "resource/model/tree/chop_tile_seg_int8.onnx",
+      "role": "chop_tile_segmenter_int8",
+      "required": false,
+      "size": 2977461,
+      "sha256": "dbd71ab408fe2e1e047018416d94261954f97f06f7adc53774761e9821bddeea",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of chop_tile_seg.onnx (shallow-decoder, 480x288 3-class)"
+    },
+    {
       "path": "resource/model/coastal/beach_seg.onnx",
       "role": "beach_shoal_segmenter",
       "required": false,

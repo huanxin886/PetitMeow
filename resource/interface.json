@@ -8428,27 +8428,27 @@
     "TreeChopping_LineDetector": {
       "type": "select",
       "label": "白线检测方式",
-      "description": "默认使用传统视觉（CV）白线检测；选择 AI 可复用多光照 4 类 inland_seg（默认 v7）协同耕土掩膜提取白线（缺失模型按 v7→v6→v4→CV 自动回退）。",
-      "default_case": "cv",
+      "description": "默认使用 AI 增强：复用多光照 4 类 inland_seg（默认 v7）提取白线，并结合专用 3 类 chop_tile_seg 识别沙土砍树点（含树冠遮挡半块砖两帧复核，不依赖日照设置；缺失模型自动回退传统 CV）；也可切回传统视觉 CV。",
+      "default_case": "ai",
       "cases": [
         {
-          "name": "cv",
-          "label": "传统视觉 CV（默认）",
+          "name": "ai",
+          "label": "AI 增强（默认）",
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "line_detector": "cv"
+                "line_detector": "ai"
               }
             }
           }
         },
         {
-          "name": "ai",
-          "label": "AI 语义白线（复用 inland_seg）",
+          "name": "cv",
+          "label": "传统视觉 CV",
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "line_detector": "ai"
+                "line_detector": "cv"
               }
             }
           }
