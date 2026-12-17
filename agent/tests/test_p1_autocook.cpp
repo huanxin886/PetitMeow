@@ -1104,6 +1104,113 @@ PETIT_TEST(AutoCookAssistOnlyBackwardCompat) {
     EXPECT_EQ(res.quantity_clicks, 0);
 }
 
+// ---- 9b. #728 回归：超过 8s 门控窗口后仍独立识别「获得物品」结算，且异常常驻界面命中硬超时 ----
+PETIT_TEST(AutoCookDismissesRewardAfterEightSecondGateExpiry) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+    FakeClock clock;
+
+    const auto f_menu = make_main_cook_frame(assets,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             false);
+    const auto f_cutscene = make_stage2_frame(false);
+    const auto f_reward = make_reward_frame(assets);
+
+    int frame_idx = 0;
+    bool clicked_start = false;
+    bool dismissed_reward = false;
+
+    MockTouch touch_backend;
+    touch_backend.on_click = [&](int x, int y) {
+        if (x > 1000 && y > 600) {
+            clicked_start = true;
+        } else if (clicked_start) {
+            dismissed_reward = true;
+        }
+    };
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    LambdaFrameSource frames([&]() {
+        if (!clicked_start) return f_menu.clone();
+        if (dismissed_reward) return f_menu.clone();
+        // 模拟 Stage 1 漏检，空过场推进 > 8s 后才出现「获得物品」结算页。
+        ++frame_idx;
+        if (frame_idx <= 10) {
+            clock.sleep_s(1.0);
+            return f_cutscene.clone();
+        }
+        return f_reward.clone();
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    auto cfg = fast_cfg();
+    cfg.auto_max_batch = false;
+    cfg.max_rounds = 1;
+    cfg.has_explicit_max_rounds = true;
+    cfg.poll_s = 0.05;
+    cfg.round_clear_timeout_s = 22.0;
+
+    const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.rounds_completed, 1);
+    EXPECT_EQ(res.rewards, 1);
+    EXPECT_EQ(res.skips, 0);
+    EXPECT_EQ(res.stop_reason, std::string("max_rounds_reached"));
+}
+
+PETIT_TEST(AutoCookHitsHardDeadlineOnUnclosableRewardScreen) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+    FakeClock clock;
+
+    const auto f_menu = make_main_cook_frame(assets,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             false);
+    const auto f_reward = make_reward_frame(assets);
+
+    bool clicked_start = false;
+    MockTouch touch_backend;
+    touch_backend.on_click = [&](int x, int y) {
+        if (x > 1000 && y > 600) {
+            clicked_start = true;
+        }
+    };
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    LambdaFrameSource frames([&]() {
+        if (!clicked_start) return f_menu.clone();
+        clock.sleep_s(1.0);
+        return f_reward.clone();
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    auto cfg = fast_cfg();
+    cfg.auto_max_batch = false;
+    cfg.max_rounds = 1;
+    cfg.has_explicit_max_rounds = true;
+    cfg.poll_s = 0.05;
+    cfg.post_click_timeout_s = 4.0;
+    cfg.round_clear_timeout_s = 6.0;
+
+    const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.rounds_completed, 0);
+    EXPECT_EQ(res.stop_reason, std::string("round_timeout"));
+    EXPECT_TRUE(res.rewards > 0);
+}
+
 // ---- 10. 可选实机采图回放回归（仅当环境变量 PETIT_COOK_CAPTURE_DIR 指向本地采图目录时执行） ----
 PETIT_TEST(AutoCookRealMobileCaptureReplayOptional) {
     const char* raw_dir = std::getenv("PETIT_COOK_CAPTURE_DIR");

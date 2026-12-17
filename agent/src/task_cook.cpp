@@ -229,8 +229,22 @@ public:
         if (phase_ == Phase::Idle) {
             if (enable_confirm_ && allow_standalone_reward && is_menu_armed(now_s)) {
                 if (auto rw = vision_.detect_reward(frame, mapper); rw.has_value()) {
+                    reward_fade_since_ = std::nullopt;
                     return {Action::ClickContinue, Kind::Reward, safe_pt, kRewardCooldownS};
                 }
+                // #728：若 Stage 1 漏检且结算页「点击屏幕继续」淡入延迟，保留金色「获得物品」标题兜底。
+                if (vision_.detect_reward_title(frame, mapper).has_value()) {
+                    if (!reward_fade_since_.has_value()) {
+                        reward_fade_since_ = now_s;
+                    }
+                    if ((now_s - *reward_fade_since_) < kRewardFadeHoldS) {
+                        return {Action::None, Kind::RewardFade, {}, 0.0};
+                    }
+                    return {Action::ClickContinue, Kind::Reward, safe_pt, kRewardCooldownS};
+                }
+                reward_fade_since_ = std::nullopt;
+            } else {
+                reward_fade_since_ = std::nullopt;
             }
             return {Action::None, Kind::Idle, {}, 0.0};
         }
@@ -1650,6 +1664,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     };
 
     double start_deadline = ctx.clock->now_s() + std::max(0.2, cfg.start_wait_s);
+    double hard_start_deadline = start_deadline + 12.0;
     MobileCookingSkipController preflight_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
     double next_skip_at = 0.0;
     MiracleFeastRoundTracker preflight_miracle{
@@ -1689,12 +1704,15 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
 
         const double now = ctx.clock->now_s();
         const auto d = preflight_ctrl.step(fv, *ctx.mapper, now, true);
+        double step_sleep = cfg.poll_s;
+        double deadline_now = now;
         if (d.action != MobileCookingSkipController::Action::None) {
             if (now >= next_skip_at) {
                 if ((d.kind == MobileCookingSkipController::Kind::Stage2 ||
                      d.kind == MobileCookingSkipController::Kind::Reward) &&
                     preflight_miracle.try_capture(ctx, fv, res)) {
                     start_deadline = std::max(start_deadline, ctx.clock->now_s() + 4.0);
+                    hard_start_deadline = std::max(hard_start_deadline, start_deadline + 12.0);
                     continue;
                 }
                 (void)ctx.touch->click(d.click_pt.x, d.click_pt.y);
@@ -1706,27 +1724,25 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 preflight_ctrl.on_acted(d, now_done);
                 next_skip_at = now_done + d.cooldown_s;
                 if (d.kind != MobileCookingSkipController::Kind::Stage2) {
-                    start_deadline = std::max(start_deadline, now_done + 4.0);
+                    start_deadline = std::min(hard_start_deadline, std::max(start_deadline, now_done + 4.0));
                 }
+                deadline_now = now_done;
             }
-            ctx.clock->sleep_s(preflight_ctrl.in_stage2() ? std::min(cfg.poll_s, cfg.stage2_poll_s) : cfg.poll_s);
-            continue;
+            step_sleep = preflight_ctrl.in_stage2() ? std::min(cfg.poll_s, cfg.stage2_poll_s) : cfg.poll_s;
+        } else if (d.kind == MobileCookingSkipController::Kind::RewardFade ||
+                   d.kind == MobileCookingSkipController::Kind::RewardClosing) {
+            step_sleep = (d.kind == MobileCookingSkipController::Kind::RewardFade)
+                             ? std::min(cfg.poll_s, cfg.stage2_poll_s)
+                             : cfg.poll_s;
         }
-        if (d.kind == MobileCookingSkipController::Kind::RewardFade ||
-            d.kind == MobileCookingSkipController::Kind::RewardClosing) {
-            ctx.clock->sleep_s(d.kind == MobileCookingSkipController::Kind::RewardFade
-                                   ? std::min(cfg.poll_s, cfg.stage2_poll_s)
-                                   : cfg.poll_s);
-            continue;
-        }
-        if (now >= start_deadline) {
+        if (deadline_now >= start_deadline) {
             res.ok = false;
             res.stop_reason = "cooking_ui_not_found";
             res.message = "未检测到烹饪界面与「开始烹饪」按钮，请先在灶台选好菜谱后再启动。";
             detail::emit_warn(ctx, res.message);
             return res;
         }
-        ctx.clock->sleep_s(cfg.poll_s);
+        ctx.clock->sleep_s(step_sleep);
     }
 
     // ---- 主循环：逐轮 2 帧品质复核 -> 自动拉满 5 份 -> 再 2 帧复核 -> 开火 -> 弹窗/动画/结算 ----
@@ -1918,7 +1934,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
 
         // ---- Layer 2：弹窗拦截/放行 + 出锅加速 + 奇迹盛宴截图 + 回主界面结算 ----
         double click_started = ctx.clock->now_s();
-        double round_deadline = click_started + std::max(cfg.post_click_timeout_s, cfg.round_clear_timeout_s);
+        const double round_budget_s = std::max(cfg.post_click_timeout_s, cfg.round_clear_timeout_s);
+        double round_deadline = click_started + round_budget_s;
+        double hard_round_deadline = round_deadline + 12.0;
         int click_retries = 0;
         int hq_confirm_attempts = 0;
         double next_hq_confirm_at = 0.0;
@@ -1926,8 +1944,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         std::optional<double> disabled_since;
         bool left_main_screen = false;
         bool seen_cook_overlay = false;
-        MobileCookingSkipController skip_ctrl(vision, true, cfg.skip_animation, cfg.auto_confirm);
-        skip_ctrl.arm_from_cook_menu(click_started);
+        // #728：主动烹饪已由本状态机在校验后的烹饪界面点击「开始烹饪」并受 round_deadline 约束，
+        // 取消 8 秒菜单门控，避免 Stage 1 漏检后超过 8 秒彻底不再识别跳过与「获得物品」结算页。
+        MobileCookingSkipController skip_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
         double next_act_at = 0.0;
         MiracleFeastRoundTracker round_miracle{
             cfg.auto_miracle_feast_screenshot,
@@ -1986,9 +2005,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                     ctx.clock->sleep_s(0.25);
                     const double now_done = ctx.clock->now_s();
                     click_started = now_done;
-                    round_deadline = std::max(round_deadline,
-                                              now_done + std::max(cfg.post_click_timeout_s, cfg.round_clear_timeout_s));
-                    skip_ctrl.arm_from_cook_menu(now_done);
+                    round_deadline = std::max(round_deadline, now_done + round_budget_s);
+                    hard_round_deadline = std::max(hard_round_deadline, round_deadline + 12.0);
                     next_hq_confirm_at = now_done + std::max(0.0, cfg.hq_confirm_retry_s);
                     continue;
                 }
@@ -2016,6 +2034,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 break;
             }
 
+            double step_sleep = cfg.poll_s;
+            double deadline_now = now;
             if (!btn.has_value()) {
                 disabled_streak = 0;
                 disabled_since = std::nullopt;
@@ -2028,6 +2048,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                              d.kind == MobileCookingSkipController::Kind::Reward) &&
                             round_miracle.try_capture(ctx, fv, res)) {
                             round_deadline = std::max(round_deadline, ctx.clock->now_s() + 10.0);
+                            hard_round_deadline = std::max(hard_round_deadline, round_deadline + 12.0);
                             continue;
                         }
                         (void)ctx.touch->click(d.click_pt.x, d.click_pt.y);
@@ -2039,19 +2060,17 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                         skip_ctrl.on_acted(d, now_done);
                         next_act_at = now_done + d.cooldown_s;
                         if (d.kind != MobileCookingSkipController::Kind::Stage2) {
-                            round_deadline = std::max(round_deadline, now_done + 10.0);
+                            round_deadline = std::min(hard_round_deadline, std::max(round_deadline, now_done + 10.0));
                         }
+                        deadline_now = now_done;
                     }
-                    ctx.clock->sleep_s(skip_ctrl.in_stage2() ? std::min(cfg.poll_s, cfg.stage2_poll_s) : cfg.poll_s);
-                    continue;
-                }
-                if (d.kind == MobileCookingSkipController::Kind::RewardFade ||
-                    d.kind == MobileCookingSkipController::Kind::RewardClosing) {
+                    step_sleep = skip_ctrl.in_stage2() ? std::min(cfg.poll_s, cfg.stage2_poll_s) : cfg.poll_s;
+                } else if (d.kind == MobileCookingSkipController::Kind::RewardFade ||
+                           d.kind == MobileCookingSkipController::Kind::RewardClosing) {
                     seen_cook_overlay = true;
-                    ctx.clock->sleep_s(d.kind == MobileCookingSkipController::Kind::RewardFade
-                                           ? std::min(cfg.poll_s, cfg.stage2_poll_s)
-                                           : cfg.poll_s);
-                    continue;
+                    step_sleep = (d.kind == MobileCookingSkipController::Kind::RewardFade)
+                                     ? std::min(cfg.poll_s, cfg.stage2_poll_s)
+                                     : cfg.poll_s;
                 }
             } else if (!btn->enabled) {
                 if (btn->dimmed()) {
@@ -2105,7 +2124,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 }
             }
 
-            if (now >= round_deadline) {
+            if (deadline_now >= round_deadline) {
                 res.stop_reason = "round_timeout";
                 res.message = "等待本轮烹饪结算超时（已完成 " +
                               std::to_string(res.rounds_completed) + " 轮），安全停止。";
@@ -2113,7 +2132,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 aborted = true;
                 break;
             }
-            if (!left_main_screen && (now - click_started) >= cfg.post_click_timeout_s) {
+            if (!left_main_screen && (deadline_now - click_started) >= cfg.post_click_timeout_s) {
                 res.stop_reason = "cook_start_no_response";
                 res.message = "等待进入烹饪超时（已完成 " +
                               std::to_string(res.rounds_completed) + " 轮），安全停止。";
@@ -2121,7 +2140,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 aborted = true;
                 break;
             }
-            ctx.clock->sleep_s(cfg.poll_s);
+            ctx.clock->sleep_s(step_sleep);
         }
 
         if (aborted || !round_finished) {
