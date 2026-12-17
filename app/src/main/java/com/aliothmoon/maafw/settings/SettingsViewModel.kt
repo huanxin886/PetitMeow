@@ -265,6 +265,10 @@ class SettingsViewModel(
         base.copy(previewSmoothnessMode = smoothness)
     }.combine(appSettings.multiAccountStatsEnabled) { base, multiAccount ->
         base.copy(multiAccountStatsEnabled = multiAccount)
+    }.combine(appSettings.continueOnTaskFailure) { base, continueOnFailure ->
+        base.copy(continueOnTaskFailure = continueOnFailure)
+    }.combine(appSettings.maxConsecutiveTaskFailures) { base, maxFailures ->
+        base.copy(maxConsecutiveTaskFailures = maxFailures)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -336,6 +340,14 @@ class SettingsViewModel(
 
             is SettingsIntent.SetRunDurationLimitMinutes -> viewModelScope.launch {
                 appSettings.setRunDurationLimitMinutes(intent.minutes)
+            }
+
+            is SettingsIntent.SetContinueOnTaskFailure -> viewModelScope.launch {
+                appSettings.setContinueOnTaskFailure(intent.enabled)
+            }
+
+            is SettingsIntent.SetMaxConsecutiveTaskFailures -> viewModelScope.launch {
+                appSettings.setMaxConsecutiveTaskFailures(intent.count)
             }
 
             is SettingsIntent.SetUiScale -> viewModelScope.launch {

@@ -945,6 +945,13 @@ class LocalAccessibilityRunnerPort(
 
         fun isTerminated(): Boolean = runState?.terminalCommitted?.get() == true
 
+        val resilience = QueueResilienceTracker(
+            QueueResilienceConfig(
+                continueOnFailure = plan.continueOnFailure,
+                maxConsecutiveFailures = plan.maxConsecutiveFailures,
+            ),
+        )
+
         for ((index, task) in plan.tasks.withIndex()) {
             // AR-068：看门狗或外部已逻辑终结本次运行时，旧 worker 必须立即封口退出，严禁继续 PostTask 或发触控。
             if (isTerminated()) {
@@ -1124,7 +1131,37 @@ class LocalAccessibilityRunnerPort(
             if (settled.needTouchCleanup) releaseTouchesSafely()
             recordOutcome(settled.outcome, label)
 
-            if (settled.haltRemainingTasks) break
+            val resilienceAction = resilience.onTaskSettled(
+                outcome = settled.outcome,
+                userCancelled = coordinator.isUserStopRequested(),
+                displayInvalid = coordinator.stopOrigin == StopOrigin.DISPLAY_INVALID,
+            )
+            when (resilienceAction) {
+                is QueueResilienceAction.TripCircuitBreaker -> {
+                    Timber.w(
+                        "LocalAccessibilityRunnerPort: queue circuit breaker tripped after %d/%d consecutive failures (%s)",
+                        resilienceAction.consecutiveFailures,
+                        resilienceAction.maxConsecutiveFailures,
+                        resilienceAction.failedTasks.joinToString(", "),
+                    )
+                    break
+                }
+
+                is QueueResilienceAction.ContinueAfterFailure -> {
+                    Timber.w(
+                        "LocalAccessibilityRunnerPort: task %s failed (%d/%d consecutive), continuing queue due to continueOnFailure",
+                        resilienceAction.taskName,
+                        resilienceAction.consecutiveFailures,
+                        resilienceAction.maxConsecutiveFailures,
+                    )
+                }
+
+                QueueResilienceAction.ResetAndContinue,
+                QueueResilienceAction.DefaultPolicy,
+                -> {
+                    if (settled.haltRemainingTasks) break
+                }
+            }
 
             if (status == MaaStatus.CANCELLED || lib.MaaTaskerStopping(tasker).toInt() != 0) {
                 while (lib.MaaTaskerStopping(tasker).toInt() != 0) {

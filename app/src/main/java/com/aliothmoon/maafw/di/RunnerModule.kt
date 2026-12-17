@@ -269,6 +269,13 @@ val runnerModule = module {
                 s.telemetryEnabled.value && s.telemetryAttachScreenshots.value
             },
             piRootProvider = { runCatching { get<PiInstaller>().installedDir() }.getOrNull() },
+            queueResilience = {
+                val s = get<AppSettingsManager>()
+                com.aliothmoon.maafw.runner.QueueResilienceConfig(
+                    continueOnFailure = s.continueOnTaskFailure.value,
+                    maxConsecutiveFailures = s.maxConsecutiveTaskFailures.value,
+                )
+            },
             prechecks = listOf(
                 PrivilegedAccessPrecheck(get(), get()),
                 AppBlacklistPrecheck(blacklist, get()),

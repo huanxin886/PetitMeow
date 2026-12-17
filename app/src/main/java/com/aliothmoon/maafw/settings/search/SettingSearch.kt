@@ -53,6 +53,7 @@ object SettingAnchors {
     const val WALLPAPER = "display.wallpaper"
     const val LANGUAGE = "display.language"
     const val DURATION_LIMIT = "duration.limit"
+    const val CONTINUE_ON_FAILURE = "queue.continue_on_failure"
     const val NOTIFICATION_SETTINGS = "notification.entry"
     const val LOG_DEBUG = "log.show_debug"
     const val LOG_INFO = "log.show_info"
@@ -212,6 +213,7 @@ object SettingSearchIndex {
         entry(R.string.wallpaper_title, display, SettingAnchors.WALLPAPER, R.string.wallpaper_desc, R.string.search_keywords_wallpaper),
         entry(R.string.settings_language, display, SettingAnchors.LANGUAGE, keywordsRes = R.string.search_keywords_language),
         entry(R.string.settings_duration_limit_enabled, other, SettingAnchors.DURATION_LIMIT, keywordsRes = R.string.search_keywords_duration),
+        entry(R.string.queue_resilience_continue_on_failure_title, other, SettingAnchors.CONTINUE_ON_FAILURE, R.string.queue_resilience_continue_on_failure_desc, R.string.search_keywords_continue_on_failure),
         entry(R.string.notification_settings_title, display, SettingAnchors.NOTIFICATION_SETTINGS, keywordsRes = R.string.search_keywords_notification),
         entry(R.string.config_export_title, backup, SettingAnchors.EXPORT_CONFIG, R.string.config_export_desc, R.string.search_keywords_backup),
         entry(R.string.config_import_title, backup, SettingAnchors.IMPORT_CONFIG, R.string.config_import_desc, R.string.search_keywords_backup),

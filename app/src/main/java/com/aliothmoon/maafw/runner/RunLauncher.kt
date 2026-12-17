@@ -168,6 +168,8 @@ class RunLauncher(
     private val touchBackendLabel: (() -> String)? = null,
     /** 可选实际模型显示文案（供运行摘要与诊断日志呈现）。 */
     private val actualModelLabel: (() -> String)? = null,
+    /** 单轮队列容错策略提供者（冻结进 RunPlan，运行中改动仅影响下一轮）。 */
+    private val queueResilience: () -> QueueResilienceConfig = { QueueResilienceConfig() },
 ) {
 
     /** 只护投递这一段，不护整轮；运行中的第二次 Start 由 RunnerPort 拒 */
@@ -311,6 +313,7 @@ class RunLauncher(
                 }
             }.getOrDefault(emptyMap())
 
+            val resilienceCfg = queueResilience()
             val built = RunPlanBuilder.build(
                 project.definition,
                 config,
@@ -322,6 +325,8 @@ class RunLauncher(
                 redeemInjection = redeemInjection,
                 onlyInstanceId = onlyInstanceId,
                 albumSyncCheckpoint = AlbumProgressBus.state.value.checkpoint,
+                continueOnFailure = resilienceCfg.continueOnFailure,
+                maxConsecutiveFailures = resilienceCfg.effectiveMaxConsecutiveFailures,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks

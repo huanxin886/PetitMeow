@@ -137,6 +137,8 @@
     <string name="queue_resilience_continue_on_failure_desc">默认关闭。开启后，单个任务失败时跳过该任务并继续执行后续任务，连续失败达到上限时自动熔断停止</string>
     <string name="queue_resilience_circuit_breaker_tripped">连续失败已达上限（%1$d/%2$d），已熔断停止剩余队列</string>
     <string name="queue_resilience_skipped_failed_summary">已跳过失败任务：%1$s</string>
+    <string name="settings_max_consecutive_failures">连续失败熔断上限</string>
+    <string name="settings_max_consecutive_failures_hint">范围 %1$d–%2$d 次；达到上限将中止剩余队列，改动下一轮生效</string>
     <string name="settings_section_other">其他设置</string>
     <string name="settings_pip_on_home">后台运行时自动画中画</string>
     <string name="settings_pip_on_home_desc">后台模式任务运行中，停在任务页时按 Home 或手势回桌面，自动缩为画中画小窗继续显示画面。小窗内无法操作目标应用</string>
@@ -1167,6 +1169,7 @@
     <string name="search_keywords_theme">主题 深色 夜间 暗色 黑色 纯黑 浅色 外观 配色</string>
     <string name="search_keywords_language">语言 中文 英文 English 界面语言</string>
     <string name="search_keywords_duration">时长 超时 时间限制 自动停止 运行时间</string>
+    <string name="search_keywords_continue_on_failure">失败 继续 队列 容错 熔断 重启 跳过</string>
     <string name="search_keywords_notification">通知 推送 提醒 消息 Server酱 Telegram 邮件 Bark Webhook</string>
     <string name="search_keywords_backend">启动模式 后端 Shizuku Root 提权 授权</string>
     <string name="search_keywords_resolution">分辨率 尺寸 屏幕 dpi 画面大小</string>

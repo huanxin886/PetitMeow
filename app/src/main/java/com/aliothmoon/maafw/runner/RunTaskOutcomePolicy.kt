@@ -653,6 +653,9 @@ class RunDispatchCoordinator(
                     businessConfirmed = true
                     worldReadyConfirmed = true
                     worldReadyDisplayGeneration = currentDisplayGeneration
+                    // 后续恢复链（如「关闭游戏 → 启动游戏」）重新确认主世界就绪后，解除先前失灵阻断标记，
+                    // 但仍保留 primaryErrorCode/primaryCauseEventId 以保证整轮汇总诚实记为 COMPLETED_WITH_FAILURES。
+                    worldProviderFailed = false
                 }
 
                 // 象限 2：业务回执明确失败或未确认主世界（含外层 SUCCEEDED 但 HUD 300s 超时的 HBN 场景）
