@@ -2334,16 +2334,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
             }
 
-            // 上游 PR #517：抛竿退岸后若站在水边距路线超出正常挂线半径，先尝试朝最近可信路线走回去，
+            // 上游 PR #517：抛竿退岸或开局略偏离白线站在水边时，若距路线超出正常挂线半径，
+            // 先尝试朝最近可信路线走回去（神经掩膜夜间稀疏时回退经典 CV 白线），
             // 仅对 guide_back_to_line 施加 kMaxGuideBackSteps 步数上限与同位拉锯上限。
             if (!guiding_back && !canopy_coasting && guide_back_steps < kMaxGuideBackSteps &&
                 same_spot_ping_pong < 2 &&
                 (route.status == RouteStatus::Lost ||
-                 (route.status == RouteStatus::End && (fishing_last_tick || guide_back_steps > 0)))) {
-                if (auto gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
-                                                 cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset,
-                                                 precomputed_wl.view());
-                    gb.has_value()) {
+                 (route.status == RouteStatus::End && (!moved || fishing_last_tick || guide_back_steps > 0)))) {
+                auto gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
+                                             cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset,
+                                             precomputed_wl.view());
+                if (!gb.has_value() && cfg.route_material == "white_line" && !precomputed_wl.empty()) {
+                    gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
+                                            cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset,
+                                            ImageView{});
+                }
+                if (gb.has_value()) {
                     const bool reversal =
                         last_guide_back_angle.has_value() &&
                         std::abs(std::remainder(gb->angle - *last_guide_back_angle, 2.0 * std::numbers::pi)) >
@@ -2417,6 +2423,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     out.message = "白线/铺路尽头，已停步";
                 } else {
                     if (!moved) {
+                        int wl_nz = 0;
+                        if (!scene.white_line_mask.empty()) {
+                            const auto* d = scene.white_line_mask.data();
+                            const std::size_t n = static_cast<std::size_t>(scene.white_line_mask.width()) *
+                                                  static_cast<std::size_t>(scene.white_line_mask.height());
+                            for (std::size_t i = 0; i < n; ++i) {
+                                if (d[i] != 0) ++wl_nz;
+                            }
+                        }
+                        detail::emit_info(ctx, "[鱼塘开局诊断] status=End onnx=" +
+                                                   std::to_string(scene.from_onnx ? 1 : 0) +
+                                                   " wl_px=" + std::to_string(wl_nz) +
+                                                   " soil_px=" + std::to_string(scene.soil_px) +
+                                                   " water_px=" + std::to_string(scene.water_px));
                         detail::emit_warn(ctx, "开局未能识别脚下路线（当前材质=" + cfg.route_material +
                                                    "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
                     }
@@ -2433,6 +2453,21 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             if (rc < 0) break;
             if (rc > 0) continue;
             if (!moved) {
+                int wl_nz = 0;
+                if (!scene.white_line_mask.empty()) {
+                    const auto* d = scene.white_line_mask.data();
+                    const std::size_t n = static_cast<std::size_t>(scene.white_line_mask.width()) *
+                                                  static_cast<std::size_t>(scene.white_line_mask.height());
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (d[i] != 0) ++wl_nz;
+                    }
+                }
+                detail::emit_info(ctx, "[鱼塘开局诊断] status=" +
+                                           std::string(route.status == RouteStatus::Ambiguous ? "Ambiguous" : "Lost") +
+                                           " onnx=" + std::to_string(scene.from_onnx ? 1 : 0) +
+                                           " wl_px=" + std::to_string(wl_nz) +
+                                           " soil_px=" + std::to_string(scene.soil_px) +
+                                           " water_px=" + std::to_string(scene.water_px));
                 detail::emit_warn(ctx, "开局未能识别脚下路线（当前材质=" + cfg.route_material +
                                            "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
             }
