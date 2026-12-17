@@ -27,6 +27,13 @@ public:
     bool IsInitialized() const { return initialized_; }
     bool IsUsingFloatCoarseFlow() const { return using_float_coarse_flow_; }
 
+    // Must be called whenever a new real frame overwrites a history texture slot or history is invalidated.
+    void InvalidateFlowCache() {
+        cached_flow_valid_ = false;
+        cached_prev_tex_ = 0;
+        cached_curr_tex_ = 0;
+    }
+
     // Renders synthetic frame at phase alpha in (0, 1) from prevTex (T_{n-1}) and currTex (T_n)
     // to default framebuffer 0 at (surfaceWidth x surfaceHeight).
     // When reuseCachedFlow is true and (prevTex, currTex) matches the last computed flow pair,

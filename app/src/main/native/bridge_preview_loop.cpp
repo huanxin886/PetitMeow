@@ -275,8 +275,9 @@ void RenderLoop() {
                     telemetry.OnPreviewSyntheticFrameSubmitted(false);
                 }
             } else {
-                // MEMC 初始化或交换失败：立刻原子回落状态并失效历史池，杜绝角标虚报 60 FPS
-                interpolator.OnSyntheticFrameEmitted(PreviewTelemetryCollector::MonotonicNowNs());
+                // MEMC 初始化或交换失败：中止本帧对剩余子帧（不计入成功补帧计数），若着色器失败则清空历史池
+                interpolator.AbortCurrentPair();
+                g_eglState.memcPipeline.InvalidateFlowCache();
                 if (g_memcShaderFailedAtomic.load(std::memory_order_acquire)) {
                     g_eglState.historyPool.InvalidateHistory();
                     interpolator.Reset();

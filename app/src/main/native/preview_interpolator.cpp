@@ -165,6 +165,9 @@ InterpDecision InterpolationScheduler::Evaluate(const InterpScheduleInput &input
         // 按目标帧率上限与源帧率估算子帧数量（如 30->120 为 3 帧，30->90 为 2 帧，60->120 为 1 帧）
         const double sourceFps = 1000000000.0 / static_cast<double>(estimated_interval_ns_);
         const int32_t desiredSlots = static_cast<int32_t>(std::floor(targetCapFps / sourceFps + 0.15)) - 1;
+        if (desiredSlots <= 0) {
+            return decision;
+        }
         const int32_t hardCap = std::clamp(cfg_.max_synthetics_per_pair_120, 1, 3);
         maxSyntheticsForPair = std::clamp(desiredSlots, 1, hardCap);
     }
@@ -203,6 +206,10 @@ InterpDecision InterpolationScheduler::Evaluate(const InterpScheduleInput &input
 void InterpolationScheduler::OnSyntheticFrameEmitted(int64_t /*presentMonotonicNs*/) {
     ++synthetics_emitted_for_pair_;
     ++total_synthetic_emitted_;
+}
+
+void InterpolationScheduler::AbortCurrentPair() {
+    synthetics_emitted_for_pair_ = std::max(cfg_.max_synthetics_per_pair_120, 1) + 1;
 }
 
 bool InterpolationScheduler::ObserveGpuTimeNs(int64_t gpuTimeNs) {

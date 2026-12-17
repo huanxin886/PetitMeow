@@ -314,5 +314,39 @@ class PreviewSmoothnessModeTest {
                 degradedTag = "已降级",
             ),
         )
+
+        // 90 Hz screen caps effectiveMaxFps at 90: 30 FPS -> 90 FPS, 60 FPS -> no interpolation ("60 FPS")
+        val parsed90 = PreviewStatusSnapshot.parseOrNull(
+            """{"requestedMode":"optical_flow_120fps","effectiveMode":"optical_flow_120fps","effectiveReason":"user_enabled","gles3Active":true,"displayRefreshHz":90.0}""",
+        )!!
+        assertEquals(90, parsed90.effectiveMaxFps)
+        assertEquals(
+            "30 → 90 FPS · 补帧",
+            formatDualStateFpsBadgeText(
+                fps = 30f,
+                source = GameFpsSourceKind.FRAME_COUNT,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+                status = parsed90,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
+        assertEquals(
+            "60 FPS · SF",
+            formatDualStateFpsBadgeText(
+                fps = 60f,
+                source = GameFpsSourceKind.TASK_FPS,
+                mode = PreviewSmoothnessMode.OPTICAL_FLOW_120FPS,
+                status = parsed90,
+                interpTag = "补帧",
+                pacingTag = "稳帧",
+                touchTag = "触控直通",
+                thermalTag = "温控降级",
+                degradedTag = "已降级",
+            ),
+        )
     }
 }

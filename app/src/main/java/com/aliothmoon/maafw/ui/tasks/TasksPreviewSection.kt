@@ -216,10 +216,11 @@ internal fun formatDualStateFpsBadgeText(
         status.isDegraded -> "$rounded FPS · $degradedTag"
         status.isOpticalFlowActive -> {
             val cap = status.effectiveMaxFps.coerceAtLeast(60)
-            val maxMult = if (cap >= 120) 4 else 2
+            val maxMult = if (cap >= 90) 4 else 2
             val targetOut = if (rounded > 0 && rounded < cap) {
-                val mult = (cap / rounded).coerceIn(2, maxMult)
-                (rounded * mult).coerceIn(rounded, cap)
+                val mult = cap / rounded
+                if (mult >= 2) (rounded * mult.coerceAtMost(maxMult)).coerceIn(rounded, cap)
+                else rounded
             } else {
                 rounded
             }

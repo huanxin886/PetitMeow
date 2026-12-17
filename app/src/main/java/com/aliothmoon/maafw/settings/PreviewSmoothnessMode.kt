@@ -4,8 +4,10 @@ import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.roundToInt
 
 /**
  * 内置预览稳帧与光流补帧模式（App 级全局危险性设置，默认严格 OFF，零旧键别名）。
@@ -62,6 +64,7 @@ data class PreviewStatusSnapshot(
     val pipOrHidden: Boolean = false,
     val staleGuardBlocked: Boolean = false,
     val gles3Active: Boolean = false,
+    val displayRefreshHz: Double? = null,
 ) {
     val isDegraded: Boolean
         get() = requestedMode != "passthrough_off" && effectiveMode != requestedMode
@@ -74,7 +77,10 @@ data class PreviewStatusSnapshot(
 
     val effectiveMaxFps: Int
         get() = when (effectiveMode) {
-            "optical_flow_120fps" -> 120
+            "optical_flow_120fps" -> {
+                val hz = displayRefreshHz
+                if (hz != null && hz.isFinite() && hz > 0.0) minOf(120, hz.roundToInt()) else 120
+            }
             "optical_flow_60fps" -> 60
             else -> 0
         }
@@ -97,6 +103,7 @@ data class PreviewStatusSnapshot(
                     pipOrHidden = obj["pipOrHidden"]?.jsonPrimitive?.booleanOrNull ?: false,
                     staleGuardBlocked = obj["staleGuardBlocked"]?.jsonPrimitive?.booleanOrNull ?: false,
                     gles3Active = obj["gles3Active"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    displayRefreshHz = obj["displayRefreshHz"]?.jsonPrimitive?.doubleOrNull,
                 )
             }.getOrNull()
         }

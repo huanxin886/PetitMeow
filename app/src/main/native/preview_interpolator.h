@@ -83,8 +83,12 @@ public:
     // Evaluates whether a midpoint (t = 0.5) synthetic frame should be scheduled or emitted now.
     InterpDecision Evaluate(const InterpScheduleInput &input) const;
 
-    // Called immediately after a synthetic frame is swapped to enforce max-1-per-pair.
+    // Called immediately after a synthetic frame is swapped to enforce max-N-per-pair.
     void OnSyntheticFrameEmitted(int64_t presentMonotonicNs);
+
+    // Aborts remaining synthetic subframes for the current pair after a render failure
+    // without incrementing TotalSyntheticEmitted().
+    void AbortCurrentPair();
 
     // Reports measured GPU render time (ns) from EXT_disjoint_timer_query; returns true if
     // budget degradation tripped.

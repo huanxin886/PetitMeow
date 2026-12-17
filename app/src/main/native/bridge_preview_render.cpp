@@ -205,6 +205,7 @@ RenderResult RenderPreview(AImage *rawImage,
                 meta.capture_seq = record.id.capture_seq;
                 meta.valid = true;
                 g_eglState.historyPool.CommitFrameCopy(plan.write_slot, meta);
+                g_eglState.memcPipeline.InvalidateFlowCache();
 
                 // Pass 2: Blit GL_RGBA8 history slot to default window surface (1:1 sRGB).
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -272,6 +273,7 @@ void RenderBlank() {
         return;
     }
     g_eglState.historyPool.InvalidateHistory();
+    g_eglState.memcPipeline.InvalidateFlowCache();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);

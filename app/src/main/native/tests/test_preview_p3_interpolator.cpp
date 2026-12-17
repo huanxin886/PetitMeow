@@ -302,6 +302,49 @@ void Test120FpsGuardedSteppedFallback() {
     assert(touched120.effective_reason == ActiveModeReason::kTouchPreempted);
 }
 
+void Test120FpsBypassWhenDesiredSlotsZeroAndAbortCurrentPair() {
+    InterpolationScheduler sched;
+    const int64_t t0 = 20000000000LL;
+    const int64_t interval60 = 16666667LL;  // 60 FPS source
+    sched.OnRealFramePresented(t0, t0, 1, 1, 1);
+    sched.OnRealFramePresented(t0 + interval60, t0 + interval60, 1, 1, 1);
+
+    InterpScheduleInput in{};
+    in.effective_mode = PreviewMode::kOpticalFlow120;
+    in.has_valid_history_pair = true;
+    in.display_generation = 1;
+    in.surface_epoch = 1;
+    in.mode_epoch = 1;
+    in.display_refresh_milli_hz = 90000;  // 90 Hz screen + 60 FPS source -> desiredSlots == 0
+    in.now_monotonic_ns = t0 + interval60 + interval60 / 2;
+    const auto d90 = sched.Evaluate(in);
+    assert(d90.action == InterpAction::kNone);
+
+    // 120 Hz screen + 90 FPS source -> desiredSlots == 0 -> kNone
+    sched.Reset();
+    const int64_t interval90 = 11111111LL;
+    sched.OnRealFramePresented(t0, t0, 1, 1, 1);
+    sched.OnRealFramePresented(t0 + interval90, t0 + interval90, 1, 1, 1);
+    in.display_refresh_milli_hz = 120000;
+    in.now_monotonic_ns = t0 + interval90 + interval90 / 2;
+    const auto d120_90 = sched.Evaluate(in);
+    assert(d120_90.action == InterpAction::kNone);
+
+    // AbortCurrentPair() blocks remaining subframes for the pair without incrementing TotalSyntheticEmitted()
+    sched.Reset();
+    const int64_t interval30 = 33333333LL;
+    sched.OnRealFramePresented(t0, t0, 1, 1, 1);
+    sched.OnRealFramePresented(t0 + interval30, t0 + interval30, 1, 1, 1);
+    in.now_monotonic_ns = t0 + interval30 + interval30 / 4;
+    const auto beforeAbort = sched.Evaluate(in);
+    assert(beforeAbort.action == InterpAction::kEmitSyntheticMidpoint);
+    const uint64_t countBefore = sched.TotalSyntheticEmitted();
+    sched.AbortCurrentPair();
+    assert(sched.TotalSyntheticEmitted() == countBefore);
+    const auto afterAbort = sched.Evaluate(in);
+    assert(afterAbort.action == InterpAction::kNone);
+}
+
 }  // namespace
 
 int main() {
@@ -314,6 +357,7 @@ int main() {
     Test120FpsCap60To120Midpoint();
     Test120FpsCap30To120MultiSubframeAndFlowReuse();
     Test120FpsGuardedSteppedFallback();
+    Test120FpsBypassWhenDesiredSlotsZeroAndAbortCurrentPair();
     std::cout << "test_preview_p3_interpolator: ALL PASSED\n";
     return 0;
 }
