@@ -935,6 +935,9 @@ class LocalAccessibilityRunnerPort(
                     entry = WORLD_PROBE_ENTRY,
                 )
                 val probeId = lib.MaaTaskerPostTask(tasker, WORLD_PROBE_ENTRY, WORLD_PROBE_OVERRIDE_JSON)
+                if (probeId != INVALID_ID && (isTerminated() || runState?.isAnyStopRequested() == true || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested())) {
+                    lib.MaaTaskerPostStop(tasker)
+                }
                 val probeStatus = if (probeId == INVALID_ID) MaaStatus.FAILED else lib.MaaTaskerWait(tasker, probeId)
                 flushAgents()
                 // AR-067/068：世界探针返回后先检查逻辑终结并同步最新停止位到 coordinator，再裁决是否放行主任务。
@@ -1036,8 +1039,12 @@ class LocalAccessibilityRunnerPort(
                 val settled = coordinator.settlePostTaskRejected(spec, 0L)
                 if (settled.needTouchCleanup) releaseTouchesSafely()
                 recordOutcome(settled.outcome, label)
-                if (settled.haltRemainingTasks) break
+                if (settled.haltRemainingTasks || lib.MaaTaskerStopping(tasker).toInt() != 0) break
                 continue
+            }
+            // v6.0 停机竞态防护（#1660 / 66ba63ed）：叫停若落在前置检查与 PostTask 之间，补发一次 PostStop
+            if (isTerminated() || runState?.isAnyStopRequested() == true || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested()) {
+                lib.MaaTaskerPostStop(tasker)
             }
 
             val status = lib.MaaTaskerWait(tasker, taskId)
@@ -1068,7 +1075,7 @@ class LocalAccessibilityRunnerPort(
 
             if (settled.haltRemainingTasks) break
 
-            if (lib.MaaTaskerStopping(tasker).toInt() != 0) {
+            if (status == MaaStatus.CANCELLED || lib.MaaTaskerStopping(tasker).toInt() != 0) {
                 while (lib.MaaTaskerStopping(tasker).toInt() != 0) {
                     runCatching { Thread.sleep(20L) }
                 }

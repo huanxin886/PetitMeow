@@ -211,7 +211,8 @@ internal class RunTracer(
 
         val durationMs = if (
             message == MaaMsg.NODE_PIPELINE_NODE_SUCCEEDED ||
-            message == MaaMsg.NODE_PIPELINE_NODE_FAILED
+            message == MaaMsg.NODE_PIPELINE_NODE_FAILED ||
+            message == MaaMsg.NODE_PIPELINE_NODE_CANCELLED
         ) {
             run.lastSteps.remove(taskId)
                 ?.takeIf { (stepNodeId, _) -> stepNodeId == nodeId }
@@ -240,7 +241,11 @@ internal class RunTracer(
         task.tracedNodes++
         if (task.tracedNodes > MAX_TRACED_NODES_PER_TASK) return
 
-        val status = if (message.endsWith(".Failed")) SpanStatus.INTERNAL_ERROR else SpanStatus.OK
+        val status = when {
+            message.endsWith(".Failed") -> SpanStatus.INTERNAL_ERROR
+            message.endsWith(".Cancelled") -> SpanStatus.CANCELLED
+            else -> SpanStatus.OK
+        }
         task.span.startChild(NODE_OP, node).apply {
             setData("message", message)
             if (hitNode != null && searchNode != null) setData("search_node", searchNode)

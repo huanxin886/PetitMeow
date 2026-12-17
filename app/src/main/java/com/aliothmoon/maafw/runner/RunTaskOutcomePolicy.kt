@@ -596,6 +596,7 @@ class RunDispatchCoordinator(
         val (seq, eventId) = nextEventMeta()
         val fwText = statusText(frameworkStatus)
         val fwSucceeded = frameworkStatus == MaaStatus.SUCCEEDED
+        val fwCancelled = frameworkStatus == MaaStatus.CANCELLED
         val validReceipt = validateReceipt(
             receipt = receipt,
             expectedTaskInstanceId = task.taskInstanceId,
@@ -660,16 +661,23 @@ class RunDispatchCoordinator(
                     needTouchCleanup = true
                 }
 
-                // 象限 3：业务回执称成功，但外层框架失败——仍必须记框架失败且不放行依赖任务
+                // 象限 3：业务回执称成功，但外层框架未成功（v6.0 用户取消回 CANCELLED 时按取消处理，其余记框架失败且不放行依赖任务）
                 !fwSucceeded && validReceipt != null && validReceipt.success -> {
                     worldReadyConfirmed = false
                     worldReadyDisplayGeneration = null
                     worldProviderFailed = true
                     businessConfirmed = true
                     evidence["businessConfirmed"] = "true"
-                    finalOutcome = TaskOutcome.FAILED
-                    errorCode = RunErrorCode.FRAMEWORK_TASK_FAILED
-                    lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
+                    if (fwCancelled && userCancelledNow && primaryCauseEventId == null && !failureStopRequested.get()) {
+                        finalOutcome = TaskOutcome.CANCELLED
+                        errorCode = RunErrorCode.TASK_CANCELLED
+                        stopOrigin = StopOrigin.USER_CANCEL
+                        haltAll = true
+                    } else {
+                        finalOutcome = TaskOutcome.FAILED
+                        errorCode = RunErrorCode.FRAMEWORK_TASK_FAILED
+                        lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
+                    }
                     needTouchCleanup = true
                 }
 
@@ -685,13 +693,13 @@ class RunDispatchCoordinator(
                     needTouchCleanup = true
                 }
 
-                // 象限 4b：外层框架直接失败且无回执（如 StartApp 阶段失败或 Agent 崩溃/用户取消）
+                // 象限 4b：外层框架直接未成功且无回执（v6.0 仅 CANCELLED + 用户主动叫停记取消，真实 FAILED 仍记失败）
                 else -> {
                     worldReadyConfirmed = false
                     worldReadyDisplayGeneration = null
                     worldProviderFailed = true
                     businessConfirmed = false
-                    if (userCancelledNow && primaryCauseEventId == null && !failureStopRequested.get()) {
+                    if (fwCancelled && userCancelledNow && primaryCauseEventId == null && !failureStopRequested.get()) {
                         finalOutcome = TaskOutcome.CANCELLED
                         errorCode = RunErrorCode.TASK_CANCELLED
                         stopOrigin = StopOrigin.USER_CANCEL
@@ -733,7 +741,7 @@ class RunDispatchCoordinator(
 
                 !fwSucceeded -> {
                     businessConfirmed = validReceipt?.success
-                    if (userCancelledNow && primaryCauseEventId == null && !failureStopRequested.get()) {
+                    if (fwCancelled && userCancelledNow && primaryCauseEventId == null && !failureStopRequested.get()) {
                         finalOutcome = TaskOutcome.CANCELLED
                         errorCode = RunErrorCode.TASK_CANCELLED
                         stopOrigin = StopOrigin.USER_CANCEL
@@ -855,6 +863,7 @@ class RunDispatchCoordinator(
         fun statusText(status: Int): String = when (status) {
             MaaStatus.SUCCEEDED -> "SUCCEEDED"
             MaaStatus.FAILED -> "FAILED"
+            MaaStatus.CANCELLED -> "CANCELLED"
             MaaStatus.RUNNING -> "RUNNING"
             MaaStatus.PENDING -> "PENDING"
             else -> "INVALID($status)"

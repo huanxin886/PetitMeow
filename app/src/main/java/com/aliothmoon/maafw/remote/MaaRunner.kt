@@ -677,11 +677,15 @@ class MaaRunner(
                 )
                 if (settled.needTouchCleanup) releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
                 emitTaskOutcome(executionId, settled.outcome)
-                if (settled.haltRemainingTasks) {
-                    userCancelledLoop = true
+                if (settled.haltRemainingTasks || lib.MaaTaskerStopping(activeTasker).toInt() != 0) {
+                    if (settled.haltRemainingTasks) userCancelledLoop = true
                     break
                 }
                 continue
+            }
+            // v6.0 停机竞态防护（#1660 / 66ba63ed）：叫停若落在前置检查与 PostTask 之间，空闲 Tasker 已跑完旧停机请求，补发 PostStop
+            if (isStopRequested() || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested()) {
+                lib.MaaTaskerPostStop(activeTasker)
             }
 
             val status = try {
@@ -690,6 +694,7 @@ class MaaRunner(
                 activeColdStartTask = false
             }
             flushAgents()
+            syncStopStateToCoordinator(coordinator)
             val receipt = resultChannel.readReceipt(
                 executionId = executionId,
                 taskInstanceId = spec.taskInstanceId,
@@ -717,7 +722,7 @@ class MaaRunner(
 
             // 业务失败引起的 PostStop（如 PetitStartGame 超时）不改记为用户取消：
             // 等待本次 Tasker 退出停止态后继续遍历，让所有后继 requiresWorldReady 任务明确标 BLOCKED 并引用首因。
-            if (lib.MaaTaskerStopping(activeTasker).toInt() != 0) {
+            if (status == MaaStatus.CANCELLED || lib.MaaTaskerStopping(activeTasker).toInt() != 0) {
                 awaitTaskerStoppedHandle(lib, activeTasker)
                 if (coordinator.isUserStopRequested() && coordinator.primaryCauseEventId == null) {
                     userCancelledLoop = true
@@ -762,8 +767,12 @@ class MaaRunner(
                 currentDisplayGeneration = resolveCurrentDisplayGeneration(),
             )
         }
+        if (isStopRequested() || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested()) {
+            lib.MaaTaskerPostStop(currentTasker)
+        }
         val status = lib.MaaTaskerWait(currentTasker, taskId)
         flushAgents()
+        syncStopStateToCoordinator(coordinator)
         val receipt = resultChannel.readReceipt(
             executionId = coordinator.executionId,
             taskInstanceId = probeInstanceId,
@@ -1401,6 +1410,7 @@ class MaaRunner(
     private fun statusText(status: Int): String = when (status) {
         MaaStatus.SUCCEEDED -> "succeeded"
         MaaStatus.FAILED -> "failed"
+        MaaStatus.CANCELLED -> "cancelled"
         MaaStatus.RUNNING -> "running"
         MaaStatus.PENDING -> "pending"
         else -> "invalid($status)"
