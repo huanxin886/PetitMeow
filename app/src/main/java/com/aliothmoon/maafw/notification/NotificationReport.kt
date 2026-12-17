@@ -90,6 +90,7 @@ data class ReportLabels(
     val fieldFishingRarity: String = "Rarity",
     val fieldFishingSpecial: String = "Special",
     val fieldFishingRareList: String = "Rare Catches",
+    val fieldFishingLastCatch: String = "Last Catch",
     val fieldFishingReason: String = "Stop Reason",
     val fieldProfitDirect: String = "Direct Sell",
     val fieldProfitSoup: String = "Fish Soup",
@@ -173,6 +174,7 @@ data class ReportLabels(
             fieldFishingRarity = renderText(uiTextOf(R.string.notification_report_field_fishing_rarity)),
             fieldFishingSpecial = renderText(uiTextOf(R.string.notification_report_field_fishing_special)),
             fieldFishingRareList = renderText(uiTextOf(R.string.notification_report_field_fishing_rare_list)),
+            fieldFishingLastCatch = renderText(uiTextOf(R.string.account_last_catch_label)),
             fieldFishingReason = renderText(uiTextOf(R.string.notification_report_field_fishing_reason)),
             fieldProfitDirect = renderText(uiTextOf(R.string.notification_report_field_profit_direct)),
             fieldProfitSoup = renderText(uiTextOf(R.string.notification_report_field_profit_soup)),
@@ -387,6 +389,7 @@ data class NotificationReport(
         val rareSpecies: List<RareCatchItem> = emptyList(),
         val remainingRareSpeciesCount: Int = 0,
         val profitEstimate: ProfitEstimate? = null,
+        val lastCatchName: String? = null,
         val stopOrInterruptReason: String? = null,
         val note: String? = null,
     )
@@ -515,6 +518,14 @@ data class NotificationReport(
                 add("${labels.fieldFishingRareList}${labels.colonSeparator}$rareText")
             }
 
+            // 4.5 最近钓获（可选，对齐上游 last_catch 展示）
+            fish.lastCatchName?.takeIf(String::isNotBlank)?.let { lastName ->
+                add(
+                    "${labels.fieldFishingLastCatch}${labels.colonSeparator}" +
+                        NotificationTextSanitizer.sanitizeInline(lastName, 40),
+                )
+            }
+
             // 5. 合规收益估算行（可选，合入收益引擎后直出）
             fish.profitEstimate?.let { profit ->
                 val profitParts = buildList {
@@ -587,6 +598,7 @@ object FishingReportSummaryCollector {
         runEndMs: Long,
         renderText: (UiText) -> String,
         profitEstimator: ((List<FishingSessionRecord>) -> NotificationReport.ProfitEstimate?)? = null,
+        lastCatchName: String? = null,
     ): NotificationReport.FishingSummary? {
         if (snapshot.allSessions.isEmpty()) return null
         val matched = snapshot.allSessions.filter { session ->
@@ -637,6 +649,7 @@ object FishingReportSummaryCollector {
             rareSpecies = topRare,
             remainingRareSpeciesCount = (allRare.size - topRare.size).coerceAtLeast(0),
             profitEstimate = profitEstimator?.invoke(matched),
+            lastCatchName = lastCatchName?.takeIf(String::isNotBlank),
             stopOrInterruptReason = latestInterrupt,
         )
     }

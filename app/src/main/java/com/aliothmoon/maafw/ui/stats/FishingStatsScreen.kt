@@ -63,6 +63,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.settings.search.SettingAnchors
+import com.aliothmoon.maafw.stats.AlbumCollectionFilter
+import com.aliothmoon.maafw.stats.AlbumHandbookSlot
+import com.aliothmoon.maafw.stats.AlbumProgressBus
+import com.aliothmoon.maafw.stats.AlbumProgressStore
 import com.aliothmoon.maafw.stats.FishProfitEstimate
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishProfitOptions
@@ -75,6 +79,8 @@ import com.aliothmoon.maafw.stats.FishingModeStats
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsAggregator
 import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.HarvestKind
+import com.aliothmoon.maafw.stats.HarvestStatsBus
 import com.aliothmoon.maafw.stats.RadiantPolicy
 import com.aliothmoon.maafw.stats.SoupProficiencyTier
 import com.aliothmoon.maafw.stats.SoupScope
@@ -111,6 +117,13 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private enum class StatsSectionTab(@param:StringRes val labelRes: Int) {
+    FISHING(R.string.harvest_tab_fishing),
+    SHORE(R.string.harvest_tab_shore),
+    INSECT(R.string.harvest_tab_insect),
+    ALBUM(R.string.album_tab_title),
+}
 
 private enum class StatsRange(@param:StringRes val labelRes: Int) {
     ALL(R.string.fishing_stats_range_all),
@@ -165,8 +178,38 @@ fun FishingStatsScreen(
 ) {
     val context = LocalContext.current
     val rawSnapshot by FishingStatsBus.state.collectAsStateWithLifecycle()
+    val harvestSnapshot by HarvestStatsBus.state.collectAsStateWithLifecycle()
+    val albumSnapshot by AlbumProgressBus.state.collectAsStateWithLifecycle()
     val todayKey = remember(rawSnapshot.updatedAtMs) { serverGameDayKey(System.currentTimeMillis()) }
     val currentYm = remember(todayKey) { parseYearMonthSafe(todayKey.take(7)) }
+
+    var activeTabName by rememberSaveable { mutableStateOf(StatsSectionTab.FISHING.name) }
+    var harvestScopeName by rememberSaveable { mutableStateOf(HarvestViewScope.TODAY.name) }
+    var albumKindFilterName by rememberSaveable { mutableStateOf<String?>(null) }
+    var albumCollectionFilterName by rememberSaveable { mutableStateOf(AlbumCollectionFilter.ALL.name) }
+    var albumQuery by rememberSaveable { mutableStateOf("") }
+    var inspectingAlbumSlot by remember { mutableStateOf<AlbumHandbookSlot?>(null) }
+    val activeTab = remember(activeTabName) {
+        runCatching { StatsSectionTab.valueOf(activeTabName) }.getOrDefault(StatsSectionTab.FISHING)
+    }
+    val harvestScope = remember(harvestScopeName) {
+        runCatching { HarvestViewScope.valueOf(harvestScopeName) }.getOrDefault(HarvestViewScope.TODAY)
+    }
+    val albumKindFilter = remember(albumKindFilterName) {
+        albumKindFilterName?.let { runCatching { HarvestKind.valueOf(it) }.getOrNull() }
+    }
+    val albumCollectionFilter = remember(albumCollectionFilterName) {
+        runCatching { AlbumCollectionFilter.valueOf(albumCollectionFilterName) }.getOrDefault(AlbumCollectionFilter.ALL)
+    }
+    val albumGroups = remember(albumSnapshot.collectedIds, albumKindFilter, albumCollectionFilter, albumQuery) {
+        AlbumProgressStore.buildHandbookGroups(
+            catalog = AlbumProgressBus.catalog(),
+            collectedIds = albumSnapshot.collectedIds,
+            kindFilter = albumKindFilter,
+            collectionFilter = albumCollectionFilter,
+            query = albumQuery,
+        )
+    }
 
     var rangeName by rememberSaveable { mutableStateOf(StatsRange.ALL.name) }
     var selectedMonthStr by rememberSaveable { mutableStateOf(currentYm.toString()) }
@@ -523,6 +566,67 @@ fun FishingStatsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
         ) {
+            // 0. 多账号切换栏（关闭多账号时自动隐藏）与一级统计视图 Tab（钓鱼 / 赶海 / 捕虫 / 图鉴）
+            item(key = "account_switcher_bar") {
+                AccountSwitcherBar()
+            }
+            item(key = "stats_section_tabs") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    StatsSectionTab.entries.forEach { tab ->
+                        MaaChoiceChip(
+                            selected = activeTab == tab,
+                            onClick = { activeTabName = tab.name },
+                            label = stringResource(tab.labelRes),
+                        )
+                    }
+                }
+            }
+
+            if (activeTab == StatsSectionTab.SHORE) {
+                harvestStatsSection(
+                    kind = HarvestKind.SHORE,
+                    scope = harvestScope,
+                    todayKey = todayKey,
+                    snapshot = harvestSnapshot,
+                    onSelectScope = { harvestScopeName = it.name },
+                )
+                return@LazyColumn
+            }
+            if (activeTab == StatsSectionTab.INSECT) {
+                harvestStatsSection(
+                    kind = HarvestKind.INSECT,
+                    scope = harvestScope,
+                    todayKey = todayKey,
+                    snapshot = harvestSnapshot,
+                    onSelectScope = { harvestScopeName = it.name },
+                )
+                return@LazyColumn
+            }
+            if (activeTab == StatsSectionTab.ALBUM) {
+                albumHandbookSection(
+                    snapshot = albumSnapshot,
+                    groups = albumGroups,
+                    kindFilter = albumKindFilter,
+                    collectionFilter = albumCollectionFilter,
+                    query = albumQuery,
+                    onKindFilterChange = { albumKindFilterName = it?.name },
+                    onCollectionFilterChange = { albumCollectionFilterName = it.name },
+                    onQueryChange = { albumQuery = it },
+                    onInspectSlot = { inspectingAlbumSlot = it },
+                )
+                return@LazyColumn
+            }
+
+            // 0.5 24 小时出鱼时段分布与最近钓获卡片
+            item(key = "fishing_hourly_last_catch") {
+                FishingHourlyAndLastCatchCard()
+            }
+
             // 1. 范围切换 + 月份/分次导航 + 鱼种筛选胶囊
             item(key = "scope_controls") {
                 ScopeControlsSection(
@@ -735,6 +839,17 @@ fun FishingStatsScreen(
                 }
             }
         }
+    }
+
+    inspectingAlbumSlot?.let { slot ->
+        AlbumSpeciesDetailDialog(
+            slot = slot,
+            onToggleCollected = { sp ->
+                AlbumProgressBus.toggleCollected(sp.id)
+                inspectingAlbumSlot = null
+            },
+            onDismiss = { inspectingAlbumSlot = null },
+        )
     }
 }
 

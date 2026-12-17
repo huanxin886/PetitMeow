@@ -7,3 +7,18 @@ com/aliothmoon/maafw/runner/StubRunnerPort.kt	准备运行环境（${plan.resour
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	开始任务: ${task.taskName}
 com/aliothmoon/maafw/runner/StubRunnerPort.kt	本轮执行结束: ${result::class.simpleName}
 com/aliothmoon/maafw/ui/settings/SettingsScreen.kt	简体中文
+
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	拾取
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	拾取了
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	捕到了
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	新
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	新图鉴
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	新圖鑑
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	獲得
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	獲得了
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	获得
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	获得了
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	采集
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	采集了
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	釣到了
+com/aliothmoon/maafw/stats/HarvestCatalog.kt	钓到了

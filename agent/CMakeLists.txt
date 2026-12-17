@@ -154,6 +154,7 @@ add_library(petit_core STATIC
     src/probe_vision_ops.cpp
     src/route_metrics.cpp
     src/model_metrics.cpp
+    src/harvest_catalog.cpp
     src/tasks.cpp
     src/cast_calibration.cpp
     src/task_fishing.cpp
@@ -661,4 +662,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_recovery_in_place COMMAND test_recovery_in_place)
     petit_configure_test_env(test_recovery_in_place 30)
+
+    # 317 种生物统一收获目录加载与 OCR 归一匹配离线单测
+    add_executable(test_harvest_catalog tests/test_harvest_catalog.cpp)
+    target_link_libraries(test_harvest_catalog PRIVATE petit_core)
+    target_include_directories(test_harvest_catalog PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_harvest_catalog PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_harvest_catalog PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_harvest_catalog COMMAND test_harvest_catalog)
+    petit_configure_test_env(test_harvest_catalog)
 endif()

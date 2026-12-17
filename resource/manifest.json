@@ -48,6 +48,17 @@
       "sha256": "d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf",
       "license": "AGPL-3.0-only",
       "source": "architect9331/MaaPetit resource/data/redeem_codes.json"
+    },
+    {
+      "path": "resource/data/harvest_catalog.json",
+      "role": "harvest_catalog",
+      "required": true,
+      "count": 317,
+      "updated_at": "2026-12-16",
+      "size": 182987,
+      "sha256": "523e260693d9ad538fb31de70719197006856211b592d86f69960f62e9c7f31f",
+      "license": "AGPL-3.0-only",
+      "source": "upstream creature catalog (317 species, 27 handbook sets)"
     }
   ],
   "models": [

@@ -303,4 +303,11 @@ data class AppSettings(
      */
     @PrefKey(default = "OFF")
     val previewSmoothnessMode: String = "OFF",
+
+    /**
+     * 启用多账号统计分账（对齐上游 #731，默认开启）。
+     * 关闭后跳过 UID 识别建档，数据统一写入默认档案，并隐藏统计页与悬浮窗的账号切换。
+     */
+    @PrefKey(default = "true")
+    val multiAccountStatsEnabled: String = "true",
 )

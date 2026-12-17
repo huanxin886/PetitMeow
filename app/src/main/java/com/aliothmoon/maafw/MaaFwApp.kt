@@ -41,6 +41,7 @@ import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.privileged.callWithTimeout
+import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunnerPort
@@ -50,7 +51,11 @@ import com.aliothmoon.maafw.schedule.ShizukuDownMonitor
 import com.aliothmoon.maafw.schedule.resyncScheduleAlarms
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.HarvestCatalog
+import com.aliothmoon.maafw.stats.HarvestStatsBus
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import java.io.File
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
@@ -143,10 +148,41 @@ class MaaFwApp : Application() {
             runCatching { koin.get<RunSessionLogStore>().cleanup() }
                 .onFailure { Timber.w(it, "run session log cleanup failed") }
         }
-        // 启动阶段异步加载鱼获持久化账本与离线兑换码缓存/哈希记录（零静默联网），不阻塞主线程 onCreate
+        // 启动阶段异步加载鱼获/采集持久化账本、多账号分账路由与离线兑换码缓存（零静默联网），不阻塞主线程 onCreate
         appScope.launch(Dispatchers.IO) {
-            runCatching { FishingStatsBus.initialize(File(AppPaths.ROOT, "fishing_stats")) }
+            val legacyFishingDir = File(AppPaths.ROOT, "fishing_stats")
+            val legacyHarvestDir = File(AppPaths.ROOT, "harvest_stats")
+            val statsRootDir = File(AppPaths.ROOT, "account_stats")
+            val sharedCatalog = runCatching { HarvestCatalog.fromAssets(app) }.getOrDefault(HarvestCatalog.EMPTY)
+            runCatching { FishingStatsBus.initialize(legacyFishingDir) }
                 .onFailure { Timber.w(it, "fishing stats init failed") }
+            runCatching {
+                HarvestStatsBus.initialize(
+                    storageDir = legacyHarvestDir,
+                    catalogProvider = { sharedCatalog },
+                )
+            }.onFailure { Timber.w(it, "harvest stats init failed") }
+            runCatching {
+                AlbumProgressBus.initialize(
+                    storageDir = File(statsRootDir, "album_default"),
+                    catalogProvider = { sharedCatalog },
+                )
+            }.onFailure { Timber.w(it, "album progress init failed") }
+            settings.loaded.first { it }
+            runCatching {
+                AccountScopedStatsBus.initialize(
+                    statsRootDir = statsRootDir,
+                    legacyFishingDir = legacyFishingDir,
+                    legacyHarvestDir = legacyHarvestDir,
+                    isRunActive = { LiveRunMetricsBus.state.value.runId != null },
+                    onSwitchAccountDirs = { fishingDir, harvestDir, albumDir ->
+                        FishingStatsBus.switchStorageDir(fishingDir)
+                        HarvestStatsBus.switchStorageDir(harvestDir)
+                        AlbumProgressBus.switchStorageDir(albumDir)
+                    },
+                )
+                AccountScopedStatsBus.setMultiAccountEnabled(settings.multiAccountStatsEnabled.value)
+            }.onFailure { Timber.w(it, "account scoped stats init failed") }
             runCatching { RedeemCodeSyncBus.initialize(koin.get()) }
                 .onFailure { Timber.w(it, "redeem code sync bus init failed") }
         }
