@@ -2601,3 +2601,39 @@ PETIT_TEST(Nav09WoodcuttingHotReloadDuringWalkInterruptsAndMergesFalsePositives)
         EXPECT_EQ(again.value.runtime_false_positives.size(), std::size_t{1});
     }
 }
+
+PETIT_TEST(WoodcuttingCustomStopStepsAndAutoJump) {
+    const auto def = nav::AutoWoodcuttingConfig::from_json("{}");
+    EXPECT_FALSE(def.custom_stop);
+    EXPECT_FALSE(def.auto_jump);
+    EXPECT_EQ(def.effective_max_steps(), 0);
+
+    const auto cfg = nav::AutoWoodcuttingConfig::from_json(
+        R"({"custom_stop":true,"custom_target_trees":15,"custom_max_duration_minutes":10,"custom_max_steps":45,"auto_jump":true})");
+    EXPECT_TRUE(cfg.custom_stop);
+    EXPECT_EQ(cfg.effective_max_trees(), 15);
+    EXPECT_NEAR(cfg.effective_max_total_minutes(), 10.0, 1e-6);
+    EXPECT_EQ(cfg.effective_max_steps(), 45);
+    EXPECT_TRUE(cfg.auto_jump);
+
+    // 验证自定义最长时长在 capture() 期间到期时返回 true（正常完成）而非 false（误报截图失败）。
+    NavFakeClock clk;
+    NavMockTouch touch_be;
+    petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image blank(1280, 720, petit::PixelFormat::BGR24, 128);
+    NavScriptFrames frames([&](int) {
+        clk.sleep_s(610.0); // 超过 custom_max_duration_minutes = 10 分钟
+        return blank;
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &tg;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    nav::AutoWoodcuttingConfig run_cfg = cfg;
+    run_cfg.line_detector = "cv";
+    run_cfg.auto_eat = false;
+    EXPECT_TRUE(petit::run_auto_woodcutting(ctx, run_cfg));
+}

@@ -104,6 +104,10 @@ public:
         double last_auto_jump_s = -1e9;
         const int eff_max_trees = cfg.effective_max_trees();
         const int eff_max_steps = cfg.effective_max_steps();
+        auto hit_step_limit = [&]() -> bool {
+            ++trip_steps;
+            return eff_max_steps > 0 && trip_steps >= eff_max_steps;
+        };
 
         while (!stopped()) {
             if (now() >= station_deadline) {
@@ -111,6 +115,10 @@ public:
             }
             Image frame = capture();
             if (frame.empty()) {
+                if (custom_deadline_reached()) {
+                    joy.release_all();
+                    return complete("已达自定义最长时长");
+                }
                 return fail("截图失败或显示区域已改变");
             }
             if (cfg.auto_jump && (now() - last_auto_jump_s) >= 0.55 &&
@@ -203,7 +211,15 @@ public:
                                 turn_hint_decay = kTurnHintDecayFrames;
                             }
                             if (stopped() || !joy.step_move(reacq->angle, 0.72, 0.16, true)) {
+                                if (custom_deadline_reached()) {
+                                    joy.release_all();
+                                    return complete("已达自定义最长时长");
+                                }
                                 return fail("脱线重获触控未完成");
+                            }
+                            if (hit_step_limit()) {
+                                joy.release_all();
+                                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
                             }
                             wait(0.10);
                             previous = std::move(frame);
@@ -227,7 +243,15 @@ public:
                             ++guide_back_steps;
                             lost = 0;
                             if (stopped() || !route_step(ctx, joy, gb->synthetic)) {
+                                if (custom_deadline_reached()) {
+                                    joy.release_all();
+                                    return complete("已达自定义最长时长");
+                                }
                                 return fail("回线引导触控未完成");
+                            }
+                            if (hit_step_limit()) {
+                                joy.release_all();
+                                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
                             }
                             wait(0.10);
                             previous = std::move(frame);
@@ -307,6 +331,10 @@ public:
                 low_texture_steps = 0;
                 const HarvestOutcome outcome = harvest(route, frame);
                 if (outcome == HarvestOutcome::Fatal) {
+                    if (custom_deadline_reached()) {
+                        joy.release_all();
+                        return complete("已达自定义最长时长");
+                    }
                     return false;
                 }
                 if (outcome == HarvestOutcome::Done) {
@@ -342,10 +370,14 @@ public:
                 step_route.bend = true;
             }
             if (stopped() || !route_step(ctx, joy, step_route)) {
+                if (custom_deadline_reached()) {
+                    joy.release_all();
+                    return complete("已达自定义最长时长");
+                }
                 return fail("移动触控未完成");
             }
-            ++trip_steps;
-            if (eff_max_steps > 0 && trip_steps >= eff_max_steps) {
+            if (hit_step_limit()) {
+                joy.release_all();
                 return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
             }
             if (leaving) {
@@ -360,7 +392,8 @@ public:
             moved = true;
             previous = std::move(frame);
         }
-        if (cfg.custom_stop && now() >= deadline) {
+        if (custom_deadline_reached()) {
+            joy.release_all();
             return complete("已达自定义最长时长");
         }
         return fail("运行时间已到");
@@ -372,8 +405,15 @@ private:
         return ctx.should_stop() || now() >= deadline || ctx.mapper->safe_rect() != safe ||
                ctx.mapper->frame_width() != width || ctx.mapper->frame_height() != height;
     }
+    bool custom_deadline_reached() const {
+        return cfg.custom_stop && !ctx.should_stop() && now() >= deadline &&
+               ctx.mapper->safe_rect() == safe && ctx.mapper->frame_width() == width &&
+               ctx.mapper->frame_height() == height;
+    }
     bool fail(std::string_view what) {
-        if (!ctx.should_stop()) detail::emit_err(ctx, "白线砍树：" + std::string(what));
+        if (!ctx.should_stop() && !custom_deadline_reached()) {
+            detail::emit_err(ctx, "白线砍树：" + std::string(what));
+        }
         return false;
     }
     bool complete(const std::string& reason) {

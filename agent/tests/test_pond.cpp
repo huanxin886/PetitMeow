@@ -2483,3 +2483,16 @@ PETIT_TEST(PondFishDetV8ThresholdCalibration) {
     EXPECT_NEAR(hits.front().cx, 720.0, 4.0);
     EXPECT_TRUE(hits.front().score >= 0.35);
 }
+
+PETIT_TEST(PondFishingConfigCustomStopAndAutoJump) {
+    const auto def = PondFishingConfig::from_json("{}");
+    EXPECT_FALSE(def.fishing.custom_stop);
+    EXPECT_FALSE(def.fishing.auto_jump);
+
+    const auto cfg = PondFishingConfig::from_json(
+        R"({"custom_stop":true,"custom_target_catches":42,"custom_max_duration_minutes":15,"auto_jump":true})");
+    EXPECT_TRUE(cfg.fishing.custom_stop);
+    EXPECT_EQ(cfg.fishing.custom_target_catches, 42);
+    EXPECT_EQ(cfg.fishing.custom_max_duration_minutes, 15);
+    EXPECT_TRUE(cfg.fishing.auto_jump);
+}

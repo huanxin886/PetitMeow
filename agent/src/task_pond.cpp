@@ -2696,7 +2696,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     } else if (elapsed(ctx, deadline) && (out.ok || out.error_code.empty())) {
         out.ok = true;
         out.error_code.clear();
-        out.message = "达到鱼塘钓鱼时长上限";
+        out.message = cfg.fishing.custom_stop ? "已达自定义最长时长" : "达到鱼塘钓鱼时长上限";
     } else if (out.message.empty()) {
         fail("pond_interrupted", "鱼塘钓鱼提前结束");
     }
