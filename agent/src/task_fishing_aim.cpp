@@ -1319,7 +1319,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         // 先清理超期在途指令，再按同向 FIFO 核销本帧实测浮标位移，避免 1-2 帧采集管线延迟导致重复推杆过冲或错配增益。
         // 实机 Shizuku 虚拟屏 + ONNX 单帧耗时约 220~300ms，2 帧管线延迟可达 0.50~0.55s；
         // v037 在途过期窗口需 >= 0.62s，避免首跳刚发出 2 帧后过早过期导致后续小步错配全部位移拉爆 kx=300%。
-        const double inflight_expire_s = prof.fast_damped_first_jump ? 0.62 : kInFlightMoveExpireS;
+        // 3 段微斜坡已消除 Unity OnBeginDrag 500~620ms 首跳冻结，在途窗口收紧至 0.38s 以加速残差核销与追击。
+        const double inflight_expire_s = prof.fast_damped_first_jump ? 0.38 : kInFlightMoveExpireS;
         while (!in_flight_moves.empty() && (now - in_flight_moves.front().ts) > inflight_expire_s) {
             in_flight_moves.pop_front();
         }
@@ -2035,17 +2036,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     prev_bobber_scale = rbh.scale;
                     res.final_bobber = rbh.center;
 
-                    // Round 20 抛竿判定加速：主循环刚观测到慢速/静止鱼影且已稳态居中 (<15.5px)，
+                    // Round 20/25 抛竿判定加速：主循环刚观测到慢速/静止鱼影且已稳态居中 (<18px)，
                     // 复核帧已确认连续第 2 帧实线亮圈且浮标无滑移 (<=12px) 时，跳过重复全帧鱼影推理直接松手，
                     // 保留 S4 单帧假实线与 S6 惊鱼变虚线拦截的同时节省 50~110ms 判定耗时。
                     if (verify_pass == 0 && drift_720 <= 12.0 &&
                         ever_saw_real_fish && last_sync_saw_fish &&
-                        (rnow - last_real_fish_obs_t) <= 0.22 &&
-                        fish_sp_720 < 20.0) {
+                        (rnow - last_real_fish_obs_t) <= 0.30 &&
+                        fish_sp_720 < 30.0) {
                         const double cur_d_720 = std::hypot(
                             static_cast<double>(rbh.center.x) - cur_fx,
                             static_cast<double>(rbh.center.y) - cur_fy) / s;
-                        if (cur_d_720 < 15.5) {
+                        if (cur_d_720 < 18.0) {
                             verified_bobber = rbh.center;
                             verified_frame = std::move(rcap.value);
                             confirmed_v037_hit = true;
