@@ -20,6 +20,9 @@ import com.aliothmoon.maafw.runner.DispatchTaskSpec
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.PetitTaskDependencyRegistry
 import com.aliothmoon.maafw.runner.PrepareFailureCode
+import com.aliothmoon.maafw.runner.QueueResilienceAction
+import com.aliothmoon.maafw.runner.QueueResilienceConfig
+import com.aliothmoon.maafw.runner.QueueResilienceTracker
 import com.aliothmoon.maafw.runner.RunDispatchCoordinator
 import com.aliothmoon.maafw.runner.RunErrorCode
 import com.aliothmoon.maafw.runner.RunOutcome
@@ -556,6 +559,12 @@ class MaaRunner(
         val executionId = coordinator.executionId
         var userCancelledLoop = false
         var activeTasker = currentTasker
+        val resilience = QueueResilienceTracker(
+            QueueResilienceConfig(
+                continueOnFailure = payload.continueOnFailure,
+                maxConsecutiveFailures = payload.maxConsecutiveFailures,
+            ),
+        )
 
         for ((index, task) in payload.tasks.withIndex()) {
             if (userCancelledLoop) break
@@ -710,9 +719,38 @@ class MaaRunner(
             }
             emitTaskOutcome(executionId, settled.outcome)
 
-            if (settled.haltRemainingTasks) {
-                userCancelledLoop = true
-                break
+            val resilienceAction = resilience.onTaskSettled(
+                outcome = settled.outcome,
+                userCancelled = coordinator.isUserStopRequested(),
+                displayInvalid = coordinator.stopOrigin == StopOrigin.DISPLAY_INVALID,
+            )
+            when (resilienceAction) {
+                is QueueResilienceAction.TripCircuitBreaker -> {
+                    Ln.w(
+                        "MaaRunner: queue circuit breaker tripped after " +
+                            "${resilienceAction.consecutiveFailures}/${resilienceAction.maxConsecutiveFailures} " +
+                            "consecutive failures (${resilienceAction.failedTasks.joinToString(", ")})",
+                    )
+                    userCancelledLoop = true
+                    break
+                }
+
+                is QueueResilienceAction.ContinueAfterFailure -> {
+                    Ln.w(
+                        "MaaRunner: task ${resilienceAction.taskName} failed " +
+                            "(${resilienceAction.consecutiveFailures}/${resilienceAction.maxConsecutiveFailures} consecutive), " +
+                            "continuing queue due to continueOnFailure",
+                    )
+                }
+
+                QueueResilienceAction.ResetAndContinue,
+                QueueResilienceAction.DefaultPolicy,
+                -> {
+                    if (settled.haltRemainingTasks) {
+                        userCancelledLoop = true
+                        break
+                    }
+                }
             }
 
             // 业务失败引起的 PostStop（如 PetitStartGame 超时）不改记为用户取消：
