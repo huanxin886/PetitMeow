@@ -33,7 +33,10 @@
     "custom_action": "PetitAutoRecovery",
     "custom_action_param": {
       "flow": "visit_return_move",
-      "movements": "[[\"backward\",2.0],[\"right\",0.7],[\"backward\",2.5],[\"right\",2.0]]"
+      "use_star_code": false,
+      "star_code": "",
+      "movements": "[[\"backward\",2.0],[\"right\",0.7],[\"backward\",2.5],[\"right\",2.0]]",
+      "exit_dock_to_coast": false
     },
     "timeout": 600000
   }

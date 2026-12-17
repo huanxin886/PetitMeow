@@ -734,7 +734,7 @@
       "name": "PetitAutoRecovery",
       "entry": "PetitAutoRecovery",
       "label": "自动复位",
-      "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球后返航本岛并执行自定义步进）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
+      "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球或开启指定星空码直连拜访后返航本岛并执行自定义步进；指定星空码失败即停不回退好友列表）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
       "group": [
         "assist"
       ],
@@ -744,6 +744,7 @@
       "default_check": false,
       "option": [
         "AutoRecovery_CustomMovement",
+        "AutoRecovery_UseStarCode",
         "AutoRecovery_Movements"
       ]
     },
@@ -807,7 +808,9 @@
         "TreeChopping_LineDetector",
         "Wood_SunHours",
         "Wood_MaxTrees",
+        "Wood_ChopMode",
         "Wood_HitsPerTree",
+        "Wood_HoldChopSeconds",
         "Wood_AutoEat",
         "Wood_NavTimeoutPerTreeS",
         "Wood_MaxTotalMinutes"
@@ -8329,6 +8332,36 @@
         }
       }
     },
+    "Wood_ChopMode": {
+      "type": "select",
+      "label": "挥斧方式",
+      "description": "默认使用计次点击（逐斧确认命中）；长按模式将持续按住挥斧键并在树倒或出现掉落物时提前松手。",
+      "default_case": "tap",
+      "cases": [
+        {
+          "name": "tap",
+          "label": "计次点击（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "chop_mode": "tap"
+              }
+            }
+          }
+        },
+        {
+          "name": "hold",
+          "label": "长按连续挥斧",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "chop_mode": "hold"
+              }
+            }
+          }
+        }
+      ]
+    },
     "Wood_HitsPerTree": {
       "type": "input",
       "label": "每棵树挥斧次数",
@@ -8347,6 +8380,28 @@
         "PetitAutoWoodcutting": {
           "custom_action_param": {
             "hits_per_tree": "{hits_per_tree}"
+          }
+        }
+      }
+    },
+    "Wood_HoldChopSeconds": {
+      "type": "input",
+      "label": "长按连续挥斧时长（秒）",
+      "description": "仅「挥斧方式」选择长按连续挥斧时生效，支持 1–15 秒（可含小数，默认 3.5）；树倒或出现掉落物时将提前松手。",
+      "inputs": [
+        {
+          "name": "hold_chop_seconds",
+          "label": "长按秒数（1–15）",
+          "pipeline_type": "string",
+          "default": "3.5",
+          "verify": "^([1-9](\\.[0-9]{1,2})?|1[0-4](\\.[0-9]{1,2})?|15(\\.0{1,2})?)$",
+          "pattern_msg": "请输入 1 到 15 之间的数字（最多 2 位小数）"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "hold_chop_seconds": "{hold_chop_seconds}"
           }
         }
       }
@@ -8584,6 +8639,61 @@
           }
         }
       ]
+    },
+    "AutoRecovery_UseStarCode": {
+      "type": "switch",
+      "label": "使用指定星空码复位",
+      "description": "默认关闭（通过好友列表拜访复位）；开启后仅使用下方指定的星空码拜访，失败即停止且不回退好友列表。仅作用于独立「自动复位」任务，不改变海岸巡逻内部复位方式。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（好友列表拜访，默认）",
+          "pipeline_override": {
+            "PetitAutoRecovery": {
+              "custom_action_param": {
+                "use_star_code": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅使用指定星空码）",
+          "option": [
+            "AutoRecovery_StarCode"
+          ],
+          "pipeline_override": {
+            "PetitAutoRecovery": {
+              "custom_action_param": {
+                "use_star_code": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AutoRecovery_StarCode": {
+      "type": "input",
+      "label": "自动复位指定星空码",
+      "description": "仅在开启「使用指定星空码复位」时生效：输入 8 位字母与数字组合（至少 1 位字母）。按隐私字段遮罩显示并加密存储，绝不写入日志、诊断、遥测或通知。",
+      "inputs": [
+        {
+          "name": "star_code",
+          "label": "星空码（8 位字母数字）",
+          "pipeline_type": "string",
+          "password": true,
+          "verify": "^(?:|(?=.*[A-Za-z])[A-Za-z0-9]{8})$",
+          "pattern_msg": "请留空或输入 8 位字母与数字组合（至少包含 1 位字母）"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoRecovery": {
+          "custom_action_param": {
+            "star_code": "{star_code}"
+          }
+        }
+      }
     },
     "AutoRecovery_Movements": {
       "type": "input",

@@ -1,4 +1,5 @@
 #include "petit/nav/task_nav_actions.hpp"
+#include "woodcut_hold.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1211,6 +1212,36 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("max_trees")) c.max_trees = std::clamp(f->as_int(c.max_trees), 0, 500);
     if (const auto* f = o.find("hits_per_tree")) {
         c.hits_per_tree = std::clamp(f->as_int(c.hits_per_tree), 1, 8);
+    }
+    if (const auto* f = o.find("chop_mode")) {
+        if (!f->is_string() || !parse_chop_mode(f->as_string(), c.chop_mode)) {
+            c.valid = false;
+        }
+    }
+    if (const auto* f = o.find("hold_chop_seconds")) {
+        double sec = -1.0;
+        bool parsed_sec = false;
+        if (f->is_number()) {
+            sec = f->as_double(-1.0);
+            parsed_sec = true;
+        } else if (f->is_string()) {
+            const std::string& raw = f->as_string();
+            try {
+                std::size_t pos = 0;
+                sec = std::stod(raw, &pos);
+                while (pos < raw.size() && std::isspace(static_cast<unsigned char>(raw[pos]))) {
+                    ++pos;
+                }
+                parsed_sec = (pos == raw.size());
+            } catch (...) {
+                parsed_sec = false;
+            }
+        }
+        if (!parsed_sec || !is_valid_hold_chop_seconds(sec)) {
+            c.valid = false;
+        } else {
+            c.hold_chop_seconds = sec;
+        }
     }
     if (const auto* f = o.find("auto_eat")) c.auto_eat = f->as_bool(c.auto_eat);
     if (const auto* f = o.find("nav_timeout_per_tree_s")) {

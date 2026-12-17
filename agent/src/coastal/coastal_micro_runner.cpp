@@ -269,6 +269,19 @@ bool is_excluded_generic_semantic_key(std::string_view key) noexcept {
     return false;
 }
 
+// 与 Kotlin PiPipelineDeepMerger.SENSITIVE_GENERIC_SEMANTIC_KEYS 对齐：
+// 非空敏感字符串在通用 CONFIG_ACK 中统一掩码为 [REDACTED_SECRET]，杜绝明文上 stdout 或入 SQLite。
+bool is_sensitive_generic_semantic_key(std::string_view key) noexcept {
+    return key == "star_code" || key == "visit_star_code";
+}
+
+JsonValue sanitize_generic_semantic_value(std::string_view key, JsonValue value) {
+    if (is_sensitive_generic_semantic_key(key) && value.is_string() && !value.as_string().empty()) {
+        return JsonValue(std::string("[REDACTED_SECRET]"));
+    }
+    return value;
+}
+
 // 递归重建对象与数组以确保任意层级嵌套对象均按 std::map ASCII 升序输出，
 // 数值序列化统一复用 JsonValue::dump() 的整数化/有限浮点规则。
 JsonValue canonicalize_generic_json_value(const JsonValue& value) {
@@ -330,7 +343,8 @@ GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_
         if (is_excluded_generic_semantic_key(k)) {
             continue;
         }
-        JsonValue canon_v = canonicalize_generic_json_value(v);
+        JsonValue canon_v =
+            sanitize_generic_semantic_value(k, canonicalize_generic_json_value(v));
         summary += first ? ":" : ",";
         first = false;
         summary += k + "=" + (canon_v.is_string() ? canon_v.as_string() : canon_v.dump());

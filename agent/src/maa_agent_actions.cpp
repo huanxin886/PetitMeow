@@ -15,6 +15,7 @@
 #include "petit/task_star_visit.hpp"
 #include "petit/tasks_v2.hpp"
 #include "recovery_in_place.hpp"
+#include "recovery_star_code.hpp"
 
 namespace petit::agent_rt {
 
@@ -288,6 +289,22 @@ DEFINE_ACTION(act_auto_navigate, "PetitAutoNavigate", true, {
     return r.ok;
 })
 DEFINE_ACTION(act_auto_recovery, "PetitAutoRecovery", true, {
+    const auto flow_cfg = petit::AutoRecoveryConfig::from_json(p);
+    if (flow_cfg.ok() && flow_cfg.value.flow == petit::AutoRecoveryFlow::InPlaceMove) {
+        const auto r = petit::run_auto_recovery(ctx, flow_cfg.value);
+        const char* lvl = r.ok ? "OK"
+                               : (((!r.network_fatal && ctx.should_stop()) || r.stalled_early_stop || r.precheck_failed)
+                                      ? "WARN"
+                                      : "ERR");
+        rt->log_user(lvl, r.summary.empty() ? r.message : r.summary);
+        return r.ok;
+    }
+    const auto star_cfg = petit::AutoRecoveryStarCodeConfig::from_json(p);
+    if (star_cfg.use_star_code) {
+        const auto r = petit::run_auto_recovery_with_star_code(ctx, star_cfg);
+        rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.summary);
+        return r.ok;
+    }
     const auto r = petit::run_auto_recovery(ctx, p);
     const char* lvl = r.ok ? "OK"
                            : (((!r.network_fatal && ctx.should_stop()) || r.stalled_early_stop || r.precheck_failed)

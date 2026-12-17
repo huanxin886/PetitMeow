@@ -182,6 +182,8 @@ add_library(petit_core STATIC
     src/task_shop.cpp
     src/task_recovery.cpp
     src/recovery_in_place.cpp
+    src/visit_failure_reasons.cpp
+    src/recovery_star_code.cpp
     src/network_recovery.cpp
     src/reward_popup_guard.cpp
     src/runtime_shot.cpp
@@ -208,6 +210,7 @@ add_library(petit_core STATIC
     src/nav/map_sweep_calib.cpp
     src/nav/task_nav_actions.cpp
     src/nav/task_woodcutting.cpp
+    src/nav/woodcut_hold.cpp
 )
 
 target_include_directories(petit_core PUBLIC
@@ -814,4 +817,43 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_chop_tile_ai COMMAND test_chop_tile_ai)
     petit_configure_test_env(test_chop_tile_ai 60)
+
+    # 白线砍树长按连续挥斧离线独立单测
+    add_executable(test_woodcut_hold tests/test_woodcut_hold.cpp)
+    target_link_libraries(test_woodcut_hold PRIVATE petit_core)
+    target_include_directories(test_woodcut_hold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_woodcut_hold PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_woodcut_hold PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_woodcut_hold COMMAND test_woodcut_hold)
+    petit_configure_test_env(test_woodcut_hold)
+
+    # 拜访失败原因公共词表与客户端版本不一致识别独立离线单测
+    add_executable(test_visit_failure_reasons tests/test_visit_failure_reasons.cpp)
+    target_link_libraries(test_visit_failure_reasons PRIVATE petit_core)
+    target_include_directories(test_visit_failure_reasons PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_visit_failure_reasons PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_visit_failure_reasons PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_visit_failure_reasons COMMAND test_visit_failure_reasons)
+    petit_configure_test_env(test_visit_failure_reasons)
+
+    # 独立自动复位指定星空码拜访与零隐私泄漏离线单测
+    add_executable(test_recovery_star_code tests/test_recovery_star_code.cpp)
+    target_link_libraries(test_recovery_star_code PRIVATE petit_core)
+    target_include_directories(test_recovery_star_code PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_recovery_star_code PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_recovery_star_code PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_recovery_star_code COMMAND test_recovery_star_code)
+    petit_configure_test_env(test_recovery_star_code)
 endif()

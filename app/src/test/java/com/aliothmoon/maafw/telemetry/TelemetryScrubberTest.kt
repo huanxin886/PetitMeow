@@ -306,4 +306,48 @@ class TelemetryScrubberTest {
         assertEquals(1, maskedShotHint.attachments.size)
         assertEquals(RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, maskedShotHint.attachments.single().filename)
     }
+
+    @Test
+    fun `scrubs star_code and visit_star_code in text, keys, LogRedactor, and PiPipelineDeepMerger`() {
+        val secret1 = "XY98ZT76"
+        val secret2 = "AB12CD34"
+        val raw = """{"star_code":"$secret1","visit_star_code":"$secret2","reason_code":"star_code_not_found"} | star_code=$secret1"""
+
+        val scrubbed = TelemetryScrubber.scrubText(raw)
+        assertFalse("star_code plaintext leaked in TelemetryScrubber: $scrubbed", scrubbed.contains(secret1))
+        assertFalse("visit_star_code plaintext leaked in TelemetryScrubber: $scrubbed", scrubbed.contains(secret2))
+        assertTrue("benign reason_code must stay intact: $scrubbed", scrubbed.contains("star_code_not_found"))
+        assertTrue(TelemetryScrubber.isSensitiveKey("star_code"))
+        assertTrue(TelemetryScrubber.isSensitiveKey("visit_star_code"))
+        assertFalse(TelemetryScrubber.isSensitiveKey("error_code"))
+
+        val logRedacted = io.github.huanxin886.petitmeow.core.logging.LogRedactor.redactText(raw)
+        assertFalse("star_code plaintext leaked in LogRedactor: $logRedacted", logRedacted.contains(secret1))
+        assertFalse("visit_star_code plaintext leaked in LogRedactor: $logRedacted", logRedacted.contains(secret2))
+        assertTrue(io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor.isForbiddenKey("star_code"))
+        assertTrue(io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor.isForbiddenKey("visit_star_code"))
+        assertFalse(io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor.isForbiddenKey("error_code"))
+        val cleanEvidence = io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor.sanitizeEvidence(
+            mapOf(
+                "star_code" to secret1,
+                "visit_star_code" to secret2,
+                "reason_code" to "star_code_not_found",
+            ),
+        )
+        assertFalse("star_code" in cleanEvidence)
+        assertFalse("visit_star_code" in cleanEvidence)
+        assertEquals("star_code_not_found", cleanEvidence["reason_code"])
+
+        val param = kotlinx.serialization.json.buildJsonObject {
+            put("use_star_code", kotlinx.serialization.json.JsonPrimitive(true))
+            put("star_code", kotlinx.serialization.json.JsonPrimitive(secret1))
+        }
+        val normalized = io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = "PetitAutoRecovery",
+            customActionParam = param,
+        ) as io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult.Valid
+        assertFalse(normalized.canonicalSemanticJson.contains(secret1))
+        assertFalse(normalized.requestedValues.toString().contains(secret1))
+        assertTrue(normalized.canonicalSemanticJson.contains("[REDACTED_SECRET]"))
+    }
 }
