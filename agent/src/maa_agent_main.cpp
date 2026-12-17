@@ -986,7 +986,10 @@ DEFINE_ACTION(act_auto_navigate, "PetitAutoNavigate", true, {
 })
 DEFINE_ACTION(act_auto_recovery, "PetitAutoRecovery", true, {
     const auto r = petit::run_auto_recovery(ctx, p);
-    const char* lvl = r.ok ? "OK" : ((ctx.should_stop() || r.stalled_early_stop || r.precheck_failed) ? "WARN" : "ERR");
+    const char* lvl = r.ok ? "OK"
+                           : (((!r.network_fatal && ctx.should_stop()) || r.stalled_early_stop || r.precheck_failed)
+                                  ? "WARN"
+                                  : "ERR");
     log_user(lvl, r.summary.empty() ? r.message : r.summary);
     return r.ok;
 })

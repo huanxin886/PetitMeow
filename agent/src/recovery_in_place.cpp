@@ -8,6 +8,7 @@
 
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 
 namespace petit {
@@ -116,7 +117,9 @@ Result<std::vector<std::size_t>> collect_raw_movement_indices_and_check_cap(cons
         if (item.is_array() && !item.as_array().empty() && item.as_array()[0].is_string()) {
             is_off = (normalize_token(item.as_array()[0].as_string()) == "off");
         } else if (item.is_object()) {
-            if (const auto* d = item.find("direction"); d && d->is_string()) {
+            if (const auto* dr = item.find("dir"); dr && dr->is_string()) {
+                is_off = (normalize_token(dr->as_string()) == "off");
+            } else if (const auto* d = item.find("direction"); d && d->is_string()) {
                 is_off = (normalize_token(d->as_string()) == "off");
             } else if (const auto* k = item.find("kind"); k && k->is_string()) {
                 is_off = (normalize_token(k->as_string()) == "off");
@@ -350,12 +353,52 @@ AutoRecoveryResult run_auto_recovery(TaskContext& ctx, const AutoRecoveryConfig&
 
     VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
     MoveReleaseGuard release_guard(&stick, /*release_all_contacts=*/true);
+    NetworkReconnectGuard net_guard(NetworkReconnectConfig{});
+
+    auto apply_net_abort = [&](const NetworkRecoveryResult& nr) {
+        res.ok = false;
+        res.escaped = false;
+        res.network_fatal = nr.is_fatal();
+        res.error_code = nr.error_code;
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+        emit_recovery_summary(ctx, res);
+    };
+
+    auto apply_capture_abort = [&](std::string_view stage, std::string_view err) {
+        res.ok = false;
+        res.escaped = false;
+        res.error_code = "CAPTURE_FAILED";
+        res.message = std::string(stage) + "截屏失败" + (err.empty() ? std::string{} : (": " + std::string(err)));
+        emit_recovery_summary(ctx, res);
+    };
+
+    // 首触前预检：若帧源可用，先确认截屏正常且无异地顶号/支付/人工登录阻断弹窗（无需依赖常规主世界 HUD，兼容鱼塘卡视角）。
+    Image preflight_frame;
+    if (ctx.frames != nullptr) {
+        auto init_cap = ctx.frames->capture();
+        if (!init_cap.ok() || init_cap.value.empty()) {
+            apply_capture_abort("自动复位启动", init_cap.error);
+            return res;
+        }
+        preflight_frame = std::move(init_cap.value);
+        const auto nr = net_guard.check_and_recover(
+            ctx, preflight_frame.view(), &stick, /*require_visual_hint=*/false);
+        if (!nr.ok_to_continue()) {
+            apply_net_abort(nr);
+            return res;
+        }
+        if (nr.recovered() && !nr.last_frame.empty()) {
+            preflight_frame = nr.last_frame.clone();
+        }
+    }
 
     if (cfg.flow == AutoRecoveryFlow::InPlaceMove) {
         ctx.emit_log("开始执行自动复位[原地脱困]：跳过拜访与回家，直接执行 " +
                      std::to_string(res.total_steps) + " 步自定义移动");
         int consecutive_stalls = 0;
         int active_index = 0;
+        int motion_steps = 0;
+        int displaced_steps = 0;
 
         for (const auto& step : cfg.steps) {
             if (step.kind == PostHomeMoveKind::Off) {
@@ -370,14 +413,36 @@ AutoRecoveryResult run_auto_recovery(TaskContext& ctx, const AutoRecoveryConfig&
                 return res;
             }
 
+            const bool is_motion = is_motion_step(step.kind);
+            if (is_motion) {
+                ++motion_steps;
+            }
             const bool check_disp = cfg.enable_displacement_check &&
                                     ctx.frames != nullptr &&
-                                    is_motion_step(step.kind);
+                                    is_motion;
             Image before_frame;
             if (check_disp) {
-                if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
+                if (!preflight_frame.empty()) {
+                    before_frame = std::move(preflight_frame);
+                } else {
+                    auto cap = ctx.frames->capture();
+                    if (!cap.ok() || cap.value.empty()) {
+                        apply_capture_abort("原地脱困第 " + std::to_string(active_index) + " 步前", cap.error);
+                        return res;
+                    }
                     before_frame = std::move(cap.value);
+                    const auto nr = net_guard.check_throttled(
+                        ctx, before_frame.view(), &stick, 2.0, /*require_visual_hint=*/true, 8.0);
+                    if (!nr.ok_to_continue()) {
+                        apply_net_abort(nr);
+                        return res;
+                    }
+                    if (nr.recovered() && !nr.last_frame.empty()) {
+                        before_frame = nr.last_frame.clone();
+                    }
                 }
+            } else {
+                preflight_frame = {};
             }
 
             const std::vector<PostHomeMovementStep> single_step{step};
@@ -392,36 +457,67 @@ AutoRecoveryResult run_auto_recovery(TaskContext& ctx, const AutoRecoveryConfig&
             }
             res.steps_executed += move_res.steps_executed;
 
-            if (check_disp && !before_frame.empty() && !ctx.should_stop()) {
-                if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
-                    const double mad = compute_recovery_frame_displacement_mad(before_frame.view(), cap.value.view());
-                    if (mad < cfg.stall_mad_threshold) {
-                        ++consecutive_stalls;
-                        ++res.stall_steps;
-                        char buf[64];
-                        std::snprintf(buf, sizeof(buf), "%.2f", mad);
-                        ctx.emit_log("[warn] 原地脱困第 " + std::to_string(active_index) +
-                                     " 步未检测到明显位移（MAD=" + std::string(buf) +
-                                     "，连续 " + std::to_string(consecutive_stalls) + "/" +
-                                     std::to_string(cfg.stall_consecutive_limit) + " 次）");
-                        if (consecutive_stalls >= cfg.stall_consecutive_limit) {
-                            res.ok = false;
-                            res.escaped = false;
-                            res.stalled_early_stop = true;
-                            res.message = "连续多步未检测到位移，已提前中止避免无效顶墙";
-                            emit_recovery_summary(ctx, res);
-                            return res;
-                        }
-                    } else {
-                        consecutive_stalls = 0;
+            if (check_disp && !ctx.should_stop()) {
+                auto cap = ctx.frames->capture();
+                if (!cap.ok() || cap.value.empty()) {
+                    apply_capture_abort("原地脱困第 " + std::to_string(active_index) + " 步后", cap.error);
+                    return res;
+                }
+                Image after_frame = std::move(cap.value);
+                if (const auto nr = net_guard.check_throttled(
+                        ctx, after_frame.view(), &stick, 2.0, /*require_visual_hint=*/true, 8.0);
+                    !nr.ok_to_continue()) {
+                    apply_net_abort(nr);
+                    return res;
+                }
+                const double mad = compute_recovery_frame_displacement_mad(before_frame.view(), after_frame.view());
+                if (mad < cfg.stall_mad_threshold) {
+                    if (const auto nr = net_guard.check_and_recover(
+                            ctx, after_frame.view(), &stick, /*require_visual_hint=*/false);
+                        !nr.ok_to_continue()) {
+                        apply_net_abort(nr);
+                        return res;
                     }
+                    ++consecutive_stalls;
+                    ++res.stall_steps;
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "%.2f", mad);
+                    ctx.emit_log("[warn] 原地脱困第 " + std::to_string(active_index) +
+                                 " 步未检测到明显位移（MAD=" + std::string(buf) +
+                                 "，连续 " + std::to_string(consecutive_stalls) + "/" +
+                                 std::to_string(cfg.stall_consecutive_limit) + " 次）");
+                    if (consecutive_stalls >= cfg.stall_consecutive_limit) {
+                        res.ok = false;
+                        res.escaped = false;
+                        res.stalled_early_stop = true;
+                        res.message = "连续多步未检测到位移，已提前中止避免无效顶墙";
+                        emit_recovery_summary(ctx, res);
+                        return res;
+                    }
+                } else {
+                    consecutive_stalls = 0;
+                    ++displaced_steps;
                 }
             }
         }
 
-        res.ok = !ctx.should_stop();
-        res.escaped = res.ok;
-        res.message = res.ok ? "原地脱困步进全部完成" : "原地脱困被中止";
+        if (ctx.should_stop()) {
+            res.ok = false;
+            res.escaped = false;
+            res.message = "原地脱困被中止";
+        } else if (motion_steps <= 0) {
+            res.ok = false;
+            res.escaped = false;
+            res.message = "原地脱困未包含有效移动步骤，未产生脱困位移";
+        } else if (cfg.enable_displacement_check && ctx.frames != nullptr && displaced_steps <= 0) {
+            res.ok = false;
+            res.escaped = false;
+            res.message = "原地脱困全部移动步骤均未检测到明显位移";
+        } else {
+            res.ok = true;
+            res.escaped = true;
+            res.message = "原地脱困步进全部完成";
+        }
         emit_recovery_summary(ctx, res);
         return res;
     }

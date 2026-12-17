@@ -211,6 +211,195 @@ PETIT_TEST(DefaultVisitReturnMoveConfigMatchesUpstreamDefaultRoute) {
     EXPECT_NEAR(parsed.value.steps[3].duration_s, 2.0, 1e-6);
 }
 
+PETIT_TEST(InPlaceMoveAbortsOnCaptureFailureWithoutFalseEscape) {
+    class FailingFrames final : public petit::IFrameSource {
+    public:
+        int fail_on_call = 1;
+        int calls = 0;
+        petit::Result<petit::Image> capture() override {
+            ++calls;
+            if (calls >= fail_on_call) {
+                return petit::Result<petit::Image>::failure("virtual_display_dropped");
+            }
+            return petit::Result<petit::Image>::success(make_pattern_frame(calls));
+        }
+    };
+
+    MockClock clock;
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 启动首帧截屏失败 -> 零触控、立即失败、escaped=false。
+    {
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        FailingFrames frames;
+        frames.fail_on_call = 1;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto res = petit::run_auto_recovery(
+            ctx, R"({"flow":"in_place_move","movements":[["backward",0.5],["right",0.5]]})");
+        EXPECT_FALSE(res.ok);
+        EXPECT_FALSE(res.escaped);
+        EXPECT_EQ(res.error_code, "CAPTURE_FAILED");
+        EXPECT_EQ(backend.downs + backend.clicks, 0);
+    }
+
+    // 2. 第 1 步移动后步后抓帧失败 -> 立即中止并释放触点，严禁继续推第 2 步或假报 escaped=true。
+    {
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        FailingFrames frames;
+        frames.fail_on_call = 2;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto res = petit::run_auto_recovery(
+            ctx, R"({"flow":"in_place_move","movements":[["backward",0.5],["right",0.5]]})");
+        EXPECT_FALSE(res.ok);
+        EXPECT_FALSE(res.escaped);
+        EXPECT_EQ(res.error_code, "CAPTURE_FAILED");
+        EXPECT_EQ(res.steps_executed, 1);
+        EXPECT_EQ(touch.active_count(), 0);
+    }
+}
+
+PETIT_TEST(InPlaceMoveSingleStepZeroDisplacementAndWaitOnlyNeverReportEscaped) {
+    MockClock clock;
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 单步后退（移动步数 1 < stall_consecutive_limit=2）且全程零位移（MAD=0）-> 严禁假报 escaped=true。
+    {
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SequenceFrames frames;
+        frames.seq.push_back(make_pattern_frame(2));
+
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        const auto res = petit::run_auto_recovery(
+            ctx, R"({"flow":"in_place_move","stall_consecutive_limit":2,"movements":[["backward",0.5]]})");
+        EXPECT_FALSE(res.ok);
+        EXPECT_FALSE(res.escaped);
+        EXPECT_EQ(res.steps_executed, 1);
+        EXPECT_EQ(res.stall_steps, 1);
+        bool saw_false_metric = false;
+        for (const auto& l : logs) {
+            if (l.find("@@PETIT:METRIC@@") != std::string::npos &&
+                l.find("\"escaped\":false") != std::string::npos) {
+                saw_false_metric = true;
+            }
+        }
+        EXPECT_TRUE(saw_false_metric);
+    }
+
+    // 2. 纯 wait 步无任何有效移动步 -> 未产生位移，严禁报告 escaped=true。
+    {
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SequenceFrames frames;
+        frames.seq.push_back(make_pattern_frame(0));
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto res = petit::run_auto_recovery(
+            ctx, R"({"flow":"in_place_move","movements":[["wait",0.2]]})");
+        EXPECT_FALSE(res.ok);
+        EXPECT_FALSE(res.escaped);
+        EXPECT_EQ(backend.downs + backend.clicks, 0);
+    }
+
+    // 3. 直接构造 AutoRecoveryConfig 使用对象语法 {"dir":"off"} 时，原始 1-based 步号仍准确指向第 2 步。
+    {
+        petit::AutoRecoveryConfig direct_cfg{};
+        direct_cfg.flow = petit::AutoRecoveryFlow::InPlaceMove;
+        direct_cfg.max_step_duration_s = 5.0;
+        direct_cfg.movements_json = R"([{"dir":"off","duration_s":1.0},{"dir":"backward","duration_s":12.0}])";
+        petit::PostHomeMovementStep bad_step{};
+        bad_step.kind = petit::PostHomeMoveKind::Backward;
+        bad_step.duration_s = 12.0;
+        direct_cfg.steps = {bad_step};
+
+        MockTouch backend;
+        petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto res = petit::run_auto_recovery(ctx, direct_cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.precheck_failed);
+        EXPECT_TRUE(res.message.find("第 2 步") != std::string::npos);
+    }
+}
+
+PETIT_TEST(AutoRecoveryAbortsZeroTouchOnKickoutModal) {
+    class KickoutOcr final : public petit::IOcrProvider {
+    public:
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override {
+            return {
+                {"提示", {610, 210, 60, 28}, 0.98},
+                {"您的账号在别处登录，已被迫下线", {440, 310, 400, 30}, 0.98},
+                {"退出游戏", {480, 445, 110, 34}, 0.97},
+                {"重新登录", {690, 445, 110, 34}, 0.97},
+            };
+        }
+    };
+
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    SequenceFrames frames;
+    frames.seq.push_back(petit::Image(1280, 720, 3, 140));
+    KickoutOcr ocr;
+
+    bool stop_posted = false;
+    std::vector<std::string> logs;
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.is_stopping = [&]() { return stop_posted; };
+    ctx.request_task_stop = [&]() { stop_posted = true; };
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    const auto res = petit::run_auto_recovery(
+        ctx, R"({"flow":"in_place_move","movements":[["backward",1.0],["right",1.0]]})");
+    EXPECT_FALSE(res.ok);
+    EXPECT_FALSE(res.escaped);
+    EXPECT_TRUE(res.network_fatal);
+    EXPECT_TRUE(stop_posted);
+    // 严禁在顶号框上推摇杆或点击任何按钮。
+    EXPECT_EQ(backend.downs + backend.clicks, 0);
+    bool saw_risk = false;
+    for (const auto& l : logs) {
+        if (l.find("@@PETIT:RISK@@") != std::string::npos) {
+            saw_risk = true;
+        }
+    }
+    EXPECT_TRUE(saw_risk);
+}
+
 } // namespace
 
 int main() {

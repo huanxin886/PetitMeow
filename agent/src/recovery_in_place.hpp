@@ -34,11 +34,13 @@ struct AutoRecoveryResult {
     bool escaped = false;
     bool precheck_failed = false;
     bool stalled_early_stop = false;
+    bool network_fatal = false;
     AutoRecoveryFlow flow = AutoRecoveryFlow::VisitReturnMove;
     int steps_executed = 0;
     int total_steps = 0;
     int stall_steps = 0;
     double total_duration_s = 0.0;
+    std::string error_code;
     std::string summary; // 单行摘要（含模式、执行步数、是否脱困），同时写入运行日志与通知/指标
     std::string message;
 };

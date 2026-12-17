@@ -64,6 +64,23 @@ object PetitTaskDependencyRegistry {
         "PetitAutoWoodcutting",
     )
 
+    /**
+     * 允许在无常规主世界 HUD 画面下直接启动的自检型业务任务（如灶台烹饪界面、鱼塘贴边隐藏 HUD 的原地脱困）：
+     * 单独启动时跳过实时主世界 HUD 探针防死锁，但当前序进游或探针已明确失败（worldProviderFailed）时仍须级联阻断。
+     */
+    private val SELF_PREFLIGHT_BUSINESS_TASKS = setOf(
+        "PetitAutoCooking",
+        "PetitAutoRecovery",
+    )
+
+    fun blocksOnWorldProviderFailure(taskName: String, entry: String = taskName): Boolean {
+        val key = taskName.ifBlank { entry }
+        return key in WORLD_DEPENDENT_TASKS ||
+            entry in WORLD_DEPENDENT_TASKS ||
+            key in SELF_PREFLIGHT_BUSINESS_TASKS ||
+            entry in SELF_PREFLIGHT_BUSINESS_TASKS
+    }
+
     fun resolve(taskName: String, entry: String = taskName): TaskDependency {
         val key = taskName.ifBlank { entry }
         return when {
@@ -368,15 +385,9 @@ class RunDispatchCoordinator(
             worldReadyDisplayGeneration = null
         }
 
-        if (!task.requiresWorldReady) {
-            return DispatchDecision.ExecuteTask
-        }
-
-        if (worldReadyConfirmed && worldReadyDisplayGeneration == currentDisplayGeneration) {
-            return DispatchDecision.ExecuteTask
-        }
-
-        if (worldProviderFailed || stopOrigin == StopOrigin.DISPLAY_INVALID) {
+        val blocksOnFailedWorld = task.requiresWorldReady ||
+            PetitTaskDependencyRegistry.blocksOnWorldProviderFailure(task.taskName, task.entry)
+        if (blocksOnFailedWorld && (worldProviderFailed || stopOrigin == StopOrigin.DISPLAY_INVALID)) {
             val (seq, eventId) = nextEventMeta()
             val causeId = primaryCauseEventId
             val outcome = TaskOutcomeWire(
@@ -397,12 +408,20 @@ class RunDispatchCoordinator(
                 stopOrigin = stopOrigin.name,
                 message = "blocked: ${RunErrorCode.DEPENDENCY_NOT_READY}",
                 evidence = buildMap {
-                    put("requiresWorldReady", "true")
+                    put("requiresWorldReady", task.requiresWorldReady.toString())
                     primaryErrorCode?.let { put("primaryErrorCode", it) }
                 },
             )
             settledOutcomes += outcome
             return DispatchDecision.BlockTask(outcome, needTouchCleanup = false)
+        }
+
+        if (!task.requiresWorldReady) {
+            return DispatchDecision.ExecuteTask
+        }
+
+        if (worldReadyConfirmed && worldReadyDisplayGeneration == currentDisplayGeneration) {
+            return DispatchDecision.ExecuteTask
         }
 
         return DispatchDecision.RequireLiveWorldProbe

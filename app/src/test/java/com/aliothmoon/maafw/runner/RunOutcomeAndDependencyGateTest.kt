@@ -1015,4 +1015,56 @@ class RunOutcomeAndDependencyGateTest {
         )
         assertEquals(DispatchDecision.ExecuteTask, coord.evaluateBeforeDispatch(spec, 0L))
     }
+
+    @Test
+    fun `PetitAutoRecovery bypasses live world probe standalone but blocks when prior world provider failed`() {
+        val dep = PetitTaskDependencyRegistry.resolve("PetitAutoRecovery")
+        assertFalse(dep.requiresWorldReady)
+        assertTrue(PetitTaskDependencyRegistry.blocksOnWorldProviderFailure("PetitAutoRecovery"))
+
+        val standaloneCoord = RunDispatchCoordinator(
+            executionId = "exec-recovery-standalone",
+            frozenDisplayGeneration = 1L,
+            strictDisplayGeneration = false,
+        )
+        val recoverySpec = DispatchTaskSpec(
+            index = 0,
+            taskInstanceId = "t-rec",
+            taskName = "PetitAutoRecovery",
+            entry = "PetitAutoRecovery",
+            providesWorldReady = dep.providesWorldReady,
+            requiresWorldReady = dep.requiresWorldReady,
+            taskCategory = dep.category,
+        )
+        assertEquals(DispatchDecision.ExecuteTask, standaloneCoord.evaluateBeforeDispatch(recoverySpec, 1L))
+
+        val failedWorldCoord = RunDispatchCoordinator(
+            executionId = "exec-recovery-after-failed-probe",
+            frozenDisplayGeneration = 1L,
+            strictDisplayGeneration = false,
+        )
+        val mailDep = PetitTaskDependencyRegistry.resolve("PetitClaimMail")
+        val mailSpec = DispatchTaskSpec(
+            index = 0,
+            taskInstanceId = "t-mail",
+            taskName = "PetitClaimMail",
+            entry = "PetitClaimMail",
+            providesWorldReady = mailDep.providesWorldReady,
+            requiresWorldReady = mailDep.requiresWorldReady,
+            taskCategory = mailDep.category,
+        )
+        failedWorldCoord.recordLiveWorldProbeResult(
+            task = mailSpec,
+            probeTaskInstanceId = "probe-0",
+            frameworkStatus = MaaStatus.FAILED,
+            receipt = null,
+            currentDisplayGeneration = 1L,
+        )
+        val blockedDecision = failedWorldCoord.evaluateBeforeDispatch(recoverySpec.copy(index = 1), 1L)
+        assertTrue("Expected BlockTask when worldProviderFailed=true, got $blockedDecision", blockedDecision is DispatchDecision.BlockTask)
+        assertEquals(
+            RunErrorCode.DEPENDENCY_NOT_READY,
+            (blockedDecision as DispatchDecision.BlockTask).outcome.errorCode,
+        )
+    }
 }
