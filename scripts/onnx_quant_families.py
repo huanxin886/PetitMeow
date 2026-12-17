@@ -71,6 +71,10 @@ MODEL_SPECS: Dict[str, ModelQuantSpec] = {
         "inland_seg", "segment", 480, 288, 4, ("background", "white_line", "inland_water", "tilled_soil"), "shallow-decoder",
         seg_decode_mode="threshold_open", seg_thresholds=((3, 0.45), (1, 0.42), (2, 0.50)), seg_open_classes=(2, 3),
     ),
+    "inland_seg_v7": ModelQuantSpec(
+        "inland_seg_v7", "segment", 480, 288, 4, ("background", "white_line", "inland_water", "tilled_soil"), "shallow-decoder",
+        seg_decode_mode="threshold_open", seg_thresholds=((3, 0.45), (1, 0.42), (2, 0.50)), seg_open_classes=(2, 3),
+    ),
     "inland_seg_v4": ModelQuantSpec(
         "inland_seg_v4", "segment", 320, 192, 3, ("background", "white_line", "inland_water"), "early-head",
         seg_decode_mode="threshold_open", seg_thresholds=((1, 0.42), (2, 0.50)), seg_open_classes=(2,),
