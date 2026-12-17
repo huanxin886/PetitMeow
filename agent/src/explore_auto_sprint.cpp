@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string>
 
+#include "petit/exploration_vision.hpp"
+#include "petit/food_vision.hpp"
 #include "petit/tasks.hpp"
 
 namespace petit {
@@ -50,7 +53,9 @@ bool is_joystick_sample_outer_ring(const TouchTimelineSample& sample, double min
     return ratio >= std::clamp(min_ratio, 0.50, 1.0);
 }
 
-bool detect_joystick_outer_ring_active(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+bool detect_joystick_outer_ring_active(const ImageView& frame_bgr,
+                                       const CoordMapper& mapper,
+                                       double outer_ring_min_ratio) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         return false;
     }
@@ -64,7 +69,10 @@ bool detect_joystick_outer_ring_active(const ImageView& frame_bgr, const CoordMa
     }
 
     constexpr double kCoreMax2 = 42.0 * 42.0;
-    constexpr double kOuterMin2 = 64.0 * 64.0;
+    const double ratio = std::clamp(outer_ring_min_ratio, 0.50, 1.0);
+    // 720p 下外圈检测内界随 outer_ring_min_ratio 线性缩放（默认 0.85 对应 64px，最低 46px）。
+    const double outer_min = std::clamp(46.0 + (ratio - 0.50) * (64.0 - 46.0) / (0.85 - 0.50), 46.0, 82.0);
+    const double outer_min2 = outer_min * outer_min;
     constexpr double kOuterMax2 = 114.0 * 114.0;
     const double inv_s = 1.0 / s;
 
@@ -83,7 +91,7 @@ bool detect_joystick_outer_ring_active(const ImageView& frame_bgr, const CoordMa
             const double dx = static_cast<double>(x - center.x) * inv_s;
             const double d2 = dx * dx + dy2;
             const bool in_core = (d2 <= kCoreMax2);
-            const bool in_outer = (!in_core && d2 >= kOuterMin2 && d2 <= kOuterMax2);
+            const bool in_outer = (!in_core && d2 >= outer_min2 && d2 <= kOuterMax2);
             if (!in_core && !in_outer) {
                 continue;
             }
@@ -149,6 +157,7 @@ ExploreAutoSprintController::ExploreAutoSprintController(ExploreAutoSprintConfig
 
 void ExploreAutoSprintController::reset() noexcept {
     outer_ring_since_s_ = -1.0;
+    last_dialogue_seen_s_ = -1e9;
     sprint_engaged_ = false;
 }
 
@@ -223,6 +232,42 @@ ExploreAutoSprintDecision ExploreAutoSprintController::evaluate(
     return dec;
 }
 
+ExploreAutoSprintDecision ExploreAutoSprintController::apply_decision(
+    TaskContext& ctx,
+    const ImageView& frame_bgr,
+    const ExploreAutoSprintObservation& obs) {
+    const double prev_last_tap_s = last_tap_s_;
+    const bool prev_sprint_engaged = sprint_engaged_;
+
+    ExploreAutoSprintDecision dec = evaluate(obs);
+    if (dec.should_tap_sprint) {
+        bool tap_ok = false;
+        if (ctx.touch != nullptr && ctx.mapper != nullptr) {
+            const Point sp = ctx.mapper->point("sprint_button");
+            tap_ok = ctx.touch->click(sp.x, sp.y);
+        }
+        if (!tap_ok) {
+            // 触控注入失败时回滚冷却与锁存态，避免空耗 1.80s 冷却或虚增计数。
+            last_tap_s_ = prev_last_tap_s;
+            sprint_engaged_ = prev_sprint_engaged;
+            dec.should_tap_sprint = false;
+        } else {
+            ++total_taps_;
+            if (total_taps_ == 1 || (total_taps_ % 20) == 0) {
+                ctx.emit_log("探索自动疾跑已补点（累计 " + std::to_string(total_taps_) + " 次）");
+            }
+        }
+    } else if (dec.should_release_sprint) {
+        // 仅在仍处于主世界界面且画面确认疾跑光环激活时点按取消，避免误把已停止的疾跑重新打开。
+        if (ctx.touch != nullptr && ctx.mapper != nullptr && obs.has_main_world_hud &&
+            detect_is_sprinting(frame_bgr, *ctx.mapper)) {
+            const Point sp = ctx.mapper->point("sprint_button");
+            (void)ctx.touch->click(sp.x, sp.y);
+        }
+    }
+    return dec;
+}
+
 ExploreAutoSprintDecision ExploreAutoSprintController::step_and_maybe_tap(
     TaskContext& ctx,
     const ImageView& frame_bgr,
@@ -242,18 +287,78 @@ ExploreAutoSprintDecision ExploreAutoSprintController::step_and_maybe_tap(
 
     if (cfg_.enabled && !in_dialogue_guard && !is_fishing && !is_indoor && !low_stamina &&
         has_main_world_hud && ctx.mapper != nullptr) {
-        obs.movement_outer_ring_active = detect_joystick_outer_ring_active(frame_bgr, *ctx.mapper);
+        obs.movement_outer_ring_active =
+            detect_joystick_outer_ring_active(frame_bgr, *ctx.mapper, cfg_.outer_ring_min_ratio);
         if (obs.movement_outer_ring_active) {
             obs.is_sprinting = detect_is_sprinting(frame_bgr, *ctx.mapper);
         }
     }
 
-    const ExploreAutoSprintDecision dec = evaluate(obs);
-    if (dec.should_tap_sprint && ctx.touch != nullptr && ctx.mapper != nullptr) {
-        const Point sp = ctx.mapper->point("sprint_button");
-        (void)ctx.touch->click(sp.x, sp.y);
+    return apply_decision(ctx, frame_bgr, obs);
+}
+
+ExploreAutoSprintDecision ExploreAutoSprintController::step_assist_frame(
+    TaskContext& ctx,
+    const ImageView& frame_bgr,
+    double now_s,
+    double dlg_exit_t,
+    double last_fish_t,
+    bool in_eat_guard) {
+    ExploreAutoSprintObservation obs{};
+    obs.now_s = now_s;
+    if (!cfg_.enabled) {
+        return evaluate(obs);
     }
-    return dec;
+
+    // 1. 对话保护期：即使关闭了自动对话开关，仍独立检测当前对话气泡并套用 dialogue_guard_s。
+    bool dialogue_now = false;
+    if (ctx.mapper != nullptr) {
+        if (ctx.dialogue != nullptr && ctx.dialogue->detect(frame_bgr, *ctx.mapper).has_value()) {
+            dialogue_now = true;
+        } else if (DialogueDetector::has_cream_bubble_body(frame_bgr, *ctx.mapper)) {
+            dialogue_now = true;
+        }
+    }
+    if (dialogue_now) {
+        last_dialogue_seen_s_ = now_s;
+    }
+    const double effective_dlg_exit = std::max(dlg_exit_t, last_dialogue_seen_s_);
+    obs.in_dialogue_guard = dialogue_now || ((now_s - effective_dlg_exit) < cfg_.dialogue_guard_s);
+
+    // 2. 钓鱼抑制：不依赖仅匹配持竿图标的 hud_probe，改用抛竿金环/咬钩模板与收鱼刚结束保护期。
+    obs.is_fishing =
+        ((now_s - last_fish_t) < 0.80) ||
+        (ctx.mapper != nullptr && BiteDetector::detect_cast_button_gold_ring(frame_bgr, *ctx.mapper)) ||
+        (ctx.bite != nullptr && ctx.mapper != nullptr && ctx.bite->ready() &&
+         ctx.bite->detect(frame_bgr, *ctx.mapper).has_value());
+
+    // 3. 主世界界面判定：不依赖持竿探针（空手/捕虫网/赶海钳探索均允许），仅屏蔽地图/来电/好友总结。
+    obs.has_main_world_hud =
+        !is_map_overlay_frame(frame_bgr) &&
+        (ctx.mapper == nullptr ||
+         (!detect_incoming_call_popup(frame_bgr, *ctx.mapper).has_value() &&
+          !detect_friend_summary_popup(frame_bgr, *ctx.mapper).has_value()));
+
+    obs.is_indoor = false;
+    obs.low_stamina = in_eat_guard || (ctx.food != nullptr && ctx.food->bag_backoff().paused());
+
+    if (!obs.in_dialogue_guard && !obs.is_fishing && !obs.low_stamina && obs.has_main_world_hud &&
+        ctx.mapper != nullptr) {
+        obs.movement_outer_ring_active =
+            detect_joystick_outer_ring_active(frame_bgr, *ctx.mapper, cfg_.outer_ring_min_ratio);
+        // 惰性体力检测：仅在摇杆外圈活跃或已锁存疾跑时调用 FoodVision::inspect，避免静止帧高频扫描。
+        if ((obs.movement_outer_ring_active || sprint_engaged_) && ctx.food != nullptr) {
+            const auto fst = ctx.food->inspect(frame_bgr, *ctx.mapper);
+            if (fst.hunger_zero || fst.low_stamina_toast || fst.food_bag_open) {
+                obs.low_stamina = true;
+            }
+        }
+        if (!obs.low_stamina && obs.movement_outer_ring_active) {
+            obs.is_sprinting = detect_is_sprinting(frame_bgr, *ctx.mapper);
+        }
+    }
+
+    return apply_decision(ctx, frame_bgr, obs);
 }
 
 } // namespace petit

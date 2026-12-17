@@ -898,7 +898,10 @@ DEFINE_ACTION(act_exploration_assist, "PetitExplorationAssist", true, {
                              "，补食 " + std::to_string(r.eat_actions) + "，烹饪 " +
                              std::to_string(r.cook_actions) + "，演奏 " + std::to_string(r.rhythm_songs) +
                              "，足迹 " + std::to_string(r.footprints_claimed) + "，收藏 " +
-                             std::to_string(r.encyclopedia_claimed);
+                             std::to_string(r.encyclopedia_claimed) +
+                             (r.auto_sprint_taps > 0
+                                  ? ("，疾跑 " + std::to_string(r.auto_sprint_taps))
+                                  : std::string());
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), line);
     return r.ok;
 })

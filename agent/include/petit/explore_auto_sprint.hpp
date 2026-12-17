@@ -58,7 +58,8 @@ bool is_joystick_sample_outer_ring(const TouchTimelineSample& sample,
 
 // 从当前帧画面检测左下角虚拟摇杆滑块是否被推至外圈区域。
 bool detect_joystick_outer_ring_active(const ImageView& frame_bgr,
-                                       const CoordMapper& mapper) noexcept;
+                                       const CoordMapper& mapper,
+                                       double outer_ring_min_ratio = 0.85) noexcept;
 
 class ExploreAutoSprintController {
 public:
@@ -68,12 +69,14 @@ public:
     [[nodiscard]] bool sprint_engaged() const noexcept { return sprint_engaged_; }
     [[nodiscard]] double outer_ring_since_s() const noexcept { return outer_ring_since_s_; }
     [[nodiscard]] double last_tap_s() const noexcept { return last_tap_s_; }
+    [[nodiscard]] int total_taps() const noexcept { return total_taps_; }
 
     void reset() noexcept;
 
     [[nodiscard]] ExploreAutoSprintDecision evaluate(const ExploreAutoSprintObservation& obs) noexcept;
 
-    // 便捷调用点：在探索辅助主循环内采样摇杆外圈与疾跑光环状态，满足条件时点按 sprint_button。
+    // 便捷调用点：按调用方给定的外部状态采样摇杆外圈与疾跑光环，满足条件时点按 sprint_button；
+    // 触控失败时回滚冷却与锁存态；低体力等抑制触发释放时仅在当前确为疾跑态下点按一次取消。
     ExploreAutoSprintDecision step_and_maybe_tap(TaskContext& ctx,
                                                  const ImageView& frame_bgr,
                                                  double now_s,
@@ -83,11 +86,25 @@ public:
                                                  bool low_stamina,
                                                  bool has_main_world_hud);
 
+    // 探索辅助主循环调用点：与持竿 HUD 探针解耦，按需检测主世界界面、钓鱼、对话保护期与低体力。
+    ExploreAutoSprintDecision step_assist_frame(TaskContext& ctx,
+                                                const ImageView& frame_bgr,
+                                                double now_s,
+                                                double dlg_exit_t,
+                                                double last_fish_t,
+                                                bool in_eat_guard);
+
 private:
+    ExploreAutoSprintDecision apply_decision(TaskContext& ctx,
+                                             const ImageView& frame_bgr,
+                                             const ExploreAutoSprintObservation& obs);
+
     ExploreAutoSprintConfig cfg_{};
     double last_poll_s_ = -1e9;
     double last_tap_s_ = -1e9;
     double outer_ring_since_s_ = -1.0;
+    double last_dialogue_seen_s_ = -1e9;
+    int total_taps_ = 0;
     bool sprint_engaged_ = false;
 };
 

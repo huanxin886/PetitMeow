@@ -758,16 +758,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        // 优先级 6b：自动疾跑（#146，默认关闭；与虚拟摇杆外圈驻留协同，低体力/室内/钓鱼/非主世界 HUD 时自动抑制）。
+        // 优先级 6b：自动疾跑（#146，默认关闭；与摇杆外圈驻留协同，按需检测低体力/钓鱼/对话/非主世界界面）。
         if (cfg.enable_auto_sprint) {
-            const bool sprint_hud_ok = (ctx.hud_probe == nullptr) || get_hud_idle();
-            const bool sprint_low_stamina =
-                in_eat_guard ||
-                (ctx.food != nullptr && (ctx.food->bag_backoff().paused() ||
-                                         ctx.food->inspect(fv, *ctx.mapper).hunger_zero));
-            const auto sdec = auto_sprint_ctrl.step_and_maybe_tap(
-                ctx, fv, now, in_dlg_action_guard, assist_fish_active,
-                /*is_indoor=*/false, sprint_low_stamina, sprint_hud_ok);
+            const auto sdec = auto_sprint_ctrl.step_assist_frame(
+                ctx, fv, now, dlg_exit_t, last_fish_t, in_eat_guard);
             if (sdec.should_tap_sprint) {
                 ++res.auto_sprint_taps;
             }
