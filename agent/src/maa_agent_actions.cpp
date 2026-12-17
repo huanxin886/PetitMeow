@@ -10,6 +10,7 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/pond.hpp"
 #include "petit/shop_craft.hpp"
+#include "petit/task_album_sync.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_routine_ext.hpp"
 #include "petit/task_star_visit.hpp"
@@ -111,6 +112,11 @@ DEFINE_ACTION(act_claim_footprints, "PetitClaimFootprints", true, {
 DEFINE_ACTION(act_claim_encyclopedia, "PetitClaimEncyclopedia", true, {
     const auto r = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_claim_summary_cn("万象收藏", r));
+    return r.ok;
+})
+DEFINE_ACTION(act_album_sync, "PetitAlbumSync", true, {
+    const auto r = petit::run_album_sync(ctx, petit::AlbumSyncConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
 DEFINE_ACTION(act_claim_bazaar_daily, "PetitClaimBazaarDaily", true, {
@@ -364,6 +370,7 @@ const ActionReg kActions[] = {
     {"PetitClaimEvents", act_claim_events},
     {"PetitClaimFootprints", act_claim_footprints},
     {"PetitClaimEncyclopedia", act_claim_encyclopedia},
+    {"PetitAlbumSync", act_album_sync},
     {"PetitClaimBazaarDaily", act_claim_bazaar_daily},
     {"PetitExtendedDaily", act_extended_daily},
     {"PetitVisitStarCode", act_visit_star_code},

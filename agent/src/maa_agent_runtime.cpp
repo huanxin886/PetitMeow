@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "petit/account_uid_reader.hpp"
 #include "petit/bite_detector.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/dialogue_detector.hpp"
@@ -502,6 +503,7 @@ MaaBool run_guarded_action(MaaContext* context,
             !petit::coastal::emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv)) {
             return 0;
         }
+        petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
         return fn(session.task_ctx, param_sv) ? 1 : 0;
     } catch (const std::exception& e) {
         rt->log_stderr(std::string(name) + " 异常: " + e.what());
@@ -541,6 +543,9 @@ MaaBool run_start_game_action(MaaContext* context,
         (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, "PetitStartGame", param_sv);
         const auto cfg = petit::StartGameConfig::from_json(param_sv);
         const auto r = petit::run_start_game(session.task_ctx, cfg);
+        if (r.world_ready) {
+            petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
+        }
         rt->emit_structured_task_result(r, "PetitStartGame");
         if (!cfg.probe_only) {
             const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +

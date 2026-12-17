@@ -1,0 +1,17 @@
+{
+  "PetitAlbumSync": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitAlbumSync",
+    "custom_action_param": {
+      "categories": "all",
+      "speed": 1,
+      "max_pages_per_category": 24,
+      "boundary_repeats": 2,
+      "overwrite": false,
+      "resume_category": "",
+      "resume_page": 0
+    },
+    "timeout": 900000
+  }
+}

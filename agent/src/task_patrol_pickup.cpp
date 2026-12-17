@@ -12,6 +12,7 @@
 
 #include "petit/beach_vision.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/resident_catalog.hpp"
@@ -801,6 +802,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     detail::emit_ok(ctx, "赶海钳长按捕获 +1（图标 " + std::to_string(th->center.x) + "," +
                                              std::to_string(th->center.y) + "，累计 " +
                                              std::to_string(res.tongs_caught) + "）");
+                    if (!ctx.should_stop()) {
+                        ctx.clock->sleep_s(0.35);
+                        HarvestToastOcr::observe_pickup_event(ctx, "", "shore", "coastal_pickup");
+                    }
                     last_tongs_t = ctx.clock->now_s();
                     continue;
                 }
@@ -870,6 +875,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                                  std::to_string(res.items_picked) + "）");
                         ctx.clock->sleep_s(0.38);
                         if (!ctx.should_stop()) {
+                            // 仅在拾取发生后按需触发物种 Toast/标签 OCR 归类上报（标签命中时零截帧零 OCR）
+                            static thread_local HarvestToastOcr s_pickup_harvest_ocr;
+                            (void)s_pickup_harvest_ocr.observe_pickup_result_lazy(
+                                ctx, target_tag->text, "shore", "coastal_pickup");
                             const auto rec = recover_from_accidental_dialogue(ctx, &stick, 8.0, true);
                             if (rec.was_blocked) {
                                 last_pitch_t = ctx.clock->now_s();
