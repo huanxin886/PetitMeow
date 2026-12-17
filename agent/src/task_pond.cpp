@@ -1777,6 +1777,27 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 continue;
             }
         }
+        // 开局尚未建立巡逻方向时（尤其刚完成镜头面向水域对齐后，岸边白线呈横向左右延伸），
+        // 若默认朝上 heading 导致白线落在来路剔除区返回 End/Ambiguous，主动探测水平沿岸与正交四向，
+        // 择优锁定首条无水 Follow 臂；若四向均无白线仍维持原报错不盲走。
+        if (!moved && route.status != RouteStatus::Follow && cfg.route_material == "white_line") {
+            static constexpr double kStartupHeadings[4] = {
+                0.0,
+                std::numbers::pi,
+                -std::numbers::pi * 0.5,
+                std::numbers::pi * 0.5,
+            };
+            for (const double cand_h : kStartupHeadings) {
+                auto resolved = observe_pond_route(frame, cand_h, scene);
+                if (resolved.status == RouteStatus::Follow &&
+                    !ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
+                    route = std::move(resolved);
+                    heading = route.heading;
+                    detail::emit_info(ctx, "开局自动对齐脚下白线方向，开始沿线巡逻");
+                    break;
+                }
+            }
+        }
         // 回线或拐弯垂直回到单条横向/纵向白线时，旧航向与左右双臂夹角约 90°（< 110° 来路剔除阈值），
         // observe_route 会因双臂并存返回 Ambiguous 并跳过所有自救通道。按转向记忆或无水侧探测正交航向：
         // 仅当正交航向能消解为唯一 Follow 臂且前方无水时采纳（360° 满载环与真三岔口仍维持 Ambiguous）。
@@ -2240,7 +2261,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             // 临时借用贴岸水缘寻路（water_edge，上限 12 步且严格防涉水）顺岸穿过树荫并自动重接白线。
             if (!guiding_back && !canopy_coasting && moved && scene.from_onnx &&
                 !scene_water_view.empty() && cfg.route_material == "white_line" &&
-                route.status == RouteStatus::Lost && water_edge_bridge_steps < 12) {
+                (route.status == RouteStatus::Lost || route.status == RouteStatus::End) &&
+                water_edge_bridge_steps < 12) {
                 auto we = observe_water_edge_route(frame, scene_water_view, *ctx.mapper, heading, locked_water_side);
                 if (we.observation.status == RouteStatus::Follow &&
                     !ray_hits_water(scene_water_view, geometry, cur_feet, we.observation.angle, cur_scale, false)) {
