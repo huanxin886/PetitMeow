@@ -157,6 +157,8 @@ add_library(petit_core STATIC
     src/footprints_scheduler.cpp
     src/fishing_funnel.cpp
     src/movement_steps_common.cpp
+    src/task_custom_sequence_config.cpp
+    src/task_custom_sequence.cpp
     src/rhythm_vision.cpp
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
@@ -912,4 +914,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_explore_auto_sprint COMMAND test_explore_auto_sprint)
     petit_configure_test_env(test_explore_auto_sprint)
+
+    # S6 自定义动作序列执行器（MOVE/WAIT/TAP/OCR_TAP、Display #0 防护与 dry_run）独立离线单测
+    add_executable(test_custom_sequence tests/test_custom_sequence.cpp)
+    target_link_libraries(test_custom_sequence PRIVATE petit_core)
+    target_include_directories(test_custom_sequence PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_custom_sequence PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_custom_sequence PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_custom_sequence COMMAND test_custom_sequence)
+    petit_configure_test_env(test_custom_sequence)
 endif()

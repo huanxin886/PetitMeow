@@ -11,6 +11,7 @@
 #include "petit/pond.hpp"
 #include "petit/shop_craft.hpp"
 #include "petit/task_album_sync.hpp"
+#include "petit/task_custom_sequence.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_routine_ext.hpp"
 #include "petit/task_star_visit.hpp"
@@ -364,6 +365,23 @@ DEFINE_ACTION(act_planet_blueprint_build, "PetitPlanetBlueprintBuild", false, {
     rt->log_user(lvl, petit::blueprint::format_blueprint_build_summary_cn(r));
     return r.ok;
 })
+DEFINE_ACTION(act_custom_sequence, "PetitCustomSequence", true, {
+    const auto parsed = petit::CustomSequenceConfig::from_json(p);
+    if (!parsed.ok()) {
+        rt->log_user("ERR", std::string("自定义动作序列配置非法：") + parsed.error);
+        return false;
+    }
+    const auto r = petit::run_custom_sequence(ctx, parsed.value);
+    const char* lvl = r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR");
+    const std::string line = std::string("自定义动作序列 [") +
+                             petit::custom_step_outcome_to_string(r.final_outcome) + "]：" +
+                             r.message + "（步骤=" + std::to_string(r.steps_executed) +
+                             "，移动=" + std::to_string(r.moves_executed) +
+                             "，点击=" + std::to_string(r.taps_sent) +
+                             "，跳过=" + std::to_string(r.ocr_skipped) + "）";
+    rt->log_user(lvl, line);
+    return r.ok;
+})
 
 #undef DEFINE_ACTION
 
@@ -404,6 +422,7 @@ const ActionReg kActions[] = {
     {"PetitAutoWoodcutting", act_auto_woodcutting},
     {"PetitCoastalMicroStep", act_coastal_micro_step},
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
+    {"PetitCustomSequence", act_custom_sequence},
 };
 
 } // namespace

@@ -2695,6 +2695,9 @@
     <string name="custom_seq_action_duplicate">复制</string>
     <string name="custom_seq_action_delete">删除</string>
     <string name="custom_seq_action_test_step">试运行单步</string>
+    <string name="custom_seq_test_step_preview_fmt">步骤 #%1$d 已生成无触控预览（未绑定虚拟屏）</string>
+    <string name="custom_seq_test_step_live_fmt">步骤 #%1$d 已派发至虚拟屏 #%2$d 试运行</string>
+    <string name="custom_seq_test_step_blocked_display_zero">已拦截：禁止向主屏 Display #0 注入单步触控</string>
     <string name="custom_seq_dir_forward">前进</string>
     <string name="custom_seq_dir_backward">后退</string>
     <string name="custom_seq_dir_left">左移</string>

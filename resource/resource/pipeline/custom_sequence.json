@@ -1,0 +1,13 @@
+{
+  "PetitCustomSequence": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitCustomSequence",
+    "custom_action_param": {
+      "dry_run": false,
+      "require_virtual_display": false,
+      "steps_json": "{\"schemaVersion\":1,\"name\":\"\",\"steps\":[{\"id\":\"s1\",\"type\":\"move\",\"direction\":\"backward\",\"durationMs\":700},{\"id\":\"s2\",\"type\":\"move\",\"direction\":\"right\",\"durationMs\":1000}]}"
+    },
+    "timeout": 360000
+  }
+}

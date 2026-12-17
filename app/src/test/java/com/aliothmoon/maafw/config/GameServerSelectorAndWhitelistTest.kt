@@ -47,8 +47,7 @@ class GameServerSelectorAndWhitelistTest {
         )
         val taskManifest = Json.parseToJsonElement(File(piRoot, "manifest.json").readText())
             .jsonObject.getValue("tasks").jsonObject
-        // S6 Explore_AutoSprint adds 1 option without regenerating shared resource/manifest.json.
-        assertEquals(taskManifest.getValue("options").jsonPrimitive.int + 1, def.options.size)
+        assertEquals(taskManifest.getValue("options").jsonPrimitive.int, def.options.size)
         assertTrue("Expected zero Error diagnostics on real interface.json, got ${ready.diagnostics}", ready.diagnostics.none { it.severity.name == "Error" })
 
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
