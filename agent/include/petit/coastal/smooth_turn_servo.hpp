@@ -289,6 +289,23 @@ struct CoastalCruiseYawConfig {
     int hold_keep_ticks = 6;
     double keep_dx_threshold_px = 4.0;
     double eff_yaw_err_clamp_deg = 120.0;
+    // 贴海碰撞体切向侧滑模式（撤除防踩水向陆推，改以视野海面占比 + 前方走廊水墙双闭环实现满顶拉杆高速贴海侧滑）。
+    bool collider_slide_mode = false;
+    double slide_target_dist_px = 36.0;         // 理想贴水线滑行距（px）：超过则轻靠海面，低于不往陆地推
+    double slide_grazing_max_rad = 0.14;        // 左摇杆向海侧滑微偏角上限（≈8.0°，cos8°=0.99 零掉速）
+    double slide_inland_relief_max_rad = 0.14;  // 正前方水墙快怼上时左摇杆微向陆顺开上限（≈8.0°）
+    double slide_corridor_relief_thr = 0.28;    // 前方走廊水占比达到该值即启动切向向陆顺开防怼墙
+    // 视野海面占比（ocean_ratio）强闭环：视角内必须有海面（目标 30% ~ 48%）以便高速找鱼防丢海。
+    double ocean_ratio_min_target = 0.30;       // 低于 30% 叠加向海偏航拉回海面
+    double ocean_ratio_max_target = 0.48;       // 高于 48% 叠加温和向陆切线偏航防正对海墙
+    double ocean_ratio_low_gain = 115.0;        // 海面偏少时的偏航增益（deg / ratio）
+    double ocean_ratio_low_max_deg = 32.0;      // 海面偏少向海偏航上限
+    double ocean_ratio_high_gain = 55.0;        // 海面过满时的向陆切线增益（deg / ratio）
+    double ocean_ratio_high_max_deg = 16.0;     // 海面过满向陆偏航上限
+    // 视野保海硬限幅：当海面占比已低于目标带且前方非水墙时，严格限制单拍向陆甩镜，防止一拍把海甩出画面。
+    double ocean_guard_low_ratio = 0.22;        // 低于此占比严格锁死向陆甩镜
+    double ocean_guard_hard_inland_px = 14.0;   // oc < ocean_guard_low_ratio 时的最大单拍向陆偏航（px）
+    double ocean_guard_soft_inland_px = 26.0;   // oc < ocean_ratio_min_target 时的最大单拍向陆偏航（px）
 };
 
 struct CoastalCruiseYawInput {
@@ -299,6 +316,7 @@ struct CoastalCruiseYawInput {
     double eff_water_dist_px = 0.0;          // 有效到水线距离
     double feet_water_ratio = 0.0;           // 脚下水体占比
     double ahead_corridor_water_ratio = 0.0; // 前方走廊水体占比
+    double ocean_ratio = -1.0;               // 当前视野海面占比（<0 表示未提供）
     bool pier_nearby = false;
     bool pier_early_warning = false;
     bool boulder_ahead = false;
@@ -312,9 +330,10 @@ struct CoastalCruiseYawInput {
 };
 
 struct CoastalCruiseYawOutput {
-    double effective_yaw_err_deg = 0.0;   // 融合切线 + 贴边偏置 + 前馈后的目标偏航角
+    double effective_yaw_err_deg = 0.0;   // 融合切线 + 贴边偏置 + 视野海面占比 + 前馈后的目标偏航角
     double smoothed_bearing_deg = 0.0;
     double dist_bias_deg = 0.0;
+    double ocean_area_bias_deg = 0.0;
     double feedforward_deg = 0.0;
     double kp_used = 0.0;
     double yaw_dx_px = 0.0;

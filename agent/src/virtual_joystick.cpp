@@ -2050,6 +2050,9 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
     if (!tracked_up(kActionContact, TouchReleaseReason::Interact, hold * 1000.0)) {
         return false;
     }
+    if (!sleep_guarded(0.020)) {
+        return false;
+    }
     // 副触点抬起后向仍在按住的左摇杆补发一次原位保活 MOVE（不抬指、不改代次），稳固左指持续输入焦点。
     if (resume_move && moving_ && current_mag_ >= 0.02 && touch_.is_pressed(kMoveContact) &&
         !check_stop_and_cleanup()) {

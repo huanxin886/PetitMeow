@@ -282,6 +282,121 @@ PETIT_TEST(top_down_pitch_guard_caps_net_lift_and_periodic_relocks) {
     EXPECT_TRUE(guard.net_lift_px == 0.0);
 }
 
+PETIT_TEST(collider_slide_mode_no_anti_wading_and_micro_walk_bound) {
+    CoastalCruiseYawConfig cfg{};
+    cfg.collider_slide_mode = true;
+    CoastalCruiseYawController ctrl_r(cfg);
+    CoastalCruiseYawController ctrl_l(cfg);
+
+    // 紧贴深海碰撞体踩水（dist=12px, fw=45%, too_close_to_water=true）且前方无水墙：
+    // 绝不触发防踩水向陆推，左摇杆保持正前满顶。
+    CoastalCruiseYawInput in_r{};
+    in_r.ocean_side = OceanSide::Right;
+    in_r.bearing_deg = 0.0;
+    in_r.eff_water_dist_px = 12.0;
+    in_r.feet_water_ratio = 0.45;
+    in_r.ahead_corridor_water_ratio = 0.05;
+    in_r.ocean_ratio = 0.38;
+    in_r.too_close_to_water = true;
+    const auto out_r = ctrl_r.step(in_r);
+    EXPECT_FALSE(out_r.safety_pass_through);
+    EXPECT_TRUE(std::abs(out_r.dist_bias_deg) < 1e-6);
+    EXPECT_TRUE(std::abs(out_r.ocean_area_bias_deg) < 1e-6);
+    EXPECT_TRUE(std::abs(out_r.walk_angle_rad - (-kPi * 0.5)) < 1e-6);
+
+    // 稍微偏离水线（dist=95px）时，左摇杆仅向海微偏 <= 0.14 rad（约 8°），且左右严格镜像对称。
+    in_r.eff_water_dist_px = 95.0;
+    in_r.feet_water_ratio = 0.0;
+    in_r.too_close_to_water = false;
+    auto in_l = in_r;
+    in_l.ocean_side = OceanSide::Left;
+    const auto graze_r = ctrl_r.step(in_r);
+    const auto graze_l = ctrl_l.step(in_l);
+    EXPECT_TRUE(graze_r.walk_angle_rad > -kPi * 0.5);
+    EXPECT_TRUE(graze_l.walk_angle_rad < -kPi * 0.5);
+    EXPECT_TRUE(std::abs(graze_r.walk_angle_rad - (-kPi * 0.5)) <= cfg.slide_grazing_max_rad + 1e-6);
+    EXPECT_TRUE(std::abs((graze_r.walk_angle_rad + kPi * 0.5) + (graze_l.walk_angle_rad + kPi * 0.5)) < 1e-6);
+    EXPECT_TRUE(graze_r.dist_bias_deg > 0.0 && graze_l.dist_bias_deg < 0.0);
+    EXPECT_TRUE(std::abs(graze_r.dist_bias_deg + graze_l.dist_bias_deg) < 1e-6);
+}
+
+PETIT_TEST(collider_slide_mode_ocean_ratio_closed_loop_and_inland_guard_lr_symmetry) {
+    CoastalCruiseYawConfig cfg{};
+    cfg.collider_slide_mode = true;
+    cfg.ocean_guard_low_ratio = 0.22;
+    cfg.ocean_guard_hard_inland_px = 0.0;
+    cfg.ocean_guard_soft_inland_px = 20.0;
+
+    // 视野海面偏低（oc=15%）且等高线噪声大角指向内陆（b=-55°, pb=-60°）时：
+    // 1) 向陆前馈必须被抑制（feedforward==0）；
+    // 2) ocean_area_bias 必须向海拉回；
+    // 3) 即使综合误差仍偏陆，单拍向陆偏航也被硬锁死 <= ocean_guard_hard_inland_px（0px），绝不甩丢海面。
+    CoastalCruiseYawController ctrl_r(cfg);
+    CoastalCruiseYawController ctrl_l(cfg);
+    CoastalCruiseYawInput in_r{};
+    in_r.ocean_side = OceanSide::Right;
+    in_r.bearing_deg = -55.0;
+    in_r.preview_bearing_deg = -60.0;
+    in_r.eff_water_dist_px = 40.0;
+    in_r.ahead_corridor_water_ratio = 0.05;
+    in_r.ocean_ratio = 0.15;
+
+    auto in_l = in_r;
+    in_l.ocean_side = OceanSide::Left;
+    in_l.bearing_deg = 55.0;
+    in_l.preview_bearing_deg = 60.0;
+
+    const auto out_r = ctrl_r.step(in_r);
+    const auto out_l = ctrl_l.step(in_l);
+    EXPECT_TRUE(std::abs(out_r.feedforward_deg) < 1e-6);
+    EXPECT_TRUE(std::abs(out_l.feedforward_deg) < 1e-6);
+    EXPECT_TRUE(out_r.ocean_area_bias_deg > 10.0);
+    EXPECT_TRUE(out_l.ocean_area_bias_deg < -10.0);
+    EXPECT_TRUE(std::abs(out_r.ocean_area_bias_deg + out_l.ocean_area_bias_deg) < 1e-6);
+    EXPECT_TRUE(out_r.yaw_dx_px >= -1e-6);
+    EXPECT_TRUE(out_l.yaw_dx_px <= 1e-6);
+    EXPECT_TRUE(std::abs(out_r.yaw_dx_px + out_l.yaw_dx_px) < 1e-6);
+
+    // 视野海面过满（oc=58%）且前方非高占比水墙：应给温和向陆偏航且受 <=40px 防甩海限幅。
+    CoastalCruiseYawController full_r(cfg);
+    CoastalCruiseYawInput hi_r{};
+    hi_r.ocean_side = OceanSide::Right;
+    hi_r.bearing_deg = -40.0;
+    hi_r.eff_water_dist_px = 30.0;
+    hi_r.ahead_corridor_water_ratio = 0.15;
+    hi_r.ocean_ratio = 0.58;
+    const auto hi_out = full_r.step(hi_r);
+    EXPECT_TRUE(hi_out.ocean_area_bias_deg < 0.0);
+    EXPECT_TRUE(hi_out.yaw_dx_px >= -40.0 - 1e-6);
+}
+
+PETIT_TEST(collider_slide_mode_corridor_water_wall_relief_prevents_head_on_ram) {
+    CoastalCruiseYawConfig cfg{};
+    cfg.collider_slide_mode = true;
+    CoastalCruiseYawController ctrl_r(cfg);
+    CoastalCruiseYawController ctrl_l(cfg);
+
+    CoastalCruiseYawInput in_r{};
+    in_r.ocean_side = OceanSide::Right;
+    in_r.bearing_deg = 0.0;
+    in_r.eff_water_dist_px = 32.0;
+    in_r.ahead_corridor_water_ratio = 0.42;
+    in_r.ocean_ratio = 0.42;
+
+    auto in_l = in_r;
+    in_l.ocean_side = OceanSide::Left;
+
+    const auto out_r = ctrl_r.step(in_r);
+    const auto out_l = ctrl_l.step(in_l);
+    // 前方水墙逼近：左摇杆向陆微顺开（<= 8°）而非怼墙，右手镜头同步向陆切顺，L/R 严格对称。
+    EXPECT_TRUE(out_r.walk_angle_rad < -kPi * 0.5);
+    EXPECT_TRUE(out_l.walk_angle_rad > -kPi * 0.5);
+    EXPECT_TRUE(std::abs(out_r.walk_angle_rad - (-kPi * 0.5)) <= cfg.slide_inland_relief_max_rad + 1e-6);
+    EXPECT_TRUE(std::abs((out_r.walk_angle_rad + kPi * 0.5) + (out_l.walk_angle_rad + kPi * 0.5)) < 1e-6);
+    EXPECT_TRUE(out_r.yaw_dx_px < 0.0 && out_l.yaw_dx_px > 0.0);
+    EXPECT_TRUE(std::abs(out_r.yaw_dx_px + out_l.yaw_dx_px) < 1e-6);
+}
+
 } // namespace
 
 int main() {
