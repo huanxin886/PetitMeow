@@ -6,7 +6,9 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <tuple>
 
@@ -3622,6 +3624,123 @@ std::string format_patrol_semantic_values_json(const PatrolFishingConfig& cfg, s
     return build_patrol_semantic_values_obj(cfg, action_name).dump();
 }
 
+namespace {
+
+void apply_pier_tuning_json_obj(const JsonValue& obj, PierBypassTuningConfig& dst) {
+    if (!obj.is_object()) return;
+    auto rd_bool = [&](std::string_view k, bool& out) {
+        if (const auto* v = obj.find(k); v && v->is_bool()) out = v->as_bool();
+    };
+    auto rd_int = [&](std::string_view k, int lo, int hi, int& out) {
+        if (const auto* v = obj.find(k); v && v->is_number()) {
+            out = std::clamp(v->as_int(out), lo, hi);
+        }
+    };
+    auto rd_dbl = [&](std::string_view k, double lo, double hi, double& out) {
+        if (const auto* v = obj.find(k); v && v->is_number()) {
+            const double d = v->as_double(out);
+            if (std::isfinite(d)) out = std::clamp(d, lo, hi);
+        }
+    };
+    rd_bool("texture_filter_enabled", dst.texture_filter_enabled);
+    rd_int("texture_grad_thr", 2, 60, dst.texture_grad_thr);
+    rd_dbl("texture_min_grad_ratio", 0.0, 0.80, dst.texture_min_grad_ratio);
+    rd_int("texture_min_comp_area_720", 500, 30000, dst.texture_min_comp_area_720);
+
+    rd_dbl("tidal_ratio_guard", 0.05, 0.90, dst.tidal_ratio_guard);
+    rd_int("tidal_ahead_min_px", 4000, 120000, dst.tidal_ahead_min_px);
+    rd_int("tidal_feet_min_px", 2000, 60000, dst.tidal_feet_min_px);
+    rd_int("under_feet_min_px", 1500, 50000, dst.under_feet_min_px);
+    rd_int("eff_feet_min_px", 1500, 50000, dst.eff_feet_min_px);
+    rd_int("eff_feet_front_min_px", 1000, 40000, dst.eff_feet_front_min_px);
+    rd_int("ahead_min_px", 4000, 80000, dst.ahead_min_px);
+    rd_int("total_min_px", 6000, 120000, dst.total_min_px);
+    rd_int("total_ahead_min_px", 2000, 60000, dst.total_ahead_min_px);
+
+    rd_dbl("phase1_deadline_s", 3.0, 30.0, dst.phase1_deadline_s);
+    rd_dbl("phase1_wide_deadline_s", 5.0, 40.0, dst.phase1_wide_deadline_s);
+    rd_dbl("phase1_wide_blind_s", 1.0, 15.0, dst.phase1_wide_blind_s);
+    rd_dbl("phase2_deadline_s", 2.0, 20.0, dst.phase2_deadline_s);
+    rd_dbl("phase2_wide_deadline_s", 2.0, 25.0, dst.phase2_wide_deadline_s);
+    rd_dbl("step_mag", 0.45, 1.0, dst.step_mag);
+    rd_dbl("inland_grass_abort", 0.05, 0.85, dst.inland_grass_abort);
+    rd_dbl("inland_snow_abort", 0.05, 0.85, dst.inland_snow_abort);
+    rd_dbl("inland_sand_floor", 0.0, 0.40, dst.inland_sand_floor);
+    rd_dbl("inland_low_sand_grass_abort", 0.02, 0.70, dst.inland_low_sand_grass_abort);
+    rd_dbl("inland_low_sand_snow_abort", 0.02, 0.70, dst.inland_low_sand_snow_abort);
+
+    rd_bool("pure_yaw_steer_enabled", dst.pure_yaw_steer_enabled);
+    rd_dbl("pure_yaw_hug_walk_deg", 0.0, 45.0, dst.pure_yaw_hug_walk_deg);
+    rd_dbl("pure_yaw_aw_turn_thresh", 0.08, 0.65, dst.pure_yaw_aw_turn_thresh);
+    rd_dbl("pure_yaw_target_offset_px", 8.0, 90.0, dst.pure_yaw_target_offset_px);
+    rd_dbl("pure_yaw_target_ocean_ratio", 0.15, 0.55, dst.pure_yaw_target_ocean_ratio);
+    rd_dbl("pure_yaw_k_bearing", 0.1, 4.0, dst.pure_yaw_k_bearing);
+    rd_dbl("pure_yaw_k_dist", 0.05, 2.0, dst.pure_yaw_k_dist);
+    rd_dbl("pure_yaw_k_ocean", 0.0, 300.0, dst.pure_yaw_k_ocean);
+    rd_dbl("pure_yaw_max_dx", 15.0, 110.0, dst.pure_yaw_max_dx);
+    rd_dbl("pure_yaw_max_inland_dx", 0.0, 80.0, dst.pure_yaw_max_inland_dx);
+    rd_dbl("uturn_min_turn_px", 300.0, 1400.0, dst.uturn_min_turn_px);
+    rd_dbl("uturn_fallback_yaw_px", 450.0, 1800.0, dst.uturn_fallback_yaw_px);
+    rd_int("phase1_clear_total_max_px", 1000, 40000, dst.phase1_clear_total_max_px);
+    rd_int("phase1_clear_side_max_px", 500, 20000, dst.phase1_clear_side_max_px);
+}
+
+bool load_pier_tuning_file(const std::string& path, PierBypassTuningConfig& dst) {
+    if (path.empty()) return false;
+    std::ifstream ifs(path, std::ios::in | std::ios::binary);
+    if (!ifs.is_open()) return false;
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    const std::string text = oss.str();
+    if (text.empty()) return false;
+    auto parsed = parse_json(text);
+    if (!parsed.ok() || !parsed.value.is_object()) return false;
+    if (const auto* nested = parsed.value.find("pier_tuning"); nested && nested->is_object()) {
+        apply_pier_tuning_json_obj(*nested, dst);
+    } else {
+        apply_pier_tuning_json_obj(parsed.value, dst);
+    }
+    return true;
+}
+
+} // namespace
+
+PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfig& cfg,
+                                                     std::string* out_source) {
+    PierBypassTuningConfig eff = cfg;
+    std::string src = "default";
+    // 优先级：默认值 < 外部热更新 JSON 文件（/data/local/tmp/petit_pier_tuning.json 或自定义路径）< 单次任务 inline pier_tuning。
+    std::string candidate_file = cfg.tuning_file;
+    if (candidate_file.empty()) {
+#if defined(__ANDROID__)
+        candidate_file = "/data/local/tmp/petit_pier_tuning.json";
+#endif
+    }
+    if (!candidate_file.empty()) {
+        PierBypassTuningConfig file_base{};
+        if (load_pier_tuning_file(candidate_file, file_base)) {
+            file_base.tuning_file = candidate_file;
+            file_base.has_inline_override = cfg.has_inline_override;
+            file_base.inline_override_json = cfg.inline_override_json;
+            eff = file_base;
+            src = "file:" + candidate_file;
+            if (cfg.has_inline_override && !cfg.inline_override_json.empty()) {
+                auto parsed = parse_json(cfg.inline_override_json);
+                if (parsed.ok() && parsed.value.is_object()) {
+                    apply_pier_tuning_json_obj(parsed.value, eff);
+                    src += "+inline";
+                }
+            }
+        } else if (cfg.has_inline_override) {
+            src = "inline";
+        }
+    } else if (cfg.has_inline_override) {
+        src = "inline";
+    }
+    if (out_source != nullptr) *out_source = src;
+    return eff;
+}
+
 PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, double default_offset) {
     PatrolFishingConfig cfg{};
     cfg.offset_px_720 = default_offset;
@@ -3713,6 +3832,14 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
     if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
     if (const auto* v = obj.find("auto_jump"); v && v->is_bool()) cfg.auto_jump = v->as_bool();
+    if (const auto* v = obj.find("pier_tuning_file"); v && v->is_string()) {
+        cfg.pier_tuning.tuning_file = v->as_string();
+    }
+    if (const auto* v = obj.find("pier_tuning"); v && v->is_object()) {
+        apply_pier_tuning_json_obj(*v, cfg.pier_tuning);
+        cfg.pier_tuning.has_inline_override = true;
+        cfg.pier_tuning.inline_override_json = v->dump();
+    }
     return cfg;
 }
 
@@ -3932,6 +4059,16 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
     if (const JsonValue* v = obj.find("radiant_screenshot_dir"); v != nullptr) {
         if (!v->is_string()) return reject("CONFIG_TYPE_MISMATCH", "字段 radiant_screenshot_dir 必须为字符串");
         res.config.radiant_screenshot.dir = v->as_string();
+    }
+    if (const JsonValue* v = obj.find("pier_tuning_file"); v != nullptr) {
+        if (!v->is_string()) return reject("CONFIG_TYPE_MISMATCH", "字段 pier_tuning_file 必须为字符串");
+        res.config.pier_tuning.tuning_file = v->as_string();
+    }
+    if (const JsonValue* v = obj.find("pier_tuning"); v != nullptr) {
+        if (!v->is_object()) return reject("CONFIG_TYPE_MISMATCH", "字段 pier_tuning 必须为 JSON 对象");
+        apply_pier_tuning_json_obj(*v, res.config.pier_tuning);
+        res.config.pier_tuning.has_inline_override = true;
+        res.config.pier_tuning.inline_override_json = v->dump();
     }
 
     res.canonical_actual_values_json = format_patrol_semantic_values_json(res.config, action_name);

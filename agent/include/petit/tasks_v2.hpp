@@ -476,6 +476,64 @@ inline bool try_parse_patrol_sprint_mode(std::string_view raw, PatrolSprintMode&
     return false;
 }
 
+struct PierBypassTuningConfig {
+    // 1) 纯代码纹理门限（零额外 ONNX 模型）：剔除光滑湿沙滩误报，保留有木板缝/立柱/阴影的真实木码头。
+    bool texture_filter_enabled = true;
+    int texture_grad_thr = 10;              // [2, 60] 320x180 亮度 L1 梯度阈值 |dx|+|dy|
+    double texture_min_grad_ratio = 0.06;   // [0.0, 0.80] 连通域内高梯度像素最低占比（保留傍晚平滑木斜坡，滤掉光滑湿滩）
+    int texture_min_comp_area_720 = 3500;   // [500, 30000] 过滤后保留的最小连通域 720p 面积
+
+    // 2) 移动端木码头触发门限（区分浅滩珊瑚区与普通沙滩岸线）。
+    double tidal_ratio_guard = 0.25;        // [0.05, 0.90]
+    int tidal_ahead_min_px = 26000;         // [4000, 120000]
+    int tidal_feet_min_px = 12000;          // [2000, 60000]
+    int under_feet_min_px = 10000;          // [1500, 50000]
+    int eff_feet_min_px = 22000;            // [1500, 50000]
+    int eff_feet_front_min_px = 14000;      // [1000, 40000]
+    int ahead_min_px = 38000;               // [4000, 80000]
+    int total_min_px = 46000;               // [6000, 120000]
+    int total_ahead_min_px = 34000;         // [2000, 60000]
+
+    // 3) 陆侧一次性绕桥执行预算与内陆墙早停阈值。
+    double phase1_deadline_s = 9.5;         // [3.0, 30.0]
+    double phase1_wide_deadline_s = 16.0;   // [5.0, 40.0]
+    double phase1_wide_blind_s = 5.5;       // [1.0, 15.0]
+    double phase2_deadline_s = 5.5;         // [2.0, 20.0]
+    double phase2_wide_deadline_s = 8.0;    // [2.0, 25.0]
+    double step_mag = 1.0;                  // [0.45, 1.0]
+    double inland_grass_abort = 0.85;       // [0.05, 0.85]
+    double inland_snow_abort = 0.26;        // [0.05, 0.85]
+    double inland_sand_floor = 0.02;        // [0.0, 0.40]
+    double inland_low_sand_grass_abort = 0.70; // [0.02, 0.70]
+    double inland_low_sand_snow_abort = 0.12;  // [0.02, 0.70]
+
+    // 4) 纯视角转向（固定左摇杆正前 0°，仅实时微调镜头偏航贴海巡航，消除蟹行打转）。
+    bool pure_yaw_steer_enabled = true;
+    double pure_yaw_hug_walk_deg = 22.0;       // [0.0, 45.0] 恒定向海侧顶前斜角（度，侧顶海墙滑行）
+    double pure_yaw_aw_turn_thresh = 0.48;     // [0.08, 0.65] 正前方深海占比超限即向陆顺弯（防面朝海）
+    double pure_yaw_target_offset_px = 24.0;   // [8.0, 90.0] 紧贴海面目标水岸距（越小越紧贴水线）
+    double pure_yaw_target_ocean_ratio = 0.34; // [0.15, 0.55] 视野内目标海面面积占比
+    double pure_yaw_k_bearing = 0.60;          // [0.1, 4.0] 岸线切向方位角增益 (px/deg)
+    double pure_yaw_k_dist = 0.25;             // [0.05, 2.0] 水岸距误差增益 (px/px)
+    double pure_yaw_k_ocean = 65.0;            // [0.0, 300.0] 海面占比误差增益 (px/ratio)
+    double pure_yaw_max_dx = 28.0;             // [15.0, 110.0] 单拍最大视角转向 (px)
+    double pure_yaw_max_inland_dx = 24.0;      // [0.0, 80.0] 非前水墙时向陆最大转向 (px)
+
+    // 4b) 原地 180° 掉头参数（热更新可调，适配真机/模拟器不同灵敏度，避免撞边界 20° 早退）。
+    double uturn_min_turn_px = 680.0;          // [300.0, 1400.0] 视觉伺服最小掉头像素
+    double uturn_fallback_yaw_px = 820.0;      // [450.0, 1800.0] 无海/盲区原地 180° 强制补转像素
+    int phase1_clear_total_max_px = 5000;      // [1000, 40000] Phase 1 清桥最大残余总木板像素（防未过斜坡提前向海回切踩桥）
+    int phase1_clear_side_max_px = 1500;       // [500, 20000] Phase 1 清桥最大残余侧前木板像素
+
+    // 5) 热更新外部 JSON 文件路径（为空时 Android 端自动检测 /data/local/tmp/petit_pier_tuning.json）。
+    std::string tuning_file;
+    bool has_inline_override = false;
+    std::string inline_override_json;
+};
+
+PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfig& cfg,
+                                                     std::string* out_source = nullptr);
+
 struct PatrolFishingConfig {
     int max_catches = 20;              // [1, 200] (0=不限)
     double patrol_minutes = 15.0;      // [1, 180] (单测允许小数)
@@ -518,6 +576,8 @@ struct PatrolFishingConfig {
     int no_catch_stop_minutes = 5;
     // 巡逻/寻路途中碰到右下角黄色跳跃图标时是否自动按跳（默认关闭）。
     bool auto_jump = false;
+    // 木码头纹理过滤与一次性绕桥热更新参数配置（支持 inline JSON 与 /data/local/tmp/petit_pier_tuning.json 热覆盖）。
+    PierBypassTuningConfig pier_tuning{};
 
     bool effective_use_map() const { return use_map; }
     PatrolSprintMode effective_sprint_mode() const {
