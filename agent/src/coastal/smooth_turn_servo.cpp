@@ -524,13 +524,16 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
     CoastalCruiseYawOutput out{};
     const double raw_b = in.bearing_deg;
 
-    // 紧急判据：大曲率同向弯、帧间剧烈突变、前方走廊偏高水体或已踩水，抬 alpha 压相位滞后。
+    // 紧急判据：大曲率同向弯、帧间剧烈突变、前方走廊偏高水体，或（侧滑模式）视野海面占比过低时抬 alpha 压相位滞后。
     const bool ema_exists = smoothed_bearing_deg_.has_value();
     const bool same_sign = ema_exists && (raw_b * (*smoothed_bearing_deg_) > 0.0);
+    const bool low_ocean_urgent =
+        cfg_.collider_slide_mode && (in.ocean_ratio >= 0.0) && (in.ocean_ratio < 0.18);
     const bool urgent = std::abs(raw_b) >= cfg_.urgent_switch_deg ||
                         (same_sign && std::abs(raw_b - *smoothed_bearing_deg_) >= cfg_.urgent_jump_deg) ||
                         in.ahead_corridor_water_ratio >= cfg_.corridor_water_threshold ||
-                        in.feet_water_ratio >= cfg_.feet_water_safe;
+                        (!cfg_.collider_slide_mode && in.feet_water_ratio >= cfg_.feet_water_safe) ||
+                        low_ocean_urgent;
     const double alpha = urgent ? cfg_.alpha_urgent : cfg_.alpha_steady;
     const double sm = ema_exists ? (alpha * raw_b + (1.0 - alpha) * (*smoothed_bearing_deg_)) : raw_b;
     smoothed_bearing_deg_ = sm;
@@ -538,13 +541,48 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
     const double sea_sign = seaward_sign(in.ocean_side);
     const bool near_obstacle = in.pier_nearby || in.pier_early_warning || in.boulder_ahead;
 
-    // 贴边距离偏航项：远离水线不再靠斜推左摇杆蟹行，改由温和向海偏航拉回；近水/踩水反向向陆避水。
+    // 贴边距离偏航项 + 视野海面占比闭环：
+    // - 侧滑模式：彻底撤除防踩水向陆推，允许紧贴深海碰撞体侧滑；离水线稍远或海面占比低于目标带即向海拉回，
+    //   仅当海面过满或前方走廊水墙逼近时才温和向陆切顺防怼墙。
+    // - 经典模式：保留原有 min_safe_dist_px / feet_water_safe 向陆避水逻辑。
     double dist_bias = 0.0;
-    const bool water_too_close = (in.eff_water_dist_px < cfg_.min_safe_dist_px) ||
-                                 (in.feet_water_ratio >= cfg_.feet_water_safe) ||
-                                 in.too_close_to_water;
-    if (near_obstacle || sea_sign == 0.0) {
+    double ocean_area_bias = 0.0;
+    const bool water_too_close =
+        !cfg_.collider_slide_mode &&
+        ((in.eff_water_dist_px < cfg_.min_safe_dist_px) ||
+         (in.feet_water_ratio >= cfg_.feet_water_safe) ||
+         in.too_close_to_water);
+    if (sea_sign == 0.0) {
         dist_bias = 0.0;
+        ocean_area_bias = 0.0;
+    } else if (cfg_.collider_slide_mode) {
+        if (!near_obstacle && in.ahead_corridor_water_ratio < cfg_.slide_corridor_relief_thr) {
+            const double excess = in.eff_water_dist_px - cfg_.slide_target_dist_px - 8.0;
+            if (excess > 0.0) {
+                dist_bias = clampd(excess * cfg_.dist_yaw_gain, 0.0, cfg_.dist_yaw_max_deg) * sea_sign;
+            }
+        }
+        if (in.ocean_ratio >= 0.0) {
+            const double low_floor = std::max(cfg_.ocean_ratio_min_target, 0.34);
+            const double oab_aw_cap =
+                (in.ocean_ratio < 0.30) ? std::max(cfg_.slide_corridor_relief_thr, 0.44)
+                                        : cfg_.slide_corridor_relief_thr;
+            if (!in.pier_early_warning && in.ocean_ratio < low_floor &&
+                in.ahead_corridor_water_ratio < oab_aw_cap) {
+                const double deficit = low_floor - in.ocean_ratio;
+                const double obs_scale = (in.pier_nearby || in.boulder_ahead) ? 0.75 : 1.0;
+                ocean_area_bias =
+                    clampd(deficit * cfg_.ocean_ratio_low_gain * obs_scale, 0.0, cfg_.ocean_ratio_low_max_deg) *
+                    sea_sign;
+            } else if (!near_obstacle && in.ocean_ratio > cfg_.ocean_ratio_max_target) {
+                const double surplus = in.ocean_ratio - cfg_.ocean_ratio_max_target;
+                ocean_area_bias =
+                    -clampd(surplus * cfg_.ocean_ratio_high_gain, 0.0, cfg_.ocean_ratio_high_max_deg) * sea_sign;
+            }
+        }
+    } else if (near_obstacle) {
+        dist_bias = 0.0;
+        ocean_area_bias = 0.0;
     } else if (water_too_close) {
         // 越贴水线偏置越强，封顶 14 度，避免过冲回摆。
         const double shortage = std::max(0.0, cfg_.min_safe_dist_px - in.eff_water_dist_px);
@@ -562,11 +600,17 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
     }
 
     // 凸湾/弯道曲率前馈：前瞻角同向（或足够大海侧前瞻）时提前吃进大曲率，防凸湾滞后冲浅海。
+    // 侧滑模式下若视野海面已低于目标带且前方非水墙，禁止向陆侧前馈把海面甩出视野。
     double feedforward = 0.0;
     const double pb = in.preview_bearing_deg;
     const bool preview_same_sign = (pb * raw_b > 0.0);
     const bool preview_seaward = (pb * sea_sign > 0.0);
-    if (preview_same_sign || (preview_seaward && std::abs(pb) >= cfg_.preview_ff_min_abs_deg)) {
+    const bool suppress_inland_ff =
+        cfg_.collider_slide_mode && (sea_sign != 0.0) && (pb * sea_sign < 0.0) &&
+        (in.ocean_ratio >= 0.0) && (in.ocean_ratio < cfg_.ocean_ratio_min_target) &&
+        (in.ahead_corridor_water_ratio < 0.38);
+    if (!suppress_inland_ff &&
+        (preview_same_sign || (preview_seaward && std::abs(pb) >= cfg_.preview_ff_min_abs_deg))) {
         feedforward = clampd(pb * cfg_.preview_ff_gain, -cfg_.preview_ff_max_deg, cfg_.preview_ff_max_deg);
     }
 
@@ -579,7 +623,7 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
                         sea_sign;
     }
 
-    const double eff_err = clampd(sm + dist_bias + feedforward + corridor_bias,
+    const double eff_err = clampd(sm + dist_bias + ocean_area_bias + feedforward + corridor_bias,
                                   -cfg_.eff_yaw_err_clamp_deg, cfg_.eff_yaw_err_clamp_deg);
 
     // 比例系数平滑标定：反向过零/正在收敛降增益防过冲，同向持续弯道抬增益减滞后。
@@ -612,6 +656,36 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
     }
     dx = clampd(dx, -step_cap, step_cap);
 
+    // 侧滑模式视野保海硬限幅：海面占比低于目标带时严格限制向陆甩镜，杜绝单拍大甩把海面甩出视野导致丢海；
+    // 即使海面充足（oc >= 30%），只要前方非高占比水墙（aw < 45%）也将单拍向陆甩镜限在 <=40px 防一拍甩丢海。
+    if (cfg_.collider_slide_mode && sea_sign != 0.0 && in.ocean_ratio >= 0.0 && (dx * sea_sign < 0.0)) {
+        double inland_cap = step_cap;
+        if (in.ahead_corridor_water_ratio < 0.38) {
+            if (in.ocean_ratio < cfg_.ocean_guard_low_ratio) {
+                inland_cap = std::min(inland_cap, cfg_.ocean_guard_hard_inland_px);
+            } else if (in.ocean_ratio < cfg_.ocean_ratio_min_target) {
+                inland_cap = std::min(inland_cap, cfg_.ocean_guard_soft_inland_px);
+            } else {
+                inland_cap = std::min(inland_cap, 40.0);
+            }
+        } else if (in.ocean_ratio < cfg_.ocean_guard_low_ratio) {
+            inland_cap = std::min(inland_cap, 30.0);
+        } else if (in.ahead_corridor_water_ratio < 0.45) {
+            inland_cap = std::min(inland_cap, 44.0);
+        }
+        dx = clampd(dx, -inland_cap, inland_cap);
+    }
+    // 侧滑模式低海面占比主动向海托底：当海面占比 < 32% 且前方走廊非水墙、非木码头预警时，
+    // 禁止被大角向陆 bearing 抵消成 yaw=0px 停滞，保证每拍至少施加向海最小回拉偏航，稳稳落进 30%~46% 目标带。
+    if (cfg_.collider_slide_mode && sea_sign != 0.0 && !in.pier_early_warning &&
+        in.ocean_ratio >= 0.0 && in.ocean_ratio < 0.32 &&
+        in.ahead_corridor_water_ratio < 0.28) {
+        const double min_sea_dx = clampd((0.32 - in.ocean_ratio) * 220.0, 16.0, 56.0);
+        if (dx * sea_sign < min_sea_dx) {
+            dx = sea_sign * min_sea_dx;
+        }
+    }
+
     // 连续镜头指保活：|dx| 小于阈值只累计，连续 6 拍确实无需转向才允许抬指。
     if (std::abs(dx) < cfg_.keep_dx_threshold_px) {
         ++held_streak_;
@@ -621,14 +695,44 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
     out.keep_camera_held = held_streak_ < cfg_.hold_keep_ticks;
     out.hold_release = !out.keep_camera_held;
 
-    // 左摇杆前向解耦：安全切弯与极端涉水沿用既有避让角；正常直岸/缓弯/内陆漂移全部纯前推 N，
-    // 仅实测踩水（feet_water_ratio >= feet_water_safe）或近水保护时叠加温和向陆辅助角。
-    out.safety_pass_through = in.pier_first_tick_evade || in.deep_bay_inland_carve ||
-                              (in.feet_water_ratio >= cfg_.extreme_feet_water_ratio) ||
-                              (in.eff_water_dist_px > 0.0 && in.eff_water_dist_px < cfg_.extreme_water_dist_px);
+    // 左摇杆前向解耦：
+    // - 侧滑模式：左摇杆全程满顶接近正上方，仅做 ±3°..±8° 微调——离海稍远/海面偏少时轻靠水线侧滑，
+    //   正前方水体偏高快怼墙时微向陆切顺，绝不因脚下踩水往陆地猛掰。
+    // - 经典模式：保持原有安全直通与踩水避让。
+    out.safety_pass_through =
+        cfg_.collider_slide_mode
+            ? (in.pier_first_tick_evade || in.deep_bay_inland_carve)
+            : (in.pier_first_tick_evade || in.deep_bay_inland_carve ||
+               (in.feet_water_ratio >= cfg_.extreme_feet_water_ratio) ||
+               (in.eff_water_dist_px > 0.0 && in.eff_water_dist_px < cfg_.extreme_water_dist_px));
     double walk = kForwardWalkRad;
     if (out.safety_pass_through) {
         walk = in.safe_walk_angle_rad;
+    } else if (cfg_.collider_slide_mode) {
+        if (!near_obstacle && sea_sign != 0.0) {
+            if (in.ahead_corridor_water_ratio >= cfg_.slide_corridor_relief_thr) {
+                // 正前方水墙逼近：只做微向陆顺开（<= 8°），主要转向交由右手镜头切顺，彻底消灭怼墙掉速。
+                const double relief_rad = clampd(
+                    0.06 + (in.ahead_corridor_water_ratio - cfg_.slide_corridor_relief_thr) * 0.35,
+                    0.06, cfg_.slide_inland_relief_max_rad);
+                walk = kForwardWalkRad - sea_sign * relief_rad;
+            } else {
+                const bool need_sea_graze =
+                    (in.eff_water_dist_px > cfg_.slide_target_dist_px) ||
+                    (in.ocean_ratio >= 0.0 && in.ocean_ratio < cfg_.ocean_ratio_min_target);
+                if (need_sea_graze) {
+                    const double dist_term =
+                        std::max(0.0, in.eff_water_dist_px - cfg_.slide_target_dist_px) * 0.0012;
+                    const double oc_term =
+                        (in.ocean_ratio >= 0.0 && in.ocean_ratio < cfg_.ocean_ratio_min_target)
+                            ? ((cfg_.ocean_ratio_min_target - in.ocean_ratio) * 0.35)
+                            : 0.0;
+                    const double graze_rad =
+                        clampd(0.05 + std::max(dist_term, oc_term), 0.05, cfg_.slide_grazing_max_rad);
+                    walk = kForwardWalkRad + sea_sign * graze_rad;
+                }
+            }
+        }
     } else if (water_too_close && sea_sign != 0.0) {
         const double inland_sign = -sea_sign;
         const double shortage = std::max(0.0, cfg_.min_safe_dist_px - in.eff_water_dist_px);
@@ -645,6 +749,7 @@ CoastalCruiseYawOutput CoastalCruiseYawController::step(const CoastalCruiseYawIn
     out.effective_yaw_err_deg = eff_err;
     out.smoothed_bearing_deg = sm;
     out.dist_bias_deg = dist_bias;
+    out.ocean_area_bias_deg = ocean_area_bias;
     out.feedforward_deg = feedforward;
     out.yaw_dx_px = dx;
     out.urgent = urgent;

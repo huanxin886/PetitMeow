@@ -148,6 +148,7 @@ add_library(petit_core STATIC
     src/coastal/tongs_catch_detector.cpp
     src/coastal/coastal_contour_tracker.cpp
     src/coastal/coastal_obstacle_avoidance.cpp
+    src/coastal/large_dock_escape.cpp
     src/coastal/smooth_turn_servo.cpp
     src/coastal/mobile_cast_controller.cpp
     src/coastal/coastal_micro_runner.cpp
