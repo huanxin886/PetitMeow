@@ -2384,6 +2384,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 static_cast<double>(rbh.center.x) - pfx,
                                 static_cast<double>(rbh.center.y) - pfy) / s;
                         }
+                        const bool strong_ai_solid_nearby =
+                            rbh.ai_used && is_verified_solid_reticle(rbh) &&
+                            rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.80;
+                        if (strong_ai_solid_nearby) {
+                            // 连续 2 帧 ONNX 确认实线白圈且近邻存在真实鱼影：游戏引擎已锁定该鱼，
+                            // 直接松手抛竿，严禁在多鱼场景叠加带噪声速度提前量微调把已亮白圈拖离鱼身。
+                            verified_bobber = rbh.center;
+                            verified_frame = std::move(rcap.value);
+                            confirmed_v037_hit = true;
+                            break;
+                        }
                         const double nudge_thresh_720 = (v_sp_720 >= 18.0) ? 20.0 : 24.0;
                         if (std::max(nearby_d_720, pred_d_720) >= nudge_thresh_720 && remain_s > 0.22) {
                             // 若上一拍刚发出的收心指令仍在 L=1..2 管线在途，先等其落地再决定是否补推，杜绝重复收心过冲。
@@ -2487,7 +2498,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                           pre_cast_occluded_fresh));
                     const bool strong_ai_solid =
                         rbh.ai_used && is_verified_solid_reticle(rbh) &&
-                        (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85);
+                        (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.80);
                     if (stable_occluded && (relocated == nullptr || strong_ai_solid)) {
                         verified_bobber = rbh.center;
                         verified_frame = std::move(rcap.value);
