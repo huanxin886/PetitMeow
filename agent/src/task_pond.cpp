@@ -12,6 +12,7 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/paving.hpp"
+#include "petit/pond_recheck_guard.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "pond_cast_gate.hpp"
@@ -2174,7 +2175,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
             low_texture_steps = 0;
-            ctx.clock->sleep_s(0.14);
+            // 对齐 PR #805：CenterRecheck 与 FlickCast 统一启用连抛确认等待压缩。
+            const double confirm_wait_s =
+                compute_pond_chain_recheck_delay_s(0.0, cfg.fishing.cast_strategy);
+            ctx.clock->sleep_s(confirm_wait_s);
             if (ctx.should_stop() || elapsed(ctx, deadline)) break;
             auto confirm = ctx.frames->capture();
             if (ctx.should_stop()) break;
@@ -2277,10 +2281,18 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             tracked = *alt_fish;
                             release_verified = false;
                             detail::emit_info(ctx, "鱼塘首条鱼瞄准取消，原地切换同屏次优鱼影重试一次");
+                            const double alt_t0 = ctx.clock->now_s();
+                            const double alt_budget_s =
+                                std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - alt_t0);
                             aim = aim_and_cast_reticle_guarded(
-                                ctx, center(tracked), 0.2, std::min(5.5, deadline - ctx.clock->now_s()),
+                                ctx, center(tracked), 0.2, alt_budget_s,
                                 true, true, OceanSide::None, false, {}, live, std::nullopt,
                                 cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                            const double alt_elapsed_s = ctx.clock->now_s() - alt_t0;
+                            const bool alt_timed_out = !aim.cast_released && alt_elapsed_s >= alt_budget_s * 0.90;
+                            fast_aim_window.observe(
+                                tracked, geometry, aim.cast_released && aim.hit_fish,
+                                alt_timed_out, alt_elapsed_s);
                         }
                     }
                     fishing_last_tick = true;
@@ -2375,8 +2387,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
                                                                       confirmed_route.feet, aim.final_bobber);
                                     const double same_radius = 10.0 * ctx.mapper->scale();
-                                    const bool unique_new =
+                                    const double remote_float_limit = 140.0 * ctx.mapper->scale();
+                                    const bool within_drop_guard =
                                         observed.size() == 1 &&
+                                        distance(observed.front(), aim.final_bobber) <= remote_float_limit;
+                                    const bool unique_new =
+                                        within_drop_guard &&
                                         !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper) &&
                                         std::none_of(old_floats.begin(), old_floats.end(), [&](Point p) {
                                             return distance(p, observed.front()) <= same_radius;

@@ -16,6 +16,7 @@
 #include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/pond.hpp"
+#include "petit/pond_recheck_guard.hpp"
 #include "petit/radiant_screenshot.hpp"
 #include "petit/resource_resolver.hpp"
 
@@ -2495,4 +2496,122 @@ PETIT_TEST(PondFishingConfigCustomStopAndAutoJump) {
     EXPECT_EQ(cfg.fishing.custom_target_catches, 42);
     EXPECT_EQ(cfg.fishing.custom_max_duration_minutes, 15);
     EXPECT_TRUE(cfg.fishing.auto_jump);
+}
+
+PETIT_TEST(PondChainRecheckDelayParityPr805) {
+    // PR #805：CenterRecheck 与 FlickCast 统一按扫描耗时压缩确认等待至 [0.036s, 0.075s]。
+    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.025, CastStrategy::CenterRecheck), 0.050, 1e-6);
+    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.150, CastStrategy::CenterRecheck), 0.036, 1e-6);
+    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.025, CastStrategy::FlickCast), 0.050, 1e-6);
+    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.150, CastStrategy::FlickCast), 0.036, 1e-6);
+    // 默认 v034_classic 保持 0.120s 保守等待。
+    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.025, CastStrategy::V034Classic), 0.120, 1e-6);
+}
+
+PETIT_TEST(PondRecheckEscapeGuardDuplicateWeakGoldAndRipplePr805) {
+    auto make_frame = [](std::uint8_t tag) {
+        Image img(640, 360, PixelFormat::BGR24, 0);
+        img.fill_bgr(110, 90, 40);
+        // 在中区写入随帧变化的标记像素，模拟画面刷新。
+        for (int y = 140; y < 170; ++y) {
+            for (int x = 220; x < 260; ++x) {
+                auto* p = img.ptr(x, y);
+                p[0] = tag;
+                p[1] = static_cast<std::uint8_t>((tag * 3) & 0xFF);
+                p[2] = 20;
+            }
+        }
+        return img;
+    };
+    auto make_water = []() {
+        Image w(640, 360, 1, 255);
+        return std::make_pair(std::move(w), 640 * 360);
+    };
+    auto make_fish = [](int cx, int cy, bool gold) {
+        FishShadow f{};
+        f.box = Rect{cx - 20, cy - 15, 40, 30};
+        f.cx = static_cast<double>(cx);
+        f.cy = static_cast<double>(cy);
+        f.is_gold = gold;
+        return f;
+    };
+
+    const Point drop{320, 180};
+    // 1. 重复帧过滤 + 延迟 1 帧复核 + 金鱼多 1 帧宽容。
+    for (const bool gold : {false, true}) {
+        PondRecheckEscapeGuard guard(drop, gold, 0.5);
+        const FishShadow far = make_fish(520, 180, gold);
+        auto seg = [&](const ImageView&) { return make_water(); };
+        // 远端伪浮漂（距离 > 140 * 0.5 = 70px）应被忽略，不锚定。
+        auto far_bobber = [&](const ImageView&, const ImageView&) -> std::optional<Point> {
+            return Point{500, 180};
+        };
+        auto detect_far = [&](const ImageView&, const ImageView&) {
+            return std::vector<FishShadow>{far};
+        };
+
+        const Image dup = make_frame(1);
+        EXPECT_FALSE(guard.check(dup.view(), 2.7, 0.0, seg, far_bobber, detect_far));
+        EXPECT_FALSE(guard.anchored_bobber().has_value());
+        // 重复帧必须跳过，不累加 miss_streak。
+        EXPECT_FALSE(guard.check(dup.view(), 3.1, 0.0, seg, far_bobber, detect_far));
+        EXPECT_FALSE(guard.check(dup.view(), 3.5, 0.0, seg, far_bobber, detect_far));
+
+        const int extra = gold ? 1 : 0;
+        for (int i = 0; i < 2 + extra; ++i) {
+            const Image f = make_frame(static_cast<std::uint8_t>(10 + i));
+            EXPECT_FALSE(guard.check(f.view(), 4.0 + i * 0.45, 0.0, seg, far_bobber, detect_far));
+        }
+        EXPECT_TRUE(guard.pending_escape());
+        // 下一帧仍是重复帧时仍不收竿，直到出现新帧复核确认。
+        const Image last_dup = make_frame(static_cast<std::uint8_t>(11 + extra));
+        EXPECT_FALSE(guard.check(last_dup.view(), 5.5, 0.0, seg, far_bobber, detect_far));
+        const Image fresh = make_frame(99);
+        EXPECT_TRUE(guard.check(fresh.view(), 5.6, 0.0, seg, far_bobber, detect_far));
+    }
+
+    // 2. 落水初圈飞溅不保护，消退后新青蓝水波纹立即保护本竿，且 reset_for_interrupt 保留保护。
+    {
+        PondRecheckEscapeGuard guard(drop, false, 0.5);
+        auto draw_ripple = [&](Image& img) {
+            // 在半径 ~18px（720p 下 36px）处画青蓝弧环。
+            for (int deg = 0; deg < 360; deg += 6) {
+                const double rad = static_cast<double>(deg) * 3.1415926535 / 180.0;
+                const int x = drop.x + static_cast<int>(std::lround(18.0 * std::cos(rad)));
+                const int y = drop.y + static_cast<int>(std::lround(18.0 * std::sin(rad)));
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        auto* p = img.ptr(x + dx, y + dy);
+                        p[0] = 235;
+                        p[1] = 215;
+                        p[2] = 170;
+                    }
+                }
+            }
+        };
+        const FishShadow far = make_fish(520, 180, false);
+        auto seg = [&](const ImageView&) { return make_water(); };
+        auto no_bobber = [&](const ImageView&, const ImageView&) -> std::optional<Point> { return std::nullopt; };
+        auto detect_far = [&](const ImageView&, const ImageView&) { return std::vector<FishShadow>{far}; };
+
+        Image splash = make_frame(2);
+        draw_ripple(splash);
+        EXPECT_FALSE(guard.check(splash.view(), 0.30, 0.0, seg, no_bobber, detect_far));
+        EXPECT_FALSE(guard.ripple_protected());
+
+        // 清空波纹，再出现新波纹 -> 立即保护。
+        Image clear = make_frame(3);
+        EXPECT_FALSE(guard.check(clear.view(), 0.70, 0.0, seg, no_bobber, detect_far));
+        Image ring2 = make_frame(4);
+        draw_ripple(ring2);
+        EXPECT_FALSE(guard.check(ring2.view(), 1.30, 0.0, seg, no_bobber, detect_far));
+        EXPECT_TRUE(guard.ripple_protected());
+
+        // 弹窗恢复 reset 不清除本竿水波纹保护。
+        guard.reset_for_interrupt();
+        for (int i = 0; i < 5; ++i) {
+            const Image f = make_frame(static_cast<std::uint8_t>(20 + i));
+            EXPECT_FALSE(guard.check(f.view(), 3.0 + i * 0.5, 0.0, seg, no_bobber, detect_far));
+        }
+    }
 }
