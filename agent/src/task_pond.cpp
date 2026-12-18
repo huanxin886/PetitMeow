@@ -2407,7 +2407,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                    ",rev=" + std::to_string(reversal ? 1 : 0) +
                                    ",ni=" + std::to_string(next_no_improve);
                     PETIT_DBG_LOG(ctx, "[鱼塘回线] " + last_gb_diag);
-                    if (!reversal && next_no_improve < 2 && !wet_ahead) {
+                    // 连续持杆（multitouch）下首步转身+起步耗时约 0.3~0.5s，容许最多 3 次距离未缩减（< 4），
+                    // 避免刚转身后尚未产生位移就被 ni=2 永久拒收后续回线。
+                    if (!reversal && next_no_improve < 4 && !wet_ahead) {
                         const bool retreating_opposite =
                             std::abs(std::remainder(gb->angle - heading, 2.0 * std::numbers::pi)) > 2.0;
                         route = std::move(gb->synthetic);
@@ -3377,7 +3379,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             protected_water.empty() ? active_scene.water.mask_small.view() : protected_water.view();
         LineObservation move_step = step;
         bool water_edge_nudged = false;
-        if (ray_hits_water(safe_water, geometry, move_step.feet, move_step.angle, ctx.mapper->scale(), false)) {
+        // guiding_back 已做过背水退岸与目标干燥性校验，严禁再被水缘切线微调偏转方向。
+        if (!guiding_back &&
+            ray_hits_water(safe_water, geometry, move_step.feet, move_step.angle, ctx.mapper->scale(), false)) {
             if (const auto adj = pick_tangent_water_avoid_angle(
                     safe_water, geometry, move_step.feet, move_step.angle, move_step.heading, ctx.mapper->scale());
                 adj.has_value()) {
@@ -3412,6 +3416,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         last_move_angle = move_step.angle;
         last_move_mag = gentle_mode ? 0.86 : 1.0;
         bool slewed_camera_this_tick = false;
+        auto nav_metric = route_metrics.measure(RoutePhase::Navigation);
         if (continuous_hold) {
             if (!route_cruise(ctx, stick, move_step, gentle_mode, want_sprint)) {
                 release_sprint_hold(TouchReleaseReason::Risk);
