@@ -1343,6 +1343,11 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         rd_bool("allow_fish_during_turn", t.allow_fish_during_turn);
         rd_bool("prefer_closest_fish", t.prefer_closest_fish);
         rd_bool("skip_confirm_when_still", t.skip_confirm_when_still);
+        rd_bool("direct_turn_to_fish_on_sight", t.direct_turn_to_fish_on_sight);
+        rd_dbl("confirm_min_score", 20.0, 95.0, t.confirm_min_score);
+        rd_dbl("confirm_match_radius_720", 60.0, 260.0, t.confirm_match_radius_720);
+        rd_dbl("turn_to_fish_mag", 0.35, 0.90, t.turn_to_fish_mag);
+        rd_int("corner_red_sidestep_ms", 0, 400, t.corner_red_sidestep_ms);
         rd_dbl("wl_min_fish_cy_720", 95.0, 360.0, t.wl_min_fish_cy_720);
         rd_dbl("wl_max_fish_dist_720", 120.0, 420.0, t.wl_max_fish_dist_720);
         rd_dbl("confirm_settle_moving_s", 0.04, 0.40, t.confirm_settle_moving_s);
@@ -1397,6 +1402,11 @@ bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& d
     rd_bool("allow_fish_during_turn", dst.allow_fish_during_turn);
     rd_bool("prefer_closest_fish", dst.prefer_closest_fish);
     rd_bool("skip_confirm_when_still", dst.skip_confirm_when_still);
+    rd_bool("direct_turn_to_fish_on_sight", dst.direct_turn_to_fish_on_sight);
+    rd_dbl("confirm_min_score", 20.0, 95.0, dst.confirm_min_score);
+    rd_dbl("confirm_match_radius_720", 60.0, 260.0, dst.confirm_match_radius_720);
+    rd_dbl("turn_to_fish_mag", 0.35, 0.90, dst.turn_to_fish_mag);
+    rd_int("corner_red_sidestep_ms", 0, 400, dst.corner_red_sidestep_ms);
     rd_dbl("wl_min_fish_cy_720", 95.0, 360.0, dst.wl_min_fish_cy_720);
     rd_dbl("wl_max_fish_dist_720", 120.0, 420.0, dst.wl_max_fish_dist_720);
     rd_dbl("confirm_settle_moving_s", 0.04, 0.40, dst.confirm_settle_moving_s);
@@ -1427,6 +1437,26 @@ bool wl_fish_reachable_720(const FishShadow& fish,
     const double dist_720 = std::hypot(static_cast<double>(fpt.x - feet.x),
                                        static_cast<double>(fpt.y - feet.y)) / s;
     if (dist_720 > tuning.wl_max_fish_dist_720) return false;
+    return true;
+}
+
+// 白线砖台防误判湿脚：分割边缘单帧抖动可能把脚底 1~2px 判成水，若脚底 ±18px 邻域存在白线/路基像素则仍视为站在干燥砖台上。
+bool feet_truly_wet_wl(const detail::PondSceneSegment& scene,
+                       const ImageView& route_mask,
+                       Point feet,
+                       double scale,
+                       const PondFishingConfig& cfg) {
+    if (!mask_at(scene.water.mask_small.view(), scene.size, feet)) return false;
+    if (cfg.route_material != "white_line" || route_mask.empty()) return true;
+    const int r = std::max(6, static_cast<int>(std::lround(18.0 * std::max(0.25, scale))));
+    static constexpr std::array<std::pair<int, int>, 9> kOffsets = {{
+        {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+    }};
+    for (const auto& [ox, oy] : kOffsets) {
+        if (mask_at(route_mask, scene.size, Point{feet.x + ox * r, feet.y + oy * r})) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -2973,7 +3003,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         popup_state.blurred_rod_occluded_streak = 0;
 
         const double pond_det_t0 = ctx.clock->now_s();
-        const bool feet_wet_for_fish = mask_at(scene_water_view, scene.size, route.feet);
+        const bool feet_wet_for_fish =
+            feet_truly_wet_wl(scene, route.mask.view(), route.feet, ctx.mapper->scale(), cfg);
         // 解除 guiding_back / pivot_turn_active / canopy_coasting 对找鱼的屏蔽（可由热重载配置切换），避免弯道或回线时路过满塘鱼影视而不见。
         const bool allow_fish_search =
             !feet_wet_for_fish && !bypass_step_active && !skip_search_once && pond_scene_water_valid(scene) &&
@@ -2986,6 +3017,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             funnel.record_stage_s(FunnelStage::Recognition, pond_det_s);
         }
         skip_search_once = false;
+        const bool braked_for_water_fish_this_tick = early_water_fish_braked;
         if (early_water_fish_braked) {
             if (candidates.empty()) {
                 // 轻量水体提前刹停未在全量找鱼中检出鱼影时，短冷却防止静态水纹/反光引发高频误刹。
@@ -3085,10 +3117,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             auto cf = confirm.value.view();
             if (route_frame_changed(frame, cf) && ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper)) {
                 const bool fast_still_direct =
-                    !was_in_motion && tuning.skip_confirm_when_still &&
                     cfg.route_material == "white_line" &&
                     cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
-                    (candidates.front().is_gold || candidates.front().score >= 60);
+                    ((tuning.direct_turn_to_fish_on_sight && (!was_in_motion || braked_for_water_fish_this_tick)) ||
+                     (!was_in_motion && tuning.skip_confirm_when_still)) &&
+                    (candidates.front().is_gold ||
+                     static_cast<double>(candidates.front().score) >= tuning.confirm_min_score);
                 detail::PondSceneSegment confirmed_scene{};
                 LineObservation confirmed_route{};
                 if (fast_still_direct) {
@@ -3113,7 +3147,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 const bool confirm_feet_dry =
                     pond_scene_water_valid(confirmed_scene) &&
-                    !mask_at(confirmed_scene.water.mask_small.view(), confirmed_scene.size, confirmed_route.feet);
+                    !feet_truly_wet_wl(confirmed_scene,
+                                       confirmed_route.mask.empty() ? route.mask.view() : confirmed_route.mask.view(),
+                                       confirmed_route.feet, ctx.mapper->scale(), cfg);
                 bool confirm_route_direct = (confirmed_route.status == RouteStatus::Follow);
                 bool confirm_route_usable =
                     confirm_route_direct ||
@@ -3141,8 +3177,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         return !wl_fish_reachable_720(f, confirmed_route.feet, c_scale, cfg, tuning);
                     });
                 }
-                const double first_match_radius =
-                    (was_in_motion ? 180.0 : kLockRadius720) * ctx.mapper->scale();
+                const double base_match_r =
+                    (cfg.route_material == "white_line")
+                        ? std::max(was_in_motion ? 180.0 : kLockRadius720, tuning.confirm_match_radius_720)
+                        : (was_in_motion ? 180.0 : kLockRadius720);
+                const double first_match_radius = base_match_r * ctx.mapper->scale();
                 std::optional<FishShadow> locked;
                 if (fast_still_direct) {
                     locked = candidates.front();
@@ -3154,11 +3193,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                 }
                 // 动转静惯性偏大导致首帧未匹配，或停稳首帧单帧漏检时：
-                // 保持静止 0.14s 再抓 cf2（若虚拟屏缓存未刷新则补抓一次），完成静对静复核或减速漏检恢复。
+                // 保持静止 0.14s 再抓 cf2（白线模式下静止态 cf_n=0 也允许补抓 1 帧，杜绝单帧水纹遮挡误判 confirm_failed）。
                 bool cf2_ran = false;
                 bool cf2_changed = false;
                 std::size_t cf2_fish_n = 0;
-                if (!locked && confirm_route_usable && (!confirmed_fish.empty() || was_in_motion) &&
+                const bool allow_cf2 =
+                    (!confirmed_fish.empty() || was_in_motion || cfg.route_material == "white_line");
+                if (!locked && confirm_route_usable && allow_cf2 &&
                     !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.45) {
                     ctx.clock->sleep_s(0.14);
                     if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
@@ -3220,9 +3261,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         }
                     }
                 }
-                // 动转静直接锁鱼兜底：当刹停后静止帧仍存在合法可达鱼影，仅因制动惯性位移 > 180px 或虚拟屏 cf2 未刷新导致
+                // 停稳帧直接锁鱼兜底：当停稳帧仍存在合法可达鱼影，仅因制动惯性位移、鱼影微游或虚拟屏 cf2 未刷新导致
                 // 旧框匹配失败时，直接锁定静止帧中最高分的合法鱼影，不再白白触发 confirm_failed 丢鱼。
-                if (!locked && was_in_motion && confirm_route_usable && !confirmed_fish.empty()) {
+                const bool allow_direct_fallback =
+                    was_in_motion || (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight);
+                if (!locked && allow_direct_fallback && confirm_route_usable && !confirmed_fish.empty()) {
                     const double lock_now_s = ctx.clock->now_s();
                     const double lock_scale = ctx.mapper->scale();
                     fail_skip_zone.prune(lock_now_s);
@@ -3235,7 +3278,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             locked_water_side, water_edge_enabled);
                         if (dec.allowed) {
                             locked = sf;
-                            PETIT_DBG_LOG(ctx, "[见鱼即停] 停稳帧直接锁定合法鱼影，避免动转静偏移误丢");
+                            PETIT_DBG_LOG(ctx, "[见鱼即停] 停稳帧直接锁定合法鱼影，避免偏移/静止误丢");
                             break;
                         }
                     }
@@ -3544,10 +3587,25 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     double turn_diff_deg = angle_rad_to_screen_deg(fish_turn_ang) - body_heading_deg;
                     while (turn_diff_deg > 180.0) turn_diff_deg -= 360.0;
                     while (turn_diff_deg < -180.0) turn_diff_deg += 360.0;
-                    // 鱼塘大偏角 (>115°) 时 180ms@0.85 常转身不足触发首竿红球早停且前冲偏离白线：
-                    // 改用 235ms@0.65 一步完成原地转身（少前冲、消首竿 1.7s 红球重对准开销）。
+                    // 鱼塘见鱼轻推转向面向水体：采用低幅度 turn_to_fish_mag（默认 0.55）原地转身面向鱼影，
+                    // 既避免大推力冲离白线，也保证按下抛竿前角色已正对水面、不触发红球早停。
                     bool aligned_pushed = false;
-                    if (cfg.route_material == "white_line" && std::abs(turn_diff_deg) > 115.0) {
+                    if (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
+                        const double abs_diff = std::abs(turn_diff_deg);
+                        if (!last_cast_released_here || abs_diff > 25.0) {
+                            const double turn_mag = std::clamp(tuning.turn_to_fish_mag, 0.35, 0.85);
+                            const double turn_dur = abs_diff > 115.0 ? 0.235 : (abs_diff > 60.0 ? 0.185 : 0.135);
+                            if (stick.step_move(fish_turn_ang, turn_mag, turn_dur, /*release_after=*/true)) {
+                                aligned_pushed = true;
+                                if (!ctx.should_stop()) ctx.clock->sleep_s(0.14);
+                                detail::emit_info(
+                                    ctx, "见鱼摇杆轻推面向水体（偏角 " +
+                                             std::to_string(static_cast<int>(std::lround(turn_diff_deg))) +
+                                             "°, " + std::to_string(static_cast<int>(std::lround(turn_dur * 1000.0))) +
+                                             "ms@" + std::to_string(turn_mag).substr(0, 4) + "）");
+                            }
+                        }
+                    } else if (cfg.route_material == "white_line" && std::abs(turn_diff_deg) > 115.0) {
                         if (stick.step_move(fish_turn_ang, 0.65, 0.235, /*release_after=*/true)) {
                             aligned_pushed = true;
                             if (!ctx.should_stop()) ctx.clock->sleep_s(0.16);
@@ -3577,16 +3635,30 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         ctx, center(tracked), 0.2, aim_budget_s,
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
                         cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
-                    // 若首轮仍触发红球无效态/拒抛（如背水 180° 首次转身未完全到位），补一次加长转向 240ms 并原地重试。
+                    // 若首轮仍触发红球无效态/拒抛（如站在 90° 砖角或背水转身未到位），
+                    // 白线模式先沿当前白线切向侧移脱角，再低幅推摇杆面向鱼影原地重试。
                     if (!aim.cast_released &&
                         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
                         (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected) &&
                         deadline - ctx.clock->now_s() >= 1.5) {
+                        if (cfg.route_material == "white_line" && tuning.corner_red_sidestep_ms > 0) {
+                            const double sidestep_s =
+                                std::clamp(static_cast<double>(tuning.corner_red_sidestep_ms) * 0.001, 0.08, 0.35);
+                            if (stick.step_move(heading, 0.60, sidestep_s, /*release_after=*/true)) {
+                                if (!ctx.should_stop()) ctx.clock->sleep_s(0.10);
+                                detail::emit_info(
+                                    ctx, "红球早停沿白线切向侧移脱角 " +
+                                             std::to_string(tuning.corner_red_sidestep_ms) + "ms");
+                            }
+                        }
                         const double turn_ang = std::atan2(
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
                             static_cast<double>(center(tracked).x - confirmed_route.feet.x));
-                        if (stick.step_move(turn_ang, 0.62, 0.24, /*release_after=*/true)) {
-                            if (!ctx.should_stop()) ctx.clock->sleep_s(0.20);
+                        const double retry_mag = cfg.route_material == "white_line"
+                                                     ? std::clamp(tuning.turn_to_fish_mag, 0.40, 0.70)
+                                                     : 0.62;
+                        if (stick.step_move(turn_ang, retry_mag, 0.24, /*release_after=*/true)) {
+                            if (!ctx.should_stop()) ctx.clock->sleep_s(0.18);
                             detail::emit_info(ctx, "红球早停二次强对准，推左摇杆 240ms 完整转身面对鱼影");
                             last_move_angle = turn_ang;
                             reacquire_after_align();

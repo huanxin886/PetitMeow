@@ -35,6 +35,11 @@ struct PondTuningConfig {
     // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 消除远距 req_r 超限撤竿）
     bool prefer_closest_fish = true;       // 优先锁定距脚底最近的可达鱼影
     bool skip_confirm_when_still = true;   // 静止态且全量检鱼高分命中时复用当前分割直锁（省 ~0.85s + 消 confirm_failed）
+    bool direct_turn_to_fish_on_sight = true; // 见鱼直接低幅值转向面水并开钓（消除停下不转身原地 confirm_failed）
+    double confirm_min_score = 42.0;       // 直锁最低鱼影分（覆盖 score=44~58 真实鱼影）
+    double confirm_match_radius_720 = 160.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
+    double turn_to_fish_mag = 0.55;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
+    int corner_red_sidestep_ms = 180;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
     double wl_min_fish_cy_720 = 180.0;     // 白线高吞吐模式最小 720p Y
     double wl_max_fish_dist_720 = 285.0;   // 白线高吞吐模式最大 720p 脚距
     double confirm_settle_moving_s = 0.08;
