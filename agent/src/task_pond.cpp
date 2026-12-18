@@ -2909,13 +2909,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                        " water_ok=" + std::to_string(pond_scene_water_valid(fresh_scene) ? 1 : 0) +
                                                        " tracked=(" + std::to_string(tracked.cx) + "," + std::to_string(tracked.cy) + ")");
                             }
-                            return {};
+                            return fresh_fish;
                         }
                         tracked = *same;
                         saw_live_fish = true;
                         last_live_fish_t = ctx.clock->now_s();
                         confirmed_fish_t = last_live_fish_t;
-                        return {*same};
+                        std::vector<FishShadow> ordered;
+                        ordered.reserve(fresh_fish.size());
+                        ordered.push_back(*same);
+                        for (const auto& f : fresh_fish) {
+                            if (f.cx == same->cx && f.cy == same->cy && f.is_gold == same->is_gold) continue;
+                            ordered.push_back(f);
+                        }
+                        return ordered;
                     };
                     auto authorize = [&](const ImageView& fv, Point bobber) {
                         if (ctx.should_stop() || elapsed(ctx, deadline) ||
@@ -2940,12 +2947,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const auto fresh_fish = pond_fish(
                             ctx, cfg, fv, fresh_scene, confirmed_route.feet,
                             auth_route_mask, /*confirming=*/true, /*live_aiming=*/true);
-                        auto same = match_pond_fish_for_confirm(
-                            tracked, fresh_fish, (saw_live_fish ? 95.0 : 140.0) * ctx.mapper->scale(),
-                            cfg.fishing.target_quality);
-                        if (!same && !fresh_fish.empty()) {
-                            // 实线白圈已亮在水面上时，若当前白圈正压在池塘内另一条同品质鱼影上，直接就近认领放行，
-                            // 避免因多鱼切换把已亮白圈拖离鱼身。
+                        // 优先就近认领白圈正下方的同品质鱼影，避免多鱼池塘中 tracked 仍指向邻鱼导致误拒。
+                        std::optional<FishShadow> same;
+                        if (!fresh_fish.empty()) {
                             const FishShadow* hit_any = nullptr;
                             double best_bob_d = auth_tol;
                             for (const auto& f : fresh_fish) {
@@ -2958,25 +2962,32 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             }
                             if (hit_any) same = *hit_any;
                         }
+                        if (!same) {
+                            same = match_pond_fish_for_confirm(
+                                tracked, fresh_fish, (saw_live_fish ? 95.0 : 140.0) * ctx.mapper->scale(),
+                                cfg.fishing.target_quality);
+                        }
                         // 首拍与基线帧/最近实采帧比对防冻结帧；首拍已通过后的 60ms 二次复核不再因静止白圈自拒。
                         const bool frame_ok = release_verified ||
                                               route_frame_changed(pre_aim_frame.view(), fv) ||
                                               route_frame_changed(last_live_frame.view(), fv);
                         const double now_auth_s = ctx.clock->now_s();
                         const double bob_d = same ? distance(center(*same), bobber) : distance(center(tracked), bobber);
-                        if (same) {
+                        const bool fresh_enough =
+                            (saw_live_fish && (now_auth_s - last_live_fish_t) <= 2.2) ||
+                            ((now_auth_s - confirmed_fish_t) <= 3.5);
+                        if (same && bob_d <= auth_tol) {
                             tracked = *same;
                             saw_live_fish = true;
                             last_live_fish_t = now_auth_s;
                             confirmed_fish_t = now_auth_s;
-                            release_verified = bob_d <= auth_tol && frame_ok;
+                            release_verified = frame_ok;
                         } else {
-                            // 实线白圈正压在暗色鱼影上方时，单帧鱼影检测易被白圈遮挡；
-                            // 若近期已实时锁定或刚完成预对准复检（<=3.5s）且落点仍在安全水面及 auth_tol 内，允许放行。
-                            const bool fresh_enough =
-                                (saw_live_fish && (now_auth_s - last_live_fish_t) <= 2.2) ||
-                                ((now_auth_s - confirmed_fish_t) <= 3.5);
-                            release_verified = fresh_enough && bob_d <= auth_tol && frame_ok;
+                            // 实线白圈正压在暗色鱼影上方时，单帧鱼影检测易被白圈遮挡（多鱼池塘中可能只检出 100px 外的邻鱼）；
+                            // 若 ONNX 实线分类器已确认高亮实线且落点在实时有效水面内、近期有新鲜鱼影观测，允许遮挡放行。
+                            const double occluded_tol =
+                                cfg.fishing.use_onnx ? (185.0 * ctx.mapper->scale()) : auth_tol;
+                            release_verified = fresh_enough && bob_d <= occluded_tol && frame_ok;
                         }
                         if (!release_verified) {
                             PETIT_DBG_LOG(ctx, "[鱼塘放行拒收] same=" + std::to_string(same ? 1 : 0) +
@@ -3481,9 +3492,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
                         clear_stale_turn_state();
                         (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
-                        // 刚钓上鱼说明当前视角已对准富鱼水域，不强制大幅转镜以免把镜头甩离池塘白白寻路 15 秒；
-                        // 仅在未上鱼/瞄准取消时才重新对齐水域。
-                        if (reel != detail::PondReelOutcome::Caught) {
+                        // 刚钓上鱼或当前画面已有明确池塘水面时，不强制大幅转镜以免把镜头甩离池塘白白寻路 15 秒；
+                        // 仅在未上鱼且水域视野丢失时才重新对齐水域。
+                        if (reel != detail::PondReelOutcome::Caught && !pond_scene_water_valid(confirmed_scene)) {
                             need_water_cam_realign = true;
                         }
                         water_cam_tracker.reset();

@@ -2384,7 +2384,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 static_cast<double>(rbh.center.x) - pfx,
                                 static_cast<double>(rbh.center.y) - pfy) / s;
                         }
-                        const double nudge_thresh_720 = (v_sp_720 >= 18.0) ? 14.0 : 18.0;
+                        const double nudge_thresh_720 = (v_sp_720 >= 18.0) ? 20.0 : 24.0;
                         if (std::max(nearby_d_720, pred_d_720) >= nudge_thresh_720 && remain_s > 0.22) {
                             // 若上一拍刚发出的收心指令仍在 L=1..2 管线在途，先等其落地再决定是否补推，杜绝重复收心过冲。
                             if (v037_nudges > 0 && drift_720 < 4.0 && v037_nudge_waits < 2 &&
@@ -2393,7 +2393,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 ctx.clock->sleep_s(0.020);
                                 continue;
                             }
-                            if (v037_nudges < 2) {
+                            const int max_v037_nudges = (nearby_d_720 <= 30.0) ? 1 : 2;
+                            if (v037_nudges < max_v037_nudges) {
                                 ++v037_nudges;
                                 double target_cx = static_cast<double>(nearby->cx);
                                 double target_cy = static_cast<double>(nearby->cy);
@@ -2442,8 +2443,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                     last_sent_dx = 0.0;
                                     last_sent_dy = 0.0;
                                 }
-                            } else if (prof.predictive_lead && v_sp_720 >= 12.0 && pred_d_720 >= 28.0 && remain_s > 0.30) {
-                                // 2 次收心仍未追平快速游动鱼的预测落点：严禁按滞后位置盲抛，带着速度预测回到主循环继续追击。
+                            } else if (prof.predictive_lead && v_sp_720 >= 12.0 && nearby_d_720 >= 32.0 &&
+                                       pred_d_720 >= 28.0 && remain_s > 0.30) {
+                                // 收心仍未追平快速游动鱼且当前实线离鱼心仍 >=32px：带着速度预测回到主循环继续追击。
                                 const auto [pfx, pfy] = tracker.predict_position(post_det_now, s);
                                 cur_fx = pfx;
                                 cur_fy = pfy;
@@ -2458,6 +2460,35 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 break;
                             }
                         }
+                        verified_bobber = rbh.center;
+                        verified_frame = std::move(rcap.value);
+                        confirmed_v037_hit = true;
+                        break;
+                    }
+
+                    const double d_solid_to_pred_720 =
+                        std::hypot(static_cast<double>(rbh.center.x) - r_pred_fx,
+                                   static_cast<double>(rbh.center.y) - r_pred_fy) / s;
+                    // 实机 1 帧直达或微扫亮圈时，高亮实线白圈会直接遮盖深色鱼影导致帧内检鱼漏检；
+                    // 若已在起手前锁定鱼影且 2.8s 内在目标 135px 内检出稳定实线亮圈，视为遮挡命中，
+                    // 优先于多鱼场景的 relocated 跳鱼（避免在两条鱼之间来回乒乓把已亮白圈拖离鱼身）。
+                    const bool pre_cast_occluded_fresh =
+                        !ever_saw_real_fish && ((rnow - started) <= 2.8) &&
+                        (d_solid_to_pred_720 <= 135.0);
+                    const bool obs_fresh =
+                        (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.6)) ||
+                        pre_cast_occluded_fresh;
+                    const bool obs_truly_stale =
+                        ever_saw_real_fish ? ((rnow - last_real_fish_obs_t) > 2.6) : ((rnow - started) > 2.8);
+                    const bool stable_occluded =
+                        (drift_720 <= 28.0 && obs_fresh) ||
+                        (verify_pass >= 1 && drift_720 <= 36.0 &&
+                         ((ever_saw_real_fish && (rnow - last_real_fish_obs_t) <= 3.0) ||
+                          pre_cast_occluded_fresh));
+                    const bool strong_ai_solid =
+                        rbh.ai_used && is_verified_solid_reticle(rbh) &&
+                        (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85);
+                    if (stable_occluded && (relocated == nullptr || strong_ai_solid)) {
                         verified_bobber = rbh.center;
                         verified_frame = std::move(rcap.value);
                         confirmed_v037_hit = true;
@@ -2504,30 +2535,6 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         break;
                     }
 
-                    const double d_solid_to_pred_720 =
-                        std::hypot(static_cast<double>(rbh.center.x) - r_pred_fx,
-                                   static_cast<double>(rbh.center.y) - r_pred_fy) / s;
-                    // 实机 1 帧直达或微扫亮圈时，高亮实线白圈会直接遮盖深色鱼影导致帧内检鱼漏检；
-                    // 若已在起手前锁定鱼影且 2.8s 内在目标 135px 内连续 2 帧检出稳定实线亮圈，视为遮挡命中放行。
-                    const bool pre_cast_occluded_fresh =
-                        !ever_saw_real_fish && ((rnow - started) <= 2.8) &&
-                        (d_solid_to_pred_720 <= 135.0);
-                    const bool obs_fresh =
-                        (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.6)) ||
-                        pre_cast_occluded_fresh;
-                    const bool obs_truly_stale =
-                        ever_saw_real_fish ? ((rnow - last_real_fish_obs_t) > 2.6) : ((rnow - started) > 2.8);
-                    const bool stable_occluded =
-                        (drift_720 <= 28.0 && obs_fresh) ||
-                        (verify_pass >= 1 && drift_720 <= 36.0 &&
-                         ((ever_saw_real_fish && (rnow - last_real_fish_obs_t) <= 3.0) ||
-                          pre_cast_occluded_fresh));
-                    if (stable_occluded) {
-                        verified_bobber = rbh.center;
-                        verified_frame = std::move(rcap.value);
-                        confirmed_v037_hit = true;
-                        break;
-                    }
                     if (strict_hit && obs_truly_stale) {
                         stale_v037_abort = true;
                         break;
