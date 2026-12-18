@@ -21,40 +21,40 @@ inline constexpr int kPondBlurredRodOccludedTicks = 3;
 struct PondTuningConfig {
     // 1. 热重载控制
     std::string tuning_file;               // 空串时 Android 默认检测 debug/pond_tuning.json；宿主单测默认不读盘
-    double hot_reload_interval_s = 2.0;    // 运行中 mtime 轮询热重载间隔（秒）
+    double hot_reload_interval_s = 1.0;    // 运行中 mtime 轮询热重载间隔（秒）
 
     // 2. 持续水体算法找鱼与刹停
     bool water_watch_enabled = true;
     int water_watch_slice_ms = 40;         // 巡航切片内水体抓帧间隔（ms）
-    double water_watch_min_score = 48.0;   // 非金鱼影最低水体差分评分（过滤弱水纹，防高频误刹）
-    double water_watch_false_brake_cooldown_s = 1.0;
-    double water_watch_confirm_fail_cooldown_s = 1.5;
-    bool water_watch_during_guide_back = true;
+    double water_watch_min_score = 58.0;   // 非金鱼影最低水体差分评分（过滤弱水纹，防高频误刹）
+    double water_watch_false_brake_cooldown_s = 2.0;
+    double water_watch_confirm_fail_cooldown_s = 1.2;
+    bool water_watch_during_guide_back = false;
     bool allow_fish_during_turn = true;    // 弯道/回线时是否允许找鱼
 
     // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 消除远距 req_r 超限撤竿）
     bool prefer_closest_fish = true;       // 优先锁定距脚底最近的可达鱼影
     bool skip_confirm_when_still = true;   // 静止态且全量检鱼高分命中时复用当前分割直锁（省 ~0.85s + 消 confirm_failed）
     bool direct_turn_to_fish_on_sight = true; // 见鱼直接低幅值转向面水并开钓（消除停下不转身原地 confirm_failed）
-    double confirm_min_score = 42.0;       // 直锁最低鱼影分（覆盖 score=44~58 真实鱼影）
-    double confirm_match_radius_720 = 160.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
-    double turn_to_fish_mag = 0.55;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
-    int corner_red_sidestep_ms = 180;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
-    double wl_min_fish_cy_720 = 180.0;     // 白线高吞吐模式最小 720p Y
-    double wl_max_fish_dist_720 = 285.0;   // 白线高吞吐模式最大 720p 脚距
-    double confirm_settle_moving_s = 0.08;
-    double confirm_settle_still_s = 0.06;
+    double confirm_min_score = 50.0;       // 直锁最低鱼影分（覆盖真实鱼影并过滤远岸假影）
+    double confirm_match_radius_720 = 200.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
+    double turn_to_fish_mag = 0.42;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
+    int corner_red_sidestep_ms = 280;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
+    double wl_min_fish_cy_720 = 190.0;     // 白线高吞吐模式最小 720p Y
+    double wl_max_fish_dist_720 = 245.0;   // 白线高吞吐模式最大 720p 脚距
+    double confirm_settle_moving_s = 0.10;
+    double confirm_settle_still_s = 0.04;
 
     // 4. 巡逻步长、尖角恢复与视角链式衔接
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
-    int post_fish_pitch_passes = 3;        // 钓获后压俯视角次数（0~3；热重载可设为 0/1 提速）
-    double cruise_step_s = 0.50;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认
+    int post_fish_pitch_passes = 0;        // 钓获后压俯视角次数（0~3；实机验证 0 提速连钓）
+    double cruise_step_s = 0.80;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认
 
     // 5. 等咬超时与收竿结算
-    double wl_fast_bite_timeout_s = 9.5;   // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
+    double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
-    double post_reel_wait_s = 0.80;        // 收线后 OCR/视觉补等上限（秒）
+    double post_reel_wait_s = 0.15;        // 收线后 OCR/视觉补等上限（秒）
 };
 
 struct PondFishingConfig {
