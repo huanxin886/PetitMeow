@@ -1313,6 +1313,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     // 解耦缓存帧与低纹理 VO 兜底 ([H-05])；连续未确认浮漂容错 ([H-04])；模糊遮挡状态机 (#547)。
     int ui_blocked_frames = 0;
     int route_lost_frames = 0;
+    bool retried_line_loss_popup = false;
     int dead_end_ticks = 0;
     int unchanged_moves = 0;
     int low_texture_steps = 0;
@@ -2080,6 +2081,41 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             const int rc = handle_net_boundary(/*require_visual_hint=*/false);
             if (rc < 0) break;
             if (rc > 0) continue;
+            // 对齐 PR #828：宣告白线丢失前绕过冷却复查社交/引导/领奖弹窗，确认 HUD 恢复后重置寻线。
+            if (!retried_line_loss_popup && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                retried_line_loss_popup = true;
+                auto fresh = ctx.frames->capture();
+                if (fresh.ok() && frame_geometry_ok(ctx, fresh.value.view(), geometry, safe)) {
+                    const auto fv = fresh.value.view();
+                    const bool had_popup =
+                        detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
+                        detail::has_center_guide_modal_cue(fv, *ctx.mapper) ||
+                        !ctx.hud_probe->is_idle_hud(fv, *ctx.mapper) ||
+                        detail::is_blurred_rod_occluded(*ctx.hud_probe, fv, *ctx.mapper);
+                    if (had_popup && try_mobile_safe_overlay_dismiss(ctx, stick, fv, /*allow_corner_skip=*/true)) {
+                        // 连续两帧复核，确认弹窗彻底关闭且主世界钓鱼界面恢复后再重置丢线保护。
+                        ctx.clock->sleep_s(0.20);
+                        auto v1 = ctx.frames->capture();
+                        auto v2 = (!ctx.should_stop() && v1.ok()) ? ctx.frames->capture() : Result<Image>{};
+                        const auto hud_restored = [&](const Result<Image>& cap) {
+                            if (!cap.ok() || !frame_geometry_ok(ctx, cap.value.view(), geometry, safe)) return false;
+                            const auto v = cap.value.view();
+                            return !detect_friend_summary_popup(v, *ctx.mapper).has_value() &&
+                                   !detail::has_center_guide_modal_cue(v, *ctx.mapper) &&
+                                   ctx.hud_probe->is_idle_hud(v, *ctx.mapper) &&
+                                   !detail::is_blurred_rod_occluded(*ctx.hud_probe, v, *ctx.mapper);
+                        };
+                        if (hud_restored(v1) && hud_restored(v2)) {
+                            route_lost_frames = 0;
+                            dead_end_ticks = 0;
+                            popup_state.reset_after_overlay();
+                            detail::emit_info(ctx, "白线丢失前检测到弹窗，已关闭并重新寻找白线");
+                            continue;
+                        }
+                        detail::emit_info(ctx, "弹窗处理后尚未确认钓鱼界面恢复，保留丢线保护");
+                    }
+                }
+            }
             if (!moved) {
                 detail::emit_warn(ctx, "开局未能识别脚下路线（当前材质=" + cfg.route_material +
                                            "）：请确认路线材质与地面一致（如柏油路需选城市柏油路），并站上路线对准前方");
@@ -2091,6 +2127,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             break;
         }
         route_lost_frames = 0;
+        retried_line_loss_popup = false;
         dead_end_ticks = 0;
         if (!guiding_back) {
             fishing_last_tick = false;

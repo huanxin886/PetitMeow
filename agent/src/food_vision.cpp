@@ -1009,7 +1009,7 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
         frame_bgr.width() < 160 || frame_bgr.height() < 120) {
         return std::nullopt;
     }
-    constexpr int kNormW = 72;
+    constexpr int kNormW = 114;
     constexpr int kNormH = 130;
     const Rect roi = mapper.map_roi(kFriendSummaryCloseRoiSpec).clamped(frame_bgr.width(), frame_bgr.height());
     if (roi.w < 12 || roi.h < 20) {
@@ -1092,6 +1092,34 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
             const double aspect = static_cast<double>(bw) / static_cast<double>(std::max(1, bh));
             if (aspect < 0.58 || aspect > 1.72) continue;
 
+            // 对齐 PR #828：5x5 X 字形几何校验（四对角白臂 + 四轴向凹口，过滤实心白圆/高亮图标误报）。
+            double grid[5][5] = {};
+            int gcnt[5][5] = {};
+            for (int gy = 0; gy < bh; ++gy) {
+                const int cy5 = std::min(4, (gy * 5) / bh);
+                for (int gx = 0; gx < bw; ++gx) {
+                    const int cx5 = std::min(4, (gx * 5) / bw);
+                    ++gcnt[cy5][cx5];
+                    const std::size_t gidx = static_cast<std::size_t>((min_y + gy) * kNormW + (min_x + gx));
+                    if (labels[gidx] == cur_label) {
+                        grid[cy5][cx5] += 1.0;
+                    }
+                }
+            }
+            for (int r5 = 0; r5 < 5; ++r5) {
+                for (int c5 = 0; c5 < 5; ++c5) {
+                    if (gcnt[r5][c5] > 0) {
+                        grid[r5][c5] /= static_cast<double>(gcnt[r5][c5]);
+                    }
+                }
+            }
+            const double c_min = std::min({grid[0][0], grid[0][4], grid[4][0], grid[4][4]});
+            const double c_mean = 0.25 * (grid[0][0] + grid[0][4] + grid[4][0] + grid[4][4]);
+            const double n_mean = 0.25 * (grid[0][2] + grid[4][2] + grid[2][0] + grid[2][4]);
+            if (grid[2][2] < 0.60 || c_min < 0.22 || (c_mean - n_mean) < 0.15) {
+                continue;
+            }
+
             const double cx = sum_x / static_cast<double>(area);
             const double cy = sum_y / static_cast<double>(area);
             const double span = static_cast<double>(std::max(bw, bh));
@@ -1133,7 +1161,7 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
                                0, frame_bgr.height() - 1),
                 };
                 hit.close_pt_720 = {
-                    static_cast<int>(std::lround(1024.0 + cx)),
+                    static_cast<int>(std::lround(1010.0 + cx)),
                     static_cast<int>(std::lround(78.0 + cy)),
                 };
                 best = hit;
@@ -1213,9 +1241,14 @@ std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& fra
         }
     }
 
-    // 3. 卡片右侧深海蓝书边 (1056, 245, 38, 250)：B-R>=10 & 18<=V<=190 占比 >= 0.55（拦截沙滩误报）。
+    // 3. 卡片右侧深海蓝书边：对齐 PR #828 以检测到的 X 按钮中心锚定 (close_x - 6)，兼容裁剪/宽屏偏移。
+    const auto close_hit = locate_friend_summary_close_impl(frame_bgr, mapper);
+    if (!close_hit.has_value()) {
+        return std::nullopt;
+    }
     {
-        const Rect rb = map_center_roi(1056.0, 245.0, 38.0, 250.0);
+        const double border_x = static_cast<double>(close_hit->close_pt_720.x) - 6.0;
+        const Rect rb = map_center_roi(border_x, 245.0, 38.0, 250.0);
         if (rb.empty()) return std::nullopt;
         const int step = std::max(1, static_cast<int>(std::lround(3.0 * ui_s)));
         int tot = 0, hit = 0;
@@ -1234,7 +1267,7 @@ std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& fra
         }
     }
 
-    return locate_friend_summary_close_impl(frame_bgr, mapper);
+    return close_hit;
 }
 
 std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& frame_bgr) {
