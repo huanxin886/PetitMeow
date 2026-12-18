@@ -59,7 +59,10 @@ data class PatrolRunSummary(
     val effectiveLimitDisplay: String,
     val catchLimitActive: Boolean,
     val useOnnx: Boolean,
-    val actualModelSummary: String,
+    /** 05-B：由静态计划推导的预期模型摘要，绝不等同于运行期实际加载模型 */
+    val expectedModelSummary: String,
+    /** 05-B：仅在收到运行期实测覆写/ACK 后填充；运行期未确认前保持 null */
+    val actualModelSummary: String? = null,
     val touchBackend: String,
     val semanticHash: String,
 ) {
@@ -72,7 +75,8 @@ data class PatrolRunSummary(
         append(" | sprint_mode=").append(sprintMode)
         append(" | mode=").append(patrolModeDisplay)
         append(" | limit=").append(effectiveLimitDisplay)
-        append(" | model=").append(actualModelSummary)
+        append(" | expected_model=").append(expectedModelSummary)
+        append(" | actual_model=").append(actualModelSummary ?: "unverified")
         append(" | touch=").append(touchBackend)
     }
 }
@@ -94,6 +98,7 @@ object RunPlanBuilder {
     const val SUMMARY_KEY_EFFECTIVE_PATROL_LIMIT = "effective_patrol_limit"
     const val SUMMARY_KEY_CATCH_LIMIT_ACTIVE = "catch_limit_active"
     const val SUMMARY_KEY_USE_ONNX = "use_onnx"
+    const val SUMMARY_KEY_EXPECTED_MODEL = "expected_model"
     const val SUMMARY_KEY_ACTUAL_MODEL = "actual_model"
     const val SUMMARY_KEY_TOUCH_BACKEND = "touch_backend"
     const val SUMMARY_KEY_SEMANTIC_HASH = "semantic_hash"
@@ -441,9 +446,10 @@ object RunPlanBuilder {
             val useOnnx = expected?.get("use_onnx")?.jsonPrimitive?.booleanOrNull
                 ?: opts[SUMMARY_KEY_USE_ONNX]?.toBooleanStrictOrNull()
                 ?: true
-            val actualModel = actualModelOverride?.takeIf(String::isNotBlank)
-                ?: opts[SUMMARY_KEY_ACTUAL_MODEL]
+            // 05-B：预期模型来自静态计划推导，实际模型仅接受运行期已核验覆写/ACK，绝不提前预填
+            val expectedModel = opts[SUMMARY_KEY_EXPECTED_MODEL]?.takeIf(String::isNotBlank)
                 ?: defaultModelSummary(useOnnx)
+            val actualModel = actualModelOverride?.trim()?.takeIf(String::isNotBlank)
             val semanticHash = normalized?.semanticHash
                 ?: opts[SUMMARY_KEY_SEMANTIC_HASH].orEmpty()
 
@@ -462,6 +468,7 @@ object RunPlanBuilder {
                 effectiveLimitDisplay = formatEffectiveLimitDisplay(customStop, effectiveSeconds),
                 catchLimitActive = catchLimitActive,
                 useOnnx = useOnnx,
+                expectedModelSummary = expectedModel,
                 actualModelSummary = actualModel,
                 touchBackend = resolvedTouch,
                 semanticHash = semanticHash,
@@ -636,7 +643,8 @@ object RunPlanBuilder {
                     SUMMARY_KEY_EFFECTIVE_PATROL_LIMIT to formatEffectiveLimitDisplay(customStop, effectiveSeconds),
                     SUMMARY_KEY_CATCH_LIMIT_ACTIVE to catchLimitActive.toString(),
                     SUMMARY_KEY_USE_ONNX to useOnnx.toString(),
-                    SUMMARY_KEY_ACTUAL_MODEL to defaultModelSummary(useOnnx),
+                    // 05-B：静态计划仅写入预期模型，严禁预填 actual_model
+                    SUMMARY_KEY_EXPECTED_MODEL to defaultModelSummary(useOnnx),
                     SUMMARY_KEY_TOUCH_BACKEND to controllerLabel,
                     SUMMARY_KEY_SEMANTIC_HASH to normalized.semanticHash,
                 )
