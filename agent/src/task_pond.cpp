@@ -1521,6 +1521,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         if (mask_at(watch_water, watch_scene.size, watch_feet)) return false;
         auto fast_cands = pond_fish_fast_water(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m);
         for (const auto& fish : fast_cands) {
+            if (!fish.is_gold && fish.score < 38) continue;
             const Point fpt = center(fish);
             if (fail_skip_zone.remaining_s(fpt, fish.is_gold, now_s, w_scale) > 0.0) continue;
             const auto dec = evaluate_pond_cast_gate(
@@ -1916,8 +1917,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         ui_blocked_frames = 0;
 
         // 在执行 ~350-500ms 重型 inland_seg 之前，先用上一帧水体掩膜跑 ~5-15ms 轻量水体鱼影算法：
-        // 若正在移动且水面已出现可达鱼影，立刻松杆刹停，避免边跑边分割导致 180-250px 过冲丢鱼。
-        if (stick.is_move_held() && !skip_search_once && last_valid_water_scene.has_value() &&
+        // 若正在正常巡航且水面已出现可达鱼影，立刻松杆刹停，避免边跑边分割导致 180-250px 过冲丢鱼；
+        // 处于回线恢复中（guide_back_steps > 0）时先完成回线，避免在拐角反复刹停卡住回线。
+        if (stick.is_move_held() && !skip_search_once && guide_back_steps == 0 &&
+            last_valid_water_scene.has_value() &&
             water_watch_sees_fish(frame, *last_valid_water_scene, last_valid_route_mask.view(),
                                   route_feet(*ctx.mapper))) {
             release_sprint_hold(TouchReleaseReason::Interact);
@@ -2702,20 +2705,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             const int rc = handle_net_boundary(/*require_visual_hint=*/false);
             if (rc < 0) break;
             if (rc > 0) continue;
-            if (moved && cfg.auto_lock_pitch && post_move_lost_recoveries < 3 &&
+            if (moved && cfg.auto_lock_pitch && post_move_lost_recoveries < 6 &&
                 !ctx.should_stop() && !elapsed(ctx, deadline)) {
                 ++post_move_lost_recoveries;
                 route_lost_frames = 0;
                 guide_back_steps = 0;
                 guide_back_no_improve = 0;
                 last_guide_back_angle.reset();
+                // 90° 尖角处旧 heading 常指向拐角外侧水面导致连续失线：置位 fishing_last_tick 触发下一帧
+                // 干侧正交白线臂重锁（保持 locked_water_side 单向巡塘），避免站在线上却 3 次失线强停。
+                fishing_last_tick = true;
+                clear_stale_turn_state();
                 release_sprint_hold(TouchReleaseReason::Risk);
                 (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
                 need_water_cam_realign = true;
                 water_cam_tracker.reset();
                 clear_motion_anchor();
                 detail::emit_warn(ctx, "巡逻途中短暂失线（第 " + std::to_string(post_move_lost_recoveries) +
-                                           "/3 次），自动重压俯视角并重对齐水域恢复路线");
+                                           "/6 次），已重置旧航向并重压俯视角恢复脚下白线");
                 continue;
             }
             if (!moved) {
@@ -3758,6 +3765,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     pond_find_t0 = ctx.clock->now_s();
                     continue;
                 }
+                if (early_water_fish_braked) {
+                    water_watch_false_brake_until_s = ctx.clock->now_s() + 2.5;
+                }
                 if (const auto line = skip_audit.observe(
                         PondSkipAuditReason::ConfirmFailed, center(candidates.front()),
                         candidates.front().is_gold, ctx.clock->now_s(), ctx.mapper->scale());
@@ -3979,7 +3989,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 // 在巡航切片窗口内以 ~45ms 高频抓帧并运行轻量水体掩膜背景差分算法，一见鱼影即刻松杆刹停。
                 const double slice_end_s = ctx.clock->now_s() + rem_slice_s;
                 const bool can_water_watch =
-                    !bypass_step_active && !skip_search_once && pond_scene_water_valid(active_scene);
+                    !guiding_back && !bypass_step_active && !skip_search_once && pond_scene_water_valid(active_scene);
                 while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                     const double left_s = slice_end_s - ctx.clock->now_s();
                     if (left_s <= 0.005) break;
