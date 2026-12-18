@@ -7124,15 +7124,15 @@
     "Cooking_CustomMaxRounds": {
       "type": "input",
       "label": "自定义烹饪轮数",
-      "description": "输入希望连续烹饪的轮数（范围 1–999；仅当上方选择「自定义轮数」时生效）。",
+      "description": "输入希望连续烹饪的轮数（范围 0–10000；填 0 表示不限次数，持续烹饪直至手动停止、材料耗尽或触发品质上限守卫；仅当上方选择「自定义轮数」时生效）。",
       "inputs": [
         {
           "name": "max_rounds",
-          "label": "轮数（1–999）",
+          "label": "轮数（0=不限，1–10000）",
           "pipeline_type": "int",
-          "default": "15",
-          "verify": "^[1-9][0-9]{0,2}$",
-          "pattern_msg": "请输入 1 到 999 之间的整数"
+          "default": "0",
+          "verify": "^(0|[1-9][0-9]{0,3}|10000)$",
+          "pattern_msg": "请输入 0 到 10000 之间的整数（0 表示不限次数）"
         }
       ],
       "pipeline_override": {

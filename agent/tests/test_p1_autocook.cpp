@@ -410,8 +410,12 @@ PETIT_TEST(AutoCookConfigJsonParsingAndLegacyCompat) {
         EXPECT_EQ(merged_assist.effective_assist_max_dishes(), 15);
     }
 
-    // 自定义烹饪轮数：支持任意整数/数字字符串（1..999），超上限夹紧到 999
+    // 自定义烹饪轮数：支持 0（不限次数）及 1..10000 整数/数字字符串，超上限夹紧到 10000
     {
+        const auto custom_zero_str = petit::AutoCookTaskConfig::from_json(R"({"max_rounds": "0"})");
+        EXPECT_EQ(custom_zero_str.effective_max_rounds(), 0);
+        EXPECT_TRUE(custom_zero_str.has_explicit_max_rounds);
+
         const auto custom_int = petit::AutoCookTaskConfig::from_json(R"({"max_rounds": 15})");
         EXPECT_EQ(custom_int.effective_max_rounds(), 15);
         EXPECT_TRUE(custom_int.has_explicit_max_rounds);
@@ -420,8 +424,11 @@ PETIT_TEST(AutoCookConfigJsonParsingAndLegacyCompat) {
         EXPECT_EQ(custom_str.effective_max_rounds(), 750);
         EXPECT_TRUE(custom_str.has_explicit_max_rounds);
 
-        const auto custom_cap = petit::AutoCookTaskConfig::from_json(R"({"max_rounds": 1500})");
-        EXPECT_EQ(custom_cap.effective_max_rounds(), 999);
+        const auto custom_max = petit::AutoCookTaskConfig::from_json(R"({"max_rounds": 10000})");
+        EXPECT_EQ(custom_max.effective_max_rounds(), 10000);
+
+        const auto custom_cap = petit::AutoCookTaskConfig::from_json(R"({"max_rounds": 15000})");
+        EXPECT_EQ(custom_cap.effective_max_rounds(), 10000);
     }
 }
 
