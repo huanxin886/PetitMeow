@@ -488,11 +488,11 @@ struct PierBypassTuningConfig {
     int tidal_ahead_min_px = 60000;         // [4000, 120000]
     int tidal_feet_min_px = 22000;          // [2000, 60000]
     int under_feet_min_px = 10000;          // [1500, 50000]
-    int eff_feet_min_px = 22000;            // [1500, 50000]
-    int eff_feet_front_min_px = 14000;      // [1000, 40000]
-    int ahead_min_px = 28000;               // [4000, 80000]
-    int total_min_px = 36000;               // [6000, 120000]
-    int total_ahead_min_px = 26000;         // [2000, 60000]
+    int eff_feet_min_px = 20000;            // [1500, 50000]
+    int eff_feet_front_min_px = 12000;      // [1000, 40000]
+    int ahead_min_px = 18000;               // [4000, 80000]
+    int total_min_px = 26000;               // [6000, 120000]
+    int total_ahead_min_px = 14000;         // [2000, 60000]
 
     // 3) 陆侧一次性绕桥执行预算与内陆墙早停阈值。
     double phase1_deadline_s = 9.5;         // [3.0, 30.0]

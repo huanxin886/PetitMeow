@@ -3777,6 +3777,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     ShoreFeatures phase1_anchor_feat{};
     double phase1_anchor_t = -1.0;
     bool cleared_pier = false;
+    int clear_pier_streak = 0;
     int phase1_step_count = 0;
     int pure_inland_stall_escape_steps = 0;
     Image prev_f;
@@ -3818,7 +3819,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         const double dt = std::clamp(now_t - prev_t, 0.0, 0.5);
 
         CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
-        filter_pier_mask_by_texture(fv, sc, tuning);
+        // R80：已确认进入真实木码头绕行后，不再用严格纹理梯度过滤挖空平滑木斜坡，避免单帧闪丢导致假报清桥。
         const OceanSegmentResult& oc = sc.ocean;
         const PierObstacleState p_st = analyze_pier_obstacle(sc.pier_mask_small.view());
 
@@ -3978,16 +3979,21 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             (p_st.ahead_px < 3000) &&
             (p_st.side_front_px < tuning.phase1_clear_side_max_px) &&
             (p_st.total_px < tuning.phase1_clear_total_max_px);
-        // R62/R63：宽大码头必须先向前推进越过坡道口（forward_s >= 0.40s 或 >=5 步且已走完前几拍侧移），
-        // 严禁刚纯侧移 1~2 拍（forward_s≈0）就切 Phase 2，同时避免光滑沙滩 mot 偏低导致 forward_s 涨不满 0.85s 误卡。
+        // R80：宽大码头必须连续 3 帧清桥且前推 >=1.1s + 陆移 >=0.6s 才算真正越过斜坡，彻底杜绝单帧闪丢 1.3s 假绕过！
         const bool moved_past_pier =
             saw_wide_pier
-                ? (forward_s >= 0.40 || (phase1_step_count >= 5 && prev_moving_forward))
-                : ((forward_s >= 0.35) || (inland_moved_s >= 0.40) || (phase1_step_count >= 2));
+                ? (forward_s >= 1.10 && inland_moved_s >= 0.60)
+                : ((forward_s >= 0.55) || (inland_moved_s >= 0.50 && phase1_step_count >= 3));
         if (truly_clear_of_pier && moved_past_pier) {
-            cleared_pier = true;
-            handoff_seed_frame = std::move(cap.value);
-            break;
+            ++clear_pier_streak;
+            const int need_clear_streak = saw_wide_pier ? 3 : 2;
+            if (clear_pier_streak >= need_clear_streak) {
+                cleared_pier = true;
+                handoff_seed_frame = std::move(cap.value);
+                break;
+            }
+        } else {
+            clear_pier_streak = 0;
         }
 
         // 先校验深入内陆丢海中止，避免 ocean_ratio < 0.03 时木码头分割置空误判为已越过码头。
@@ -4087,7 +4093,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         const ImageView fv = cur_frame.view();
         const double now_t = ctx.clock->now_s();
         CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
-        filter_pier_mask_by_texture(fv, sc, tuning);
+        // R80：已确认进入真实木码头绕行后，不再用严格纹理梯度过滤挖空平滑木斜坡，避免单帧闪丢导致假报清桥。
         const OceanSegmentResult& oc = sc.ocean;
         const Image& pm = sc.pier_mask_small;
         const PierObstacleState p_st = analyze_pier_obstacle(pm.view());
@@ -10005,7 +10011,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                            "% dark=" + std::to_string(static_cast<int>(std::lround(b3d.dark_share * 100.0))) +
                                            "% mot=" + std::to_string(static_cast<int>(std::lround(last_scene_motion * 10.0))) +
                                            " shift=" + std::to_string(static_cast<int>(std::lround(last_land_shift))) +
-                                           " bg=" + std::to_string(beach_guard_history.size()) +
+                                           " pa=" + std::to_string(pier_state.ahead_px / 1000) +
+                                           "k pt=" + std::to_string(pier_state.total_px / 1000) +
+                                           "k pf=" + std::to_string(pier_state.under_feet_px / 1000) +
+                                           "k bg=" + std::to_string(beach_guard_history.size()) +
                                            " sec=" + std::to_string(static_cast<int>(std::lround(close_boulder_sec * 100.0))) + "cs");
                 }
             );
@@ -10017,6 +10026,55 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (boulder_wall_hit && boulder_pinned && close_boulder_sec >= required_boulder_sec) {
                 close_boulder_sec = 0.0;
                 boulder_miss_grace = 0;
+                // R79：码头保护盾——若前方/侧前已存在明显木码头/木斜坡像素（且非赶海珊瑚浅滩），
+                // 严禁把码头木墙/阴影误判为巨石岩崖触发 180° 掉头，改为直接从陆侧（左/右对称）绕过码头！
+                const bool pier_present_guard =
+                    !on_coral_tidal_flat && side != OceanSide::None &&
+                    (pier_state.ahead_px >= 8000 || pier_state.total_px >= 14000 ||
+                     pier_state.side_front_px >= 9000 || pier_state.under_feet_px >= 2000);
+                if (pier_present_guard) {
+                    const std::string bypass_dir_label =
+                        (side == OceanSide::Left) ? "右侧(陆侧)" : "左侧(陆侧)";
+                    detail::emit_info(ctx, "前方为木码头/木斜坡结构（pa=" +
+                                               std::to_string(pier_state.ahead_px / 1000) + "k pt=" +
+                                               std::to_string(pier_state.total_px / 1000) +
+                                               "k），禁止巨石误掉头，改从" + bypass_dir_label + "绕过……");
+                    stick.release_camera(TouchReleaseReason::Interact);
+                    stick.release_move(TouchReleaseReason::Interact);
+                    sync_sprint_rearm_on_stick_drop();
+                    nav_trk.flush_yaw();
+                    stop_cruise_timing();
+                    ++res.obstacle_bypass_attempts;
+                    bool pier_hit_inland_boundary = false;
+                    const bool bp_ok = bypass_pier_obstacle(
+                        ctx, stick, nav, side, coast_track_offset, deadline, eff_feet_px, seg_ai,
+                        cfg.effective_continuous_sprint(), &pier_hit_inland_boundary, &shot_throttle, &pier_tuning);
+                    if (ctx.should_stop()) break;
+                    pier_bypass_cooldown_until = ctx.clock->now_s() + (bp_ok ? 10.0 : 1.5);
+                    if (bp_ok) {
+                        pier_bypass_fail_streak = 0;
+                        pier_cooldown_from_failure = false;
+                        ++res.obstacle_bypasses;
+                        detail::emit_info(ctx, "已从" + bypass_dir_label + "一次性绕过木桥/码头，继续沿海岸巡航");
+                    } else {
+                        ++pier_bypass_fail_streak;
+                        pier_cooldown_from_failure = true;
+                        const double back_inland = (side == OceanSide::Left)
+                                                       ? (VirtualJoystick::kPi * 0.25)
+                                                       : (VirtualJoystick::kPi * 0.75);
+                        const double inland_ang = (side == OceanSide::Left) ? 0.0 : VirtualJoystick::kPi;
+                        (void)walk_coastal_guarded(ctx, stick, nav, back_inland, 0.90, side, 50.0,
+                                                   false, false, false, false, 0.0, 0.12, 3, nullptr,
+                                                   false, seg_ai, false, 1.0, false, false);
+                        if (!ctx.should_stop()) {
+                            (void)walk_coastal_guarded(ctx, stick, nav, inland_ang, 0.90, side, 50.0,
+                                                       false, false, false, false, 0.0, 0.12, 3, nullptr,
+                                                       false, seg_ai, false, 1.0, false, false);
+                        }
+                    }
+                    prev_frame = {};
+                    continue;
+                }
                 // R75：赶海浅滩海葵区内的孤立褐色珊瑚礁石（<140k）不在深海边上；
                 // 优先向海侧（深海边方向）短步贴回并越过礁石，既避免在礁石间 180° 打乒乓球，又把角色拉回无礁石的深海边。
                 if ((scene.on_tidal_flat || scene.tidal_ratio >= 0.25) &&
