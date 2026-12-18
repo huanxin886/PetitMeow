@@ -93,6 +93,34 @@ std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView
         h.has_value()) {
         return "右上角主界面(" + h->text + ")";
     }
+
+    // 主世界展开右侧工具栏抽屉时会遮挡 top_right_hud 与右下角鱼竿图标，
+    // 补扫右侧工具栏专属条目（至少命中 2 个不同工具词防背包/商店/图鉴单字误判）。
+    const Rect tool_drawer_roi = ctx.mapper->map_roi({Anchor::TopRight, -380.0, 20.0, 380.0, 680.0});
+    const auto tool_hits = detail::ocr_roi(ctx, fv, tool_drawer_roi);
+    if (ctx.should_stop()) {
+        return std::nullopt;
+    }
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 8> kToolDrawerPairs = {{
+        {"洒水桶", "灑水桶"},
+        {"捕虫网", "捕蟲網"},
+        {"铲子", "鏟子"},
+        {"钓竿", "釣竿"},
+        {"赶海钳", "趕海鉗"},
+        {"镐斧", "鎬斧"},
+        {"滚筒刷", "滾筒刷"},
+        {"工具焕新", "工具煥新"},
+    }};
+    int matched_tools = 0;
+    std::string first_label;
+    for (const auto& [simp, trad] : kToolDrawerPairs) {
+        if (const auto h = detail::find_ocr_any(tool_hits, {simp, trad}); h.has_value()) {
+            if (first_label.empty()) first_label = h->text;
+            if (++matched_tools >= 2) {
+                return "右侧工具栏(" + first_label + "等" + std::to_string(matched_tools) + "项)";
+            }
+        }
+    }
     return std::nullopt;
 }
 

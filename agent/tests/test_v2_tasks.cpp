@@ -3124,6 +3124,64 @@ PETIT_TEST(StartGameProbeWorldReadyZeroTouchesAndNoRelaunch) {
         EXPECT_EQ(touch_be.total_ops, 0);
         EXPECT_EQ(launcher.launched.size(), std::size_t{0});
     }
+
+    // 3. 主世界展开右侧工具栏遮挡 top_right_hud 时（>=2 个工具词）：仍确认 world_ready=true 且零触控
+    {
+        ScriptFrameSource frames{[](int) { return blank_frame(90, 120, 150); }};
+        const petit::Rect tool_drawer_roi = mapper.map_roi({petit::Anchor::TopRight, -380.0, 20.0, 380.0, 680.0});
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == tool_drawer_roi) {
+                return {
+                    {"洒水桶", {960, 40, 80, 28}, 0.98},
+                    {"捕虫网", {960, 110, 80, 28}, 0.98},
+                    {"钓竿", {960, 250, 70, 28}, 0.99},
+                };
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.app_launcher = &launcher;
+
+        const auto cfg = petit::StartGameConfig::from_json(R"({"probe_only":true,"timeout_s":2.0,"hud_confirm_frames":1})");
+        const auto r = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(r.success);
+        EXPECT_TRUE(r.world_ready);
+        EXPECT_TRUE(r.hud_confirmed);
+        EXPECT_TRUE(r.error_code.empty());
+        EXPECT_EQ(touch_be.total_ops, 0);
+        EXPECT_EQ(launcher.launched.size(), std::size_t{0});
+    }
+
+    // 4. 仅命中单个工具词（防背包/商店误放行）：仍返回 WORLD_NOT_READY
+    {
+        ScriptFrameSource frames{[](int) { return blank_frame(90, 120, 150); }};
+        const petit::Rect tool_drawer_roi = mapper.map_roi({petit::Anchor::TopRight, -380.0, 20.0, 380.0, 680.0});
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == tool_drawer_roi) {
+                return {{"钓竿", {960, 250, 70, 28}, 0.99}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.app_launcher = &launcher;
+
+        const auto cfg = petit::StartGameConfig::from_json(R"({"probe_only":true,"timeout_s":2.0,"hud_confirm_frames":1})");
+        const auto r = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(r.success);
+        EXPECT_FALSE(r.world_ready);
+        EXPECT_EQ(r.error_code, std::string("WORLD_NOT_READY"));
+        EXPECT_EQ(touch_be.total_ops, 0);
+    }
 }
 
 namespace {
