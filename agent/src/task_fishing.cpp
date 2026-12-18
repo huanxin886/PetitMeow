@@ -1474,7 +1474,21 @@ void dismiss_new_catch_dialogue_loop(TaskContext& ctx,
     if (!opts.dismiss_new_catch_dialogue || !ctx.touch || !ctx.mapper || !ctx.clock) return;
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
     if (opts.strict_pond_result) {
-        if (can_run()) (void)ctx.touch->click(cont_pt.x, cont_pt.y);
+        const int strict_clicks = std::clamp(opts.max_dialogue_dismiss_clicks, 1, 4);
+        for (int k = 0; k < strict_clicks && can_run(); ++k) {
+            (void)ctx.touch->click(cont_pt.x, cont_pt.y);
+            if (!ctx.frames || k + 1 >= strict_clicks) break;
+            ctx.clock->sleep_s(std::min(0.45, opts.dialogue_dismiss_sleep_s));
+            if (!can_run()) break;
+            auto c = ctx.frames->capture();
+            if (!c.ok() || c.value.empty()) break;
+            if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(c.value.view(), *ctx.mapper)) {
+                break;
+            }
+            if (ctx.dialogue == nullptr || !ctx.dialogue->detect(c.value.view(), *ctx.mapper).has_value()) {
+                break;
+            }
+        }
         return;
     }
     int clear_cnt = 0;
@@ -1557,9 +1571,16 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         if (opts.strict_pond_result) {
             bool saw_snap = false;
             const CatchOcrInfo sinfo = strict_pond_extract_ocr(ctx, dlg_view, droi, /*dialogue=*/true, saw_snap);
-            if (saw_snap || !sinfo.name.has_value()) {
+            if (saw_snap) {
                 nc.outcome = SettledReelOutcome::Escaped;
-                nc.confirmed_by_line_snap_ocr = saw_snap;
+                nc.confirmed_by_line_snap_ocr = true;
+                return nc;
+            }
+            const bool flavor_new_catch =
+                (rr.outcome == ReelOutcome::NewCatch) && !dtexts.empty() &&
+                (ctx.dialogue != nullptr && ctx.dialogue->detect(dlg_view, *ctx.mapper).has_value());
+            if (!sinfo.name.has_value() && !flavor_new_catch) {
+                nc.outcome = SettledReelOutcome::Escaped;
                 return nc;
             }
             nc.outcome = SettledReelOutcome::Caught;

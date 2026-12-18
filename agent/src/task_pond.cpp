@@ -1095,7 +1095,7 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
                 }
             }
         }
-        const Point adv = ctx.mapper->point("dialogue_advance");
+        const Point adv = ctx.mapper->point("dialogue_continue");
         (void)ctx.touch->click(adv.x, adv.y);
         ctx.clock->sleep_s(0.35);
         return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
