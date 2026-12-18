@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-18
+
+> The `v0.3.10` stable release consolidates `beta.1`–`beta.2` (**zero-TCP in-process Agent**, **MaaFramework v6.0.0 & Release R8 shrinking**, **120 FPS optical-flow preview interpolation**, and **full S1–S7 feature parity**) and lands **white-line pond fishing optimization**, **coastal patrol smooth-yaw & large-dock escape**, **`fish_det` v8.1 & `chop_tile_seg` v2 INT8 models**, **Shizuku/Root touch & accessibility self-grant hardening**, **queue failure resilience**, **custom auto-cooking round counts (up to 10,000 or unlimited)**, and **system gallery sync for radiant & miracle feast screenshots**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 292 options**.
+
+### ✨ Features & Core Upgrades
+
+- **White-Line Pond Fishing Overhaul**: Baked field-verified `PondTuningConfig` defaults into C++, added `pond_cast_audit`, `pond_patrol_guard`, and pull-down cancel-cast to the dry red knob, improving sustained pond fishing throughput and line-tracking stability.
+- **Coastal Patrol Smooth Yaw & Large-Dock Escape**: Upgraded `smooth_turn_servo` and introduced the visual closed-loop `large_dock_escape` module with unified 3-state pure-yaw coastal cruising and pier unstuck recovery.
+- **Vision Model Upgrades (`fish_det` v8.1 & `chop_tile_seg` v2 INT8)**: Shipped `fish_det` v8.1 and `chop_tile_seg` v2 INT8 models (with unused opset imports stripped), adding hysteresis/split handling, behind-reveal re-chop loop guards, and leave-cooldown protection for white-line woodcutting.
+- **Queue Resilience, Cooking Rounds & Gallery Sync**: Wired failure resilience and recovery into task queues; added custom round count input for Auto Cooking (`0` for unlimited, cap raised to `10000`); synced radiant fish and miracle feast screenshots to the system gallery; added a fallback IME toggle in manual virtual-display preview.
+
+### 🐛 Stability & Low-Level Fixes
+
+- **Shizuku / Root Touch & Accessibility Hardening**: Hardened Shizuku/Root touch synchronization, monotonic timestamps, and 30 FPS joystick dwell; enabled self-granting restricted accessibility via Shizuku/Root with capped background regrant retries.
+- **Cooking, Auto-Eat & Sub-Page Escape Fixes**: Guarded reward overlays and dimmed buttons before cooking round exit with residual-reward self-healing; switched auto-eat to short-tap quick food slots with bag recovery; added global sub-page escape fallback and open overworld tool-drawer recognition in the world-ready probe.
+
 ## [0.3.10-beta.2] - 2026-12-17
 
 > The `v0.3.10-beta.2` preview delivers the **zero-TCP in-process Agent architecture**, **MaaFramework v6.0.0 upgrade with Release R8 shrinking**, **120 FPS optical-flow preview interpolation**, **drawer-based Settings UI refactor**, **full S1–S7 feature parity (INT8 vision models, fishing stats charts, UID & album auto-sync, custom movement sequences, auto-sprint, Warm Paper theme)**, and **v037 fast-precise cast tuning & `touchUp(0,0)` fix**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 291 options**.
