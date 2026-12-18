@@ -635,15 +635,18 @@ object ObservabilityRedactor {
         "manual_resolution_pinned",
     )
 
-    private val UID_TEXT_RE = Regex("""(?i)\b(uid\s*[:=]\s*|player_?uid\s*[:=]\s*)(\d{5,14})\b""")
+    // #823：覆盖 UID：123、"uid": "123"、UID 123、UID123、用户ID、账号ID 等变体，同时保留 task_id / error_code
+    private val UID_TEXT_RE = Regex(
+        """(?i)((?:(?<![A-Za-z0-9_])(?:"?(?:player_?uid|uid)"?)|"?(?:用户ID|账号ID)"?)(?:\s*[:=：]\s*|\s+|(?=\d))["']?)(\d{3,14})(["']?)(?![A-Za-z0-9_])""",
+    )
     private val BEARER_OR_KEY_RE = Regex(
         """(?i)\b(?:sk-[a-z0-9_-]{12,}|ghp_[a-z0-9]{16,}|akia[0-9a-z]{16}|bearer\s+[a-z0-9._~+/=-]{10,})\b""",
     )
     private val SECRET_KV_RE = Regex(
-        """(?i)("?(?:\b(?:shizuku_?token|binder_?token|api_?key|access_?token|auth_?token|secret_?key|visit_?star_?code|star_?code|password|passwd|pwd|token|secret|authorization|cookie)\b)"?\s*[:=]\s*)(?!"?\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
+        """(?i)("?(?:\b(?:shizuku_?token|binder_?token|api_?key|access_?token|auth_?token|secret_?key|visit_?star_?code|star_?code|password|passwd|pwd|token|secret|authorization|cookie)\b)"?\s*[:=]\s*)(?!["']?\[REDACTED_|["']?\*{3}["']?(?:[\s,;&)\]}>]|$))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
     )
     private val PIN_KV_RE = Regex(
-        """(?i)("?(?:\b(?:unlock_?pin|lock_?pin|lockscreen_?(?:pin|password|code)|pin_?code|pin|unlock_?gesture)\b)"?\s*[:=]\s*)(?!"?\[REDACTED_)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
+        """(?i)("?(?:\b(?:unlock_?pin|lock_?pin|lockscreen_?(?:pin|password|code)|pin_?code|pin|unlock_?gesture)\b)"?\s*[:=]\s*)(?!["']?\[REDACTED_|["']?\*{3}["']?(?:[\s,;&)\]}>]|$))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&)\]}>"']+)""",
     )
     private val URL_CRED_RE = Regex("""(?i)\b([a-z][a-z0-9+.-]*://)(?!\[REDACTED_CRED]@)([^/\s:@]+(?::[^/\s@]+)?@)""")
     private val IPV4_PORT_RE = Regex(
@@ -686,7 +689,7 @@ object ObservabilityRedactor {
         text = ADB_OR_TCP_ADDR_RE.replace(text, REDACTED_ADDRESS)
         text = IPV6_PORT_RE.replace(text, REDACTED_ADDRESS)
         text = IPV4_PORT_RE.replace(text, REDACTED_ADDRESS)
-        text = UID_TEXT_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_UID" }
+        text = UID_TEXT_RE.replace(text) { m -> "${m.groupValues[1]}$REDACTED_UID${m.groupValues[3]}" }
         return text
     }
 
