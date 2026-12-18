@@ -2389,8 +2389,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         }
                         const bool strong_ai_solid_nearby =
                             rbh.ai_used && is_verified_solid_reticle(rbh) &&
-                            rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.80 &&
-                            nearby_d_720 <= 42.0;
+                            rbh.ai_label == ReticleClass::Solid &&
+                            ((rbh.ai_confidence >= 0.72 && nearby_d_720 <= 36.0) ||
+                             (rbh.ai_confidence >= 0.80 && nearby_d_720 <= 56.0));
                         if (strong_ai_solid_nearby) {
                             // 连续 2 帧 ONNX 确认实线白圈且近邻存在真实鱼影：游戏引擎已锁定该鱼，
                             // 直接松手抛竿，严禁在多鱼场景叠加带噪声速度提前量微调把已亮白圈拖离鱼身。
@@ -2399,7 +2400,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             confirmed_v037_hit = true;
                             break;
                         }
-                        const double nudge_thresh_720 = (v_sp_720 >= 18.0) ? 20.0 : 24.0;
+                        const double nudge_thresh_720 = (v_sp_720 >= 18.0) ? 32.0 : 36.0;
                         if (std::max(nearby_d_720, pred_d_720) >= nudge_thresh_720 && remain_s > 0.22) {
                             // 若上一拍刚发出的收心指令仍在 L=1..2 管线在途，先等其落地再决定是否补推，杜绝重复收心过冲。
                             if (v037_nudges > 0 && drift_720 < 4.0 && v037_nudge_waits < 2 &&
@@ -2458,8 +2459,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                     last_sent_dx = 0.0;
                                     last_sent_dy = 0.0;
                                 }
-                            } else if (prof.predictive_lead && v_sp_720 >= 12.0 && nearby_d_720 >= 32.0 &&
-                                       pred_d_720 >= 28.0 && remain_s > 0.30) {
+                            } else if (prof.predictive_lead && v_sp_720 >= 12.0 && nearby_d_720 >= 44.0 &&
+                                       pred_d_720 >= 40.0 && remain_s > 0.30) {
                                 // 收心仍未追平快速游动鱼且当前实线离鱼心仍 >=32px：带着速度预测回到主循环继续追击。
                                 const auto [pfx, pfy] = tracker.predict_position(post_det_now, s);
                                 cur_fx = pfx;
