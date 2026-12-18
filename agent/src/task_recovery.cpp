@@ -2487,7 +2487,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             for (const auto& h : hits) {
                                 const std::string c = compact_ws(h.text);
                                 const bool looks_offline =
-                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "分前", "周前", "月前", "前在线"});
+                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "分前", "周前", "月前"});
                                 const bool looks_online =
                                     !looks_offline && (c.find("在线") != std::string::npos);
                                 if (looks_offline && !looks_online) {
