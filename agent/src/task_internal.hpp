@@ -826,6 +826,7 @@ struct SettleReelOptions {
     bool ocr_catch_name = true;
     bool radiant_screenshot = false;
     bool strict_pond_result = false;
+    bool allow_visual_toast_fallback = false;
     bool dismiss_new_catch_dialogue = true;
     int max_dialogue_dismiss_clicks = 6;
     double dialogue_dismiss_sleep_s = 0.40;

@@ -2496,3 +2496,26 @@ PETIT_TEST(PondFishingConfigCustomStopAndAutoJump) {
     EXPECT_EQ(cfg.fishing.custom_max_duration_minutes, 15);
     EXPECT_TRUE(cfg.fishing.auto_jump);
 }
+
+PETIT_TEST(PondTuningConfigJsonAndClamp) {
+    const auto def = PondFishingConfig::from_json("{}");
+    EXPECT_TRUE(def.tuning.water_watch_enabled);
+    EXPECT_EQ(def.tuning.water_watch_slice_ms, 45);
+    EXPECT_TRUE(def.tuning.prefer_closest_fish);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 210.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 11.0, 1e-6);
+    EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
+
+    const auto flat = PondFishingConfig::from_json(
+        R"({"water_watch_slice_ms":30,"wl_min_fish_cy_720":225,"prefer_closest_fish":false,"allow_visual_toast_catch_fallback":false})");
+    EXPECT_EQ(flat.tuning.water_watch_slice_ms, 30);
+    EXPECT_NEAR(flat.tuning.wl_min_fish_cy_720, 225.0, 1e-6);
+    EXPECT_FALSE(flat.tuning.prefer_closest_fish);
+    EXPECT_FALSE(flat.tuning.allow_visual_toast_catch_fallback);
+
+    const auto nested = PondFishingConfig::from_json(
+        R"({"wl_min_fish_cy_720":180,"pond_tuning":{"wl_min_fish_cy_720":240,"wl_fast_bite_timeout_s":9.5,"post_move_lost_recoveries":99}})");
+    EXPECT_NEAR(nested.tuning.wl_min_fish_cy_720, 240.0, 1e-6);
+    EXPECT_NEAR(nested.tuning.wl_fast_bite_timeout_s, 9.5, 1e-6);
+    EXPECT_EQ(nested.tuning.post_move_lost_recoveries, 15);
+}

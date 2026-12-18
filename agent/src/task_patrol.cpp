@@ -1178,7 +1178,9 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       PatrolSessionStats* session_stats = nullptr,
                                       bool is_gold_shadow = false,
                                       bool strict_pond_result = false,
-                                      bool already_bitten = false) {
+                                      bool already_bitten = false,
+                                      bool allow_visual_toast_fallback = false,
+                                      double max_post_wait_s = 1.20) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
     }
@@ -1455,6 +1457,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     sopts.ocr_catch_name = cfg.ocr_catch_name;
     sopts.radiant_screenshot = cfg.radiant_screenshot.enabled;
     sopts.strict_pond_result = strict_pond_result;
+    sopts.allow_visual_toast_fallback = allow_visual_toast_fallback;
+    sopts.max_post_wait_s = max_post_wait_s;
     sopts.max_dialogue_dismiss_clicks = 6;
     sopts.dialogue_dismiss_sleep_s = 0.40;
     sopts.deadline_s = deadline_s;
@@ -12297,13 +12301,16 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                double session_start_s,
                                                int& escaped,
                                                int& timeouts,
-                                               bool already_bitten) {
+                                               bool already_bitten,
+                                               bool allow_visual_toast_fallback,
+                                               double max_post_wait_s) {
     PatrolSessionStats stats{
         "PetitInlandLakeFishing", "pond", session_id, session_start_s,
         escaped, result.bite_timeouts, result.reel_timeouts,
     };
     const auto outcome = run_one_bite_and_reel(ctx, cfg, illuminant, result, last_call_check_s,
-                                               nullptr, deadline, bobber, &stats, gold, true, already_bitten);
+                                               nullptr, deadline, bobber, &stats, gold, true, already_bitten,
+                                               allow_visual_toast_fallback, max_post_wait_s);
     escaped = stats.escaped;
     timeouts = stats.timeouts();
     switch (outcome) {

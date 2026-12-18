@@ -15,8 +15,44 @@ inline constexpr int kPondDeadEndConfirmTicks = 3;
 // 对齐上游 #547：模糊月卡/季卡遮挡连续 3 帧触发安全恢复（<= kMaxLostFrames，抢在丢线熔断前介入）。
 inline constexpr int kPondBlurredRodOccludedTicks = 3;
 
+// 白线/鱼塘可热重载调优配置：支持通过 MCP param_override 内联传入，或通过设备端 JSON 文件
+// （默认 Android: /sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json）
+// 在任务启动及运行期间按 mtime 定时热重载，免重建 APK 快速调参。
+struct PondTuningConfig {
+    // 1. 热重载控制
+    std::string tuning_file;               // 空串时 Android 默认检测 debug/pond_tuning.json；宿主单测默认不读盘
+    double hot_reload_interval_s = 2.0;    // 运行中 mtime 轮询热重载间隔（秒）
+
+    // 2. 持续水体算法找鱼与刹停
+    bool water_watch_enabled = true;
+    int water_watch_slice_ms = 45;         // 巡航切片内水体抓帧间隔（ms）
+    double water_watch_min_score = 38.0;   // 非金鱼影最低水体差分评分
+    double water_watch_false_brake_cooldown_s = 1.2;
+    double water_watch_confirm_fail_cooldown_s = 2.5;
+    bool water_watch_during_guide_back = false;
+    bool allow_fish_during_turn = true;    // 弯道/回线时是否允许找鱼
+
+    // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 消除远距 req_r 超限撤竿）
+    bool prefer_closest_fish = true;       // 优先锁定距脚底最近的可达鱼影
+    double wl_min_fish_cy_720 = 210.0;     // 白线高吞吐模式最小 720p Y（过滤 y=188 等超限远鱼）
+    double wl_max_fish_dist_720 = 235.0;   // 白线高吞吐模式最大 720p 脚距
+    double confirm_settle_moving_s = 0.15;
+    double confirm_settle_still_s = 0.14;
+
+    // 4. 巡逻步长、尖角恢复与视角链式衔接
+    int post_move_lost_recoveries = 6;
+    bool skip_pitch_after_catch_if_fish = true;
+    double cruise_step_s = 0.0;            // >0 时覆写直道巡航步长（秒），0 使用自适应默认
+
+    // 5. 等咬超时与收竿结算
+    double wl_fast_bite_timeout_s = 11.0;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
+    bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
+    double post_reel_wait_s = 1.20;        // 收线后 OCR/视觉补等上限（秒）
+};
+
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
+    PondTuningConfig tuning{};
     std::string route_material = "white_line";
     std::string patrol_source = "white_line"; // #707/#727 巡逻路线来源："white_line"(默认) / "water_edge"(贴岸水缘)
     bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志
@@ -168,7 +204,9 @@ PondReelOutcome reel_pond_cast(TaskContext& ctx,
                                double session_start_s,
                                int& escaped,
                                int& timeouts,
-                               bool already_bitten = false);
+                               bool already_bitten = false,
+                               bool allow_visual_toast_fallback = false,
+                               double max_post_wait_s = 1.20);
 
 } // namespace detail
 } // namespace petit

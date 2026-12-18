@@ -1770,9 +1770,11 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
             }
         }
 
-        // 4d. 独立视觉弹出检查：兼容「ocr_catch_name==false 且 radiant_screenshot==true 且 OCR 未译出鱼名」的组合边界。
-        if ((!opts.ocr_catch_name || ctx.ocr == nullptr) && !opts.strict_pond_result &&
-            !visual_pop_in && !rr.ended_near_red_tension) {
+        // 4d. 独立视觉弹出检查：兼容「ocr_catch_name==false 且 radiant_screenshot==true」或显式开启视觉兜底时 OCR 漏检鱼名。
+        const bool can_visual_fallback =
+            ((!opts.ocr_catch_name || ctx.ocr == nullptr) && !opts.strict_pond_result) ||
+            opts.allow_visual_toast_fallback;
+        if (can_visual_fallback && !visual_pop_in && !rr.ended_near_red_tension) {
             const double live_ts = score_catch_toast_frame(lv, *ctx.mapper);
             const Rect cr = primary_roi.clamped(lv.width(), lv.height());
             if (live_ts > 0.0 && !cr.empty()) {
@@ -1797,8 +1799,10 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         out.outcome = SettledReelOutcome::Caught;
         return out;
     }
-    if ((!opts.ocr_catch_name || ctx.ocr == nullptr) && !opts.strict_pond_result &&
-        visual_pop_in && !rr.ended_near_red_tension) {
+    const bool allow_visual_final =
+        ((!opts.ocr_catch_name || ctx.ocr == nullptr) && !opts.strict_pond_result) ||
+        opts.allow_visual_toast_fallback;
+    if (allow_visual_final && visual_pop_in && !rr.ended_near_red_tension) {
         out.outcome = SettledReelOutcome::Caught;
         out.confirmed_by_visual_toast = true;
         return out;
