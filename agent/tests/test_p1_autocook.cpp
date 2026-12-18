@@ -55,6 +55,8 @@ void blit_image(petit::Image& dst, const petit::Image& src, int dst_x, int dst_y
                 dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
             } else if (src.channels() >= 3) {
                 dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            } else if (src.channels() == 1) {
+                dst.set_bgr(dx, dy, sp[0], sp[0], sp[0]);
             }
         }
     }
@@ -1316,6 +1318,103 @@ PETIT_TEST(AutoCookRealMobileCaptureReplayOptional) {
         const auto f_rew = load_frame("cook_1F_reward.png");
         EXPECT_TRUE(assets.vision.detect_reward(f_rew.view(), mapper).has_value());
     }
+}
+
+PETIT_TEST(EnglishTemplatesAndForkResultTitle) {
+    const auto resolver = make_repo_resolver(false);
+    auto must_load = [&](std::string_view rel) {
+        const auto p = resolver.resolve_image(rel);
+        EXPECT_TRUE(p.has_value());
+        auto img = petit::load_png_file(*p);
+        EXPECT_TRUE(img.ok());
+        return std::move(img.value);
+    };
+
+    petit::MobileCookingVision vision;
+    EXPECT_TRUE(vision.load_from_resolver(resolver).ok());
+    petit::CoordMapper mapper(1280, 720);
+
+    // 英文开始烹饪 / 食材不足 / 探索菜肴按钮
+    {
+        const auto start_en = must_load("exploration/cook_start_btn_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(46, 52, 58);
+        blit_image(frame, start_en, 1052, 632);
+        const auto btn = vision.detect_cook_button(frame.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_EQ(btn->kind, petit::CookButtonKind::Start);
+        EXPECT_TRUE(btn->enabled);
+    }
+    {
+        const auto ins_en = must_load("exploration/cook_insufficient_btn_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(46, 52, 58);
+        blit_image(frame, ins_en, 1052, 632);
+        const auto btn = vision.detect_cook_button(frame.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_EQ(btn->kind, petit::CookButtonKind::Insufficient);
+        EXPECT_FALSE(btn->enabled);
+    }
+    {
+        const auto exp_en = must_load("exploration/cook_explore_btn_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(46, 52, 58);
+        blit_image(frame, exp_en, 1052, 632);
+        EXPECT_TRUE(vision.detect_explore_button(frame.view(), mapper).has_value());
+    }
+
+    // 英文奖励标题与点击继续
+    {
+        const auto rw_title_en = must_load("exploration/cook_reward_title_en.png");
+        const auto rw_cont_en = must_load("exploration/cook_reward_continue_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(36, 40, 46);
+        blit_image(frame, rw_title_en, 540, 145);
+        blit_image(frame, rw_cont_en, 550, 645);
+        EXPECT_TRUE(vision.detect_reward_title(frame.view(), mapper).has_value());
+        EXPECT_TRUE(vision.detect_reward(frame.view(), mapper).has_value());
+    }
+
+    // 奇迹盛宴叉勺图标 / 英文标题 / 完美烹饪标题判定（位于左上角 kResultTitleRoi720）
+    {
+        const auto fork = must_load("exploration/cook_miracle_fork.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(30, 34, 42);
+        blit_image(frame, fork, 40, 24);
+        EXPECT_EQ(vision.detect_result_title(frame.view(), mapper),
+                  petit::CookResultTitleKind::MiracleFeast);
+    }
+    {
+        const auto miracle_en = must_load("exploration/cook_miracle_feast_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(30, 34, 42);
+        blit_image(frame, miracle_en, 40, 24);
+        EXPECT_EQ(vision.detect_result_title(frame.view(), mapper),
+                  petit::CookResultTitleKind::MiracleFeast);
+    }
+    {
+        const auto perfect_en = must_load("exploration/cook_perfect_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(30, 34, 42);
+        blit_image(frame, perfect_en, 40, 24);
+        EXPECT_EQ(vision.detect_result_title(frame.view(), mapper),
+                  petit::CookResultTitleKind::Perfect);
+    }
+}
+
+PETIT_TEST(MiracleFeastAndBackpackFullTextMatching) {
+    EXPECT_TRUE(petit::is_miracle_feast_text("奇迹的盛宴"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("奇蹟的盛宴"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("Miracle Feast!"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("miraclefeast"));
+    EXPECT_FALSE(petit::is_miracle_feast_text("Perfect Cooking"));
+
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("背包已满，无法继续烹饪"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("请先清理背包"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("Backpack is full"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("Inventory full!"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("Inventory is full"));
+    EXPECT_FALSE(petit::is_cook_backpack_full_text("点击空白处继续"));
 }
 
 } // namespace
