@@ -115,19 +115,19 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 6404834,
-      "sha256": "b62904873e22a819858d0b766bd390ba69c96d8febcb29da9162aeb46380a9a1",
+      "size": 6404841,
+      "sha256": "51127ee2e0cf4eb959068f8347af226c34e33edab4c9c41e9e0baacadf7e1b8c",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@42e1c429 resource/model/fish/fish_det.onnx (v8 multi-lighting style-augmented, Opset 13 + FP16-B)"
+      "source": "architect9331/MaaPetit resource/model/fish/fish_det.onnx (v8.1 multi-lighting style-augmented, Opset 13 + FP16-B)"
     },
     {
       "path": "resource/model/detect/fishing/fish_det_int8.onnx",
       "role": "fish_shadow_detector_int8",
       "required": false,
-      "size": 3921885,
-      "sha256": "5c71f886c5f3ade116d01d31f6ba08509fb35b707d194b85e7c8341bb0c01354",
+      "size": 3917368,
+      "sha256": "b3c67da4ddc909126ec804b0bf09a1906646d991fca57a872c085a83fe42bb63",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v8 (early-p3cls-head-tail)"
+      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v8.1 (early-p3cls-head-tail)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",
@@ -224,18 +224,18 @@
       "role": "chop_tile_segmenter",
       "required": false,
       "size": 3829161,
-      "sha256": "bd6853655070909d340b247fafcf89c021212ea6950d91287cdb7df723c21e3e",
+      "sha256": "76b54fd07d8d5092e3a33a87600ca4665e46419e639f5da70057b64cb5a63442",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@0eccefd2 resource/model/tree/chop_tile_seg.onnx (3-class 480x288 FP16-B ONNX)"
+      "source": "architect9331/MaaPetit resource/model/tree/chop_tile_seg.onnx (v2 3-class 480x288 FP16-B ONNX)"
     },
     {
       "path": "resource/model/tree/chop_tile_seg_int8.onnx",
       "role": "chop_tile_segmenter_int8",
       "required": false,
-      "size": 2977461,
-      "sha256": "dbd71ab408fe2e1e047018416d94261954f97f06f7adc53774761e9821bddeea",
+      "size": 2977273,
+      "sha256": "6f75f866e514e0336cdca8cfd976a7c59f21c3a63c4f45ba1b327564fdd6bc6a",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of chop_tile_seg.onnx (shallow-decoder, 480x288 3-class)"
+      "source": "static QDQ U8S8 INT8 quantization of chop_tile_seg.onnx v2 (shallow-decoder, 480x288 3-class)"
     },
     {
       "path": "resource/model/coastal/beach_seg.onnx",
