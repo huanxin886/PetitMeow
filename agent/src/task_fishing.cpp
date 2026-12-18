@@ -2027,6 +2027,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         const detail::SettleReelResult settled = detail::settle_reel_outcome(ctx, rr, sopts);
         if (settled.outcome == detail::SettledReelOutcome::Stopped) {
             res.reason = FishingStopReason::Stopped;
+            if (res.message.empty()) {
+                res.message = detail::fishing_stop_reason_cn(res.reason);
+            }
             return false;
         }
         if (settled.outcome != detail::SettledReelOutcome::Caught) {

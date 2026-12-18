@@ -398,6 +398,7 @@ struct OrtSession::Impl {
     const ::OrtApi* api = nullptr;
     ::OrtSession* session = nullptr;
     bool xnnpack_enabled = false;
+    bool allow_spinning_disabled = false;
     int intra_threads = 0;
     std::string model_name;
 
@@ -408,6 +409,7 @@ struct OrtSession::Impl {
         session = nullptr;
         api = nullptr;
         xnnpack_enabled = false;
+        allow_spinning_disabled = false;
         intra_threads = 0;
         model_name.clear();
     }
@@ -450,9 +452,26 @@ bool OrtSession::loaded() const noexcept {
     return impl_ && impl_->session != nullptr;
 }
 
+namespace {
+std::atomic<bool> g_ort_allow_spinning_disabled{false};
+} // namespace
+
+bool ort_allow_spinning_disabled() noexcept {
+    return g_ort_allow_spinning_disabled.load(std::memory_order_acquire);
+}
+
+void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept {
+    g_ort_allow_spinning_disabled.store(disabled, std::memory_order_release);
+}
+
 bool OrtSession::using_xnnpack() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return impl_ && impl_->session != nullptr && impl_->xnnpack_enabled;
+}
+
+bool OrtSession::allow_spinning_disabled() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return impl_ && impl_->session != nullptr && impl_->allow_spinning_disabled;
 }
 
 int OrtSession::intra_threads() const noexcept {
@@ -547,17 +566,24 @@ bool OrtSession::load(const std::filesystem::path& model_path,
     }
 
     const int threads = std::max(1, intra_threads);
-    // Disable ORT busy-wait thread spinning to avoid big.LITTLE thermal throttling on mobile SoCs.
+    // 禁用 ORT 忙等线程自旋并记录真实生效状态（intra/inter 两项均成功才记为 true，不再在 ACK 中硬编码）。
+    bool intra_spin_disabled = false;
+    bool inter_spin_disabled = false;
     if (api->AddSessionConfigEntry != nullptr) {
         if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.intra_op.allow_spinning", "0");
             st != nullptr) {
             api->ReleaseStatus(st);
+        } else {
+            intra_spin_disabled = true;
         }
         if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.inter_op.allow_spinning", "0");
             st != nullptr) {
             api->ReleaseStatus(st);
+        } else {
+            inter_spin_disabled = true;
         }
     }
+    const bool spin_disabled = intra_spin_disabled && inter_spin_disabled;
 
     bool xnnpack_attached = false;
     const char* disable_xnnpack_env = std::getenv("PETIT_ORT_DISABLE_XNNPACK");
@@ -608,7 +634,9 @@ bool OrtSession::load(const std::filesystem::path& model_path,
     impl_->api = api;
     impl_->session = new_session.release();
     impl_->xnnpack_enabled = xnnpack_attached;
+    impl_->allow_spinning_disabled = spin_disabled;
     impl_->intra_threads = threads;
+    g_ort_allow_spinning_disabled.store(spin_disabled, std::memory_order_release);
     {
         const auto u8stem = model_path.stem().u8string();
         std::string stem(u8stem.begin(), u8stem.end());

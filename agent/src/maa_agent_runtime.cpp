@@ -92,28 +92,25 @@ void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTas
     }
     const std::int32_t ep_val = petit::inference_ep_to_maa_value(ep);
     std::lock_guard<std::mutex> lk(rt.ep_apply_mutex);
-    if (rt.ep_applied && rt.last_applied_ep_val == ep_val) {
-        return;
-    }
-    if (!rt.ep_applied && ep == petit::InferenceEp::Auto) {
-        rt.ep_applied = true;
-        rt.last_applied_ep_val = ep_val;
-        return;
-    }
-    MaaInferenceExecutionProvider opt_val = ep_val;
-    const MaaBool ok = api.ResourceSetOption(
-        res,
-        MaaResOption_InferenceExecutionProvider,
-        &opt_val,
-        static_cast<MaaOptionValueSize>(sizeof(opt_val)));
-    rt.ep_applied = true;
-    rt.last_applied_ep_val = ep_val;
-    if (ok == 0) {
+    const auto outcome = petit::apply_inference_ep_option_state(
+        rt.ep_applied,
+        rt.last_applied_ep_val,
+        ep_val,
+        ep == petit::InferenceEp::Auto,
+        [&](std::int32_t val) {
+            MaaInferenceExecutionProvider opt_val = val;
+            return api.ResourceSetOption(
+                       res,
+                       MaaResOption_InferenceExecutionProvider,
+                       &opt_val,
+                       static_cast<MaaOptionValueSize>(sizeof(opt_val))) != 0;
+        });
+    if (outcome == petit::EpApplyOutcome::Failed) {
         rt.log_diag("提示: MaaResourceSetOption(InferenceExecutionProvider=" +
                     std::string(petit::inference_ep_to_string(ep)) +
                     ", val=" + std::to_string(ep_val) +
                     ") 返回 false（资源可能已加载或当前构建不支持该 EP），保持现有后端");
-    } else {
+    } else if (outcome == petit::EpApplyOutcome::Applied) {
         rt.log_diag("已应用 InferenceExecutionProvider=" +
                     std::string(petit::inference_ep_to_string(ep)) +
                     " (val=" + std::to_string(ep_val) + ")");

@@ -122,7 +122,13 @@ bool TouchGuard::click(int x, int y, int contact, int pressure) {
         }
     }
     if (!TouchCommandScope::permits(*this)) return false;
-    return backend_.click(x, y, contact, pressure);
+    // 先置位再点击：若底层点击抬起失败或中途异常，保留 active_ 供 emergency_stop()/release_all() 补发 touch_up。
+    active_[static_cast<std::size_t>(contact)] = true;
+    const bool ok = backend_.click(x, y, contact, pressure);
+    if (ok) {
+        active_[static_cast<std::size_t>(contact)] = false;
+    }
+    return ok;
 }
 
 bool TouchGuard::swipe(int x1, int y1, int x2, int y2, int duration_ms, int contact, int pressure) {
