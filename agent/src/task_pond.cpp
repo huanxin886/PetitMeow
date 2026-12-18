@@ -3328,9 +3328,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     }
                                 }
                                 if (route2_usable) {
-                                    const auto fish2 = pond_fish(
+                                    auto fish2 = pond_fish(
                                         ctx, cfg, cf2, scene2, route2.feet, route2.mask.view(),
                                         /*confirming=*/true);
+                                    if (!fish2.empty()) {
+                                        const double c2_scale = ctx.mapper->scale();
+                                        std::erase_if(fish2, [&](const FishShadow& f) {
+                                            return !wl_fish_reachable_720(f, route2.feet, c2_scale, cfg, tuning);
+                                        });
+                                    }
                                     cf2_fish_n = fish2.size();
                                     if (!confirmed_fish.empty()) {
                                         const double strict_radius = kLockRadius720 * ctx.mapper->scale();
@@ -3370,6 +3376,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     fail_skip_zone.prune(lock_now_s);
                     const ImageView lock_water = confirmed_scene.water.mask_small.view();
                     for (const auto& sf : confirmed_fish) {
+                        if (cfg.route_material == "white_line" && !sf.is_gold &&
+                            fish_score_pct(sf) < tuning.confirm_min_score) {
+                            continue;
+                        }
+                        if (!wl_fish_reachable_720(sf, confirmed_route.feet, lock_scale, cfg, tuning)) {
+                            continue;
+                        }
                         const Point fpt = center(sf);
                         if (fail_skip_zone.remaining_s(fpt, sf.is_gold, lock_now_s, lock_scale) > 0.0) continue;
                         const auto dec = evaluate_pond_cast_gate(
