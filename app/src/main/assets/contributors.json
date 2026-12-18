@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-18T12:41:29Z",
+  "generated_at": "2026-12-18T13:00:47Z",
   "repos": {
     "petitmeow": "huanxin886/PetitMeow",
     "upstream": "architect9331/MaaPetit"
   },
   "stats": {
-    "total": 52,
+    "total": 53,
     "petitmeow": 2,
-    "upstream": 52,
+    "upstream": 53,
     "both": 2
   },
   "contributors": [
@@ -458,6 +458,17 @@
       "login": "IzonIcy",
       "avatar_url": "https://avatars.githubusercontent.com/u/182447816?v=4",
       "html_url": "https://github.com/IzonIcy",
+      "petitmeow_commits": 0,
+      "upstream_commits": 1,
+      "total_commits": 1,
+      "sources": [
+        "upstream"
+      ]
+    },
+    {
+      "login": "kongxia114",
+      "avatar_url": "https://avatars.githubusercontent.com/u/102587532?v=4",
+      "html_url": "https://github.com/kongxia114",
       "petitmeow_commits": 0,
       "upstream_commits": 1,
       "total_commits": 1,
