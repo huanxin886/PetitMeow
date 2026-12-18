@@ -1349,6 +1349,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         rd_dbl("confirm_settle_still_s", 0.04, 0.40, t.confirm_settle_still_s);
         rd_int("post_move_lost_recoveries", 1, 15, t.post_move_lost_recoveries);
         rd_bool("skip_pitch_after_catch_if_fish", t.skip_pitch_after_catch_if_fish);
+        rd_int("post_fish_pitch_passes", 0, 3, t.post_fish_pitch_passes);
         rd_dbl("cruise_step_s", 0.0, 1.5, t.cruise_step_s);
         rd_dbl("wl_fast_bite_timeout_s", 5.0, 40.0, t.wl_fast_bite_timeout_s);
         rd_bool("allow_visual_toast_catch_fallback", t.allow_visual_toast_catch_fallback);
@@ -1402,6 +1403,7 @@ bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& d
     rd_dbl("confirm_settle_still_s", 0.04, 0.40, dst.confirm_settle_still_s);
     rd_int("post_move_lost_recoveries", 1, 15, dst.post_move_lost_recoveries);
     rd_bool("skip_pitch_after_catch_if_fish", dst.skip_pitch_after_catch_if_fish);
+    rd_int("post_fish_pitch_passes", 0, 3, dst.post_fish_pitch_passes);
     rd_dbl("cruise_step_s", 0.0, 1.5, dst.cruise_step_s);
     rd_dbl("wl_fast_bite_timeout_s", 5.0, 40.0, dst.wl_fast_bite_timeout_s);
     rd_bool("allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback);
@@ -3536,16 +3538,34 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         return deg;
                     };
                     const double body_heading_deg = angle_rad_to_screen_deg(last_move_angle);
-                    // 鱼塘巡逻/转视角后 last_move_angle 往往不再等于角色真实朝向，开竿前强制短推左摇杆面向鱼影；
-                    // 若刚刚在同一站位抛竿上鱼且未移动，角色已面朝鱼塘，仅在偏角超出 ±45° 时补转向。
-                    const auto pre_align = ensure_body_facing_fish_before_cast(
-                        ctx, stick, center(tracked), body_heading_deg,
-                        /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
-                        /*force_align=*/!last_cast_released_here);
-                    if (pre_align.aligned_pushed) {
-                        last_move_angle = std::atan2(
-                            static_cast<double>(center(tracked).y - confirmed_route.feet.y),
-                            static_cast<double>(center(tracked).x - confirmed_route.feet.x));
+                    const double fish_turn_ang = std::atan2(
+                        static_cast<double>(center(tracked).y - confirmed_route.feet.y),
+                        static_cast<double>(center(tracked).x - confirmed_route.feet.x));
+                    double turn_diff_deg = angle_rad_to_screen_deg(fish_turn_ang) - body_heading_deg;
+                    while (turn_diff_deg > 180.0) turn_diff_deg -= 360.0;
+                    while (turn_diff_deg < -180.0) turn_diff_deg += 360.0;
+                    // 鱼塘大偏角 (>115°) 时 180ms@0.85 常转身不足触发首竿红球早停且前冲偏离白线：
+                    // 改用 235ms@0.65 一步完成原地转身（少前冲、消首竿 1.7s 红球重对准开销）。
+                    bool aligned_pushed = false;
+                    if (cfg.route_material == "white_line" && std::abs(turn_diff_deg) > 115.0) {
+                        if (stick.step_move(fish_turn_ang, 0.65, 0.235, /*release_after=*/true)) {
+                            aligned_pushed = true;
+                            if (!ctx.should_stop()) ctx.clock->sleep_s(0.16);
+                            detail::emit_info(ctx, "按下抛竿前大偏角 " +
+                                                       std::to_string(static_cast<int>(std::lround(turn_diff_deg))) +
+                                                       "° 一步到位转向（235ms@0.65 面向鱼影）");
+                        }
+                    } else {
+                        // 鱼塘巡逻/转视角后 last_move_angle 往往不再等于角色真实朝向，开竿前强制短推左摇杆面向鱼影；
+                        // 若刚刚在同一站位抛竿上鱼且未移动，角色已面朝鱼塘，仅在偏角超出 ±45° 时补转向。
+                        const auto pre_align = ensure_body_facing_fish_before_cast(
+                            ctx, stick, center(tracked), body_heading_deg,
+                            /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
+                            /*force_align=*/!last_cast_released_here);
+                        aligned_pushed = pre_align.aligned_pushed;
+                    }
+                    if (aligned_pushed) {
+                        last_move_angle = fish_turn_ang;
                         reacquire_after_align();
                     }
                     // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize；
@@ -3984,7 +4004,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
                         clear_stale_turn_state();
                         bool skip_pitch_for_chain = false;
-                        if (tuning.skip_pitch_after_catch_if_fish &&
+                        // 未进入钓获过场（瞄准取消/等咬超时收竿）时俯视角并未被重置，白线极速模式或自定义压镜次数时免做 3 轮 2.2s 冗余压视角。
+                        if (cfg.route_material == "white_line" &&
+                            (cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise ||
+                             tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
+                            (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
+                            pond_scene_water_valid(confirmed_scene)) {
+                            skip_pitch_for_chain = true;
+                        } else if (tuning.skip_pitch_after_catch_if_fish &&
                             reel == detail::PondReelOutcome::Caught &&
                             cfg.route_material == "white_line" &&
                             pond_scene_water_valid(confirmed_scene)) {
@@ -3998,7 +4025,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             }
                         }
                         if (!skip_pitch_for_chain) {
-                            (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                            const int pitch_passes = (cfg.route_material == "white_line")
+                                                         ? tuning.post_fish_pitch_passes
+                                                         : kPondPostFishPitchPasses;
+                            if (pitch_passes > 0) {
+                                (void)lock_top_down_pitch(ctx, stick, pitch_passes);
+                            } else {
+                                skip_pitch_for_chain = true;
+                            }
                         }
                         // 刚钓上鱼或当前画面已有明确池塘水面时，不强制大幅转镜以免把镜头甩离池塘白白寻路 15 秒；
                         // 仅在未上鱼且水域视野丢失时才重新对齐水域。

@@ -2500,9 +2500,9 @@ PETIT_TEST(PondFishingConfigCustomStopAndAutoJump) {
 PETIT_TEST(PondTuningConfigJsonAndClamp) {
     const auto def = PondFishingConfig::from_json("{}");
     EXPECT_TRUE(def.tuning.water_watch_enabled);
-    EXPECT_EQ(def.tuning.water_watch_slice_ms, 45);
+    EXPECT_EQ(def.tuning.water_watch_slice_ms, 40);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
-    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 245.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 180.0, 1e-6);
     EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 9.5, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
 
