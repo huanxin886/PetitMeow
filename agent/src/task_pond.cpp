@@ -2310,6 +2310,19 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         // 若原方向已临水则跳过盲目重按，直接升级至阶段 2 无水侧正交绕障。
         if (need_stall_reseat) {
             need_stall_reseat = false;
+            if (cfg.auto_lock_pitch && water_edge_bridge_steps > 0 &&
+                !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                release_sprint_hold(TouchReleaseReason::Risk);
+                (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                water_edge_bridge_steps = 0;
+                fishing_last_tick = true;
+                clear_stale_turn_state();
+                clear_motion_anchor();
+                reliable_still = 0;
+                reliable_still_since = ctx.clock->now_s();
+                detail::emit_warn(ctx, "鱼塘失线桥接期间停滞，先重压俯视角恢复脚下白线视野");
+                continue;
+            }
             const bool rod_ok_for_reseat = frame_rod_equipped.has_value()
                                                ? *frame_rod_equipped
                                                : ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper);
@@ -4185,11 +4198,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
                         clear_stale_turn_state();
                         bool skip_pitch_for_chain = false;
-                        // 未进入钓获过场（瞄准取消/等咬超时收竿）时俯视角并未被重置，白线极速模式或自定义压镜次数时免做 3 轮 2.2s 冗余压视角。
+                        // 未进入钓获过场（瞄准取消/等咬超时收竿）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
+                        // 但若全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
+                        const bool blind_aim_cancel =
+                            !aim.cast_released && !aim.cast_rejected &&
+                            aim.final_bobber.x == 0 && aim.final_bobber.y == 0;
                         if (cfg.route_material == "white_line" &&
                             (cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise ||
                              tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
                             (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
+                            !blind_aim_cancel &&
                             pond_scene_water_valid(confirmed_scene)) {
                             skip_pitch_for_chain = true;
                         } else if (tuning.skip_pitch_after_catch_if_fish &&

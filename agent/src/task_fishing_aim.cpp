@@ -3127,7 +3127,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     } else if (strict_hit || dashed_cancel_abort ||
                (has_live_fish_fn &&
                 (fish_miss_ticks >= 6 || (ctx.clock->now_s() - last_real_fish_obs_t) > 2.2))) {
-        cancel_cast();
+        // 全程从未见到任何抛竿圈（none_frames>0 且从未记录有效浮标）说明手指未进入抛竿态；若向右上 (1218,336) 斜拖 190px，
+        // 会把右侧镜头直接抬成平视天空导致白线与水面全丢，此时直接抬手松开即可。
+        const bool never_saw_reticle =
+            (dbg_none_frames > 0 && last_seen_state == BobberState::None &&
+             res.final_bobber.x == 0 && res.final_bobber.y == 0);
+        cancel_cast(/*already_invalid=*/never_saw_reticle);
         res.status = AimCastStatus::Cancelled;
     } else {
         if (!ctx.touch->up(0)) {
