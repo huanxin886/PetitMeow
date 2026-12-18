@@ -6364,8 +6364,19 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (!return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 2.2, seg_ai, 0.0,
                                                  /*stop_on_pier=*/true)) {
                     PETIT_DBG_LOG(ctx, "[PATROL_EVT] large_dock_return_seaward_partial");
-                    // R51：若离板后向海切入仍被大码头坡道挡住且视野海面极低（oc<8% 且 deep<6%），
-                    // 严禁把“背海面桥”的残缺态交回巡海（会立刻 180° 转进干沙滩丢海），直接判失败转 VisitUnstuck 固定出港。
+                    // R81：刚从大码头向陆侧走下木甲板时，角色正位于码头正后方的干沙滩上，直接向海切回会立刻撞回同一座码头坡道；
+                    // 先沿海岸前向平移 2.2s 错开码头横向宽度，再向海切回重锁海岸线，彻底避免误触发 VisitUnstuck！
+                    const double clear_dock_ang =
+                        -VirtualJoystick::kPi * 0.5 + ((side == OceanSide::Left) ? 0.18 : -0.18);
+                    (void)walk_coastal_guarded(ctx, stick, nav, clear_dock_ang, 2.2, side, 50.0,
+                                               false, false, false, false, 0.0, 0.10, 3, nullptr,
+                                               false, seg_ai, false, 1.0, false, false);
+                    if (!ctx.should_stop()) {
+                        (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 2.4, seg_ai, 0.0,
+                                                          /*stop_on_pier=*/true);
+                    }
+                    // R51：若横向错开并二次向海切入后仍被大码头栈道阻隔且视野海面极低（oc<8% 且 deep<6%），
+                    // 严禁把“背海面桥”的残缺态交回巡海（会立刻 180° 转进干沙滩丢海），再判失败转 VisitUnstuck 固定出港。
                     if (auto re_cap = ctx.frames->capture(); re_cap.ok() && !re_cap.value.empty()) {
                         const CoastalSceneSegment re_sc = segment_coastal_scene(
                             re_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx,
