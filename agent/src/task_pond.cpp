@@ -1368,6 +1368,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     detail::PondPivotLockState pivot_lock{};
     PondPivotEscapeGuard pivot_escape_guard{};
     PondMissingLineResetGuard missing_line_guard{};
+    WhiteLineCornerApproachState corner_approach{};
+    bool corner_after_pause = false;
     // #646 原地转向退出门限（18°）与 10 帧弯向记忆（TURN_HINT），供丢线/直角弯冲出时定向重获。
     constexpr double kPondPivotExitDeg = 18.0;
     constexpr int kPondTurnHintDecayFrames = 10;
@@ -1381,6 +1383,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         pivot_lock.reset();
         pivot_escape_guard.reset();
         missing_line_guard.reset();
+        corner_approach.reset_after_pause();
+        corner_after_pause = true;
     };
     detail::PondPopupGuardState popup_state{};
     popup_state.last_call_check_s = start_s;
@@ -1867,6 +1871,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             const double bearing_deg =
                 std::remainder(route.angle - heading, 2.0 * std::numbers::pi) * 180.0 / std::numbers::pi;
             missing_line_guard.observe_follow(bearing_deg);
+            if (cfg.route_material == "white_line") {
+                const auto corner_ahead = corner_approach.evaluate_step(
+                    route, !returned_from_guide_back, pivot_turn_active, corner_after_pause, cur_scale);
+                corner_after_pause = false;
+                if (corner_ahead.has_value()) {
+                    // 对齐上游 #758：拐点前直行逼近，待抵达拐点后再进入原地转向，避免提前 27-49px 早转。
+                    route.angle = heading;
+                    route.bend = true;
+                }
+            }
             pivot_lock.maybe_unlock_aligned(bearing_deg);
             if (route.bend && std::abs(bearing_deg) >= 35.0) {
                 // 移动端鱼塘为 2D 固定俯视摇杆跟线（无 PC 右键视角旋转），此处仅维护单调转向锁 lock_sign 与
@@ -1893,6 +1907,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 turn_hint_sign = 0;
             }
         } else if (!bypass_step_active && (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
+            corner_approach.reset_on_lost_or_dead_end();
             if (missing_line_guard.observe_missing()) {
                 pivot_turn_active = false;
                 pivot_lock.reset();
