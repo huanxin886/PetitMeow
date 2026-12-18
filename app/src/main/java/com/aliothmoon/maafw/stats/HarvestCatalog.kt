@@ -214,8 +214,9 @@ class HarvestCatalog(
 
         /** 与 C++ `HarvestCatalog::normalize_lookup_text` 保持严格一致的归一规则。 */
         fun normalizeLookupText(raw: String): String {
-            val sb = StringBuilder(raw.length)
-            for (ch in raw) {
+            val normalized = ZhTextNormalizer.normalizeRecipeName(raw)
+            val sb = StringBuilder(normalized.length)
+            for (ch in normalized) {
                 val c = when {
                     ch in '\uFF01'..'\uFF5E' -> (ch.code - 0xFEE0).toChar()
                     else -> ch
