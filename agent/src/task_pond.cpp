@@ -2984,12 +2984,36 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 fishing_last_tick = true;
                 clear_stale_turn_state();
                 release_sprint_hold(TouchReleaseReason::Risk);
-                (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
-                need_water_cam_realign = true;
-                water_cam_tracker.reset();
-                clear_motion_anchor();
-                detail::emit_warn(ctx, "巡逻途中短暂失线（第 " + std::to_string(post_move_lost_recoveries) +
-                                           "/6 次），已重置旧航向并重压俯视角恢复脚下白线");
+                if (pond_scene_water_valid(scene)) {
+                    // 画面水面仍清晰可见时，镜头俯角正常；跳过重复压视角与甩镜，改沿干侧短步移出双白边盲区。
+                    const double cur_scale = ctx.mapper->scale();
+                    const ImageView rec_water = scene.water.mask_small.view();
+                    double step_ang = heading;
+                    bool found_dry = !ray_hits_water(rec_water, geometry, route.feet, step_ang, cur_scale, false);
+                    if (!found_dry) {
+                        for (const double delta : {std::numbers::pi * 0.5, -std::numbers::pi * 0.5, std::numbers::pi}) {
+                            const double cand = std::remainder(heading + delta, 2.0 * std::numbers::pi);
+                            if (!ray_hits_water(rec_water, geometry, route.feet, cand, cur_scale, false)) {
+                                step_ang = cand;
+                                found_dry = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (found_dry) {
+                        (void)stick.step_move(step_ang, 0.65, 0.28, /*release_after=*/true);
+                    }
+                    clear_motion_anchor();
+                    detail::emit_warn(ctx, "巡逻途中短暂失线（第 " + std::to_string(post_move_lost_recoveries) +
+                                               "/6 次），水面清晰已沿干侧短步脱盲重锁白线");
+                } else {
+                    (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                    need_water_cam_realign = true;
+                    water_cam_tracker.reset();
+                    clear_motion_anchor();
+                    detail::emit_warn(ctx, "巡逻途中短暂失线（第 " + std::to_string(post_move_lost_recoveries) +
+                                               "/6 次），已重置旧航向并重压俯视角恢复脚下白线");
+                }
                 continue;
             }
             if (!moved) {
@@ -3518,7 +3542,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                        " water_ok=" + std::to_string(pond_scene_water_valid(fresh_scene) ? 1 : 0) +
                                                        " tracked=(" + std::to_string(tracked.cx) + "," + std::to_string(tracked.cy) + ")");
                             }
-                            return fresh_fish;
+                            // 绝不把未通过距离/可达过滤的远端 fresh_fish 泄漏给 aim_and_cast，否则会直接跳追 200px 外不可达鱼触发 clamped。
+                            return {};
                         }
                         tracked = *same;
                         saw_live_fish = true;
@@ -3790,13 +3815,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
                             static_cast<double>(center(tracked).x - confirmed_route.feet.x));
                         const double retry_mag = cfg.route_material == "white_line"
-                                                     ? std::max(0.62, std::clamp(tuning.turn_to_fish_mag, 0.45, 0.78))
+                                                     ? std::max(0.68, std::clamp(tuning.turn_to_fish_mag, 0.45, 0.78))
                                                      : 0.62;
-                        if (stick.step_move(turn_ang, retry_mag, 0.24, /*release_after=*/true)) {
+                        const double retry_dur_s = (cfg.route_material == "white_line") ? 0.36 : 0.24;
+                        if (stick.step_move(turn_ang, retry_mag, retry_dur_s, /*release_after=*/true)) {
                             if (!ctx.should_stop()) ctx.clock->sleep_s(0.14);
                             detail::emit_info(
-                                ctx, "红球早停二次强对准，推左摇杆 240ms@" +
-                                         std::to_string(retry_mag).substr(0, 4) + " 完整转身面对鱼影");
+                                ctx, "红球早停二次强对准，推左摇杆 " +
+                                         std::to_string(static_cast<int>(std::lround(retry_dur_s * 1000.0))) + "ms@" +
+                                         std::to_string(retry_mag).substr(0, 4) + " 靠岸转身面对鱼影");
                             last_move_angle = turn_ang;
                             reacquire_after_align(/*force_resegment=*/sidestepped);
                             release_verified = false;
