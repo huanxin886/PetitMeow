@@ -493,6 +493,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             )
         }
         syncUserActivityKeepAlive()
+        syncVirtualDisplayImePolicy()
         return confirm.displayId
     }
 
@@ -531,6 +532,17 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
         syncUserActivityKeepAlive()
         syncBgrConsumerActive()
+        syncVirtualDisplayImePolicy()
+    }
+
+    private fun syncVirtualDisplayImePolicy(automationRunningOverride: Boolean? = null) {
+        if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return
+        val attached = synchronized(keepAliveLock) { previewSurfaceAttached }
+        VirtualDisplayManager.syncImePolicy(
+            previewAttached = attached,
+            previewPipOrHidden = previewPipOrHidden,
+            automationRunning = automationRunningOverride ?: isTaskKeepAlive(),
+        )
     }
 
     private fun syncBgrConsumerActive() {
@@ -712,8 +724,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 syncUserActivityKeepAliveLocked()
             }
             activeVdId?.let { VirtualDisplayManager.applyFocusBoostIfEnabled(it) }
-            // 锁外同步 BGR 转码开关与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
+            // 锁外同步 BGR 转码开关、IME 策略与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
             syncBgrConsumerActive()
+            syncVirtualDisplayImePolicy()
             syncPreviewFpsMonitor(
                 previewAttached = true,
                 isTaskRunning = isTaskKeepAlive(),
@@ -750,6 +763,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             }
             nextSeq
         }
+        syncVirtualDisplayImePolicy()
         if (!scheduled) {
             commitDebouncedPreviewDetach(detachToken)
         }
@@ -838,6 +852,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         previewPipOrHidden = pipOrHidden
         previewAppStaleBlocked = staleGuardBlocked
         pushPreviewGuardStateToNative()
+        syncVirtualDisplayImePolicy()
     }
 
     override fun setPreviewTelemetryDebugEnabled(enabled: Boolean) {
@@ -1040,6 +1055,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 }
             },
             onRunStartedBackground = {
+                syncVirtualDisplayImePolicy(automationRunningOverride = true)
                 backgroundDisplayId()?.let { vdId ->
                     VirtualDisplayManager.applyFocusBoostIfEnabled(vdId)
                 }

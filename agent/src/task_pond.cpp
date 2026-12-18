@@ -1506,9 +1506,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     detail::HudFootprintsClaimState fp_state{};
     fp_state.configure_scheduler(cfg.fishing.footprints_schedule, start_s);
     FishingFunnel funnel{};
+    ScopedFishingFunnelBinding funnel_bind(&funnel, "pond");
     RouteMetrics route_metrics(ctx, "PetitInlandLakeFishing");
     RuntimeShotThrottle shot_throttle(RuntimeShotThrottle::kDefaultWindowS);
     std::string last_gb_diag = "none";
+    double pond_find_t0 = start_s;
+    double pond_nav_step_sum_s = 0.0;
+    int pond_nav_steps = 0;
     bool pond_startup_fp_checked = false;
     double last_pond_fp_poll_s = -1e9;
     constexpr int kPondStartupPitchPasses = 5;
@@ -2588,10 +2592,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         rod_seen_once = true;
         popup_state.blurred_rod_occluded_streak = 0;
 
+        const double pond_det_t0 = ctx.clock->now_s();
         auto candidates = !guiding_back && !canopy_coasting && !bypass_step_active && !skip_search_once &&
                           !pivot_turn_active && pond_scene_water_valid(scene)
                               ? pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false)
                               : std::vector<FishShadow>{};
+        const double pond_det_s = std::max(0.0, ctx.clock->now_s() - pond_det_t0);
+        if (!guiding_back && !canopy_coasting && !bypass_step_active && !skip_search_once &&
+            !pivot_turn_active && pond_scene_water_valid(scene)) {
+            funnel.record_stage_s(FunnelStage::Recognition, pond_det_s);
+        }
         skip_search_once = false;
         if (!candidates.empty()) {
             const double gate_now_s = ctx.clock->now_s();
@@ -2756,6 +2766,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 if (locked && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.3) {
                     auto fishing_metric = route_metrics.measure(RoutePhase::Fishing);
+                    const double pond_find_s = std::max(0.0, ctx.clock->now_s() - pond_find_t0);
+                    funnel.record_stage_s(FunnelStage::FindFish, pond_find_s);
+                    if (pond_nav_steps > 0) {
+                        funnel.record_stage_s(FunnelStage::PatrolNav, pond_nav_step_sum_s);
+                    }
+                    PETIT_DBG_LOG(ctx, "[TELEM][FIND] algo=pond find_ms=" +
+                                           std::to_string(static_cast<int>(std::lround(pond_find_s * 1000.0))) +
+                                           " nav_ms=" +
+                                           std::to_string(static_cast<int>(std::lround(pond_nav_step_sum_s * 1000.0))) +
+                                           " nav_steps=" + std::to_string(pond_nav_steps) +
+                                           " det_ms=" +
+                                           std::to_string(static_cast<int>(std::lround(pond_det_s * 1000.0))) +
+                                           " xy=(" + std::to_string(locked->cx) + "," +
+                                           std::to_string(locked->cy) + ")");
+                    pond_nav_step_sum_s = 0.0;
+                    pond_nav_steps = 0;
                     ++out.fish_sighted;
                     emit_fish_shot(ctx, "pond_fish_locked", locked->is_gold ? "gold" : "normal", nullptr, &shot_throttle);
                     PETIT_DBG_LOG(ctx, "[鱼塘锁鱼] pos=(" + std::to_string(center(*locked).x) + "," +
@@ -3180,8 +3206,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     funnel.record_hooked_lost();
                                 }
                             }
-                            funnel.record_stage_s(FunnelStage::Cycle,
-                                                  std::max(0.0, ctx.clock->now_s() - pond_cast_t0));
+                            const double pond_cycle_s = std::max(0.0, ctx.clock->now_s() - pond_cast_t0);
+                            funnel.record_stage_s(FunnelStage::Cycle, pond_cycle_s);
+                            PETIT_DBG_LOG(ctx, "[TELEM][CYCLE] algo=pond outcome=" +
+                                                   std::string(reel == detail::PondReelOutcome::Caught ? "caught" : "miss") +
+                                                   " total_ms=" +
+                                                   std::to_string(static_cast<int>(std::lround(pond_cycle_s * 1000.0))) +
+                                                   " aim_ms=" +
+                                                   std::to_string(static_cast<int>(std::lround(aim_elapsed_s * 1000.0))) +
+                                                   " early_bite=" + std::to_string(early_bite_hit ? 1 : 0));
                             if (funnel.should_emit_periodic(10)) {
                                 funnel.mark_periodic_emitted();
                                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_s));
@@ -3292,6 +3325,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         clear_stale_turn_state();
                         clear_motion_anchor();
                     }
+                    pond_find_t0 = ctx.clock->now_s();
                     continue;
                 }
                 if (const auto line = skip_audit.observe(
@@ -3417,6 +3451,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         last_move_mag = gentle_mode ? 0.86 : 1.0;
         bool slewed_camera_this_tick = false;
         auto nav_metric = route_metrics.measure(RoutePhase::Navigation);
+        const double pond_nav_t0 = ctx.clock->now_s();
         if (continuous_hold) {
             if (!route_cruise(ctx, stick, move_step, gentle_mode, want_sprint)) {
                 release_sprint_hold(TouchReleaseReason::Risk);
@@ -3531,6 +3566,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         if (!continuous_hold) {
             ctx.clock->sleep_s(0.10);
         }
+        pond_nav_step_sum_s += std::max(0.0, ctx.clock->now_s() - pond_nav_t0);
+        ++pond_nav_steps;
     }
 
     stick.release_all();

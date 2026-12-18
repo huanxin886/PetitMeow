@@ -86,7 +86,7 @@ object VirtualDisplayManager {
     private const val VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT: Int = 1 shl 7
     private const val VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL: Int = 1 shl 8
     private const val VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS: Int = 1 shl 9
-    private const val VIRTUAL_DISPLAY_FLAG_TRUSTED: Int = 1 shl 10
+    internal const val VIRTUAL_DISPLAY_FLAG_TRUSTED: Int = 1 shl 10
     private const val VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP: Int = 1 shl 11
     private const val VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED: Int = 1 shl 12
     private const val VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED: Int = 1 shl 13
@@ -95,7 +95,7 @@ object VirtualDisplayManager {
     private const val VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED: Int = 1 shl 16
 
     // android.view.Display.FLAG_TRUSTED（隐藏位，13～17 未变）
-    private const val DISPLAY_FLAG_TRUSTED: Int = 1 shl 7
+    internal const val DISPLAY_FLAG_TRUSTED: Int = 1 shl 7
 
     private const val VD_SYSTEM_DECORATIONS = false
     private const val VD_DESTROY_CONTENT = true
@@ -178,7 +178,25 @@ object VirtualDisplayManager {
     private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
     private val lastRuntimeDiagnostics = AtomicReference<VirtualDisplayRuntimeDiagnostics?>()
     private val imeUntrustedWarnedOnce = AtomicBoolean(false)
+    private val imePolicyController = VirtualDisplayImePolicyController(warnedOnce = imeUntrustedWarnedOnce)
     private val focusBoostEnabled = AtomicBoolean(false)
+
+    /** 动态同步活跃虚拟屏的 IME 策略：人工预览可见且非自动化时切 FALLBACK_DISPLAY，否则切 HIDE */
+    fun syncImePolicy(
+        previewAttached: Boolean,
+        previewPipOrHidden: Boolean,
+        automationRunning: Boolean,
+    ): ImePolicyResult = imePolicyController.sync(
+        sdkInt = Build.VERSION.SDK_INT,
+        displayId = displayId.get(),
+        generation = generationTracker.activeGeneration,
+        requestedFlags = lastRequestedFlags.get(),
+        effectiveDisplayFlags = lastConfirmation.get()?.effectiveFlags,
+        previewAttached = previewAttached,
+        previewPipOrHidden = previewPipOrHidden,
+        automationRunning = automationRunning,
+        invokeSetPolicy = { id, policy -> ServiceManager.getWindowManager().setDisplayImePolicy(id, policy) },
+    )
     private val focusBoostApplied = AtomicBoolean(false)
     private val focusBoostState = AtomicReference("off")
 
@@ -684,6 +702,7 @@ object VirtualDisplayManager {
         flagTier.set(FLAG_TIER_NONE)
         lastRequestedFlags.set(0)
         lastRuntimeDiagnostics.set(null)
+        imePolicyController.reset()
         InputControlUtils.onVirtualDisplayReset()
     }
 
@@ -775,6 +794,9 @@ object VirtualDisplayManager {
             logWarn = { Ln.w(it) },
             invokeSetHide = { wm.setDisplayImePolicy(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) },
         )
+        if (imeOutcome.applied) {
+            imePolicyController.recordInitialPolicy(vdId, generation, WindowManager.DISPLAY_IME_POLICY_HIDE)
+        }
 
         val orientationSwapped = initialActualW == cfg.height && initialActualH == cfg.width && cfg.width != cfg.height
         if (initialRotation != Surface.ROTATION_0 || orientationSwapped) {
