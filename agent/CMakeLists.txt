@@ -137,6 +137,7 @@ add_library(petit_core STATIC
     src/ort_session.cpp
     src/coastal_ai.cpp
     src/chop_tile_ai.cpp
+    src/chop_tile_ai_logic.cpp
     src/beach_vision.cpp
     src/water_vision.cpp
     src/water_river_vision.cpp

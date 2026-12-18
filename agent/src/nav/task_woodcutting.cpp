@@ -188,7 +188,8 @@ public:
             }
 
             Image recovery_wl;
-            const auto route = observe(frame.view(), leaving, &recovery_wl);
+            BehindRevealPick behind_reveal{};
+            const auto route = observe(frame.view(), leaving, &recovery_wl, /*include_tiles=*/!leaving, &behind_reveal);
             if (route.status != RouteStatus::Follow &&
                 !(route.status == RouteStatus::End && route.station_side && !leaving)) {
                 still = 0;
@@ -317,15 +318,29 @@ public:
             }
 
             if (leaving) {
-                // 每次采收后必须真实推进至少一步并重新经过普通白线，防止静止/抖动帧过早解除冷却导致同站复砍。
+                // 每次采收后必须真实推进至少 2 步并重新经过普通白线，防止静止/抖动帧或离站跳过 tile 推理时过早解除冷却导致同站复砍。
                 if (route.station_side ||
                     std::hypot(route.nearest.x - route.feet.x, route.nearest.y - route.feet.y) > 22.0 * scale) {
                     clear_steps = 0;
-                } else if (steps_since_harvest > 0 && step_progressed && ++clear_steps >= 2) {
+                } else if (steps_since_harvest >= 2 && step_progressed && ++clear_steps >= 2) {
                     leaving = false;
                 }
             }
 
+            // #762 密集树冠下身后晚露点位短距回退补砍（单次有界 <= 1.50s，且须远离刚砍站点 >= 6 步避免倒退复砍死循环）。
+            if (behind_reveal.found && !route.station_side && !leaving && moved &&
+                !backtrack_used_ && steps_since_last_harvest_ >= 6) {
+                backtrack_used_ = true;
+                const double back_angle = std::remainder(heading + kPi, 2.0 * kPi);
+                const double back_s = std::clamp(
+                    behind_reveal.back_dist_720 / 220.0, 0.22, ChopTileThresholds::kBehindRevealMaxBackS);
+                if (!stopped() && joy.step_move(back_angle, 0.72, back_s, true)) {
+                    joy.release_all();
+                    wait(0.12);
+                    previous = {};
+                    continue;
+                }
+            }
             if (route.station_side && !leaving) {
                 still = 0;
                 low_texture_steps = 0;
@@ -354,6 +369,7 @@ public:
                 leaving = true;
                 clear_steps = 0;
                 steps_since_harvest = 0;
+                steps_since_last_harvest_ = 0;
                 pivot_turn_active = false;
                 has_prev_route = false;
                 previous = {};
@@ -382,6 +398,12 @@ public:
             }
             if (leaving) {
                 ++steps_since_harvest;
+            }
+            if (steps_since_last_harvest_ < 100) {
+                ++steps_since_last_harvest_;
+            }
+            if (steps_since_last_harvest_ >= 6) {
+                backtrack_used_ = false;
             }
             // 修复 [H-05]：推杆结束后补齐 >= 0.10s 画面结算等待，避免紧贴抬指截到移动前缓存帧。
             wait(0.10);
@@ -442,16 +464,20 @@ private:
     }
     LineObservation observe(const ImageView& frame,
                             bool returning = false,
-                            Image* out_recovery_wl = nullptr) {
+                            Image* out_recovery_wl = nullptr,
+                            bool include_tiles = true,
+                            BehindRevealPick* out_behind_reveal = nullptr) {
         const int minute = server_minute();
         std::optional<ChopTileSegResult> tile_seg;
-        if (chop_tile_ai_.ready()) {
+        // 非找树控制帧（如离开刚砍站点/回线重居中）跳过 chop_tile_seg 推理以降低 CPU 耗时（对齐上游 #777）。
+        if (include_tiles && !returning && chop_tile_ai_.ready()) {
             tile_seg = chop_tile_ai_.segment(
                 frame, frame.width(), frame.height(),
                 ChopTileSegmenterAI::kDefaultTileThr,
                 ChopTileSegmenterAI::kDefaultSoilThr,
                 /*mask_hud_and_player=*/true,
-                ctx.mapper);
+                ctx.mapper,
+                ChopTileSegmenterAI::kDefaultGrowThr);
         }
         const bool use_ai_tiles = tile_seg.has_value() && !tile_seg->tile_mask.empty();
 
@@ -468,7 +494,7 @@ private:
                                     minute,
                                     cfg.sunrise,
                                     cfg.sunset,
-                                    /*wood_stations=*/!use_ai_tiles,
+                                    /*wood_stations=*/include_tiles && !use_ai_tiles,
                                     returning,
                                     seg->white_line_mask.view(),
                                     seg->water_mask_small.view(),
@@ -495,16 +521,18 @@ private:
                                 minute,
                                 cfg.sunrise,
                                 cfg.sunset,
-                                /*wood_stations=*/!use_ai_tiles,
+                                /*wood_stations=*/include_tiles && !use_ai_tiles,
                                 returning);
         }
 
-        if (use_ai_tiles && !returning &&
+        if (use_ai_tiles && include_tiles && !returning &&
             (obs.status == RouteStatus::Follow || obs.status == RouteStatus::End)) {
             const auto fresh = extract_chop_tile_candidates(
-                tile_seg->tile_mask.view(), obs.feet, obs.heading, scale);
-            const auto trusted = tile_tracker_.update_and_filter(fresh);
-            const auto pick = pick_trusted_chop_station(trusted);
+                tile_seg->tile_mask.view(), obs.feet, obs.heading, scale, /*using_ai=*/true);
+            const auto trusted = tile_tracker_.update_and_filter(
+                fresh, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+            const auto pick = pick_trusted_chop_station(
+                trusted, 42.0, /*allow_opposite_pair=*/true);
             if (pick.ambiguous) {
                 obs.status = RouteStatus::Ambiguous;
                 obs.station_side = 0;
@@ -512,6 +540,9 @@ private:
             } else if (pick.found) {
                 obs.station_side = pick.side;
                 obs.station = pick.station;
+            } else if (out_behind_reveal != nullptr) {
+                const bool recently_chopped = (steps_since_last_harvest_ < 8);
+                *out_behind_reveal = pick_behind_reveal_station(trusted, recently_chopped);
             }
         }
         return obs;
@@ -793,6 +824,8 @@ private:
     const InlandSegmenterAI* inland_ai = nullptr;
     ChopTileSegmenterAI chop_tile_ai_{};
     ChopTileTrustTracker tile_tracker_{};
+    bool backtrack_used_ = false;
+    int steps_since_last_harvest_ = 100;
     NetworkReconnectGuard net_guard_{};
 };
 
