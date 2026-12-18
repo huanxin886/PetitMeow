@@ -1090,12 +1090,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 res.cast_released = false;
                 return;
             }
-            // 实机防护：取消动画恢复空闲 HUD 轮询最多 4 次（红球无效态松手不落水，多等 3 帧让红球淡出，避免误触发 4s 收竿兜底），
-            // 首次见到空闲 HUD 即立即返回；若仍非空闲则尽快交由快速收竿兜底，避免白等拉高取消耗时。
+            // 实机防护：取消动画（无论红球松手或拖至取消按钮）均需约 0.55~0.70s 恢复空闲 HUD，
+            // 统一轮询最多 7 帧（首次见到空闲 HUD 即立即返回），避免 4 帧误判触发 4.4~8.0s 收竿兜底。
             if (ctx.frames && ctx.hud_probe) {
                 bool idle_restored = false;
                 Image last_after_cap;
-                const int max_polls = already_invalid ? 7 : 4;
+                const int max_polls = 7;
                 for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
                     if (auto after_cap = ctx.frames->capture();
                         after_cap.ok() && !after_cap.value.empty()) {

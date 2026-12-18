@@ -3720,34 +3720,25 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     double turn_diff_deg = angle_rad_to_screen_deg(fish_turn_ang) - body_heading_deg;
                     while (turn_diff_deg > 180.0) turn_diff_deg -= 360.0;
                     while (turn_diff_deg < -180.0) turn_diff_deg += 360.0;
-                    // 鱼塘见鱼面向水体分档转向：
-                    // 白线刚刹停（!last_cast_released_here）时角色常停在宽砖道中轴（距水缘石坎约 1.5 步），
-                    // 直接一步贴岸面向鱼影（360~400ms@0.70），消除首竿必触红球浪费；
-                    // 原地连钓（last_cast_released_here=true）已在石坎边，仅在偏角 >28° 时原地轻推转向。
+                    // 鱼塘见鱼面向水体分档转向：仅在偏角 >28° 时原地短推转向面向鱼影；
+                    // 若因此停在宽砖道中轴触发红球，由红球重试分支的贴岸步（420ms@0.72）精准处理，
+                    // 避免首竿盲步移动过大把鱼影推出视野（v61 实测 aim_cancelled 暴增）。
                     bool aligned_pushed = false;
                     if (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
                         const double abs_diff = std::abs(turn_diff_deg);
-                        const bool need_step_to_curb = !last_cast_released_here;
-                        if (need_step_to_curb || abs_diff > 28.0) {
+                        if (abs_diff > 28.0) {
                             const double base_mag = std::clamp(tuning.turn_to_fish_mag, 0.35, 0.85);
-                            const double turn_mag = need_step_to_curb
-                                                        ? std::max(base_mag, 0.70)
-                                                        : (abs_diff > 125.0
-                                                               ? std::max(base_mag, 0.65)
-                                                               : (abs_diff > 75.0 ? std::max(base_mag, 0.58)
-                                                                                  : std::clamp(base_mag, 0.42, 0.70)));
-                            const double turn_dur = need_step_to_curb
-                                                        ? (abs_diff > 125.0 ? 0.400 : 0.360)
-                                                        : (abs_diff > 125.0 ? 0.220 : (abs_diff > 75.0 ? 0.175 : 0.085));
-                            const double settle_s = need_step_to_curb
-                                                        ? 0.14
-                                                        : (abs_diff > 125.0 ? 0.14 : (abs_diff > 75.0 ? 0.12 : 0.10));
+                            const double turn_mag = abs_diff > 125.0
+                                                        ? std::max(base_mag, 0.65)
+                                                        : (abs_diff > 75.0 ? std::max(base_mag, 0.58)
+                                                                           : std::clamp(base_mag, 0.42, 0.70));
+                            const double turn_dur = abs_diff > 125.0 ? 0.220 : (abs_diff > 75.0 ? 0.175 : 0.085);
+                            const double settle_s = abs_diff > 125.0 ? 0.14 : (abs_diff > 75.0 ? 0.12 : 0.10);
                             if (stick.step_move(fish_turn_ang, turn_mag, turn_dur, /*release_after=*/true)) {
                                 aligned_pushed = true;
                                 if (!ctx.should_stop()) ctx.clock->sleep_s(settle_s);
                                 detail::emit_info(
-                                    ctx, std::string(need_step_to_curb ? "见鱼一步贴岸面向水体（偏角 "
-                                                                       : "见鱼摇杆分档转向面向水体（偏角 ") +
+                                    ctx, std::string("见鱼摇杆分档转向面向水体（偏角 ") +
                                              std::to_string(static_cast<int>(std::lround(turn_diff_deg))) +
                                              "°, " + std::to_string(static_cast<int>(std::lround(turn_dur * 1000.0))) +
                                              "ms@" + std::to_string(turn_mag).substr(0, 4) + "）");
