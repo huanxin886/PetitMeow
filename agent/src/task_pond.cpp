@@ -3779,7 +3779,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
                         (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected) &&
                         deadline - ctx.clock->now_s() >= 1.5) {
-                        bool sidestepped = false;
+                        bool is_corner_red = false;
                         if (cfg.route_material == "white_line" && tuning.corner_red_sidestep_ms > 0) {
                             const double sidestep_s =
                                 std::clamp(static_cast<double>(tuning.corner_red_sidestep_ms) * 0.001, 0.08, 0.35);
@@ -3791,42 +3791,39 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             const bool bwd_wet = ray_hits_water(
                                 confirmed_scene.water.mask_small.view(), confirmed_scene.size,
                                 confirmed_route.feet, bwd_ang, ctx.mapper->scale(), /*include_far_probe=*/true);
-                            const double fish_proj = std::cos(fish_turn_ang - heading);
-                            double sidestep_ang = fwd_ang;
-                            const char* dir_tag = "顺行";
-                            if (fwd_wet && !bwd_wet) {
-                                sidestep_ang = bwd_ang;
-                                dir_tag = "退步脱角";
-                            } else if (!fwd_wet && bwd_wet) {
-                                sidestep_ang = fwd_ang;
-                                dir_tag = "顺行脱角";
-                            } else if (fish_proj < -0.25) {
-                                sidestep_ang = bwd_ang;
-                                dir_tag = "朝鱼退步";
-                            }
-                            if (stick.step_move(sidestep_ang, 0.62, sidestep_s, /*release_after=*/true)) {
-                                sidestepped = true;
-                                if (!ctx.should_stop()) ctx.clock->sleep_s(0.10);
-                                detail::emit_info(
-                                    ctx, std::string("红球早停沿白线") + dir_tag + "侧移 " +
-                                             std::to_string(tuning.corner_red_sidestep_ms) + "ms");
+                            // 仅在真正 90° 砖角（前后仅一侧有水）时沿白线侧移脱角；
+                            // 直线宽砖道上红球多因角色站位离水缘石坎尚差 1–2 步，侧移无效，应直接大步贴岸。
+                            if (fwd_wet != bwd_wet) {
+                                is_corner_red = true;
+                                const double sidestep_ang = fwd_wet ? bwd_ang : fwd_ang;
+                                const char* dir_tag = fwd_wet ? "退步脱角" : "顺行脱角";
+                                if (stick.step_move(sidestep_ang, 0.62, sidestep_s, /*release_after=*/true)) {
+                                    if (!ctx.should_stop()) ctx.clock->sleep_s(0.10);
+                                    detail::emit_info(
+                                        ctx, std::string("红球早停沿白线") + dir_tag + "侧移 " +
+                                                 std::to_string(tuning.corner_red_sidestep_ms) + "ms");
+                                }
                             }
                         }
                         const double turn_ang = std::atan2(
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
                             static_cast<double>(center(tracked).x - confirmed_route.feet.x));
                         const double retry_mag = cfg.route_material == "white_line"
-                                                     ? std::max(0.60, std::clamp(tuning.turn_to_fish_mag, 0.45, 0.72))
+                                                     ? (is_corner_red ? std::max(0.60, std::clamp(tuning.turn_to_fish_mag, 0.45, 0.72))
+                                                                      : 0.72)
                                                      : 0.62;
-                        const double retry_dur_s = (cfg.route_material == "white_line") ? 0.20 : 0.24;
+                        const double retry_dur_s = (cfg.route_material == "white_line")
+                                                       ? (is_corner_red ? 0.22 : 0.42)
+                                                       : 0.24;
                         if (stick.step_move(turn_ang, retry_mag, retry_dur_s, /*release_after=*/true)) {
                             if (!ctx.should_stop()) ctx.clock->sleep_s(0.14);
                             detail::emit_info(
                                 ctx, "红球早停二次强对准，推左摇杆 " +
                                          std::to_string(static_cast<int>(std::lround(retry_dur_s * 1000.0))) + "ms@" +
-                                         std::to_string(retry_mag).substr(0, 4) + " 靠岸转身面对鱼影");
+                                         std::to_string(retry_mag).substr(0, 4) +
+                                         (is_corner_red ? " 脱角面向鱼影" : " 贴近水缘石坎面对鱼影"));
                             last_move_angle = turn_ang;
-                            reacquire_after_align(/*force_resegment=*/sidestepped);
+                            reacquire_after_align(/*force_resegment=*/true);
                             release_verified = false;
                             saw_live_fish = false;
                             last_live_fish_t = -1e9;
