@@ -3512,18 +3512,19 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     nearest = &f;
                                 }
                             }
-                            // 白线模式若原鱼已游偏超 95px 但同屏紧邻仍有可达活鱼（<=110px 且不明显更远），就近改追活鱼；
-                            // 收紧半径与脚距增量，避免瞄准途中跨塘跳去更远鱼影触发 0.3.7 可达性超限与 4.5s 取消收竿。
+                            // 白线模式：首次 live 尚未建立时（如预对准转身导致鱼影在屏幕上整体平移），放宽至 260px 就近重锁任意可达活鱼，
+                            // 避免 live 恒空空瞄 3.6s + 4.5s 取消收竿；一旦已锁定 live（saw_live_fish=true），严格维持 110px + 脚距门控防跨塘跳鱼。
                             if (!nearest && cfg.route_material == "white_line") {
                                 const double cur_scale = ctx.mapper->scale();
-                                double best_alt_d = 110.0 * cur_scale;
+                                double best_alt_d = (saw_live_fish ? 110.0 : 260.0) * cur_scale;
                                 const double tracked_feet_d = distance(center(tracked), confirmed_route.feet);
                                 for (const auto& f : fresh_fish) {
                                     if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
                                     if (!wl_fish_reachable_720(f, confirmed_route.feet, cur_scale, cfg, tuning)) {
                                         continue;
                                     }
-                                    if (distance(center(f), confirmed_route.feet) > tracked_feet_d + 35.0 * cur_scale) {
+                                    if (saw_live_fish &&
+                                        distance(center(f), confirmed_route.feet) > tracked_feet_d + 35.0 * cur_scale) {
                                         continue;
                                     }
                                     const double d = distance(center(f), center(tracked));
@@ -3672,7 +3673,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             }
                             if (!post_fish.empty()) {
                                 confirmed_fish = post_fish;
-                                const double re_r = 160.0 * re_scale;
+                                const double re_r = (cfg.route_material == "white_line" ? 240.0 : 160.0) * re_scale;
                                 auto rematched = match_pond_fish_for_confirm(
                                     tracked, post_fish, re_r, cfg.fishing.target_quality);
                                 if (!rematched) {
@@ -3815,9 +3816,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
                             static_cast<double>(center(tracked).x - confirmed_route.feet.x));
                         const double retry_mag = cfg.route_material == "white_line"
-                                                     ? std::max(0.68, std::clamp(tuning.turn_to_fish_mag, 0.45, 0.78))
+                                                     ? std::max(0.60, std::clamp(tuning.turn_to_fish_mag, 0.45, 0.72))
                                                      : 0.62;
-                        const double retry_dur_s = (cfg.route_material == "white_line") ? 0.36 : 0.24;
+                        const double retry_dur_s = (cfg.route_material == "white_line") ? 0.20 : 0.24;
                         if (stick.step_move(turn_ang, retry_mag, retry_dur_s, /*release_after=*/true)) {
                             if (!ctx.should_stop()) ctx.clock->sleep_s(0.14);
                             detail::emit_info(
@@ -3873,10 +3874,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             ctx.log(*line);
                         }
                     }
-                    // #578 瞄准取消后原地单次切换另一条安全鱼影（屏蔽原目标 65px 半径，防盲目重瞄死循环）。
+                    // #578 瞄准取消后原地单次切换另一条安全鱼影（屏蔽原目标 65px 半径，防盲目重瞄死循环）；
+                    // 若刚因站位红球早停连败两次（invalid_knob_early_abort），说明当前砖角/栏杆站位不可出竿，直接跳过原地换鱼继续巡逻。
                     if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed &&
-                        !aim.stamina_exhausted && deadline - ctx.clock->now_s() >= 0.5) {
+                        !aim.stamina_exhausted && !aim.invalid_knob_early_abort &&
+                        deadline - ctx.clock->now_s() >= 0.5) {
                         const Point cancelled_pt = center(tracked);
                         const double alt_scale = ctx.mapper->scale();
                         const double skip_r = 65.0 * alt_scale;
@@ -4538,14 +4541,21 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             } else if (slew_dec.should_release_camera && stick.is_camera_held()) {
                 stick.release_camera(TouchReleaseReason::NormalHold);
             }
-            const double step_bearing_deg =
-                std::abs(std::remainder(move_step.angle - (-std::numbers::pi / 2.0), 2.0 * std::numbers::pi)) *
-                (180.0 / std::numbers::pi);
-            const bool sharp_steering = guiding_back || pivot_turn_active || step_bearing_deg >= 35.0;
+            // 急弯判定应按相对上一步航向的真实转向角（而非相对屏幕正上方 -90°），
+            // 否则面向水域后沿水平岸线直行时每步都误判 sharp_steering=true 被锁死在 80ms 龟速步长。
+            const double turn_delta_deg =
+                moved ? std::abs(std::remainder(move_step.angle - last_move_angle, 2.0 * std::numbers::pi)) *
+                            (180.0 / std::numbers::pi)
+                      : 0.0;
+            const bool sharp_steering = guiding_back || pivot_turn_active || turn_delta_deg >= 40.0;
+            const double gentle_slice_s =
+                (cfg.route_material == "white_line" && tuning.water_watch_enabled)
+                    ? std::max(kPondBendCruiseStepDurS, 0.28)
+                    : kPondBendCruiseStepDurS;
             const double step_slice_s =
                 sharp_steering
                     ? kPondSharpBendCruiseStepDurS
-                    : (gentle_mode ? kPondBendCruiseStepDurS
+                    : (gentle_mode ? gentle_slice_s
                                    : (tuning.cruise_step_s > 0.0 ? tuning.cruise_step_s : kPondSprintStepDurS));
             const double rem_slice_s = std::max(0.0, step_slice_s - slew_spent_s);
             if (rem_slice_s > 0.005 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
