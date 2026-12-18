@@ -187,6 +187,7 @@ add_library(petit_core STATIC
     src/task_craft.cpp
     src/task_shop.cpp
     src/task_recovery.cpp
+    src/recovery_friend_paging.cpp
     src/recovery_in_place.cpp
     src/visit_failure_reasons.cpp
     src/recovery_star_code.cpp
@@ -927,4 +928,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_custom_sequence COMMAND test_custom_sequence)
     petit_configure_test_env(test_custom_sequence)
+
+    # S8 自动复位友呼好友列表分页、切页重试与挚友置顶偏移离线单测
+    add_executable(test_recovery_friend_paging tests/test_recovery_friend_paging.cpp)
+    target_link_libraries(test_recovery_friend_paging PRIVATE petit_core)
+    target_include_directories(test_recovery_friend_paging PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_recovery_friend_paging PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_recovery_friend_paging PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_recovery_friend_paging COMMAND test_recovery_friend_paging)
+    petit_configure_test_env(test_recovery_friend_paging)
 endif()
