@@ -1694,7 +1694,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     // 停滞自愈阶段 2：reseat 后仍无位移，待本帧分割完成即基于 water_mask 规划无水侧正交绕障微步。
                     need_stall_bypass_plan = true;
                 } else if (stall_heal_stage == StallHealStage::Bypassing) {
-                    if (stall_bypass_remaining > 0 && reliable_still >= 2) {
+                    if ((stall_bypass_remaining > 0 && reliable_still >= 2) ||
+                        (stall_bypass_remaining == 0 && stage_stalled && !stall_bypass_backout_tried)) {
                         if (!stall_bypass_backout_tried) {
                             // 干燥侧正交绕障仍顶在突起石头/崖壁上时，执行 1 次反向退离并顺岸换向，避免死顶耗尽停机。
                             stall_bypass_backout_tried = true;
@@ -3097,7 +3098,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const double turn_ang = std::atan2(
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
                             static_cast<double>(center(tracked).x - confirmed_route.feet.x));
-                        if (stick.step_move(turn_ang, 0.85, 0.24, /*release_after=*/true)) {
+                        if (stick.step_move(turn_ang, 0.62, 0.24, /*release_after=*/true)) {
                             if (!ctx.should_stop()) ctx.clock->sleep_s(0.20);
                             detail::emit_info(ctx, "红球早停二次强对准，推左摇杆 240ms 完整转身面对鱼影");
                             last_move_angle = turn_ang;

@@ -1384,6 +1384,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 } else if (zero_detect_repressed && zero_elapsed >= 2.5) {
                     break;
                 }
+            } else if (prof.fast_damped_first_jump && v037_origin_bobber.has_value() && none_streak >= 6) {
+                break;
             }
             ctx.clock->sleep_s(0.06);
             continue;
