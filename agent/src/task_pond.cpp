@@ -3543,8 +3543,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     // 预对准短推左摇杆后角色仅原地小幅转向，水面掩膜基本不变：
                     // 直接复用已有的 confirmed_scene 跑鱼影检测（省去 1~2 次 400ms inland_seg_v7 推理），
                     // 仅当 confirmed_scene 水面无效时才回退重跑分割。
-                    auto reacquire_after_align = [&]() {
-                        const bool reuse_scene = pond_scene_water_valid(confirmed_scene);
+                    auto reacquire_after_align = [&](bool force_resegment = false) {
+                        const bool reuse_scene = !force_resegment && pond_scene_water_valid(confirmed_scene);
                         for (int attempt = 0; attempt < 2; ++attempt) {
                             if (ctx.should_stop() || elapsed(ctx, deadline)) return;
                             auto post = frames.capture();
@@ -3627,19 +3627,24 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     double turn_diff_deg = angle_rad_to_screen_deg(fish_turn_ang) - body_heading_deg;
                     while (turn_diff_deg > 180.0) turn_diff_deg -= 360.0;
                     while (turn_diff_deg < -180.0) turn_diff_deg += 360.0;
-                    // 鱼塘见鱼轻推转向面向水体：采用低幅度原地短推（0.075–0.145s）仅转身不跨步冲墙，
-                    // 避免把角色推进砖角触发红球早停，且小偏角（<=45°）免冗余推动直接进瞄准。
+                    // 鱼塘见鱼面向水体分档转向：小偏角（45°–75°）保持原地轻推不冲墙，
+                    // 中大偏角（75°–125°）与背水大偏角（>125°）给足扭矩与时长确保角色真正转身面朝水面。
                     bool aligned_pushed = false;
                     if (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
                         const double abs_diff = std::abs(turn_diff_deg);
                         if ((!last_cast_released_here && abs_diff > 45.0) || abs_diff > 55.0) {
-                            const double turn_mag = std::clamp(tuning.turn_to_fish_mag, 0.30, 0.85);
-                            const double turn_dur = abs_diff > 115.0 ? 0.145 : (abs_diff > 75.0 ? 0.105 : 0.075);
+                            const double base_mag = std::clamp(tuning.turn_to_fish_mag, 0.35, 0.85);
+                            const double turn_mag = abs_diff > 125.0
+                                                        ? std::max(base_mag, 0.65)
+                                                        : (abs_diff > 75.0 ? std::max(base_mag, 0.58)
+                                                                           : std::clamp(base_mag, 0.35, 0.70));
+                            const double turn_dur = abs_diff > 125.0 ? 0.220 : (abs_diff > 75.0 ? 0.175 : 0.080);
+                            const double settle_s = abs_diff > 125.0 ? 0.14 : (abs_diff > 75.0 ? 0.12 : 0.10);
                             if (stick.step_move(fish_turn_ang, turn_mag, turn_dur, /*release_after=*/true)) {
                                 aligned_pushed = true;
-                                if (!ctx.should_stop()) ctx.clock->sleep_s(0.10);
+                                if (!ctx.should_stop()) ctx.clock->sleep_s(settle_s);
                                 detail::emit_info(
-                                    ctx, "见鱼摇杆轻推面向水体（偏角 " +
+                                    ctx, "见鱼摇杆分档转向面向水体（偏角 " +
                                              std::to_string(static_cast<int>(std::lround(turn_diff_deg))) +
                                              "°, " + std::to_string(static_cast<int>(std::lround(turn_dur * 1000.0))) +
                                              "ms@" + std::to_string(turn_mag).substr(0, 4) + "）");
@@ -3676,18 +3681,41 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
                         cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
                     // 若首轮仍触发红球无效态/拒抛（如站在 90° 砖角或背水转身未到位），
-                    // 白线模式先沿当前白线切向侧移脱角，再低幅推摇杆面向鱼影原地重试。
+                    // 白线模式结合水面掩膜与鱼影投影择优沿白线顺/逆切向侧移脱角，再强扭矩面向鱼影重检并重试。
                     if (!aim.cast_released &&
                         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
                         (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected) &&
                         deadline - ctx.clock->now_s() >= 1.5) {
+                        bool sidestepped = false;
                         if (cfg.route_material == "white_line" && tuning.corner_red_sidestep_ms > 0) {
                             const double sidestep_s =
                                 std::clamp(static_cast<double>(tuning.corner_red_sidestep_ms) * 0.001, 0.08, 0.35);
-                            if (stick.step_move(heading, 0.60, sidestep_s, /*release_after=*/true)) {
+                            const double fwd_ang = heading;
+                            const double bwd_ang = std::remainder(heading + std::numbers::pi, 2.0 * std::numbers::pi);
+                            const bool fwd_wet = ray_hits_water(
+                                confirmed_scene.water.mask_small.view(), confirmed_scene.size,
+                                confirmed_route.feet, fwd_ang, ctx.mapper->scale(), /*include_far_probe=*/true);
+                            const bool bwd_wet = ray_hits_water(
+                                confirmed_scene.water.mask_small.view(), confirmed_scene.size,
+                                confirmed_route.feet, bwd_ang, ctx.mapper->scale(), /*include_far_probe=*/true);
+                            const double fish_proj = std::cos(fish_turn_ang - heading);
+                            double sidestep_ang = fwd_ang;
+                            const char* dir_tag = "顺行";
+                            if (fwd_wet && !bwd_wet) {
+                                sidestep_ang = bwd_ang;
+                                dir_tag = "退步脱角";
+                            } else if (!fwd_wet && bwd_wet) {
+                                sidestep_ang = fwd_ang;
+                                dir_tag = "顺行脱角";
+                            } else if (fish_proj < -0.25) {
+                                sidestep_ang = bwd_ang;
+                                dir_tag = "朝鱼退步";
+                            }
+                            if (stick.step_move(sidestep_ang, 0.62, sidestep_s, /*release_after=*/true)) {
+                                sidestepped = true;
                                 if (!ctx.should_stop()) ctx.clock->sleep_s(0.10);
                                 detail::emit_info(
-                                    ctx, "红球早停沿白线切向侧移脱角 " +
+                                    ctx, std::string("红球早停沿白线") + dir_tag + "侧移 " +
                                              std::to_string(tuning.corner_red_sidestep_ms) + "ms");
                             }
                         }
@@ -3695,13 +3723,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
                             static_cast<double>(center(tracked).x - confirmed_route.feet.x));
                         const double retry_mag = cfg.route_material == "white_line"
-                                                     ? std::clamp(tuning.turn_to_fish_mag, 0.40, 0.70)
+                                                     ? std::max(0.62, std::clamp(tuning.turn_to_fish_mag, 0.45, 0.78))
                                                      : 0.62;
                         if (stick.step_move(turn_ang, retry_mag, 0.24, /*release_after=*/true)) {
-                            if (!ctx.should_stop()) ctx.clock->sleep_s(0.18);
-                            detail::emit_info(ctx, "红球早停二次强对准，推左摇杆 240ms 完整转身面对鱼影");
+                            if (!ctx.should_stop()) ctx.clock->sleep_s(0.14);
+                            detail::emit_info(
+                                ctx, "红球早停二次强对准，推左摇杆 240ms@" +
+                                         std::to_string(retry_mag).substr(0, 4) + " 完整转身面对鱼影");
                             last_move_angle = turn_ang;
-                            reacquire_after_align();
+                            reacquire_after_align(/*force_resegment=*/sidestepped);
                             release_verified = false;
                             saw_live_fish = false;
                             last_live_fish_t = -1e9;
