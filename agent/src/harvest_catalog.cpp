@@ -7,6 +7,7 @@
 
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit {
 
@@ -54,7 +55,10 @@ void strip_trailing_quantity(std::string& s) {
     }
     if (end == s.size()) return;
     const std::string_view head(s.data(), end);
-    if (ends_with(head, "×") || ends_with(head, "✕") || ends_with(head, "✖")) {
+    if (ends_with(head, "×")) {
+        // U+00D7 为 UTF-8 2 字节乘号
+        s.resize(end - std::string_view("×").size());
+    } else if (ends_with(head, "✕") || ends_with(head, "✖")) {
         // UTF-8 3 字节乘号
         s.resize(end - 3);
     } else if (!head.empty() && (head.back() == 'x' || head.back() == 'X' ||
@@ -66,12 +70,13 @@ void strip_trailing_quantity(std::string& s) {
 } // namespace
 
 std::string HarvestCatalog::normalize_lookup_text(std::string_view raw) {
+    const std::string simp = normalize_zh_recipe_name(raw);
     std::string cleaned;
-    cleaned.reserve(raw.size());
+    cleaned.reserve(simp.size());
 
     // 全角 ASCII（U+FF01..U+FF5E）折叠为半角，去除空白与常见中英文标点
-    const auto* bytes = reinterpret_cast<const unsigned char*>(raw.data());
-    const std::size_t n = raw.size();
+    const auto* bytes = reinterpret_cast<const unsigned char*>(simp.data());
+    const std::size_t n = simp.size();
     for (std::size_t i = 0; i < n;) {
         const unsigned char b0 = bytes[i];
         if (b0 < 0x80u) {
@@ -108,7 +113,7 @@ std::string HarvestCatalog::normalize_lookup_text(std::string_view raw) {
         else if ((b0 & 0xF8u) == 0xF0u) len = 4;
         if (i + len > n) break;
 
-        const std::string_view ch(raw.data() + i, len);
+        const std::string_view ch(simp.data() + i, len);
         // 跳过常见全角标点与间隔符，但保留乘号给 strip_trailing_quantity
         if (ch == "·" || ch == "•" || ch == "—" || ch == "…" ||
             ch == "“" || ch == "”" || ch == "‘" || ch == "’") {

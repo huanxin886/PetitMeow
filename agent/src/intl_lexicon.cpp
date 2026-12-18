@@ -4,6 +4,8 @@
 #include <cctype>
 #include <string>
 
+#include "petit/zh_text.hpp"
+
 namespace petit {
 
 namespace {
@@ -76,7 +78,8 @@ void append_en_keywords(LexiconDomain domain, std::vector<std::string_view>& out
 
 ClientLocale parse_client_locale(std::string_view raw) noexcept {
     const std::string lc = to_lower_ascii(raw);
-    if (lc == "zh" || lc == "zh-cn" || lc == "zh_cn" || lc == "zh-hans" || lc == "cn") {
+    if (lc == "zh" || lc == "zh-cn" || lc == "zh_cn" || lc == "zh-hans" || lc == "cn" ||
+        lc == "zh-tw" || lc == "zh_tw" || lc == "zh-hant" || lc == "zh-hk" || lc == "tw") {
         return ClientLocale::ZhHans;
     }
     if (lc == "en" || lc == "en-us" || lc == "en_us" || lc == "intl" || lc == "global") {
@@ -100,7 +103,8 @@ bool lexicon_matches_any(std::string_view ocr_text, LexiconDomain domain, Client
     if (ocr_text.empty()) return false;
     const auto kws = lexicon_keywords(domain, locale);
     return std::any_of(kws.begin(), kws.end(), [&](std::string_view kw) {
-        return contains_ci(ocr_text, kw);
+        return zh_text_matches(ocr_text, kw, /*exact=*/false, /*ignore_case=*/true) ||
+               contains_ci(ocr_text, kw);
     });
 }
 

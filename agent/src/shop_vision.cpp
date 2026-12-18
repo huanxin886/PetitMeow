@@ -1,4 +1,5 @@
 #include "petit/shop_craft.hpp"
+#include "petit/zh_text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -105,84 +106,12 @@ bool is_ignorable_shop_punct(std::uint32_t cp) {
     }
 }
 
-// 繁简与移动端 PP-OCR 常见异体字折叠（含实机观测到的 黃->黄 等高频字）。
+// 繁简与移动端 PP-OCR 常见异体字折叠（委托给统一 zh_text 码点映射表）。
 std::uint32_t fold_trad_to_simp(std::uint32_t cp) {
     if (cp >= 'A' && cp <= 'Z') {
         return cp - 'A' + 'a';
     }
-    switch (cp) {
-    case 0x9EC3u: return 0x9EC4u; // 黃 -> 黄
-    case 0x96DBu: return 0x96CFu; // 雛 -> 雏
-    case 0x7A2Eu: return 0x79CDu; // 種 -> 种
-    case 0x96DCu: return 0x6742u; // 雜 -> 杂
-    case 0x8CA8u: return 0x8D27u; // 貨 -> 货
-    case 0x7E7Du: return 0x7F24u; // 繽 -> 缤
-    case 0x7D1Bu: return 0x7EB7u; // 紛 -> 纷
-    case 0x5712u: return 0x56EDu; // 園 -> 园
-    case 0x85DDu: return 0x827Au; // 藝 -> 艺
-    case 0x98FEu: return 0x9970u; // 飾 -> 饰
-    case 0x5099u: return 0x5907u; // 備 -> 备
-    case 0x8CFCu: return 0x8D2Du; // 購 -> 购
-    case 0x8CB7u: return 0x4E70u; // 買 -> 买
-    case 0x6578u: return 0x6570u; // 數 -> 数
-    case 0x8A08u: return 0x8BA1u; // 計 -> 计
-    case 0x8CE3u: return 0x5356u; // 賣 -> 卖
-    case 0x6771u: return 0x4E1Cu; // 東 -> 东
-    case 0x85CDu: return 0x84DDu; // 藍 -> 蓝
-    case 0x7DA0u: return 0x7EFFu; // 綠 -> 绿
-    case 0x7D05u: return 0x7EA2u; // 紅 -> 红
-    case 0x6AC3u: return 0x67DCu; // 櫃 -> 柜
-    case 0x7246u: return 0x5899u; // 牆 -> 墙
-    case 0x570Du: return 0x56F4u; // 圍 -> 围
-    case 0x6B04u: return 0x680Fu; // 欄 -> 栏
-    case 0x9580u: return 0x95E8u; // 門 -> 门
-    case 0x982Du: return 0x5934u; // 頭 -> 头
-    case 0x896Au: return 0x889Cu; // 襪 -> 袜
-    case 0x9F8Du: return 0x9F99u; // 龍 -> 龙
-    case 0x8932u: return 0x88E4u; // 褲 -> 裤
-    case 0x896Fu: return 0x886Cu; // 襯 -> 衬
-    case 0x96D9u: return 0x53CCu; // 雙 -> 双
-    case 0x5713u: return 0x5706u; // 圓 -> 圆
-    case 0x9577u: return 0x957Fu; // 長 -> 长
-    case 0x9B5Au: return 0x9C7Cu; // 魚 -> 鱼
-    case 0x8766u: return 0x867Eu; // 蝦 -> 虾
-    case 0x8C9Du: return 0x8D1Du; // 貝 -> 贝
-    case 0x96DEu: return 0x9E21u; // 雞 -> 鸡
-    case 0x9D28u: return 0x9E2Du; // 鴨 -> 鸭
-    case 0x8C6Cu: return 0x732Au; // 豬 -> 猪
-    case 0x9EB5u: return 0x9762u; // 麵 -> 面
-    case 0x9EA5u: return 0x9EA6u; // 麥 -> 麦
-    case 0x8525u: return 0x8471u; // 蔥 -> 葱
-    case 0x8591u: return 0x59DCu; // 薑 -> 姜
-    case 0x9E7Du: return 0x76D0u; // 鹽 -> 盐
-    case 0x91ACu: return 0x9171u; // 醬 -> 酱
-    case 0x8449u: return 0x53F6u; // 葉 -> 叶
-    case 0x6A39u: return 0x6811u; // 樹 -> 树
-    case 0x9435u: return 0x94C1u; // 鐵 -> 铁
-    case 0x9285u: return 0x94DCu; // 銅 -> 铜
-    case 0x9280u: return 0x94F6u; // 銀 -> 银
-    case 0x78DAu: return 0x7816u; // 磚 -> 砖
-    case 0x71C8u: return 0x706Fu; // 燈 -> 灯
-    case 0x93E1u: return 0x955Cu; // 鏡 -> 镜
-    case 0x9418u: return 0x949Fu; // 鐘 -> 钟
-    case 0x5098u: return 0x4F1Eu; // 傘 -> 伞
-    case 0x756Bu: return 0x753Bu; // 畫 -> 画
-    case 0x66F8u: return 0x4E66u; // 書 -> 书
-    case 0x7D19u: return 0x7EB8u; // 紙 -> 纸
-    case 0x7DDAu: return 0x7EBFu; // 線 -> 线
-    case 0x7D72u: return 0x4E1Du; // 絲 -> 丝
-    case 0x88DDu: return 0x88C5u; // 裝 -> 装
-    case 0x7BC9u: return 0x7B51u; // 築 -> 筑
-    case 0x5C64u: return 0x5C42u; // 層 -> 层
-    case 0x689Du: return 0x6761u; // 條 -> 条
-    case 0x584Au: return 0x5757u; // 塊 -> 块
-    case 0x9846u: return 0x9897u; // 顆 -> 颗
-    case 0x500Bu: return 0x4E2Au; // 個 -> 个
-    case 0x96BBu: return 0x53EAu; // 隻 -> 只
-    case 0x5F35u: return 0x5F20u; // 張 -> 张
-    case 0x9802u: return 0x9876u; // 頂 -> 顶
-    default: return cp;
-    }
+    return to_simplified_codepoint(cp);
 }
 
 std::string canonical_grocery_alias(std::string_view norm) {
@@ -286,11 +215,12 @@ const char* shop_tab_to_cn(ShopTab tab) {
 }
 
 std::string normalize_shop_text(std::string_view raw) {
+    const std::string normalized = normalize_zh_recipe_name(raw);
     std::string out;
-    out.reserve(raw.size());
+    out.reserve(normalized.size());
     std::size_t pos = 0;
     std::uint32_t cp = 0;
-    while (decode_next_utf8(raw, pos, cp)) {
+    while (decode_next_utf8(normalized, pos, cp)) {
         if (cp == 0 || is_ignorable_shop_punct(cp)) {
             continue;
         }

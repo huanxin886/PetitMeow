@@ -105,6 +105,7 @@ endif()
 petit_apply_android_release_lto(petit_blueprint_b0)
 
 add_library(petit_core STATIC
+    src/zh_text.cpp
     src/axe_probe.cpp
     src/eat_diagnostics.cpp
     src/frame_stamp.cpp
@@ -1013,4 +1014,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_coop_stamina COMMAND test_coop_stamina)
     petit_configure_test_env(test_coop_stamina 40)
+
+    # 繁体中文 OCR 归一化与地区术语别名表（#726）离线单测
+    add_executable(test_zh_text tests/test_zh_text.cpp)
+    target_link_libraries(test_zh_text PRIVATE petit_core)
+    target_include_directories(test_zh_text PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_zh_text PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_zh_text PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_zh_text COMMAND test_zh_text)
+    petit_configure_test_env(test_zh_text)
 endif()

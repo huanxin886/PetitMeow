@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "petit/png_loader.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit {
 
@@ -138,7 +139,7 @@ const std::vector<std::string_view>& friend_summary_keywords() {
 
 bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords) {
-    const std::string joined = join_trimmed(texts);
+    const std::string joined = normalize_zh_ocr(join_trimmed(texts));
     if (joined.empty()) {
         return false;
     }
