@@ -1043,9 +1043,13 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         }
         hud_streak = 0;
 
-        if (is_blank_splash && !splash_hint_logged) {
-            splash_hint_logged = true;
-            ctx.emit_log("检测到纯白/纯黑开屏画面，等待游戏加载出标题按钮……");
+        if (is_blank_splash) {
+            // 纯白/纯黑开屏加载阶段持续刷新停滞计时器，避免刚切出标题界面就误触发 8e 关闭按钮点击。
+            last_action_at = now;
+            if (!splash_hint_logged) {
+                splash_hint_logged = true;
+                ctx.emit_log("检测到纯白/纯黑开屏画面，等待游戏加载出标题按钮……");
+            }
         }
 
         // 4. 更新完成重启弹窗（须先于普通更新检测，避免误判；按钮强制严格短标签匹配，杜绝配置说明自点）。
@@ -1257,15 +1261,18 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             constexpr double kEscapeCooldownS = 3.0;
             constexpr int kAndroidKeycodeBack = 4;
 
-            // 8a. 若触发退出游戏确认弹窗，只点「取消」绝不误退游戏。
-            if (detail::find_ocr_any(dlg_hits, {"退出游戏", "离开游戏", "确定退出", "确认退出"}).has_value()) {
-                if (const auto cancel_btn = detail::find_ocr_button_label(dlg_hits, {"取消", "继续游戏"});
+            // 8a. 若触发退出游戏或退出/切换账号确认弹窗，只点「取消」绝不误退游戏或登出账号。
+            if (detail::find_ocr_any(dlg_hits,
+                                     {"退出游戏", "离开游戏", "确定退出", "确认退出",
+                                      "退出账号", "退出登录", "登出", "切换账号", "退出当前账号", "是否退出"})
+                    .has_value()) {
+                if (const auto cancel_btn = detail::find_ocr_button_label(dlg_hits, {"取消", "继续游戏", "暂不退出"});
                     cancel_btn.has_value() && now - last_action_at >= 1.0) {
                     if (abort_if_stopped()) {
                         return res;
                     }
                     if (detail::click_hit_or(ctx, cancel_btn, cancel_btn->box.center())) {
-                        detail::emit_info(ctx, "检测到退出游戏确认弹窗，已点击取消防止误退。");
+                        detail::emit_info(ctx, "检测到退出游戏/退出账号确认弹窗，已点击取消防止误退。");
                         if (abort_if_stopped()) {
                             return res;
                         }
@@ -1293,7 +1300,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                 }
                 const bool has_forbid_text =
                     contains_any_keyword(guard_texts, blocking_overlay_forbid_keywords()) ||
-                    contains_any_keyword(guard_texts, {"支付", "退出游戏", "离开游戏", "注销", "删除账号"});
+                    contains_any_keyword(guard_texts,
+                                         {"支付", "退出游戏", "离开游戏", "注销", "删除账号",
+                                          "退出账号", "退出登录", "登出", "切换账号", "退出当前账号"});
 
                 if (!has_forbid_text) {
                     const double last_progress_at = std::max(started, last_action_at);
