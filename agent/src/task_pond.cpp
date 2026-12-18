@@ -1683,7 +1683,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     // 可热重载调优配置：启动时及运行期按 mtime 定时热重载，免重建 APK 实时调参。
     PondTuningConfig tuning = cfg.tuning;
     std::string tuning_file_path = tuning.tuning_file;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(PETIT_DEBUG_LOG)
     if (tuning_file_path.empty()) {
         tuning_file_path = "/sdcard/Android/data/io.github.huanxin886.petitmeow/files/debug/pond_tuning.json";
     }
