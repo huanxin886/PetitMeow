@@ -58,7 +58,8 @@ bool route_frame_changed(const ImageView& prev, const ImageView& cur) noexcept {
 
 MovementEvidence classify_route_vo(ImageView previous, ImageView current,
                                    const nav::VoObservation& vo) noexcept {
-    if (!vo.valid || vo.match_failed || vo.texture_score < 0.15 || vo.inlier_cells < 4 ||
+    if (!vo.valid || vo.match_failed || vo.texture_score < 0.15 ||
+        vo.inlier_cells < std::max(1, vo.required_inlier_cells) ||
         !std::isfinite(vo.dx_px) || !std::isfinite(vo.dy_px) ||
         !route_frame_changed(previous, current)) return MovementEvidence::Unknown;
     return std::hypot(vo.dx_px, vo.dy_px) < std::max(0.6, current.height() / 600.0)

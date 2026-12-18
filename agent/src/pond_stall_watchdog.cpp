@@ -9,8 +9,11 @@ std::string PondStallWatchdogStats::format_summary_cn() const {
         return {};
     }
     std::ostringstream oss;
-    oss << "防卡自愈: reseat=" << short_reseat_count
-        << " 绕障步=" << short_bypass_steps
+    oss << "防卡自愈:";
+    if (short_reseat_count > 0) {
+        oss << " reseat=" << short_reseat_count;
+    }
+    oss << " 绕障步=" << short_bypass_steps
         << " 长卡脱困=" << long_rescue_count
         << " 脱困恢复=" << long_rescue_recovered
         << " 结果=" << last_outcome;

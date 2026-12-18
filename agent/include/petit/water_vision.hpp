@@ -486,6 +486,7 @@ struct InlandPondFishDetectOptions {
     double dedup_dist_px_720 = 38.0; // 夕阳/暗夜二次检测合并去重半径
     bool budget_is_single_core = false;
     bool confirming = false;         // budget==1 时仅首检 0 鱼或 confirming 才补跑二次检测
+    bool fast_water_only = false;    // 仅运行轻量级水体掩膜背景差分算法（~5-15ms/帧），用于巡航期间高频持续监测
     std::optional<Point> exclude_xy;
     ImageView route_exclusion_mask;  // 白线/路基排斥掩膜（自动绕开 water_mask，绝不误遮水中鱼影）
 };

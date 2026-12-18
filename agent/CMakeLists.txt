@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121701)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121801)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -93,7 +93,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121701)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121801)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -112,6 +112,7 @@ add_library(petit_core STATIC
     src/water_mask_common.cpp
     src/pond_water_edge.cpp
     src/pond_cast_gate.cpp
+    src/pond_cast_audit.cpp
     src/pond_stall_watchdog.cpp
     src/pond_patrol_guard.cpp
     src/paving.cpp
@@ -228,7 +229,7 @@ target_include_directories(petit_core SYSTEM PRIVATE
 )
 target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121701)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121801)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -928,4 +929,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_custom_sequence COMMAND test_custom_sequence)
     petit_configure_test_env(test_custom_sequence)
+
+    # 鱼塘白线巡逻与钓鱼优化（失败跳过区、候选审计、拐点斜率中位数与连钓/缓存复用）独立离线单测
+    add_executable(test_pond_whiteline_opt tests/test_pond_whiteline_opt.cpp)
+    target_link_libraries(test_pond_whiteline_opt PRIVATE petit_core)
+    target_include_directories(test_pond_whiteline_opt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_pond_whiteline_opt PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_pond_whiteline_opt PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_pond_whiteline_opt COMMAND test_pond_whiteline_opt)
+    petit_configure_test_env(test_pond_whiteline_opt)
 endif()

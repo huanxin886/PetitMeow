@@ -1039,7 +1039,7 @@ std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_b
 
     // 单次检测内核（支持原图与夕阳/暗夜归一化图复用）。
     auto run_once = [&](const ImageView& src) -> std::vector<FishShadow> {
-        if (opts.use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
+        if (!opts.fast_water_only && opts.use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
             return detect_fish_via_onnx_primary(src, mapper, *fish_onnx, rv.mask_small.view(), {},
                                                 opts.exclude_xy, opts.target_quality,
                                                 opts.min_y_720, opts.max_y_720,
@@ -1056,9 +1056,9 @@ std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_b
         const int rx0 = std::clamp(static_cast<int>(std::lround((geom.safe_x0 + 55.0 * geom.frame_s) * kWorkW / dfw)), 0, kWorkW);
         const int rx1 = std::clamp(static_cast<int>(std::lround((geom.safe_x1 - 55.0 * geom.frame_s) * kWorkW / dfw)), rx0, kWorkW);
 
-        const bool has_yolo = opts.use_onnx && (fallback_detector && fallback_detector->available());
+        const bool has_yolo = !opts.fast_water_only && opts.use_onnx && (fallback_detector && fallback_detector->available());
         const bool is_green_water = (rv.med_h > 0.0 && rv.med_h < 68.0);
-        if (!(is_green_water && has_yolo)) {
+        if (opts.fast_water_only || !(is_green_water && has_yolo)) {
             const Image small = resize(to_bgr24(src).view(), kWorkW, kWorkH, InterpMode::Area);
             const Image hsv = bgr_to_hsv(small.view());
             const Image inner = erode_binary(rv.mask_small.view(), make_rect_kernel(3, 3).view());
@@ -1106,9 +1106,10 @@ std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_b
             const double sx = static_cast<double>(fw) / kWorkW;
             const double sy = static_cast<double>(fh) / kWorkH;
             auto push_m = [&](const ImageView& m, bool gold) {
+                const int min_area_720 = opts.fast_water_only ? (gold ? 48 : 90) : (gold ? 36 : 64);
                 for (const auto& st : connected_components(m)) {
                     const int a720 = static_cast<int>(std::lround(st.area * kAreaTo720));
-                    if (a720 < (gold ? 36 : 64) || a720 > 4500) continue;
+                    if (a720 < min_area_720 || a720 > 4500) continue;
                     FishShadow fs{};
                     fs.cx = static_cast<int>(std::lround((st.x + st.w * 0.5) * sx));
                     fs.cy = static_cast<int>(std::lround((st.y + st.h * 0.5) * sy));
@@ -1145,17 +1146,19 @@ std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_b
 
     out = run_once(frame_bgr);
 
-    // 夕阳暖色与暗夜低照双色归一化二次检测 + 38px 去重合并（budget==1 仅首检 0 鱼或 confirming 补跑）。
-    const InlandWaterLightingInfo light_info = classify_inland_water_lighting(frame_bgr, rv.mask_small.view());
-    const bool allow_second_pass =
-        (light_info.lighting != InlandWaterLighting::Normal) &&
-        (!opts.budget_is_single_core || out.empty() || opts.confirming);
-    if (allow_second_pass) {
-        const Image norm = normalize_inland_water_for_fish_det(frame_bgr, light_info.lighting);
-        if (!norm.empty()) {
-            const double dedup_px = opts.dedup_dist_px_720 * ui_s;
-            for (auto& fs : run_once(norm.view())) {
-                push_or_merge_shadow(out, std::move(fs), dedup_px);
+    // 夕阳暖色与暗夜低照双色归一化二次检测 + 38px 去重合并（budget==1 仅首检 0 鱼或 confirming 补跑；fast_water_only 跳过）。
+    if (!opts.fast_water_only) {
+        const InlandWaterLightingInfo light_info = classify_inland_water_lighting(frame_bgr, rv.mask_small.view());
+        const bool allow_second_pass =
+            (light_info.lighting != InlandWaterLighting::Normal) &&
+            (!opts.budget_is_single_core || out.empty() || opts.confirming);
+        if (allow_second_pass) {
+            const Image norm = normalize_inland_water_for_fish_det(frame_bgr, light_info.lighting);
+            if (!norm.empty()) {
+                const double dedup_px = opts.dedup_dist_px_720 * ui_s;
+                for (auto& fs : run_once(norm.view())) {
+                    push_or_merge_shadow(out, std::move(fs), dedup_px);
+                }
             }
         }
     }
