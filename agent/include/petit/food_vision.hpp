@@ -25,6 +25,8 @@ const std::vector<std::string_view>& line_snap_keywords();
 const std::vector<std::string_view>& overeat_confirm_keywords();
 const std::vector<std::string_view>& overeat_continue_keywords();
 const std::vector<std::string_view>& overeat_cancel_keywords();
+const std::vector<std::string_view>& miracle_food_confirm_keywords();
+const std::vector<std::string_view>& miracle_confirm_button_labels();
 const std::vector<std::string_view>& blocking_overlay_prompt_keywords();
 const std::vector<std::string_view>& blocking_overlay_title_keywords();
 const std::vector<std::string_view>& blocking_overlay_forbid_keywords();
@@ -40,6 +42,11 @@ bool is_line_snap_texts(const std::vector<std::string>& texts);
 bool is_overeat_confirm_texts(const std::vector<std::string>& texts);
 bool is_overeat_continue_texts(const std::vector<std::string>& texts);
 bool is_overeat_cancel_text(std::string_view text);
+bool is_miracle_food_confirm_texts(const std::vector<std::string>& texts);
+bool is_miracle_confirm_button_text(std::string_view text);
+
+// PR #806 / #847：「成为好友」全屏遮罩金色双星视觉预检（排除瀑布旁平顶金黄鱼塘岸壁误判）。
+bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
 
 struct IncomingCallHit {
     Point hangup{};      // 映射回原图物理像素的红色挂断钮中心
