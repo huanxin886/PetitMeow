@@ -101,12 +101,31 @@ public:
         Point prev_nearest{};
         double prev_heading = heading;
         int trip_steps = 0;
+        int last_tree_step = 0; // 上次成功砍倒树木时的步数；连续无树步数预算从此处重新起算（PR #829）。
         double last_auto_jump_s = -1e9;
         const int eff_max_trees = cfg.effective_max_trees();
         const int eff_max_steps = cfg.effective_max_steps();
-        auto hit_step_limit = [&]() -> bool {
+        const int step_budget_no_tree =
+            cfg.max_steps_without_tree > 0 ? std::max(1, cfg.max_steps_without_tree) : 0;
+        enum class StepStopKind { None, MaxSteps, NoTreeBudget };
+        auto advance_and_check_steps = [&]() -> StepStopKind {
             ++trip_steps;
-            return eff_max_steps > 0 && trip_steps >= eff_max_steps;
+            if (eff_max_steps > 0 && trip_steps >= eff_max_steps) {
+                return StepStopKind::MaxSteps;
+            }
+            if (step_budget_no_tree > 0 && (trip_steps - last_tree_step) >= step_budget_no_tree) {
+                return StepStopKind::NoTreeBudget;
+            }
+            return StepStopKind::None;
+        };
+        auto finish_step_stop = [&](StepStopKind kind) -> bool {
+            joy.release_all();
+            if (kind == StepStopKind::MaxSteps) {
+                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+            }
+            return fail("连续 " + std::to_string(step_budget_no_tree) +
+                        " 步没有砍到树，自动砍树停止（共完成 " + std::to_string(done) +
+                        " 处砍树点）。请检查角色是否走偏了路线，或路线是否首尾相连成环。");
         };
 
         while (!stopped()) {
@@ -217,9 +236,8 @@ public:
                                 }
                                 return fail("脱线重获触控未完成");
                             }
-                            if (hit_step_limit()) {
-                                joy.release_all();
-                                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+                            if (const auto stop_kind = advance_and_check_steps(); stop_kind != StepStopKind::None) {
+                                return finish_step_stop(stop_kind);
                             }
                             wait(0.10);
                             previous = std::move(frame);
@@ -249,9 +267,8 @@ public:
                                 }
                                 return fail("回线引导触控未完成");
                             }
-                            if (hit_step_limit()) {
-                                joy.release_all();
-                                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+                            if (const auto stop_kind = advance_and_check_steps(); stop_kind != StepStopKind::None) {
+                                return finish_step_stop(stop_kind);
                             }
                             wait(0.10);
                             previous = std::move(frame);
@@ -339,6 +356,7 @@ public:
                 }
                 if (outcome == HarvestOutcome::Done) {
                     ++done;
+                    last_tree_step = trip_steps;
                     detail::emit_info(ctx, "站点命中已确认，本次完成 " + std::to_string(done) + " 棵");
                     if (eff_max_trees > 0 && done >= eff_max_trees) {
                         return complete(cfg.custom_stop ? "已达到自定义砍树上限" : "已达到采集上限");
@@ -376,9 +394,8 @@ public:
                 }
                 return fail("移动触控未完成");
             }
-            if (hit_step_limit()) {
-                joy.release_all();
-                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+            if (const auto stop_kind = advance_and_check_steps(); stop_kind != StepStopKind::None) {
+                return finish_step_stop(stop_kind);
             }
             if (leaving) {
                 ++steps_since_harvest;

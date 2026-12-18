@@ -155,6 +155,10 @@ struct AutoWoodcuttingConfig {
     double nav_timeout_per_tree_s = 45.0;
     double max_total_minutes = 60.0;
     int max_steps = 0;                        // 单趟最大步数保护上限（0 = 不限）
+    // PR #829：连续未砍到树的步数安全保护上限（默认 100 步；每成功砍倒一棵树清零，防止走偏或闭环空转，同时不再截断长路线）。
+    static constexpr int kDefaultMaxStepsWithoutTree = 100;
+    static constexpr int kMinStepsWithoutTree = 10;
+    int max_steps_without_tree = kDefaultMaxStepsWithoutTree;
     bool custom_stop = false;
     int custom_target_trees = 0;              // 0 = 不限
     double custom_max_duration_minutes = 0.0; // 0 = 不限（双 0 走 24 小时兜底）
