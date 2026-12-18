@@ -491,6 +491,50 @@ PETIT_TEST(FishingFunnelCountersAndReservoirSamplingPercentiles) {
     EXPECT_TRUE(summary.find("收线") != std::string::npos);
 }
 
+// 4b. 新增分阶段遥测（寻路/找鱼/对准靠岸/1次定位/2次定位）与 ScopedFishingFunnelBinding 线程绑定嵌套恢复。
+PETIT_TEST(FishingFunnelExtendedStagesAndScopedBinding) {
+    EXPECT_TRUE(petit::active_fishing_funnel() == nullptr);
+    EXPECT_EQ(petit::active_fishing_algo(), "unknown");
+
+    petit::FishingFunnel outer{};
+    {
+        petit::ScopedFishingFunnelBinding bind_outer(&outer, "coastal");
+        EXPECT_TRUE(petit::active_fishing_funnel() == &outer);
+        EXPECT_EQ(petit::active_fishing_algo(), "coastal");
+        petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::PatrolNav, 420.0);
+        petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::FindFish, 3100.0);
+        petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::AlignApproach, 680.0);
+        petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::AimFirstLocate, 540.0);
+        petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::AimSecondVerify, 390.0);
+
+        petit::FishingFunnel inner{};
+        {
+            petit::ScopedFishingFunnelBinding bind_inner(&inner, "pond");
+            EXPECT_TRUE(petit::active_fishing_funnel() == &inner);
+            EXPECT_EQ(petit::active_fishing_algo(), "pond");
+            petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::AimSecondVerify, 120.0);
+        }
+        EXPECT_TRUE(petit::active_fishing_funnel() == &outer);
+        EXPECT_EQ(petit::active_fishing_algo(), "coastal");
+        EXPECT_EQ(inner.stage_stats(petit::FunnelStage::AimSecondVerify).count, 1ULL);
+    }
+    EXPECT_TRUE(petit::active_fishing_funnel() == nullptr);
+    EXPECT_EQ(petit::active_fishing_algo(), "unknown");
+
+    EXPECT_EQ(outer.stage_stats(petit::FunnelStage::PatrolNav).count, 1ULL);
+    EXPECT_EQ(outer.stage_stats(petit::FunnelStage::FindFish).count, 1ULL);
+    EXPECT_EQ(outer.stage_stats(petit::FunnelStage::AlignApproach).count, 1ULL);
+    EXPECT_EQ(outer.stage_stats(petit::FunnelStage::AimFirstLocate).count, 1ULL);
+    EXPECT_EQ(outer.stage_stats(petit::FunnelStage::AimSecondVerify).count, 1ULL);
+
+    const std::string summary = outer.format_summary_cn(60.0);
+    EXPECT_TRUE(summary.find("寻路") != std::string::npos);
+    EXPECT_TRUE(summary.find("找鱼") != std::string::npos);
+    EXPECT_TRUE(summary.find("对准靠岸") != std::string::npos);
+    EXPECT_TRUE(summary.find("1次定位") != std::string::npos);
+    EXPECT_TRUE(summary.find("2次定位") != std::string::npos);
+}
+
 // 5. #546 打开/关闭失败保护（禁止盲点关闭误触背包、未回主世界绝不标当日完成）+ 可选移动端实机采图离线回放。
 PETIT_TEST(HudScheduledFootprintsGuardAndRealMobileCaptureReplay) {
     petit::CoordMapper mapper(1280, 720);

@@ -885,6 +885,38 @@ ReelResult run_reel_loop(TaskContext& ctx,
     bool line_pull_confirmed = false;
     bool logged_ordinary_mode = false;
     bool logged_pull_mode = false;
+    [[maybe_unused]] double reel_cap_ms_sum = 0.0;
+    [[maybe_unused]] int reel_frames = 0;
+    [[maybe_unused]] auto reel_outcome_str = [](ReelOutcome oc) noexcept -> const char* {
+        switch (oc) {
+        case ReelOutcome::Caught: return "caught";
+        case ReelOutcome::NewCatch: return "new_catch";
+        case ReelOutcome::Timeout: return "timeout";
+        case ReelOutcome::Stopped: return "stopped";
+        case ReelOutcome::CaptureFailed: return "capture_failed";
+        }
+        return "unknown";
+    };
+    struct ReelTelemGuard {
+        std::function<void()> on_exit;
+        ~ReelTelemGuard() noexcept {
+            if (on_exit) {
+                try { on_exit(); } catch (...) {}
+            }
+        }
+    } reel_telem_guard{[&]() {
+        [[maybe_unused]] const double total_ms = std::max(0.0, (ctx.clock->now_s() - start_s) * 1000.0);
+        PETIT_DBG_LOG(
+            ctx,
+            "[TELEM][REEL] algo=" + std::string(active_fishing_algo()) +
+                " outcome=" + std::string(reel_outcome_str(res.outcome)) +
+                " total_ms=" + std::to_string(static_cast<int>(std::lround(total_ms))) +
+                " cap_ms=" + std::to_string(static_cast<int>(std::lround(reel_cap_ms_sum))) +
+                " frames=" + std::to_string(reel_frames) +
+                " mode=" + std::string(line_pull_confirmed ? "pull" : (ordinary_ripple_mode ? "tap" : "init")) +
+                " red_ev=" + std::to_string(res.red_events) +
+                " taps=" + std::to_string(res.pulse_taps));
+    }};
     double last_yellow_ripple_t = start_s;
     int idle_streak = 0;
     double last_reel_metric_t = start_s;
@@ -1018,6 +1050,12 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
         const ImageView fv = cap.value.view();
         const double post_cap_s = ctx.clock->now_s();
+        const double raw_cap_ms = std::max(0.0, (post_cap_s - pre_cap_s) * 1000.0);
+        reel_cap_ms_sum += raw_cap_ms;
+        ++reel_frames;
+        if (auto* f = active_fishing_funnel(); f && raw_cap_ms > 0.0) {
+            f->record_stage_ms(FunnelStage::Capture, raw_cap_ms);
+        }
         const double cap_cost_s = std::clamp(post_cap_s - pre_cap_s, 0.0, 0.08);
         const double post_elapsed = post_cap_s - start_s;
 
@@ -1765,6 +1803,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     detail::HudFootprintsClaimState fp_state{};
     fp_state.configure_scheduler(cfg.footprints_schedule, start_t);
     FishingFunnel funnel{};
+    ScopedFishingFunnelBinding funnel_bind(&funnel, "fixed");
+    double fixed_find_t0 = start_t;
     NetworkReconnectGuard net_guard{};
     auto check_fixed_network = [&](const ImageView& frame, bool require_visual_hint) -> int {
         if (frame.empty() || ctx.should_stop()) return 0;
@@ -2657,6 +2697,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         ++res.casts_attempted;
         funnel.record_cast();
         const double cast_cycle_t0 = ctx.clock->now_s();
+        const double find_ms = std::max(0.0, (cast_cycle_t0 - fixed_find_t0) * 1000.0);
+        funnel.record_stage_ms(FunnelStage::FindFish, find_ms);
+        PETIT_DBG_LOG(ctx, "[TELEM][FIND] algo=fixed cast=" + std::to_string(res.casts_attempted) +
+                               " find_ms=" + std::to_string(static_cast<int>(std::lround(find_ms))));
 
         // Stage 2：等咬钩（30Hz Deadline + 按钮小 ROI 零浮点 LUT 黄波极速检测 + 按需 is_idle_hud 校验 + 每 6 帧安全精搜）。
         constexpr int kSafetyRefineStride = 6;
@@ -2890,7 +2934,12 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
                                           "bite_timeout", res.escaped, res.bite_timeouts, res.reel_timeouts);
             funnel.record_empty_cast();
-            funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
+            const double cyc_ms = std::max(0.0, (ctx.clock->now_s() - cast_cycle_t0) * 1000.0);
+            funnel.record_stage_ms(FunnelStage::Cycle, cyc_ms);
+            PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=fixed outcome=timeout wait_ms=" +
+                                   std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - wait_start) * 1000.0))));
+            PETIT_DBG_LOG(ctx, "[TELEM][CYCLE] algo=fixed outcome=bite_timeout total_ms=" +
+                                   std::to_string(static_cast<int>(std::lround(cyc_ms))));
             if (funnel.should_emit_periodic(10)) {
                 funnel.mark_periodic_emitted();
                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
@@ -2900,15 +2949,20 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                        std::to_string(res.bite_timeouts) + " 次）");
             (void)retract_cast_and_wait(ctx);
             maybe_recenter_water(session_aim_cam_dx);
+            fixed_find_t0 = ctx.clock->now_s();
             continue;
         }
 
         // Stage 3：收竿与红线控线。
-        funnel.record_stage_s(FunnelStage::WaitBite, std::max(0.0, ctx.clock->now_s() - wait_start));
+        const double bite_wait_ms = std::max(0.0, (ctx.clock->now_s() - wait_start) * 1000.0);
+        funnel.record_stage_ms(FunnelStage::WaitBite, bite_wait_ms);
+        PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=fixed outcome=bite wait_ms=" +
+                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         const double reel_t0 = ctx.clock->now_s();
         detail::emit_info(ctx, "第 " + std::to_string(res.casts_attempted) + " 竿检测到咬钩，开始收线控线……");
         ReelResult rr = run_reel_loop(ctx, cfg, illum_cache);
-        funnel.record_stage_s(FunnelStage::Reel, std::max(0.0, ctx.clock->now_s() - reel_t0));
+        const double reel_ms = std::max(0.0, (ctx.clock->now_s() - reel_t0) * 1000.0);
+        funnel.record_stage_ms(FunnelStage::Reel, reel_ms);
         res.red_events += rr.red_events;
         res.pulse_taps += rr.pulse_taps;
         if (rr.outcome == ReelOutcome::Stopped) {
@@ -2933,7 +2987,13 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
                                           "reel_timeout", res.escaped, res.bite_timeouts, res.reel_timeouts);
             funnel.record_hooked_lost();
-            funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
+            const double cyc_ms = std::max(0.0, (ctx.clock->now_s() - cast_cycle_t0) * 1000.0);
+            funnel.record_stage_ms(FunnelStage::Cycle, cyc_ms);
+            PETIT_DBG_LOG(ctx, "[TELEM][CYCLE] algo=fixed outcome=reel_timeout total_ms=" +
+                                   std::to_string(static_cast<int>(std::lround(cyc_ms))) +
+                                   " wait_ms=" + std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                                   " reel_ms=" + std::to_string(static_cast<int>(std::lround(reel_ms))));
+            fixed_find_t0 = ctx.clock->now_s();
             if (funnel.should_emit_periodic(10)) {
                 funnel.mark_periodic_emitted();
                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
@@ -2952,7 +3012,13 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         } else {
             funnel.record_hooked_lost();
         }
-        funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
+        const double cycle_ms = std::max(0.0, (ctx.clock->now_s() - cast_cycle_t0) * 1000.0);
+        funnel.record_stage_ms(FunnelStage::Cycle, cycle_ms);
+        PETIT_DBG_LOG(ctx, "[TELEM][CYCLE] algo=fixed outcome=" + std::string(caught_ok ? "caught" : "miss") +
+                               " total_ms=" + std::to_string(static_cast<int>(std::lround(cycle_ms))) +
+                               " wait_ms=" + std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               " reel_ms=" + std::to_string(static_cast<int>(std::lround(reel_ms))));
+        fixed_find_t0 = ctx.clock->now_s();
         if (funnel.should_emit_periodic(10)) {
             funnel.mark_periodic_emitted();
             detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));

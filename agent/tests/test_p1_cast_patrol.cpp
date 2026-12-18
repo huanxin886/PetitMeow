@@ -3416,6 +3416,96 @@ PETIT_TEST(V037BodyTurnSettleAndNearDeadzoneBackstepRecovery) {
     }
 }
 
+PETIT_TEST(V037SecondaryVerifyLeadsMovingFishAndPreservesVelocity) {
+    // 1. 极短帧间隔 (<25ms) 观测不得覆写 last_x_ 导致下一帧测速截半。
+    {
+        petit::FishTrajectoryTracker tr;
+        tr.reset(0.0, 100.0, 200.0, 1.0);
+        tr.observe(0.02, 102.0, 200.0, 1.0);
+        tr.observe(0.04, 104.0, 200.0, 1.0);
+        tr.observe(0.08, 108.0, 200.0, 1.0);
+        EXPECT_TRUE(tr.vx() >= 90.0);
+    }
+
+    // 2. 移动鱼影 (+90 px/s，无 initial_fish_velocity) 在首帧即擦边亮实线进入二次判定时：
+    //    - first_live_snap 必须从 hold_s 位移测出速度，禁止被 verify_pass==0 误当静止鱼直接松手；
+    //    - 二次判定必须沿鱼游方向做轨迹前瞻收心，松手落点显著超前于初始滞后位置。
+    petit::detail::reset_reticle_aim_calib_for_test(1.72, 1.72, 0);
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vision{};
+    vision.bobber.set_templates(make_minimal_tpl(), {});
+    StepClock clock;
+    const petit::Point cast_pt = mapper.cast_stick_center();
+    double cur_bx = 656.0;
+    double cur_by = 290.0;
+    int move_count = 0;
+
+    struct MovingLeadHw final : petit::ITouchBackend {
+        petit::Point origin;
+        double& bx;
+        double& by;
+        int& moves;
+        double last_sx = 0.0;
+        double last_sy = 0.0;
+        MovingLeadHw(petit::Point o, double& x, double& y, int& m) : origin(o), bx(x), by(y), moves(m) {}
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int x, int y, int = 1) override {
+            const double sx = static_cast<double>(x - origin.x);
+            const double sy = static_cast<double>(y - origin.y);
+            bx += (sx - last_sx) * 1.72;
+            by += (sy - last_sy) * 1.72;
+            last_sx = sx;
+            last_sy = sy;
+            ++moves;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    } hw(cast_pt, cur_bx, cur_by, move_count);
+
+    petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    auto fish_x_at = [](double t_s) {
+        return 640.0 + 90.0 * std::min(t_s, 0.55);
+    };
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        return make_blank_frame(1280, 720);
+    });
+    ScopedBobberHook hook([&](const petit::ImageView&, const petit::CoordMapper&,
+                              std::optional<petit::Point>, const petit::ReticleClassifierAI*) {
+        const double fx = fish_x_at(clock.now_s());
+        const petit::Point pt{static_cast<int>(std::lround(cur_bx)), static_cast<int>(std::lround(cur_by))};
+        const double d = std::hypot(cur_bx - fx, cur_by - 290.0);
+        if (d <= 32.0) {
+            return make_ai_bobber(petit::BobberState::Hit, pt, 0.99, 0.01);
+        }
+        return make_ai_bobber(petit::BobberState::Miss, pt, 0.01, 0.99);
+    });
+    auto live_fish = [&](const petit::ImageView&) {
+        petit::FishShadow f{};
+        f.cx = static_cast<int>(std::lround(fish_x_at(clock.now_s())));
+        f.cy = 290;
+        f.score = 0.85;
+        return std::vector<petit::FishShadow>{f};
+    };
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    const auto ar = petit::aim_and_cast_reticle_guarded(
+        ctx, {640, 290}, 0.18, 6.0, true, true, petit::OceanSide::None, false, {},
+        live_fish, std::nullopt, petit::CastStrategy::V037FastPrecise);
+    EXPECT_TRUE(ar.hit_fish);
+    EXPECT_TRUE(ar.cast_released);
+    // 必须触发二次轨迹前瞻收心（move_count >= 1），且松手落点显著超前于首帧初始浮标位 656px。
+    EXPECT_TRUE(move_count >= 1);
+    EXPECT_TRUE(ar.final_bobber.x >= 675);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
