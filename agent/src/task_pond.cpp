@@ -1679,6 +1679,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     };
     bool fishing_last_tick = false;
     bool skip_search_once = false;
+    bool chain_fish_ready = false;
     // 可热重载调优配置：启动时及运行期按 mtime 定时热重载，免重建 APK 实时调参。
     PondTuningConfig tuning = cfg.tuning;
     std::string tuning_file_path = tuning.tuning_file;
@@ -3071,12 +3072,19 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         popup_state.blurred_rod_occluded_streak = 0;
 
         const double pond_det_t0 = ctx.clock->now_s();
+        const bool chain_ready_now = chain_fish_ready;
+        chain_fish_ready = false;
+        const ImageView feet_route_mask =
+            !route.mask.empty() ? route.mask.view() : scene.white_line_mask.view();
         const bool feet_wet_for_fish =
-            feet_truly_wet_wl(scene, route.mask.view(), route.feet, ctx.mapper->scale(), cfg);
+            feet_truly_wet_wl(scene, feet_route_mask, route.feet, ctx.mapper->scale(), cfg);
         // 解除 guiding_back / pivot_turn_active / canopy_coasting 对找鱼的屏蔽（可由热重载配置切换），避免弯道或回线时路过满塘鱼影视而不见。
+        // 原地连钓触发帧角色仍站在刚上鱼的干燥岸位，放行本帧直接找鱼，避免先被回线步走离池塘背对水面。
         const bool allow_fish_search =
-            !feet_wet_for_fish && !bypass_step_active && !skip_search_once && pond_scene_water_valid(scene) &&
-            (tuning.allow_fish_during_turn || (!guiding_back && !pivot_turn_active && !canopy_coasting));
+            (!feet_wet_for_fish || chain_ready_now) && !bypass_step_active && !skip_search_once &&
+            pond_scene_water_valid(scene) &&
+            (chain_ready_now || tuning.allow_fish_during_turn ||
+             (!guiding_back && !pivot_turn_active && !canopy_coasting));
         auto candidates = allow_fish_search
                               ? pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view(), /*confirming=*/false)
                               : std::vector<FishShadow>{};
@@ -3480,13 +3488,18 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     nearest = &f;
                                 }
                             }
-                            // 白线模式若原鱼已游偏超 95px 但同屏仍有可达活鱼（<=220px），直接就近改追活鱼，
-                            // 避免对着原坐标空水白瞄至超时再触发长耗时取消收竿。
+                            // 白线模式若原鱼已游偏超 95px 但同屏紧邻仍有可达活鱼（<=110px 且不明显更远），就近改追活鱼；
+                            // 收紧半径与脚距增量，避免瞄准途中跨塘跳去更远鱼影触发 0.3.7 可达性超限与 4.5s 取消收竿。
                             if (!nearest && cfg.route_material == "white_line") {
-                                double best_alt_d = 220.0 * ctx.mapper->scale();
+                                const double cur_scale = ctx.mapper->scale();
+                                double best_alt_d = 110.0 * cur_scale;
+                                const double tracked_feet_d = distance(center(tracked), confirmed_route.feet);
                                 for (const auto& f : fresh_fish) {
                                     if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
-                                    if (!wl_fish_reachable_720(f, confirmed_route.feet, ctx.mapper->scale(), cfg, tuning)) {
+                                    if (!wl_fish_reachable_720(f, confirmed_route.feet, cur_scale, cfg, tuning)) {
+                                        continue;
+                                    }
+                                    if (distance(center(f), confirmed_route.feet) > tracked_feet_d + 35.0 * cur_scale) {
                                         continue;
                                     }
                                     const double d = distance(center(f), center(tracked));
@@ -4230,11 +4243,32 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             pond_scene_water_valid(confirmed_scene)) {
                             if (auto post_catch = ctx.frames->capture();
                                 post_catch.ok() && !post_catch.value.empty() &&
-                                frame_geometry_ok(ctx, post_catch.value.view(), geometry, safe) &&
-                                !pond_fish_fast_water(ctx, cfg, post_catch.value.view(), confirmed_scene,
-                                                      confirmed_route.feet, confirmed_route.mask.view()).empty()) {
-                                skip_pitch_for_chain = true;
-                                PETIT_DBG_LOG(ctx, "[鱼塘原地连钓] 钓获后水中已有下一条鱼影，跳过重复压视角直连下竿");
+                                frame_geometry_ok(ctx, post_catch.value.view(), geometry, safe)) {
+                                const double pc_now_s = ctx.clock->now_s();
+                                const double pc_scale = ctx.mapper->scale();
+                                fail_skip_zone.prune(pc_now_s);
+                                const ImageView pc_water = confirmed_scene.water.mask_small.view();
+                                const auto pc_cands = pond_fish_fast_water(
+                                    ctx, cfg, post_catch.value.view(), confirmed_scene,
+                                    confirmed_route.feet, confirmed_route.mask.view());
+                                bool has_reachable_chain_fish = false;
+                                for (const auto& f : pc_cands) {
+                                    if (!f.is_gold && fish_score_pct(f) < tuning.water_watch_min_score) continue;
+                                    if (!wl_fish_reachable_720(f, confirmed_route.feet, pc_scale, cfg, tuning)) continue;
+                                    if (fail_skip_zone.remaining_s(center(f), f.is_gold, pc_now_s, pc_scale) > 0.0) continue;
+                                    const auto dec = evaluate_pond_cast_gate(
+                                        f, geometry, confirmed_route.feet, pc_water, pc_scale,
+                                        locked_water_side, water_edge_enabled);
+                                    if (dec.allowed) {
+                                        has_reachable_chain_fish = true;
+                                        break;
+                                    }
+                                }
+                                if (has_reachable_chain_fish) {
+                                    skip_pitch_for_chain = true;
+                                    chain_fish_ready = true;
+                                    PETIT_DBG_LOG(ctx, "[鱼塘原地连钓] 钓获后水中已有可达鱼影，跳过重复压视角与回线直连下竿");
+                                }
                             }
                         }
                         if (!skip_pitch_for_chain) {
