@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
+import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.LogSeverityFilter
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
@@ -204,6 +205,45 @@ interface AppSettingsGateway {
         get() = DEFAULT_MAX_CONSECUTIVE_TASK_FAILURES_FLOW
     suspend fun setMaxConsecutiveTaskFailures(count: Int) = Unit
 
+    /** 实验性设置：鱼影暗夜 LUT 预处理（默认全关闭安全基线，严禁加入 PORTABLE_SETTINGS）。 */
+    val fishDetLutEnabled: StateFlow<Boolean>
+        get() = DEFAULT_FISH_DET_LUT_ENABLED_FLOW
+    suspend fun setFishDetLutEnabled(enabled: Boolean) = Unit
+
+    val fishDetLutMode: StateFlow<String>
+        get() = DEFAULT_FISH_DET_LUT_MODE_FLOW
+    suspend fun setFishDetLutMode(mode: String) = Unit
+
+    val fishDetLutDarkLumaThresholdPct: StateFlow<Int>
+        get() = DEFAULT_FISH_DET_LUT_DARK_LUMA_FLOW
+    suspend fun setFishDetLutDarkLumaThresholdPct(pct: Int) = Unit
+
+    val fishDetLutGammaMinPct: StateFlow<Int>
+        get() = DEFAULT_FISH_DET_LUT_GAMMA_MIN_FLOW
+    suspend fun setFishDetLutGammaMinPct(pct: Int) = Unit
+
+    val fishDetLutWbEnabled: StateFlow<Boolean>
+        get() = DEFAULT_FISH_DET_LUT_WB_ENABLED_FLOW
+    suspend fun setFishDetLutWbEnabled(enabled: Boolean) = Unit
+
+    val fishDetLutGainMaxPct: StateFlow<Int>
+        get() = DEFAULT_FISH_DET_LUT_GAIN_MAX_FLOW
+    suspend fun setFishDetLutGainMaxPct(pct: Int) = Unit
+
+    val fishDetLutUpdateInterval: StateFlow<Int>
+        get() = DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW
+    suspend fun setFishDetLutUpdateInterval(interval: Int) = Unit
+
+    fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
+        enabled = fishDetLutEnabled.value,
+        mode = fishDetLutMode.value,
+        darkLumaThresholdPct = fishDetLutDarkLumaThresholdPct.value,
+        gammaMinPct = fishDetLutGammaMinPct.value,
+        wbEnabled = fishDetLutWbEnabled.value,
+        gainMaxPct = fishDetLutGainMaxPct.value,
+        updateInterval = fishDetLutUpdateInterval.value,
+    )
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
@@ -221,5 +261,16 @@ interface AppSettingsGateway {
         private val DEFAULT_CONTINUE_ON_TASK_FAILURE_FLOW = MutableStateFlow(false)
         private val DEFAULT_MAX_CONSECUTIVE_TASK_FAILURES_FLOW =
             MutableStateFlow(QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES)
+        private val DEFAULT_FISH_DET_LUT_ENABLED_FLOW = MutableStateFlow(false)
+        private val DEFAULT_FISH_DET_LUT_MODE_FLOW = MutableStateFlow(FishDetLutConfig.MODE_NIGHT_GAMMA)
+        private val DEFAULT_FISH_DET_LUT_DARK_LUMA_FLOW =
+            MutableStateFlow(FishDetLutConfig.DEFAULT_DARK_LUMA_THRESHOLD_PCT)
+        private val DEFAULT_FISH_DET_LUT_GAMMA_MIN_FLOW =
+            MutableStateFlow(FishDetLutConfig.DEFAULT_GAMMA_MIN_PCT)
+        private val DEFAULT_FISH_DET_LUT_WB_ENABLED_FLOW = MutableStateFlow(false)
+        private val DEFAULT_FISH_DET_LUT_GAIN_MAX_FLOW =
+            MutableStateFlow(FishDetLutConfig.DEFAULT_GAIN_MAX_PCT)
+        private val DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW =
+            MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
     }
 }

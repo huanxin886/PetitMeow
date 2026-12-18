@@ -9,6 +9,7 @@ import com.aliothmoon.maafw.domain.UnlockCredential
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
+import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
@@ -259,5 +260,48 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setPreviewSmoothnessMode(mode: PreviewSmoothnessMode) {
         previewSmoothnessMode.value = mode
+    }
+
+    override val fishDetLutEnabled = MutableStateFlow(false)
+
+    override suspend fun setFishDetLutEnabled(enabled: Boolean) {
+        fishDetLutEnabled.value = enabled
+    }
+
+    override val fishDetLutMode = MutableStateFlow(FishDetLutConfig.MODE_NIGHT_GAMMA)
+
+    override suspend fun setFishDetLutMode(mode: String) {
+        fishDetLutMode.value = FishDetLutConfig.sanitizeMode(mode)
+    }
+
+    override val fishDetLutDarkLumaThresholdPct =
+        MutableStateFlow(FishDetLutConfig.DEFAULT_DARK_LUMA_THRESHOLD_PCT)
+
+    override suspend fun setFishDetLutDarkLumaThresholdPct(pct: Int) {
+        fishDetLutDarkLumaThresholdPct.value = FishDetLutConfig.clampDarkLumaThresholdPct(pct)
+    }
+
+    override val fishDetLutGammaMinPct = MutableStateFlow(FishDetLutConfig.DEFAULT_GAMMA_MIN_PCT)
+
+    override suspend fun setFishDetLutGammaMinPct(pct: Int) {
+        fishDetLutGammaMinPct.value = FishDetLutConfig.clampGammaMinPct(pct)
+    }
+
+    override val fishDetLutWbEnabled = MutableStateFlow(false)
+
+    override suspend fun setFishDetLutWbEnabled(enabled: Boolean) {
+        fishDetLutWbEnabled.value = enabled
+    }
+
+    override val fishDetLutGainMaxPct = MutableStateFlow(FishDetLutConfig.DEFAULT_GAIN_MAX_PCT)
+
+    override suspend fun setFishDetLutGainMaxPct(pct: Int) {
+        fishDetLutGainMaxPct.value = FishDetLutConfig.clampGainMaxPct(pct)
+    }
+
+    override val fishDetLutUpdateInterval = MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
+
+    override suspend fun setFishDetLutUpdateInterval(interval: Int) {
+        fishDetLutUpdateInterval.value = FishDetLutConfig.sanitizeUpdateInterval(interval)
     }
 }

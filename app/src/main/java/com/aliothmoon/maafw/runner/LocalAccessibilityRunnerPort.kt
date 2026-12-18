@@ -79,6 +79,8 @@ class LocalAccessibilityRunnerPort(
     private val inferenceThreadsProvider: () -> Int? = { null },
     /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
     private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },
+    /** 鱼影暗夜 LUT 预处理配置快照（默认关闭不注入环境变量） */
+    private val fishDetLutProvider: () -> FishDetLutConfig? = { null },
 ) : RunnerPort {
 
     private val appContext = context.applicationContext
@@ -513,6 +515,7 @@ class LocalAccessibilityRunnerPort(
                     displayShortSide = PetitAgentEnv.readForegroundDisplayShortSide(appContext),
                     accountSaltFile = if (saltSynced) PetitAgentEnv.accountSaltFile(piRoot).absolutePath else null,
                     multiAccountStatsEnabled = AccountScopedStatsBus.registryState.value.multiAccountEnabled,
+                    fishDetLut = fishDetLutProvider(),
                 )
                 val mergedEnv = buildMap {
                     put(PiAgentEnv.USER_DATA_DIR_KEY, piRoot.absolutePath)

@@ -125,6 +125,7 @@ val runnerModule = module {
                 emptyMap()
             }
         }
+        val fishDetLutProvider = settings::fishDetLutConfigSnapshot
         val privileged = MaaFrameworkRunnerPort(
             installer = get(),
             apkPath = context.applicationInfo.sourceDir,
@@ -142,6 +143,7 @@ val runnerModule = module {
             backendProvider = settings.startupBackend::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
             modelPrecisionsProvider = modelPrecisionsProvider,
+            fishDetLutProvider = fishDetLutProvider,
             onDisplaySummaryCaptured = { summary -> get<RunJournal>().updateDisplaySummary(summary) },
         )
         val local = LocalAccessibilityRunnerPort(
@@ -152,6 +154,7 @@ val runnerModule = module {
             saveOnError = settings.saveOnError::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
             modelPrecisionsProvider = modelPrecisionsProvider,
+            fishDetLutProvider = fishDetLutProvider,
         )
         RoutingRunnerPort(
             privileged = privileged,

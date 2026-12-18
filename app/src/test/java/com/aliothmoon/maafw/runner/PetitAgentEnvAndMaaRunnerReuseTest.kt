@@ -188,4 +188,95 @@ class PetitAgentEnvAndMaaRunnerReuseTest {
             ),
         )
     }
+
+    @Test
+    fun `fishDetLut omits env keys when disabled and injects all 7 keys and invalidates reuse when enabled`() {
+        val piRoot = temp.newFolder("pi_fish_det_lut")
+        val agents = listOf(AgentPayload(childExec = "libpetit_agent.so", childArgs = listOf("--mode", "default")))
+        val resultDir = File("/data/local/tmp/petit-run-results")
+
+        val envDisabled = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            fishDetLut = FishDetLutConfig(enabled = false),
+        )
+        val lutKeys = listOf(
+            PetitAgentEnv.KEY_FISH_DET_LUT,
+            PetitAgentEnv.KEY_FISH_DET_LUT_MODE,
+            PetitAgentEnv.KEY_FISH_DET_LUT_DARK_LUMA_THRESHOLD,
+            PetitAgentEnv.KEY_FISH_DET_LUT_GAMMA_MIN,
+            PetitAgentEnv.KEY_FISH_DET_LUT_WB,
+            PetitAgentEnv.KEY_FISH_DET_LUT_GAIN_MAX,
+            PetitAgentEnv.KEY_FISH_DET_LUT_UPDATE_INTERVAL,
+        )
+        for (key in lutKeys) {
+            assertFalse("Disabled LUT must not inject $key", envDisabled.containsKey(key))
+        }
+
+        val envNightGamma = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            fishDetLut = FishDetLutConfig(enabled = true),
+        )
+        assertEquals("1", envNightGamma[PetitAgentEnv.KEY_FISH_DET_LUT])
+        assertEquals("night_gamma", envNightGamma[PetitAgentEnv.KEY_FISH_DET_LUT_MODE])
+        assertEquals("0.28", envNightGamma[PetitAgentEnv.KEY_FISH_DET_LUT_DARK_LUMA_THRESHOLD])
+        assertEquals("0.78", envNightGamma[PetitAgentEnv.KEY_FISH_DET_LUT_GAMMA_MIN])
+        assertEquals("0", envNightGamma[PetitAgentEnv.KEY_FISH_DET_LUT_WB])
+        assertEquals("1.35", envNightGamma[PetitAgentEnv.KEY_FISH_DET_LUT_GAIN_MAX])
+        assertEquals("45", envNightGamma[PetitAgentEnv.KEY_FISH_DET_LUT_UPDATE_INTERVAL])
+
+        val envWbStrong = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            fishDetLut = FishDetLutConfig(
+                enabled = true,
+                mode = FishDetLutConfig.MODE_WB_AND_GAMMA,
+                darkLumaThresholdPct = 36,
+                gammaMinPct = 72,
+                wbEnabled = true,
+                gainMaxPct = 145,
+                updateInterval = 60,
+            ),
+        )
+        assertEquals("wb_and_gamma", envWbStrong[PetitAgentEnv.KEY_FISH_DET_LUT_MODE])
+        assertEquals("0.36", envWbStrong[PetitAgentEnv.KEY_FISH_DET_LUT_DARK_LUMA_THRESHOLD])
+        assertEquals("0.72", envWbStrong[PetitAgentEnv.KEY_FISH_DET_LUT_GAMMA_MIN])
+        assertEquals("1", envWbStrong[PetitAgentEnv.KEY_FISH_DET_LUT_WB])
+        assertEquals("1.45", envWbStrong[PetitAgentEnv.KEY_FISH_DET_LUT_GAIN_MAX])
+        assertEquals("60", envWbStrong[PetitAgentEnv.KEY_FISH_DET_LUT_UPDATE_INTERVAL])
+
+        assertFalse(
+            "Enabling PETIT_FISH_DET_LUT must invalidate agent reuse",
+            canReuseLoadedAgents(
+                loadedAgents = agents,
+                requestedAgents = agents,
+                loadedResultDir = resultDir,
+                requestedResultDir = resultDir,
+                loadedPiEnv = envDisabled,
+                requestedPiEnv = envNightGamma,
+                activeCount = agents.size,
+                allAlive = { true },
+            ),
+        )
+        assertFalse(
+            "Changing PETIT_FISH_DET_LUT preset/params must invalidate agent reuse",
+            canReuseLoadedAgents(
+                loadedAgents = agents,
+                requestedAgents = agents,
+                loadedResultDir = resultDir,
+                requestedResultDir = resultDir,
+                loadedPiEnv = envNightGamma,
+                requestedPiEnv = envWbStrong,
+                activeCount = agents.size,
+                allAlive = { true },
+            ),
+        )
+    }
 }

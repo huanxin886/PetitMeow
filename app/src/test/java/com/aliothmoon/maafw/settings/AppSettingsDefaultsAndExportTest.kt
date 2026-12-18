@@ -25,6 +25,13 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("false", defaults.suppressDeviceConfigWarning)
         assertEquals("false", defaults.redeemAutoSyncBeforeRun)
         assertEquals("default", defaults.redeemSelectedAccountHash)
+        assertEquals("false", defaults.fishDetLutEnabled)
+        assertEquals("night_gamma", defaults.fishDetLutMode)
+        assertEquals("28", defaults.fishDetLutDarkLumaThresholdPct)
+        assertEquals("78", defaults.fishDetLutGammaMinPct)
+        assertEquals("false", defaults.fishDetLutWbEnabled)
+        assertEquals("135", defaults.fishDetLutGainMaxPct)
+        assertEquals("45", defaults.fishDetLutUpdateInterval)
     }
 
     @Test
@@ -54,6 +61,13 @@ class AppSettingsDefaultsAndExportTest {
             "redeemSelectedAccountHash is an account-isolation key and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.redeemSelectedAccountHash.name in portableKeys,
         )
+        assertFalse(AppSettingsSchema.fishDetLutEnabled.name in portableKeys)
+        assertFalse(AppSettingsSchema.fishDetLutMode.name in portableKeys)
+        assertFalse(AppSettingsSchema.fishDetLutDarkLumaThresholdPct.name in portableKeys)
+        assertFalse(AppSettingsSchema.fishDetLutGammaMinPct.name in portableKeys)
+        assertFalse(AppSettingsSchema.fishDetLutWbEnabled.name in portableKeys)
+        assertFalse(AppSettingsSchema.fishDetLutGainMaxPct.name in portableKeys)
+        assertFalse(AppSettingsSchema.fishDetLutUpdateInterval.name in portableKeys)
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
             AppSettingsSchema.themeStyle.name in portableKeys,

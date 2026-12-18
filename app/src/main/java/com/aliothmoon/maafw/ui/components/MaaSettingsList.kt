@@ -73,9 +73,10 @@ fun MaaSettingsSection(
     info: String? = null,
     revealToken: Any? = null,
     dividerInset: Dp = TextInset,
+    initialExpanded: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(initialExpanded) }
     var infoExpanded by rememberSaveable { mutableStateOf(false) }
     if (revealToken != null) {
         LaunchedEffect(revealToken) { expanded = true }

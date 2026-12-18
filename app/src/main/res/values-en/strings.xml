@@ -3106,4 +3106,27 @@
     <string name="preview_fps_tag_thermal">Thermal</string>
     <string name="preview_fps_tag_degraded">Fallback</string>
     <string name="account_switch_locked_running">Account ledger is locked while a task is running; stop the task to switch</string>
+
+    <!-- Experimental: Night Fish-Shadow LUT Preprocess -->
+    <string name="settings_section_experimental">Experimental</string>
+    <string name="settings_experimental_badge">Experimental</string>
+    <string name="settings_fish_det_lut_title">Night Fish-Shadow LUT Preprocess</string>
+    <string name="settings_fish_det_lut_info">Applies 3x256 LUT brightness and optional white-balance preprocessing to very dark nighttime water surfaces for fish-shadow detection only. Off by default to avoid daytime false positives or recall drops.</string>
+    <string name="settings_fish_det_lut_status_off">Off</string>
+    <string name="settings_fish_det_lut_enable_title">Enable Night LUT Preprocess</string>
+    <string name="settings_fish_det_lut_enable_desc">For very dark nighttime water; off by default to avoid false positives</string>
+    <string name="settings_fish_det_lut_preset_title">Preprocess Preset</string>
+    <string name="settings_fish_det_lut_mode_night_gamma">Night Gamma (Recommended)</string>
+    <string name="settings_fish_det_lut_mode_night_gamma_short">Night Gamma</string>
+    <string name="settings_fish_det_lut_mode_night_gamma_strong">Night Gamma Strong</string>
+    <string name="settings_fish_det_lut_mode_wb_and_gamma">WB + Gamma</string>
+    <string name="settings_fish_det_lut_mode_custom">Custom</string>
+    <string name="settings_fish_det_lut_dark_luma_title">Dark Luma Threshold</string>
+    <string name="settings_fish_det_lut_gamma_min_title">Dark Gamma Floor</string>
+    <string name="settings_fish_det_lut_wb_title">Gray-World White Balance</string>
+    <string name="settings_fish_det_lut_wb_desc">Enabling on bright cyan/blue daytime water may reduce recall; use only for tinted night scenes</string>
+    <string name="settings_fish_det_lut_gain_max_title">White Balance Gain Max</string>
+    <string name="settings_fish_det_lut_update_interval_title">Stats Update Interval</string>
+    <string name="settings_fish_det_lut_interval_frames_fmt">%1$d frames</string>
+    <string name="search_keywords_fish_det_lut">experimental fish shadow night dark lut preprocess gamma white balance gain</string>
 </resources>
