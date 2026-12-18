@@ -187,7 +187,7 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         return false;
     }
     const Point cast_pt = ctx.mapper->point("cast_button");
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
         if (ctx.should_stop()) {
             return false;
         }
@@ -195,12 +195,12 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         ctx.clock->sleep_s(0.08);
         (void)ctx.touch->up(0);
 
-        const double deadline = ctx.clock->now_s() + 2.4;
+        const double deadline = ctx.clock->now_s() + (attempt == 0 ? 1.35 : 1.85);
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 return false;
             }
-            ctx.clock->sleep_s(0.15);
+            ctx.clock->sleep_s(0.12);
             auto cap = ctx.frames->capture();
             if (cap.ok() && is_idle_hud(ctx, cap.value.view())) {
                 return true;

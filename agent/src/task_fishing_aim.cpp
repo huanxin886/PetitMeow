@@ -2662,10 +2662,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     (d_center_720 <= kRefineFallbackDist720) &&
                     (hit_refine_elapsed >= kHitRefineBudgetS && hit_refine_ticks >= 3);
                 // v034_classic 恢复 bde0de4 宽容实线确抛（不设 d_body_720 门槛）；mobile_refined 保持鱼心距离护栏。
+                // 高置信度实线亮圈（solid>=92% 或 p_solid>=90%）时放宽鱼心距离至 82px，避免大鱼/游动鱼在已触发实线判定时仍微调错失良机。
+                const bool high_conf_solid =
+                    (p_solid_now >= 0.90) ||
+                    (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.92);
                 const bool close_enough_for_ai_solid =
                     !prof.require_ai_solid_dist_gate ||
-                    (d_body_720 <= 56.0) || solid_occluding_fish ||
-                    (hit_refine_ticks >= 4 && d_body_720 <= 72.0);
+                    (d_body_720 <= (high_conf_solid ? 82.0 : 56.0)) || solid_occluding_fish ||
+                    (hit_refine_ticks >= 4 && d_body_720 <= 86.0);
                 const bool ai_solid_confirmed =
                     bh.ai_used && reticle_solid_verified && close_enough_for_ai_solid &&
                     (!has_live_fish_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&

@@ -3058,7 +3058,6 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             funnel.record_stage_s(FunnelStage::Recognition, pond_det_s);
         }
         skip_search_once = false;
-        const bool braked_for_water_fish_this_tick = early_water_fish_braked;
         if (early_water_fish_braked) {
             if (candidates.empty()) {
                 // 轻量水体提前刹停未在全量找鱼中检出鱼影时，短冷却防止静态水纹/反光引发高频误刹。
@@ -3581,7 +3580,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             }
                             if (!post_fish.empty()) {
                                 confirmed_fish = post_fish;
-                                const double re_r = 115.0 * re_scale;
+                                const double re_r = 160.0 * re_scale;
                                 auto rematched = match_pond_fish_for_confirm(
                                     tracked, post_fish, re_r, cfg.fishing.target_quality);
                                 if (!rematched) {
@@ -3608,7 +3607,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 return;
                             }
                             if (attempt == 0 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
-                                ctx.clock->sleep_s(0.12);
+                                ctx.clock->sleep_s(0.10);
                             }
                         }
                         detail::emit_info(ctx, "预对准后两帧未复检到鱼影，沿用原坐标继续瞄准");
@@ -3628,17 +3627,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     double turn_diff_deg = angle_rad_to_screen_deg(fish_turn_ang) - body_heading_deg;
                     while (turn_diff_deg > 180.0) turn_diff_deg -= 360.0;
                     while (turn_diff_deg < -180.0) turn_diff_deg += 360.0;
-                    // 鱼塘见鱼轻推转向面向水体：采用低幅度 turn_to_fish_mag（默认 0.55）原地转身面向鱼影，
-                    // 既避免大推力冲离白线，也保证按下抛竿前角色已正对水面、不触发红球早停。
+                    // 鱼塘见鱼轻推转向面向水体：采用低幅度原地短推（0.075–0.145s）仅转身不跨步冲墙，
+                    // 避免把角色推进砖角触发红球早停，且小偏角（<=45°）免冗余推动直接进瞄准。
                     bool aligned_pushed = false;
                     if (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
                         const double abs_diff = std::abs(turn_diff_deg);
-                        if (!last_cast_released_here || abs_diff > 25.0) {
-                            const double turn_mag = std::clamp(tuning.turn_to_fish_mag, 0.35, 0.85);
-                            const double turn_dur = abs_diff > 115.0 ? 0.235 : (abs_diff > 60.0 ? 0.185 : 0.135);
+                        if ((!last_cast_released_here && abs_diff > 45.0) || abs_diff > 55.0) {
+                            const double turn_mag = std::clamp(tuning.turn_to_fish_mag, 0.30, 0.85);
+                            const double turn_dur = abs_diff > 115.0 ? 0.145 : (abs_diff > 75.0 ? 0.105 : 0.075);
                             if (stick.step_move(fish_turn_ang, turn_mag, turn_dur, /*release_after=*/true)) {
                                 aligned_pushed = true;
-                                if (!ctx.should_stop()) ctx.clock->sleep_s(0.14);
+                                if (!ctx.should_stop()) ctx.clock->sleep_s(0.10);
                                 detail::emit_info(
                                     ctx, "见鱼摇杆轻推面向水体（偏角 " +
                                              std::to_string(static_cast<int>(std::lround(turn_diff_deg))) +
