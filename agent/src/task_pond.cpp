@@ -3160,7 +3160,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 const bool fast_still_direct =
                     cfg.route_material == "white_line" &&
                     cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
-                    ((tuning.direct_turn_to_fish_on_sight && (!was_in_motion || braked_for_water_fish_this_tick)) ||
+                    (tuning.direct_turn_to_fish_on_sight ||
                      (!was_in_motion && tuning.skip_confirm_when_still)) &&
                     (candidates.front().is_gold ||
                      fish_score_pct(candidates.front()) >= tuning.confirm_min_score);
