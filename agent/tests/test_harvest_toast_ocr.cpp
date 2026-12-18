@@ -219,6 +219,62 @@ int main() {
         expect_true(logs.size() == logs_before, "generic interact verb must not emit metric");
     }
 
+    // 6. 上游 #811：联机好友鱼获提示（OCR 副行 + 像素级紫色底色）过滤
+    {
+        expect_true(petit::HarvestToastOcr::is_trailing_qty_text("x1"), "x1 should be trailing qty");
+        expect_true(petit::HarvestToastOcr::is_trailing_qty_text("×12"), "×12 should be trailing qty");
+        expect_true(!petit::HarvestToastOcr::is_trailing_qty_text("盘鲍"), "species name is not trailing qty");
+
+        petit::HarvestToastOcr hook;
+        hook.set_catalog(cat);
+
+        // 仅含好友副行的 Toast 槽位应被跳过（返回 nullopt）
+        std::vector<petit::OcrHit> friend_only_hits = {
+            petit::OcrHit{"盘鲍", petit::Rect{80, 390, 90, 22}, 0.95},
+            petit::OcrHit{"好友小明钓获", petit::Rect{82, 416, 130, 18}, 0.90},
+        };
+        const auto friend_obs = hook.parse_ocr_hits(friend_only_hits, "shore", "toast", 1.0);
+        expect_true(!friend_obs.has_value(), "friend subline toast should be filtered out");
+
+        // 同框存在好友槽位（上方）与玩家自己槽位（下方）时，过滤好友并保留玩家物种
+        std::vector<petit::OcrHit> mixed_hits = {
+            petit::OcrHit{"盘鲍", petit::Rect{80, 340, 90, 22}, 0.95},
+            petit::OcrHit{"队友钓获", petit::Rect{82, 366, 95, 18}, 0.90},
+            petit::OcrHit{"兰花螳螂 x1", petit::Rect{80, 405, 140, 22}, 0.96},
+        };
+        const auto mixed_obs = hook.parse_ocr_hits(mixed_hits, "insect", "toast", 1.0);
+        expect_true(mixed_obs.has_value() && mixed_obs->matched, "player toast should survive mixed hits");
+        if (mixed_obs.has_value()) {
+            expect_eq_str(mixed_obs->canonical_name, "兰花螳螂", "mixed hits should pick player species");
+        }
+
+        // 像素级判断：普通空白帧不是好友卡片；上移白字 + 下方暗灰副行应识别为好友提示卡
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image normal_frame(1280, 720, 3);
+        expect_true(!petit::HarvestToastOcr::is_friend_catch_toast(
+                        normal_frame.view(), mapper, 402.0),
+                    "blank frame must not trigger friend toast pixel check");
+
+        petit::Image friend_frame(1280, 720, 3);
+        auto fill_rect = [&](int x0, int y0, int x1, int y1, std::uint8_t v) {
+            for (int y = y0; y < y1; ++y) {
+                std::uint8_t* row = friend_frame.data() + y * friend_frame.stride();
+                for (int x = x0; x < x1; ++x) {
+                    row[x * 3 + 0] = v;
+                    row[x * 3 + 1] = v;
+                    row[x * 3 + 2] = v;
+                }
+            }
+        };
+        // 暗底药丸（v=70），上方偏移白字（y in [386,396), v=235），左下灰字副行（y in [409,416), v=165）
+        fill_rect(68, 382, 220, 423, 70);
+        fill_rect(76, 387, 130, 395, 235);
+        fill_rect(76, 410, 120, 415, 165);
+        expect_true(petit::HarvestToastOcr::is_friend_catch_toast(
+                        friend_frame.view(), mapper, 402.0),
+                    "shifted upper white + lower gray subline should trigger friend toast pixel check");
+    }
+
     if (g_failures == 0) {
         std::cout << "[PASS] test_harvest_toast_ocr (all checks passed)\n";
         return 0;
