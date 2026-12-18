@@ -2429,10 +2429,36 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                    ",ni=" + std::to_string(next_no_improve);
                     PETIT_DBG_LOG(ctx, "[鱼塘回线] " + last_gb_diag);
                     // 连续持杆（multitouch）下首步转身+起步耗时约 0.3~0.5s，容许最多 3 次距离未缩减（< 4），
-                    // 避免刚转身后尚未产生位移就被 ni=2 永久拒收后续回线。
+                    // 避免刚转身后尚未产生位移就被 ni=2 永久拒收后续回线；
+                    // 当连续 >=2 步沿直指目标无位移（如双白边下沉庭院护栏阻挡直行），切沿目标法向切线 ±90° 侧移绕离。
                     if (!reversal && next_no_improve < 4 && !wet_ahead) {
+                        double exec_gb_angle = gb->angle;
+                        if (next_no_improve >= 2) {
+                            const double tan_a =
+                                std::remainder(gb->angle + std::numbers::pi * 0.5, 2.0 * std::numbers::pi);
+                            const double tan_b =
+                                std::remainder(gb->angle - std::numbers::pi * 0.5, 2.0 * std::numbers::pi);
+                            const bool dry_a = !ray_hits_water(scene_water_view, geometry, cur_feet, tan_a, cur_scale, false);
+                            const bool dry_b = !ray_hits_water(scene_water_view, geometry, cur_feet, tan_b, cur_scale, false);
+                            const double align_a =
+                                std::abs(std::remainder(tan_a - heading, 2.0 * std::numbers::pi));
+                            const double align_b =
+                                std::abs(std::remainder(tan_b - heading, 2.0 * std::numbers::pi));
+                            if (dry_a && !dry_b) {
+                                exec_gb_angle = tan_a;
+                            } else if (dry_b && !dry_a) {
+                                exec_gb_angle = tan_b;
+                            } else if (next_no_improve == 2) {
+                                exec_gb_angle = (align_a <= align_b) ? tan_a : tan_b;
+                            } else {
+                                exec_gb_angle = (align_a <= align_b) ? tan_b : tan_a;
+                            }
+                            gb->synthetic.angle = exec_gb_angle;
+                            detail::emit_info(ctx, "回线直行连续受阻（ni=" + std::to_string(next_no_improve) +
+                                                       "），改沿护栏切线侧移脱困");
+                        }
                         const bool retreating_opposite =
-                            std::abs(std::remainder(gb->angle - heading, 2.0 * std::numbers::pi)) > 2.0;
+                            std::abs(std::remainder(exec_gb_angle - heading, 2.0 * std::numbers::pi)) > 2.0;
                         route = std::move(gb->synthetic);
                         guiding_back = true;
                         ++guide_back_steps;
@@ -2442,7 +2468,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         returned_from_guide_back = true;
                         follow_steps_after_gb = 0;
                         follow_progress_after_gb = 0.0;
-                        recent_gb_angle = gb->angle;
+                        recent_gb_angle = exec_gb_angle;
                         if (retreating_opposite) {
                             blocked_heading_hint = heading;
                         }
