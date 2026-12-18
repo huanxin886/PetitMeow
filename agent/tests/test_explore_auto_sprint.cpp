@@ -585,6 +585,156 @@ void test_food_bag_backoff_suppresses_sprint() {
     EXPECT_TRUE(touch_backend.clicks.empty());
 }
 
+Image make_jump_prompt_frame(const CoordMapper& mapper, bool with_prompt) {
+    Image img = make_dark_720p();
+    if (!with_prompt) return img;
+    // 在 jump_prompt ROI (924,343,136,136) 中央填充 ~35% 亮黄色像素（落入 [0.15, 0.72] 检测区间）。
+    const Rect roi = mapper.roi("jump_prompt");
+    const int x0 = roi.x + roi.w / 5;
+    const int y0 = roi.y + roi.h / 5;
+    const int x1 = roi.x + (roi.w * 4) / 5;
+    const int y1 = roi.y + (roi.h * 4) / 5;
+    for (int y = y0; y < y1; ++y) {
+        auto* row = img.row(y);
+        for (int x = x0; x < x1; ++x) {
+            row[x * 3 + 0] = 20;  // B
+            row[x * 3 + 1] = 225; // G
+            row[x * 3 + 2] = 250; // R
+        }
+    }
+    return img;
+}
+
+class ScriptedFrameSource final : public IFrameSource {
+public:
+    std::vector<Image> frames;
+    std::size_t idx = 0;
+    Result<Image> capture() override {
+        if (frames.empty()) return Result<Image>::success(make_dark_720p());
+        const std::size_t cur = std::min(idx, frames.size() - 1);
+        ++idx;
+        return Result<Image>::success(frames[cur].clone());
+    }
+};
+
+void test_resident_auto_jump_latch_pr816() {
+    CoordMapper mapper(1280, 720, Insets{});
+    const Image with_jump = make_jump_prompt_frame(mapper, true);
+    const Image no_jump = make_jump_prompt_frame(mapper, false);
+    EXPECT_TRUE(JumpPromptDetector::is_visible(with_jump.view(), mapper));
+    EXPECT_FALSE(JumpPromptDetector::is_visible(no_jump.view(), mapper));
+
+    // 1. 持续显示跳跃提示（模拟聊天框打开未真正起跳）：多轮冷却后仍严格只触发 1 次。
+    {
+        MockClock clock{};
+        clock.now = 10.0;
+        MockTouch touch_be{};
+        TouchGuard guard(touch_be, BackendCapability{});
+        ScriptedFrameSource frames{};
+        for (int i = 0; i < 20; ++i) frames.frames.push_back(with_jump.clone());
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        ExplorationAssistConfig cfg{};
+        cfg.enable_rhythm = cfg.enable_dialogue = cfg.enable_auto_eat = cfg.enable_auto_reel = false;
+        cfg.enable_pickup = cfg.enable_tongs = cfg.enable_bug_catch = cfg.enable_cooking = false;
+        cfg.enable_crafting = cfg.enable_footprints = cfg.enable_encyclopedia = false;
+        cfg.enable_auto_sprint = false;
+        cfg.enable_auto_jump = true;
+        cfg.max_ticks = 20;
+        const auto res = run_exploration_assist(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.jumps, 1);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{1});
+    }
+
+    // 2. 单帧闪烁丢失不解锁；连续 2 帧消失后再出现才重新武装并触发第 2 次。
+    {
+        MockClock clock{};
+        clock.now = 10.0;
+        MockTouch touch_be{};
+        TouchGuard guard(touch_be, BackendCapability{});
+        ScriptedFrameSource frames{};
+        // tick 0: True (press #1, t=10.0); ticks 1..5: 冷却中 (t=10.1..10.5)
+        for (int i = 0; i < 6; ++i) frames.frames.push_back(with_jump.clone());
+        // tick 6 (t=10.6): 单次 False -> missing_streak=1（不可解锁）
+        frames.frames.push_back(no_jump.clone());
+        // tick 7 (t=10.7): True -> 仍锁存，不按
+        frames.frames.push_back(with_jump.clone());
+        // tick 8, 9 (t=10.8, 10.9): 连续 2 次 False -> 解锁
+        frames.frames.push_back(no_jump.clone());
+        frames.frames.push_back(no_jump.clone());
+        // tick 10..12: True -> 重新触发 press #2，后续继续锁存
+        frames.frames.push_back(with_jump.clone());
+        frames.frames.push_back(with_jump.clone());
+        frames.frames.push_back(with_jump.clone());
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        ExplorationAssistConfig cfg{};
+        cfg.enable_rhythm = cfg.enable_dialogue = cfg.enable_auto_eat = cfg.enable_auto_reel = false;
+        cfg.enable_pickup = cfg.enable_tongs = cfg.enable_bug_catch = cfg.enable_cooking = false;
+        cfg.enable_crafting = cfg.enable_footprints = cfg.enable_encyclopedia = false;
+        cfg.enable_auto_sprint = false;
+        cfg.enable_auto_jump = true;
+        cfg.max_ticks = static_cast<int>(frames.frames.size());
+        const auto res = run_exploration_assist(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.jumps, 2);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{2});
+    }
+
+    // 3. 对话气泡中断会清零 missing_streak（中断前 1 次 False + 中断后 1 次 False 不可拼凑解锁）。
+    {
+        Image cream_dlg = make_dark_720p();
+        draw_cream_dialogue_bubble(cream_dlg, mapper);
+        MockClock clock{};
+        clock.now = 10.0;
+        MockTouch touch_be{};
+        TouchGuard guard(touch_be, BackendCapability{});
+        DialogueDetector dlg{};
+        ScriptedFrameSource frames{};
+        // tick 0: True (press #1); ticks 1..5: 冷却
+        for (int i = 0; i < 6; ++i) frames.frames.push_back(with_jump.clone());
+        // tick 6: False (miss #1 pre-interruption)
+        frames.frames.push_back(no_jump.clone());
+        // tick 7: 对话气泡中断 -> 重置 missing_streak
+        frames.frames.push_back(cream_dlg.clone());
+        // ticks 8..13: 退出对话后的 0.55s 保护期（仍应保持 missing_streak=0）
+        for (int i = 0; i < 6; ++i) frames.frames.push_back(no_jump.clone());
+        // tick 14: 保护期结束后的第 1 次有效 False -> 只能算 miss #1，不可与 tick 6 拼凑
+        frames.frames.push_back(no_jump.clone());
+        // tick 15: True -> 必须仍处于锁存态，不得再次触发跳跃
+        frames.frames.push_back(with_jump.clone());
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dlg;
+
+        ExplorationAssistConfig cfg{};
+        cfg.enable_rhythm = cfg.enable_auto_eat = cfg.enable_auto_reel = false;
+        cfg.enable_pickup = cfg.enable_tongs = cfg.enable_bug_catch = cfg.enable_cooking = false;
+        cfg.enable_crafting = cfg.enable_footprints = cfg.enable_encyclopedia = false;
+        cfg.enable_auto_sprint = false;
+        cfg.enable_dialogue = true;
+        cfg.enable_auto_jump = true;
+        cfg.max_ticks = static_cast<int>(frames.frames.size());
+        const auto res = run_exploration_assist(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.jumps, 1);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -599,6 +749,7 @@ int main() {
     test_release_sprint_taps_only_when_currently_sprinting();
     test_1080p_with_insets_and_outer_ring_min_ratio();
     test_food_bag_backoff_suppresses_sprint();
+    test_resident_auto_jump_latch_pr816();
     if (g_failures > 0) {
         std::cerr << "test_explore_auto_sprint FAILED with " << g_failures << " failure(s).\n";
         return 1;

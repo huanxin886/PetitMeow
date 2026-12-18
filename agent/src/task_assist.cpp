@@ -334,6 +334,14 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_fish_t = -1e9;
     double last_pickup_t = -1e9;
     double last_jump_t = -1e9;
+    constexpr int kAutoJumpPromptMissingStreakRequired = 2;
+    bool jump_prompt_consumed = false;
+    int jump_prompt_missing_streak = 0;
+    auto reset_jump_prompt_missing_streak = [&]() {
+        // PR #816：任何未能正常评估跳跃提示的中断帧（断线重连、节拍演奏、对话气泡/护盾、钓鱼收线、足迹领取或停止）
+        // 必须清零连续消失计数，但保留已触发锁存状态，防止跨中断拼凑 2 次消失而误解锁。
+        jump_prompt_missing_streak = 0;
+    };
     ExploreAutoSprintConfig auto_sprint_cfg{};
     auto_sprint_cfg.enabled = cfg.enable_auto_sprint;
     ExploreAutoSprintController auto_sprint_ctrl(auto_sprint_cfg);
@@ -389,6 +397,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             break;
         } else if (nr.recovered()) {
+            reset_jump_prompt_missing_streak();
             continue;
         }
         if (now - last_hb_t >= 20.0) {
@@ -419,6 +428,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     break;
                 }
                 last_rhythm_t = ctx.clock->now_s();
+                reset_jump_prompt_missing_streak();
                 continue;
             }
         }
@@ -517,6 +527,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         }
                     }
                 }
+                reset_jump_prompt_missing_streak();
                 ctx.clock->sleep_s(0.10);
                 continue;
             }
@@ -665,6 +676,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     }
                 }
                 last_fish_t = ctx.clock->now_s();
+                reset_jump_prompt_missing_streak();
                 continue;
             }
             // 每 6 帧低频抽检一次持线非空闲态，持线活跃期自动切换 30Hz 极速等咬轮询。
@@ -775,13 +787,39 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        // 优先级 6：自动跳跃（冷却 0.55s）。
-        if (cfg.enable_auto_jump && !in_dlg_action_guard && (now - last_jump_t) >= 0.55) {
-            if (JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
-                const Point jp = ctx.mapper->point("jump_button");
-                (void)ctx.touch->click(jp.x, jp.y);
-                ++res.jumps;
-                last_jump_t = now;
+        // 优先级 6：自动跳跃（PR #816 聊天框防连按锁存：持续可见的跳跃提示仅触发 1 次，
+        // 必须连续 2 次无中断评估均未检测到跳跃提示后才重新武装；冷却 0.55s）。
+        if (cfg.enable_auto_jump) {
+            if (in_dlg_action_guard || ctx.should_stop()) {
+                reset_jump_prompt_missing_streak();
+            } else if ((now - last_jump_t) >= 0.55) {
+                const bool prompt_now = JumpPromptDetector::is_visible(fv, *ctx.mapper);
+                if (!prompt_now) {
+                    if (jump_prompt_consumed) {
+                        ++jump_prompt_missing_streak;
+                        if (jump_prompt_missing_streak >= kAutoJumpPromptMissingStreakRequired) {
+                            jump_prompt_consumed = false;
+                            jump_prompt_missing_streak = 0;
+                        }
+                    } else {
+                        jump_prompt_missing_streak = 0;
+                    }
+                } else {
+                    jump_prompt_missing_streak = 0;
+                    if (!jump_prompt_consumed) {
+                        const Point jp = ctx.mapper->point("jump_button");
+                        if (ctx.touch->click(jp.x, jp.y)) {
+                            jump_prompt_consumed = true;
+                            ++res.jumps;
+                            last_jump_t = now;
+                            if (res.jumps == 1 || res.jumps % 20 == 0) {
+                                detail::emit_info(
+                                    ctx, "自动跳跃已触发 " + std::to_string(res.jumps) +
+                                             " 次（检测到右侧黄色跳跃提示）。");
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -911,6 +949,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         ++res.footprints_claimed;
                         fp_acted = true;
                         fp_stalled_sig = {};
+                        reset_jump_prompt_missing_streak();
                     } else {
                         fp_stalled_sig = sig.clone();
                     }
