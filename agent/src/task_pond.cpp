@@ -374,7 +374,8 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
                                   const detail::PondSceneSegment& scene,
                                   Point feet,
                                   const ImageView& route = {},
-                                  bool confirming = false) {
+                                  bool confirming = false,
+                                  bool live_aiming = false) {
     if (!pond_scene_water_valid(scene)) return {};
     const FishDetectorOnnx* fish_ai =
         cfg.fishing.use_onnx && ctx.coastal_ai && ctx.coastal_ai->fish.ready()
@@ -397,9 +398,17 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
     const double cast_hyst_720 = confirming ? 25.0 : 0.0;
     auto candidates = detect_inland_pond_fish_shadows(
         frame, *ctx.mapper, scene.water, fish_ai, ctx.fish_detector, popts);
-    std::erase_if(candidates, [&](const FishShadow& fish) {
-        return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720);
-    });
+    if (live_aiming) {
+        // 长按抛竿后游戏镜头会向水域平移缩放，开竿前记录的 feet/route_mask 已偏移；
+        // 实时瞄准期间仅用当前帧新鲜水面与 HUD 有效区过滤，避免误把镜头平移后的真实鱼影全部清零。
+        std::erase_if(candidates, [&](const FishShadow& fish) {
+            return !mask_at(scene.hud_valid.view(), scene.size, center(fish));
+        });
+    } else {
+        std::erase_if(candidates, [&](const FishShadow& fish) {
+            return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720);
+        });
+    }
     return candidates;
 }
 
@@ -2119,6 +2128,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 stall_watchdog.record_short_bypass_step();
                 dead_end_ticks = 0;
                 canopy_missing_ticks = 0;
+                guide_back_steps = 0;
+                guide_back_no_improve = 0;
+                last_guide_back_angle.reset();
             } else {
                 stall_bypass_remaining = 0;
                 stall_heal_stage = StallHealStage::Exhausted;
@@ -2850,10 +2862,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         }
                         last_live_frame = Image::from_view(fv);
                         const auto fresh_scene = segment_frame(fv);
+                        const ImageView live_route_mask = fresh_scene.white_line_mask.empty()
+                                                              ? ImageView{}
+                                                              : fresh_scene.white_line_mask.view();
                         const auto fresh_fish = pond_fish(
                             ctx, cfg, fv, fresh_scene, confirmed_route.feet,
-                            confirmed_route.mask.view(), /*confirming=*/true);
-                        const double live_radius = (saw_live_fish ? 95.0 : 165.0) * ctx.mapper->scale();
+                            live_route_mask, /*confirming=*/true, /*live_aiming=*/true);
+                        const double live_radius = (saw_live_fish ? 110.0 : 220.0) * ctx.mapper->scale();
                         auto same = match_pond_fish_for_confirm(
                             tracked, fresh_fish, live_radius, cfg.fishing.target_quality);
                         if (!same && !fresh_fish.empty()) {
@@ -2890,8 +2905,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             return false;
                         }
                         const auto fresh_scene = segment_frame(fv);
-                        if (!is_safe_target(fresh_scene, *ctx.mapper, confirmed_route.feet, bobber,
-                                            confirmed_route.mask.view())) {
+                        const ImageView auth_route_mask = fresh_scene.white_line_mask.empty()
+                                                              ? ImageView{}
+                                                              : fresh_scene.white_line_mask.view();
+                        const bool bobber_on_live_water =
+                            pond_scene_water_valid(fresh_scene) &&
+                            mask_at(fresh_scene.hud_valid.view(), fresh_scene.size, bobber) &&
+                            mask_at(fresh_scene.water.mask_small.view(), fresh_scene.size, bobber);
+                        if (!bobber_on_live_water) {
                             PETIT_DBG_LOG(ctx, "[鱼塘放行拒收] unsafe_target bob=(" +
                                                    std::to_string(bobber.x) + "," + std::to_string(bobber.y) + ")");
                             return false;
@@ -2900,7 +2921,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const double auth_tol = 72.0 * ctx.mapper->scale();
                         const auto fresh_fish = pond_fish(
                             ctx, cfg, fv, fresh_scene, confirmed_route.feet,
-                            confirmed_route.mask.view(), /*confirming=*/true);
+                            auth_route_mask, /*confirming=*/true, /*live_aiming=*/true);
                         const auto same = match_pond_fish_for_confirm(
                             tracked, fresh_fish, (saw_live_fish ? 95.0 : 140.0) * ctx.mapper->scale(),
                             cfg.fishing.target_quality);
