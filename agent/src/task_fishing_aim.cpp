@@ -3672,12 +3672,12 @@ void apply_pier_tuning_json_obj(const JsonValue& obj, PierBypassTuningConfig& ds
     rd_bool("pure_yaw_steer_enabled", dst.pure_yaw_steer_enabled);
     rd_dbl("pure_yaw_hug_walk_deg", 0.0, 45.0, dst.pure_yaw_hug_walk_deg);
     rd_dbl("pure_yaw_aw_turn_thresh", 0.08, 0.65, dst.pure_yaw_aw_turn_thresh);
-    rd_dbl("pure_yaw_target_offset_px", 8.0, 90.0, dst.pure_yaw_target_offset_px);
+    rd_dbl("pure_yaw_target_offset_px", 0.0, 90.0, dst.pure_yaw_target_offset_px);
     rd_dbl("pure_yaw_target_ocean_ratio", 0.15, 0.55, dst.pure_yaw_target_ocean_ratio);
     rd_dbl("pure_yaw_k_bearing", 0.1, 4.0, dst.pure_yaw_k_bearing);
     rd_dbl("pure_yaw_k_dist", 0.05, 2.0, dst.pure_yaw_k_dist);
     rd_dbl("pure_yaw_k_ocean", 0.0, 300.0, dst.pure_yaw_k_ocean);
-    rd_dbl("pure_yaw_max_dx", 15.0, 110.0, dst.pure_yaw_max_dx);
+    rd_dbl("pure_yaw_max_dx", 8.0, 110.0, dst.pure_yaw_max_dx);
     rd_dbl("pure_yaw_max_inland_dx", 0.0, 80.0, dst.pure_yaw_max_inland_dx);
     rd_dbl("uturn_min_turn_px", 300.0, 1400.0, dst.uturn_min_turn_px);
     rd_dbl("uturn_fallback_yaw_px", 450.0, 1800.0, dst.uturn_fallback_yaw_px);
