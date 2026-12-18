@@ -956,6 +956,112 @@ void detect_cross_lighting_connected_tidal_flat(const ImageView& small,
     }
 }
 
+// 独立像素级识别夜间青绿星草内陆（不受 ONNX 将青绿星草误判为深海的循环屏蔽影响）：
+// 必须同时满足：
+// 1) 无真实高饱和深海蓝锚点（H∈[94,116], S>=215, V>=115, B>=G+10, B>=R+40 占比 < 3%）；
+// 2) 大片青绿星草底色（H∈[72,95], S>=78, V∈[45,155], G-R>=18, B-R>=18 占比 >= 22%）；
+// 3) 排除居中角色圆与对称底角 HUD 后存在显著暖黄五角星斑（占比 >= 1.2% 或最大连通块 >= 45 px）。
+bool is_night_star_grass_inland_raw(const ImageView& small,
+                                    const ImageView& hsv,
+                                    const ImageView& pier_mask) {
+    if (small.empty() || hsv.empty()) {
+        return false;
+    }
+    const bool has_pier = (!pier_mask.empty() && pier_mask.width() == kWorkW && pier_mask.height() == kWorkH);
+    constexpr int kAvatarCx = kWorkW / 2;
+    constexpr int kAvatarCy = 98;
+    constexpr int kAvatarR2 = 22 * 22;
+
+    std::vector<std::uint8_t> star_mask(static_cast<std::size_t>(kWorkW * kWorkH), 0);
+    int valid_cnt = 0;
+    int deep_blue_cnt = 0;
+    int night_teal_cnt = 0;
+    int star_cnt = 0;
+    for (int y = 24; y < kWorkH; ++y) {
+        const std::uint8_t* br = small.row(y);
+        const std::uint8_t* hr = hsv.row(y);
+        const std::uint8_t* prow = has_pier ? pier_mask.row(y) : nullptr;
+        const int dy = y - kAvatarCy;
+        for (int x = 0; x < kWorkW; ++x) {
+            if ((x < 96 || x >= kWorkW - 96) && y >= 130) continue;
+            if (prow != nullptr && prow[x] != 0) continue;
+            ++valid_cnt;
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            const int h = hr[x * 3 + 0];
+            const int s = hr[x * 3 + 1];
+            const int v = hr[x * 3 + 2];
+            if (h >= 94 && h <= 116 && s >= 215 && v >= 115 && (b - g) >= 10 && (b - r) >= 40) {
+                ++deep_blue_cnt;
+            }
+            if (h >= 72 && h <= 95 && s >= 78 && v >= 45 && v <= 155 && (g - r) >= 18 && (b - r) >= 18) {
+                ++night_teal_cnt;
+            }
+            const int dx = x - kAvatarCx;
+            if (dx * dx + dy * dy <= kAvatarR2) continue;
+            if (h >= 18 && h <= 40 && s >= 70 && v >= 105 &&
+                r >= 105 && g >= 95 && (r - b) >= 24 && (g - b) >= 22 &&
+                (r - g) >= -22 && (r - g) <= 36) {
+                star_mask[static_cast<std::size_t>(y * kWorkW + x)] = 255;
+                ++star_cnt;
+            }
+        }
+    }
+    if (valid_cnt < 60) {
+        return false;
+    }
+    const double deep_blue_ratio = static_cast<double>(deep_blue_cnt) / static_cast<double>(valid_cnt);
+    if (deep_blue_ratio >= 0.03) {
+        return false;
+    }
+    const double night_teal_ratio = static_cast<double>(night_teal_cnt) / static_cast<double>(valid_cnt);
+    if (night_teal_ratio < 0.22) {
+        return false;
+    }
+    const double star_ratio = static_cast<double>(star_cnt) / static_cast<double>(valid_cnt);
+    if (star_ratio >= 0.012) {
+        return true;
+    }
+    if (star_cnt < 45) {
+        return false;
+    }
+    std::vector<std::uint8_t> vis(static_cast<std::size_t>(kWorkW * kWorkH), 0);
+    std::vector<int> q;
+    q.reserve(256);
+    for (int y = 24; y < kWorkH; ++y) {
+        for (int x = 0; x < kWorkW; ++x) {
+            const int start = y * kWorkW + x;
+            if (star_mask[static_cast<std::size_t>(start)] == 0 || vis[static_cast<std::size_t>(start)] != 0) continue;
+            q.clear();
+            q.push_back(start);
+            vis[static_cast<std::size_t>(start)] = 1;
+            for (std::size_t qi = 0; qi < q.size(); ++qi) {
+                const int cur = q[qi];
+                const int cx = cur % kWorkW;
+                const int cy = cur / kWorkW;
+                for (int ddy = -1; ddy <= 1; ++ddy) {
+                    const int ny = cy + ddy;
+                    if (ny < 24 || ny >= kWorkH) continue;
+                    for (int ddx = -1; ddx <= 1; ++ddx) {
+                        const int nx = cx + ddx;
+                        if (nx < 0 || nx >= kWorkW) continue;
+                        const int ni = ny * kWorkW + nx;
+                        if (vis[static_cast<std::size_t>(ni)] == 0 && star_mask[static_cast<std::size_t>(ni)] != 0) {
+                            vis[static_cast<std::size_t>(ni)] = 1;
+                            q.push_back(ni);
+                        }
+                    }
+                }
+            }
+            if (static_cast<int>(q.size()) >= 45) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // 识别夜间青绿星草内陆（如林间/星草谷）：仅在无真实深海锚点时生效，
 // 依靠「大片青绿草坪底色 + 排除居中角色圆与对称底角 HUD 后的暖黄五角星斑连通块」与海葵浅滩严格分离。
 bool is_night_star_grass_inland(const ImageView& small,
@@ -964,8 +1070,11 @@ bool is_night_star_grass_inland(const ImageView& small,
                                 const ImageView& ocean_mask,
                                 const ImageView& pier_mask,
                                 double raw_deep_ocean_ratio) {
-    if (raw_deep_ocean_ratio >= 0.015 || small.empty() || hsv.empty()) {
+    if (small.empty() || hsv.empty()) {
         return false;
+    }
+    if (raw_deep_ocean_ratio >= 0.015) {
+        return is_night_star_grass_inland_raw(small, hsv, pier_mask);
     }
     const bool has_ocean = (!ocean_mask.empty() && ocean_mask.width() == kWorkW && ocean_mask.height() == kWorkH);
     const bool has_pier = (!pier_mask.empty() && pier_mask.width() == kWorkW && pier_mask.height() == kWorkH);
@@ -2553,11 +2662,27 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
     out.pier_mask_small = std::move(pier_m);
     out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
 
-    // ONNX 推理成功时 100% 信任模型输出的海面与木码头掩膜（仅施加 HUD 遮罩），
-    // 严禁覆写 ocean_mask / pier_mask；仅补充只读连通赶海浅滩观测供内陆草地早停区分绿松石海葵浅滩。
+    // ONNX 推理成功时默认信任模型输出的海面与木码头掩膜（仅施加 HUD 遮罩），
+    // 但若实帧被独立像素级判定为「夜间青绿星草内陆」（无真深海蓝锚点 + 大片青绿星草 + 暖黄五角星斑），
+    // 必须彻底清零被 ONNX 误判为深海的假海洋掩膜，防止 patrol 误以为身处海岸浅滩而永远滞留内陆。
     const Image small = downsample_work(frame_bgr);
     if (!small.empty()) {
         const Image hsv = bgr_to_hsv(small.view());
+        if (out.raw_deep_ocean_ratio >= 0.015 &&
+            is_night_star_grass_inland_raw(small.view(), hsv.view(), out.pier_mask_small.view())) {
+            out.ocean.mask_small = Image(kWorkW, kWorkH, 1, 0);
+            out.ocean.pre_tidal_mask_small = Image(kWorkW, kWorkH, 1, 0);
+            out.ocean.ocean_area_720 = 0;
+            out.ocean.strict_area_720 = 0;
+            out.ocean.ocean_ratio = 0.0;
+            out.ocean.pre_tidal_ocean_ratio = 0.0;
+            out.ocean.mode = OceanLightingMode::None;
+            out.raw_deep_mask_small = Image(kWorkW, kWorkH, 1, 0);
+            out.raw_deep_ocean_ratio = 0.0;
+            out.tidal_mask_small = Image(kWorkW, kWorkH, 1, 0);
+            out.tidal_ratio = 0.0;
+            out.on_tidal_flat = false;
+        }
         int grass_cnt = 0;
         int snow_cnt = 0;
         for (int y = 0; y < kWorkH; ++y) {

@@ -1147,6 +1147,7 @@ struct DockCoastProbe {
     int pier_near_feet_px = 0;
     int pier_ahead_px = 0;
     double inland_grass_ratio = 0.0;
+    double inland_snow_ratio = 0.0;
     bool pier_detected = false;
     OceanSide side = OceanSide::None;
     std::optional<double> centroid_x_norm;
@@ -1165,6 +1166,7 @@ DockCoastProbe probe_dock_coast_frame(const TaskContext& ctx, const ImageView& f
     out.raw_deep_ratio = sc.raw_deep_ocean_ratio;
     out.pier_ratio = sc.pier_ratio;
     out.inland_grass_ratio = sc.inland_grass_ratio;
+    out.inland_snow_ratio = sc.inland_snow_ratio;
     const PierObstacleState pst = analyze_pier_obstacle(sc.pier_mask_small.view());
     out.pier_under_feet_px = pst.under_feet_px;
     out.pier_near_feet_px = pst.near_feet_px;
@@ -1997,8 +1999,9 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
             auto dc = ctx.frames->capture();
             if (!dc.ok() || dc.value.empty()) break;
             const DockCoastProbe dp = probe_dock_coast_frame(ctx, dc.value.view());
-            if (!is_still_on_dock(dp) || dp.inland_grass_ratio >= 0.14) {
-                if (extra_dock_steps > 0 && dp.inland_grass_ratio < 0.10 && !ctx.should_stop()) {
+            const double dp_inland_land = std::max(dp.inland_grass_ratio, dp.inland_snow_ratio);
+            if (!is_still_on_dock(dp) || dp_inland_land >= 0.14) {
+                if (extra_dock_steps > 0 && dp_inland_land < 0.10 && !ctx.should_stop()) {
                     // 刚迈出大码头北端坡道口，再补 0.45s 缓冲步离栈道边缘，防止横移蹭回护栏。
                     (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.45, /*release_after=*/true);
                 }
@@ -2148,6 +2151,14 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
 
     if (auto final_cap = ctx.frames->capture(); final_cap.ok() && !final_cap.value.empty()) {
         auto fp = probe_dock_coast_frame(ctx, final_cap.value.view());
+        if (fp.ahead_water_ratio >= 0.45 && !ctx.should_stop()) {
+            // 岸线呈弧湾时转满 90° 后前方仍正对大片海面（aw>=45%），向背海侧固定微调 18° 对齐切线且不丢海侧。
+            turn_camera_horizontal_deg(ctx, stick, (buffer_dir > 0) ? -18.0 : 18.0);
+            ctx.clock->sleep_s(0.15);
+            if (auto fc_trim = ctx.frames->capture(); fc_trim.ok() && !fc_trim.value.empty()) {
+                fp = probe_dock_coast_frame(ctx, fc_trim.value.view());
+            }
+        }
         if (fp.ocean_ratio < cfg.coast_ready_min_ratio && fp.side != OceanSide::None &&
             fp.feet_water_ratio < cfg.target_feet_water && !ctx.should_stop()) {
             const double sea_ang = (fp.side == OceanSide::Right) ? 0.0 : VirtualJoystick::kPi;
@@ -2276,6 +2287,14 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
         };
 
         bool departed = false;
+        bool already_on_friend_planet = false;
+        if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+            if (find_top_home_button(pre_cap.value.view()).has_value()) {
+                already_on_friend_planet = true;
+                departed = true;
+                detail::emit_info(ctx, "检测到当前已身处好友星球（顶栏可见「回家」），直接跳过拜访入口返航本岛码头……");
+            }
+        }
         const Rect full_roi = detail::map_720(*ctx.mapper, 40.0, 20.0, 1200.0, 680.0);
         const Rect interact_roi = detail::map_720(*ctx.mapper, 940.0, 600.0, 320.0, 115.0);
         std::vector<Point> friend_candidates;
@@ -2372,7 +2391,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             return false;
         };
 
-        if (detail::open_phone_menu(ctx) && !ctx.should_stop()) {
+        if (!already_on_friend_planet && detail::open_phone_menu(ctx) && !ctx.should_stop()) {
             const Rect menu_roi = detail::map_720(*ctx.mapper, 60.0, 80.0, 560.0, 580.0);
             if (auto mc = ctx.frames->capture(); mc.ok() && !mc.value.empty()) {
                 Point ept = detail::map_pt_720(*ctx.mapper, 412.0, 316.0);
@@ -2392,7 +2411,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             youhu_frame = std::move(yc.value);
                             if (is_youhu_page(youhu_frame.view()) ||
                                 detail::find_ocr_roi(ctx, youhu_frame.view(), full_roi,
-                                                     {"星空码", "输入星空码", "离线", "小时前", "分钟前", "天前", "前在线"})
+                                                     {"星空码", "输入星空码", "离线", "小时前", "分钟前", "分前", "天前", "前在线"})
                                     .has_value()) {
                                 break;
                             }
@@ -2468,7 +2487,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             for (const auto& h : hits) {
                                 const std::string c = compact_ws(h.text);
                                 const bool looks_offline =
-                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "周前", "月前"});
+                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "分前", "周前", "月前", "前在线"});
                                 const bool looks_online =
                                     !looks_offline && (c.find("在线") != std::string::npos);
                                 if (looks_offline && !looks_online) {
@@ -2513,7 +2532,9 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                 int main_world_no_top_home_streak = 0;
                 bool retry_next_friend = false;
                 const double wait_friend_start = ctx.clock->now_s();
-                nav::sleep_interruptible(ctx, 4.0);
+                if (!already_on_friend_planet) {
+                    nav::sleep_interruptible(ctx, 4.0);
+                }
                 while (!ctx.should_stop() && (ctx.clock->now_s() - wait_friend_start) < 55.0) {
                     if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                         const ImageView fv = fc.value.view();

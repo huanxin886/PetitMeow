@@ -38,13 +38,15 @@ bool is_clear_of_large_dock(const LargeDockScanSample& sample) noexcept {
 
 bool is_direct_large_dock_exit(const LargeDockScanSample& sample, double min_grass) noexcept {
     const double eff_oc = std::max(sample.ocean_ratio, sample.raw_deep_ocean_ratio);
-    return sample.inland_grass_ratio >= min_grass && eff_oc <= kLargeDockDirectExitMaxOcean;
+    const double eff_land = std::max(sample.inland_grass_ratio, sample.inland_snow_ratio);
+    return eff_land >= min_grass && eff_oc <= kLargeDockDirectExitMaxOcean;
 }
 
 double score_large_dock_exit_heading(const LargeDockScanSample& sample) noexcept {
     const double oc = std::clamp(sample.ocean_ratio, 0.0, 1.0);
     const double deep_oc = std::clamp(sample.raw_deep_ocean_ratio, 0.0, 1.0);
-    const double grass = std::min(std::clamp(sample.inland_grass_ratio, 0.0, 1.0), kInlandGrassCap);
+    const double eff_land = std::max(sample.inland_grass_ratio, sample.inland_snow_ratio);
+    const double grass = std::min(std::clamp(eff_land, 0.0, 1.0), kInlandGrassCap);
     const double clamped_ahead = static_cast<double>(
         std::clamp(sample.ahead_px, 0, static_cast<int>(kAheadWoodTieBreakScale)));
     const double wood_tie_break = (clamped_ahead / kAheadWoodTieBreakScale) * kAheadWoodTieBreakMax;
@@ -153,8 +155,9 @@ bool should_rotate_camera_on_large_dock_stall(
     const LargeDockScanSample& sample,
     int consecutive_stalls) noexcept {
     const double eff_oc = std::max(sample.ocean_ratio, sample.raw_deep_ocean_ratio);
+    const double eff_land = std::max(sample.inland_grass_ratio, sample.inland_snow_ratio);
     const bool land_exit_ahead =
-        (sample.inland_grass_ratio >= kLargeDockLandLockMinGrass) &&
+        (eff_land >= kLargeDockLandLockMinGrass) &&
         (eff_oc < kLargeDockLandLockMaxOcean);
     // 出口草地就在正前方时，首次停滞多为灯柱/护栏边缘剐蹭，仅侧移绕开、不转偏镜头。
     if (land_exit_ahead && consecutive_stalls < 2) {

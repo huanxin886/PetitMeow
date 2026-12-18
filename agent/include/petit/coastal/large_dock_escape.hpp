@@ -41,6 +41,7 @@ struct LargeDockScanSample {
     double ocean_ratio{0.0};
     double raw_deep_ocean_ratio{0.0};
     double inland_grass_ratio{0.0};
+    double inland_snow_ratio{0.0};
     int under_feet_px{0};
     int near_feet_px{0};
     int ahead_px{0};
