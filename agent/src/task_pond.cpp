@@ -2761,7 +2761,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                       /*confirming=*/true)
                                           : std::vector<FishShadow>{};
                 const double first_match_radius =
-                    (was_in_motion ? 85.0 : kLockRadius720) * ctx.mapper->scale();
+                    (was_in_motion ? 180.0 : kLockRadius720) * ctx.mapper->scale();
                 std::optional<FishShadow> locked;
                 if (confirm_route_usable) {
                     for (const auto& cand : candidates) {
