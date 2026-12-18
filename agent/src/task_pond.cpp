@@ -2791,9 +2791,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     bool release_verified = false;
                     bool saw_live_fish = false;
                     double last_live_fish_t = -1e9;
+                    double confirmed_fish_t = ctx.clock->now_s();
                     FishShadow tracked = *locked;
                     Image last_live_frame = confirm.value.clone();
-                    Image last_authorized_frame = confirm.value.clone();
+                    Image pre_aim_frame = confirm.value.clone();
                     // 修复 [M-07]：瞄准回调全程透传 confirmed_route.mask.view()，屏蔽路面暗斑；
                     // 改用 match_pond_fish_for_confirm（允许 all/gold_priority 跨尺寸抖动）并放宽首帧重锁半径
                     // 至 165px/跟踪 95px，避免预对准转身或鱼影游动导致 live 恒空触发“瞄准起始未检出真实鱼影”。
@@ -2815,6 +2816,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         tracked = *same;
                         saw_live_fish = true;
                         last_live_fish_t = ctx.clock->now_s();
+                        confirmed_fish_t = last_live_fish_t;
                         return {*same};
                     };
                     auto authorize = [&](const ImageView& fv, Point bobber) {
@@ -2825,30 +2827,45 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const auto fresh_scene = segment_frame(fv);
                         if (!is_safe_target(fresh_scene, *ctx.mapper, confirmed_route.feet, bobber,
                                             confirmed_route.mask.view())) {
+                            PETIT_DBG_LOG(ctx, "[鱼塘放行拒收] unsafe_target bob=(" +
+                                                   std::to_string(bobber.x) + "," + std::to_string(bobber.y) + ")");
                             return false;
                         }
-                        const double auth_tol = 42.0 * ctx.mapper->scale();
+                        // 实线白圈命中鱼头/鱼尾时距中心可达 45~65px，放宽至 72px 避免误取消真实白圈命中。
+                        const double auth_tol = 72.0 * ctx.mapper->scale();
                         const auto fresh_fish = pond_fish(
                             ctx, cfg, fv, fresh_scene, confirmed_route.feet,
                             confirmed_route.mask.view(), /*confirming=*/true);
                         const auto same = match_pond_fish_for_confirm(
                             tracked, fresh_fish, (saw_live_fish ? 95.0 : 140.0) * ctx.mapper->scale(),
                             cfg.fishing.target_quality);
-                        const bool frame_ok = route_frame_changed(last_authorized_frame.view(), fv);
+                        // 首拍与基线帧/最近实采帧比对防冻结帧；首拍已通过后的 60ms 二次复核不再因静止白圈自拒。
+                        const bool frame_ok = release_verified ||
+                                              route_frame_changed(pre_aim_frame.view(), fv) ||
+                                              route_frame_changed(last_live_frame.view(), fv);
+                        const double now_auth_s = ctx.clock->now_s();
+                        const double bob_d = same ? distance(center(*same), bobber) : distance(center(tracked), bobber);
                         if (same) {
                             tracked = *same;
                             saw_live_fish = true;
-                            last_live_fish_t = ctx.clock->now_s();
-                            release_verified = distance(center(*same), bobber) <= auth_tol && frame_ok;
+                            last_live_fish_t = now_auth_s;
+                            confirmed_fish_t = now_auth_s;
+                            release_verified = bob_d <= auth_tol && frame_ok;
                         } else {
                             // 实线白圈正压在暗色鱼影上方时，单帧鱼影检测易被白圈遮挡；
-                            // 若本次瞄准期间近期 1.6s 内已实时锁定该鱼影且落点仍在安全水面及 42px 内，允许放行。
-                            release_verified = saw_live_fish &&
-                                               (ctx.clock->now_s() - last_live_fish_t) <= 1.6 &&
-                                               distance(center(tracked), bobber) <= auth_tol &&
-                                               frame_ok;
+                            // 若近期已实时锁定或刚完成预对准复检（<=3.5s）且落点仍在安全水面及 auth_tol 内，允许放行。
+                            const bool fresh_enough =
+                                (saw_live_fish && (now_auth_s - last_live_fish_t) <= 2.2) ||
+                                ((now_auth_s - confirmed_fish_t) <= 3.5);
+                            release_verified = fresh_enough && bob_d <= auth_tol && frame_ok;
                         }
-                        if (release_verified) last_authorized_frame = Image::from_view(fv);
+                        if (!release_verified) {
+                            PETIT_DBG_LOG(ctx, "[鱼塘放行拒收] same=" + std::to_string(same ? 1 : 0) +
+                                                   " d=" + std::to_string(static_cast<int>(std::lround(bob_d))) +
+                                                   " frame_ok=" + std::to_string(frame_ok ? 1 : 0) +
+                                                   " saw_live=" + std::to_string(saw_live_fish ? 1 : 0) +
+                                                   " age_ms=" + std::to_string(static_cast<int>(std::lround((now_auth_s - confirmed_fish_t) * 1000.0))));
+                        }
                         return release_verified;
                     };
                     // 预对准短推左摇杆后角色与镜头会发生小幅位移，重采最多两帧刷新水面分割、路线掩膜与鱼影屏幕坐标，
@@ -2876,7 +2893,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             confirmed_scene = std::move(post_scene);
                             confirmed_route = std::move(post_route);
                             last_live_frame = post.value.clone();
-                            last_authorized_frame = post.value.clone();
+                            pre_aim_frame = post.value.clone();
                             if (!post_fish.empty()) {
                                 confirmed_fish = post_fish;
                                 const double re_r = 220.0 * ctx.mapper->scale();
@@ -2897,6 +2914,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 if (rematched) {
                                     const Point old_pt = center(tracked);
                                     tracked = *rematched;
+                                    confirmed_fish_t = ctx.clock->now_s();
                                     detail::emit_info(
                                         ctx, "预对准后刷新鱼影坐标 (" + std::to_string(old_pt.x) + "," +
                                                  std::to_string(old_pt.y) + ")->(" + std::to_string(tracked.cx) +
@@ -2919,10 +2937,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         return deg;
                     };
                     const double body_heading_deg = angle_rad_to_screen_deg(last_move_angle);
+                    // 鱼塘巡逻/转视角后 last_move_angle 往往不再等于角色真实朝向，开竿前强制短推左摇杆面向鱼影，
+                    // 避免背对水域按下抛竿直接触发红球无效态。
                     const auto pre_align = ensure_body_facing_fish_before_cast(
                         ctx, stick, center(tracked), body_heading_deg,
                         /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
-                        /*force_align=*/false);
+                        /*force_align=*/true);
                     if (pre_align.aligned_pushed) {
                         last_move_angle = std::atan2(
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
@@ -2938,24 +2958,23 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         ctx, center(tracked), 0.2, aim_budget_s,
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
                         cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
-                    // 若未曾触发预转向且首轮因无浮标/无效摇杆失败（常见于开局角色初始朝向与默认 heading 不一致），
-                    // 强制短推朝鱼影转身一次并原地重试。
-                    if (!aim.cast_released && !pre_align.aligned_pushed &&
+                    // 若首轮仍触发红球无效态/拒抛（如背水 180° 首次转身未完全到位），补一次加长转向 240ms 并原地重试。
+                    if (!aim.cast_released &&
                         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
-                        (aim.status == AimCastStatus::Cancelled || aim.status == AimCastStatus::CastRejected) &&
+                        (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected) &&
                         deadline - ctx.clock->now_s() >= 1.5) {
-                        const auto forced_align = ensure_body_facing_fish_before_cast(
-                            ctx, stick, center(tracked), body_heading_deg,
-                            /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
-                            /*force_align=*/true);
-                        if (forced_align.aligned_pushed) {
-                            last_move_angle = std::atan2(
-                                static_cast<double>(center(tracked).y - confirmed_route.feet.y),
-                                static_cast<double>(center(tracked).x - confirmed_route.feet.x));
+                        const double turn_ang = std::atan2(
+                            static_cast<double>(center(tracked).y - confirmed_route.feet.y),
+                            static_cast<double>(center(tracked).x - confirmed_route.feet.x));
+                        if (stick.step_move(turn_ang, 0.85, 0.24, /*release_after=*/true)) {
+                            if (!ctx.should_stop()) ctx.clock->sleep_s(0.20);
+                            detail::emit_info(ctx, "红球早停二次强对准，推左摇杆 240ms 完整转身面对鱼影");
+                            last_move_angle = turn_ang;
                             reacquire_after_align();
                             release_verified = false;
                             saw_live_fish = false;
                             last_live_fish_t = -1e9;
+                            confirmed_fish_t = ctx.clock->now_s();
                             const double retry_t0 = ctx.clock->now_s();
                             const double retry_budget_s =
                                 std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - retry_t0);
@@ -3019,11 +3038,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             release_verified = false;
                             saw_live_fish = false;
                             last_live_fish_t = -1e9;
+                            confirmed_fish_t = ctx.clock->now_s();
                             detail::emit_info(ctx, "鱼塘首条鱼瞄准取消，原地切换同屏次优鱼影重试一次");
                             const auto alt_align = ensure_body_facing_fish_before_cast(
                                 ctx, stick, center(tracked), angle_rad_to_screen_deg(last_move_angle),
                                 /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
-                                /*force_align=*/false);
+                                /*force_align=*/true);
                             if (alt_align.aligned_pushed) {
                                 last_move_angle = std::atan2(
                                     static_cast<double>(center(tracked).y - confirmed_route.feet.y),
