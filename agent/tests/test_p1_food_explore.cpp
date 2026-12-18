@@ -48,6 +48,8 @@ public:
     FakeClock* clock = nullptr;
     std::vector<TouchEvent> events;
     std::vector<petit::Point> clicks;
+    std::vector<int> short_click_holds;
+    std::vector<int> keys;
     int click_calls = 0;
 
     bool touch_down(int contact, int x, int y, int) override {
@@ -68,9 +70,18 @@ public:
         events.push_back({"click", contact, x, y, clock ? clock->now_s() : 0.0});
         return true;
     }
+    bool click_short(int x, int y, int hold_ms, int contact, int pressure) override {
+        short_click_holds.push_back(hold_ms);
+        return click(x, y, contact, pressure);
+    }
     bool swipe(int x1, int y1, int x2, int y2, int, int contact, int) override {
         events.push_back({"swipe_start", contact, x1, y1, clock ? clock->now_s() : 0.0});
         events.push_back({"swipe_end", contact, x2, y2, clock ? clock->now_s() : 0.0});
+        return true;
+    }
+    bool click_key(int keycode) override {
+        keys.push_back(keycode);
+        events.push_back({"key", 0, keycode, 0, clock ? clock->now_s() : 0.0});
         return true;
     }
 };
@@ -1176,6 +1187,124 @@ PETIT_TEST(P1AuditRegressionsBagRetryToastNoResetAndDialogueUnlock) {
         const auto res = petit::run_auto_dialogue(ctx, cfg);
         EXPECT_EQ(res.reason, petit::DialogueStopReason::PausedOnChoice);
         EXPECT_EQ(res.taps, 0);
+    }
+}
+
+PETIT_TEST(P1AutoEatShortTapAndPreEatBagRecoveryAndBackFallback) {
+    const fs::path res720 = repo_res_720();
+    auto tab720 = petit::load_png_file(res720 / "image/exploration/food_bag_tab.png");
+    auto slot720 = petit::load_png_file(res720 / "image/exploration/food_bag_slot.png");
+    EXPECT_TRUE(tab720.ok() && slot720.ok());
+
+    petit::CoordMapper mapper(1280, 720);
+    auto make_portable_bag = [&]() {
+        petit::Image f = make_world_bg();
+        blit_bgr(f, tab720.value, 1186, 166);
+        blit_bgr(f, slot720.value, 215, 550);
+        return f;
+    };
+    auto make_hungry_world = [&]() {
+        petit::Image f = make_world_bg();
+        stamp_zero_hunger(f, mapper);
+        return f;
+    };
+
+    // 1. run_auto_eat 必须走 click_short (55ms)；当两次默认 X (1212,46) 均未关包时，自动升级到高位 X (1214,35) 与 BACK 键。
+    {
+        petit::FoodVision food;
+        food.set_food_bag_tab_template(tab720.value);
+        food.set_food_bag_slot_template(slot720.value);
+
+        FakeClock clock;
+        RecordingTouch touch_be;
+        touch_be.clock = &clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaOcr ocr(nullptr);
+
+        LambdaFrameSource frames([&]() {
+            bool ate = false;
+            for (const auto& pt : touch_be.clicks) {
+                if (pt.x == 1165 && pt.y == 257) ate = true;
+            }
+            if (!ate) return make_hungry_world();
+            // 仅当触发系统 BACK 键后才关闭背包，验证默认 X x2 -> 高位 X -> BACK 升级链。
+            if (touch_be.keys.empty()) return make_portable_bag();
+            return make_hungry_world();
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        petit::AutoEatConfig cfg{};
+        cfg.max_eat_attempts = 1;
+        const auto res = petit::run_auto_eat(ctx, cfg);
+        EXPECT_TRUE(res.food_bag_misopened);
+        EXPECT_FALSE(res.food_bag_circuit_broken);
+        EXPECT_TRUE(!touch_be.short_click_holds.empty());
+        EXPECT_EQ(touch_be.short_click_holds[0], 55);
+        bool saw_alt_x = false;
+        for (const auto& pt : touch_be.clicks) {
+            if (pt.x == 1214 && pt.y == 35) saw_alt_x = true;
+        }
+        EXPECT_TRUE(saw_alt_x);
+        EXPECT_TRUE(!touch_be.keys.empty() && touch_be.keys[0] == 4);
+    }
+
+    // 2. run_safe_eat_guarded 进入时背包已开：预检循环应主动关闭背包而非 pre_blocked 超时退出，并完成后续进食。
+    {
+        petit::FoodVision food;
+        food.set_food_bag_tab_template(tab720.value);
+        food.set_food_bag_slot_template(slot720.value);
+
+        class BagAwareHudProbe final : public petit::IHudProbe {
+        public:
+            petit::FoodVision* food_ = nullptr;
+            bool is_rod_equipped(const petit::ImageView& f, const petit::CoordMapper& m) override {
+                return !food_->detect_food_bag_open(f, m).is_any_bag_open();
+            }
+            bool is_idle_hud(const petit::ImageView& f, const petit::CoordMapper& m) override {
+                return !food_->detect_food_bag_open(f, m).is_any_bag_open();
+            }
+        } hud;
+        hud.food_ = &food;
+
+        FakeClock clock;
+        RecordingTouch touch_be;
+        touch_be.clock = &clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaOcr ocr(nullptr);
+
+        LambdaFrameSource frames([&]() {
+            bool closed = false;
+            bool ate = false;
+            for (const auto& pt : touch_be.clicks) {
+                if (pt.x == 1212 && pt.y == 46) closed = true;
+                if (pt.x == 1165 && pt.y == 257) ate = true;
+            }
+            if (!closed) return make_portable_bag();
+            if (!ate) return make_hungry_world();
+            return make_world_bg();
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+        ctx.hud_probe = &hud;
+
+        bool pre_blocked = false;
+        const auto res = petit::run_safe_eat_guarded(ctx, petit::AutoEatConfig{}, false, 2.6, 0.10, &pre_blocked);
+        EXPECT_FALSE(pre_blocked);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_TRUE(!touch_be.short_click_holds.empty());
     }
 }
 

@@ -1550,14 +1550,24 @@ bool ensure_stamina_ok(TaskContext& ctx,
     bool pre_blocked = false;
     AutoEatResult er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
     eat_attempts += er.attempts;
-    if (pre_blocked && !ctx.should_stop() && ctx.hud_probe != nullptr && ctx.frames != nullptr) {
-        if (auto retry_cap = ctx.frames->capture();
-            retry_cap.ok() && !retry_cap.value.empty() &&
-            !ctx.hud_probe->is_rod_equipped(retry_cap.value.view(), *ctx.mapper)) {
-            detail::ensure_rod_equipped(ctx, retry_cap.value.view());
-            pre_blocked = false;
-            er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
-            eat_attempts += er.attempts;
+    if ((pre_blocked || (er.outcome == EatOutcome::CircuitBroken && !er.food_bag_circuit_broken)) &&
+        !ctx.should_stop() && ctx.frames != nullptr) {
+        if (auto retry_cap = ctx.frames->capture(); retry_cap.ok() && !retry_cap.value.empty()) {
+            const ImageView retry_fv = retry_cap.value.view();
+            // 先尝试清理误开背包/面板/意外弹窗，避免在背包界面上盲点工具轮盘切鱼竿。
+            const auto rec =
+                recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false, &retry_fv);
+            if (rec.recovered) {
+                pre_blocked = false;
+                er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
+                eat_attempts += er.attempts;
+            } else if (pre_blocked && ctx.hud_probe != nullptr &&
+                       !ctx.hud_probe->is_rod_equipped(retry_fv, *ctx.mapper)) {
+                detail::ensure_rod_equipped(ctx, retry_fv);
+                pre_blocked = false;
+                er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
+                eat_attempts += er.attempts;
+            }
         }
     }
     if (!pre_blocked && er.outcome == EatOutcome::NotNeeded && !force_eat && !ctx.should_stop()) {

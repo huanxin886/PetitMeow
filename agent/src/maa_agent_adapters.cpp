@@ -79,14 +79,18 @@ bool MaaTouchBackend::touch_up(int contact) {
 }
 
 bool MaaTouchBackend::click(int x, int y, int contact, int pressure) {
+    // 显式 down -> 按住 130ms -> up，确保普通游戏 UI 判定为有效点击而非悬停。
+    return click_short(x, y, 130, contact, pressure);
+}
+
+bool MaaTouchBackend::click_short(int x, int y, int hold_ms, int contact, int pressure) {
     if (!ctrl_) return false;
-    // 显式 down -> 按住 130ms -> up，确保游戏 UI 判定为有效点击而非悬停。
-    constexpr int kClickHoldMs = 130;
+    const int safe_hold_ms = std::clamp(hold_ms, 20, 130);
     const MaaCtrlId down_id = api_.ControllerPostTouchDown(ctrl_, contact, x, y, pressure);
     if (down_id == MaaInvalidId || api_.ControllerWait(ctrl_, down_id) != MaaStatus_Succeeded) {
         return false;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(kClickHoldMs));
+    std::this_thread::sleep_for(std::chrono::milliseconds(safe_hold_ms));
     const MaaCtrlId up_id = api_.ControllerPostTouchUp(ctrl_, contact);
     if (up_id == MaaInvalidId || api_.ControllerWait(ctrl_, up_id) != MaaStatus_Succeeded) {
         const MaaCtrlId retry_up_id = api_.ControllerPostTouchUp(ctrl_, contact);

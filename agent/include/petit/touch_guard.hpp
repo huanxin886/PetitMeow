@@ -42,6 +42,11 @@ public:
     virtual bool touch_move(int contact, int x, int y, int pressure = 1) = 0;
     virtual bool touch_up(int contact) = 0;
     virtual bool click(int x, int y, int contact = 0, int pressure = 1) = 0;
+    // 短点按（用于快捷食物槽等对长按敏感的按钮，默认 55ms，避免 130ms 默认按住叠加低帧补睡触发长按菜单）。
+    virtual bool click_short(int x, int y, int hold_ms = 55, int contact = 0, int pressure = 1) {
+        (void)hold_ms;
+        return click(x, y, contact, pressure);
+    }
     virtual bool swipe(int x1, int y1, int x2, int y2, int duration_ms,
                        int contact = 0, int pressure = 1) = 0;
     // 可选系统按键注入（如 Android KEYCODE_BACK = 4）；默认返回 false，保持既有 Mock 兼容。
@@ -65,6 +70,7 @@ public:
     bool move(int contact, int x, int y, int pressure = 1);
     bool up(int contact);
     bool click(int x, int y, int contact = 0, int pressure = 1);
+    bool click_short(int x, int y, int hold_ms = 55, int contact = 0, int pressure = 1);
     bool swipe(int x1, int y1, int x2, int y2, int duration_ms,
                int contact = 0, int pressure = 1);
     bool click_key(int keycode);

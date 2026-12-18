@@ -14,7 +14,7 @@ package com.aliothmoon.maafw.bridge;
 final class TapHoldPolicy {
 
     static final float PAD_BELOW_FPS = 18f;
-    static final long CAP_MS = 250;
+    static final long CAP_MS = 190;
     static final int FRAMES = 2;
 
     private TapHoldPolicy() {

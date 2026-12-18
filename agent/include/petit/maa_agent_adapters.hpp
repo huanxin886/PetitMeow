@@ -27,6 +27,7 @@ public:
     bool touch_move(int contact, int x, int y, int pressure) override;
     bool touch_up(int contact) override;
     bool click(int x, int y, int contact, int pressure) override;
+    bool click_short(int x, int y, int hold_ms, int contact, int pressure) override;
     bool swipe(int x1, int y1, int x2, int y2, int duration_ms, int contact, int pressure) override;
     bool click_key(int keycode) override;
 

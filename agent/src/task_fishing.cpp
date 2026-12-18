@@ -509,6 +509,8 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
     const double deadline = ctx.clock->now_s() + std::max(0.0, pre_eat_timeout_s);
     const double poll_step = std::clamp(cfg.poll_interval_s, 0.10, 0.20);
     bool hud_ready = false;
+    int pre_bag_close_attempts = 0;
+    double last_pre_bag_close_t = -1e9;
 
     while (!ctx.should_stop()) {
         auto cap = ctx.frames->capture();
@@ -539,6 +541,33 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
             } else {
                 hud_ready = true;
                 break;
+            }
+        } else if (const FoodBagHit pre_bag = ctx.food->detect_food_bag_open(fv, *ctx.mapper);
+                   pre_bag.is_any_bag_open()) {
+            const double now_t = ctx.clock->now_s();
+            if (pre_bag_close_attempts < 3 && (now_t - last_pre_bag_close_t) >= 0.65) {
+                ++pre_bag_close_attempts;
+                last_pre_bag_close_t = now_t;
+                ctx.touch->release_all();
+                if (pre_bag_close_attempts == 1) {
+                    const Point close_pt = pre_bag.close_pt;
+                    const bool sent = ctx.touch->click(close_pt.x, close_pt.y);
+                    detail::emit_warn(ctx, "进食预检发现便携餐食包/背包处于打开状态，第 1 次点击 X (" +
+                                               std::to_string(close_pt.x) + "," +
+                                               std::to_string(close_pt.y) + ") " +
+                                               std::string(sent ? "已发送" : "失败"));
+                } else if (pre_bag_close_attempts == 2) {
+                    const Point alt_pt = ctx.mapper->map_point({Anchor::TopRight, -66.0, 35.0});
+                    const bool sent = ctx.touch->click(alt_pt.x, alt_pt.y);
+                    detail::emit_warn(ctx, "进食预检背包仍未关闭，第 2 次点击高位 X (" +
+                                               std::to_string(alt_pt.x) + "," +
+                                               std::to_string(alt_pt.y) + ") " +
+                                               std::string(sent ? "已发送" : "失败"));
+                } else {
+                    const bool back_sent = ctx.touch->click_key(4);
+                    detail::emit_warn(ctx, "进食预检背包两次点击 X 仍未关闭，尝试 BACK 键兜底 " +
+                                               std::string(back_sent ? "已发送" : "未支持/失败"));
+                }
             }
         } else if (dismiss_overeat_confirm(ctx, fv)) {
             res.outcome = EatOutcome::OvereatDismissed;

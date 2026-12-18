@@ -94,6 +94,12 @@ class ShellTouchFallbackTest {
         val tap = ShellTouchFallback.buildTapArgs(5, -20, 9999, 30L, 1280, 720)
         assertEquals(listOf("input", "-d", "5", "tap", "0", "719"), tap)
 
+        // 130ms 默认点击与 190ms 低帧补睡上限均必须保持 tap，避免在快捷食物槽上转成 swipe 长按
+        val normalClickTap = ShellTouchFallback.buildTapArgs(5, 1165, 257, 130L, 1280, 720)
+        assertEquals(listOf("input", "-d", "5", "tap", "1165", "257"), normalClickTap)
+        val paddedCapTap = ShellTouchFallback.buildTapArgs(5, 1165, 257, TapHoldPolicy.CAP_MS, 1280, 720)
+        assertEquals(listOf("input", "-d", "5", "tap", "1165", "257"), paddedCapTap)
+
         val longPress = ShellTouchFallback.buildTapArgs(5, 640, 360, 5000L, 1280, 720)
         assertEquals(listOf("input", "-d", "5", "swipe", "640", "360", "640", "360", "2000"), longPress)
 

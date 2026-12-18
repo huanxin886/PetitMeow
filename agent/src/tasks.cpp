@@ -912,7 +912,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     constexpr double kFailedAttemptGapS = 0.20;
     constexpr double kFirstPollCapS = 0.15;
     constexpr double kForceNoIndicatorSettleCapS = 2.5;
-    constexpr double kBagCloseWaitS = 2.2;
+    constexpr double kBagCloseWaitS = 3.6;
     constexpr double kBagClosePollS = 0.25;
     constexpr double kBagStablePostS = 0.15;
     constexpr double kSlotWaitPollS = 0.15;
@@ -947,6 +947,8 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             }
         }
         FoodBagHit cur_hit = initial_hit;
+        bool alt_close_tried = false;
+        bool back_key_tried = false;
         const double close_deadline = ctx.clock->now_s() + kBagCloseWaitS;
         while (!ctx.should_stop()) {
             const double now_t = ctx.clock->now_s();
@@ -963,6 +965,21 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                                            " 次点击右上关闭 X (" + std::to_string(close_pt.x) + "," +
                                            std::to_string(close_pt.y) + ") " +
                                            std::string(sent ? "已发送" : "失败") + "，等待界面恢复");
+            } else if (!alt_close_tried && bag_guard.close_attempts() >= FoodBagGuard::kMaxCloseAttempts &&
+                       cur_hit.is_any_bag_open()) {
+                alt_close_tried = true;
+                ctx.touch->release_all();
+                const Point alt_pt = ctx.mapper->map_point({Anchor::TopRight, -66.0, 35.0});
+                const bool alt_sent = ctx.touch->click(alt_pt.x, alt_pt.y);
+                detail::emit_warn(ctx, "便携餐食包两次点击默认 X 未关闭，尝试高位 X (" +
+                                           std::to_string(alt_pt.x) + "," + std::to_string(alt_pt.y) +
+                                           ") 纠偏 " + std::string(alt_sent ? "已发送" : "失败"));
+            } else if (!back_key_tried && alt_close_tried && cur_hit.is_any_bag_open()) {
+                back_key_tried = true;
+                ctx.touch->release_all();
+                const bool back_sent = ctx.touch->click_key(4);
+                detail::emit_warn(ctx, "便携餐食包高位 X 纠偏后仍未关闭，尝试系统 BACK 键兜底 " +
+                                           std::string(back_sent ? "已发送" : "未支持/失败"));
             }
             const double rem = close_deadline - ctx.clock->now_s();
             if (rem <= 0.0) {
@@ -1192,7 +1209,8 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         const Point eat_pt = ctx.mapper->bottom_anchored_point("eat_button");
         ++res.attempts;
         const std::string pt_tag = "(" + std::to_string(eat_pt.x) + "," + std::to_string(eat_pt.y) + ")";
-        bool click_ok = ctx.touch->click(eat_pt.x, eat_pt.y);
+        constexpr int kEatTapHoldMs = 55;
+        bool click_ok = ctx.touch->click_short(eat_pt.x, eat_pt.y, kEatTapHoldMs);
         if (!click_ok) {
             detail::emit_warn(ctx, "自动补食第 " + std::to_string(res.attempts) + "/" +
                                        std::to_string(max_attempts) + " 次点击 " + pt_tag +
@@ -1204,7 +1222,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                 res.message = "已手动停止补食";
                 return res;
             }
-            click_ok = ctx.touch->click(eat_pt.x, eat_pt.y);
+            click_ok = ctx.touch->click_short(eat_pt.x, eat_pt.y, kEatTapHoldMs);
         }
         if (!click_ok) {
             last_click_failed = true;

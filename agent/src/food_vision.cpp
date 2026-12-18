@@ -565,10 +565,11 @@ FoodBagHit FoodVision::detect_food_bag_open(const ImageView& frame, const CoordM
         return std::max(0.0, res.score);
     };
 
-    // 1. 必选锚点：右侧消耗品页签选中图标（1280x720 位于 [1186,166,56,56]）。
+    // 1. 右侧消耗品页签选中图标（1280x720 位于 [1186,166,56,56]）。
     static constexpr RoiSpec kBagTabRoi{Anchor::TopRight, -130.0, 140.0, 120.0, 130.0};
+    static constexpr double kBagTabSoftThreshold = 0.62;
     hit.tab_score = match_in_roi(bag_tab_gray_, bag_tab_tpl_scale_, kBagTabRoi);
-    if (hit.tab_score < kFoodBagCcThreshold) {
+    if (hit.tab_score < kBagTabSoftThreshold) {
         return hit;
     }
 
@@ -603,11 +604,17 @@ FoodBagHit FoodVision::detect_food_bag_open(const ImageView& frame, const CoordM
         }
     }
 
+    const bool tab_strong = (hit.tab_score >= kFoodBagCcThreshold);
     const bool slot_ok = (hit.slot_score >= kFoodBagCcThreshold);
     const bool remove_ok = (hit.remove_score >= kFoodBagCcThreshold &&
                             hit.remove_orange_ratio >= kFoodBagRemoveOrangeMinRatio);
-    if (slot_ok || remove_ok) {
+    // 高温抽帧/缩放偶发拉低右侧页签得分时，若仍高于软阈值且左下橙色移除钮高置信命中，仍判为便携餐食包。
+    if ((tab_strong && (slot_ok || remove_ok)) || remove_ok) {
         hit.kind = FoodBagKind::PortableFoodBag;
+        return hit;
+    }
+
+    if (!tab_strong) {
         return hit;
     }
 

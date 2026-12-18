@@ -32,7 +32,8 @@ public final class ShellTouchFallback {
     public static final int CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 3;
     /** 预览手操单指独立连续丢弃阈值：需跨 4 次独立按下持续非 SecurityException DROPPED 才做单次非粘性降级 */
     public static final int PREVIEW_CONSECUTIVE_DROP_FALLBACK_THRESHOLD = 4;
-    public static final long LONG_PRESS_THRESHOLD_MS = 80L;
+    /** 仅当按住时长 >= 220ms 才转成原地 swipe 长按，避免 55~190ms 常规点击在兜底时误触发快捷食物槽长按菜单 */
+    public static final long LONG_PRESS_THRESHOLD_MS = 220L;
     public static final long MIN_SWIPE_DURATION_MS = 80L;
     public static final long MAX_HOLD_SWIPE_DURATION_MS = 2_000L;
     public static final long MAX_SWIPE_DURATION_MS = 10_000L;
