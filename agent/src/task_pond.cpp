@@ -1387,7 +1387,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     detail::HudFootprintsClaimState fp_state{};
     fp_state.configure_scheduler(cfg.fishing.footprints_schedule, start_s);
     FishingFunnel funnel{};
-    ScopedFishingFunnelBinding funnel_bind(&funnel);
+    ScopedFishingFunnelBinding funnel_bind(&funnel, "pond");
     double pond_find_t0 = start_s;
     double pond_nav_step_sum_s = 0.0;
     int pond_nav_steps = 0;

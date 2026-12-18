@@ -94,19 +94,27 @@ FishingFunnel::FishingFunnel(std::size_t reservoir_capacity, std::uint64_t seed)
 
 namespace {
 thread_local FishingFunnel* g_active_fishing_funnel = nullptr;
+thread_local std::string_view g_active_fishing_algo = "unknown";
 } // namespace
 
 FishingFunnel* active_fishing_funnel() noexcept {
     return g_active_fishing_funnel;
 }
 
-ScopedFishingFunnelBinding::ScopedFishingFunnelBinding(FishingFunnel* funnel) noexcept
-    : prev_(g_active_fishing_funnel) {
+std::string_view active_fishing_algo() noexcept {
+    return g_active_fishing_algo;
+}
+
+ScopedFishingFunnelBinding::ScopedFishingFunnelBinding(FishingFunnel* funnel,
+                                                       std::string_view algo) noexcept
+    : prev_(g_active_fishing_funnel), prev_algo_(g_active_fishing_algo) {
     g_active_fishing_funnel = funnel;
+    g_active_fishing_algo = algo.empty() ? std::string_view("unknown") : algo;
 }
 
 ScopedFishingFunnelBinding::~ScopedFishingFunnelBinding() noexcept {
     g_active_fishing_funnel = prev_;
+    g_active_fishing_algo = prev_algo_;
 }
 
 void FishingFunnel::record_stage_ms(FunnelStage stage, double ms) {

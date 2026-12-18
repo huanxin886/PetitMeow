@@ -1347,15 +1347,15 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
 
     ReelResult rr{};
     if (got_early_dialogue) {
-        PETIT_DBG_LOG(ctx, "[TELEM][BITE] outcome=early_dialogue wait_ms=" +
+        PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
+                               " outcome=early_dialogue wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         rr.outcome = ReelOutcome::NewCatch;
         rr.dialogue_frame = std::move(early_frame);
     } else if (got_bite) {
         detail::emit_info(ctx, "检测到咬钩！开始收线控线……");
-        PETIT_DBG_LOG(ctx, "[BITE] BiteConfirmed wait_ms=" +
-                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
-        PETIT_DBG_LOG(ctx, "[TELEM][BITE] outcome=bite wait_ms=" +
+        PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
+                               " outcome=bite wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         FixedFishingConfig fcfg{};
         fcfg.reel_timeout_s = strict_pond_result
@@ -1403,7 +1403,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         if (session_stats != nullptr) {
             ++session_stats->bite_timeouts;
         }
-        PETIT_DBG_LOG(ctx, "[TELEM][BITE] outcome=timeout wait_ms=" +
+        PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
+                               " outcome=timeout wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         detail::emit_warn(ctx, "抛钩等咬超时（未亮黄圈），收竿继续巡逻");
         const Point cp = ctx.mapper->point("cast_button");
@@ -1417,7 +1418,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         if (session_stats != nullptr) {
             ++session_stats->bite_timeouts;
         }
-        PETIT_DBG_LOG(ctx, "[TELEM][BITE] outcome=timeout_pond wait_ms=" +
+        PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
+                               " outcome=timeout_pond wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         bool non_idle_hud = false;
         if (ctx.hud_probe && can_start_pond() && ctx.clock->now_s() + 0.70 < deadline_s) {
@@ -1779,17 +1781,13 @@ void center_camera_on_fish(TaskContext& ctx,
     if (FishingFunnel* af = active_fishing_funnel()) {
         af->record_stage_s(FunnelStage::AlignApproach, align_s);
     }
-    PETIT_DBG_LOG(ctx, "[ALIGN] ms=" +
-                           std::to_string(static_cast<int>(std::lround(align_s * 1000.0))) +
+    PETIT_DBG_LOG(ctx, "[TELEM][ALIGN] algo=" + std::string(active_fishing_algo()) +
+                           " ms=" + std::to_string(static_cast<int>(std::lround(align_s * 1000.0))) +
                            " iters=" + std::to_string(align_iters) +
                            " init_dx=" + std::to_string(static_cast<int>(std::lround(init_dx_720))) +
                            " init_dy_up=" + std::to_string(static_cast<int>(std::lround(init_dy_up_720))) +
                            " cam_dx=" + std::to_string(static_cast<int>(std::lround(out_total_cam_dx))) +
                            " final=(" + std::to_string(target.cx) + "," + std::to_string(target.cy) + ")");
-    PETIT_DBG_LOG(ctx, "[TELEM][ALIGN] ms=" +
-                           std::to_string(static_cast<int>(std::lround(align_s * 1000.0))) +
-                           " iters=" + std::to_string(align_iters) +
-                           " cam_dx=" + std::to_string(static_cast<int>(std::lround(out_total_cam_dx))));
 }
 
 // 估算俯视角下角色站位 (center_x, safe.y + 420*s) 到鱼身中心的 720p 平面距离。
@@ -2217,18 +2215,13 @@ ApproachFishResult approach_fish_in_topdown_view(
     if (FishingFunnel* af = active_fishing_funnel()) {
         af->record_stage_s(FunnelStage::AlignApproach, approach_s);
     }
-    PETIT_DBG_LOG(ctx, "[APPROACH] ms=" +
-                           std::to_string(static_cast<int>(std::lround(approach_s * 1000.0))) +
+    PETIT_DBG_LOG(ctx, "[TELEM][APPROACH] algo=" + std::string(active_fishing_algo()) +
+                           " ms=" + std::to_string(static_cast<int>(std::lround(approach_s * 1000.0))) +
                            " steps=" + std::to_string(out.steps_taken) +
                            " lost=" + std::to_string(out.lost_steps) +
                            " water=" + std::to_string(out.hit_waterline ? 1 : 0) +
                            " stall=" + std::to_string(out.stalled ? 1 : 0) +
                            " reacq=" + std::to_string(out.reacquired ? 1 : 0) +
-                           " dist=" + std::to_string(static_cast<int>(std::lround(approach_init_d))) +
-                           "->" + std::to_string(static_cast<int>(std::lround(out.final_dist_720))) + "px");
-    PETIT_DBG_LOG(ctx, "[TELEM][APPROACH] ms=" +
-                           std::to_string(static_cast<int>(std::lround(approach_s * 1000.0))) +
-                           " steps=" + std::to_string(out.steps_taken) +
                            " dist=" + std::to_string(static_cast<int>(std::lround(approach_init_d))) +
                            "->" + std::to_string(static_cast<int>(std::lround(out.final_dist_720))) + "px");
     return out;
@@ -4829,7 +4822,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     const double start_t = ctx.clock->now_s();
     fp_state.configure_scheduler(cfg.footprints_schedule, start_t);
     FishingFunnel funnel{};
-    ScopedFishingFunnelBinding funnel_bind(&funnel);
+    ScopedFishingFunnelBinding funnel_bind(&funnel, "coastal");
     double coastal_find_t0 = start_t;
     double coastal_nav_sum_s = 0.0;
     int coastal_nav_steps = 0;
@@ -7696,16 +7689,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                            " det_ms=" +
                                            std::to_string(static_cast<int>(std::lround(fish_det_s * 1000.0))) +
                                            " xy=(" + std::to_string(cand.cx) + "," + std::to_string(cand.cy) + ")" +
+                                           " score=" + std::to_string(static_cast<int>(std::lround(cand.score * 100.0))) +
+                                           "% onnx=" + std::to_string(cand.from_onnx ? 1 : 0) +
                                            " dist=" + std::to_string(static_cast<int>(std::lround(cand_dist_pre))) + "px");
                     coastal_nav_sum_s = 0.0;
                     coastal_nav_steps = 0;
-                    PETIT_IF_DEBUG(
-                        const double dbg_cycle_t0 = ctx.clock->now_s();
-                        PETIT_DBG_LOG(ctx, "[CAND] ENGAGE xy=(" + std::to_string(cand.cx) + "," + std::to_string(cand.cy) +
-                                               ") score=" + std::to_string(static_cast<int>(std::lround(cand.score * 100.0))) +
-                                               "% onnx=" + std::to_string(cand.from_onnx ? 1 : 0) +
-                                               " init_dist=" + std::to_string(static_cast<int>(std::lround(cand_dist_pre))) + "px");
-                    );
+                    PETIT_IF_DEBUG([[maybe_unused]] const double dbg_cycle_t0 = ctx.clock->now_s(););
                     coastal_fish_confirm_streak = 0;
                     coastal_fish_confirm_pt.reset();
                     if (retrying_route_recast) {
@@ -11352,7 +11341,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     detail::HudFootprintsClaimState fp_state{};
     fp_state.configure_scheduler(cfg.footprints_schedule, start_t);
     FishingFunnel funnel{};
-    ScopedFishingFunnelBinding funnel_bind(&funnel);
+    ScopedFishingFunnelBinding funnel_bind(&funnel, "river");
     double river_find_t0 = start_t;
     bool river_startup_fp_checked = false;
     double last_river_fp_poll_t = -1e9;
@@ -12026,7 +12015,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     bool bazaar_rod_checked = false;
     NetworkReconnectGuard net_guard{};
     FishingFunnel funnel{};
-    ScopedFishingFunnelBinding funnel_bind(&funnel);
+    ScopedFishingFunnelBinding funnel_bind(&funnel, "bazaar");
     double bazaar_find_t0 = start_t;
 
     auto step_and_rec = [&](double angle, double mag, double dur) {

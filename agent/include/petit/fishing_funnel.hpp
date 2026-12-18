@@ -112,18 +112,21 @@ private:
     std::array<ReservoirLatencyTracker, static_cast<std::size_t>(FunnelStage::Count)> stages_;
 };
 
-// 线程局部活动漏斗绑定：便于底层瞄准/收线等公共函数自动向当前钓鱼任务的漏斗写入阶段耗时，无需改动公开签名。
+// 线程局部活动漏斗绑定：便于底层瞄准/收线等公共函数自动向当前钓鱼任务的漏斗写入阶段耗时与算法标签，无需改动公开签名。
 FishingFunnel* active_fishing_funnel() noexcept;
+std::string_view active_fishing_algo() noexcept;
 
 class ScopedFishingFunnelBinding {
 public:
-    explicit ScopedFishingFunnelBinding(FishingFunnel* funnel) noexcept;
+    explicit ScopedFishingFunnelBinding(FishingFunnel* funnel,
+                                        std::string_view algo = "unknown") noexcept;
     ~ScopedFishingFunnelBinding() noexcept;
     ScopedFishingFunnelBinding(const ScopedFishingFunnelBinding&) = delete;
     ScopedFishingFunnelBinding& operator=(const ScopedFishingFunnelBinding&) = delete;
 
 private:
     FishingFunnel* prev_ = nullptr;
+    std::string_view prev_algo_ = "unknown";
 };
 
 } // namespace petit

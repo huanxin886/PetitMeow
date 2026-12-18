@@ -829,7 +829,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
         PETIT_DBG_LOG(
             ctx,
-            "[TELEM][AIM] strat=" + std::string(cast_strategy_to_string(cast_strategy)) +
+            "[TELEM][AIM] algo=" + std::string(active_fishing_algo()) +
+                " strat=" + std::string(cast_strategy_to_string(cast_strategy)) +
                 " status=" + std::string(aim_status_str(res.status)) +
                 " total_ms=" + std::to_string(static_cast<int>(std::lround(total_ms))) +
                 " locate1_ms=" + std::to_string(telem.first_hit_ms >= 0.0 ? static_cast<int>(std::lround(telem.first_hit_ms)) : -1) +

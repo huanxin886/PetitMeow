@@ -494,11 +494,13 @@ PETIT_TEST(FishingFunnelCountersAndReservoirSamplingPercentiles) {
 // 4b. 新增分阶段遥测（寻路/找鱼/对准靠岸/1次定位/2次定位）与 ScopedFishingFunnelBinding 线程绑定嵌套恢复。
 PETIT_TEST(FishingFunnelExtendedStagesAndScopedBinding) {
     EXPECT_TRUE(petit::active_fishing_funnel() == nullptr);
+    EXPECT_EQ(petit::active_fishing_algo(), "unknown");
 
     petit::FishingFunnel outer{};
     {
-        petit::ScopedFishingFunnelBinding bind_outer(&outer);
+        petit::ScopedFishingFunnelBinding bind_outer(&outer, "coastal");
         EXPECT_TRUE(petit::active_fishing_funnel() == &outer);
+        EXPECT_EQ(petit::active_fishing_algo(), "coastal");
         petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::PatrolNav, 420.0);
         petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::FindFish, 3100.0);
         petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::AlignApproach, 680.0);
@@ -507,14 +509,17 @@ PETIT_TEST(FishingFunnelExtendedStagesAndScopedBinding) {
 
         petit::FishingFunnel inner{};
         {
-            petit::ScopedFishingFunnelBinding bind_inner(&inner);
+            petit::ScopedFishingFunnelBinding bind_inner(&inner, "pond");
             EXPECT_TRUE(petit::active_fishing_funnel() == &inner);
+            EXPECT_EQ(petit::active_fishing_algo(), "pond");
             petit::active_fishing_funnel()->record_stage_ms(petit::FunnelStage::AimSecondVerify, 120.0);
         }
         EXPECT_TRUE(petit::active_fishing_funnel() == &outer);
+        EXPECT_EQ(petit::active_fishing_algo(), "coastal");
         EXPECT_EQ(inner.stage_stats(petit::FunnelStage::AimSecondVerify).count, 1ULL);
     }
     EXPECT_TRUE(petit::active_fishing_funnel() == nullptr);
+    EXPECT_EQ(petit::active_fishing_algo(), "unknown");
 
     EXPECT_EQ(outer.stage_stats(petit::FunnelStage::PatrolNav).count, 1ULL);
     EXPECT_EQ(outer.stage_stats(petit::FunnelStage::FindFish).count, 1ULL);
