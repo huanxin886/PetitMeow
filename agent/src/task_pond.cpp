@@ -3225,6 +3225,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             ctx.clock->sleep_s(kFloatPreSettleS);
                         }
                         int float_polls = 0;
+                        int non_idle_confirm_polls = 0;
                         double last_float_poll_s = confirm_start_s - kFloatConfirmPollIntervalS;
                         while (pond_scene_water_valid(old_scene) && float_polls < kFloatConfirmPolls &&
                                !ctx.should_stop() && !elapsed(ctx, deadline) &&
@@ -3257,6 +3258,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 (now_confirm_s - last_float_poll_s) >= kFloatConfirmPollIntervalS) {
                                 last_float_poll_s = now_confirm_s;
                                 ++float_polls;
+                                const bool hud_idle_now = ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper);
+                                if (!hud_idle_now) {
+                                    ++non_idle_confirm_polls;
+                                }
                                 if (route_frame_changed(previous.view(), cast_view)) {
                                     const auto cast_scene = segment_frame(cast_view);
                                     const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
@@ -3264,7 +3269,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     const double same_radius = 10.0 * ctx.mapper->scale();
                                     const bool unique_new =
                                         observed.size() == 1 &&
-                                        !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper) &&
+                                        !hud_idle_now &&
                                         std::none_of(old_floats.begin(), old_floats.end(), [&](Point p) {
                                             return distance(p, observed.front()) <= same_radius;
                                         });
@@ -3280,6 +3285,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 }
                             }
                             detail::sleep_until_deadline(ctx.clock, next_tick_s);
+                        }
+                        if (!real_float && reel != detail::PondReelOutcome::CaptureFailed &&
+                            !ctx.should_stop() && !elapsed(ctx, deadline) &&
+                            non_idle_confirm_polls >= 2 && !last_poll_frame.empty() &&
+                            !ctx.hud_probe->is_idle_hud(last_poll_frame.view(), *ctx.mapper)) {
+                            // 实线白圈放行后若因绿水/波纹/镜头回切未检出红白浮漂像素，但连续多帧确认非空闲 HUD
+                            // （说明鱼线已在水中等咬），直接沿用落点进入等咬收线，避免一抛下有鱼就误收钩。
+                            real_float = aim.final_bobber;
+                            detail::emit_info(ctx, "抛竿后非空闲 HUD 已确认落水（non_idle=" +
+                                                       std::to_string(non_idle_confirm_polls) +
+                                                       "），直接进入等咬收线");
                         }
 
                         if (real_float && !ctx.should_stop()) {
