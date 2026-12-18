@@ -11707,18 +11707,18 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         : (pier_signal_valid &&
                            (pier_state.ahead_px >= 14000 || pier_state.in_no_go_zone || feet_on_real_pier));
                 if (pure_yaw_patrol_active) {
-                    // R77/R85：平时轻角贴深海碰撞体边滑行（低侧滑、高推进速度）；
-                    // 仅真顶深海直角迎面墙 (aw>=50% 或 fw>=20%) 切向泄压至 0° 丝滑顺弯；
-                    // 中度贴边 (aw>=36% 或 fw>=12%) 半角轻贴保持不脱线；偏离深海线时加角拉回 (<=26°)。
+                    // R77/R87：始终带着稳定向海顶靠角真正顶住深海碰撞体线推进（不飘离浅滩、最大化深海斜侧面占比）；
+                    // 仅真顶深海直角迎面墙 (aw>=56% 或 fw>=26%) 降为 6° 贴边顺弯（绝不归零脱线）；
+                    // 中度贴边 (aw>=40% 或 fw>=16%) 保持 65% 顶线角；偏离深海线或深海占比不足时加强至 <=30° 顶回碰撞线。
                     const double base_hug_deg = std::clamp(pier_tuning.pure_yaw_hug_walk_deg, 0.0, 45.0);
                     double hug_deg = base_hug_deg;
-                    if (deep_ahead_water_ratio >= 0.50 || coast.feet_water_ratio >= 0.20) {
-                        hug_deg = 0.0;
-                    } else if (deep_ahead_water_ratio >= 0.36 || coast.feet_water_ratio >= 0.12) {
-                        hug_deg = base_hug_deg * 0.5;
-                    } else if (deep_ahead_water_ratio < 0.16 &&
-                               (scene.raw_deep_ocean_ratio < 0.24 || raw_ocean_dist_px >= 60.0)) {
-                        hug_deg = std::max(base_hug_deg, 26.0);
+                    if (deep_ahead_water_ratio >= 0.56 || coast.feet_water_ratio >= 0.26) {
+                        hug_deg = std::min(base_hug_deg, 6.0);
+                    } else if (deep_ahead_water_ratio >= 0.40 || coast.feet_water_ratio >= 0.16) {
+                        hug_deg = base_hug_deg * 0.65;
+                    } else if (deep_ahead_water_ratio < 0.22 &&
+                               (scene.raw_deep_ocean_ratio < 0.36 || raw_ocean_dist_px >= 42.0)) {
+                        hug_deg = std::max(base_hug_deg, 30.0);
                     }
                     const double hug_rad = hug_deg * (3.14159265358979323846 / 180.0);
                     if (side == OceanSide::Left) {
@@ -11956,59 +11956,61 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                   ? *deep_line_b
                                                   : std::clamp(eff_b, -55.0, 55.0);
                     const bool true_deep_wall =
-                        (deep_ahead_water_ratio >= 0.52 || coast.feet_water_ratio >= 0.22);
+                        (deep_ahead_water_ratio >= 0.54 || coast.feet_water_ratio >= 0.24);
                     const bool sharp_deep_corner =
                         (std::abs(line_b_deg) >= 24.0) || (deep_ahead_water_ratio >= aw_thresh) ||
-                        (coast.feet_water_ratio >= 0.16);
-                    // R78/R85：严控向陆转镜上限防过冲进草坪；仅真深海直角墙且深海充裕 (>=38%) 无草地时允许 18px 平滑顺弯。
+                        (coast.feet_water_ratio >= 0.18);
+                    // R78/R87：提高海面斜侧面占比 + 过弯深海面积保底（供钓鱼模型清晰识别深海斜侧鱼影）；
+                    // 过弯时若深海占比 <38% 或见草，向陆转镜严格封顶 6px，绝不甩丢深海斜方面积；
+                    // 仅深海充裕 (>=44%) 且真顶深海直角墙时允许 18px 平滑顺弯。
                     const double corner_wall_cap =
-                        (deep_oc < 0.30 || scene.inland_grass_ratio >= 0.04)
+                        (deep_oc < 0.38 || scene.inland_grass_ratio >= 0.04)
                             ? 6.0
-                            : ((deep_oc >= 0.38 && true_deep_wall)
+                            : ((deep_oc >= 0.44 && true_deep_wall)
                                    ? 18.0
-                                   : std::min(14.0, pier_tuning.pure_yaw_max_inland_dx));
+                                   : std::min(12.0, pier_tuning.pure_yaw_max_inland_dx));
                     const double dyn_max_dx =
                         sharp_deep_corner ? std::max(base_max_dx, 22.0) : base_max_dx;
 
                     double raw_yaw = 0.0;
-                    if (deep_ahead_water_ratio >= aw_thresh || coast.feet_water_ratio >= 0.16) {
+                    if (deep_ahead_water_ratio >= aw_thresh || coast.feet_water_ratio >= 0.18) {
                         const double wall_mag =
                             std::clamp(7.0 + std::max(0.0, deep_ahead_water_ratio - aw_thresh) * 32.0 +
                                            coast.feet_water_ratio * 20.0,
                                        6.0, corner_wall_cap);
                         const double line_inland_mag =
                             ((-sea_sign * line_b_deg) > 0.0)
-                                ? std::clamp(std::abs(line_b_deg) * 0.32, 0.0, corner_wall_cap)
+                                ? std::clamp(std::abs(line_b_deg) * 0.30, 0.0, corner_wall_cap)
                                 : 0.0;
                         raw_yaw = -sea_sign * std::max(wall_mag, line_inland_mag);
-                    } else if (deep_ahead_water_ratio < 0.12 &&
-                               (deep_oc < 0.18 || scene.inland_grass_ratio >= 0.05 ||
+                    } else if (deep_ahead_water_ratio < 0.16 &&
+                               (deep_oc < 0.28 || scene.inland_grass_ratio >= 0.04 ||
                                 scene.inland_snow_ratio >= 0.12)) {
-                        // 偏离深海线或见草见雪：按缺失比例平滑向深海侧拉回，绝不猛甩。
+                        // 偏离深海线、斜侧深海偏少或见草见雪：按缺失比例平滑向深海侧拉回，扩大斜侧海面视野。
                         const double pull_mag =
-                            std::clamp(11.0 + std::max(0.0, 0.20 - deep_oc) * 55.0, 11.0, std::min(22.0, dyn_max_dx));
+                            std::clamp(11.0 + std::max(0.0, 0.32 - deep_oc) * 55.0, 11.0, std::min(22.0, dyn_max_dx));
                         raw_yaw = sea_sign * pull_mag;
                     } else {
-                        // 正常沿纯深海分界线实时跟踪：
+                        // 正常沿纯深海分界线实时跟踪（偏海斜侧取景，给钓鱼模型更大深海斜方面积）：
                         // 1) 深海线切向角（主项，直道≈0px，凸角/凹角实时按角度跟转）
-                        double bearing_yaw = line_b_deg * 0.38;
+                        double bearing_yaw = line_b_deg * 0.36;
                         const bool bearing_points_inland = (bearing_yaw * sea_sign < 0.0);
-                        if (bearing_points_inland && (deep_oc < 0.30 || raw_ocean_dist_px >= 50.0)) {
-                            bearing_yaw *= 0.25;
+                        if (bearing_points_inland && (deep_oc < 0.38 || raw_ocean_dist_px >= 40.0)) {
+                            bearing_yaw *= 0.20;
                         }
-                        // 2) 到纯深海碰撞体边的实时距离闭环（紧贴深海边）
+                        // 2) 到纯深海碰撞体边的实时距离闭环（紧贴深海边，少向陆退、多向海贴）
                         const double dist_err = raw_ocean_dist_px - pier_tuning.pure_yaw_target_offset_px;
                         const double dist_yaw =
-                            sea_sign * std::clamp(dist_err * 0.20, -6.0, 20.0);
-                        // 3) 轻度深海视野占比微调
+                            sea_sign * std::clamp(dist_err * 0.24, -4.0, 22.0);
+                        // 3) 强化深海斜侧视野占比闭环（目标由 pure_yaw_target_ocean_ratio 热更新控制）
                         const double oc_err = pier_tuning.pure_yaw_target_ocean_ratio - deep_oc;
                         const double oc_yaw =
-                            sea_sign * std::clamp(oc_err * 35.0, -6.0, 14.0);
+                            sea_sign * std::clamp(oc_err * 55.0, -4.0, 20.0);
                         raw_yaw = bearing_yaw + dist_yaw + oc_yaw;
 
-                        // 严控正常追踪下的向陆转镜，见草或深海不足 (<26%) 禁止向陆转。
+                        // 严控正常追踪下的向陆转镜：深海不足 (<36%)、偏离碰撞线 (>=40px) 或见草时禁止向陆转。
                         const double max_inland =
-                            (deep_oc < 0.26 || raw_ocean_dist_px >= 50.0 || scene.inland_grass_ratio >= 0.03)
+                            (deep_oc < 0.36 || raw_ocean_dist_px >= 40.0 || scene.inland_grass_ratio >= 0.03)
                                 ? 0.0
                                 : std::min(pier_tuning.pure_yaw_max_inland_dx, base_max_dx);
                         if (side == OceanSide::Left && raw_yaw > max_inland) {
