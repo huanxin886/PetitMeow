@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.aliothmoon.maafw.capability.PermissionTier
 import com.aliothmoon.maafw.log.SecretRedaction
+import com.aliothmoon.maafw.security.CredentialCipher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,6 +163,7 @@ class McpSettingsStore(
     private val defaultLanOptIn: Boolean = false,
     private val defaultAllowConfigWrite: Boolean = false,
     private val defaultAllowVirtualDisplayControl: Boolean = false,
+    private val cipher: CredentialCipher = CredentialCipher.default(),
 ) {
     constructor(
         context: Context,
@@ -177,6 +179,7 @@ class McpSettingsStore(
         defaultLanOptIn = defaultLanOptIn,
         defaultAllowConfigWrite = defaultAllowConfigWrite,
         defaultAllowVirtualDisplayControl = defaultAllowVirtualDisplayControl,
+        cipher = CredentialCipher.default(),
     )
 
     private val lock = Any()
@@ -271,10 +274,14 @@ class McpSettingsStore(
         }
 
         val storedToken = prefs.getString(KEY_BEARER_TOKEN, null)
-        val tokenNeedsPersist = !McpTokenCodec.isValidToken(storedToken)
+        // 05-08：经 CredentialCipher 解密 Bearer Token；若为旧版明文则标记迁移并在下方回写密文
+        val decryptedResult = runCatching { cipher.decryptDetailed(storedToken) }.getOrNull()
+        val decryptedToken = decryptedResult?.plaintext
+        val validStored = McpTokenCodec.isValidToken(decryptedToken)
+        val tokenNeedsPersist = !validStored || (decryptedResult?.migratedFromLegacyPlaintext == true)
         // 已有合法持久化令牌时始终保留（尊重手动轮换）；首次初始化时仅接纳格式合法的默认密钥
         val bearerToken = when {
-            !tokenNeedsPersist -> storedToken!!
+            validStored -> decryptedToken!!
             McpTokenCodec.isValidToken(defaultBearerToken) -> defaultBearerToken!!
             else -> McpTokenCodec.generateToken(secureRandom)
         }
@@ -308,7 +315,7 @@ class McpSettingsStore(
             .putString(KEY_BIND_HOST, state.bindHost)
             .putInt(KEY_PORT, state.port)
             .putBoolean(KEY_LAN_OPT_IN, state.lanOptIn)
-            .putString(KEY_BEARER_TOKEN, state.bearerToken)
+            .putString(KEY_BEARER_TOKEN, cipher.encrypt(state.bearerToken))
             .putBoolean(KEY_ALLOW_CONFIG_WRITE, state.allowConfigWrite)
             .putBoolean(KEY_ALLOW_VIRTUAL_DISPLAY_CONTROL, state.allowVirtualDisplayControl)
             .apply()

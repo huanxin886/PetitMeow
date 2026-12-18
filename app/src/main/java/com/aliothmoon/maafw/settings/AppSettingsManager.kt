@@ -30,12 +30,14 @@ import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunDurationLimit
+import com.aliothmoon.maafw.security.CredentialCipher
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.theme.parseThemeStyle as resolveThemeStyle
 import com.aliothmoon.maafw.theme.UiScale
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.UpdateSource
 import com.aliothmoon.maafw.wallpaper.WallpaperSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -136,7 +138,25 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         /** 便携导入写盘前的泛化净化，避免把已下线样式名带入新设备 DataStore */
         internal fun sanitizePortableImportValue(key: Preferences.Key<String>, raw: String): String =
             if (key == AppSettingsSchema.themeStyle) resolveThemeStyle(raw).name else raw
+
+        /** 05-08：锁屏唤醒凭据加密写盘辅助（只保留数字并经 CredentialCipher 加密）。 */
+        internal fun encryptWakeCredential(
+            rawCredential: String,
+            cipher: CredentialCipher = CredentialCipher.default(),
+        ): String {
+            val digits = rawCredential.filter(Char::isDigit)
+            if (digits.isEmpty()) return ""
+            return cipher.encrypt(digits)
+        }
+
+        /** 05-08：锁屏唤醒凭据解密辅助（兼容旧版明文并回报是否需迁移回写）。 */
+        internal fun decryptWakeCredential(
+            stored: String,
+            cipher: CredentialCipher = CredentialCipher.default(),
+        ): CredentialCipher.DecryptResult = cipher.decryptDetailed(stored)
     }
+
+    private val credentialCipher: CredentialCipher = CredentialCipher.default()
 
     val settings: Flow<AppSettings> = with(AppSettingsSchema) { context.dataStore.flow }
 
@@ -378,7 +398,34 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _liveBackend.value = parseLiveBackend(s.liveBackend)
                 _liveStyle.value = parseLiveStyle(s)
                 _wakeUnlockType.value = parseWakeUnlockType(s.wakeUnlockType)
-                _wakeCredential.value = s.wakeCredential
+                // 05-08：经 CredentialCipher 解密锁屏凭据；遇到历史明文时异步透明回写密文
+                val wakeResult = runCatching {
+                    decryptWakeCredential(s.wakeCredential, credentialCipher)
+                }.onFailure {
+                    Timber.w(it, "Failed to decrypt wakeCredential; falling back to empty")
+                }.getOrNull()
+                val resolvedWakePlain = wakeResult?.plaintext.orEmpty()
+                _wakeCredential.value = resolvedWakePlain
+                if (wakeResult?.migratedFromLegacyPlaintext == true && resolvedWakePlain.isNotEmpty()) {
+                    val encryptedWake = runCatching {
+                        encryptWakeCredential(resolvedWakePlain, credentialCipher)
+                    }.getOrNull()
+                    if (!encryptedWake.isNullOrEmpty()) {
+                        scope.launch {
+                            try {
+                                context.dataStore.edit { prefs ->
+                                    if (prefs[AppSettingsSchema.wakeCredential] == s.wakeCredential) {
+                                        prefs[AppSettingsSchema.wakeCredential] = encryptedWake
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Timber.w(e, "Failed to migrate legacy plaintext wakeCredential")
+                            }
+                        }
+                    }
+                }
                 _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
                 _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
                 _continueOnTaskFailure.value = s.continueOnTaskFailure.toBoolean()
@@ -588,10 +635,10 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         context.dataStore.edit { it[wakeUnlockType] = type }
     }
 
-    /** 只留数字：注入按键只能打出 0-9，图案与密码锁屏的面板模拟不出来 */
+    /** 只留数字：注入按键只能打出 0-9，图案与密码锁屏的面板模拟不出来；05-08 经 CredentialCipher 加密落盘 */
     override suspend fun setWakeCredential(credential: String): Unit = with(AppSettingsSchema) {
-        val digits = credential.filter(Char::isDigit)
-        context.dataStore.edit { it[wakeCredential] = digits }
+        val encrypted = encryptWakeCredential(credential, credentialCipher)
+        context.dataStore.edit { it[wakeCredential] = encrypted }
     }
 
     override suspend fun setRunDurationLimitEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
