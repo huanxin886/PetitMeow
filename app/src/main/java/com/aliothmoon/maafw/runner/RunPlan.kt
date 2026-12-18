@@ -21,6 +21,10 @@ data class RunPlan(
     val piEnv: Map<String, String> = emptyMap(),
     /** 勾着但这一轮跑不了、被跳过的任务，只进运行日志 */
     val skippedTasks: List<SkippedTask> = emptyList(),
+    /** 单任务失败时是否继续调度后续任务（默认关闭，保持严格中断语义；见 Issue #20）。 */
+    val continueOnFailure: Boolean = false,
+    /** 开启失败继续时的连续失败熔断上限（1..10，默认 3）。 */
+    val maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
 )
 
 data class SkippedTask(val label: String, val reason: UiText)

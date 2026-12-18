@@ -11600,7 +11600,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             }
                         }
                         (void)recal_ok;
-                        (void)stick.reseat(walk_angle, walk_mag > 0.0 ? walk_mag : 1.0, 0.06);
+                        (void)stick.reseat(walk_angle, walk_mag > 0.0 ? walk_mag : 1.0, 0.08);
                         sync_sprint_rearm_on_stick_drop();
                         ++idle_joy_reseat_streak;
                         idle_joy_cooldown_until = ctx.clock->now_s() + 1.5;

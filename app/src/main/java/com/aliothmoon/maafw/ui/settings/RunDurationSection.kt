@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsUiState
@@ -84,4 +85,59 @@ private fun MinutesField(
             )
         },
     )
+}
+
+private val FAILURE_LIMIT_MAX_LENGTH = QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES.toString().length
+
+/** 单任务失败继续开关与连续失败熔断上限（Issue #20）；默认关闭以保持严格中断语义 */
+@Composable
+internal fun QueueResilienceRow(
+    state: SettingsUiState,
+    onSettingsIntent: (SettingsIntent) -> Unit,
+) {
+    val saved = state.maxConsecutiveTaskFailures
+    var draft by remember(saved) { mutableStateOf(saved.toString()) }
+
+    SettingSearchTarget(SettingAnchors.CONTINUE_ON_FAILURE) {
+        MaaSettingSwitchRow(
+            title = stringResource(R.string.queue_resilience_continue_on_failure_title),
+            icon = MaaIcons.Timer,
+            info = stringResource(R.string.queue_resilience_continue_on_failure_desc),
+            checked = state.continueOnTaskFailure,
+            onCheckedChange = { onSettingsIntent(SettingsIntent.SetContinueOnTaskFailure(it)) },
+            footer = if (state.continueOnTaskFailure) {
+                {
+                    ITextFieldWithFocus(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        onFocusLost = {
+                            val committed = draft.toIntOrNull()?.coerceIn(
+                                QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
+                                QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
+                            ) ?: saved
+                            draft = committed.toString()
+                            if (committed != saved) {
+                                onSettingsIntent(SettingsIntent.SetMaxConsecutiveTaskFailures(committed))
+                            }
+                        },
+                        label = stringResource(R.string.settings_max_consecutive_failures),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        inputFilter = { it.length <= FAILURE_LIMIT_MAX_LENGTH && it.all(Char::isDigit) },
+                        supportingText = {
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_max_consecutive_failures_hint,
+                                    QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
+                                    QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                    )
+                }
+            } else {
+                null
+            },
+        )
+    }
 }

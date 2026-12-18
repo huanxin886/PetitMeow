@@ -699,6 +699,102 @@ PETIT_TEST(CloseSubappRejectsFailedGuardAndClearsPostRewardOwnedDetail) {
     EXPECT_EQ(backend.clicks[0].y, 540);
 }
 
+class MidGrayFrames final : public petit::IFrameSource {
+public:
+    explicit MidGrayFrames(int count = 60) : max_frames_(count) {}
+    int captures = 0;
+    petit::Result<petit::Image> capture() override {
+        ++captures;
+        if (captures > max_frames_) {
+            return petit::Result<petit::Image>::failure("eof");
+        }
+        petit::Image img(1280, 720, 3);
+        std::fill(img.data(), img.data() + static_cast<std::size_t>(1280) * 720 * 3, static_cast<std::uint8_t>(128));
+        img.data()[0] = static_cast<std::uint8_t>(captures & 0xFF);
+        return petit::Result<petit::Image>::success(std::move(img));
+    }
+
+private:
+    int max_frames_;
+};
+
+PETIT_TEST(start_game_escapes_stuck_footprints_subpage_to_world) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    MidGrayFrames frames(40);
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Rect top_left_header = mapper.map_roi({petit::Anchor::TopLeft, 20.0, 12.0, 520.0, 110.0});
+    const petit::Point close_pt = mapper.point("close_button");
+
+    ScriptOcr ocr([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (backend.clicks.empty()) {
+            if (intersects(roi, top_left_header)) {
+                return {{"络米足迹", {80, 30, 140, 32}, 0.96}};
+            }
+            return {};
+        }
+        if (intersects(roi, mapper.roi("top_right_hud"))) {
+            return {{"星海唤舟", {920, 40, 100, 30}, 0.95}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::StartGameConfig cfg{};
+    cfg.timeout_s = 20.0;
+    cfg.poll_interval_s = 1.0;
+    cfg.hud_confirm_frames = 2;
+
+    const auto res = petit::run_start_game(ctx, cfg);
+    EXPECT_TRUE(res.success);
+    EXPECT_TRUE(res.world_ready);
+    EXPECT_TRUE(res.hud_confirmed);
+    EXPECT_TRUE(res.popups_dismissed >= 1);
+    EXPECT_EQ(backend.clicks.size(), 1u);
+    EXPECT_EQ(backend.clicks[0].x, close_pt.x);
+    EXPECT_EQ(backend.clicks[0].y, close_pt.y);
+}
+
+PETIT_TEST(start_game_global_escape_respects_payment_forbid_guardrail) {
+    MockClock clock;
+    MockTouch backend;
+    petit::TouchGuard touch(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    MidGrayFrames frames(40);
+    petit::CoordMapper mapper(1280, 720);
+
+    ScriptOcr ocr([&](int, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (intersects(roi, mapper.roi("center_dialog"))) {
+            return {{"确认支付 ¥30", {520, 340, 200, 36}, 0.97}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::StartGameConfig cfg{};
+    cfg.timeout_s = 12.0;
+    cfg.poll_interval_s = 1.0;
+    cfg.hud_confirm_frames = 2;
+
+    const auto res = petit::run_start_game(ctx, cfg);
+    EXPECT_FALSE(res.success);
+    EXPECT_EQ(res.error_code, std::string("WORLD_HUD_TIMEOUT"));
+    EXPECT_EQ(backend.clicks.size(), 0u);
+    EXPECT_EQ(backend.keys.size(), 0u);
+}
+
 } // namespace
 
 int main() {

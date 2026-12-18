@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.LogSeverityFilter
 import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.theme.ThemeStyle
@@ -193,6 +194,16 @@ interface AppSettingsGateway {
         get() = DEFAULT_MULTI_ACCOUNT_STATS_FLOW
     suspend fun setMultiAccountStatsEnabled(enabled: Boolean) = Unit
 
+    /** 单任务失败后是否继续执行队列后续任务（默认关闭）。 */
+    val continueOnTaskFailure: StateFlow<Boolean>
+        get() = DEFAULT_CONTINUE_ON_TASK_FAILURE_FLOW
+    suspend fun setContinueOnTaskFailure(enabled: Boolean) = Unit
+
+    /** 失败继续模式下的连续失败熔断上限（1..10，默认 3）。 */
+    val maxConsecutiveTaskFailures: StateFlow<Int>
+        get() = DEFAULT_MAX_CONSECUTIVE_TASK_FAILURES_FLOW
+    suspend fun setMaxConsecutiveTaskFailures(count: Int) = Unit
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
@@ -207,5 +218,8 @@ interface AppSettingsGateway {
         private val DEFAULT_VD_FOCUS_BOOST_FLOW = MutableStateFlow(false)
         private val DEFAULT_PREVIEW_SMOOTHNESS_FLOW = MutableStateFlow(PreviewSmoothnessMode.OFF)
         private val DEFAULT_MULTI_ACCOUNT_STATS_FLOW = MutableStateFlow(true)
+        private val DEFAULT_CONTINUE_ON_TASK_FAILURE_FLOW = MutableStateFlow(false)
+        private val DEFAULT_MAX_CONSECUTIVE_TASK_FAILURES_FLOW =
+            MutableStateFlow(QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES)
     }
 }

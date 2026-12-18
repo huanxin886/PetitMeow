@@ -26,6 +26,7 @@ import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -106,6 +107,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                     liveTrackerIcon to { LiveStyle.portableTrackerIcon(it.liveTrackerIcon) },
                     runDurationLimitEnabled to AppSettings::runDurationLimitEnabled,
                     runDurationLimitMinutes to AppSettings::runDurationLimitMinutes,
+                    continueOnTaskFailure to AppSettings::continueOnTaskFailure,
+                    maxConsecutiveTaskFailures to AppSettings::maxConsecutiveTaskFailures,
                     autoCheckUpdate to AppSettings::autoCheckUpdate,
                     autoDownloadUpdate to AppSettings::autoDownloadUpdate,
                     updateChannel to AppSettings::updateChannel,
@@ -237,6 +240,14 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _runDurationLimitMinutes =
         MutableStateFlow(RunDurationLimit.parse(defaults.runDurationLimitMinutes))
     override val runDurationLimitMinutes: StateFlow<Int> = _runDurationLimitMinutes.asStateFlow()
+
+    private val _continueOnTaskFailure =
+        MutableStateFlow(defaults.continueOnTaskFailure.toBoolean())
+    override val continueOnTaskFailure: StateFlow<Boolean> = _continueOnTaskFailure.asStateFlow()
+
+    private val _maxConsecutiveTaskFailures =
+        MutableStateFlow(parseMaxConsecutiveFailures(defaults.maxConsecutiveTaskFailures))
+    override val maxConsecutiveTaskFailures: StateFlow<Int> = _maxConsecutiveTaskFailures.asStateFlow()
 
     private val _telemetryEnabled = MutableStateFlow(defaults.telemetryEnabled.toBoolean())
     override val telemetryEnabled: StateFlow<Boolean> = _telemetryEnabled.asStateFlow()
@@ -370,6 +381,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _wakeCredential.value = s.wakeCredential
                 _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
                 _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
+                _continueOnTaskFailure.value = s.continueOnTaskFailure.toBoolean()
+                _maxConsecutiveTaskFailures.value = parseMaxConsecutiveFailures(s.maxConsecutiveTaskFailures)
                 val mainTelemetry = s.telemetryEnabled.toBoolean()
                 val rawAttachScreenshots = s.telemetryAttachScreenshots.toBoolean()
                 _telemetryEnabled.value = mainTelemetry
@@ -589,6 +602,20 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         context.dataStore.edit { it[runDurationLimitMinutes] = RunDurationLimit.normalize(minutes).toString() }
     }
 
+    override suspend fun setContinueOnTaskFailure(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[continueOnTaskFailure] = enabled.toString() }
+        _continueOnTaskFailure.value = enabled
+    }
+
+    override suspend fun setMaxConsecutiveTaskFailures(count: Int): Unit = with(AppSettingsSchema) {
+        val clamped = count.coerceIn(
+            QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
+            QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
+        )
+        context.dataStore.edit { it[maxConsecutiveTaskFailures] = clamped.toString() }
+        _maxConsecutiveTaskFailures.value = clamped
+    }
+
     override suspend fun setTelemetryEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit {
             it[telemetryEnabled] = enabled.toString()
@@ -803,4 +830,10 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
     private fun parseUpdateChannel(raw: String): UpdateChannel =
         runCatching { UpdateChannel.valueOf(raw) }.getOrDefault(UpdateChannel.STABLE)
+
+    private fun parseMaxConsecutiveFailures(raw: String): Int =
+        raw.toIntOrNull()?.coerceIn(
+            QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
+            QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
+        ) ?: QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
 }

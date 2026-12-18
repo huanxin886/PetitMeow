@@ -143,6 +143,8 @@
     <string name="queue_resilience_continue_on_failure_desc">Off by default. When enabled, a failed task is skipped so remaining tasks can still run, with a consecutive-failure circuit breaker</string>
     <string name="queue_resilience_circuit_breaker_tripped">Consecutive failure limit reached (%1$d/%2$d); remaining queue halted</string>
     <string name="queue_resilience_skipped_failed_summary">Skipped failed tasks: %1$s</string>
+    <string name="settings_max_consecutive_failures">Consecutive failure limit</string>
+    <string name="settings_max_consecutive_failures_hint">%1$d–%2$d failures; stops remaining queue once reached; applies to the next run</string>
     <string name="settings_section_other">Other</string>
     <string name="settings_pip_on_home">Auto picture-in-picture while running</string>
     <string name="settings_pip_on_home_desc">While a background-mode task is running and you are on the Tasks page, pressing Home or swiping to the desktop shrinks the app into a picture-in-picture window showing the virtual display. The target app cannot be controlled inside the window</string>
@@ -1172,6 +1174,7 @@
     <string name="search_keywords_theme">theme dark night black amoled light appearance color</string>
     <string name="search_keywords_language">language chinese english locale</string>
     <string name="search_keywords_duration">duration timeout time limit auto stop</string>
+    <string name="search_keywords_continue_on_failure">failure continue queue resilience circuit breaker skip restart</string>
     <string name="search_keywords_notification">notification push alert message telegram email bark webhook</string>
     <string name="search_keywords_backend">startup mode backend shizuku root privilege authorization</string>
     <string name="search_keywords_resolution">resolution size screen dpi</string>

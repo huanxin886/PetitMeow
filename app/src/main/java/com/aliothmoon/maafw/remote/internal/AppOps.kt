@@ -23,6 +23,7 @@ object AppOps {
     val RUN_IN_BACKGROUND = aosp("android:run_in_background")
     val RUN_ANY_IN_BACKGROUND = aosp("android:run_any_in_background")
     val MANAGE_EXTERNAL_STORAGE = aosp("android:manage_external_storage", uidScoped = true)
+    val ACCESS_RESTRICTED_SETTINGS = aosp("android:access_restricted_settings", uidScoped = true)
     val FOREGROUND_SERVICE_SPECIAL_USE =
         aosp("android:foreground_service_special_use", uidScoped = true)
 

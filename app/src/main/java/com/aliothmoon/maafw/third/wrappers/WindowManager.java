@@ -328,9 +328,9 @@ public final class WindowManager {
     }
 
     @TargetApi(AndroidVersions.API_29_ANDROID_10)
-    private Method getSetDisplayImePolicyMethod() throws NoSuchMethodException {
+    private Method getSetDisplayImePolicyMethod(int sdkInt) throws NoSuchMethodException {
         if (setDisplayImePolicyMethod == null) {
-            if (Build.VERSION.SDK_INT >= AndroidVersions.API_31_ANDROID_12) {
+            if (sdkInt >= AndroidVersions.API_31_ANDROID_12) {
                 setDisplayImePolicyMethod = manager.getClass().getMethod("setDisplayImePolicy", int.class, int.class);
             } else {
                 setDisplayImePolicyMethod = manager.getClass().getMethod("setShouldShowIme", int.class, boolean.class);
@@ -340,16 +340,26 @@ public final class WindowManager {
     }
 
     @TargetApi(AndroidVersions.API_29_ANDROID_10)
+    public void setDisplayImePolicyOrThrow(int displayId, int displayImePolicy) throws ReflectiveOperationException {
+        setDisplayImePolicyOrThrow(displayId, displayImePolicy, Build.VERSION.SDK_INT);
+    }
+
+    @TargetApi(AndroidVersions.API_29_ANDROID_10)
+    void setDisplayImePolicyOrThrow(int displayId, int displayImePolicy, int sdkInt) throws ReflectiveOperationException {
+        Method method = getSetDisplayImePolicyMethod(sdkInt);
+        if (sdkInt >= AndroidVersions.API_31_ANDROID_12) {
+            method.invoke(manager, displayId, displayImePolicy);
+        } else if (displayImePolicy != DISPLAY_IME_POLICY_HIDE) {
+            method.invoke(manager, displayId, displayImePolicy == DISPLAY_IME_POLICY_LOCAL);
+        } else {
+            Ln.w("DISPLAY_IME_POLICY_HIDE is not supported before Android 12");
+        }
+    }
+
+    @TargetApi(AndroidVersions.API_29_ANDROID_10)
     public void setDisplayImePolicy(int displayId, int displayImePolicy) {
         try {
-            Method method = getSetDisplayImePolicyMethod();
-            if (Build.VERSION.SDK_INT >= AndroidVersions.API_31_ANDROID_12) {
-                method.invoke(manager, displayId, displayImePolicy);
-            } else if (displayImePolicy != DISPLAY_IME_POLICY_HIDE) {
-                method.invoke(manager, displayId, displayImePolicy == DISPLAY_IME_POLICY_LOCAL);
-            } else {
-                Ln.w("DISPLAY_IME_POLICY_HIDE is not supported before Android 12");
-            }
+            setDisplayImePolicyOrThrow(displayId, displayImePolicy);
         } catch (ReflectiveOperationException e) {
             Ln.e("Could not invoke method", e);
         }

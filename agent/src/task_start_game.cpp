@@ -761,6 +761,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     double first_start_click_at = -1e9;
     int hud_streak = 0;
     int consecutive_cap_err = 0;
+    int global_escape_attempts = 0;
+    double last_escape_at = -1e9;
     StartBroadcastGuard bcast_guard{};
 
     const auto apply_stop_attribution = [&](StartGameResult& out, const char* user_stop_msg) {
@@ -1242,6 +1244,178 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         return res;
                     }
                     continue;
+                }
+            }
+        }
+
+        // 8. 全局子页面脱困尝试（Issue #20）：游戏已停留在全屏子页（如络米足迹/足迹手册/图鉴/手机菜单等）时，
+        //    在安全护栏内有界尝试关闭返回主世界，避免 300s 干等直至 WORLD_HUD_TIMEOUT。
+        if (!is_blank_splash && !bcast_guard.reward_guard_tripped) {
+            constexpr int kMaxGlobalEscapeAttempts = 6;
+            constexpr double kSubpageStallS = 3.0;
+            constexpr double kGenericFallbackStallS = 8.0;
+            constexpr double kEscapeCooldownS = 3.0;
+            constexpr int kAndroidKeycodeBack = 4;
+
+            // 8a. 若触发退出游戏确认弹窗，只点「取消」绝不误退游戏。
+            if (detail::find_ocr_any(dlg_hits, {"退出游戏", "离开游戏", "确定退出", "确认退出"}).has_value()) {
+                if (const auto cancel_btn = detail::find_ocr_button_label(dlg_hits, {"取消", "继续游戏"});
+                    cancel_btn.has_value() && now - last_action_at >= 1.0) {
+                    if (abort_if_stopped()) {
+                        return res;
+                    }
+                    if (detail::click_hit_or(ctx, cancel_btn, cancel_btn->box.center())) {
+                        detail::emit_info(ctx, "检测到退出游戏确认弹窗，已点击取消防止误退。");
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        ctx.clock->sleep_s(0.6);
+                        last_action_at = ctx.clock->now_s();
+                        continue;
+                    }
+                }
+            } else if (global_escape_attempts < kMaxGlobalEscapeAttempts) {
+                const Rect subpage_header_roi =
+                    ctx.mapper->map_roi({Anchor::TopLeft, 20.0, 12.0, 520.0, 110.0});
+                const auto header_hits = (ctx.ocr != nullptr)
+                                             ? detail::ocr_roi(ctx, fv, subpage_header_roi)
+                                             : std::vector<OcrHit>{};
+                if (abort_if_stopped()) {
+                    return res;
+                }
+                std::vector<std::string> guard_texts;
+                guard_texts.reserve(dlg_hits.size() + header_hits.size());
+                for (const auto& h : dlg_hits) {
+                    if (!h.text.empty()) guard_texts.push_back(h.text);
+                }
+                for (const auto& h : header_hits) {
+                    if (!h.text.empty()) guard_texts.push_back(h.text);
+                }
+                const bool has_forbid_text =
+                    contains_any_keyword(guard_texts, blocking_overlay_forbid_keywords()) ||
+                    contains_any_keyword(guard_texts, {"支付", "退出游戏", "离开游戏", "注销", "删除账号"});
+
+                if (!has_forbid_text) {
+                    const double last_progress_at = std::max(started, last_action_at);
+                    const double stalled_s = now - last_progress_at;
+
+                    // 8b. 残留手机菜单优先安全关闭。
+                    if (now - last_action_at >= 1.5 && detail::is_phone_menu_open(ctx, fv)) {
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        detail::close_phone_menu(ctx);
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        ++global_escape_attempts;
+                        ++res.popups_dismissed;
+                        res.last_stage = StartGameStage::PostEntryPopup;
+                        detail::emit_info(ctx, "启动等待检测到残留手机菜单，已尝试关闭返回主世界（第 " +
+                                                   std::to_string(global_escape_attempts) + "/" +
+                                                   std::to_string(kMaxGlobalEscapeAttempts) + " 次）");
+                        last_action_at = ctx.clock->now_s();
+                        last_escape_at = last_action_at;
+                        continue;
+                    }
+
+                    // 8c. 不依赖 clicked_start/clicked_enter，直接识别常见子页关闭 X 图标。
+                    if (now - last_action_at >= 1.5 && ctx.vision != nullptr) {
+                        if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.78); cx.has_value()) {
+                            if (abort_if_stopped()) {
+                                return res;
+                            }
+                            if (ctx.touch->click(cx->x, cx->y)) {
+                                ++global_escape_attempts;
+                                ++res.popups_dismissed;
+                                res.last_stage = StartGameStage::PostEntryPopup;
+                                detail::emit_info(ctx, "启动等待识别到子页面关闭 X，已尝试退出（第 " +
+                                                           std::to_string(global_escape_attempts) + "/" +
+                                                           std::to_string(kMaxGlobalEscapeAttempts) + " 次）");
+                                if (abort_if_stopped()) {
+                                    return res;
+                                }
+                                ctx.clock->sleep_s(0.8);
+                                last_action_at = ctx.clock->now_s();
+                                last_escape_at = last_action_at;
+                                continue;
+                            } else if (abort_if_stopped()) {
+                                return res;
+                            }
+                        }
+                    }
+
+                    // 8d. 已知非付费全屏子页（如络米足迹/足迹手册/图鉴/背包/邮箱等）点击通用 close_button。
+                    static constexpr std::initializer_list<std::string_view> kKnownSubpageKeywords = {
+                        "络米足迹", "足迹手册", "每日足迹", "每日足迹行为", "常驻足迹",
+                        "图鉴", "背包", "邮箱", "邮件", "活动中心", "任务列表", "手册",
+                        "好友", "衣橱", "穿搭", "家具", "设置",
+                    };
+                    if (stalled_s >= kSubpageStallS && now - last_escape_at >= kEscapeCooldownS) {
+                        auto sub_hit = detail::find_ocr_any(header_hits, kKnownSubpageKeywords);
+                        if (!sub_hit.has_value()) {
+                            sub_hit = detail::find_ocr_any(dlg_hits, kKnownSubpageKeywords);
+                        }
+                        if (sub_hit.has_value()) {
+                            if (abort_if_stopped()) {
+                                return res;
+                            }
+                            const Point close_pt = ctx.mapper->point("close_button");
+                            if (ctx.touch->click(close_pt.x, close_pt.y)) {
+                                ++global_escape_attempts;
+                                ++res.popups_dismissed;
+                                res.last_stage = StartGameStage::PostEntryPopup;
+                                detail::emit_info(ctx, "检测到停留在子页面（" + sub_hit->text +
+                                                           "），已尝试全局退出返回主世界（第 " +
+                                                           std::to_string(global_escape_attempts) + "/" +
+                                                           std::to_string(kMaxGlobalEscapeAttempts) + " 次）");
+                                if (abort_if_stopped()) {
+                                    return res;
+                                }
+                                ctx.clock->sleep_s(0.8);
+                                last_action_at = ctx.clock->now_s();
+                                last_escape_at = last_action_at;
+                                continue;
+                            } else if (abort_if_stopped()) {
+                                return res;
+                            }
+                        }
+                    }
+
+                    // 8e. 未知非空画面持续停滞兜底：交替尝试 close_button 与系统返回键（严格有界）。
+                    if (stalled_s >= kGenericFallbackStallS && now - last_escape_at >= 4.0 &&
+                        stats.center_std >= 12.0) {
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        bool acted = false;
+                        const bool try_back = (global_escape_attempts % 2 == 1);
+                        if (try_back) {
+                            acted = ctx.touch->click_key(kAndroidKeycodeBack);
+                        }
+                        if (!acted) {
+                            const Point close_pt = ctx.mapper->point("close_button");
+                            acted = ctx.touch->click(close_pt.x, close_pt.y);
+                        }
+                        if (acted) {
+                            ++global_escape_attempts;
+                            ++res.popups_dismissed;
+                            res.last_stage = StartGameStage::PostEntryPopup;
+                            detail::emit_info(ctx, std::string("等待主世界 HUD 停滞，已尝试全局退出子页面（") +
+                                                       (try_back ? "返回键" : "关闭按钮") + "，第 " +
+                                                       std::to_string(global_escape_attempts) + "/" +
+                                                       std::to_string(kMaxGlobalEscapeAttempts) + " 次）");
+                            if (abort_if_stopped()) {
+                                return res;
+                            }
+                            ctx.clock->sleep_s(1.0);
+                            last_action_at = ctx.clock->now_s();
+                            last_escape_at = last_action_at;
+                            continue;
+                        } else if (abort_if_stopped()) {
+                            return res;
+                        }
+                    }
                 }
             }
         }

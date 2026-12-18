@@ -493,6 +493,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             )
         }
         syncUserActivityKeepAlive()
+        syncVirtualDisplayImePolicy()
         return confirm.displayId
     }
 
@@ -531,6 +532,16 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
         syncUserActivityKeepAlive()
         syncBgrConsumerActive()
+        syncVirtualDisplayImePolicy()
+    }
+
+    private fun syncVirtualDisplayImePolicy(automationRunningOverride: Boolean? = null) {
+        if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return
+        VirtualDisplayManager.syncImePolicy(
+            previewAttachedProvider = { synchronized(keepAliveLock) { previewSurfaceAttached } },
+            previewPipOrHiddenProvider = { previewPipOrHidden },
+            automationRunningProvider = { automationRunningOverride ?: isTaskKeepAlive() },
+        )
     }
 
     private fun syncBgrConsumerActive() {
@@ -712,8 +723,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 syncUserActivityKeepAliveLocked()
             }
             activeVdId?.let { VirtualDisplayManager.applyFocusBoostIfEnabled(it) }
-            // 锁外同步 BGR 转码开关与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
+            // 锁外同步 BGR 转码开关、IME 策略与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
             syncBgrConsumerActive()
+            syncVirtualDisplayImePolicy()
             syncPreviewFpsMonitor(
                 previewAttached = true,
                 isTaskRunning = isTaskKeepAlive(),
@@ -750,6 +762,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             }
             nextSeq
         }
+        syncVirtualDisplayImePolicy()
         if (!scheduled) {
             commitDebouncedPreviewDetach(detachToken)
         }
@@ -838,6 +851,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         previewPipOrHidden = pipOrHidden
         previewAppStaleBlocked = staleGuardBlocked
         pushPreviewGuardStateToNative()
+        syncVirtualDisplayImePolicy()
     }
 
     override fun setPreviewTelemetryDebugEnabled(enabled: Boolean) {
@@ -1039,7 +1053,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
                     }
                 }
             },
+            onBeforeRunnerStartBackground = {
+                syncVirtualDisplayImePolicy(automationRunningOverride = true)
+            },
             onRunStartedBackground = {
+                syncVirtualDisplayImePolicy(automationRunningOverride = true)
                 backgroundDisplayId()?.let { vdId ->
                     VirtualDisplayManager.applyFocusBoostIfEnabled(vdId)
                 }
@@ -1078,7 +1096,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 )
             },
             syncKeepAlive = ::syncUserActivityKeepAlive,
-            syncBgrConsumerOnReject = ::syncBgrConsumerActive,
+            syncBgrConsumerOnReject = {
+                syncBgrConsumerActive()
+                syncVirtualDisplayImePolicy()
+            },
         )
     }
 
@@ -1880,9 +1901,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
         ) {
             granted = granted or PrivilegedGrant.OVERLAY
         }
-        // 服务 id 不用过 binder 传：特权进程跑的就是这个 APK，直接引用常量即可
+        // 服务 id 不用过 binder 传：特权进程跑的就是这个 APK，直接引用常量即可；同时传入 packageName/uid 以便放行 Android 13+ 受限设置
         if (permissions and PrivilegedGrant.ACCESSIBILITY != 0 &&
-            PermissionGrantHelper.grantAccessibilityService(AccessibilityHelperService.SERVICE_ID)
+            PermissionGrantHelper.grantAccessibilityService(AccessibilityHelperService.SERVICE_ID, packageName, uid)
         ) {
             granted = granted or PrivilegedGrant.ACCESSIBILITY
         }
@@ -2318,12 +2339,14 @@ internal fun executeStartRun(
     syncKeepAlive: () -> Unit,
     syncBgrConsumerOnReject: () -> Unit,
     ensureDisplayAwake: () -> Unit = {},
+    onBeforeRunnerStartBackground: () -> Unit = {},
     onRunStartedBackground: () -> Unit = {},
 ): Boolean {
     val isBackground = displayMode == DisplayMode.BACKGROUND
     setBgrConsumerActive(true)
     if (isBackground) {
         ensureDisplayAwake()
+        onBeforeRunnerStartBackground()
         blankIfVacant()
     }
     val started = try {

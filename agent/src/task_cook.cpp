@@ -1663,6 +1663,11 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         return -1;
     };
 
+    const auto has_reward_overlay = [&](const ImageView& frame) -> bool {
+        return vision.detect_reward(frame, *ctx.mapper).has_value() ||
+               vision.detect_reward_title(frame, *ctx.mapper).has_value();
+    };
+
     double start_deadline = ctx.clock->now_s() + std::max(0.2, cfg.start_wait_s);
     double hard_start_deadline = start_deadline + 12.0;
     MobileCookingSkipController preflight_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
@@ -1698,8 +1703,11 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             res.message = "检测到高品质食材确认弹窗，已点击「取消」并安全停机。";
             return res;
         }
-        if (vision.detect_cook_button(fv, *ctx.mapper).has_value()) {
-            break;
+        if (!has_reward_overlay(fv)) {
+            if (const auto pre_btn = vision.detect_cook_button(fv, *ctx.mapper);
+                pre_btn.has_value() && !pre_btn->dimmed()) {
+                break;
+            }
         }
 
         const double now = ctx.clock->now_s();
@@ -1746,6 +1754,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     }
 
     // ---- 主循环：逐轮 2 帧品质复核 -> 自动拉满 5 份 -> 再 2 帧复核 -> 开火 -> 弹窗/动画/结算 ----
+    int residual_reward_dismisses = 0;
     while (!ctx.should_stop()) {
         if (max_rounds > 0 && res.rounds_completed >= max_rounds) {
             res.stop_reason = "max_rounds_reached";
@@ -1767,6 +1776,25 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         } else if (net_rc > 0) {
             continue;
         }
+
+        // 若上一轮退出时「获得物品 / 点击屏幕继续」结算遮罩仍滞留（或刚淡入），先安全点掉再校验主界面，
+        // 避免误判为 cooking_ui_closed（烹饪界面已关闭或离开）。
+        if (cfg.auto_confirm && has_reward_overlay(frame1.view())) {
+            if (residual_reward_dismisses < 6) {
+                ++residual_reward_dismisses;
+                const Point safe_pt = CookingDetector::safe_continue_point(*ctx.mapper);
+                (void)ctx.touch->click(safe_pt.x, safe_pt.y);
+                ++res.rewards;
+                ctx.clock->sleep_s(std::max(cfg.poll_s, 0.12));
+                continue;
+            }
+            res.stop_reason = "round_timeout";
+            res.message = "关闭残留「获得物品」结算画面超时（已完成 " +
+                          std::to_string(res.rounds_completed) + " 轮），安全停止。";
+            detail::emit_warn(ctx, res.message);
+            break;
+        }
+        residual_reward_dismisses = 0;
 
         if (auto hq1 = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false); hq1.has_value()) {
             ++res.hq_cancels;
@@ -1804,6 +1832,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         }
 
         if (!btn1.has_value()) {
+            if (cfg.auto_confirm && has_reward_overlay(frame1.view())) {
+                continue;
+            }
             if (const int net_rc = check_cook_net(frame1.view(), /*require_visual_hint=*/false); net_rc < 0) {
                 break;
             } else if (net_rc > 0) {
@@ -1944,6 +1975,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         std::optional<double> disabled_since;
         bool left_main_screen = false;
         bool seen_cook_overlay = false;
+        int return_menu_streak = 0;
         // #728：主动烹饪已由本状态机在校验后的烹饪界面点击「开始烹饪」并受 round_deadline 约束，
         // 取消 8 秒菜单门控，避免 Stage 1 漏检后超过 8 秒彻底不再识别跳过与「获得物品」结算页。
         MobileCookingSkipController skip_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
@@ -2020,19 +2052,28 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 break;
             }
 
-            const auto btn = vision.detect_cook_button(fv, *ctx.mapper);
-            if (btn.has_value() && (left_main_screen || seen_cook_overlay)) {
-                ++res.rounds_completed;
-                ++res.dishes_completed;
-                if (res.rounds_completed == 1 || (res.rounds_completed % 5 == 0)) {
-                    detail::emit_ok(ctx, "已完成第 " + std::to_string(res.rounds_completed) + " 轮自动烹饪。");
+            const bool reward_overlay = has_reward_overlay(fv);
+            const auto btn = reward_overlay ? std::nullopt : vision.detect_cook_button(fv, *ctx.mapper);
+            if (btn.has_value() && !btn->dimmed() && (left_main_screen || seen_cook_overlay)) {
+                // 若仍处于 Stage 2（尚未经历结算收束），要求连续 2 帧非暗幕按钮再确认回主界面，
+                // 防止跳过动画与「获得物品」淡入之间闪现 1 帧底层烹饪菜单导致提前结束本轮。
+                const int need_return_frames = skip_ctrl.in_stage2() ? 2 : 1;
+                if (++return_menu_streak >= need_return_frames) {
+                    ++res.rounds_completed;
+                    ++res.dishes_completed;
+                    if (res.rounds_completed == 1 || (res.rounds_completed % 5 == 0)) {
+                        detail::emit_ok(ctx, "已完成第 " + std::to_string(res.rounds_completed) + " 轮自动烹饪。");
+                    }
+                    if (cfg.settle_s > 0.0) {
+                        ctx.clock->sleep_s(cfg.settle_s);
+                    }
+                    round_finished = true;
+                    break;
                 }
-                if (cfg.settle_s > 0.0) {
-                    ctx.clock->sleep_s(cfg.settle_s);
-                }
-                round_finished = true;
-                break;
+                ctx.clock->sleep_s(cfg.poll_s);
+                continue;
             }
+            return_menu_streak = 0;
 
             double step_sleep = cfg.poll_s;
             double deadline_now = now;

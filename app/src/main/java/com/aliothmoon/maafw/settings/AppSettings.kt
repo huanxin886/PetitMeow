@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.privileged.ShizukuInstallHelper
+import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.preferences.PrefKey
@@ -177,6 +178,14 @@ data class AppSettings(
 
     @PrefKey(default = "${RunDurationLimit.DEFAULT_MINUTES}")
     val runDurationLimitMinutes: String = RunDurationLimit.DEFAULT_MINUTES.toString(),
+
+    /** 单任务失败时是否继续执行队列后续任务（默认关闭，保持严格中断语义；开启后可支持关闭游戏→启动游戏自恢复链） */
+    @PrefKey(default = "false")
+    val continueOnTaskFailure: String = "false",
+
+    /** 开启失败继续后的连续失败熔断上限（1..10，默认 3） */
+    @PrefKey(default = "${QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES}")
+    val maxConsecutiveTaskFailures: String = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES.toString(),
 
     /** 可选匿名崩溃与失败诊断遥测主开关；默认关闭，开启需经知情同意弹窗 */
     @PrefKey(default = "false")

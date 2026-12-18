@@ -782,6 +782,7 @@ private fun RuntimeAndPermissionsSection(
             )
         }
         RunDurationRow(settingsState, onSettingsIntent)
+        QueueResilienceRow(settingsState, onSettingsIntent)
         MaaSettingRow(
             title = stringResource(R.string.settings_volume_estop),
             icon = Icons.AutoMirrored.Outlined.ScreenShare,

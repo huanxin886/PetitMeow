@@ -1211,6 +1211,162 @@ PETIT_TEST(AutoCookHitsHardDeadlineOnUnclosableRewardScreen) {
     EXPECT_TRUE(res.rewards > 0);
 }
 
+// ---- 9c. 回归：「获得物品」半透明暗幕穿透命中按钮，或动画切结算闪现底层帧时不得误报 cooking_ui_closed ----
+PETIT_TEST(AutoCookDoesNotExitEarlyOnDimmedButtonBehindRewardOverlay) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+    FakeClock clock;
+
+    const auto f_menu = make_main_cook_frame(assets,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             false);
+    const auto f_cutscene = make_stage2_frame(false);
+    const auto f_reward = make_reward_frame(assets);
+
+    // 构造「半透明获得物品遮罩下仍隐约透出暗化开始烹饪按钮」的真实过渡帧：
+    // 将 f_menu 暗化 45% 后叠加 f_reward 的顶部标题与底部提示区域。
+    petit::Image f_reward_translucent = f_menu.clone();
+    for (int y = 0; y < f_reward_translucent.height(); ++y) {
+        for (int x = 0; x < f_reward_translucent.width(); ++x) {
+            std::uint8_t* p = f_reward_translucent.ptr(x, y);
+            p[0] = static_cast<std::uint8_t>(p[0] * 45 / 100);
+            p[1] = static_cast<std::uint8_t>(p[1] * 45 / 100);
+            p[2] = static_cast<std::uint8_t>(p[2] * 45 / 100);
+        }
+    }
+    // 拷贝顶部「获得物品」标题区与底部「点击屏幕继续」提示区
+    for (int y = 120; y < 225; ++y) {
+        for (int x = 520; x < 760; ++x) {
+            const std::uint8_t* src = f_reward.ptr(x, y);
+            std::uint8_t* dst = f_reward_translucent.ptr(x, y);
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+        }
+    }
+    for (int y = 610; y < 710; ++y) {
+        for (int x = 510; x < 770; ++x) {
+            const std::uint8_t* src = f_reward.ptr(x, y);
+            std::uint8_t* dst = f_reward_translucent.ptr(x, y);
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+        }
+    }
+
+    int round_step = 0;
+    int started_rounds = 0;
+    bool in_round = false;
+    bool reward_dismissed = false;
+
+    MockTouch touch_backend;
+    touch_backend.on_click = [&](int x, int y) {
+        if (x > 1000 && y > 600) {
+            ++started_rounds;
+            in_round = true;
+            reward_dismissed = false;
+            round_step = 0;
+        } else if (in_round) {
+            reward_dismissed = true;
+        }
+    };
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    LambdaFrameSource frames([&]() {
+        if (!in_round) return f_menu.clone();
+        if (reward_dismissed) {
+            in_round = false;
+            return f_menu.clone();
+        }
+        ++round_step;
+        if (round_step == 1) return f_cutscene.clone();
+        // 第 2 帧起处于半透明「获得物品」结算页（底层暗化按钮仍可穿透匹配）
+        return f_reward_translucent.clone();
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    auto cfg = fast_cfg();
+    cfg.auto_max_batch = false;
+    cfg.max_rounds = 2;
+    cfg.has_explicit_max_rounds = true;
+    cfg.poll_s = 0.05;
+
+    const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.rounds_completed, 2);
+    EXPECT_EQ(started_rounds, 2);
+    EXPECT_TRUE(res.rewards >= 2);
+    EXPECT_EQ(res.stop_reason, std::string("max_rounds_reached"));
+}
+
+PETIT_TEST(AutoCookSelfHealsResidualRewardOverlayAtNextRoundStart) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+    FakeClock clock;
+
+    const auto f_menu = make_main_cook_frame(assets,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             petit::CookingDetector::kSlotSwatchNormalBgr,
+                                             false);
+    const auto f_cutscene = make_stage2_frame(false);
+    const auto f_reward = make_reward_frame(assets);
+
+    int started_rounds = 0;
+    int stage_step = 0;
+    bool in_round = false;
+    bool residual_reward_pending = false;
+
+    MockTouch touch_backend;
+    touch_backend.on_click = [&](int x, int y) {
+        if (x > 1000 && y > 600) {
+            ++started_rounds;
+            in_round = true;
+            stage_step = 0;
+        } else if (residual_reward_pending) {
+            residual_reward_pending = false;
+        }
+    };
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+    LambdaFrameSource frames([&]() {
+        if (residual_reward_pending) return f_reward.clone();
+        if (!in_round) return f_menu.clone();
+        ++stage_step;
+        if (stage_step == 1) return f_cutscene.clone();
+        // 模拟第 1 轮返回主界面后，延迟半拍弹出的残留「获得物品」覆盖在第 2 轮开头
+        in_round = false;
+        if (started_rounds == 1) {
+            residual_reward_pending = true;
+        }
+        return f_menu.clone();
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    auto cfg = fast_cfg();
+    cfg.auto_max_batch = false;
+    cfg.max_rounds = 2;
+    cfg.has_explicit_max_rounds = true;
+    cfg.poll_s = 0.05;
+
+    const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.rounds_completed, 2);
+    EXPECT_EQ(started_rounds, 2);
+    EXPECT_TRUE(res.rewards >= 1);
+    EXPECT_EQ(res.stop_reason, std::string("max_rounds_reached"));
+}
+
 // ---- 10. 可选实机采图回放回归（仅当环境变量 PETIT_COOK_CAPTURE_DIR 指向本地采图目录时执行） ----
 PETIT_TEST(AutoCookRealMobileCaptureReplayOptional) {
     const char* raw_dir = std::getenv("PETIT_COOK_CAPTURE_DIR");

@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.theme.UiScale
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -27,6 +28,8 @@ data class SettingsUiState(
     val pipOnHome: Boolean = true,
     val runDurationLimitEnabled: Boolean = false,
     val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
+    val continueOnTaskFailure: Boolean = false,
+    val maxConsecutiveTaskFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
     /** 页面缩放的存储值；[com.aliothmoon.maafw.theme.UiScale.AUTO] 为自动 */
     val uiScale: Int = UiScale.AUTO,
     val thermalGuardEnabled: Boolean = true,
@@ -156,6 +159,8 @@ sealed interface SettingsIntent {
     data class SetPipOnHome(val enabled: Boolean) : SettingsIntent
     data class SetRunDurationLimitEnabled(val enabled: Boolean) : SettingsIntent
     data class SetRunDurationLimitMinutes(val minutes: Int) : SettingsIntent
+    data class SetContinueOnTaskFailure(val enabled: Boolean) : SettingsIntent
+    data class SetMaxConsecutiveTaskFailures(val count: Int) : SettingsIntent
     data class SetUiScale(val scale: Int) : SettingsIntent
     data class SetThermalGuardEnabled(val enabled: Boolean) : SettingsIntent
     data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent

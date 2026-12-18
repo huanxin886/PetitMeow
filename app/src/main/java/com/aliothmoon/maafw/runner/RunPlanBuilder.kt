@@ -171,6 +171,8 @@ object RunPlanBuilder {
         redeemInjection: RedeemCodeRunInjection? = null,
         onlyInstanceId: String? = null,
         albumSyncCheckpoint: AlbumSyncCheckpoint? = null,
+        continueOnFailure: Boolean = false,
+        maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -382,6 +384,11 @@ object RunPlanBuilder {
                     )
                 },
                 skippedTasks = skippedTasks,
+                continueOnFailure = continueOnFailure,
+                maxConsecutiveFailures = maxConsecutiveFailures.coerceIn(
+                    QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
+                    QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
+                ),
             ),
         )
     }

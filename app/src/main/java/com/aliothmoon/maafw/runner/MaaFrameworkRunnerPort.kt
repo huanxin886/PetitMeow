@@ -1053,6 +1053,8 @@ class MaaFrameworkRunnerPort(
             executionId = executionId,
             displayGeneration = frozenDisplayGeneration,
             requestedDpi = requestedDpi,
+            continueOnFailure = plan.continueOnFailure,
+            maxConsecutiveFailures = plan.maxConsecutiveFailures,
         )
         if (!service.startRun(runPlanWireJson.encodeToString(payload))) {
             return uiTextOf(R.string.msg_reject_service_rejected)
