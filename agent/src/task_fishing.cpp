@@ -97,6 +97,21 @@ void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame) {
         detail::emit_warn(ctx, "无法抓帧校验右侧工具栏展开状态，跳过点击钓竿以防误触「星湾」");
         return;
     }
+    // 防抖复核：钓获/收竿动画恢复空闲 HUD 期间，单帧 is_rod_equipped 可能短暂误判为未持竿；
+    // 连续 2 次短间隔复核仍未持竿时才展开工具栏，避免在已持钓竿（✓）时误开工具栏空耗 4~5s。
+    Image debounced_frame;
+    for (const double delay_s : {0.16, 0.20}) {
+        if (ctx.should_stop()) return;
+        ctx.clock->sleep_s(delay_s);
+        if (ctx.should_stop()) return;
+        if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
+            if (ctx.hud_probe->is_rod_equipped(rc.value.view(), *ctx.mapper)) {
+                return;
+            }
+            debounced_frame = std::move(rc.value);
+        }
+    }
+    const ImageView base_view = !debounced_frame.empty() ? debounced_frame.view() : frame;
 
     // 实机风险护栏：移动端短点 (1165,360) 仅触发空手交互，必须长按 ~0.65s 才能展开右侧微弧工具栏；
     // 未展开工具栏时盲点 wheel_rod (1038,63) 会误触右上角「星湾」(1032..1088, 11..92)。
@@ -107,7 +122,7 @@ void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame) {
     const Rect panel_roi = ctx.mapper->map_roi({Anchor::TopRight, -320.0, 40.0, 150.0, 220.0});
     const Rect bar_roi = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 10.0, 310.0, 630.0});
 
-    Image before_gray = to_gray8(frame.subview(panel_roi));
+    Image before_gray = to_gray8(base_view.subview(panel_roi));
     detail::emit_info(ctx, "当前未手持钓竿，正在长按右侧工具钮展开工具栏切换「钓竿」……");
 
     for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {

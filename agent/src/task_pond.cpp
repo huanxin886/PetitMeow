@@ -3215,30 +3215,34 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         }
                         return release_verified;
                     };
-                    // 预对准短推左摇杆后角色与镜头会发生小幅位移，重采最多两帧刷新水面分割、路线掩膜与鱼影屏幕坐标，
-                    // 避免单帧动态模糊漏检或瞄准环继续追逐转身前的旧空水坐标。
+                    // 预对准短推左摇杆后角色仅原地小幅转向，水面掩膜基本不变：
+                    // 直接复用已有的 confirmed_scene 跑鱼影检测（省去 1~2 次 400ms inland_seg_v7 推理），
+                    // 仅当 confirmed_scene 水面无效时才回退重跑分割。
                     auto reacquire_after_align = [&]() {
+                        const bool reuse_scene = pond_scene_water_valid(confirmed_scene);
                         for (int attempt = 0; attempt < 2; ++attempt) {
                             if (ctx.should_stop() || elapsed(ctx, deadline)) return;
                             auto post = frames.capture();
                             if (!post.ok() || !frame_geometry_ok(ctx, post.value.view(), geometry, safe)) return;
                             const auto post_fv = post.value.view();
-                            auto post_scene = segment_frame(post_fv);
-                            auto post_route = observe_pond_route(post_fv, heading, post_scene);
-                            const bool post_direct = (post_route.status == RouteStatus::Follow);
-                            const bool post_usable = post_direct || pond_scene_water_valid(post_scene);
-                            if (!post_usable) return;
-                            if (!post_direct) {
-                                post_route.feet = confirmed_route.feet;
-                                if (post_route.mask.empty() && !confirmed_route.mask.empty()) {
-                                    post_route.mask = confirmed_route.mask.clone();
+                            if (!reuse_scene) {
+                                auto post_scene = segment_frame(post_fv);
+                                auto post_route = observe_pond_route(post_fv, heading, post_scene);
+                                const bool post_direct = (post_route.status == RouteStatus::Follow);
+                                const bool post_usable = post_direct || pond_scene_water_valid(post_scene);
+                                if (!post_usable) return;
+                                if (!post_direct) {
+                                    post_route.feet = confirmed_route.feet;
+                                    if (post_route.mask.empty() && !confirmed_route.mask.empty()) {
+                                        post_route.mask = confirmed_route.mask.clone();
+                                    }
                                 }
+                                confirmed_scene = std::move(post_scene);
+                                confirmed_route = std::move(post_route);
                             }
                             const auto post_fish = pond_fish(
-                                ctx, cfg, post_fv, post_scene, post_route.feet,
-                                post_route.mask.view(), /*confirming=*/true);
-                            confirmed_scene = std::move(post_scene);
-                            confirmed_route = std::move(post_route);
+                                ctx, cfg, post_fv, confirmed_scene, confirmed_route.feet,
+                                confirmed_route.mask.view(), /*confirming=*/true);
                             last_live_frame = post.value.clone();
                             pre_aim_frame = post.value.clone();
                             if (!post_fish.empty()) {
@@ -3470,7 +3474,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         std::optional<Point> real_float;
                         std::optional<Point> candidate;
                         const auto pre_release = aim.last_frame.view();
-                        const auto old_scene = segment_frame(pre_release);
+                        // 瞄准阶段角色原地未动，若 confirmed_scene 水面有效直接复用，省去抛竿后 400ms 冗余 ONNX 分割并提前启动早咬黄波监视。
+                        const detail::PondSceneSegment owned_old_scene =
+                            pond_scene_water_valid(confirmed_scene) ? detail::PondSceneSegment{} : segment_frame(pre_release);
+                        const detail::PondSceneSegment& old_scene =
+                            pond_scene_water_valid(confirmed_scene) ? confirmed_scene : owned_old_scene;
                         auto old_floats = pond_floats(pre_release, old_scene, *ctx.mapper,
                                                       confirmed_route.feet, aim.final_bobber);
                         const auto earlier = pond_floats(cf, confirmed_scene, *ctx.mapper,
@@ -3571,7 +3579,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
                         if (real_float && !ctx.should_stop()) {
                             consecutive_float_unverified = 0;
-                            reel = detail::reel_pond_cast(ctx, cfg.fishing, illuminant, out,
+                            // 白线高吞吐模式：实机有效咬钩多在 4.5~7.5s 内触发；默认 20s 等咬超时在鱼影背向游走时白耗 20s，
+                            // 仅在白线 + v037_fast_precise 且使用默认 20s 配置时收紧至 11.0s（不改写用户自定义超时与 v034_classic）。
+                            PatrolFishingConfig pond_reel_cfg = cfg.fishing;
+                            if (cfg.route_material == "white_line" &&
+                                cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
+                                pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
+                                pond_reel_cfg.bite_timeout_s = 11.0;
+                            }
+                            reel = detail::reel_pond_cast(ctx, pond_reel_cfg, illuminant, out,
                                                           last_call_check_s, deadline, *real_float,
                                                           tracked.is_gold, session.session_id(),
                                                           start_s, escaped, timeouts, early_bite_hit);
@@ -3709,7 +3725,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         release_sprint_hold(TouchReleaseReason::Interact);
                         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
                         clear_stale_turn_state();
-                        (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                        bool skip_pitch_for_chain = false;
+                        if (reel == detail::PondReelOutcome::Caught &&
+                            cfg.route_material == "white_line" &&
+                            pond_scene_water_valid(confirmed_scene)) {
+                            if (auto post_catch = ctx.frames->capture();
+                                post_catch.ok() && !post_catch.value.empty() &&
+                                frame_geometry_ok(ctx, post_catch.value.view(), geometry, safe) &&
+                                !pond_fish_fast_water(ctx, cfg, post_catch.value.view(), confirmed_scene,
+                                                      confirmed_route.feet, confirmed_route.mask.view()).empty()) {
+                                skip_pitch_for_chain = true;
+                                PETIT_DBG_LOG(ctx, "[鱼塘原地连钓] 钓获后水中已有下一条鱼影，跳过重复压视角直连下竿");
+                            }
+                        }
+                        if (!skip_pitch_for_chain) {
+                            (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
+                        }
                         // 刚钓上鱼或当前画面已有明确池塘水面时，不强制大幅转镜以免把镜头甩离池塘白白寻路 15 秒；
                         // 仅在未上鱼且水域视野丢失时才重新对齐水域。
                         if (reel != detail::PondReelOutcome::Caught && !pond_scene_water_valid(confirmed_scene)) {
@@ -3717,7 +3748,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         }
                         water_cam_tracker.reset();
                         clear_motion_anchor();
-                        detail::emit_info(ctx, "钓完鱼已自动恢复俯视角，继续沿白线巡逻");
+                        if (!skip_pitch_for_chain) {
+                            detail::emit_info(ctx, "钓完鱼已自动恢复俯视角，继续沿白线巡逻");
+                        }
                     } else {
                         clear_stale_turn_state();
                         clear_motion_anchor();

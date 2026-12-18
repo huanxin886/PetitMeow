@@ -3114,7 +3114,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             res.cancelled = true;
             res.cast_released = false;
         } else {
-            cancel_cast();
+            cancel_cast(/*already_invalid=*/true);
             res.cast_rejected = true;
             res.status = AimCastStatus::CastRejected;
         }
