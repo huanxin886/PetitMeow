@@ -2040,6 +2040,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         break;
                     }
                 }
+                if (!backout_ang.has_value() && !scene.white_line_mask.empty()) {
+                    int wl_cnt = 0;
+                    for (int y = 0; y < scene.white_line_mask.height(); ++y) {
+                        const auto* r = scene.white_line_mask.row(y);
+                        for (int x = 0; x < scene.white_line_mask.width(); ++x) wl_cnt += (r[x] > 0);
+                    }
+                    if (wl_cnt >= 400) {
+                        // 窄白线石沿（如池塘与蓝砖下沉庭院夹缝）双侧均被分割判为邻水时，允许沿原路反向撤离 2 步脱困。
+                        backout_ang = std::remainder(last_move_angle + std::numbers::pi, 2.0 * std::numbers::pi);
+                    }
+                }
                 if (backout_ang.has_value()) {
                     release_sprint_hold(TouchReleaseReason::Risk);
                     stall_heal_stage = StallHealStage::Bypassing;
@@ -3433,8 +3444,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             protected_water.empty() ? active_scene.water.mask_small.view() : protected_water.view();
         LineObservation move_step = step;
         bool water_edge_nudged = false;
-        // guiding_back 已做过背水退岸与目标干燥性校验，严禁再被水缘切线微调偏转方向。
-        if (!guiding_back &&
+        // guiding_back 与窄白线反向撤离步已做过校验，严禁再被水缘切线微调偏转方向。
+        if (!guiding_back && !(bypass_step_active && stall_bypass_backout_tried) &&
             ray_hits_water(safe_water, geometry, move_step.feet, move_step.angle, ctx.mapper->scale(), false)) {
             if (const auto adj = pick_tangent_water_avoid_angle(
                     safe_water, geometry, move_step.feet, move_step.angle, move_step.heading, ctx.mapper->scale());
