@@ -105,9 +105,55 @@ PETIT_TEST(FishDetLutDaytimeDeadzoneIdentity) {
     EXPECT_TRUE(black_tbl.is_identity);
 }
 
-PETIT_TEST(FishDetLutNightBlueDarkBoost) {
-    // 2. 夜间偏蓝 + 低照度 -> B 增益降低、R 增益升高、gamma < 1.0 提亮暗部，单调且输出严格在 [0, 1]。
+PETIT_TEST(FishDetLutDefaultSafeDaytimeCyanWaterPassthrough) {
+    // 默认安全基线（night_gamma）：关闭白平衡，白天青蓝水面（高偏色但亮度 >= 0.28）必须直通 identity()。
     petit::FishDetLutConfig cfg{};
+    EXPECT_FALSE(cfg.enabled);
+    EXPECT_FALSE(cfg.enable_white_balance);
+    EXPECT_NEAR(cfg.dark_luma_threshold, 0.28f, 1e-6f);
+    EXPECT_NEAR(cfg.gamma_min, 0.78f, 1e-6f);
+
+    petit::FishDetWaterStats cyan_water{};
+    cyan_water.mean_r = 55.0f;
+    cyan_water.mean_g = 155.0f;
+    cyan_water.mean_b = 195.0f;
+    cyan_water.luma =
+        (0.299f * cyan_water.mean_r + 0.587f * cyan_water.mean_g + 0.114f * cyan_water.mean_b) /
+        255.0f;
+    cyan_water.sample_count = 64 * 36;
+    EXPECT_TRUE(cyan_water.luma >= cfg.dark_luma_threshold);
+
+    const petit::FishDetLutTable tbl = petit::build_fish_det_lut(cyan_water, cfg);
+    EXPECT_TRUE(tbl.is_identity);
+    EXPECT_EQ(tbl.gain_r, 1.0f);
+    EXPECT_EQ(tbl.gain_g, 1.0f);
+    EXPECT_EQ(tbl.gain_b, 1.0f);
+    EXPECT_EQ(tbl.gamma, 1.0f);
+
+    // 夜间低照度场景：默认安全基线仅执行纯暗部 Gamma 提亮，三通道增益严格保持 1.0。
+    petit::FishDetWaterStats dark_night{};
+    dark_night.mean_r = 28.0f;
+    dark_night.mean_g = 48.0f;
+    dark_night.mean_b = 88.0f;
+    dark_night.luma =
+        (0.299f * dark_night.mean_r + 0.587f * dark_night.mean_g + 0.114f * dark_night.mean_b) /
+        255.0f;
+    dark_night.sample_count = 1024;
+    EXPECT_TRUE(dark_night.luma < cfg.dark_luma_threshold);
+
+    const petit::FishDetLutTable dark_tbl = petit::build_fish_det_lut(dark_night, cfg);
+    EXPECT_FALSE(dark_tbl.is_identity);
+    EXPECT_EQ(dark_tbl.gain_r, 1.0f);
+    EXPECT_EQ(dark_tbl.gain_g, 1.0f);
+    EXPECT_EQ(dark_tbl.gain_b, 1.0f);
+    EXPECT_TRUE(dark_tbl.gamma < 1.0f);
+    EXPECT_TRUE(dark_tbl.gamma >= cfg.gamma_min);
+}
+
+PETIT_TEST(FishDetLutNightBlueDarkBoost) {
+    // 2. WbAndGamma 预设下夜间偏蓝 + 低照度 -> B 增益降低、R 增益升高、gamma < 1.0 提亮暗部，单调且输出严格在 [0, 1]。
+    const petit::FishDetLutConfig cfg =
+        petit::make_fish_det_lut_preset(petit::FishDetLutPreset::WbAndGamma, /*enabled=*/true);
     petit::FishDetWaterStats stats{};
     stats.mean_r = 28.0f;
     stats.mean_g = 48.0f;
@@ -139,8 +185,7 @@ PETIT_TEST(FishDetLutNightBlueDarkBoost) {
 }
 
 PETIT_TEST(FishDetLutWarmDuskCorrection) {
-    // 3. 晨昏偏暖（高 R 低 B、正常亮度）-> R 增益降低、B 增益升高、gamma 保持 1.0。
-    petit::FishDetLutConfig cfg{};
+    // 3. 晨昏偏暖（高 R 低 B、正常亮度）-> 开启 WB 时 R 增益降低、B 增益升高、gamma 保持 1.0；关闭 WB 时直通 identity()。
     petit::FishDetWaterStats stats{};
     stats.mean_r = 185.0f;
     stats.mean_g = 135.0f;
@@ -148,7 +193,12 @@ PETIT_TEST(FishDetLutWarmDuskCorrection) {
     stats.luma = (0.299f * stats.mean_r + 0.587f * stats.mean_g + 0.114f * stats.mean_b) / 255.0f;
     stats.sample_count = 1024;
 
-    const petit::FishDetLutTable tbl = petit::build_fish_det_lut(stats, cfg);
+    const petit::FishDetLutTable safe_tbl = petit::build_fish_det_lut(stats, petit::FishDetLutConfig{});
+    EXPECT_TRUE(safe_tbl.is_identity);
+
+    const petit::FishDetLutConfig wb_cfg =
+        petit::make_fish_det_lut_preset(petit::FishDetLutPreset::WbAndGamma, /*enabled=*/true);
+    const petit::FishDetLutTable tbl = petit::build_fish_det_lut(stats, wb_cfg);
     EXPECT_FALSE(tbl.is_identity);
     EXPECT_TRUE(tbl.gain_r < 1.0f);
     EXPECT_TRUE(tbl.gain_b > 1.0f);
@@ -156,8 +206,10 @@ PETIT_TEST(FishDetLutWarmDuskCorrection) {
 }
 
 PETIT_TEST(FishDetLutGainClampGuardrails) {
-    // 4. 极端单色输入下各通道增益严格被限幅在 [gain_min, gain_max]。
-    petit::FishDetLutConfig cfg{};
+    // 4. 开启 WB 且极端单色输入下各通道增益严格被限幅在 [gain_min, gain_max]；
+    // 当 gain_min==gain_max==1.0 且亮度正常时，限幅后三通道均为 1.0 应直通 identity()。
+    petit::FishDetLutConfig cfg =
+        petit::make_fish_det_lut_preset(petit::FishDetLutPreset::WbAndGamma, /*enabled=*/true);
     const petit::FishDetWaterStats cases[] = {
         {250.0f, 5.0f, 5.0f, 0.30f, 512, false},
         {5.0f, 250.0f, 5.0f, 0.58f, 512, false},
@@ -170,6 +222,12 @@ PETIT_TEST(FishDetLutGainClampGuardrails) {
         EXPECT_TRUE(tbl.gain_g >= cfg.gain_min && tbl.gain_g <= cfg.gain_max);
         EXPECT_TRUE(tbl.gain_b >= cfg.gain_min && tbl.gain_b <= cfg.gain_max);
     }
+
+    cfg.gain_min = 1.0f;
+    cfg.gain_max = 1.0f;
+    const petit::FishDetWaterStats bright_skew{5.0f, 250.0f, 5.0f, 0.58f, 512, false};
+    const petit::FishDetLutTable clamped_id = petit::build_fish_det_lut(bright_skew, cfg);
+    EXPECT_TRUE(clamped_id.is_identity);
 }
 
 PETIT_TEST(FishDetLutControllerEmaAndThrottle) {
@@ -359,27 +417,189 @@ PETIT_TEST(FishDetLutPreprocessEquivalenceAndImmutability) {
     EXPECT_TRUE(rt_night[center_idx] != rt_null[center_idx]);
 }
 
+PETIT_TEST(FishDetLutPresetsAndParsing) {
+    // 8. 三预设工厂、名称解析（含别名与大小写/空白容错）与字符串转换测试。
+    const auto ng = petit::make_fish_det_lut_preset(petit::FishDetLutPreset::NightGamma, false);
+    EXPECT_FALSE(ng.enabled);
+    EXPECT_FALSE(ng.enable_white_balance);
+    EXPECT_NEAR(ng.dark_luma_threshold, 0.28f, 1e-6f);
+    EXPECT_NEAR(ng.gamma_min, 0.78f, 1e-6f);
+
+    const auto strong =
+        petit::make_fish_det_lut_preset(petit::FishDetLutPreset::NightGammaStrong, true);
+    EXPECT_TRUE(strong.enabled);
+    EXPECT_FALSE(strong.enable_white_balance);
+    EXPECT_NEAR(strong.dark_luma_threshold, 0.32f, 1e-6f);
+    EXPECT_NEAR(strong.gamma_min, 0.70f, 1e-6f);
+
+    const auto wb = petit::make_fish_det_lut_preset(petit::FishDetLutPreset::WbAndGamma, true);
+    EXPECT_TRUE(wb.enabled);
+    EXPECT_TRUE(wb.enable_white_balance);
+    EXPECT_NEAR(wb.dark_luma_threshold, 0.36f, 1e-6f);
+    EXPECT_NEAR(wb.gamma_min, 0.72f, 1e-6f);
+    EXPECT_NEAR(wb.gain_min, 0.75f, 1e-6f);
+    EXPECT_NEAR(wb.gain_max, 1.35f, 1e-6f);
+
+    EXPECT_EQ(std::string(petit::fish_det_lut_preset_to_string(petit::FishDetLutPreset::NightGamma)),
+              "night_gamma");
+    EXPECT_EQ(
+        std::string(petit::fish_det_lut_preset_to_string(petit::FishDetLutPreset::NightGammaStrong)),
+        "night_gamma_strong");
+    EXPECT_EQ(std::string(petit::fish_det_lut_preset_to_string(petit::FishDetLutPreset::WbAndGamma)),
+              "wb_and_gamma");
+
+    for (const char* s : {"night_gamma", " NIGHT_GAMMA ", "default", "Default", "safe", " SAFE\t"}) {
+        const auto p = petit::parse_fish_det_lut_preset(s);
+        EXPECT_TRUE(p.has_value());
+        EXPECT_TRUE(*p == petit::FishDetLutPreset::NightGamma);
+    }
+    for (const char* s : {"night_gamma_strong", "NIGHT_GAMMA_STRONG", "strong", " Strong "}) {
+        const auto p = petit::parse_fish_det_lut_preset(s);
+        EXPECT_TRUE(p.has_value());
+        EXPECT_TRUE(*p == petit::FishDetLutPreset::NightGammaStrong);
+    }
+    for (const char* s : {"wb_and_gamma", "WB_AND_GAMMA", "wb", " Wb ", "legacy", "LEGACY"}) {
+        const auto p = petit::parse_fish_det_lut_preset(s);
+        EXPECT_TRUE(p.has_value());
+        EXPECT_TRUE(*p == petit::FishDetLutPreset::WbAndGamma);
+    }
+    for (const char* s : {"", "   ", "custom", "unknown", "1", "true"}) {
+        EXPECT_FALSE(petit::parse_fish_det_lut_preset(s).has_value());
+    }
+}
+
 PETIT_TEST(FishDetLutEnvVarParsingAndBundleConfig) {
-    // 8. PETIT_FISH_DET_LUT 环境变量解析（默认关闭，支持 1/true/on/yes）与 Bundle 配置透传。
+    // 9. PETIT_FISH_DET_LUT* 环境变量解析（布尔/预设名/MODE 不隐式开启/细粒度覆盖/越界夹紧）与 Bundle 全字段透传。
+    ScopedEnvVarLut g_lut("PETIT_FISH_DET_LUT", std::nullopt);
+    ScopedEnvVarLut g_mode("PETIT_FISH_DET_LUT_MODE", std::nullopt);
+    ScopedEnvVarLut g_thr("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD", std::nullopt);
+    ScopedEnvVarLut g_gamma("PETIT_FISH_DET_LUT_GAMMA_MIN", std::nullopt);
+    ScopedEnvVarLut g_wb("PETIT_FISH_DET_LUT_WB", std::nullopt);
+    ScopedEnvVarLut g_gmax("PETIT_FISH_DET_LUT_GAIN_MAX", std::nullopt);
+    ScopedEnvVarLut g_int("PETIT_FISH_DET_LUT_UPDATE_INTERVAL", std::nullopt);
+
     {
-        ScopedEnvVarLut guard("PETIT_FISH_DET_LUT", std::nullopt);
         const auto opts = petit::CoastalAiLoadOptions::from_env(/*real_cores_override=*/4);
         EXPECT_FALSE(opts.fish_det_lut_enabled);
+        EXPECT_FALSE(opts.fish_det_lut.enabled);
+        EXPECT_FALSE(opts.fish_det_lut.enable_white_balance);
+        EXPECT_NEAR(opts.fish_det_lut.dark_luma_threshold, 0.28f, 1e-6f);
+        EXPECT_NEAR(opts.fish_det_lut.gamma_min, 0.78f, 1e-6f);
     }
+
     const char* truthy_vals[] = {"1", "true", "TRUE", "on", "On", "yes", " YES "};
     for (const char* v : truthy_vals) {
         ScopedEnvVarLut guard("PETIT_FISH_DET_LUT", std::string(v));
         const auto opts = petit::CoastalAiLoadOptions::from_env(/*real_cores_override=*/4);
         EXPECT_TRUE(opts.fish_det_lut_enabled);
+        EXPECT_TRUE(opts.fish_det_lut.enabled);
+        EXPECT_FALSE(opts.fish_det_lut.enable_white_balance);
     }
+
     const char* falsy_vals[] = {"0", "false", "off", "no", "invalid", "  "};
     for (const char* v : falsy_vals) {
         ScopedEnvVarLut guard("PETIT_FISH_DET_LUT", std::string(v));
         const auto opts = petit::CoastalAiLoadOptions::from_env(/*real_cores_override=*/4);
         EXPECT_FALSE(opts.fish_det_lut_enabled);
+        EXPECT_FALSE(opts.fish_det_lut.enabled);
     }
 
-    // 验证 CoastalAiBundle::load_from_resolver_with_options 将开关正确配置到 fish 检测器。
+    // PETIT_FISH_DET_LUT 直接填预设名 -> 等价于 enabled=true + 选中该预设。
+    {
+        ScopedEnvVarLut guard("PETIT_FISH_DET_LUT", std::string("strong"));
+        const auto cfg = petit::fish_det_lut_config_from_env();
+        EXPECT_TRUE(cfg.enabled);
+        EXPECT_FALSE(cfg.enable_white_balance);
+        EXPECT_NEAR(cfg.dark_luma_threshold, 0.32f, 1e-6f);
+        EXPECT_NEAR(cfg.gamma_min, 0.70f, 1e-6f);
+    }
+    {
+        ScopedEnvVarLut guard("PETIT_FISH_DET_LUT", std::string("wb_and_gamma"));
+        const auto cfg = petit::fish_det_lut_config_from_env();
+        EXPECT_TRUE(cfg.enabled);
+        EXPECT_TRUE(cfg.enable_white_balance);
+        EXPECT_NEAR(cfg.dark_luma_threshold, 0.36f, 1e-6f);
+        EXPECT_NEAR(cfg.gamma_min, 0.72f, 1e-6f);
+    }
+
+    // PETIT_FISH_DET_LUT_MODE 仅设置预设，绝不隐式开启 enabled。
+    {
+        ScopedEnvVarLut mode_guard("PETIT_FISH_DET_LUT_MODE", std::string("wb_and_gamma"));
+        const auto cfg = petit::fish_det_lut_config_from_env();
+        EXPECT_FALSE(cfg.enabled);
+        EXPECT_TRUE(cfg.enable_white_balance);
+        EXPECT_NEAR(cfg.dark_luma_threshold, 0.36f, 1e-6f);
+        EXPECT_NEAR(cfg.gamma_min, 0.72f, 1e-6f);
+    }
+
+    // PETIT_FISH_DET_LUT_MODE=custom 沿用 night_gamma 基线并交由单项参数覆盖。
+    {
+        ScopedEnvVarLut en_guard("PETIT_FISH_DET_LUT", std::string("1"));
+        ScopedEnvVarLut mode_guard("PETIT_FISH_DET_LUT_MODE", std::string("custom"));
+        ScopedEnvVarLut thr_guard("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD", std::string("0.42"));
+        ScopedEnvVarLut gm_guard("PETIT_FISH_DET_LUT_GAMMA_MIN", std::string("0.65"));
+        ScopedEnvVarLut wb_guard("PETIT_FISH_DET_LUT_WB", std::string("true"));
+        ScopedEnvVarLut gmax_guard("PETIT_FISH_DET_LUT_GAIN_MAX", std::string("1.60"));
+        ScopedEnvVarLut int_guard("PETIT_FISH_DET_LUT_UPDATE_INTERVAL", std::string("90"));
+
+        const auto cfg = petit::fish_det_lut_config_from_env();
+        EXPECT_TRUE(cfg.enabled);
+        EXPECT_TRUE(cfg.enable_white_balance);
+        EXPECT_NEAR(cfg.dark_luma_threshold, 0.42f, 1e-5f);
+        EXPECT_NEAR(cfg.gamma_min, 0.65f, 1e-5f);
+        EXPECT_NEAR(cfg.gain_max, 1.60f, 1e-5f);
+        EXPECT_NEAR(cfg.gain_min, 1.0f / 1.60f, 1e-5f);
+        EXPECT_EQ(cfg.update_interval_frames, 90);
+    }
+
+    // 越界夹紧（上界与下界）及非法字符串忽略。
+    {
+        ScopedEnvVarLut en_guard("PETIT_FISH_DET_LUT", std::string("1"));
+        ScopedEnvVarLut thr_guard("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD", std::string("0.01"));
+        ScopedEnvVarLut gm_guard("PETIT_FISH_DET_LUT_GAMMA_MIN", std::string("0.10"));
+        ScopedEnvVarLut gmax_guard("PETIT_FISH_DET_LUT_GAIN_MAX", std::string("0.50"));
+        ScopedEnvVarLut int_guard("PETIT_FISH_DET_LUT_UPDATE_INTERVAL", std::string("0"));
+
+        const auto cfg = petit::fish_det_lut_config_from_env();
+        EXPECT_NEAR(cfg.dark_luma_threshold, cfg.dark_luma_floor + 0.02f, 1e-6f);
+        EXPECT_NEAR(cfg.gamma_min, 0.35f, 1e-6f);
+        EXPECT_NEAR(cfg.gain_max, 1.0f, 1e-6f);
+        EXPECT_NEAR(cfg.gain_min, 1.0f, 1e-6f);
+        EXPECT_EQ(cfg.update_interval_frames, 1);
+    }
+    {
+        ScopedEnvVarLut en_guard("PETIT_FISH_DET_LUT", std::string("1"));
+        ScopedEnvVarLut thr_guard("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD", std::string("2.50"));
+        ScopedEnvVarLut gm_guard("PETIT_FISH_DET_LUT_GAMMA_MIN", std::string("1.90"));
+        ScopedEnvVarLut gmax_guard("PETIT_FISH_DET_LUT_GAIN_MAX", std::string("5.00"));
+        ScopedEnvVarLut int_guard("PETIT_FISH_DET_LUT_UPDATE_INTERVAL", std::string("9999"));
+
+        const auto cfg = petit::fish_det_lut_config_from_env();
+        EXPECT_NEAR(cfg.dark_luma_threshold, 0.80f, 1e-6f);
+        EXPECT_NEAR(cfg.gamma_min, 1.0f, 1e-6f);
+        EXPECT_NEAR(cfg.gain_max, 2.0f, 1e-6f);
+        EXPECT_NEAR(cfg.gain_min, 0.5f, 1e-6f);
+        EXPECT_EQ(cfg.update_interval_frames, 600);
+    }
+    {
+        ScopedEnvVarLut en_guard("PETIT_FISH_DET_LUT", std::string("1"));
+        ScopedEnvVarLut thr_guard("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD", std::string("bad"));
+        ScopedEnvVarLut gm_guard("PETIT_FISH_DET_LUT_GAMMA_MIN", std::string("nan"));
+        ScopedEnvVarLut wb_guard("PETIT_FISH_DET_LUT_WB", std::string("maybe"));
+        ScopedEnvVarLut gmax_guard("PETIT_FISH_DET_LUT_GAIN_MAX", std::string("inf"));
+        ScopedEnvVarLut int_guard("PETIT_FISH_DET_LUT_UPDATE_INTERVAL", std::string("30px"));
+
+        const auto cfg = petit::fish_det_lut_config_from_env();
+        EXPECT_TRUE(cfg.enabled);
+        EXPECT_FALSE(cfg.enable_white_balance);
+        EXPECT_NEAR(cfg.dark_luma_threshold, 0.28f, 1e-6f);
+        EXPECT_NEAR(cfg.gamma_min, 0.78f, 1e-6f);
+        EXPECT_NEAR(cfg.gain_max, 1.35f, 1e-6f);
+        EXPECT_NEAR(cfg.gain_min, 0.75f, 1e-6f);
+        EXPECT_EQ(cfg.update_interval_frames, 45);
+    }
+
+    // 验证 CoastalAiBundle::load_from_resolver_with_options 将完整 FishDetLutConfig 透传到 fish 检测器。
     petit::ResourceResolver empty_resolver(std::filesystem::path{}, std::filesystem::path{});
     petit::CoastalAiBundle bundle{};
     EXPECT_FALSE(bundle.fish.lut_config().enabled);
@@ -388,8 +608,28 @@ PETIT_TEST(FishDetLutEnvVarParsingAndBundleConfig) {
     opts.fish_det_lut_enabled = true;
     (void)bundle.load_from_resolver_with_options(empty_resolver, opts);
     EXPECT_TRUE(bundle.fish.lut_config().enabled);
+    EXPECT_FALSE(bundle.fish.lut_config().enable_white_balance);
 
+    opts.fish_det_lut_enabled = false;
+    opts.fish_det_lut = petit::make_fish_det_lut_preset(petit::FishDetLutPreset::WbAndGamma, true);
+    opts.fish_det_lut.dark_luma_threshold = 0.40f;
+    opts.fish_det_lut.gamma_min = 0.68f;
+    opts.fish_det_lut.gain_max = 1.50f;
+    opts.fish_det_lut.gain_min = 0.67f;
+    opts.fish_det_lut.update_interval_frames = 60;
+    (void)bundle.load_from_resolver_with_options(empty_resolver, opts);
+    const auto applied = bundle.fish.lut_config();
+    EXPECT_TRUE(applied.enabled);
+    EXPECT_TRUE(applied.enable_white_balance);
+    EXPECT_NEAR(applied.dark_luma_threshold, 0.40f, 1e-6f);
+    EXPECT_NEAR(applied.gamma_min, 0.68f, 1e-6f);
+    EXPECT_NEAR(applied.gain_max, 1.50f, 1e-6f);
+    EXPECT_NEAR(applied.gain_min, 0.67f, 1e-6f);
+    EXPECT_EQ(applied.update_interval_frames, 60);
+
+    opts.fish_det_lut = petit::FishDetLutConfig{};
     opts.fish_det_lut_enabled = false;
     (void)bundle.load_from_resolver_with_options(empty_resolver, opts);
     EXPECT_FALSE(bundle.fish.lut_config().enabled);
+    EXPECT_FALSE(bundle.fish.lut_config().enable_white_balance);
 }

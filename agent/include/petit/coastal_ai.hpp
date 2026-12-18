@@ -581,8 +581,9 @@ struct CoastalAiLoadOptions {
     bool enable_beach_seg = true;
     bool load_beachcombing_detectors = true;
     bool fish_det_lut_enabled = false;
+    FishDetLutConfig fish_det_lut{};
 
-    // 读取 PETIT_ORT_THREADS、PETIT_FISH_DET_LUT 与全部 7 项 PETIT_MODEL_PRECISION_* 环境变量。
+    // 读取 PETIT_ORT_THREADS、PETIT_FISH_DET_LUT* 与全部 7 项 PETIT_MODEL_PRECISION_* 环境变量。
     static CoastalAiLoadOptions from_env(int real_cores_override = 0) noexcept;
 };
 

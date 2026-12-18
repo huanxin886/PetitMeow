@@ -1,8 +1,12 @@
 #include "petit/fish_det_lut.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 
 namespace petit {
 
@@ -15,7 +19,206 @@ float compute_rec601_luma(float mean_r, float mean_g, float mean_b) noexcept {
     return (0.299f * mean_r + 0.587f * mean_g + 0.114f * mean_b) * kInv255;
 }
 
+std::string_view trim_ascii(std::string_view s) noexcept {
+    std::size_t b = 0;
+    std::size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b])) != 0) {
+        ++b;
+    }
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])) != 0) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+bool equals_ignore_case(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const auto ca = static_cast<unsigned char>(a[i]);
+        const auto cb = static_cast<unsigned char>(b[i]);
+        if (std::tolower(ca) != std::tolower(cb)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<bool> parse_env_bool(std::string_view raw) noexcept {
+    const std::string_view trimmed = trim_ascii(raw);
+    if (trimmed.empty()) {
+        return std::nullopt;
+    }
+    if (equals_ignore_case(trimmed, "1") || equals_ignore_case(trimmed, "true") ||
+        equals_ignore_case(trimmed, "on") || equals_ignore_case(trimmed, "yes")) {
+        return true;
+    }
+    if (equals_ignore_case(trimmed, "0") || equals_ignore_case(trimmed, "false") ||
+        equals_ignore_case(trimmed, "off") || equals_ignore_case(trimmed, "no")) {
+        return false;
+    }
+    return std::nullopt;
+}
+
+std::optional<float> parse_env_float(const char* raw) noexcept {
+    if (raw == nullptr) {
+        return std::nullopt;
+    }
+    const std::string_view trimmed = trim_ascii(raw);
+    if (trimmed.empty() || trimmed.size() >= 64u) {
+        return std::nullopt;
+    }
+    char buf[64]{};
+    for (std::size_t i = 0; i < trimmed.size(); ++i) {
+        buf[i] = trimmed[i];
+    }
+    errno = 0;
+    char* end = nullptr;
+    const float val = std::strtof(buf, &end);
+    if (end == buf || *end != '\0' || errno == ERANGE || !std::isfinite(val)) {
+        return std::nullopt;
+    }
+    return val;
+}
+
+std::optional<int> parse_env_int(const char* raw) noexcept {
+    if (raw == nullptr) {
+        return std::nullopt;
+    }
+    const std::string_view trimmed = trim_ascii(raw);
+    if (trimmed.empty() || trimmed.size() >= 64u) {
+        return std::nullopt;
+    }
+    char buf[64]{};
+    for (std::size_t i = 0; i < trimmed.size(); ++i) {
+        buf[i] = trimmed[i];
+    }
+    errno = 0;
+    char* end = nullptr;
+    const long val = std::strtol(buf, &end, 10);
+    if (end == buf || *end != '\0' || errno == ERANGE) {
+        return std::nullopt;
+    }
+    if (val < static_cast<long>(INT_MIN)) {
+        return INT_MIN;
+    }
+    if (val > static_cast<long>(INT_MAX)) {
+        return INT_MAX;
+    }
+    return static_cast<int>(val);
+}
+
 }  // namespace
+
+FishDetLutConfig make_fish_det_lut_preset(FishDetLutPreset preset, bool enabled) noexcept {
+    FishDetLutConfig cfg{};
+    cfg.enabled = enabled;
+    switch (preset) {
+        case FishDetLutPreset::NightGamma:
+            cfg.enable_white_balance = false;
+            cfg.dark_luma_threshold = 0.28f;
+            cfg.gamma_min = 0.78f;
+            break;
+        case FishDetLutPreset::NightGammaStrong:
+            cfg.enable_white_balance = false;
+            cfg.dark_luma_threshold = 0.32f;
+            cfg.gamma_min = 0.70f;
+            break;
+        case FishDetLutPreset::WbAndGamma:
+            cfg.enable_white_balance = true;
+            cfg.dark_luma_threshold = 0.36f;
+            cfg.gamma_min = 0.72f;
+            cfg.gain_min = 0.75f;
+            cfg.gain_max = 1.35f;
+            break;
+    }
+    return cfg;
+}
+
+std::optional<FishDetLutPreset> parse_fish_det_lut_preset(std::string_view raw) noexcept {
+    const std::string_view trimmed = trim_ascii(raw);
+    if (trimmed.empty()) {
+        return std::nullopt;
+    }
+    if (equals_ignore_case(trimmed, "night_gamma") || equals_ignore_case(trimmed, "default") ||
+        equals_ignore_case(trimmed, "safe")) {
+        return FishDetLutPreset::NightGamma;
+    }
+    if (equals_ignore_case(trimmed, "night_gamma_strong") ||
+        equals_ignore_case(trimmed, "strong")) {
+        return FishDetLutPreset::NightGammaStrong;
+    }
+    if (equals_ignore_case(trimmed, "wb_and_gamma") || equals_ignore_case(trimmed, "wb") ||
+        equals_ignore_case(trimmed, "legacy")) {
+        return FishDetLutPreset::WbAndGamma;
+    }
+    return std::nullopt;
+}
+
+const char* fish_det_lut_preset_to_string(FishDetLutPreset preset) noexcept {
+    switch (preset) {
+        case FishDetLutPreset::NightGamma:
+            return "night_gamma";
+        case FishDetLutPreset::NightGammaStrong:
+            return "night_gamma_strong";
+        case FishDetLutPreset::WbAndGamma:
+            return "wb_and_gamma";
+    }
+    return "night_gamma";
+}
+
+FishDetLutConfig fish_det_lut_config_from_env() noexcept {
+    FishDetLutConfig cfg = make_fish_det_lut_preset(FishDetLutPreset::NightGamma, false);
+
+    if (const char* raw_lut = std::getenv("PETIT_FISH_DET_LUT"); raw_lut != nullptr) {
+        const std::string_view sv(raw_lut);
+        if (const auto b = parse_env_bool(sv); b.has_value()) {
+            cfg.enabled = *b;
+        } else if (const auto preset = parse_fish_det_lut_preset(sv); preset.has_value()) {
+            cfg = make_fish_det_lut_preset(*preset, /*enabled=*/true);
+        }
+    }
+
+    if (const char* raw_mode = std::getenv("PETIT_FISH_DET_LUT_MODE"); raw_mode != nullptr) {
+        const std::string_view trimmed = trim_ascii(raw_mode);
+        if (equals_ignore_case(trimmed, "custom")) {
+            cfg = make_fish_det_lut_preset(FishDetLutPreset::NightGamma, cfg.enabled);
+        } else if (const auto preset = parse_fish_det_lut_preset(trimmed); preset.has_value()) {
+            cfg = make_fish_det_lut_preset(*preset, cfg.enabled);
+        }
+    }
+
+    if (const auto v = parse_env_float(std::getenv("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD"));
+        v.has_value()) {
+        cfg.dark_luma_threshold = std::clamp(*v, cfg.dark_luma_floor + 0.02f, 0.80f);
+    }
+    if (const auto v = parse_env_float(std::getenv("PETIT_FISH_DET_LUT_GAMMA_MIN"));
+        v.has_value()) {
+        cfg.gamma_min = std::clamp(*v, 0.35f, 1.0f);
+    }
+    if (const char* raw_wb = std::getenv("PETIT_FISH_DET_LUT_WB"); raw_wb != nullptr) {
+        if (const auto wb = parse_env_bool(raw_wb); wb.has_value()) {
+            cfg.enable_white_balance = *wb;
+        }
+    }
+    if (const auto v = parse_env_float(std::getenv("PETIT_FISH_DET_LUT_GAIN_MAX"));
+        v.has_value()) {
+        cfg.gain_max = std::clamp(*v, 1.0f, 2.0f);
+        cfg.gain_min = std::clamp(1.0f / cfg.gain_max, 0.5f, 1.0f);
+    }
+    if (const auto v = parse_env_int(std::getenv("PETIT_FISH_DET_LUT_UPDATE_INTERVAL"));
+        v.has_value()) {
+        cfg.update_interval_frames = std::clamp(*v, 1, 600);
+    }
+
+    cfg.dark_luma_threshold = std::clamp(cfg.dark_luma_threshold, cfg.dark_luma_floor + 0.02f, 0.80f);
+    cfg.gamma_min = std::clamp(cfg.gamma_min, 0.35f, 1.0f);
+    cfg.gain_max = std::clamp(cfg.gain_max, 1.0f, 2.0f);
+    cfg.gain_min = std::clamp(cfg.gain_min, 0.5f, 1.0f);
+    cfg.update_interval_frames = std::clamp(cfg.update_interval_frames, 1, 600);
+    return cfg;
+}
 
 FishDetLutTable FishDetLutTable::identity() noexcept {
     FishDetLutTable table{};
@@ -166,20 +369,24 @@ FishDetLutTable build_fish_det_lut(const FishDetWaterStats& stats,
         gamma = 1.0f - t * (1.0f - gamma_min);
     }
 
-    const bool wb_in_deadzone = (max_wb_dev <= cfg.wb_deadzone);
-    if (wb_in_deadzone && luma_normal) {
+    const bool wb_active = cfg.enable_white_balance && (max_wb_dev > cfg.wb_deadzone);
+    if (!wb_active && luma_normal) {
         return FishDetLutTable::identity();
     }
 
     float gain_r = 1.0f;
     float gain_g = 1.0f;
     float gain_b = 1.0f;
-    if (!wb_in_deadzone) {
+    if (wb_active) {
         const float gmin = std::min(cfg.gain_min, cfg.gain_max);
         const float gmax = std::max(cfg.gain_min, cfg.gain_max);
         gain_r = std::clamp(raw_r, gmin, gmax);
         gain_g = std::clamp(raw_g, gmin, gmax);
         gain_b = std::clamp(raw_b, gmin, gmax);
+    }
+
+    if (luma_normal && gain_r == 1.0f && gain_g == 1.0f && gain_b == 1.0f) {
+        return FishDetLutTable::identity();
     }
 
     FishDetLutTable table{};

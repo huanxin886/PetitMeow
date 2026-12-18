@@ -2185,16 +2185,8 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.beachcombing_det_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_BEACHCOMBING_DET", "auto");
     opts.beachcombing_det_crop_precision =
         read_env_str_or_default("PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP", "auto");
-    const std::string lut_env = read_env_str_or_default("PETIT_FISH_DET_LUT", "");
-    std::string lut_norm;
-    lut_norm.reserve(lut_env.size());
-    for (unsigned char ch : lut_env) {
-        if (!std::isspace(ch)) {
-            lut_norm.push_back(static_cast<char>(std::tolower(ch)));
-        }
-    }
-    opts.fish_det_lut_enabled =
-        (lut_norm == "1" || lut_norm == "true" || lut_norm == "on" || lut_norm == "yes");
+    opts.fish_det_lut = fish_det_lut_config_from_env();
+    opts.fish_det_lut_enabled = opts.fish_det_lut.enabled;
     return opts;
 }
 
@@ -2406,8 +2398,8 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
         any_loaded = true;
     }
     {
-        FishDetLutConfig lut_cfg = fish.lut_config();
-        lut_cfg.enabled = opts.fish_det_lut_enabled;
+        FishDetLutConfig lut_cfg = opts.fish_det_lut;
+        lut_cfg.enabled = opts.fish_det_lut.enabled || opts.fish_det_lut_enabled;
         fish.set_lut_config(lut_cfg);
     }
     if (load_inland_seg_chain(inland_seg,

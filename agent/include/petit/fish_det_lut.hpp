@@ -3,14 +3,23 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <optional>
+#include <string_view>
 
 #include "petit/image.hpp"
 #include "petit/types.hpp"
 
 namespace petit {
 
+enum class FishDetLutPreset {
+    NightGamma = 0,
+    NightGammaStrong = 1,
+    WbAndGamma = 2,
+};
+
 struct FishDetLutConfig {
     bool enabled = false;
+    bool enable_white_balance = false;
     int update_interval_frames = 45;
     int sample_w = 64;
     int sample_h = 36;
@@ -18,10 +27,15 @@ struct FishDetLutConfig {
     float gain_max = 1.35f;
     float ema_alpha = 0.20f;
     float wb_deadzone = 0.08f;
-    float dark_luma_threshold = 0.36f;
+    float dark_luma_threshold = 0.28f;
     float dark_luma_floor = 0.10f;
-    float gamma_min = 0.72f;
+    float gamma_min = 0.78f;
 };
+
+FishDetLutConfig make_fish_det_lut_preset(FishDetLutPreset preset, bool enabled = false) noexcept;
+std::optional<FishDetLutPreset> parse_fish_det_lut_preset(std::string_view raw) noexcept;
+const char* fish_det_lut_preset_to_string(FishDetLutPreset preset) noexcept;
+FishDetLutConfig fish_det_lut_config_from_env() noexcept;
 
 struct FishDetLutTable {
     // 按 RGB 顺序存储：lut[0]=R, lut[1]=G, lut[2]=B。
