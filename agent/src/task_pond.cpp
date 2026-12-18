@@ -3564,7 +3564,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             !frame_geometry_ok(ctx, fv, geometry, safe)) {
                             return false;
                         }
-                        const auto fresh_scene = segment_frame(fv);
+                        // 瞄准阶段角色原地未动，confirmed_scene 水面有效时直接复用（省去每次 HitCast 2×400ms 冗余 ONNX 分割），
+                        // 仅在 confirmed_scene 水面无效时回退现跑分割。
+                        const detail::PondSceneSegment owned_auth_scene =
+                            pond_scene_water_valid(confirmed_scene) ? detail::PondSceneSegment{} : segment_frame(fv);
+                        const detail::PondSceneSegment& fresh_scene =
+                            pond_scene_water_valid(confirmed_scene) ? confirmed_scene : owned_auth_scene;
                         const ImageView auth_route_mask = fresh_scene.white_line_mask.empty()
                                                               ? ImageView{}
                                                               : fresh_scene.white_line_mask.view();
@@ -3618,10 +3623,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             confirmed_fish_t = now_auth_s;
                             release_verified = frame_ok;
                         } else {
-                            // 实线白圈正压在暗色鱼影上方时，单帧鱼影检测易被白圈遮挡（多鱼池塘中可能只检出 100px 外的邻鱼）；
-                            // 若 ONNX 实线分类器已确认高亮实线且落点在实时有效水面内、近期有新鲜鱼影观测，允许遮挡放行。
+                            // 实线白圈正压在暗色鱼影上方时，单帧鱼影检测易被白圈遮挡（多鱼池塘中可能只检出 200px+ 外的邻鱼）；
+                            // 若 ONNX 实线分类器已确认高亮实线且落点在实时有效水面内、近期有新鲜鱼影观测，允许遮挡放行（非仅钓金鱼时放宽至 260px）。
                             const double occluded_tol =
-                                cfg.fishing.use_onnx ? (185.0 * ctx.mapper->scale()) : auth_tol;
+                                cfg.fishing.use_onnx
+                                    ? ((cfg.fishing.target_quality == "gold_only" ? 185.0 : 260.0) * ctx.mapper->scale())
+                                    : auth_tol;
                             release_verified = fresh_enough && bob_d <= occluded_tol && frame_ok;
                         }
                         if (!release_verified) {
