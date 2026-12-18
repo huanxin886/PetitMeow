@@ -4244,6 +4244,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                  (desc.empty() ? "补食未确认" : desc) + "，鱼塘钓鱼已停止");
                             break;
                         }
+                        // 补食成功后角色仍在原地且正面向鱼影，清除 skip_search_once 并标记原地连钓，
+                        // 避免补食完白白放弃眼前的鱼影走开寻路（v62 实测浪费 4s+）。
+                        skip_search_once = false;
+                        if (cfg.route_material == "white_line") {
+                            last_cast_released_here = true;
+                            chain_fish_ready = true;
+                        }
                     }
                     if (reel == detail::PondReelOutcome::Caught && cfg.fishing.auto_claim_footprints &&
                         !ctx.should_stop() && !elapsed(ctx, deadline) &&
@@ -4554,16 +4561,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 moved ? std::abs(std::remainder(move_step.angle - last_move_angle, 2.0 * std::numbers::pi)) *
                             (180.0 / std::numbers::pi)
                       : 0.0;
-            const bool sharp_steering = guiding_back || pivot_turn_active || turn_delta_deg >= 40.0;
+            const bool sharp_steering = pivot_turn_active || turn_delta_deg >= 40.0;
+            const double guide_back_slice_s =
+                (last_guide_back_dist >= 55.0 * cur_scale) ? 0.26 : 0.14;
             const double gentle_slice_s =
                 (cfg.route_material == "white_line" && tuning.water_watch_enabled)
                     ? std::max(kPondBendCruiseStepDurS, 0.28)
                     : kPondBendCruiseStepDurS;
             const double step_slice_s =
-                sharp_steering
-                    ? kPondSharpBendCruiseStepDurS
-                    : (gentle_mode ? gentle_slice_s
-                                   : (tuning.cruise_step_s > 0.0 ? tuning.cruise_step_s : kPondSprintStepDurS));
+                guiding_back
+                    ? guide_back_slice_s
+                    : (sharp_steering
+                           ? kPondSharpBendCruiseStepDurS
+                           : (gentle_mode ? gentle_slice_s
+                                          : (tuning.cruise_step_s > 0.0 ? tuning.cruise_step_s : kPondSprintStepDurS)));
             const double rem_slice_s = std::max(0.0, step_slice_s - slew_spent_s);
             if (rem_slice_s > 0.005 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
                 // 持续水体算法检测水中鱼影（替代固定间隔盲目 sleep_s）：
