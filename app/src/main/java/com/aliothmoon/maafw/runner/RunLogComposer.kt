@@ -136,6 +136,7 @@ class RunLogComposer(
             // 注意：TASK_RESULT 协议行由执行端直接通道消费，Composer 仅屏蔽原始 JSON，绝不借此推断业务成功
             if (event.line.trimStart().startsWith(AgentResultChannel.TASK_RESULT_PREFIX)) return null
             if (DatasetCaptureBus.onShotLine(event.line)) return null
+            if (ScreenshotGallerySyncBus.onGalleryLine(event.line)) return null
             if (PiConfigAckBus.onAckLine(event.line, sourceExecutionId = executionId)) return null
             if (AutoOpsRiskBus.inspectAgentLine(event.line)) {
                 val payload = event.line.trim().removePrefix(

@@ -343,6 +343,7 @@ void AgentRuntime::log_user(const char* level, std::string_view msg) const {
 void AgentRuntime::log_from_ctx(std::string_view msg) const {
     if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:SHOT@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:GALLERY@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:TASK_RESULT@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:RISK@@ ", 0) == 0) {

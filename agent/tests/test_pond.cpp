@@ -831,6 +831,8 @@ PETIT_TEST(RadiantScreenshotPathSafetyMaskUidAndUniqueNaming) {
     EXPECT_TRUE(s1.path != s2.path);
     EXPECT_TRUE(fs::is_regular_file(s1.path));
     EXPECT_TRUE(fs::is_regular_file(s2.path));
+    EXPECT_TRUE(std::find(logs.begin(), logs.end(), "@@PETIT:GALLERY@@ " + s1.path.string()) != logs.end());
+    EXPECT_TRUE(std::find(logs.begin(), logs.end(), "@@PETIT:GALLERY@@ " + s2.path.string()) != logs.end());
 
     const auto loaded1 = load_png_file(s1.path);
     EXPECT_TRUE(loaded1.ok());

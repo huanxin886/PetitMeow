@@ -300,8 +300,15 @@ RadiantScreenshotSaveResult save_radiant_catch_screenshot(TaskContext& ctx,
 
     out.saved = true;
     out.path = target_path;
+    std::string gallery_path = target_path.string();
+    gallery_path.erase(
+        std::remove_if(gallery_path.begin(), gallery_path.end(),
+                       [](char c) { return c == '\r' || c == '\n'; }),
+        gallery_path.end());
+    ctx.emit_log("@@PETIT:GALLERY@@ " + gallery_path);
     const std::string name_note = fish_name.empty() ? std::string() : ("（" + std::string(fish_name) + "）");
-    detail::emit_info(ctx, "已保存焕彩鱼获截图" + name_note + "：" + target_path.filename().string());
+    const std::string kind_label = (mode == "miracle_feast") ? "奇迹的盛宴截图" : "焕彩鱼获截图";
+    detail::emit_info(ctx, "已保存" + kind_label + name_note + "：" + target_path.filename().string());
     return out;
 }
 

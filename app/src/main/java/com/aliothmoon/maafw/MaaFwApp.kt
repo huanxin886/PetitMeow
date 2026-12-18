@@ -46,6 +46,7 @@ import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunnerPort
+import com.aliothmoon.maafw.runner.ScreenshotGallerySyncBus
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleMissedReporter
 import com.aliothmoon.maafw.schedule.ShizukuDownMonitor
@@ -96,6 +97,7 @@ class MaaFwApp : Application() {
         AppLocales.init(this)
         // 采集目录只需建一次；真正开不开由每轮开始时的开关决定
         DatasetCaptureBus.configure(filesDir)
+        ScreenshotGallerySyncBus.configure(this)
         CrashHandler(
             onBeforeSystemCrash = { thread, throwable ->
                 AppShutdownCoordinator.emergencyShutdownOnCrash(
