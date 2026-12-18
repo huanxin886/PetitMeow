@@ -445,10 +445,6 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
         std::erase_if(candidates, [&](const FishShadow& fish) {
             return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720);
         });
-        // 白线鱼塘 ONNX 首检漏检时，用轻量级水体对比度暗鱼/金鱼检测兜底，杜绝清晰黑影鱼漏检。
-        if (candidates.empty() && cfg.route_material == "white_line") {
-            candidates = pond_fish_fast_water(ctx, cfg, frame, scene, feet, route);
-        }
     }
     return candidates;
 }
