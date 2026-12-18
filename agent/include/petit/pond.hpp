@@ -26,7 +26,7 @@ struct PondTuningConfig {
     // 2. 持续水体算法找鱼与刹停
     bool water_watch_enabled = true;
     int water_watch_slice_ms = 45;         // 巡航切片内水体抓帧间隔（ms）
-    double water_watch_min_score = 38.0;   // 非金鱼影最低水体差分评分
+    double water_watch_min_score = 55.0;   // 非金鱼影最低水体差分评分（过滤弱水纹，防高频误刹）
     double water_watch_false_brake_cooldown_s = 1.2;
     double water_watch_confirm_fail_cooldown_s = 2.5;
     bool water_watch_during_guide_back = false;
@@ -34,6 +34,7 @@ struct PondTuningConfig {
 
     // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 消除远距 req_r 超限撤竿）
     bool prefer_closest_fish = true;       // 优先锁定距脚底最近的可达鱼影
+    bool skip_confirm_when_still = true;   // 静止态且全量检鱼高分命中时复用当前分割直锁（省 ~0.85s + 消 confirm_failed）
     double wl_min_fish_cy_720 = 210.0;     // 白线高吞吐模式最小 720p Y（过滤 y=188 等超限远鱼）
     double wl_max_fish_dist_720 = 235.0;   // 白线高吞吐模式最大 720p 脚距
     double confirm_settle_moving_s = 0.15;

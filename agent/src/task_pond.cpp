@@ -1342,6 +1342,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         rd_bool("water_watch_during_guide_back", t.water_watch_during_guide_back);
         rd_bool("allow_fish_during_turn", t.allow_fish_during_turn);
         rd_bool("prefer_closest_fish", t.prefer_closest_fish);
+        rd_bool("skip_confirm_when_still", t.skip_confirm_when_still);
         rd_dbl("wl_min_fish_cy_720", 95.0, 360.0, t.wl_min_fish_cy_720);
         rd_dbl("wl_max_fish_dist_720", 120.0, 420.0, t.wl_max_fish_dist_720);
         rd_dbl("confirm_settle_moving_s", 0.04, 0.40, t.confirm_settle_moving_s);
@@ -1394,6 +1395,7 @@ bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& d
     rd_bool("water_watch_during_guide_back", dst.water_watch_during_guide_back);
     rd_bool("allow_fish_during_turn", dst.allow_fish_during_turn);
     rd_bool("prefer_closest_fish", dst.prefer_closest_fish);
+    rd_bool("skip_confirm_when_still", dst.skip_confirm_when_still);
     rd_dbl("wl_min_fish_cy_720", 95.0, 360.0, dst.wl_min_fish_cy_720);
     rd_dbl("wl_max_fish_dist_720", 120.0, 420.0, dst.wl_max_fish_dist_720);
     rd_dbl("confirm_settle_moving_s", 0.04, 0.40, dst.confirm_settle_moving_s);
@@ -3080,30 +3082,69 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
             auto cf = confirm.value.view();
             if (route_frame_changed(frame, cf) && ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper)) {
-                auto confirmed_scene = segment_frame(cf);
-                auto confirmed_route = observe_pond_route(cf, heading, confirmed_scene);
+                const bool fast_still_direct =
+                    !was_in_motion && tuning.skip_confirm_when_still &&
+                    cfg.route_material == "white_line" &&
+                    cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
+                    (candidates.front().is_gold || candidates.front().score >= 60);
+                detail::PondSceneSegment confirmed_scene{};
+                LineObservation confirmed_route{};
+                if (fast_still_direct) {
+                    confirmed_scene.white_line_mask = scene.white_line_mask.empty() ? Image{} : scene.white_line_mask.clone();
+                    confirmed_scene.soil_mask = scene.soil_mask.empty() ? Image{} : scene.soil_mask.clone();
+                    confirmed_scene.water.mask_small = scene.water.mask_small.empty() ? Image{} : scene.water.mask_small.clone();
+                    confirmed_scene.water.mode = scene.water.mode;
+                    confirmed_scene.water.river_area_720 = scene.water.river_area_720;
+                    confirmed_scene.water.river_ratio = scene.water.river_ratio;
+                    confirmed_scene.water.med_h = scene.water.med_h;
+                    confirmed_scene.water.med_v = scene.water.med_v;
+                    confirmed_scene.hud_valid = scene.hud_valid.empty() ? Image{} : scene.hud_valid.clone();
+                    confirmed_scene.size = scene.size;
+                    confirmed_scene.from_onnx = scene.from_onnx;
+                    confirmed_scene.water_px = scene.water_px;
+                    confirmed_scene.soil_px = scene.soil_px;
+                    confirmed_route = route;
+                    if (!route.mask.empty()) confirmed_route.mask = route.mask.clone();
+                } else {
+                    confirmed_scene = segment_frame(cf);
+                    confirmed_route = observe_pond_route(cf, heading, confirmed_scene);
+                }
+                const bool confirm_feet_dry =
+                    pond_scene_water_valid(confirmed_scene) &&
+                    !mask_at(confirmed_scene.water.mask_small.view(), confirmed_scene.size, confirmed_route.feet);
                 bool confirm_route_direct = (confirmed_route.status == RouteStatus::Follow);
                 bool confirm_route_usable =
                     confirm_route_direct ||
-                    (route.status == RouteStatus::Follow && pond_scene_water_valid(confirmed_scene));
+                    (route.status == RouteStatus::Follow && pond_scene_water_valid(confirmed_scene)) ||
+                    (tuning.allow_fish_during_turn && confirm_feet_dry);
                 if (!confirm_route_direct && confirm_route_usable) {
-                    // 停步复核帧仅因夜间/边缘单帧路线抖动丢线时，沿用已确认脚位与路面掩膜完成鱼影二次核验，
+                    // 停步复核帧仅因夜间/边缘单帧路线抖动丢线或预对准微偏离线时，沿用已确认脚位与路面掩膜完成鱼影核验，
                     // 仍由 pond_fish / is_safe_target 严格校验水域与防跨陆桥门控。
                     confirmed_route.feet = route.feet;
                     if (confirmed_route.mask.empty() && !route.mask.empty()) {
                         confirmed_route.mask = route.mask.clone();
                     }
                 }
-                auto confirmed_fish = confirm_route_usable
-                                          ? pond_fish(ctx, cfg, cf, confirmed_scene,
-                                                      confirmed_route.feet,
-                                                      confirmed_route.mask.view(),
-                                                      /*confirming=*/true)
-                                          : std::vector<FishShadow>{};
+                auto confirmed_fish = fast_still_direct
+                                          ? candidates
+                                          : (confirm_route_usable
+                                                 ? pond_fish(ctx, cfg, cf, confirmed_scene,
+                                                             confirmed_route.feet,
+                                                             confirmed_route.mask.view(),
+                                                             /*confirming=*/true)
+                                                 : std::vector<FishShadow>{});
+                if (!fast_still_direct && !confirmed_fish.empty()) {
+                    const double c_scale = ctx.mapper->scale();
+                    std::erase_if(confirmed_fish, [&](const FishShadow& f) {
+                        return !wl_fish_reachable_720(f, confirmed_route.feet, c_scale, cfg, tuning);
+                    });
+                }
                 const double first_match_radius =
                     (was_in_motion ? 180.0 : kLockRadius720) * ctx.mapper->scale();
                 std::optional<FishShadow> locked;
-                if (confirm_route_usable) {
+                if (fast_still_direct) {
+                    locked = candidates.front();
+                } else if (confirm_route_usable) {
                     for (const auto& cand : candidates) {
                         locked = match_pond_fish_for_confirm(
                             cand, confirmed_fish, first_match_radius, cfg.fishing.target_quality);

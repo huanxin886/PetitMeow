@@ -2389,7 +2389,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         }
                         const bool strong_ai_solid_nearby =
                             rbh.ai_used && is_verified_solid_reticle(rbh) &&
-                            rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.80;
+                            rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.80 &&
+                            nearby_d_720 <= 62.0;
                         if (strong_ai_solid_nearby) {
                             // 连续 2 帧 ONNX 确认实线白圈且近邻存在真实鱼影：游戏引擎已锁定该鱼，
                             // 直接松手抛竿，严禁在多鱼场景叠加带噪声速度提前量微调把已亮白圈拖离鱼身。
