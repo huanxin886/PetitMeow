@@ -24,6 +24,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -31,6 +36,16 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** 与特权侧 `TouchPointerSequence.MAX_CONTACTS` 同值；校验在那边做，这里只是不把依赖伸进 bridge */
 const val MAX_PREVIEW_CONTACTS = 16
+
+/**
+ * 后台虚拟屏预览坐标源原子快照：将实测虚拟屏尺寸、displayGeneration 与 displayId 绑定在一起，
+ * 避免特权进程重连或虚拟屏重建瞬间出现「旧尺寸 + 新代次」或「新尺寸 + 旧代次」的撕裂。
+ */
+data class PreviewCoordinateSource(
+    val resolution: DisplayResolution? = null,
+    val displayGeneration: Long = -1L,
+    val displayId: Int = -1,
+)
 
 /**
  * 预览上的一次触点，坐标在虚拟屏坐标系
@@ -64,6 +79,13 @@ interface PreviewPort {
     /** 变了就得换一块 Surface 再 [attachSurface]：手上这块交给过别的特权进程，不能再用 */
     val surfaceEpoch: StateFlow<Int>
 
+    /** 后台虚拟屏预览坐标源（实测尺寸 + displayGeneration 原子快照） */
+    val coordinateSource: StateFlow<PreviewCoordinateSource>
+        get() = DEFAULT_COORDINATE_SOURCE
+
+    /** 从特权服务原子重同步虚拟屏尺寸与 displayGeneration */
+    suspend fun resyncCoordinateSource(): PreviewCoordinateSource = coordinateSource.value
+
     fun attachSurface(surface: Surface)
     fun detachSurface()
 
@@ -71,11 +93,13 @@ interface PreviewPort {
      * 用户在预览上的手动操作，坐标已换算到虚拟屏坐标系
      * 与 MaaFramework 注入的是同一条 InputControlUtils 通路，会走同一份触点回调
      *
-     * [contact] 是 0..15 的手指槽位，由 UI 侧按 Compose PointerId 分配
+     * [contact] 是 0..15 的手指槽位，由 UI 侧按 Compose PointerId 分配；
+     * [displayGeneration] 为触发该触摸时的虚拟屏代次（默认 -1L 兼容旧调用方），
+     * 若 `displayGeneration >= 0L` 且与当前活跃代次不一致，将在发往 Binder 前直接丢弃。
      */
-    fun touchDown(x: Int, y: Int, contact: Int)
-    fun touchMove(x: Int, y: Int, contact: Int)
-    fun touchUp(x: Int, y: Int, contact: Int)
+    fun touchDown(x: Int, y: Int, contact: Int, displayGeneration: Long = -1L)
+    fun touchMove(x: Int, y: Int, contact: Int, displayGeneration: Long = -1L)
+    fun touchUp(x: Int, y: Int, contact: Int, displayGeneration: Long = -1L)
 
     /**
      * 探测后台虚拟屏上是否有存活的目标应用（或任意活跃应用），用于关后台开关零误杀与前台起跑前热迁决策。
@@ -123,6 +147,10 @@ interface PreviewPort {
 
     /** 查询特权进程当前生效的预览模式与降级原因 JSON */
     suspend fun getPreviewStatusJson(): String = ""
+
+    companion object {
+        private val DEFAULT_COORDINATE_SOURCE = MutableStateFlow(PreviewCoordinateSource())
+    }
 }
 
 /**
@@ -162,8 +190,12 @@ class RemotePreviewPort(
     private val _surfaceEpoch = MutableStateFlow(0)
     override val surfaceEpoch: StateFlow<Int> = _surfaceEpoch.asStateFlow()
 
+    private val _coordinateSource = MutableStateFlow(PreviewCoordinateSource())
+    override val coordinateSource: StateFlow<PreviewCoordinateSource> = _coordinateSource.asStateFlow()
+
     private val markerId = AtomicLong(0L)
     private var cleanupJob: Job? = null
+    private var resyncJob: Job? = null
 
     private val _markers = MutableStateFlow<List<PreviewTouchMarker>>(emptyList())
     override val markers: StateFlow<List<PreviewTouchMarker>> = _markers.asStateFlow()
@@ -195,9 +227,15 @@ class RemotePreviewPort(
                 if (state == PrivilegedServiceState.Connected) {
                     push(current.get())
                     syncPreviewControlState()
+                    // 08-D: 异步原子重同步后台虚拟屏坐标源，避免阻塞 serviceState 断连事件响应
+                    resyncJob?.cancel()
+                    resyncJob = scope.launch { resyncCoordinateSource() }
                 } else {
-                    // 特权服务断开后预览画面不再更新，及时通知释放纯预览 FPS 轮询协程
+                    // 特权服务断开后预览画面不再更新，及时取消挂起同步并通知释放纯预览 FPS 轮询协程
+                    resyncJob?.cancel()
+                    resyncJob = null
                     updatePreviewActive(false)
+                    _coordinateSource.value = PreviewCoordinateSource()
                 }
             }
         }
@@ -211,11 +249,40 @@ class RemotePreviewPort(
         }
     }
 
+    override suspend fun resyncCoordinateSource(): PreviewCoordinateSource {
+        val service = servicePort.serviceOrNull()
+        if (service == null) {
+            val empty = PreviewCoordinateSource()
+            _coordinateSource.value = empty
+            return empty
+        }
+        val infoJson = withTimeoutOrNull(VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS) {
+            withContext(ioDispatcher ?: MaaDispatchers.IO) {
+                callLegacySafe("getVirtualDisplayInfo") { service.virtualDisplayInfo }
+            }
+        }
+        val parsed = parseCoordinateSource(infoJson) ?: return _coordinateSource.value
+        val previous = _coordinateSource.getAndSetIfChanged(parsed)
+        if (previous.displayGeneration > 0L &&
+            parsed.displayGeneration > 0L &&
+            previous.displayGeneration != parsed.displayGeneration
+        ) {
+            Timber.i(
+                "preview coordinate source generation changed: %d -> %d (%s)",
+                previous.displayGeneration,
+                parsed.displayGeneration,
+                parsed.resolution,
+            )
+        }
+        return parsed
+    }
+
     override fun attachSurface(surface: Surface) {
         synchronized(this) {
             if (current.getAndSet(surface) !== surface) handedTo = null
         }
         push(surface)
+        scope.launch { resyncCoordinateSource() }
     }
 
     override fun detachSurface() {
@@ -227,11 +294,35 @@ class RemotePreviewPort(
         clearMarkers()
     }
 
-    override fun touchDown(x: Int, y: Int, contact: Int) = withService { it.touchDown(x, y, contact) }
+    override fun touchDown(x: Int, y: Int, contact: Int, displayGeneration: Long) {
+        if (isStaleDisplayGeneration(displayGeneration)) return
+        withService { it.touchDown(x, y, contact) }
+    }
 
-    override fun touchMove(x: Int, y: Int, contact: Int) = withService { it.touchMove(x, y, contact) }
+    override fun touchMove(x: Int, y: Int, contact: Int, displayGeneration: Long) {
+        if (isStaleDisplayGeneration(displayGeneration)) return
+        withService { it.touchMove(x, y, contact) }
+    }
 
-    override fun touchUp(x: Int, y: Int, contact: Int) = withService { it.touchUp(x, y, contact) }
+    override fun touchUp(x: Int, y: Int, contact: Int, displayGeneration: Long) {
+        if (isStaleDisplayGeneration(displayGeneration)) return
+        withService { it.touchUp(x, y, contact) }
+    }
+
+    /** 08-G: 在发往 Binder 前拦截旧代次预览触摸（displayGeneration < 0 保持旧调用方兼容） */
+    private fun isStaleDisplayGeneration(displayGeneration: Long): Boolean {
+        if (displayGeneration < 0L) return false
+        val activeGeneration = _coordinateSource.value.displayGeneration
+        if (displayGeneration != activeGeneration) {
+            Timber.d(
+                "dropping stale preview touch before Binder: eventGen=%d activeGen=%d",
+                displayGeneration,
+                activeGeneration,
+            )
+            return true
+        }
+        return false
+    }
 
     override suspend fun isTargetAliveOnVirtualDisplay(packageName: String?): Boolean {
         val service = servicePort.serviceOrNull() ?: return false
@@ -478,7 +569,40 @@ class RemotePreviewPort(
         }
     }
 
-    private companion object {
+    private fun MutableStateFlow<PreviewCoordinateSource>.getAndSetIfChanged(
+        next: PreviewCoordinateSource,
+    ): PreviewCoordinateSource {
+        val prev = value
+        if (prev != next) {
+            value = next
+        }
+        return prev
+    }
+
+    internal companion object {
         const val VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS = 5_000L
+
+        /**
+         * 从特权侧 `getVirtualDisplayInfo()` JSON 原子解析虚拟屏尺寸与 displayGeneration：
+         * 优先采信实测 `actualWidth/actualHeight`，未就绪时回退配置 `width/height`。
+         */
+        internal fun parseCoordinateSource(infoJson: String?): PreviewCoordinateSource? {
+            if (infoJson.isNullOrBlank()) return null
+            val obj = runCatching { Json.parseToJsonElement(infoJson).jsonObject }.getOrNull() ?: return null
+            val displayId = obj["displayId"]?.jsonPrimitive?.intOrNull ?: -1
+            val generation = obj["displayGeneration"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: -1L
+            val actualW = obj["actualWidth"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val actualH = obj["actualHeight"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val cfgW = obj["width"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val cfgH = obj["height"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val width = actualW ?: cfgW
+            val height = actualH ?: cfgH
+            val resolution = if (width != null && height != null) DisplayResolution(width, height) else null
+            return PreviewCoordinateSource(
+                resolution = resolution,
+                displayGeneration = generation,
+                displayId = displayId,
+            )
+        }
     }
 }

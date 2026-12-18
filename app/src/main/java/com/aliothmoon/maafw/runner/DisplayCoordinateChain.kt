@@ -615,6 +615,8 @@ object DisplayDiagnosticsBuilder {
         val verificationSource = when {
             touchMappingVerifiedOverride == true -> "EXPLICIT_VERIFICATION"
             touchMappingVerifiedOverride == false -> "EXPLICIT_REJECTED"
+            // cachedImage 缺失时由 nativeDim 兜底参与九点自检，显式标注回退来源，避免静默报完整缓存图自检
+            autoPresetEligible && cachedImage == null -> "PRESET_FULLSCREEN_SELF_CHECK_NATIVE_FALLBACK"
             autoPresetEligible -> "PRESET_FULLSCREEN_SELF_CHECK"
             else -> "UNVERIFIED_CUSTOM_OR_OFFSET"
         }
@@ -694,6 +696,13 @@ object DisplayDiagnosticsBuilder {
             if (normalizedRole == null) putIfAbsent("remoteRole", "remote_role_unobserved")
             if (normalizedActualSize == null) putIfAbsent("actualDisplaySize", "actual_display_size_unobserved")
             if (normalizedActualRot == null) putIfAbsent("actualRotation", "actual_rotation_unobserved")
+            if (cachedImage == null) {
+                // 08-A: cachedImage 未观测时记录显式回退原因，避免静默以 nativeDim 顶替
+                putIfAbsent(
+                    "cachedImage",
+                    if (nativeDim != null) "cached_image_unobserved_fallback_to_native" else "cached_image_unobserved",
+                )
+            }
         }
 
         return DisplayDiagnosticsSnapshot(
