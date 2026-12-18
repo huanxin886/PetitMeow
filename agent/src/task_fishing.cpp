@@ -195,12 +195,12 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         ctx.clock->sleep_s(0.08);
         (void)ctx.touch->up(0);
 
-        const double deadline = ctx.clock->now_s() + (attempt == 0 ? 1.35 : 1.85);
+        const double deadline = ctx.clock->now_s() + (attempt == 0 ? 0.90 : (attempt == 1 ? 1.15 : 1.25));
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 return false;
             }
-            ctx.clock->sleep_s(0.12);
+            ctx.clock->sleep_s(0.10);
             auto cap = ctx.frames->capture();
             if (cap.ok() && is_idle_hud(ctx, cap.value.view())) {
                 return true;

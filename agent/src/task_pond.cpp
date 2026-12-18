@@ -3453,6 +3453,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     nearest = &f;
                                 }
                             }
+                            // 白线模式若原鱼已游偏超 95px 但同屏仍有可达活鱼（<=220px），直接就近改追活鱼，
+                            // 避免对着原坐标空水白瞄至超时再触发长耗时取消收竿。
+                            if (!nearest && cfg.route_material == "white_line") {
+                                double best_alt_d = 220.0 * ctx.mapper->scale();
+                                for (const auto& f : fresh_fish) {
+                                    if (cfg.fishing.target_quality == "gold_only" && !f.is_gold) continue;
+                                    if (!wl_fish_reachable_720(f, confirmed_route.feet, ctx.mapper->scale(), cfg, tuning)) {
+                                        continue;
+                                    }
+                                    const double d = distance(center(f), center(tracked));
+                                    if (d <= best_alt_d) {
+                                        best_alt_d = d;
+                                        nearest = &f;
+                                    }
+                                }
+                            }
                             if (nearest) same = *nearest;
                         }
                         if (!same) {
