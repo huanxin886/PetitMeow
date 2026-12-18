@@ -318,17 +318,18 @@ public:
             }
 
             if (leaving) {
-                // 每次采收后必须真实推进至少一步并重新经过普通白线，防止静止/抖动帧过早解除冷却导致同站复砍。
+                // 每次采收后必须真实推进至少 2 步并重新经过普通白线，防止静止/抖动帧或离站跳过 tile 推理时过早解除冷却导致同站复砍。
                 if (route.station_side ||
                     std::hypot(route.nearest.x - route.feet.x, route.nearest.y - route.feet.y) > 22.0 * scale) {
                     clear_steps = 0;
-                } else if (steps_since_harvest > 0 && step_progressed && ++clear_steps >= 2) {
+                } else if (steps_since_harvest >= 2 && step_progressed && ++clear_steps >= 2) {
                     leaving = false;
                 }
             }
 
-            // #762 密集树冠下身后晚露点位短距回退补砍（单次有界 <= 1.50s，避免反复折返死循环）。
-            if (behind_reveal.found && !route.station_side && !leaving && moved && !backtrack_used_) {
+            // #762 密集树冠下身后晚露点位短距回退补砍（单次有界 <= 1.50s，且须远离刚砍站点 >= 6 步避免倒退复砍死循环）。
+            if (behind_reveal.found && !route.station_side && !leaving && moved &&
+                !backtrack_used_ && steps_since_last_harvest_ >= 6) {
                 backtrack_used_ = true;
                 const double back_angle = std::remainder(heading + kPi, 2.0 * kPi);
                 const double back_s = std::clamp(
@@ -341,7 +342,6 @@ public:
                 }
             }
             if (route.station_side && !leaving) {
-                backtrack_used_ = false;
                 still = 0;
                 low_texture_steps = 0;
                 const HarvestOutcome outcome = harvest(route, frame);
@@ -369,6 +369,7 @@ public:
                 leaving = true;
                 clear_steps = 0;
                 steps_since_harvest = 0;
+                steps_since_last_harvest_ = 0;
                 pivot_turn_active = false;
                 has_prev_route = false;
                 previous = {};
@@ -397,6 +398,12 @@ public:
             }
             if (leaving) {
                 ++steps_since_harvest;
+            }
+            if (steps_since_last_harvest_ < 100) {
+                ++steps_since_last_harvest_;
+            }
+            if (steps_since_last_harvest_ >= 6) {
+                backtrack_used_ = false;
             }
             // 修复 [H-05]：推杆结束后补齐 >= 0.10s 画面结算等待，避免紧贴抬指截到移动前缓存帧。
             wait(0.10);
@@ -534,7 +541,8 @@ private:
                 obs.station_side = pick.side;
                 obs.station = pick.station;
             } else if (out_behind_reveal != nullptr) {
-                *out_behind_reveal = pick_behind_reveal_station(trusted, /*recently_chopped_behind=*/false);
+                const bool recently_chopped = (steps_since_last_harvest_ < 8);
+                *out_behind_reveal = pick_behind_reveal_station(trusted, recently_chopped);
             }
         }
         return obs;
@@ -817,6 +825,7 @@ private:
     ChopTileSegmenterAI chop_tile_ai_{};
     ChopTileTrustTracker tile_tracker_{};
     bool backtrack_used_ = false;
+    int steps_since_last_harvest_ = 100;
     NetworkReconnectGuard net_guard_{};
 };
 
