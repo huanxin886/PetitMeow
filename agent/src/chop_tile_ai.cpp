@@ -190,6 +190,94 @@ void ChopTileSegmenterAI::apply_chop_hud_and_player_mask(Image& mask, const Coor
     zero_rect(mask, pcx - half_w, pcy - top_h, pcx + half_w, pcy + bot_h);
 }
 
+void zero_prob_rect(std::vector<float>& prob, int w, int h, int x0, int y0, int x1, int y1) {
+    const int cx0 = std::clamp(x0, 0, w);
+    const int cy0 = std::clamp(y0, 0, h);
+    const int cx1 = std::clamp(x1, cx0, w);
+    const int cy1 = std::clamp(y1, cy0, h);
+    for (int y = cy0; y < cy1; ++y) {
+        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = cx0; x < cx1; ++x) {
+            prob[off + static_cast<std::size_t>(x)] = 0.0f;
+        }
+    }
+}
+
+void apply_chop_hud_and_player_mask_prob(std::vector<float>& prob, int w, int h, const CoordMapper* mapper) {
+    const Rect safe = (mapper != nullptr && !mapper->safe_rect().empty())
+                          ? mapper->safe_rect()
+                          : Rect{0, 0, w, h};
+    const double sx = static_cast<double>(safe.w) / 1280.0;
+    const double sy = static_cast<double>(safe.h) / 720.0;
+    zero_prob_rect(prob, w, h, safe.x, safe.y, safe.x + static_cast<int>(std::lround(230.0 * sx)),
+                   safe.y + static_cast<int>(std::lround(135.0 * sy)));
+    zero_prob_rect(prob, w, h, safe.right() - static_cast<int>(std::lround(260.0 * sx)), safe.y,
+                   safe.right(), safe.y + static_cast<int>(std::lround(120.0 * sy)));
+    zero_prob_rect(prob, w, h, safe.x, safe.bottom() - static_cast<int>(std::lround(220.0 * sy)),
+                   safe.x + static_cast<int>(std::lround(260.0 * sx)), safe.bottom());
+    zero_prob_rect(prob, w, h, safe.right() - static_cast<int>(std::lround(280.0 * sx)),
+                   safe.bottom() - static_cast<int>(std::lround(240.0 * sy)), safe.right(), safe.bottom());
+    const int pcx = safe.x + safe.w / 2;
+    const int pcy = safe.y + static_cast<int>(std::lround(safe.h * 0.48));
+    const int half_w = std::max(12, static_cast<int>(std::lround(44.0 * sx)));
+    const int top_h = std::max(16, static_cast<int>(std::lround(108.0 * sy)));
+    const int bot_h = std::max(12, static_cast<int>(std::lround(48.0 * sy)));
+    zero_prob_rect(prob, w, h, pcx - half_w, pcy - top_h, pcx + half_w, pcy + bot_h);
+}
+
+// 双阈值滞后连通域补全：仅保留包含至少一个 prob >= seed_thr 像素的 prob >= grow_thr 8-连通域。
+Image hysteresis_tile_mask(const std::vector<float>& prob, int w, int h, double seed_thr, double grow_thr) {
+    Image out(w, h, PixelFormat::Gray8, 0);
+    const float s_thr = static_cast<float>(seed_thr);
+    const float g_thr = static_cast<float>(std::min(seed_thr, grow_thr));
+    if (g_thr >= s_thr) {
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t* dst = out.row(y);
+            const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+            for (int x = 0; x < w; ++x) {
+                if (prob[off + static_cast<std::size_t>(x)] >= s_thr) dst[x] = 255;
+            }
+        }
+        return out;
+    }
+    std::vector<int> qx;
+    std::vector<int> qy;
+    qx.reserve(4096);
+    qy.reserve(4096);
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* dst = out.row(y);
+        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            if (prob[off + static_cast<std::size_t>(x)] >= s_thr) {
+                dst[x] = 255;
+                qx.push_back(x);
+                qy.push_back(y);
+            }
+        }
+    }
+    for (std::size_t head = 0; head < qx.size(); ++head) {
+        const int cx = qx[head];
+        const int cy = qy[head];
+        for (int dy = -1; dy <= 1; ++dy) {
+            const int ny = cy + dy;
+            if (ny < 0 || ny >= h) continue;
+            std::uint8_t* nrow = out.row(ny);
+            const std::size_t noff = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w);
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                const int nx = cx + dx;
+                if (nx < 0 || nx >= w || nrow[nx] != 0) continue;
+                if (prob[noff + static_cast<std::size_t>(nx)] >= g_thr) {
+                    nrow[nx] = 255;
+                    qx.push_back(nx);
+                    qy.push_back(ny);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 std::optional<ChopTileSegResult> ChopTileSegmenterAI::postprocess_logits(const float* logits,
                                                                          int grid_w,
                                                                          int grid_h,
@@ -198,7 +286,8 @@ std::optional<ChopTileSegResult> ChopTileSegmenterAI::postprocess_logits(const f
                                                                          double tile_thr,
                                                                          double soil_thr,
                                                                          bool mask_hud_and_player,
-                                                                         const CoordMapper* mapper) {
+                                                                         const CoordMapper* mapper,
+                                                                         double grow_thr) {
     if (logits == nullptr || grid_w <= 0 || grid_h <= 0 || out_w <= 0 || out_h <= 0) {
         return std::nullopt;
     }
@@ -232,36 +321,31 @@ std::optional<ChopTileSegResult> ChopTileSegmenterAI::postprocess_logits(const f
         }
     }
 
-    Image tile_mask(out_w, out_h, PixelFormat::Gray8, 0);
-    const float thr_f = static_cast<float>(tile_thr);
-    if (out_w == grid_w && out_h == grid_h) {
-        for (int y = 0; y < out_h; ++y) {
-            std::uint8_t* dst = tile_mask.row(y);
-            const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(grid_w);
-            for (int x = 0; x < out_w; ++x) {
-                if (prob_tile[row_off + static_cast<std::size_t>(x)] >= thr_f) {
-                    dst[x] = 255;
-                }
-            }
-        }
-    } else {
+    std::vector<float> prob_full;
+    const std::vector<float>* prob_ptr = &prob_tile;
+    if (out_w != grid_w || out_h != grid_h) {
+        prob_full.resize(static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h), 0.0f);
         const double sx = static_cast<double>(grid_w) / static_cast<double>(out_w);
         const double sy = static_cast<double>(grid_h) / static_cast<double>(out_h);
         for (int y = 0; y < out_h; ++y) {
-            std::uint8_t* dst = tile_mask.row(y);
             const double gy = (static_cast<double>(y) + 0.5) * sy - 0.5;
+            const std::size_t dst_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(out_w);
             for (int x = 0; x < out_w; ++x) {
                 const double gx = (static_cast<double>(x) + 0.5) * sx - 0.5;
-                if (sample_bilinear(prob_tile, grid_w, grid_h, gx, gy) >= thr_f) {
-                    dst[x] = 255;
-                }
+                prob_full[dst_off + static_cast<std::size_t>(x)] = sample_bilinear(prob_tile, grid_w, grid_h, gx, gy);
             }
         }
+        prob_ptr = &prob_full;
     }
 
+    // 先在概率图上屏蔽 HUD 与角色立绘，再做双阈值滞后补全（避免 HUD/角色内高分种子向路侧溢出）。
+    std::vector<float> masked_prob;
     if (mask_hud_and_player) {
-        apply_chop_hud_and_player_mask(tile_mask, mapper);
+        masked_prob = *prob_ptr;
+        apply_chop_hud_and_player_mask_prob(masked_prob, out_w, out_h, mapper);
+        prob_ptr = &masked_prob;
     }
+    Image tile_mask = hysteresis_tile_mask(*prob_ptr, out_w, out_h, tile_thr, grow_thr);
 
     Image soil_mask = (out_w == grid_w && out_h == grid_h)
                           ? std::move(soil_small)
@@ -284,7 +368,8 @@ std::optional<ChopTileSegResult> ChopTileSegmenterAI::segment(const ImageView& b
                                                               double tile_thr,
                                                               double soil_thr,
                                                               bool mask_hud_and_player,
-                                                              const CoordMapper* mapper) const {
+                                                              const CoordMapper* mapper,
+                                                              double grow_thr) const {
     if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
         return std::nullopt;
     }
@@ -321,293 +406,12 @@ std::optional<ChopTileSegResult> ChopTileSegmenterAI::segment(const ImageView& b
         return std::nullopt;
     }
     auto res = postprocess_logits(out_data.data(), grid_w, grid_h, target_w, target_h,
-                                  tile_thr, soil_thr, mask_hud_and_player, mapper);
+                                  tile_thr, soil_thr, mask_hud_and_player, mapper, grow_thr);
     if (res.has_value()) {
         res->src_width = bgr_frame.width();
         res->src_height = bgr_frame.height();
     }
     return res;
-}
-
-std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& tile_mask,
-                                                            Point feet,
-                                                            double heading,
-                                                            double scale) {
-    std::vector<ChopTileCandidate> out;
-    if (tile_mask.empty() || tile_mask.channels() != 1 || !std::isfinite(heading) ||
-        !std::isfinite(scale) || scale <= 0.1) {
-        return out;
-    }
-    const int w = tile_mask.width();
-    const int h = tile_mask.height();
-    const double inv_scale = 1.0 / scale;
-    const double inv_area_scale = inv_scale * inv_scale;
-    const double ux = std::cos(heading);
-    const double uy = std::sin(heading);
-
-    // 仅扫描脚下周围 240px（720p 归一化）窗口，兼顾速度与路侧站点范围。
-    const int win_r = static_cast<int>(std::ceil(240.0 * scale));
-    const int x0 = std::max(0, feet.x - win_r);
-    const int y0 = std::max(0, feet.y - win_r);
-    const int x1 = std::min(w, feet.x + win_r);
-    const int y1 = std::min(h, feet.y + win_r);
-    const int rw = x1 - x0;
-    const int rh = y1 - y0;
-    if (rw <= 0 || rh <= 0) {
-        return out;
-    }
-
-    std::vector<std::uint8_t> visited(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh), 0);
-    std::vector<Point> comp;
-    for (int y = y0; y < y1; ++y) {
-        const std::uint8_t* row = tile_mask.row(y);
-        for (int x = x0; x < x1; ++x) {
-            const std::size_t idx =
-                static_cast<std::size_t>(y - y0) * static_cast<std::size_t>(rw) + static_cast<std::size_t>(x - x0);
-            if (row[x] == 0 || visited[idx]) {
-                continue;
-            }
-            comp.clear();
-            comp.push_back({x, y});
-            visited[idx] = 1;
-            int bx0 = x, bx1 = x, by0 = y, by1 = y;
-            double sum_x = 0.0;
-            double sum_y = 0.0;
-            for (std::size_t qi = 0; qi < comp.size(); ++qi) {
-                const Point q = comp[qi];
-                sum_x += static_cast<double>(q.x);
-                sum_y += static_cast<double>(q.y);
-                if (q.x < bx0) bx0 = q.x;
-                if (q.x > bx1) bx1 = q.x;
-                if (q.y < by0) by0 = q.y;
-                if (q.y > by1) by1 = q.y;
-                for (int dy8 = -1; dy8 <= 1; ++dy8) {
-                    const int ny = q.y + dy8;
-                    if (ny < y0 || ny >= y1) continue;
-                    const std::uint8_t* nrow = tile_mask.row(ny);
-                    for (int dx8 = -1; dx8 <= 1; ++dx8) {
-                        if (dx8 == 0 && dy8 == 0) continue;
-                        const int nx = q.x + dx8;
-                        if (nx < x0 || nx >= x1) continue;
-                        const std::size_t ni =
-                            static_cast<std::size_t>(ny - y0) * static_cast<std::size_t>(rw) +
-                            static_cast<std::size_t>(nx - x0);
-                        if (nrow[nx] == 0 || visited[ni]) continue;
-                        visited[ni] = 1;
-                        comp.push_back({nx, ny});
-                    }
-                }
-            }
-
-            const double area_720 = static_cast<double>(comp.size()) * inv_area_scale;
-            const double bw_720 = static_cast<double>(bx1 - bx0 + 1) * inv_scale;
-            const double bh_720 = static_cast<double>(by1 - by0 + 1) * inv_scale;
-            const double fill = area_720 / std::max(1.0, bw_720 * bh_720);
-            if (bw_720 > ChopTileThresholds::kTaskMaxBoxW720 ||
-                bh_720 > ChopTileThresholds::kTaskMaxBoxH720) {
-                continue;
-            }
-
-            const bool is_whole = (area_720 >= static_cast<double>(ChopTileThresholds::kTaskMinAreaPx720));
-            const bool is_partial =
-                !is_whole &&
-                area_720 >= static_cast<double>(ChopTileThresholds::kTaskPartialMinAreaPx720) &&
-                std::min(bw_720, bh_720) >= static_cast<double>(ChopTileThresholds::kTaskPartialMinSidePx720) &&
-                fill >= ChopTileThresholds::kTaskPartialMinFill;
-            if (!is_whole && !is_partial) {
-                continue;
-            }
-            if (is_whole && fill < 0.30) {
-                continue;
-            }
-
-            const double cx = sum_x / static_cast<double>(comp.size());
-            const double cy = sum_y / static_cast<double>(comp.size());
-            const double dx_720 = (cx - static_cast<double>(feet.x)) * inv_scale;
-            const double dy_720 = (cy - static_cast<double>(feet.y)) * inv_scale;
-            const double along_720 = ux * dx_720 + uy * dy_720;
-            const double across_720 = -uy * dx_720 + ux * dy_720;
-
-            const double abs_across = std::abs(across_720);
-            if (abs_across < ChopTileThresholds::kTaskSideDxMin720 ||
-                abs_across > ChopTileThresholds::kTaskSideDxMax720) {
-                continue;
-            }
-            if (is_partial && std::abs(along_720) > ChopTileThresholds::kTaskPartialMaxDy720) {
-                continue;
-            }
-
-            ChopTileCandidate cand{};
-            cand.side = (across_720 < 0.0) ? -1 : 1;
-            cand.center = {static_cast<int>(std::lround(cx)), static_cast<int>(std::lround(cy))};
-            cand.along_720 = along_720;
-            cand.across_720 = across_720;
-            cand.area_px_720 = area_720;
-            cand.bbox_w_720 = bw_720;
-            cand.bbox_h_720 = bh_720;
-            cand.fill_ratio = fill;
-            cand.is_partial = is_partial;
-            out.push_back(cand);
-        }
-    }
-    return out;
-}
-
-std::vector<ChopTileCandidate> ChopTileTrustTracker::update_and_filter(
-    const std::vector<ChopTileCandidate>& fresh,
-    double step_along_720,
-    double step_across_720) {
-    constexpr double kMatchTol720 = 48.0;
-    constexpr int kMaxMisses = 2;
-
-    for (auto& s : seen_) {
-        s.pred_along_720 -= step_along_720;
-        s.pred_across_720 -= step_across_720;
-        ++s.misses;
-    }
-
-    std::vector<bool> track_matched(seen_.size(), false);
-    std::vector<ChopTileCandidate> trusted;
-    trusted.reserve(fresh.size());
-
-    for (const auto& t : fresh) {
-        int best_idx = -1;
-        double best_dist = kMatchTol720;
-        for (std::size_t i = 0; i < seen_.size(); ++i) {
-            if (track_matched[i] || seen_[i].side != t.side) {
-                continue;
-            }
-            const double d = std::hypot(seen_[i].pred_along_720 - t.along_720,
-                                        seen_[i].pred_across_720 - t.across_720);
-            if (d <= best_dist) {
-                best_dist = d;
-                best_idx = static_cast<int>(i);
-            }
-        }
-        int hits = 1;
-        if (best_idx >= 0) {
-            auto& s = seen_[static_cast<std::size_t>(best_idx)];
-            track_matched[static_cast<std::size_t>(best_idx)] = true;
-            s.pred_along_720 = t.along_720;
-            s.pred_across_720 = t.across_720;
-            s.misses = 0;
-            ++s.hits;
-            hits = s.hits;
-        } else {
-            seen_.push_back(SeenTile{t.side, t.along_720, t.across_720, 1, 0});
-            track_matched.push_back(true);
-            hits = 1;
-        }
-
-        // 完整砖直接信任；树冠遮挡露角半块砖须连续至少两帧确认（hits >= 2）才允许进站。
-        if (!t.is_partial || hits >= ChopTileThresholds::kSeenTileMinHits) {
-            trusted.push_back(t);
-        }
-    }
-
-    seen_.erase(std::remove_if(seen_.begin(), seen_.end(),
-                               [](const SeenTile& s) { return s.misses > kMaxMisses; }),
-                seen_.end());
-    return trusted;
-}
-
-ChopStationPick pick_trusted_chop_station(const std::vector<ChopTileCandidate>& trusted,
-                                          double max_abs_along_720) {
-    bool has_left = false;
-    bool has_right = false;
-    double best_left_along = std::numeric_limits<double>::infinity();
-    double best_right_along = std::numeric_limits<double>::infinity();
-    Point left_pt{};
-    Point right_pt{};
-
-    for (const auto& t : trusted) {
-        const double abs_a = std::abs(t.along_720);
-        if (abs_a > max_abs_along_720) {
-            continue;
-        }
-        if (t.side < 0) {
-            if (!has_left || abs_a < best_left_along) {
-                has_left = true;
-                best_left_along = abs_a;
-                left_pt = t.center;
-            }
-        } else if (t.side > 0) {
-            if (!has_right || abs_a < best_right_along) {
-                has_right = true;
-                best_right_along = abs_a;
-                right_pt = t.center;
-            }
-        }
-    }
-
-    ChopStationPick pick{};
-    if (has_left && has_right) {
-        pick.ambiguous = true;
-        return pick;
-    }
-    if (has_left) {
-        pick.found = true;
-        pick.side = -1;
-        pick.station = left_pt;
-    } else if (has_right) {
-        pick.found = true;
-        pick.side = 1;
-        pick.station = right_pt;
-    }
-    return pick;
-}
-
-std::optional<CornerLegFit> fit_corner_anchored_leg(const std::vector<std::pair<int, double>>& row_points,
-                                                    double ox,
-                                                    double oy,
-                                                    double scale) {
-    if (static_cast<int>(row_points.size()) < ChopTileThresholds::kLegMinInlierRows ||
-        !std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(scale) || scale <= 0.1) {
-        return std::nullopt;
-    }
-
-    const double inlier_tol = ChopTileThresholds::kLegInlierPx720 * scale;
-    const double near_px = ChopTileThresholds::kLegNearPx720 * scale;
-    const double dist_div = 20.0 * scale;
-
-    const std::size_t n = row_points.size();
-    const std::size_t step = std::max<std::size_t>(1, n / 40);
-    std::optional<CornerLegFit> best;
-
-    for (std::size_t i = 0; i < n; i += step) {
-        const double y1 = static_cast<double>(row_points[i].first);
-        const double x1 = row_points[i].second;
-        for (std::size_t j = i + 1; j < n; j += step) {
-            const double y2 = static_cast<double>(row_points[j].first);
-            const double dy = y2 - y1;
-            if (std::abs(dy) < 12.0 * scale) {
-                continue;
-            }
-            const double x2 = row_points[j].second;
-            const double b = (x2 - x1) / dy;
-            if (std::abs(b) > 0.75) {
-                continue;
-            }
-            const double a = x1 + b * (oy - y1);
-            int cnt = 0;
-            for (const auto& pt : row_points) {
-                const double pred_x = a + b * (static_cast<double>(pt.first) - oy);
-                if (std::abs(pt.second - pred_x) <= inlier_tol) {
-                    ++cnt;
-                }
-            }
-            if (cnt < ChopTileThresholds::kLegMinInlierRows) {
-                continue;
-            }
-            const double foot_dist = std::abs(a - ox);
-            const bool is_near = (foot_dist <= near_px);
-            const double score = static_cast<double>(cnt) - (foot_dist / dist_div) + (is_near ? 1000.0 : 0.0);
-            if (!best.has_value() || score > best->score) {
-                best = CornerLegFit{a, b, cnt, score, is_near};
-            }
-        }
-    }
-    return best;
 }
 
 } // namespace petit

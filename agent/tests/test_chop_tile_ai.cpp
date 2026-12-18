@@ -180,7 +180,14 @@ PETIT_TEST(ChopTileSegmenterOnnxLoadInferAndMissingFallback) {
         ResourceResolver resolver(res_root, {});
         ChopTileSegmenterAI seg;
         std::string resolved_file;
-        EXPECT_TRUE(seg.load_from_resolver(resolver, "int8", 1, nullptr, &resolved_file));
+        std::vector<std::string> load_warnings;
+        EXPECT_TRUE(seg.load_from_resolver(resolver, "int8", 1, &load_warnings, &resolved_file));
+        if (resolved_file != "chop_tile_seg_int8.onnx") {
+            std::cerr << "[diag] resolved_file=" << resolved_file << "\n";
+            for (const auto& w : load_warnings) {
+                std::cerr << "[diag] warning=" << w << "\n";
+            }
+        }
         EXPECT_TRUE(seg.ready());
         EXPECT_EQ(resolved_file, std::string("chop_tile_seg_int8.onnx"));
 
@@ -194,6 +201,103 @@ PETIT_TEST(ChopTileSegmenterOnnxLoadInferAndMissingFallback) {
         EXPECT_EQ(out->tile_mask.width(), 1280);
         EXPECT_EQ(out->tile_mask.height(), 720);
     }
+}
+
+PETIT_TEST(ChopTileHysteresisDualThresholdAndHudIsolation) {
+    using namespace petit;
+    constexpr int gw = 32;
+    constexpr int gh = 20;
+    const std::size_t hw = static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh);
+    std::vector<float> logits(3u * hw, 0.0f);
+    for (std::size_t i = 0; i < hw; ++i) {
+        logits[0u * hw + i] = 3.0f;
+        logits[1u * hw + i] = -3.0f;
+        logits[2u * hw + i] = -3.0f;
+    }
+    // 像素 (15, 10) 为高置信种子 (prob ~ 0.73 >= 0.50)，相邻 (16, 10) 为中等概率 (prob ~ 0.35 >= 0.25)。
+    auto set_prob1 = [&](int x, int y, double p1) {
+        const std::size_t idx = static_cast<std::size_t>(y) * gw + x;
+        // 设 l0=0, l2=-10, l1=log(p1/(1-p1))
+        logits[0u * hw + idx] = 0.0f;
+        logits[1u * hw + idx] = static_cast<float>(std::log(p1 / (1.0 - p1)));
+        logits[2u * hw + idx] = -10.0f;
+    };
+    set_prob1(15, 10, 0.75);
+    set_prob1(16, 10, 0.35);
+    // 孤立低置信噪声 (20, 10) prob=0.35（无 >=0.50 种子相连）-> 必须被剔除
+    set_prob1(20, 10, 0.35);
+
+    auto res = ChopTileSegmenterAI::postprocess_logits(
+        logits.data(), gw, gh, gw, gh, 0.50, 0.45, /*mask_hud_and_player=*/false, nullptr, 0.25);
+    EXPECT_TRUE(res.has_value());
+    EXPECT_EQ(res->tile_mask.row(10)[15], 255);
+    EXPECT_EQ(res->tile_mask.row(10)[16], 255);
+    EXPECT_EQ(res->tile_mask.row(10)[20], 0);
+}
+
+PETIT_TEST(ChopTileAiSplitSmallPeekSingleTrustOppositePairAndBehindReveal) {
+    using namespace petit;
+    const Point feet{640, 380};
+    const double heading = -std::numbers::pi / 2.0;
+    const double scale = 1.0;
+
+    // 1) AI 露角小块（20x18 = 360 px，280 <= area < 650）在 AI 模式下需两帧确认
+    Image peek_mask(1280, 720, PixelFormat::Gray8, 0);
+    fill_rect_gray(peek_mask, 640 + 80, 380 - 9, 20, 18, 255);
+    const auto peek_cands = extract_chop_tile_candidates(peek_mask.view(), feet, heading, scale, /*using_ai=*/true);
+    EXPECT_EQ(peek_cands.size(), static_cast<std::size_t>(1));
+    EXPECT_TRUE(peek_cands[0].is_partial);
+
+    ChopTileTrustTracker tracker;
+    EXPECT_TRUE(tracker.update_and_filter(peek_cands, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720).empty());
+    const auto peek_t2 = tracker.update_and_filter(peek_cands, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+    EXPECT_EQ(peek_t2.size(), static_cast<std::size_t>(1));
+
+    // 2) AI 单帧直信（30x25 = 750 px >= 650）-> 首帧即信任
+    tracker.reset();
+    Image ai_trust_mask(1280, 720, PixelFormat::Gray8, 0);
+    fill_rect_gray(ai_trust_mask, 640 - 110, 380 - 10, 30, 25, 255);
+    const auto trust_cands = extract_chop_tile_candidates(ai_trust_mask.view(), feet, heading, scale, /*using_ai=*/true);
+    EXPECT_EQ(trust_cands.size(), static_cast<std::size_t>(1));
+    EXPECT_FALSE(trust_cands[0].is_partial);
+    const auto trust_t1 = tracker.update_and_filter(trust_cands, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+    EXPECT_EQ(trust_t1.size(), static_cast<std::size_t>(1));
+
+    // 3) 对侧成对点位（沿线差 <= 85px）在 allow_opposite_pair=true 时择近优先不判歧义
+    ChopTileCandidate left_c{};
+    left_c.side = -1;
+    left_c.along_720 = 18.0;
+    left_c.area_px_720 = 1500.0;
+    left_c.center = {540, 362};
+    ChopTileCandidate right_c{};
+    right_c.side = 1;
+    right_c.along_720 = 6.0;
+    right_c.area_px_720 = 1500.0;
+    right_c.center = {740, 374};
+    const auto opp_pick = pick_trusted_chop_station({left_c, right_c}, 42.0, /*allow_opposite_pair=*/true);
+    EXPECT_TRUE(opp_pick.found);
+    EXPECT_FALSE(opp_pick.ambiguous);
+    EXPECT_TRUE(opp_pick.has_opposite_pair);
+    EXPECT_EQ(opp_pick.side, 1);
+
+    // 4) #762 身后晚露点位选取与记忆保护
+    ChopTileCandidate behind_c{};
+    behind_c.side = -1;
+    behind_c.along_720 = -130.0;
+    behind_c.area_px_720 = 1600.0;
+    behind_c.center = {540, 510};
+    const auto br = pick_behind_reveal_station({behind_c}, /*recently_chopped_behind=*/false);
+    EXPECT_TRUE(br.found);
+    EXPECT_EQ(br.side, -1);
+    EXPECT_TRUE(std::abs(br.back_dist_720 - 130.0) < 1e-6);
+
+    // 5) 相邻粘连超框块局部腐蚀拆离
+    Image joined(300, 120, PixelFormat::Gray8, 0);
+    fill_rect_gray(joined, 10, 30, 75, 50, 255);
+    fill_rect_gray(joined, 91, 30, 75, 50, 255);
+    fill_rect_gray(joined, 85, 52, 6, 4, 255); // 细桥粘连，总宽 156 > 130
+    const Image split = split_oversized_ai_blobs(joined.view(), 1.0);
+    EXPECT_EQ(split.row(53)[87], 0);
 }
 
 int main() {
