@@ -60,7 +60,14 @@ void RhythmDetector::set_banner_templates(const Image& listen_bgra, const Image&
 
 void RhythmDetector::add_host_template(RhythmPose pose, const Image& bgr) {
     if (bgr.empty()) return;
-    host_templates_.push_back({pose, to_bgr24(bgr.view()), 1.0});
+    bool has_primary = false;
+    for (const auto& ht : host_templates_) {
+        if (ht.pose == pose && ht.is_primary) {
+            has_primary = true;
+            break;
+        }
+    }
+    host_templates_.push_back({pose, to_bgr24(bgr.view()), 1.0, !has_primary});
 }
 
 Result<bool> RhythmDetector::load_from_resolver(const ResourceResolver& resolver) {
@@ -182,6 +189,7 @@ RhythmPoseResult RhythmDetector::match_host_pose(const ImageView& frame_bgr, con
 
     // 按姿态聚合同类最高分：先跑精确原框匹配（保持 1280x720 / 1920x1080 原生单测零偏差），低于 0.85 时在扩展窗口做 3 尺度滑窗搜索适配手机端视角微偏。
     double best_by_pose[4] = {-1.0, -1.0, -1.0, -1.0};
+    double primary_by_pose[4] = {-1.0, -1.0, -1.0, -1.0};
     static constexpr std::array<double, 3> kHostScales = {1.0, 1.12, 0.88};
     for (const auto& ht : host_templates_) {
         const Image patch = (tight_crop.width() == ht.bgr.width() && tight_crop.height() == ht.bgr.height())
@@ -201,6 +209,9 @@ RhythmPoseResult RhythmDetector::match_host_pose(const ImageView& frame_bgr, con
         }
         const auto idx = static_cast<std::size_t>(ht.pose);
         best_by_pose[idx] = std::max(best_by_pose[idx], sc);
+        if (ht.is_primary) {
+            primary_by_pose[idx] = sc;
+        }
     }
 
     int best_idx = 0;
@@ -218,13 +229,31 @@ RhythmPoseResult RhythmDetector::match_host_pose(const ImageView& frame_bgr, con
     res.score = std::max(0.0, best_sc);
     res.second_score = std::max(0.0, second_sc);
     res.pose = (best_sc >= kHostMinConfidence) ? static_cast<RhythmPose>(best_idx) : RhythmPose::Idle;
+    const auto p_idx = static_cast<std::size_t>(res.pose);
+    res.primary_score = (primary_by_pose[p_idx] >= 0.0) ? primary_by_pose[p_idx] : res.score;
     return res;
 }
 
 double RhythmDetector::compute_pose_motion(const ImageView& cur_gray,
                                            const std::vector<std::pair<double, Image>>& history,
                                            double now_s) {
-    if (cur_gray.empty() || history.empty()) return 0.0;
+    return compute_pose_motion_metrics(cur_gray, history, now_s).mean;
+}
+
+RhythmMotionMetrics RhythmDetector::compute_pose_motion_metrics(
+    const ImageView& cur_gray,
+    const std::vector<std::pair<double, Image>>& history,
+    double now_s) {
+    RhythmMotionMetrics out{};
+    if (cur_gray.empty() || history.empty()) return out;
+
+    // 重复帧（画面卡顿）检测：与最近一帧灰度 absdiff 均值 < kDuplicateFrameDiffMax。
+    const auto& last_img = history.back().second;
+    if (last_img.width() == cur_gray.width() && last_img.height() == cur_gray.height()) {
+        const double prev_diff = mean_absdiff_gray(cur_gray, last_img.view());
+        out.is_duplicate = (prev_diff < kDuplicateFrameDiffMax);
+    }
+
     constexpr double kTargetDt = 1.0 / 30.0; // 33.3ms
     const Image* best_ref = nullptr;
     double best_err = 1e9;
@@ -240,14 +269,261 @@ double RhythmDetector::compute_pose_motion(const ImageView& cur_gray,
         }
     }
     if (!best_ref || best_ref->width() != cur_gray.width() || best_ref->height() != cur_gray.height()) {
-        return 0.0;
+        return out;
     }
-    double diff = mean_absdiff_gray(cur_gray, best_ref->view());
+
+    // 统计灰度绝对差直方图，一次扫描计算均值与 p90 局部运动量（O(W*H)）。
+    std::array<int, 256> hist{};
+    std::uint64_t sum = 0;
+    const int w = cur_gray.width();
+    const int h = cur_gray.height();
+    const int n_px = w * h;
+    if (n_px <= 0) return out;
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* a = cur_gray.row(y);
+        const std::uint8_t* b = best_ref->row(y);
+        for (int x = 0; x < w; ++x) {
+            const int d = std::abs(static_cast<int>(a[x]) - static_cast<int>(b[x]));
+            ++hist[static_cast<std::size_t>(d)];
+            sum += static_cast<std::uint64_t>(d);
+        }
+    }
+    double mean_raw = static_cast<double>(sum) / static_cast<double>(n_px);
+    const double pos = 0.90 * static_cast<double>(n_px - 1);
+    const int lo_idx = static_cast<int>(pos);
+    const int hi_idx = std::min(n_px - 1, lo_idx + 1);
+    int cum = 0;
+    int v_lo = 0;
+    int v_hi = 0;
+    bool got_lo = false;
+    for (int v = 0; v < 256; ++v) {
+        cum += hist[static_cast<std::size_t>(v)];
+        if (!got_lo && cum > lo_idx) {
+            v_lo = v;
+            got_lo = true;
+        }
+        if (cum > hi_idx) {
+            v_hi = v;
+            break;
+        }
+    }
+    double p90_raw = static_cast<double>(v_lo) + (pos - static_cast<double>(lo_idx)) * static_cast<double>(v_hi - v_lo);
     if (best_dt > 0.055) {
-        diff *= (0.055 / best_dt);
+        const double scale = 0.055 / best_dt;
+        mean_raw *= scale;
+        p90_raw *= scale;
     }
-    return diff;
+    out.mean = mean_raw;
+    out.local_p90 = p90_raw;
+    out.valid = true;
+    return out;
 }
+
+namespace {
+
+struct RetrigProfile {
+    double t_play = 0.0;
+    bool use_local = false;
+    double med_dt = 0.033;
+    double idle_guard_win = 0.078;
+    double rebound_win = 0.28;
+    double min_retrig_gap = 0.12;
+    double snap_thr = 13.0;
+    double snap_prom_thr = 5.2;
+    double soft_dip_thr = 0.10;
+    double soft_recovery_thr = 0.095;
+    double soft_max_score_thr = 0.86;
+    double strong_onset_thr = 13.0;
+};
+
+struct RetrigOutcome {
+    double event_t = 0.0;
+    double peak_mot = 0.0;
+    double rebound_peak_t = 0.0;
+    double confidence = 0.0;
+};
+
+double sample_primary_score(const RhythmSample& s) {
+    return (s.primary_score >= 0.0) ? s.primary_score : s.score;
+}
+
+double sample_motion(const RhythmSample& s, bool use_local) {
+    return (use_local && s.local_motion >= 0.0) ? s.local_motion : s.motion;
+}
+
+// #776：同键连击因果回弹校验（支持快歌尾部前瞻、深谷 3 帧回升与重复帧过滤）。
+std::optional<RetrigOutcome> evaluate_retrigger(
+    const std::vector<RhythmSample>& tail_samples,
+    std::size_t start_idx,
+    RhythmPose pose,
+    const RhythmSample& sample,
+    double p_score,
+    double mot,
+    double valley_motion,
+    double pre_peak,
+    double pre_trough,
+    double pre_trough_t,
+    bool has_recent_trough,
+    double cur_trough_score,
+    bool hard_motion_hit,
+    bool soft_dip_hit,
+    double last_note_t,
+    bool has_notes,
+    const RetrigProfile& cfg) {
+    bool has_near = false;
+    for (std::size_t m = start_idx + 1; m < tail_samples.size(); ++m) {
+        const auto& fs = tail_samples[m];
+        if (fs.t_s <= sample.t_s) continue;
+        if (fs.t_s > sample.t_s + cfg.idle_guard_win) break;
+        has_near = true;
+        if (fs.pose == RhythmPose::Idle) return std::nullopt;
+    }
+    if (!has_near) return std::nullopt;
+
+    std::vector<const RhythmSample*> same_future;
+    for (std::size_t m = start_idx + 1; m < tail_samples.size(); ++m) {
+        const auto& wm = tail_samples[m];
+        if (wm.t_s <= sample.t_s) continue;
+        if (wm.t_s > sample.t_s + cfg.rebound_win) break;
+        if (wm.pose != pose) break;
+        if (!wm.is_duplicate) {
+            same_future.push_back(&wm);
+        }
+    }
+    if (same_future.empty()) return std::nullopt;
+
+    double trough_score = cur_trough_score;
+    double trough_t = (has_recent_trough && pre_trough < p_score) ? pre_trough_t : sample.t_s;
+    double best_recovery_gain = std::max(0.0, p_score - trough_score);
+    double rebound_peak_t = sample.t_s;
+    double max_mot = mot;
+    std::vector<std::pair<double, double>> fall_samples{{sample.t_s, mot}};
+    std::vector<std::pair<double, double>> rise_samples;
+    if (trough_t <= sample.t_s) {
+        rise_samples.emplace_back(sample.t_s, mot);
+    }
+    int rising_after_trough = 0;
+    double prev_after = trough_score;
+
+    for (const RhythmSample* fsp : same_future) {
+        const auto& fs = *fsp;
+        const double fs_p = sample_primary_score(fs);
+        const double fs_mot = sample_motion(fs, cfg.use_local);
+        if (fs_p < trough_score - 0.002) {
+            if (fs.t_s <= sample.t_s + cfg.idle_guard_win) {
+                trough_score = fs_p;
+                trough_t = fs.t_s;
+                best_recovery_gain = 0.0;
+                rebound_peak_t = fs.t_s;
+                if (fs.motion_valid) {
+                    fall_samples.emplace_back(fs.t_s, fs_mot);
+                }
+                rise_samples.clear();
+                rising_after_trough = 0;
+                prev_after = trough_score;
+            } else {
+                break;
+            }
+        } else {
+            if (fs_p > prev_after) {
+                ++rising_after_trough;
+            }
+            prev_after = fs_p;
+            if (fs.motion_valid) {
+                rise_samples.emplace_back(fs.t_s, fs_mot);
+            }
+            const double gain = fs_p - trough_score;
+            if (gain > best_recovery_gain) {
+                best_recovery_gain = gain;
+                rebound_peak_t = fs.t_s;
+            }
+            if (fs.motion_valid && fs_p >= p_score) {
+                max_mot = std::max(max_mot, fs_mot);
+            }
+        }
+    }
+
+    const double max_same_score = std::max(p_score, trough_score + best_recovery_gain);
+    const double dip_from_peak = std::max(0.0, pre_peak - trough_score);
+
+    auto max_pair = [](const std::vector<std::pair<double, double>>& v, double def_t, double def_m) {
+        if (v.empty()) return std::pair<double, double>{def_t, def_m};
+        auto best = v.front();
+        for (const auto& p : v) {
+            if (p.second > best.second) best = p;
+        }
+        return best;
+    };
+
+    std::vector<std::pair<double, double>> rise_win;
+    for (const auto& p : rise_samples) {
+        if (p.first <= rebound_peak_t + 0.01) rise_win.push_back(p);
+    }
+    const auto [fall_t, fall_m] = max_pair(fall_samples, sample.t_s, mot);
+    const auto [rise_t, rise_m] = max_pair(rise_win, trough_t, 0.0);
+    const bool early_decay = soft_dip_hit && (trough_t - sample.t_s) > 0.045;
+    const bool end_of_bar = (cfg.t_play - sample.t_s) <= 0.26;
+
+    bool rebounded = false;
+    bool strong_snap = false;
+    if (hard_motion_hit) {
+        const double first_sf_p = sample_primary_score(*same_future.front());
+        rebounded = (dip_from_peak >= 0.075 && best_recovery_gain >= 0.055) ||
+                    (dip_from_peak >= 0.105 && best_recovery_gain >= 0.042 && rising_after_trough >= 3);
+        if (!rebounded && end_of_bar && cfg.use_local) {
+            rebounded = (std::max(fall_m, rise_m) >= cfg.strong_onset_thr &&
+                         dip_from_peak >= 0.14 &&
+                         best_recovery_gain >= 0.035 &&
+                         rising_after_trough >= 2);
+        }
+        strong_snap = (pre_peak >= 0.85 &&
+                       dip_from_peak >= 0.02 &&
+                       max_mot >= cfg.snap_thr &&
+                       (max_mot - valley_motion) >= cfg.snap_prom_thr &&
+                       max_same_score >= 0.78 &&
+                       (best_recovery_gain >= 0.035 || max_same_score >= (p_score + 0.02)) &&
+                       first_sf_p >= (p_score - 0.015));
+    } else {
+        rebounded = (!early_decay &&
+                     dip_from_peak >= cfg.soft_dip_thr &&
+                     best_recovery_gain >= cfg.soft_recovery_thr &&
+                     max_same_score >= cfg.soft_max_score_thr);
+    }
+
+    const bool enough_evidence = (same_future.size() >= 2) ||
+                                 (cfg.med_dt >= RhythmDetector::kLowFpsMedDtS && (rebounded || strong_snap));
+    if (!(enough_evidence && (rebounded || strong_snap))) {
+        return std::nullopt;
+    }
+
+    double event_t = sample.t_s;
+    if (rebounded && cfg.use_local) {
+        if (rise_m > fall_m * 0.92 && rise_m >= 24.0) {
+            const double thr = std::max(24.0, rise_m * 0.78);
+            event_t = rise_t;
+            for (const auto& [t_, m_] : rise_win) {
+                if (m_ >= thr) { event_t = t_; break; }
+            }
+        } else if (fall_m >= 25.0 && trough_t > sample.t_s) {
+            const double thr = std::max(25.0, fall_m * 0.85);
+            event_t = fall_t;
+            for (const auto& [t_, m_] : fall_samples) {
+                if (m_ >= thr) { event_t = t_; break; }
+            }
+        } else {
+            event_t = std::max(sample.t_s, trough_t);
+        }
+    } else if (rebounded) {
+        event_t = std::max(sample.t_s, trough_t);
+    }
+
+    if (has_notes && (event_t - last_note_t) < cfg.min_retrig_gap) {
+        return std::nullopt;
+    }
+    return RetrigOutcome{event_t, std::max({max_mot, fall_m, rise_m}), rebound_peak_t, max_same_score};
+}
+
+} // namespace
 
 std::vector<RhythmNote> RhythmDetector::parse_listen_notes(const std::vector<RhythmSample>& samples,
                                                            double t_listen,
@@ -256,111 +532,245 @@ std::vector<RhythmNote> RhythmDetector::parse_listen_notes(const std::vector<Rhy
     const double bar = t_play - t_listen;
     if (samples.empty() || bar <= 0.20) return notes;
 
-    // 计算中位采样步长，手机 30FPS（med_dt ≈ 0.033~0.045s）启用低帧率单帧切姿确认。
-    std::vector<double> dts;
-    for (std::size_t i = 1; i < samples.size(); ++i) {
-        const double dt = samples[i].t_s - samples[i - 1].t_s;
-        if (dt > 0.001 && dt < 0.5) dts.push_back(dt);
+    const double start_skip = std::min(0.11, bar * 0.05);
+    const double end_margin = std::min(0.05, bar * 0.025);
+    const double pose_gap = std::clamp(bar * 0.065, 0.085, 0.140);
+    const double min_retrig_gap = std::clamp(bar * 0.070, 0.100, 0.155);
+    const double confirm_win = std::clamp(bar * 0.052, 0.068, 0.115);
+    const double rebound_win = std::max(confirm_win, std::min(0.30, bar * 0.14));
+    const double idle_guard_win = std::min(confirm_win, 0.078);
+
+    // #776：tail_samples 保留至 t_play 供小节尾部同键连击回弹前瞻，window 截断至 t_play - end_margin。
+    std::vector<RhythmSample> tail_samples;
+    std::size_t window_len = 0;
+    for (const auto& s : samples) {
+        if (s.t_s < t_listen + start_skip || s.t_s > t_play) continue;
+        tail_samples.push_back(s);
+        if (s.t_s <= t_play - end_margin) {
+            window_len = tail_samples.size();
+        }
     }
-    const double med_dt = dts.empty() ? (1.0 / 30.0) : median(std::move(dts));
+    if (window_len < 2) return notes;
+
+    bool use_local = false;
+    for (std::size_t k = 0; k < window_len; ++k) {
+        if (tail_samples[k].local_motion >= 0.0) {
+            use_local = true;
+            break;
+        }
+    }
+
+    const double arm_thr = use_local ? 23.0 : 7.8;
+    const double spike_thr = use_local ? 25.0 : 10.5;
+    const double prom_thr = use_local ? 7.0 : 3.2;
+    const double soft_thr = use_local ? 23.0 : 8.5;
+    const double soft_prom_thr = use_local ? 5.5 : 2.8;
+    const double snap_thr = use_local ? 38.0 : 13.0;
+    const double snap_prom_thr = use_local ? 15.0 : 5.2;
+    const double adaptive_onset = use_local ? 38.0 : 11.0;
+    const double adaptive_cap = use_local ? 29.0 : 10.2;
+    const double soft_dip_thr = use_local ? 0.08 : 0.10;
+    const double soft_recovery_thr = use_local ? 0.08 : 0.095;
+    const double soft_max_score_thr = use_local ? 0.91 : 0.86;
+    const double strong_onset_thr = use_local ? 34.0 : 13.0;
+
+    std::vector<double> dts;
+    for (std::size_t k = 1; k < window_len; ++k) {
+        const double dt = tail_samples[k].t_s - tail_samples[k - 1].t_s;
+        if (dt >= 0.004 && dt <= 0.20) dts.push_back(dt);
+    }
+    const double med_dt = dts.empty() ? 0.033 : median(std::move(dts));
     const bool low_fps = (med_dt >= kLowFpsMedDtS);
 
-    const double win_start = t_listen + std::min(0.11, bar * 0.05);
-    const double win_end = t_play - std::min(0.05, bar * 0.025);
-    const double pose_gap = std::clamp(bar * 0.065, 0.085, 0.140);
-    const double retrig_gap = std::clamp(bar * 0.070, 0.100, 0.155);
-    const double lookahead = std::clamp(bar * 0.052, 0.068, 0.115);
+    const RetrigProfile retrig_cfg{
+        t_play, use_local, med_dt, idle_guard_win, rebound_win, min_retrig_gap,
+        snap_thr, snap_prom_thr, soft_dip_thr, soft_recovery_thr, soft_max_score_thr, strong_onset_thr,
+    };
 
     RhythmPose active_pose = RhythmPose::Idle;
     double last_note_t = -1e9;
-    bool valley_armed = false;
-    double valley_motion = 1e9;
+    bool motion_armed = false;
+    double valley_motion = 999.0;
     double onset_peak_motion = 0.0;
-    double peak_score_since_note = 0.0;
-    double min_score_after_peak = 1.0;
+    double active_peak_score = 0.0;
+    double recent_trough_score = 1.0;
+    double recent_trough_t = -1e9;
+    double retrig_settle_t = -1e9;
 
-    for (std::size_t i = 0; i < samples.size(); ++i) {
-        const auto& cur = samples[i];
-        if (cur.t_s < win_start || cur.t_s > win_end) continue;
+    for (std::size_t j = 0; j < window_len; ++j) {
+        const auto& s = tail_samples[j];
+        const RhythmPose pose = s.pose;
+        const double p_score = sample_primary_score(s);
+        const double mot = sample_motion(s, use_local);
 
-        if (cur.pose == RhythmPose::Idle) {
+        if (pose == RhythmPose::Idle) {
             active_pose = RhythmPose::Idle;
-            valley_armed = false;
-            valley_motion = 1e9;
+            motion_armed = false;
+            valley_motion = 999.0;
             onset_peak_motion = 0.0;
             continue;
         }
 
         // 1) 切姿音符 (POSE)
-        if (cur.pose != active_pose && (cur.t_s - last_note_t) >= pose_gap) {
-            const bool next_same = (i + 1 < samples.size() && samples[i + 1].pose == cur.pose);
+        if (pose != active_pose && (s.t_s - last_note_t) >= pose_gap) {
+            const bool next_same = (j + 1 < window_len && tail_samples[j + 1].pose == pose);
             const bool single_ok = low_fps &&
-                                   ((cur.score >= 0.72 && cur.margin >= 0.09) || cur.score >= 0.80);
+                                   ((s.score >= 0.72 && s.margin >= 0.09) || s.score >= 0.80);
             if (next_same || single_ok) {
-                notes.push_back({cur.t_s - t_listen, cur.pose, false, cur.score});
-                active_pose = cur.pose;
-                last_note_t = cur.t_s;
-                valley_armed = false;
-                valley_motion = 1e9;
-                onset_peak_motion = cur.motion;
-                peak_score_since_note = cur.score;
-                min_score_after_peak = cur.score;
+                notes.push_back({s.t_s - t_listen, pose, false, s.score});
+                active_pose = pose;
+                last_note_t = s.t_s;
+                motion_armed = false;
+                valley_motion = 999.0;
+                onset_peak_motion = mot;
+                active_peak_score = p_score;
+                recent_trough_score = 1.0;
+                recent_trough_t = -1e9;
+                retrig_settle_t = -1e9;
                 continue;
             }
         }
 
         // 2) 同键连击 (RETRIG)
-        if (cur.pose == active_pose) {
-            if (!valley_armed) {
-                onset_peak_motion = std::max(onset_peak_motion, cur.motion);
-                peak_score_since_note = std::max(peak_score_since_note, cur.score);
-                const double arm_thr = (onset_peak_motion >= 11.0)
-                                           ? std::min(10.2, std::max(7.8, onset_peak_motion * 0.60))
-                                           : 7.8;
-                if (cur.motion <= arm_thr) {
-                    valley_armed = true;
-                    valley_motion = cur.motion;
-                    min_score_after_peak = cur.score;
+        if (pose == active_pose) {
+            const double dt_since_note = s.t_s - last_note_t;
+            const double pre_peak = active_peak_score;
+            const double pre_trough = recent_trough_score;
+            const double pre_trough_t = recent_trough_t;
+            if (s.is_duplicate) continue;
+
+            const bool settling = (dt_since_note < 0.045 || s.t_s < retrig_settle_t);
+            if (settling && s.motion_valid) {
+                onset_peak_motion = std::max(onset_peak_motion, mot);
+            } else if (s.motion_valid) {
+                valley_motion = std::min(valley_motion, mot);
+                const double adaptive_arm = std::max(arm_thr, onset_peak_motion * 0.60);
+                if (!motion_armed &&
+                    (mot < arm_thr ||
+                     (onset_peak_motion >= adaptive_onset && mot <= adaptive_arm && mot <= adaptive_cap))) {
+                    motion_armed = true;
                 }
-                continue;
+
+                const bool has_recent_trough = (s.t_s - pre_trough_t) <= 0.16;
+                const double cur_trough_score = has_recent_trough ? std::min(p_score, pre_trough) : p_score;
+                const double cur_dip = std::max(0.0, pre_peak - cur_trough_score);
+                const bool hard_motion_hit = (mot >= spike_thr && (mot - valley_motion) >= prom_thr);
+                const bool soft_dip_hit = (!hard_motion_hit &&
+                                           mot >= soft_thr &&
+                                           (mot - valley_motion) >= soft_prom_thr &&
+                                           pre_peak >= 0.84 &&
+                                           cur_dip >= soft_dip_thr);
+
+                if (motion_armed && (hard_motion_hit || soft_dip_hit) && dt_since_note >= min_retrig_gap) {
+                    if (auto retrig = evaluate_retrigger(
+                            tail_samples, j, pose, s, p_score, mot, valley_motion,
+                            pre_peak, pre_trough, pre_trough_t, has_recent_trough,
+                            cur_trough_score, hard_motion_hit, soft_dip_hit,
+                            last_note_t, !notes.empty(), retrig_cfg);
+                        retrig.has_value()) {
+                        notes.push_back({retrig->event_t - t_listen, pose, true, retrig->confidence});
+                        last_note_t = retrig->event_t;
+                        motion_armed = false;
+                        valley_motion = 999.0;
+                        onset_peak_motion = retrig->peak_mot;
+                        active_peak_score = p_score;
+                        recent_trough_score = p_score;
+                        recent_trough_t = s.t_s;
+                        retrig_settle_t = std::max(s.t_s, retrig->rebound_peak_t - 0.04);
+                        continue;
+                    }
+                }
             }
 
-            valley_motion = std::min(valley_motion, cur.motion);
-            min_score_after_peak = std::min(min_score_after_peak, cur.score);
-
-            const double prominence = cur.motion - valley_motion;
-            if ((cur.t_s - last_note_t) >= retrig_gap && cur.motion >= 10.5 && prominence >= 3.2) {
-                bool fell_idle = false;
-                double max_mot = cur.motion;
-                double max_same_sc = cur.score;
-                for (std::size_t j = i; j < samples.size() && samples[j].t_s <= cur.t_s + lookahead; ++j) {
-                    if (samples[j].pose == RhythmPose::Idle) {
-                        fell_idle = true;
-                        break;
-                    }
-                    if (samples[j].pose == active_pose) {
-                        max_mot = std::max(max_mot, samples[j].motion);
-                        max_same_sc = std::max(max_same_sc, samples[j].score);
-                    }
-                }
-                const double dip = peak_score_since_note - min_score_after_peak;
-                const double rebound = max_same_sc - min_score_after_peak;
-                const bool score_dip_ok = (dip >= 0.08 && rebound >= 0.055);
-                const bool motion_spike_ok = (max_mot >= 13.0 && (max_mot - valley_motion) >= 5.2 &&
-                                              max_same_sc >= 0.78);
-                if (!fell_idle && (score_dip_ok || motion_spike_ok)) {
-                    notes.push_back({cur.t_s - t_listen, active_pose, true, max_same_sc});
-                    last_note_t = cur.t_s;
-                    valley_armed = false;
-                    valley_motion = 1e9;
-                    onset_peak_motion = max_mot;
-                    peak_score_since_note = max_same_sc;
-                    min_score_after_peak = max_same_sc;
-                }
+            if (p_score > active_peak_score) {
+                active_peak_score = p_score;
+                recent_trough_score = p_score;
+                recent_trough_t = s.t_s;
+            } else if (dt_since_note >= 0.045 &&
+                       ((s.t_s - recent_trough_t) > 0.18 || p_score < recent_trough_score)) {
+                recent_trough_score = p_score;
+                recent_trough_t = s.t_s;
             }
         }
     }
     return notes;
+}
+
+std::pair<std::vector<RhythmNote>, double> RhythmDetector::calibrate_initial_listen_notes(
+    const std::vector<RhythmNote>& notes,
+    double bar_dur) {
+    if (bar_dur < kInitialBarCalibMinS || notes.size() < 2) {
+        return {notes, bar_dur};
+    }
+
+    const double first_off_ratio = notes.front().offset_s / bar_dur;
+    if (first_off_ratio < 0.08 || first_off_ratio > 0.24) {
+        return {notes, bar_dur};
+    }
+
+    auto grid_residuals = [&](double bar_sec, double delta, int subdiv) {
+        const double step = bar_sec / static_cast<double>(subdiv);
+        double sum_err = 0.0;
+        double max_err = 0.0;
+        int first_slot = 0;
+        for (std::size_t idx = 0; idx < notes.size(); ++idx) {
+            const double t = notes[idx].offset_s + delta - kInitialBarCalibOnsetLagS;
+            const int slot = static_cast<int>(std::lround(t / step));
+            const double err = std::abs(t - static_cast<double>(slot) * step);
+            if (idx == 0) first_slot = slot;
+            sum_err += err;
+            max_err = std::max(max_err, err);
+        }
+        return std::tuple<double, double, int, double>{
+            sum_err / static_cast<double>(notes.size()), max_err, first_slot, step};
+    };
+
+    const auto [mean0, _mx0, _s0, _st0] = grid_residuals(bar_dur, 0.0, 8);
+    const auto [mean0_16, _mx016, _s016, _st016] = grid_residuals(bar_dur, 0.0, 16);
+
+    const double base_bar1 = bar_dur * (8.0 / 7.0);
+    bool has_best = false;
+    double best_obj = 1e9;
+    double best_bar_est = bar_dur;
+    double best_delta = 0.0;
+    double best_mean1 = 0.0;
+    double best_max1 = 0.0;
+    int best_first_slot = 0;
+    double best_step1 = 0.0;
+
+    for (int i = -10; i <= 30; ++i) {
+        const double bar_est = base_bar1 + static_cast<double>(i) * 0.005;
+        const double delta = bar_est - bar_dur;
+        if (delta <= 0.0 || bar_est > kInitialBarCalibMaxEstS) continue;
+        const auto [m1, mx1, slot0, step1] = grid_residuals(bar_est, delta, 8);
+        const double obj = m1 + 0.35 * mx1 + 0.15 * std::abs(bar_est - base_bar1);
+        if (!has_best || obj < best_obj) {
+            has_best = true;
+            best_obj = obj;
+            best_bar_est = bar_est;
+            best_delta = delta;
+            best_mean1 = m1;
+            best_max1 = mx1;
+            best_first_slot = slot0;
+            best_step1 = step1;
+        }
+    }
+
+    if (!has_best) return {notes, bar_dur};
+
+    const bool accept = (best_first_slot >= 2 &&
+                         best_mean1 <= std::min(0.035, best_step1 * 0.10) &&
+                         best_max1 <= std::min(0.052, best_step1 * 0.15) &&
+                         best_mean1 + 0.025 < mean0 &&
+                         best_mean1 < mean0 * 0.50 &&
+                         best_mean1 < mean0_16);
+    if (!accept) return {notes, bar_dur};
+
+    std::vector<RhythmNote> calibrated = notes;
+    for (auto& n : calibrated) {
+        n.offset_s += best_delta;
+    }
+    return {std::move(calibrated), best_bar_est};
 }
 
 } // namespace petit
