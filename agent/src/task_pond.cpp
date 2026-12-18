@@ -347,6 +347,12 @@ const InlandSegmenterAI* resolve_inland_seg_ai(const TaskContext& ctx,
         line_model, ctx.resolver, used_v4_out, diag_warnings, active_version_out, fell_back_out);
 }
 
+// 统一鱼影置信度到 0~100 百分制（ONNX 与水体检测输出均为 0.0~1.0，兼容测试桩中可能传入的 0~100 分值）。
+double fish_score_pct(const FishShadow& fish) {
+    const double s = static_cast<double>(fish.score);
+    return (s <= 1.0) ? (s * 100.0) : s;
+}
+
 bool is_safe_target(const detail::PondSceneSegment& scene,
                     const CoordMapper& mapper,
                     Point feet,
@@ -365,11 +371,35 @@ bool is_safe_target(const detail::PondSceneSegment& scene,
     // 白线/路基排斥严格绕开 water_mask，绝不因水面白色瞄准圈或白波误遮水中鱼影。
     const bool blocked_by_road = mask_at(route, scene.size, target) && !mask_at(water, scene.size, target);
     const double max_cast_dist_720 = kCastDistance720 + std::max(0.0, cast_dist_hysteresis_720);
+    // 站在砖台边缘时若脚底单像素被水体分割渗色覆盖，而在 ±18px 邻域内存在干燥砖面/白线，
+    // 将单岸射线起点微移到最近干燥砖点，避免整帧所有真实鱼影被 pond_has_single_shore 误杀。
+    Point shore_feet = feet;
+    if (mask_at(water, scene.size, shore_feet) && !route.empty()) {
+        const int r = std::max(6, static_cast<int>(std::lround(18.0 * std::max(0.25, scale))));
+        static constexpr std::array<std::pair<int, int>, 8> kDryOffsets = {{
+            {0, 1}, {0, -1}, {1, 0}, {-1, 0}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+        }};
+        for (const auto& [ox, oy] : kDryOffsets) {
+            const Point cand{feet.x + ox * r, feet.y + oy * r};
+            if (cand.x >= 0 && cand.x < scene.size.width && cand.y >= 0 && cand.y < scene.size.height &&
+                !mask_at(water, scene.size, cand) && mask_at(route, scene.size, cand)) {
+                shore_feet = cand;
+                break;
+            }
+        }
+    }
     return pond_scene_water_valid(scene) && mask_at(scene.hud_valid.view(), scene.size, target) &&
            !blocked_by_road &&
            distance(feet, target) <= max_cast_dist_720 * scale &&
-           detail::pond_has_single_shore(water, scene.size, feet, target, scale);
+           detail::pond_has_single_shore(water, scene.size, shore_feet, target, scale);
 }
+
+std::vector<FishShadow> pond_fish_fast_water(TaskContext& ctx,
+                                             const PondFishingConfig& cfg,
+                                             const ImageView& frame,
+                                             const detail::PondSceneSegment& scene,
+                                             Point feet,
+                                             const ImageView& route = {});
 
 std::vector<FishShadow> pond_fish(TaskContext& ctx,
                                   const PondFishingConfig& cfg,
@@ -390,6 +420,10 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
     if (confirming) {
         popts.conf_fish = 0.20;
         popts.conf_gold = 0.22;
+    } else if (cfg.route_material == "white_line") {
+        // 白线鱼塘斜角/游动鱼影常落在 0.24~0.34 置信区间，放宽首检阈值避免漏检近岸真鱼。
+        popts.conf_fish = 0.24;
+        popts.conf_gold = 0.25;
     }
     popts.max_y_720 = 720.0;
     popts.water_tol_px_720 = 28.0;
@@ -411,6 +445,10 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
         std::erase_if(candidates, [&](const FishShadow& fish) {
             return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720);
         });
+        // 白线鱼塘 ONNX 首检漏检时，用轻量级水体对比度暗鱼/金鱼检测兜底，杜绝清晰黑影鱼漏检。
+        if (candidates.empty() && cfg.route_material == "white_line") {
+            candidates = pond_fish_fast_water(ctx, cfg, frame, scene, feet, route);
+        }
     }
     return candidates;
 }
@@ -421,7 +459,7 @@ std::vector<FishShadow> pond_fish_fast_water(TaskContext& ctx,
                                              const ImageView& frame,
                                              const detail::PondSceneSegment& scene,
                                              Point feet,
-                                             const ImageView& route = {}) {
+                                             const ImageView& route) {
     if (!pond_scene_water_valid(scene)) return {};
     InlandPondFishDetectOptions popts{};
     popts.use_onnx = false;
@@ -601,12 +639,17 @@ bool detail::pond_has_single_shore(const ImageView& water,
     const double len = distance(feet, target);
     if (!std::isfinite(len) || len > frame.width + static_cast<double>(frame.height)) return false;
     const int samples = std::max(32, static_cast<int>(std::ceil(len)));
+    const double step_px_720 = (len / static_cast<double>(samples)) / scale;
+    // 允许水面内部 <= 8px (720p) 的波纹/邻近鱼影掩膜微孔，但仍严格拦截真正的跨陆桥/半岛隔断。
+    const int max_dry_pinhole_samples = std::max(1, static_cast<int>(std::floor(8.0 / std::max(0.25, step_px_720))));
     bool wet = false;
+    int dry_after_wet = 0;
     for (int i = 1; i <= samples; ++i) {
         const double f = static_cast<double>(i) / samples;
         const Point p{static_cast<int>(std::lround(feet.x + f * (target.x - feet.x))),
                       static_cast<int>(std::lround(feet.y + f * (target.y - feet.y)))};
         if (mask_at(water, frame, p)) {
+            dry_after_wet = 0;
             if (!wet) {
                 // 半岛隔离判据：首段入水前脚下连续陆地跨度 > 180px (720p) 说明对面是隔半岛另一鱼塘，拒抛。
                 const double land_span_px_720 = distance(feet, p) / scale;
@@ -616,7 +659,9 @@ bool detail::pond_has_single_shore(const ImageView& water,
                 wet = true;
             }
         } else if (wet) {
-            return false;
+            if (++dry_after_wet > max_dry_pinhole_samples) {
+                return false;
+            }
         }
     }
     return wet;
@@ -1713,10 +1758,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         const double w_scale = ctx.mapper->scale();
         fail_skip_zone.prune(now_s);
         const ImageView watch_water = watch_scene.water.mask_small.view();
-        if (mask_at(watch_water, watch_scene.size, watch_feet)) return false;
+        if (feet_truly_wet_wl(watch_scene, watch_route_m, watch_feet, w_scale, cfg)) return false;
         auto fast_cands = pond_fish_fast_water(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m);
         for (const auto& fish : fast_cands) {
-            if (!fish.is_gold && fish.score < tuning.water_watch_min_score) continue;
+            if (!fish.is_gold && fish_score_pct(fish) < tuning.water_watch_min_score) continue;
             if (!wl_fish_reachable_720(fish, watch_feet, w_scale, cfg, tuning)) continue;
             const Point fpt = center(fish);
             if (fail_skip_zone.remaining_s(fpt, fish.is_gold, now_s, w_scale) > 0.0) continue;
@@ -3122,7 +3167,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     ((tuning.direct_turn_to_fish_on_sight && (!was_in_motion || braked_for_water_fish_this_tick)) ||
                      (!was_in_motion && tuning.skip_confirm_when_still)) &&
                     (candidates.front().is_gold ||
-                     static_cast<double>(candidates.front().score) >= tuning.confirm_min_score);
+                     fish_score_pct(candidates.front()) >= tuning.confirm_min_score);
                 detail::PondSceneSegment confirmed_scene{};
                 LineObservation confirmed_route{};
                 if (fast_still_direct) {
@@ -3247,7 +3292,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                             if (locked.has_value()) break;
                                         }
                                     }
-                                    if (locked.has_value()) {
+                                    if (locked.has_value() || (confirmed_fish.empty() && !fish2.empty())) {
                                         confirm = std::move(confirm2);
                                         cf = confirm.value.view();
                                         confirmed_scene = std::move(scene2);
@@ -3716,8 +3761,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const double alt_scale = ctx.mapper->scale();
                         const double skip_r = 65.0 * alt_scale;
                         const double alt_now_s = ctx.clock->now_s();
+                        // 白线模式先抓一帧实时复检次优鱼影，避免复用 5s 前旧列表对已游走鱼影空瞄 6s+。
+                        std::vector<FishShadow> alt_pool = confirmed_fish;
+                        if (cfg.route_material == "white_line") {
+                            alt_pool.clear();
+                            if (auto alt_cap = ctx.frames->capture();
+                                alt_cap.ok() && frame_geometry_ok(ctx, alt_cap.value.view(), geometry, safe)) {
+                                alt_pool = pond_fish(
+                                    ctx, cfg, alt_cap.value.view(), confirmed_scene,
+                                    confirmed_route.feet, confirmed_route.mask.view(),
+                                    /*confirming=*/true);
+                            }
+                        }
                         const FishShadow* alt_fish = nullptr;
-                        for (const auto& cand : confirmed_fish) {
+                        for (const auto& cand : alt_pool) {
                             if (distance(center(cand), cancelled_pt) <= skip_r) continue;
                             if (!wl_fish_reachable_720(cand, confirmed_route.feet, alt_scale, cfg, tuning)) {
                                 continue;
