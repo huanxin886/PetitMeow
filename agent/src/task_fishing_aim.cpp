@@ -1050,11 +1050,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     }
     res.final_fish = target_xy;
 
-    auto cancel_cast = [&]() {
+    auto cancel_cast = [&](bool already_invalid = false) {
         const double cancel_t0 = ctx.clock->now_s();
-        // 真机实测：长按抛竿时取消按钮「✕」位于抛竿键右上方 (1218,336)@720P（+86*s, -190*s），
-        // 经 6 步斜坡滑入该区域后按钮亮红，停留 0.22s 再松手即可可靠取消抛竿，避免误抛空水。
-        if (!ctx.should_stop()) {
+        // 红球/红圈无效态下直接松手即可取消抛竿；若先斜坡滑向右上取消区，反而可能把红圈拖过水面触发误抛空水再耗时 3.2s 收竿。
+        if (!already_invalid && !ctx.should_stop()) {
             const int cancel_x_max = std::max(safe_x1, std::max(0, frame_w - 20));
             const int cancel_x = std::clamp(
                 static_cast<int>(std::lround(cast_pt.x + kCancelOffsetX720 * s)),
@@ -1277,7 +1276,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                            "ms 检测到右下抛竿摇杆红球无效态（red_px=" +
                                            std::to_string(knob_red.red_pixels) +
                                            "），提前中止本竿并重新对准");
-                cancel_cast();
+                cancel_cast(/*already_invalid=*/true);
                 res.cast_rejected = true;
                 res.invalid_knob_early_abort = true;
                 res.status = AimCastStatus::CastRejected;
@@ -1299,7 +1298,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     return res;
                 }
                 detail::emit_info(ctx, "抛竿圈持续处于红圈不可抛区（疑似浅滩/岸上），提前取消本竿避免空耗");
-                cancel_cast();
+                cancel_cast(/*already_invalid=*/true);
                 res.cast_rejected = true;
                 res.status = AimCastStatus::CastRejected;
                 res.last_frame = cap.value.clone();
