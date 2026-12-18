@@ -1078,6 +1078,32 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 cur_ay = sy;
                 ctx.clock->sleep_s(step < kCancelSteps ? 0.020 : 0.22);
             }
+            // 真机实测：若池塘水面在右上方延伸，滑到 (1218,336) 后抛竿摇杆仍未变红，松手会直接抛竿入水并触发 6.7s 收竿兜底；
+            // 此时补拉向下岸侧（脚后干地）触发红球无效态再松手，可将取消耗时从 6.7s 压降至 ~1.0s。
+            if (reached_cancel && !ctx.should_stop() && ctx.frames != nullptr && ctx.hud_probe != nullptr) {
+                if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
+                    const auto knob_chk = BobberDetector::detect_cast_knob_red_invalid(
+                        chk.value.view(), *ctx.mapper, cast_pt);
+                    if (!knob_chk.is_red_invalid) {
+                        const int dry_x = std::clamp(cast_pt.x, safe_x0, safe_x1);
+                        const int dry_y = std::clamp(
+                            static_cast<int>(std::lround(cast_pt.y + 150.0 * s)),
+                            safe_y0,
+                            safe_y1);
+                        const int d_sx = cur_ax;
+                        const int d_sy = cur_ay;
+                        constexpr int kDrySteps = 4;
+                        for (int step = 1; step <= kDrySteps && !ctx.should_stop(); ++step) {
+                            const int sx = d_sx + (dry_x - d_sx) * step / kDrySteps;
+                            const int sy = d_sy + (dry_y - d_sy) * step / kDrySteps;
+                            if (!ctx.touch->move(0, sx, sy)) break;
+                            cur_ax = sx;
+                            cur_ay = sy;
+                            ctx.clock->sleep_s(step < kDrySteps ? 0.020 : 0.16);
+                        }
+                    }
+                }
+            }
             (void)reached_cancel;
         }
         if (!ctx.touch->up(0)) {
