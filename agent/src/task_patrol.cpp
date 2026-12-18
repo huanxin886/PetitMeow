@@ -7141,7 +7141,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             // 若无海面或角度不足，直接原地用 drag_camera 补齐至热更新 uturn_fallback_yaw_px (≈180°) 并翻侧。
             OceanFallbackSnap snap = probe_ocean_snap();
             if (!snap.still_sees_ocean) {
-                if (stick.is_multitouch() && pre_turn_side != OceanSide::None && !ctx.should_stop()) {
+                if (snap.valid && stick.is_multitouch() && pre_turn_side != OceanSide::None && !ctx.should_stop()) {
                     const double target_180 = std::copysign(pier_tuning.uturn_fallback_yaw_px,
                                                             (std::abs(sent_yaw_dx) >= 80.0) ? sent_yaw_dx : turn_dir);
                     double rem = target_180 - sent_yaw_dx;
@@ -7153,32 +7153,34 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         rem -= seg;
                         ctx.clock->sleep_s(0.03);
                     }
-                    side = opp_side;
-                    last_known_side = side;
-                    coastal_tracker.reset(side);
-                    ++res.turnarounds;
-                    detail::emit_info(ctx, "原地直接补转完成 180° 掉头（累计 " +
-                                               std::to_string(res.turnarounds) + " 次，" + format_yaw_note(side) +
-                                               "），当前海面在" + side_cn(side));
-                    last_turn_t = ctx.clock->now_s();
-                    lost_coast_streak = 0;
-                    stall_ticks = 0;
-                    bypass_stage = 0;
-                    boulder_streak = 0;
-                    close_boulder_sec = 0.0;
-                    boulder_miss_grace = 0;
-                    last_boulder_pressure_t = -1e9;
-                    stall_grace_until = ctx.clock->now_s() + 1.5;
-                    place_history.clear();
-                    place_warned = false;
-                    place_reseated_since_progress = false;
-                    place_reseat_wall_t = -1e9;
-                    post_reseat_fwd_count = 0;
-                    beach_guard_history.clear();
-                    last_step_had_fwd_scroll = false;
-                    progress_since_last_bg = false;
-                    prev_raw_ocean_dist_px.reset();
-                    return true;
+                    if (!ctx.should_stop() && std::abs(sent_yaw_dx) >= need_px * 0.85) {
+                        side = opp_side;
+                        last_known_side = side;
+                        coastal_tracker.reset(side);
+                        ++res.turnarounds;
+                        detail::emit_info(ctx, "原地直接补转完成 180° 掉头（累计 " +
+                                                   std::to_string(res.turnarounds) + " 次，" + format_yaw_note(side) +
+                                                   "），当前海面在" + side_cn(side));
+                        last_turn_t = ctx.clock->now_s();
+                        lost_coast_streak = 0;
+                        stall_ticks = 0;
+                        bypass_stage = 0;
+                        boulder_streak = 0;
+                        close_boulder_sec = 0.0;
+                        boulder_miss_grace = 0;
+                        last_boulder_pressure_t = -1e9;
+                        stall_grace_until = ctx.clock->now_s() + 1.5;
+                        place_history.clear();
+                        place_warned = false;
+                        place_reseated_since_progress = false;
+                        place_reseat_wall_t = -1e9;
+                        post_reseat_fwd_count = 0;
+                        beach_guard_history.clear();
+                        last_step_had_fwd_scroll = false;
+                        progress_since_last_bg = false;
+                        prev_raw_ocean_dist_px.reset();
+                        return true;
+                    }
                 }
                 if (std::abs(sent_yaw_dx) >= 20.0 && std::abs(sent_yaw_dx) < need_px * 0.80 && !ctx.should_stop()) {
                     if (stick.drag_camera(-sent_yaw_dx, 0.0, 6, 0.014, false)) {

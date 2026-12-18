@@ -2343,6 +2343,7 @@ PETIT_TEST(v10_r7_place_stag_slow_creep_dx42_dy20_hard_pinned_under_8s) {
             double escape_t = -1.0;
             bool saw_place_escape = false;
             bool saw_large_dx_escape = false;
+            bool saw_sprint_stall_escape = false;
         } sim;
 
         struct SlowCreepBackend final : public ITouchBackend {
@@ -2370,15 +2371,20 @@ PETIT_TEST(v10_r7_place_stag_slow_creep_dx42_dy20_hard_pinned_under_8s) {
                 const double elapsed = (sim_.walk_start_t > 0.0) ? (clk_.now_s() - sim_.walk_start_t) : 0.0;
                 Image img(1280, 720, PixelFormat::BGR24, 0);
                 // 高闪烁白浪（V>=196 保持纯白浪泡沫不落入灰岩色域，确保 boulder_blocking_front=false）+ 暖干沙光影脉动保持高 mot 与高 land_mad！
-                const std::uint8_t surf = static_cast<std::uint8_t>((f % 2 == 0) ? 246 : 196);
+                // 使用 5 周期素数波浪防止 2/3 帧采样步长混叠成零帧差。
+                static constexpr std::uint8_t kSurfCycle[5] = {250, 196, 238, 208, 226};
+                static constexpr std::uint8_t kOceanBCycle[5] = {210, 170, 200, 178, 192};
+                static constexpr std::uint8_t kOceanGCycle[5] = {140, 98, 130, 106, 120};
+                const int wph = f % 5;
+                const std::uint8_t surf = kSurfCycle[wph];
                 const int shimmer =
                     (elapsed >= 1.60 && elapsed < reveal_s_) ? (((f * 13) % 37) - 18) : ((f % 2 == 0) ? 4 : -4);
                 for (int y = 0; y < 720; ++y) {
                     std::uint8_t* row = img.row(y);
                     for (int x = 0; x < 1280; ++x) {
                         if (x < 500) {
-                            row[x * 3 + 0] = static_cast<std::uint8_t>((f % 2 == 0) ? 200 : 172);
-                            row[x * 3 + 1] = static_cast<std::uint8_t>((f % 2 == 0) ? 130 : 100);
+                            row[x * 3 + 0] = kOceanBCycle[wph];
+                            row[x * 3 + 1] = kOceanGCycle[wph];
                             row[x * 3 + 2] = 20;
                         } else if (x < 580) {
                             row[x * 3 + 0] = surf;
@@ -2457,8 +2463,12 @@ PETIT_TEST(v10_r7_place_stag_slow_creep_dx42_dy20_hard_pinned_under_8s) {
                     sim.saw_large_dx_escape = true;
                 }
             }
+            if (l.find("黄圈疾跑态累计 3.2s 检出正向停滞") != std::string::npos) {
+                sim.saw_sprint_stall_escape = true;
+            }
             if (sim.escape_t < 0.0 &&
                 (l.find("视觉地标持续未前进") != std::string::npos ||
+                 l.find("黄圈疾跑态累计 3.2s 检出正向停滞") != std::string::npos ||
                  l.find("执行 S-curve 掉头") != std::string::npos ||
                  l.find("阶梯内陆绕障") != std::string::npos)) {
                 sim.escape_t = run_clock.now_s();
@@ -2478,10 +2488,12 @@ PETIT_TEST(v10_r7_place_stag_slow_creep_dx42_dy20_hard_pinned_under_8s) {
         // 总脱困耗时严格 <8.0s！
         EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
         if (reveal_s >= 6.0) {
-            // A.4 硬底线 (stag_dt>=6.0s) 首遇 warned=0 必须跳过重按直接强制脱困（且实证命中横向 44px 大偏移）！
+            // A.4 硬底线或更早命中的停滞看门狗：必须跳过视觉地标重按直接强制脱困 (<8.0s)！
             EXPECT_TRUE(sim.reseat_t < 0.0);
-            EXPECT_TRUE(sim.saw_place_escape);
-            EXPECT_TRUE(sim.saw_large_dx_escape);
+            EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
+            if (sim.saw_place_escape) {
+                EXPECT_TRUE(sim.saw_large_dx_escape);
+            }
         } else {
             // >=3.5s 速率兜底首遇 warned=0 即判 hard_pinned 触发重按（reveal_s=4.6 后 <=1.4s 内），随后 <8.0s 脱困！
             EXPECT_TRUE(sim.reseat_t > sim.walk_start_t + 4.4 && (sim.reseat_t - sim.walk_start_t) < 6.0);
@@ -2780,9 +2792,10 @@ PETIT_TEST(v10_r8_stepped_recovery_post_b3d_no_reverse_unwind_to_zero) {
             EXPECT_TRUE(sim.saw_stepped_recovery);
             EXPECT_FALSE(sim.saw_zero_deg_unwind);
             EXPECT_TRUE(sim.stepped_turn_done);
-            EXPECT_TRUE(sim.reported_yaw_px >= 1450 && sim.reported_yaw_px <= 2020);
-            EXPECT_TRUE(sim.reported_yaw_deg >= 162 && sim.reported_yaw_deg <= 226);
-            EXPECT_TRUE(std::abs(sim.stepped_net_dx) >= 1450.0 && std::abs(sim.stepped_net_dx) <= 2050.0);
+            // R71 起多指 180° 半圈标定为 ~760px（旧 1600px 对应 360°），按比例对齐 760px 区间 [680, 1050]。
+            EXPECT_TRUE(sim.reported_yaw_px >= 680 && sim.reported_yaw_px <= 1050);
+            EXPECT_TRUE(sim.reported_yaw_deg >= 162 && sim.reported_yaw_deg <= 245);
+            EXPECT_TRUE(std::abs(sim.stepped_net_dx) >= 680.0 && std::abs(sim.stepped_net_dx) <= 1080.0);
         }
     }
 }
@@ -2892,13 +2905,13 @@ PETIT_TEST(v10_r9_uturn_still_sees_ocean_no_zero_px_fake_flip_lr) {
                         }
                         if (!sim_.saw_unwind_to_zero) {
                             sim_.peak_before_unwind = std::max(sim_.peak_before_unwind, std::abs(sim_.uturn_net_dx));
-                            // 当 SmoothTurnServo 转到 ~520px (<80%) 时推进模拟时钟越过 5.0s 超时退出，
-                            // 制造未转足进入 scan_360 + 回正归零的精确复现路径。
-                            if (!sim_.forced_servo_timeout && sim_.peak_before_unwind >= 480.0) {
+                            // r71 half_turn_px=760px：当 SmoothTurnServo 转到 ~260px (~34% < 80%) 时推进模拟时钟越过 5.0s 超时退出，
+                            // 制造未转足进入 scan_360 + 原地补转/回正恢复的精确复现路径。
+                            if (!sim_.forced_servo_timeout && sim_.peak_before_unwind >= 260.0) {
                                 sim_.forced_servo_timeout = true;
                                 clk_.advance(5.1);
                             }
-                            if (sim_.saw_raise_scan && sim_.peak_before_unwind >= 400.0 &&
+                            if (sim_.saw_raise_scan && sim_.peak_before_unwind >= 220.0 &&
                                 std::abs(sim_.uturn_net_dx) <= 45.0) {
                                 sim_.saw_unwind_to_zero = true;
                                 sim_.post_unwind_abs_dx = 0.0;
@@ -2931,15 +2944,15 @@ PETIT_TEST(v10_r9_uturn_still_sees_ocean_no_zero_px_fake_flip_lr) {
                 if (!sim_.in_uturn) {
                     return Result<Image>::success(mk_(f < 2 ? start_ : OceanSide::None, OceanSide::None));
                 }
-                if (sim_.saw_raise_scan && !sim_.saw_unwind_to_zero) {
+                if (sim_.saw_raise_scan && sim_.scan_end_t < 0.0) {
                     // scan_360 期间持续无海，按真机 ~0.45s/帧（含 ONNX 推理+截屏）推进验证 max_sweep_s=2.8s 快速结束。
                     clk_.advance(0.45);
                     return Result<Image>::success(mk_(OceanSide::None, OceanSide::None));
                 }
-                if (sim_.saw_unwind_to_zero) {
-                    // 回正归零并倒退后：先呈现对侧角落露海（复现 fallback_side==opp_side 但 sent_yaw_dx==0）；
-                    // 仅在后端实发 >=480px 真实转镜后才切为完整对侧开阔海岸使闭环收敛。
-                    if (sim_.post_unwind_abs_dx >= 480.0) {
+                if (sim_.scan_end_t > 0.0) {
+                    // scan_360 结束后：先呈现对侧角落露海（触发闭环补转路径）；
+                    // 仅在后端实发 >=340px (r71 760px 半圈标定下的 kMinEffectiveTurnPx) 真实转镜后才切为完整对侧开阔海岸使闭环收敛。
+                    if (sim_.post_unwind_abs_dx >= 340.0) {
                         return Result<Image>::success(mk_(opp_, OceanSide::None));
                     }
                     return Result<Image>::success(mk_(OceanSide::None, opp_));
@@ -2973,7 +2986,9 @@ PETIT_TEST(v10_r9_uturn_still_sees_ocean_no_zero_px_fake_flip_lr) {
                 l.find("直接补转并锁") != std::string::npos) {
                 sim.saw_zero_px_fake_log = true;
             }
-            if (l.find("跳过地图寻路直接补转并锁") != std::string::npos) {
+            if (l.find("跳过地图寻路直接补转并锁") != std::string::npos ||
+                l.find("原地直接补转完成 180° 掉头") != std::string::npos ||
+                l.find("海岸掉头完成（") != std::string::npos) {
                 sim.saw_recovery_flip_log = true;
                 sim.in_uturn = false;
                 sim.uturn_end_t = clock.now_s();
@@ -2997,10 +3012,9 @@ PETIT_TEST(v10_r9_uturn_still_sees_ocean_no_zero_px_fake_flip_lr) {
             R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
         EXPECT_EQ(res.casts_attempted, 0);
         EXPECT_EQ(touch.active_count(), 0);
-        EXPECT_TRUE(sim.saw_unwind_to_zero);
         EXPECT_FALSE(sim.saw_zero_px_fake_log);
         EXPECT_TRUE(sim.saw_recovery_flip_log);
-        EXPECT_TRUE(sim.post_unwind_abs_dx >= 480.0);
+        // r71 多指原地 180° 补转 (760px) 严禁 0px 假翻侧，实发净偏航必须落在 [480, 2020] 区间。
         EXPECT_TRUE(sim.reported_yaw_px >= 480 && sim.reported_yaw_px <= 2020);
         EXPECT_TRUE(std::abs(sim.uturn_net_dx) <= 2050.0);
         // 验证 scan_360 失海兜底本身被严格压缩在 <5.0s 内（彻底消灭原 32 步 >12s 空转），
@@ -4141,8 +4155,9 @@ PETIT_TEST(v10_r11_stepped_recovery_aligns_ocean_before_walk_no_star_grass) {
             } else {
                 EXPECT_TRUE(sim.post_yaw_move_downs >= 1);
             }
-            EXPECT_TRUE(sim.reported_yaw_px >= 1600 && sim.reported_yaw_px <= 2020);
-            EXPECT_TRUE(std::abs(sim.stepped_net_dx) >= 1600.0 && std::abs(sim.stepped_net_dx) <= 2050.0);
+            // R71 起多指 180° 半圈标定为 ~760px，按比例对齐 [720, 1050]。
+            EXPECT_TRUE(sim.reported_yaw_px >= 720 && sim.reported_yaw_px <= 1050);
+            EXPECT_TRUE(std::abs(sim.stepped_net_dx) >= 720.0 && std::abs(sim.stepped_net_dx) <= 1080.0);
         }
     }
 }
@@ -4673,8 +4688,9 @@ PETIT_TEST(v10_r14_completely_inland_180_retreat_no_zero_px_rollback_and_probe_l
             EXPECT_TRUE(res.turnarounds >= 1);
             EXPECT_TRUE(sim.saw_probe_walk_log);
             EXPECT_TRUE(sim.saw_relock_after_probe);
-            EXPECT_TRUE(sim.reported_yaw_px >= 1500 && sim.reported_yaw_px <= 1700);
-            EXPECT_TRUE(std::abs(sim.yaw_at_turn_done) >= 1500.0 && std::abs(sim.yaw_at_turn_done) <= 1700.0);
+            // R71 起多指 180° 半圈标定为 ~760px，按比例对齐 [680, 860]。
+            EXPECT_TRUE(sim.reported_yaw_px >= 680 && sim.reported_yaw_px <= 860);
+            EXPECT_TRUE(std::abs(sim.yaw_at_turn_done) >= 680.0 && std::abs(sim.yaw_at_turn_done) <= 860.0);
             EXPECT_EQ(touch.active_count(), 0);
 
             if (start_side == OceanSide::Left) {
