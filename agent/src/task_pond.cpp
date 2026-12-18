@@ -2829,10 +2829,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                 offset_point_along(gb->synthetic.feet, gb->angle + std::numbers::pi,
                                                                    27.0, cur_scale));
                     // 站在水边石沿上时，14/27px 近探针可能落入冷色石沿的水缘分割溢边；
-                    // 若脚后反方向 27px 为水域（背水退岸）、目标白线点干燥且距线 <=120px，则放行回线脱岸；
+                    // 若脚后反方向 27px 为水域（背水退岸）、目标白线点干燥且距线 <=185px（宽砖道/转角贴岸抛竿后约 135~165px），则放行回线脱岸；
                     // 跨池塘对岸回线（脚后干燥或目标涉水或距线过远）仍严格拦截。
                     const bool stepping_away_from_water =
-                        m_back && !m_tgt && gb->dist_px <= 120.0 * cur_scale;
+                        m_back && !m_tgt && gb->dist_px <= 185.0 * cur_scale;
                     const bool wet_ahead = m_tgt || (m27 && !stepping_away_from_water);
                     last_gb_diag = gb_src + ":d=" + std::to_string(static_cast<int>(std::lround(gb->dist_px))) +
                                    ",tgt=(" + std::to_string(gb->target.x) + "," + std::to_string(gb->target.y) + ")" +
