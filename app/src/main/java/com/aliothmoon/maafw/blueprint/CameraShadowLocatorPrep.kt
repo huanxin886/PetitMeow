@@ -351,11 +351,18 @@ data class CameraShadowAxisErrorStats(
     val worstSampleId: String,
 )
 
+/** 影子测试统计汇总的数据来源（真机实测 vs 合成模拟）。 */
+enum class CameraShadowSourceKind {
+    REAL_DEVICE,
+    SYNTHETIC,
+}
+
 /**
  * 严格遵循阶段验收卡口径的统计汇总：
  * - 接受率 = 被接受且带真值数 / 全部带独立真值试验数；另列无真值样本数。
  * - 错格率 = 被接受但格号错误数 / 被接受且带真值数；分母为 0 时记为 null（不可评估）。
  * - 保留原始分母与全部拒绝原因分布，不剔除失败样本。
+ * - 绑定分辨率档位（[resolutionProfile]）与数据来源（[sourceKind]），防止跨分辨率或合成数据绕过 B3 门禁。
  */
 data class CameraShadowAccuracySummary(
     val totalTrials: Int,
@@ -371,6 +378,8 @@ data class CameraShadowAccuracySummary(
     val axisXError: CameraShadowAxisErrorStats?,
     val axisZError: CameraShadowAxisErrorStats?,
     val rejectionReasonCounts: Map<CameraShadowRejectionReason, Int>,
+    val resolutionProfile: String? = null,
+    val sourceKind: CameraShadowSourceKind = CameraShadowSourceKind.REAL_DEVICE,
 )
 
 /** 全量 + 按分辨率 + 按细分桶的统计报告。 */
@@ -385,6 +394,7 @@ data class CameraShadowB3GateEvaluation(
     val resolutionProfile: String,
     val passed: Boolean,
     val failureReasons: List<String>,
+    val sourceKind: CameraShadowSourceKind = CameraShadowSourceKind.REAL_DEVICE,
 )
 
 /**
@@ -640,6 +650,14 @@ object CameraShadowLocatorPrep {
         maxAxisP95Cells: Double = 0.25,
     ): CameraShadowB3GateEvaluation {
         val failures = ArrayList<String>()
+        // KT-08：合成模拟数据严禁通过 B3 真机门禁；若汇总绑定了分辨率档位，必须与待校验档位严格一致
+        if (summary.sourceKind != CameraShadowSourceKind.REAL_DEVICE) {
+            failures.add("Shadow summary sourceKind=${summary.sourceKind} is not REAL_DEVICE; synthetic data cannot pass B3 gate")
+        }
+        val boundProfile = summary.resolutionProfile?.trim()?.takeIf { it.isNotEmpty() }
+        if (boundProfile != null && !boundProfile.equals(resolutionProfile.trim(), ignoreCase = true)) {
+            failures.add("Shadow summary resolutionProfile '$boundProfile' does not match gate profile '$resolutionProfile'")
+        }
         if (summary.trialsWithGroundTruth < minGroundTruthTrials) {
             failures.add("Ground-truth trials ${summary.trialsWithGroundTruth} < $minGroundTruthTrials")
         }
@@ -662,6 +680,7 @@ object CameraShadowLocatorPrep {
             resolutionProfile = resolutionProfile,
             passed = failures.isEmpty(),
             failureReasons = failures,
+            sourceKind = summary.sourceKind,
         )
     }
 
@@ -1172,7 +1191,9 @@ object CameraShadowLocatorPrep {
  * 建设视角选格试验统计口径器。
  * 严格保留原始分母与无真值样本数，支持总览、按分辨率（720P vs 1080P）及按全维度桶分组统计。
  */
-class CameraShadowMetricsAccumulator {
+class CameraShadowMetricsAccumulator(
+    private val sourceKind: CameraShadowSourceKind = CameraShadowSourceKind.REAL_DEVICE,
+) {
 
     private val trials = ArrayList<CameraShadowTrialRecord>()
 
@@ -1185,13 +1206,17 @@ class CameraShadowMetricsAccumulator {
     }
 
     fun summarize(): CameraShadowMetricsReport {
-        val overall = summarizeSubset(trials)
+        val overall = summarizeSubset(trials, resolutionProfile = null, sourceKind = sourceKind)
         val byResolution = trials
             .groupBy { it.bucket.resolutionProfile }
-            .mapValues { (_, list) -> summarizeSubset(list) }
+            .mapValues { (profile, list) ->
+                summarizeSubset(list, resolutionProfile = profile, sourceKind = sourceKind)
+            }
         val byBucket = trials
             .groupBy { it.bucket }
-            .mapValues { (_, list) -> summarizeSubset(list) }
+            .mapValues { (bucket, list) ->
+                summarizeSubset(list, resolutionProfile = bucket.resolutionProfile, sourceKind = sourceKind)
+            }
         return CameraShadowMetricsReport(
             overall = overall,
             byResolution = byResolution,
@@ -1200,7 +1225,11 @@ class CameraShadowMetricsAccumulator {
     }
 
     companion object {
-        fun summarizeSubset(records: List<CameraShadowTrialRecord>): CameraShadowAccuracySummary {
+        fun summarizeSubset(
+            records: List<CameraShadowTrialRecord>,
+            resolutionProfile: String? = null,
+            sourceKind: CameraShadowSourceKind = CameraShadowSourceKind.REAL_DEVICE,
+        ): CameraShadowAccuracySummary {
             var withTruth = 0
             var withoutTruth = 0
             var acceptedWithTruth = 0
@@ -1256,6 +1285,10 @@ class CameraShadowMetricsAccumulator {
                 wrongCellCount.toDouble() / acceptedWithTruth.toDouble()
             }
 
+            val resolvedProfile = resolutionProfile ?: records
+                .map { it.bucket.resolutionProfile }
+                .distinct()
+                .singleOrNull()
             return CameraShadowAccuracySummary(
                 totalTrials = records.size,
                 trialsWithGroundTruth = withTruth,
@@ -1270,6 +1303,8 @@ class CameraShadowMetricsAccumulator {
                 axisXError = computeAxisStats(xErrors),
                 axisZError = computeAxisStats(zErrors),
                 rejectionReasonCounts = rejectionCounts,
+                resolutionProfile = resolvedProfile,
+                sourceKind = sourceKind,
             )
         }
 

@@ -809,6 +809,13 @@ Result<bool> commit_visual_island_generation(const std::filesystem::path& island
     } else {
         stale.emplace_back("elevation.bin");
     }
+    if (grid.has_soft_cost()) {
+        auto soft_bytes = encode_grid_soft_cost_bin(grid, true);
+        if (!soft_bytes.ok()) return Result<bool>::failure("编码 soft_cost.bin 失败: " + soft_bytes.error);
+        batch.push_back({"soft_cost.bin", std::move(soft_bytes.value), false});
+    } else {
+        stale.emplace_back("soft_cost.bin");
+    }
     batch.push_back({"objects.json", str_bytes(encode_map_objects_json(objects)), true});
     append_bpp_sidecar_staged(bpp_probe, meta, batch, stale, ctx);
 

@@ -104,7 +104,10 @@ void apply_hazard_soft_buffer(GridData& grid, double edge_cost, double corridor_
     const int w = grid.width;
     const int h = grid.height;
     const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    grid.soft_cost.assign(n, 0.0f);
+    // 保留已有 BPP/持久化软代价（尺寸匹配时不归零，仅在缺失或尺寸不符时初始化）。
+    if (grid.soft_cost.size() != n) {
+        grid.soft_cost.assign(n, 0.0f);
+    }
 
     auto hazard_at = [&](int gx, int gy) -> bool {
         return grid.in_bounds(gx, gy) && is_hazard_kind(grid.get(gx, gy));
@@ -147,8 +150,9 @@ void apply_hazard_soft_buffer(GridData& grid, double edge_cost, double corridor_
             const bool has_u = hazard_at(gx, gy - 1) || hazard_at(gx, gy - 2);
             const bool has_d = hazard_at(gx, gy + 1) || hazard_at(gx, gy + 2);
             const bool pinched = (has_l && has_r) || (has_u && has_d);
-            grid.soft_cost[row_off + static_cast<std::size_t>(gx)] =
-                pinched ? corridor_extra : edge_extra;
+            float& cell_soft = grid.soft_cost[row_off + static_cast<std::size_t>(gx)];
+            const float hazard_soft = pinched ? corridor_extra : edge_extra;
+            cell_soft = std::max(std::isfinite(cell_soft) ? cell_soft : 0.0f, hazard_soft);
         }
     }
 }

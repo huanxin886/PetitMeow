@@ -287,7 +287,17 @@ PETIT_TEST(BppDiscoveryStrictSevenLayersThenFarmlandRelaxed) {
 
 PETIT_TEST(BppRealCacheFusionMatchesReferenceCounts) {
     const fs::path root = find_real_cache_fixture();
-    if (root.empty()) return; // CI 无真实缓存时跳过
+    if (root.empty()) {
+        const char* req = std::getenv("PETIT_REQUIRE_REAL_BPP_CACHE");
+        const bool require_real = (req != nullptr && std::string_view(req) == "1");
+        if (require_real) {
+            EXPECT_TRUE(false); // PETIT_REQUIRE_REAL_BPP_CACHE=1 要求真实 BPP 缓存存在
+        }
+        std::fprintf(stderr,
+                     "[SKIP] BppRealCacheFusionMatchesReferenceCounts: 未检测到真实 BPP 缓存目录"
+                     "（设置 PETIT_REQUIRE_REAL_BPP_CACHE=1 可改为严格失败）\n");
+        return;
+    }
     auto discovery = bpp::discover_cache_snapshots({}, root);
     EXPECT_FALSE(discovery.snapshots.empty());
     EXPECT_TRUE(discovery.used_relaxed_farmland);

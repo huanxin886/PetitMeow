@@ -269,8 +269,10 @@ class BlueprintDiffService(
         } else {
             planTopologicalBatches(
                 document = doc,
+                islandInstanceId = resolvedCurrent.islandInstanceId,
                 topologicalOrder = loaded.validation.topologicalOrder,
                 rawDiff = rawDiff,
+                journal = effectiveJournal,
                 batchLimit = safeBatchLimit,
             )
         }
@@ -376,13 +378,79 @@ class BlueprintDiffService(
         return out.toList()
     }
 
+    /**
+     * KT-07：向执行流水核对指定目标当前是否允许提交新操作（未确认/等待同步时严禁重复提交）。
+     */
+    fun canSubmitTarget(
+        packId: String? = null,
+        islandInstanceId: String,
+        targetId: String,
+        step: Int = 0,
+        journal: ExecutionJournal? = null,
+    ): Boolean {
+        val resolvedPackId = packId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: packStore.getActivePackId()
+            ?: return false
+        val loaded = packStore.loadPack(resolvedPackId) ?: return false
+        val effectiveJournal = journal ?: packStore.loadJournal()
+        val key = ExecutionOperationKey(
+            islandInstanceId = islandInstanceId,
+            blueprintId = loaded.document.blueprintId,
+            revision = loaded.document.revision,
+            targetId = targetId,
+            step = step,
+        )
+        return effectiveJournal.canSubmit(key) is JournalSubmissionDecision.Allowed
+    }
+
+    /**
+     * KT-07：将外部回读快照的核对结果写回本机 `ExecutionJournal`（复用既有 5 参 `recordReconciliation`）。
+     */
+    fun reconcileOperation(
+        key: ExecutionOperationKey,
+        attemptNumber: Int,
+        observedSnapshotId: String,
+        observationResult: TargetProgressState,
+        note: String = "",
+        journal: ExecutionJournal? = null,
+        persist: Boolean = journal == null,
+    ): Result<ExecutionJournalEntry> {
+        val effectiveJournal = journal ?: packStore.loadJournal()
+        val entry = effectiveJournal.recordReconciliation(
+            key = key,
+            attemptNumber = attemptNumber,
+            observedSnapshotId = observedSnapshotId,
+            observationResult = observationResult,
+            note = note,
+        )
+        if (persist && entry.isSuccess) {
+            packStore.saveJournal(effectiveJournal)
+        }
+        return entry
+    }
+
     private fun planTopologicalBatches(
         document: BlueprintDocument,
+        islandInstanceId: String,
         topologicalOrder: List<String>,
         rawDiff: ObservationDiffReport,
+        journal: ExecutionJournal,
         batchLimit: Int,
     ): List<BlueprintPlannedBatch> {
-        val actionableSet = rawDiff.actionablePendingTargetIds.toSet()
+        // KT-07：拓扑分批规划前二次通过 ExecutionJournal.canSubmit 门控，防止未确认目标混入可执行批次
+        val actionableSet = rawDiff.actionablePendingTargetIds
+            .filter { tid ->
+                journal.canSubmit(
+                    ExecutionOperationKey(
+                        islandInstanceId = islandInstanceId,
+                        blueprintId = document.blueprintId,
+                        revision = document.revision,
+                        targetId = tid,
+                        step = 0,
+                    ),
+                ) is JournalSubmissionDecision.Allowed
+            }
+            .toSet()
         if (actionableSet.isEmpty()) return emptyList()
         val targetById = document.targets.associateBy { it.id }
         val pendingCellsByTarget = HashMap<String, MutableList<WorldCell>>()
@@ -467,9 +535,19 @@ class BlueprintDiffService(
             )
         }
         val failedReasons = b3Evaluations.flatMap { eval ->
-            eval.failureReasons.map { "[${eval.resolutionProfile}] $it" }
+            buildList {
+                if (eval.sourceKind != CameraShadowSourceKind.REAL_DEVICE) {
+                    add("[${eval.resolutionProfile}] Synthetic or non-real-device B3 evaluation (${eval.sourceKind}) is rejected.")
+                }
+                eval.failureReasons.forEach { add("[${eval.resolutionProfile}] $it") }
+                if (!eval.passed && eval.failureReasons.isEmpty()) {
+                    add("[${eval.resolutionProfile}] B3 resolution gate did not pass.")
+                }
+            }
         }
-        val passed = failedReasons.isEmpty()
+        val passed = failedReasons.isEmpty() && b3Evaluations.all {
+            it.passed && it.sourceKind == CameraShadowSourceKind.REAL_DEVICE
+        }
         return BlueprintCalibrationGateStatus(
             status = if (passed) GATE_STATUS_PASSED else GATE_STATUS_BLOCKED_CALIBRATION,
             passed = passed,
