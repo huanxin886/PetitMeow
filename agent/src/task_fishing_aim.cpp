@@ -3712,7 +3712,7 @@ PierBypassTuningConfig resolve_effective_pier_tuning(const PierBypassTuningConfi
     // 优先级：默认值 < 外部热更新 JSON 文件（/data/local/tmp/petit_pier_tuning.json 或自定义路径）< 单次任务 inline pier_tuning。
     std::string candidate_file = cfg.tuning_file;
     if (candidate_file.empty()) {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) && defined(PETIT_DEBUG_LOG)
         candidate_file = "/data/local/tmp/petit_pier_tuning.json";
 #endif
     }
