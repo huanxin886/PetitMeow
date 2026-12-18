@@ -35,18 +35,18 @@ struct PondTuningConfig {
     // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 消除远距 req_r 超限撤竿）
     bool prefer_closest_fish = true;       // 优先锁定距脚底最近的可达鱼影
     bool skip_confirm_when_still = true;   // 静止态且全量检鱼高分命中时复用当前分割直锁（省 ~0.85s + 消 confirm_failed）
-    double wl_min_fish_cy_720 = 210.0;     // 白线高吞吐模式最小 720p Y（过滤 y=188 等超限远鱼）
-    double wl_max_fish_dist_720 = 235.0;   // 白线高吞吐模式最大 720p 脚距
-    double confirm_settle_moving_s = 0.15;
-    double confirm_settle_still_s = 0.14;
+    double wl_min_fish_cy_720 = 245.0;     // 白线高吞吐模式最小 720p Y（过滤 y<245 远距超限鱼影）
+    double wl_max_fish_dist_720 = 215.0;   // 白线高吞吐模式最大 720p 脚距
+    double confirm_settle_moving_s = 0.10;
+    double confirm_settle_still_s = 0.08;
 
     // 4. 巡逻步长、尖角恢复与视角链式衔接
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
-    double cruise_step_s = 0.0;            // >0 时覆写直道巡航步长（秒），0 使用自适应默认
+    double cruise_step_s = 0.40;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认
 
     // 5. 等咬超时与收竿结算
-    double wl_fast_bite_timeout_s = 11.0;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
+    double wl_fast_bite_timeout_s = 9.5;   // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
     double post_reel_wait_s = 1.20;        // 收线后 OCR/视觉补等上限（秒）
 };

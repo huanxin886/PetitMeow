@@ -3480,14 +3480,22 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 confirmed_scene = std::move(post_scene);
                                 confirmed_route = std::move(post_route);
                             }
-                            const auto post_fish = pond_fish(
+                            const auto post_fish_raw = pond_fish(
                                 ctx, cfg, post_fv, confirmed_scene, confirmed_route.feet,
                                 confirmed_route.mask.view(), /*confirming=*/true);
                             last_live_frame = post.value.clone();
                             pre_aim_frame = post.value.clone();
+                            std::vector<FishShadow> post_fish;
+                            post_fish.reserve(post_fish_raw.size());
+                            const double re_scale = ctx.mapper->scale();
+                            for (const auto& f : post_fish_raw) {
+                                if (wl_fish_reachable_720(f, confirmed_route.feet, re_scale, cfg, tuning)) {
+                                    post_fish.push_back(f);
+                                }
+                            }
                             if (!post_fish.empty()) {
                                 confirmed_fish = post_fish;
-                                const double re_r = 220.0 * ctx.mapper->scale();
+                                const double re_r = 115.0 * re_scale;
                                 auto rematched = match_pond_fish_for_confirm(
                                     tracked, post_fish, re_r, cfg.fishing.target_quality);
                                 if (!rematched) {
@@ -3597,6 +3605,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const double cancel_now_s = ctx.clock->now_s();
                         const Point cancelled_pt = center(tracked);
                         fail_skip_zone.add(cancelled_pt, tracked.is_gold, cancel_now_s, ctx.mapper->scale());
+                        if (aim.final_fish.x > 0 && aim.final_fish.y > 0 &&
+                            distance(aim.final_fish, cancelled_pt) > 20.0 * ctx.mapper->scale()) {
+                            fail_skip_zone.add(aim.final_fish, tracked.is_gold, cancel_now_s, ctx.mapper->scale());
+                        }
                         if (const auto line = skip_audit.observe(
                                 PondSkipAuditReason::AimCancelled, cancelled_pt, tracked.is_gold,
                                 cancel_now_s, ctx.mapper->scale());
@@ -3609,12 +3621,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed &&
                         !aim.stamina_exhausted && deadline - ctx.clock->now_s() >= 0.5) {
                         const Point cancelled_pt = center(tracked);
-                        const double skip_r = 65.0 * ctx.mapper->scale();
+                        const double alt_scale = ctx.mapper->scale();
+                        const double skip_r = 65.0 * alt_scale;
                         const double alt_now_s = ctx.clock->now_s();
                         const FishShadow* alt_fish = nullptr;
                         for (const auto& cand : confirmed_fish) {
                             if (distance(center(cand), cancelled_pt) <= skip_r) continue;
-                            if (fail_skip_zone.contains(center(cand), cand.is_gold, alt_now_s, ctx.mapper->scale())) {
+                            if (!wl_fish_reachable_720(cand, confirmed_route.feet, alt_scale, cfg, tuning)) {
+                                continue;
+                            }
+                            if (fail_skip_zone.contains(center(cand), cand.is_gold, alt_now_s, alt_scale)) {
                                 continue;
                             }
                             if (!is_safe_target(confirmed_scene, *ctx.mapper, confirmed_route.feet,
