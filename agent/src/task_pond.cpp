@@ -1642,6 +1642,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     // 拆分 UI 遮挡计数、真死路确认计数（#578 DEAD_END=3）与路线丢失计数 ([M-07])；
     // 解耦缓存帧与低纹理 VO 兜底 ([H-05])；连续未确认浮漂容错 ([H-04])；模糊遮挡状态机 (#547)。
     int ui_blocked_frames = 0;
+    int non_idle_hud_ticks = 0;
     int route_lost_frames = 0;
     int post_move_lost_recoveries = 0;
     int dead_end_ticks = 0;
@@ -2152,6 +2153,19 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             continue;
         }
         ui_blocked_frames = 0;
+        if (rod_seen_once && ctx.hud_probe != nullptr && !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
+            if (++non_idle_hud_ticks >= 2) {
+                non_idle_hud_ticks = 0;
+                release_sprint_hold(TouchReleaseReason::Interact);
+                clear_motion_anchor();
+                reliable_still = 0;
+                detail::emit_warn(ctx, "鱼塘巡逻检测到非空闲HUD（疑似残留鱼线），执行自动收竿恢复");
+                (void)retract_if_line_still_active(ctx, frame, 0.12);
+                continue;
+            }
+        } else {
+            non_idle_hud_ticks = 0;
+        }
         maybe_hot_reload_tuning(/*force=*/false);
 
         // 在执行 ~350-500ms 重型 inland_seg 之前，先用上一帧水体掩膜跑 ~5-15ms 轻量水体鱼影算法：

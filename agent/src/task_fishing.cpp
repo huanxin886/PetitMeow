@@ -186,6 +186,9 @@ bool retract_cast_and_wait(TaskContext& ctx) {
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
         return false;
     }
+    if (auto pre = ctx.frames->capture(); pre.ok() && is_idle_hud(ctx, pre.value.view())) {
+        return true;
+    }
     const Point cast_pt = ctx.mapper->point("cast_button");
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (ctx.should_stop()) {
@@ -195,7 +198,9 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         ctx.clock->sleep_s(0.08);
         (void)ctx.touch->up(0);
 
-        const double deadline = ctx.clock->now_s() + (attempt == 0 ? 0.90 : (attempt == 1 ? 1.15 : 1.25));
+        // 单次收竿动画需 ~1.2-1.5s 才恢复空闲 HUD；保留 0.10s 早退轮询同时将窗口放宽至
+        // 1.55/1.75/1.85s，避免第 1 次收竿尚未结束就被第 2 次点击误复抛入水。
+        const double deadline = ctx.clock->now_s() + (attempt == 0 ? 1.55 : (attempt == 1 ? 1.75 : 1.85));
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 return false;
