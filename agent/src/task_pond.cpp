@@ -3425,9 +3425,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const ImageView live_route_mask = fresh_scene.white_line_mask.empty()
                                                               ? ImageView{}
                                                               : fresh_scene.white_line_mask.view();
-                        const auto fresh_fish = pond_fish(
+                        const auto fresh_fish_raw = pond_fish(
                             ctx, cfg, fv, fresh_scene, confirmed_route.feet,
                             live_route_mask, /*confirming=*/true, /*live_aiming=*/true);
+                        // 白线模式同步过滤高位不可达远鱼（留 15px 缓冲防临界抖动），防止 live 跟踪切去追 y<175 远鱼撞 clamped。
+                        std::vector<FishShadow> fresh_fish;
+                        fresh_fish.reserve(fresh_fish_raw.size());
+                        const double min_live_cy =
+                            (cfg.route_material == "white_line" && tuning.wl_min_fish_cy_720 > 0.0)
+                                ? std::max(0.0, tuning.wl_min_fish_cy_720 - 15.0) * ctx.mapper->scale()
+                                : 0.0;
+                        for (const auto& f : fresh_fish_raw) {
+                            if (min_live_cy > 0.0 && static_cast<double>(f.cy) < min_live_cy) continue;
+                            fresh_fish.push_back(f);
+                        }
                         const double live_radius = (saw_live_fish ? 95.0 : 165.0) * ctx.mapper->scale();
                         auto same = match_pond_fish_for_confirm(
                             tracked, fresh_fish, live_radius, cfg.fishing.target_quality);

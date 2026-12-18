@@ -1090,12 +1090,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 res.cast_released = false;
                 return;
             }
-            // 实机防护：取消动画恢复空闲 HUD 轮询最多 4 次 (总计 ~0.48s)，
-            // 首次见到空闲 HUD 即立即返回，避免长时间空等拉高单次取消耗时。
+            // 实机防护：取消动画恢复空闲 HUD 轮询最多 8 次 (0.18s + 7×0.10s ≈ 0.88s)，
+            // 覆盖 0.45–0.55s 收杆动画并在首次见到空闲 HUD 时立即返回，避免过早误触发 3.6s 收竿兜底。
             if (ctx.frames && ctx.hud_probe) {
                 bool idle_restored = false;
                 Image last_after_cap;
-                for (int poll = 0; poll < 4 && !ctx.should_stop(); ++poll) {
+                for (int poll = 0; poll < 8 && !ctx.should_stop(); ++poll) {
                     if (auto after_cap = ctx.frames->capture();
                         after_cap.ok() && !after_cap.value.empty()) {
                         if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
@@ -1104,7 +1104,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         }
                         last_after_cap = std::move(after_cap.value);
                     }
-                    if (poll < 3) {
+                    if (poll < 7) {
                         ctx.clock->sleep_s(0.10);
                     }
                 }
