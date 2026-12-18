@@ -3724,13 +3724,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     bool aligned_pushed = false;
                     if (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
                         const double abs_diff = std::abs(turn_diff_deg);
-                        if ((!last_cast_released_here && abs_diff > 45.0) || abs_diff > 55.0) {
+                        if (abs_diff > 28.0) {
                             const double base_mag = std::clamp(tuning.turn_to_fish_mag, 0.35, 0.85);
                             const double turn_mag = abs_diff > 125.0
                                                         ? std::max(base_mag, 0.65)
                                                         : (abs_diff > 75.0 ? std::max(base_mag, 0.58)
-                                                                           : std::clamp(base_mag, 0.35, 0.70));
-                            const double turn_dur = abs_diff > 125.0 ? 0.220 : (abs_diff > 75.0 ? 0.175 : 0.080);
+                                                                           : std::clamp(base_mag, 0.42, 0.70));
+                            const double turn_dur = abs_diff > 125.0 ? 0.220 : (abs_diff > 75.0 ? 0.175 : 0.085);
                             const double settle_s = abs_diff > 125.0 ? 0.14 : (abs_diff > 75.0 ? 0.12 : 0.10);
                             if (stick.step_move(fish_turn_ang, turn_mag, turn_dur, /*release_after=*/true)) {
                                 aligned_pushed = true;
@@ -3845,6 +3845,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         tracked, geometry, aim.cast_released && aim.hit_fish,
                         aim_timed_out, aim_elapsed_s);
                     if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
+                        !aim.stamina_exhausted &&
                         aim.status != AimCastStatus::Stopped && aim.status != AimCastStatus::CaptureFailed) {
                         detail::emit_info(
                             ctx, "[鱼塘瞄准诊断] status=" + std::to_string(static_cast<int>(aim.status)) +
@@ -3926,8 +3927,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 reacquire_after_align();
                             }
                             const double alt_t0 = ctx.clock->now_s();
+                            const double alt_base_s = (cfg.route_material == "white_line") ? 3.6 : 5.5;
                             const double alt_budget_s =
-                                std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - alt_t0);
+                                std::min(fast_aim_window.timeout_s(tracked, geometry, alt_base_s), deadline - alt_t0);
                             aim = aim_and_cast_reticle_guarded(
                                 ctx, center(tracked), 0.2, alt_budget_s,
                                 true, true, OceanSide::None, false, {}, live, std::nullopt,
