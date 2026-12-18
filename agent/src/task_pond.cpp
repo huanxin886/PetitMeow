@@ -4142,6 +4142,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                                   "bite_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
                                     funnel.record_empty_cast();
                                     emit_fishing_shot(ctx, "pond_bite_timeout", "bite_timeout", nullptr, &shot_throttle);
+                                    // 等咬超时后将目标鱼影与落漂点加入跳过区，避免原地反复对同一条贴墙/假影死磕。
+                                    const double bt_now_s = ctx.clock->now_s();
+                                    const double bt_scale = ctx.mapper->scale();
+                                    const Point tracked_pt = center(tracked);
+                                    fail_skip_zone.add(tracked_pt, tracked.is_gold, bt_now_s, bt_scale);
+                                    if (aim.final_bobber.x > 0 && aim.final_bobber.y > 0) {
+                                        fail_skip_zone.add(aim.final_bobber, tracked.is_gold, bt_now_s, bt_scale);
+                                    }
+                                    detail::emit_info(ctx, "[鱼塘等咬超时] 鱼影未咬钩，已加入跳过区防原地反复空竿");
                                 } else {
                                     funnel.record_hooked_lost();
                                 }
