@@ -683,7 +683,7 @@ bool is_slot_rarity_allowed(MobileCookSlotRarity rarity, CookMaxQuality max_qual
 }
 
 int AutoCookTaskConfig::effective_max_rounds() const {
-    return std::clamp(max_rounds, 0, 500);
+    return std::clamp(max_rounds, 0, 999);
 }
 
 int AutoCookTaskConfig::effective_assist_max_dishes() const {
@@ -708,12 +708,12 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = o.find("max_rounds"); v != nullptr) {
         if (v->is_number()) {
-            cfg.max_rounds = std::clamp(v->as_int(0), 0, 500);
+            cfg.max_rounds = std::clamp(v->as_int(0), 0, 999);
             cfg.has_explicit_max_rounds = true;
         } else if (v->is_string()) {
             int parsed_rounds = 0;
             if (parse_nonneg_int_string(v->as_string(), parsed_rounds)) {
-                cfg.max_rounds = std::clamp(parsed_rounds, 0, 500);
+                cfg.max_rounds = std::clamp(parsed_rounds, 0, 999);
                 cfg.has_explicit_max_rounds = true;
             }
         }

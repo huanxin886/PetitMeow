@@ -7110,8 +7110,38 @@
               }
             }
           }
+        },
+        {
+          "name": "custom",
+          "label": "自定义轮数",
+          "option": [
+            "Cooking_CustomMaxRounds"
+          ],
+          "pipeline_override": {}
         }
       ]
+    },
+    "Cooking_CustomMaxRounds": {
+      "type": "input",
+      "label": "自定义烹饪轮数",
+      "description": "输入希望连续烹饪的轮数（范围 1–999；仅当上方选择「自定义轮数」时生效）。",
+      "inputs": [
+        {
+          "name": "max_rounds",
+          "label": "轮数（1–999）",
+          "pipeline_type": "int",
+          "default": "15",
+          "verify": "^[1-9][0-9]{0,2}$",
+          "pattern_msg": "请输入 1 到 999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoCooking": {
+          "custom_action_param": {
+            "max_rounds": "{max_rounds}"
+          }
+        }
+      }
     },
     "Cooking_MiracleFeastScreenshot": {
       "type": "switch",
