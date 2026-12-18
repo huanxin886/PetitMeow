@@ -1451,6 +1451,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     };
     bool fishing_last_tick = false;
     bool skip_search_once = false;
+    bool last_cast_released_here = false;
     int guide_back_steps = 0;
     int guide_back_no_improve = 0;
     int reacquire_steps = 0;
@@ -3067,12 +3068,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         return deg;
                     };
                     const double body_heading_deg = angle_rad_to_screen_deg(last_move_angle);
-                    // 鱼塘巡逻/转视角后 last_move_angle 往往不再等于角色真实朝向，开竿前强制短推左摇杆面向鱼影，
-                    // 避免背对水域按下抛竿直接触发红球无效态。
+                    // 鱼塘巡逻/转视角后 last_move_angle 往往不再等于角色真实朝向，开竿前强制短推左摇杆面向鱼影；
+                    // 若刚刚在同一站位抛竿上鱼且未移动，角色已面朝鱼塘，仅在偏角超出 ±45° 时补转向。
                     const auto pre_align = ensure_body_facing_fish_before_cast(
                         ctx, stick, center(tracked), body_heading_deg,
                         /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false,
-                        /*force_align=*/true);
+                        /*force_align=*/!last_cast_released_here);
                     if (pre_align.aligned_pushed) {
                         last_move_angle = std::atan2(
                             static_cast<double>(center(tracked).y - confirmed_route.feet.y),
@@ -3215,7 +3216,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         }
                     }
                     fishing_last_tick = true;
-                    skip_search_once = true;
+                    skip_search_once = !aim.cast_released;
+                    last_cast_released_here = aim.cast_released;
                     has_prev_route = false;
                     if (frames.failed()) break;
                     if (ctx.should_stop() || aim.status == AimCastStatus::Stopped) break;
@@ -3747,6 +3749,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         }
         pond_nav_step_sum_s += std::max(0.0, ctx.clock->now_s() - pond_nav_t0);
         ++pond_nav_steps;
+        last_cast_released_here = false;
     }
 
     stick.release_all();

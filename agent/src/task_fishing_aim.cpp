@@ -1119,7 +1119,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         telem.cancel_ms += std::max(0.0, (ctx.clock->now_s() - cancel_t0) * 1000.0);
     };
 
-    auto finish_hit_cast = [&](Point bobber, Image frame) -> AimCastOutcome {
+    auto finish_hit_cast = [&](Point bobber, Image frame, bool already_verified = false) -> AimCastOutcome {
         if (authorize_release) {
             auto reject = [&](AimCastStatus status = AimCastStatus::Cancelled) -> AimCastOutcome {
                 cancel_cast();
@@ -1128,22 +1128,24 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             };
             if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
             if (!authorize_release(frame.view(), bobber)) return reject();
-            ctx.clock->sleep_s(0.06);
-            if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
-            auto second = ctx.frames->capture();
-            if (!second.ok()) {
-                return reject(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed);
+            if (!already_verified) {
+                ctx.clock->sleep_s(0.06);
+                if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
+                auto second = ctx.frames->capture();
+                if (!second.ok()) {
+                    return reject(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed);
+                }
+                const BobberHit hit = detect_bobber_now(second.value.view(), bobber);
+                const double delta = std::hypot(static_cast<double>(hit.center.x) - bobber.x,
+                                                static_cast<double>(hit.center.y) - bobber.y);
+                if (hit.state != BobberState::Hit || delta > 24.0 * s ||
+                    !authorize_release(second.value.view(), hit.center)) {
+                    return reject();
+                }
+                if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
+                bobber = hit.center;
+                frame = std::move(second.value);
             }
-            const BobberHit hit = detect_bobber_now(second.value.view(), bobber);
-            const double delta = std::hypot(static_cast<double>(hit.center.x) - bobber.x,
-                                            static_cast<double>(hit.center.y) - bobber.y);
-            if (hit.state != BobberState::Hit || delta > 24.0 * s ||
-                !authorize_release(second.value.view(), hit.center)) {
-                return reject();
-            }
-            if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
-            bobber = hit.center;
-            frame = std::move(second.value);
         }
         if (ctx.should_stop()) {
             if (!ctx.touch->up(0)) {
@@ -2168,7 +2170,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     break;
                 }
                 if (confirmed_verified_hit) {
-                    return finish_hit_cast(verified_bobber, std::move(verified_frame));
+                    return finish_hit_cast(verified_bobber, std::move(verified_frame), /*already_verified=*/true);
                 }
                 hit_confirm_streak = 0;
                 hit_refine_started_s = -1.0;
@@ -2568,7 +2570,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     break;
                 }
                 if (confirmed_v037_hit) {
-                    return finish_hit_cast(verified_bobber, std::move(verified_frame));
+                    return finish_hit_cast(verified_bobber, std::move(verified_frame), /*already_verified=*/true);
                 }
                 hit_confirm_streak = 0;
                 hit_refine_started_s = -1.0;
