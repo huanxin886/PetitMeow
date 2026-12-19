@@ -2011,15 +2011,15 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
             detail::emit_info(ctx, "标准大码头出生点面向大海，先分段转镜 180° 对准角色背后以锁定码头桥……");
             turn_camera_horizontal_deg(ctx, stick, 180.0);
             ctx.clock->sleep_s(0.22);
-            // 平视闭环复核：若仍见大片海面说明欠转，按 45° 补转直至彻底背对大海面向码头桥。
+            // 平视闭环复核：仅在仍见大片海面(>=16%)时按 45° 补转，避免桥右侧少量侧海水(5~10%)触发过转撞向木箱堆。
             for (int fix = 0; fix < 3 && !ctx.should_stop(); ++fix) {
                 auto post_cap = ctx.frames->capture();
                 if (!post_cap.ok() || post_cap.value.empty()) break;
                 const DockCoastProbe post = probe_dock_coast_frame(ctx, post_cap.value.view());
-                if (post.ocean_ratio < 0.06 && post.raw_deep_ratio < 0.05) {
+                if (post.ocean_ratio < 0.16 && post.raw_deep_ratio < 0.12) {
                     break;
                 }
-                detail::emit_info(ctx, "转镜 180° 后仍见海面(oc=" +
+                detail::emit_info(ctx, "转镜 180° 后仍见大片海面(oc=" +
                                            std::to_string(static_cast<int>(post.ocean_ratio * 100.0)) +
                                            "%)，补转 +45° 对准角色背后码头桥……");
                 turn_camera_horizontal_deg(ctx, stick, 45.0);
@@ -2031,27 +2031,22 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     }
     if (ctx.should_stop()) return res;
 
-    // 2. 压至全俯视角，稳定后续桥面与海岸视觉判定。
-    (void)lock_top_down_pitch(ctx, stick, std::clamp(cfg.pitch_passes, 1, 8));
-    if (ctx.should_stop()) return res;
-
-    // 3. 标准大码头自定义三段式固定出港动作：
-    //    (a) 先正前(-PI/2)走 0.55s 离开台阶，彻底越过角色左侧蓝色栏杆与木长椅；
-    //    (b) 再左前(-PI/2 - 0.65 rad)斜切绕过正前偏右的木箱堆，切入左前方码头桥中线；
-    //    (c) 沿码头桥正前方(-PI/2)笔直走出桥面踏上开阔沙滩，若仍在木桥上则视觉闭环续走直至彻底离桥。
+    // 2. 标准大码头实机标定固定出港动作（保持平视直接过桥，避免过早压俯视干扰）：
+    //    (a) 微左前(-PI/2 - 10° ≈ -0.175 rad) 连续按住 1.20s，正中切入码头桥入口；
+    //    (b) 正前(-PI/2) 连续按住 2.80s，笔直走完码头桥踏上开阔沙滩；
+    //    (c) 随后压至全俯视角做视觉闭环复核（若仍在木桥上则续走直至彻底离桥）。
     const double align_s = std::clamp(cfg.align_bridge_step_s, 0.0, 2.0);
     if (align_s >= 0.10 && !ctx.should_stop()) {
-        (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.55, /*release_after=*/true);
-        if (ctx.should_stop()) return res;
-        (void)stick.step_move(-VirtualJoystick::kPi * 0.5 - 0.65, 1.0, std::max(0.85, align_s), /*release_after=*/true);
+        (void)stick.step_move(-VirtualJoystick::kPi * 0.5 - 0.175, 1.0, 1.20, /*release_after=*/false);
     }
     if (ctx.should_stop()) return res;
 
-    const double fwd_total = std::clamp(cfg.exit_dock_forward_s, 0.3, 4.0);
-    const double fwd_seg = fwd_total * 0.5;
-    for (int i = 0; i < 2 && !ctx.should_stop(); ++i) {
-        (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, fwd_seg, /*release_after=*/true);
-    }
+    const double fwd_total = std::clamp(std::max(cfg.exit_dock_forward_s, 2.8), 0.3, 4.0);
+    (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, fwd_total, /*release_after=*/true);
+    if (ctx.should_stop()) return res;
+
+    // 3. 压至全俯视角，稳定后续离桥复核、横向缓冲与海岸视觉判定。
+    (void)lock_top_down_pitch(ctx, stick, std::clamp(cfg.pitch_passes, 1, 8));
     if (ctx.should_stop()) return res;
 
     int extra_dock_steps = 0;
