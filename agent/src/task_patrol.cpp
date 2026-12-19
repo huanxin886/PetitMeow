@@ -10492,9 +10492,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (lost_coast_streak >= 1 && lost_coast_streak <= soft_keep_max_streak && side != OceanSide::None &&
                 !on_true_inland_turf && !true_bridge_jump_glide && !ctx.should_stop()) {
                 glide_until = -1e9;
-                // 浅滩前方已见高占比纯深水 (>=35%) 时严禁继续向深水侧偏头，改为向内陆侧偏转找回绕弯走廊（L/R 对称）。
+                // 浅滩前方已见高占比纯深水 (>=35%) 或前方木码头遮挡海面时严禁继续向海侧偏头（避免直插木码头坡道V形夹角），
+                // 改为向内陆侧偏转找回绕弯走廊（L/R 对称）。
+                const bool pier_blocking_ocean =
+                    (pier_state.ahead_px >= 10000 || pier_state.side_front_px >= 8000 ||
+                     pier_state.total_px >= 16000 || pier_state.in_no_go_zone ||
+                     pier_state.under_feet_px >= 2500);
                 const bool tidal_bay_ahead =
-                    scene.on_tidal_flat && (deep_ahead_water_ratio >= 0.35);
+                    (scene.on_tidal_flat && (deep_ahead_water_ratio >= 0.35)) ||
+                    pier_blocking_ocean;
                 // R103 全天候浅滩抗闪烁：早晨/白天/黄昏/夜晚光照变化下，浅滩区域常出现 deep 瞬降为 0% 但 tidal 仍 >=35% 的语义抖动。
                 // 此时角色仍在浅滩水域边，严禁大角度 (-32°/-38°) 猛拐把角色按进深海空气墙拐角卡死；
                 // 改为轻柔探海 (12px/18px + 10° 轻贴海)，仅在真离海 (tidal<35% 或见草/雪) 时加大向海拉回。
@@ -10505,7 +10511,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool tidal_second_frame_gentle = (lost_coast_streak == 2) && tidal_shallow_flicker;
                 const bool soft_keep_move = will_soft_keep_lost_peek;
                 const double dry_ramp_mag =
-                    (lost_coast_streak == 1) ? 36.0 : ((lost_coast_streak == 2) ? 48.0 : 58.0);
+                    pier_blocking_ocean
+                        ? ((lost_coast_streak == 1) ? 24.0 : 32.0)
+                        : ((lost_coast_streak == 1) ? 36.0 : ((lost_coast_streak == 2) ? 48.0 : 58.0));
                 const double peek_mag =
                     pier_tuning.pure_yaw_steer_enabled
                         ? (soft_keep_move ? dry_ramp_mag : 64.0)
