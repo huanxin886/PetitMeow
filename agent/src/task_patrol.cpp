@@ -11970,16 +11970,22 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         sea_slide_rad = std::clamp(0.50 + dry_extra, 0.50, 0.62);
                     } else if (!pier_close_clamp_slide) {
                         if (deep_ahead_water_ratio < 0.42) {
-                            const double dist_extra =
-                                std::clamp((eff_water_dist - 40.0) * 0.0022, 0.0, 0.15);
-                            const double oc_extra =
-                                (coast.ocean_ratio < 0.36)
-                                    ? std::clamp((0.36 - coast.ocean_ratio) * 0.65, 0.0, 0.15)
-                                    : 0.0;
-                            sea_slide_rad = std::clamp(0.45 + std::max(dist_extra, oc_extra), 0.45, 0.60);
+                            if (scene.on_tidal_flat && guard_ocean_dist_px <= 75.0 &&
+                                scene.raw_deep_ocean_ratio >= 0.18) {
+                                // R124：已在浅滩紧贴深海边 (gdist<=75px) 时禁止大角度猛拐入深水引发打转，仅保留 8° 轻贴水线前进。
+                                sea_slide_rad = 0.14;
+                            } else {
+                                const double dist_extra =
+                                    std::clamp((eff_water_dist - 40.0) * 0.0020, 0.0, 0.12);
+                                const double oc_extra =
+                                    (coast.ocean_ratio < 0.30)
+                                        ? std::clamp((0.30 - coast.ocean_ratio) * 0.55, 0.0, 0.12)
+                                        : 0.0;
+                                sea_slide_rad = std::clamp(0.24 + std::max(dist_extra, oc_extra), 0.24, 0.40);
+                            }
                         } else {
-                            // 纯深海凹湾前墙保留 14° (0.24 rad) 贴壁不离墙，转弯全权交给右手镜头。
-                            sea_slide_rad = 0.24;
+                            // 纯深海凹湾前墙保留 10° (0.18 rad) 贴壁不离墙，转弯全权交给右手镜头。
+                            sea_slide_rad = 0.18;
                         }
                     }
                     if (sea_slide_rad > 0.0) {
@@ -12197,17 +12203,19 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     const bool grass_guard_active =
                         (scene.inland_grass_ratio >= 0.04 || scene.inland_snow_ratio >= 0.12);
                     const double eff_aw_thresh = std::max(aw_thresh, 0.34);
+                    const double ctrl_ocean_dist_px =
+                        scene.on_tidal_flat ? std::min(raw_ocean_dist_px, guard_ocean_dist_px) : raw_ocean_dist_px;
                     const bool ahead_deep_wall =
                         (ema_aw >= eff_aw_thresh || raw_aw >= std::max(eff_aw_thresh + 0.06, 0.40) ||
                          coast.feet_water_ratio >= 0.24);
                     const bool off_deep_edge_pull =
                         grass_guard_active ||
-                        (ema_aw < 0.30 && (ema_deep_oc < 0.28 || raw_ocean_dist_px >= 65.0));
+                        (ema_aw < 0.28 && (ema_deep_oc < 0.18 || ctrl_ocean_dist_px >= 85.0));
                     const double dyn_max_dx = ahead_deep_wall
                                                   ? std::max(base_max_dx, 44.0)
                                                   : (off_deep_edge_pull
-                                                         ? std::max(base_max_dx, 44.0)
-                                                         : std::max(base_max_dx, 32.0));
+                                                         ? std::max(base_max_dx, 30.0)
+                                                         : std::max(base_max_dx, 26.0));
 
                     double raw_yaw = 0.0;
                     if (ahead_deep_wall) {
@@ -12224,31 +12232,31 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 : 0.0;
                         raw_yaw = -sea_sign * std::max(wall_mag, line_inland_mag);
                     } else if (off_deep_edge_pull) {
-                        // 输入 2：偏离深海线或逼近草/雪内陆 → 封死向陆转镜并按距离+海面缺口强力向海拉回，杜绝外漂干沙滩。
-                        const double pull_cap = std::min(44.0, dyn_max_dx);
-                        const double dist_pull = std::max(0.0, raw_ocean_dist_px - 32.0) * 0.32;
-                        const double oc_pull = std::max(0.0, 0.34 - ema_deep_oc) * 75.0;
+                        // R124 输入 2：偏离深海线或逼近草/雪内陆 → 使用浅滩感知有效距 ctrl_ocean_dist_px 柔和向海拉回，杜绝浅滩误判远岸猛拉打转。
+                        const double pull_cap = std::min(30.0, dyn_max_dx);
+                        const double dist_pull = std::max(0.0, ctrl_ocean_dist_px - 36.0) * 0.22;
+                        const double oc_pull = std::max(0.0, 0.26 - ema_deep_oc) * 55.0;
                         const double pull_mag =
-                            std::clamp(18.0 + std::max(dist_pull, oc_pull), 18.0, pull_cap);
+                            std::clamp(10.0 + std::max(dist_pull, oc_pull), 10.0, pull_cap);
                         raw_yaw = sea_sign * pull_mag;
                     } else {
-                        // 常规全天候连续 PD 贴岸：切向角 + 深海距 + 平滑水域占比闭环，收紧目标距至 <=32px。
+                        // 常规全天候连续 PD 贴岸：切向角 + 深海距 + 平滑水域占比闭环。
                         double bearing_yaw = line_b_deg * 0.35;
                         const bool bearing_points_inland = (bearing_yaw * sea_sign < 0.0);
-                        if (bearing_points_inland && (eff_oc < 0.40 || raw_ocean_dist_px >= 32.0)) {
-                            bearing_yaw *= 0.18;
+                        if (bearing_points_inland && (eff_oc < 0.38 || ctrl_ocean_dist_px >= 42.0)) {
+                            bearing_yaw *= 0.22;
                         }
-                        const double target_dist = std::min(pier_tuning.pure_yaw_target_offset_px, 32.0);
-                        const double dist_err = raw_ocean_dist_px - target_dist;
+                        const double target_dist = std::min(pier_tuning.pure_yaw_target_offset_px, 38.0);
+                        const double dist_err = ctrl_ocean_dist_px - target_dist;
                         const double dist_yaw =
-                            sea_sign * std::clamp(dist_err * 0.30, -4.0, 32.0);
+                            sea_sign * std::clamp(dist_err * 0.22, -4.0, 20.0);
                         const double oc_err = pier_tuning.pure_yaw_target_ocean_ratio - eff_oc;
                         const double oc_yaw =
-                            sea_sign * std::clamp(oc_err * 60.0, -4.0, 28.0);
+                            sea_sign * std::clamp(oc_err * 45.0, -4.0, 18.0);
                         raw_yaw = bearing_yaw + dist_yaw + oc_yaw;
 
                         const double max_inland =
-                            (eff_oc < 0.38 || raw_ocean_dist_px >= 32.0 || scene.inland_grass_ratio >= 0.03)
+                            (eff_oc < 0.34 || ctrl_ocean_dist_px >= 45.0 || scene.inland_grass_ratio >= 0.03)
                                 ? 0.0
                                 : std::min(pier_tuning.pure_yaw_max_inland_dx, base_max_dx);
                         if (side == OceanSide::Left && raw_yaw > max_inland) {
