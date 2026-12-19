@@ -237,6 +237,14 @@ internal fun ExperimentalSettingsSection(
                 }
             }
         }
+        CastCalibrationResetRow(locked = locked)
+        PreviewSmoothnessSettingRow(
+            selectedMode = settingsState.previewSmoothnessMode,
+            isPrivilegedBackend = settingsState.remoteAccess.configuredBackend.isPrivileged,
+            onSelectMode = { mode ->
+                onSettingsIntent(SettingsIntent.SetPreviewSmoothnessMode(mode))
+            },
+        )
     }
 }
 

@@ -3137,4 +3137,23 @@
     <string name="custom_theme_border_alpha_label">卡片边框透明度</string>
     <string name="custom_theme_tabular_numbers_title">等宽数字排版</string>
     <string name="custom_theme_tabular_numbers_desc">统计数字与计时器对齐显示，减少跳动</string>
+
+    <!-- 使用文档 & 设置页抽屉合并 -->
+    <string name="settings_section_user_guide">使用文档</string>
+    <string name="settings_section_update_about">更新与关于</string>
+    <string name="search_keywords_user_guide">文档 教程 指南 入门 帮助 说明 FAQ 常见问题 怎么用 guide help</string>
+    <string name="user_guide_ch1_title">快速上手（3 分钟入门）</string>
+    <string name="user_guide_ch1_desc">授权后端、套用预设与启动挂机流程</string>
+    <string name="user_guide_ch2_title">权限后端与后台挂机</string>
+    <string name="user_guide_ch2_desc">Shizuku / Root / 无障碍对比与虚拟屏设置</string>
+    <string name="user_guide_ch3_title">核心任务与效率技巧</string>
+    <string name="user_guide_ch3_desc">日常清体、巡逻钓鱼、赶海捕虫与多账号分账</string>
+    <string name="user_guide_ch4_title">后台预览与快捷交互</string>
+    <string name="user_guide_ch4_desc">直触操控、悬浮键盘、画中画与防误触屏保</string>
+    <string name="user_guide_ch5_title">性能温控与实验性功能</string>
+    <string name="user_guide_ch5_desc">温控熔断、推理线程、暗夜 LUT 与抛竿倍率缓存</string>
+    <string name="user_guide_ch6_title">常见问题排查（FAQ）</string>
+    <string name="user_guide_ch6_desc">断连排查、点位偏移、日志导出与防骗声明</string>
+    <string name="config_backup_drawer_title">配置备份与恢复</string>
+    <string name="config_backup_drawer_summary">导出 / 导入 / 分享码</string>
 </resources>

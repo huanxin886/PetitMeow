@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** 设置页可折叠分区的定位键；PI 分区的键由 [projectSection] 现拼 */
 object SettingsSections {
+    const val USER_GUIDE = "settings.user_guide"
     const val UPDATE = "settings.update"
     const val DISPLAY = "settings.display"
     const val DURATION = "settings.duration"
@@ -46,6 +47,7 @@ object SettingsSections {
 
 /** 手写条目的锚点；值只要全局唯一，契约测试按常量名去源码里找 `SettingSearchTarget(SettingAnchors.X` */
 object SettingAnchors {
+    const val USER_GUIDE = "guide.user_guide"
     const val AUTO_CHECK_UPDATE = "update.auto_check"
     const val AUTO_DOWNLOAD_UPDATE = "update.auto_download"
     const val THEME = "display.theme"
@@ -157,6 +159,7 @@ object SettingSearchIndex {
 
     private fun section(key: String, titleRes: Int) = SettingLocation.Section(key, uiTextOf(titleRes))
 
+    private val userGuide = section(SettingsSections.USER_GUIDE, R.string.settings_section_user_guide)
     private val update = section(SettingsSections.UPDATE, R.string.settings_section_update)
     private val display = section(SettingsSections.DISPLAY, R.string.settings_section_display_notifications)
     private val log = section(SettingsSections.LOG, R.string.settings_section_log_diagnostics)
@@ -166,7 +169,7 @@ object SettingSearchIndex {
     private val ai = section(SettingsSections.AI, R.string.settings_section_performance_inference)
     private val experimental = section(SettingsSections.EXPERIMENTAL, R.string.settings_section_experimental)
     private val other = section(SettingsSections.OTHER, R.string.settings_section_runtime_permissions)
-    private val about = section(SettingsSections.ABOUT, R.string.settings_about)
+    private val about = section(SettingsSections.ABOUT, R.string.settings_section_update_about)
 
     private val notificationPage = SettingLocation.Page(
         Routes.NOTIFICATION_SETTINGS,
@@ -200,8 +203,9 @@ object SettingSearchIndex {
     )
 
     val staticEntries: List<SettingSearchEntry> = listOf(
-        entry(R.string.settings_update_auto_check, update, SettingAnchors.AUTO_CHECK_UPDATE, keywordsRes = R.string.search_keywords_update),
-        entry(R.string.settings_update_auto_download, update, SettingAnchors.AUTO_DOWNLOAD_UPDATE, R.string.settings_update_auto_download_desc),
+        entry(R.string.settings_section_user_guide, userGuide, SettingAnchors.USER_GUIDE, keywordsRes = R.string.search_keywords_user_guide),
+        entry(R.string.settings_update_auto_check, about, SettingAnchors.AUTO_CHECK_UPDATE, keywordsRes = R.string.search_keywords_update),
+        entry(R.string.settings_update_auto_download, about, SettingAnchors.AUTO_DOWNLOAD_UPDATE, R.string.settings_update_auto_download_desc),
         entry(R.string.settings_log_debug, log, SettingAnchors.LOG_DEBUG, R.string.settings_log_debug_desc),
         entry(R.string.settings_log_info, log, SettingAnchors.LOG_INFO, R.string.settings_log_info_desc),
         entry(R.string.settings_log_warn, log, SettingAnchors.LOG_WARN, R.string.settings_log_warn_desc),
@@ -271,7 +275,7 @@ object SettingSearchIndex {
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),
         entry(
             R.string.settings_preview_smoothness_title,
-            ai,
+            experimental,
             SettingAnchors.PREVIEW_SMOOTHNESS,
             R.string.settings_preview_smoothness_risk_desc,
             R.string.search_keywords_preview_smoothness,

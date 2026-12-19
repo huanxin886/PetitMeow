@@ -3151,4 +3151,23 @@
     <string name="custom_theme_border_alpha_label">Card Border Opacity</string>
     <string name="custom_theme_tabular_numbers_title">Tabular Numbers</string>
     <string name="custom_theme_tabular_numbers_desc">Align counters and timers cleanly without jitter</string>
+
+    <!-- User Guide & Settings Drawers -->
+    <string name="settings_section_user_guide">User Guide</string>
+    <string name="settings_section_update_about">Updates &amp; About</string>
+    <string name="search_keywords_user_guide">guide tutorial manual docs help faq quickstart usage</string>
+    <string name="user_guide_ch1_title">Quick Start (3 Minutes)</string>
+    <string name="user_guide_ch1_desc">Authorize backend, pick presets, and start running</string>
+    <string name="user_guide_ch2_title">Backends &amp; Background Mode</string>
+    <string name="user_guide_ch2_desc">Shizuku vs Root vs Accessibility and virtual display</string>
+    <string name="user_guide_ch3_title">Core Tasks &amp; Tips</string>
+    <string name="user_guide_ch3_desc">Dailies, patrol fishing, shore/insect &amp; multi-account</string>
+    <string name="user_guide_ch4_title">Preview &amp; Quick Controls</string>
+    <string name="user_guide_ch4_desc">Direct touch, edge keyboard, PiP, and screen saver</string>
+    <string name="user_guide_ch5_title">Performance &amp; Experimental</string>
+    <string name="user_guide_ch5_desc">Thermal guard, AI threads, night LUT &amp; cast cache</string>
+    <string name="user_guide_ch6_title">Troubleshooting FAQ</string>
+    <string name="user_guide_ch6_desc">Disconnections, calibration, log export &amp; anti-scam</string>
+    <string name="config_backup_drawer_title">Config Backup &amp; Restore</string>
+    <string name="config_backup_drawer_summary">Export / Import / Share Code</string>
 </resources>
