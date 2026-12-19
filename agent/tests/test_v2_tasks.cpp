@@ -1754,7 +1754,16 @@ static void check_interrupted_coastal_turn(double stop_after_px) {
     ctx.is_stopping = [&]() {
         return !std::isnan(turn_start_yaw) && (tb.cam_yaw_px - turn_start_yaw) <= -stop_after_px;
     };
-    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+    ctx.log = [&](std::string_view m) {
+        logs.emplace_back(m);
+        if (std::isnan(turn_start_yaw) &&
+            (m.find("视野内彻底无海面") != std::string::npos ||
+             m.find("执行 S-curve 掉头") != std::string::npos ||
+             m.find("自动退步转视角优雅掉头") != std::string::npos ||
+             m.find("准备 180° 掉头") != std::string::npos)) {
+            turn_start_yaw = tb.cam_yaw_px;
+        }
+    };
 
     petit::PatrolFishingConfig cfg{};
     cfg.patrol_minutes = 0.25;
@@ -1786,11 +1795,12 @@ static void check_interrupted_coastal_turn(double stop_after_px) {
 }
 
 PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsShortTurn) {
-    check_interrupted_coastal_turn(400.0);
+    // R71 起多指 180° 半圈标定为 ~760px，按同比例校验 200px(~26%) 与 350px(~46%) 欠转门控。
+    check_interrupted_coastal_turn(200.0);
 }
 
 PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsInterruptedHalfTurn) {
-    check_interrupted_coastal_turn(700.0);
+    check_interrupted_coastal_turn(350.0);
 }
 
 PETIT_TEST(CoastalScanFallbackRejectsZeroHorizontalSteps) {

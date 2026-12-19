@@ -488,11 +488,11 @@ struct PierBypassTuningConfig {
     int tidal_ahead_min_px = 60000;         // [4000, 120000]
     int tidal_feet_min_px = 22000;          // [2000, 60000]
     int under_feet_min_px = 10000;          // [1500, 50000]
-    int eff_feet_min_px = 22000;            // [1500, 50000]
-    int eff_feet_front_min_px = 14000;      // [1000, 40000]
-    int ahead_min_px = 28000;               // [4000, 80000]
-    int total_min_px = 36000;               // [6000, 120000]
-    int total_ahead_min_px = 26000;         // [2000, 60000]
+    int eff_feet_min_px = 20000;            // [1500, 50000]
+    int eff_feet_front_min_px = 12000;      // [1000, 40000]
+    int ahead_min_px = 15000;               // [4000, 80000]
+    int total_min_px = 22000;               // [6000, 120000]
+    int total_ahead_min_px = 12500;         // [2000, 60000]
 
     // 3) 陆侧一次性绕桥执行预算与内陆墙早停阈值。
     double phase1_deadline_s = 9.5;         // [3.0, 30.0]
@@ -509,21 +509,31 @@ struct PierBypassTuningConfig {
 
     // 4) 纯视角转向（固定左摇杆恒定海侧斜角，基于纯深海区边界线实时微调镜头偏航，贴紧深海碰撞体墙）。
     bool pure_yaw_steer_enabled = true;
-    double pure_yaw_hug_walk_deg = 28.0;       // [0.0, 45.0] 恒定向深海侧顶前斜角（度，贴紧深海空气墙滑行）
-    double pure_yaw_aw_turn_thresh = 0.28;     // [0.08, 0.65] 正前方深海占比超限即向陆顺弯（防卡深海直角）
-    double pure_yaw_target_offset_px = 6.0;    // [0.0, 90.0] 紧贴纯深海区目标水岸距（越小越紧贴深海边）
-    double pure_yaw_target_ocean_ratio = 0.34; // [0.15, 0.55] 视野内目标深海面积占比
+    double pure_yaw_hug_walk_deg = 22.0;       // [0.0, 45.0] 恒定向深海侧顶前斜角（度，顶紧深海碰撞体线推进）
+    double pure_yaw_aw_turn_thresh = 0.38;     // [0.08, 0.65] 正前方深海占比超限即向陆顺弯（防卡深海直角）
+    double pure_yaw_target_offset_px = 0.0;    // [0.0, 90.0] 紧贴纯深海区目标水岸距（越小越紧贴深海边）
+    double pure_yaw_target_ocean_ratio = 0.48; // [0.15, 0.55] 视野内目标深海斜侧面积占比（满足钓鱼模型视野）
     double pure_yaw_k_bearing = 0.60;          // [0.1, 4.0] 深海区边切向方位角增益 (px/deg)
     double pure_yaw_k_dist = 0.25;             // [0.05, 2.0] 深海水岸距误差增益 (px/px)
     double pure_yaw_k_ocean = 65.0;            // [0.0, 300.0] 深海面积占比误差增益 (px/ratio)
-    double pure_yaw_max_dx = 18.0;             // [8.0, 110.0] 直线巡航单拍最大视角转向 (px，深海直角自适应放宽至32px)
-    double pure_yaw_max_inland_dx = 14.0;      // [0.0, 80.0] 非前水墙时向陆最大转向 (px)
+    double pure_yaw_max_dx = 20.0;             // [8.0, 110.0] 直线巡航单拍最大视角转向 (px，深海直角自适应放宽至22px)
+    double pure_yaw_max_inland_dx = 11.0;      // [0.0, 80.0] 非前水墙时向陆最大转向 (px)
 
     // 4b) 原地 180° 掉头参数（热更新可调，适配真机/模拟器不同灵敏度，避免撞边界 20° 早退）。
     double uturn_min_turn_px = 640.0;          // [300.0, 1400.0] 视觉伺服最小掉头像素
     double uturn_fallback_yaw_px = 760.0;      // [450.0, 1800.0] 无海/盲区原地 180° 强制补转像素
     int phase1_clear_total_max_px = 5000;      // [1000, 40000] Phase 1 清桥最大残余总木板像素（防未过斜坡提前向海回切踩桥）
     int phase1_clear_side_max_px = 1500;       // [500, 20000] Phase 1 清桥最大残余侧前木板像素
+
+    // 4c) 0.3.7 极速精准抛竿热更新微调参数（可选字段，所有策略共用安全默认值，绝不破坏既有 schema）。
+    double v037_first_jump_frac = 0.88;        // [0.50, 0.96] 首跳阻尼比例（热更新可下调防过冲甩飞）
+    double v037_min_solid_conf = 0.48;         // [0.40, 0.85] 实线框最小置信度（热更新可上调拦截反光误判）
+    double v037_occluded_max_dist_720 = 48.0;  // [18.0, 140.0] 遮挡豁免最大允许距鱼心距离（由 135 收紧至 56，严禁远距盲抛）
+    bool v037_require_real_fish_obs = false;   // 是否强制要求按下后观测到真实鱼影才允许遮挡放行（热更新可开启）
+    double v037_release_max_drift_720 = 22.0;  // [4.0, 36.0] 松手刹车最大允许帧间漂移（防滑行途中抬指甩飞）
+    double v037_nudge_settle_s = 0.05;         // [0.04, 0.30] 收心推杆后等待管线落地的最小窗口
+    double v037_release_max_dist_720 = 42.0;   // [12.0, 60.0] 收心后允许松手的最大距鱼心距离（超限严禁贯通强抛）
+    double v037_micro_sweep_step_720 = 22.0;   // [6.0, 30.0] 近距十字微扫步长（热更新可收紧）
 
     // 5) 热更新外部 JSON 文件路径（为空时 Android 端自动检测 /data/local/tmp/petit_pier_tuning.json）。
     std::string tuning_file;
