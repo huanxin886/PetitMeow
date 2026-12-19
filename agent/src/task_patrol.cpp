@@ -262,7 +262,8 @@ struct InlandEscapeFrameResult {
 InlandEscapeFrameResult detect_inland_escape_vector(const ImageView& frame_bgr,
                                                     const ImageView& pier_mask,
                                                     double fallback_angle_rad = -VirtualJoystick::kPi * 0.5,
-                                                    OceanSide last_known_side = OceanSide::None) {
+                                                    OceanSide last_known_side = OceanSide::None,
+                                                    bool include_night_teal_turf = false) {
     InlandEscapeFrameResult out{};
     out.decision.walk_angle_rad = fallback_angle_rad;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
@@ -313,7 +314,10 @@ InlandEscapeFrameResult detect_inland_escape_vector(const ImageView& frame_bgr,
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
             const bool is_cool_shallow = (h >= 62 && b >= r + 6);
+            const bool is_night_teal_turf =
+                (h >= 70 && h <= 98 && s >= 75 && v >= 45 && v <= 150 && (g - r) >= 16 && (b - r) >= 16);
             const bool is_grass =
+                (include_night_teal_turf && is_night_teal_turf) ||
                 (!is_cool_shallow && h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10);
             const bool is_snow =
                 (v >= 198 && s <= 35 && r >= 175 && g >= 180 && b >= 190 && b >= r - 8 && b >= g - 8);
@@ -3795,6 +3799,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     int clear_pier_streak = 0;
     int phase1_step_count = 0;
     int pure_inland_stall_escape_steps = 0;
+    int inland_wall_streak = 0;
     Image prev_f;
     Image handoff_seed_frame;
     double prev_t = ctx.clock->now_s();
@@ -3910,16 +3915,34 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             }
         }
 
-        // R56/R60：实时草地/雪地内陆边界早停（受 PierBypassTuningConfig 热更新控制）。
+        // R56/R60/r117：实时草地/雪地内陆边界守护。
+        // 深度内陆 (>=40%) 立即早停；仅擦边 (<40%) 时禁止继续向内陆偏移，改沿沙滩-草地交界线纯前推绕过木码头，
+        // 连续 4 拍受阻或草/雪 >=32% 才安全早停，避免绕桥刚擦草边就 180° 掉头折返。
+        const bool deep_inland_wall =
+            (sc.inland_grass_ratio >= 0.40 || sc.inland_snow_ratio >= 0.40);
         const bool hard_inland_wall =
             (sc.inland_grass_ratio >= tuning.inland_grass_abort || sc.inland_snow_ratio >= tuning.inland_snow_abort) ||
             (sc.beach_sand_ratio < tuning.inland_sand_floor && !sc.on_tidal_flat &&
              (sc.inland_grass_ratio >= tuning.inland_low_sand_grass_abort ||
               sc.inland_snow_ratio >= tuning.inland_low_sand_snow_abort));
-        if (hard_inland_wall ||
+        const bool terrain_edge_hit =
+            hard_inland_wall ||
             ((prev_shifting_inland || oc.ocean_ratio < 0.04) &&
-             detail::should_abort_inland_bypass_for_terrain(fv, sc, oc.ocean_ratio, /*blind_bridge_mode=*/true))) {
+             detail::should_abort_inland_bypass_for_terrain(fv, sc, oc.ocean_ratio, /*blind_bridge_mode=*/true));
+        bool hug_grass_edge = false;
+        if (deep_inland_wall) {
             return abort_backoff(/*hit_inland_boundary=*/true);
+        }
+        if (terrain_edge_hit) {
+            ++inland_wall_streak;
+            hug_grass_edge = true;
+            if (inland_wall_streak >= 4 &&
+                (stall_cnt >= 2 || phase1_no_motion_s >= 1.0 ||
+                 sc.inland_grass_ratio >= 0.32 || sc.inland_snow_ratio >= 0.32)) {
+                return abort_backoff(/*hit_inland_boundary=*/true);
+            }
+        } else {
+            inland_wall_streak = 0;
         }
 
         // R58/R60：限制盲区向内陆绕行预算：常规小码头 <=2.8s；宽大码头放宽至 tuning.phase1_wide_blind_s 以支持一次性绕过。
@@ -4032,31 +4055,37 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         }
 
         const bool early_clear_continue_inland =
+            !hug_grass_edge &&
             p1.cleared_pier && (p_st.total_px >= 2500 || p_st.near_feet_px >= 1200 || inland_moved_s < 0.35);
-        shifting_inland = p1.cleared_pier ? early_clear_continue_inland : p1.shifting_inland;
+        shifting_inland = hug_grass_edge ? false : (p1.cleared_pier ? early_clear_continue_inland : p1.shifting_inland);
         const bool pure_inland_step =
+            !hug_grass_edge &&
             !p1.cleared_pier && p1.pure_inland_step &&
             !(stall_cnt >= 2 && p_st.under_feet_px < 1500 && p_st.near_feet_px < 3000 && p1.clearance_px > -120.0);
         // R74：当纯横向推内陆遇到斜坡侧壁顶滞（clearance <= -120 且 stall>=2 / no_motion>=0.75s）时，
         // 顺着斜坡倾角改推 back_inland_angle 4~5 拍滑出 V 形夹角，直到斜坡尖端退出前方。
-        if (pure_inland_step && p1.clearance_px <= -120.0 &&
+        if (!hug_grass_edge && pure_inland_step && p1.clearance_px <= -120.0 &&
             (stall_cnt >= 2 || phase1_no_motion_s >= 0.75) &&
             sc.inland_grass_ratio < 0.45 && sc.inland_snow_ratio < 0.20) {
             pure_inland_stall_escape_steps = std::max(pure_inland_stall_escape_steps, 5);
-        } else if (p1.clearance_px > -60.0 || sc.inland_grass_ratio >= 0.45 || sc.inland_snow_ratio >= 0.20) {
+        } else if (hug_grass_edge || p1.clearance_px > -60.0 || sc.inland_grass_ratio >= 0.45 || sc.inland_snow_ratio >= 0.20) {
             pure_inland_stall_escape_steps = 0;
         }
-        const bool use_back_inland_escape = (pure_inland_stall_escape_steps > 0);
+        const bool use_back_inland_escape = !hug_grass_edge && (pure_inland_stall_escape_steps > 0);
         if (use_back_inland_escape) {
             --pure_inland_stall_escape_steps;
         }
         const double inland_angle = (side == OceanSide::Left) ? 0.0 : VirtualJoystick::kPi;
         const bool moving_forward = !pure_inland_step && !use_back_inland_escape;
+        const double edge_fwd_angle =
+            (hug_grass_edge && p_st.ahead_px < 3500)
+                ? (fwd_angle + ((side == OceanSide::Left) ? -0.16 : 0.16))
+                : fwd_angle;
         const double move_angle = use_back_inland_escape
                                       ? back_inland_angle
                                       : (pure_inland_step
                                              ? inland_angle
-                                             : (shifting_inland ? fwd_inland_angle : fwd_angle));
+                                             : (shifting_inland ? fwd_inland_angle : edge_fwd_angle));
 
         if (shifting_inland && inland_moved_s >= max_blind_inland_s && oc.ocean_ratio < 0.03) {
             return abort_backoff(/*hit_inland_boundary=*/false);
@@ -7542,7 +7571,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 // 则高度怀疑游戏侧左摇杆已断触丢失，主动抬起镜头指与左摇杆并校准重按外圈自愈，
                 // 而角色正常前进且仅疾跑图标未亮时保持不断触左摇杆。
                 const double no_fwd_s = std::max(0.0, sprint_now - last_confirmed_fwd_progress_t);
-                if (no_fwd_s >= 1.2 && sprint_now >= sprint_state.blind_reseat_cooldown_until) {
+                if (no_fwd_s >= 2.0 && sprint_now >= sprint_state.blind_reseat_cooldown_until) {
                     detail::emit_warn(ctx, "同代次连续 " + std::to_string(sprint_state.same_gen_dark_taps) +
                                                " 次点按疾跑仍未亮黄光（gen=" + std::to_string(cur_gen) +
                                                "），停止盲点并主动松杆校准重按左摇杆自愈……");
@@ -10457,13 +10486,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool tidal_single_frame_flicker = (lost_coast_streak == 1) && tidal_shallow_flicker;
                 const bool tidal_second_frame_gentle = (lost_coast_streak == 2) && tidal_shallow_flicker;
                 const bool soft_keep_move = will_soft_keep_lost_peek;
+                const double dry_ramp_mag =
+                    (lost_coast_streak == 1) ? 28.0 : ((lost_coast_streak == 2) ? 42.0 : 58.0);
                 const double peek_mag =
                     tidal_single_frame_flicker
                         ? 18.0
                         : (tidal_second_frame_gentle
                                ? 28.0
                                : (pier_tuning.pure_yaw_steer_enabled
-                                      ? (soft_keep_move ? (tidal_shallow_flicker ? 34.0 : 58.0) : 72.0)
+                                      ? (soft_keep_move ? (tidal_shallow_flicker ? 34.0 : dry_ramp_mag) : 72.0)
                                       : (soft_keep_move
                                              ? ((!tidal_bay_ahead && coast.ocean_ratio < 0.08)
                                                     ? ((scene.tidal_ratio >= 0.35) ? 65.0 : 75.0)
@@ -10484,6 +10515,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                              "% dx=" + std::to_string(static_cast<int>(std::lround(peek_dx))) + "px");
                 if (soft_keep_move) {
                     // 浅滩闪烁时保持轻度 10°~14° 贴海推进，避免把角色强按进深海空气墙死角；真离海才给 36°~42° 拉回。
+                    const double dry_ramp_nudge =
+                        (lost_coast_streak == 1) ? 0.34 : ((lost_coast_streak == 2) ? 0.48 : 0.62);
                     const double sea_nudge_rad =
                         tidal_single_frame_flicker
                             ? 0.18
@@ -10491,7 +10524,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                    ? 0.24
                                    : (tidal_shallow_flicker
                                           ? 0.30
-                                          : (pier_tuning.pure_yaw_steer_enabled ? 0.68 : 0.62)));
+                                          : (pier_tuning.pure_yaw_steer_enabled ? dry_ramp_nudge : 0.62)));
                     const double sea_nudge = tidal_bay_ahead
                                                  ? 0.0
                                                  : ((side == OceanSide::Left) ? -sea_nudge_rad : sea_nudge_rad);
@@ -10792,7 +10825,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 const ImageView esc_fv = has_cur_esc ? cur_esc_frame.view() : fv;
                                 const ImageView esc_pm = has_cur_esc ? cur_esc_pier.view() : scene.pier_mask_small.view();
                                 const auto esc = detail::detect_inland_escape_vector(
-                                    esc_fv, esc_pm, last_valid_escape_angle, esc_side);
+                                    esc_fv, esc_pm, last_valid_escape_angle, esc_side,
+                                    /*include_night_teal_turf=*/true);
                                 if (!esc.decision.valid && seg_i == 0) {
                                     break;
                                 }

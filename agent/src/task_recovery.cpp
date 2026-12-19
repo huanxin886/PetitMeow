@@ -2035,6 +2035,10 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     const double buf_seg = buf_total / static_cast<double>(kBufferSegs);
     int buffer_dir = 1; // +1=东侧(angle=0), -1=西侧(angle=PI)
     int east_stalls = 0;
+    int east_pier_hits = 0;
+    auto is_on_wooden_deck = [](const DockCoastProbe& p) -> bool {
+        return p.pier_detected || p.pier_near_feet_px >= 18000 || p.pier_under_feet_px >= 10000;
+    };
     Image prev_buf_frame;
     if (auto c0 = ctx.frames->capture(); c0.ok() && !c0.value.empty()) {
         prev_buf_frame = std::move(c0.value);
@@ -2053,12 +2057,21 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
                         east_stalls = 0;
                     }
                 }
+                const DockCoastProbe bp = probe_dock_coast_frame(ctx, ci.value.view());
+                if (is_on_wooden_deck(bp)) {
+                    ++east_pier_hits;
+                } else {
+                    east_pier_hits = 0;
+                }
                 prev_buf_frame = std::move(ci.value);
-                if (east_stalls >= 2) {
-                    // 东侧遇阻（如大码头灯塔/家具）：切向西侧重新完整走出横向缓冲。
+                if (east_stalls >= 2 || east_pier_hits >= 2) {
+                    // 东侧遇阻或踏入东侧大码头/咖啡厅木甲板：切向西侧完整走出横向缓冲（并补足反向抵消步）。
                     buffer_dir = -1;
-                    detail::emit_info(ctx, "码头东侧缓冲遇阻，自动切换西侧留足缓冲空间……");
-                    for (int w = 0; w < kBufferSegs && !ctx.should_stop(); ++w) {
+                    detail::emit_info(ctx, east_pier_hits >= 2
+                                               ? "码头东侧缓冲仍处木甲板/咖啡厅平台，自动切换西侧走出开阔沙滩……"
+                                               : "码头东侧缓冲遇阻，自动切换西侧留足缓冲空间……");
+                    const int west_segs = kBufferSegs + (east_pier_hits >= 2 ? 2 : 0);
+                    for (int w = 0; w < west_segs && !ctx.should_stop(); ++w) {
                         (void)stick.step_move(VirtualJoystick::kPi, 1.0, buf_seg, /*release_after=*/true);
                     }
                     break;
@@ -2076,6 +2089,9 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
 
     // 5. 视觉闭环自动朝海走到黄金海岸线（未见海时 360° 环扫自动锁海，见海后按质心微调对准海面）。
     auto check_reached = [&](const DockCoastProbe& p) -> bool {
+        if (is_on_wooden_deck(p)) {
+            return false;
+        }
         return p.ocean_ratio >= cfg.target_ocean_ratio ||
                p.raw_deep_ratio >= std::max(0.18, cfg.target_ocean_ratio - 0.02) ||
                p.ahead_water_ratio >= cfg.target_ahead_water ||
@@ -2171,7 +2187,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         res.final_ocean_ratio = fp.ocean_ratio;
         res.final_side = fp.side;
         res.final_pier_detected = fp.pier_detected;
-        if (fp.ocean_ratio >= 0.08 && fp.side != OceanSide::None) {
+        if (fp.ocean_ratio >= 0.08 && fp.side != OceanSide::None && !is_on_wooden_deck(fp)) {
             res.reached_coast = true;
         }
     }
