@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.components
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateRectAsState
 import androidx.compose.animation.core.tween
@@ -89,8 +90,8 @@ data class GuidedTourStep(
     val pageIndex: Int,
     val anchor: TourAnchor?,
     val icon: ImageVector,
-    val title: String,
-    val body: String,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val bodyRes: Int,
 )
 
 @Stable
@@ -133,71 +134,71 @@ val DefaultGuidedTourSteps: List<GuidedTourStep> = listOf(
         pageIndex = 0,
         anchor = null,
         icon = Icons.Outlined.AutoAwesome,
-        title = "欢迎使用 星布喵 (PetitMeow)",
-        body = "《星布谷地》免费开源自动化助手，日常、钓鱼、赶海、捕虫一键托管。\n\n运行前需要 Shizuku、Root 或无障碍提供权限。接下来花一分钟带你认识各个核心区域。\n\n本软件完全免费开源，如为付费购买请立刻退款并举报商家。",
+        titleRes = R.string.guided_tour_s1_title,
+        bodyRes = R.string.guided_tour_s1_body,
     ),
     GuidedTourStep(
         pageIndex = 0,
         anchor = TourAnchor.HOME_OVERVIEW,
         icon = Icons.Outlined.Dashboard,
-        title = "状态总览",
-        body = "这里显示屏幕分辨率、应用版本、服务连接状态与更新入口。\n服务连接就绪后才能正常开始执行任务。",
+        titleRes = R.string.guided_tour_s2_title,
+        bodyRes = R.string.guided_tour_s2_body,
     ),
     GuidedTourStep(
         pageIndex = 0,
         anchor = TourAnchor.HOME_HARVEST_STATS,
         icon = Icons.Outlined.BarChart,
-        title = "收获统计",
-        body = "点击此处进入「收获统计」，可按全部账号或单个账号隔离查看钓鱼、赶海、捕虫与图鉴进度。",
+        titleRes = R.string.guided_tour_s3_title,
+        bodyRes = R.string.guided_tour_s3_body,
     ),
     GuidedTourStep(
         pageIndex = 0,
         anchor = TourAnchor.HOME_RUN_MODE,
         icon = Icons.Outlined.SettingsRemote,
-        title = "运行模式",
-        body = "推荐开启后台虚拟屏模式（需 Shizuku 或 Root），挂机不占用主屏；无特权环境可切换至无障碍前台模式。",
+        titleRes = R.string.guided_tour_s4_title,
+        bodyRes = R.string.guided_tour_s4_body,
     ),
     GuidedTourStep(
         pageIndex = 0,
         anchor = TourAnchor.HOME_PERMISSIONS,
         icon = Icons.Outlined.Security,
-        title = "权限管理",
-        body = "在这里检查并授予 Shizuku / Root / 无障碍权限。建议同步开启系统电池「无限制」白名单防止后台断连。",
+        titleRes = R.string.guided_tour_s5_title,
+        bodyRes = R.string.guided_tour_s5_body,
     ),
     GuidedTourStep(
         pageIndex = 1,
         anchor = TourAnchor.TASKS_PREVIEW,
         icon = Icons.Outlined.Tv,
-        title = "后台实时预览",
-        body = "后台挂机时此处实时展示虚拟屏画面，支持直触操控、全屏放大以及唤出可拖拽贴边悬浮键盘。",
+        titleRes = R.string.guided_tour_s6_title,
+        bodyRes = R.string.guided_tour_s6_body,
     ),
     GuidedTourStep(
         pageIndex = 1,
         anchor = TourAnchor.TASKS_WORKSPACE,
         icon = Icons.AutoMirrored.Outlined.ViewList,
-        title = "任务队列与钓鱼提速技巧",
-        body = "勾选要执行的任务或直接套用一键预设，点击任务展开参数。\n\n钓鱼提速建议：可选关闭「疾跑」和关闭「使用地图寻路」，效率会大幅度增加！",
+        titleRes = R.string.guided_tour_s7_title,
+        bodyRes = R.string.guided_tour_s7_body,
     ),
     GuidedTourStep(
         pageIndex = 1,
         anchor = TourAnchor.TASKS_RUNNER_BAR,
         icon = Icons.Outlined.PlayCircleOutline,
-        title = "一键启动与急停",
-        body = "点击这里开始或停止任务队列；运行中随时按手机「音量下键」即可一键急停。",
+        titleRes = R.string.guided_tour_s8_title,
+        bodyRes = R.string.guided_tour_s8_body,
     ),
     GuidedTourStep(
         pageIndex = 2,
         anchor = TourAnchor.SCHEDULE_QUICK_BAR,
         icon = Icons.Outlined.Schedule,
-        title = "定时自动化",
-        body = "在「定时」页可配置定时执行策略、息屏唤醒与前台应用黑名单，到点自动上线执行任务。",
+        titleRes = R.string.guided_tour_s9_title,
+        bodyRes = R.string.guided_tour_s9_body,
     ),
     GuidedTourStep(
         pageIndex = 3,
         anchor = TourAnchor.SETTINGS_SEARCH,
         icon = Icons.Outlined.Search,
-        title = "设置搜索与使用文档",
-        body = "所有设置项均支持顶部关键词直达；随时可在「使用文档&引导」中查看各模块说明或重温本引导。",
+        titleRes = R.string.guided_tour_s10_title,
+        bodyRes = R.string.guided_tour_s10_body,
     ),
 )
 
@@ -357,7 +358,7 @@ fun GuidedTourOverlay(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = step.title,
+                            text = stringResource(step.titleRes),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -371,7 +372,7 @@ fun GuidedTourOverlay(
                 }
 
                 Text(
-                    text = step.body,
+                    text = stringResource(step.bodyRes),
                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
