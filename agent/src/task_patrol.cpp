@@ -9698,9 +9698,23 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                     detail::emit_info(ctx, "陆侧绕桥受阻（" +
                                                std::string(pier_hit_inland_boundary ? "触及草/雪边界" : "通道连续受阻") +
-                                               "），直接执行 180° 掉头……");
+                                               "），先向海侧退回沙滩再执行 180° 掉头……");
                     pier_bypass_fail_streak = 0;
                     small_dock_hit_count = 0;
+                    // r111：若绕桥时已踩上草/雪边界（典型为崖壁尽头贴草坪），先沿后海侧退回沙滩见到海面再掉头，
+                    // 防止在草坪上原地 180° 掉头后 oc=0%/grass=50% 误触发 70s 拜访回家复位。
+                    if (pier_hit_inland_boundary && side != OceanSide::None &&
+                        !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                        const double sea_back_rad = (side == OceanSide::Left)
+                                                        ? (VirtualJoystick::kPi * 0.80)
+                                                        : (VirtualJoystick::kPi * 0.20);
+                        (void)walk_coastal_guarded(ctx, stick, nav, sea_back_rad, 1.25,
+                                                   OceanSide::None, coast_track_offset,
+                                                   /*stop_on_ocean=*/true, /*stop_on_front_ocean=*/true,
+                                                   /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
+                                                   0.06, 0.12, 3, nullptr, /*stop_on_pier=*/false, seg_ai,
+                                                   /*require_deep_ocean_stop=*/true);
+                    }
                     stick.release_move(TouchReleaseReason::SharpTurn);
                     stick.release_camera(TouchReleaseReason::SharpTurn);
                     if (ctx.should_stop()) break;
