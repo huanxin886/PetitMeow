@@ -946,4 +946,122 @@ double TopDownPitchGuard::poll_periodic_relock_px(double now_s, bool camera_held
     return press;
 }
 
+void PureYawEdgePDController::reset() noexcept {
+    prev_side_ = OceanSide::None;
+    initialized_ = false;
+    ema_deep_oc_ = 0.0;
+    ema_aw_ = 0.0;
+    prev_err_ = 0.0;
+    ema_d_err_ = 0.0;
+    prev_yaw_dx_ = 0.0;
+}
+
+PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) noexcept {
+    PureYawEdgePDOutput out{};
+    if (in.ocean_side == OceanSide::None) {
+        reset();
+        return out;
+    }
+    if (prev_side_ != in.ocean_side) {
+        reset();
+        prev_side_ = in.ocean_side;
+    }
+
+    const double sea_sign = (in.ocean_side == OceanSide::Left) ? -1.0 : 1.0;
+    const double dt_s = std::clamp(in.dt_s, 0.04, 0.35);
+    const double raw_deep = std::clamp(in.raw_deep_ocean_ratio, 0.0, 1.0);
+    const double raw_aw = std::clamp(in.raw_ahead_water_ratio, 0.0, 1.0);
+
+    if (!initialized_) {
+        ema_deep_oc_ = raw_deep;
+        ema_aw_ = raw_aw;
+    } else {
+        ema_deep_oc_ = 0.55 * raw_deep + 0.45 * ema_deep_oc_;
+        ema_aw_ = 0.60 * raw_aw + 0.40 * ema_aw_;
+    }
+
+    const bool grass_guard = (in.inland_grass_ratio >= 0.04 || in.inland_snow_ratio >= 0.10);
+    // 浅滩融合有效海面占比：无草时含浅滩补偿防止浅滩变色导致深海占比跌落引发抽风，见草时只看纯深海。
+    const double eff_oc =
+        !grass_guard
+            ? std::clamp(std::max(ema_deep_oc_, ema_deep_oc_ + std::max(0.0, in.tidal_ratio) * 0.35), 0.0, 1.0)
+            : ema_deep_oc_;
+
+    // 1) 距离贴边 P 项（正 = 向海拉回，负 = 轻微向陆）
+    const double dist_err = in.ctrl_ocean_dist_px - cfg_.target_dist_px;
+    const double e_dist = std::clamp(dist_err * cfg_.kp_dist, -6.0, 14.0);
+
+    // 2) 有效海面占比 P 项（海面偏少 -> 正 = 向海拉回）
+    const double oc_err = cfg_.target_ocean_ratio - eff_oc;
+    const double e_oc = std::clamp(oc_err * cfg_.kp_ocean, -5.0, 14.0);
+
+    // 3) 内陆草/雪连续排斥项（无阶跃，平滑加强向海拉回）
+    const double e_grass = std::clamp(
+        std::max(0.0, in.inland_grass_ratio - 0.03) * 45.0 +
+            std::max(0.0, in.inland_snow_ratio - 0.08) * 30.0,
+        0.0, 12.0);
+
+    // 4) 岸线切向角前馈项（向海侧为正，向陆侧为负；海面偏少或见草时衰减向陆分量防带进内陆）
+    const double clamped_b = std::clamp(in.line_bearing_deg, -55.0, 55.0);
+    double e_bearing = std::clamp((sea_sign * clamped_b) * cfg_.kp_bearing, -10.0, 10.0);
+    if (e_bearing < 0.0 && (eff_oc < 0.30 || in.ctrl_ocean_dist_px >= 45.0 || grass_guard)) {
+        e_bearing *= 0.25;
+    }
+
+    // 5) 前方深水墙 / 脚下深水连续斜坡避让项（负值 = 向陆平滑滑出 90° 深海直角弯，零硬切跳变）
+    const double aw_eff = std::max(ema_aw_, raw_aw * 0.85);
+    const double wall_raw =
+        std::max(0.0, aw_eff - cfg_.wall_aw_start) * cfg_.wall_aw_gain +
+        std::max(0.0, in.feet_water_ratio - cfg_.wall_fw_start) * cfg_.wall_fw_gain;
+    const double wall_cap = grass_guard ? 16.0 : cfg_.max_step_urgent_px;
+    const double e_wall = -std::clamp(wall_raw, 0.0, wall_cap);
+
+    const double err = e_dist + e_oc + e_grass + e_bearing + e_wall;
+
+    // 6) 一阶低通微分阻尼 D 项（防贴边过冲与左右画龙）
+    double d_term = 0.0;
+    if (initialized_) {
+        const double raw_d = (err - prev_err_) / dt_s;
+        ema_d_err_ = 0.45 * raw_d + 0.55 * ema_d_err_;
+        d_term = std::clamp(cfg_.kd_err * ema_d_err_, -5.0, 5.0);
+    } else {
+        ema_d_err_ = 0.0;
+    }
+    prev_err_ = err;
+    initialized_ = true;
+
+    const bool urgent =
+        (wall_raw >= 8.0) || grass_guard || (eff_oc < 0.16) || (in.ctrl_ocean_dist_px >= 100.0);
+    const double max_step = urgent ? cfg_.max_step_urgent_px : cfg_.max_step_normal_px;
+    const double max_delta = urgent ? cfg_.max_delta_urgent_px : cfg_.max_delta_normal_px;
+
+    double target_yaw = sea_sign * (err + d_term);
+    // 低海面或见草且前方无深水墙时，禁止镜头继续向陆地偏转。
+    if (wall_raw < 4.0 && (eff_oc < 0.28 || in.ctrl_ocean_dist_px >= 48.0 || grass_guard)) {
+        if (target_yaw * sea_sign < 0.0) {
+            target_yaw = 0.0;
+        }
+    }
+    target_yaw = std::clamp(target_yaw, -max_step, max_step);
+
+    // 7) 连续低通 + 步间变化率限幅（无反向清零阶跃，云台级丝滑）
+    const double alpha = urgent ? 0.58 : 0.42;
+    const double filtered = alpha * target_yaw + (1.0 - alpha) * prev_yaw_dx_;
+    const double delta = std::clamp(filtered - prev_yaw_dx_, -max_delta, max_delta);
+    double cmd = std::clamp(prev_yaw_dx_ + delta, -max_step, max_step);
+    prev_yaw_dx_ = cmd;
+
+    if (std::abs(cmd) < cfg_.deadband_px) {
+        cmd = 0.0;
+    }
+
+    out.yaw_dx_px = cmd;
+    out.composite_err_px = err;
+    out.d_term_px = d_term;
+    out.ema_deep_oc = ema_deep_oc_;
+    out.ema_aw = ema_aw_;
+    out.urgent = urgent;
+    return out;
+}
+
 } // namespace petit::coastal

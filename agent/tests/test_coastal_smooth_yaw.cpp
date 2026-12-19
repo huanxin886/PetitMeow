@@ -508,6 +508,83 @@ PETIT_TEST(large_dock_escape_trapped_and_clear_gates_prevent_false_success) {
     EXPECT_TRUE(filtered_choice.best_index != 5);
 }
 
+PETIT_TEST(pure_yaw_edge_pd_symmetric_smooth_pull_and_slew_limit) {
+    PureYawEdgePDController ctrl_l;
+    PureYawEdgePDController ctrl_r;
+
+    PureYawEdgePDInput in_l{};
+    in_l.ocean_side = OceanSide::Left;
+    in_l.raw_deep_ocean_ratio = 0.14;
+    in_l.ctrl_ocean_dist_px = 95.0;
+    in_l.dt_s = 0.10;
+
+    PureYawEdgePDInput in_r = in_l;
+    in_r.ocean_side = OceanSide::Right;
+
+    const auto out_l1 = ctrl_l.step(in_l);
+    const auto out_r1 = ctrl_r.step(in_r);
+
+    // 严格 L/R 镜像对称，且向海平滑拉回、受步间变化率与单拍上限约束。
+    EXPECT_TRUE(out_l1.yaw_dx_px < -4.0);
+    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px + out_r1.yaw_dx_px) < 1e-6);
+    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px) <= ctrl_l.config().max_delta_urgent_px + 1e-6);
+    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px) <= ctrl_l.config().max_step_urgent_px + 1e-6);
+
+    // 连续多拍收敛，步间变化绝不超限，且远小于旧版 44px 猛甩。
+    double prev = out_l1.yaw_dx_px;
+    for (int i = 0; i < 6; ++i) {
+        const auto out = ctrl_l.step(in_l);
+        EXPECT_TRUE(std::abs(out.yaw_dx_px - prev) <= ctrl_l.config().max_delta_urgent_px + 1e-6);
+        EXPECT_TRUE(std::abs(out.yaw_dx_px) <= ctrl_l.config().max_step_urgent_px + 1e-6);
+        prev = out.yaw_dx_px;
+    }
+}
+
+PETIT_TEST(pure_yaw_edge_pd_right_angle_wall_smooth_turn_away) {
+    PureYawEdgePDController ctrl;
+
+    // 稳态贴边巡航（海在右侧）
+    PureYawEdgePDInput steady{};
+    steady.ocean_side = OceanSide::Right;
+    steady.raw_deep_ocean_ratio = 0.34;
+    steady.ctrl_ocean_dist_px = 36.0;
+    steady.raw_ahead_water_ratio = 0.10;
+    steady.dt_s = 0.10;
+    const auto out0 = ctrl.step(steady);
+    EXPECT_TRUE(std::abs(out0.yaw_dx_px) < 2.0);
+
+    // 遭遇 90° 深海直角墙（aw=0.68, fw=0.28）：连续向陆侧（负向）平滑滑出，无阶跃过冲。
+    PureYawEdgePDInput wall = steady;
+    wall.raw_ahead_water_ratio = 0.68;
+    wall.feet_water_ratio = 0.28;
+    const auto out1 = ctrl.step(wall);
+    const auto out2 = ctrl.step(wall);
+    EXPECT_TRUE(out1.urgent);
+    EXPECT_TRUE(out1.yaw_dx_px < -4.0);
+    EXPECT_TRUE(out2.yaw_dx_px < out1.yaw_dx_px);
+    EXPECT_TRUE(std::abs(out1.yaw_dx_px - out0.yaw_dx_px) <= ctrl.config().max_delta_urgent_px + 1e-6);
+    EXPECT_TRUE(std::abs(out2.yaw_dx_px) <= ctrl.config().max_step_urgent_px + 1e-6);
+}
+
+PETIT_TEST(pure_yaw_edge_pd_derivative_damping_reduces_overshoot) {
+    PureYawEdgePDController ctrl;
+
+    // 第 1 拍偏离海岸较远
+    PureYawEdgePDInput far_in{};
+    far_in.ocean_side = OceanSide::Right;
+    far_in.raw_deep_ocean_ratio = 0.18;
+    far_in.ctrl_ocean_dist_px = 100.0;
+    far_in.dt_s = 0.10;
+    (void)ctrl.step(far_in);
+
+    // 第 2 拍快速贴回海岸，误差骤降 -> 微分项 d_term 必须为负（提前阻尼防过冲）。
+    PureYawEdgePDInput near_in = far_in;
+    near_in.raw_deep_ocean_ratio = 0.34;
+    near_in.ctrl_ocean_dist_px = 40.0;
+    const auto out_near = ctrl.step(near_in);
+    EXPECT_TRUE(out_near.d_term_px < -1.0);
+}
+
 } // namespace
 
 int main() {

@@ -508,4 +508,65 @@ struct TopDownPitchGuard {
     double poll_periodic_relock_px(double now_s, bool camera_held, bool in_cruise) noexcept;
 };
 
+// ---- R129: 摇杆锁死正前 + 单一高频平滑纯镜头 P/PD 贴边控制器 ----
+// 彻底取代多分支硬切与摇杆侧顶蟹行，仅通过连续复合误差 + 阻尼 D 项 + 步间变化率限幅驱动右手镜头丝滑贴边。
+struct PureYawEdgePDConfig {
+    double target_dist_px = 36.0;         // 目标深海贴边距 (720p px)
+    double target_ocean_ratio = 0.34;     // 目标有效海面视野占比
+    double kp_dist = 0.16;                // 海距比例增益 (px -> yaw_px)
+    double kp_ocean = 32.0;               // 海面占比比例增益
+    double kp_bearing = 0.22;             // 岸线切向角前馈增益 (deg -> yaw_px)
+    double kd_err = 0.06;                 // 复合误差微分阻尼增益 (s)
+    double wall_aw_start = 0.24;          // 前方深水墙连续斜坡起点
+    double wall_aw_gain = 58.0;           // 前方深水墙连续避让斜率
+    double wall_fw_start = 0.14;          // 脚下深水连续斜坡起点
+    double wall_fw_gain = 45.0;           // 脚下深水连续避让斜率
+    double max_step_normal_px = 16.0;     // 常规巡航单拍绝对限幅 (720p px)
+    double max_step_urgent_px = 24.0;     // 深水直角墙/草地拉回单拍绝对限幅 (720p px)
+    double max_delta_normal_px = 8.0;     // 常规单拍步间最大变化率 (防阶跃甩镜)
+    double max_delta_urgent_px = 12.0;    // 紧急壁/草单拍步间最大变化率
+    double deadband_px = 1.5;             // 极小死区，防直道微颤
+};
+
+struct PureYawEdgePDInput {
+    OceanSide ocean_side = OceanSide::None;
+    double raw_deep_ocean_ratio = 0.0;
+    double tidal_ratio = 0.0;
+    double raw_ahead_water_ratio = 0.0;
+    double feet_water_ratio = 0.0;
+    double ctrl_ocean_dist_px = 36.0;
+    double line_bearing_deg = 0.0;
+    double inland_grass_ratio = 0.0;
+    double inland_snow_ratio = 0.0;
+    double dt_s = 0.10;
+};
+
+struct PureYawEdgePDOutput {
+    double yaw_dx_px = 0.0;               // 平滑限幅后的最终镜头横移指令 (720p px)
+    double composite_err_px = 0.0;        // 连续复合误差（正=向海，负=向陆）
+    double d_term_px = 0.0;               // 微分阻尼分量
+    double ema_deep_oc = 0.0;
+    double ema_aw = 0.0;
+    bool urgent = false;
+};
+
+class PureYawEdgePDController {
+public:
+    explicit PureYawEdgePDController(PureYawEdgePDConfig cfg = {}) noexcept : cfg_(cfg) {}
+
+    void reset() noexcept;
+    const PureYawEdgePDConfig& config() const noexcept { return cfg_; }
+    PureYawEdgePDOutput step(const PureYawEdgePDInput& in) noexcept;
+
+private:
+    PureYawEdgePDConfig cfg_{};
+    OceanSide prev_side_ = OceanSide::None;
+    bool initialized_ = false;
+    double ema_deep_oc_ = 0.0;
+    double ema_aw_ = 0.0;
+    double prev_err_ = 0.0;
+    double ema_d_err_ = 0.0;
+    double prev_yaw_dx_ = 0.0;
+};
+
 } // namespace petit::coastal
