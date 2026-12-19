@@ -7,6 +7,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.cancellation.CancellationException
 
 /** `.bak` 镜像写入结果：禁止静默吞异常，失败原因可向上传播并被诊断界面观测。 */
 data class MirrorWriteResult(
@@ -62,6 +64,7 @@ object PiBackupMirror {
     const val ERROR_NO_PARENT_DIR = "CONFIG_BACKUP_NO_PARENT_DIR"
     const val ERROR_WRITE_FAILED = "CONFIG_BACKUP_WRITE_FAILED"
     const val ERROR_DUAL_CORRUPTION = "CONFIG_DUAL_CORRUPTION"
+    private val tempSeq = AtomicLong(0L)
 
     fun backupFileFor(primaryFile: File): File =
         File(primaryFile.parentFile, "${primaryFile.name}.bak")
@@ -97,7 +100,7 @@ object PiBackupMirror {
                 errorMessage = "Primary config file has no parent directory: ${primaryFile.path}",
             )
 
-        val tempFile = File(parent, "${primaryFile.name}.bak.tmp")
+        val tempFile = File(parent, "${primaryFile.name}.bak.${tempSeq.incrementAndGet()}.tmp")
         return try {
             if (!parent.exists() && !parent.mkdirs()) {
                 throw IOException("Failed to create parent directory: ${parent.path}")
@@ -106,47 +109,21 @@ object PiBackupMirror {
                 throw IOException("Backup mirror path is a directory: ${backupFile.path}")
             }
             val bytes = verifiedJsonText.toByteArray(StandardCharsets.UTF_8)
-
-            FileOutputStream(tempFile).use { fos ->
-                fos.write(bytes)
-                fos.flush()
-                // 先把数据刷盘再做原子重命名，避免断电留下半截备份文件
-                fos.fd.sync()
-            }
-            if (!tempFile.isFile || tempFile.length() != bytes.size.toLong()) {
-                throw IOException("Backup temp verification failed: expected ${bytes.size} bytes, got ${tempFile.length()}")
-            }
-
-            try {
-                Files.move(
-                    tempFile.toPath(),
-                    backupFile.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tempFile.toPath(),
-                    backupFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
-            if (!backupFile.isFile || backupFile.length() != bytes.size.toLong()) {
-                throw IOException("Backup mirror verification failed after move: ${backupFile.path}")
-            }
+            writeBytesFsyncAndMove(tempFile = tempFile, targetFile = backupFile, bytes = bytes)
             MirrorWriteResult(
                 ok = true,
                 backupFile = backupFile,
                 bytesWritten = bytes.size,
             )
-        } catch (t: Throwable) {
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
             runCatching { if (tempFile.isFile) tempFile.delete() }
             MirrorWriteResult(
                 ok = false,
                 backupFile = backupFile,
                 errorCode = ERROR_WRITE_FAILED,
-                errorMessage = "Failed to write verified backup mirror ${backupFile.path}: ${t.message ?: t::class.simpleName}",
-                cause = t,
+                errorMessage = "Failed to write verified backup mirror ${backupFile.path}: ${e.message ?: e::class.simpleName}",
+                cause = e,
             )
         }
     }
@@ -186,8 +163,9 @@ object PiBackupMirror {
                     )
                 }
                 mirrorError = IOException("Backup mirror is blank: ${backupFile.path}")
-            } catch (t: Throwable) {
-                mirrorError = t
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                mirrorError = e
             }
         } else {
             mirrorError = IOException("Backup mirror missing or empty: ${backupFile.path}")
@@ -199,7 +177,7 @@ object PiBackupMirror {
             append("Both primary config (${primaryFile.name}) and backup mirror (${backupFile.name}) are unreadable; ")
             append("refused silent overwrite. ")
             append("primary=${primaryError.message ?: primaryError::class.simpleName}; ")
-            append("mirror=${mirrorError?.message ?: mirrorError?.let { it::class.simpleName } ?: "missing"}")
+            append("mirror=${mirrorError.message ?: mirrorError::class.simpleName}")
         }
         return MirrorRecoveryResult.DualCorruption(
             primaryFile = primaryFile,
@@ -210,6 +188,43 @@ object PiBackupMirror {
             mirrorError = mirrorError,
             reason = reason,
         )
+    }
+
+    internal fun writeTempAndFsync(tempFile: File, bytes: ByteArray) {
+        FileOutputStream(tempFile).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            // 先把数据刷盘再做原子重命名，避免断电留下半截文件
+            fos.fd.sync()
+        }
+        if (!tempFile.isFile || tempFile.length() != bytes.size.toLong()) {
+            throw IOException("Atomic temp verification failed: expected ${bytes.size} bytes, got ${tempFile.length()}")
+        }
+    }
+
+    internal fun atomicMoveVerified(tempFile: File, targetFile: File, expectedBytes: Long) {
+        try {
+            Files.move(
+                tempFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(
+                tempFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+        if (!targetFile.isFile || targetFile.length() != expectedBytes) {
+            throw IOException("Atomic target verification failed after move: ${targetFile.path}")
+        }
+    }
+
+    internal fun writeBytesFsyncAndMove(tempFile: File, targetFile: File, bytes: ByteArray) {
+        writeTempAndFsync(tempFile, bytes)
+        atomicMoveVerified(tempFile, targetFile, bytes.size.toLong())
     }
 
     private fun copyForensicSnapshot(source: File, targetName: String): File? {

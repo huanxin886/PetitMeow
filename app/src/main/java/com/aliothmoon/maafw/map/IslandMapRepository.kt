@@ -14,6 +14,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import timber.log.Timber
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -22,9 +23,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -1077,38 +1075,13 @@ class IslandMapRepository(
 
         @Throws(IOException::class)
         private fun atomicWriteBytes(target: File, data: ByteArray) {
-            val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.name}")
-            if (!parent.exists() && !parent.mkdirs()) {
-                throw IOException("Failed to create parent directory for ${target.name}")
-            }
-            val tmp = File(parent, "${target.name}.tmp")
-            var moved = false
-            try {
-                FileOutputStream(tmp).use { out ->
-                    out.write(data)
-                    out.flush()
-                    runCatching { out.fd.sync() }
-                }
-                try {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (_: AtomicMoveNotSupportedException) {
-                    // Android FUSE / SDCardFS 部分挂载点不支持 ATOMIC_MOVE，回退普通 REPLACE_EXISTING
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                    )
-                }
-                moved = true
-            } finally {
-                if (!moved && tmp.exists()) {
-                    tmp.delete()
-                }
+            val result = AtomicFileStore.writeBytesAtomic(
+                target = target,
+                bytes = data,
+                maintainBackup = false,
+            )
+            if (!result.ok) {
+                throw IOException(result.errorMessage ?: "Failed to write ${target.name}", result.cause)
             }
         }
 

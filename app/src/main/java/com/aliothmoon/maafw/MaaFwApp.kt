@@ -58,6 +58,9 @@ import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestCatalog
 import com.aliothmoon.maafw.stats.HarvestStatsBus
+import com.aliothmoon.maafw.stats.LegacyStatsRescueMigrator
+import io.github.huanxin886.petitmeow.core.storage.StorageMigrationEngine
+import io.github.huanxin886.petitmeow.core.storage.StorageMigrationResult
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import java.io.File
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
@@ -151,11 +154,42 @@ class MaaFwApp : Application() {
             runCatching { koin.get<RunSessionLogStore>().cleanup() }
                 .onFailure { Timber.w(it, "run session log cleanup failed") }
         }
-        // 启动阶段异步加载鱼获/采集持久化账本、多账号分账路由与离线兑换码缓存（零静默联网），不阻塞主线程 onCreate
+        // 启动阶段先执行链式存储迁移与旧账本无感救回，再初始化鱼获/收获/图鉴/多账号分账总线，不阻塞主线程 onCreate
         appScope.launch(Dispatchers.IO) {
-            val legacyFishingDir = File(AppPaths.ROOT, "fishing_stats")
-            val legacyHarvestDir = File(AppPaths.ROOT, "harvest_stats")
-            val statsRootDir = File(AppPaths.ROOT, "account_stats")
+            val layout = AppPaths.storageLayout()
+            runCatching {
+                val migrationEngine = StorageMigrationEngine(
+                    layout = layout,
+                    steps = listOf(LegacyStatsRescueMigrator.createMigrationStep()),
+                )
+                when (val result = migrationEngine.migrateToLatest()) {
+                    is StorageMigrationResult.Migrated -> {
+                        Timber.i(
+                            "Storage migration completed v%d->v%d: %s",
+                            result.fromVersion,
+                            result.toVersion,
+                            result.appliedSteps.joinToString(),
+                        )
+                    }
+                    is StorageMigrationResult.Failed -> {
+                        Timber.e(
+                            result.cause,
+                            "Storage migration failed [%s] step=%s rolledBack=%s: %s",
+                            result.errorCode,
+                            result.failedStep,
+                            result.rolledBack,
+                            result.message,
+                        )
+                    }
+                    is StorageMigrationResult.UpToDate -> Unit
+                }
+                // 幂等补救：即使版本已是最新，仍扫描可能由旧备份恢复或异常中断遗留的孤儿账本与 unrecognized/
+                LegacyStatsRescueMigrator.rescueIfNeeded(layout)
+            }.onFailure { Timber.w(it, "storage migration or legacy stats rescue failed") }
+
+            val legacyFishingDir = layout.legacyFishingStatsDir
+            val legacyHarvestDir = layout.legacyHarvestStatsDir
+            val statsRootDir = layout.accountStatsDir
             val sharedCatalog = runCatching { HarvestCatalog.fromAssets(app) }.getOrDefault(HarvestCatalog.EMPTY)
             runCatching { FishingStatsBus.initialize(legacyFishingDir) }
                 .onFailure { Timber.w(it, "fishing stats init failed") }
@@ -167,7 +201,7 @@ class MaaFwApp : Application() {
             }.onFailure { Timber.w(it, "harvest stats init failed") }
             runCatching {
                 AlbumProgressBus.initialize(
-                    storageDir = File(statsRootDir, "album_default"),
+                    storageDir = layout.defaultAlbumDir,
                     catalogProvider = { sharedCatalog },
                 )
             }.onFailure { Timber.w(it, "album progress init failed") }
@@ -182,6 +216,13 @@ class MaaFwApp : Application() {
                         FishingStatsBus.switchStorageDir(fishingDir)
                         HarvestStatsBus.switchStorageDir(harvestDir)
                         AlbumProgressBus.switchStorageDir(albumDir)
+                    },
+                    onFirstRealAccountCreated = { accountKey, _, _, _ ->
+                        // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零
+                        LegacyStatsRescueMigrator.rescueIfNeeded(
+                            layout = layout,
+                            targetAccountKeyOverride = accountKey,
+                        )
                     },
                 )
                 AccountScopedStatsBus.setMultiAccountEnabled(settings.multiAccountStatsEnabled.value)

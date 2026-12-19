@@ -2,13 +2,30 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <random>
+#include <system_error>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <process.h>
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "petit/json_lite.hpp"
 #include "petit/tasks_v2.hpp"
@@ -95,6 +112,230 @@ std::string g_resolved_exec_key;
 std::string g_last_nolabel_exec_key;
 std::chrono::steady_clock::time_point g_last_nolabel_at{};
 constexpr auto kNoLabelRetryCooldown = std::chrono::seconds(30);
+
+std::mutex g_salt_file_mu;
+std::atomic<std::uint64_t> g_salt_tmp_seq{0};
+
+constexpr std::size_t kMinSaltLength = 32;
+constexpr std::size_t kMaxSaltFileBytes = 4096;
+
+bool is_ascii_ws(char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+bool is_valid_salt_content(std::string_view text) noexcept {
+    if (text.size() < kMinSaltLength || text.size() > kMaxSaltFileBytes) {
+        return false;
+    }
+    for (unsigned char ch : text) {
+        if (ch < 0x21u || ch > 0x7Eu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::string> read_valid_salt_file(const std::filesystem::path& salt_file) {
+    std::error_code ec;
+    if (salt_file.empty() || !std::filesystem::is_regular_file(salt_file, ec) || ec) {
+        return std::nullopt;
+    }
+    std::ifstream ifs(salt_file, std::ios::binary);
+    if (!ifs.is_open()) {
+        return std::nullopt;
+    }
+    // 限制读取上限，防止损坏超大文件触发异常分配。
+    std::string raw(kMaxSaltFileBytes + 1u, '\0');
+    ifs.read(raw.data(), static_cast<std::streamsize>(raw.size()));
+    if (ifs.bad()) {
+        return std::nullopt;
+    }
+    const std::streamsize got = ifs.gcount();
+    if (got <= 0 || static_cast<std::size_t>(got) > kMaxSaltFileBytes) {
+        return std::nullopt;
+    }
+    raw.resize(static_cast<std::size_t>(got));
+
+    std::size_t begin = 0;
+    while (begin < raw.size() && is_ascii_ws(raw[begin])) {
+        ++begin;
+    }
+    std::size_t end = raw.size();
+    while (end > begin && is_ascii_ws(raw[end - 1])) {
+        --end;
+    }
+    const std::string_view trimmed(raw.data() + begin, end - begin);
+    if (!is_valid_salt_content(trimmed)) {
+        return std::nullopt;
+    }
+    return std::string(trimmed);
+}
+
+std::string generate_random_hex_salt() {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::random_device rd;
+    std::string salt;
+    salt.reserve(64);
+    for (int i = 0; i < 32; ++i) {
+        const auto byte = static_cast<std::uint8_t>(rd() & 0xFFu);
+        salt.push_back(kHex[(byte >> 4) & 0xFu]);
+        salt.push_back(kHex[byte & 0xFu]);
+    }
+    return salt;
+}
+
+unsigned long current_process_id() noexcept {
+#ifdef _WIN32
+    return static_cast<unsigned long>(::_getpid());
+#else
+    return static_cast<unsigned long>(::getpid());
+#endif
+}
+
+struct TempFileGuard {
+    std::filesystem::path path;
+    bool committed = false;
+
+    ~TempFileGuard() noexcept {
+        if (!committed && !path.empty()) {
+            std::error_code rm_ec;
+            std::filesystem::remove(path, rm_ec);
+        }
+    }
+};
+
+[[nodiscard]] bool write_and_sync_temp_file(const std::filesystem::path& tmp_path,
+                                            std::string_view content) noexcept {
+#ifdef _WIN32
+    const std::wstring wtmp = tmp_path.wstring();
+    HANDLE handle = ::CreateFileW(wtmp.c_str(),
+                                  GENERIC_WRITE,
+                                  0,
+                                  nullptr,
+                                  CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL,
+                                  nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    struct HandleCloser {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        ~HandleCloser() noexcept {
+            if (h != INVALID_HANDLE_VALUE) {
+                ::CloseHandle(h);
+            }
+        }
+    } closer{handle};
+
+    std::size_t offset = 0;
+    while (offset < content.size()) {
+        const DWORD chunk = static_cast<DWORD>(content.size() - offset);
+        DWORD written = 0;
+        if (!::WriteFile(handle, content.data() + offset, chunk, &written, nullptr) || written == 0) {
+            return false;
+        }
+        offset += static_cast<std::size_t>(written);
+    }
+    if (!::FlushFileBuffers(handle)) {
+        return false;
+    }
+    const BOOL closed = ::CloseHandle(handle);
+    closer.h = INVALID_HANDLE_VALUE;
+    return closed != 0;
+#else
+    const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return false;
+    }
+    struct FdCloser {
+        int f = -1;
+        ~FdCloser() noexcept {
+            if (f >= 0) {
+                ::close(f);
+            }
+        }
+    } closer{fd};
+
+    std::size_t offset = 0;
+    while (offset < content.size()) {
+        const ssize_t n = ::write(fd, content.data() + offset, content.size() - offset);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        offset += static_cast<std::size_t>(n);
+    }
+    while (::fsync(fd) != 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        return false;
+    }
+    const int rc = ::close(fd);
+    closer.f = -1;
+    return rc == 0;
+#endif
+}
+
+[[nodiscard]] bool atomic_replace_file(const std::filesystem::path& tmp_path,
+                                       const std::filesystem::path& target_path) noexcept {
+#ifdef _WIN32
+    // Windows 下 std::filesystem::rename 在部分 MinGW 运行时不会覆盖既有目标，
+    // 使用 MoveFileExW 保证同目录原子替换与落盘直写。
+    const std::wstring wtmp = tmp_path.wstring();
+    const std::wstring wdst = target_path.wstring();
+    return ::MoveFileExW(wtmp.c_str(), wdst.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    std::error_code ec;
+    std::filesystem::rename(tmp_path, target_path, ec);
+    if (ec) {
+        return false;
+    }
+#ifdef O_DIRECTORY
+    // 尽力同步父目录项（相对单文件名回退 "."），降低 Android/Linux 异常断电时新文件名丢失风险。
+    const std::filesystem::path dir_path =
+        target_path.has_parent_path() ? target_path.parent_path() : std::filesystem::path(".");
+    const int dir_fd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd >= 0) {
+        (void)::fsync(dir_fd);
+        ::close(dir_fd);
+    }
+#endif
+    return true;
+#endif
+}
+
+void set_salt_error(std::string* error_out, std::string msg) {
+    if (error_out != nullptr) {
+        *error_out = std::move(msg);
+    }
+}
+
+[[nodiscard]] bool atomic_write_salt_target(const std::filesystem::path& target_path,
+                                            std::string_view content,
+                                            std::string* error_out) {
+    const std::uint64_t seq = g_salt_tmp_seq.fetch_add(1u, std::memory_order_relaxed);
+    std::filesystem::path tmp_path = target_path;
+    tmp_path += ".tmp." + std::to_string(current_process_id()) + "." + std::to_string(seq);
+    TempFileGuard tmp_guard{tmp_path, false};
+
+    if (!write_and_sync_temp_file(tmp_path, content)) {
+        set_salt_error(error_out, "account_salt_temp_write_failed");
+        return false;
+    }
+    if (!atomic_replace_file(tmp_path, target_path)) {
+        set_salt_error(error_out, "account_salt_atomic_replace_failed");
+        return false;
+    }
+    tmp_guard.committed = true;
+    return true;
+}
 
 } // namespace
 
@@ -242,32 +483,89 @@ std::string AccountUidReader::hash_uid_with_salt(std::string_view uid, std::stri
     return "acct_" + sha256_hex(payload).substr(0, 16);
 }
 
-std::string AccountUidReader::load_or_create_local_salt(const std::filesystem::path& salt_file) {
-    if (!salt_file.empty() && std::filesystem::is_regular_file(salt_file)) {
-        std::ifstream ifs(salt_file, std::ios::binary);
-        std::string existing;
-        if (ifs >> existing && existing.size() >= 32) {
-            return existing;
+std::string AccountUidReader::load_or_create_local_salt(const std::filesystem::path& salt_file,
+                                                        std::string* error_out) {
+    if (error_out != nullptr) {
+        error_out->clear();
+    }
+    if (salt_file.empty()) {
+        return generate_random_hex_salt();
+    }
+
+    // 进程内加锁串行化“读取-生成-原子写”，防止并发线程生成两份不同盐值导致同 UID 哈希分叉。
+    std::lock_guard<std::mutex> lock(g_salt_file_mu);
+    if (const auto existing = read_valid_salt_file(salt_file); existing.has_value()) {
+        return *existing;
+    }
+
+    std::error_code ec;
+    const std::filesystem::file_status st = std::filesystem::symlink_status(salt_file, ec);
+    if (st.type() == std::filesystem::file_type::directory) {
+        set_salt_error(error_out, "account_salt_target_is_directory");
+        return {};
+    }
+
+    // 若主盐文件缺失或损坏，优先从同目录 Kotlin AtomicFileStore 维护的 .bak 备份恢复原盐，
+    // 防止凭空生成新盐导致既有 acct_<16hex> 账号账本失联。
+    std::filesystem::path bak_path = salt_file;
+    bak_path += ".bak";
+    const auto recovered_from_bak = read_valid_salt_file(bak_path);
+
+    // 仅当目标明确为 not_found（且无权限/IO/悬空符号链接等异常）时才允许首次新建；
+    // 其余情形无合法 .bak 时一律 fail-closed 保留现场，严禁覆写原盐导致旧账号失联。
+    const bool explicitly_not_found =
+        (st.type() == std::filesystem::file_type::not_found) &&
+        (!ec || ec == std::errc::no_such_file_or_directory);
+    if (!explicitly_not_found && !recovered_from_bak.has_value()) {
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            set_salt_error(error_out, "account_salt_stat_failed: " + ec.message());
+        } else {
+            set_salt_error(error_out, "account_salt_corrupt_without_valid_bak");
+        }
+        return {};
+    }
+
+    if (salt_file.has_parent_path()) {
+        ec.clear();
+        std::filesystem::create_directories(salt_file.parent_path(), ec);
+        if (ec) {
+            set_salt_error(error_out, "account_salt_mkdir_failed: " + ec.message());
+            return {};
         }
     }
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::random_device rd;
-    std::string salt;
-    salt.reserve(64);
-    for (int i = 0; i < 32; ++i) {
-        const auto byte = static_cast<std::uint8_t>(rd() & 0xFFu);
-        salt.push_back(kHex[(byte >> 4) & 0xFu]);
-        salt.push_back(kHex[byte & 0xFu]);
+
+    const std::string salt = recovered_from_bak.has_value() ? *recovered_from_bak : generate_random_hex_salt();
+    const std::uint64_t seq = g_salt_tmp_seq.fetch_add(1u, std::memory_order_relaxed);
+    std::filesystem::path tmp_path = salt_file;
+    tmp_path += ".tmp." + std::to_string(current_process_id()) + "." + std::to_string(seq);
+    TempFileGuard tmp_guard{tmp_path, false};
+
+    if (!write_and_sync_temp_file(tmp_path, salt)) {
+        if (const auto raced = read_valid_salt_file(salt_file); raced.has_value()) {
+            return *raced;
+        }
+        set_salt_error(error_out, "account_salt_temp_write_failed");
+        return {};
     }
-    if (!salt_file.empty()) {
-        std::error_code ec;
-        if (salt_file.has_parent_path()) {
-            std::filesystem::create_directories(salt_file.parent_path(), ec);
+
+    // 替换前再次复核磁盘，避免覆盖跨进程（如 Kotlin 侧）在窗口期内刚写入的有效盐值。
+    if (const auto raced = read_valid_salt_file(salt_file); raced.has_value()) {
+        return *raced;
+    }
+
+    if (!atomic_replace_file(tmp_path, salt_file)) {
+        if (const auto raced = read_valid_salt_file(salt_file); raced.has_value()) {
+            return *raced;
         }
-        std::ofstream ofs(salt_file, std::ios::binary | std::ios::trunc);
-        if (ofs) {
-            ofs << salt;
-        }
+        set_salt_error(error_out, "account_salt_atomic_replace_failed");
+        return {};
+    }
+    tmp_guard.committed = true;
+
+    // 首次新建主盐时同步原子写入 .bak（与 Kotlin AtomicFileStore 契约对齐），避免由 C++ 率先建盐的设备终身缺备份。
+    if (!recovered_from_bak.has_value() && !read_valid_salt_file(bak_path).has_value()) {
+        std::string ignored_bak_err;
+        (void)atomic_write_salt_target(bak_path, salt, &ignored_bak_err);
     }
     return salt;
 }
@@ -361,8 +659,19 @@ void AccountUidReader::maybe_detect_for_execution(TaskContext& ctx,
             return;
         }
 
-        const std::string salt = load_or_create_local_salt(salt_path);
-        if (salt.empty()) return;
+        std::string salt_err;
+        const std::string salt = load_or_create_local_salt(salt_path, &salt_err);
+        if (salt.empty()) {
+            if (ctx.log) {
+                ctx.emit_log("[WARN] account_uid: local salt unavailable (" +
+                             (salt_err.empty() ? std::string("unknown") : salt_err) +
+                             "), keeping default stats scope");
+            }
+            std::lock_guard<std::mutex> lock(g_uid_exec_mu);
+            g_last_nolabel_exec_key = exec_key;
+            g_last_nolabel_at = now;
+            return;
+        }
 
         const auto frame_res = ctx.frames->capture();
         if (!frame_res.ok() || frame_res.value.empty()) return;

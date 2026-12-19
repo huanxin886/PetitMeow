@@ -1,5 +1,6 @@
 package io.github.huanxin886.petitmeow.core.logging
 
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorCode
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -130,6 +131,18 @@ object ObservabilityErrorCode {
     // 日志降级与脱敏
     const val LOG_STORE_DEGRADED = "LOG_STORE_DEGRADED"
     const val SCREENSHOT_REDACTION_FAILED = "SCREENSHOT_REDACTION_FAILED"
+
+    // 统一存储与链式迁移（M0）
+    const val STORAGE_IO_WRITE_FAILED = StorageErrorCode.IO_WRITE_FAILED
+    const val STORAGE_BACKUP_MIRROR_FAILED = StorageErrorCode.BACKUP_MIRROR_FAILED
+    const val STORAGE_PRIMARY_CORRUPT_RECOVERED = StorageErrorCode.PRIMARY_CORRUPT_RECOVERED
+    const val STORAGE_DUAL_CORRUPTION = StorageErrorCode.DUAL_CORRUPTION
+    const val STORAGE_MIGRATION_SNAPSHOT_FAILED = StorageErrorCode.MIGRATION_SNAPSHOT_FAILED
+    const val STORAGE_MIGRATION_STEP_FAILED = StorageErrorCode.MIGRATION_STEP_FAILED
+    const val STORAGE_MIGRATION_ROLLBACK_FAILED = StorageErrorCode.MIGRATION_ROLLBACK_FAILED
+    const val STORAGE_MIGRATION_DOWNGRADE_UNSUPPORTED = StorageErrorCode.MIGRATION_DOWNGRADE_UNSUPPORTED
+    const val STORAGE_LEGACY_RESCUE_FAILED = StorageErrorCode.LEGACY_RESCUE_FAILED
+    const val STORAGE_PATH_UNSAFE = StorageErrorCode.PATH_UNSAFE
 
     val catalog: Map<String, ErrorCodeMeta> = listOf(
         ErrorCodeMeta(
@@ -438,7 +451,7 @@ object ObservabilityErrorCode {
             userHintKey = "obs_warn_screenshot_omitted",
             nextActionKey = "obs_action_none",
         ),
-    ).associateBy { it.code }
+    ).plus(StorageErrorCode.observabilityCatalogEntries()).associateBy { it.code }
 
     fun lookup(code: String?): ErrorCodeMeta? =
         code?.trim()?.takeIf { it.isNotEmpty() }?.let { catalog[it] }

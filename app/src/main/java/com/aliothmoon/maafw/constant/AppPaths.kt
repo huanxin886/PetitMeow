@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.constant
 
 import android.content.Context
 import android.os.Environment
+import io.github.huanxin886.petitmeow.core.storage.StorageLayout
 import java.io.File
 
 /**
@@ -32,6 +33,11 @@ object AppPaths {
     lateinit var UPDATES_CACHE_DIR: File
         private set
 
+    /** 内部私有目录（`context.filesDir`）；未初始化（如单测 mock `ROOT`）时为 null。 */
+    @Volatile
+    var INTERNAL_FILES_DIR: File? = null
+        private set
+
     /** [ROOT] 落在推导路径上；init 早于日志树，由 Application 种好树后补记 */
     var rootFallback: Boolean = false
         private set
@@ -40,12 +46,22 @@ object AppPaths {
         val real = context.getExternalFilesDir(null)
         rootFallback = real == null
         val root = real ?: expectedExternalFilesDir(context.packageName)
-        ROOT = root
-        LOG_DIR = File(root, AppFiles.LOG_DIR)
-        FOCUS_DIR = File(LOG_DIR, AppFiles.FOCUS_DIR)
-        DEBUG_DIR = File(root, AppFiles.DEBUG_DIR)
+        val layout = StorageLayout(externalRoot = root, internalFilesDir = context.filesDir)
+        ROOT = layout.externalRoot
+        LOG_DIR = layout.logDir
+        FOCUS_DIR = layout.focusDir
+        DEBUG_DIR = layout.debugDir
+        INTERNAL_FILES_DIR = layout.internalFilesDir
         UPDATES_CACHE_DIR = File(context.cacheDir, "updates")
     }
+
+    /** 返回当前统一存储布局；若 [ROOT] 尚未初始化则返回 null。 */
+    fun storageLayoutOrNull(): StorageLayout? =
+        runCatching { StorageLayout(externalRoot = ROOT, internalFilesDir = INTERNAL_FILES_DIR) }.getOrNull()
+
+    /** 返回当前统一存储布局（要求 [ROOT] 已初始化或被测试桩接管）。 */
+    fun storageLayout(): StorageLayout =
+        StorageLayout(externalRoot = ROOT, internalFilesDir = INTERNAL_FILES_DIR)
 
     /** 只拼路径不碰存储，与 RemoteBootTrace 同一推导 */
     @Suppress("DEPRECATION")

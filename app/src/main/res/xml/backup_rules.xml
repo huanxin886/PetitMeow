@@ -18,6 +18,7 @@
     <exclude domain="sharedpref" path="petit_mcp_settings.xml" />
     <exclude domain="sharedpref" path="petit_ai_settings.xml" />
     <exclude domain="sharedpref" path="petit_qqbot_secrets.xml" />
+    <exclude domain="sharedpref" path="petit_wechat_secrets.xml" />
     <!-- 遥测二级开关（是否允许附图）是同意态，不随备份迁移 -->
     <exclude domain="sharedpref" path="petit_telemetry_opts.xml" />
 </full-backup-content>

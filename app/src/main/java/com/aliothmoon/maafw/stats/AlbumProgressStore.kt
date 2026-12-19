@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -110,7 +110,6 @@ class AlbumProgressStore(
     }
 
     private val progressFile = File(storageDir, PROGRESS_FILE_NAME)
-    private val backupFile = File(storageDir, "$PROGRESS_FILE_NAME.bak")
     private val collectedSet = LinkedHashSet<String>()
     private var checkpoint: AlbumSyncCheckpoint? = null
     private var lastSyncAtMs: Long = 0L
@@ -120,6 +119,16 @@ class AlbumProgressStore(
     private val _state = MutableStateFlow(AlbumProgressSnapshot.EMPTY)
     val state: StateFlow<AlbumProgressSnapshot> = _state.asStateFlow()
 
+    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
+    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+
+    @Volatile
+    private var persistBlocked: Boolean = false
+    val isPersistBlocked: Boolean get() = persistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
+
     init {
         reload()
     }
@@ -127,8 +136,38 @@ class AlbumProgressStore(
     fun reload() {
         synchronized(lock) {
             collectedSet.clear()
-            val parsed = readFileOrNull(progressFile) ?: readFileOrNull(backupFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val nowMs = clock()
+            val parsed = when (
+                val read = AtomicFileStore.readText(
+                    primaryFile = progressFile,
+                    nowEpochMs = nowMs,
+                    decoder = ::decodeValidProgress,
+                )
+            ) {
+                AtomicReadResult.NotFound -> {
+                    persistBlocked = false
+                    _lastStorageError.value = null
+                    null
+                }
+                is AtomicReadResult.Loaded -> {
+                    persistBlocked = false
+                    _lastStorageError.value = null
+                    read.value
+                }
+                is AtomicReadResult.RecoveredFromBackup -> {
+                    persistBlocked = false
+                    Timber.w(read.primaryError, "AlbumProgressStore recovered from .bak: %s", read.message)
+                    _lastStorageError.value = read.toErrorInfo(nowMs)
+                    read.value
+                }
+                is AtomicReadResult.Corrupted -> {
+                    persistBlocked = read.isDualCorruption
+                    Timber.e(read.primaryError, "AlbumProgressStore corruption [%s] dual=%s: %s", read.errorCode, read.isDualCorruption, read.message)
+                    _lastStorageError.value = read.toErrorInfo(nowMs)
+                    null
+                }
+            }
+            if (parsed != null) {
                 for (id in parsed.collectedIds) {
                     if (catalog.byId.containsKey(id)) {
                         collectedSet.add(id)
@@ -289,12 +328,19 @@ class AlbumProgressStore(
     }
 
     fun clearAll(): Boolean = synchronized(lock) {
+        val prevBlocked = persistBlocked
         collectedSet.clear()
         checkpoint = null
         lastSyncAtMs = 0L
         lastSyncSource = "manual"
         updatedAtMs = clock()
+        persistBlocked = false
         val ok = persistLocked()
+        if (!ok) {
+            persistBlocked = prevBlocked
+        } else {
+            _lastStorageError.value = null
+        }
         publishLocked()
         ok
     }
@@ -394,45 +440,43 @@ class AlbumProgressStore(
     }
 
     private fun persistLocked(): Boolean {
-        return runCatching {
-            if (!storageDir.exists()) storageDir.mkdirs()
-            val payload = AlbumProgressFile(
-                schemaVersion = 1,
-                updatedAtMs = updatedAtMs,
-                lastSyncAtMs = lastSyncAtMs,
-                lastSyncSource = lastSyncSource,
-                collectedIds = collectedSet.toList(),
-                checkpoint = checkpoint,
-            )
-            val tmp = File(storageDir, "$PROGRESS_FILE_NAME.tmp")
-            tmp.writeText(json.encodeToString(payload), Charsets.UTF_8)
-            if (progressFile.exists()) {
-                runCatching { progressFile.copyTo(backupFile, overwrite = true) }
-            }
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    progressFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), progressFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-            true
-        }.onFailure { err ->
-            Timber.w(err, "AlbumProgressStore persist failed")
-        }.getOrDefault(false)
+        if (persistBlocked) {
+            Timber.e("Blocked album progress persist due to unresolved dual corruption: %s", progressFile.absolutePath)
+            return false
+        }
+        val payload = AlbumProgressFile(
+            schemaVersion = 1,
+            updatedAtMs = updatedAtMs,
+            lastSyncAtMs = lastSyncAtMs,
+            lastSyncSource = lastSyncSource,
+            collectedIds = collectedSet.toList(),
+            checkpoint = checkpoint,
+        )
+        val encoded = runCatching { json.encodeToString(payload) }
+            .onFailure { err -> Timber.w(err, "AlbumProgressStore encode failed") }
+            .getOrNull() ?: return false
+        val result = AtomicFileStore.writeTextAtomic(
+            target = progressFile,
+            content = encoded,
+            maintainBackup = true,
+            existingValidator = ::isValidProgressJson,
+        )
+        if (!result.ok) {
+            Timber.w(result.cause, "AlbumProgressStore persist failed [%s]: %s", result.errorCode, result.errorMessage)
+            _lastStorageError.value = result.toErrorInfo(clock())
+            return false
+        }
+        return true
     }
 
-    private fun readFileOrNull(file: File): AlbumProgressFile? {
-        if (!file.isFile) return null
-        return runCatching {
-            json.decodeFromString<AlbumProgressFile>(file.readText(Charsets.UTF_8))
-        }.onFailure { err ->
-            Timber.w(err, "AlbumProgressStore read failed: %s", file.name)
-        }.getOrNull()
+    private fun decodeValidProgress(raw: String): AlbumProgressFile {
+        val parsed = json.decodeFromString<AlbumProgressFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid album progress schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
+
+    private fun isValidProgressJson(raw: String): Boolean =
+        runCatching { decodeValidProgress(raw) }.isSuccess
 
     companion object {
         const val PROGRESS_FILE_NAME = "album_progress.json"
@@ -599,9 +643,21 @@ object AlbumProgressBus {
 
     fun switchStorageDir(storageDir: File, clock: () -> Long = System::currentTimeMillis) {
         synchronized(lock) {
+            val current = store
+            if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+                return
+            }
             val created = AlbumProgressStore(storageDir = storageDir, catalog = catalogRef, clock = clock)
             store = created
             _state.value = created.state.value
+        }
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.reload()
+            _state.value = active.state.value
         }
     }
 

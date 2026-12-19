@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -184,6 +184,16 @@ class HarvestStatsStore(
     private val _state = MutableStateFlow(HarvestLedgerSnapshot.EMPTY)
     val state: StateFlow<HarvestLedgerSnapshot> = _state.asStateFlow()
 
+    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
+    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+
+    @Volatile
+    private var persistBlocked: Boolean = false
+    val isPersistBlocked: Boolean get() = persistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
+
     init {
         reload()
     }
@@ -194,9 +204,38 @@ class HarvestStatsStore(
         synchronized(lock) {
             sessionsById.clear()
             unrecognizedByRaw.clear()
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            val parsed = readLedgerOrNull(ledgerFile) ?: readLedgerOrNull(bakFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val nowMs = clock()
+            val parsed = when (
+                val read = AtomicFileStore.readText(
+                    primaryFile = ledgerFile,
+                    nowEpochMs = nowMs,
+                    decoder = ::decodeValidLedger,
+                )
+            ) {
+                AtomicReadResult.NotFound -> {
+                    persistBlocked = false
+                    _lastStorageError.value = null
+                    null
+                }
+                is AtomicReadResult.Loaded -> {
+                    persistBlocked = false
+                    _lastStorageError.value = null
+                    read.value
+                }
+                is AtomicReadResult.RecoveredFromBackup -> {
+                    persistBlocked = false
+                    Timber.w(read.primaryError, "HarvestStatsStore recovered from .bak: %s", read.message)
+                    _lastStorageError.value = read.toErrorInfo(nowMs)
+                    read.value
+                }
+                is AtomicReadResult.Corrupted -> {
+                    persistBlocked = read.isDualCorruption
+                    Timber.e(read.primaryError, "HarvestStatsStore corruption [%s] dual=%s: %s", read.errorCode, read.isDualCorruption, read.message)
+                    _lastStorageError.value = read.toErrorInfo(nowMs)
+                    null
+                }
+            }
+            if (parsed != null) {
                 for (s in parsed.sessions) {
                     if (s.sessionId.isBlank() || s.dayKey.isBlank()) continue
                     sessionsById[s.sessionId] = s
@@ -316,9 +355,16 @@ class HarvestStatsStore(
     }
 
     fun clearAll(): Boolean = synchronized(lock) {
+        val prevBlocked = persistBlocked
         sessionsById.clear()
         unrecognizedByRaw.clear()
+        persistBlocked = false
         val ok = persistLocked(clock())
+        if (!ok) {
+            persistBlocked = prevBlocked
+        } else {
+            _lastStorageError.value = null
+        }
         publishLocked()
         ok
     }
@@ -365,46 +411,44 @@ class HarvestStatsStore(
         }
     }
 
-    private fun readLedgerOrNull(file: File): HarvestLedgerFile? {
-        if (!file.exists()) return null
-        return runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) null else HarvestStatsJson.decodeFromString<HarvestLedgerFile>(raw)
-        }.onFailure { err ->
-            Timber.w(err, "Failed to read harvest stats ledger %s", file.absolutePath)
-        }.getOrNull()
+    private fun decodeValidLedger(raw: String): HarvestLedgerFile {
+        val parsed = HarvestStatsJson.decodeFromString<HarvestLedgerFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid harvest ledger schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
 
+    private fun isValidLedgerJson(raw: String): Boolean =
+        runCatching { decodeValidLedger(raw) }.isSuccess
+
     private fun persistLocked(nowMs: Long): Boolean {
-        return runCatching {
-            if (!storageDir.exists()) storageDir.mkdirs()
-            val payload = HarvestLedgerFile(
-                schemaVersion = HARVEST_STATS_SCHEMA_VERSION,
-                updatedAtMs = nowMs,
-                sessions = sessionsById.values.sortedByDescending { it.updatedAtMs },
-                unrecognized = unrecognizedByRaw.values.sortedByDescending { it.lastSeenAtMs },
-            )
-            val encoded = HarvestStatsJson.encodeToString(HarvestLedgerFile.serializer(), payload)
-            val tmpFile = File(storageDir, "$LEDGER_FILE_NAME.tmp")
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            tmpFile.writeText(encoded, Charsets.UTF_8)
-            if (ledgerFile.exists()) {
-                runCatching { ledgerFile.copyTo(bakFile, overwrite = true) }
-            }
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    ledgerFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmpFile.toPath(), ledgerFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-            true
+        if (persistBlocked) {
+            Timber.e("Blocked harvest ledger persist due to unresolved dual corruption: %s", ledgerFile.absolutePath)
+            return false
+        }
+        val payload = HarvestLedgerFile(
+            schemaVersion = HARVEST_STATS_SCHEMA_VERSION,
+            updatedAtMs = nowMs,
+            sessions = sessionsById.values.sortedByDescending { it.updatedAtMs },
+            unrecognized = unrecognizedByRaw.values.sortedByDescending { it.lastSeenAtMs },
+        )
+        val encoded = runCatching {
+            HarvestStatsJson.encodeToString(HarvestLedgerFile.serializer(), payload)
         }.onFailure { err ->
-            Timber.w(err, "Failed to persist harvest stats ledger %s", ledgerFile.absolutePath)
-        }.getOrDefault(false)
+            Timber.w(err, "Failed to encode harvest stats ledger")
+        }.getOrNull() ?: return false
+
+        val result = AtomicFileStore.writeTextAtomic(
+            target = ledgerFile,
+            content = encoded,
+            maintainBackup = true,
+            existingValidator = ::isValidLedgerJson,
+        )
+        if (!result.ok) {
+            Timber.w(result.cause, "Failed to persist harvest stats ledger [%s]: %s", result.errorCode, result.errorMessage)
+            _lastStorageError.value = result.toErrorInfo(nowMs)
+            return false
+        }
+        return true
     }
 
     private fun publishLocked(nowMs: Long = clock()) {
@@ -470,8 +514,12 @@ object HarvestStatsBus {
         return created
     }
 
-    /** 切换多账号账本目录时原地重建底层 store 并刷新流。 */
+    /** 切换多账号账本目录时原地重建底层 store 并刷新流；目录未变时直接复用避免丢失运行态。 */
     fun switchStorageDir(storageDir: File): HarvestStatsStore = synchronized(lock) {
+        val current = store
+        if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+            return@synchronized current
+        }
         val created = HarvestStatsStore(
             storageDir = storageDir,
             catalogProvider = catalogProvider,
@@ -481,6 +529,14 @@ object HarvestStatsBus {
         store = created
         _state.value = created.state.value
         created
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.reload()
+            _state.value = active.state.value
+        }
     }
 
     fun onMetric(payload: ParsedMetricPayload) {

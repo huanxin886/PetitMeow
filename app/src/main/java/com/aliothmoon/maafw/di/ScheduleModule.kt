@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.di
 
 import com.aliothmoon.maafw.config.backup.ConfigBackupService
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleMissedReporter
 import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
@@ -8,6 +9,10 @@ import com.aliothmoon.maafw.schedule.ShizukuDownMonitor
 import com.aliothmoon.maafw.schedule.UnlockGestureStore
 import com.aliothmoon.maafw.schedule.WakeUnlockEngine
 import com.aliothmoon.maafw.schedule.ScheduleTriggerLog
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.stats.AlbumProgressBus
+import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.HarvestStatsBus
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
@@ -29,7 +34,7 @@ val scheduleModule = module {
             notifications = get(),
         )
     }
-    // 配置导入导出横跨运行配置、定时与 app 设置三处存储
+    // 配置导入导出横跨运行配置、定时、app 设置与可选全量用户数据（账本 + 实机校准 + 岛屿用户覆盖）
     single {
         ConfigBackupService(
             context = androidContext(),
@@ -39,6 +44,13 @@ val scheduleModule = module {
             appSettings = get(),
             projectRepository = get(),
             runnerPort = get(),
+            storageLayoutProvider = { AppPaths.storageLayoutOrNull() },
+            onFullDataRestored = {
+                AccountScopedStatsBus.reload()
+                FishingStatsBus.reload()
+                HarvestStatsBus.reload()
+                AlbumProgressBus.reload()
+            },
         )
     }
 }

@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.util.displayName
+import io.github.huanxin886.petitmeow.core.storage.StorageLayout
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -86,23 +87,31 @@ class ConfigBackupService(
     private val storeReadyTimeoutMs: Long = STORE_READY_TIMEOUT_MS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onFailure: ((ConfigBackupFailure) -> Unit)? = null,
+    /** 可选统一存储布局提供器：开启全量备份/恢复时覆盖账本、实机校准与岛屿用户覆盖。 */
+    private val storageLayoutProvider: () -> StorageLayout? = { null },
+    /** 全量用户数据恢复成功后触发各统计总线重载。 */
+    private val onFullDataRestored: () -> Unit = {},
 ) {
 
     private val applyMutex = Mutex()
     private val _lastFailure = MutableStateFlow<ConfigBackupFailure?>(null)
     val lastFailure: StateFlow<ConfigBackupFailure?> = _lastFailure.asStateFlow()
 
-    fun suggestedFileName(): String {
+    fun suggestedFileName(includeFullData: Boolean = false): String {
         val project = definition()?.name ?: "maafw"
-        return "${project}-config-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}.json"
+        val kind = if (includeFullData) "full-backup" else "config"
+        return "$project-$kind-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}.json"
     }
 
     /** 兼容既有 UI 调用：成功返回文件显示名；失败返回 null 且 [lastFailure] 留存明确错误码与原因。 */
-    suspend fun exportTo(target: Uri): String? =
-        (exportDetailed(target) as? ConfigExportResult.Success)?.displayName
+    suspend fun exportTo(target: Uri, includeFullData: Boolean = false): String? =
+        (exportDetailed(target, includeFullData = includeFullData) as? ConfigExportResult.Success)?.displayName
 
-    /** 显式区分各类导出失败原因：SAF 流不可用、写盘/flush 异常、定时未就绪均显式上报。 */
-    suspend fun exportDetailed(target: Uri): ConfigExportResult = withContext(MaaDispatchers.IO) {
+    /** 显式区分各类导出失败原因：SAF 流不可用、写盘/flush 异常、定时未就绪均显式上报；支持可选一键全量备份。 */
+    suspend fun exportDetailed(
+        target: Uri,
+        includeFullData: Boolean = false,
+    ): ConfigExportResult = withContext(MaaDispatchers.IO) {
         val definition = definition() ?: run {
             recordFailure("export", ERROR_PROJECT_NOT_READY, "Project definition not ready for configuration export")
             return@withContext ConfigExportResult.ProjectNotReady
@@ -113,6 +122,11 @@ class ConfigBackupService(
             return@withContext ConfigExportResult.SchedulesNotLoaded
         }
         try {
+            val fullDataBundle = if (includeFullData) {
+                storageLayoutProvider()?.let(FullDataBackupHelper::collect)
+            } else {
+                null
+            }
             val backup = ConfigBackupCodec.export(
                 config = configurationStore.data.first(),
                 definition = definition,
@@ -120,6 +134,7 @@ class ConfigBackupService(
                 appSettings = appSettings.portableSettings(),
                 app = BackupAppInfo(BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME),
                 exportedAt = clock(),
+                fullData = fullDataBundle,
             )
             val text = ConfigBackupCodec.encode(backup)
             if (text.isBlank()) {
@@ -140,7 +155,8 @@ class ConfigBackupService(
                 out.flush()
             }
             _lastFailure.value = null
-            val displayName = context.contentResolver.displayName(target) ?: suggestedFileName()
+            val displayName = context.contentResolver.displayName(target)
+                ?: suggestedFileName(includeFullData = includeFullData)
             ConfigExportResult.Success(displayName = displayName, bytesWritten = bytes.size)
         } catch (t: Throwable) {
             val msg = "Failed to export configuration to $target: ${t.message ?: t::class.simpleName}"
@@ -256,6 +272,7 @@ class ConfigBackupService(
         var configUpdated = false
         var schedulesUpdated = false
         var settingsUpdated = false
+        var fullDataTx: FullDataRestoreTransaction? = null
         var alarmsMutated = false
         var restoredSchedules: List<ScheduleStrategy> = emptyList()
         try {
@@ -267,12 +284,23 @@ class ConfigBackupService(
             appSettings.importPortableSettings(backup.appSettings)
             settingsUpdated = true
 
-            // 三表全部落盘成功后再统一切换系统闹钟；使用落盘前的旧规则快照识别已删规则，避免依赖异步回流
+            val fullData = backup.fullData
+            val layout = storageLayoutProvider()
+            if (fullData != null && layout != null) {
+                fullDataTx = FullDataBackupHelper.restoreWithRollback(layout, fullData)
+            }
+
+            // 全部存储落盘成功后再统一切换系统闹钟；使用落盘前的旧规则快照识别已删规则，避免依赖异步回流
             val kept = restoredSchedules.mapTo(HashSet()) { it.id }
             alarmsMutated = true
             previousSchedules.asSequence().map { it.id }.filterNot { it in kept }.forEach(alarms::forget)
             alarms.rescheduleAll(restoredSchedules)
+            if (fullDataTx != null) {
+                runCatching(onFullDataRestored)
+                    .onFailure { Timber.w(it, "Failed to refresh stats buses after full backup restore") }
+            }
         } catch (t: Throwable) {
+            fullDataTx?.rollback()
             if (settingsUpdated) {
                 runCatching { appSettings.importPortableSettings(previousSettings) }
                     .onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to rollback AppSettings after restore error") }

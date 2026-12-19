@@ -76,7 +76,7 @@ class AccountScopedStatsTest {
     }
 
     @Test
-    fun unrecognizedUid_routesToUnrecognizedBucketWithoutPollutingNamedAccounts() {
+    fun unrecognizedUid_refusesToHijackActiveAccountOrPersistUnrecognized() {
         val root = tempRoot()
         val mgr = AccountScopedStats(
             statsRootDir = File(root, "accounts"),
@@ -88,18 +88,25 @@ class AccountScopedStatsTest {
         val validKey = mgr.onRawUidDetected("111222333")
         assertEquals(validKey, mgr.registryState.value.activeAccountKey)
 
-        // 收到被截断的 8 位 UID 或空 UID，均归入 unrecognized 桶
-        assertEquals(AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY, mgr.onRawUidDetected("11122233"))
-        assertEquals(AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY, mgr.onRawUidDetected(""))
+        // 收到被截断的 8 位 UID 或空 UID，严禁切到 unrecognized，保持原有效账号不变
+        assertEquals(validKey, mgr.onRawUidDetected("11122233"))
+        assertEquals(validKey, mgr.onRawUidDetected(""))
 
-        // 通过 Metric 通道上报未识别事件同样落入 unrecognized
+        // 通过 Metric 通道上报 truncated / MalformedOrTruncated 事件同样绝不劫持活跃目录
         mgr.onMetric(
             ParsedMetricPayload(
                 phase = AccountScopedStats.PHASE_ACCOUNT_UID,
                 extras = mapOf("status" to "truncated"),
             ),
         )
-        assertEquals(AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY, mgr.registryState.value.activeAccountKey)
+        mgr.onMetric(
+            ParsedMetricPayload(
+                phase = AccountScopedStats.PHASE_ACCOUNT_UID,
+                extras = mapOf("status" to "MalformedOrTruncated"),
+            ),
+        )
+        assertEquals(validKey, mgr.registryState.value.activeAccountKey)
+        assertFalse(mgr.registryState.value.hasUnrecognizedData)
     }
 
     @Test
@@ -257,7 +264,7 @@ class AccountScopedStatsTest {
             legacyFishingDir = File(root, "legacy_fish"),
             legacyHarvestDir = File(root, "legacy_harvest"),
         )
-        val saltFile = mgr.ensureSaltFile()
+        val saltFile = mgr.ensureSaltFile()!!
         assertTrue(saltFile.exists())
         assertEquals(64, saltFile.readText(Charsets.UTF_8).trim().length)
 
@@ -270,14 +277,14 @@ class AccountScopedStatsTest {
         )
         assertEquals(hashed, mgr.registryState.value.activeAccountKey)
 
-        // 兼容旧 phase 名 account_uid_detected
+        // 兼容旧 phase 名 account_uid_detected：遇到截断状态绝不劫持原有效账号
         mgr.onMetric(
             ParsedMetricPayload(
                 phase = AccountScopedStats.PHASE_ACCOUNT_UID_LEGACY,
                 extras = mapOf("status" to "truncated"),
             ),
         )
-        assertEquals(AccountScopedStats.UNRECOGNIZED_ACCOUNT_KEY, mgr.registryState.value.activeAccountKey)
+        assertEquals(hashed, mgr.registryState.value.activeAccountKey)
     }
 
     @Test

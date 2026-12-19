@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -63,6 +63,17 @@ class FishingStatsStore(
 
     private val _state = MutableStateFlow(FishingLedgerSnapshot.EMPTY)
     val state: StateFlow<FishingLedgerSnapshot> = _state.asStateFlow()
+
+    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
+    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+
+    /** 主备双损坏后置位，阻断后续自动写盘覆盖原路径；仅用户显式 [clearAll] 或外部修复后 [reload] 解除。 */
+    @Volatile
+    private var persistBlocked: Boolean = false
+    val isPersistBlocked: Boolean get() = persistBlocked
+
+    internal val storageDirectory: File
+        get() = storageDir
 
     init {
         reload()
@@ -158,16 +169,49 @@ class FishingStatsStore(
             .sortedWith(compareBy<FishingSessionRecord> { it.startedAtMs }.thenBy { it.updatedAtMs })
     }
 
-    /** 从 `<storageDir>/ledger.json` 重新加载；主文件损坏或缺失时自动回退 `.bak` 备份，仍失败才降级为空账本。 */
+    /**
+     * 从 `<storageDir>/ledger.json` 重新加载：
+     * - 主文件损坏时自动从 `.bak` 恢复；
+     * - 主备双损坏时自动重命名 `.corrupt.<timestamp>` 隔离留证并上报结构化错误，严禁静默清空覆写磁盘。
+     */
     fun reload() {
         synchronized(lock) {
             sessionsById.clear()
             activeSliceByRawId.clear()
             seenCaptureIds.clear()
             activeFallbackSessionId = null
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            val parsed = readLedgerFileOrNull(ledgerFile) ?: readLedgerFileOrNull(bakFile)
-            if (parsed != null && parsed.schemaVersion > 0) {
+            val nowMs = clock()
+            val parsed = when (
+                val read = AtomicFileStore.readText(
+                    primaryFile = ledgerFile,
+                    nowEpochMs = nowMs,
+                    decoder = ::decodeValidLedger,
+                )
+            ) {
+                AtomicReadResult.NotFound -> {
+                    persistBlocked = false
+                    _lastStorageError.value = null
+                    null
+                }
+                is AtomicReadResult.Loaded -> {
+                    persistBlocked = false
+                    _lastStorageError.value = null
+                    read.value
+                }
+                is AtomicReadResult.RecoveredFromBackup -> {
+                    persistBlocked = false
+                    Timber.w(read.primaryError, "FishingStatsStore recovered from .bak: %s", read.message)
+                    _lastStorageError.value = read.toErrorInfo(nowMs)
+                    read.value
+                }
+                is AtomicReadResult.Corrupted -> {
+                    persistBlocked = read.isDualCorruption
+                    Timber.e(read.primaryError, "FishingStatsStore corruption [%s] dual=%s: %s", read.errorCode, read.isDualCorruption, read.message)
+                    _lastStorageError.value = read.toErrorInfo(nowMs)
+                    null
+                }
+            }
+            if (parsed != null) {
                 for (session in parsed.sessions) {
                     if (session.sessionId.isBlank() || session.dayKey.isBlank()) continue
                     sessionsById[session.sessionId] = FishingStatsAggregator.sanitizeSession(session)
@@ -178,15 +222,14 @@ class FishingStatsStore(
         }
     }
 
-    private fun readLedgerFileOrNull(file: File): FishingLedgerFile? {
-        if (!file.exists()) return null
-        return runCatching {
-            val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) null else FishingStatsJson.decodeFromString<FishingLedgerFile>(raw)
-        }.onFailure { err ->
-            Timber.w(err, "Failed to read fishing stats ledger %s", file.absolutePath)
-        }.getOrNull()
+    private fun decodeValidLedger(raw: String): FishingLedgerFile {
+        val parsed = FishingStatsJson.decodeFromString<FishingLedgerFile>(raw)
+        require(parsed.schemaVersion > 0) { "Invalid fishing ledger schemaVersion=${parsed.schemaVersion}" }
+        return parsed
     }
+
+    private fun isValidLedgerJson(raw: String): Boolean =
+        runCatching { decodeValidLedger(raw) }.isSuccess
 
     /** 清空全部统计记录并原子覆盖落盘；若落盘失败立即回滚内存状态，保证界面与磁盘一致。 */
     fun clearAll(): Boolean {
@@ -196,6 +239,7 @@ class FishingStatsStore(
             val prevSlices = snapshotActiveSlicesLocked()
             val prevSeenCaptureIds = LinkedHashSet(seenCaptureIds)
             val prevFallback = activeFallbackSessionId
+            val prevPersistBlocked = persistBlocked
             for ((sid, rec) in sessionsById) {
                 if (rec.status == FishingSessionRecord.STATUS_RUNNING) {
                     suppressedSessionIds.add(sid)
@@ -210,6 +254,7 @@ class FishingStatsStore(
             activeSliceByRawId.clear()
             seenCaptureIds.clear()
             activeFallbackSessionId = null
+            persistBlocked = false
             if (!persistLocked(nowMs = clock())) {
                 sessionsById.clear()
                 sessionsById.putAll(prevSessions)
@@ -219,9 +264,11 @@ class FishingStatsStore(
                 seenCaptureIds.clear()
                 seenCaptureIds.addAll(prevSeenCaptureIds)
                 activeFallbackSessionId = prevFallback
+                persistBlocked = prevPersistBlocked
                 publishLocked()
                 return false
             }
+            _lastStorageError.value = null
             publishLocked()
             return true
         }
@@ -933,62 +980,33 @@ class FishingStatsStore(
     }
 
     private fun persistLocked(nowMs: Long): Boolean {
+        if (persistBlocked) {
+            Timber.e("Blocked fishing ledger persist due to unresolved dual corruption: %s", ledgerFile.absolutePath)
+            return false
+        }
         val fileModel = FishingLedgerFile(
             schemaVersion = FISHING_STATS_SCHEMA_VERSION,
             updatedAtMs = nowMs,
             sessions = sessionsById.values.toList(),
         )
-        return runCatching {
-            val encoded = FishingStatsJson.encodeToString(FishingLedgerFile.serializer(), fileModel)
-            writeAtomically(encoded)
-            true
+        val encoded = runCatching {
+            FishingStatsJson.encodeToString(FishingLedgerFile.serializer(), fileModel)
         }.onFailure { err ->
-            Timber.w(err, "Failed to persist fishing stats ledger to %s", ledgerFile.absolutePath)
-        }.getOrDefault(false)
-    }
+            Timber.w(err, "Failed to encode fishing stats ledger")
+        }.getOrNull() ?: return false
 
-    private fun writeAtomically(content: String) {
-        if (!storageDir.exists()) {
-            storageDir.mkdirs()
+        val result = AtomicFileStore.writeTextAtomic(
+            target = ledgerFile,
+            content = encoded,
+            maintainBackup = true,
+            existingValidator = ::isValidLedgerJson,
+        )
+        if (!result.ok) {
+            Timber.w(result.cause, "Failed to persist fishing stats ledger [%s]: %s", result.errorCode, result.errorMessage)
+            _lastStorageError.value = result.toErrorInfo(nowMs)
+            return false
         }
-        val tmpFile = File(storageDir, "$LEDGER_FILE_NAME.tmp")
-        tmpFile.writeText(content, Charsets.UTF_8)
-        try {
-            Files.move(
-                tmpFile.toPath(),
-                ledgerFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            // 部分 Android FUSE/SDCardFS 分区不支持跨节点 ATOMIC_MOVE，回退为普通原子覆盖移动
-            Files.move(
-                tmpFile.toPath(),
-                ledgerFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: Throwable) {
-            // 安全兜底：仅当现有主账本有效可读时才更新 .bak（绝不用损坏主文件覆写有效 .bak），
-            // 写完并解码校验通过后再清理 .bak；任意失败均无条件回滚 .bak。
-            val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
-            val hadValidExisting = ledgerFile.exists() && readLedgerFileOrNull(ledgerFile) != null
-            if (hadValidExisting) {
-                ledgerFile.copyTo(bakFile, overwrite = true)
-            }
-            try {
-                if (!tmpFile.renameTo(ledgerFile)) {
-                    ledgerFile.writeText(content, Charsets.UTF_8)
-                    tmpFile.delete()
-                }
-                check(readLedgerFileOrNull(ledgerFile) != null) { "Written ledger verification failed" }
-                bakFile.delete()
-            } catch (writeErr: Throwable) {
-                if (bakFile.exists()) {
-                    runCatching { bakFile.copyTo(ledgerFile, overwrite = true) }
-                }
-                throw writeErr
-            }
-        }
+        return true
     }
 
     private fun counterInt(payload: ParsedMetricPayload, key: String): Int? =
@@ -1063,8 +1081,12 @@ object FishingStatsBus {
         return created
     }
 
-    /** 多账号分账切换目录时的最小注入入口。 */
+    /** 多账号分账切换目录时的最小注入入口；目标目录未变化时原地复用，避免丢失运行期内存切片态。 */
     fun switchStorageDir(storageDir: File): FishingStatsStore = synchronized(lock) {
+        val current = store
+        if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
+            return@synchronized current
+        }
         val created = FishingStatsStore(storageDir = storageDir, clock = clockProvider, zoneId = zoneProvider)
         store = created
         _state.value = created.state.value

@@ -1,11 +1,11 @@
 package com.aliothmoon.maafw.stats
 
-import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
+import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -56,10 +56,11 @@ object CastCalibrationRepository {
     private val lock = Any()
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun defaultFile(): File = File(File(File(AppPaths.ROOT, AppFiles.PI_DIR), "overrides"), FILE_NAME)
+    fun defaultFile(): File = AppPaths.storageLayout().castCalibrationFile
 
     fun readSummary(file: File = defaultFile()): CastCalibrationSummary = synchronized(lock) {
-        if (!file.exists() || !file.isFile) {
+        val backup = AtomicFileStore.backupFileFor(file)
+        if (!file.exists() && !backup.exists()) {
             return CastCalibrationSummary(fileExists = false)
         }
         val parsed = parseValidEntriesLocked(file)
@@ -70,14 +71,14 @@ object CastCalibrationRepository {
         CastCalibrationSummary(
             entries = parsed,
             strategyCounts = counts,
-            fileExists = true,
+            fileExists = file.isFile,
         )
     }
 
-    /** 按抛竿策略（模式）重置校准缓存，返回清除的条目数；剩余为空时直接移除文件。 */
+    /** 按抛竿策略（模式）重置校准缓存，返回清除的条目数；剩余为空时直接移除文件及配套 `.bak`。 */
     fun resetByStrategy(strategy: String, file: File = defaultFile()): Int = synchronized(lock) {
         val target = strategy.trim()
-        if (target.isEmpty() || !file.exists()) return 0
+        if (target.isEmpty() || (!file.exists() && !AtomicFileStore.backupFileFor(file).exists())) return 0
         if (Files.isSymbolicLink(file.toPath())) {
             Timber.w("Refusing to reset cast calibration symlink: %s", file.absolutePath)
             return 0
@@ -87,8 +88,8 @@ object CastCalibrationRepository {
         val removed = current.size - remaining.size
         if (removed <= 0) return 0
         if (remaining.isEmpty()) {
-            if (!file.delete() && file.exists()) {
-                throw java.io.IOException("Failed to delete cast calibration file: ${file.absolutePath}")
+            if (!AtomicFileStore.deleteWithBackup(file) && file.exists()) {
+                throw IOException("Failed to delete cast calibration file: ${file.absolutePath}")
             }
         } else {
             writeEntriesAtomicallyLocked(file, remaining)
@@ -98,15 +99,15 @@ object CastCalibrationRepository {
 
     /** 重置全部抛竿校准缓存，返回清除的条目数。 */
     fun resetAll(file: File = defaultFile()): Int = synchronized(lock) {
-        if (!file.exists()) return 0
+        if (!file.exists() && !AtomicFileStore.backupFileFor(file).exists()) return 0
         if (Files.isSymbolicLink(file.toPath())) {
             Timber.w("Refusing to delete cast calibration symlink: %s", file.absolutePath)
             return 0
         }
         val count = parseValidEntriesLocked(file).size
-        val deleted = file.delete()
+        val deleted = AtomicFileStore.deleteWithBackup(file)
         if (!deleted && file.exists()) {
-            throw java.io.IOException("Failed to delete cast calibration file: ${file.absolutePath}")
+            throw IOException("Failed to delete cast calibration file: ${file.absolutePath}")
         }
         return count.coerceAtLeast(1)
     }
@@ -139,11 +140,27 @@ object CastCalibrationRepository {
     }
 
     private fun parseValidEntriesLocked(file: File): List<CastCalibrationEntry> {
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
-        val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return emptyList()
-        val schemaVer = root["schema_version"]?.jsonPrimitive?.intOrNull ?: return emptyList()
-        if (schemaVer != SCHEMA_VERSION) return emptyList()
-        val entriesObj = root["entries"] as? JsonObject ?: return emptyList()
+        return when (val read = AtomicFileStore.readText(primaryFile = file, decoder = ::decodeEntriesStrict)) {
+            AtomicReadResult.NotFound -> emptyList()
+            is AtomicReadResult.Loaded -> read.value
+            is AtomicReadResult.RecoveredFromBackup -> {
+                Timber.w(read.primaryError, "CastCalibrationRepository recovered from .bak: %s", read.message)
+                read.value
+            }
+            is AtomicReadResult.Corrupted -> {
+                Timber.w(read.primaryError, "CastCalibrationRepository quarantined corrupt file [%s]: %s", read.errorCode, read.message)
+                emptyList()
+            }
+        }
+    }
+
+    private fun decodeEntriesStrict(text: String): List<CastCalibrationEntry> {
+        val root = json.parseToJsonElement(text).jsonObject
+        val schemaVer = root["schema_version"]?.jsonPrimitive?.intOrNull
+            ?: throw IllegalArgumentException("Missing schema_version in cast calibration")
+        require(schemaVer == SCHEMA_VERSION) { "Unsupported cast calibration schema_version=$schemaVer" }
+        val entriesObj = root["entries"] as? JsonObject
+            ?: throw IllegalArgumentException("Missing entries object in cast calibration")
 
         val result = ArrayList<CastCalibrationEntry>(entriesObj.size)
         for ((key, value) in entriesObj) {
@@ -163,10 +180,6 @@ object CastCalibrationRepository {
     }
 
     private fun writeEntriesAtomicallyLocked(file: File, entries: List<CastCalibrationEntry>) {
-        val parent = file.parentFile
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs()
-        }
         val payload = buildJsonObject {
             put("schema_version", SCHEMA_VERSION)
             put(
@@ -184,21 +197,16 @@ object CastCalibrationRepository {
                 },
             )
         }
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(payload.toString(), Charsets.UTF_8)
-        try {
-            Files.move(
-                tmp.toPath(),
-                file.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } catch (err: Throwable) {
-            tmp.delete()
-            Timber.w(err, "Failed to atomically write cast calibration file: %s", file.absolutePath)
-            throw err
+        val result = AtomicFileStore.writeTextAtomic(
+            target = file,
+            content = payload.toString(),
+            maintainBackup = true,
+            rejectSymlink = true,
+            existingValidator = { raw -> runCatching { decodeEntriesStrict(raw) }.isSuccess },
+        )
+        if (!result.ok) {
+            Timber.w(result.cause, "Failed to atomically write cast calibration [%s]: %s", result.errorCode, result.errorMessage)
+            throw IOException(result.errorMessage ?: "Failed to write cast calibration file: ${file.absolutePath}", result.cause)
         }
     }
 

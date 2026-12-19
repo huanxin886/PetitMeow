@@ -804,9 +804,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     }
 
     override suspend fun setMultiAccountStatsEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        if (!com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(enabled)) {
+            Timber.w("Skipped persisting multiAccountStatsEnabled=%s while run is active", enabled)
+            return@with
+        }
         context.dataStore.edit { it[multiAccountStatsEnabled] = enabled.toString() }
         _multiAccountStatsEnabled.value = enabled
-        com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(enabled)
     }
 
     override suspend fun setFishDetLutEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {

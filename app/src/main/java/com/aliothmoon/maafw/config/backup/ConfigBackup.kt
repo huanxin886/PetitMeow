@@ -33,6 +33,8 @@ data class ConfigBackup(
     val schedules: List<ScheduleStrategy> = emptyList(),
     /** AppSettings 里可跨设备的那几项；键是 DataStore 的键名，见 AppSettingsManager.portableSettings */
     val appSettings: Map<String, String> = emptyMap(),
+    /** 可选全量用户数据扩展包（账本 + 实机/抛竿校准 + 岛屿用户覆盖）；旧版备份无此字段时默认为 null，保持完全向后可读。 */
+    val fullData: FullDataBackupBundle? = null,
 ) {
     companion object {
         const val FORMAT = "maafwapp-config"
@@ -80,6 +82,7 @@ internal object ConfigBackupCodec {
         appSettings: Map<String, String>,
         app: BackupAppInfo,
         exportedAt: Long,
+        fullData: FullDataBackupBundle? = null,
     ): ConfigBackup {
         // 先按 PI 补一遍标记：加载时的迁移还没跑到的旧值也别以明文出去；
         // 再按落盘的路子挪走 password 字段，只是不给密文，文件里只剩标记
@@ -100,6 +103,7 @@ internal object ConfigBackupCodec {
             ),
             schedules = schedules.map { it.withoutRunState() },
             appSettings = appSettings,
+            fullData = fullData,
         )
     }
 

@@ -466,8 +466,9 @@ class PiInstaller(
         const val SOURCE_BUNDLED = "bundled"
         const val SOURCE_CUSTOM = "custom"
 
-        /** reinstall、增量同步与热替换期间严格保护的根级目录 */
-        val PROTECTED_ROOT_ENTRIES: Set<String> = setOf("overrides")
+        /** reinstall、增量同步与热替换期间严格保护的根级目录与关键本地文件（含 `overrides/` 与 `account_salt.bin`）。 */
+        val PROTECTED_ROOT_ENTRIES: Set<String> =
+            io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry.PROTECTED_PI_ROOT_ENTRIES
 
         private const val INTERFACE_JSON = "interface.json"
         private const val NO_MEDIA_NAME = ".nomedia"

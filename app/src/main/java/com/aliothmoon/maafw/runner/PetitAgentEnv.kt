@@ -118,9 +118,12 @@ object PetitAgentEnv {
             val bytes = sourceSaltFile.readBytes()
             if (bytes.isEmpty()) return@runCatching false
             if (!target.isFile || !target.readBytes().contentEquals(bytes)) {
-                target.writeBytes(bytes)
+                io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+                    .writeBytesAtomic(target = target, bytes = bytes, maintainBackup = false)
+                    .ok
+            } else {
+                true
             }
-            true
         }.getOrDefault(false)
     }
 

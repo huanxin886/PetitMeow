@@ -153,14 +153,13 @@ data class PiManifest(
 
         /** 原子写盘，避免中途掉电留下半截 JSON */
         fun writeAtomically(file: File, manifest: PiManifest) {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            val encoded = toJson(manifest)
-            tmp.writeText(encoded, Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                // Windows 或部分 FUSE 存储上 renameTo 不覆盖已存在目标，回退直接覆盖再清理临时文件
-                file.writeText(encoded, Charsets.UTF_8)
-                tmp.delete()
+            val result = io.github.huanxin886.petitmeow.core.storage.AtomicFileStore.writeTextAtomic(
+                target = file,
+                content = toJson(manifest),
+                maintainBackup = false,
+            )
+            if (!result.ok) {
+                throw java.io.IOException(result.errorMessage ?: "Failed to write PI manifest ${file.name}", result.cause)
             }
         }
 

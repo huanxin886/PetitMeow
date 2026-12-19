@@ -7,14 +7,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -1091,37 +1088,13 @@ class BlueprintPackStore(
 
         @Throws(IOException::class)
         private fun atomicWriteBytes(target: File, data: ByteArray) {
-            val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.name}")
-            if (!parent.exists() && !parent.mkdirs()) {
-                throw IOException("Failed to create parent directory: ${parent.name}")
-            }
-            val tmp = File(parent, "${target.name}.tmp")
-            var moved = false
-            try {
-                FileOutputStream(tmp).use { out ->
-                    out.write(data)
-                    out.flush()
-                    runCatching { out.fd.sync() }
-                }
-                try {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (_: AtomicMoveNotSupportedException) {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                    )
-                }
-                moved = true
-            } finally {
-                if (!moved && tmp.exists()) {
-                    runCatching { tmp.delete() }
-                }
+            val result = AtomicFileStore.writeBytesAtomic(
+                target = target,
+                bytes = data,
+                maintainBackup = false,
+            )
+            if (!result.ok) {
+                throw IOException(result.errorMessage ?: "Failed to write ${target.name}", result.cause)
             }
         }
     }

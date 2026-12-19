@@ -1,11 +1,9 @@
 package com.aliothmoon.maafw.customseq
 
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import java.io.File
 import java.io.IOException
-import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * 自定义动作序列本地 JSON 持久化仓库。
@@ -38,18 +36,11 @@ class CustomSequenceStore(
         taskInstanceId: String,
     ): Result<CustomSequenceDocument?> = synchronized(lock) {
         val target = instanceFile(configId, taskInstanceId)
-        if (!target.isFile) return Result.success(null)
-        val raw = try {
-            target.readText(StandardCharsets.UTF_8)
-        } catch (e: IOException) {
-            return Result.failure(e)
-        }
-        return CustomSequenceCodec.decode(raw)
+        readDocument(target)
     }
 
     fun deleteForInstance(configId: String, taskInstanceId: String): Boolean = synchronized(lock) {
-        val target = instanceFile(configId, taskInstanceId)
-        !target.exists() || target.delete()
+        AtomicFileStore.deleteWithBackup(instanceFile(configId, taskInstanceId))
     }
 
     /** 冻结一份快照 JSON 字符串供后台运行计划消费，确保运行中编辑下一轮不污染当前轮次。 */
@@ -78,16 +69,12 @@ class CustomSequenceStore(
         if (!dir.isDirectory) return emptyList()
         return dir.listFiles { f -> f.isFile && f.extension == "json" }
             .orEmpty()
-            .mapNotNull { file ->
-                val raw = runCatching { file.readText(StandardCharsets.UTF_8) }.getOrNull() ?: return@mapNotNull null
-                CustomSequenceCodec.decode(raw).getOrNull()
-            }
+            .mapNotNull { file -> readDocument(file).getOrNull() }
             .sortedByDescending { it.updatedAtMs }
     }
 
     fun deletePreset(presetId: String): Boolean = synchronized(lock) {
-        val target = presetFile(presetId)
-        !target.exists() || target.delete()
+        AtomicFileStore.deleteWithBackup(presetFile(presetId))
     }
 
     private fun instanceFile(configId: String, taskInstanceId: String): File {
@@ -112,27 +99,34 @@ class CustomSequenceStore(
         return cleaned.ifEmpty { "default" }.take(64)
     }
 
+    private fun readDocument(target: File): Result<CustomSequenceDocument?> {
+        return when (
+            val read = AtomicFileStore.readText(
+                primaryFile = target,
+                nowEpochMs = clockMs(),
+                decoder = { raw -> CustomSequenceCodec.decode(raw).getOrThrow() },
+            )
+        ) {
+            AtomicReadResult.NotFound -> Result.success(null)
+            is AtomicReadResult.Loaded -> Result.success(read.value)
+            is AtomicReadResult.RecoveredFromBackup -> Result.success(read.value)
+            is AtomicReadResult.Corrupted -> Result.failure(
+                IOException("[${read.errorCode}] ${read.message}", read.primaryError),
+            )
+        }
+    }
+
     private fun writeAtomically(target: File, content: String): Result<Unit> {
-        return try {
-            val parent = target.parentFile
-            if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                return Result.failure(IOException("Failed to create directory: ${parent.absolutePath}"))
-            }
-            val tmp = File(parent, "${target.name}.tmp")
-            tmp.writeText(content, StandardCharsets.UTF_8)
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
+        val result = AtomicFileStore.writeTextAtomic(
+            target = target,
+            content = content,
+            maintainBackup = true,
+            existingValidator = { raw -> CustomSequenceCodec.decode(raw).isSuccess },
+        )
+        return if (result.ok) {
             Result.success(Unit)
-        } catch (e: IOException) {
-            Result.failure(e)
+        } else {
+            Result.failure(IOException(result.errorMessage ?: "Failed to write ${target.name}", result.cause))
         }
     }
 }
