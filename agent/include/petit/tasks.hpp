@@ -14,6 +14,7 @@
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/footprints_scheduler.hpp"
 #include "petit/frame_stamp.hpp"
@@ -171,6 +172,7 @@ struct TaskContext {
     const ResourceResolver* resolver = nullptr;
     VisionBundle* vision = nullptr;
     const CoastalAiBundle* coastal_ai = nullptr;
+    IKnockGate* knock_gate = nullptr;
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;

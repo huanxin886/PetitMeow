@@ -128,6 +128,7 @@ add_library(petit_core STATIC
     src/pitch_control.cpp
     src/illuminant.cpp
     src/bite_detector.cpp
+    src/fishing_audio.cpp
     src/reel_background.cpp
     src/redline_detector.cpp
     src/radiant_screenshot.cpp

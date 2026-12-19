@@ -218,7 +218,8 @@ struct PondWaterSlewDecision {
 };
 
 // 持续面向水域视角追踪器：
-// - 当 locked_water_side == -1/+1 时，将水体固定在视角左前方（-42°）或右前方（+42°）±14° 扇区；
+// - 当 locked_water_side == -1/+1 时，优先跟随白线前进航向（route_heading_rad 对齐屏幕上方向 -90°）
+//   并将水体固定在视角左前方（-42°）或右前方（+42°）±14° 扇区，拐弯时主动转镜不卡角；
 // - 当 locked_water_side == 0 时保持向正前方 0°（±10°）对齐的兼容行为；
 // - 画面无水且 locked_water_side != 0 时调用 observe_missing_water()，主动向锁定水体侧回转找水；
 // - 防 VO 饿死：连续追水 6 拍后第 7 拍主动让出 1 拍观测 VO，第 8 拍自动恢复。
@@ -232,6 +233,14 @@ public:
                                    double feet_y_720,
                                    double deg_per_px_720 = 0.215,
                                    int locked_water_side = 0) noexcept;
+
+    PondWaterSlewDecision evaluate_with_heading(double water_x_720,
+                                                double water_y_720,
+                                                double feet_x_720,
+                                                double feet_y_720,
+                                                std::optional<double> route_heading_rad,
+                                                double deg_per_px_720 = 0.215,
+                                                int locked_water_side = 0) noexcept;
 
     // 画面暂未检测到水体但已锁定水体侧（-1 左 / +1 右）时，主动朝锁定侧平滑回转找水，
     // 连续 >= 2 拍无水时置 prefer_stop_realign=true 触发停步大角度寻水，避免视角一直盯着陆地。

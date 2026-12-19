@@ -15,6 +15,7 @@
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/maa_agent_adapters.hpp"
@@ -240,6 +241,7 @@ struct ActionSession {
         task_ctx.resolver = &rt.resolver;
         task_ctx.vision = &vision;
         task_ctx.coastal_ai = &rt.coastal_ai;
+        task_ctx.knock_gate = &petit::global_knock_audio_gate();
         task_ctx.request_task_stop = [this]() {
             if (tasker != nullptr) {
                 (void)api.TaskerPostStop(tasker);
@@ -681,6 +683,24 @@ PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void) {
     std::size_t count = 0;
     (void)petit::agent_rt::get_registered_actions(count);
     return static_cast<int32_t>(count);
+}
+
+PETIT_INPROC_API void petit_agent_inproc_set_audio_active(int32_t active) {
+    using namespace std::chrono;
+    const double now_s =
+        duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
+    petit::global_knock_audio_gate().set_stream_active(active != 0, now_s);
+}
+
+PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples,
+                                                          int32_t sample_count,
+                                                          int32_t sample_rate_hz) {
+    if (!samples || sample_count <= 0) return;
+    using namespace std::chrono;
+    const double now_s =
+        duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
+    petit::global_knock_audio_gate().feed_pcm16(
+        samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
 }
 
 PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {

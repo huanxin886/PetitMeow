@@ -2222,12 +2222,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 (locked_water_side != 0)
                     ? (moved ? 18.0 : kPondWaterSideDeadbandDeg)
                     : (moved ? (need_water_cam_realign ? 22.0 : 24.0) : 15.0);
-            const double max_step_dx = need_water_cam_realign ? 220.0 : 140.0;
+            const double max_step_dx = need_water_cam_realign ? 140.0 : 120.0;
             const double deg_per_px = stick.effective_deg_per_camera_px720();
             bool turned_any = false;
             ImageView align_water = scene_water_view;
             detail::PondSceneSegment align_scene_buf{};
             Image align_frame_buf;
+            double align_heading_rad = (route.status == RouteStatus::Follow) ? route.heading : heading;
             for (int pass = 0; pass < max_passes && !ctx.should_stop() && !elapsed(ctx, deadline); ++pass) {
                 double yaw_dx = 0.0;
                 const auto wc = !align_water.empty()
@@ -2250,14 +2251,32 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     yaw_dx = compute_pond_water_camera_yaw_dx720(
                         wc->x, wc->y, cur_feet_x_720, cur_feet_y_720,
                         deg_per_px, deadband_deg, max_step_dx, target_bearing_deg);
+                    // 巡逻拐弯触发停步重对齐时，若水体已在锁定侧但白线航向偏离屏幕正上方 >=35°，
+                    // 优先按航向角把下一条白线转正到正前方（同时自然保水在锁定侧）。
+                    if (moved && locked_water_side != 0 && std::abs(yaw_dx) < 24.0 &&
+                        std::isfinite(align_heading_rad)) {
+                        const double w_dx = wc->x - cur_feet_x_720;
+                        const double w_dy_up = cur_feet_y_720 - wc->y;
+                        const double w_bearing = std::atan2(w_dx, w_dy_up) * (180.0 / std::numbers::pi);
+                        if (w_dy_up > 0.0 && w_bearing * static_cast<double>(locked_water_side) >= 5.0) {
+                            const double h_err_deg =
+                                std::remainder(align_heading_rad - (-std::numbers::pi * 0.5),
+                                               2.0 * std::numbers::pi) *
+                                (180.0 / std::numbers::pi);
+                            if (std::abs(h_err_deg) >= 35.0) {
+                                const double eff_dpp = std::clamp(deg_per_px, 0.08, 1.0);
+                                yaw_dx = std::clamp((h_err_deg / eff_dpp) * 0.65, -max_step_dx, max_step_dx);
+                            }
+                        }
+                    }
                 } else if (locked_water_side != 0) {
-                    yaw_dx = static_cast<double>(locked_water_side) * 165.0;
+                    yaw_dx = static_cast<double>(locked_water_side) * 140.0;
                 } else if (!moved) {
-                    yaw_dx = 180.0;
+                    yaw_dx = 140.0;
                 } else {
                     break;
                 }
-                if (std::abs(yaw_dx) < 28.0) break;
+                if (std::abs(yaw_dx) < 24.0) break;
                 if (!turned_any) {
                     release_sprint_hold(TouchReleaseReason::Interact);
                     detail::emit_info(
@@ -2268,6 +2287,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 (void)stick.drag_camera(yaw_dx, 0.0, 5, 0.016, /*resume_move=*/false);
                 apply_camera_yaw_rotation(yaw_dx * deg_per_px);
+                align_heading_rad = rotate_pond_angle_by_camera_yaw(align_heading_rad, yaw_dx * deg_per_px);
                 turned_any = true;
                 ctx.clock->sleep_s(0.12);
                 if (pass + 1 < max_passes && !ctx.should_stop() && !elapsed(ctx, deadline)) {
@@ -4644,8 +4664,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     if (const auto wc = compute_weighted_water_centroid_720(
                             safe_water, geometry, cur_scale, feet_x_720, feet_y_720);
                         wc.has_value()) {
-                        slew_dec = water_cam_tracker.evaluate(
-                            wc->x, wc->y, feet_x_720, feet_y_720, deg_per_px, locked_water_side);
+                        const std::optional<double> follow_heading =
+                            (cfg.route_material == "white_line" && move_step.status == RouteStatus::Follow)
+                                ? std::optional<double>(move_step.heading)
+                                : std::nullopt;
+                        slew_dec = water_cam_tracker.evaluate_with_heading(
+                            wc->x, wc->y, feet_x_720, feet_y_720, follow_heading, deg_per_px, locked_water_side);
                     } else if (locked_water_side != 0) {
                         slew_dec = water_cam_tracker.observe_missing_water(locked_water_side, deg_per_px);
                     } else {
@@ -4672,7 +4696,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     if (std::abs(sr.expected_yaw_deg) >= 5.0 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
                         (void)route_cruise(ctx, stick, move_step, gentle_mode, want_sprint);
                     }
-                    last_water_cam_align_s = ctx.clock->now_s();
+                    const double slew_now = ctx.clock->now_s();
+                    if (std::abs(sr.applied_dx_720) >= 15.0 && (slew_now - last_water_cam_align_s) >= 1.2) {
+                        detail::emit_info(
+                            ctx,
+                            std::string("鱼塘巡逻主动转镜（dx=") +
+                                std::to_string(static_cast<int>(std::lround(sr.applied_dx_720))) +
+                                "，保水" + (locked_water_side < 0 ? "左侧" : (locked_water_side > 0 ? "右侧" : "前方")) +
+                                "）");
+                    }
+                    last_water_cam_align_s = slew_now;
                     slew_spent_s = std::max(0.0, sr.actual_segment_ms * 0.001);
                     slewed_camera_this_tick = true;
                 }

@@ -4,6 +4,7 @@
 #include "../src/pond_cast_gate.hpp"
 #include "../src/pond_patrol_guard.hpp"
 #include "../src/pond_stall_watchdog.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/pose_estimator.hpp"
@@ -709,6 +710,90 @@ PETIT_TEST(PondWaterCameraTracker_SideLockedAndMissingWaterRecovery) {
     const auto r1 = tracker.observe_missing_water(1, 0.215);
     EXPECT_TRUE(r1.should_slew);
     EXPECT_TRUE(r1.dx_720 > 10.0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_HeadingCoupledActiveTurn) {
+    PondWaterCameraTracker tracker;
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 水体质心正好在左前方 -42°（纯水体模式处于死区不转），但白线已左拐 90° (heading = pi)：
+    // 必须主动向左转镜 (dx < 0) 跟随白线拐弯，连续 2 拍大偏角 (>=65°) 触发停步对齐。
+    const auto turn_left_1 =
+        tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
+    EXPECT_TRUE(turn_left_1.should_slew);
+    EXPECT_TRUE(turn_left_1.dx_720 < -40.0);
+    EXPECT_FALSE(turn_left_1.prefer_stop_realign);
+
+    const auto turn_left_2 =
+        tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
+    EXPECT_TRUE(turn_left_2.should_slew);
+    EXPECT_TRUE(turn_left_2.dx_720 < -40.0);
+    EXPECT_TRUE(turn_left_2.prefer_stop_realign);
+
+    // 白线右拐 90° (heading = 0)，水体仍在右前方 +42°：必须主动向右转镜 (dx > 0)。
+    tracker.reset();
+    const auto turn_right =
+        tracker.evaluate_with_heading(820.0, 215.0, kFeetX, kFeetY, 0.0, 0.215, 1);
+    EXPECT_TRUE(turn_right.should_slew);
+    EXPECT_TRUE(turn_right.dx_720 > 40.0);
+
+    // 白线直行向上 (heading = -pi/2) 且水体在左前方 -42°：处于死区不乱转。
+    tracker.reset();
+    const auto straight =
+        tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, -kPi * 0.5, 0.215, -1);
+    EXPECT_EQ(straight.zone, PondWaterZone::Ahead);
+    EXPECT_FALSE(straight.should_slew);
+}
+
+PETIT_TEST(FishingAudio_KnockDetectorAndGate) {
+    constexpr int kSr = 48000;
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 1. 构造 0.4s 低电平本底 + 一次典型 3.8 kHz 双弹跳碰钩声（主峰 + 10ms 处二次弹跳 + 14ms 拖尾）+ 0.2s 尾部
+    auto make_noise = [](int n, float amp) {
+        std::vector<float> v(static_cast<std::size_t>(n), 0.0f);
+        std::uint32_t s = 1234567u;
+        for (int i = 0; i < n; ++i) {
+            s = s * 1664525u + 1013904223u;
+            const float u = static_cast<float>(s & 0xFFFFu) / 32768.0f - 1.0f;
+            v[static_cast<std::size_t>(i)] = u * amp;
+        }
+        return v;
+    };
+
+    auto pcm = make_noise(kSr, 0.002f); // 1.0 s 背景
+    // 在 t = 0.40s 注入碰钩声（2500-6000Hz 带内双峰弹跳，持续 >12ms）
+    const int knock_start = static_cast<int>(0.40 * kSr);
+    for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+        const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+        const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+        const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+        const double carrier = std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr);
+        pcm[static_cast<std::size_t>(knock_start + i)] += static_cast<float>(0.35 * (env1 + env2) * carrier);
+    }
+
+    KnockDetector det(kSr);
+    const auto hits = det.feed(pcm.data(), pcm.size());
+    EXPECT_TRUE(!hits.empty());
+
+    // 2. AudioKnockGate: 抛钩后 0.9s 内入水飞溅不计入碰钩；0.9s 后听见碰钩计入并重置静默时长。
+    AudioKnockGate gate;
+    gate.set_stream_active(true, 10.0);
+    gate.arm(10.0);
+    // 喂 0.4s 本底（t=10.4s，处于 0.9s 屏蔽期内）
+    gate.feed_float(pcm.data(), static_cast<std::size_t>(0.35 * kSr), kSr, 10.35);
+    EXPECT_TRUE(gate.available(10.4));
+    EXPECT_EQ(gate.knocks(), 0);
+    EXPECT_NEAR(gate.silent_seconds(10.5), 0.0, 1e-6);
+
+    // 在 t=11.5s（屏蔽期 10.9s 之后）喂入碰钩段
+    gate.feed_float(pcm.data() + static_cast<std::size_t>(0.35 * kSr),
+                    static_cast<std::size_t>(0.35 * kSr), kSr, 11.5);
+    EXPECT_TRUE(gate.knocks() >= 1);
+    EXPECT_NEAR(gate.silent_seconds(11.5), 0.0, 1e-6);
+    EXPECT_NEAR(gate.silent_seconds(19.6), 8.1, 1e-6);
 }
 
 int main() {
