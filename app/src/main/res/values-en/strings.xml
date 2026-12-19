@@ -2789,6 +2789,11 @@
     <string name="preview_low_fps_migrate_action">Main Screen</string>
     <string name="preview_low_fps_hint_dismiss">Dismiss hint</string>
     <string name="preview_inactive_no_virtual_display">Virtual display is not active; preview touch is unavailable</string>
+    <string name="preview_keyboard_button_cd">Virtual display text input</string>
+    <string name="preview_text_input_placeholder">Type text for virtual display…</string>
+    <string name="preview_text_input_send">Send</string>
+    <string name="preview_text_input_close">Close input bar</string>
+    <string name="preview_text_input_failed">Send failed: focus an input box in the virtual display first (non-ASCII requires Accessibility)</string>
     <string name="preview_inactive_migrated_primary">Switched to main screen; no active virtual display</string>
 
     <!-- cloudphone-touch-and-fps15 -->

@@ -317,6 +317,13 @@ class SessionViewModel(
         _previewPipOrHidden.value = pipOrHidden
     }
 
+    /** 手动全屏预览向虚拟屏注入文本；自动化运行中拒绝，结果由 UI 提示 */
+    suspend fun sendPreviewText(text: String): Boolean {
+        if (text.isEmpty()) return true
+        if (uiState.value.runner.phase.isBusy) return false
+        return previewPort.inputText(text)
+    }
+
     /**
      * 运行日志，同样单独一条流：一次长跑上千条，混进聚合态会让整棵树按日志频率重组
      *

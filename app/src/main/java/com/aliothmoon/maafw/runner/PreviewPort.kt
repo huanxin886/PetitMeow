@@ -123,6 +123,9 @@ interface PreviewPort {
 
     /** 查询特权进程当前生效的预览模式与降级原因 JSON */
     suspend fun getPreviewStatusJson(): String = ""
+
+    /** 向活跃虚拟屏当前焦点输入框注入文本（走特权端 TextInputDispatcher）；自动化运行中或失败返回 false */
+    suspend fun inputText(text: String): Boolean = false
 }
 
 /**
@@ -348,6 +351,18 @@ class RemotePreviewPort(
                 }.orEmpty()
             }
         }.orEmpty()
+    }
+
+    override suspend fun inputText(text: String): Boolean {
+        if (text.isEmpty()) return true
+        val service = servicePort.serviceOrNull() ?: return false
+        return withTimeoutOrNull(VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS) {
+            withContext(ioDispatcher ?: MaaDispatchers.IO) {
+                callLegacySafe("inputTextOnVirtualDisplay") {
+                    service.inputTextOnVirtualDisplay(text)
+                } ?: false
+            }
+        } ?: false
     }
 
     private fun syncPreviewControlState() {

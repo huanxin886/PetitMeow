@@ -2775,6 +2775,11 @@
     <string name="preview_low_fps_migrate_action">切回主屏</string>
     <string name="preview_low_fps_hint_dismiss">关闭提示</string>
     <string name="preview_inactive_no_virtual_display">后台虚拟屏未启动，当前无法触控预览</string>
+    <string name="preview_keyboard_button_cd">虚拟屏输入</string>
+    <string name="preview_text_input_placeholder">输入要发送到虚拟屏的文字…</string>
+    <string name="preview_text_input_send">发送</string>
+    <string name="preview_text_input_close">关闭输入栏</string>
+    <string name="preview_text_input_failed">发送失败：请先点开虚拟屏中的输入框（中文需开启无障碍）</string>
     <string name="preview_inactive_migrated_primary">已切至主屏操作，当前无活跃后台虚拟屏</string>
 
     <!-- cloudphone-touch-and-fps15 -->
