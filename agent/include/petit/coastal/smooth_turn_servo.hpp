@@ -516,15 +516,15 @@ struct PureYawEdgePDConfig {
     double bearing_deadband_deg = 8.0;    // 直道/缓弯零滑屏死区（度）
     double lane_comfort_hi_px = 85.0;     // 轨道舒适带上限 (720p px)
     double sharp_bend_deg = 52.0;         // 急弯/90° 拐角强转镜阈值（度）
-    double gain_reverse = 0.85;           // 反向消振低增益 (px/deg)
-    double gain_normal = 1.20;            // 常规弯道中增益 (px/deg)
-    double gain_sustained = 1.75;         // 持续同向大弯高增益 (px/deg)
-    double gain_sharp = 2.20;             // 急弯/直角拐角高增益 (px/deg)
-    double cap_reverse_px = 32.0;         // 反向消振单拍限幅 (720p px)
-    double cap_normal_px = 40.0;          // 常规弯道单拍限幅 (720p px)
-    double cap_sustained_px = 54.0;       // 持续大弯单拍限幅 (720p px)
-    double cap_sharp_px = 72.0;           // 急弯/直角拐角单拍限幅 (720p px)
-    double deadband_px = 2.0;             // 输出死区，带内严格归零释放右手触点
+    double gain_reverse = 0.40;           // 反向消振低增益 (px/deg，适配 8 FPS 高频)
+    double gain_normal = 0.55;            // 常规弯道中增益 (px/deg)
+    double gain_sustained = 0.85;         // 持续同向大弯高增益 (px/deg)
+    double gain_sharp = 1.15;             // 急弯/直角拐角高增益 (px/deg)
+    double cap_reverse_px = 16.0;         // 反向消振单拍限幅 (720p px)
+    double cap_normal_px = 20.0;          // 常规弯道单拍限幅 (720p px)
+    double cap_sustained_px = 28.0;       // 持续大弯单拍限幅 (720p px)
+    double cap_sharp_px = 38.0;           // 急弯/直角拐角单拍限幅 (720p px)
+    double deadband_px = 3.0;             // 输出死区，带内严格归零释放右手触点
 };
 
 struct PureYawEdgePDInput {

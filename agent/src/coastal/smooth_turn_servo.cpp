@@ -997,24 +997,24 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         // 安全兜底 1：见草/雪严禁向陆转镜，果断向海拉回。
         urgent = true;
         const double grass_mag = std::clamp(
-            24.0 + std::max(0.0, in.inland_grass_ratio - 0.04) * 90.0 +
-                std::max(0.0, in.inland_snow_ratio - 0.10) * 60.0,
-            24.0, 52.0);
+            18.0 + std::max(0.0, in.inland_grass_ratio - 0.04) * 55.0 +
+                std::max(0.0, in.inland_snow_ratio - 0.10) * 40.0,
+            18.0, 34.0);
         const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * cfg_.gain_sustained : 0.0;
-        target_yaw = sea_sign * std::clamp(std::max(grass_mag, b_sea), 24.0, cfg_.cap_sharp_px);
+        target_yaw = sea_sign * std::clamp(std::max(grass_mag, b_sea), 18.0, cfg_.cap_sharp_px);
     } else if (ahead_deep_wall && (b * sea_sign >= -16.0)) {
         // 安全兜底 2：90° 深海直角前墙且等高线角未及时转向陆侧 -> 高频向陆平滑滑出直角。
         urgent = true;
         const double aw_eff = std::max(ema_aw_, raw_aw);
         const double wall_mag = std::clamp(
-            26.0 + std::max(0.0, aw_eff - 0.42) * 85.0 + std::max(0.0, in.feet_water_ratio - 0.22) * 55.0,
-            26.0, cfg_.cap_sharp_px);
+            18.0 + std::max(0.0, aw_eff - 0.42) * 48.0 + std::max(0.0, in.feet_water_ratio - 0.22) * 32.0,
+            18.0, cfg_.cap_sharp_px);
         target_yaw = -sea_sign * wall_mag;
     } else if (ocean_slipping_away) {
         // 安全兜底 3：真实深海占比已跌破 15% 且前方无水，严禁顺着边缘噪声向陆转走，主动轻拉回海。
         urgent = true;
         const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * cfg_.gain_normal : 0.0;
-        target_yaw = sea_sign * std::clamp(std::max(24.0, b_sea), 24.0, cfg_.cap_sustained_px);
+        target_yaw = sea_sign * std::clamp(std::max(16.0, b_sea), 16.0, cfg_.cap_sustained_px);
     } else if (std::abs(b) <= cfg_.bearing_deadband_deg &&
                in.dist_to_lane_px <= cfg_.lane_comfort_hi_px &&
                raw_aw < 0.34) {

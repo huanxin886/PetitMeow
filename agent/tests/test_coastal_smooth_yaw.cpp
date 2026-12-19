@@ -527,7 +527,7 @@ PETIT_TEST(pure_yaw_edge_pd_symmetric_smooth_pull_and_slew_limit) {
     const auto out_r1 = ctrl_r.step(in_r);
 
     // 严格 L/R 镜像对称，常规弯道中增益输出，持续同向过弯自动升档提增益。
-    EXPECT_TRUE(out_l1.yaw_dx_px < -10.0);
+    EXPECT_TRUE(out_l1.yaw_dx_px < -6.0);
     EXPECT_TRUE(std::abs(out_l1.yaw_dx_px + out_r1.yaw_dx_px) < 1e-6);
     EXPECT_TRUE(std::abs(out_l1.yaw_dx_px) <= ctrl_l.config().cap_normal_px + 1e-6);
 
@@ -557,7 +557,7 @@ PETIT_TEST(pure_yaw_edge_pd_right_angle_wall_smooth_turn_away) {
     wall.feet_water_ratio = 0.28;
     const auto out1 = ctrl.step(wall);
     EXPECT_TRUE(out1.urgent);
-    EXPECT_TRUE(out1.yaw_dx_px < -20.0);
+    EXPECT_TRUE(out1.yaw_dx_px < -15.0);
     EXPECT_TRUE(std::abs(out1.yaw_dx_px) <= ctrl.config().cap_sharp_px + 1e-6);
 }
 
@@ -585,7 +585,7 @@ PETIT_TEST(pure_yaw_edge_pd_reverse_damping_and_grass_guard) {
     grass.inland_grass_ratio = 0.12;
     const auto o_g = ctrl.step(grass);
     EXPECT_TRUE(o_g.urgent);
-    EXPECT_TRUE(o_g.yaw_dx_px > 15.0);
+    EXPECT_TRUE(o_g.yaw_dx_px > 12.0);
 }
 
 PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_low_deep_no_inland_kick) {

@@ -10505,10 +10505,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool tidal_second_frame_gentle = (lost_coast_streak == 2) && tidal_shallow_flicker;
                 const bool soft_keep_move = will_soft_keep_lost_peek;
                 const double dry_ramp_mag =
-                    (lost_coast_streak == 1) ? 28.0 : ((lost_coast_streak == 2) ? 42.0 : 52.0);
+                    (lost_coast_streak == 1) ? 18.0 : ((lost_coast_streak == 2) ? 26.0 : 34.0);
                 const double peek_mag =
                     pier_tuning.pure_yaw_steer_enabled
-                        ? (soft_keep_move ? dry_ramp_mag : 60.0)
+                        ? (soft_keep_move ? dry_ramp_mag : 42.0)
                         : (tidal_single_frame_flicker
                                ? 18.0
                                : (tidal_second_frame_gentle
@@ -12223,7 +12223,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     pd_in.dist_to_lane_px = contour_plan->dist_to_lane_px;
                     pd_in.raw_deep_ocean_ratio = scene.raw_deep_ocean_ratio;
                     pd_in.tidal_ratio = scene.tidal_ratio;
-                    pd_in.raw_ahead_water_ratio = deep_ahead_water_ratio;
+                    pd_in.raw_ahead_water_ratio =
+                        std::min(deep_ahead_water_ratio, coast.ahead_corridor_water_ratio);
                     pd_in.feet_water_ratio = coast.feet_water_ratio;
                     pd_in.ctrl_ocean_dist_px = ctrl_ocean_dist_px;
                     pd_in.line_bearing_deg = eff_b;
@@ -12278,8 +12279,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                 }
                 CameraSlewConfig cruise_slew_cfg{};
-                cruise_slew_cfg.max_yaw_rate_px720_s = pure_yaw_patrol_active ? 1050.0 : 950.0;
-                cruise_slew_cfg.max_yaw_accel_px720_s2 = pure_yaw_patrol_active ? 4800.0 : 5500.0;
+                cruise_slew_cfg.max_yaw_rate_px720_s = pure_yaw_patrol_active ? 360.0 : 950.0;
+                cruise_slew_cfg.max_yaw_accel_px720_s2 = pure_yaw_patrol_active ? 2400.0 : 5500.0;
                 const double yaw_trigger_thresh =
                     pure_yaw_patrol_active ? pure_yaw_pd.config().deadband_px
                                            : cruise_yaw_ctrl.config().keep_dx_threshold_px;
