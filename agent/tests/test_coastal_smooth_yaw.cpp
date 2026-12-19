@@ -514,103 +514,94 @@ PETIT_TEST(pure_yaw_edge_pd_symmetric_smooth_pull_and_slew_limit) {
 
     PureYawEdgePDInput in_l{};
     in_l.ocean_side = OceanSide::Left;
-    in_l.raw_deep_ocean_ratio = 0.14;
-    in_l.ctrl_ocean_dist_px = 95.0;
+    in_l.contour_bearing_deg = -24.0;
+    in_l.dist_to_lane_px = 65.0;
+    in_l.raw_deep_ocean_ratio = 0.30;
     in_l.dt_s = 0.10;
 
     PureYawEdgePDInput in_r = in_l;
     in_r.ocean_side = OceanSide::Right;
+    in_r.contour_bearing_deg = 24.0;
 
     const auto out_l1 = ctrl_l.step(in_l);
     const auto out_r1 = ctrl_r.step(in_r);
 
-    // 严格 L/R 镜像对称，且向海平滑拉回、受步间变化率与单拍上限约束。
-    EXPECT_TRUE(out_l1.yaw_dx_px < -4.0);
+    // 严格 L/R 镜像对称，常规弯道中增益输出，持续同向过弯自动升档提增益。
+    EXPECT_TRUE(out_l1.yaw_dx_px < -10.0);
     EXPECT_TRUE(std::abs(out_l1.yaw_dx_px + out_r1.yaw_dx_px) < 1e-6);
-    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px) <= ctrl_l.config().max_delta_urgent_px + 1e-6);
-    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px) <= ctrl_l.config().max_step_urgent_px + 1e-6);
+    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px) <= ctrl_l.config().cap_normal_px + 1e-6);
 
-    // 连续多拍收敛，步间变化绝不超限，且远小于旧版 44px 猛甩。
-    double prev = out_l1.yaw_dx_px;
-    for (int i = 0; i < 6; ++i) {
-        const auto out = ctrl_l.step(in_l);
-        EXPECT_TRUE(std::abs(out.yaw_dx_px - prev) <= ctrl_l.config().max_delta_urgent_px + 1e-6);
-        EXPECT_TRUE(std::abs(out.yaw_dx_px) <= ctrl_l.config().max_step_urgent_px + 1e-6);
-        prev = out.yaw_dx_px;
-    }
+    const auto out_l2 = ctrl_l.step(in_l);
+    EXPECT_TRUE(out_l2.urgent);
+    EXPECT_TRUE(out_l2.yaw_dx_px < out_l1.yaw_dx_px);
+    EXPECT_TRUE(std::abs(out_l2.yaw_dx_px) <= ctrl_l.config().cap_sustained_px + 1e-6);
 }
 
 PETIT_TEST(pure_yaw_edge_pd_right_angle_wall_smooth_turn_away) {
     PureYawEdgePDController ctrl;
 
-    // 稳态贴边巡航（海在右侧）
+    // 1) 直道贴边舒适带（|b|<=8°, dist<=85px）：严格 0 滑屏！
     PureYawEdgePDInput steady{};
     steady.ocean_side = OceanSide::Right;
-    steady.raw_deep_ocean_ratio = 0.34;
-    steady.ctrl_ocean_dist_px = 36.0;
+    steady.contour_bearing_deg = 5.0;
+    steady.dist_to_lane_px = 45.0;
+    steady.raw_deep_ocean_ratio = 0.36;
     steady.raw_ahead_water_ratio = 0.10;
     steady.dt_s = 0.10;
     const auto out0 = ctrl.step(steady);
-    EXPECT_TRUE(std::abs(out0.yaw_dx_px) < 2.0);
+    EXPECT_TRUE(std::abs(out0.yaw_dx_px) < 1e-6);
 
-    // 遭遇 90° 深海直角墙（aw=0.68, fw=0.28）：连续向陆侧（负向）平滑滑出，无阶跃过冲。
+    // 2) 遭遇 90° 深海直角墙（aw=0.68, fw=0.28）：高频向陆（负向）拐出直角。
     PureYawEdgePDInput wall = steady;
     wall.raw_ahead_water_ratio = 0.68;
     wall.feet_water_ratio = 0.28;
     const auto out1 = ctrl.step(wall);
-    const auto out2 = ctrl.step(wall);
     EXPECT_TRUE(out1.urgent);
-    EXPECT_TRUE(out1.yaw_dx_px < -4.0);
-    EXPECT_TRUE(out2.yaw_dx_px < out1.yaw_dx_px);
-    EXPECT_TRUE(std::abs(out1.yaw_dx_px - out0.yaw_dx_px) <= ctrl.config().max_delta_urgent_px + 1e-6);
-    EXPECT_TRUE(std::abs(out2.yaw_dx_px) <= ctrl.config().max_step_urgent_px + 1e-6);
+    EXPECT_TRUE(out1.yaw_dx_px < -20.0);
+    EXPECT_TRUE(std::abs(out1.yaw_dx_px) <= ctrl.config().cap_sharp_px + 1e-6);
 }
 
-PETIT_TEST(pure_yaw_edge_pd_derivative_damping_reduces_overshoot) {
+PETIT_TEST(pure_yaw_edge_pd_reverse_damping_and_grass_guard) {
     PureYawEdgePDController ctrl;
 
-    // 第 1 拍偏离海岸较远
-    PureYawEdgePDInput far_in{};
-    far_in.ocean_side = OceanSide::Right;
-    far_in.raw_deep_ocean_ratio = 0.18;
-    far_in.ctrl_ocean_dist_px = 100.0;
-    far_in.dt_s = 0.10;
-    (void)ctrl.step(far_in);
+    // 1) 反向消振档：刚从 +20° 反转到 -20° 时自动降为低增益防画龙。
+    PureYawEdgePDInput p1{};
+    p1.ocean_side = OceanSide::Right;
+    p1.contour_bearing_deg = 20.0;
+    p1.dist_to_lane_px = 45.0;
+    p1.raw_deep_ocean_ratio = 0.36;
+    p1.dt_s = 0.10;
+    const auto o1 = ctrl.step(p1);
 
-    // 第 2 拍快速贴回海岸，误差骤降 -> 微分项 d_term 必须为负（提前阻尼防过冲），
-    // 且回到舒适带后绝不反号向陆猛踢（yaw_dx_px >= 0，无 S 形画龙）。
-    PureYawEdgePDInput near_in = far_in;
-    near_in.raw_deep_ocean_ratio = 0.34;
-    near_in.ctrl_ocean_dist_px = 40.0;
-    const auto out_near = ctrl.step(near_in);
-    EXPECT_TRUE(out_near.d_term_px < -1.0);
-    EXPECT_TRUE(out_near.yaw_dx_px >= 0.0);
+    PureYawEdgePDInput p2 = p1;
+    p2.contour_bearing_deg = -20.0;
+    const auto o2 = ctrl.step(p2);
+    EXPECT_TRUE(o2.yaw_dx_px < 0.0);
+    EXPECT_TRUE(std::abs(o2.yaw_dx_px) < std::abs(o1.yaw_dx_px));
+
+    // 2) 见草护栏：严禁向陆转镜，强制向海拉回。
+    PureYawEdgePDInput grass = p1;
+    grass.contour_bearing_deg = -30.0;
+    grass.inland_grass_ratio = 0.12;
+    const auto o_g = ctrl.step(grass);
+    EXPECT_TRUE(o_g.urgent);
+    EXPECT_TRUE(o_g.yaw_dx_px > 15.0);
 }
 
-PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_tidal_no_inland_kick) {
+PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_low_deep_no_inland_kick) {
     PureYawEdgePDController ctrl;
 
-    // 1) 直道/缓弯贴边舒适带：严格 0 滑屏，让角色自然贴海边滑行。
-    PureYawEdgePDInput straight{};
-    straight.ocean_side = OceanSide::Right;
-    straight.raw_deep_ocean_ratio = 0.28;
-    straight.tidal_ratio = 0.10;
-    straight.ctrl_ocean_dist_px = 48.0;
-    straight.line_bearing_deg = 18.0;
-    straight.raw_ahead_water_ratio = 0.05;
-    straight.feet_water_ratio = 0.0;
-    straight.dt_s = 0.10;
-    const auto out_s = ctrl.step(straight);
-    EXPECT_TRUE(std::abs(out_s.yaw_dx_px) < 1e-6);
-
-    // 2) 浅滩高 tidal_ratio=0.69 但前方无水墙：绝不因浅滩占比虚高反向向陆踢出沙滩（复现 R17 t=196s）。
-    PureYawEdgePDInput tidal = straight;
-    tidal.raw_deep_ocean_ratio = 0.25;
-    tidal.tidal_ratio = 0.69;
-    tidal.ctrl_ocean_dist_px = 44.0;
-    tidal.line_bearing_deg = 15.0;
-    const auto out_t = ctrl.step(tidal);
-    EXPECT_TRUE(std::abs(out_t.yaw_dx_px) < 1e-6);
+    // 低深海无水墙时，即使 bearing 偶发向陆也绝不把角色踢上沙滩。
+    PureYawEdgePDInput low_sea{};
+    low_sea.ocean_side = OceanSide::Right;
+    low_sea.contour_bearing_deg = -22.0;
+    low_sea.dist_to_lane_px = 50.0;
+    low_sea.raw_deep_ocean_ratio = 0.12;
+    low_sea.raw_ahead_water_ratio = 0.05;
+    low_sea.feet_water_ratio = 0.40;
+    low_sea.dt_s = 0.10;
+    const auto out = ctrl.step(low_sea);
+    EXPECT_TRUE(std::abs(out.yaw_dx_px) < 1e-6);
 }
 
 } // namespace

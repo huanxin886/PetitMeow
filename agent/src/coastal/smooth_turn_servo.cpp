@@ -951,8 +951,7 @@ void PureYawEdgePDController::reset() noexcept {
     initialized_ = false;
     ema_deep_oc_ = 0.0;
     ema_aw_ = 0.0;
-    prev_err_ = 0.0;
-    ema_d_err_ = 0.0;
+    prev_bearing_deg_ = 0.0;
     prev_yaw_dx_ = 0.0;
 }
 
@@ -968,118 +967,99 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     }
 
     const double sea_sign = (in.ocean_side == OceanSide::Left) ? -1.0 : 1.0;
-    const double dt_s = std::clamp(in.dt_s, 0.04, 0.35);
+    const double dt_s = std::clamp(in.dt_s, 0.04, 0.50);
     const double raw_deep = std::clamp(in.raw_deep_ocean_ratio, 0.0, 1.0);
     const double raw_aw = std::clamp(in.raw_ahead_water_ratio, 0.0, 1.0);
 
-    if (!initialized_) {
+    if (!initialized_ || dt_s >= 0.35) {
         ema_deep_oc_ = raw_deep;
         ema_aw_ = raw_aw;
+        prev_bearing_deg_ = 0.0;
+        prev_yaw_dx_ = 0.0;
     } else {
         ema_deep_oc_ = 0.55 * raw_deep + 0.45 * ema_deep_oc_;
         ema_aw_ = 0.60 * raw_aw + 0.40 * ema_aw_;
     }
 
-    const bool grass_guard = (in.inland_grass_ratio >= 0.03 || in.inland_snow_ratio >= 0.08);
-    // 有效海面占比仅用于判断是否“离岸太远需要向海拉回”，绝不用浅滩虚高占比反向把角色踢上沙滩！
-    const double eff_oc_sea_check =
-        !grass_guard
-            ? std::clamp(std::max(ema_deep_oc_, ema_deep_oc_ + std::max(0.0, in.tidal_ratio) * 0.25), 0.0, 1.0)
-            : ema_deep_oc_;
+    const double b = std::clamp(in.contour_bearing_deg, -135.0, 135.0);
+    const double prev_b = prev_bearing_deg_;
+    const bool grass_guard = (in.inland_grass_ratio >= 0.04 || in.inland_snow_ratio >= 0.10);
+    const bool has_real_deep_sea = (raw_deep >= 0.25 || ema_deep_oc_ >= 0.28);
+    const bool ahead_deep_wall =
+        has_real_deep_sea && (std::max(ema_aw_, raw_aw) >= 0.46 || in.feet_water_ratio >= 0.28);
 
-    // 1) 贴边舒适带死区距离 P 项：dist <= dist_comfort_hi_px 时严格为 0（直道/缓弯不滑屏！）
-    const double dist_excess = std::max(0.0, in.ctrl_ocean_dist_px - cfg_.dist_comfort_hi_px);
-    const double e_dist = std::clamp(dist_excess * cfg_.kp_dist, 0.0, 18.0);
+    double target_yaw = 0.0;
+    bool urgent = false;
 
-    // 2) 海面占比死区 P 项：eff_oc_sea_check >= oc_comfort_lo 时为 0；只有真正低海面才向海拉回
-    const double oc_deficit = std::max(0.0, cfg_.oc_comfort_lo - eff_oc_sea_check);
-    const double e_oc = std::clamp(oc_deficit * cfg_.kp_ocean, 0.0, 18.0);
-
-    // 3) 内陆草/雪连续排斥项（只向海拉回）
-    const double e_grass = std::clamp(
-        std::max(0.0, in.inland_grass_ratio - 0.025) * 55.0 +
-            std::max(0.0, in.inland_snow_ratio - 0.08) * 35.0,
-        0.0, 16.0);
-
-    // 4) 大弯切向角前馈项：仅当 |line_bearing_deg| > bearing_deadband_deg 时才介入（缓弯零滑屏）
-    const double signed_b = sea_sign * std::clamp(in.line_bearing_deg, -55.0, 55.0);
-    double e_bearing = 0.0;
-    if (signed_b > cfg_.bearing_deadband_deg) {
-        // 大凸湾向海弯曲 -> 平滑向海跟弯
-        e_bearing = std::clamp((signed_b - cfg_.bearing_deadband_deg) * cfg_.kp_bearing, 0.0, 12.0);
-    } else if (signed_b < -cfg_.bearing_deadband_deg && !grass_guard &&
-               (ema_aw_ >= 0.20 || ema_deep_oc_ >= 0.44)) {
-        // 大凹湾向陆弯曲且确实贴近深海墙 -> 允许向陆预顺弯
-        e_bearing = -std::clamp((-signed_b - cfg_.bearing_deadband_deg) * cfg_.kp_bearing, 0.0, 10.0);
-    }
-
-    // 5) 前方深水墙 / 脚下深水 / 深海占比过高连续斜坡避让项（负值 = 向陆平滑滑出 90° 拐角）
-    const double aw_eff = std::max(ema_aw_, raw_aw * 0.85);
-    const double wall_raw =
-        std::max(0.0, aw_eff - cfg_.wall_aw_start) * cfg_.wall_aw_gain +
-        std::max(0.0, in.feet_water_ratio - cfg_.wall_fw_start) * cfg_.wall_fw_gain +
-        std::max(0.0, ema_deep_oc_ - cfg_.oc_comfort_hi) * 28.0;
-    const double wall_cap = grass_guard ? 14.0 : cfg_.max_step_urgent_px;
-    const double e_wall = -std::clamp(wall_raw, 0.0, wall_cap);
-
-    const double err = e_dist + e_oc + e_grass + e_bearing + e_wall;
-
-    // 6) 单向刹车阻尼 D 项：只减缓当前误差变化率，严禁将正误差反号成负向输出把角色踢向沙滩！
-    double d_term = 0.0;
-    if (initialized_) {
-        const double raw_d = (err - prev_err_) / dt_s;
-        ema_d_err_ = 0.45 * raw_d + 0.55 * ema_d_err_;
-        d_term = std::clamp(cfg_.kd_err * ema_d_err_, -5.0, 5.0);
+    if (grass_guard) {
+        // 安全兜底 1：见草/雪严禁向陆转镜，果断向海拉回。
+        urgent = true;
+        const double grass_mag = std::clamp(
+            24.0 + std::max(0.0, in.inland_grass_ratio - 0.04) * 90.0 +
+                std::max(0.0, in.inland_snow_ratio - 0.10) * 60.0,
+            24.0, 52.0);
+        const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * cfg_.gain_sustained : 0.0;
+        target_yaw = sea_sign * std::clamp(std::max(grass_mag, b_sea), 24.0, cfg_.cap_sharp_px);
+    } else if (ahead_deep_wall && (b * sea_sign >= -16.0)) {
+        // 安全兜底 2：90° 深海直角前墙且等高线角未及时转向陆侧 -> 高频向陆平滑滑出直角。
+        urgent = true;
+        const double aw_eff = std::max(ema_aw_, raw_aw);
+        const double wall_mag = std::clamp(
+            26.0 + std::max(0.0, aw_eff - 0.42) * 85.0 + std::max(0.0, in.feet_water_ratio - 0.22) * 55.0,
+            26.0, cfg_.cap_sharp_px);
+        target_yaw = -sea_sign * wall_mag;
+    } else if (std::abs(b) <= cfg_.bearing_deadband_deg &&
+               in.dist_to_lane_px <= cfg_.lane_comfort_hi_px &&
+               ema_aw_ < 0.34) {
+        // 直道 / 缓弯贴边舒适带：严格 0 滑屏！释放右手触点，自然贴着海边滑行，零 S 形。
+        target_yaw = 0.0;
+    } else if (std::abs(b) > cfg_.sharp_bend_deg) {
+        // 急弯 / 90° 拐角档（不断左摇杆，高频强转镜）
+        urgent = true;
+        target_yaw = std::clamp(b * cfg_.gain_sharp, -cfg_.cap_sharp_px, cfg_.cap_sharp_px);
     } else {
-        ema_d_err_ = 0.0;
-    }
-    prev_err_ = err;
-    initialized_ = true;
-
-    double pd_err = 0.0;
-    if (err > 1e-6) {
-        pd_err = std::max(0.0, err + d_term);
-    } else if (err < -1e-6) {
-        pd_err = std::min(0.0, err + d_term);
-    } else {
-        // 舒适带内 err == 0：彻底零滑屏，不让残留微分项制造微颤或 S 形！
-        pd_err = 0.0;
-    }
-
-    // 无前方深水墙且纯深海占比不高时，严禁向陆转镜！
-    if (wall_raw < 2.0 && ema_deep_oc_ < cfg_.oc_comfort_hi && pd_err < 0.0) {
-        pd_err = 0.0;
+        // 复刻 MaaPetit 原版 _contour_2d_steer_step 三档比例律（按手机端灵敏度缩放）
+        double gain = cfg_.gain_normal;
+        double cap = cfg_.cap_normal_px;
+        if (initialized_ && (prev_b * b < 0.0) && std::abs(prev_b) < 35.0) {
+            gain = cfg_.gain_reverse;
+            cap = cfg_.cap_reverse_px;
+        } else if (initialized_ && std::abs(b) >= 16.0 && (prev_b * b > 0.0)) {
+            gain = cfg_.gain_sustained;
+            cap = cfg_.cap_sustained_px;
+            urgent = true;
+        }
+        target_yaw = std::clamp(b * gain, -cap, cap);
     }
 
-    const bool urgent =
-        (wall_raw >= 6.0) || grass_guard || (eff_oc_sea_check < 0.14) || (in.ctrl_ocean_dist_px >= 105.0);
-    const double max_step = urgent ? cfg_.max_step_urgent_px : cfg_.max_step_normal_px;
-    const double max_delta = urgent ? cfg_.max_delta_urgent_px : cfg_.max_delta_normal_px;
+    // 低深海且眼前无深海墙时，禁止镜头向陆地偏转（防止浅滩噪声把角色踢上沙滩）。
+    if (!ahead_deep_wall && raw_deep < 0.22 && ema_aw_ < 0.28 && (target_yaw * sea_sign < 0.0)) {
+        target_yaw = 0.0;
+    }
 
-    const double target_yaw = std::clamp(sea_sign * pd_err, -max_step, max_step);
-
-    // 7) 连续平滑 + 步间变化率限幅；进入舒适带 (target_yaw == 0) 时快速衰减归零释放滑屏
+    // 进入舒适带直接归零释放右手；过弯时轻度滤波防毛刺，反向时清零旧惯性。
     double cmd = 0.0;
-    if (std::abs(target_yaw) < 1e-6) {
-        prev_yaw_dx_ *= 0.35;
-        if (std::abs(prev_yaw_dx_) < cfg_.deadband_px) {
+    if (std::abs(target_yaw) < cfg_.deadband_px) {
+        prev_yaw_dx_ = 0.0;
+        cmd = 0.0;
+    } else {
+        if (target_yaw * prev_yaw_dx_ < 0.0) {
             prev_yaw_dx_ = 0.0;
         }
-        cmd = prev_yaw_dx_;
-    } else {
-        const double alpha = urgent ? 0.62 : 0.48;
-        const double filtered = alpha * target_yaw + (1.0 - alpha) * prev_yaw_dx_;
-        const double delta = std::clamp(filtered - prev_yaw_dx_, -max_delta, max_delta);
-        cmd = std::clamp(prev_yaw_dx_ + delta, -max_step, max_step);
+        const double alpha = urgent ? 0.72 : 0.58;
+        cmd = alpha * target_yaw + (1.0 - alpha) * prev_yaw_dx_;
         prev_yaw_dx_ = cmd;
         if (std::abs(cmd) < cfg_.deadband_px) {
             cmd = 0.0;
         }
     }
 
+    prev_bearing_deg_ = b;
+    initialized_ = true;
+
     out.yaw_dx_px = cmd;
-    out.composite_err_px = err;
-    out.d_term_px = d_term;
+    out.composite_err_px = b;
+    out.d_term_px = 0.0;
     out.ema_deep_oc = ema_deep_oc_;
     out.ema_aw = ema_aw_;
     out.urgent = urgent;

@@ -508,37 +508,34 @@ struct TopDownPitchGuard {
     double poll_periodic_relock_px(double now_s, bool camera_held, bool in_cruise) noexcept;
 };
 
-// ---- R130: 摇杆锁死正前 + 舒适带零滑屏 + 弯道/拐角高频平滑纯镜头 P/PD 贴边控制器 ----
-// 直道/缓弯贴边舒适带内零滑屏（yaw=0，自然贴碰撞体边滑行，彻底消除 S 形画龙）；
-// 仅在过弯/深海直角拐角或明显离岸/见草时激活高频平滑 PD 转镜，且 D 项只做单向刹车绝不反向过冲踢离海岸。
+// ---- R131: MaaPetit 原版 2D 等高线纯追踪移动版控制器 ----
+// 左摇杆全程死按正前 0° 不断触且不疾跑；唯一由 plan_coastal_contour_2d 的 bearing_deg 驱动纯镜头转向：
+// - 直道/缓弯舒适带 (|bearing| <= 8° 且 dist_to_lane <= 85px)：严格 0 滑屏，释放右手触点自然贴边滑行，彻底消除 S 形；
+// - 过弯/拐角：直接移植原版 _contour_2d_steer_step 三档比例律（按手机端 4.65/8.0 灵敏度校准）+ 90° 深海直角/草地兜底。
 struct PureYawEdgePDConfig {
-    double dist_comfort_lo_px = 18.0;     // 贴边舒适带下界 (720p px)
-    double dist_comfort_hi_px = 68.0;     // 贴边舒适带上界 (720p px)，带内零滑屏
-    double oc_comfort_lo = 0.22;          // 有效海面占比舒适带下界
-    double oc_comfort_hi = 0.52;          // 纯深海占比过高上限（超限时允许轻向陆）
-    double bearing_deadband_deg = 24.0;   // 切向角舒适死区，缓弯不滑屏
-    double kp_dist = 0.22;                // 越出舒适带上界后的离岸拉回比例增益
-    double kp_ocean = 55.0;               // 低于海面舒适下界后的拉回比例增益
-    double kp_bearing = 0.26;             // 大弯切向角前馈增益（仅越出死区部分）
-    double kd_err = 0.05;                 // 单向阻尼刹车微分增益（绝不反号过冲）
-    double wall_aw_start = 0.28;          // 前方深水墙/拐角连续斜坡起点
-    double wall_aw_gain = 62.0;           // 前方深水墙连续避让斜率
-    double wall_fw_start = 0.16;          // 脚下深水连续斜坡起点
-    double wall_fw_gain = 48.0;           // 脚下深水连续避让斜率
-    double max_step_normal_px = 18.0;     // 常规过弯单拍限幅 (720p px)
-    double max_step_urgent_px = 26.0;     // 急弯/直角墙/草地拉回单拍限幅 (720p px)
-    double max_delta_normal_px = 10.0;    // 常规单拍步间最大变化率
-    double max_delta_urgent_px = 14.0;    // 紧急单拍步间最大变化率
+    double bearing_deadband_deg = 8.0;    // 直道/缓弯零滑屏死区（度）
+    double lane_comfort_hi_px = 85.0;     // 轨道舒适带上限 (720p px)
+    double sharp_bend_deg = 52.0;         // 急弯/90° 拐角强转镜阈值（度）
+    double gain_reverse = 0.85;           // 反向消振低增益 (px/deg)
+    double gain_normal = 1.20;            // 常规弯道中增益 (px/deg)
+    double gain_sustained = 1.75;         // 持续同向大弯高增益 (px/deg)
+    double gain_sharp = 2.20;             // 急弯/直角拐角高增益 (px/deg)
+    double cap_reverse_px = 32.0;         // 反向消振单拍限幅 (720p px)
+    double cap_normal_px = 40.0;          // 常规弯道单拍限幅 (720p px)
+    double cap_sustained_px = 54.0;       // 持续大弯单拍限幅 (720p px)
+    double cap_sharp_px = 72.0;           // 急弯/直角拐角单拍限幅 (720p px)
     double deadband_px = 2.0;             // 输出死区，带内严格归零释放右手触点
 };
 
 struct PureYawEdgePDInput {
     OceanSide ocean_side = OceanSide::None;
+    double contour_bearing_deg = 0.0;     // 2D 等高线纯追踪前瞻夹角 (正=右转, 负=左转)
+    double dist_to_lane_px = 0.0;         // 角色到目标等高线轨道的垂直距离 (720p px)
     double raw_deep_ocean_ratio = 0.0;
     double tidal_ratio = 0.0;
     double raw_ahead_water_ratio = 0.0;
     double feet_water_ratio = 0.0;
-    double ctrl_ocean_dist_px = 36.0;
+    double ctrl_ocean_dist_px = 48.0;
     double line_bearing_deg = 0.0;
     double inland_grass_ratio = 0.0;
     double inland_snow_ratio = 0.0;
@@ -546,9 +543,9 @@ struct PureYawEdgePDInput {
 };
 
 struct PureYawEdgePDOutput {
-    double yaw_dx_px = 0.0;               // 平滑限幅后的最终镜头横移指令 (720p px)
-    double composite_err_px = 0.0;        // 连续复合误差（正=向海，负=向陆）
-    double d_term_px = 0.0;               // 微分阻尼分量
+    double yaw_dx_px = 0.0;               // 最终镜头横移指令 (720p px，0 表示释放右手零滑屏)
+    double composite_err_px = 0.0;        // 当前有效前瞻角 (deg)
+    double d_term_px = 0.0;               // 保留诊断字段
     double ema_deep_oc = 0.0;
     double ema_aw = 0.0;
     bool urgent = false;
@@ -568,8 +565,7 @@ private:
     bool initialized_ = false;
     double ema_deep_oc_ = 0.0;
     double ema_aw_ = 0.0;
-    double prev_err_ = 0.0;
-    double ema_d_err_ = 0.0;
+    double prev_bearing_deg_ = 0.0;
     double prev_yaw_dx_ = 0.0;
 };
 
