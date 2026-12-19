@@ -508,24 +508,28 @@ struct TopDownPitchGuard {
     double poll_periodic_relock_px(double now_s, bool camera_held, bool in_cruise) noexcept;
 };
 
-// ---- R129: 摇杆锁死正前 + 单一高频平滑纯镜头 P/PD 贴边控制器 ----
-// 彻底取代多分支硬切与摇杆侧顶蟹行，仅通过连续复合误差 + 阻尼 D 项 + 步间变化率限幅驱动右手镜头丝滑贴边。
+// ---- R130: 摇杆锁死正前 + 舒适带零滑屏 + 弯道/拐角高频平滑纯镜头 P/PD 贴边控制器 ----
+// 直道/缓弯贴边舒适带内零滑屏（yaw=0，自然贴碰撞体边滑行，彻底消除 S 形画龙）；
+// 仅在过弯/深海直角拐角或明显离岸/见草时激活高频平滑 PD 转镜，且 D 项只做单向刹车绝不反向过冲踢离海岸。
 struct PureYawEdgePDConfig {
-    double target_dist_px = 36.0;         // 目标深海贴边距 (720p px)
-    double target_ocean_ratio = 0.34;     // 目标有效海面视野占比
-    double kp_dist = 0.16;                // 海距比例增益 (px -> yaw_px)
-    double kp_ocean = 32.0;               // 海面占比比例增益
-    double kp_bearing = 0.22;             // 岸线切向角前馈增益 (deg -> yaw_px)
-    double kd_err = 0.06;                 // 复合误差微分阻尼增益 (s)
-    double wall_aw_start = 0.24;          // 前方深水墙连续斜坡起点
-    double wall_aw_gain = 58.0;           // 前方深水墙连续避让斜率
-    double wall_fw_start = 0.14;          // 脚下深水连续斜坡起点
-    double wall_fw_gain = 45.0;           // 脚下深水连续避让斜率
-    double max_step_normal_px = 16.0;     // 常规巡航单拍绝对限幅 (720p px)
-    double max_step_urgent_px = 24.0;     // 深水直角墙/草地拉回单拍绝对限幅 (720p px)
-    double max_delta_normal_px = 8.0;     // 常规单拍步间最大变化率 (防阶跃甩镜)
-    double max_delta_urgent_px = 12.0;    // 紧急壁/草单拍步间最大变化率
-    double deadband_px = 1.5;             // 极小死区，防直道微颤
+    double dist_comfort_lo_px = 18.0;     // 贴边舒适带下界 (720p px)
+    double dist_comfort_hi_px = 68.0;     // 贴边舒适带上界 (720p px)，带内零滑屏
+    double oc_comfort_lo = 0.22;          // 有效海面占比舒适带下界
+    double oc_comfort_hi = 0.52;          // 纯深海占比过高上限（超限时允许轻向陆）
+    double bearing_deadband_deg = 24.0;   // 切向角舒适死区，缓弯不滑屏
+    double kp_dist = 0.22;                // 越出舒适带上界后的离岸拉回比例增益
+    double kp_ocean = 55.0;               // 低于海面舒适下界后的拉回比例增益
+    double kp_bearing = 0.26;             // 大弯切向角前馈增益（仅越出死区部分）
+    double kd_err = 0.05;                 // 单向阻尼刹车微分增益（绝不反号过冲）
+    double wall_aw_start = 0.28;          // 前方深水墙/拐角连续斜坡起点
+    double wall_aw_gain = 62.0;           // 前方深水墙连续避让斜率
+    double wall_fw_start = 0.16;          // 脚下深水连续斜坡起点
+    double wall_fw_gain = 48.0;           // 脚下深水连续避让斜率
+    double max_step_normal_px = 18.0;     // 常规过弯单拍限幅 (720p px)
+    double max_step_urgent_px = 26.0;     // 急弯/直角墙/草地拉回单拍限幅 (720p px)
+    double max_delta_normal_px = 10.0;    // 常规单拍步间最大变化率
+    double max_delta_urgent_px = 14.0;    // 紧急单拍步间最大变化率
+    double deadband_px = 2.0;             // 输出死区，带内严格归零释放右手触点
 };
 
 struct PureYawEdgePDInput {

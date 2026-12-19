@@ -980,45 +980,51 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         ema_aw_ = 0.60 * raw_aw + 0.40 * ema_aw_;
     }
 
-    const bool grass_guard = (in.inland_grass_ratio >= 0.04 || in.inland_snow_ratio >= 0.10);
-    // 浅滩融合有效海面占比：无草时含浅滩补偿防止浅滩变色导致深海占比跌落引发抽风，见草时只看纯深海。
-    const double eff_oc =
+    const bool grass_guard = (in.inland_grass_ratio >= 0.03 || in.inland_snow_ratio >= 0.08);
+    // 有效海面占比仅用于判断是否“离岸太远需要向海拉回”，绝不用浅滩虚高占比反向把角色踢上沙滩！
+    const double eff_oc_sea_check =
         !grass_guard
-            ? std::clamp(std::max(ema_deep_oc_, ema_deep_oc_ + std::max(0.0, in.tidal_ratio) * 0.35), 0.0, 1.0)
+            ? std::clamp(std::max(ema_deep_oc_, ema_deep_oc_ + std::max(0.0, in.tidal_ratio) * 0.25), 0.0, 1.0)
             : ema_deep_oc_;
 
-    // 1) 距离贴边 P 项（正 = 向海拉回，负 = 轻微向陆）
-    const double dist_err = in.ctrl_ocean_dist_px - cfg_.target_dist_px;
-    const double e_dist = std::clamp(dist_err * cfg_.kp_dist, -6.0, 14.0);
+    // 1) 贴边舒适带死区距离 P 项：dist <= dist_comfort_hi_px 时严格为 0（直道/缓弯不滑屏！）
+    const double dist_excess = std::max(0.0, in.ctrl_ocean_dist_px - cfg_.dist_comfort_hi_px);
+    const double e_dist = std::clamp(dist_excess * cfg_.kp_dist, 0.0, 18.0);
 
-    // 2) 有效海面占比 P 项（海面偏少 -> 正 = 向海拉回）
-    const double oc_err = cfg_.target_ocean_ratio - eff_oc;
-    const double e_oc = std::clamp(oc_err * cfg_.kp_ocean, -5.0, 14.0);
+    // 2) 海面占比死区 P 项：eff_oc_sea_check >= oc_comfort_lo 时为 0；只有真正低海面才向海拉回
+    const double oc_deficit = std::max(0.0, cfg_.oc_comfort_lo - eff_oc_sea_check);
+    const double e_oc = std::clamp(oc_deficit * cfg_.kp_ocean, 0.0, 18.0);
 
-    // 3) 内陆草/雪连续排斥项（无阶跃，平滑加强向海拉回）
+    // 3) 内陆草/雪连续排斥项（只向海拉回）
     const double e_grass = std::clamp(
-        std::max(0.0, in.inland_grass_ratio - 0.03) * 45.0 +
-            std::max(0.0, in.inland_snow_ratio - 0.08) * 30.0,
-        0.0, 12.0);
+        std::max(0.0, in.inland_grass_ratio - 0.025) * 55.0 +
+            std::max(0.0, in.inland_snow_ratio - 0.08) * 35.0,
+        0.0, 16.0);
 
-    // 4) 岸线切向角前馈项（向海侧为正，向陆侧为负；海面偏少或见草时衰减向陆分量防带进内陆）
-    const double clamped_b = std::clamp(in.line_bearing_deg, -55.0, 55.0);
-    double e_bearing = std::clamp((sea_sign * clamped_b) * cfg_.kp_bearing, -10.0, 10.0);
-    if (e_bearing < 0.0 && (eff_oc < 0.30 || in.ctrl_ocean_dist_px >= 45.0 || grass_guard)) {
-        e_bearing *= 0.25;
+    // 4) 大弯切向角前馈项：仅当 |line_bearing_deg| > bearing_deadband_deg 时才介入（缓弯零滑屏）
+    const double signed_b = sea_sign * std::clamp(in.line_bearing_deg, -55.0, 55.0);
+    double e_bearing = 0.0;
+    if (signed_b > cfg_.bearing_deadband_deg) {
+        // 大凸湾向海弯曲 -> 平滑向海跟弯
+        e_bearing = std::clamp((signed_b - cfg_.bearing_deadband_deg) * cfg_.kp_bearing, 0.0, 12.0);
+    } else if (signed_b < -cfg_.bearing_deadband_deg && !grass_guard &&
+               (ema_aw_ >= 0.20 || ema_deep_oc_ >= 0.44)) {
+        // 大凹湾向陆弯曲且确实贴近深海墙 -> 允许向陆预顺弯
+        e_bearing = -std::clamp((-signed_b - cfg_.bearing_deadband_deg) * cfg_.kp_bearing, 0.0, 10.0);
     }
 
-    // 5) 前方深水墙 / 脚下深水连续斜坡避让项（负值 = 向陆平滑滑出 90° 深海直角弯，零硬切跳变）
+    // 5) 前方深水墙 / 脚下深水 / 深海占比过高连续斜坡避让项（负值 = 向陆平滑滑出 90° 拐角）
     const double aw_eff = std::max(ema_aw_, raw_aw * 0.85);
     const double wall_raw =
         std::max(0.0, aw_eff - cfg_.wall_aw_start) * cfg_.wall_aw_gain +
-        std::max(0.0, in.feet_water_ratio - cfg_.wall_fw_start) * cfg_.wall_fw_gain;
-    const double wall_cap = grass_guard ? 16.0 : cfg_.max_step_urgent_px;
+        std::max(0.0, in.feet_water_ratio - cfg_.wall_fw_start) * cfg_.wall_fw_gain +
+        std::max(0.0, ema_deep_oc_ - cfg_.oc_comfort_hi) * 28.0;
+    const double wall_cap = grass_guard ? 14.0 : cfg_.max_step_urgent_px;
     const double e_wall = -std::clamp(wall_raw, 0.0, wall_cap);
 
     const double err = e_dist + e_oc + e_grass + e_bearing + e_wall;
 
-    // 6) 一阶低通微分阻尼 D 项（防贴边过冲与左右画龙）
+    // 6) 单向刹车阻尼 D 项：只减缓当前误差变化率，严禁将正误差反号成负向输出把角色踢向沙滩！
     double d_term = 0.0;
     if (initialized_) {
         const double raw_d = (err - prev_err_) / dt_s;
@@ -1030,29 +1036,45 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     prev_err_ = err;
     initialized_ = true;
 
+    double pd_err = 0.0;
+    if (err > 1e-6) {
+        pd_err = std::max(0.0, err + d_term);
+    } else if (err < -1e-6) {
+        pd_err = std::min(0.0, err + d_term);
+    } else {
+        // 舒适带内 err == 0：彻底零滑屏，不让残留微分项制造微颤或 S 形！
+        pd_err = 0.0;
+    }
+
+    // 无前方深水墙且纯深海占比不高时，严禁向陆转镜！
+    if (wall_raw < 2.0 && ema_deep_oc_ < cfg_.oc_comfort_hi && pd_err < 0.0) {
+        pd_err = 0.0;
+    }
+
     const bool urgent =
-        (wall_raw >= 8.0) || grass_guard || (eff_oc < 0.16) || (in.ctrl_ocean_dist_px >= 100.0);
+        (wall_raw >= 6.0) || grass_guard || (eff_oc_sea_check < 0.14) || (in.ctrl_ocean_dist_px >= 105.0);
     const double max_step = urgent ? cfg_.max_step_urgent_px : cfg_.max_step_normal_px;
     const double max_delta = urgent ? cfg_.max_delta_urgent_px : cfg_.max_delta_normal_px;
 
-    double target_yaw = sea_sign * (err + d_term);
-    // 低海面或见草且前方无深水墙时，禁止镜头继续向陆地偏转。
-    if (wall_raw < 4.0 && (eff_oc < 0.28 || in.ctrl_ocean_dist_px >= 48.0 || grass_guard)) {
-        if (target_yaw * sea_sign < 0.0) {
-            target_yaw = 0.0;
+    const double target_yaw = std::clamp(sea_sign * pd_err, -max_step, max_step);
+
+    // 7) 连续平滑 + 步间变化率限幅；进入舒适带 (target_yaw == 0) 时快速衰减归零释放滑屏
+    double cmd = 0.0;
+    if (std::abs(target_yaw) < 1e-6) {
+        prev_yaw_dx_ *= 0.35;
+        if (std::abs(prev_yaw_dx_) < cfg_.deadband_px) {
+            prev_yaw_dx_ = 0.0;
         }
-    }
-    target_yaw = std::clamp(target_yaw, -max_step, max_step);
-
-    // 7) 连续低通 + 步间变化率限幅（无反向清零阶跃，云台级丝滑）
-    const double alpha = urgent ? 0.58 : 0.42;
-    const double filtered = alpha * target_yaw + (1.0 - alpha) * prev_yaw_dx_;
-    const double delta = std::clamp(filtered - prev_yaw_dx_, -max_delta, max_delta);
-    double cmd = std::clamp(prev_yaw_dx_ + delta, -max_step, max_step);
-    prev_yaw_dx_ = cmd;
-
-    if (std::abs(cmd) < cfg_.deadband_px) {
-        cmd = 0.0;
+        cmd = prev_yaw_dx_;
+    } else {
+        const double alpha = urgent ? 0.62 : 0.48;
+        const double filtered = alpha * target_yaw + (1.0 - alpha) * prev_yaw_dx_;
+        const double delta = std::clamp(filtered - prev_yaw_dx_, -max_delta, max_delta);
+        cmd = std::clamp(prev_yaw_dx_ + delta, -max_step, max_step);
+        prev_yaw_dx_ = cmd;
+        if (std::abs(cmd) < cfg_.deadband_px) {
+            cmd = 0.0;
+        }
     }
 
     out.yaw_dx_px = cmd;

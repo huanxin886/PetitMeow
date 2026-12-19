@@ -577,12 +577,40 @@ PETIT_TEST(pure_yaw_edge_pd_derivative_damping_reduces_overshoot) {
     far_in.dt_s = 0.10;
     (void)ctrl.step(far_in);
 
-    // 第 2 拍快速贴回海岸，误差骤降 -> 微分项 d_term 必须为负（提前阻尼防过冲）。
+    // 第 2 拍快速贴回海岸，误差骤降 -> 微分项 d_term 必须为负（提前阻尼防过冲），
+    // 且回到舒适带后绝不反号向陆猛踢（yaw_dx_px >= 0，无 S 形画龙）。
     PureYawEdgePDInput near_in = far_in;
     near_in.raw_deep_ocean_ratio = 0.34;
     near_in.ctrl_ocean_dist_px = 40.0;
     const auto out_near = ctrl.step(near_in);
     EXPECT_TRUE(out_near.d_term_px < -1.0);
+    EXPECT_TRUE(out_near.yaw_dx_px >= 0.0);
+}
+
+PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_tidal_no_inland_kick) {
+    PureYawEdgePDController ctrl;
+
+    // 1) 直道/缓弯贴边舒适带：严格 0 滑屏，让角色自然贴海边滑行。
+    PureYawEdgePDInput straight{};
+    straight.ocean_side = OceanSide::Right;
+    straight.raw_deep_ocean_ratio = 0.28;
+    straight.tidal_ratio = 0.10;
+    straight.ctrl_ocean_dist_px = 48.0;
+    straight.line_bearing_deg = 18.0;
+    straight.raw_ahead_water_ratio = 0.05;
+    straight.feet_water_ratio = 0.0;
+    straight.dt_s = 0.10;
+    const auto out_s = ctrl.step(straight);
+    EXPECT_TRUE(std::abs(out_s.yaw_dx_px) < 1e-6);
+
+    // 2) 浅滩高 tidal_ratio=0.69 但前方无水墙：绝不因浅滩占比虚高反向向陆踢出沙滩（复现 R17 t=196s）。
+    PureYawEdgePDInput tidal = straight;
+    tidal.raw_deep_ocean_ratio = 0.25;
+    tidal.tidal_ratio = 0.69;
+    tidal.ctrl_ocean_dist_px = 44.0;
+    tidal.line_bearing_deg = 15.0;
+    const auto out_t = ctrl.step(tidal);
+    EXPECT_TRUE(std::abs(out_t.yaw_dx_px) < 1e-6);
 }
 
 } // namespace

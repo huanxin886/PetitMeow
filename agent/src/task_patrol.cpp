@@ -12300,7 +12300,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                          "px app=" + std::to_string(static_cast<int>(std::lround(slew.applied_dx_720))) +
                                          "px cam=" + std::to_string(stick.is_camera_held() ? 1 : 0));
                         }
-                    } else if (yaw_out.hold_release && stick.is_camera_held()) {
+                    } else if ((pure_yaw_patrol_active || yaw_out.hold_release) && stick.is_camera_held()) {
                         stick.release_camera(TouchReleaseReason::NormalHold);
                     }
                 } else if (std::abs(yaw_dx_cmd) >= 8.0) {
