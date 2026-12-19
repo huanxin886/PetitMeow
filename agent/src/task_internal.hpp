@@ -21,6 +21,13 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/services/dialogue_service.hpp"
+#include "petit/services/guard_policy.hpp"
+#include "petit/services/overlay_guard.hpp"
+#include "petit/services/phone_menu.hpp"
 #include "petit/tasks.hpp"
 #include "eat_diagnostics.hpp"
 #include "reward_popup_guard.hpp"
@@ -150,11 +157,59 @@ inline std::string join_codes_preview(const std::vector<std::string>& items, std
     return out;
 }
 
-inline std::vector<OcrHit> ocr_roi(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
-    if (ctx.ocr == nullptr || frame.empty() || roi.empty() || ctx.should_stop()) {
-        return {};
+// L3 TaskContext -> L2 ServiceContext 统一轻量桥接（供全部业务任务与兼容薄壳共享）。
+inline services::ServiceContext make_service_context(TaskContext& ctx) {
+    services::ServiceContext sctx{};
+    if (ctx.frames != nullptr) {
+        sctx.capture_frame = [&ctx]() { return ctx.frames->capture(); };
     }
-    return ctx.ocr->recognize(frame, roi.clamped(frame.width(), frame.height()));
+    sctx.touch = ctx.touch;
+    if (ctx.ocr != nullptr) {
+        sctx.ocr.recognize_fn = [&ctx](const ImageView& frame, const Rect& roi) -> std::vector<OcrHit> {
+            if (ctx.should_stop() || frame.empty() || roi.empty()) return {};
+            return ctx.ocr->recognize(frame, roi.clamped(frame.width(), frame.height()));
+        };
+    }
+    if (ctx.clock != nullptr) {
+        sctx.clock = services::ServiceClock{
+            [&ctx]() { return ctx.clock->now_s(); },
+            [&ctx](double seconds) { ctx.clock->sleep_s(seconds); },
+        };
+    }
+    sctx.mapper = ctx.mapper;
+    sctx.resolver = ctx.resolver;
+    sctx.dialogue = ctx.dialogue;
+    sctx.food = ctx.food;
+    if (ctx.vision != nullptr) {
+        sctx.claim_vision = &ctx.vision->claim;
+        sctx.yellow_catch = &ctx.vision->yellow_catch;
+    }
+    if (!ctx.debug_root.empty()) {
+        sctx.debug_root = ctx.debug_root.string();
+    }
+    if (ctx.hud_probe != nullptr) {
+        sctx.is_idle_hud = [&ctx](const ImageView& frame, const CoordMapper& mapper) {
+            return ctx.hud_probe->is_idle_hud(frame, mapper);
+        };
+        sctx.is_rod_equipped = [&ctx](const ImageView& frame, const CoordMapper& mapper) {
+            return ctx.hud_probe->is_rod_equipped(frame, mapper);
+        };
+    }
+    sctx.is_stopping = [&ctx]() { return ctx.should_stop(); };
+    sctx.request_stop = [&ctx]() { ctx.post_stop(); };
+    if (ctx.log) {
+        sctx.log = [&ctx](std::string_view msg) { ctx.emit_log(msg); };
+    }
+    return sctx;
+}
+
+inline std::vector<OcrHit> ocr_roi(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
+    if (ctx.ocr == nullptr || frame.empty() || roi.empty() || ctx.should_stop()) return {};
+    const auto res = perception::ocr_roi(ctx.ocr, frame, roi);
+    if (res.ok()) return res.value;
+    // 兼容既有离线小图单测（如 320x224 切片配合 1280x720 mapper）：钳位越界时沿用原 L3 透传契约。
+    const Rect clamped = roi.clamped(frame.width(), frame.height());
+    return clamped.empty() ? ctx.ocr->recognize(frame, clamped) : std::vector<OcrHit>{};
 }
 
 inline std::size_t utf8_codepoint_count(std::string_view sv) {
@@ -165,61 +220,16 @@ inline std::string_view trim_ascii_ws(std::string_view sv) {
     return common::trim_ascii_view(sv);
 }
 
-// 严格匹配按钮短标签：默认要求去首尾空白后与关键词完全一致；
-// 即使显式放宽 max_extra_codepoints > 0，也严禁命中含句子标点的配置说明或日志长句，防止前台自点。
 inline std::optional<OcrHit> find_ocr_button_label(const std::vector<OcrHit>& hits,
                                                    std::initializer_list<std::string_view> keywords,
                                                    std::size_t max_extra_codepoints = 0) {
-    auto has_sentence_punct = [](std::string_view s) {
-        static constexpr std::string_view kSentencePuncts[] = {
-            "。", "，", "；", "：", "、", "？", "！", "（", "）", "「", "」", "【", "】",
-            ".", ",", ";", ":", "?", "!", "(", ")", "[", "]",
-        };
-        for (const auto p : kSentencePuncts) {
-            if (s.find(p) != std::string_view::npos) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    for (const auto kw : keywords) {
-        if (kw.empty()) continue;
-        for (const auto& h : hits) {
-            if (trim_ascii_ws(h.text) == kw) {
-                return h;
-            }
-        }
-    }
-    if (max_extra_codepoints == 0) {
-        return std::nullopt;
-    }
-    for (const auto kw : keywords) {
-        if (kw.empty()) continue;
-        const std::size_t kw_cp = utf8_codepoint_count(kw);
-        for (const auto& h : hits) {
-            const std::string_view trimmed = trim_ascii_ws(h.text);
-            if (trimmed.empty() || has_sentence_punct(trimmed)) continue;
-            if (trimmed.find(kw) == std::string_view::npos) continue;
-            if (utf8_codepoint_count(trimmed) <= kw_cp + max_extra_codepoints) {
-                return h;
-            }
-        }
-    }
-    return std::nullopt;
+    return perception::find_ocr_button_label(hits, keywords, max_extra_codepoints);
 }
 
 inline std::optional<OcrHit> find_ocr_any(const std::vector<OcrHit>& hits,
                                           std::initializer_list<std::string_view> keywords,
                                           bool exact = false) {
-    for (const auto kw : keywords) {
-        for (const auto& h : hits) {
-            if (exact ? (h.text == kw) : (h.text.find(kw) != std::string::npos)) {
-                return h;
-            }
-        }
-    }
-    return std::nullopt;
+    return perception::find_ocr_any(hits, keywords, exact);
 }
 
 inline std::optional<OcrHit> find_ocr_roi(TaskContext& ctx,
@@ -227,7 +237,7 @@ inline std::optional<OcrHit> find_ocr_roi(TaskContext& ctx,
                                           const Rect& roi,
                                           std::initializer_list<std::string_view> keywords,
                                           bool exact = false) {
-    return find_ocr_any(ocr_roi(ctx, frame, roi), keywords, exact);
+    return perception::find_ocr_any(ocr_roi(ctx, frame, roi), keywords, exact);
 }
 
 inline Rect map_720(const CoordMapper& mapper, double x, double y, double w, double h) {
@@ -270,139 +280,81 @@ inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s =
         [&ctx]() { return ctx.should_stop(); });
 }
 
-inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame);
+inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame) {
+    if (!ctx.mapper || frame.empty()) return false;
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+    return services::PhoneMenuService::is_phone_menu_open(make_service_context(ctx), fp);
+}
 
 inline bool is_main_world_hud(TaskContext& ctx, const ImageView& frame) {
     if (!ctx.mapper || frame.empty()) return false;
-    // 手机菜单展开时会遮挡主世界操作区，严禁把已展开手机面板当成干净主世界 HUD 放行。
-    if (is_phone_menu_open(ctx, frame)) {
-        return false;
-    }
-    if (ctx.hud_probe && ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
-        return true;
-    }
-    const auto tr = ocr_roi(ctx, frame, ctx.mapper->roi("top_right_hud"));
-    if (find_ocr_any(tr, {"活动中心", "星海唤舟", "星球建设", "星湾", "络米足迹", "背包", "街市导览", "沐雪季"})
-            .has_value()) {
-        return true;
-    }
-    return false;
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+    return services::PhoneMenuService::is_main_world_hud(make_service_context(ctx), fp);
 }
 
-inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame) {
-    if (!ctx.mapper || frame.empty()) return false;
-    if (ctx.vision) {
-        if (ctx.vision->claim.find_phone_mail(frame, *ctx.mapper, 0.78).has_value() ||
-            ctx.vision->claim.find_phone_settings(frame, *ctx.mapper, 0.78).has_value()) {
-            return true;
-        }
-    }
-    const Rect apps_roi = ctx.mapper->roi("phone_apps");
-    const auto apps = ocr_roi(ctx, frame, apps_roi);
-    if (apps.empty()) return false;
-    // 主世界左侧常驻追踪栏（"· 备忘录暂无追踪" + "[→] 查看备忘录"）在手机菜单真正打开时会被面板完全遮挡；
-    // 而在 3D 主世界中，phone_apps (x=95..620) 左边界恰好把 "查看备忘录" 截断为 box.x≈95 的独立 "备忘录"，
-    // 一旦误判为手机菜单已打开，点击 (83,71) 反而会把主世界左上手机钮点开并陷入无限开关循环。
-    if (find_ocr_any(apps, {"暂无追踪", "查看备忘", "备忘录暂无"}, /*exact=*/false).has_value()) {
-        return false;
-    }
-    const double sc = std::max(0.25, ctx.mapper->scale());
-    const int left_clip_max_x = apps_roi.x + std::max(8, static_cast<int>(std::lround(18.0 * sc)));
-    const int min_app_icon_x = apps_roi.x + std::max(12, static_cast<int>(std::lround(28.0 * sc)));
-    std::vector<OcrHit> inner_apps;
-    inner_apps.reserve(apps.size());
-    for (const auto& h : apps) {
-        if (h.box.x <= left_clip_max_x && h.text.find("备忘录") != std::string::npos) {
-            return false;
-        }
-        if (h.box.x >= min_app_icon_x) {
-            inner_apps.push_back(h);
-        }
-    }
-    return find_ocr_any(
-               inner_apps,
-               {"奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地", "活动中心", "穿搭", "友呼"},
-               /*exact=*/false)
-        .has_value();
-}
-
-// 等待手机面板内容渲染就绪（对齐上游 #367 3.0s 空白加载帧宽限窗口）：
-// 面板弹出初期既非主世界 HUD 也未渲染手机图标，期间禁止重复点击手机钮以免把面板误关；
-// 若已超过动画起手期仍持续停留在主世界 HUD，说明点击未生效，提前退出以便外层重试。
 inline bool wait_phone_render(TaskContext& ctx, double timeout_s = 3.0) {
     if (!ctx.frames || !ctx.clock || !ctx.mapper) return false;
-    const double start_t = ctx.clock->now_s();
-    const double deadline = start_t + std::max(0.0, timeout_s);
-    while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
-        ctx.clock->sleep_s(0.25);
-        if (ctx.should_stop()) return false;
-        auto pc = ctx.frames->capture();
-        if (!pc.ok()) continue;
-        const ImageView fv = pc.value.view();
-        if (is_phone_menu_open(ctx, fv)) return true;
-        if ((ctx.clock->now_s() - start_t) >= 0.75 && is_main_world_hud(ctx, fv)) {
-            return false;
-        }
-    }
-    return false;
+    services::ServiceContext sctx = make_service_context(ctx);
+    perception::FramePerception fp;
+    return services::PhoneMenuService::wait_phone_render(sctx, fp, timeout_s);
 }
 
 inline bool open_phone_menu(TaskContext& ctx) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (ctx.should_stop()) return false;
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) return false;
-        if (is_phone_menu_open(ctx, cap.value.view())) return true;
-        const Point btn = ctx.mapper->point("phone_button");
-        (void)ctx.touch->click(btn.x, btn.y);
-        if (wait_phone_render(ctx, 3.0)) return true;
-    }
-    if (ctx.should_stop()) return false;
-    auto final_cap = ctx.frames->capture();
-    return final_cap.ok() && is_phone_menu_open(ctx, final_cap.value.view());
+    services::ServiceContext sctx = make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick_before_act = false;
+    perception::FramePerception fp;
+    return services::PhoneMenuService::open_phone_menu(sctx, fp, policy).ok;
 }
 
 inline bool close_phone_menu(TaskContext& ctx) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
-    const Point close_pt = map_pt_720(*ctx.mapper, 83.0, 71.0);
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        if (ctx.should_stop()) return false;
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) return false;
-        if (!is_phone_menu_open(ctx, cap.value.view())) return true;
-        (void)ctx.touch->click(close_pt.x, close_pt.y);
-        for (int poll = 0; poll < 4; ++poll) {
-            if (ctx.should_stop()) return false;
-            ctx.clock->sleep_s(0.30);
-            auto pc = ctx.frames->capture();
-            if (pc.ok() && !is_phone_menu_open(ctx, pc.value.view())) return true;
-        }
-    }
-    return false;
+    services::ServiceContext sctx = make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick_before_act = false;
+    perception::FramePerception fp;
+    return services::PhoneMenuService::close_phone_menu(sctx, fp, policy).ok;
 }
 
 inline int dismiss_reward_popup(TaskContext& ctx, int max_taps = 4, bool assume_clicked = false) {
     const RewardPopupGuardResult res = assume_clicked
                                            ? guard_post_reward_click(ctx, max_taps, /*allow_back_fallback=*/true)
                                            : guard_dismiss_reward_popup(ctx, max_taps, /*allow_back_fallback=*/true);
-    if (res.blocked_unsafe || res.limit_exceeded) {
+    if (res.blocked_unsafe || res.limit_exceeded || (!res.cleared && !ctx.should_stop())) {
         return -1;
     }
     return res.dismissed_clicks + res.back_fallbacks;
 }
 
-inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts) {
-    // 仅匹配完整月卡/季卡福利标题或明确领取提示词，拒绝裸 "种星月卡"/"季卡" 推广页误触发（对齐上游 #394）。
-    static const std::vector<std::string_view> kMonthlyKeywords = {
-        "种星月卡每日福利", "季卡每日赠礼",
-        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
-        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
-    };
-    return contains_any_keyword(texts, kMonthlyKeywords);
+// 统一日常/领奖任务清弹窗入口：累加 popups_dismissed；遇风险阻断、超限或复核 OCR/截屏失败时标明失败原因并返回 -1。
+template <typename ClaimResultT>
+inline int dismiss_reward_popup(TaskContext& ctx,
+                                ClaimResultT& res,
+                                std::string_view stage,
+                                int max_taps = 4,
+                                bool assume_clicked = false) {
+    const RewardPopupGuardResult gd = assume_clicked
+                                          ? guard_post_reward_click(ctx, max_taps, /*allow_back_fallback=*/true)
+                                          : guard_dismiss_reward_popup(ctx, max_taps, /*allow_back_fallback=*/true);
+    const int dismissed = gd.dismissed_clicks + gd.back_fallbacks;
+    res.popups_dismissed += dismissed;
+    if (gd.blocked_unsafe || gd.limit_exceeded || (!gd.cleared && !ctx.should_stop())) {
+        res.ok = false;
+        res.message = std::string(stage) + "清弹窗异常" +
+                      (gd.stop_reason.empty() ? std::string{} : (": " + gd.stop_reason));
+        return -1;
+    }
+    return dismissed;
 }
 
-// 关闭安全领奖/月卡/好友互动总结遮挡弹窗（命中付费/续费/充值/支付/消耗/前往/退出关键词时严禁自动点击）。
+inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts) {
+    return perception::is_monthly_card_overlay_texts(texts);
+}
+
+// 关闭安全领奖/月卡/通行证免费领/教学/好友互动总结遮挡弹窗（薄委托 L2 OverlayGuard，同帧 ROI OCR 零重复）。
 inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
                                              const ImageView& frame,
                                              std::string* out_kind = nullptr,
@@ -410,225 +362,109 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
     if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
         return false;
     }
-    auto collect_texts = [&](const Rect& roi) {
-        std::vector<std::string> texts;
-        const auto hits = ocr_roi(ctx, frame, roi);
-        texts.reserve(hits.size());
-        for (const auto& h : hits) {
-            if (!h.text.empty()) {
-                texts.push_back(h.text);
-            }
+    services::ServiceContext sctx = make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick_before_act = false;
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+
+    services::OverlayEvalOptions opts{};
+    opts.check_network_modal = false;
+    opts.check_incoming_call = false;
+    services::OverlayGuard guard{};
+    const services::OverlayVerdict v = guard.evaluate_overlay(fp, sctx, policy, ctx.clock->now_s(), opts);
+    if (!v.detected() || !v.safe_to_act) {
+        return false;
+    }
+
+    auto legacy_kind = [](services::OverlayKind k) -> const char* {
+        switch (k) {
+        case services::OverlayKind::FriendSummary: return "friend_summary";
+        case services::OverlayKind::GuideModal: return "guide_modal";
+        case services::OverlayKind::BlankCloseOverlay: return "blank_close";
+        case services::OverlayKind::MonthlyCardReward: return "monthly_card";
+        case services::OverlayKind::BattlePassFreeClaim: return "battle_pass";
+        default: return "reward_overlay";
         }
-        return texts;
     };
-
-    // 优先走零 OCR 极速预检的「好友互动总结」通道：仅在视觉命中时对标题区做单次轻 OCR 确认。
-    if (const auto fhit = detect_friend_summary_popup(frame, *ctx.mapper); fhit.has_value()) {
-        const auto title_texts = collect_texts(ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec));
-        if (!contains_any_keyword(title_texts, blocking_exit_forbid_keywords()) &&
-            contains_any_keyword(title_texts, friend_summary_keywords())) {
-            if (out_kind != nullptr) {
-                *out_kind = "friend_summary";
-            } else {
-                emit_info(ctx, "检测到「好友互动总结」弹窗遮挡画面，已点击右上关闭按钮 (" +
-                                   std::to_string(fhit->close_pt.x) + "," + std::to_string(fhit->close_pt.y) + ")");
-            }
-            (void)ctx.touch->click(fhit->close_pt.x, fhit->close_pt.y);
-            ctx.clock->sleep_s(0.55);
-            return true;
+    const char* kind_str = legacy_kind(v.kind);
+    const services::OverlayHandleResult h = guard.handle_overlay(sctx, fp, v, policy);
+    if (h.blocked_unsafe || (!h.cleared && !ctx.should_stop())) {
+        if (out_guard_tripped != nullptr) {
+            *out_guard_tripped = true;
         }
-    }
-
-    const auto prompt_texts = collect_texts(ctx.mapper->roi("blocking_prompt"));
-    const auto modal_texts = collect_texts(ctx.mapper->roi("blocking_modal"));
-    std::vector<std::string> combined = prompt_texts;
-    combined.insert(combined.end(), modal_texts.begin(), modal_texts.end());
-
-    if (contains_any_keyword(combined, blocking_exit_forbid_keywords())) {
         return false;
     }
-    if (contains_any_keyword(combined, friend_summary_keywords())) {
-        const Point close_pt = locate_friend_summary_close_button(frame, *ctx.mapper)
-                                   .value_or(ctx.mapper->map_point(kFriendSummaryClosePointSpec));
-        if (out_kind != nullptr) {
-            *out_kind = "friend_summary";
-        } else {
-            emit_info(ctx, "检测到「好友互动总结」弹窗遮挡画面，已点击关闭按钮 (" +
-                               std::to_string(close_pt.x) + "," + std::to_string(close_pt.y) + ")");
-        }
-        (void)ctx.touch->click(close_pt.x, close_pt.y);
-        ctx.clock->sleep_s(0.55);
-        return true;
-    }
-    if (contains_any_keyword(combined, blocking_overlay_forbid_keywords()) ||
-        contains_any_keyword(combined, {"支付"})) {
+    if (!h.handled) {
         return false;
     }
-    // 同步电脑端 MaaPetit #228：钓鱼途中弹出的只读新手教学卡片（如「什么是紧绷红线」+ 底部「学会了/知道了」单按钮）自动点击按钮关闭。
-    {
-        auto trim_btn = [](std::string_view sv) {
-            while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) {
-                sv.remove_prefix(1);
-            }
-            while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) {
-                sv.remove_suffix(1);
-            }
-            return sv;
-        };
-        static const std::vector<std::string_view> kGuideContextKeywords = {
-            "什么是", "紧绷红线", "教学", "指南", "小贴士", "说明",
-        };
-        const bool has_guide_ctx = contains_any_keyword(combined, kGuideContextKeywords);
-        auto scan_guide_btn = [&](const Rect& roi) -> std::optional<Point> {
-            for (const auto& h : ocr_roi(ctx, frame, roi)) {
-                const std::string_view t = trim_btn(h.text);
-                if (t == "学会了" || t == "知道了" || t == "我知道了" || t == "明白了" ||
-                    (has_guide_ctx && t == "好的")) {
-                    return h.box.center();
-                }
-            }
-            return std::nullopt;
-        };
-        std::optional<Point> guide_pt = scan_guide_btn(ctx.mapper->roi("blocking_modal"));
-        if (!guide_pt.has_value()) {
-            guide_pt = scan_guide_btn(ctx.mapper->roi("blocking_prompt"));
-        }
-        if (guide_pt.has_value()) {
-            if (out_kind != nullptr) {
-                *out_kind = "guide_modal";
-            } else {
-                emit_info(ctx, "检测到只读教学说明弹窗，已自动点击确认按钮 (" +
-                                   std::to_string(guide_pt->x) + "," + std::to_string(guide_pt->y) + ")");
-            }
-            (void)ctx.touch->click(guide_pt->x, guide_pt->y);
-            ctx.clock->sleep_s(0.45);
-            return true;
-        }
-    }
-    // 对齐上游 #321：完整识别到「点击空白处关闭」且候选唯一时点击该提示位置关闭安全遮挡。
-    const bool has_blank_close = contains_any_keyword(combined, {"点击空白处关闭"});
-    const bool has_prompt = contains_any_keyword(prompt_texts, blocking_overlay_prompt_keywords());
-    const bool has_title = contains_any_keyword(modal_texts, blocking_overlay_title_keywords());
-    if (!has_prompt && !has_title && !has_blank_close) {
-        return false;
-    }
-
-    const bool is_monthly = is_monthly_card_overlay_texts(combined);
-    if (!is_monthly && !has_title && has_blank_close) {
-        std::vector<OcrHit> blank_hits;
-        for (const auto& h : ocr_roi(ctx, frame, ctx.mapper->roi("blocking_prompt"))) {
-            if (h.text.find("点击空白处关闭") != std::string::npos) {
-                blank_hits.push_back(h);
-            }
-        }
-        if (blank_hits.empty()) {
-            for (const auto& h : ocr_roi(ctx, frame, ctx.mapper->roi("blocking_modal"))) {
-                if (h.text.find("点击空白处关闭") != std::string::npos) {
-                    blank_hits.push_back(h);
-                }
-            }
-        }
-        if (blank_hits.size() != 1) {
-            return false;
-        }
-        const Point close_pt = blank_hits.front().box.empty()
-                                   ? ctx.mapper->point("blocking_dismiss")
-                                   : blank_hits.front().box.center();
-        if (out_kind != nullptr) {
-            *out_kind = "blank_close";
-        } else {
-            emit_info(ctx, "检测到「点击空白处关闭」安全遮挡提示，已点击关闭 (" +
-                               std::to_string(close_pt.x) + "," + std::to_string(close_pt.y) + ")");
-        }
-        (void)ctx.touch->click(close_pt.x, close_pt.y);
-        ctx.clock->sleep_s(0.45);
-        return true;
-    }
-
     if (out_kind != nullptr) {
-        *out_kind = is_monthly ? "monthly_card" : "reward_overlay";
+        *out_kind = kind_str;
+    } else if (v.kind == services::OverlayKind::FriendSummary) {
+        emit_info(ctx, "检测到「好友互动总结」弹窗遮挡画面，已点击关闭按钮 (" +
+                           std::to_string(v.action_pt.x) + "," + std::to_string(v.action_pt.y) + ")");
+    } else if (v.kind == services::OverlayKind::GuideModal) {
+        emit_info(ctx, "检测到只读教学说明弹窗，已自动点击确认按钮 (" +
+                           std::to_string(v.action_pt.x) + "," + std::to_string(v.action_pt.y) + ")");
+    } else if (v.kind == services::OverlayKind::BlankCloseOverlay) {
+        emit_info(ctx, "检测到「点击空白处关闭」安全遮挡提示，已点击关闭 (" +
+                           std::to_string(v.action_pt.x) + "," + std::to_string(v.action_pt.y) + ")");
+    } else if (v.kind == services::OverlayKind::MonthlyCardReward) {
+        emit_info(ctx, "检测到「种星月卡 / 季卡」每日安全领奖弹窗，已点击左侧空白领取");
+    } else if (v.kind == services::OverlayKind::BattlePassFreeClaim) {
+        emit_info(ctx, "检测到通行证免费安全领奖弹窗，已点击安全领取");
     } else {
-        emit_info(ctx, is_monthly
-                           ? "检测到「种星月卡 / 季卡」每日安全领奖弹窗，已点击左侧空白领取"
-                           : "检测到安全奖励遮挡弹窗，已点击左侧空白关闭");
-    }
-    const Point pt = reward_blank_point(*ctx.mapper);
-    (void)ctx.touch->click(pt.x, pt.y);
-    ctx.clock->sleep_s(0.45);
-    if (ctx.frames) {
-        const auto gd = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
-        if (gd.blocked_unsafe || gd.limit_exceeded) {
-            if (out_guard_tripped != nullptr) {
-                *out_guard_tripped = true;
-            }
-            return false;
-        }
+        emit_info(ctx, "检测到安全奖励遮挡弹窗，已点击左侧空白关闭");
     }
     return true;
 }
 
-// 节流零 OCR 预检「好友互动总结」弹窗并在标题 OCR 确认后自动关闭（常规帧零 OCR 开销）。
 inline bool dismiss_friend_summary_if_present(TaskContext& ctx,
                                               const ImageView& frame,
                                               double& last_check_t,
                                               double interval_s = 1.2) {
-    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
-        return false;
-    }
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) return false;
     const double now = ctx.clock->now_s();
-    if ((now - last_check_t) < interval_s) {
-        return false;
-    }
+    if ((now - last_check_t) < interval_s) return false;
     last_check_t = now;
-    if (!detect_friend_summary_popup(frame, *ctx.mapper).has_value()) {
-        return false;
-    }
+    if (!detect_friend_summary_popup(frame, *ctx.mapper).has_value()) return false;
     return dismiss_blocking_overlay_if_safe(ctx, frame);
 }
 
-// 按 interval_s 节流检测右上角「友邻来电」胶囊并自动点击红色挂断钮。
-// 多指后端在左手摇杆按住 contact 0 时走 contact 2 并发点击，避免中断移动。
 inline bool dismiss_incoming_call_if_present(TaskContext& ctx,
                                              const ImageView& frame,
                                              double& last_check_t,
                                              double interval_s = 1.5) {
-    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
-        return false;
-    }
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) return false;
     const double now = ctx.clock->now_s();
-    if ((now - last_check_t) < interval_s) {
-        return false;
-    }
+    if ((now - last_check_t) < interval_s) return false;
     last_check_t = now;
-    const auto hit = detect_incoming_call_popup(frame, *ctx.mapper);
-    if (!hit.has_value()) {
-        return false;
+    services::ServiceContext sctx = make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick_before_act = false;
+    services::OverlayEvalOptions opts{};
+    opts.check_network_modal = false;
+    opts.check_blocking_overlays = false;
+    opts.check_friend_summary = false;
+    opts.check_incoming_call = true;
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+    services::OverlayGuard guard{};
+    const auto v = guard.evaluate_overlay(fp, sctx, policy, now, opts);
+    if (v.kind != services::OverlayKind::IncomingCall) return false;
+    const auto h = guard.handle_overlay(sctx, fp, v, policy);
+    if (h.handled) {
+        emit_info(ctx, "检测到右上角「友邻来电」浮窗，已自动点击红钮挂断 (" +
+                           std::to_string(v.action_pt.x) + "," + std::to_string(v.action_pt.y) + ")");
     }
-    const int contact = (ctx.touch->is_pressed(0) && ctx.touch->capability().max_contacts > 2) ? 2 : 0;
-    if (!ctx.touch->click(hit->hangup.x, hit->hangup.y, contact)) {
-        return false;
-    }
-    emit_info(ctx, "检测到右上角「友邻来电」浮窗，已自动点击红钮挂断 (" +
-                       std::to_string(hit->hangup.x) + "," + std::to_string(hit->hangup.y) + ")");
-    ctx.clock->sleep_s(0.25);
-    return true;
+    return h.handled;
 }
 
 inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, double thr = 0.78) {
-    if (!ctx.touch || !ctx.mapper) return;
-    if (ctx.vision) {
-        if (const auto pt = ctx.vision->claim.find_close_x(frame, *ctx.mapper, thr); pt.has_value()) {
-            (void)ctx.touch->click(pt->x, pt->y);
-            return;
-        }
-    }
-    const Point fb = ctx.mapper->point("close_button");
-    (void)ctx.touch->click(fb.x, fb.y);
+    services::ServiceContext sctx = make_service_context(ctx);
+    (void)services::PhoneMenuService::click_close_x_or_fallback(sctx, frame, thr);
 }
 
-// 关闭手机子 App（飞件箱/活动中心/万象收藏/设置等）并清理退回后展开的手机菜单，防止残留手机阻断后续一条龙任务：
-// - 关子 App × 后轮询最长 wait_timeout_s（默认 2.0s），等待手机菜单淡入或直接回到主世界 HUD（修复 0.55s 过渡帧竞态）；
-// - 检测到手机菜单打开时调用 close_phone_menu(ctx)；若为静态/无动画 mock 环境则有界退出不卡死单测。
 template <typename StillInSubappFn>
 inline bool close_subapp_and_phone_to_world(TaskContext& ctx,
                                             StillInSubappFn&& still_in_subapp,
@@ -636,72 +472,20 @@ inline bool close_subapp_and_phone_to_world(TaskContext& ctx,
                                             double close_x_threshold = 0.78,
                                             double wait_timeout_s = 2.0,
                                             bool assume_post_reward = false) {
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
-        return false;
-    }
-    auto cap = ctx.frames->capture();
-    if (!cap.ok() || cap.value.empty()) return false;
-    const ImageView first_fv = cap.value.view();
-    if (is_main_world_hud(ctx, first_fv)) {
-        return true;
-    }
-    if (is_phone_menu_open(ctx, first_fv)) {
-        return close_phone_if_open ? close_phone_menu(ctx) : true;
-    }
-    bool closed_subapp = false;
-    if (still_in_subapp(first_fv)) {
-        click_close_x_or_fallback(ctx, first_fv, close_x_threshold);
-        closed_subapp = true;
-    } else {
-        // 若子 App 页头被残留领奖弹窗（或刚执行过领奖后的残留「持有」物品详情）遮挡，先清弹窗再复核；
-        // 守卫命中付费风险或超限未清掉时立即返回 false，防止在 close_phone_if_open=false 路径下误报已退出。
-        const auto guard = assume_post_reward
-                               ? guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true)
-                               : guard_dismiss_reward_popup(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
-        if (!guard.cleared || guard.blocked_unsafe || guard.limit_exceeded) {
-            return false;
-        }
-        if (guard.had_popup && !ctx.should_stop()) {
-            auto after_guard = ctx.frames->capture();
-            if (!after_guard.ok() || after_guard.value.empty()) {
-                return false;
-            }
-            const ImageView afv = after_guard.value.view();
-            if (is_main_world_hud(ctx, afv)) return true;
-            if (is_phone_menu_open(ctx, afv)) {
-                return close_phone_if_open ? close_phone_menu(ctx) : true;
-            }
-            if (still_in_subapp(afv)) {
-                click_close_x_or_fallback(ctx, afv, close_x_threshold);
-                closed_subapp = true;
-            }
-        }
-        if (!closed_subapp && !close_phone_if_open) {
-            return true;
-        }
-    }
-
-    const double start_t = ctx.clock->now_s();
-    const double deadline = start_t + std::clamp(wait_timeout_s, 0.25, 4.0);
-    bool retried_close_x = false;
-    while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
-        ctx.clock->sleep_s(0.25);
-        if (ctx.should_stop()) return false;
-        auto pc = ctx.frames->capture();
-        if (!pc.ok() || pc.value.empty()) return false;
-        const ImageView fv = pc.value.view();
-        if (is_phone_menu_open(ctx, fv)) {
-            return close_phone_if_open ? close_phone_menu(ctx) : true;
-        }
-        if (is_main_world_hud(ctx, fv)) {
-            return true;
-        }
-        if (closed_subapp && !retried_close_x && (ctx.clock->now_s() - start_t) >= 0.75 && still_in_subapp(fv)) {
-            retried_close_x = true;
-            click_close_x_or_fallback(ctx, fv, close_x_threshold);
-        }
-    }
-    return false;
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
+    services::ServiceContext sctx = make_service_context(ctx);
+    services::GuardPolicy policy = services::GuardPolicy::standard();
+    policy.release_joystick_before_act = false;
+    services::PhoneExitOptions opts{};
+    opts.close_phone_if_open = close_phone_if_open;
+    opts.close_x_threshold = close_x_threshold;
+    opts.wait_timeout_s = wait_timeout_s;
+    opts.assume_post_reward = assume_post_reward;
+    services::OverlayGuard guard{};
+    perception::FramePerception fp;
+    return services::PhoneMenuService::close_subapp_and_phone_to_world(
+               sctx, fp, guard, std::forward<StillInSubappFn>(still_in_subapp), policy, opts)
+        .ok;
 }
 
 // 闭环浮标瞄准抛竿（供定点/海岸/河流/街市钓鱼复用）。

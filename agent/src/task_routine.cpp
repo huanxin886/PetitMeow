@@ -22,27 +22,7 @@ void mark_routine_capture_failed(ClaimTaskResult& res, std::string_view stage, s
     res.message = std::string(stage) + "截屏失败" + (err.empty() ? std::string{} : (": " + std::string(err)));
 }
 
-// 统一关闭日常领奖弹窗并处理风险阻断/自愈超限：
-// - assume_clicked=true：刚点击领取按钮/礼盒后调用，首轮即启用限定 ROI「持有」物品详情自愈；
-// - 遇到付费风险弹窗或关闭/自愈超限时写明 res.ok=false 与 res.message 并返回 -1，由调用方立即中止且禁止计入领取成功。
-int dismiss_routine_reward_popup(TaskContext& ctx,
-                                 ClaimTaskResult& res,
-                                 std::string_view stage,
-                                 int max_taps = 4,
-                                 bool assume_clicked = false) {
-    const RewardPopupGuardResult gd = assume_clicked
-                                          ? guard_post_reward_click(ctx, max_taps, /*allow_back_fallback=*/true)
-                                          : guard_dismiss_reward_popup(ctx, max_taps, /*allow_back_fallback=*/true);
-    const int dismissed = gd.dismissed_clicks + gd.back_fallbacks;
-    res.popups_dismissed += dismissed;
-    if (gd.blocked_unsafe || gd.limit_exceeded) {
-        res.ok = false;
-        res.message = std::string(stage) + "清弹窗异常" +
-                      (gd.stop_reason.empty() ? std::string{} : (": " + gd.stop_reason));
-        return -1;
-    }
-    return dismissed;
-}
+// 日常任务领奖弹窗清理统一复用 task_internal.hpp 中的 detail::dismiss_reward_popup。
 
 bool click_target_checked(TaskContext& ctx, const std::optional<OcrHit>& hit, const Point& fallback) {
     if (!ctx.touch || ctx.should_stop()) return false;
@@ -272,7 +252,7 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         auto ch = detail::find_ocr_roi(ctx, mc.value.view(), claim_roi, {"领取全部", "一键领取"});
         if (ch.has_value() && has_reward_popup_overlay(ctx, mc.value.view())) {
             // 关键点击前核验遮挡弹窗：先清弹窗再重截帧重新定位，防穿透误点。
-            if (dismiss_routine_reward_popup(ctx, res, "飞件箱领取前", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "飞件箱领取前", 4, /*assume_clicked=*/false) < 0) {
                 break;
             }
             if (ctx.should_stop()) break;
@@ -288,7 +268,7 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
             const Image before_sig = ClaimVision::header_signature(mc.value.view(), claim_roi);
             if (click_target_checked(ctx, ch, detail::map_pt_720(*ctx.mapper, 326, 661))) {
                 ctx.clock->sleep_s(0.55);
-                const int popped = dismiss_routine_reward_popup(ctx, res, "飞件箱领取后", 4, /*assume_clicked=*/true);
+                const int popped = detail::dismiss_reward_popup(ctx, res, "飞件箱领取后", 4, /*assume_clicked=*/true);
                 if (popped < 0) {
                     break;
                 }
@@ -370,7 +350,7 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
     if (res.ok && !ctx.should_stop()) {
         // 退出飞件箱前先清残留领奖弹窗（含领后可能残留的纯「持有」详情卡），再关子页与手机菜单。
         const bool had_mail_claim = (res.claimed_count > 0 || res.popups_dismissed > 0);
-        if (dismiss_routine_reward_popup(ctx, res, "飞件箱退出前", 3, /*assume_clicked=*/had_mail_claim) >= 0 &&
+        if (detail::dismiss_reward_popup(ctx, res, "飞件箱退出前", 3, /*assume_clicked=*/had_mail_claim) >= 0 &&
             !ctx.should_stop()) {
             if (!detail::close_subapp_and_phone_to_world(
                     ctx, in_mail, /*close_phone_if_open=*/true, 0.78, 2.0, had_mail_claim) &&
@@ -491,7 +471,7 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
                     break;
                 }
                 if (has_reward_popup_overlay(ctx, sc.value.view())) {
-                    if (dismiss_routine_reward_popup(ctx, res, "活动七日签领取前", 4, /*assume_clicked=*/false) < 0) {
+                    if (detail::dismiss_reward_popup(ctx, res, "活动七日签领取前", 4, /*assume_clicked=*/false) < 0) {
                         break;
                     }
                     if (ctx.should_stop()) break;
@@ -512,7 +492,7 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
                             const Image before_card = ClaimVision::header_signature(sc.value.view(), card_box);
                             if (ctx.touch->click(cpt.x, cpt.y)) {
                                 ctx.clock->sleep_s(0.5);
-                                const int popped = dismiss_routine_reward_popup(
+                                const int popped = detail::dismiss_reward_popup(
                                     ctx, res, "活动七日签领取后", 4, /*assume_clicked=*/true);
                                 if (popped < 0) {
                                     break;
@@ -572,7 +552,7 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
                 if (!chosen.has_value()) break;
                 // 关键点击前核验是否被奖励弹窗遮挡：先清弹窗再重扫，防穿透误点。
                 if (has_reward_popup_overlay(ctx, cc.value.view())) {
-                    if (dismiss_routine_reward_popup(ctx, res, "活动中心领取前", 4, /*assume_clicked=*/false) < 0) {
+                    if (detail::dismiss_reward_popup(ctx, res, "活动中心领取前", 4, /*assume_clicked=*/false) < 0) {
                         break;
                     }
                     continue;
@@ -581,7 +561,7 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
                 const Point chosen_pt = chosen->box.center();
                 if (!click_target_checked(ctx, chosen, chosen_pt)) break;
                 ctx.clock->sleep_s(0.5);
-                const int popped = dismiss_routine_reward_popup(ctx, res, "活动中心领取后", 4, /*assume_clicked=*/true);
+                const int popped = detail::dismiss_reward_popup(ctx, res, "活动中心领取后", 4, /*assume_clicked=*/true);
                 if (popped < 0) {
                     break;
                 }
@@ -915,7 +895,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                     bool left_fp = false;
                     for (int vpoll = 0; vpoll < 4 && !ctx.should_stop(); ++vpoll) {
                         ctx.clock->sleep_s(poll_s);
-                        const int pop_now = dismiss_routine_reward_popup(
+                        const int pop_now = detail::dismiss_reward_popup(
                             ctx, res, "络米足迹常驻领取后", 2, /*assume_clicked=*/(vpoll == 0));
                         if (pop_now < 0) {
                             break;
@@ -1175,7 +1155,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                     Image last_after_frame;
                     for (int vpoll = 0; vpoll < 4 && !ctx.should_stop(); ++vpoll) {
                         ctx.clock->sleep_s(poll_s);
-                        const int pop_now = dismiss_routine_reward_popup(
+                        const int pop_now = detail::dismiss_reward_popup(
                             ctx, res, "络米足迹每日领取后", 2, /*assume_clicked=*/(vpoll == 0));
                         if (pop_now < 0) {
                             break;
@@ -1246,7 +1226,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         return detail::is_main_world_hud(ctx, fv);
     };
     if (res.ok && !ctx.should_stop()) {
-        (void)dismiss_routine_reward_popup(ctx, res, "络米足迹退出前", 2, /*assume_clicked=*/false);
+        (void)detail::dismiss_reward_popup(ctx, res, "络米足迹退出前", 2, /*assume_clicked=*/false);
     }
     if (res.ok && !ctx.should_stop()) {
         for (int attempt = 0; attempt < 4 && !ctx.should_stop(); ++attempt) {
@@ -1262,7 +1242,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 ctx.clock->sleep_s(poll_s);
                 continue;
             }
-            const int exit_pop = dismiss_routine_reward_popup(ctx, res, "络米足迹退出时", 2, /*assume_clicked=*/false);
+            const int exit_pop = detail::dismiss_reward_popup(ctx, res, "络米足迹退出时", 2, /*assume_clicked=*/false);
             if (exit_pop < 0) {
                 break;
             }
@@ -1359,8 +1339,15 @@ HudBadgeScanResult locate_hud_footprints_badge_entry(TaskContext& ctx, const Ima
     static const std::initializer_list<std::string_view> kEntryKws = {
         "络米足迹", "足迹", "足跡", "Footprints", "Loomi",
     };
-    static const std::vector<std::string_view> kForbidKws = {
-        "街市导览", "导览", "活动中心", "活动", "星海唤舟", "星湾", "星球建设", "背包",
+    auto is_non_footprints_hud = [](std::string_view text) -> bool {
+        if (text.find("导览") != std::string_view::npos || text.find("活动") != std::string_view::npos) {
+            return true;
+        }
+        for (const auto& kw : perception::default_ui_lexicon().keywords(perception::LexiconCategory::TopRightHud)) {
+            if (kw == "络米足迹" || kw == "足迹") continue;
+            if (!kw.empty() && text.find(kw) != std::string_view::npos) return true;
+        }
+        return false;
     };
 
     for (const auto& b : badges) {
@@ -1370,9 +1357,7 @@ HudBadgeScanResult locate_hud_footprints_badge_entry(TaskContext& ctx, const Ima
         const int lh = std::min(static_cast<int>(std::lround(54.0 * s)), fh - ly);
         if (lw < 20 || lh < 14) continue;
         const auto hit = find_ocr_roi(ctx, frame, {lx, ly, lw, lh}, kEntryKws);
-        if (!hit.has_value()) continue;
-        std::vector<std::string> one_text = {hit->text};
-        if (contains_any_keyword(one_text, kForbidKws)) continue;
+        if (!hit.has_value() || is_non_footprints_hud(hit->text)) continue;
         const int cx = std::clamp(b.center.x - static_cast<int>(std::lround(26.0 * s)), 20, std::max(20, fw - 20));
         const int cy = std::clamp(b.center.y + static_cast<int>(std::lround(20.0 * s)), 20, std::max(20, fh - 20));
         scan.entry_pt = Point{cx, cy};
@@ -1385,14 +1370,16 @@ std::optional<Point> locate_hud_footprints_text_entry(TaskContext& ctx, const Im
     static const std::initializer_list<std::string_view> kEntryKws = {
         "络米足迹", "足迹", "足跡", "Footprints", "Loomi",
     };
-    static const std::vector<std::string_view> kForbidKws = {
-        "街市导览", "导览", "活动中心", "活动", "星海唤舟", "星湾", "星球建设", "背包",
-    };
     const Rect hud_roi = ctx.mapper->map_roi({Anchor::TopRight, -380.0, 0.0, 380.0, 100.0});
     const auto hit = find_ocr_roi(ctx, frame, hud_roi, kEntryKws);
     if (!hit.has_value()) return std::nullopt;
-    std::vector<std::string> one_text = {hit->text};
-    if (contains_any_keyword(one_text, kForbidKws)) return std::nullopt;
+    if (hit->text.find("导览") != std::string::npos || hit->text.find("活动") != std::string::npos) {
+        return std::nullopt;
+    }
+    for (const auto& kw : perception::default_ui_lexicon().keywords(perception::LexiconCategory::TopRightHud)) {
+        if (kw == "络米足迹" || kw == "足迹") continue;
+        if (!kw.empty() && hit->text.find(kw) != std::string::npos) return std::nullopt;
+    }
     return hit->box.center();
 }
 
@@ -1920,7 +1907,7 @@ Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, do
             return frame;
         }
         if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
-            if (dismiss_routine_reward_popup(ctx, res, "万象收藏结算", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "万象收藏结算", 4, /*assume_clicked=*/false) < 0) {
                 return {};
             }
             prev_frame = {};
@@ -2023,7 +2010,7 @@ bool wait_encyclopedia_main_desk_after_close(TaskContext& ctx,
             return true;
         }
         if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
-            if (dismiss_routine_reward_popup(ctx, res, "万象收藏回主桌", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "万象收藏回主桌", 4, /*assume_clicked=*/false) < 0) {
                 return false;
             }
             continue;
@@ -2106,7 +2093,7 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
             break;
         }
         if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
-            if (dismiss_routine_reward_popup(ctx, res, "万象收藏值页", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "万象收藏值页", 4, /*assume_clicked=*/false) < 0) {
                 return false;
             }
             prev_frame = {};
@@ -2153,7 +2140,7 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
             const Point claim_pt = claim->box.center();
             if (!click_target_checked(ctx, claim, claim_pt)) break;
             ctx.clock->sleep_s(0.55);
-            const int popped = dismiss_routine_reward_popup(
+            const int popped = detail::dismiss_reward_popup(
                 ctx, res, "万象收藏值领取后", 4, /*assume_clicked=*/true);
             if (popped < 0) {
                 return false;
@@ -2197,7 +2184,7 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
                     break;
                 }
                 ctx.clock->sleep_s(0.55);
-                const int popped = dismiss_routine_reward_popup(
+                const int popped = detail::dismiss_reward_popup(
                     ctx, res, "万象收藏值角标领取后", 4, /*assume_clicked=*/true);
                 if (popped < 0) {
                     return false;
@@ -2331,7 +2318,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
         }
         if (is_encyclopedia_main_desk_frame(ctx, fv)) break;
         if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
-            if (dismiss_routine_reward_popup(ctx, res, "万象收藏分类页", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "万象收藏分类页", 4, /*assume_clicked=*/false) < 0) {
                 return false;
             }
             continue;
@@ -2349,7 +2336,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                     if (ctx.touch->click(std::max(static_cast<int>(80 * s), b.x - static_cast<int>(24 * s)),
                                          std::min(static_cast<int>(690 * s), b.y + static_cast<int>(20 * s)))) {
                         ctx.clock->sleep_s(0.45);
-                        const int popped = dismiss_routine_reward_popup(
+                        const int popped = detail::dismiss_reward_popup(
                             ctx, res, "万象收藏里程碑领取后", 4, /*assume_clicked=*/true);
                         if (popped < 0) {
                             return false;
@@ -2401,7 +2388,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                         break;
                     }
                     ctx.clock->sleep_s(0.45);
-                    const int first_pop = dismiss_routine_reward_popup(
+                    const int first_pop = detail::dismiss_reward_popup(
                         ctx, res, "万象收藏内容角标领取后", 4, /*assume_clicked=*/true);
                     if (first_pop < 0) {
                         return false;
@@ -2422,7 +2409,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                             const Point cb_pt = cb->box.center();
                             if (click_target_checked(ctx, cb, cb_pt)) {
                                 ctx.clock->sleep_s(0.45);
-                                const int pop2 = dismiss_routine_reward_popup(
+                                const int pop2 = detail::dismiss_reward_popup(
                                     ctx, res, "万象收藏内容弹窗领取后", 4, /*assume_clicked=*/true);
                                 if (pop2 < 0) {
                                     return false;
@@ -2483,7 +2470,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                         break;
                     }
                     ctx.clock->sleep_s(0.55);
-                    const int dismissed = dismiss_routine_reward_popup(
+                    const int dismissed = detail::dismiss_reward_popup(
                         ctx, res, "万象收藏分组礼盒领取后", 4, /*assume_clicked=*/true);
                     if (dismissed < 0) {
                         return false;
@@ -2509,7 +2496,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                         bool verified = false;
                         if (click_target_checked(ctx, cb, cb_pt)) {
                             ctx.clock->sleep_s(0.45);
-                            const int pop2 = dismiss_routine_reward_popup(
+                            const int pop2 = detail::dismiss_reward_popup(
                                 ctx, res, "万象收藏分组弹窗领取后", 4, /*assume_clicked=*/true);
                             if (pop2 < 0) {
                                 return false;
@@ -2579,7 +2566,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
 
         if (acted) {
             ctx.clock->sleep_s(0.40);
-            if (dismiss_routine_reward_popup(ctx, res, "万象收藏操作后", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "万象收藏操作后", 4, /*assume_clicked=*/false) < 0) {
                 return false;
             }
             stall_count = 0;
@@ -2702,8 +2689,17 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
     auto find_aisashani_interact = [&](const ImageView& fv) {
         return detail::find_ocr_roi(ctx, fv, interact_roi, {"艾莎莎尼", "莎莎尼"});
     };
+    perception::FramePerception dlg_fp;
+    services::DialogueService dlg_svc{};
+    const services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    auto has_dialogue_open = [&](const ImageView& fv) -> bool {
+        dlg_fp.reset_for_frame(fv, 0);
+        const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
+        return dp.has_cream_bubble || dp.has_dialogue_hit;
+    };
+
     const bool already_near = find_aisashani_interact(cap.value.view()).has_value() ||
-                              DialogueDetector::has_cream_bubble_body(cap.value.view(), *ctx.mapper) ||
+                              has_dialogue_open(cap.value.view()) ||
                               detail::find_ocr_roi(ctx, cap.value.view(), choice_roi,
                                                    {"去星空街市", "星空街市", "逛街"}).has_value();
     if (!already_near) {
@@ -2788,9 +2784,7 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
             continue;
         }
 
-        const bool dlg_open = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
-                              (ctx.dialogue && ctx.dialogue->detect(fv, *ctx.mapper).has_value());
-        if (dlg_open) {
+        if (has_dialogue_open(fv)) {
             (void)ctx.touch->click(cont_pt.x, cont_pt.y);
             ctx.clock->sleep_s(0.65);
             continue;
@@ -2895,7 +2889,7 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         }
         if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
             transition_retries = 0;
-            if (dismiss_routine_reward_popup(ctx, res, "万象收藏主桌", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "万象收藏主桌", 4, /*assume_clicked=*/false) < 0) {
                 return res;
             }
             continue;
@@ -3085,7 +3079,7 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
         if (!hit.has_value()) break;
         // 关键点击前核验是否弹出残留奖励弹窗，先清弹窗再重扫防穿透误点。
         if (has_reward_popup_overlay(ctx, fv)) {
-            if (dismiss_routine_reward_popup(ctx, res, "星空街市领取前", 4, /*assume_clicked=*/false) < 0) {
+            if (detail::dismiss_reward_popup(ctx, res, "星空街市领取前", 4, /*assume_clicked=*/false) < 0) {
                 break;
             }
             continue;
@@ -3094,7 +3088,7 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
         const Point hit_pt = hit->box.center();
         if (!click_target_checked(ctx, hit, hit_pt)) break;
         ctx.clock->sleep_s(0.45);
-        const int popped = dismiss_routine_reward_popup(ctx, res, "星空街市领取后", 4, /*assume_clicked=*/true);
+        const int popped = detail::dismiss_reward_popup(ctx, res, "星空街市领取后", 4, /*assume_clicked=*/true);
         if (popped < 0) {
             break;
         }

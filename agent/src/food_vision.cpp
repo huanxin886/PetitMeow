@@ -4,6 +4,8 @@
 #include <cmath>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
@@ -13,124 +15,94 @@ namespace {
 std::string join_trimmed(const std::vector<std::string>& texts) {
     std::string out;
     for (const auto& t : texts) {
-        std::size_t a = 0;
-        std::size_t b = t.size();
-        while (a < b && (t[a] == ' ' || t[a] == '\t' || t[a] == '\r' || t[a] == '\n')) ++a;
-        while (b > a && (t[b - 1] == ' ' || t[b - 1] == '\t' || t[b - 1] == '\r' || t[b - 1] == '\n')) --b;
-        if (b > a) {
-            out.append(t.data() + a, b - a);
+        const std::string_view trimmed = common::trim_ascii_view(t);
+        if (!trimmed.empty()) {
+            out.append(trimmed);
         }
     }
     return out;
 }
 
+template <perception::LexiconCategory... Cats>
+const std::vector<std::string_view>& cached_lexicon_views() {
+    static const std::vector<std::string_view> kViews = [] {
+        std::vector<std::string_view> out;
+        const auto& lex = perception::default_ui_lexicon();
+        auto append_cat = [&](perception::LexiconCategory cat) {
+            for (const auto& w : lex.keywords(cat)) {
+                out.emplace_back(w);
+            }
+        };
+        (append_cat(Cats), ...);
+        return out;
+    }();
+    return kViews;
+}
+
 } // namespace
 
 const std::vector<std::string_view>& no_stamina_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "没有力气", "无法使用工具", "食用食物", "体力不足", "饱食度不足",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::NoStamina>();
 }
 
 const std::vector<std::string_view>& bag_full_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "背包已满", "背包空间不足", "背包满了", "鱼竿损坏", "工具耐久", "鱼饵不足", "没有鱼饵",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::BagFull,
+                                perception::LexiconCategory::ToolBroken,
+                                perception::LexiconCategory::NoBait>();
 }
 
 const std::vector<std::string_view>& reject_cast_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "离水面近一点", "无法钓鱼", "不可钓鱼", "不能钓鱼", "太远",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::RejectCast>();
 }
 
 const std::vector<std::string_view>& line_snap_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "鱼线断了", "鱼线崩断", "断线", "鱼跑了", "逃走了", "脱钩",
-        "线断了", "拉断", "鱼儿跑了", "跑掉了", "溜走了", "挣脱",
-        "钓鱼失败", "没钓到", "太可惜",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::LineSnap>();
 }
 
 const std::vector<std::string_view>& overeat_confirm_keywords() {
-    // 过食/重复食用确认关键词。
-    static const std::vector<std::string_view> kList = {
-        "还不是很饿", "不是很饿", "需要吃饭吗", "无法恢复", "无法完全恢复",
-        "不会恢复", "溢出", "继续食用", "确定食用", "是否食用",
-        "确认食用", "饱食度已满", "体力已满", "力气已满",
-        "重复食用", "重复吃", "仍然食用", "仍要食用", "继续吃", "已有效果", "是否重复",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::OvereatConfirm>();
 }
 
 const std::vector<std::string_view>& overeat_continue_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "继续食用", "确定食用", "确认食用",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::OvereatContinue>();
 }
 
 const std::vector<std::string_view>& overeat_cancel_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "取消",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::OvereatCancel>();
 }
 
 const std::vector<std::string_view>& blocking_overlay_prompt_keywords() {
-    // 注意："点击空白处关闭" 必须经过 dismiss_blocking_overlay_if_safe 的唯一候选护栏（#321），
-    // 严禁放入此表以免 task_start_game 命中第一条直接点击绕过多候选拦截。
-    static const std::vector<std::string_view> kList = {
-        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
-        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
-        "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续", "点击继续",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::BlockingOverlayPrompt>();
 }
 
 const std::vector<std::string_view>& blocking_overlay_title_keywords() {
-    // 严禁放入裸 "种星月卡"/"季卡"，避免推广或续费弹窗在无领取提示词时触发误点。
-    static const std::vector<std::string_view> kList = {
-        "种星月卡每日福利", "季卡每日赠礼", "每日福利", "获得物品", "恭喜获得",
-        "每日星光播报", "星光播报", "嗒啦",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::BlockingOverlayTitle>();
 }
 
 const std::vector<std::string_view>& blocking_overlay_forbid_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "购买", "续费", "充值", "消耗", "前往", "退出游戏", "确定退出",
-        "¥", "￥", "开通", "订阅", "商城",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::BlockingOverlayForbid>();
 }
 
 const std::vector<std::string_view>& blocking_exit_forbid_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "退出游戏", "确定退出",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::BlockingExitForbid>();
 }
 
 const std::vector<std::string_view>& friend_summary_keywords() {
-    static const std::vector<std::string_view> kList = {
-        "好友互动总结", "难忘的互动记录", "更多卫星待解锁",
-    };
-    return kList;
+    return cached_lexicon_views<perception::LexiconCategory::FriendSummary>();
 }
 
 bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords) {
-    const std::string joined = join_trimmed(texts);
+    const std::string joined = common::to_lower_ascii(join_trimmed(texts));
     if (joined.empty()) {
         return false;
     }
     for (std::string_view kw : keywords) {
-        if (joined.find(kw) != std::string::npos) {
+        if (kw.empty()) {
+            continue;
+        }
+        const std::string kw_lower = common::to_lower_ascii(kw);
+        if (joined.find(kw_lower) != std::string::npos) {
             return true;
         }
     }
@@ -138,36 +110,31 @@ bool contains_any_keyword(const std::vector<std::string>& texts,
 }
 
 bool is_no_stamina_texts(const std::vector<std::string>& texts) {
-    return contains_any_keyword(texts, no_stamina_keywords());
+    return perception::default_ui_lexicon().is_no_stamina(texts);
 }
 
 bool is_bag_full_texts(const std::vector<std::string>& texts) {
-    return contains_any_keyword(texts, bag_full_keywords());
+    return perception::default_ui_lexicon().is_bag_or_tool_stop(texts);
 }
 
 bool is_reject_cast_texts(const std::vector<std::string>& texts) {
-    return contains_any_keyword(texts, reject_cast_keywords());
+    return perception::default_ui_lexicon().is_reject_cast(texts);
 }
 
 bool is_line_snap_texts(const std::vector<std::string>& texts) {
-    return contains_any_keyword(texts, line_snap_keywords());
+    return perception::default_ui_lexicon().is_line_snap(texts);
 }
 
 bool is_overeat_confirm_texts(const std::vector<std::string>& texts) {
-    return contains_any_keyword(texts, overeat_confirm_keywords());
+    return perception::default_ui_lexicon().is_overeat_confirm(texts);
 }
 
 bool is_overeat_continue_texts(const std::vector<std::string>& texts) {
-    return contains_any_keyword(texts, overeat_continue_keywords());
+    return perception::default_ui_lexicon().is_overeat_continue(texts);
 }
 
 bool is_overeat_cancel_text(std::string_view text) {
-    for (std::string_view kw : overeat_cancel_keywords()) {
-        if (text.find(kw) != std::string_view::npos) {
-            return true;
-        }
-    }
-    return false;
+    return perception::default_ui_lexicon().is_overeat_cancel(text);
 }
 
 bool FoodBagBackoff::record_opening() noexcept {

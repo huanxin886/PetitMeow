@@ -1,0 +1,788 @@
+#include "petit/services/eat_service.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <utility>
+#include <vector>
+
+#include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/timing.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
+
+namespace petit::services {
+
+namespace {
+
+constexpr double kPreEatReleaseSettleS = 0.08, kClickRetryGapS = 0.15, kFailedAttemptGapS = 0.20;
+constexpr double kFirstPollCapS = 0.15, kForceNoIndicatorSettleCapS = 2.5, kBagCloseWaitS = 3.6;
+constexpr double kBagClosePollS = 0.25, kBagStablePostS = 0.15, kSlotWaitPollS = 0.15;
+constexpr double kToastFadeWaitS = 2.2, kDeadlineEpsS = 1e-6;
+constexpr int kMaxDeadlinePolls = 256, kEatTapHoldMs = 55;
+
+enum class PollStepStatus : std::uint8_t { Advanced = 0, Expired, Stopped };
+
+// 统一定时轮询步进：以 kDeadlineEpsS (1e-6s) 抵御 IEEE-754 尾数误差并拦截停滞时钟死循环。
+PollStepStatus advance_deadline_poll(const ServiceContext& ctx,
+                                     double deadline_s,
+                                     double max_step_s,
+                                     int& stalled_steps) {
+    if (ctx.should_stop()) return PollStepStatus::Stopped;
+    const double rem = deadline_s - ctx.clock.now_s();
+    if (!std::isfinite(rem) || rem <= kDeadlineEpsS) return PollStepStatus::Expired;
+    const double t0 = ctx.clock.now_s();
+    if (!common::sleep_interruptible(&ctx.clock, std::min(max_step_s, rem), [&ctx]() { return ctx.should_stop(); })) {
+        return PollStepStatus::Stopped;
+    }
+    if ((ctx.clock.now_s() - t0) <= kDeadlineEpsS) {
+        if (++stalled_steps >= 3) return PollStepStatus::Expired;
+    } else {
+        stalled_steps = 0;
+    }
+    return PollStepStatus::Advanced;
+}
+
+struct ReasonMeta {
+    EatStopReason reason;
+    const char* code;
+    const char* cn;
+};
+
+constexpr std::array<ReasonMeta, 11> kReasonTable = {{
+    {EatStopReason::Disabled, "eat_disabled", "未开启自动吃食物"},
+    {EatStopReason::FoodNotConfigured, "eat_food_not_configured", "快捷栏未配置食物"},
+    {EatStopReason::FoodExhausted, "eat_food_exhausted", "快捷栏已无食物"},
+    {EatStopReason::PreWaitTimeout, "eat_pre_wait_timeout", "进食前等待工具空闲或界面恢复超时"},
+    {EatStopReason::Unconfirmed, "eat_unconfirmed", "进食后未能确认体力恢复"},
+    {EatStopReason::ClickFailed, "eat_click_failed", "进食点击发送失败"},
+    {EatStopReason::StateBlocked, "eat_state_blocked", "当前状态无法进食"},
+    {EatStopReason::BagMisopened, "eat_bag_misopened", "进食误开食物背包"},
+    {EatStopReason::BagCloseUnconfirmed, "eat_bag_close_unconfirmed", "退出食物背包后未确认快捷栏恢复"},
+    {EatStopReason::BagCircuitBroken, "eat_bag_circuit_broken", "连续误开食物背包，自动进食已暂停"},
+    {EatStopReason::MaxAttemptsReached, "eat_max_attempts", "体力恢复尝试次数已达上限"},
+}};
+
+perception::FoodPerception to_food_perception(const FoodStatus& st) noexcept {
+    return {st.hud_visible, st.hunger_zero, st.low_stamina_toast, st.food_configured,
+            st.food_slot_visible, st.food_bag_open, st.zero_score, st.toast_score};
+}
+
+bool region_diff_exceeds(const ImageView& before,
+                         const ImageView& after,
+                         const Rect& roi,
+                         bool circle_mask,
+                         int px_thr,
+                         double mean_thr,
+                         double ratio_thr,
+                         int min_changed) noexcept {
+    if (roi.w < 4 || roi.h < 4) return false;
+    const int bc = before.channels(), ac = after.channels();
+    const double cx = static_cast<double>(roi.x) + static_cast<double>(roi.w) * 0.5;
+    const double cy = static_cast<double>(roi.y) + static_cast<double>(roi.h) * 0.5;
+    const double r = 0.46 * static_cast<double>(std::min(roi.w, roi.h));
+    const double r2 = r * r;
+    int count = 0, changed = 0;
+    double diff_sum = 0.0;
+    for (int y = roi.y; y < roi.bottom(); ++y) {
+        const double dy = (static_cast<double>(y) + 0.5) - cy;
+        const std::uint8_t* brow = before.row(y);
+        const std::uint8_t* arow = after.row(y);
+        for (int x = roi.x; x < roi.right(); ++x) {
+            if (circle_mask) {
+                const double dx = (static_cast<double>(x) + 0.5) - cx;
+                if (dx * dx + dy * dy > r2) continue;
+            }
+            const std::uint8_t* bp = brow + static_cast<std::size_t>(x) * static_cast<std::size_t>(bc);
+            const std::uint8_t* ap = arow + static_cast<std::size_t>(x) * static_cast<std::size_t>(ac);
+            const int db = std::abs(static_cast<int>(bp[0]) - static_cast<int>(ap[0]));
+            const int dg = std::abs(static_cast<int>(bp[1]) - static_cast<int>(ap[1]));
+            const int dr = std::abs(static_cast<int>(bp[2]) - static_cast<int>(ap[2]));
+            diff_sum += static_cast<double>(db + dg + dr) / 3.0;
+            if (std::max({db, dg, dr}) >= px_thr) ++changed;
+            ++count;
+        }
+    }
+    if (count <= 0) return false;
+    const double mean_diff = diff_sum / static_cast<double>(count);
+    const double ratio = static_cast<double>(changed) / static_cast<double>(count);
+    return mean_diff >= mean_thr || (changed >= min_changed && ratio >= ratio_thr);
+}
+
+} // namespace
+
+const char* eat_stop_reason_code(EatStopReason r) noexcept { for (const auto& m : kReasonTable) if (m.reason == r) return m.code; return ""; }
+const char* eat_stop_reason_cn(EatStopReason r) noexcept { for (const auto& m : kReasonTable) if (m.reason == r) return m.cn; return ""; }
+EatStopReason parse_eat_stop_reason(std::string_view code) noexcept { for (const auto& m : kReasonTable) if (code == m.code) return m.reason; return EatStopReason::None; }
+
+const char* eat_outcome_cn(EatOutcome outcome) noexcept {
+    switch (outcome) {
+    case EatOutcome::NotNeeded: return "体力充足无需补食";
+    case EatOutcome::Deferred: return "当前窗口暂缓补食";
+    case EatOutcome::AteRestored: return "已补食恢复";
+    case EatOutcome::OvereatDismissed: return "过饱弹窗已取消";
+    case EatOutcome::NoFoodConfigured: return "快捷食物槽为空";
+    case EatOutcome::CircuitBroken: return "补食熔断";
+    case EatOutcome::PolicyDisabled: return "策略禁止自动补食";
+    case EatOutcome::Stopped: return "已手动停止";
+    case EatOutcome::CaptureFailed: return "截屏或依赖失败";
+    }
+    return "未知状态";
+}
+
+AutoEatService::AutoEatService(AutoEatServiceConfig config) { configure(config); }
+
+void AutoEatService::configure(const AutoEatServiceConfig& config) noexcept {
+    config_ = config;
+    config_.max_eat_attempts = std::clamp(config_.max_eat_attempts, 1, 5);
+    config_.food_bag_circuit_limit = std::clamp(config_.food_bag_circuit_limit, 1, 10);
+    config_.slot_reappear_timeout_s = std::clamp(config_.slot_reappear_timeout_s, 0.0, 5.0);
+    config_.settle_timeout_s = std::clamp(config_.settle_timeout_s, 0.2, 20.0);
+    config_.poll_interval_s = std::clamp(config_.poll_interval_s, 0.05, 2.0);
+    config_.overeat_cooldown_s = std::clamp(config_.overeat_cooldown_s, 0.0, 5.0);
+    bag_backoff_.set_limit(config_.food_bag_circuit_limit);
+}
+
+void AutoEatService::reset_session_state() noexcept {
+    bag_backoff_.reset(); toast_latch_.reset(); last_diagnostics_ = {};
+    cooldown_until_s_ = -1e9; guard_until_s_ = -1e9;
+    no_gain_streak_ = 0; total_eat_actions_ = 0; total_bag_misopens_ = 0; food_inspect_calls_ = 0;
+}
+
+const perception::FoodPerception& AutoEatService::perceive_food(const ServiceContext& ctx,
+                                                                perception::FramePerception& fp) {
+    return fp.get_or_compute_food([&](const ImageView& frame) -> perception::FoodPerception {
+        ++food_inspect_calls_;
+        if (frame.empty() || ctx.mapper == nullptr) return {};
+        if (hooks_.inspect_food) return hooks_.inspect_food(frame, *ctx.mapper);
+        if (ctx.food != nullptr) return to_food_perception(ctx.food->inspect(frame, *ctx.mapper));
+        return {};
+    });
+}
+
+bool AutoEatService::evaluate_cached_hud_ready(const perception::FramePerception& fp,
+                                               const GuardPolicy& policy,
+                                               const CoordMapper* mapper) const {
+    if (const auto& ovl = fp.cached_overlay(); ovl.has_value()) {
+        if (ovl->incoming_call_detected || ovl->friend_summary_detected ||
+            ovl->has_blocking_modal || ovl->has_monthly_card_popup || ovl->has_battle_pass_popup) {
+            return false;
+        }
+    }
+    bool idle_hud = true, has_hud = false;
+    if (const auto& hud = fp.cached_hud(); hud.has_value()) {
+        has_hud = true;
+        if (hud->is_phone_menu_open) return false;
+        idle_hud = hud->is_idle_hud;
+        if (config_.require_idle_hud && !idle_hud) return false;
+    }
+    if (const auto& dlg = fp.cached_dialogue(); dlg.has_value()) {
+        if (dlg->has_dialogue_hit || dlg->has_dark_broadcast) return false;
+        if (dlg->has_cream_bubble) {
+            if (!dlg->choice_pills.empty()) return false;
+            if (policy.exclude_beach_cream) return true;
+            if (policy.exclude_workbench_cream) {
+                if (policy.is_workbench_ui) {
+                    return mapper != nullptr && fp.has_frame() && policy.is_workbench_ui(fp.frame(), *mapper);
+                }
+                return true;
+            }
+            const bool food_zero = fp.cached_food().has_value() && fp.cached_food()->hunger_zero;
+            if (!(has_hud && idle_hud) && !food_zero) return false;
+        }
+    }
+    return true;
+}
+
+bool AutoEatService::is_pre_eat_hud_ready(const ServiceContext& ctx,
+                                          perception::FramePerception& fp,
+                                          const GuardPolicy& policy) {
+    if (!fp.has_frame() || ctx.mapper == nullptr) return false;
+    // 全部感知结果统一懒读写 FramePerception 共享槽位；仅在奶油气泡且非空闲 HUD 需判 food_zero 时才懒调 perceive_food。
+    (void)fp.get_or_compute_overlay([&](const ImageView& fv) {
+        perception::OverlayPerception ovl{};
+        if (const auto c = detect_incoming_call_popup(fv, *ctx.mapper); c.has_value()) {
+            ovl.incoming_call_detected = true; ovl.incoming_call_hangup = c->hangup;
+            ovl.incoming_call_answer = c->answer; ovl.detected_kind = "incoming_call";
+        }
+        if (const auto fs = detect_friend_summary_popup(fv, *ctx.mapper); fs.has_value()) {
+            ovl.friend_summary_detected = true; ovl.friend_summary_close = fs->close_pt; ovl.friend_summary_score = fs->score;
+            if (ovl.detected_kind.empty()) ovl.detected_kind = "friend_summary";
+        }
+        return ovl;
+    });
+    if (ctx.is_idle_hud) {
+        (void)fp.get_or_compute_hud([&](const ImageView& fv) {
+            const bool idle = ctx.is_idle_hud(fv, *ctx.mapper);
+            return perception::HudPerception{idle, idle, false, {}};
+        });
+    }
+    const auto& dlg = fp.get_or_compute_dialogue([&](const ImageView& fv) {
+        perception::DialoguePerception d{};
+        if (ctx.dialogue != nullptr) {
+            if (const auto hit = ctx.dialogue->detect(fv, *ctx.mapper); hit.has_value()) {
+                d.has_dialogue_hit = true; d.choice_pills = hit->choice_boxes; d.confidence = hit->cc_score;
+            }
+        }
+        if (!d.has_dialogue_hit && DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper)) {
+            d.has_cream_bubble = true; d.choice_pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+        }
+        return d;
+    });
+    const bool idle_hud = fp.cached_hud().has_value() && fp.cached_hud()->is_idle_hud;
+    if (!dlg.has_dialogue_hit && !dlg.has_dark_broadcast && dlg.has_cream_bubble && dlg.choice_pills.empty() &&
+        !policy.exclude_beach_cream && !policy.exclude_workbench_cream && !idle_hud && !fp.cached_food().has_value()) {
+        (void)perceive_food(ctx, fp);
+    }
+    return evaluate_cached_hud_ready(fp, policy, ctx.mapper);
+}
+
+StaminaVerdict AutoEatService::evaluate_from_snapshot(const perception::FoodPerception& food,
+                                                      bool hud_ready,
+                                                      const GuardPolicy& policy,
+                                                      double now_s) const {
+    StaminaVerdict v{};
+    v.hunger_zero = food.hunger_zero;
+    v.low_stamina_toast = food.low_stamina_toast;
+    v.triggered_by_toast = !food.hunger_zero && food.low_stamina_toast;
+    v.food_slot_visible = food.food_slot_visible;
+    v.food_configured = food.food_configured;
+    v.food_bag_open = food.food_bag_open;
+    v.hud_ready = hud_ready;
+
+    auto ret = [&](StaminaDecision d, ErrorCode ec, EatStopReason sr, std::string msg) {
+        v.decision = d; v.error_code = ec; v.stop_reason = sr; v.reason = std::move(msg);
+        return v;
+    };
+    if (!policy.allow_eat) return ret(StaminaDecision::DisabledByPolicy, ErrorCode::None, EatStopReason::Disabled, "策略禁止自动进食");
+    if (bag_backoff_.paused()) {
+        return ret(StaminaDecision::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::BagCircuitBroken,
+                   "连续 " + std::to_string(bag_backoff_.limit()) + " 次误开便携餐食包，已熔断");
+    }
+    if (food.food_bag_open) {
+        if (policy.high_risk_no_touch || policy.defer_eat_while_casting) {
+            return ret(StaminaDecision::DeferredCasting, ErrorCode::None, EatStopReason::None, "高危/蓄力期暂缓关包");
+        }
+        return ret(StaminaDecision::BagOpenNeedsClose, ErrorCode::None, EatStopReason::None, "检测到误开背包需关闭");
+    }
+    if (!food.hunger_zero && !food.low_stamina_toast) {
+        return ret(StaminaDecision::NotNeeded, ErrorCode::None, EatStopReason::None, "当前体力充足");
+    }
+    if (policy.high_risk_no_touch || policy.defer_eat_while_casting) {
+        return ret(StaminaDecision::DeferredCasting, ErrorCode::None, EatStopReason::None, "抛竿蓄力/高危期延迟进食");
+    }
+    if (!toast_latch_.should_trigger(food.hunger_zero, food.low_stamina_toast)) {
+        return ret(StaminaDecision::LatchSuppressed, ErrorCode::None, EatStopReason::None, "低体力吐司单次锁存中");
+    }
+    if (config_.respect_cooldown && std::isfinite(now_s) && now_s < cooldown_until_s_) {
+        v.retry_after_s = cooldown_until_s_ - now_s;
+        return ret(StaminaDecision::CooldownActive, ErrorCode::None, EatStopReason::None, "退避冷却中");
+    }
+    if (food.low_stamina_toast && !food.hunger_zero && !food.food_slot_visible) {
+        return ret(StaminaDecision::SlotHiddenDeferred, ErrorCode::None, EatStopReason::None, "快捷食物槽动态隐藏暂缓");
+    }
+    if (!hud_ready) {
+        return ret(StaminaDecision::HudNotReady, ErrorCode::None, EatStopReason::StateBlocked, "非空闲 HUD 或遮挡暂缓");
+    }
+    if (food.food_slot_visible && !food.food_configured) {
+        return ret(StaminaDecision::NoFoodConfigured, ErrorCode::GuardEatBlocked, EatStopReason::FoodNotConfigured,
+                   "快捷食物槽未配置食物");
+    }
+    return ret(StaminaDecision::NeedEat, ErrorCode::None, EatStopReason::None,
+               food.hunger_zero ? "检测到饥饿归零，需要补食" : "检测到低体力吐司，需要补食");
+}
+
+StaminaVerdict AutoEatService::evaluate_stamina(const perception::FramePerception& fp,
+                                                const GuardPolicy& policy,
+                                                double now_s,
+                                                const CoordMapper* mapper) const {
+    if (!policy.allow_eat || bag_backoff_.paused()) {
+        return evaluate_from_snapshot(perception::FoodPerception{}, true, policy, now_s);
+    }
+    const auto& cached = fp.cached_food();
+    if (!cached.has_value()) {
+        StaminaVerdict v{};
+        v.reason = "当前帧尚未填充 FoodPerception 槽位";
+        return v;
+    }
+    return evaluate_from_snapshot(*cached, evaluate_cached_hud_ready(fp, policy, mapper), policy, now_s);
+}
+
+StaminaVerdict AutoEatService::evaluate_stamina(const ServiceContext& ctx,
+                                                perception::FramePerception& fp,
+                                                const GuardPolicy& policy,
+                                                double now_s) {
+    if (!policy.allow_eat || bag_backoff_.paused()) {
+        return evaluate_from_snapshot(perception::FoodPerception{}, true, policy, now_s);
+    }
+    const perception::FoodPerception& food = perceive_food(ctx, fp);
+    const bool hud_ready = is_pre_eat_hud_ready(ctx, fp, policy);
+    // 仅在清晰空闲 HUD 且吐司彻底消退时解锁单次吐司锁存；进食动画遮挡 HUD 期间严禁误解锁。
+    toast_latch_.observe(hud_ready, food.food_slot_visible, food.hunger_zero, food.low_stamina_toast);
+    if (!food.hunger_zero && !food.low_stamina_toast && !food.food_bag_open) no_gain_streak_ = 0;
+    return evaluate_from_snapshot(food, hud_ready, policy, now_s);
+}
+
+FoodBagHit AutoEatService::detect_bag_open(const ServiceContext& ctx, const ImageView& frame) const {
+    if (frame.empty() || ctx.mapper == nullptr) return {};
+    if (hooks_.detect_food_bag) return hooks_.detect_food_bag(frame, *ctx.mapper);
+    return (ctx.food != nullptr) ? ctx.food->detect_food_bag_open(frame, *ctx.mapper) : FoodBagHit{};
+}
+
+bool AutoEatService::check_slot_visible(const ServiceContext& ctx, const ImageView& frame) const {
+    if (frame.empty() || ctx.mapper == nullptr) return false;
+    if (hooks_.is_slot_visible) return hooks_.is_slot_visible(frame, *ctx.mapper);
+    if (hooks_.inspect_food) return hooks_.inspect_food(frame, *ctx.mapper).food_slot_visible;
+    return (ctx.food != nullptr) ? ctx.food->is_quick_food_slot_visible(frame, *ctx.mapper) : true;
+}
+
+bool AutoEatService::dismiss_overeat_confirm(ServiceContext& ctx, perception::FramePerception& fp) const {
+    if (!ctx.ocr.valid() || ctx.mapper == nullptr || ctx.touch == nullptr || !fp.has_frame()) return false;
+    const perception::UiLexicon& lex = ctx.active_lexicon();
+    std::vector<std::string> texts;
+    std::optional<Point> cancel_pt;
+    auto scan = [&](const Rect& roi) {
+        const auto res = fp.get_ocr_roi(ctx.ocr, roi);
+        if (!res.ok()) return;
+        for (const auto& h : res.value) {
+            if (h.text.empty()) continue;
+            texts.push_back(h.text);
+            if (!cancel_pt.has_value() && lex.is_overeat_cancel(h.text) && !h.box.empty()) {
+                cancel_pt = h.box.center();
+            }
+        }
+    };
+    scan(ctx.mapper->roi("overeat_choice"));
+    bool confirmed = lex.is_overeat_continue(texts);
+    if (!confirmed) {
+        scan(ctx.mapper->bottom_anchored_roi("bubble_interior", 0));
+        confirmed = lex.is_overeat_confirm(texts);
+    }
+    if (!confirmed) {
+        const double sx = static_cast<double>(fp.frame().width()) / 1280.0;
+        const double sy = static_cast<double>(fp.frame().height()) / 720.0;
+        scan({static_cast<int>(std::lround(220.0 * sx)), static_cast<int>(std::lround(140.0 * sy)),
+              static_cast<int>(std::lround(840.0 * sx)), static_cast<int>(std::lround(440.0 * sy))});
+        confirmed = lex.is_overeat_confirm(texts);
+    }
+    if (!confirmed) return false;
+
+    const Point target = cancel_pt.value_or(ctx.mapper->point("overeat_cancel"));
+    bool clicked = ctx.touch->click(target.x, target.y);
+    if (!clicked && ctx.clock.valid()) {
+        ctx.touch->release_all();
+        (void)common::sleep_interruptible(&ctx.clock, 0.10, [&ctx]() { return ctx.should_stop(); });
+        if (!ctx.should_stop()) clicked = ctx.touch->click(target.x, target.y);
+    }
+    if (!clicked) ctx.emit_warn("点击过饱确认弹窗取消按钮失败");
+    if (ctx.clock.valid()) {
+        (void)common::sleep_interruptible(&ctx.clock, config_.overeat_cooldown_s,
+                                          [&ctx]() { return ctx.should_stop(); });
+    }
+    return true;
+}
+
+bool AutoEatService::close_misopened_bag(ServiceContext& ctx,
+                                         const GuardPolicy& policy,
+                                         const FoodBagHit& initial_hit,
+                                         FoodBagGuard& bag_guard,
+                                         AutoEatExecutionResult& res,
+                                         Image& out_settled) {
+    if (!initial_hit.is_any_bag_open()) return true;
+    bag_guard.begin_close_sequence();
+    res.food_bag_misopened = true;
+    if (bag_guard.consume_opening_credit()) {
+        ++total_bag_misopens_;
+        if (bag_backoff_.record_opening()) {
+            ctx.emit_warn("连续 " + std::to_string(bag_backoff_.limit()) + " 次进食误开便携餐食包，触发熔断");
+        }
+    }
+
+    FoodBagHit cur = initial_hit;
+    bool alt_tried = false, back_tried = false;
+    const double deadline = ctx.clock.now_s() + kBagCloseWaitS;
+    int stalled = 0;
+    for (int iter = 0; iter < kMaxDeadlinePolls && !ctx.should_stop(); ++iter) {
+        const double now_t = ctx.clock.now_s();
+        if (bag_guard.should_attempt_close(cur.is_any_bag_open(), now_t)) {
+            ctx.touch->release_all();
+            const Point pt = (cur.close_pt.x > 0 || cur.close_pt.y > 0) ? cur.close_pt : ctx.mapper->point("close_button");
+            (void)ctx.touch->click(pt.x, pt.y);
+        } else if (!alt_tried && bag_guard.close_attempts() >= FoodBagGuard::kMaxCloseAttempts && cur.is_any_bag_open()) {
+            alt_tried = true;
+            ctx.touch->release_all();
+            const Point alt_pt = ctx.mapper->map_point({Anchor::TopRight, -66.0, 35.0});
+            (void)ctx.touch->click(alt_pt.x, alt_pt.y);
+        } else if (!back_tried && alt_tried && policy.allow_back_key && cur.is_any_bag_open()) {
+            back_tried = true;
+            ctx.touch->release_all();
+            (void)ctx.touch->click_key(common::kAndroidKeyBack);
+        }
+
+        const PollStepStatus ps = advance_deadline_poll(ctx, deadline, kBagClosePollS, stalled);
+        if (ps == PollStepStatus::Stopped) return false;
+        if (ps == PollStepStatus::Expired) break;
+        auto rechk = ctx.capture_frame();
+        if (!rechk.ok() || rechk.value.empty()) return false;
+        cur = detect_bag_open(ctx, rechk.value.view());
+        if (!cur.is_any_bag_open()) {
+            (void)common::sleep_interruptible(&ctx.clock, kBagStablePostS, [&ctx]() { return ctx.should_stop(); });
+            if (!ctx.should_stop()) {
+                if (auto settled = ctx.capture_frame(); settled.ok() && !settled.value.empty()) {
+                    out_settled = std::move(settled.value);
+                    return !detect_bag_open(ctx, out_settled.view()).is_any_bag_open();
+                }
+            }
+            out_settled = std::move(rechk.value);
+            return true;
+        }
+    }
+    return false;
+}
+
+void AutoEatService::apply_post_eat_backoff(bool triggered_by_toast,
+                                            const AutoEatExecutionResult& res,
+                                            double now_s) noexcept {
+    toast_latch_.on_eat_result(triggered_by_toast, res.outcome, res.food_bag_misopened, bag_backoff_.openings());
+    const double t = std::isfinite(now_s) ? now_s : 0.0;
+    if (res.food_bag_circuit_broken || bag_backoff_.paused()) {
+        cooldown_until_s_ = t + 8.00;
+    } else if (res.outcome == EatOutcome::AteRestored) {
+        ++total_eat_actions_; no_gain_streak_ = 0; guard_until_s_ = t + 2.40; cooldown_until_s_ = t + 4.20;
+    } else if (res.outcome == EatOutcome::OvereatDismissed) {
+        no_gain_streak_ = 0; guard_until_s_ = t + 1.20; cooldown_until_s_ = t + 2.40;
+    } else if (res.outcome == EatOutcome::NoFoodConfigured) {
+        cooldown_until_s_ = t + 4.20;
+    } else if (res.food_bag_misopened) {
+        ++no_gain_streak_; cooldown_until_s_ = t + (bag_backoff_.openings() <= 1 ? 1.00 : 4.20); guard_until_s_ = t + 1.00;
+    } else if (res.attempts > 0) {
+        ++no_gain_streak_; cooldown_until_s_ = t + (no_gain_streak_ < 4 ? 1.00 : (no_gain_streak_ == 4 ? 4.20 : 8.00));
+    }
+}
+
+bool AutoEatService::has_eat_hud_feedback(const ImageView& before,
+                                          const ImageView& after,
+                                          const CoordMapper& mapper) {
+    if (before.empty() || after.empty() || before.width() != after.width() ||
+        before.height() != after.height() || before.channels() < 3 || after.channels() < 3) {
+        return false;
+    }
+    const int fw = before.width(), fh = before.height();
+    const Rect slot = mapper.bottom_anchored_roi("food_slot", 0).clamped(fw, fh);
+    if (slot.w >= 8 && slot.h >= 8 &&
+        region_diff_exceeds(before, after, slot, /*circle_mask=*/true, 24, 6.0, 0.025, 1)) {
+        return true;
+    }
+    const Rect hroi = mapper.bottom_anchored_roi("hunger_zero", 0).clamped(fw, fh);
+    if (hroi.w >= 8 && hroi.h >= 8) {
+        const int px = std::max(1, (hroi.w * 15) / 100), py = std::max(1, (hroi.h * 15) / 100);
+        const Rect inner{hroi.x + px, hroi.y + py, std::max(1, hroi.w - 2 * px), std::max(1, hroi.h - 2 * py)};
+        if (region_diff_exceeds(before, after, inner, /*circle_mask=*/false, 28, 6.0, 0.020, 12)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
+                                                   perception::FramePerception& fp,
+                                                   const GuardPolicy& policy,
+                                                   double now_s,
+                                                   bool force_attempt) {
+    AutoEatExecutionResult res{};
+    bool triggered_by_toast = false;
+    auto finalize = [&](EatOutcome out, ErrorCode ec, EatStopReason sr, std::string msg,
+                        bool backoff = false, bool inv = false) {
+        res.outcome = out; res.error_code = ec; res.message = std::move(msg);
+        if (backoff) {
+            const double end_t = ctx.clock.valid() ? std::max(now_s, ctx.clock.now_s()) : now_s;
+            apply_post_eat_backoff(triggered_by_toast, res, end_t);
+        }
+        res.diagnostics.bag_misopens = bag_backoff_.openings();
+        res.diagnostics.no_gain_streak = no_gain_streak_;
+        res.diagnostics.cooldown_until_s = cooldown_until_s_;
+        res.diagnostics.set(sr, ec, res.message);
+        if (sr != EatStopReason::None || ec != ErrorCode::None) last_diagnostics_ = res.diagnostics;
+        if (inv) fp.invalidate();
+        return res;
+    };
+    auto stopped = [&](bool inv) {
+        return finalize(EatOutcome::Stopped, ErrorCode::TaskCancelled, EatStopReason::None, "已手动停止补食", false, inv);
+    };
+    auto sleep_ok = [&](double dt) {
+        return common::sleep_interruptible(&ctx.clock, dt, [&ctx]() { return ctx.should_stop(); });
+    };
+    auto restored_ok = [&]() {
+        (void)bag_backoff_.observe_recovery(true);
+        return finalize(EatOutcome::AteRestored, ErrorCode::None, EatStopReason::None, "自动补食成功，体力已恢复", true, true);
+    };
+    auto overeat_ok = [&]() {
+        res.overeat_cancelled = true;
+        return finalize(EatOutcome::OvereatDismissed, ErrorCode::None, EatStopReason::None,
+                        "命中过饱确认弹窗，已取消并停止连按", true, true);
+    };
+    auto bag_tripped = [&](bool inv) {
+        res.food_bag_circuit_broken = true;
+        return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::BagCircuitBroken,
+                        "连续 " + std::to_string(bag_backoff_.limit()) + " 次进食误开便携餐食包，已触发熔断暂停自动进食",
+                        true, inv);
+    };
+
+    if (!policy.allow_eat) return finalize(EatOutcome::PolicyDisabled, ErrorCode::None, EatStopReason::Disabled, "策略禁止自动吃食物");
+    if (policy.high_risk_no_touch || policy.defer_eat_while_casting) {
+        return finalize(EatOutcome::Deferred, ErrorCode::None, EatStopReason::None, "抛竿蓄力/高危期延迟进食");
+    }
+    if (bag_backoff_.paused()) return bag_tripped(false);
+    if (ctx.should_stop()) return stopped(false);
+    if (ctx.mapper == nullptr) {
+        return finalize(EatOutcome::CaptureFailed, ErrorCode::EnvRuntimeUnavailable, EatStopReason::None, "缺少 CoordMapper");
+    }
+
+    Image owned_initial;
+    perception::FramePerception local_initial_fp;
+    perception::FramePerception* initial_fp = &fp;
+    if (!fp.has_frame()) {
+        auto cap = ctx.capture_into_perception(local_initial_fp);
+        if (!cap.ok()) return finalize(EatOutcome::CaptureFailed, cap.code, EatStopReason::None, cap.error);
+        owned_initial = std::move(cap.value);
+        initial_fp = &local_initial_fp;
+    }
+
+    const StaminaVerdict verdict = evaluate_stamina(ctx, *initial_fp, policy, now_s);
+    triggered_by_toast = verdict.triggered_by_toast;
+    if (!force_attempt) {
+        switch (verdict.decision) {
+        case StaminaDecision::NotNeeded: return finalize(EatOutcome::NotNeeded, ErrorCode::None, EatStopReason::None, verdict.reason);
+        case StaminaDecision::DeferredCasting:
+        case StaminaDecision::CooldownActive:
+        case StaminaDecision::LatchSuppressed: return finalize(EatOutcome::Deferred, ErrorCode::None, EatStopReason::None, verdict.reason);
+        case StaminaDecision::SlotHiddenDeferred:
+            if (!config_.defer_when_slot_hidden ||
+                (config_.slot_reappear_timeout_s > 0.0 && ctx.clock.valid() && ctx.capture_frame)) break;
+            res.slot_hidden_deferred = true;
+            return finalize(EatOutcome::Deferred, ErrorCode::None, EatStopReason::None, verdict.reason);
+        case StaminaDecision::HudNotReady:
+            res.hud_pre_blocked = true;
+            return finalize(EatOutcome::Deferred, ErrorCode::None, EatStopReason::None, verdict.reason);
+        case StaminaDecision::NoFoodConfigured:
+            return finalize(EatOutcome::NoFoodConfigured, ErrorCode::GuardEatBlocked, EatStopReason::FoodNotConfigured, verdict.reason, true);
+        case StaminaDecision::CircuitBroken: return bag_tripped(false);
+        case StaminaDecision::DisabledByPolicy: return finalize(EatOutcome::PolicyDisabled, ErrorCode::None, EatStopReason::Disabled, verdict.reason);
+        case StaminaDecision::NeedEat:
+        case StaminaDecision::BagOpenNeedsClose: break;
+        }
+    }
+
+    if (ctx.touch == nullptr || !ctx.clock.valid() || !ctx.capture_frame) {
+        return finalize(EatOutcome::CaptureFailed, ErrorCode::EnvRuntimeUnavailable, EatStopReason::None, "缺少执行依赖");
+    }
+
+    FoodBagGuard bag_guard{};
+    bool prev_unverified = false, any_progress = false, last_click_failed = false;
+
+    for (int attempt = 0; attempt < config_.max_eat_attempts; ++attempt) {
+        if (ctx.should_stop()) return stopped(true);
+        if (bag_backoff_.paused()) return bag_tripped(true);
+
+        Image step_img;
+        perception::FramePerception step_fp;
+        perception::FramePerception* cur_fp = initial_fp;
+        if (attempt > 0) {
+            auto cap = ctx.capture_into_perception(step_fp);
+            if (!cap.ok()) return finalize(EatOutcome::CaptureFailed, cap.code, EatStopReason::None, cap.error, false, true);
+            step_img = std::move(cap.value);
+            cur_fp = &step_fp;
+        }
+
+        if (const FoodBagHit pre_bag = detect_bag_open(ctx, cur_fp->frame()); pre_bag.is_any_bag_open()) {
+            policy.prepare_touch_safely(ctx.touch);
+            Image settled;
+            const bool closed = close_misopened_bag(ctx, policy, pre_bag, bag_guard, res, settled);
+            if (ctx.should_stop()) return stopped(true);
+            if (bag_backoff_.paused()) return bag_tripped(true);
+            if (!closed || settled.empty()) {
+                return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked,
+                                EatStopReason::BagCloseUnconfirmed, "误开便携餐食包未能安全关闭，触发熔断", true, true);
+            }
+            step_img = std::move(settled);
+            if (++ctx.frame_seq == 0u) ctx.frame_seq = 1u;
+            step_fp.reset_for_frame(step_img.view(), ctx.frame_seq);
+            cur_fp = &step_fp;
+        }
+
+        perception::FoodPerception st = perceive_food(ctx, *cur_fp);
+        const bool slot_hidden =
+            (st.low_stamina_toast && !st.food_slot_visible) ||
+            ((force_attempt || prev_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
+             !check_slot_visible(ctx, cur_fp->frame()));
+        if (slot_hidden) {
+            const double wait_cap = config_.defer_when_slot_hidden ? config_.slot_reappear_timeout_s
+                                                                   : std::min(config_.slot_reappear_timeout_s, 0.35);
+            const double dl = ctx.clock.now_s() + wait_cap;
+            bool restored = false;
+            int wait_stalled = 0;
+            for (int iter = 0; iter < kMaxDeadlinePolls; ++iter) {
+                const PollStepStatus ps = advance_deadline_poll(ctx, dl, kSlotWaitPollS, wait_stalled);
+                if (ps == PollStepStatus::Stopped) return stopped(true);
+                if (ps == PollStepStatus::Expired) break;
+                perception::FramePerception wait_fp;
+                auto wcap = ctx.capture_into_perception(wait_fp);
+                if (!wcap.ok()) return finalize(EatOutcome::CaptureFailed, wcap.code, EatStopReason::None, wcap.error, false, true);
+                const perception::FoodPerception wst = perceive_food(ctx, wait_fp);
+                const bool visible_now = wst.food_slot_visible || (!hooks_.inspect_food && check_slot_visible(ctx, wcap.value.view()));
+                if (visible_now) {
+                    step_img = std::move(wcap.value);
+                    if (++ctx.frame_seq == 0u) ctx.frame_seq = 1u;
+                    step_fp.reset_for_frame(step_img.view(), ctx.frame_seq);
+                    step_fp.store_food(wst);
+                    cur_fp = &step_fp; st = wst; restored = true;
+                    break;
+                }
+            }
+            if (!restored && config_.defer_when_slot_hidden) {
+                res.slot_hidden_deferred = true;
+                if (res.attempts == 0) {
+                    return finalize(EatOutcome::Deferred, ErrorCode::None, EatStopReason::None,
+                                    "挥工具期间快捷食物槽短暂隐藏，暂缓本轮进食", false, attempt > 0);
+                }
+                if (any_progress) return restored_ok();
+                return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::PreWaitTimeout,
+                                "快捷食物槽持续隐藏未能复核", true, true);
+            }
+        }
+
+        const bool need_eat = st.hunger_zero || st.low_stamina_toast || (force_attempt && attempt == 0) || prev_unverified;
+        if (!need_eat) {
+            if (res.attempts == 0) {
+                return finalize(EatOutcome::NotNeeded, ErrorCode::None,
+                                res.food_bag_misopened ? EatStopReason::BagMisopened : EatStopReason::None,
+                                res.food_bag_misopened ? "已关闭误开背包，当前体力充足" : "当前体力充足，无需补食",
+                                res.food_bag_misopened, attempt > 0 || res.food_bag_misopened);
+            }
+            if (any_progress) return restored_ok();
+            return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::Unconfirmed,
+                            "自动补食未观测到生效证据，触发熔断", true, true);
+        }
+        const bool extra_empty_check =
+            !hooks_.inspect_food && ctx.food != nullptr && ctx.food->has_empty_template() &&
+            (!config_.defer_when_slot_hidden ||
+             ((force_attempt || prev_unverified) && !st.hunger_zero && !st.low_stamina_toast && check_slot_visible(ctx, cur_fp->frame()))) &&
+            ctx.food->match_empty_slot(cur_fp->frame(), *ctx.mapper) >= FoodVision::kEmptySlotGrayCcThreshold;
+        if (((st.hunger_zero || st.low_stamina_toast) && st.food_slot_visible && !st.food_configured) || extra_empty_check) {
+            const EatStopReason r = res.attempts > 0 ? EatStopReason::FoodExhausted : EatStopReason::FoodNotConfigured;
+            return finalize(EatOutcome::NoFoodConfigured, ErrorCode::GuardEatBlocked, r, "快捷食物槽为空", true, true);
+        }
+
+        // 仅裁剪 food_slot 与 hunger_zero 两个小 ROI 用于反馈差分，避免 1280x720 整帧深拷贝。
+        const ImageView pre_view = cur_fp->frame();
+        const Rect slot_roi = ctx.mapper->bottom_anchored_roi("food_slot", 0).clamped(pre_view.width(), pre_view.height());
+        const Rect h_raw = ctx.mapper->bottom_anchored_roi("hunger_zero", 0).clamped(pre_view.width(), pre_view.height());
+        Rect hunger_inner{};
+        if (h_raw.w >= 8 && h_raw.h >= 8) {
+            const int px = std::max(1, (h_raw.w * 15) / 100), py = std::max(1, (h_raw.h * 15) / 100);
+            hunger_inner = {h_raw.x + px, h_raw.y + py, std::max(1, h_raw.w - 2 * px), std::max(1, h_raw.h - 2 * py)};
+        }
+        Image before_slot, before_hunger;
+        if (!hooks_.has_hud_feedback) {
+            if (slot_roi.w >= 8 && slot_roi.h >= 8) before_slot = Image::from_view(pre_view.subview(slot_roi));
+            if (hunger_inner.w >= 4 && hunger_inner.h >= 4) before_hunger = Image::from_view(pre_view.subview(hunger_inner));
+        }
+        policy.prepare_touch_safely(ctx.touch);
+        ctx.touch->release_all();
+        if (!sleep_ok(kPreEatReleaseSettleS)) return stopped(true);
+
+        const Point eat_pt = ctx.mapper->bottom_anchored_point("eat_button");
+        ++res.attempts;
+        bool click_ok = ctx.touch->click_short(eat_pt.x, eat_pt.y, kEatTapHoldMs);
+        if (!click_ok) {
+            ctx.emit_warn("自动补食点击失败，释放残指后短暂补点一次");
+            ctx.touch->release_all();
+            if (!sleep_ok(kClickRetryGapS)) return stopped(true);
+            click_ok = ctx.touch->click_short(eat_pt.x, eat_pt.y, kEatTapHoldMs);
+        }
+        if (!click_ok) {
+            last_click_failed = true; prev_unverified = true;
+            if (attempt + 1 < config_.max_eat_attempts) (void)sleep_ok(kFailedAttemptGapS);
+            continue;
+        }
+        last_click_failed = false;
+
+        const double settle_w = (st.hunger_zero || st.low_stamina_toast)
+                                    ? config_.settle_timeout_s
+                                    : std::min(config_.settle_timeout_s, kForceNoIndicatorSettleCapS);
+        const double deadline = ctx.clock.now_s() + settle_w;
+        bool hunger_cleared = false, hud_fb = false, bag_opened = false, first_poll = true;
+        int settle_stalled = 0;
+        for (int iter = 0; iter < kMaxDeadlinePolls; ++iter) {
+            const double step = first_poll ? std::min(config_.poll_interval_s, kFirstPollCapS) : config_.poll_interval_s;
+            first_poll = false;
+            const PollStepStatus ps = advance_deadline_poll(ctx, deadline, step, settle_stalled);
+            if (ps == PollStepStatus::Stopped) return stopped(true);
+            if (ps == PollStepStatus::Expired) break;
+            perception::FramePerception after_fp;
+            auto after = ctx.capture_into_perception(after_fp);
+            if (!after.ok()) return finalize(EatOutcome::CaptureFailed, after.code, EatStopReason::None, after.error, false, true);
+
+            // 必须先于食槽像素差分检测是否误开背包，防止背包 UI 伪造食槽变化。
+            if (const FoodBagHit after_bag = detect_bag_open(ctx, after.value.view()); after_bag.is_any_bag_open()) {
+                hunger_cleared = false; hud_fb = false; bag_opened = true;
+                Image settled;
+                const bool closed = close_misopened_bag(ctx, policy, after_bag, bag_guard, res, settled);
+                if (ctx.should_stop()) return stopped(true);
+                if (bag_backoff_.paused()) return bag_tripped(true);
+                if (!closed) {
+                    return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked,
+                                    EatStopReason::BagCloseUnconfirmed, "误开便携餐食包未能安全关闭，触发熔断", true, true);
+                }
+                break;
+            }
+            if (dismiss_overeat_confirm(ctx, after_fp)) return overeat_ok();
+            const perception::FoodPerception after_st = perceive_food(ctx, after_fp);
+            if (st.hunger_zero && !after_st.hunger_zero) { hunger_cleared = true; any_progress = true; }
+            if (!hud_fb) {
+                bool chg = hooks_.has_hud_feedback ? hooks_.has_hud_feedback(pre_view, after.value.view(), *ctx.mapper) : false;
+                if (!hooks_.has_hud_feedback && after.value.width() == pre_view.width() && after.value.height() == pre_view.height()) {
+                    const ImageView av = after.value.view();
+                    if (!before_slot.empty()) {
+                        chg = region_diff_exceeds(before_slot.view(), av.subview(slot_roi), {0, 0, slot_roi.w, slot_roi.h}, true, 24, 6.0, 0.025, 1);
+                    }
+                    if (!chg && !before_hunger.empty()) {
+                        chg = region_diff_exceeds(before_hunger.view(), av.subview(hunger_inner), {0, 0, hunger_inner.w, hunger_inner.h}, false, 28, 6.0, 0.020, 12);
+                    }
+                }
+                if (chg || (after_st.food_slot_visible && !after_st.food_configured)) { hud_fb = true; any_progress = true; }
+            }
+            if (!after_st.hunger_zero && !after_st.low_stamina_toast && (hunger_cleared || hud_fb)) return restored_ok();
+        }
+        if (bag_opened) { prev_unverified = true; continue; }
+        if (hunger_cleared || hud_fb) {
+            const double fade_dl = ctx.clock.now_s() + kToastFadeWaitS;
+            bool hunger_still_zero = st.hunger_zero && !hunger_cleared;
+            int fade_stalled = 0;
+            for (int iter = 0; iter < kMaxDeadlinePolls; ++iter) {
+                const PollStepStatus ps = advance_deadline_poll(ctx, fade_dl, 0.30, fade_stalled);
+                if (ps == PollStepStatus::Stopped) return stopped(true);
+                if (ps == PollStepStatus::Expired) break;
+                perception::FramePerception fade_fp;
+                if (auto after2 = ctx.capture_into_perception(fade_fp); after2.ok()) {
+                    if (dismiss_overeat_confirm(ctx, fade_fp)) return overeat_ok();
+                    const perception::FoodPerception st2 = perceive_food(ctx, fade_fp);
+                    hunger_still_zero = st2.hunger_zero;
+                    if (!st2.hunger_zero && !st2.low_stamina_toast) break;
+                }
+            }
+            if (hunger_cleared || !hunger_still_zero) return restored_ok();
+        }
+        prev_unverified = true;
+    }
+
+    const EatStopReason final_reason =
+        last_click_failed ? EatStopReason::ClickFailed
+                          : (res.food_bag_misopened ? EatStopReason::BagMisopened : EatStopReason::Unconfirmed);
+    return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, final_reason,
+                    last_click_failed ? "连续点击进食按钮均注入失败，触发熔断"
+                                      : "连续尝试吃食达到上限仍未恢复体力，触发熔断",
+                    true, true);
+}
+
+} // namespace petit::services

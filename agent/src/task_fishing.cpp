@@ -15,6 +15,9 @@
 #include "petit/fixed_fishing_helper.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/services/eat_service.hpp"
+#include "petit/services/tool_service.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -90,99 +93,16 @@ bool is_idle_hud(TaskContext& ctx, const ImageView& frame) {
 }
 
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame) {
-    if (ctx.hud_probe == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr || ctx.clock == nullptr) {
+    if (ctx.hud_probe == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr ||
+        ctx.clock == nullptr || frame.empty()) {
         return;
     }
-    if (ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper)) {
-        return;
-    }
-    if (ctx.frames == nullptr) {
-        detail::emit_warn(ctx, "无法抓帧校验右侧工具栏展开状态，跳过点击钓竿以防误触「星湾」");
-        return;
-    }
-    // 防抖复核：钓获/收竿动画恢复空闲 HUD 期间，单帧 is_rod_equipped 可能短暂误判为未持竿；
-    // 连续 2 次短间隔复核仍未持竿时才展开工具栏，避免在已持钓竿（✓）时误开工具栏空耗 4~5s。
-    Image debounced_frame;
-    for (const double delay_s : {0.16, 0.20}) {
-        if (ctx.should_stop()) return;
-        ctx.clock->sleep_s(delay_s);
-        if (ctx.should_stop()) return;
-        if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
-            if (ctx.hud_probe->is_rod_equipped(rc.value.view(), *ctx.mapper)) {
-                return;
-            }
-            debounced_frame = std::move(rc.value);
-        }
-    }
-    const ImageView base_view = !debounced_frame.empty() ? debounced_frame.view() : frame;
-
-    // 实机风险护栏：移动端短点 (1165,360) 仅触发空手交互，必须长按 ~0.65s 才能展开右侧微弧工具栏；
-    // 未展开工具栏时盲点 wheel_rod (1038,63) 会误触右上角「星湾」(1032..1088, 11..92)。
-    // 仅当右侧工具胶囊区 (960,40,150,220) 帧差 >= 18.0（实测展开 63~131，未展开≈0）或 OCR 识出钓竿时才点击。
-    constexpr double kExpandDiffThreshold = 18.0;
-    constexpr int kMaxAttempts = 2;
-    const Point wheel = ctx.mapper->point("tool_wheel");
-    const Rect panel_roi = ctx.mapper->map_roi({Anchor::TopRight, -320.0, 40.0, 150.0, 220.0});
-    const Rect bar_roi = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 10.0, 310.0, 630.0});
-
-    Image before_gray = to_gray8(base_view.subview(panel_roi));
-    detail::emit_info(ctx, "当前未手持钓竿，正在长按右侧工具钮展开工具栏切换「钓竿」……");
-
-    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
-        if (ctx.should_stop()) return;
-        if (attempt > 1) {
-            if (auto bc = ctx.frames->capture(); bc.ok()) {
-                if (ctx.hud_probe->is_rod_equipped(bc.value.view(), *ctx.mapper)) return;
-                before_gray = to_gray8(bc.value.view().subview(panel_roi));
-            }
-        }
-        (void)detail::hold_click_action(ctx, wheel, 0.65);
-        ctx.clock->sleep_s(0.45);
-        if (ctx.should_stop()) return;
-
-        auto wc = ctx.frames->capture();
-        if (!wc.ok()) {
-            detail::emit_warn(ctx, "打开工具栏后截屏失败，放弃点击以防误触「星湾」");
-            return;
-        }
-        const ImageView wv = wc.value.view();
-        if (ctx.hud_probe->is_rod_equipped(wv, *ctx.mapper)) {
-            return;
-        }
-
-        Point rod = ctx.mapper->point("wheel_rod");
-        bool ocr_found = false;
-        if (ctx.ocr != nullptr) {
-            if (auto hit = detail::find_ocr_roi(ctx, wv, bar_roi, {"钓竿", "鱼竿"}); hit.has_value()) {
-                rod = hit->box.center();
-                ocr_found = true;
-            }
-        }
-
-        const Image after_gray = to_gray8(wv.subview(panel_roi));
-        double diff = 0.0;
-        if (!before_gray.empty() && before_gray.width() == after_gray.width() &&
-            before_gray.height() == after_gray.height()) {
-            diff = mean_absdiff_gray(before_gray.view(), after_gray.view());
-        }
-
-        if (ocr_found || diff >= kExpandDiffThreshold) {
-            detail::emit_info(ctx, ocr_found
-                                       ? "OCR 已识别工具栏「钓竿」，点击切换"
-                                       : ("已确认工具栏展开（帧差=" +
-                                          std::to_string(static_cast<int>(std::lround(diff))) +
-                                          "），点击回退坐标切换「钓竿」"));
-            (void)ctx.touch->click(rod.x, rod.y);
-            ctx.clock->sleep_s(0.75);
-            return;
-        }
-
-        detail::emit_warn(ctx, "第 " + std::to_string(attempt) + "/" + std::to_string(kMaxAttempts) +
-                                   " 次未确认右侧工具栏展开（帧差=" +
-                                   std::to_string(static_cast<int>(std::lround(diff))) +
-                                   " < 18，且未识出钓竿），拒绝盲点以防误触「星湾」");
-        before_gray = after_gray;
-    }
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+    services::ToolService tool_svc;
+    (void)tool_svc.set_tool_equipped(
+        sctx, fp, services::ToolKind::FishingRod, /*want_equipped=*/true, services::GuardPolicy::standard());
 }
 
 bool retract_cast_and_wait(TaskContext& ctx) {
@@ -299,70 +219,20 @@ void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame) {
     ::petit::ensure_rod_equipped(ctx, frame);
 }
 
-// 举着钓竿时角色不能移动，巡海/走路前必须切回空手。
-// 与 ensure_rod_equipped 走同一条工具栏路径，只是目标状态相反；返回是否已脱手。
+// 举着钓竿时角色不能移动，巡海/走路前必须切回空手；复用 L2 ToolService 统一收竿路径。
 bool stow_rod_if_equipped(TaskContext& ctx, const ImageView& frame) {
     if (ctx.hud_probe == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr ||
-        ctx.clock == nullptr || ctx.frames == nullptr) {
+        ctx.clock == nullptr || ctx.frames == nullptr || frame.empty()) {
         return false;
     }
-    ImageView cur = frame;
-    if (cur.empty()) return false;
-    if (!ctx.hud_probe->is_rod_equipped(cur, *ctx.mapper)) return true;
-
-    constexpr double kExpandDiffThreshold = 18.0;
-    const Point wheel = ctx.mapper->point("tool_wheel");
-    const Rect panel_roi = ctx.mapper->map_roi({Anchor::TopRight, -320.0, 40.0, 150.0, 220.0});
-    const Rect bar_roi = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 10.0, 310.0, 630.0});
-    Image before_gray = to_gray8(cur.subview(panel_roi));
-
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        if (ctx.should_stop()) return false;
-        if (attempt > 0) {
-            if (auto bc = ctx.frames->capture(); bc.ok() && !bc.value.empty()) {
-                if (!ctx.hud_probe->is_rod_equipped(bc.value.view(), *ctx.mapper)) return true;
-                before_gray = to_gray8(bc.value.view().subview(panel_roi));
-            }
-        }
-        (void)detail::hold_click_action(ctx, wheel, 0.65);
-        ctx.clock->sleep_s(0.45);
-        if (ctx.should_stop()) return false;
-        auto wc = ctx.frames->capture();
-        if (!wc.ok() || wc.value.empty()) return false;
-        const ImageView wv = wc.value.view();
-        if (!ctx.hud_probe->is_rod_equipped(wv, *ctx.mapper)) return true;
-
-        Point rod = ctx.mapper->point("wheel_rod");
-        bool ocr_found = false;
-        if (ctx.ocr != nullptr) {
-            if (auto hit = detail::find_ocr_roi(ctx, wv, bar_roi, {"钓竿", "鱼竿"}); hit.has_value()) {
-                rod = hit->box.center();
-                ocr_found = true;
-            }
-        }
-        const Image after_gray = to_gray8(wv.subview(panel_roi));
-        double diff = 0.0;
-        if (!before_gray.empty() && before_gray.width() == after_gray.width() &&
-            before_gray.height() == after_gray.height()) {
-            diff = mean_absdiff_gray(before_gray.view(), after_gray.view());
-        }
-        if (!ocr_found && diff < kExpandDiffThreshold) {
-            detail::emit_warn(ctx, "收竿时未确认右侧工具栏展开（帧差<18 且无钓竿文本），拒绝盲点以防误触「星湾」");
-            before_gray = after_gray;
-            continue;
-        }
-
-        // 工具栏已展开时再点一次钓竿槽位就会切回空手。
-        (void)ctx.touch->click(rod.x, rod.y);
-        ctx.clock->sleep_s(0.35);
-        if (ctx.should_stop()) return false;
-        auto after = ctx.frames->capture();
-        if (after.ok() && !after.value.empty() &&
-            !ctx.hud_probe->is_rod_equipped(after.value.view(), *ctx.mapper)) {
-            return true;
-        }
-    }
-    return false;
+    services::ServiceContext sctx = detail::make_service_context(ctx);
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+    services::ToolService tool_svc;
+    return tool_svc
+        .set_tool_equipped(sctx, fp, services::ToolKind::FishingRod, /*want_equipped=*/false,
+                           services::GuardPolicy::standard())
+        .ok();
 }
 } // namespace detail
 
@@ -435,42 +305,18 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
     if (frame.empty() || ctx.mapper == nullptr) {
         return false;
     }
-    if (is_map_overlay_frame(frame)) {
+    if (is_map_overlay_frame(frame) ||
+        BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper) ||
+        (ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value())) {
         return false;
     }
-    if (detect_incoming_call_popup(frame, *ctx.mapper).has_value()) {
-        return false;
-    }
-    if (detect_friend_summary_popup(frame, *ctx.mapper).has_value()) {
-        return false;
-    }
-    const bool has_hud_probe = (ctx.hud_probe != nullptr);
-    const bool idle_hud = has_hud_probe && ctx.hud_probe->is_idle_hud(frame, *ctx.mapper);
-    if (require_idle_hud && has_hud_probe && !idle_hud) {
-        return false;
-    }
-    if (ctx.dialogue != nullptr && ctx.dialogue->detect(frame, *ctx.mapper).has_value()) {
-        return false;
-    }
-    if (DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper)) {
-        // 晴天亮沙滩/浅色地面易在底部气泡区触发纯色暖奶油误报；
-        // 当主世界空闲持竿 HUD 或橙色 0 体力锚点明确可见且无对话选项胶囊时，不视为真实对话气泡。
-        const bool has_pills = !DialogueDetector::find_choice_pills(frame, *ctx.mapper).empty();
-        const bool main_world_hud_visible =
-            idle_hud ||
-            (ctx.food != nullptr &&
-             ctx.food->match_hunger_zero(frame, *ctx.mapper) >= FoodVision::kZeroMaskCcThreshold);
-        if (!main_world_hud_visible || has_pills) {
-            return false;
-        }
-    }
-    if (BiteDetector::detect_cast_button_gold_ring(frame, *ctx.mapper)) {
-        return false;
-    }
-    if (ctx.bite != nullptr && ctx.bite->detect(frame, *ctx.mapper).has_value()) {
-        return false;
-    }
-    return true;
+    services::AutoEatServiceConfig ecfg{};
+    ecfg.require_idle_hud = require_idle_hud;
+    services::AutoEatService eat_svc(ecfg);
+    const services::ServiceContext sctx = detail::make_service_context(ctx);
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+    return eat_svc.is_pre_eat_hud_ready(sctx, fp, services::GuardPolicy::standard());
 }
 
 bool retract_if_line_still_active(TaskContext& ctx,

@@ -90,9 +90,11 @@ std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView
     if (ctx.should_stop()) {
         return std::nullopt;
     }
-    if (const auto h = detail::find_ocr_any(tr, {"活动中心", "星海唤舟", "星湾", "络米足迹", "背包", "街市导览"});
-        h.has_value()) {
-        return "右上角主界面(" + h->text + ")";
+    const auto& lexicon = perception::default_ui_lexicon();
+    const auto tr_texts = perception::extract_ocr_texts(tr);
+    if (lexicon.is_top_right_hud(tr_texts, /*reject_blocking=*/true)) {
+        const auto label = lexicon.find_first_match(tr_texts, perception::LexiconCategory::TopRightHud);
+        return "右上角主界面(" + (label.has_value() ? std::string(*label) : tr_texts.front()) + ")";
     }
 
     // 主世界展开右侧工具栏抽屉时会遮挡 top_right_hud 与右下角鱼竿图标，
@@ -238,11 +240,18 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     }
     if (ctx.should_stop()) return false;
 
-    // 2. 纯视觉底部暗色半透明「每日星光播报」框：
+    // 2. 纯视觉底部暗色半透明「每日星光播报」框 & 3. 常规对话气泡：
+    //    通过 FramePerception + DialogueService 单帧只算 1 次视觉特征，消灭同帧重复 detect/cream/pills/dark 检测。
+    perception::FramePerception fp;
+    fp.reset_for_frame(fv, 1);
+    const services::ServiceContext sctx = detail::make_service_context(ctx);
+    services::DialogueService dlg_svc{};
+    const auto& dp = dlg_svc.perceive(fp, sctx);
+
     //    - 若主世界空闲 HUD (is_idle_hud) 已可见但无上方 OCR 播报关键词佐证，不凭纯视觉阻断进服；
     //    - 否则受连续 <= 3 次且帧差 >= 2.0 熔断保护，杜绝深色场景卡死进服至超时。
     const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-    if (!bcast_guard.tripped && !idle_hud && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper)) {
+    if (!bcast_guard.tripped && !idle_hud && dp.has_dark_broadcast) {
         Image cur_gray = extract_start_broadcast_core_gray(fv, *ctx.mapper);
         const bool unchanged = !bcast_guard.last_visual_gray.empty() &&
                                start_mean_absdiff_gray(bcast_guard.last_visual_gray, cur_gray) < 2.0;
@@ -273,9 +282,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗（含每日播报「鹊可」奶油气泡，预算 15s 一次点完多段台词）。
     if (ctx.should_stop()) return false;
     const bool has_dialogue =
-        DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
-        (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
-        (DialogueDetector::find_choice_pills(fv, *ctx.mapper).size() >= 2u);
+        dp.has_cream_bubble || dp.has_dialogue_hit || (dp.choice_pills.size() >= 2u);
     if (has_dialogue) {
         const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 15.0, /*relock_pitch_after=*/false, &fv);
         if (rec.was_blocked) {
@@ -377,18 +384,8 @@ bool is_start_loading_screen(TaskContext& ctx,
            is_age_rating_splash_blocking(fv, loading_hits);
 }
 
-bool is_guide_modal_button_text(std::string_view raw) {
-    while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= 0x20u) {
-        raw.remove_prefix(1);
-    }
-    while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= 0x20u) {
-        raw.remove_suffix(1);
-    }
-    return raw == "学会了" || raw == "知道了" || raw == "我知道了" || raw == "明白了";
-}
-
 // 严格只读的主世界遮挡识别（绝不调用 ctx.touch）：供 probe_world_ready 过滤手机菜单、登录/协议、更新弹窗、
-// 引导跳过遮罩、播报/对话气泡及奖励/月卡/好友总结/教学弹窗。
+// 引导跳过遮罩、播报/对话气泡及奖励/月卡/好友总结/教学弹窗；复用 FramePerception + DialogueService + ui_lexicon。
 std::optional<std::string> detect_readonly_world_blocker(TaskContext& ctx,
                                                          const ImageView& fv,
                                                          const std::vector<OcrHit>& dlg_hits,
@@ -401,10 +398,21 @@ std::optional<std::string> detect_readonly_world_blocker(TaskContext& ctx,
         return std::string("phone_menu");
     }
 
+    perception::FramePerception fp;
+    fp.reset_for_frame(fv, 1);
+    const services::ServiceContext sctx = detail::make_service_context(ctx);
+    const auto& lexicon = perception::default_ui_lexicon();
+
+    auto cached_ocr = [&](const Rect& roi) -> std::vector<OcrHit> {
+        if (!sctx.ocr.valid() || roi.empty()) return {};
+        auto r = fp.get_ocr_roi(sctx.ocr, roi);
+        return r.ok() ? std::move(r.value) : std::vector<OcrHit>{};
+    };
+
     const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
     const bool is_login_modal =
         detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value() &&
-        !detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+        !detail::find_ocr_any(cached_ocr(login_toast_roi), {"欢迎进入游戏"}).has_value();
     if (is_login_modal) {
         out_stage = StartGameStage::ManualLoginGuard;
         out_login_guard = true;
@@ -431,81 +439,66 @@ std::optional<std::string> detect_readonly_world_blocker(TaskContext& ctx,
         return std::string("broadcast_ocr");
     }
 
-    const bool has_dialogue =
-        DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
-        (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
-        (DialogueDetector::find_choice_pills(fv, *ctx.mapper).size() >= 2u);
-    if (has_dialogue) {
+    services::DialogueService dlg_svc{};
+    const auto& dp = dlg_svc.perceive(fp, sctx);
+    if (dp.has_cream_bubble || dp.has_dialogue_hit || (dp.choice_pills.size() >= 2u)) {
         out_stage = StartGameStage::PostEntryPopup;
         return std::string("dialogue_overlay");
     }
 
     const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-    if (!idle_hud && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper)) {
+    if (!idle_hud && dp.has_dark_broadcast) {
         out_stage = StartGameStage::PostEntryPopup;
         return std::string("dark_broadcast_box");
     }
 
     if (detect_friend_summary_popup(fv, *ctx.mapper).has_value()) {
-        if (ctx.ocr == nullptr) {
-            out_stage = StartGameStage::PostEntryPopup;
-            return std::string("friend_summary");
-        }
-        std::vector<std::string> title_texts;
-        for (const auto& h : detail::ocr_roi(ctx, fv, ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec))) {
-            if (!h.text.empty()) title_texts.push_back(h.text);
-        }
-        if (contains_any_keyword(title_texts, friend_summary_keywords())) {
+        if (ctx.ocr == nullptr ||
+            lexicon.is_friend_summary(
+                perception::extract_ocr_texts(cached_ocr(ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec))))) {
             out_stage = StartGameStage::PostEntryPopup;
             return std::string("friend_summary");
         }
     }
 
     if (ctx.ocr != nullptr) {
-        const auto reward_prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
-        const auto reward_title_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_title"));
+        const auto reward_prompt_hits = cached_ocr(ctx.mapper->roi("reward_prompt"));
+        const auto reward_title_hits = cached_ocr(ctx.mapper->roi("reward_title"));
         if (ClaimVision::is_reward_popup_prompt(reward_prompt_hits) ||
             ClaimVision::is_reward_popup_title(reward_title_hits)) {
             out_stage = StartGameStage::PostEntryPopup;
             return std::string("reward_popup");
         }
 
-        const auto blocking_prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_prompt"));
-        const auto blocking_modal_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_modal"));
-        std::vector<std::string> prompt_texts;
-        std::vector<std::string> modal_texts;
-        std::vector<std::string> combined;
+        const auto blocking_prompt_hits = cached_ocr(ctx.mapper->roi("blocking_prompt"));
+        const auto blocking_modal_hits = cached_ocr(ctx.mapper->roi("blocking_modal"));
         for (const auto& h : blocking_prompt_hits) {
-            if (!h.text.empty()) {
-                prompt_texts.push_back(h.text);
-                combined.push_back(h.text);
-            }
-            if (is_guide_modal_button_text(h.text)) {
+            if (lexicon.is_guide_modal_button(h.text, /*has_guide_context=*/false)) {
                 out_stage = StartGameStage::PostEntryPopup;
                 return std::string("guide_modal");
             }
         }
         for (const auto& h : blocking_modal_hits) {
-            if (!h.text.empty()) {
-                modal_texts.push_back(h.text);
-                combined.push_back(h.text);
-            }
-            if (is_guide_modal_button_text(h.text)) {
+            if (lexicon.is_guide_modal_button(h.text, /*has_guide_context=*/false)) {
                 out_stage = StartGameStage::PostEntryPopup;
                 return std::string("guide_modal");
             }
         }
-        for (const auto& h : reward_prompt_hits) {
-            if (!h.text.empty()) combined.push_back(h.text);
-        }
-        for (const auto& h : dlg_hits) {
-            if (!h.text.empty()) combined.push_back(h.text);
-        }
-        if (detail::is_monthly_card_overlay_texts(combined) ||
-            contains_any_keyword(combined, friend_summary_keywords()) ||
-            contains_any_keyword(prompt_texts, blocking_overlay_prompt_keywords()) ||
-            contains_any_keyword(modal_texts, blocking_overlay_title_keywords()) ||
-            contains_any_keyword(combined, {"点击空白处关闭"})) {
+
+        const auto prompt_texts = perception::extract_ocr_texts(blocking_prompt_hits);
+        const auto modal_texts = perception::extract_ocr_texts(blocking_modal_hits);
+        std::vector<std::string> combined = prompt_texts;
+        combined.insert(combined.end(), modal_texts.begin(), modal_texts.end());
+        auto reward_texts = perception::extract_ocr_texts(reward_prompt_hits);
+        combined.insert(combined.end(), reward_texts.begin(), reward_texts.end());
+        auto dlg_texts = perception::extract_ocr_texts(dlg_hits);
+        combined.insert(combined.end(), dlg_texts.begin(), dlg_texts.end());
+
+        if (lexicon.is_monthly_card_overlay(combined) ||
+            lexicon.is_friend_summary(combined) ||
+            lexicon.contains_any(prompt_texts, perception::LexiconCategory::BlockingOverlayPrompt) ||
+            lexicon.contains_any(modal_texts, perception::LexiconCategory::BlockingOverlayTitle) ||
+            lexicon.contains_any(combined, perception::LexiconCategory::BlankClosePrompt)) {
             out_stage = StartGameStage::PostEntryPopup;
             return std::string("blocking_overlay");
         }
@@ -1176,25 +1169,28 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             for (const auto& h : dlg_hits) {
                 if (!h.text.empty()) combined_texts.push_back(h.text);
             }
-            // 防付费误点护栏：命中购买/续费/充值/支付/价格/开通/订阅/商城/退出等关键词或后置守卫已熔断时严禁继续自动点击。
+            // 防付费误点护栏：统一复用 ui_lexicon 付费/通行证付费/退出禁词与月卡/轻弹窗词表。
+            const auto& lexicon = perception::default_ui_lexicon();
             if (!bcast_guard.reward_guard_tripped &&
-                !contains_any_keyword(combined_texts, blocking_overlay_forbid_keywords()) &&
-                !contains_any_keyword(combined_texts, {"支付"})) {
-                const bool is_monthly_card = detail::is_monthly_card_overlay_texts(combined_texts);
+                !lexicon.has_payment_or_forbid_risk(combined_texts) &&
+                !lexicon.has_exit_forbid(combined_texts) &&
+                !lexicon.contains_any(combined_texts, perception::LexiconCategory::BattlePassPayForbid)) {
+                const bool is_monthly_card = lexicon.is_monthly_card_overlay(combined_texts);
                 const bool has_strict_monthly_title =
-                    contains_any_keyword(combined_texts, {"种星月卡每日福利", "季卡每日赠礼"});
-                std::optional<OcrHit> cont;
-                for (std::string_view kw : blocking_overlay_prompt_keywords()) {
-                    for (const auto& h : prompt_hits) {
-                        if (h.text.find(kw) != std::string::npos) {
-                            cont = h;
-                            break;
+                    lexicon.contains_any(combined_texts, perception::LexiconCategory::MonthlyCardTitle);
+                auto find_lex_hit = [&](perception::LexiconCategory cat) -> std::optional<OcrHit> {
+                    for (const auto& kw : lexicon.keywords(cat)) {
+                        for (const auto& h : prompt_hits) {
+                            if (!kw.empty() && h.text.find(kw) != std::string::npos) {
+                                return h;
+                            }
                         }
                     }
-                    if (cont.has_value()) break;
-                }
+                    return std::nullopt;
+                };
+                std::optional<OcrHit> cont = find_lex_hit(perception::LexiconCategory::BlockingOverlayPrompt);
                 if (!cont.has_value()) {
-                    cont = detail::find_ocr_any(prompt_hits, {"跳过", "知道了", "不再提示"});
+                    cont = find_lex_hit(perception::LexiconCategory::PostEntryDismissPrompt);
                 }
                 if (cont.has_value() || has_strict_monthly_title) {
                     if (abort_if_stopped()) {
@@ -1222,7 +1218,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         if (is_monthly_card || has_strict_monthly_title) {
                             const auto follow = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
                             res.popups_dismissed += follow.dismissed_clicks + follow.back_fallbacks;
-                            if (follow.blocked_unsafe || follow.limit_exceeded) {
+                            if (follow.blocked_unsafe || follow.limit_exceeded ||
+                                (!follow.cleared && !ctx.should_stop())) {
                                 bcast_guard.reward_guard_tripped = true;
                                 detail::emit_warn(ctx, "进游领奖弹窗守卫触发止损（" + follow.stop_reason +
                                                            "），已停止对该弹窗继续自动点击");

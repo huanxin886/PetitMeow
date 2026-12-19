@@ -1,5 +1,4 @@
 #include "petit/tasks_v2.hpp"
-#include "stamina_toast_latch.hpp"
 #include "task_internal.hpp"
 
 #include <algorithm>
@@ -18,6 +17,8 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/services/eat_service.hpp"
 #include "petit/shop_craft.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -326,11 +327,12 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     std::vector<Rect> prev_choice_boxes;
     int choice_empty_ocr_streak = 0;
     std::string last_choice_blocked_kw;
-    double last_eat_t = -1e9;
-    double eat_cooldown_until = -1e9;
-    double eat_guard_until = -1e9;
-    int eat_no_gain_streak = 0;
-    detail::StaminaToastEatLatch eat_toast_latch{};
+    services::AutoEatService eat_service{};
+    if (ctx.food != nullptr) {
+        eat_service.bag_backoff() = ctx.food->bag_backoff();
+    }
+    services::ServiceContext assist_sctx = detail::make_service_context(ctx);
+    std::uint64_t assist_eat_seq = 0;
     double last_fish_t = -1e9;
     double last_pickup_t = -1e9;
     double last_jump_t = -1e9;
@@ -532,86 +534,54 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         const bool in_dlg_action_guard = (now - dlg_exit_t) < 0.55;
         const bool in_dlg_eat_guard = (now - dlg_exit_t) < 0.60;
 
-        // 优先级 3：自动吃食（#545/#582 便携餐食包误开保护：第 2 次误开延长冷却至 4.2s，连续 3 次熔断，
-        // 严格仅由真实 EatOutcome::AteRestored 连续 2 次恢复体力重置误开计数，杜绝短时吐司消退或空闲轮询击穿熔断；
-        // 兼容移动端挥斧期间快捷食物槽动态隐藏）。
+        // 优先级 3：自动吃食（统一委托 L2 AutoEatService：含同帧 FramePerception 共享、吐司单次锁存、
+        // 便携餐食包误开阶梯冷却/3 次熔断与连续 2 次恢复清零，兼容移动端挥工具期间食物槽动态隐藏）。
         bool eat_ran_this_tick = false;
         auto lazy_eat_check = [&]() {
             if (!cfg.enable_auto_eat || !ctx.food || in_dlg_eat_guard) return;
             auto& backoff = ctx.food->bag_backoff();
-            if (backoff.paused()) {
+            eat_service.bag_backoff() = backoff;
+            if (eat_service.bag_backoff().paused()) {
                 res.food_bag_circuit_broken = true;
                 return;
             }
-            const bool latch_armed = eat_toast_latch.consumed();
-            if (!latch_armed && now < eat_cooldown_until) return;
-            const auto fst = ctx.food->inspect(fv, *ctx.mapper);
-            const bool need_eat_signal = fst.hunger_zero || fst.low_stamina_toast;
-            bool hud_ready = false;
-            if (latch_armed) {
-                hud_ready = is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true);
-                // 仅在清晰空闲 HUD 且吐司彻底消退时解锁单次吐司锁存；进食动画遮挡 HUD 期间不解锁。
-                eat_toast_latch.observe(hud_ready, fst.food_slot_visible, fst.hunger_zero, fst.low_stamina_toast);
-            }
-            if (now < eat_cooldown_until) return;
-            if (!need_eat_signal) {
-                eat_no_gain_streak = 0;
+            const bool latch_armed = eat_service.toast_latch().consumed();
+            if (!latch_armed && now < eat_service.cooldown_until_s()) return;
+            if (is_map_overlay_frame(fv) ||
+                BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) ||
+                (ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value())) {
                 return;
             }
-            if (!eat_toast_latch.should_trigger(fst.hunger_zero, fst.low_stamina_toast)) {
+            perception::FramePerception eat_fp;
+            eat_fp.reset_for_frame(fv, ++assist_eat_seq);
+            const services::GuardPolicy eat_policy = services::GuardPolicy::standard();
+            const auto verdict = eat_service.evaluate_stamina(assist_sctx, eat_fp, eat_policy, now);
+            if (!verdict.should_execute()) {
+                if (verdict.decision == services::StaminaDecision::CircuitBroken) {
+                    res.food_bag_circuit_broken = true;
+                }
                 return;
             }
-            // 挥斧/挥工具短暂隐藏快捷食物槽期间不盲点、不累加无提升计数、不误报食物耗尽。
-            if (fst.low_stamina_toast && !fst.food_slot_visible) {
-                return;
-            }
-            // 使用工具/抛竿或打开地图/来电/好友总结/对话/菜单时直接跳过，既不盲点也不累加无提升计数。
-            if (!latch_armed) {
-                hud_ready = is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true);
-            }
-            if (!hud_ready) return;
             const int prev_openings = backoff.openings();
-            const bool triggered_by_toast = !fst.hunger_zero && fst.low_stamina_toast;
-            bool pre_blocked = false;
-            const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false, 1.2, 0.12, &pre_blocked);
-            if (pre_blocked || er.slot_hidden_deferred) return;
+            const auto er = eat_service.execute_eat(assist_sctx, eat_fp, eat_policy, now, /*force_attempt=*/false);
+            backoff = eat_service.bag_backoff();
+            if (er.hud_pre_blocked || er.slot_hidden_deferred ||
+                er.outcome == services::EatOutcome::Deferred ||
+                er.outcome == services::EatOutcome::PolicyDisabled) {
+                return;
+            }
             eat_ran_this_tick = true;
-            last_eat_t = ctx.clock->now_s();
-            eat_toast_latch.on_eat_result(triggered_by_toast, er, backoff.openings());
             if (er.food_bag_misopened) {
                 ++res.food_bag_misopens;
             }
             if (er.food_bag_circuit_broken || backoff.paused()) {
                 res.food_bag_circuit_broken = true;
-                eat_cooldown_until = last_eat_t + 8.00;
                 return;
             }
-            if (er.outcome == EatOutcome::AteRestored) {
+            if (er.outcome == services::EatOutcome::AteRestored) {
                 ++res.eat_actions;
-                eat_no_gain_streak = 0;
-                eat_guard_until = last_eat_t + 2.40;
-                eat_cooldown_until = last_eat_t + 4.20;
                 if (prev_openings > 0 && backoff.openings() == 0) {
                     detail::emit_info(ctx, "探索伴随连续 2 次成功恢复体力，已重置便携餐食包误开计数");
-                }
-            } else if (er.outcome == EatOutcome::OvereatDismissed) {
-                eat_no_gain_streak = 0;
-                eat_guard_until = last_eat_t + 1.20;
-                eat_cooldown_until = last_eat_t + 2.40;
-            } else if (er.food_bag_misopened) {
-                // 探索伴随模式：第 1 次误开 1.0s 短冷却，第 2 次误开延长冷却至 4.2s。
-                ++eat_no_gain_streak;
-                const double bag_delay = (backoff.openings() <= 1) ? 1.00 : 4.20;
-                eat_cooldown_until = last_eat_t + bag_delay;
-                eat_guard_until = last_eat_t + 1.00;
-            } else if (er.attempts > 0) {
-                ++eat_no_gain_streak;
-                if (eat_no_gain_streak < 4) {
-                    eat_cooldown_until = last_eat_t + 1.00;
-                } else if (eat_no_gain_streak == 4) {
-                    eat_cooldown_until = last_eat_t + 4.20;
-                } else {
-                    eat_cooldown_until = last_eat_t + 8.00;
                 }
             }
         };
@@ -623,7 +593,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             fv = cap.value.view();
             now = ctx.clock->now_s();
         }
-        const bool in_eat_guard = (ctx.clock->now_s() < eat_guard_until);
+        const bool in_eat_guard = eat_service.in_eat_guard(ctx.clock->now_s());
         bool hud_idle_checked = false;
         bool hud_idle_val = false;
         auto get_hud_idle = [&]() -> bool {
@@ -1179,7 +1149,12 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     std::size_t wp_idx = 0;
     int wp_stall_steps = 0;
     std::int64_t last_override_rev = 0;
-    detail::StaminaToastEatLatch eat_toast_latch{};
+    services::AutoEatService eat_service{};
+    if (ctx.food != nullptr) {
+        eat_service.bag_backoff() = ctx.food->bag_backoff();
+    }
+    services::ServiceContext yellow_sctx = detail::make_service_context(ctx);
+    std::uint64_t yellow_eat_seq = 0;
     {
         nav::NavSessionOptions opt{};
         opt.use_cached_map = cfg.use_cached_map;
@@ -1208,7 +1183,6 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     double last_hit = -1e9;
     int ticks = 0;
     NetworkReconnectGuard net_guard{};
-    double eat_cooldown_until = -1e9;
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
@@ -1245,37 +1219,36 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
         } else if (nr.recovered()) {
             continue;
         }
-        if (cfg.auto_eat && ctx.food) {
-            const auto fst = ctx.food->inspect(cap.value.view(), *ctx.mapper);
-            const bool hud_ready = is_pre_eat_hud_ready(ctx, cap.value.view(), /*require_idle_hud=*/true);
-            eat_toast_latch.observe(hud_ready, fst.food_slot_visible, fst.hunger_zero, fst.low_stamina_toast);
-            const bool slot_ready_for_toast = !fst.low_stamina_toast || fst.food_slot_visible;
-            if (ctx.clock->now_s() >= eat_cooldown_until &&
-                hud_ready &&
-                slot_ready_for_toast &&
-                eat_toast_latch.should_trigger(fst.hunger_zero, fst.low_stamina_toast)) {
-                const bool triggered_by_toast = !fst.hunger_zero && fst.low_stamina_toast;
+        if (cfg.auto_eat && ctx.food && !is_map_overlay_frame(cap.value.view())) {
+            auto& backoff = ctx.food->bag_backoff();
+            eat_service.bag_backoff() = backoff;
+            perception::FramePerception eat_fp;
+            eat_fp.reset_for_frame(cap.value.view(), ++yellow_eat_seq);
+            services::GuardPolicy eat_policy = services::GuardPolicy::standard();
+            eat_policy.release_joystick = [&]() {
                 if (joy.has_value()) joy->release_move();
-                const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false);
-                eat_toast_latch.on_eat_result(triggered_by_toast, er, ctx.food->bag_backoff().openings());
-                const double after_eat = ctx.clock->now_s();
-                if (er.outcome == EatOutcome::AteRestored) {
+            };
+            const double eat_now = ctx.clock->now_s();
+            const auto verdict = eat_service.evaluate_stamina(yellow_sctx, eat_fp, eat_policy, eat_now);
+            if (verdict.should_execute()) {
+                const auto er = eat_service.execute_eat(yellow_sctx, eat_fp, eat_policy, eat_now, /*force_attempt=*/false);
+                backoff = eat_service.bag_backoff();
+                if (er.outcome == services::EatOutcome::AteRestored) {
                     ++res.eat_actions;
-                    eat_cooldown_until = after_eat + 4.20;
-                } else if (er.outcome == EatOutcome::OvereatDismissed ||
-                           er.outcome == EatOutcome::NoFoodConfigured) {
-                    eat_cooldown_until = after_eat + 4.20;
-                } else if (er.outcome == EatOutcome::CaptureFailed) {
+                } else if (er.outcome == services::EatOutcome::CaptureFailed) {
                     res.ok = false;
                     res.message = "补食截屏失败";
                     break;
-                } else if (er.outcome != EatOutcome::Stopped) {
-                    eat_cooldown_until = after_eat + 1.50;
                 }
                 if (ctx.should_stop()) break;
-                // 补体力后画面与目标状态可能已变化，必须重新截帧再做黄标判定，严禁复用吃前旧帧。
-                cap = ctx.frames->capture();
-                if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+                if (er.outcome != services::EatOutcome::Deferred &&
+                    er.outcome != services::EatOutcome::PolicyDisabled &&
+                    er.outcome != services::EatOutcome::NotNeeded &&
+                    !er.hud_pre_blocked && !er.slot_hidden_deferred) {
+                    // 仅真实发生补食/关包交互后重抓新帧做黄标判定，零触控暂缓不额外空抓一帧。
+                    cap = ctx.frames->capture();
+                    if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
+                }
             }
         }
         const ImageView fv = cap.value.view();

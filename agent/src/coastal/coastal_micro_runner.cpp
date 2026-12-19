@@ -11,11 +11,11 @@
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
-#include "petit/coastal/tongs_catch_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
+#include "petit/services/tool_service.hpp"
 #include "petit/tasks_v2.hpp"
 
 namespace petit::coastal {
@@ -448,10 +448,16 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
     hcfg.max_jitter_ticks = 2; // 第 3 拍持续丢海进入 StaleExpired，兼容 V9 3 拍丢海移交契约。
     session.hysteresis().set_config(hcfg);
 
-    TongsCatchDetector tongs_det;
+    services::ToolService tool_svc;
     if (cfg.enable_tongs && ctx.resolver != nullptr) {
-        (void)tongs_det.load_from_resolver(*ctx.resolver);
+        if (const auto load_res = tool_svc.load_catch_templates(*ctx.resolver); !load_res.ok()) {
+            ctx.emit_log("[warn] 赶海夹子黄标模板加载失败，将按需回退 legacy 模板: " + load_res.error);
+        }
     }
+    services::ServiceContext tool_sctx{};
+    tool_sctx.mapper = ctx.mapper;
+    tool_sctx.resolver = ctx.resolver;
+    tool_sctx.yellow_catch = (ctx.vision != nullptr) ? &ctx.vision->yellow_catch : nullptr;
 
     MobileChargeCastController cast_ctrl;
     double walk_elapsed_s = 0.0;
@@ -561,31 +567,20 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
             }
         }
 
-        // 1b. 黄色赶海钳图标检测。
-        if (cfg.enable_tongs) {
-            std::optional<CatchIconHit> tongs_hit;
-            if (tongs_det.tongs_ready()) {
-                tongs_hit = tongs_det.detect_tongs(frame.view(), ctx.mapper);
-            } else if (ctx.vision != nullptr && ctx.vision->yellow_catch.has_tongs_template()) {
-                if (const auto legacy = ctx.vision->yellow_catch.detect_tongs(frame.view(), *ctx.mapper);
-                    legacy.has_value()) {
-                    tongs_hit = CatchIconHit{CatchToolKind::Tongs, legacy->score, legacy->scale,
-                                             legacy->center, legacy->box};
-                }
-            }
-            if (tongs_hit.has_value()) {
-                joy.release_camera(TouchReleaseReason::Interact);
-                joy.release_move(TouchReleaseReason::Interact);
-                const Point act_pt = resolve_action_tap_point(*ctx.mapper, "rod_cast", {1136, 588});
-                (void)joy.tap_action(act_pt, 0.06, /*resume_move=*/false);
-                ++res.tongs_caught;
-                res.outcome = CoastalMicroOutcome::TongsCaught;
-                res.active_ocean_side = session.tracker().active_side();
-                res.elapsed_s = ctx.clock->now_s() - start_s;
-                res.last_release_reason = TouchReleaseReason::Interact;
-                res.message = "yellow tongs prompt caught";
-                return res;
-            }
+        // 1b. 黄色赶海钳图标检测（走 L2 ToolService 单轨黄标探测并写入 tick_fp 共享槽位）。
+        if (cfg.enable_tongs &&
+            tool_svc.detect_yellow_catch(tool_sctx, tick_fp, services::ToolKind::Tongs).has_value()) {
+            joy.release_camera(TouchReleaseReason::Interact);
+            joy.release_move(TouchReleaseReason::Interact);
+            const Point act_pt = resolve_action_tap_point(*ctx.mapper, "rod_cast", {1136, 588});
+            (void)joy.tap_action(act_pt, 0.06, /*resume_move=*/false);
+            ++res.tongs_caught;
+            res.outcome = CoastalMicroOutcome::TongsCaught;
+            res.active_ocean_side = session.tracker().active_side();
+            res.elapsed_s = ctx.clock->now_s() - start_s;
+            res.last_release_reason = TouchReleaseReason::Interact;
+            res.message = "yellow tongs prompt caught";
+            return res;
         }
 
         // 2. 海岸海面与木栈桥分割（若赶海检测分支已前算则零重复推理直接复用）。

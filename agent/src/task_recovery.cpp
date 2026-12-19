@@ -142,19 +142,18 @@ bool is_danger_choice_text(std::string_view raw) {
     if (c.empty()) {
         return false;
     }
-    static constexpr std::string_view kDangerKeywords[] = {
-        "呼叫救援", "救援", "脱离", "赠送", "送礼", "赠礼",
-        "购买", "买点什么", "买东西", "卖东西", "出售", "商店", "商城", "充值", "续费", "开通", "订阅",
-        "删除", "解散", "传送", "去星空街市", "出海", "星海航行",
-        "唤舟", "搬家", "¥", "￥",
-        "星球建设", "星湾", "活动中心", "络米足迹", "背包", "沐雪季", "季卡", "月卡", "种星月卡",
-    };
-    for (std::string_view kw : kDangerKeywords) {
-        if (c.find(kw) != std::string::npos) {
-            return true;
-        }
+    const auto& lexicon = perception::default_ui_lexicon();
+    if (lexicon.contains_any(c, perception::LexiconCategory::TopRightHud) ||
+        lexicon.contains_any(c, perception::LexiconCategory::BlockingOverlayForbid)) {
+        return true;
     }
-    return false;
+    static constexpr std::string_view kExtraDangerKeywords[] = {
+        "呼叫救援", "救援", "脱离", "赠送", "送礼", "赠礼",
+        "买点什么", "买东西", "卖东西", "出售", "商店",
+        "删除", "解散", "传送", "去星空街市", "出海", "星海航行",
+        "唤舟", "搬家", "季卡", "月卡", "种星月卡",
+    };
+    return common::contains_any(c, kExtraDangerKeywords);
 }
 
 bool is_system_toast_text(std::string_view raw) {
@@ -451,6 +450,7 @@ struct FrameBlockState {
     bool has_bag_or_panel = false;
     std::optional<Point> panel_close_pt;
     bool has_cream = false;
+    bool has_waiting_dots = false;
     std::optional<DialogueHit> dialogue_hit;
     std::vector<Rect> pills;
     bool has_modal = false;
@@ -847,41 +847,55 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
         return st;
     }
 
+    perception::FramePerception fp;
+    fp.reset_for_frame(fv, 1);
+    const services::ServiceContext sctx = detail::make_service_context(ctx);
+    const auto& lexicon = perception::default_ui_lexicon();
+
     st.incoming_call = detect_incoming_call_popup(fv, *ctx.mapper);
     if (const auto fhit = detect_friend_summary_popup(fv, *ctx.mapper); fhit.has_value() && ctx.ocr != nullptr) {
-        const auto title_hits = detail::ocr_roi(ctx, fv, ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec));
-        std::vector<std::string> title_texts;
-        title_texts.reserve(title_hits.size());
-        for (const auto& h : title_hits) {
-            if (!h.text.empty()) title_texts.push_back(h.text);
-        }
-        if (!contains_any_keyword(title_texts, blocking_exit_forbid_keywords()) &&
-            contains_any_keyword(title_texts, friend_summary_keywords())) {
+        const auto title_res = fp.get_ocr_roi(sctx.ocr, ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec));
+        const auto title_texts = title_res.ok() ? perception::extract_ocr_texts(title_res.value)
+                                                : std::vector<std::string>{};
+        if (!lexicon.has_exit_forbid(title_texts) && lexicon.is_friend_summary(title_texts)) {
             st.friend_summary = fhit;
         }
     }
     if (has_phone_menu_visual_cue(fv, *ctx.mapper)) {
         st.has_phone_menu = detail::is_phone_menu_open(ctx, fv);
     }
-    const bool raw_cream = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
-    if (ctx.dialogue != nullptr) {
-        st.dialogue_hit = ctx.dialogue->detect(fv, *ctx.mapper);
-    }
-    st.pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+
+    // 通过 FramePerception + DialogueService 单帧只算 1 次对话视觉特征（消灭同帧重复 cream/detect/pills/dots/dark 检测）。
+    services::DialogueService dlg_svc{};
+    const auto& dp = dlg_svc.perceive(fp, sctx);
+    const bool raw_cream = dp.has_cream_bubble;
+    st.dialogue_hit = dlg_svc.last_dialogue_hit();
+    st.pills = dp.choice_pills;
+    st.has_waiting_dots = (ctx.dialogue != nullptr) && dlg_svc.last_waiting_dots();
     const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
     const bool raw_modal =
         !idle_hud && (is_text_input_modal_open(fv, *ctx.mapper) || detect_center_prompt_modal(fv, *ctx.mapper));
     // 冬季雪地/浅色广场在未手持钓竿（idle_hud=false）时，纯视觉奶油底色、暖白弹窗、右侧大块浅色面板
-    // 均可误触发；惰性校验主世界右上角 HUD（不含易与背包标题混淆的“背包”），命中则确认处于正常主世界。
+    // 均可误触发；惰性校验主世界右上角 HUD（复用 ui_lexicon TopRightHud，但排除易与背包标题混淆的“背包”）。
     bool main_world_checked = idle_hud;
     bool main_world_hud = idle_hud;
     auto ensure_main_world_hud = [&]() -> bool {
         if (!main_world_checked) {
             main_world_checked = true;
-            const auto tr = detail::ocr_roi(ctx, fv, ctx.mapper->roi("top_right_hud"));
-            if (detail::find_ocr_any(tr, {"活动中心", "星海唤舟", "星球建设", "星湾", "络米足迹", "街市导览", "沐雪季"})
-                    .has_value()) {
-                main_world_hud = true;
+            if (sctx.ocr.valid()) {
+                const auto tr_res = fp.get_ocr_roi(sctx.ocr, ctx.mapper->roi("top_right_hud"));
+                if (tr_res.ok()) {
+                    for (const auto& kw : lexicon.keywords(perception::LexiconCategory::TopRightHud)) {
+                        if (kw.empty() || kw == "背包") continue;
+                        for (const auto& h : tr_res.value) {
+                            if (h.text.find(kw) != std::string::npos) {
+                                main_world_hud = true;
+                                break;
+                            }
+                        }
+                        if (main_world_hud) break;
+                    }
+                }
             }
         }
         return main_world_hud;
@@ -891,7 +905,10 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
     }
     st.has_cream = raw_cream && (!main_world_hud || st.dialogue_hit.has_value());
     st.has_modal = raw_modal && !main_world_hud;
-    if (DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper)) {
+    const bool has_dark_bcast =
+        !raw_cream ? dp.has_dark_broadcast
+                   : (!st.has_cream && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper));
+    if (has_dark_bcast) {
         const bool ocr_broadcast = has_broadcast_ocr_keyword(ctx, fv);
         // 若主世界空闲 HUD 仍清晰可见，仅在 OCR 佐证播报关键词时才认定为暗色播报框，避免夜间深色场景误报。
         if (ocr_broadcast || !ensure_main_world_hud()) {
@@ -1784,7 +1801,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                     }
                 }
             }
-            const bool waiting_dots = ctx.dialogue != nullptr && ctx.dialogue->has_waiting_dots(fv, *ctx.mapper);
+            const bool waiting_dots = st.has_waiting_dots;
             if (waiting_dots) {
                 ctx.clock->sleep_s(0.30);
             } else {

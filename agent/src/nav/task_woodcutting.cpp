@@ -14,7 +14,10 @@
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
+#include "petit/services/eat_service.hpp"
 #include "woodcut_hold.hpp"
 
 namespace petit {
@@ -423,6 +426,79 @@ public:
 
 private:
     double now() const { return ctx.clock->now_s(); }
+    static services::AutoEatServiceConfig make_woodcut_eat_config() noexcept {
+        services::AutoEatServiceConfig ecfg{};
+        // 对齐白线砍树既有语义：挥斧动作期间 is_idle_hud 可能短暂为 false，不按空闲 HUD 强拒进食。
+        ecfg.require_idle_hud = false;
+        return ecfg;
+    }
+    bool is_bag_or_tool_stopped(const ImageView& view) const {
+        if (ctx.ocr == nullptr || ctx.mapper == nullptr || view.empty()) return false;
+        const auto hits = detail::ocr_roi(ctx, view, ctx.mapper->roi("center_toast"));
+        return perception::default_ui_lexicon().is_bag_or_tool_stop(perception::extract_ocr_texts(hits));
+    }
+    services::ServiceContext make_service_context() {
+        services::ServiceContext sctx = detail::make_service_context(ctx);
+        sctx.capture_frame = [this]() -> Result<Image> {
+            Image f = capture();
+            if (f.empty()) {
+                return Result<Image>::failure(ErrorCode::PerceptionEmptyFrame, "白线砍树抓帧失败");
+            }
+            return Result<Image>::success(std::move(f));
+        };
+        sctx.is_stopping = [this]() { return stopped(); };
+        return sctx;
+    }
+    services::GuardPolicy make_eat_policy(bool allow_eat_flag) {
+        // 砍树场景严格禁止打开工具轮盘（allow_tool_wheel=false），进食前由策略钩子安全松开摇杆。
+        services::GuardPolicy policy = services::GuardPolicy::woodcutting();
+        policy.allow_eat = allow_eat_flag;
+        policy.release_joystick = [this]() { joy.release_all(TouchReleaseReason::Interact); };
+        return policy;
+    }
+    bool is_low_stamina_now(const ImageView& view) {
+        if (!ctx.food || view.empty()) return false;
+        eat_service_.bag_backoff() = ctx.food->bag_backoff();
+        services::ServiceContext sctx = make_service_context();
+        perception::FramePerception fp;
+        fp.reset_for_frame(view, ++observe_frame_seq_);
+        const auto v = eat_service_.evaluate_stamina(sctx, fp, make_eat_policy(/*allow_eat_flag=*/true), now());
+        if (v.decision == services::StaminaDecision::LatchSuppressed ||
+            v.decision == services::StaminaDecision::CooldownActive) {
+            return false;
+        }
+        return v.hunger_zero || v.low_stamina_toast;
+    }
+    bool try_safe_woodcut_eat(Image& cur) {
+        if (!ctx.food || cur.empty()) return false;
+        auto& backoff = ctx.food->bag_backoff();
+        eat_service_.bag_backoff() = backoff;
+        services::ServiceContext sctx = make_service_context();
+        perception::FramePerception fp;
+        fp.reset_for_frame(cur.view(), ++observe_frame_seq_);
+        const services::GuardPolicy policy = make_eat_policy(cfg.auto_eat);
+        const auto er = eat_service_.execute_eat(sctx, fp, policy, now(), /*force_attempt=*/false);
+        backoff = eat_service_.bag_backoff();
+        if (er.outcome == services::EatOutcome::AteRestored || er.outcome == services::EatOutcome::NotNeeded) {
+            return capture_settled(cur, 0.10, /*require_change=*/false);
+        }
+        // 冷却退避或挥斧期间食物槽短暂隐藏超时（零错误、非 HUD 阻塞）：按暂缓续跑处理，严禁误判 Fatal 停机。
+        if (er.outcome == services::EatOutcome::Deferred && !er.hud_pre_blocked) {
+            detail::emit_info(ctx, "白线砍树暂缓本轮补食（" + er.message + "），继续挥斧流程");
+            return capture_settled(cur, 0.08, /*require_change=*/false);
+        }
+        const std::string_view diag_code = er.diagnostics.code();
+        std::string diag_msg = "白线砍树补食未确认";
+        if (!diag_code.empty()) {
+            diag_msg += " [" + std::string(diag_code) + "]";
+        }
+        if (!er.message.empty()) {
+            diag_msg += "：" + er.message;
+        }
+        detail::emit_warn(ctx, diag_msg);
+        return false;
+    }
+
     bool stopped() const {
         return ctx.should_stop() || now() >= deadline || ctx.mapper->safe_rect() != safe ||
                ctx.mapper->frame_width() != width || ctx.mapper->frame_height() != height;
@@ -700,22 +776,13 @@ private:
                 return nav::detect_chop_hit_feedback(before, after, init_bbox, false).hit;
             };
             hold_cb.is_low_stamina = [this](const ImageView& view) {
-                if (!ctx.food) return false;
-                const auto fs = ctx.food->inspect(view, *ctx.mapper);
-                return fs.hunger_zero || fs.low_stamina_toast;
+                return is_low_stamina_now(view);
             };
             hold_cb.try_auto_eat = [this](Image& cur) {
-                const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
-                return (eat.outcome == EatOutcome::AteRestored ||
-                        eat.outcome == EatOutcome::NotNeeded) &&
-                       capture_settled(cur, 0.10, /*require_change=*/false);
+                return try_safe_woodcut_eat(cur);
             };
             hold_cb.is_bag_full = [this](const ImageView& view) {
-                return ctx.ocr != nullptr &&
-                       detail::find_ocr_roi(ctx,
-                                            view,
-                                            ctx.mapper->roi("center_toast"),
-                                            {"背包已满", "背包空间不足", "行囊已满"});
+                return is_bag_or_tool_stopped(view);
             };
 
             const auto hr = nav::run_woodcut_hold_chop(ctx, joy, frame, hold_opts, hold_cb);
@@ -726,20 +793,14 @@ private:
             hit = hr.hit_confirmed;
         } else {
             for (int i = 0; i < cfg.hits_per_tree && !stopped(); ++i) {
-                if (ctx.food) {
-                    const auto fs = ctx.food->inspect(frame.view(), *ctx.mapper);
-                    if (fs.hunger_zero || fs.low_stamina_toast) {
-                        if (!cfg.auto_eat || stopped()) {
-                            fail("体力不足，已停手");
-                            return HarvestOutcome::Fatal;
-                        }
-                        const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
-                        if ((eat.outcome != EatOutcome::AteRestored &&
-                             eat.outcome != EatOutcome::NotNeeded) ||
-                            !capture_settled(frame, 0.10, /*require_change=*/false)) {
-                            fail("补食未确认，已停手");
-                            return HarvestOutcome::Fatal;
-                        }
+                if (is_low_stamina_now(frame.view())) {
+                    if (!cfg.auto_eat || stopped()) {
+                        fail("体力不足，已停手");
+                        return HarvestOutcome::Fatal;
+                    }
+                    if (!try_safe_woodcut_eat(frame)) {
+                        fail("补食未确认，已停手");
+                        return HarvestOutcome::Fatal;
                     }
                 }
                 const auto t = trunk(frame.view(), check, true);
@@ -758,11 +819,8 @@ private:
                     fail("挥斧后画面无更新");
                     return HarvestOutcome::Fatal;
                 }
-                if (ctx.ocr && detail::find_ocr_roi(ctx,
-                                                    frame.view(),
-                                                    ctx.mapper->roi("center_toast"),
-                                                    {"背包已满", "背包空间不足", "行囊已满"})) {
-                    fail("背包已满");
+                if (is_bag_or_tool_stopped(frame.view())) {
+                    fail("背包已满或工具耐久耗尽");
                     return HarvestOutcome::Fatal;
                 }
                 const auto feedback =
@@ -833,6 +891,7 @@ private:
     bool backtrack_used_ = false;
     int steps_since_last_harvest_ = 100;
     NetworkReconnectGuard net_guard_{};
+    services::AutoEatService eat_service_{make_woodcut_eat_config()};
 };
 
 } // namespace

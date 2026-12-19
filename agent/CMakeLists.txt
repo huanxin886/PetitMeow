@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -83,7 +83,7 @@ else()
 endif()
 petit_apply_android_release_lto(petit_json_lite)
 
-# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_core 或上层业务头。
+# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_services / petit_core 或上层业务头。
 add_library(petit_common STATIC
     src/common/text/sha256.cpp
     src/common/vision/morphology.cpp
@@ -92,17 +92,32 @@ add_library(petit_common STATIC
     src/common/runtime/telemetry.cpp
     src/image.cpp
     src/image_ops.cpp
+    src/image_match.cpp
+    src/png_loader.cpp
     src/illuminant.cpp
     src/coord_mapper.cpp
     src/resource_resolver.cpp
     src/frame_stamp.cpp
     src/model_metrics.cpp
+    src/touch_guard.cpp
+    src/intl_lexicon.cpp
 )
 target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+# Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
+if (ANDROID)
+    target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
+    target_link_libraries(petit_common PUBLIC z)
+else()
+    find_package(ZLIB QUIET)
+    if (ZLIB_FOUND)
+        target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
+        target_link_libraries(petit_common PUBLIC ZLIB::ZLIB)
+    endif()
+endif()
 if (MSVC)
     target_compile_options(petit_common PRIVATE /W4 /utf-8)
 else()
@@ -113,7 +128,7 @@ else()
 endif()
 petit_apply_android_release_lto(petit_common)
 
-# L1 统一感知静态库（纯只读、零触控）：仅依赖 L0 petit_common，编译期物理隔离上层 petit_core / L2 / L3。
+# L1 统一感知静态库（纯只读、零触控）：仅依赖 L0 petit_common，编译期物理隔离上层 petit_services / petit_core / L3。
 add_library(petit_perception STATIC
     src/perception/lexicon/ui_lexicon.cpp
     src/perception/frame_perception.cpp
@@ -128,6 +143,18 @@ add_library(petit_perception STATIC
     src/fish_det_lut.cpp
     src/coastal_ai.cpp
     src/chop_tile_ai.cpp
+    src/dialogue_detector.cpp
+    src/food_vision.cpp
+    src/coastal/tongs_catch_detector.cpp
+    src/exploration_vision.cpp
+    src/claim_vision.cpp
+    src/rhythm_vision.cpp
+    src/bobber_vision.cpp
+    src/coastal_contour.cpp
+    src/beach_vision.cpp
+    src/water_vision.cpp
+    src/water_river_vision.cpp
+    src/water_fish_vision.cpp
 )
 target_include_directories(petit_perception PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -141,7 +168,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -151,6 +178,32 @@ else()
     endif()
 endif()
 petit_apply_android_release_lto(petit_perception)
+
+# L2 跨任务统一服务静态库（GuardPolicy / GuardArbiter / 对话 / 弹窗与断网守卫 / 手机菜单 / 工具与进食）：
+# 仅链 petit_perception + petit_common，从编译与链接期物理锁死零反向依赖 petit_core。
+add_library(petit_services STATIC
+    src/services/dialogue_service.cpp
+    src/services/overlay_guard.cpp
+    src/services/overlay_network.cpp
+    src/services/phone_menu.cpp
+    src/services/guard_arbiter.cpp
+    src/services/tool_service.cpp
+    src/services/eat_service.cpp
+)
+target_include_directories(petit_services PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(petit_services PUBLIC petit_perception petit_common)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+if (MSVC)
+    target_compile_options(petit_services PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_services PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_services PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+petit_apply_android_release_lto(petit_services)
 
 # 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），Android 与宿主机共享零侵入生产导航路径。
 add_library(petit_blueprint_b0 STATIC
@@ -162,7 +215,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -185,42 +238,27 @@ add_library(petit_core STATIC
     src/pond_patrol_guard.cpp
     src/paving.cpp
     src/task_pond.cpp
-    src/image_match.cpp
-    src/png_loader.cpp
-    src/touch_guard.cpp
     src/virtual_joystick.cpp
     src/pitch_control.cpp
     src/bite_detector.cpp
     src/reel_background.cpp
     src/redline_detector.cpp
     src/radiant_screenshot.cpp
-    src/food_vision.cpp
-    src/dialogue_detector.cpp
     src/chop_tile_ai_logic.cpp
-    src/beach_vision.cpp
-    src/water_vision.cpp
-    src/water_river_vision.cpp
-    src/water_fish_vision.cpp
     src/fish_tracker.cpp
-    src/coastal_contour.cpp
-    src/coastal/tongs_catch_detector.cpp
     src/coastal/coastal_contour_tracker.cpp
     src/coastal/coastal_obstacle_avoidance.cpp
     src/coastal/large_dock_escape.cpp
     src/coastal/smooth_turn_servo.cpp
     src/coastal/mobile_cast_controller.cpp
     src/coastal/coastal_micro_runner.cpp
-    src/bobber_vision.cpp
-    src/exploration_vision.cpp
     src/crafting_vision.cpp
     src/shop_vision.cpp
-    src/claim_vision.cpp
     src/footprints_scheduler.cpp
     src/fishing_funnel.cpp
     src/movement_steps_common.cpp
     src/task_custom_sequence_config.cpp
     src/task_custom_sequence.cpp
-    src/rhythm_vision.cpp
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
     src/route_metrics.cpp
@@ -238,7 +276,6 @@ add_library(petit_core STATIC
     src/task_routine_extra.cpp
     src/task_routine_ext.cpp
     src/task_star_visit.cpp
-    src/intl_lexicon.cpp
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
@@ -285,9 +322,9 @@ target_include_directories(petit_core PUBLIC
 target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
-target_link_libraries(petit_core PUBLIC petit_json_lite petit_common petit_perception petit_blueprint_b0)
+target_link_libraries(petit_core PUBLIC petit_json_lite petit_common petit_perception petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -302,19 +339,11 @@ else()
 endif()
 petit_apply_android_release_lto(petit_core)
 
-# Android NDK 原生自带 libz 与 libdl；宿主机若检测到 zlib 则优先使用，否则启用内置 DEFLATE 解压。
+# ZLIB 由 L0 petit_common PUBLIC 统一链接与传播；此处仅补充平台 dl 依赖。
 if (ANDROID)
-    target_compile_definitions(petit_core PRIVATE PETIT_HAS_ZLIB=1)
-    target_link_libraries(petit_core PUBLIC z dl)
-else()
-    find_package(ZLIB QUIET)
-    if (ZLIB_FOUND)
-        target_compile_definitions(petit_core PRIVATE PETIT_HAS_ZLIB=1)
-        target_link_libraries(petit_core PUBLIC ZLIB::ZLIB)
-    endif()
-    if (UNIX AND NOT ANDROID)
-        target_link_libraries(petit_core PUBLIC ${CMAKE_DL_LIBS})
-    endif()
+    target_link_libraries(petit_core PUBLIC dl)
+elseif (UNIX AND NOT ANDROID)
+    target_link_libraries(petit_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
 if (PETIT_BUILD_AGENT_BIN)
@@ -1073,4 +1102,30 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_m2_perception_engine COMMAND test_m2_perception_engine)
     petit_configure_test_env(test_m2_perception_engine 60)
+
+    # M3-A L2 统一服务与 GuardPolicy / GuardArbiter / 对话 / 弹窗断网守卫 / 手机菜单离线单测（仅链接 petit_services，物理验证零向上依赖）
+    add_executable(test_m3_services tests/test_m3_services.cpp)
+    target_link_libraries(test_m3_services PRIVATE petit_services)
+    target_include_directories(test_m3_services PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_m3_services PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_m3_services PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_m3_services COMMAND test_m3_services)
+    petit_configure_test_env(test_m3_services 30)
+
+    # M3-A L2 工具识别管理与统一进食策略服务离线单测（仅链接 petit_services，物理验证零向上依赖）
+    add_executable(test_m3_tools_and_eat tests/test_m3_tools_and_eat.cpp)
+    target_link_libraries(test_m3_tools_and_eat PRIVATE petit_services)
+    target_include_directories(test_m3_tools_and_eat PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_m3_tools_and_eat PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_m3_tools_and_eat PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_m3_tools_and_eat COMMAND test_m3_tools_and_eat)
+    petit_configure_test_env(test_m3_tools_and_eat 30)
 endif()

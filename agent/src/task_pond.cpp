@@ -15,8 +15,12 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/paving.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
+#include "petit/services/overlay_guard.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "pond_cast_audit.hpp"
@@ -1075,7 +1079,9 @@ bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
     return false;
 }
 
-bool has_pond_main_world_toolbar_ocr(TaskContext& ctx, const ImageView& frame) {
+bool has_pond_main_world_toolbar_ocr(TaskContext& ctx,
+                                     const ImageView& frame,
+                                     perception::FramePerception& fp) {
     if (ctx.ocr == nullptr || ctx.mapper == nullptr || frame.empty() || ctx.should_stop()) {
         return false;
     }
@@ -1086,34 +1092,13 @@ bool has_pond_main_world_toolbar_ocr(TaskContext& ctx, const ImageView& frame) {
     if (roi.empty()) {
         return false;
     }
-    const auto hits = detail::ocr_roi(ctx, frame, roi);
-    if (ctx.should_stop() || hits.empty()) {
+    const auto ocr_res = fp.get_ocr_roi(*ctx.ocr, roi);
+    if (ctx.should_stop() || !ocr_res.ok() || ocr_res.value.empty()) {
         return false;
     }
-    static constexpr std::array<std::string_view, 5> kBlockingWords = {
-        "关闭", "退出", "返回", "跳过", "跳過",
-    };
-    static constexpr std::array<std::string_view, 7> kToolbarWords = {
-        "背包", "络米足迹", "足迹", "星湾", "星海唤舟", "活动中心", "回家",
-    };
-    bool matched_toolbar = false;
-    for (const auto& h : hits) {
-        if (h.text.empty()) continue;
-        for (std::string_view blk : kBlockingWords) {
-            if (h.text.find(blk) != std::string::npos) {
-                return false;
-            }
-        }
-        if (!matched_toolbar) {
-            for (std::string_view kw : kToolbarWords) {
-                if (h.text.find(kw) != std::string::npos) {
-                    matched_toolbar = true;
-                    break;
-                }
-            }
-        }
-    }
-    return matched_toolbar;
+    // 统一走 L1 UiLexicon 右上 HUD 词表（内置含关闭/退出/返回/跳过拦截与全部主世界工具栏词）。
+    return perception::default_ui_lexicon().is_top_right_hud(
+        perception::extract_ocr_texts(ocr_res.value), /*reject_blocking=*/true);
 }
 
 } // namespace
@@ -1135,16 +1120,32 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     }
 
     const double now = ctx.clock->now_s();
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
 
-    // 1. 节流检测右上角「友邻来电」胶囊并纯触控挂断。
-    if (stick.is_camera_held() && (now - state.last_call_check_s) >= 1.5 &&
-        detect_incoming_call_popup(frame, *ctx.mapper).has_value()) {
-        stick.release_camera(TouchReleaseReason::Interact);
-    }
-    if (dismiss_incoming_call_if_present(ctx, frame, state.last_call_check_s, 1.5)) {
-        stick.release_all(TouchReleaseReason::Interact);
-        state.reset_after_overlay();
-        return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+    // 1. 节流检测右上角「友邻来电」胶囊并纯触控挂断（经 FramePerception + OverlayGuard 单帧仅检测 1 次）。
+    if ((now - state.last_call_check_s) >= 1.5) {
+        state.last_call_check_s = now;
+        services::ServiceContext call_sctx = detail::make_service_context(ctx);
+        services::GuardPolicy call_policy = services::GuardPolicy::standard();
+        call_policy.release_joystick = [&stick]() { stick.release_all(TouchReleaseReason::Interact); };
+
+        services::OverlayEvalOptions call_opts{};
+        call_opts.check_network_modal = false;
+        call_opts.check_blocking_overlays = false;
+        call_opts.check_friend_summary = false;
+        call_opts.check_incoming_call = true;
+
+        services::OverlayGuard call_guard;
+        const auto call_verdict = call_guard.evaluate_overlay(fp, call_sctx, call_policy, now, call_opts);
+        if (call_verdict.kind == services::OverlayKind::IncomingCall && call_verdict.safe_to_act) {
+            const auto hr = call_guard.handle_overlay(call_sctx, fp, call_verdict, call_policy);
+            if (hr.handled) {
+                stick.release_all(TouchReleaseReason::Interact);
+                state.reset_after_overlay();
+                return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+            }
+        }
     }
 
     // 2. 滞留世界地图或误入拍照模式（零 OCR 极速检测，移动端纯触控关闭）。
@@ -1228,7 +1229,7 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
             return PondPopupGuardOutcome::Ok;
         }
         if (!idle_now) {
-            if (!popup_cue && has_pond_main_world_toolbar_ocr(ctx, frame)) {
+            if (!popup_cue && has_pond_main_world_toolbar_ocr(ctx, frame, fp)) {
                 state.hidden_hud_miss_streak = 0;
                 state.hidden_hud_diag_logged = false;
                 return PondPopupGuardOutcome::Ok;

@@ -704,7 +704,9 @@ bool wait_dialogue_exit(TaskContext& ctx,
     double last_click_t = initial_exit_box.has_value() ? start_at : -1e9;
     int empty_pill_retries = 0;
     int broadcast_clicks = 0;
-    const DialogueDetector fallback_dlg_det;
+    perception::FramePerception dlg_fp;
+    services::DialogueService dlg_svc{};
+    const services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
 
     while (!ctx.should_stop()) {
         const double now = ctx.clock->now_s();
@@ -714,10 +716,13 @@ bool wait_dialogue_exit(TaskContext& ctx,
         if (!cap.ok()) return false;
         const ImageView fv = cap.value.view();
 
-        const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        // 通过 FramePerception + DialogueService 单帧只算 1 次对话视觉特征。
+        dlg_fp.reset_for_frame(fv, 0);
+        const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
+        const bool has_bubble = dp.has_cream_bubble;
         bool has_broadcast = false;
         bool broadcast_ocr = false;
-        if (!has_bubble && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper)) {
+        if (!has_bubble && dp.has_dark_broadcast) {
             broadcast_ocr = has_broadcast_ocr_keyword(ctx, fv);
             const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
             if (broadcast_ocr || (!idle_hud && broadcast_clicks < 3)) {
@@ -736,16 +741,15 @@ bool wait_dialogue_exit(TaskContext& ctx,
             continue;
         }
 
-        const auto pills = has_bubble ? DialogueDetector::find_choice_pills(fv, *ctx.mapper) : std::vector<Rect>{};
-        const DialogueDetector& dlg_det = ctx.dialogue ? *ctx.dialogue : fallback_dlg_det;
-        const bool waiting_dots = has_bubble && pills.empty() && dlg_det.has_waiting_dots(fv, *ctx.mapper);
+        const auto& pills = dp.choice_pills;
+        const bool waiting_dots = has_bubble && pills.empty() && dlg_svc.last_waiting_dots();
         if (has_bubble && waiting_dots && pills.empty()) {
             absent_frames = 0;
             empty_pill_retries = 0;
             ctx.clock->sleep_s(0.25);
             continue;
         }
-        const auto dhit = (has_bubble && ctx.dialogue) ? ctx.dialogue->detect(fv, *ctx.mapper) : std::nullopt;
+        const auto& dhit = dlg_svc.last_dialogue_hit();
         const auto choice_ocr = (has_bubble || dhit.has_value())
                                     ? collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name)
                                     : std::vector<OcrHit>{};
@@ -1757,7 +1761,6 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     const Rect modal_title_roi = ctx.mapper->map_roi({Anchor::Center, -110.0, -215.0, 220.0, 95.0});
     const Point cont_pt = ctx.mapper->bottom_anchored_point("dialogue_continue");
     const Point interact_fb = ctx.mapper->bottom_anchored_point("interact_button");
-    const DialogueDetector fallback_dlg_det;
     constexpr double kMenuReclickCooldownS = 1.6;
     constexpr double kPostInteractWaitS = 3.2;
     constexpr double kPostInteractTransitionWaitS = 6.5;
@@ -1794,11 +1797,16 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         hard_round_deadline = t_now + 2.0 * cfg.round_timeout_s;
     };
 
+    perception::FramePerception npc_dlg_fp;
+    services::DialogueService npc_dlg_svc{};
+    const services::ServiceContext npc_dlg_sctx = detail::make_service_context(ctx);
+
     auto frame_has_dialogue_or_modal = [&](const ImageView& check_fv) -> bool {
         if (check_fv.empty()) return false;
         if (is_text_input_modal_open(check_fv, *ctx.mapper)) return true;
-        if (DialogueDetector::has_cream_bubble_body(check_fv, *ctx.mapper)) return true;
-        return (ctx.dialogue && ctx.dialogue->detect(check_fv, *ctx.mapper).has_value());
+        npc_dlg_fp.reset_for_frame(check_fv, 0);
+        const auto& dp = npc_dlg_svc.perceive(npc_dlg_fp, npc_dlg_sctx);
+        return dp.has_cream_bubble || dp.has_dialogue_hit;
     };
 
     // 点击交互胶囊并等待进入对话：默认 3.2s，若点击前为主世界 HUD 且点击后 HUD 消失转场则延展至 6.5s；
@@ -1892,6 +1900,12 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             continue;
         }
 
+        // 本帧对话视觉特征懒算 1 次，步骤 1/2/3 全部共享，消除同帧重复 cream/pills/dots/detect 检测。
+        npc_dlg_fp.reset_for_frame(fv, 0);
+        auto ensure_npc_dp = [&]() -> const perception::DialoguePerception& {
+            return npc_dlg_svc.perceive(npc_dlg_fp, npc_dlg_sctx);
+        };
+
         // 1. 拦截自由文本输入弹窗：双核校验后点「取消」并把 12s 内刚点的回复加入避让表；不重置单轮超时且连点 3 次未关即止。
         if (is_text_input_modal_open(fv, *ctx.mapper)) {
             const auto cancel = find_modal_cancel_hit(ctx, fv, modal_btns_roi, modal_title_roi);
@@ -1921,7 +1935,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 ctx.clock->sleep_s(0.45);
                 continue;
             }
-            if (!DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) &&
+            if (!ensure_npc_dp().has_cream_bubble &&
                 dismiss_unity_keyboard_bar_on_frame(ctx, fv)) {
                 detail::emit_warn(ctx, "检测到系统输入条遮挡，已尝试收起软键盘");
                 continue;
@@ -1930,9 +1944,9 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         cancel_unresponsive_streak = 0;
 
         // 2. 说话人名牌实时校验 + 三圆点等待波浪先于选项 OCR 门控 + 胶囊收集与严格决策。
-        const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
-        const auto pills = has_bubble ? DialogueDetector::find_choice_pills(fv, *ctx.mapper) : std::vector<Rect>{};
-        const DialogueDetector& dlg_det = ctx.dialogue ? *ctx.dialogue : fallback_dlg_det;
+        const auto& dp = ensure_npc_dp();
+        const bool has_bubble = dp.has_cream_bubble;
+        const auto& pills = dp.choice_pills;
 
         if (has_bubble && !effective_target.empty()) {
             const auto speaker_ocr = detail::ocr_roi(ctx, fv, speaker_roi);
@@ -1976,7 +1990,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         }
 
         // 3. 三圆点等待波浪门控必须先于选项 OCR 执行：严禁发 dialogue_continue 或跑 dialogue_choice OCR。
-        const bool waiting_dots = has_bubble && pills.empty() && dlg_det.has_waiting_dots(fv, *ctx.mapper);
+        const bool waiting_dots = has_bubble && pills.empty() && npc_dlg_svc.last_waiting_dots();
         if (has_bubble && waiting_dots && pills.empty()) {
             no_dialogue_frames = 0;
             empty_choice_streak = 0;
@@ -1985,7 +1999,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             continue;
         }
 
-        const auto dhit = (has_bubble && ctx.dialogue) ? ctx.dialogue->detect(fv, *ctx.mapper) : std::nullopt;
+        const auto& dhit = npc_dlg_svc.last_dialogue_hit();
         const bool in_dialogue_visual = has_bubble || dhit.has_value();
         const auto choice_ocr = in_dialogue_visual
                                     ? collect_dialogue_choices(ctx, fv, choice_roi, pills, effective_target)
