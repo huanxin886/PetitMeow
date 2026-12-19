@@ -988,7 +988,9 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     const bool ahead_deep_wall =
         has_real_deep_sea && (raw_aw >= 0.42 || in.feet_water_ratio >= 0.26);
     const bool ocean_slipping_away =
-        !ahead_deep_wall && (raw_deep < 0.15) && (raw_aw < 0.16) && (in.feet_water_ratio < 0.08);
+        !ahead_deep_wall && (raw_deep < 0.16) && (raw_aw < 0.16) && (in.feet_water_ratio < 0.08);
+    const bool drifting_onto_sand =
+        !ahead_deep_wall && (in.ctrl_ocean_dist_px > 88.0) && (raw_aw < 0.24) && (in.feet_water_ratio < 0.10);
 
     double target_yaw = 0.0;
     bool urgent = false;
@@ -997,11 +999,11 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         // 安全兜底 1：见草/雪严禁向陆转镜，果断向海拉回。
         urgent = true;
         const double grass_mag = std::clamp(
-            18.0 + std::max(0.0, in.inland_grass_ratio - 0.04) * 55.0 +
-                std::max(0.0, in.inland_snow_ratio - 0.10) * 40.0,
-            18.0, 34.0);
-        const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * cfg_.gain_sustained : 0.0;
-        target_yaw = sea_sign * std::clamp(std::max(grass_mag, b_sea), 18.0, cfg_.cap_sharp_px);
+            24.0 + std::max(0.0, in.inland_grass_ratio - 0.04) * 70.0 +
+                std::max(0.0, in.inland_snow_ratio - 0.10) * 50.0,
+            24.0, 46.0);
+        const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * 1.25 : 0.0;
+        target_yaw = sea_sign * std::clamp(std::max(grass_mag, b_sea), 24.0, 48.0);
     } else if (ahead_deep_wall && (b * sea_sign >= -16.0)) {
         // 安全兜底 2：90° 深海直角前墙且等高线角未及时转向陆侧 -> 高频向陆平滑滑出直角。
         urgent = true;
@@ -1011,32 +1013,46 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
             18.0, cfg_.cap_sharp_px);
         target_yaw = -sea_sign * wall_mag;
     } else if (ocean_slipping_away) {
-        // 安全兜底 3：真实深海占比已跌破 15% 且前方无水，严禁顺着边缘噪声向陆转走，主动轻拉回海。
+        // 安全兜底 3：真实深海占比已跌破 16% 且前方无水，果断向海拉回防丢海。
         urgent = true;
-        const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * cfg_.gain_normal : 0.0;
-        target_yaw = sea_sign * std::clamp(std::max(16.0, b_sea), 16.0, cfg_.cap_sustained_px);
+        const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * 1.15 : 0.0;
+        target_yaw = sea_sign * std::clamp(std::max(24.0, b_sea), 24.0, 46.0);
     } else if (std::abs(b) <= cfg_.bearing_deadband_deg &&
                in.dist_to_lane_px <= cfg_.lane_comfort_hi_px &&
+               !drifting_onto_sand &&
                raw_aw < 0.34) {
         // 直道 / 缓弯贴边舒适带：严格 0 滑屏！释放右手触点，自然贴着海边滑行，零 S 形。
         target_yaw = 0.0;
     } else if (std::abs(b) > cfg_.sharp_bend_deg) {
-        // 急弯 / 90° 拐角档（不断左摇杆，高频强转镜）
+        // 急弯 / 90° 拐角档：向海果断跟弯 (cap 48px)，向陆温和防甩丢海 (cap 38px)。
         urgent = true;
-        target_yaw = std::clamp(b * cfg_.gain_sharp, -cfg_.cap_sharp_px, cfg_.cap_sharp_px);
+        const bool turning_seaward = (b * sea_sign > 0.0);
+        const double gain = turning_seaward ? 1.45 : cfg_.gain_sharp;
+        const double cap = turning_seaward ? 48.0 : cfg_.cap_sharp_px;
+        target_yaw = std::clamp(b * gain, -cap, cap);
     } else {
-        // 复刻 MaaPetit 原版 _contour_2d_steer_step 三档比例律（按手机端灵敏度缩放）
-        double gain = cfg_.gain_normal;
-        double cap = cfg_.cap_normal_px;
+        // 复刻 MaaPetit 原版 _contour_2d_steer_step 三档比例律（向海不对称增强防外凸弯外漂，向陆克制防甩海）
+        const bool turning_seaward = (b * sea_sign > 0.0);
+        double gain = turning_seaward ? 0.95 : cfg_.gain_normal;
+        double cap = turning_seaward ? 34.0 : cfg_.cap_normal_px;
         if (initialized_ && (prev_b * b < 0.0) && std::abs(prev_b) < 35.0) {
-            gain = cfg_.gain_reverse;
-            cap = cfg_.cap_reverse_px;
+            gain = turning_seaward ? 0.65 : cfg_.gain_reverse;
+            cap = turning_seaward ? 24.0 : cfg_.cap_reverse_px;
         } else if (initialized_ && std::abs(b) >= 16.0 && (prev_b * b > 0.0)) {
-            gain = cfg_.gain_sustained;
-            cap = cfg_.cap_sustained_px;
+            gain = turning_seaward ? 1.30 : cfg_.gain_sustained;
+            cap = turning_seaward ? 44.0 : cfg_.cap_sustained_px;
             urgent = true;
         }
         target_yaw = std::clamp(b * gain, -cap, cap);
+    }
+
+    // 干沙外漂主动回拉：一旦离水线 > 88px 且前方无水，保证至少有按距离递增的向海拉回，绝不外漂到 160-200px 上草地。
+    if (drifting_onto_sand && !grass_guard) {
+        const double dist_pull = std::clamp(16.0 + (in.ctrl_ocean_dist_px - 88.0) * 0.22, 16.0, 44.0);
+        if (target_yaw * sea_sign < dist_pull) {
+            target_yaw = sea_sign * dist_pull;
+            urgent = true;
+        }
     }
 
     // 实时帧低深海 (<24%) 或已偏离水线 (>95px) 且眼前无深海墙时，绝对禁止向陆转镜（不受旧 EMA 残留或浅滩脚水绕过）。

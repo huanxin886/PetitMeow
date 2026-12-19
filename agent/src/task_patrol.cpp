@@ -10505,10 +10505,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool tidal_second_frame_gentle = (lost_coast_streak == 2) && tidal_shallow_flicker;
                 const bool soft_keep_move = will_soft_keep_lost_peek;
                 const double dry_ramp_mag =
-                    (lost_coast_streak == 1) ? 18.0 : ((lost_coast_streak == 2) ? 26.0 : 34.0);
+                    (lost_coast_streak == 1) ? 36.0 : ((lost_coast_streak == 2) ? 48.0 : 58.0);
                 const double peek_mag =
                     pier_tuning.pure_yaw_steer_enabled
-                        ? (soft_keep_move ? dry_ramp_mag : 42.0)
+                        ? (soft_keep_move ? dry_ramp_mag : 64.0)
                         : (tidal_single_frame_flicker
                                ? 18.0
                                : (tidal_second_frame_gentle
@@ -12279,8 +12279,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                 }
                 CameraSlewConfig cruise_slew_cfg{};
-                cruise_slew_cfg.max_yaw_rate_px720_s = pure_yaw_patrol_active ? 360.0 : 950.0;
-                cruise_slew_cfg.max_yaw_accel_px720_s2 = pure_yaw_patrol_active ? 2400.0 : 5500.0;
+                cruise_slew_cfg.max_yaw_rate_px720_s = pure_yaw_patrol_active ? 580.0 : 950.0;
+                cruise_slew_cfg.max_yaw_accel_px720_s2 = pure_yaw_patrol_active ? 3200.0 : 5500.0;
                 const double yaw_trigger_thresh =
                     pure_yaw_patrol_active ? pure_yaw_pd.config().deadband_px
                                            : cruise_yaw_ctrl.config().keep_dx_threshold_px;
