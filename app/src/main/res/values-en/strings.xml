@@ -1931,25 +1931,25 @@
     <string name="log_console_diag_metric_warn">Warn %1$d</string>
     <string name="log_console_diag_metric_dropped">Drop %1$d</string>
     <!-- Fishing stats & efficiency report -->
-    <string name="fishing_stats_title">Fishing Stats</string>
-    <string name="fishing_stats_entry_title">Fishing Stats &amp; Efficiency</string>
-    <string name="fishing_stats_entry_desc">Daily catch calendar, rarity breakdown, and hourly rate estimates</string>
-    <string name="search_keywords_fishing_stats">fishing stats report efficiency gold purple radiant calendar catch rate</string>
+    <string name="fishing_stats_title">Harvest Stats</string>
+    <string name="fishing_stats_entry_title">Harvest Stats &amp; Efficiency</string>
+    <string name="fishing_stats_entry_desc">Daily fishing, shore, insect, and handbook stats with rate estimates</string>
+    <string name="search_keywords_fishing_stats">harvest fishing shore insect stats report efficiency gold purple radiant calendar catch rate</string>
     <string name="fishing_stats_settings_summary">Today %1$d · Total %2$d · Est. %3$s/h</string>
-    <string name="fishing_stats_home_card_title">Fishing Stats</string>
+    <string name="fishing_stats_home_card_title">Harvest Stats</string>
     <string name="fishing_stats_home_view_report">Report</string>
     <string name="fishing_stats_home_today">Today</string>
     <string name="fishing_stats_home_total_meta">Total %1$d</string>
     <string name="fishing_stats_home_per_min">Per Min</string>
     <string name="fishing_stats_home_est_hour">Est. / Hr</string>
-    <string name="fishing_stats_home_empty_hint">Catches, rarities, and pace will record automatically during fishing runs</string>
+    <string name="fishing_stats_home_empty_hint">Catches, rarities, and pace will record automatically during harvest runs</string>
     <string name="fishing_stats_live_badge">Live</string>
     <string name="fishing_stats_refresh">Refresh stats</string>
-    <string name="fishing_stats_refreshed">Fishing stats refreshed</string>
+    <string name="fishing_stats_refreshed">Harvest stats refreshed</string>
     <string name="fishing_stats_clear_all">Clear all</string>
-    <string name="fishing_stats_clear_all_title">Clear all fishing stats</string>
+    <string name="fishing_stats_clear_all_title">Clear all harvest stats</string>
     <string name="fishing_stats_clear_all_message">Permanently delete all recorded fishing sessions, species counts, and efficiency history? This cannot be undone.</string>
-    <string name="fishing_stats_cleared_all">Cleared all fishing stats</string>
+    <string name="fishing_stats_cleared_all">Cleared all harvest stats</string>
     <string name="fishing_stats_clear_day">Clear day</string>
     <string name="fishing_stats_clear_day_title">Clear day records</string>
     <string name="fishing_stats_clear_day_message">Delete all fishing sessions and catches on %1$s? This cannot be undone.</string>
@@ -3170,4 +3170,7 @@
     <string name="user_guide_ch6_desc">Disconnections, calibration, log export &amp; anti-scam</string>
     <string name="config_backup_drawer_title">Config Backup &amp; Restore</string>
     <string name="config_backup_drawer_summary">Export / Import / Share Code</string>
+    <string name="account_switcher_sheet_title">Switch Account</string>
+    <string name="account_switcher_tap_hint">Tap to switch account</string>
+    <string name="account_switcher_active_badge">Active</string>
 </resources>

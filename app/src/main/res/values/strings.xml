@@ -1926,25 +1926,25 @@
     <string name="log_console_diag_metric_warn">警告 %1$d</string>
     <string name="log_console_diag_metric_dropped">丢弃 %1$d</string>
     <!-- Fishing stats & efficiency report -->
-    <string name="fishing_stats_title">鱼获统计</string>
-    <string name="fishing_stats_entry_title">鱼获统计与效率报表</string>
-    <string name="fishing_stats_entry_desc">查看每日鱼获日历、品质分布与每小时效率估算</string>
-    <string name="search_keywords_fishing_stats">鱼获 钓鱼 统计 报表 效率 金色 紫色 焕彩 图鉴 日历 fishing stats report</string>
+    <string name="fishing_stats_title">收获统计</string>
+    <string name="fishing_stats_entry_title">收获统计与效率报表</string>
+    <string name="fishing_stats_entry_desc">查看钓鱼、赶海、捕虫与图鉴的每日统计及效率估算</string>
+    <string name="search_keywords_fishing_stats">收获 鱼获 渔获 钓鱼 赶海 捕虫 统计 报表 效率 金色 紫色 焕彩 图鉴 日历 harvest fishing stats report</string>
     <string name="fishing_stats_settings_summary">今日 %1$d 条 · 累计 %2$d 条 · 预计 %3$s 条/时</string>
-    <string name="fishing_stats_home_card_title">鱼获统计</string>
+    <string name="fishing_stats_home_card_title">收获统计</string>
     <string name="fishing_stats_home_view_report">查看报表</string>
     <string name="fishing_stats_home_today">今日钓获</string>
     <string name="fishing_stats_home_total_meta">累计 %1$d 条</string>
     <string name="fishing_stats_home_per_min">每分钟</string>
     <string name="fishing_stats_home_est_hour">预计 / 时</string>
-    <string name="fishing_stats_home_empty_hint">运行钓鱼任务后自动记录鱼获品质与效率，点击查看完整报表</string>
+    <string name="fishing_stats_home_empty_hint">运行钓鱼或采集任务后自动记录收获品质与效率，点击查看完整报表</string>
     <string name="fishing_stats_live_badge">钓鱼中</string>
     <string name="fishing_stats_refresh">刷新统计</string>
-    <string name="fishing_stats_refreshed">已刷新鱼获统计</string>
+    <string name="fishing_stats_refreshed">已刷新收获统计</string>
     <string name="fishing_stats_clear_all">清空全部</string>
-    <string name="fishing_stats_clear_all_title">清空全部鱼获统计</string>
+    <string name="fishing_stats_clear_all_title">清空全部收获统计</string>
     <string name="fishing_stats_clear_all_message">将永久删除所有日期的钓鱼场次、鱼种统计与效率记录，此操作不可撤销。</string>
-    <string name="fishing_stats_cleared_all">已清空全部鱼获统计</string>
+    <string name="fishing_stats_cleared_all">已清空全部收获统计</string>
     <string name="fishing_stats_clear_day">清空当日</string>
     <string name="fishing_stats_clear_day_title">清空当日记录</string>
     <string name="fishing_stats_clear_day_message">删除 %1$s 的全部钓鱼场次与鱼获记录？此操作不可撤销。</string>
@@ -3156,4 +3156,7 @@
     <string name="user_guide_ch6_desc">断连排查、点位偏移、日志导出与防骗声明</string>
     <string name="config_backup_drawer_title">配置备份与恢复</string>
     <string name="config_backup_drawer_summary">导出 / 导入 / 分享码</string>
+    <string name="account_switcher_sheet_title">切换账号</string>
+    <string name="account_switcher_tap_hint">点击切换账号</string>
+    <string name="account_switcher_active_badge">当前</string>
 </resources>
