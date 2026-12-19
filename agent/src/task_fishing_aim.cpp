@@ -1084,6 +1084,19 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     auto cancel_cast = [&](bool already_invalid = false) {
         const double cancel_t0 = ctx.clock->now_s();
+        // 若摇杆刚发生移动后检到瞬时红球，先复核一帧确认松手前仍为红球无效态；
+        // 避免落点圈在移动惯性中已滑入水面时直接松手导致误抛空水（耗时 6.3s 收竿兜底）。
+        if (already_invalid && (cur_ax != cast_pt.x || cur_ay != cast_pt.y) &&
+            !ctx.should_stop() && ctx.frames != nullptr) {
+            ctx.clock->sleep_s(0.05);
+            if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
+                const auto knob_chk = BobberDetector::detect_cast_knob_red_invalid(
+                    chk.value.view(), *ctx.mapper, cast_pt);
+                if (!knob_chk.is_red_invalid) {
+                    already_invalid = false;
+                }
+            }
+        }
         // 红球/红圈无效态下直接松手即可取消抛竿；若先斜坡滑向右上取消区，反而可能把红圈拖过水面触发误抛空水再耗时 3.2s 收竿。
         if (!already_invalid && !ctx.should_stop()) {
             const int cancel_x_max = std::max(safe_x1, std::max(0, frame_w - 20));

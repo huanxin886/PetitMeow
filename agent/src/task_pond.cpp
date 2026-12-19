@@ -3864,12 +3864,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         const double abs_diff = std::abs(turn_diff_deg);
                         if (abs_diff > 28.0) {
                             const double base_mag = std::clamp(tuning.turn_to_fish_mag, 0.35, 0.85);
-                            const double turn_mag = abs_diff > 125.0
-                                                        ? std::max(base_mag, 0.65)
-                                                        : (abs_diff > 75.0 ? std::max(base_mag, 0.58)
-                                                                           : std::clamp(base_mag, 0.42, 0.70));
-                            const double turn_dur = abs_diff > 125.0 ? 0.220 : (abs_diff > 75.0 ? 0.175 : 0.085);
-                            const double settle_s = abs_diff > 125.0 ? 0.14 : (abs_diff > 75.0 ? 0.12 : 0.10);
+                            const double turn_mag = abs_diff > 110.0
+                                                        ? std::max(base_mag, 0.70)
+                                                        : (abs_diff > 65.0 ? std::max(base_mag, 0.62)
+                                                                           : std::clamp(base_mag, 0.45, 0.70));
+                            const double turn_dur = abs_diff > 110.0 ? 0.340 : (abs_diff > 65.0 ? 0.240 : 0.110);
+                            const double settle_s = abs_diff > 110.0 ? 0.14 : (abs_diff > 65.0 ? 0.12 : 0.10);
                             if (stick.step_move(fish_turn_ang, turn_mag, turn_dur, /*release_after=*/true)) {
                                 aligned_pushed = true;
                                 if (!ctx.should_stop()) ctx.clock->sleep_s(settle_s);
@@ -3914,7 +3914,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     // 白线模式结合水面掩膜与鱼影投影择优沿白线顺/逆切向侧移脱角，再强扭矩面向鱼影重检并重试。
                     if (!aim.cast_released &&
                         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
-                        (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected) &&
+                        (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected ||
+                         (cfg.route_material == "white_line" && aim.clamped)) &&
                         deadline - ctx.clock->now_s() >= 1.5) {
                         bool is_corner_red = false;
                         if (cfg.route_material == "white_line" && tuning.corner_red_sidestep_ms > 0) {
