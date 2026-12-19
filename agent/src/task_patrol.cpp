@@ -13343,8 +13343,17 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if ((ctx.clock->now_s() - last_corner_slide_t) > 15.0) {
                 corner_slide_streak = 0;
             }
+            // 仅在真正贴近深海/前水转角时才走深海转角一级滑出；
+            // 若在宽浅滩/沙滩中部顶到珊瑚礁石（aw<16% 且 fw<8% 且离海>95px），直接交由下方阶梯内陆绕障绕过礁石，
+            // 避免连触发 3 次无效滑出耗尽 quick_stall_streak 后被迫中途错误掉头。
+            const bool at_water_corner =
+                (deep_ahead_water_ratio >= 0.16 ||
+                 coast.ahead_corridor_water_ratio >= 0.16 ||
+                 coast.feet_water_ratio >= 0.08 ||
+                 (contour_plan.has_value() && contour_plan->player_ocean_dist_px <= 95.0));
             const bool can_corner_slide_escape =
                 !boulder_deadend_stall && side != OceanSide::None &&
+                at_water_corner &&
                 corner_slide_streak < 3 &&
                 (coast.ocean_ratio >= 0.05 || scene.tidal_ratio >= 0.25) &&
                 scene.inland_grass_ratio < 0.35 && !ctx.should_stop();
