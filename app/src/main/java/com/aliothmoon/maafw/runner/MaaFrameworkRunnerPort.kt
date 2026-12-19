@@ -559,6 +559,9 @@ class MaaFrameworkRunnerPort(
                         eventId = wire.eventId,
                         sourceSeq = wire.sourceSeq,
                         late = true,
+                        lastStage = wire.lastStage,
+                        message = wire.message,
+                        evidence = wire.evidence,
                     ),
                 )
                 return
@@ -607,6 +610,9 @@ class MaaFrameworkRunnerPort(
                     eventId = wire.eventId,
                     sourceSeq = wire.sourceSeq,
                     late = false,
+                    lastStage = wire.lastStage,
+                    message = wire.message,
+                    evidence = wire.evidence,
                 ),
             )
         }

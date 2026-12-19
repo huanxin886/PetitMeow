@@ -5,6 +5,8 @@
 #include <cmath>
 #include <sstream>
 
+#include "petit/common/input/touch_actions.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/png_loader.hpp"
 
@@ -85,18 +87,6 @@ bool is_ascii_digit(std::uint32_t cp) {
     return cp >= '0' && cp <= '9';
 }
 
-bool starts_with_str(std::string_view s, std::string_view prefix) {
-    return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
-}
-
-std::string trim_ascii_ws(std::string_view s) {
-    std::size_t a = 0;
-    std::size_t b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
-    return std::string(s.substr(a, b - a));
-}
-
 bool has_progress_ratio_pattern(std::string_view raw) {
     // 屏蔽左栏备忘录/任务追踪进度模式（如 "(0/1)"、"0/3"、"（2/5）"），防止被 wide_roi 误读为鱼名。
     for (std::size_t i = 0; i < raw.size(); ++i) {
@@ -164,14 +154,14 @@ std::string strip_leading_catch_prefix(std::string_view raw, bool& out_had_prefi
     std::string_view cur = raw;
     while (!cur.empty() && (cur.front() == ' ' || cur.front() == '\t')) cur.remove_prefix(1);
     std::string_view after_congrats = cur;
-    if (starts_with_str(after_congrats, "恭喜")) {
+    if (common::starts_with(after_congrats, "恭喜")) {
         after_congrats.remove_prefix(std::string_view("恭喜").size());
     }
     static constexpr std::string_view kVerbs[] = {
         "获得了", "获得", "钓到了", "钓到", "钓上了", "钓上", "捕获了", "捕获",
     };
     for (std::string_view v : kVerbs) {
-        if (starts_with_str(after_congrats, v)) {
+        if (common::starts_with(after_congrats, v)) {
             out_had_prefix = true;
             after_congrats.remove_prefix(v.size());
             while (!after_congrats.empty() && (after_congrats.front() == ' ' || after_congrats.front() == '\t')) {
@@ -183,10 +173,10 @@ std::string strip_leading_catch_prefix(std::string_view raw, bool& out_had_prefi
     // 检查 `[+＋]\s*\d+`
     std::string_view plus = after_congrats;
     bool has_plus = false;
-    if (starts_with_str(plus, "+")) {
+    if (common::starts_with(plus, "+")) {
         plus.remove_prefix(1);
         has_plus = true;
-    } else if (starts_with_str(plus, "＋")) {
+    } else if (common::starts_with(plus, "＋")) {
         plus.remove_prefix(std::string_view("＋").size());
         has_plus = true;
     }
@@ -402,7 +392,7 @@ std::optional<std::string> extract_catch_name(const std::vector<std::string>& te
     if (min_cp_len < 1) min_cp_len = 1;
     std::vector<std::string> lines;
     for (const auto& t : texts) {
-        std::string trimmed = trim_ascii_ws(t);
+        std::string trimmed = common::trim_ascii(t);
         if (!trimmed.empty()) {
             lines.push_back(std::move(trimmed));
         }
@@ -580,7 +570,7 @@ constexpr std::pair<std::string_view, std::string_view> kOcrAliases[] = {
 }  // namespace
 
 std::string normalize_fish_name(std::string_view raw) {
-    const std::string trimmed = trim_ascii_ws(std::string(raw));
+    const std::string trimmed = common::trim_ascii(raw);
     if (trimmed.empty()) return {};
     // 逐码点替换，不能按字节：一个 CJK 字三字节，换字节会错位。
     const auto& table = trad_to_simp_table();
@@ -1025,7 +1015,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             } else if (!back_key_tried && alt_close_tried && cur_hit.is_any_bag_open()) {
                 back_key_tried = true;
                 ctx.touch->release_all();
-                const bool back_sent = ctx.touch->click_key(4);
+                const bool back_sent = ctx.touch->click_key(common::kAndroidKeyBack);
                 detail::emit_warn(ctx, "便携餐食包高位 X 纠偏后仍未关闭，尝试系统 BACK 键兜底 " +
                                            std::string(back_sent ? "已发送" : "未支持/失败"));
             }

@@ -11,6 +11,9 @@
 
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/coastal_ai.hpp"
+#include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/utf8.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
@@ -38,19 +41,6 @@ std::string compact_ws(std::string_view sv) {
         }
     }
     return out;
-}
-
-bool ends_with_sv(std::string_view s, std::string_view suffix) {
-    return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
-}
-
-bool contains_any(std::string_view compact, const std::initializer_list<std::string_view>& kws) {
-    for (std::string_view kw : kws) {
-        if (!kw.empty() && compact.find(kw) != std::string_view::npos) {
-            return true;
-        }
-    }
-    return false;
 }
 
 bool is_game_exit_button_text(std::string_view raw) {
@@ -172,19 +162,9 @@ bool is_system_toast_text(std::string_view raw) {
     if (c.empty()) {
         return false;
     }
-    return contains_any(c, {"去打开界面", "无法打开界面", "无法打开", "当前状态无法", "当前状态",
-                            "暂不可用", "不可使用", "无法使用", "体力不足", "体力耗尽",
-                            "背包已满", "距离过远", "距离太远", "操作过于频繁", "请稍后再试", "冷却中"});
-}
-
-std::size_t count_utf8_codepoints(std::string_view s) noexcept {
-    std::size_t count = 0;
-    for (unsigned char ch : s) {
-        if ((ch & 0xC0u) != 0x80u) {
-            ++count;
-        }
-    }
-    return count;
+    return common::contains_any(c, {"去打开界面", "无法打开界面", "无法打开", "当前状态无法", "当前状态",
+                                    "暂不可用", "不可使用", "无法使用", "体力不足", "体力耗尽",
+                                    "背包已满", "距离过远", "距离太远", "操作过于频繁", "请稍后再试", "冷却中"});
 }
 
 bool is_choice_noise_text(std::string_view raw) {
@@ -223,7 +203,7 @@ bool is_choice_noise_text(std::string_view raw) {
         return true;
     }
     // 拦截单字符（如 "P"/"7"/"O"/"一"/"品"）与纯 ASCII/数字噪点，防止误把图标残字当对话选项。
-    return count_utf8_codepoints(core) <= 1u || all_ascii;
+    return common::utf8_codepoint_count(core) <= 1u || all_ascii;
 }
 
 bool is_input_prompt_choice_text(std::string_view raw) {
@@ -231,10 +211,10 @@ bool is_input_prompt_choice_text(std::string_view raw) {
     if (c.empty()) {
         return false;
     }
-    if (ends_with_sv(c, "……") || ends_with_sv(c, "…") || ends_with_sv(c, "...")) {
+    if (common::ends_with(c, "……") || common::ends_with(c, "…") || common::ends_with(c, "...")) {
         return true;
     }
-    return contains_any(c, {"自己说", "输入", "写下", "自己写", "请输入"});
+    return common::contains_any(c, {"自己说", "输入", "写下", "自己写", "请输入"});
 }
 
 bool is_world_interact_text(std::string_view raw) {
@@ -242,8 +222,8 @@ bool is_world_interact_text(std::string_view raw) {
     if (c.empty()) {
         return false;
     }
-    return contains_any(c, {"拾取", "采摘", "采集", "摇树", "坐下", "查看", "打开", "雪球", "浇水", "收获", "进入",
-                            "聊天", "对话", "交谈", "打招呼", "抚摸", "互动"});
+    return common::contains_any(c, {"拾取", "采摘", "采集", "摇树", "坐下", "查看", "打开", "雪球", "浇水", "收获", "进入",
+                                    "聊天", "对话", "交谈", "打招呼", "抚摸", "互动"});
 }
 
 bool rects_overlap(const Rect& a, const Rect& b) noexcept {
@@ -2308,7 +2288,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             m.set("mode", mode);
             m.set("reason_code", fm.code);
             m.set("reason_label", fm.label);
-            ctx.emit_log("@@PETIT:METRIC@@ " + m.dump());
+            common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(m);
         };
         auto probe_immediate_visit_failure = [&]() -> VisitFailureMatch {
             for (int p = 0; p < 3 && !ctx.should_stop(); ++p) {
@@ -2487,7 +2467,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             for (const auto& h : hits) {
                                 const std::string c = compact_ws(h.text);
                                 const bool looks_offline =
-                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "分前", "周前", "月前"});
+                                    common::contains_any(c, {"离线", "天前", "小时前", "分钟前", "分前", "周前", "月前"});
                                 const bool looks_online =
                                     !looks_offline && (c.find("在线") != std::string::npos);
                                 if (looks_offline && !looks_online) {
@@ -2778,21 +2758,8 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
 
 namespace {
 
-std::string to_lower_trimmed(std::string_view sv) {
-    std::size_t a = 0;
-    std::size_t b = sv.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(sv[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1]))) --b;
-    std::string out;
-    out.reserve(b - a);
-    for (std::size_t i = a; i < b; ++i) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))));
-    }
-    return out;
-}
-
 bool parse_post_home_kind(std::string_view raw, PostHomeMoveKind& out) noexcept {
-    const std::string key = to_lower_trimmed(raw);
+    const std::string key = common::to_lower_ascii(common::trim_ascii_view(raw));
     if (key == "forward" || key == "w") {
         out = PostHomeMoveKind::Forward;
         return true;
@@ -2835,7 +2802,7 @@ bool parse_strict_step_duration(const JsonValue& val, double max_s, double& out_
         const double scaled = parsed * 100.0;
         if (std::abs(scaled - std::round(scaled)) > 1e-4) return false;
     } else if (val.is_string()) {
-        const std::string s = to_lower_trimmed(val.as_string());
+        const std::string s = common::to_lower_ascii(common::trim_ascii_view(val.as_string()));
         if (s.empty() || s.size() > 8u) return false;
         // 严格匹配 (?:0|[1-9][0-9]?)(?:[.][0-9]{1,2})?，拒绝 nan/inf/负数/三位小数/前导零。
         std::size_t pos = 0;
@@ -2873,7 +2840,7 @@ bool parse_strict_angle(const JsonValue& val, double& out_deg) noexcept {
     if (val.is_number()) {
         parsed = val.as_double();
     } else if (val.is_string()) {
-        const std::string s = to_lower_trimmed(val.as_string());
+        const std::string s = common::to_lower_ascii(common::trim_ascii_view(val.as_string()));
         if (s.empty()) return false;
         char* end_ptr = nullptr;
         parsed = std::strtod(s.c_str(), &end_ptr);
@@ -2911,8 +2878,7 @@ Result<std::vector<PostHomeMovementStep>> parse_post_home_movement_steps(
     std::string_view json_text,
     double max_step_duration_s) {
     const double cap = std::clamp(max_step_duration_s, 0.01, 30.0);
-    const std::string trimmed = to_lower_trimmed(json_text);
-    if (trimmed.empty()) {
+    if (common::is_whitespace_only(json_text)) {
         return Result<std::vector<PostHomeMovementStep>>::success({});
     }
 

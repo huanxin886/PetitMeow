@@ -10,6 +10,7 @@
 #include <string>
 #include <system_error>
 
+#include "petit/common/input/touch_actions.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/task_recovery.hpp"
@@ -1287,7 +1288,6 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             constexpr double kSubpageStallS = 3.0;
             constexpr double kGenericFallbackStallS = 8.0;
             constexpr double kEscapeCooldownS = 3.0;
-            constexpr int kAndroidKeycodeBack = 4;
 
             // 8a. 若触发退出游戏或退出/切换账号确认弹窗，只点「取消」绝不误退游戏或登出账号。
             if (detail::find_ocr_any(dlg_hits,
@@ -1428,7 +1428,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         bool acted = false;
                         const bool try_back = (global_escape_attempts % 2 == 1);
                         if (try_back) {
-                            acted = ctx.touch->click_key(kAndroidKeycodeBack);
+                            acted = ctx.touch->click_key(common::kAndroidKeyBack);
                         }
                         if (!acted) {
                             const Point close_pt = ctx.mapper->point("close_button");
@@ -1568,6 +1568,7 @@ std::string format_start_game_result_json(const StartGameResult& r,
     obj.set("taskAttempt", task_ctx.task_attempt);
     obj.set("displayGeneration", task_ctx.display_generation);
     obj.set("action", std::string(action_name));
+    obj.set("ok", r.success);
     obj.set("success", r.success);
     obj.set("worldReady", r.world_ready);
     const std::string outcome = r.success
@@ -1575,22 +1576,31 @@ std::string format_start_game_result_json(const StartGameResult& r,
                                     : (r.last_stage == StartGameStage::Stopped ? std::string("CANCELLED")
                                                                                : std::string("FAILED"));
     obj.set("outcome", outcome);
+    std::string eff_error_code;
     if (!r.error_code.empty()) {
-        obj.set("errorCode", r.error_code);
+        eff_error_code = r.error_code;
     } else if (!r.success) {
-        obj.set("errorCode", r.last_stage == StartGameStage::Stopped ? "TASK_CANCELLED" : "WORLD_HUD_TIMEOUT");
+        eff_error_code = (r.last_stage == StartGameStage::Stopped) ? "TASK_CANCELLED" : "WORLD_HUD_TIMEOUT";
+    }
+    obj.set("error_code", eff_error_code);
+    if (!eff_error_code.empty()) {
+        obj.set("errorCode", eff_error_code);
     } else {
         obj.set("errorCode", nullptr);
     }
     const StartGameStage reported_stage =
         (r.last_stage == StartGameStage::TimedOut) ? r.last_observed_stage : r.last_stage;
-    obj.set("lastStage", std::string(start_game_stage_to_string(reported_stage)));
+    const std::string stage_str(start_game_stage_to_string(reported_stage));
+    obj.set("stage", stage_str);
+    obj.set("lastStage", stage_str);
+    obj.set("maturity", std::string(common::task_maturity_to_string(common::action_maturity(action_name))));
     obj.set("stopRequested", r.stop_requested);
     obj.set("elapsedMs", static_cast<std::int64_t>(std::llround(std::max(0.0, r.elapsed_s) * 1000.0)));
     obj.set("hudConfirmed", r.hud_confirmed);
     obj.set("startClicks", r.start_clicks);
     obj.set("enterClicks", r.enter_clicks);
     obj.set("popupsDismissed", r.popups_dismissed);
+    obj.set("detail", r.message);
     obj.set("message", r.message);
     return obj.dump();
 }

@@ -17,6 +17,8 @@
 #include <system_error>
 #include <utility>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit::nav::bpp {
@@ -78,23 +80,13 @@ int round_csharp(double v) {
     return static_cast<int>(std::nearbyint(v));
 }
 
-#ifdef _WIN32
-std::string lower_ascii(std::string s) {
-    for (char& ch : s) {
-        const auto uc = static_cast<unsigned char>(ch);
-        if (uc >= 'A' && uc <= 'Z') ch = static_cast<char>(uc - 'A' + 'a');
-    }
-    return s;
-}
-#endif
-
 std::string path_key(const fs::path& p) {
     std::error_code ec;
     fs::path abs = fs::absolute(p, ec);
     if (ec) abs = p;
     std::string s = abs.lexically_normal().generic_string();
 #ifdef _WIN32
-    s = lower_ascii(std::move(s));
+    s = ::petit::common::to_lower_ascii(s);
 #endif
     return s;
 }
@@ -3952,7 +3944,7 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
         for (int x = 0; x < r4w; ++x) {
             const std::uint8_t* p = row + x * 3;
             gray4[static_cast<std::size_t>(y * r4w + x)] =
-                0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2];
+                static_cast<float>(::petit::common::luma_rec601(p[0], p[1], p[2]));
         }
     }
     std::vector<float> grad4(gray4.size(), 0.0f);

@@ -10,6 +10,11 @@
 #include <mutex>
 #include <utility>
 
+#include "petit/common/input/input_guards.hpp"
+#include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/runtime/timing.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
@@ -33,24 +38,6 @@ namespace fs = std::filesystem;
 constexpr std::size_t kMaxSessionAnchors = 512;
 constexpr double kMobilePhoneCloseX = 83.0;
 constexpr double kMobilePhoneCloseY = 71.0;
-// RAII 地图浮层守卫：只要 open_mobile_map 成功，任何早退路径离开作用域前都必点右上角 X 关闭。
-class MapOverlayGuard {
-public:
-    explicit MapOverlayGuard(TaskContext& ctx) noexcept : ctx_(&ctx) {}
-    ~MapOverlayGuard() noexcept { close(); }
-    MapOverlayGuard(const MapOverlayGuard&) = delete;
-    MapOverlayGuard& operator=(const MapOverlayGuard&) = delete;
-
-    void close() noexcept {
-        if (ctx_ != nullptr) {
-            (void)close_mobile_map(*ctx_);
-            ctx_ = nullptr;
-        }
-    }
-
-private:
-    TaskContext* ctx_ = nullptr;
-};
 
 struct AnchorKey {
     std::uint64_t island_hash = 0;
@@ -114,17 +101,55 @@ void emit_nav_metric(TaskContext& ctx,
     o.set("sigma_xy", sigma_xy);
     o.set("reprobes", reprobes);
     o.set("fps", fps);
-    ctx.emit_log("@@PETIT:METRIC@@ " + o.dump());
+    ::petit::common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(o);
 }
 
 void sleep_interruptible(TaskContext& ctx, double seconds) {
-    if (!ctx.clock || seconds <= 0.0) return;
-    const double deadline = ctx.clock->now_s() + seconds;
-    while (!ctx.should_stop()) {
-        const double rem = deadline - ctx.clock->now_s();
-        if (rem <= 1e-4) break;
-        ctx.clock->sleep_s(std::min(0.10, rem));
+    (void)::petit::common::sleep_interruptible(
+        ctx.clock,
+        seconds,
+        [&ctx]() { return ctx.should_stop(); },
+        0.10);
+}
+
+void swipe_controlled_no_inertia(TaskContext& ctx,
+                                 int x0,
+                                 int y0,
+                                 int x1,
+                                 int y1,
+                                 int dur_ms,
+                                 int steps,
+                                 double end_hold_s,
+                                 int accessibility_min_dur_ms,
+                                 const std::function<bool()>& extra_stop) {
+    auto aborted = [&]() -> bool {
+        return ctx.should_stop() || (extra_stop && extra_stop());
+    };
+    if (!ctx.touch || !ctx.clock || aborted()) return;
+    const int acc_dur = std::max(dur_ms, accessibility_min_dur_ms);
+    if (ctx.touch->capability().mode == BackendMode::Accessibility) {
+        (void)ctx.touch->swipe(x0, y0, x1, y1, acc_dur, 0);
+        return;
     }
+    const auto pts = ::petit::common::interpolate_swipe_points(x0, y0, x1, y1, steps);
+    const double step_s = std::max(
+        0.010,
+        (static_cast<double>(std::max(dur_ms, 120)) * 0.001) / static_cast<double>(pts.size()));
+    if (!ctx.touch->down(0, x0, y0)) {
+        (void)ctx.touch->swipe(x0, y0, x1, y1, acc_dur, 0);
+        return;
+    }
+    ::petit::common::TouchReleaseGuard<TouchGuard> release_guard(ctx.touch);
+    for (const auto& pt : pts) {
+        if (aborted()) break;
+        if (!ctx.touch->move(0, pt.x, pt.y)) break;
+        ctx.clock->sleep_s(step_s);
+    }
+    if (!aborted() && end_hold_s > 0.0) {
+        ctx.clock->sleep_s(end_hold_s);
+    }
+    (void)ctx.touch->up(0);
+    release_guard.dismiss();
 }
 
 // 若当前停留在手机应用菜单页面，点击外侧关闭钮 (83,71) 最多 3 次并等待 0.60s 确认彻底回到主世界。
@@ -151,66 +176,18 @@ void dismiss_phone_menu_if_open(TaskContext& ctx, const ImageView* initial_fv = 
 
 // 手机网格中轴匀速下滑一轮并末端停顿 60ms 消惯性；Accessibility 单指模式退回慢速 swipe。
 void scroll_phone_grid_down(TaskContext& ctx) {
-    if (!ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return;
+    if (!ctx.mapper) return;
     const Point s_from = petit::detail::map_pt_720(*ctx.mapper, 350.0, 520.0);
     const Point s_to = petit::detail::map_pt_720(*ctx.mapper, 350.0, 220.0);
-    const auto& cap = ctx.touch->capability();
-    if (cap.mode == BackendMode::Accessibility) {
-        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
-        return;
-    }
-    constexpr int kSteps = 10;
-    if (!ctx.touch->down(0, s_from.x, s_from.y)) {
-        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
-        return;
-    }
-    for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
-        const double t = static_cast<double>(s) / static_cast<double>(kSteps);
-        const int mx = static_cast<int>(std::lround(static_cast<double>(s_from.x) +
-                                                    static_cast<double>(s_to.x - s_from.x) * t));
-        const int my = static_cast<int>(std::lround(static_cast<double>(s_from.y) +
-                                                    static_cast<double>(s_to.y - s_from.y) * t));
-        if (!ctx.touch->move(0, mx, my)) {
-            break;
-        }
-        ctx.clock->sleep_s(0.026);
-    }
-    if (!ctx.should_stop()) {
-        ctx.clock->sleep_s(0.06);
-    }
-    (void)ctx.touch->up(0);
+    swipe_controlled_no_inertia(ctx, s_from.x, s_from.y, s_to.x, s_to.y, 260, 10, 0.06, 300);
 }
 
 // 手机网格中轴匀速上滑一轮（用于向下翻过头或顶部行漏扫时回到顶部复查）。
 void scroll_phone_grid_up(TaskContext& ctx) {
-    if (!ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return;
+    if (!ctx.mapper) return;
     const Point s_from = petit::detail::map_pt_720(*ctx.mapper, 350.0, 220.0);
     const Point s_to = petit::detail::map_pt_720(*ctx.mapper, 350.0, 520.0);
-    const auto& cap = ctx.touch->capability();
-    if (cap.mode == BackendMode::Accessibility) {
-        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
-        return;
-    }
-    constexpr int kSteps = 10;
-    if (!ctx.touch->down(0, s_from.x, s_from.y)) {
-        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
-        return;
-    }
-    for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
-        const double t = static_cast<double>(s) / static_cast<double>(kSteps);
-        const int mx = static_cast<int>(std::lround(static_cast<double>(s_from.x) +
-                                                    static_cast<double>(s_to.x - s_from.x) * t));
-        const int my = static_cast<int>(std::lround(static_cast<double>(s_from.y) +
-                                                    static_cast<double>(s_to.y - s_from.y) * t));
-        if (!ctx.touch->move(0, mx, my)) {
-            break;
-        }
-        ctx.clock->sleep_s(0.026);
-    }
-    if (!ctx.should_stop()) {
-        ctx.clock->sleep_s(0.06);
-    }
-    (void)ctx.touch->up(0);
+    swipe_controlled_no_inertia(ctx, s_from.x, s_from.y, s_to.x, s_to.y, 260, 10, 0.06, 300);
 }
 
 std::string normalize_phone_app_label(std::string_view raw) {
@@ -242,18 +219,10 @@ std::string normalize_phone_app_label(std::string_view raw) {
     return out;
 }
 
-bool contains_any_sv(std::string_view s, const std::initializer_list<std::string_view>& kws) {
-    for (std::string_view kw : kws) {
-        if (!kw.empty() && s.find(kw) != std::string_view::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool is_map_app_distractor_text(std::string_view text) {
-    return contains_any_sv(text, {"指引", "导览", "备忘录", "图鉴", "星图", "教程", "攻略", "任务",
-                                  "活动", "商城", "设置", "救援", "帮助", "追踪", "暂无", "查看"});
+    return ::petit::common::contains_any(
+        text, {"指引", "导览", "备忘录", "图鉴", "星图", "教程", "攻略", "任务",
+               "活动", "商城", "设置", "救援", "帮助", "追踪", "暂无", "查看"});
 }
 
 // 仅接受独立的「地图 / 星球地图 / 岛屿地图」应用标签：严禁宽松子串匹配，排除「指引/导览/备忘录/图鉴/星图」及跨列合并框。
@@ -1700,26 +1669,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     const int fh = ctx.mapper->frame_height();
 
     auto drag_map_controlled = [&](int x0, int y0, int x1, int y1, int dur_ms) {
-        if (!ctx.touch || !ctx.clock || ctx.should_stop()) return;
-        if (ctx.touch->capability().mode == BackendMode::Accessibility) {
-            (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 360), 0);
-            return;
-        }
-        constexpr int kSteps = 10;
-        const double step_s = std::max(0.010, (static_cast<double>(std::max(dur_ms, 140)) * 0.001) / kSteps);
-        if (!ctx.touch->down(0, x0, y0)) {
-            (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 360), 0);
-            return;
-        }
-        for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
-            const double t = static_cast<double>(s) / static_cast<double>(kSteps);
-            const int mx = static_cast<int>(std::lround(x0 + (x1 - x0) * t));
-            const int my = static_cast<int>(std::lround(y0 + (y1 - y0) * t));
-            (void)ctx.touch->move(0, mx, my);
-            ctx.clock->sleep_s(step_s);
-        }
-        if (!ctx.should_stop()) ctx.clock->sleep_s(0.07);
-        (void)ctx.touch->up(0);
+        swipe_controlled_no_inertia(ctx, x0, y0, x1, y1, std::max(dur_ms, 140), 10, 0.07, 360);
     };
 
     auto inspect_frame = [&](bool is_panned) -> std::pair<AdaptivePlayerLocateResult, Image> {

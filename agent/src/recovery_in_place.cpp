@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <sstream>
 
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/network_recovery.hpp"
@@ -91,7 +92,7 @@ void emit_recovery_summary(TaskContext& ctx, AutoRecoveryResult& res) {
             << ",\"stalled_early_stop\":" << (res.stalled_early_stop ? "true" : "false")
             << ",\"precheck_failed\":" << (res.precheck_failed ? "true" : "false")
             << "}";
-    ctx.emit_log("@@PETIT:METRIC@@ " + payload.str());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric(payload.str());
 }
 
 Result<std::vector<std::size_t>> collect_raw_movement_indices_and_check_cap(const AutoRecoveryConfig& cfg) {

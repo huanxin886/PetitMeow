@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.maa.MaaStatus
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -631,10 +632,16 @@ class RunDispatchCoordinator(
             evidence["staleReceiptIgnored"] = "true"
         }
         if (validReceipt != null) {
-            evidence["hudConfirmed"] = validReceipt.hudConfirmed.toString()
-            evidence["worldReady"] = validReceipt.worldReady.toString()
+            validReceipt.action.takeIf(String::isNotBlank)?.let { evidence["action"] = it }
+            if (task.providesWorldReady || validReceipt.worldReady || validReceipt.hudConfirmed) {
+                evidence["hudConfirmed"] = validReceipt.hudConfirmed.toString()
+                evidence["worldReady"] = validReceipt.worldReady.toString()
+            }
             validReceipt.elapsedMs?.let { evidence["elapsedMs"] = it.toString() }
             validReceipt.lastStage?.takeIf(String::isNotBlank)?.let { evidence["lastStage"] = it }
+            validReceipt.maturity?.takeIf(String::isNotBlank)?.let { evidence["maturity"] = it }
+            validReceipt.detail?.takeIf(String::isNotBlank)?.let { evidence["detail"] = it }
+            validReceipt.repeatCount?.takeIf { it > 1 }?.let { evidence["repeat_count"] = it.toString() }
             if (validReceipt.stopRequested) evidence["agentPostStop"] = "true"
         }
 
@@ -784,6 +791,10 @@ class RunDispatchCoordinator(
                     finalOutcome = TaskOutcome.SUCCEEDED
                     errorCode = null
                     businessConfirmed = validReceipt?.success ?: true
+                    val receiptWarnCode = validReceipt?.errorCode?.takeIf(String::isNotBlank)
+                    if (receiptWarnCode != null && ObservabilityErrorCode.isDegradableOnly(receiptWarnCode)) {
+                        evidence["degradedErrorCode"] = receiptWarnCode
+                    }
                 }
             }
         }
@@ -811,7 +822,8 @@ class RunDispatchCoordinator(
             displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
             lastStage = validReceipt?.lastStage,
             stopOrigin = stopOrigin.name,
-            message = validReceipt?.message?.takeIf(String::isNotBlank)
+            message = validReceipt?.detail?.takeIf(String::isNotBlank)
+                ?: validReceipt?.message?.takeIf(String::isNotBlank)
                 ?: failureStopReason?.takeIf { !finalOutcome.isSuccess && !isCancelled && failureStopRequested.get() && it.isNotBlank() }
                 ?: errorCode
                 ?: fwText,
@@ -910,8 +922,16 @@ class AgentResultChannel(
         val taskAttempt: Int,
     )
 
+    private data class ActiveScope(
+        val descriptor: ActiveTaskDescriptorWire,
+        val allowUnscopedBinding: Boolean,
+    )
+
     private val memoryReceipts = ConcurrentHashMap<ResultKey, AgentTaskResultWire>()
     private val waiters = ConcurrentHashMap<ResultKey, CountDownLatch>()
+    private val activeTaskLock = Any()
+    private var activeScope: ActiveScope? = null
+    private val completedActionsByExecution = LinkedHashMap<String, MutableSet<String>>()
 
     fun directoryPath(): String = resultDir.absolutePath
 
@@ -960,6 +980,20 @@ class AgentResultChannel(
             entry = entry,
             resultFile = fileName,
         )
+        synchronized(activeTaskLock) {
+            activeScope?.descriptor?.let { prev ->
+                recordCompletedActionLocked(prev)
+            }
+            val completedInExec = completedActionsByExecution[executionId].orEmpty()
+            val normEntry = entry.trim().lowercase()
+            val normName = taskName.trim().lowercase()
+            val seenBefore = (normEntry.isNotEmpty() && normEntry in completedInExec) ||
+                (normName.isNotEmpty() && normName in completedInExec)
+            activeScope = ActiveScope(
+                descriptor = descriptor,
+                allowUnscopedBinding = !seenBefore,
+            )
+        }
         runCatching {
             if (!resultDir.isDirectory) resultDir.mkdirs()
             val target = resolveSafeChild(ACTIVE_TASK_FILE) ?: return resultFile
@@ -1006,7 +1040,7 @@ class AgentResultChannel(
         }
     }
 
-    /** 由 Agent stdout 泵线程直接调用，拦截结构化兜底协议行（绝不经 DROP_OLDEST _events）。 */
+    /** 由 Agent stdout 泵线程直接调用，拦截全任务结构化回执行并执行幂等去重（绝不经 DROP_OLDEST _events）。 */
     fun onDirectAgentOutput(chunk: String) {
         if (!chunk.contains(TASK_RESULT_PREFIX)) return
         chunk.lineSequence().forEach { rawLine ->
@@ -1014,21 +1048,38 @@ class AgentResultChannel(
             if (!trimmed.startsWith(TASK_RESULT_PREFIX)) return@forEach
             val payload = trimmed.removePrefix(TASK_RESULT_PREFIX).trim()
             if (payload.isEmpty()) return@forEach
-            val parsed = runCatching {
-                runPlanWireJson.decodeFromString<AgentTaskResultWire>(payload)
-            }.getOrNull() ?: return@forEach
-            if (parsed.executionId.isBlank() || parsed.taskInstanceId.isBlank()) return@forEach
-            val key = ResultKey(parsed.executionId, parsed.taskInstanceId, parsed.taskAttempt)
-            memoryReceipts[key] = parsed
+            val parsed = AgentTaskResultParser.parseJson(payload) ?: return@forEach
+            val (bound, expectedGen) = synchronized(activeTaskLock) {
+                val scope = activeScope
+                val resolved = AgentTaskResultParser.bindToActiveTask(
+                    parsed = parsed,
+                    activeTask = scope?.descriptor,
+                    allowUnscopedBinding = scope?.allowUnscopedBinding ?: false,
+                ) ?: return@synchronized (null to 0L)
+                val gen = scope?.descriptor?.takeIf {
+                    it.executionId == resolved.executionId &&
+                        it.taskInstanceId == resolved.taskInstanceId &&
+                        it.taskAttempt == resolved.taskAttempt
+                }?.displayGeneration ?: 0L
+                resolved to gen
+            }
+            if (bound == null) return@forEach
+            val key = ResultKey(bound.executionId, bound.taskInstanceId, bound.taskAttempt)
+            if (expectedGen > 0L && bound.displayGeneration != expectedGen) {
+                return@forEach
+            }
+            memoryReceipts.compute(key) { _, prev ->
+                AgentTaskResultParser.chooseMoreSpecificReceipt(prev, bound)
+            }
             waiters[key]?.countDown()
         }
     }
 
     /**
      * MaaTaskerWait 返回后同步查询结果：
-     * 1. 先读原子落盘结果文件（0ms 等待）；
-     * 2. 缺文件时检查内存兜底回执；
-     * 3. 仅当 [awaitIfMissing] 为真且仍缺失时，在受限 [maxWaitMs]（默认 150ms）内等待回执到达。
+     * 1. 读取原子落盘结果文件与内存直通回执，先严格按 `(executionId, taskInstanceId, taskAttempt, displayGeneration)`
+     *    过滤错作用域/过期候选，再按语义优先级与具体度幂等合并（优先保留细粒度硬失败）；
+     * 2. 若仍缺失且 [awaitIfMissing] 为真，在受限 [maxWaitMs] 内等待回执到达。
      */
     fun readReceipt(
         executionId: String,
@@ -1037,30 +1088,94 @@ class AgentResultChannel(
         resultFile: File?,
         awaitIfMissing: Boolean,
         maxWaitMs: Long = DEFAULT_RECEIPT_WAIT_MS,
+        expectedDisplayGeneration: Long = 0L,
     ): AgentTaskResultWire? {
         val key = ResultKey(executionId, taskInstanceId, taskAttempt)
+        val scope = synchronized(activeTaskLock) { activeScope }
+        val effectiveGen = when {
+            expectedDisplayGeneration > 0L -> expectedDisplayGeneration
+            scope != null &&
+                scope.descriptor.executionId == executionId &&
+                scope.descriptor.taskInstanceId == taskInstanceId &&
+                scope.descriptor.taskAttempt == taskAttempt -> scope.descriptor.displayGeneration
+            else -> 0L
+        }
         try {
-            readFileReceipt(resultFile)?.let { return it }
-            memoryReceipts[key]?.let { return it }
+            combinedReceipt(resultFile, key, effectiveGen, scope)?.let { return it }
             if (awaitIfMissing && maxWaitMs > 0L) {
                 waiters[key]?.await(maxWaitMs, TimeUnit.MILLISECONDS)
-                readFileReceipt(resultFile)?.let { return it }
-                memoryReceipts[key]?.let { return it }
+                val latestScope = synchronized(activeTaskLock) { activeScope }
+                combinedReceipt(resultFile, key, effectiveGen, latestScope)?.let { return it }
             }
             return null
         } finally {
             waiters.remove(key)
             memoryReceipts.remove(key)
+            synchronized(activeTaskLock) {
+                val current = activeScope?.descriptor
+                if (current != null &&
+                    current.executionId == executionId &&
+                    current.taskInstanceId == taskInstanceId &&
+                    current.taskAttempt == taskAttempt
+                ) {
+                    recordCompletedActionLocked(current)
+                    activeScope = null
+                }
+            }
         }
     }
 
-    private fun readFileReceipt(file: File?): AgentTaskResultWire? {
+    private fun recordCompletedActionLocked(descriptor: ActiveTaskDescriptorWire) {
+        if (descriptor.executionId.isBlank()) return
+        val actions = completedActionsByExecution.getOrPut(descriptor.executionId) { LinkedHashSet() }
+        descriptor.entry.trim().lowercase().takeIf(String::isNotEmpty)?.let(actions::add)
+        descriptor.taskName.trim().lowercase().takeIf(String::isNotEmpty)?.let(actions::add)
+        while (completedActionsByExecution.size > MAX_TRACKED_EXECUTIONS) {
+            val eldest = completedActionsByExecution.keys.firstOrNull() ?: break
+            completedActionsByExecution.remove(eldest)
+        }
+    }
+
+    private fun matchesTargetScope(
+        receipt: AgentTaskResultWire?,
+        key: ResultKey,
+        expectedDisplayGeneration: Long,
+    ): AgentTaskResultWire? {
+        if (receipt == null) return null
+        if (receipt.executionId != key.executionId) return null
+        if (receipt.taskInstanceId != key.taskInstanceId) return null
+        if (receipt.taskAttempt != key.taskAttempt) return null
+        if (expectedDisplayGeneration > 0L && receipt.displayGeneration != expectedDisplayGeneration) return null
+        return receipt
+    }
+
+    private fun combinedReceipt(
+        file: File?,
+        key: ResultKey,
+        expectedDisplayGeneration: Long,
+        scope: ActiveScope?,
+    ): AgentTaskResultWire? {
+        val fromFile = matchesTargetScope(readFileReceipt(file, scope), key, expectedDisplayGeneration)
+        val fromMem = matchesTargetScope(memoryReceipts[key], key, expectedDisplayGeneration)
+        return when {
+            fromFile == null -> fromMem
+            fromMem == null -> fromFile
+            else -> AgentTaskResultParser.chooseMoreSpecificReceipt(fromFile, fromMem)
+        }
+    }
+
+    private fun readFileReceipt(file: File?, scope: ActiveScope?): AgentTaskResultWire? {
         if (file == null || !file.isFile) return null
         val verified = resolveSafeChild(file.name) ?: return null
         if (verified.canonicalPath != file.canonicalPath) return null
         return runCatching {
             val text = verified.readText(Charsets.UTF_8)
-            runPlanWireJson.decodeFromString<AgentTaskResultWire>(text)
+            val parsed = AgentTaskResultParser.parseJson(text) ?: return@runCatching null
+            AgentTaskResultParser.bindToActiveTask(
+                parsed = parsed,
+                activeTask = scope?.descriptor,
+                allowUnscopedBinding = scope?.allowUnscopedBinding ?: false,
+            )
         }.getOrNull()
     }
 
@@ -1084,7 +1199,9 @@ class AgentResultChannel(
         const val STOP_SIGNAL_FILE = "stop_signal.json"
         const val TASK_RESULT_PREFIX = "@@PETIT:TASK_RESULT@@"
         const val DEFAULT_RECEIPT_WAIT_MS = 150L
+        const val DEFAULT_NON_WORLD_RECEIPT_WAIT_MS = 40L
         private const val MAX_RETAINED_RESULT_FILES = 64
+        private const val MAX_TRACKED_EXECUTIONS = 16
 
         internal fun safeResultFileName(
             executionId: String,

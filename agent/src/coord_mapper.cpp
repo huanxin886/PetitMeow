@@ -1,45 +1,18 @@
 #include "petit/coord_mapper.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <sstream>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 
 namespace petit {
-
-namespace {
-
-std::string_view trim_view(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
-        s.remove_prefix(1);
-    }
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
-        s.remove_suffix(1);
-    }
-    return s;
-}
-
-bool parse_int_strict(std::string_view s, int& out) {
-    s = trim_view(s);
-    if (s.empty()) {
-        return false;
-    }
-    int val = 0;
-    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val);
-    if (ec != std::errc{} || ptr != s.data() + s.size()) {
-        return false;
-    }
-    out = val;
-    return true;
-}
-
-} // namespace
 
 CoordMapper::CoordMapper(int frame_width, int frame_height, Insets safe_insets)
     : frame_width_(std::max(1, frame_width)),
@@ -168,7 +141,7 @@ std::pair<double, double> CoordMapper::anchor_origin(Anchor anchor) const {
 }
 
 Result<Insets> CoordMapper::parse_safe_insets(std::string_view text) {
-    text = trim_view(text);
+    text = common::trim_ascii_view(text);
     if (text.empty()) {
         return Result<Insets>::success(Insets{});
     }
@@ -180,9 +153,11 @@ Result<Insets> CoordMapper::parse_safe_insets(std::string_view text) {
             return Result<Insets>::failure("PETIT_SAFE_INSETS 字段不足 4 项: " + std::string(text));
         }
         const std::string_view part = (i < 3) ? text.substr(start, comma - start) : text.substr(start);
-        if (!parse_int_strict(part, vals[i]) || vals[i] < 0) {
+        const auto parsed = common::parse_int(part);
+        if (!parsed.has_value() || *parsed < 0) {
             return Result<Insets>::failure("PETIT_SAFE_INSETS 包含非法非负整数: " + std::string(part));
         }
+        vals[i] = *parsed;
         start = (comma == std::string_view::npos) ? text.size() : (comma + 1);
     }
     return Result<Insets>::success(Insets{vals[0], vals[1], vals[2], vals[3]});

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/tasks_v2.hpp"
 
@@ -11,7 +12,7 @@ namespace petit {
 inline void bind_task_metrics(TaskContext& task, const ActiveTaskContext& owner) {
     if (!task.log || owner.execution_id.empty() || owner.task_instance_id.empty() || owner.task_attempt < 1) return;
     task.log = [sink = task.log, owner](std::string_view line) {
-        constexpr std::string_view prefix = "@@PETIT:METRIC@@ ";
+        constexpr std::string_view prefix = common::kPrefixMetric;
         if (!line.starts_with(prefix)) return sink(line);
         auto obj = parse_json(line.substr(prefix.size()));
         if (!obj.ok() || !obj.value.is_object()) return;

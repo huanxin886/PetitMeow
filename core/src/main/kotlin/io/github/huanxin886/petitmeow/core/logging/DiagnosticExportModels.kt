@@ -183,6 +183,10 @@ object DiagnosticExportFormatter {
         return sb.toString()
     }
 
+    /** 高频热路径聚合次数后缀：`repeatCount > 1` 时渲染为 `" (xN)"`，否则为空字符串。 */
+    fun formatRepeatSuffix(repeatCount: Int?): String =
+        if (repeatCount != null && repeatCount > 1) " (x$repeatCount)" else ""
+
     /**
      * 渲染纯英文/键控、已脱敏的 `summary.txt`（不含敏感字段，供开发者与工具快速定位首因与证据）。
      */
@@ -216,10 +220,12 @@ object DiagnosticExportFormatter {
 
         val pf = snapshot.primaryFailure
         if (pf != null) {
+            val pfRepeat = pf.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
+                ?: events.firstOrNull { it.eventId == pf.eventId }?.effectiveRepeatCount()
             sb.append("\n[Primary Failure]\n")
             sb.append("event_id: ").append(pf.eventId).append('\n')
             sb.append("stage: ").append(pf.stage).append('\n')
-            sb.append("error_code: ").append(pf.errorCode).append('\n')
+            sb.append("error_code: ").append(pf.errorCode).append(formatRepeatSuffix(pfRepeat)).append('\n')
             sb.append("module: ").append(pf.module).append('\n')
             sb.append("hint_key: ").append(pf.userHintKey).append('\n')
             sb.append("next_action: ").append(pf.nextActionKey).append('\n')
@@ -287,11 +293,37 @@ object DiagnosticExportFormatter {
                     .append(" status=").append(t.status.name)
                     .append(" attempt=").append(t.currentAttempt)
                     .append(" retries=").append(t.retryCount)
-                t.errorCode?.let { sb.append(" error_code=").append(it) }
+                val taskRepeat = t.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
+                if (t.errorCode != null) {
+                    sb.append(" error_code=").append(t.errorCode).append(formatRepeatSuffix(taskRepeat))
+                } else if (taskRepeat != null) {
+                    sb.append(" repeat=").append(formatRepeatSuffix(taskRepeat).trim())
+                }
                 t.causeEventId?.let { sb.append(" cause_event_id=").append(it) }
                 if (t.lateCallbacks.isNotEmpty()) {
                     sb.append(" late_callbacks=").append(t.lateCallbacks.size)
                 }
+                sb.append('\n')
+            }
+        }
+
+        val aggregatedRepeats = events.mapNotNull { ev ->
+            val count = ev.effectiveRepeatCount() ?: return@mapNotNull null
+            ev to count
+        }
+        if (aggregatedRepeats.isNotEmpty()) {
+            sb.append("\n[Aggregated Errors]\n")
+            for ((ev, count) in aggregatedRepeats) {
+                sb.append("- [").append(ev.stage).append("] ").append(ev.event)
+                ev.errorCode?.takeIf(String::isNotBlank)?.let { sb.append(" error_code=").append(it) }
+                sb.append(formatRepeatSuffix(count))
+                ev.evidence["detail"]
+                    ?.replace("\r\n", " ")
+                    ?.replace('\r', ' ')
+                    ?.replace('\n', ' ')
+                    ?.trim()
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { sb.append(" detail=").append(it) }
                 sb.append('\n')
             }
         }

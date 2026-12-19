@@ -5,23 +5,13 @@
 #include <cstring>
 #include <numeric>
 
+#include "petit/common/math/geometry.hpp"
+
 namespace petit {
 
 namespace {
 
 constexpr std::uint8_t kLetterboxPadGray = 114;
-
-double compute_iou(const FishDetection& a, const FishDetection& b) {
-    const double ix0 = std::max(a.x1, b.x1);
-    const double iy0 = std::max(a.y1, b.y1);
-    const double ix1 = std::min(a.x2, b.x2);
-    const double iy1 = std::min(a.y2, b.y2);
-    const double iw = std::max(0.0, ix1 - ix0);
-    const double ih = std::max(0.0, iy1 - iy0);
-    const double inter = iw * ih;
-    const double denom = a.area() + b.area() - inter;
-    return (denom > 1e-12) ? (inter / denom) : 0.0;
-}
 
 std::string resolve_multiclass_label(int class_id, const std::vector<std::string>& labels) {
     if (!labels.empty()) {
@@ -65,8 +55,8 @@ std::vector<int> nms_boxes_per_class(const std::vector<FishDetection>& boxes, do
                 boxes[static_cast<std::size_t>(other)].class_id) {
                 continue;
             }
-            if (compute_iou(boxes[static_cast<std::size_t>(idx)],
-                            boxes[static_cast<std::size_t>(other)]) > iou_threshold) {
+            if (common::box_iou(boxes[static_cast<std::size_t>(idx)],
+                                boxes[static_cast<std::size_t>(other)]) > iou_threshold) {
                 suppressed[static_cast<std::size_t>(other)] = 1;
             }
         }
@@ -147,8 +137,8 @@ std::vector<int> nms_boxes(const std::vector<FishDetection>& boxes, double iou_t
             if (suppressed[static_cast<std::size_t>(other)] != 0) {
                 continue;
             }
-            if (compute_iou(boxes[static_cast<std::size_t>(idx)],
-                            boxes[static_cast<std::size_t>(other)]) > iou_threshold) {
+            if (common::box_iou(boxes[static_cast<std::size_t>(idx)],
+                                boxes[static_cast<std::size_t>(other)]) > iou_threshold) {
                 suppressed[static_cast<std::size_t>(other)] = 1;
             }
         }

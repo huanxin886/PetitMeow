@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/input/touch_actions.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/tasks.hpp"
 #include "petit/types.hpp"
@@ -11,7 +12,7 @@ namespace petit {
 
 inline constexpr int kRewardItemDetailMaxRecoveries = 2;
 inline constexpr double kRewardItemOwnedMinScore = 0.70;
-inline constexpr int kAndroidKeycodeBack = 4;
+inline constexpr int kAndroidKeycodeBack = common::kAndroidKeyBack;
 
 // 领奖弹窗防误触与「持有」物品详情自愈结果。
 struct RewardPopupGuardResult {

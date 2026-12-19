@@ -1,5 +1,6 @@
 #include "petit/model_metrics.hpp"
 
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 
 #include <algorithm>
@@ -194,7 +195,7 @@ std::string ModelMetricsRegistry::format_metric_line(const ModelTimingSummary& s
     obj.set("min_ms", round2(s.min_ms));
     obj.set("max_ms", round2(s.max_ms));
     obj.set("total_ms", round2(s.total_ms));
-    return std::string("@@PETIT:METRIC@@ ") + obj.dump();
+    return std::string(common::kPrefixMetric) + obj.dump();
 }
 
 ModelMetricsScope::ModelMetricsScope(std::string task, std::string action, EmitFn emitter)

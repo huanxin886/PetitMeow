@@ -111,6 +111,34 @@ public:
     const std::map<std::string, PointSpec, std::less<>>& points() const { return points_; }
     const std::map<std::string, RoiSpec, std::less<>>& rois() const { return rois_; }
 
+    // 720p 基准坐标系直接映射便捷方法（从 task_internal.hpp 收拢，供各视觉/任务模块复用）。
+    Rect map_720(double x, double y, double w, double h) const {
+        return map_roi({Anchor::TopLeft, x, y, w, h});
+    }
+
+    Point map_pt_720(double x, double y) const {
+        return map_point({Anchor::TopLeft, x, y});
+    }
+
+    // 帧像素与 720p 基准坐标系之间的无状态尺度换算（自动以 safe_rect 原点与 scale 对齐）。
+    double to_720_x(double frame_x) const noexcept {
+        const double inv = (scale_ > 1e-6) ? (1.0 / scale_) : 1.0;
+        return (frame_x - static_cast<double>(safe_rect_.x)) * inv;
+    }
+
+    double to_720_y(double frame_y) const noexcept {
+        const double inv = (scale_ > 1e-6) ? (1.0 / scale_) : 1.0;
+        return (frame_y - static_cast<double>(safe_rect_.y)) * inv;
+    }
+
+    double from_720_len(double len_720) const noexcept {
+        return len_720 * scale_;
+    }
+
+    double to_720_len(double len_frame) const noexcept {
+        return (scale_ > 1e-6) ? (len_frame / scale_) : len_frame;
+    }
+
 private:
     void recompute_safe_rect();
     std::pair<double, double> anchor_origin(Anchor anchor) const;

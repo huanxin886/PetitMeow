@@ -6,6 +6,7 @@
 #include <cmath>
 #include <unordered_set>
 
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 
@@ -163,7 +164,7 @@ void emit_album_progress(TaskContext& ctx,
     obj.set("category", std::string(category));
     obj.set("page", std::to_string(page_index));
     obj.set("names", join_delim(page_names, '|'));
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
 void emit_album_done(TaskContext& ctx,
@@ -177,7 +178,7 @@ void emit_album_done(TaskContext& ctx,
     obj.set("categories", join_delim(scanned_categories, ','));
     obj.set("overwrite", overwrite);
     obj.set("total_matched", static_cast<double>(all_names.size()));
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
 } // namespace

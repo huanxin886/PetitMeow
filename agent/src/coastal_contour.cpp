@@ -1,4 +1,5 @@
 #include "petit/coastal_contour.hpp"
+#include "petit/common/math/angle.hpp"
 #include "water_internal.hpp"
 
 #include <algorithm>
@@ -326,14 +327,6 @@ double score_turn_candidate(double ocean_ratio,
     const double aw = std::max(0.0, ahead_water_ratio);
     const double ahead_pen = 60000.0 * std::min(1.0, aw) + 80000.0 * std::max(0.0, aw - 0.28);
     return base + ahead_bonus - err_pen - ahead_pen;
-}
-
-double wrap_angle_deg(double deg) {
-    double a = std::fmod(deg + 180.0, 360.0);
-    if (a < 0.0) {
-        a += 360.0;
-    }
-    return a - 180.0;
 }
 
 double sample_dist_bilinear(const std::vector<float>& dist, int sw, int sh, double x, double y) {
@@ -2000,7 +1993,7 @@ int pier_yaw_align_dx(double yaw_deg,
         return 0;
     }
     const double target = (ocean_side == OceanSide::Right) ? 0.0 : 180.0;
-    const double err = wrap_angle_deg(target - yaw_deg);
+    const double err = common::angle_diff_deg(target, yaw_deg);
     if (std::abs(err) <= deadband_deg || std::abs(err) > max_err_deg) {
         return 0;
     }

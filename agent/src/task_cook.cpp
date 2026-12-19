@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/png_loader.hpp"
@@ -34,29 +35,8 @@ constexpr double kCookMenuArmWindowS = 8.0;
 constexpr int kMaxRewardPresses = 5;
 constexpr const char* kDefaultMiracleFeastDir = "overrides/cooking_screenshots/miracle_feast";
 
-std::string trim_lower_ascii(std::string_view sv) {
-    std::size_t a = 0;
-    std::size_t b = sv.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(sv[a])) != 0) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1])) != 0) --b;
-    std::string out;
-    out.reserve(b - a);
-    for (std::size_t i = a; i < b; ++i) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))));
-    }
-    return out;
-}
-
-std::string trim_ascii(std::string_view sv) {
-    std::size_t a = 0;
-    std::size_t b = sv.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(sv[a])) != 0) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1])) != 0) --b;
-    return std::string(sv.substr(a, b - a));
-}
-
 bool parse_nonneg_int_string(std::string_view sv, int& out) {
-    const std::string s = trim_lower_ascii(sv);
+    const std::string s = common::to_lower_ascii(common::trim_ascii_view(sv));
     if (s.empty()) return false;
     if (s == "unlimited" || s == "inf" || s == "infinite") {
         out = 0;
@@ -646,7 +626,7 @@ const char* mobile_cook_slot_rarity_to_string(MobileCookSlotRarity rarity) {
 }
 
 CookMode parse_cook_mode(std::string_view raw) {
-    const std::string norm = trim_lower_ascii(raw);
+    const std::string norm = common::to_lower_ascii(common::trim_ascii_view(raw));
     if (norm == "assist_only" || norm == "assist") {
         return CookMode::AssistOnly;
     }
@@ -654,7 +634,7 @@ CookMode parse_cook_mode(std::string_view raw) {
 }
 
 CookMaxQuality parse_cook_max_quality(std::string_view raw) {
-    const std::string norm = trim_lower_ascii(raw);
+    const std::string norm = common::to_lower_ascii(common::trim_ascii_view(raw));
     if (norm == "white" || norm == "normal") return CookMaxQuality::White;
     if (norm == "blue") return CookMaxQuality::Blue;
     if (norm == "purple") return CookMaxQuality::Purple;
@@ -740,7 +720,7 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
         cfg.auto_miracle_feast_screenshot = v->as_bool();
     }
     if (const auto* v = o.find("miracle_feast_screenshot_dir"); v && v->is_string()) {
-        cfg.miracle_feast_screenshot_dir = trim_ascii(v->as_string());
+        cfg.miracle_feast_screenshot_dir = common::trim_ascii(v->as_string());
     }
     if (const auto* v = o.find("miracle_feast_screenshot_mask_uid"); v && v->is_bool()) {
         cfg.miracle_feast_screenshot_mask_uid = v->as_bool();

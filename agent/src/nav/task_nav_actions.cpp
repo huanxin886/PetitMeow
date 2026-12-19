@@ -87,25 +87,6 @@ Image align_panorama_to_prev_frame(const ImageView& prev_bgr,
 
 namespace {
 
-// RAII 移动端大地图关闭守卫：退出作用域必点击右上角 X (1212,54)，严禁发送 Android keyevent 4。
-struct MapCloseGuard {
-    TaskContext* ctx = nullptr;
-    bool armed = false;
-
-    explicit MapCloseGuard(TaskContext& c, bool active = true) noexcept : ctx(&c), armed(active) {}
-    void close_now() noexcept {
-        if (!armed || ctx == nullptr) return;
-        armed = false;
-        try {
-            (void)close_mobile_map(*ctx);
-        } catch (...) {
-        }
-    }
-    ~MapCloseGuard() noexcept { close_now(); }
-    MapCloseGuard(const MapCloseGuard&) = delete;
-    MapCloseGuard& operator=(const MapCloseGuard&) = delete;
-};
-
 // 生成无 PII 不透明岛屿日志/METRIC 键，避免日志暴露原始星球名或昵称。
 std::string make_opaque_island_tag(std::string_view island_id) {
     std::ostringstream oss;
@@ -1366,7 +1347,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         petit::detail::emit_err(ctx, "打开移动端大地图失败或已停止");
         return false;
     }
-    MapCloseGuard close_guard(ctx, true);
+    MapOverlayGuard close_guard(ctx, true);
 
     bool use_pr54_flat_grid = false;
     if (sweep_mode == "flat_grid" && !(cfg.grid_cols == 1 && cfg.grid_rows == 1)) {
@@ -1871,7 +1852,7 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
         petit::detail::emit_err(ctx, "打开移动端大地图失败或已停止");
         return false;
     }
-    MapCloseGuard close_guard(ctx, true);
+    MapOverlayGuard close_guard(ctx, true);
 
     bool use_pr54_update = false;
     std::string eff_update_mode = sweep_mode;

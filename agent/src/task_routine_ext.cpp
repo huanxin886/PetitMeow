@@ -3,29 +3,11 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "petit/common/json/json_extract.hpp"
 #include "petit/json_lite.hpp"
 #include "task_internal.hpp"
 
 namespace petit {
-
-namespace {
-
-bool read_bool_field(const JsonValue& obj, std::string_view key, bool fallback) {
-    if (const auto* v = obj.find(key); v != nullptr) {
-        if (v->is_bool()) return v->as_bool(fallback);
-        if (v->is_number()) return v->as_int(0) != 0;
-    }
-    return fallback;
-}
-
-int read_int_field(const JsonValue& obj, std::string_view key, int fallback) {
-    if (const auto* v = obj.find(key); v != nullptr && v->is_number()) {
-        return v->as_int(fallback);
-    }
-    return fallback;
-}
-
-} // namespace
 
 ExtendedDailyConfig ExtendedDailyConfig::from_json(std::string_view json) {
     ExtendedDailyConfig cfg;
@@ -33,29 +15,29 @@ ExtendedDailyConfig ExtendedDailyConfig::from_json(std::string_view json) {
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
     const auto& obj = parsed.value;
 
-    cfg.star_anchor_enabled = read_bool_field(obj, "star_anchor_enabled", cfg.star_anchor_enabled);
+    cfg.star_anchor_enabled = common::json_bool(obj, "star_anchor_enabled", cfg.star_anchor_enabled);
     cfg.star_anchor_limit = std::clamp(
-        read_int_field(obj, "star_anchor_limit", cfg.star_anchor_limit), 0, 10);
+        common::json_int(obj, "star_anchor_limit", cfg.star_anchor_limit), 0, 10);
     if (cfg.star_anchor_limit > 0 && !obj.contains("star_anchor_enabled")) {
         cfg.star_anchor_enabled = true;
     }
 
-    cfg.yunguo_commission_enabled = read_bool_field(obj, "yunguo_commission_enabled", cfg.yunguo_commission_enabled);
+    cfg.yunguo_commission_enabled = common::json_bool(obj, "yunguo_commission_enabled", cfg.yunguo_commission_enabled);
     cfg.yunguo_max_orders = std::clamp(
-        read_int_field(obj, "yunguo_max_orders", cfg.yunguo_max_orders), 1, 5);
+        common::json_int(obj, "yunguo_max_orders", cfg.yunguo_max_orders), 1, 5);
 
-    cfg.crop_market_enabled = read_bool_field(obj, "crop_market_enabled", cfg.crop_market_enabled);
+    cfg.crop_market_enabled = common::json_bool(obj, "crop_market_enabled", cfg.crop_market_enabled);
     cfg.crop_market_min_ratio = std::clamp(
-        read_int_field(obj, "crop_market_min_ratio", cfg.crop_market_min_ratio), 100, 500);
+        common::json_int(obj, "crop_market_min_ratio", cfg.crop_market_min_ratio), 100, 500);
 
-    cfg.photo_78_enabled = read_bool_field(obj, "photo_78_enabled", cfg.photo_78_enabled);
+    cfg.photo_78_enabled = common::json_bool(obj, "photo_78_enabled", cfg.photo_78_enabled);
     cfg.photo_78_browse_count = std::clamp(
-        read_int_field(obj, "photo_78_browse_count", cfg.photo_78_browse_count), 1, 20);
+        common::json_int(obj, "photo_78_browse_count", cfg.photo_78_browse_count), 1, 20);
 
-    cfg.rebel_stone_enabled = read_bool_field(obj, "rebel_stone_enabled", cfg.rebel_stone_enabled);
-    cfg.npc_gift_enabled = read_bool_field(obj, "npc_gift_enabled", cfg.npc_gift_enabled);
-    cfg.luca_tree_enabled = read_bool_field(obj, "luca_tree_enabled", cfg.luca_tree_enabled);
-    cfg.skip_completed_today = read_bool_field(obj, "skip_completed_today", cfg.skip_completed_today);
+    cfg.rebel_stone_enabled = common::json_bool(obj, "rebel_stone_enabled", cfg.rebel_stone_enabled);
+    cfg.npc_gift_enabled = common::json_bool(obj, "npc_gift_enabled", cfg.npc_gift_enabled);
+    cfg.luca_tree_enabled = common::json_bool(obj, "luca_tree_enabled", cfg.luca_tree_enabled);
+    cfg.skip_completed_today = common::json_bool(obj, "skip_completed_today", cfg.skip_completed_today);
     return cfg;
 }
 

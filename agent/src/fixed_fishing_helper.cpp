@@ -4,6 +4,7 @@
 #include <cmath>
 #include <utility>
 
+#include "petit/common/input/input_guards.hpp"
 #include "petit/task_recovery.hpp"
 #include "task_internal.hpp"
 
@@ -631,10 +632,9 @@ void center_camera_yaw_only(TaskContext& ctx,
                             int max_iters,
                             CastStrategy cast_strategy) {
     if (!ctx.mapper || !ctx.clock || ctx.should_stop()) return;
-    struct CameraReleaseGuard {
-        VirtualJoystick& s;
-        ~CameraReleaseGuard() { s.release_camera(TouchReleaseReason::Interact); }
-    } cam_guard{stick};
+    auto cam_guard = common::make_scope_guard([&stick]() {
+        stick.release_camera(TouchReleaseReason::Interact);
+    });
 
     if (stick.is_camera_held()) {
         stick.release_camera(TouchReleaseReason::Interact);
@@ -733,10 +733,9 @@ FixedRecenterResult recenter_camera_on_water(TaskContext& ctx,
         return out;
     }
 
-    struct CameraReleaseGuard {
-        VirtualJoystick& s;
-        ~CameraReleaseGuard() { s.release_camera(TouchReleaseReason::Interact); }
-    } cam_guard{stick};
+    auto cam_guard = common::make_scope_guard([&stick]() {
+        stick.release_camera(TouchReleaseReason::Interact);
+    });
 
     if (stick.is_camera_held()) {
         stick.release_camera(TouchReleaseReason::Interact);

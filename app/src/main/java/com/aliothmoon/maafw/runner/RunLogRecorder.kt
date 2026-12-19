@@ -641,7 +641,9 @@ class RunLogRecorder(
                 }
                 val eventId = event.eventId?.takeIf(String::isNotBlank)
                     ?: "tf-${envelope.executionId}-$instanceId-${event.taskAttempt}-$nowMs"
-                val stage = if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task"
+                val stage = event.lastStage?.takeIf(String::isNotBlank)
+                    ?: if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task"
+                val repeatCount = event.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
                 val snap = progressAggregator.onTaskSettled(
                     executionId = envelope.executionId,
                     taskInstanceId = instanceId,
@@ -651,6 +653,7 @@ class RunLogRecorder(
                     stage = stage,
                     errorCode = effectiveErrorCode,
                     causeEventId = event.causeEventId,
+                    evidence = event.evidence,
                     wallTime = formatWallTime(nowMs),
                     receivedAtEpochMs = nowMs,
                     isLate = event.late,
@@ -676,6 +679,8 @@ class RunLogRecorder(
                         outcome = status.toEventOutcome(),
                         errorCode = effectiveErrorCode,
                         causeEventId = event.causeEventId,
+                        evidence = event.evidence,
+                        repeatCount = repeatCount,
                         critical = status != TaskLifecycleStatus.SUCCEEDED,
                         late = event.late,
                     ),

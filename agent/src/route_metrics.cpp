@@ -15,6 +15,24 @@ namespace petit {
 namespace {
 thread_local RouteMetrics* current_metrics = nullptr;
 std::atomic<std::uint64_t> stall_sequence{1};
+
+void record_metrics_internal_error(const TaskContext& ctx,
+                                   std::string_view site,
+                                   std::string_view reason) noexcept {
+    if (!ctx.log) {
+        return;
+    }
+    try {
+        std::string msg = "[warn] RouteMetrics(";
+        msg.append(site);
+        msg.append("): ");
+        msg.append(reason);
+        ctx.emit_log(msg);
+    } catch (...) {
+        // 日志通道自身在 noexcept 观测路径中异常时静默收口，严禁外抛破坏主流程。
+        return;
+    }
+}
 constexpr const char* kPhaseNames[] = {
     "fishing", "cast", "navigation", "fish_search", "bite_wait", "reel", "camera_turn", "capture", "inference", "retry", "stall"
 };
@@ -196,7 +214,11 @@ double RouteMetrics::paused_s() const noexcept {
 double RouteMetrics::raw_now() const noexcept {
     try {
         if (ctx_.clock) return ctx_.clock->now_s();
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        record_metrics_internal_error(ctx_, "raw_now", e.what());
+    } catch (...) {
+        record_metrics_internal_error(ctx_, "raw_now", "unknown exception");
+    }
     return std::numeric_limits<double>::quiet_NaN();
 }
 
@@ -215,7 +237,11 @@ RouteResult RouteMetrics::default_result() const noexcept {
     if (std::uncaught_exceptions()) return RouteResult::Failed;
     try {
         if (ctx_.should_stop()) return RouteResult::Cancelled;
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        record_metrics_internal_error(ctx_, "default_result", e.what());
+    } catch (...) {
+        record_metrics_internal_error(ctx_, "default_result", "unknown exception");
+    }
     return RouteResult::Unknown;
 }
 
@@ -272,7 +298,11 @@ void RouteMetrics::publish_snapshot(bool force) noexcept {
         detail::emit_metric_json(ctx_, payload);
         dirty_ = false;
         published_at_ = t;
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        record_metrics_internal_error(ctx_, "publish_snapshot", e.what());
+    } catch (...) {
+        record_metrics_internal_error(ctx_, "publish_snapshot", "unknown exception");
+    }
 }
 
 void RouteMetrics::observe_movement(MovementEvidence evidence, ImageView) noexcept {
@@ -382,7 +412,11 @@ void RouteMetrics::emit_stall(bool begin, RouteResult result) noexcept {
             payload.set("stall_result", kResultNames[static_cast<unsigned>(result)]);
         }
         detail::emit_metric_json(ctx_, payload);
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        record_metrics_internal_error(ctx_, "emit_stall", e.what());
+    } catch (...) {
+        record_metrics_internal_error(ctx_, "emit_stall", "unknown exception");
+    }
 }
 
 } // namespace petit

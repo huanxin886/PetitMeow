@@ -255,6 +255,7 @@ class TelemetryController internal constructor(
         var failureStage: String? = null
         var errorCode: String? = null
         var errorMessage: String? = null
+        var repeatCount: Int? = null
         val fpsTracker = SlidingFpsTracker()
     }
 
@@ -619,6 +620,19 @@ class TelemetryController internal constructor(
                     event.errorCode?.takeIf(String::isNotBlank)?.let { code ->
                         if (activeTask.errorCode == null) activeTask.errorCode = code
                     }
+                    if (!event.success) {
+                        event.lastStage?.takeIf(String::isNotBlank)?.let { stage ->
+                            if (activeTask.failureStage == null) activeTask.failureStage = stage
+                        }
+                        event.message?.takeIf(String::isNotBlank)?.let { msg ->
+                            if (activeTask.errorMessage.isNullOrBlank()) activeTask.errorMessage = msg
+                        }
+                    }
+                    if (!event.late) {
+                        event.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }?.let { count ->
+                            activeTask.repeatCount = maxOf(activeTask.repeatCount ?: 0, count)
+                        }
+                    }
                     val status = when {
                         event.success -> RunTaskDiagnostic.STATUS_OK
                         event.cancelled -> RunTaskDiagnostic.STATUS_CANCELLED
@@ -881,6 +895,7 @@ class TelemetryController internal constructor(
             errorMessage = task.errorMessage,
             failureNode = task.failureNode,
             failureStage = task.failureStage,
+            repeatCount = task.repeatCount,
         )
     }
 

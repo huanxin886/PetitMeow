@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 
+#include "petit/common/math/angle.hpp"
+
 namespace petit::coastal {
 
 namespace {
@@ -322,11 +324,7 @@ NudgeCommand InlandEdgeNudgeMachine::on_step_finished(NudgeLegStatus status,
 }
 
 double wrap_angle_deg(double angle_deg) noexcept {
-    double wrapped = std::fmod(angle_deg + 180.0, 360.0);
-    if (wrapped < 0.0) {
-        wrapped += 360.0;
-    }
-    return wrapped - 180.0;
+    return ::petit::common::normalize_deg_180(angle_deg);
 }
 
 bool is_on_pier_ramp_deck(double x, double y) noexcept {

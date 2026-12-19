@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -15,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/json/json_extract.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -164,16 +165,6 @@ enum class ChatPillKind {
     Skip,
 };
 
-std::string trim_ascii_ws(std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
-        sv.remove_suffix(1);
-    }
-    return std::string(sv);
-}
-
 std::string compact_ascii_ws(std::string_view sv) {
     std::string out;
     out.reserve(sv.size());
@@ -183,14 +174,6 @@ std::string compact_ascii_ws(std::string_view sv) {
         }
     }
     return out;
-}
-
-bool ends_with_sv(std::string_view s, std::string_view suffix) {
-    return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
-}
-
-bool starts_with_sv(std::string_view s, std::string_view prefix) {
-    return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
 }
 
 // 归一化回复文案用于去重/避坑记忆（兼容 PaddleOCR 偶发丢失末尾省略号或标点）。
@@ -203,7 +186,7 @@ std::string normalize_reply_key(std::string_view text) {
     while (stripped && !s.empty()) {
         stripped = false;
         for (std::string_view p : kTailPunct) {
-            if (ends_with_sv(s, p)) {
+            if (common::ends_with(s, p)) {
                 s.resize(s.size() - p.size());
                 stripped = true;
                 break;
@@ -253,23 +236,10 @@ bool matches_resident_name_fuzzy(std::string_view ocr_text, std::string_view tar
     return false;
 }
 
-bool contains_any_kw(std::string_view compact, const std::initializer_list<std::string_view>& kws) {
-    for (std::string_view kw : kws) {
-        if (!kw.empty() && compact.find(kw) != std::string_view::npos) return true;
-    }
-    return false;
-}
-
 ChatPillKind classify_npc_choice(std::string_view text, std::string_view target_name) {
     const std::string compact = compact_ascii_ws(text);
     if (compact.empty()) return ChatPillKind::Skip;
 
-    auto has_any = [&](const auto& list) {
-        for (std::string_view kw : list) {
-            if (!kw.empty() && compact.find(kw) != std::string::npos) return true;
-        }
-        return false;
-    };
     static constexpr std::array<std::string_view, 17> kChat = {
         "找你聊天", "我们聊天吧", "聊天吧", "和你聊聊", "聊一聊", "闲聊", "聊点什么",
         "聊聊吗", "聊聊天", "随便聊聊", "再聊聊", "陪你聊聊", "一起聊聊", "聊会儿",
@@ -301,20 +271,20 @@ ChatPillKind classify_npc_choice(std::string_view text, std::string_view target_
             if (compact == cand) return ChatPillKind::Skip;
         }
     }
-    if (has_any(kSkip)) return ChatPillKind::Skip;
+    if (common::contains_any(compact, kSkip)) return ChatPillKind::Skip;
     const bool is_cancel_exit = (compact.find("取消") != std::string::npos) &&
                                 (compact.find("取消寻找") == std::string::npos) &&
                                 (compact.find("取消追踪") == std::string::npos);
-    if (has_any(kExit) || is_cancel_exit) return ChatPillKind::Exit;
-    if (has_any(kChat)) return ChatPillKind::ChatEntry;
-    if (has_any(kSub)) return ChatPillKind::Submenu;
+    if (common::contains_any(compact, kExit) || is_cancel_exit) return ChatPillKind::Exit;
+    if (common::contains_any(compact, kChat)) return ChatPillKind::ChatEntry;
+    if (common::contains_any(compact, kSub)) return ChatPillKind::Submenu;
     return ChatPillKind::NormalReply;
 }
 
 bool is_input_trigger_reply(std::string_view text) {
     const std::string compact = compact_ascii_ws(text);
     if (compact.empty()) return false;
-    if (ends_with_sv(compact, "……") || ends_with_sv(compact, "…") || ends_with_sv(compact, "...")) {
+    if (common::ends_with(compact, "……") || common::ends_with(compact, "…") || common::ends_with(compact, "...")) {
         return true;
     }
     static constexpr std::string_view kInputTriggers[] = {
@@ -479,11 +449,11 @@ SpeakerCheckResult classify_dialogue_speaker(const std::vector<OcrHit>& speaker_
         while (changed && !cleaned.empty()) {
             changed = false;
             for (std::string_view d : kDecor) {
-                if (starts_with_sv(cleaned, d)) {
+                if (common::starts_with(cleaned, d)) {
                     cleaned.erase(0, d.size());
                     changed = true;
                 }
-                if (ends_with_sv(cleaned, d)) {
+                if (common::ends_with(cleaned, d)) {
                     cleaned.resize(cleaned.size() - d.size());
                     changed = true;
                 }
@@ -630,7 +600,7 @@ std::vector<OcrHit> collect_dialogue_choices(TaskContext& ctx,
         });
         std::string combined;
         for (const auto& h : hits) {
-            combined += trim_ascii_ws(h.text);
+            combined += common::trim_ascii(h.text);
         }
         const std::string compact = compact_ascii_ws(combined);
         if (compact.empty() || is_exact_target_name_ghost(compact, target_name)) {
@@ -677,7 +647,7 @@ std::vector<OcrHit> collect_dialogue_choices(TaskContext& ctx,
             }
             if (best_idx < pills.size()) {
                 if (pill_texts[best_idx].empty()) {
-                    fallback_texts[best_idx] += trim_ascii_ws(h.text);
+                    fallback_texts[best_idx] += common::trim_ascii(h.text);
                 }
             } else {
                 const ChatPillKind k = classify_npc_choice(compact, target_name);
@@ -862,25 +832,6 @@ bool wait_dialogue_exit(TaskContext& ctx,
             return true;
         }
         ctx.clock->sleep_s(0.22);
-    }
-    return false;
-}
-
-bool parse_int_from_json_value(const JsonValue* v, int& out) {
-    if (v == nullptr) return false;
-    if (v->is_number()) {
-        out = v->as_int(out);
-        return true;
-    }
-    if (v->is_string()) {
-        const std::string trimmed = trim_ascii_ws(v->as_string());
-        if (trimmed.empty()) return false;
-        int parsed = 0;
-        const auto [ptr, ec] = std::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), parsed);
-        if (ec == std::errc{} && ptr == trimmed.data() + trimmed.size()) {
-            out = parsed;
-            return true;
-        }
     }
     return false;
 }
@@ -1640,23 +1591,23 @@ NpcChatConfig NpcChatConfig::from_json(std::string_view json_text) {
     const auto& obj = parsed.value;
 
     if (const auto* v = obj.find("target_preset"); v && v->is_string()) {
-        cfg.target_preset = trim_ascii_ws(v->as_string());
+        cfg.target_preset = common::trim_ascii(v->as_string());
     }
     std::string explicit_target;
     if (const auto* v = obj.find("target_name"); v && v->is_string()) {
-        explicit_target = trim_ascii_ws(v->as_string());
+        explicit_target = common::trim_ascii(v->as_string());
     }
     cfg.target_name = !explicit_target.empty() ? explicit_target : cfg.target_preset;
 
-    int parsed_rounds = cfg.rounds;
-    if (parse_int_from_json_value(obj.find("rounds"), parsed_rounds)) {
+    if (obj.contains("rounds")) {
+        const int parsed_rounds = common::json_int(obj, "rounds", cfg.rounds);
         cfg.rounds = (parsed_rounds <= 0) ? 0 : std::min(parsed_rounds, 150);
     }
     if (const auto* v = obj.find("prefer_gold_choice"); v && v->is_bool()) {
         cfg.prefer_gold_choice = v->as_bool();
     }
     if (const auto* v = obj.find("nav_mode"); v && v->is_string()) {
-        const std::string mode = trim_ascii_ws(v->as_string());
+        const std::string mode = common::trim_ascii(v->as_string());
         if (!mode.empty()) cfg.nav_mode = mode;
     }
     if (const auto* v = obj.find("nav_timeout_s"); v && v->is_number()) {
@@ -1685,8 +1636,8 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         return res;
     }
 
-    const std::string custom_trimmed = trim_ascii_ws(cfg.target_name);
-    const std::string preset_trimmed = trim_ascii_ws(cfg.target_preset);
+    const std::string custom_trimmed = common::trim_ascii(cfg.target_name);
+    const std::string preset_trimmed = common::trim_ascii(cfg.target_preset);
     const std::string effective_target = !custom_trimmed.empty() ? custom_trimmed : preset_trimmed;
     const bool effective_nearby_only = (cfg.nav_mode == "nearby_only") || effective_target.empty();
     const double reacquire_wait_s = std::clamp(cfg.reacquire_wait_s, 0.0, 15.0);
@@ -1781,7 +1732,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             });
             std::string combined;
             for (const auto& h : pill_hits) {
-                combined += trim_ascii_ws(h.text);
+                combined += common::trim_ascii(h.text);
             }
             const std::string compact = compact_ascii_ws(combined);
             if (compact.empty()) continue;
@@ -1793,7 +1744,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 if (matches_resident_name_fuzzy(compact, effective_target)) {
                     return OcrHit{combined, pill, 1.0};
                 }
-            } else if (contains_any_kw(compact, {"交谈", "对话", "聊天"})) {
+            } else if (common::contains_any(compact, {"交谈", "对话", "聊天"})) {
                 return OcrHit{combined, pill, 1.0};
             }
         }
@@ -2076,7 +2027,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 exit_opt.has_value() && !normal_hits.empty()) {
                 for (auto it = normal_hits.begin(); it != normal_hits.end(); ++it) {
                     const std::string compact = compact_ascii_ws(it->text);
-                    if (contains_any_kw(compact, {"聊", "谈", "说"})) {
+                    if (common::contains_any(compact, {"聊", "谈", "说"})) {
                         chat_opt = *it;
                         normal_hits.erase(it);
                         break;

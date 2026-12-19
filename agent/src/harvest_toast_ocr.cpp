@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cmath>
 
+#include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 
@@ -11,27 +13,8 @@ namespace petit {
 
 namespace {
 
-std::string trim_ws(std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
-        sv.remove_suffix(1);
-    }
-    return std::string(sv);
-}
-
-std::string to_lower_ascii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (char c : sv) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    }
-    return out;
-}
-
 bool contains_ci(std::string_view haystack, std::string_view needle_lower) {
-    return to_lower_ascii(haystack).find(needle_lower) != std::string::npos;
+    return common::to_lower_ascii(haystack).find(needle_lower) != std::string::npos;
 }
 
 } // namespace
@@ -83,7 +66,7 @@ std::optional<HarvestObservation> HarvestToastOcr::parse_ocr_hits(const std::vec
     };
     std::vector<std::vector<RowItem>> rows;
     for (const auto& h : hits) {
-        const std::string t = trim_ws(h.text);
+        const std::string t = common::trim_ascii(h.text);
         if (t.empty() || h.score < cfg_.min_ocr_score) continue;
         const int cy = h.box.y + h.box.h / 2;
         bool placed = false;
@@ -188,7 +171,7 @@ std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result_lazy(Ta
     if (!catalog_attempted_ && catalog_.empty() && ctx.resolver != nullptr) {
         (void)load_default_catalog(*ctx.resolver);
     }
-    const std::string trimmed_tag = trim_ws(pickup_tag_text);
+    const std::string trimmed_tag = common::trim_ascii(pickup_tag_text);
     if (!trimmed_tag.empty() && !catalog_.empty() && catalog_.match(trimmed_tag, kind_hint).matched) {
         // 标签直接命中 317 目录，零截帧零 OCR
         return observe_pickup_result(ctx, ImageView{}, pickup_tag_text, kind_hint, session_id);
@@ -214,7 +197,7 @@ std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result(TaskCon
     std::optional<HarvestObservation> obs;
 
     // 1. 优先复用已有拾取标签文本做 0 成本目录匹配
-    const std::string trimmed_tag = trim_ws(pickup_tag_text);
+    const std::string trimmed_tag = common::trim_ascii(pickup_tag_text);
     if (!trimmed_tag.empty() && !catalog_.empty()) {
         const auto m = catalog_.match(trimmed_tag, kind_hint);
         if (m.matched) {
@@ -310,7 +293,7 @@ void HarvestToastOcr::emit_harvest_metric(TaskContext& ctx,
     if (!session_id.empty()) {
         obj.set("session_id", std::string(session_id));
     }
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
 } // namespace petit

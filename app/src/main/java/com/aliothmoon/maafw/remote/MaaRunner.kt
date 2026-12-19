@@ -769,8 +769,12 @@ class MaaRunner(
                 taskInstanceId = spec.taskInstanceId,
                 taskAttempt = spec.taskAttempt,
                 resultFile = resultFile,
-                awaitIfMissing = spec.providesWorldReady && hasAgents,
-                maxWaitMs = receiptWaitMs,
+                awaitIfMissing = hasAgents,
+                maxWaitMs = if (spec.providesWorldReady) {
+                    receiptWaitMs
+                } else {
+                    minOf(receiptWaitMs, AgentResultChannel.DEFAULT_NON_WORLD_RECEIPT_WAIT_MS)
+                },
             )
 
             val settled = coordinator.settleExecutedTask(

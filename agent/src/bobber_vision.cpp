@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "petit/cast_strategy.hpp"
+#include "petit/common/vision/morphology.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
@@ -333,72 +334,6 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
     return BobberState::Miss;
 }
 
-namespace {
-
-// O(n) 单调队列滑动窗口极值（BORDER_REPLICATE 语义），用于纯 C++20 可分离灰度腐蚀/膨胀。
-template <bool IsMax>
-void sliding_extrema_1d(const std::uint8_t* src,
-                        std::uint8_t* dst,
-                        int n,
-                        int radius,
-                        std::vector<int>& dq) {
-    dq.resize(static_cast<std::size_t>(n));
-    int head = 0;
-    int tail = 0;
-    for (int j = 0; j < n + radius; ++j) {
-        if (j < n) {
-            const std::uint8_t val = src[j];
-            while (tail > head) {
-                const std::uint8_t back_val = src[dq[static_cast<std::size_t>(tail - 1)]];
-                if constexpr (IsMax) {
-                    if (back_val <= val) --tail;
-                    else break;
-                } else {
-                    if (back_val >= val) --tail;
-                    else break;
-                }
-            }
-            dq[static_cast<std::size_t>(tail++)] = j;
-        }
-        const int i = j - radius;
-        if (i >= 0) {
-            while (head < tail && dq[static_cast<std::size_t>(head)] < i - radius) {
-                ++head;
-            }
-            dst[i] = src[dq[static_cast<std::size_t>(head)]];
-        }
-    }
-}
-
-template <bool IsMax>
-Image morph_gray_box_sep(const ImageView& gray, int radius) {
-    const int w = gray.width();
-    const int h = gray.height();
-    Image tmp(w, h, 1, 0);
-    Image out(w, h, 1, 0);
-    std::vector<int> dq;
-    dq.reserve(static_cast<std::size_t>(std::max(w, h)));
-
-    for (int y = 0; y < h; ++y) {
-        sliding_extrema_1d<IsMax>(gray.row(y), tmp.row(y), w, radius, dq);
-    }
-
-    std::vector<std::uint8_t> col_in(static_cast<std::size_t>(h), 0);
-    std::vector<std::uint8_t> col_out(static_cast<std::size_t>(h), 0);
-    for (int x = 0; x < w; ++x) {
-        for (int y = 0; y < h; ++y) {
-            col_in[static_cast<std::size_t>(y)] = tmp.row(y)[x];
-        }
-        sliding_extrema_1d<IsMax>(col_in.data(), col_out.data(), h, radius, dq);
-        for (int y = 0; y < h; ++y) {
-            out.row(y)[x] = col_out[static_cast<std::size_t>(y)];
-        }
-    }
-    return out;
-}
-
-} // namespace
-
 Image BobberDetector::red_prominence_tophat_13x13(const ImageView& bgr) {
     if (bgr.empty() || bgr.channels() < 3) return {};
     const int w = bgr.width();
@@ -417,8 +352,8 @@ Image BobberDetector::red_prominence_tophat_13x13(const ImageView& bgr) {
     }
     // 13x13（radius=6）灰度开运算 = 腐蚀后再膨胀，顶帽 = 原图 - 开运算，
     // 消除大片暖红日落沙滩背景而完整保留 2~4px 细红瞄准环。
-    const Image eroded = morph_gray_box_sep<false>(red_prom.view(), 6);
-    const Image opened = morph_gray_box_sep<true>(eroded.view(), 6);
+    const common::GrayView prom_view{red_prom.data(), w, h, red_prom.stride()};
+    const common::GrayBuffer opened = common::open_rect(prom_view, 6);
     Image tophat(w, h, 1, 0);
     for (int y = 0; y < h; ++y) {
         const std::uint8_t* pr = red_prom.row(y);

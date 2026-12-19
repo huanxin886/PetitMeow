@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -13,6 +12,7 @@
 #include <vector>
 
 #include "petit/coastal_contour.hpp"
+#include "petit/common/vision/morphology.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/paving.hpp"
 #include "petit/water_vision.hpp"
@@ -224,68 +224,15 @@ struct LineLight {
     }
 };
 
-// O(W*H) 可分离矩形灰度形态学（单调队列），与 cv2.morphologyEx(val, MORPH_TOPHAT, rect(41, 41)) 逐像素等价。
-template <bool IsMax>
-void morph_1d_rect(const std::uint8_t* src,
-                   std::uint8_t* dst,
-                   int len,
-                   int stride,
-                   int radius,
-                   std::deque<int>& dq) {
-    dq.clear();
-    const auto better = [](std::uint8_t candidate, std::uint8_t back_val) {
-        return IsMax ? (candidate >= back_val) : (candidate <= back_val);
-    };
-    int next_push = 0;
-    for (int i = 0; i < len; ++i) {
-        const int hi = std::min(len - 1, i + radius);
-        while (next_push <= hi) {
-            const std::uint8_t v = src[static_cast<std::size_t>(next_push) * static_cast<std::size_t>(stride)];
-            while (!dq.empty() &&
-                   better(v, src[static_cast<std::size_t>(dq.back()) * static_cast<std::size_t>(stride)])) {
-                dq.pop_back();
-            }
-            dq.push_back(next_push);
-            ++next_push;
-        }
-        const int lo = i - radius;
-        while (!dq.empty() && dq.front() < lo) {
-            dq.pop_front();
-        }
-        dst[static_cast<std::size_t>(i) * static_cast<std::size_t>(stride)] =
-            src[static_cast<std::size_t>(dq.front()) * static_cast<std::size_t>(stride)];
-    }
-}
-
-template <bool IsMax>
-void morph_2d_rect(const std::vector<std::uint8_t>& src,
-                   std::vector<std::uint8_t>& tmp,
-                   std::vector<std::uint8_t>& dst,
-                   int w,
-                   int h,
-                   int radius) {
-    tmp.resize(src.size());
-    dst.resize(src.size());
-    std::deque<int> dq;
-    for (int y = 0; y < h; ++y) {
-        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
-        morph_1d_rect<IsMax>(src.data() + off, tmp.data() + off, w, 1, radius, dq);
-    }
-    for (int x = 0; x < w; ++x) {
-        morph_1d_rect<IsMax>(tmp.data() + x, dst.data() + x, h, w, radius, dq);
-    }
-}
-
 std::vector<std::uint8_t> compute_white_tophat(const std::vector<std::uint8_t>& val, int w, int h, int ksize) {
+    if (w <= 0 || h <= 0 || val.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
+        return {};
+    }
     const int radius = std::max(1, ksize / 2);
-    std::vector<std::uint8_t> tmp;
-    std::vector<std::uint8_t> eroded;
-    std::vector<std::uint8_t> opened;
-    morph_2d_rect<false>(val, tmp, eroded, w, h, radius);
-    morph_2d_rect<true>(eroded, tmp, opened, w, h, radius);
+    const common::GrayBuffer opened = common::open_rect(common::GrayView{val.data(), w, h, w}, radius);
     std::vector<std::uint8_t> out(val.size(), 0);
-    for (std::size_t i = 0; i < val.size(); ++i) {
-        out[i] = val[i] > opened[i] ? static_cast<std::uint8_t>(val[i] - opened[i]) : 0;
+    for (std::size_t i = 0; i < opened.data.size(); ++i) {
+        out[i] = val[i] > opened.data[i] ? static_cast<std::uint8_t>(val[i] - opened.data[i]) : 0;
     }
     return out;
 }
@@ -1118,79 +1065,16 @@ double histogram_percentile_u8(const std::array<int, 256>& hist, int total, doub
     return static_cast<double>(lo_val) + frac * static_cast<double>(hi_val - lo_val);
 }
 
-// 1D 单调双端队列滑动极值（replicate 边界，精确等价 OpenCV BORDER_REPLICATE 矩形形态学滤波）。
-void sliding_extrema_1d(const std::uint8_t* src,
-                        std::uint8_t* dst,
-                        int n,
-                        int radius,
-                        bool take_max,
-                        std::deque<int>& dq) {
-    dq.clear();
-    const auto better = [&](std::uint8_t a, std::uint8_t b) {
-        return take_max ? (a >= b) : (a <= b);
-    };
-    const auto sample = [&](int idx) -> std::uint8_t {
-        return src[std::clamp(idx, 0, n - 1)];
-    };
-    // 预填充窗口 [-radius .. radius-1]
-    for (int i = -radius; i < radius; ++i) {
-        const std::uint8_t v = sample(i);
-        while (!dq.empty() && better(v, sample(dq.back()))) {
-            dq.pop_back();
-        }
-        dq.push_back(i);
-    }
-    for (int x = 0; x < n; ++x) {
-        const int r_idx = x + radius;
-        const std::uint8_t v = sample(r_idx);
-        while (!dq.empty() && better(v, sample(dq.back()))) {
-            dq.pop_back();
-        }
-        dq.push_back(r_idx);
-        while (!dq.empty() && dq.front() < x - radius) {
-            dq.pop_front();
-        }
-        dst[x] = sample(dq.front());
-    }
-}
-
 // 可分离 KxK 矩形灰度开运算（erode -> dilate），用于 15x15 L 通道白顶帽。
 std::vector<std::uint8_t> morph_open_gray_rect(const std::vector<std::uint8_t>& src,
                                                int w,
                                                int h,
                                                int ksize) {
+    if (w <= 0 || h <= 0 || src.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
+        return {};
+    }
     const int radius = std::max(1, ksize / 2);
-    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    std::vector<std::uint8_t> tmp(n, 0);
-    std::vector<std::uint8_t> cur(n, 0);
-    std::vector<std::uint8_t> col_in(static_cast<std::size_t>(h), 0);
-    std::vector<std::uint8_t> col_out(static_cast<std::size_t>(h), 0);
-    std::deque<int> dq;
-
-    auto pass = [&](const std::vector<std::uint8_t>& in, std::vector<std::uint8_t>& out, bool take_max) {
-        // 水平方向
-        for (int y = 0; y < h; ++y) {
-            const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
-            sliding_extrema_1d(in.data() + off, tmp.data() + off, w, radius, take_max, dq);
-        }
-        // 垂直方向
-        for (int x = 0; x < w; ++x) {
-            for (int y = 0; y < h; ++y) {
-                col_in[static_cast<std::size_t>(y)] =
-                    tmp[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
-            }
-            sliding_extrema_1d(col_in.data(), col_out.data(), h, radius, take_max, dq);
-            for (int y = 0; y < h; ++y) {
-                out[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] =
-                    col_out[static_cast<std::size_t>(y)];
-            }
-        }
-    };
-
-    pass(src, cur, /*take_max=*/false); // 灰度腐蚀
-    std::vector<std::uint8_t> opened(n, 0);
-    pass(cur, opened, /*take_max=*/true); // 灰度膨胀
-    return opened;
+    return common::open_rect(common::GrayView{src.data(), w, h, w}, radius).data;
 }
 
 Image morph_open_ellipse_binary(const ImageView& mask, int ksize) {

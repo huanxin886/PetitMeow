@@ -13,6 +13,7 @@
 #include "petit/account_uid_reader.hpp"
 #include "petit/bite_detector.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
@@ -155,6 +156,9 @@ struct ActionSession {
           mapper(1280, 720, rt.safe_insets),
           runtime_ref(&rt) {
         apply_maa_inference_ep_once(rt, ctx, tasker);
+        frame_source.set_log_callback([rt_ptr = &rt](std::string_view msg) {
+            rt_ptr->log_diag(msg);
+        });
         viewport_settler.base_safe_insets = rt.safe_insets;
         viewport_settler.ref_short_side = rt.safe_insets_ref_short_side;
         auto first = frame_source.capture();
@@ -341,12 +345,7 @@ void AgentRuntime::log_user(const char* level, std::string_view msg) const {
 }
 
 void AgentRuntime::log_from_ctx(std::string_view msg) const {
-    if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:SHOT@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:GALLERY@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:TASK_RESULT@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:RISK@@ ", 0) == 0) {
+    if (petit::common::is_protocol_line(msg)) {
         log_sink.emit_line(msg, false);
         return;
     }
@@ -354,12 +353,44 @@ void AgentRuntime::log_from_ctx(std::string_view msg) const {
     log_user(line.level, line.text);
 }
 
-void AgentRuntime::emit_structured_task_result(const StartGameResult& r, std::string_view action_name) const {
-    const auto active = petit::read_active_task_context(result_dir);
-    if (!active.has_value()) return;
-    const std::string json_payload = petit::format_start_game_result_json(r, *active, action_name);
-    (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
-    log_sink.emit_line("@@PETIT:TASK_RESULT@@ " + json_payload, false);
+void AgentRuntime::emit_structured_task_result(
+    const StartGameResult& r,
+    std::string_view action_name,
+    const std::optional<ActiveTaskContext>* active_snapshot) const {
+    const auto active = (active_snapshot != nullptr)
+                            ? *active_snapshot
+                            : petit::read_active_task_context(result_dir);
+    const petit::ActiveTaskContext eff_ctx = active.has_value() ? *active : petit::ActiveTaskContext{};
+    const std::string json_payload = petit::format_start_game_result_json(r, eff_ctx, action_name);
+    if (active.has_value()) {
+        (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
+    }
+    const petit::common::ProtocolEmitter emitter(
+        [this](std::string_view line) { log_sink.emit_line(line, false); });
+    emitter.emit_task_result(json_payload);
+}
+
+void AgentRuntime::emit_generic_task_result(
+    const petit::common::TaskResultPayload& payload,
+    const std::optional<ActiveTaskContext>* active_snapshot) const {
+    petit::common::TaskResultPayload enriched = payload;
+    enriched.maturity = petit::common::action_maturity(enriched.action);
+    const auto active = (active_snapshot != nullptr)
+                            ? *active_snapshot
+                            : petit::read_active_task_context(result_dir);
+    if (active.has_value()) {
+        if (enriched.execution_id.empty()) enriched.execution_id = active->execution_id;
+        if (enriched.task_instance_id.empty()) enriched.task_instance_id = active->task_instance_id;
+        if (enriched.task_attempt == 0) enriched.task_attempt = active->task_attempt;
+        if (enriched.display_generation == 0) enriched.display_generation = active->display_generation;
+    }
+    const std::string json_payload = petit::common::format_task_result_json(enriched);
+    if (active.has_value()) {
+        (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
+    }
+    const petit::common::ProtocolEmitter emitter(
+        [this](std::string_view line) { log_sink.emit_line(line, false); });
+    emitter.emit_task_result(json_payload);
 }
 
 void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, std::string_view env_json) {
@@ -487,30 +518,120 @@ MaaBool run_guarded_action(MaaContext* context,
                            bool emit_generic_ack) {
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
+    const std::string action_name = (name != nullptr && name[0] != '\0') ? std::string(name) : std::string("unknown");
+    // 动作入口一次性冻结 active_task.json 快照，防止退出重读时串写后继任务结果文件。
+    const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
+    const auto started_at = std::chrono::steady_clock::now();
+    auto elapsed_ms_now = [&]() -> std::int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - started_at)
+            .count();
+    };
+    auto emit_result = [&](bool ok,
+                           std::string outcome,
+                           petit::ErrorCode err_code,
+                           std::string err_override,
+                           std::string stage,
+                           std::string detail,
+                           bool stop_req,
+                           bool is_fallback) {
+        petit::common::TaskResultPayload res{};
+        res.action = action_name;
+        res.ok = ok;
+        res.outcome = std::move(outcome);
+        res.error_code = err_code;
+        res.error_code_override = std::move(err_override);
+        res.stage = std::move(stage);
+        res.maturity = petit::common::action_maturity(action_name);
+        res.detail = std::move(detail);
+        res.elapsed_ms = elapsed_ms_now();
+        res.stop_requested = stop_req;
+        res.is_fallback = is_fallback;
+        rt->emit_generic_task_result(res, &entry_active);
+    };
+    std::atomic<bool> inner_task_result_emitted{false};
     try {
         ActionSession session(context, *rt, load_v2_vision);
         if (!session.ctrl) {
-            rt->log_stderr(std::string(name) + ": 无法获取 MaaController");
+            const std::string msg = action_name + ": 无法获取 MaaController";
+            rt->log_stderr(msg);
+            emit_result(false, "FAILED", petit::ErrorCode::EnvRuntimeUnavailable, {},
+                        "init_controller", msg, false, false);
             return 0;
         }
         petit::ModelMetricsScope model_metrics_scope(
-            resolve_metrics_task_name(*rt, name),
-            (name != nullptr) ? std::string(name) : std::string("unknown"),
+            resolve_metrics_task_name(*rt, action_name.c_str()),
+            action_name,
             [rt](const std::string& line) {
                 if (!line.empty()) rt->log_sink.emit_line(line, false);
             });
         const std::string_view param_sv = safe_sv(custom_action_param);
         if (emit_generic_ack &&
-            !petit::coastal::emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv)) {
+            !petit::coastal::emit_generic_config_ack_v2_if_present(session.task_ctx, action_name, param_sv)) {
+            emit_result(false, "FAILED", petit::ErrorCode::TaskInvalidConfig, {},
+                        "config_ack", "配置语义校验未通过", false, false);
             return 0;
         }
         petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
-        return fn(session.task_ctx, param_sv) ? 1 : 0;
+        auto base_log = session.task_ctx.log;
+        session.task_ctx.log = [base_log = std::move(base_log), &inner_task_result_emitted](std::string_view msg) {
+            if (petit::common::starts_with(msg, petit::common::kPrefixTaskResult)) {
+                inner_task_result_emitted.store(true, std::memory_order_relaxed);
+            }
+            if (base_log) {
+                base_log(msg);
+            }
+        };
+        const bool ok = fn(session.task_ctx, param_sv);
+        if (inner_task_result_emitted.load(std::memory_order_relaxed)) {
+            return ok ? 1 : 0;
+        }
+        if (ok) {
+            emit_result(true, "SUCCEEDED", petit::ErrorCode::None, {}, "completed", {}, false, true);
+            return 1;
+        }
+        const bool stopping = session.task_ctx.should_stop();
+        if (stopping) {
+            std::string outcome = "CANCELLED";
+            petit::ErrorCode ec = petit::ErrorCode::TaskCancelled;
+            std::string err_override;
+            std::string detail = "任务已停止";
+            if (session.task_ctx.stop_attribution) {
+                if (const auto attr = session.task_ctx.stop_attribution(); attr.has_value()) {
+                    if (!attr->is_user_cancel) {
+                        outcome = "FAILED";
+                        if (attr->error_code.empty()) {
+                            ec = petit::ErrorCode::TaskInternalError;
+                        }
+                    }
+                    if (!attr->error_code.empty()) {
+                        err_override = attr->error_code;
+                    }
+                    if (!attr->reason.empty()) {
+                        detail = attr->reason;
+                    }
+                }
+            }
+            emit_result(false, std::move(outcome), ec, std::move(err_override),
+                        "stopped", std::move(detail), true, true);
+            return 0;
+        }
+        emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {},
+                    "completed", action_name + " 执行未成功", false, true);
+        return 0;
     } catch (const std::exception& e) {
-        rt->log_stderr(std::string(name) + " 异常: " + e.what());
+        const std::string msg = action_name + " 异常: " + e.what();
+        rt->log_stderr(msg);
+        if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
+            emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
+        }
         return 0;
     } catch (...) {
-        rt->log_stderr(std::string(name) + " 未知异常");
+        const std::string msg = action_name + " 未知异常";
+        rt->log_stderr(msg);
+        if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
+            emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
+        }
         return 0;
     }
 }
@@ -520,6 +641,7 @@ MaaBool run_start_game_action(MaaContext* context,
                               void* trans_arg) {
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt || !rt->api) return 0;
+    const std::optional<petit::ActiveTaskContext> entry_active = petit::read_active_task_context(rt->result_dir);
     try {
         ActionSession session(context, *rt, true);
         if (!session.ctrl) {
@@ -530,7 +652,7 @@ MaaBool run_start_game_action(MaaContext* context,
             fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
             fail.error_code = "CAPTURE_FAILED";
             fail.message = "PetitStartGame: 无法获取 MaaController";
-            rt->emit_structured_task_result(fail, "PetitStartGame");
+            rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
             rt->log_stderr(fail.message);
             return 0;
         }
@@ -547,7 +669,7 @@ MaaBool run_start_game_action(MaaContext* context,
         if (r.world_ready) {
             petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
         }
-        rt->emit_structured_task_result(r, "PetitStartGame");
+        rt->emit_structured_task_result(r, "PetitStartGame", &entry_active);
         if (!cfg.probe_only) {
             const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +
                                      "（耗时 " + std::to_string(static_cast<int>(r.elapsed_s)) + "s，点击开始 " +
@@ -570,7 +692,7 @@ MaaBool run_start_game_action(MaaContext* context,
         fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
         fail.error_code = "AGENT_EXCEPTION";
         fail.message = std::string("PetitStartGame 异常: ") + e.what();
-        rt->emit_structured_task_result(fail, "PetitStartGame");
+        rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
         rt->log_stderr(fail.message);
         return 0;
     } catch (...) {
@@ -581,7 +703,7 @@ MaaBool run_start_game_action(MaaContext* context,
         fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
         fail.error_code = "AGENT_EXCEPTION";
         fail.message = "PetitStartGame 未知异常";
-        rt->emit_structured_task_result(fail, "PetitStartGame");
+        rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
         rt->log_stderr(fail.message);
         return 0;
     }

@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/timing.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/virtual_joystick.hpp"
 
 namespace petit {
@@ -18,32 +20,18 @@ namespace {
 constexpr double kSleepSliceS = 0.05;
 
 std::string trim_whitespace(std::string_view sv) {
-    std::size_t b = 0;
-    std::size_t e = sv.size();
-    while (b < e) {
-        const unsigned char ch = static_cast<unsigned char>(sv[b]);
-        if (std::isspace(ch) != 0) { ++b; continue; }
-        if (b + 3 <= e && static_cast<unsigned char>(sv[b]) == 0xE3 &&
-            static_cast<unsigned char>(sv[b + 1]) == 0x80 &&
-            static_cast<unsigned char>(sv[b + 2]) == 0x80) { b += 3; continue; }
-        break;
+    constexpr std::string_view kFullwidthSpace = "\xE3\x80\x80";
+    while (true) {
+        sv = common::trim_ascii_view(sv);
+        if (common::starts_with(sv, kFullwidthSpace)) {
+            sv.remove_prefix(kFullwidthSpace.size());
+        } else if (common::ends_with(sv, kFullwidthSpace)) {
+            sv.remove_suffix(kFullwidthSpace.size());
+        } else {
+            break;
+        }
     }
-    while (e > b) {
-        const unsigned char ch = static_cast<unsigned char>(sv[e - 1]);
-        if (std::isspace(ch) != 0) { --e; continue; }
-        if (e >= b + 3 && static_cast<unsigned char>(sv[e - 3]) == 0xE3 &&
-            static_cast<unsigned char>(sv[e - 2]) == 0x80 &&
-            static_cast<unsigned char>(sv[e - 1]) == 0x80) { e -= 3; continue; }
-        break;
-    }
-    return std::string(sv.substr(b, e - b));
-}
-
-std::string to_lower_ascii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (char c : sv) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return out;
+    return std::string(sv);
 }
 
 bool is_finite_double(double v) noexcept { return std::isfinite(v); }
@@ -60,27 +48,27 @@ int resolve_effective_display_id(const CustomSequenceConfig& cfg) noexcept {
 
 bool env_requires_virtual_display() noexcept {
     if (const char* env = std::getenv("PETIT_REQUIRE_VIRTUAL_DISPLAY"); env != nullptr) {
-        const std::string s = to_lower_ascii(trim_whitespace(env));
+        const std::string s = common::to_lower_ascii(trim_whitespace(env));
         return s == "1" || s == "true" || s == "yes";
     }
     return false;
 }
 
 bool sleep_cancellable(TaskContext& ctx, double duration_s) noexcept {
-    if (duration_s <= 0.0) return !ctx.should_stop();
-    const double start_s = ctx.clock ? ctx.clock->now_s() : 0.0;
-    double remaining = duration_s;
-    while (remaining > 0.0) {
-        if (ctx.should_stop()) return false;
-        const double slice = std::min(remaining, kSleepSliceS);
-        if (ctx.clock) {
-            ctx.clock->sleep_s(slice);
-            remaining = duration_s - (ctx.clock->now_s() - start_s);
-        } else {
-            remaining -= slice;
-        }
+    // 委托 L0 common::sleep_interruptible，修复 FakeClock 下 IEEE-754 尾数残余导致的死循环。
+    try {
+        return petit::common::sleep_interruptible(
+            ctx.clock,
+            duration_s,
+            [&ctx]() { return ctx.should_stop(); },
+            kSleepSliceS);
+    } catch (const std::exception& e) {
+        ctx.emit_log(std::string("[warn] sleep_cancellable 异常: ") + e.what());
+        return false;
+    } catch (...) {
+        ctx.emit_log("[warn] sleep_cancellable 未知异常");
+        return false;
     }
-    return !ctx.should_stop();
 }
 
 } // namespace
@@ -434,9 +422,10 @@ CustomSequenceResult run_custom_sequence(TaskContext& ctx, const CustomSequenceC
                                   "step '" + step.id + "' ambiguous OCR matches");
                 }
 
-                // 未命中：检查是否超时（dry_run 只检一帧）
+                // 未命中：检查是否超时（dry_run 只检一帧；使用双阈值容差避免 IEEE-754 尾数残余导致 poll 死循环）
                 const double now_s = ctx.clock ? ctx.clock->now_s() : deadline_s;
-                if (cfg.dry_run || now_s >= deadline_s) {
+                const double deadline_tol_s = std::max(1e-9, std::abs(deadline_s) * 1e-12);
+                if (cfg.dry_run || !std::isfinite(now_s) || now_s + deadline_tol_s >= deadline_s) {
                     trace.actual_ms = static_cast<int>(
                         std::llround(std::max(0.0, now_s - step_start_s) * 1000.0));
                     if (step.on_miss == CustomOcrOnMiss::Skip) {

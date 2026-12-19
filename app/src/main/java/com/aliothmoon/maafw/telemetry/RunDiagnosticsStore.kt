@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.log.LogExportCollector
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
@@ -48,6 +49,8 @@ data class RunTaskDiagnostic(
     @SerialName("cause_event_id") val causeEventId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("late_callback_count") val lateCallbackCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("repeat_count") val repeatCount: Int? = null,
     @SerialName("route_timing_counters") val routeTimingCounters: Map<String, Double> = emptyMap(),
 ) {
     companion object {
@@ -152,11 +155,22 @@ data class RunDiagnosticReport(
                     status = status,
                     durationMs = t.durationMs ?: 0L,
                     errorCode = t.errorCode,
+                    errorMessage = if (status != RunTaskDiagnostic.STATUS_OK) {
+                        t.evidence["detail"]?.takeIf(String::isNotBlank)
+                    } else {
+                        null
+                    },
+                    failureStage = if (status != RunTaskDiagnostic.STATUS_OK) {
+                        t.evidence["lastStage"]?.takeIf(String::isNotBlank)
+                    } else {
+                        null
+                    },
                     taskInstanceId = t.taskInstanceId,
                     taskAttempt = t.currentAttempt,
                     retryCount = t.retryCount,
                     causeEventId = t.causeEventId,
                     lateCallbackCount = t.lateCallbacks.size.takeIf { it > 0 },
+                    repeatCount = t.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 },
                 )
             }
             return RunDiagnosticReport(
@@ -241,9 +255,10 @@ data class RunDiagnosticReport(
                         routeTimingCounters = local.routeTimingCounters,
                         matchScores = local.matchScores,
                         errorCode = authTask.errorCode ?: local.errorCode,
-                        errorMessage = local.errorMessage,
+                        errorMessage = local.errorMessage ?: authTask.errorMessage,
                         failureNode = local.failureNode,
-                        failureStage = local.failureStage,
+                        failureStage = local.failureStage ?: authTask.failureStage,
+                        repeatCount = authTask.repeatCount ?: local.repeatCount,
                     )
                 }
             }
@@ -816,7 +831,21 @@ class RunDiagnosticsStore(
             sb.append("run_id: ").append(scrubbed.runId).append('\n')
             scrubbed.snapshotRevision?.let { sb.append("snapshot_revision: ").append(it).append('\n') }
             sb.append("outcome: ").append(scrubbed.outcome).append('\n')
-            scrubbed.primaryErrorCode?.let { sb.append("primary_error_code: ").append(it).append('\n') }
+            scrubbed.primaryErrorCode?.let { primaryCode ->
+                val causeId = scrubbed.primaryCauseEventId?.takeIf(String::isNotBlank)
+                val primaryTask = scrubbed.tasks.firstOrNull {
+                    it.status == RunTaskDiagnostic.STATUS_FAILED &&
+                        it.errorCode == primaryCode &&
+                        (causeId == null || it.causeEventId == null || it.causeEventId == causeId)
+                } ?: scrubbed.tasks.firstOrNull {
+                    it.status == RunTaskDiagnostic.STATUS_FAILED && it.errorCode == primaryCode
+                } ?: scrubbed.tasks.firstOrNull { it.errorCode == primaryCode }
+                val primaryRepeat = primaryTask?.repeatCount?.takeIf { it > 1 }
+                sb.append("primary_error_code: ")
+                    .append(primaryCode)
+                    .append(DiagnosticExportFormatter.formatRepeatSuffix(primaryRepeat))
+                    .append('\n')
+            }
             scrubbed.primaryCauseEventId?.let { sb.append("primary_cause_event_id: ").append(it).append('\n') }
             if (scrubbed.diagnosticsIncomplete == true) {
                 sb.append("diagnostics_incomplete: true\n")
@@ -846,7 +875,12 @@ class RunDiagnosticsStore(
                     sb.append(": status=").append(t.status)
                     sb.append(" duration_ms=").append(t.durationMs)
                     sb.append(" steps=").append(t.stepCount)
-                    t.errorCode?.let { sb.append(" error_code=").append(it) }
+                    val repeatSuffix = DiagnosticExportFormatter.formatRepeatSuffix(t.repeatCount)
+                    if (t.errorCode != null) {
+                        sb.append(" error_code=").append(t.errorCode).append(repeatSuffix)
+                    } else if (repeatSuffix.isNotEmpty()) {
+                        sb.append(" repeat=").append(repeatSuffix.trim())
+                    }
                     t.failureNode?.let { sb.append(" node=").append(it) }
                     t.failureStage?.let { sb.append('/').append(it) }
                     sb.append('\n')

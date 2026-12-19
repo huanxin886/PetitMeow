@@ -5,6 +5,7 @@
 #include <cctype>
 #include <initializer_list>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "task_internal.hpp"
 
 namespace petit {
@@ -12,16 +13,6 @@ namespace {
 
 bool contains_substr(std::string_view haystack, std::string_view needle) noexcept {
     return !needle.empty() && haystack.find(needle) != std::string_view::npos;
-}
-
-bool contains_any_substr(std::string_view haystack,
-                         std::initializer_list<std::string_view> needles) noexcept {
-    for (const auto n : needles) {
-        if (contains_substr(haystack, n)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 // 去除常见中文全角标点（UTF-8 编码，3 字节）。
@@ -118,38 +109,38 @@ VisitFailureMatch classify_visit_failure_text(std::string_view raw_text) {
 
     // 1. 客户端版本不一致（上游 #735 核心词条，兼容 OCR 断句与标点差异）
     const bool version_mismatch =
-        contains_any_substr(norm,
-                            {"联机玩家客户端版本不一致",
-                             "客户端版本不一致",
-                             "玩家客户端版本不一致",
-                             "版本不一致无法进行多人游戏"}) ||
+        common::contains_any(norm,
+                             {"联机玩家客户端版本不一致",
+                              "客户端版本不一致",
+                              "玩家客户端版本不一致",
+                              "版本不一致无法进行多人游戏"}) ||
         (contains_substr(norm, "版本不一致") &&
-         contains_any_substr(norm, {"联机", "多人游戏", "客户端", "无法进行"}));
+         common::contains_any(norm, {"联机", "多人游戏", "客户端", "无法进行"}));
     if (version_mismatch) {
         return make_match(VisitFailureReason::ClientVersionMismatch, raw_text);
     }
 
     // 2. 星球建设中 / 维护中
-    if (contains_any_substr(norm, {"星球建设中", "正在建设中", "建设中无法", "装修中", "暂不可拜访"})) {
+    if (common::contains_any(norm, {"星球建设中", "正在建设中", "建设中无法", "装修中", "暂不可拜访"})) {
         return make_match(VisitFailureReason::PlanetUnderConstruction, raw_text);
     }
 
     // 3. 访问权限关闭
-    if (contains_any_substr(norm,
-                            {"权限已关闭", "访问权限关闭", "未开放拜访", "不允许拜访",
-                             "关闭了拜访", "禁止拜访", "未开启拜访"})) {
+    if (common::contains_any(norm,
+                             {"权限已关闭", "访问权限关闭", "未开放拜访", "不允许拜访",
+                              "关闭了拜访", "禁止拜访", "未开启拜访"})) {
         return make_match(VisitFailureReason::PermissionClosed, raw_text);
     }
 
     // 4. 主人未回应或拒绝
-    if (contains_any_substr(norm, {"主人未回应", "对方未回应", "未回应", "拒绝了你的拜访", "已拒绝", "无人应答"})) {
+    if (common::contains_any(norm, {"主人未回应", "对方未回应", "未回应", "拒绝了你的拜访", "已拒绝", "无人应答"})) {
         return make_match(VisitFailureReason::HostNoResponse, raw_text);
     }
 
     // 5. 星空码无效或不存在
-    if (contains_any_substr(norm,
-                            {"星空码不存在", "无效的星空码", "未找到该星球",
-                             "星球不存在", "找不到该星空码", "星空码错误"})) {
+    if (common::contains_any(norm,
+                             {"星空码不存在", "无效的星空码", "未找到该星球",
+                              "星球不存在", "找不到该星空码", "星空码错误"})) {
         return make_match(VisitFailureReason::StarCodeNotFound, raw_text);
     }
 

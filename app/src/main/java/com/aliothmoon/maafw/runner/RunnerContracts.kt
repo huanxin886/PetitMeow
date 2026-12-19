@@ -255,6 +255,9 @@ sealed interface RunnerEvent {
         val eventId: String? = null,
         val sourceSeq: Long = 0L,
         val late: Boolean = false,
+        val lastStage: String? = null,
+        val message: String? = null,
+        val evidence: Map<String, String> = emptyMap(),
     ) : Marker
 
     /**

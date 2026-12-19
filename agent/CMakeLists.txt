@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121902)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -83,6 +83,29 @@ else()
 endif()
 petit_apply_android_release_lto(petit_json_lite)
 
+# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_core 或上层业务头。
+add_library(petit_common STATIC
+    src/common/text/sha256.cpp
+    src/common/vision/morphology.cpp
+    src/common/vision/connected_components.cpp
+    src/common/vision/resize_area.cpp
+    src/common/runtime/telemetry.cpp
+)
+target_include_directories(petit_common PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(petit_common PUBLIC petit_json_lite)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
+if (MSVC)
+    target_compile_options(petit_common PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_common PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_common PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+petit_apply_android_release_lto(petit_common)
+
 # 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），Android 与宿主机共享零侵入生产导航路径。
 add_library(petit_blueprint_b0 STATIC
     src/blueprint/world_grid_transform.cpp
@@ -92,8 +115,8 @@ add_library(petit_blueprint_b0 STATIC
 target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121902)
+target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -229,9 +252,9 @@ target_include_directories(petit_core PUBLIC
 target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
-target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
+target_link_libraries(petit_core PUBLIC petit_json_lite petit_common petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121902)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -958,4 +981,37 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_m0_model_baseline COMMAND test_m0_model_baseline)
     petit_configure_test_env(test_m0_model_baseline 60)
+
+    # M1 L0 独立静态库纯链接与接口回归（仅链接 petit_common，物理保证零向上依赖 petit_core）
+    add_executable(test_m1_common_l0 tests/test_m1_common_l0.cpp)
+    target_link_libraries(test_m1_common_l0 PRIVATE petit_common)
+    target_include_directories(test_m1_common_l0 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_m1_common_l0 PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_m1_common_l0 PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_m1_common_l0 COMMAND test_m1_common_l0)
+    petit_configure_test_env(test_m1_common_l0)
+
+    # M1-A 全量基座单测：common 全模块、resize_area 精度对比、ErrorCode/Result/LogRateLimiter 与 37 Action TASK_RESULT
+    add_executable(test_m1_common_base
+        tests/test_m1_common_base.cpp
+        src/maa_api_dispatch.cpp
+        src/maa_agent_adapters.cpp
+        src/maa_agent_runtime.cpp
+        src/maa_agent_actions.cpp
+    )
+    target_compile_definitions(test_m1_common_base PRIVATE PETIT_INPROC_AGENT_STATIC=1)
+    target_link_libraries(test_m1_common_base PRIVATE petit_core)
+    target_include_directories(test_m1_common_base PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if (NOT MSVC)
+        target_compile_options(test_m1_common_base PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_m1_common_base PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_m1_common_base COMMAND test_m1_common_base)
+    petit_configure_test_env(test_m1_common_base 60)
 endif()

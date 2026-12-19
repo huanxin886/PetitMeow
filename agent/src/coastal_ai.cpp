@@ -12,6 +12,8 @@
 #include <system_error>
 #include <utility>
 
+#include "petit/common/math/geometry.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/ort_fish_engine.hpp"
 
 namespace petit {
@@ -47,24 +49,6 @@ std::vector<float> pack_bgr_to_nchw_rgb_float(const ImageView& img) {
         }
     }
     return tensor;
-}
-
-double box_area(const FishDetBox& b) noexcept {
-    const double w = b.x2 - b.x1;
-    const double h = b.y2 - b.y1;
-    return (w > 0.0 && h > 0.0) ? (w * h) : 0.0;
-}
-
-double compute_iou(const FishDetBox& a, const FishDetBox& b) noexcept {
-    const double ix0 = std::max(a.x1, b.x1);
-    const double iy0 = std::max(a.y1, b.y1);
-    const double ix1 = std::min(a.x2, b.x2);
-    const double iy1 = std::min(a.y2, b.y2);
-    const double iw = std::max(0.0, ix1 - ix0);
-    const double ih = std::max(0.0, iy1 - iy0);
-    const double inter = iw * ih;
-    const double denom = box_area(a) + box_area(b) - inter;
-    return (denom > 1e-12) ? (inter / denom) : 0.0;
 }
 
 } // namespace
@@ -1154,7 +1138,7 @@ std::vector<FishDetBox> FishDetectorOnnx::nms_per_class(std::vector<FishDetBox> 
             if (candidates[i].class_id != candidates[j].class_id) {
                 continue;
             }
-            if (compute_iou(candidates[i], candidates[j]) > nms_iou) {
+            if (common::box_iou(candidates[i], candidates[j]) > nms_iou) {
                 suppressed[j] = 1;
             }
         }
@@ -1778,15 +1762,6 @@ std::string join_model_rel(const std::string& clean_dir, const std::string& file
     return clean_dir + "/" + filename;
 }
 
-std::string to_ascii_lower(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (char ch : text) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-    }
-    return out;
-}
-
 bool is_valid_onnx_candidate_file(const std::filesystem::path& path) {
     const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(path);
     return desc.exists && desc.size_bytes >= kMinValidOnnxBytes && desc.has_magic_ok;
@@ -1815,10 +1790,10 @@ std::vector<std::string> build_precision_candidates(const ResourceResolver& reso
         names.push_back(s + "_int8_qdq_fast.onnx");
 
         // 动态补充其余 <stem>_int8*.onnx，按 ASCII 字典序稳定排列，避免不同文件系统枚举顺序漂移。
-        const std::string prefix_lower = to_ascii_lower(s + "_int8");
+        const std::string prefix_lower = common::to_lower_ascii(s + "_int8");
         std::set<std::string> known_lower;
         for (const auto& k : names) {
-            known_lower.insert(to_ascii_lower(k));
+            known_lower.insert(common::to_lower_ascii(k));
         }
         std::set<std::string> extra_names;
         for (const auto& dir_path : resolver.model_search_dirs(clean_dir)) {
@@ -1832,7 +1807,7 @@ std::vector<std::string> build_precision_candidates(const ResourceResolver& reso
                     continue;
                 }
                 const std::string fname = entry.path().filename().string();
-                const std::string fname_lower = to_ascii_lower(fname);
+                const std::string fname_lower = common::to_lower_ascii(fname);
                 if (fname_lower.size() > prefix_lower.size() + 5u &&
                     fname_lower.rfind(prefix_lower, 0) == 0 &&
                     fname_lower.compare(fname_lower.size() - 5u, 5u, ".onnx") == 0 &&

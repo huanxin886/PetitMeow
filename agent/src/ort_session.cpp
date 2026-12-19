@@ -1,4 +1,5 @@
 #include "petit/ort_session.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/model_metrics.hpp"
 
 #include <algorithm>
@@ -766,16 +767,6 @@ bool OrtSession::run_float(const char* input_name,
 
 namespace {
 
-std::string_view trim_ascii(std::string_view text) noexcept {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
-
 std::optional<int> parse_decimal_uint_bounded(std::string_view text, int max_val) noexcept {
     if (text.empty()) {
         return std::nullopt;
@@ -831,15 +822,11 @@ bool is_cpu_index_dir_name(std::string_view name) noexcept {
 } // namespace
 
 ModelPrecision parse_model_precision(std::string_view text) noexcept {
-    const std::string_view trimmed = trim_ascii(text);
+    const std::string_view trimmed = common::trim_ascii_view(text);
     if (trimmed.empty()) {
         return ModelPrecision::Auto;
     }
-    std::string lower;
-    lower.reserve(trimmed.size());
-    for (char ch : trimmed) {
-        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-    }
+    const std::string lower = common::to_lower_ascii(trimmed);
     if (lower == "fp32") {
         return ModelPrecision::Fp32;
     }
@@ -864,7 +851,7 @@ const char* model_precision_to_string(ModelPrecision precision) noexcept {
 
 std::optional<int> parse_cpu_range_list(std::string_view text) noexcept {
     constexpr int kMaxSupportedCpuIndex = 255;
-    const std::string_view trimmed = trim_ascii(text);
+    const std::string_view trimmed = common::trim_ascii_view(text);
     if (trimmed.empty()) {
         return std::nullopt;
     }
@@ -873,7 +860,7 @@ std::optional<int> parse_cpu_range_list(std::string_view text) noexcept {
     std::size_t pos = 0;
     while (pos <= trimmed.size()) {
         const std::size_t comma = trimmed.find(',', pos);
-        const std::string_view token = trim_ascii(
+        const std::string_view token = common::trim_ascii_view(
             (comma == std::string_view::npos) ? trimmed.substr(pos) : trimmed.substr(pos, comma - pos));
         if (token.empty()) {
             return std::nullopt;
@@ -890,8 +877,10 @@ std::optional<int> parse_cpu_range_list(std::string_view text) noexcept {
             if (token.find('-', dash + 1u) != std::string_view::npos) {
                 return std::nullopt;
             }
-            const auto start = parse_decimal_uint_bounded(trim_ascii(token.substr(0, dash)), kMaxSupportedCpuIndex);
-            const auto end = parse_decimal_uint_bounded(trim_ascii(token.substr(dash + 1u)), kMaxSupportedCpuIndex);
+            const auto start =
+                parse_decimal_uint_bounded(common::trim_ascii_view(token.substr(0, dash)), kMaxSupportedCpuIndex);
+            const auto end =
+                parse_decimal_uint_bounded(common::trim_ascii_view(token.substr(dash + 1u)), kMaxSupportedCpuIndex);
             if (!start.has_value() || !end.has_value() || *start > *end) {
                 return std::nullopt;
             }
@@ -987,7 +976,7 @@ InferenceConfig InferenceConfig::from_env(int real_cores_override) noexcept {
     const int real_cores = (real_cores_override > 0) ? real_cores_override : probe_real_cpu_cores();
     int configured = 0;
     if (const char* env_threads = std::getenv("PETIT_ORT_THREADS"); env_threads != nullptr && env_threads[0] != '\0') {
-        const std::string_view trimmed = trim_ascii(env_threads);
+        const std::string_view trimmed = common::trim_ascii_view(env_threads);
         if (const auto parsed = parse_decimal_uint_bounded(trimmed, 1024); parsed.has_value()) {
             configured = *parsed;
         } else if (!trimmed.empty() && trimmed.front() >= '0' && trimmed.front() <= '9') {

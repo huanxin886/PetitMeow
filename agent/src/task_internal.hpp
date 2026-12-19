@@ -13,6 +13,11 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/runtime/timing.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/utf8.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
@@ -86,7 +91,7 @@ inline void emit_shot(TaskContext& ctx,
     obj.set("stage", std::string(stage));
     obj.set("tag", std::string(tag));
     if (meta != nullptr) obj.set("meta", *meta);
-    ctx.emit_log(std::string("@@PETIT:SHOT@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_shot(obj.dump());
 }
 
 inline const char* fishing_stop_reason_cn(FishingStopReason reason) {
@@ -153,23 +158,11 @@ inline std::vector<OcrHit> ocr_roi(TaskContext& ctx, const ImageView& frame, con
 }
 
 inline std::size_t utf8_codepoint_count(std::string_view sv) {
-    std::size_t count = 0;
-    for (unsigned char c : sv) {
-        if ((c & 0xC0u) != 0x80u) {
-            ++count;
-        }
-    }
-    return count;
+    return common::utf8_codepoint_count(sv);
 }
 
 inline std::string_view trim_ascii_ws(std::string_view sv) {
-    while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) {
-        sv.remove_suffix(1);
-    }
-    return sv;
+    return common::trim_ascii_view(sv);
 }
 
 // 严格匹配按钮短标签：默认要求去首尾空白后与关键词完全一致；
@@ -238,11 +231,11 @@ inline std::optional<OcrHit> find_ocr_roi(TaskContext& ctx,
 }
 
 inline Rect map_720(const CoordMapper& mapper, double x, double y, double w, double h) {
-    return mapper.map_roi({Anchor::TopLeft, x, y, w, h});
+    return mapper.map_720(x, y, w, h);
 }
 
 inline Point map_pt_720(const CoordMapper& mapper, double x, double y) {
-    return mapper.map_point({Anchor::TopLeft, x, y});
+    return mapper.map_pt_720(x, y);
 }
 
 // 说话人名牌 ROI：BottomCenter 锚定 + 16:10 竖向底边缩放，与 bubble_interior 同源适配 16:10 / 21:9。
@@ -261,31 +254,20 @@ bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::stri
 
 inline bool click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, const Point& fallback) {
     if (!ctx.touch || ctx.should_stop()) return false;
-    const Point pt = (hit.has_value() && !hit->box.empty()) ? hit->box.center() : fallback;
-    return ctx.touch->click(pt.x, pt.y);
+    const std::optional<Point> pt =
+        (hit.has_value() && !hit->box.empty()) ? std::optional<Point>(hit->box.center()) : std::nullopt;
+    return common::click_hit_or(ctx.touch, pt, fallback);
 }
 
-// 手机端赶海钳/捕虫网瞬点 (1136,546) 无法触发挥夹，需长按 ~0.42s 潜行蓄力再松手捕获；
-// 保持期间分段轮询 should_stop()，退出前始终保证释放 up(0)；若按下失败、抬指失败或中途停控均返回 false。
+// 委托 L0 common::hold_click_action（含虚拟屏同点 move 与 RAII 抬指守卫）。
 inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s = 0.42) {
-    if (!ctx.touch || !ctx.clock || ctx.should_stop()) return false;
-    if (!ctx.touch->down(0, pt.x, pt.y)) return false;
-    // 按下后补一次同点 move，让手势轨迹连续
-    //
-    // 虚拟屏（MaaFwVirtualDisplay）的 down/up 是两次独立注入，中间没有事件；
-    // 部分引擎把这种序列当成“按下即抖一下就抬”而不触发长按（实测帧差恒为 0）。
-    // 同点 move 对单点点击语义无影响，但能让长按被正确识别。
-    (void)ctx.touch->move(0, pt.x, pt.y);
-    const double dur = std::clamp(hold_s, 0.05, 1.5);
-    const double deadline = ctx.clock->now_s() + dur;
-    while (!ctx.should_stop()) {
-        const double rem = deadline - ctx.clock->now_s();
-        if (rem <= 1e-4) break;
-        ctx.clock->sleep_s(std::min(0.05, rem));
-    }
-    const bool stopped_mid_hold = ctx.should_stop();
-    const bool up_ok = ctx.touch->up(0);
-    return up_ok && !stopped_mid_hold;
+    return common::hold_click_action(
+        ctx.touch,
+        ctx.clock,
+        pt.x,
+        pt.y,
+        hold_s,
+        [&ctx]() { return ctx.should_stop(); });
 }
 
 inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame);
@@ -755,13 +737,9 @@ inline bool has_center_guide_modal_cue(const ImageView& frame, const CoordMapper
     return total > 0 && (static_cast<double>(cream) / static_cast<double>(total)) >= 0.45;
 }
 
-// 30Hz Deadline 定频休眠：扣除本轮截屏与视觉计算耗时，贴紧下一游戏渲染帧。
+// 30Hz Deadline 定频休眠（委托 L0 common::sleep_until_deadline）。
 inline void sleep_until_deadline(IClock* clock, double next_deadline_s) {
-    if (!clock) return;
-    const double rem = next_deadline_s - clock->now_s();
-    if (rem > 1e-4) {
-        clock->sleep_s(rem);
-    }
+    common::sleep_until_deadline(clock, next_deadline_s);
 }
 
 // 扩展断线提示 ROI：并集原 center_toast 与 TopCenter(-400, 95, 800, 360)（720p 下 y=95..455），
@@ -939,7 +917,7 @@ inline std::string make_fishing_session_id(std::string_view mode) {
 
 inline void emit_metric_json(TaskContext& ctx, const JsonValue& obj) {
     if (!ctx.log) return;
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
 // 兑换码分账号哈希同步事件（仅携带单向 SHA-256 截断哈希键，严禁包含明文 UID）。

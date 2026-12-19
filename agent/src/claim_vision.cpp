@@ -7,27 +7,16 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/utf8.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
 
 namespace {
 
-std::size_t utf8_char_count(std::string_view s) {
-    std::size_t cnt = 0;
-    for (unsigned char c : s) { if ((c & 0xC0u) != 0x80u) ++cnt; }
-    return cnt;
-}
-
 bool contains_sv(std::string_view hay, std::string_view needle) {
     return !needle.empty() && hay.find(needle) != std::string_view::npos;
-}
-
-std::string trim_ws(std::string_view s) {
-    std::size_t a = 0, b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
-    return std::string(s.substr(a, b - a));
 }
 
 Image scale_image_if_needed(const Image& src, double ui_scale, InterpMode mode) {
@@ -742,7 +731,7 @@ bool ClaimVision::has_yellow_claim_highlight_near(const ImageView& frame_bgr,
 
 bool ClaimVision::is_footprints_reward_toast_texts(const std::vector<OcrHit>& hits) {
     for (const auto& h : hits) {
-        const std::string t = trim_ws(h.text);
+        const std::string t = common::trim_ascii(h.text);
         if (t.empty()) continue;
         if (contains_sv(t, "露芽") || contains_sv(t, "露卡")) {
             return true;
@@ -883,7 +872,7 @@ bool ClaimVision::is_forbidden_claim_text(std::string_view text) {
 }
 
 bool ClaimVision::is_safe_claim_text(std::string_view text) {
-    const std::string t = trim_ws(text);
+    const std::string t = common::trim_ascii(text);
     if (t.empty() || is_forbidden_claim_text(t)) return false;
     // Astra 02-28：显式排除已领/不可领等静态终态词，防止 chars<=6 子串放行「已领取」「不可领取」「已签到」。
     static const std::array<std::string_view, 8> kDoneOrBlocked = {
@@ -895,7 +884,7 @@ bool ClaimVision::is_safe_claim_text(std::string_view text) {
     static const std::array<std::string_view, 7> kSafe = {
         "一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取",
     };
-    const std::size_t chars = utf8_char_count(t);
+    const std::size_t chars = common::utf8_codepoint_count(t);
     for (const auto kw : kSafe) {
         if (t == kw || (chars <= 6 && contains_sv(t, kw))) return true;
     }
@@ -922,7 +911,7 @@ bool ClaimVision::is_reward_popup_title(const std::vector<OcrHit>& hits) {
 }
 
 RedeemStatus ClaimVision::classify_redeem_result(std::string_view text) {
-    const std::string t = trim_ws(text);
+    const std::string t = common::trim_ascii(text);
     if (t.empty()) return RedeemStatus::Unknown;
     // 非终态优先豁免（特别是「未成功/不成功/未开启」避免误命中「成功」）。
     static const std::array<std::string_view, 19> kRetry = {

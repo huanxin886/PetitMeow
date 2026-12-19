@@ -7,6 +7,9 @@
 #include <cmath>
 #include <cstdio>
 
+#include "petit/common/input/input_guards.hpp"
+#include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/fish_tracker.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/fixed_fishing_helper.hpp"
@@ -45,7 +48,7 @@ void emit_wait_bite_metric(TaskContext& ctx,
     obj.set("fps", round_metric(fps, 1));
     obj.set("gate", gate_triggered);
     obj.set("safety", safety_refine);
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
 void emit_reel_metric(TaskContext& ctx,
@@ -61,7 +64,7 @@ void emit_reel_metric(TaskContext& ctx,
     obj.set("roi_px", roi_px);
     obj.set("red", has_red);
     obj.set("fps", round_metric(fps, 1));
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
 std::vector<std::string> ocr_texts(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
@@ -584,7 +587,7 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
                                                std::to_string(alt_pt.y) + ") " +
                                                std::string(sent ? "已发送" : "失败"));
                 } else {
-                    const bool back_sent = ctx.touch->click_key(4);
+                    const bool back_sent = ctx.touch->click_key(common::kAndroidKeyBack);
                     detail::emit_warn(ctx, "进食预检背包两次点击 X 仍未关闭，尝试 BACK 键兜底 " +
                                                std::string(back_sent ? "已发送" : "未支持/失败"));
                 }
@@ -946,14 +949,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
         return "unknown";
     };
-    struct ReelTelemGuard {
-        std::function<void()> on_exit;
-        ~ReelTelemGuard() noexcept {
-            if (on_exit) {
-                try { on_exit(); } catch (...) {}
-            }
-        }
-    } reel_telem_guard{[&]() {
+    auto reel_telem_guard = common::make_scope_guard(
+        [&]() {
         [[maybe_unused]] const double total_ms = std::max(0.0, (ctx.clock->now_s() - start_s) * 1000.0);
         PETIT_DBG_LOG(
             ctx,
@@ -965,7 +962,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 " mode=" + std::string(line_pull_confirmed ? "pull" : (ordinary_ripple_mode ? "tap" : "init")) +
                 " red_ev=" + std::to_string(res.red_events) +
                 " taps=" + std::to_string(res.pulse_taps));
-    }};
+    },
+        [&ctx](std::string_view err) {
+            ctx.emit_log(std::string("[warn] ReelTelemGuard 退出日志异常: ") + std::string(err));
+        });
     double last_yellow_ripple_t = start_s;
     int idle_streak = 0;
     double last_reel_metric_t = start_s;

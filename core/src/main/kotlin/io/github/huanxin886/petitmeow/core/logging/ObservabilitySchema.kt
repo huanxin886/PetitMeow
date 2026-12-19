@@ -143,6 +143,32 @@ object ObservabilityErrorCode {
     const val STORAGE_MIGRATION_DOWNGRADE_UNSUPPORTED = StorageErrorCode.MIGRATION_DOWNGRADE_UNSUPPORTED
     const val STORAGE_LEGACY_RESCUE_FAILED = StorageErrorCode.LEGACY_RESCUE_FAILED
     const val STORAGE_PATH_UNSAFE = StorageErrorCode.PATH_UNSAFE
+    const val STORAGE_IO_FAILED = CrossEndErrorCodes.STORAGE_IO_FAILED
+
+    // 跨端同源分级错误码（M1：对齐 C++ petit::ErrorCode）
+    const val ENV_RESOURCE_MISSING = CrossEndErrorCodes.ENV_RESOURCE_MISSING
+    const val ENV_RUNTIME_UNAVAILABLE = CrossEndErrorCodes.ENV_RUNTIME_UNAVAILABLE
+    const val MODEL_FILE_MISSING = CrossEndErrorCodes.MODEL_FILE_MISSING
+    const val MODEL_LOAD_FAILED = CrossEndErrorCodes.MODEL_LOAD_FAILED
+    const val MODEL_SHAPE_MISMATCH = CrossEndErrorCodes.MODEL_SHAPE_MISMATCH
+    const val MODEL_INFER_FAILED = CrossEndErrorCodes.MODEL_INFER_FAILED
+    const val MODEL_INFER_SLOW = CrossEndErrorCodes.MODEL_INFER_SLOW
+    const val MODEL_EP_FALLBACK = CrossEndErrorCodes.MODEL_EP_FALLBACK
+    const val MODEL_EP_CIRCUIT_OPEN = CrossEndErrorCodes.MODEL_EP_CIRCUIT_OPEN
+    const val PERCEPTION_EMPTY_FRAME = CrossEndErrorCodes.PERCEPTION_EMPTY_FRAME
+    const val PERCEPTION_STALE_FRAME = CrossEndErrorCodes.PERCEPTION_STALE_FRAME
+    const val PERCEPTION_OCR_FAILED = CrossEndErrorCodes.PERCEPTION_OCR_FAILED
+    const val GUARD_NETWORK_CIRCUIT_OPEN = CrossEndErrorCodes.GUARD_NETWORK_CIRCUIT_OPEN
+    const val GUARD_PAYMENT_RISK_BLOCKED = CrossEndErrorCodes.GUARD_PAYMENT_RISK_BLOCKED
+    const val GUARD_OVERLAY_TIMEOUT = CrossEndErrorCodes.GUARD_OVERLAY_TIMEOUT
+    const val GUARD_EAT_BLOCKED = CrossEndErrorCodes.GUARD_EAT_BLOCKED
+    const val GUARD_TOOL_BROKEN = CrossEndErrorCodes.GUARD_TOOL_BROKEN
+    const val GUARD_BAIT_EXHAUSTED = CrossEndErrorCodes.GUARD_BAIT_EXHAUSTED
+    const val TASK_INVALID_CONFIG = CrossEndErrorCodes.TASK_INVALID_CONFIG
+    const val TASK_TIMEOUT = CrossEndErrorCodes.TASK_TIMEOUT
+    const val TASK_CANCELLED = CrossEndErrorCodes.TASK_CANCELLED
+    const val TASK_PRECONDITION_FAILED = CrossEndErrorCodes.TASK_PRECONDITION_FAILED
+    const val TASK_INTERNAL_ERROR = CrossEndErrorCodes.TASK_INTERNAL_ERROR
 
     val catalog: Map<String, ErrorCodeMeta> = listOf(
         ErrorCodeMeta(
@@ -451,7 +477,9 @@ object ObservabilityErrorCode {
             userHintKey = "obs_warn_screenshot_omitted",
             nextActionKey = "obs_action_none",
         ),
-    ).plus(StorageErrorCode.observabilityCatalogEntries()).associateBy { it.code }
+    ).plus(StorageErrorCode.observabilityCatalogEntries())
+        .plus(CrossEndErrorCodes.observabilityCatalogEntries())
+        .associateBy { it.code }
 
     fun lookup(code: String?): ErrorCodeMeta? =
         code?.trim()?.takeIf { it.isNotEmpty() }?.let { catalog[it] }
@@ -541,10 +569,15 @@ data class StructuredLogEvent(
     val configHash: String? = null,
     val evidence: Map<String, String> = emptyMap(),
     val retryCount: Int? = null,
+    val repeatCount: Int? = null,
     val nextAction: String? = null,
     val critical: Boolean = false,
     val late: Boolean = false,
 ) {
+    /** 返回有效的热路径聚合重复次数（仅 `> 1` 时有意义，兼容直传字段与 `evidence["repeat_count"]`）。 */
+    fun effectiveRepeatCount(): Int? =
+        repeatCount?.takeIf { it > 1 } ?: evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 }
+
     companion object {
         /** 兼容旧版 payload 默认值：`displayGeneration <= 0` 或 `dpi <= 0` 视为未提供，转为 null。 */
         fun positiveOrNull(value: Long?): Long? = value?.takeIf { it > 0L }

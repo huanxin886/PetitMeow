@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "petit/common/math/geometry.hpp"
+
 namespace petit {
 
 namespace {
@@ -50,18 +52,6 @@ bool rect_overlaps_mask(const ImageView& mask, int x0, int y0, int x1, int y1) n
         }
     }
     return false;
-}
-
-double beach_det_iou(const BeachDetection& a, const BeachDetection& b) noexcept {
-    const double ix0 = std::max(a.x1, b.x1);
-    const double iy0 = std::max(a.y1, b.y1);
-    const double ix1 = std::min(a.x2, b.x2);
-    const double iy1 = std::min(a.y2, b.y2);
-    const double iw = std::max(0.0, ix1 - ix0);
-    const double ih = std::max(0.0, iy1 - iy0);
-    const double inter = iw * ih;
-    const double denom = a.width() * a.height() + b.width() * b.height() - inter;
-    return (denom > 1e-12) ? (inter / denom) : 0.0;
 }
 
 } // namespace
@@ -226,7 +216,7 @@ std::optional<BeachDetection> verify_clawed_lobster_with_crop_detections(
         if (!is_beach_clawed_lobster(cd.class_id)) {
             continue;
         }
-        const double iou = beach_det_iou(full_det, cd);
+        const double iou = common::box_iou(full_det, cd);
         const double dist = std::hypot(full_det.cx() - cd.cx(), full_det.cy() - cd.cy());
         if (iou < 0.12 && dist > max_center_dist) {
             continue;

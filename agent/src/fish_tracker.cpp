@@ -6,6 +6,8 @@
 #include <limits>
 #include <utility>
 
+#include "petit/common/math/geometry.hpp"
+
 namespace petit {
 
 std::pair<double, double> TrackedFish::predict_at(double dt_s, double scale) const noexcept {
@@ -94,15 +96,7 @@ double FishShadowTracker::rect_iou(const Rect& a, const Rect& b) noexcept {
     if (a.empty() || b.empty()) {
         return 0.0;
     }
-    const int ix0 = std::max(a.x, b.x);
-    const int iy0 = std::max(a.y, b.y);
-    const int ix1 = std::min(a.right(), b.right());
-    const int iy1 = std::min(a.bottom(), b.bottom());
-    const int iw = std::max(0, ix1 - ix0);
-    const int ih = std::max(0, iy1 - iy0);
-    const double inter = static_cast<double>(iw) * static_cast<double>(ih);
-    const double denom = static_cast<double>(a.area()) + static_cast<double>(b.area()) - inter;
-    return (denom > 1e-9) ? (inter / denom) : 0.0;
+    return common::rect_iou(a, b);
 }
 
 bool FishShadowTracker::check_near_shore(double x,

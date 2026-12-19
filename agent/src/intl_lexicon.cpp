@@ -1,25 +1,17 @@
 #include "petit/intl_lexicon.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <string>
+
+#include "petit/common/text/ascii_str.hpp"
 
 namespace petit {
 
 namespace {
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        out.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return out;
-}
-
 bool contains_ci(std::string_view haystack, std::string_view needle) {
     if (needle.empty()) return false;
-    return to_lower_ascii(haystack).find(to_lower_ascii(needle)) != std::string::npos;
+    return common::to_lower_ascii(haystack).find(common::to_lower_ascii(needle)) != std::string::npos;
 }
 
 void append_zh_keywords(LexiconDomain domain, std::vector<std::string_view>& out) {
@@ -52,7 +44,7 @@ void append_en_keywords(LexiconDomain /*domain*/, std::vector<std::string_view>&
 } // namespace
 
 ClientLocale parse_client_locale(std::string_view raw) noexcept {
-    const std::string lc = to_lower_ascii(raw);
+    const std::string lc = common::to_lower_ascii(raw);
     if (lc == "zh" || lc == "zh-cn" || lc == "zh_cn" || lc == "zh-hans" || lc == "cn") {
         return ClientLocale::ZhHans;
     }

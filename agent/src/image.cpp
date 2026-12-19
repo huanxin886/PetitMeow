@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "petit/common/vision/resize_area.hpp"
+
 namespace petit {
 
 namespace {
@@ -86,77 +88,25 @@ Image resize_bilinear(const ImageView& src, int dst_w, int dst_h) {
     return dst;
 }
 
-// 精确像素覆盖面积加权下采样，消除跨行单相位混叠（对齐 cv::INTER_AREA）。
+// 可分离 Q15/Q7 流式 1 行 L1 缓存 + ARM64 NEON 精确面积加权下采样（实现下沉至 petit_common）。
 Image resize_area(const ImageView& src, int dst_w, int dst_h) {
-    const int sw = src.width();
-    const int sh = src.height();
-    if (dst_w >= sw && dst_h >= sh) {
+    if (src.empty() || dst_w <= 0 || dst_h <= 0) {
+        return {};
+    }
+    if (dst_w >= src.width() && dst_h >= src.height()) {
         return resize_bilinear(src, dst_w, dst_h);
     }
-    const int c = src.channels();
-    Image dst(dst_w, dst_h, c);
-    const double sx = static_cast<double>(sw) / static_cast<double>(dst_w);
-    const double sy = static_cast<double>(sh) / static_cast<double>(dst_h);
-
-    struct Span {
-        int start = 0;
-        int end = 0;
-        std::vector<double> weights;
-    };
-    auto build_spans = [](int src_len, int dst_len, double scale) {
-        std::vector<Span> spans(static_cast<std::size_t>(dst_len));
-        for (int i = 0; i < dst_len; ++i) {
-            const double f0 = i * scale;
-            const double f1 = std::min(static_cast<double>(src_len), (i + 1) * scale);
-            const int s0 = std::clamp(static_cast<int>(std::floor(f0)), 0, src_len - 1);
-            const int s1 = std::clamp(static_cast<int>(std::ceil(f1)), s0 + 1, src_len);
-            Span sp;
-            sp.start = s0;
-            sp.end = s1;
-            double wsum = 0.0;
-            for (int s = s0; s < s1; ++s) {
-                const double ov = std::min(f1, static_cast<double>(s + 1)) - std::max(f0, static_cast<double>(s));
-                const double w = std::max(0.0, ov);
-                sp.weights.push_back(w);
-                wsum += w;
-            }
-            if (wsum > 0.0) {
-                for (double& w : sp.weights) {
-                    w /= wsum;
-                }
-            } else if (!sp.weights.empty()) {
-                sp.weights[0] = 1.0;
-            }
-            spans[static_cast<std::size_t>(i)] = std::move(sp);
-        }
-        return spans;
-    };
-
-    const auto x_spans = build_spans(sw, dst_w, sx);
-    const auto y_spans = build_spans(sh, dst_h, sy);
-
-    for (int y = 0; y < dst_h; ++y) {
-        const Span& ys = y_spans[static_cast<std::size_t>(y)];
-        std::uint8_t* drow = dst.row(y);
-        for (int x = 0; x < dst_w; ++x) {
-            const Span& xs = x_spans[static_cast<std::size_t>(x)];
-            double acc[4] = {0.0, 0.0, 0.0, 0.0};
-            for (int sy_i = ys.start; sy_i < ys.end; ++sy_i) {
-                const double wy = ys.weights[static_cast<std::size_t>(sy_i - ys.start)];
-                const std::uint8_t* srow = src.row(sy_i);
-                for (int sx_i = xs.start; sx_i < xs.end; ++sx_i) {
-                    const double w = wy * xs.weights[static_cast<std::size_t>(sx_i - xs.start)];
-                    const std::uint8_t* p = srow + sx_i * c;
-                    for (int k = 0; k < c; ++k) {
-                        acc[k] += p[k] * w;
-                    }
-                }
-            }
-            for (int k = 0; k < c; ++k) {
-                drow[x * c + k] = clamp_u8(acc[k]);
-            }
-        }
-    }
+    Image dst(dst_w, dst_h, src.channels());
+    (void)common::resize_area_u8(
+        src.data(),
+        src.width(),
+        src.height(),
+        src.stride(),
+        src.channels(),
+        dst.data(),
+        dst.width(),
+        dst.height(),
+        dst.stride());
     return dst;
 }
 

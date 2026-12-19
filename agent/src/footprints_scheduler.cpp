@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <ctime>
 
+#include "petit/common/json/json_extract.hpp"
+#include "petit/common/text/ascii_str.hpp"
+
 namespace petit {
 
 namespace {
@@ -48,31 +51,6 @@ void decrement_one_calendar_day(int& y, int& m, int& d) noexcept {
     --y;
     m = 12;
     d = 31;
-}
-
-std::string trim_ascii(std::string_view raw) {
-    std::size_t a = 0;
-    std::size_t b = raw.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
-    return std::string(raw.substr(a, b - a));
-}
-
-int parse_int_or(const JsonValue* v, int fallback) {
-    if (!v) return fallback;
-    if (v->is_number()) {
-        const double d = v->as_double(static_cast<double>(fallback));
-        if (!std::isfinite(d)) return fallback;
-        return static_cast<int>(std::lround(d));
-    }
-    if (v->is_string() && !v->as_string().empty()) {
-        try {
-            return std::stoi(trim_ascii(v->as_string()));
-        } catch (...) {
-            return fallback;
-        }
-    }
-    return fallback;
 }
 
 } // namespace
@@ -234,15 +212,15 @@ void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConf
             }
         }
 
-        if (const JsonValue* iv = obj.find(interval_key); iv != nullptr) {
-            const int mins = parse_int_or(iv, out.interval_minutes);
+        if (obj.contains(interval_key)) {
+            const int mins = common::json_int(obj, interval_key, out.interval_minutes);
             out.interval_minutes = std::clamp(mins, 5, 360);
         }
 
         const JsonValue* time_v = obj.find(time_key);
         if (time_v != nullptr) {
             if (time_v->is_string()) {
-                const std::string raw = trim_ascii(time_v->as_string());
+                const std::string raw = common::trim_ascii(time_v->as_string());
                 if (raw.empty()) {
                     out.schedule_time = "05:50";
                     out.schedule_hour = 5;

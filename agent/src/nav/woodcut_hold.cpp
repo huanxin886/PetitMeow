@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 
+#include "petit/common/runtime/timing.hpp"
 #include "../task_internal.hpp"
 
 namespace petit::nav {
@@ -51,17 +52,11 @@ private:
 bool sleep_interruptible(IClock& clock,
                          double seconds,
                          const std::function<bool()>& is_stopped) {
-    constexpr double kSliceS = 0.05;
-    double remaining = std::max(0.0, seconds);
-    while (remaining > 1e-6) {
-        if (is_stopped && is_stopped()) {
-            return false;
-        }
-        const double step = std::min(remaining, kSliceS);
-        clock.sleep_s(step);
-        remaining -= step;
-    }
-    return !(is_stopped && is_stopped());
+    return ::petit::common::sleep_interruptible(
+        &clock,
+        seconds,
+        [&]() { return is_stopped && is_stopped(); },
+        0.05);
 }
 
 } // namespace

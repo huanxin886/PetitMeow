@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/task_recovery.hpp"
@@ -12,18 +14,6 @@
 
 namespace petit {
 namespace {
-
-std::string trim_ascii(std::string_view raw) {
-    std::size_t b = 0;
-    while (b < raw.size() && std::isspace(static_cast<unsigned char>(raw[b]))) {
-        ++b;
-    }
-    std::size_t e = raw.size();
-    while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) {
-        --e;
-    }
-    return std::string(raw.substr(b, e - b));
-}
 
 void emit_recovery_metric(TaskContext& ctx, const AutoRecoveryStarCodeResult& res) {
     // 严格隐私红线：遥测/日志绝不携带任何星空码原文或片段。
@@ -36,14 +26,14 @@ void emit_recovery_metric(TaskContext& ctx, const AutoRecoveryStarCodeResult& re
         m.set("failure_reason_code", res.failure_reason_code);
         m.set("failure_reason_label", res.failure_reason_label);
     }
-    ctx.emit_log("@@PETIT:METRIC@@ " + m.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(m);
 }
 
 } // namespace
 
 StarCodeValidationResult validate_auto_recovery_star_code(std::string_view raw) {
     StarCodeValidationResult out{};
-    const std::string trimmed = trim_ascii(raw);
+    const std::string trimmed = common::trim_ascii(raw);
     if (trimmed.empty()) {
         out.error_message = "已开启指定星空码复位，但未填写星空码";
         return out;
@@ -77,7 +67,7 @@ StarCodeValidationResult validate_auto_recovery_star_code(std::string_view raw) 
 
 AutoRecoveryStarCodeConfig AutoRecoveryStarCodeConfig::from_json(std::string_view json_text) {
     AutoRecoveryStarCodeConfig c{};
-    if (trim_ascii(json_text).empty()) {
+    if (common::is_whitespace_only(json_text)) {
         return c;
     }
     auto parsed = parse_json(json_text);
@@ -91,7 +81,7 @@ AutoRecoveryStarCodeConfig AutoRecoveryStarCodeConfig::from_json(std::string_vie
         if (f->is_bool()) {
             c.use_star_code = f->as_bool(false);
         } else if (f->is_string()) {
-            const std::string v = trim_ascii(f->as_string());
+            const std::string v = common::trim_ascii(f->as_string());
             c.use_star_code = (v == "true" || v == "1" || v == "on" || v == "yes");
         } else {
             c.valid = false;
@@ -100,9 +90,9 @@ AutoRecoveryStarCodeConfig AutoRecoveryStarCodeConfig::from_json(std::string_vie
         }
     }
     if (const auto* f = o.find("star_code"); f && f->is_string()) {
-        c.star_code = trim_ascii(f->as_string());
+        c.star_code = common::trim_ascii(f->as_string());
     } else if (const auto* f2 = o.find("visit_star_code"); f2 && f2->is_string()) {
-        c.star_code = trim_ascii(f2->as_string());
+        c.star_code = common::trim_ascii(f2->as_string());
     }
     if (const auto* f = o.find("movements"); f && f->is_string()) {
         c.movements_raw = f->as_string();
@@ -156,7 +146,7 @@ AutoRecoveryStarCodeResult run_auto_recovery_with_star_code(TaskContext& ctx,
     }
 
     std::vector<PostHomeMovementStep> steps;
-    if (!trim_ascii(cfg.movements_raw).empty()) {
+    if (!common::is_whitespace_only(cfg.movements_raw)) {
         auto parsed_steps = parse_post_home_movement_steps(cfg.movements_raw);
         if (!parsed_steps.ok()) {
             res.failure_reason_code = "invalid_movements";

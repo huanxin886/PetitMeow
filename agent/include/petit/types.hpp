@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/runtime/error.hpp"
+
 namespace petit {
 
 struct Point {
@@ -106,15 +108,6 @@ inline double median(std::vector<double> values) {
     return percentile(std::move(values), 50.0);
 }
 
-// 统一结果包装：用于系统边界显式向上传播错误上下文，避免静默吞错。
-template <typename T>
-struct Result {
-    T value{};
-    std::string error;
-
-    bool ok() const { return error.empty(); }
-    static Result success(T v) { return Result{std::move(v), {}}; }
-    static Result failure(std::string msg) { return Result{{}, std::move(msg)}; }
-};
+// Result<T> 与 ErrorCode 已统一定义于 petit/common/runtime/error.hpp（由本头文件转导出）。
 
 } // namespace petit

@@ -7,33 +7,16 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/utf8.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
 
 namespace {
 
-std::size_t utf8_char_count(std::string_view s) {
-    std::size_t cnt = 0;
-    for (unsigned char c : s) {
-        if ((c & 0xC0u) != 0x80u) ++cnt;
-    }
-    return cnt;
-}
-
 bool contains_sv(std::string_view hay, std::string_view needle) {
     return !needle.empty() && hay.find(needle) != std::string_view::npos;
-}
-
-bool starts_with_sv(std::string_view hay, std::string_view prefix) {
-    return !prefix.empty() && hay.size() >= prefix.size() && hay.substr(0, prefix.size()) == prefix;
-}
-
-std::string trim_ws(std::string_view s) {
-    std::size_t a = 0, b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
-    return std::string(s.substr(a, b - a));
 }
 
 Image scale_image_if_needed(const Image& src, double ui_scale, InterpMode mode) {
@@ -543,12 +526,7 @@ std::string normalize_pickup_text(std::string_view raw) {
 } // namespace
 
 PickupTriggerMode parse_pickup_trigger_mode(std::string_view raw) {
-    std::string lower = trim_ws(raw);
-    for (char& c : lower) {
-        if (c >= 'A' && c <= 'Z') {
-            c = static_cast<char>(c - 'A' + 'a');
-        }
-    }
+    const std::string lower = common::to_lower_ascii(common::trim_ascii_view(raw));
     if (lower == "hold") return PickupTriggerMode::Hold;
     if (lower == "step_forward" || lower == "step-forward") return PickupTriggerMode::StepForward;
     return PickupTriggerMode::Tap;
@@ -567,7 +545,7 @@ std::vector<std::string> split_keyword_list(std::string_view raw) {
     std::vector<std::string> out;
     std::string cur;
     auto flush = [&]() {
-        std::string t = normalize_pickup_text(trim_ws(cur));
+        std::string t = normalize_pickup_text(common::trim_ascii_view(cur));
         cur.clear();
         if (t.empty()) return;
         for (const auto& existing : out) {
@@ -597,7 +575,7 @@ std::vector<std::string> split_keyword_list(std::string_view raw) {
 }
 
 bool is_pickup_text_allowed(std::string_view text, const PickupFilterConfig& cfg) {
-    const std::string t = normalize_pickup_text(trim_ws(text));
+    const std::string t = normalize_pickup_text(common::trim_ascii_view(text));
     if (t.empty()) return false;
 
     // 1. 黑名单绝对优先（可覆盖已开启的子开关与白名单）。
@@ -610,15 +588,15 @@ bool is_pickup_text_allowed(std::string_view text, const PickupFilterConfig& cfg
     const bool allow_snowball = cfg.snowball_enabled();
     if (contains_sv(t, "雪球")) {
         if (!allow_snowball) return false;
-        const std::size_t n_chars = utf8_char_count(t);
-        return t == "拾取雪球" || t == "雪球" || (n_chars <= 12 && starts_with_sv(t, "拾取雪球"));
+        const std::size_t n_chars = common::utf8_codepoint_count(t);
+        return t == "拾取雪球" || t == "雪球" || (n_chars <= 12 && common::starts_with(t, "拾取雪球"));
     }
 
     // 3. 白名单补充触发词（精确或 <=12 字前缀匹配）。
-    const std::size_t n_chars = utf8_char_count(t);
+    const std::size_t n_chars = common::utf8_codepoint_count(t);
     for (const auto& wl : cfg.extra_whitelist) {
         const std::string nwl = normalize_pickup_text(wl);
-        if (!nwl.empty() && (t == nwl || (n_chars <= 12 && starts_with_sv(t, nwl)))) {
+        if (!nwl.empty() && (t == nwl || (n_chars <= 12 && common::starts_with(t, nwl)))) {
             return true;
         }
     }
@@ -628,7 +606,7 @@ bool is_pickup_text_allowed(std::string_view text, const PickupFilterConfig& cfg
         "采摘", "收获", "摘取",
     };
     for (const auto lbl : kHarvestLabels) {
-        if (t == lbl || (n_chars <= 12 && starts_with_sv(t, lbl))) {
+        if (t == lbl || (n_chars <= 12 && common::starts_with(t, lbl))) {
             return cfg.allow_harvest;
         }
     }
@@ -645,7 +623,7 @@ bool is_pickup_text_allowed(std::string_view text, const PickupFilterConfig& cfg
             "摇晃", "摇树", "挖掘", "捡起", "摸取",
         };
         for (const auto lbl : kPickLabels) {
-            if (t == lbl || (n_chars <= 12 && starts_with_sv(t, lbl))) {
+            if (t == lbl || (n_chars <= 12 && common::starts_with(t, lbl))) {
                 return true;
             }
         }
@@ -654,7 +632,7 @@ bool is_pickup_text_allowed(std::string_view text, const PickupFilterConfig& cfg
 }
 
 CoastalItemKind classify_coastal_item(std::string_view text, bool block_snowball) {
-    const std::string t = trim_ws(text);
+    const std::string t = common::trim_ascii(text);
     if (t.empty()) return CoastalItemKind::Unknown;
 
     static const std::array<std::string_view, 8> kPierNpc = {

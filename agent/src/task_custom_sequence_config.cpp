@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <set>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -23,50 +24,20 @@ constexpr int kOcrTimeoutMinMs = 200;
 constexpr int kOcrTimeoutMaxMs = 30000;
 constexpr std::int64_t kMaxTotalDurationMs = 300000;
 
+// 去除首尾 ASCII 空白与 UTF-8 全角空格 (U+3000)。
 std::string trim_whitespace(std::string_view sv) {
-    std::size_t b = 0;
-    std::size_t e = sv.size();
-    while (b < e) {
-        const unsigned char ch = static_cast<unsigned char>(sv[b]);
-        if (std::isspace(ch) != 0) {
-            ++b;
-            continue;
+    constexpr std::string_view kFullwidthSpace = "\xE3\x80\x80";
+    while (true) {
+        sv = common::trim_ascii_view(sv);
+        if (common::starts_with(sv, kFullwidthSpace)) {
+            sv.remove_prefix(kFullwidthSpace.size());
+        } else if (common::ends_with(sv, kFullwidthSpace)) {
+            sv.remove_suffix(kFullwidthSpace.size());
+        } else {
+            break;
         }
-        // 处理 UTF-8 全角空格 (U+3000: E3 80 80)
-        if (b + 3 <= e &&
-            static_cast<unsigned char>(sv[b]) == 0xE3 &&
-            static_cast<unsigned char>(sv[b + 1]) == 0x80 &&
-            static_cast<unsigned char>(sv[b + 2]) == 0x80) {
-            b += 3;
-            continue;
-        }
-        break;
     }
-    while (e > b) {
-        const unsigned char ch = static_cast<unsigned char>(sv[e - 1]);
-        if (std::isspace(ch) != 0) {
-            --e;
-            continue;
-        }
-        if (e >= b + 3 &&
-            static_cast<unsigned char>(sv[e - 3]) == 0xE3 &&
-            static_cast<unsigned char>(sv[e - 2]) == 0x80 &&
-            static_cast<unsigned char>(sv[e - 1]) == 0x80) {
-            e -= 3;
-            continue;
-        }
-        break;
-    }
-    return std::string(sv.substr(b, e - b));
-}
-
-std::string to_lower_ascii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (char c : sv) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    }
-    return out;
+    return std::string(sv);
 }
 
 bool is_finite_double(double v) noexcept {
@@ -128,7 +99,7 @@ Result<CustomSequenceStep> parse_step_object(const JsonValue& obj, std::size_t i
         return Result<CustomSequenceStep>::failure(
             "step '" + step.id + "' missing string type");
     }
-    const std::string type_s = to_lower_ascii(trim_whitespace(type_v->as_string()));
+    const std::string type_s = common::to_lower_ascii(trim_whitespace(type_v->as_string()));
     if (type_s == "move") {
         step.type = CustomStepType::Move;
         const auto* dir_v = obj.find("direction");
@@ -215,7 +186,7 @@ Result<CustomSequenceStep> parse_step_object(const JsonValue& obj, std::size_t i
                 "step '" + step.id + "' ocr_tap text cannot be blank");
         }
         if (const auto* match_v = obj.find("match"); match_v && match_v->is_string()) {
-            const std::string m = to_lower_ascii(trim_whitespace(match_v->as_string()));
+            const std::string m = common::to_lower_ascii(trim_whitespace(match_v->as_string()));
             if (m == "exact") {
                 step.match_mode = CustomOcrMatchMode::Exact;
             } else if (m == "contains") {
@@ -226,7 +197,7 @@ Result<CustomSequenceStep> parse_step_object(const JsonValue& obj, std::size_t i
             }
         }
         if (const auto* miss_v = obj.find("onMiss"); miss_v && miss_v->is_string()) {
-            const std::string om = to_lower_ascii(trim_whitespace(miss_v->as_string()));
+            const std::string om = common::to_lower_ascii(trim_whitespace(miss_v->as_string()));
             if (om == "stop") {
                 step.on_miss = CustomOcrOnMiss::Stop;
             } else if (om == "skip") {
@@ -236,7 +207,7 @@ Result<CustomSequenceStep> parse_step_object(const JsonValue& obj, std::size_t i
                     "step '" + step.id + "' ocr_tap onMiss must be stop or skip");
             }
         } else if (const auto* miss_v2 = obj.find("on_miss"); miss_v2 && miss_v2->is_string()) {
-            const std::string om = to_lower_ascii(trim_whitespace(miss_v2->as_string()));
+            const std::string om = common::to_lower_ascii(trim_whitespace(miss_v2->as_string()));
             if (om == "stop") {
                 step.on_miss = CustomOcrOnMiss::Stop;
             } else if (om == "skip") {

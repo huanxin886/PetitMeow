@@ -1617,25 +1617,8 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
         else if (direction == "north") dir_xy = {0.0, -1.0};
         const MapSwipeCmd sw = compute_offscreen_follow_swipe(dir_xy, fw, fh, ratio, ratio * 0.85);
         const int dur_ms = std::max(200, hold_ms);
-        if (ctx.touch->capability().mode == BackendMode::Accessibility) {
-            (void)ctx.touch->swipe(sw.from.x, sw.from.y, sw.to.x, sw.to.y, std::max(dur_ms, 340), 0);
-            return;
-        }
-        constexpr int kSteps = 10;
-        const double step_s = std::max(0.010, (dur_ms * 0.001) / kSteps);
-        if (!ctx.touch->down(0, sw.from.x, sw.from.y)) {
-            (void)ctx.touch->swipe(sw.from.x, sw.from.y, sw.to.x, sw.to.y, std::max(dur_ms, 340), 0);
-            return;
-        }
-        for (int s = 1; s <= kSteps && !ctx.should_stop() && !is_timed_out(); ++s) {
-            const double t = static_cast<double>(s) / static_cast<double>(kSteps);
-            const int mx = static_cast<int>(std::lround(sw.from.x + (sw.to.x - sw.from.x) * t));
-            const int my = static_cast<int>(std::lround(sw.from.y + (sw.to.y - sw.from.y) * t));
-            (void)ctx.touch->move(0, mx, my);
-            ctx.clock->sleep_s(step_s);
-        }
-        if (!ctx.should_stop() && !is_timed_out()) ctx.clock->sleep_s(0.07);
-        (void)ctx.touch->up(0);
+        swipe_controlled_no_inertia(
+            ctx, sw.from.x, sw.from.y, sw.to.x, sw.to.y, dur_ms, 10, 0.07, 340, is_timed_out);
     };
 
     auto opposite_dir = [](const std::string& d) -> std::string {

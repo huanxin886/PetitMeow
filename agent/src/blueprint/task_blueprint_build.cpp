@@ -14,6 +14,8 @@
 #include <system_error>
 #include <utility>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit::blueprint {
@@ -32,26 +34,8 @@ struct WorldCellLess {
     }
 };
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        out.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return out;
-}
-
-std::string trim_ascii(std::string_view s) {
-    std::size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
-        ++start;
-    }
-    std::size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
-        --end;
-    }
-    return std::string(s.substr(start, end - start));
-}
+using ::petit::common::to_lower_ascii;
+using ::petit::common::trim_ascii;
 
 bool is_ascii_alnum(char c) noexcept {
     const auto u = static_cast<unsigned char>(c);
@@ -1040,15 +1024,14 @@ BlueprintBuildConfig BlueprintBuildConfig::from_json(std::string_view json_text)
                 std::clamp(v->as_int(kBlueprintBuildDefaultBatchLimit),
                            kBlueprintBuildMinBatchLimit, kBlueprintBuildMaxBatchLimit);
         } else if (v->is_string()) {
-            try {
-                const int parsed_n = std::stoi(trim_ascii(v->as_string()));
-                cfg.batch_limit =
-                    std::clamp(parsed_n, kBlueprintBuildMinBatchLimit, kBlueprintBuildMaxBatchLimit);
-            } catch (...) {
+            const auto parsed_n = ::petit::common::parse_int(v->as_string());
+            if (!parsed_n.has_value()) {
                 cfg.parse_ok = false;
                 cfg.parse_error = "非法 batch_limit 取值: " + v->as_string();
                 return cfg;
             }
+            cfg.batch_limit =
+                std::clamp(*parsed_n, kBlueprintBuildMinBatchLimit, kBlueprintBuildMaxBatchLimit);
         }
     }
 

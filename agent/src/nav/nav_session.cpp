@@ -8,6 +8,7 @@
 #include <set>
 #include <utility>
 
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/homography_stitch.hpp"
@@ -30,24 +31,6 @@ constexpr double kUnanchoredSigmaYawDeg = 25.0;
 constexpr double kFallbackDegPerCamPx = 0.25;
 constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
 constexpr int kDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
-// RAII 地图浮层守卫：只要 open_mobile_map 成功，任何早退路径离开作用域前都必点右上角 X 关闭。
-class MapOverlayGuard {
-public:
-    explicit MapOverlayGuard(TaskContext& ctx) noexcept : ctx_(&ctx) {}
-    ~MapOverlayGuard() noexcept { close(); }
-    MapOverlayGuard(const MapOverlayGuard&) = delete;
-    MapOverlayGuard& operator=(const MapOverlayGuard&) = delete;
-
-    void close() noexcept {
-        if (ctx_ != nullptr) {
-            (void)close_mobile_map(*ctx_);
-            ctx_ = nullptr;
-        }
-    }
-
-private:
-    TaskContext* ctx_ = nullptr;
-};
 
 std::string format_opaque_island_key(std::string_view island_id) {
     static constexpr char kHex[] = "0123456789abcdef";
@@ -640,7 +623,7 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
         o.set("speed_ratio", metric_speed_ratio);
         o.set("v_walk", calib_.v_walk);
         o.set("deg_per_camera_px", calib_.deg_per_camera_px);
-        ctx.emit_log("@@PETIT:METRIC@@ " + o.dump());
+        ::petit::common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(o);
     }
     publish_state(last_status_, last_goal_, last_path_, false);
     return anchored;

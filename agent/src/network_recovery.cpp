@@ -7,6 +7,8 @@
 #include <utility>
 
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/common/json/json_extract.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/task_recovery.hpp"
@@ -209,39 +211,9 @@ constexpr std::array<std::string_view, 14> kContinuePopupKeywords = {
     "跳过",
 };
 
-template <std::size_t N>
-bool contains_any_kw(std::string_view text, const std::array<std::string_view, N>& kws) noexcept {
-    if (text.empty()) return false;
-    for (std::string_view kw : kws) {
-        if (!kw.empty() && text.find(kw) != std::string_view::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool is_forbidden_button_text(std::string_view text) noexcept {
-    return contains_any_kw(text, kExitButtonForbidKeywords) || contains_any_kw(text, kPaymentKeywords);
-}
-
-std::string trim_copy(std::string_view sv) {
-    while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) {
-        sv.remove_suffix(1);
-    }
-    return std::string(sv);
-}
-
-std::string ascii_lower_copy(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (char c : sv) {
-        const auto uc = static_cast<unsigned char>(c);
-        out.push_back((uc >= 'A' && uc <= 'Z') ? static_cast<char>(uc - 'A' + 'a') : c);
-    }
-    return out;
+    return common::contains_any(text, kExitButtonForbidKeywords) ||
+           common::contains_any(text, kPaymentKeywords);
 }
 
 // 仅保留 UTF-8 常用汉字（U+4E00..U+9FFF），用于「确定/确认」纯按钮文本精确比对。
@@ -542,38 +514,38 @@ HardBlockMatch match_hard_block_keywords(std::string_view joined) {
     HardBlockMatch m{};
     if (joined.empty()) return m;
     const std::string summary = truncate_utf8(joined, 160);
-    const std::string lower_joined = ascii_lower_copy(joined);
-    if (contains_any_kw(lower_joined, kRemoteLoginRiskKeywords)) {
+    const std::string lower_joined = common::to_lower_ascii(joined);
+    if (common::contains_any(lower_joined, kRemoteLoginRiskKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category = "remote_login";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(lower_joined, kAccountRestrictKeywords)) {
+    if (common::contains_any(lower_joined, kAccountRestrictKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category = "account_restricted";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(lower_joined, kHardSecurityCaptchaKeywords)) {
+    if (common::contains_any(lower_joined, kHardSecurityCaptchaKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category = "security_captcha";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(lower_joined, kSoftManualLoginKeywords)) {
+    if (common::contains_any(lower_joined, kSoftManualLoginKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category =
             (lower_joined.find("验证码") != std::string::npos) ? "security_captcha" : "manual_login";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(lower_joined, kPaymentKeywords)) {
+    if (common::contains_any(lower_joined, kPaymentKeywords)) {
         m.kind = NetworkModalKind::BlockedPayment;
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(lower_joined, kPureExitModalKeywords)) {
+    if (common::contains_any(lower_joined, kPureExitModalKeywords)) {
         m.kind = NetworkModalKind::BlockedPureExit;
         m.matched_text = summary;
         return m;
@@ -586,20 +558,20 @@ std::optional<OcrHit> find_title_reentry_hit(TaskContext& ctx, const ImageView& 
     const Rect title_roi = ctx.mapper->roi("title_btn");
     const auto hits = detail::ocr_roi(ctx, fv, title_roi);
     for (const auto& h : hits) {
-        if (contains_any_kw(h.text, kTitleStartKeywords)) return h;
+        if (common::contains_any(h.text, kTitleStartKeywords)) return h;
     }
     for (const auto& h : hits) {
-        if (contains_any_kw(h.text, kTitleEnterKeywords)) return h;
+        if (common::contains_any(h.text, kTitleEnterKeywords)) return h;
     }
     // 移动端按钮可能因状态栏/安全区上下偏移，未命中时再扩扫下半屏（排除空白过场）。
     if (!is_blank_or_flat_splash(fv)) {
         const Rect wide_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -490.0, -340.0, 980.0, 320.0});
         const auto wide_hits = detail::ocr_roi(ctx, fv, wide_roi);
         for (const auto& h : wide_hits) {
-            if (contains_any_kw(h.text, kTitleStartKeywords)) return h;
+            if (common::contains_any(h.text, kTitleStartKeywords)) return h;
         }
         for (const auto& h : wide_hits) {
-            if (contains_any_kw(h.text, kTitleEnterKeywords)) return h;
+            if (common::contains_any(h.text, kTitleEnterKeywords)) return h;
         }
     }
     return std::nullopt;
@@ -609,7 +581,7 @@ bool has_update_or_restart_prompt(TaskContext& ctx, const ImageView& fv) {
     if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
     const auto hits = detail::ocr_roi(ctx, fv, center_dialog_roi(*ctx.mapper));
     for (const auto& h : hits) {
-        if (contains_any_kw(h.text, kUpdateOrRestartKeywords)) {
+        if (common::contains_any(h.text, kUpdateOrRestartKeywords)) {
             return true;
         }
     }
@@ -652,7 +624,7 @@ PostReconnectOverlayResult try_dismiss_post_reconnect_overlay(TaskContext& ctx, 
         return out;
     }
     for (const auto& h : popup_hits) {
-        if (contains_any_kw(h.text, kContinuePopupKeywords)) {
+        if (common::contains_any(h.text, kContinuePopupKeywords)) {
             const Point pt = reward_blank_point(*ctx.mapper);
             (void)ctx.touch->click(pt.x, pt.y);
             ctx.clock->sleep_s(0.45);
@@ -673,39 +645,27 @@ PostReconnectOverlayResult try_dismiss_post_reconnect_overlay(TaskContext& ctx, 
 bool parse_bool_field(const JsonValue& obj, std::string_view key, bool fallback) {
     const JsonValue* v = obj.find(key);
     if (!v) return fallback;
-    if (v->is_bool()) return v->as_bool(fallback);
     if (v->is_number()) return v->as_double(fallback ? 1.0 : 0.0) != 0.0;
     if (v->is_string()) {
-        std::string s = trim_copy(v->as_string());
-        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
-            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
-        });
-        if (s == "1" || s == "true" || s == "yes" || s == "y" || s == "on") return true;
-        if (s == "0" || s == "false" || s == "no" || s == "n" || s == "off") return false;
+        const std::string s = common::to_lower_ascii(common::trim_ascii_view(v->as_string()));
+        if (s == "y") return true;
+        if (s == "n") return false;
     }
-    return fallback;
+    return common::json_bool(obj, key, fallback);
 }
 
 int parse_int_field(const JsonValue& obj, std::string_view key, int fallback, int lo, int hi) {
     const JsonValue* v = obj.find(key);
-    if (!v || v->is_bool()) return fallback;
-    if (v->is_number()) {
-        const double d = v->as_double(-1.0);
-        if (!std::isfinite(d) || d <= 0.0) return fallback;
-        return std::clamp(static_cast<int>(std::llround(d)), lo, hi);
-    }
-    return fallback;
+    if (!v || !v->is_number()) return fallback;
+    const double d = common::json_double(obj, key, -1.0);
+    return (d > 0.0) ? std::clamp(static_cast<int>(std::llround(d)), lo, hi) : fallback;
 }
 
 double parse_double_field(const JsonValue& obj, std::string_view key, double fallback, double lo, double hi) {
     const JsonValue* v = obj.find(key);
-    if (!v || v->is_bool()) return fallback;
-    if (v->is_number()) {
-        const double d = v->as_double(-1.0);
-        if (!std::isfinite(d) || d <= 0.0) return fallback;
-        return std::clamp(d, lo, hi);
-    }
-    return fallback;
+    if (!v || !v->is_number()) return fallback;
+    const double d = common::json_double(obj, key, -1.0);
+    return (d > 0.0) ? std::clamp(d, lo, hi) : fallback;
 }
 
 } // namespace
@@ -853,7 +813,7 @@ NetworkModalDecision classify_network_disconnect_hits(const std::vector<OcrHit>&
     parsed.reserve(hits.size());
     std::string joined;
     for (const auto& h : hits) {
-        std::string t = trim_copy(h.text);
+        std::string t = common::trim_ascii(h.text);
         if (t.empty()) continue;
         joined += t;
         std::optional<Point> c;
@@ -894,7 +854,7 @@ NetworkModalDecision classify_network_disconnect_hits(const std::vector<OcrHit>&
         if (is_forbidden_button_text(item.text)) {
             forbidden_centers.push_back(*item.center);
             if (!left_exit_cx.has_value() && item.center->x < left_exit_max_x &&
-                contains_any_kw(item.text, kLeftExitButtonKeywords)) {
+                common::contains_any(item.text, kLeftExitButtonKeywords)) {
                 left_exit_cx = item.center->x;
             }
         }
@@ -908,7 +868,7 @@ NetworkModalDecision classify_network_disconnect_hits(const std::vector<OcrHit>&
         return true;
     };
 
-    const bool has_network_body = contains_any_kw(joined, kDisconnectTextKeywords);
+    const bool has_network_body = common::contains_any(joined, kDisconnectTextKeywords);
 
     // 优先匹配显式重连按钮（「重新连接」「重连」）；通用按钮（「重新登录」「重试」）仅在正文已确认断线时启用。
     std::optional<Point> explicit_btn;
@@ -916,12 +876,12 @@ NetworkModalDecision classify_network_disconnect_hits(const std::vector<OcrHit>&
     for (const auto& item : parsed) {
         if (!item.center.has_value() || item.center->y < button_min_y) continue;
         if (is_forbidden_button_text(item.text)) continue;
-        if (contains_any_kw(item.text, kExplicitReconnectButtonKeywords)) {
+        if (common::contains_any(item.text, kExplicitReconnectButtonKeywords)) {
             if (safe_from_forbidden(*item.center)) {
                 explicit_btn = *item.center;
                 break;
             }
-        } else if (!generic_btn.has_value() && contains_any_kw(item.text, kGenericReconnectButtonKeywords)) {
+        } else if (!generic_btn.has_value() && common::contains_any(item.text, kGenericReconnectButtonKeywords)) {
             if (safe_from_forbidden(*item.center)) {
                 generic_btn = *item.center;
             }

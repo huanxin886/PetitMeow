@@ -11,6 +11,8 @@
 #include <numeric>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+
 namespace petit::nav {
 
 namespace {
@@ -1206,11 +1208,7 @@ std::optional<std::uint64_t> parse_dhash_hex64(std::string_view hex) {
 }
 
 std::string trim_ascii_ws(std::string_view sv) {
-    std::size_t a = 0;
-    std::size_t b = sv.size();
-    while (a < b && (sv[a] == ' ' || sv[a] == '\t' || sv[a] == '\r' || sv[a] == '\n')) ++a;
-    while (b > a && (sv[b - 1] == ' ' || sv[b - 1] == '\t' || sv[b - 1] == '\r' || sv[b - 1] == '\n')) --b;
-    return std::string(sv.substr(a, b - a));
+    return ::petit::common::trim_ascii(sv);
 }
 
 } // namespace

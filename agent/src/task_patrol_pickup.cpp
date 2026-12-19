@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "petit/beach_vision.hpp"
+#include "petit/common/input/input_guards.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
@@ -44,16 +46,6 @@ double sky_ratio_in_band(const ImageView& frame_bgr, double y0_frac, double y1_f
     return (total > 0) ? (static_cast<double>(sky) / total) : 0.0;
 }
 
-std::string trim_ascii_ws(std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
-        sv.remove_suffix(1);
-    }
-    return std::string(sv);
-}
-
 std::string compact_ascii_ws(std::string_view sv) {
     std::string out;
     out.reserve(sv.size());
@@ -61,23 +53,6 @@ std::string compact_ascii_ws(std::string_view sv) {
         if (c != ' ' && c != '\t' && c != '\r' && c != '\n') out.push_back(c);
     }
     return out;
-}
-
-std::string to_lower_ascii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (char c : sv) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    }
-    return out;
-}
-
-bool starts_with_sv(std::string_view s, std::string_view prefix) {
-    return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
-}
-
-bool ends_with_sv(std::string_view s, std::string_view suffix) {
-    return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
 }
 
 bool is_cjk_3b(const unsigned char* p) noexcept {
@@ -177,11 +152,11 @@ bool is_open_dialogue_speaker_compatible(const std::vector<OcrHit>& spk_hits, st
         while (changed && !cleaned.empty()) {
             changed = false;
             for (std::string_view d : kDecor) {
-                if (starts_with_sv(cleaned, d)) {
+                if (common::starts_with(cleaned, d)) {
                     cleaned.erase(0, d.size());
                     changed = true;
                 }
-                if (ends_with_sv(cleaned, d)) {
+                if (common::ends_with(cleaned, d)) {
                     cleaned.resize(cleaned.size() - d.size());
                     changed = true;
                 }
@@ -243,7 +218,7 @@ ArrivalCheck check_arrival_state(TaskContext& ctx, const ImageView& fv, std::str
             const auto pill_hits = detail::ocr_roi(ctx, fv, padded);
             if (ctx.should_stop()) return ArrivalCheck::None;
             std::string combined;
-            for (const auto& h : pill_hits) combined += trim_ascii_ws(h.text);
+            for (const auto& h : pill_hits) combined += common::trim_ascii(h.text);
             if (matches_resident_name_fuzzy(combined, target_name)) {
                 return ArrivalCheck::Arrived;
             }
@@ -1228,11 +1203,11 @@ AutoNavigateConfig AutoNavigateConfig::from_json(std::string_view json_text) {
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
     const auto& obj = parsed.value;
     if (const auto* v = obj.find("target_type"); v && v->is_string()) {
-        const std::string t = to_lower_ascii(trim_ascii_ws(v->as_string()));
+        const std::string t = common::to_lower_ascii(common::trim_ascii_view(v->as_string()));
         cfg.target_type = (t == "coast") ? "coast" : "npc";
     }
     if (const auto* v = obj.find("target_name"); v && v->is_string()) {
-        cfg.target_name = trim_ascii_ws(v->as_string());
+        cfg.target_name = common::trim_ascii(v->as_string());
     }
     if (const auto* v = obj.find("timeout_s"); v && v->is_number()) {
         cfg.timeout_s = std::clamp(v->as_double(120.0), 15.0, 600.0);
@@ -1258,7 +1233,7 @@ bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::stri
     std::string combined;
     for (const auto& h : hits) {
         if (h.text.find("正在寻找") != std::string::npos) has_tracking_prefix = true;
-        combined += trim_ascii_ws(h.text);
+        combined += common::trim_ascii(h.text);
     }
     return has_tracking_prefix && matches_resident_name_fuzzy(combined, target_name);
 }
@@ -1267,7 +1242,7 @@ bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::stri
 
 bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
-    const std::string trimmed = trim_ascii_ws(target_name);
+    const std::string trimmed = common::trim_ascii(target_name);
     if (trimmed.empty()) return false;
 
     const Rect tabs_roi = detail::map_720(*ctx.mapper, 50.0, 465.0, 440.0, 95.0);
@@ -1289,18 +1264,11 @@ bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
     }
 
     // RAII 关闭地图浮层守卫：始终点击右上角关闭钮，严禁发送 Android keyevent 4。
-    struct MobileMapCloseGuard {
-        TaskContext* ctx_ptr = nullptr;
-        ~MobileMapCloseGuard() noexcept {
-            if (ctx_ptr != nullptr) {
-                try {
-                    (void)nav::close_mobile_map(*ctx_ptr);
-                } catch (...) {
-                }
-            }
-        }
-        void dismiss() noexcept { ctx_ptr = nullptr; }
-    } map_guard{&ctx};
+    auto map_guard = common::make_scope_guard(
+        [&ctx]() { (void)nav::close_mobile_map(ctx); },
+        [&ctx](std::string_view err) {
+            detail::emit_warn(ctx, std::string("关闭移动端大地图守卫异常: ") + std::string(err));
+        });
 
     if (ctx.should_stop()) return false;
 
@@ -1350,7 +1318,7 @@ bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
                 matched = true;
                 break;
             }
-            combined += trim_ascii_ws(h.text);
+            combined += common::trim_ascii(h.text);
         }
         if (!matched && matches_resident_name_fuzzy(combined, trimmed)) {
             matched = true;
@@ -1401,8 +1369,8 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
         return res;
     }
 
-    const std::string trimmed_target = trim_ascii_ws(cfg.target_name);
-    const std::string lower_target = to_lower_ascii(trimmed_target);
+    const std::string trimmed_target = common::trim_ascii(cfg.target_name);
+    const std::string lower_target = common::to_lower_ascii(trimmed_target);
     const bool is_coast_target =
         (cfg.target_type == "coast" || trimmed_target == "海边" || lower_target == "coast");
 

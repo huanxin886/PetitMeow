@@ -8,6 +8,8 @@
 #include <limits>
 #include <string>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
 
 namespace petit {
@@ -15,19 +17,6 @@ namespace petit {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-
-std::string trim_lower(std::string_view sv) {
-    std::size_t b = 0;
-    std::size_t e = sv.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(sv[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1]))) --e;
-    std::string out;
-    out.reserve(e - b);
-    for (std::size_t i = b; i < e; ++i) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))));
-    }
-    return out;
-}
 
 // 严格解析秒数（支持数字或十进制数字串，拒绝布尔/空/非有限/负值/超两位小数），返回整数毫秒。
 bool parse_strict_seconds_to_ms(const JsonValue& val,
@@ -115,11 +104,9 @@ bool parse_strict_angle_deg(const JsonValue& val, double& out_deg) noexcept {
     if (val.is_number()) {
         deg = val.as_double();
     } else if (val.is_string()) {
-        const std::string s = trim_lower(val.as_string());
-        if (s.empty()) return false;
-        char* endp = nullptr;
-        deg = std::strtod(s.c_str(), &endp);
-        if (endp == nullptr || *endp != '\0') return false;
+        const auto parsed = common::parse_double(val.as_string());
+        if (!parsed.has_value()) return false;
+        deg = *parsed;
     } else {
         return false;
     }
@@ -148,7 +135,7 @@ std::string format_seconds_compact(int duration_ms) {
 } // namespace
 
 bool parse_common_move_direction(std::string_view text, CommonMoveDirection& out) noexcept {
-    const std::string key = trim_lower(text);
+    const std::string key = common::to_lower_ascii(common::trim_ascii_view(text));
     if (key == "forward" || key == "w" || key == "up") {
         out = CommonMoveDirection::Forward;
         return true;
@@ -212,8 +199,7 @@ Result<std::vector<CommonMovementStep>> parse_common_movement_steps(
     const MovementStepLimits& limits) {
     const int min_ms = std::clamp(limits.min_duration_ms, 10, 30000);
     const int max_ms = std::clamp(limits.max_duration_ms, min_ms, 30000);
-    const std::string trimmed = trim_lower(json_text);
-    if (trimmed.empty()) {
+    if (common::is_whitespace_only(json_text)) {
         return Result<std::vector<CommonMovementStep>>::success({});
     }
 

@@ -5,38 +5,14 @@
 #include <fstream>
 #include <sstream>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/utf8.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 
 namespace petit {
 
 namespace {
-
-std::string trim_ws(std::string_view sv) {
-    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) {
-        sv.remove_prefix(1);
-    }
-    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) {
-        sv.remove_suffix(1);
-    }
-    return std::string(sv);
-}
-
-bool starts_with(std::string_view s, std::string_view p) {
-    return s.size() >= p.size() && s.substr(0, p.size()) == p;
-}
-
-bool ends_with(std::string_view s, std::string_view suf) {
-    return s.size() >= suf.size() && s.substr(s.size() - suf.size()) == suf;
-}
-
-std::size_t count_utf8_codepoints(std::string_view s) {
-    std::size_t count = 0;
-    for (unsigned char c : s) {
-        if ((c & 0xC0u) != 0x80u) ++count;
-    }
-    return count;
-}
 
 bool is_ascii_only(std::string_view s) {
     for (unsigned char c : s) {
@@ -54,7 +30,7 @@ void strip_trailing_quantity(std::string& s) {
     }
     if (end == s.size()) return;
     const std::string_view head(s.data(), end);
-    if (ends_with(head, "×") || ends_with(head, "✕") || ends_with(head, "✖")) {
+    if (common::ends_with(head, "×") || common::ends_with(head, "✕") || common::ends_with(head, "✖")) {
         // UTF-8 3 字节乘号
         s.resize(end - 3);
     } else if (!head.empty() && (head.back() == 'x' || head.back() == 'X' ||
@@ -128,7 +104,7 @@ std::string HarvestCatalog::normalize_lookup_text(std::string_view raw) {
     while (stripped) {
         stripped = false;
         for (std::string_view p : kPrefixes) {
-            if (starts_with(cleaned, p) && cleaned.size() > p.size()) {
+            if (common::starts_with(cleaned, p) && cleaned.size() > p.size()) {
                 cleaned.erase(0, p.size());
                 stripped = true;
                 break;
@@ -254,7 +230,7 @@ void HarvestCatalog::rebuild_index() {
 
 HarvestMatchResult HarvestCatalog::match(std::string_view raw_ocr, std::string_view kind_hint) const {
     HarvestMatchResult res;
-    res.raw_text = trim_ws(raw_ocr);
+    res.raw_text = common::trim_ascii(raw_ocr);
     res.normalized_text = normalize_lookup_text(res.raw_text);
     if (res.normalized_text.empty() || species_.empty()) {
         return res;
@@ -283,7 +259,7 @@ HarvestMatchResult HarvestCatalog::match(std::string_view raw_ocr, std::string_v
     for (const auto& [key, idx] : keys_by_length_desc_) {
         if (!kind_hint.empty() && species_[idx].kind != kind_hint) continue;
         const bool ascii = is_ascii_only(key);
-        const std::size_t cp = count_utf8_codepoints(key);
+        const std::size_t cp = common::utf8_codepoint_count(key);
         if ((ascii && cp < 4) || (!ascii && cp < 2)) continue;
         if (res.normalized_text.find(key) != std::string::npos) {
             return fill_match(idx);
@@ -292,14 +268,14 @@ HarvestMatchResult HarvestCatalog::match(std::string_view raw_ocr, std::string_v
 
     // 3. 唯一截断前缀/后缀回退（仅当截断文本 >= 2 个非 ASCII 字符或 >= 5 个 ASCII 字符且唯一命中）
     const bool query_ascii = is_ascii_only(res.normalized_text);
-    const std::size_t query_cp = count_utf8_codepoints(res.normalized_text);
+    const std::size_t query_cp = common::utf8_codepoint_count(res.normalized_text);
     if ((query_ascii && query_cp >= 5) || (!query_ascii && query_cp >= 2)) {
         std::size_t unique_idx = species_.size();
         bool ambiguous = false;
         for (const auto& [key, idx] : keys_by_length_desc_) {
             if (!kind_hint.empty() && species_[idx].kind != kind_hint) continue;
             if (key.size() <= res.normalized_text.size()) continue;
-            if (starts_with(key, res.normalized_text) || ends_with(key, res.normalized_text)) {
+            if (common::starts_with(key, res.normalized_text) || common::ends_with(key, res.normalized_text)) {
                 if (unique_idx == species_.size()) {
                     unique_idx = idx;
                 } else if (unique_idx != idx) {

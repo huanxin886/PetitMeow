@@ -62,33 +62,9 @@ std::optional<Rect> player_mask_from_hit(const std::optional<PlayerArrowHit>& hi
     return Rect{b.x - pad_x, b.y - pad_top, b.w + 2 * pad_x, b.h + pad_top + pad_bot}.clamped(w, h);
 }
 
-// 无惯性大地图拖动：非 Accessibility 模式 12 步匀速拖动并在终点按住 80ms 耗散 Unity 惯性；
-// Accessibility 单指模式退回慢速 swipe (>=400ms)。
+// 无惯性大地图拖动：委托 nav_session::swipe_controlled_no_inertia（12 步 + 80ms 终停，Accessibility >=400ms）。
 void swipe_map_no_inertia(TaskContext& ctx, int x0, int y0, int x1, int y1, int dur_ms) {
-    if (!ctx.touch || !ctx.clock || ctx.should_stop()) return;
-    const auto& cap = ctx.touch->capability();
-    if (cap.mode == BackendMode::Accessibility) {
-        (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 400), 0);
-        return;
-    }
-    constexpr int kSteps = 12;
-    constexpr double kEndHoldS = 0.08;
-    const double step_s = std::max(0.010, (static_cast<double>(std::max(dur_ms, 120)) * 0.001) / kSteps);
-    if (!ctx.touch->down(0, x0, y0)) {
-        (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 400), 0);
-        return;
-    }
-    for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
-        const double t = static_cast<double>(s) / static_cast<double>(kSteps);
-        const int mx = static_cast<int>(std::lround(static_cast<double>(x0) + static_cast<double>(x1 - x0) * t));
-        const int my = static_cast<int>(std::lround(static_cast<double>(y0) + static_cast<double>(y1 - y0) * t));
-        (void)ctx.touch->move(0, mx, my);
-        ctx.clock->sleep_s(step_s);
-    }
-    if (!ctx.should_stop()) {
-        ctx.clock->sleep_s(kEndHoldS);
-    }
-    (void)ctx.touch->up(0);
+    swipe_controlled_no_inertia(ctx, x0, y0, x1, y1, dur_ms, 12, 0.08, 400);
 }
 
 Rect viewport_roi_for_border(int fw, int fh) {

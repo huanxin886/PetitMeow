@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
 
@@ -20,14 +22,6 @@ constexpr int kMaxScrollStepsPerTab = 6;
 constexpr double kModalOpenTimeoutS = 2.8;
 constexpr double kBuySettleTimeoutS = 5.0;
 constexpr double kRewardGraceAfterCloseS = 2.2;
-
-std::string trim_ascii(std::string_view s) {
-    std::size_t a = 0;
-    std::size_t b = s.size();
-    while (a < b && static_cast<unsigned char>(s[a]) <= 0x20u) ++a;
-    while (b > a && static_cast<unsigned char>(s[b - 1]) <= 0x20u) --b;
-    return std::string(s.substr(a, b - a));
-}
 
 ShopTab infer_builtin_tab_for_item(std::string_view item_name) {
     const std::string n = normalize_shop_text(item_name);
@@ -121,7 +115,7 @@ std::string sanitize_item_name(std::string_view raw) {
         prev_space = false;
     }
 
-    return trim_ascii(out);
+    return common::trim_ascii(out);
 }
 
 void push_unique_target(std::vector<ShopBuyItemTarget>& dst,
@@ -362,7 +356,7 @@ int ShopBulkBuyConfig::effective_loops() const {
 std::vector<ShopBuyItemTarget> ShopBulkBuyConfig::parse_items_spec(std::string_view raw) {
     std::vector<ShopBuyItemTarget> out;
     std::set<std::string> seen;
-    const std::string trimmed = trim_ascii(raw);
+    const std::string trimmed = common::trim_ascii(raw);
     if (trimmed.empty()) {
         return out;
     }
@@ -425,7 +419,7 @@ std::vector<ShopBuyItemTarget> ShopBulkBuyConfig::parse_items_spec(std::string_v
         const std::string_view token = (end == std::string::npos)
                                            ? std::string_view(normalized_delims).substr(start)
                                            : std::string_view(normalized_delims).substr(start, end - start);
-        const std::string tok = trim_ascii(token);
+        const std::string tok = common::trim_ascii(token);
         if (!tok.empty()) {
             std::size_t sep_pos = tok.find(':');
             std::size_t sep_len = 1;
@@ -475,18 +469,18 @@ ShopBulkBuyConfig ShopBulkBuyConfig::from_json(std::string_view json_text) {
         if (v->is_number()) {
             cfg.loops = std::clamp(v->as_int(10), 1, 999);
         } else if (v->is_string()) {
-            try {
-                cfg.loops = std::clamp(std::stoi(v->as_string()), 1, 999);
-            } catch (...) {}
+            if (const auto parsed = common::parse_int(v->as_string()); parsed.has_value()) {
+                cfg.loops = std::clamp(*parsed, 1, 999);
+            }
         }
     }
     if (const auto* v = o.find("custom_loops"); v) {
         if (v->is_number()) {
             cfg.custom_loops = std::clamp(v->as_int(15), 1, 999);
         } else if (v->is_string()) {
-            try {
-                cfg.custom_loops = std::clamp(std::stoi(v->as_string()), 1, 999);
-            } catch (...) {}
+            if (const auto parsed = common::parse_int(v->as_string()); parsed.has_value()) {
+                cfg.custom_loops = std::clamp(*parsed, 1, 999);
+            }
         }
     }
     if (const auto* v = o.find("auto_close"); v && v->is_bool()) {

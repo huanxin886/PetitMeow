@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "petit/coastal_ai.hpp"
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/inproc_agent_api.h"
 #include "petit/maa_api_dispatch.hpp"
@@ -58,7 +59,13 @@ struct AgentRuntime {
     void log_diag(std::string_view msg) const;
     void log_user(const char* level, std::string_view msg) const;
     void log_from_ctx(std::string_view msg) const;
-    void emit_structured_task_result(const StartGameResult& r, std::string_view action_name) const;
+    void emit_structured_task_result(
+        const StartGameResult& r,
+        std::string_view action_name,
+        const std::optional<ActiveTaskContext>* active_snapshot = nullptr) const;
+    void emit_generic_task_result(
+        const petit::common::TaskResultPayload& payload,
+        const std::optional<ActiveTaskContext>* active_snapshot = nullptr) const;
 };
 
 bool is_global_signal_stop();

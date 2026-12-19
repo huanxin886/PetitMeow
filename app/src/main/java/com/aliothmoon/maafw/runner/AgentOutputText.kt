@@ -54,7 +54,8 @@ internal fun parseStructuredAgentLine(line: String): ParsedAgentLine? {
 }
 
 private fun isStructuredLine(line: String): Boolean =
-    parseStructuredAgentLine(line) != null ||
+    line.trimStart().startsWith(AgentResultChannel.TASK_RESULT_PREFIX) ||
+        parseStructuredAgentLine(line) != null ||
         isPetitMetricLine(line) ||
         isPetitGalleryLine(line) ||
         PiPipelineDeepMerger.isConfigAckLine(line) ||

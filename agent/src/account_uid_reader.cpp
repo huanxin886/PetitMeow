@@ -27,6 +27,7 @@
 #include <unistd.h>
 #endif
 
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/tasks_v2.hpp"
 
@@ -619,7 +620,7 @@ void AccountUidReader::emit_account_metric(TaskContext& ctx, const AccountUidDet
     JsonValue obj = JsonValue::object();
     obj.set("phase", std::string("account_uid"));
     obj.set("account_hash", detection.recognized ? detection.account_hash : std::string("unrecognized"));
-    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
 void AccountUidReader::maybe_detect_for_execution(TaskContext& ctx,

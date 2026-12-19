@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <iostream>
 #include <string>
 #include <thread>
 
@@ -153,7 +152,9 @@ petit::Result<petit::StampedFrame> MaaFrameSource::capture_stamped() {
     const auto* raw = static_cast<const std::uint8_t*>(api_.ImageBufferGetRawData(buf));
     if (!raw || w <= 0 || h <= 0 || (c != 1 && c != 3 && c != 4)) {
         api_.ImageBufferDestroy(buf);
-        return petit::Result<petit::StampedFrame>::failure("MaaImageBuffer 几何或通道数不受支持");
+        return petit::Result<petit::StampedFrame>::failure(
+            petit::ErrorCode::PerceptionEmptyFrame,
+            "MaaImageBuffer 几何或通道数不受支持");
     }
     petit::Image img = petit::Image::from_raw(raw, w, h, c);
     api_.ImageBufferDestroy(buf);
@@ -166,6 +167,23 @@ petit::Result<petit::StampedFrame> MaaFrameSource::capture_stamped() {
         petit::StampedFrame{std::move(img), stamp});
 }
 
+void MaaFrameSource::flush_suppressed_logs() noexcept {
+    if (!on_log_) {
+        return;
+    }
+    try {
+        const auto flushed = stale_log_limiter_.flush_suppressed(last_stale_now_s_, true);
+        for (const auto& rec : flushed) {
+            std::string msg = "[frame_stamp][" + rec.error_code + "] suppressed stale frame summary" +
+                              petit::common::LogRateLimiter::format_suppressed_suffix(rec.suppressed_count);
+            on_log_(msg);
+        }
+    } catch (...) {
+        // 析构/收口路径禁止抛离 noexcept 函数。
+        return;
+    }
+}
+
 petit::Result<petit::StampedFrame> MaaFrameSource::capture_fresh(
     std::int64_t now_monotonic_ns,
     const petit::FrameFreshnessPolicy& policy) {
@@ -174,12 +192,25 @@ petit::Result<petit::StampedFrame> MaaFrameSource::capture_fresh(
     const auto verdict = petit::evaluate_frame_freshness(
         stamped.value.stamp, now_monotonic_ns, policy);
     if (!verdict.accepted()) {
-        std::cerr << "[frame_stamp] rejecting stale frame: reason="
-                  << petit::frame_freshness_name(verdict.status)
-                  << " gen=" << stamped.value.stamp.generation
-                  << " age_ns=" << verdict.age_ns
-                  << " seq=" << stamped.value.stamp.frame_seq << "\n";
+        if (on_log_) {
+            const double now_s = static_cast<double>(now_monotonic_ns) * 1e-9;
+            last_stale_now_s_ = now_s;
+            const auto dec = stale_log_limiter_.check(
+                "MaaFrameSource",
+                petit::ErrorCode::PerceptionStaleFrame,
+                now_s);
+            if (dec.emit) {
+                std::string msg = "[frame_stamp][PERCEPTION_STALE_FRAME] rejecting stale frame: reason=";
+                msg += petit::frame_freshness_name(verdict.status);
+                msg += " gen=" + std::to_string(stamped.value.stamp.generation);
+                msg += " age_ns=" + std::to_string(verdict.age_ns);
+                msg += " seq=" + std::to_string(stamped.value.stamp.frame_seq);
+                msg += petit::common::LogRateLimiter::format_repeat_suffix(dec.repeat_count);
+                on_log_(msg);
+            }
+        }
         return petit::Result<petit::StampedFrame>::failure(
+            petit::ErrorCode::PerceptionStaleFrame,
             std::string("stale_frame:") + petit::frame_freshness_name(verdict.status));
     }
     return stamped;

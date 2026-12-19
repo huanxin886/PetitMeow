@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/input/input_guards.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/task_recovery.hpp"
@@ -251,27 +252,6 @@ std::vector<TileCoord> subsample_chain_with_stride(const std::vector<TileCoord>&
     return out;
 }
 
-class LocalMapCloseGuard {
-public:
-    explicit LocalMapCloseGuard(TaskContext& ctx) noexcept : ctx_(&ctx) {}
-    ~LocalMapCloseGuard() noexcept { close(); }
-    LocalMapCloseGuard(const LocalMapCloseGuard&) = delete;
-    LocalMapCloseGuard& operator=(const LocalMapCloseGuard&) = delete;
-
-    void close() noexcept {
-        if (ctx_ != nullptr) {
-            try {
-                (void)close_mobile_map(*ctx_);
-            } catch (...) {
-            }
-            ctx_ = nullptr;
-        }
-    }
-
-private:
-    TaskContext* ctx_ = nullptr;
-};
-
 // 平滑水平转镜 delta_deg（正值顺时针右转），同步更新 NavSession（若已激活）。
 void turn_camera_smooth(TaskContext& ctx,
                         VirtualJoystick& joy,
@@ -390,10 +370,7 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
                            bool& out_stalled,
                            Image& io_last_frame) {
     out_stalled = false;
-    struct JoyMoveGuard {
-        VirtualJoystick& joy_ref;
-        ~JoyMoveGuard() noexcept { joy_ref.release_move(); }
-    } move_guard{joy};
+    auto move_guard = ::petit::common::make_scope_guard([&joy]() { joy.release_move(); });
 
     if (ctx.should_stop()) {
         return false;
@@ -850,10 +827,7 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
     const double deadline = t0 + std::clamp(timeout_s, 3.0, 300.0);
     Image last_frame;
 
-    struct NavJoyReleaseGuard {
-        VirtualJoystick& joy_ref;
-        ~NavJoyReleaseGuard() noexcept { joy_ref.release_all(); }
-    } joy_release_guard{joy};
+    auto joy_release_guard = ::petit::common::make_scope_guard([&joy]() { joy.release_all(); });
 
     auto finish = [&](bool ok, bool arrived, std::string msg) -> CoastNavResult {
         joy.release_all();
@@ -1187,7 +1161,7 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                 return finish(false, false, "无缓存返海兜底：打开大地图失败");
             }
             {
-                LocalMapCloseGuard close_guard(ctx);
+                MapOverlayGuard close_guard(ctx);
                 if (!ensure_min_map_zoom(ctx, options_.assume_min_zoom, options_.manual_zoom_grace_s)) {
                     return finish(false, false, "无缓存返海兜底：地图缩放中止");
                 }

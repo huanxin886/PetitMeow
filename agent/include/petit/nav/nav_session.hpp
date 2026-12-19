@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <exception>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -80,10 +82,60 @@ void emit_nav_metric(TaskContext& ctx,
 
 void sleep_interruptible(TaskContext& ctx, double seconds);
 
+// 统一无惯性分段拖动：非 Accessibility 模式走 L0 interpolate_swipe_points 分段匀速拖动并在终点停顿消惯性；
+// Accessibility 模式自动退回慢速单指 swipe，异常/中断时经 TouchReleaseGuard 保证释放触点。
+void swipe_controlled_no_inertia(TaskContext& ctx,
+                                 int x0,
+                                 int y0,
+                                 int x1,
+                                 int y1,
+                                 int dur_ms,
+                                 int steps = 10,
+                                 double end_hold_s = 0.07,
+                                 int accessibility_min_dur_ms = 360,
+                                 const std::function<bool()>& extra_stop = {});
+
 // 移动端大地图入口/关闭/缩放与区域负荷显示切换：严禁发送 Android keyevent 4；
 // 最小/最大缩放统一点左侧 '-' / '+' 钮，不依赖真机上不稳定的多指捏合。
 bool open_mobile_map(TaskContext& ctx, double settle_s = 1.35);
 bool close_mobile_map(TaskContext& ctx, double settle_s = 0.45);
+
+// 统一 RAII 移动端大地图浮层守卫（替代散落 4 处的 MapOverlayGuard / LocalMapCloseGuard / MapCloseGuard）：
+// 退出作用域必调用 close_mobile_map，且严禁将异常抛离析构函数。
+class MapOverlayGuard {
+public:
+    explicit MapOverlayGuard(TaskContext& ctx, bool armed = true) noexcept
+        : ctx_(&ctx), armed_(armed) {}
+    ~MapOverlayGuard() noexcept { close(); }
+    MapOverlayGuard(const MapOverlayGuard&) = delete;
+    MapOverlayGuard& operator=(const MapOverlayGuard&) = delete;
+
+    void close() noexcept {
+        if (!armed_ || ctx_ == nullptr) {
+            return;
+        }
+        armed_ = false;
+        TaskContext* target = ctx_;
+        ctx_ = nullptr;
+        try {
+            (void)close_mobile_map(*target);
+        } catch (const std::exception& e) {
+            target->emit_log(std::string("[warn] MapOverlayGuard 关闭大地图异常: ") + e.what());
+        } catch (...) {
+            target->emit_log("[warn] MapOverlayGuard 关闭大地图未知异常");
+        }
+    }
+
+    void close_now() noexcept { close(); }
+    void dismiss() noexcept {
+        armed_ = false;
+        ctx_ = nullptr;
+    }
+
+private:
+    TaskContext* ctx_ = nullptr;
+    bool armed_ = false;
+};
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom = false,
                          double manual_zoom_grace_s = 8.0);
@@ -417,9 +469,20 @@ CoastNavResult navigate_to_coast_unified(TaskContext& ctx,
 
 struct NavIdleGuard {
     NavSession* session = nullptr;
+    TaskContext* log_ctx = nullptr;
     ~NavIdleGuard() noexcept {
         if (session != nullptr && session->active()) {
-            try { session->publish_state("idle", std::nullopt, {}, true); } catch (...) {}
+            try {
+                session->publish_state("idle", std::nullopt, {}, true);
+            } catch (const std::exception& e) {
+                if (log_ctx != nullptr) {
+                    log_ctx->emit_log(std::string("[warn] NavIdleGuard 发布 idle 状态异常: ") + e.what());
+                }
+            } catch (...) {
+                if (log_ctx != nullptr) {
+                    log_ctx->emit_log("[warn] NavIdleGuard 发布 idle 状态未知异常");
+                }
+            }
         }
     }
 };

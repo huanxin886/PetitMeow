@@ -329,6 +329,10 @@ std::int64_t JsonValue::as_int64(std::int64_t fallback) const {
     if (!is_number() || !std::isfinite(num_val_)) {
         return fallback;
     }
+    // -2^63 与 +2^63 均为 IEEE-754 double 精确可表示值，截断边界防 std::llround 溢出 UB。
+    if (num_val_ < -9223372036854775808.0 || num_val_ >= 9223372036854775808.0) {
+        return fallback;
+    }
     return static_cast<std::int64_t>(std::llround(num_val_));
 }
 

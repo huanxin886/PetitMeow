@@ -11,6 +11,8 @@
 #include <iomanip>
 #include <sstream>
 
+#include "petit/common/runtime/telemetry.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/tasks.hpp"
 #include "task_internal.hpp"
@@ -20,23 +22,6 @@ namespace petit {
 namespace {
 
 namespace fs = std::filesystem;
-
-std::string trim_ascii(std::string_view sv) {
-    std::size_t b = 0;
-    std::size_t e = sv.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(sv[b])) != 0) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1])) != 0) --e;
-    return std::string(sv.substr(b, e - b));
-}
-
-std::string to_lower_ascii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (unsigned char c : sv) {
-        out.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return out;
-}
 
 std::string sanitize_mode_tag(std::string_view raw) {
     std::string out;
@@ -121,7 +106,7 @@ std::string format_timestamp_ms() {
 } // namespace
 
 bool is_safe_radiant_screenshot_dir_spec(std::string_view raw_dir) {
-    const std::string trimmed = trim_ascii(raw_dir);
+    const std::string trimmed = common::trim_ascii(raw_dir);
     if (trimmed.empty()) {
         return true;
     }
@@ -159,7 +144,7 @@ bool is_safe_radiant_screenshot_dir_spec(std::string_view raw_dir) {
     }
 
     // 规范化尾斜杠后拦截系统敏感绝对目录
-    std::string lower = to_lower_ascii(slash_norm);
+    std::string lower = common::to_lower_ascii(slash_norm);
     while (lower.size() > 1 && lower.back() == '/') {
         lower.pop_back();
     }
@@ -173,7 +158,7 @@ Result<fs::path> resolve_radiant_screenshot_dir(const TaskContext& ctx, std::str
     if (!is_safe_radiant_screenshot_dir_spec(configured_dir)) {
         return Result<fs::path>::failure("截图保存目录包含非法字符、路径遍历或受限系统路径");
     }
-    const std::string trimmed = trim_ascii(configured_dir);
+    const std::string trimmed = common::trim_ascii(configured_dir);
     const fs::path base = resolve_writable_base(ctx);
     if (trimmed.empty()) {
         return Result<fs::path>::success((base / "overrides" / "fishing_screenshots").lexically_normal());
@@ -305,7 +290,7 @@ RadiantScreenshotSaveResult save_radiant_catch_screenshot(TaskContext& ctx,
         std::remove_if(gallery_path.begin(), gallery_path.end(),
                        [](char c) { return c == '\r' || c == '\n'; }),
         gallery_path.end());
-    ctx.emit_log("@@PETIT:GALLERY@@ " + gallery_path);
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_gallery(gallery_path);
     const std::string name_note = fish_name.empty() ? std::string() : ("（" + std::string(fish_name) + "）");
     const std::string kind_label = (mode == "miracle_feast") ? "奇迹的盛宴截图" : "焕彩鱼获截图";
     detail::emit_info(ctx, "已保存" + kind_label + name_note + "：" + target_path.filename().string());

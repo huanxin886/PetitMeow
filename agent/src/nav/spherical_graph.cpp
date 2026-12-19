@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/vision/connected_components.hpp"
+
 namespace petit::nav {
 
 namespace {
@@ -55,39 +57,15 @@ struct LabeledComponents {
 
 LabeledComponents label_cc8(const std::uint8_t* mask, int w, int h) {
     LabeledComponents out{};
-    const auto npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    out.labels.assign(npix, 0);
-    std::vector<int> q;
-    q.reserve(256);
-    static constexpr int kDx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
-    static constexpr int kDy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
-
-    int next_id = 1;
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const auto idx = static_cast<std::size_t>(y * w + x);
-            if (mask[idx] == 0 || out.labels[idx] != 0) continue;
-            const int cid = next_id++;
-            out.labels[idx] = cid;
-            q.clear();
-            q.push_back(y * w + x);
-            int x0 = x, x1 = x, y0 = y, y1 = y;
-            for (std::size_t head = 0; head < q.size(); ++head) {
-                const int cx = q[head] % w, cy = q[head] / w;
-                x0 = std::min(x0, cx); x1 = std::max(x1, cx);
-                y0 = std::min(y0, cy); y1 = std::max(y1, cy);
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = cx + kDx[d], ny = cy + kDy[d];
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                    const auto ni = static_cast<std::size_t>(ny * w + nx);
-                    if (mask[ni] != 0 && out.labels[ni] == 0) {
-                        out.labels[ni] = cid;
-                        q.push_back(ny * w + nx);
-                    }
-                }
-            }
-            out.stats.push_back({x0, y0, x1 - x0 + 1, y1 - y0 + 1, static_cast<int>(q.size())});
-        }
+    std::vector<std::int32_t> raw_labels;
+    const auto comps = ::petit::common::find_connected_components(
+        ::petit::common::GrayView{mask, w, h, w},
+        ::petit::common::Connectivity::Eight,
+        &raw_labels);
+    out.labels.assign(raw_labels.begin(), raw_labels.end());
+    out.stats.reserve(comps.size());
+    for (const auto& c : comps) {
+        out.stats.push_back(ComponentStat{c.x, c.y, c.w, c.h, c.area});
     }
     return out;
 }

@@ -5,10 +5,11 @@
 #include <cmath>
 #include <string>
 
+#include "petit/common/runtime/telemetry.hpp"
+
 namespace petit {
 namespace {
 
-constexpr const char* kShotPrefix = "@@PETIT:SHOT@@ ";
 constexpr std::size_t kMaxFieldLen = 48;
 
 std::string normalize_ascii_lower(std::string_view raw) {
@@ -121,7 +122,7 @@ std::string format_runtime_shot_line(RuntimeShotKind kind,
     if (meta != nullptr && meta->is_object()) {
         obj.set("meta", *meta);
     }
-    return std::string(kShotPrefix) + obj.dump();
+    return std::string(common::kPrefixShot) + obj.dump();
 }
 
 bool emit_runtime_shot(TaskContext& ctx,
