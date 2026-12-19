@@ -525,6 +525,16 @@ struct PierBypassTuningConfig {
     int phase1_clear_total_max_px = 5000;      // [1000, 40000] Phase 1 清桥最大残余总木板像素（防未过斜坡提前向海回切踩桥）
     int phase1_clear_side_max_px = 1500;       // [500, 20000] Phase 1 清桥最大残余侧前木板像素
 
+    // 4c) 0.3.7 极速精准抛竿热更新微调参数（可选字段，所有策略共用安全默认值，绝不破坏既有 schema）。
+    double v037_first_jump_frac = 0.88;        // [0.50, 0.96] 首跳阻尼比例（热更新可下调防过冲甩飞）
+    double v037_min_solid_conf = 0.48;         // [0.40, 0.85] 实线框最小置信度（热更新可上调拦截反光误判）
+    double v037_occluded_max_dist_720 = 48.0;  // [18.0, 140.0] 遮挡豁免最大允许距鱼心距离（由 135 收紧至 56，严禁远距盲抛）
+    bool v037_require_real_fish_obs = false;   // 是否强制要求按下后观测到真实鱼影才允许遮挡放行（热更新可开启）
+    double v037_release_max_drift_720 = 22.0;  // [4.0, 36.0] 松手刹车最大允许帧间漂移（防滑行途中抬指甩飞）
+    double v037_nudge_settle_s = 0.05;         // [0.04, 0.30] 收心推杆后等待管线落地的最小窗口
+    double v037_release_max_dist_720 = 42.0;   // [12.0, 60.0] 收心后允许松手的最大距鱼心距离（超限严禁贯通强抛）
+    double v037_micro_sweep_step_720 = 22.0;   // [6.0, 30.0] 近距十字微扫步长（热更新可收紧）
+
     // 5) 热更新外部 JSON 文件路径（为空时 Android 端自动检测 /data/local/tmp/petit_pier_tuning.json）。
     std::string tuning_file;
     bool has_inline_override = false;

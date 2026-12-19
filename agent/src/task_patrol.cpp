@@ -9202,6 +9202,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                     ? 1
                                     : std::clamp(cast_prof.post_cast_pitch_passes, 1, 4));
                         }
+                        prev_pure_yaw_dx = 0.0;
                         last_pitch_t = ctx.clock->now_s();
                         PETIT_IF_DEBUG(
                             const double dbg_now_end = ctx.clock->now_s();
