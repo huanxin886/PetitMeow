@@ -133,6 +133,14 @@ data class CustomThemeConfig(
     }
 }
 
+private data class CustomSchemeCacheKey(
+    val config: CustomThemeConfig,
+    val dark: Boolean,
+    val pureBlack: Boolean,
+)
+
+private val customSchemeCache = java.util.concurrent.ConcurrentHashMap<CustomSchemeCacheKey, ColorScheme>()
+
 private fun contrastingOnColor(bg: Color): Color =
     if (bg.luminance() > 0.42f) Color(0xFF141318) else Color(0xFFFFFFFF)
 
@@ -142,6 +150,20 @@ internal fun customColorSchemeOf(
     pureBlack: Boolean = false,
 ): ColorScheme {
     val norm = config.normalized()
+    val effectivePureBlack = dark && pureBlack
+    val cacheKey = CustomSchemeCacheKey(norm, dark, effectivePureBlack)
+    customSchemeCache[cacheKey]?.let { return it }
+    if (customSchemeCache.size > 16) customSchemeCache.clear()
+    val computed = buildCustomColorScheme(norm, dark = dark, pureBlack = effectivePureBlack)
+    customSchemeCache[cacheKey] = computed
+    return computed
+}
+
+private fun buildCustomColorScheme(
+    norm: CustomThemeConfig,
+    dark: Boolean,
+    pureBlack: Boolean,
+): ColorScheme {
     val rawPrimary = CustomThemeConfig.parseColorOrDefault(norm.primaryHex, Color(0xFF7C3AED))
     val rawAccent = CustomThemeConfig.parseColorOrDefault(norm.accentHex, Color(0xFFEC4899))
 

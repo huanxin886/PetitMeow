@@ -148,6 +148,6 @@ class TelemetryBoundaryTest {
             assertFalse("welcome entry should avoid '\\'", entry.contains('\\'))
         }
         val sections = parseAnnouncementSections(welcome)
-        assertEquals(listOf("欢迎使用", "独立开源与隐私声明", "首次使用提示"), sections.map { it.pillLabel })
+        assertEquals(listOf("免费开源声明", "独立开源与隐私声明", "首次使用提示"), sections.map { it.pillLabel })
     }
 }

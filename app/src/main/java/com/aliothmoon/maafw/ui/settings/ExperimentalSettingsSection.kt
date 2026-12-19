@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.settings.SettingsIntent
@@ -240,7 +241,7 @@ internal fun ExperimentalSettingsSection(
         CastCalibrationResetRow(locked = locked)
         PreviewSmoothnessSettingRow(
             selectedMode = settingsState.previewSmoothnessMode,
-            isPrivilegedBackend = settingsState.remoteAccess.configuredBackend.isPrivileged,
+            isPrivilegedBackend = settingsState.remoteAccess.configuredBackend != RemoteBackend.ACCESSIBILITY,
             onSelectMode = { mode ->
                 onSettingsIntent(SettingsIntent.SetPreviewSmoothnessMode(mode))
             },
