@@ -303,13 +303,58 @@ double TemplateHudProbe::rod_match_score(const ImageView& frame, const CoordMapp
     if (var < 144.0) { // std < 12.0
         return 0.0;
     }
+    // r112: 720p+ 下 rod_action ROI (114x112) 与 64x64 模板全分辨率 5 尺度暴力匹配在未命中时耗 ~230ms，
+    // 先在 0.5x 降采样上做粗匹配（计算量降 16x -> ~8ms），仅当分数落入边界带 [0.54, 0.66) 时才回退全分辨率精校。
+    static constexpr double kMults[4] = {1.15, 1.22, 1.08, 0.90};
+    if (crop.width() >= 80 && crop.height() >= 80 && tpl.width() >= 36 && tpl.height() >= 36) {
+        const Image crop_h = resize(crop.view(), crop.width() / 2, crop.height() / 2, InterpMode::Area);
+        auto match_half = [&](double mult) -> double {
+            const double eff = s * mult * 0.5;
+            const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * eff)));
+            const int th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * eff)));
+            if (crop_h.width() < tw || crop_h.height() < th) return 0.0;
+            const Image ft = resize(rod_gray_.view(), tw, th, InterpMode::Area);
+            const MatchResult mr = match_template_best(crop_h.view(), ft.view(), MatchMethod::CCoeffNormed);
+            return mr.valid ? std::max(0.0, mr.score) : 0.0;
+        };
+        double best_h = match_half(1.0);
+        double best_mult = 1.0;
+        if (best_h >= kRodCcThreshold + 0.04) {
+            return best_h;
+        }
+        for (double mult : kMults) {
+            const double sc = match_half(mult);
+            if (sc > best_h) {
+                best_h = sc;
+                best_mult = mult;
+            }
+            if (best_h >= kRodCcThreshold + 0.04) {
+                return best_h;
+            }
+        }
+        if (best_h < kRodCcThreshold - 0.08) {
+            return best_h;
+        }
+        // 边界带 [0.54, 0.66) 用最佳尺度做一次全分辨率精校确保阈值精确。
+        const double eff = s * best_mult;
+        const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * eff)));
+        const int th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * eff)));
+        if (crop.width() >= tw && crop.height() >= th) {
+            const Image ft = resize(rod_gray_.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+            const MatchResult mr = match_template_best(crop.view(), ft.view(), MatchMethod::CCoeffNormed);
+            if (mr.valid) {
+                return std::max(0.0, mr.score);
+            }
+        }
+        return best_h;
+    }
+
     const MatchResult res = match_template_best(crop.view(), tpl.view(), MatchMethod::CCoeffNormed);
     double best = res.valid ? std::max(0.0, res.score) : 0.0;
     if (best >= kRodCcThreshold) {
         return best;
     }
     // 兼容手机端 720p ~1.15x UI 图标缩放。
-    static constexpr double kMults[4] = {1.15, 1.22, 1.08, 0.90};
     for (double mult : kMults) {
         const double eff = s * mult;
         const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * eff)));
@@ -319,6 +364,9 @@ double TemplateHudProbe::rod_match_score(const ImageView& frame, const CoordMapp
         const MatchResult mr = match_template_best(crop.view(), ft.view(), MatchMethod::CCoeffNormed);
         if (mr.valid && mr.score > best) {
             best = mr.score;
+            if (best >= kRodCcThreshold) {
+                return best;
+            }
         }
     }
     return best;

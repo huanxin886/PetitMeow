@@ -1152,9 +1152,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             // 首次见到空闲 HUD 即立刻返回，避免过早点击收竿触发二次重试兜底。
             if (ctx.frames && ctx.hud_probe) {
                 bool idle_restored = false;
+                int polls_used = 0;
                 Image last_after_cap;
                 const int max_polls = 8;
                 for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
+                    ++polls_used;
                     if (auto after_cap = ctx.frames->capture();
                         after_cap.ok() && !after_cap.value.empty()) {
                         if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
@@ -1167,6 +1169,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         ctx.clock->sleep_s(0.11);
                     }
                 }
+                (void)polls_used;
+                PETIT_DBG_LOG(ctx, "[AIM] cancel_cast already_invalid=" + std::to_string(already_invalid ? 1 : 0) +
+                                       " polls=" + std::to_string(polls_used) +
+                                       " idle=" + std::to_string(idle_restored ? 1 : 0) +
+                                       " dt_ms=" + std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - cancel_t0) * 1000.0))));
                 if (!idle_restored && !ctx.should_stop() && !last_after_cap.empty()) {
                     detail::emit_info(ctx, "取消抛竿后仍未恢复空闲HUD，执行收竿兜底");
                     (void)retract_if_line_still_active(ctx, last_after_cap.view(), 0.0);
@@ -1702,7 +1709,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const auto [pred_now_x, pred_now_y] = prof.predictive_lead
                 ? tracker.predict_position(now, s)
                 : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
-            const double match_r = (first_live_snap ? 250.0 : 165.0) * s;
+            const double match_r =
+                first_live_snap ? (250.0 * s)
+                : (ever_saw_real_fish && fish_miss_ticks < 2) ? (88.0 * s)
+                                                               : (165.0 * s);
             // v037 进瞄前刚完成鱼影锁定，首帧同样优先走局部裁窗（未命中/近边自动回退全海面），直省首跳前 40~70ms。
             const bool allow_local_crop = (prof.fast_damped_first_jump || !first_live_snap) &&
                                           last_sync_saw_fish && (fish_miss_ticks == 0) &&
@@ -2555,13 +2565,13 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                     last_sent_dy = 0.0;
                                 }
                             } else if (nearby_d_720 > eff_v037_release_max_dist_720) {
-                                // r91: 2 次收心后若白圈高置信实线(>=0.80)且稳停在 56px 内（常见大鱼头-体心偏距），直接放竿；
-                                // 否则最多重试 1 次外层重锚即快撤，杜绝 42 帧 8.8s 死循环，同时仍严禁 >56px 盲甩。
+                                // r91/r113: 2 次收心后若白圈高置信实线(>=0.80)且稳停在 70px 内（大鱼头-体心偏距或高速游鱼），直接放竿；
+                                // 否则最多重试 1 次外层重锚即快撤，杜绝死循环与大鱼误撤，同时仍严禁 >70px 盲甩。
                                 const bool inflight_settled =
                                     in_flight_moves.empty() ||
                                     ((post_det_now - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
-                                if ((nearby_d_720 <= 56.0 && rbh.ai_confidence >= 0.80) ||
-                                    (telem.verify2_relocates >= 1 && nearby_d_720 <= 52.0 && rbh.ai_confidence >= 0.76)) {
+                                if ((nearby_d_720 <= 70.0 && rbh.ai_confidence >= 0.80) ||
+                                    (telem.verify2_relocates >= 1 && nearby_d_720 <= 66.0 && rbh.ai_confidence >= 0.76)) {
                                     if (inflight_settled && drift_720 <= eff_v037_release_max_drift_720) {
                                         verified_bobber = rbh.center;
                                         verified_frame = std::move(rcap.value);
@@ -2600,7 +2610,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             continue;
                         }
                         if (nearby_d_720 > eff_v037_release_max_dist_720) {
-                            if (v037_nudges >= 2 && nearby_d_720 <= 56.0 && rbh.ai_confidence >= 0.80 &&
+                            if (v037_nudges >= 2 && nearby_d_720 <= 70.0 && rbh.ai_confidence >= 0.80 &&
                                 !pending_nudge_inflight && drift_720 <= eff_v037_release_max_drift_720) {
                                 verified_bobber = rbh.center;
                                 verified_frame = std::move(rcap.value);
@@ -2663,6 +2673,25 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     }
 
                     if (relocated != nullptr) {
+                        // r96/r100：鱼群锁靶防跳鱼——浮标已经实心亮起且停稳、且近期确实见过鱼影时，
+                        // r114: 仅当白圈实心高置信 (>=0.82) 且紧贴原锁定目标 (<=62px，鱼身被白圈自身遮挡) 时才允许原地放竿，
+                        // 严禁在距原目标 >62px（如 r40 Cast#7 距真鱼 112px 的波浪误报）时借此分支盲抛空水导致等咬超时！
+                        const double d_bob_to_pred_720 =
+                            std::hypot(static_cast<double>(rbh.center.x) - r_pred_fx,
+                                       static_cast<double>(rbh.center.y) - r_pred_fy) / s;
+                        const bool solid_locked_on_school =
+                            rbh.state == BobberState::Hit && is_verified_solid_reticle(rbh) &&
+                            (!rbh.ai_used || rbh.ai_confidence >= 0.82) &&
+                            (d_bob_to_pred_720 <= 62.0) &&
+                            (drift_720 <= eff_v037_release_max_drift_720) &&
+                            (telem.verify2_relocates >= 1 ||
+                             (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 1.8)));
+                        if (solid_locked_on_school) {
+                            verified_bobber = rbh.center;
+                            verified_frame = std::move(rcap.value);
+                            confirmed_v037_hit = true;
+                            break;
+                        }
                         v037_occluded_reject_streak = 0;
                         if (prof.predictive_lead) {
                             const auto [epx, epy] = tracker.predict_position(rnow, s);
