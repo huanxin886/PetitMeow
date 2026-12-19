@@ -8,6 +8,20 @@
 
 ## [Unreleased]
 
+## [0.3.11-beta.1] - 2026-12-19
+
+> The `v0.3.11-beta.1` preview lands **r79–r111 all-weather coastal patrol & v037 aiming/bite tuning**, **UI redesign with spotlight onboarding tour & custom theme editor**, **universal Shizuku/Root hardware screen-off keep-alive**, **draggable edge-snapping virtual-display keyboard button**, and **experimental 3x256 LUT preprocessing for fish detection**. The PI V2 resource pack maintains **37 tasks · 6 groups · 8 presets · 292 options**.
+
+### ✨ Features & Core Upgrades
+
+- **All-Weather Coastal Patrol & v037 Aiming/Bite Tuning (r79–r111)**: Unified continuous all-weather pure-yaw steering with deep-sea corner slide escape, tidal-flat anti-flicker, post-large-dock sidestep, and seaward-retreat before rock-cliff 180° U-turns; integrated 14-round v037 fast-precise aiming parameters, anti-fling micro-nudges, strict real-fish-shadow lock in multi-fish scenes, strict golden-ring bite triggering, and memo auto-collapse.
+- **UI Redesign, Spotlight Tour & Hardware Screen-Off Keep-Alive**: Added custom theme styles and editor, top status pills and anti-scam welcome notice, spotlight onboarding tour, animated harvest stats tabs and account picker; introduced universal Shizuku/Root hardware screen-off keep-alive with hide-race and timeout hardening.
+- **Draggable Edge-Snap Keyboard & Fish-Det LUT Preprocessing**: Replaced legacy fallback IME policy toggles with a draggable, edge-snapping keyboard button in virtual-display preview; added runtime 3x256 LUT preprocessing with multi-environment presets and collapsible experimental settings UI for `fish_det`.
+
+### 🐛 Fixes & Maintenance
+
+- **Stall Network-Modal Guard & Stability Fixes**: Added throttled network/kickout fallback OCR at the start of coastal patrol stall handling so unknown dark disconnect modals terminate immediately; fixed harvest stats tab-bar intrinsic measurement crash, updated `fish_det` v8.1 / `chop_tile_seg` v2 manifest SHA-256 hashes, and removed the redundant `arm64-nomodel` CI build leg.
+
 ## [0.3.10] - 2026-12-18
 
 > The `v0.3.10` stable release consolidates `beta.1`–`beta.2` (**zero-TCP in-process Agent**, **MaaFramework v6.0.0 & Release R8 shrinking**, **120 FPS optical-flow preview interpolation**, and **full S1–S7 feature parity**) and lands **white-line pond fishing optimization**, **coastal patrol smooth-yaw & large-dock escape**, **`fish_det` v8.1 & `chop_tile_seg` v2 INT8 models**, **Shizuku/Root touch & accessibility self-grant hardening**, **queue failure resilience**, **custom auto-cooking round counts (up to 10,000 or unlimited)**, and **system gallery sync for radiant & miracle feast screenshots**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 292 options**.
