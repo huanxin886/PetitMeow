@@ -636,6 +636,81 @@ PETIT_TEST(PondCameraYawRotation_AllQuadrantsAndOptionalAngles) {
     EXPECT_NEAR(*rot_opt, kPi / 4.0, 1e-6);
 }
 
+PETIT_TEST(PondWaterSideLock_InitialDetectionAndTargetBearing) {
+    constexpr int kMW = 480;
+    constexpr int kMH = 288;
+    const Size frame{1280, 720};
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+
+    // 1. 左侧水域 -> 锁定 -1；右侧水域 -> 锁定 +1；空掩膜 -> 0。
+    Image left_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    for (int y = 40; y < 180; ++y) {
+        std::uint8_t* row = left_mask.row(y);
+        for (int x = 30; x < 170; ++x) row[x] = 255;
+    }
+    EXPECT_EQ(detect_initial_pond_water_side_720(left_mask.view(), frame, 1.0, kFeetX, kFeetY), -1);
+
+    Image right_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    for (int y = 40; y < 180; ++y) {
+        std::uint8_t* row = right_mask.row(y);
+        for (int x = 310; x < 450; ++x) row[x] = 255;
+    }
+    EXPECT_EQ(detect_initial_pond_water_side_720(right_mask.view(), frame, 1.0, kFeetX, kFeetY), 1);
+
+    Image empty_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    EXPECT_EQ(detect_initial_pond_water_side_720(empty_mask.view(), frame, 1.0, kFeetX, kFeetY), 0);
+
+    // 2. 锁定左侧 (-42°) 时：左前方 -42° 在死区内不转；偏左 -80° 向左转；偏中/右 0° 向右转回左侧。
+    EXPECT_NEAR(compute_pond_water_camera_yaw_dx720(460.0, 215.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, -42.0), 0.0, 1e-6);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(340.0, 360.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, -42.0) < -28.0);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(640.0, 200.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, -42.0) > 28.0);
+
+    // 3. 锁定右侧 (+42°) 时对称：右前方 +42° 在死区内不转；偏右 +80° 向右转；偏中 0° 向左转回右侧。
+    EXPECT_NEAR(compute_pond_water_camera_yaw_dx720(820.0, 215.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, 42.0), 0.0, 1e-6);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(940.0, 360.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, 42.0) > 28.0);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(640.0, 200.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, 42.0) < -28.0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_SideLockedAndMissingWaterRecovery) {
+    PondWaterCameraTracker tracker;
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+
+    // 1. 锁定左侧 (-1)：水体位于左前方 -42° -> Ahead 死区，连续 2 拍释放。
+    const auto l1 = tracker.evaluate(460.0, 215.0, kFeetX, kFeetY, 0.215, -1);
+    EXPECT_EQ(l1.zone, PondWaterZone::Ahead);
+    EXPECT_FALSE(l1.should_slew);
+    const auto l2 = tracker.evaluate(460.0, 215.0, kFeetX, kFeetY, 0.215, -1);
+    EXPECT_EQ(l2.zone, PondWaterZone::Ahead);
+    EXPECT_TRUE(l2.should_release_camera);
+
+    // 2. 水体滑到正前方 (0°) -> 相对 -42° 目标偏右 +42°，向右转把水体放回左侧。
+    const auto drift_center = tracker.evaluate(640.0, 200.0, kFeetX, kFeetY, 0.215, -1);
+    EXPECT_EQ(drift_center.zone, PondWaterZone::Side);
+    EXPECT_TRUE(drift_center.should_slew);
+    EXPECT_TRUE(drift_center.dx_720 > 10.0);
+
+    // 3. 画面丢失水体时，按锁定左侧 (-1) 主动向左回转找水，第 2 拍触发停步对齐。
+    const auto m1 = tracker.observe_missing_water(-1, 0.215);
+    EXPECT_EQ(m1.zone, PondWaterZone::Behind);
+    EXPECT_TRUE(m1.should_slew);
+    EXPECT_TRUE(m1.dx_720 < -10.0);
+    EXPECT_FALSE(m1.prefer_stop_realign);
+
+    const auto m2 = tracker.observe_missing_water(-1, 0.215);
+    EXPECT_EQ(m2.zone, PondWaterZone::Behind);
+    EXPECT_TRUE(m2.should_slew);
+    EXPECT_TRUE(m2.dx_720 < -10.0);
+    EXPECT_TRUE(m2.prefer_stop_realign);
+
+    // 4. 锁定右侧 (+1) 画面丢失水体时向右回转找水。
+    tracker.reset();
+    const auto r1 = tracker.observe_missing_water(1, 0.215);
+    EXPECT_TRUE(r1.should_slew);
+    EXPECT_TRUE(r1.dx_720 > 10.0);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
