@@ -23,7 +23,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -60,6 +59,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -917,6 +918,8 @@ private fun AnimatedStatsSectionTabBar(
         label = "stats_tab_indicator_index",
     )
 
+    var trackWidthPx by remember { mutableIntStateOf(0) }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -926,29 +929,33 @@ private fun AnimatedStatsSectionTabBar(
             MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
         ),
     ) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(4.dp)
-                .height(IntrinsicSize.Min),
+                .height(IntrinsicSize.Min)
+                .onSizeChanged { trackWidthPx = it.width },
         ) {
             val slotGap = 4.dp
             val slotCount = tabs.size.coerceAtLeast(1)
-            val totalGap = slotGap * (slotCount - 1)
-            val slotWidth = ((maxWidth - totalGap) / slotCount).coerceAtLeast(0.dp)
-            val stepPx = with(density) { (slotWidth + slotGap).toPx() }
+            val gapPx = with(density) { slotGap.toPx() }
+            val slotWidthPx = ((trackWidthPx - gapPx * (slotCount - 1)) / slotCount).coerceAtLeast(0f)
+            val slotWidthDp = with(density) { slotWidthPx.toDp() }
+            val stepPx = slotWidthPx + gapPx
 
             // GPU 平移滑块指示器，避免布局重排导致的掉帧
-            Box(
-                modifier = Modifier
-                    .width(slotWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        translationX = animatedIndex * stepPx
-                    }
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(MaterialTheme.colorScheme.primary),
-            )
+            if (slotWidthPx > 0f) {
+                Box(
+                    modifier = Modifier
+                        .width(slotWidthDp)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            translationX = animatedIndex * stepPx
+                        }
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
