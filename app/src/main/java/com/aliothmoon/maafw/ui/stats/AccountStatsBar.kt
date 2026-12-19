@@ -1,7 +1,6 @@
 package com.aliothmoon.maafw.ui.stats
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,7 +25,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -43,11 +41,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
@@ -58,8 +62,6 @@ import com.aliothmoon.maafw.stats.FishingHourlySnapshot
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
-import com.aliothmoon.maafw.ui.components.CardCollapse
-import com.aliothmoon.maafw.ui.components.CardExpand
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaExpandChevron
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
@@ -185,16 +187,22 @@ internal fun AccountSwitcherBar(
         }
     }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            MaaDesignTokens.Separator.thickness,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-        ),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+    val density = LocalDensity.current
+    var triggerSize by remember { mutableStateOf(IntSize.Zero) }
+    val popupGapPx = with(density) { 6.dp.roundToPx() }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { triggerSize = it.size },
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(
+                MaaDesignTokens.Separator.thickness,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+            ),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -271,22 +279,31 @@ internal fun AccountSwitcherBar(
                     }
                 }
             }
+        }
 
-            // 页内展开式小卡片账号列表（支持上下滑动，不使用底部弹窗）
-            AnimatedVisibility(
-                visible = pickerExpanded,
-                enter = CardExpand,
-                exit = CardCollapse,
+        // 悬浮小卡片下拉切换（Popup 独立浮层，不触发下方图表重排，丝滑不卡顿，支持上下滑动）
+        if (pickerExpanded && triggerSize.width > 0) {
+            Popup(
+                alignment = Alignment.TopStart,
+                offset = IntOffset(0, triggerSize.height + popupGapPx),
+                onDismissRequest = { pickerExpanded = false },
+                properties = PopupProperties(focusable = true),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        thickness = MaaDesignTokens.Separator.thickness,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                    )
+                Surface(
+                    modifier = Modifier.width(with(density) { triggerSize.width.toDp() }),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                    ),
+                    shadowElevation = 8.dp,
+                    tonalElevation = 4.dp,
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 240.dp)
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -297,7 +314,7 @@ internal fun AccountSwitcherBar(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                                 } else {
                                     MaterialTheme.colorScheme.surface
                                 },
@@ -378,6 +395,7 @@ internal fun AccountSwitcherBar(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 enabled = true,
                                                 onClick = {
+                                                    pickerExpanded = false
                                                     renameInput = editable.alias
                                                     renamingTarget = editable
                                                 },
@@ -389,7 +407,10 @@ internal fun AccountSwitcherBar(
                                                 contentDescription = stringResource(R.string.account_remove_action),
                                                 tint = MaterialTheme.colorScheme.error,
                                                 enabled = !isRunActive,
-                                                onClick = { removeStepOneTarget = removable },
+                                                onClick = {
+                                                    pickerExpanded = false
+                                                    removeStepOneTarget = removable
+                                                },
                                             )
                                         }
                                     }

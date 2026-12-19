@@ -40,6 +40,8 @@ import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.theme.colorSchemeOf
 import com.aliothmoon.maafw.theme.isPureBlackSurface
+import com.aliothmoon.maafw.ui.components.TourAnchor
+import com.aliothmoon.maafw.ui.components.tourAnchor
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchField
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchResults
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
@@ -148,6 +150,7 @@ fun SettingsScreen(
     onOpenMcpSettings: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onOpenFishingStats: () -> Unit = {},
+    onStartGuidedTour: () -> Unit = {},
     onExportLogs: () -> Unit,
     onConfigBackup: (ConfigBackupAction) -> Unit,
     /** 点了某条搜索结果：发定位请求、按位置切页由 AppRoot 做，本页只管清掉输入 */
@@ -204,7 +207,9 @@ fun SettingsScreen(
             if (compactHeight) {
                 SettingsTopBar()
             }
-            SettingSearchField(query = query, onQueryChange = { query = it })
+            Box(modifier = Modifier.tourAnchor(TourAnchor.SETTINGS_SEARCH)) {
+                SettingSearchField(query = query, onQueryChange = { query = it })
+            }
             if (searching) {
                 SettingSearchResults(
                     entries = searchEntries(state),
@@ -226,12 +231,9 @@ fun SettingsScreen(
                 },
                 verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
             ) {
-                // 0. 引导设置 + 使用文档（顶部默认折叠，内含 6 篇内置指南页内展开）
+                // 0. 使用文档&引导（顶部默认折叠，内含跨页画框新手引导 + 6 篇内置指南页内展开）
                 UserGuideSection(
-                    state = state,
-                    settingsState = settingsState,
-                    onIntent = onIntent,
-                    onSettingsIntent = onSettingsIntent,
+                    onStartGuidedTour = onStartGuidedTour,
                 )
 
                 // 1. 运行与权限（后端、权限保持、焦点增益、虚拟屏分辨率、单轮时长上限、音量键急停）

@@ -3153,7 +3153,7 @@
     <string name="custom_theme_tabular_numbers_desc">Align counters and timers cleanly without jitter</string>
 
     <!-- User Guide & Settings Drawers -->
-    <string name="settings_section_user_guide">User Guide</string>
+    <string name="settings_section_user_guide">User Guide &amp; Tour</string>
     <string name="settings_section_update_about">Updates &amp; About</string>
     <string name="search_keywords_user_guide">guide tutorial manual docs help faq quickstart usage</string>
     <string name="user_guide_ch1_title">Quick Start (3 Minutes)</string>
@@ -3173,9 +3173,10 @@
     <string name="account_switcher_sheet_title">Switch Account</string>
     <string name="account_switcher_tap_hint">Tap to expand account switcher</string>
     <string name="account_switcher_active_badge">Active</string>
-    <string name="setup_guide_button_title">Guided Setup</string>
-    <string name="setup_guide_button_desc">Step-by-step wizard for backend, resolution, and fishing speed tips</string>
-    <string name="setup_guide_button_cta">Start</string>
+    <string name="setup_guide_button_title">Interactive Guided Tour</string>
+    <string name="setup_guide_button_desc">Spotlight walkthrough across Home, Tasks, Schedule, and Settings</string>
+    <string name="setup_guide_button_cta">Start Tour</string>
+    <string name="guided_tour_skip">Skip</string>
     <string name="setup_guide_dialog_title">Guided Setup Wizard</string>
     <string name="setup_guide_step_fmt">Step %1$d / %2$d</string>
     <string name="setup_guide_prev">Back</string>

@@ -2,6 +2,8 @@ package com.aliothmoon.maafw.ui.tasks
 
 import androidx.compose.runtime.LaunchedEffect
 import com.aliothmoon.maafw.settings.search.SettingLocation
+import com.aliothmoon.maafw.ui.components.TourAnchor
+import com.aliothmoon.maafw.ui.components.tourAnchor
 import com.aliothmoon.maafw.ui.settings.search.pendingSearchLocation
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -261,7 +263,8 @@ private fun TasksContent(
                         onEnterFullscreen = onEnterFullscreen,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(3f),
+                            .weight(3f)
+                            .tourAnchor(TourAnchor.TASKS_PREVIEW),
                         // 小窗里这张卡缩成了巴掌大，别拿它的坐标覆盖 sourceRectHint
                         onBoundsChanged = { if (!pipActive) previewBounds.value = it },
                     )
@@ -287,7 +290,9 @@ private fun TasksContent(
                         backEnabled = backEnabled,
                         onOpenMapEditor = onOpenMapEditor,
                         onOpenBlueprintManager = onOpenBlueprintManager,
-                        modifier = Modifier.weight(7f),
+                        modifier = Modifier
+                            .weight(7f)
+                            .tourAnchor(TourAnchor.TASKS_WORKSPACE),
                     )
                 }
                 Spacer(Modifier.height(MaaDesignTokens.Spacing.xs))
@@ -296,7 +301,9 @@ private fun TasksContent(
                     quickOptionsOpen = showQuickOptions,
                     onIntent = onIntent,
                     onToggleQuickOptions = { showQuickOptions = !showQuickOptions },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tourAnchor(TourAnchor.TASKS_RUNNER_BAR),
                 )
             }
         }

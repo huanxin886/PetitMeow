@@ -3139,7 +3139,7 @@
     <string name="custom_theme_tabular_numbers_desc">统计数字与计时器对齐显示，减少跳动</string>
 
     <!-- 使用文档 & 设置页抽屉合并 -->
-    <string name="settings_section_user_guide">使用文档</string>
+    <string name="settings_section_user_guide">使用文档&amp;引导</string>
     <string name="settings_section_update_about">更新与关于</string>
     <string name="search_keywords_user_guide">文档 教程 指南 入门 帮助 说明 FAQ 常见问题 怎么用 guide help</string>
     <string name="user_guide_ch1_title">快速上手（3 分钟入门）</string>
@@ -3159,9 +3159,10 @@
     <string name="account_switcher_sheet_title">切换账号</string>
     <string name="account_switcher_tap_hint">点击展开切换账号</string>
     <string name="account_switcher_active_badge">当前</string>
-    <string name="setup_guide_button_title">引导设置</string>
-    <string name="setup_guide_button_desc">新手分步引导：快速完成权限后端、分辨率与提速建议配置</string>
+    <string name="setup_guide_button_title">新手引导（画框分步教学）</string>
+    <string name="setup_guide_button_desc">自动跳转各页面并高亮框选核心功能区，像 MAA 一样快速上手</string>
     <string name="setup_guide_button_cta">开始引导</string>
+    <string name="guided_tour_skip">跳过引导</string>
     <string name="setup_guide_dialog_title">新手引导设置</string>
     <string name="setup_guide_step_fmt">第 %1$d / %2$d 步</string>
     <string name="setup_guide_prev">上一步</string>
