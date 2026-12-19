@@ -2217,12 +2217,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             (need_water_cam_realign ||
              (!stick.is_multitouch() && (cam_align_now - last_water_cam_align_s) >= 1.5));
         if (want_water_cam_align) {
-            const int max_passes = need_water_cam_realign ? 4 : 1;
+            // 巡逻中（moved==true）每次最多执行 1 步限幅转镜（<=100px），然后立即回到主循环重新观察真实白线与水体，
+            // 避免多 pass 连续盲转（4x140px）在转角处过冲 180° 把水体甩到对侧。
+            const int max_passes = (need_water_cam_realign && !moved) ? 4 : 1;
             const double deadband_deg =
                 (locked_water_side != 0)
-                    ? (moved ? 18.0 : kPondWaterSideDeadbandDeg)
+                    ? (moved ? 22.0 : kPondWaterSideDeadbandDeg)
                     : (moved ? (need_water_cam_realign ? 22.0 : 24.0) : 15.0);
-            const double max_step_dx = need_water_cam_realign ? 140.0 : 120.0;
+            const double max_step_dx = moved ? 100.0 : (need_water_cam_realign ? 140.0 : 120.0);
             const double deg_per_px = stick.effective_deg_per_camera_px720();
             bool turned_any = false;
             ImageView align_water = scene_water_view;
@@ -3101,13 +3103,69 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 clear_stale_turn_state();
                 release_sprint_hold(TouchReleaseReason::Risk);
                 if (pond_scene_water_valid(scene)) {
-                    // 画面水面仍清晰可见时，镜头俯角正常；跳过重复压视角与甩镜，改沿干侧短步移出双白边盲区。
+                    // 画面水面仍清晰可见时，镜头俯角正常：优先直接朝可见白线最近像素跨步回线，
+                    // 避免角色钓完鱼停在岸边石坎上却沿旧 heading 原地撞墙/撞瀑布隔断连续失线。
                     const double cur_scale = ctx.mapper->scale();
                     const ImageView rec_water = scene.water.mask_small.view();
                     double step_ang = heading;
-                    bool found_dry = !ray_hits_water(rec_water, geometry, route.feet, step_ang, cur_scale, false);
+                    bool found_dry = false;
+                    if (cfg.route_material == "white_line" && !scene.white_line_mask.empty()) {
+                        const auto& wl = scene.white_line_mask;
+                        const int mw = wl.width();
+                        const int mh = wl.height();
+                        if (mw > 0 && mh > 0) {
+                            const double sx = static_cast<double>(geometry.width) / static_cast<double>(mw);
+                            const double sy = static_cast<double>(geometry.height) / static_cast<double>(mh);
+                            const double fx = static_cast<double>(route.feet.x);
+                            const double fy = static_cast<double>(route.feet.y);
+                            double best_d2 = 1e18;
+                            double best_x = fx;
+                            double best_y = fy;
+                            const auto* d = wl.data();
+                            for (int y = 0; y < mh; ++y) {
+                                const auto* row = d + static_cast<std::size_t>(y) * static_cast<std::size_t>(mw);
+                                for (int x = 0; x < mw; ++x) {
+                                    if (row[x] == 0) continue;
+                                    const double gx = (static_cast<double>(x) + 0.5) * sx;
+                                    const double gy = (static_cast<double>(y) + 0.5) * sy;
+                                    const double dx = gx - fx;
+                                    const double dy = gy - fy;
+                                    const double d2 = dx * dx + dy * dy;
+                                    if (d2 >= (18.0 * cur_scale) * (18.0 * cur_scale) && d2 < best_d2) {
+                                        best_d2 = d2;
+                                        best_x = gx;
+                                        best_y = gy;
+                                    }
+                                }
+                            }
+                            if (best_d2 < 1e17) {
+                                step_ang = std::atan2(best_y - fy, best_x - fx);
+                                if (post_move_lost_recoveries >= 3) {
+                                    const double jitter = (post_move_lost_recoveries % 2 == 0) ? 0.55 : -0.55;
+                                    step_ang = std::remainder(step_ang + jitter, 2.0 * std::numbers::pi);
+                                }
+                                found_dry = true;
+                            }
+                        }
+                    }
                     if (!found_dry) {
-                        for (const double delta : {std::numbers::pi * 0.5, -std::numbers::pi * 0.5, std::numbers::pi}) {
+                        const auto wc = compute_weighted_water_centroid_720(
+                            rec_water, geometry, cur_scale,
+                            static_cast<double>(route.feet.x) / std::max(0.25, cur_scale),
+                            static_cast<double>(route.feet.y) / std::max(0.25, cur_scale));
+                        if (wc.has_value()) {
+                            const double away_water = std::atan2(
+                                static_cast<double>(route.feet.y) / std::max(0.25, cur_scale) - wc->y,
+                                static_cast<double>(route.feet.x) / std::max(0.25, cur_scale) - wc->x);
+                            const double offset = (post_move_lost_recoveries % 3 == 1)
+                                                      ? 0.0
+                                                      : ((post_move_lost_recoveries % 3 == 2) ? 0.70 : -0.70);
+                            step_ang = std::remainder(away_water + offset, 2.0 * std::numbers::pi);
+                            found_dry = !ray_hits_water(rec_water, geometry, route.feet, step_ang, cur_scale, false);
+                        }
+                    }
+                    if (!found_dry) {
+                        for (const double delta : {0.0, std::numbers::pi * 0.5, -std::numbers::pi * 0.5, std::numbers::pi}) {
                             const double cand = std::remainder(heading + delta, 2.0 * std::numbers::pi);
                             if (!ray_hits_water(rec_water, geometry, route.feet, cand, cur_scale, false)) {
                                 step_ang = cand;
@@ -3117,11 +3175,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         }
                     }
                     if (found_dry) {
-                        (void)stick.step_move(step_ang, 0.65, 0.28, /*release_after=*/true);
+                        const double rec_dur = (post_move_lost_recoveries >= 2) ? 0.42 : 0.34;
+                        (void)stick.step_move(step_ang, 0.70, rec_dur, /*release_after=*/true);
                     }
                     clear_motion_anchor();
                     detail::emit_warn(ctx, "巡逻途中短暂失线（第 " + std::to_string(post_move_lost_recoveries) +
-                                               "/6 次），水面清晰已沿干侧短步脱盲重锁白线");
+                                               "/6 次），水面清晰已朝白线/干侧跨步重锁白线");
                 } else {
                     (void)lock_top_down_pitch(ctx, stick, kPondPostFishPitchPasses);
                     need_water_cam_realign = true;
