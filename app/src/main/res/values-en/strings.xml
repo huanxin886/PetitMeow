@@ -3086,7 +3086,7 @@
 
     <!-- Built-in preview frame pacing and optical-flow interpolation (Global Dangerous Setting) -->
     <string name="settings_dangerous_badge">Dangerous</string>
-    <string name="settings_preview_smoothness_title">Preview Pacing &amp; Interpolation</string>
+    <string name="settings_preview_smoothness_title">Frame Interpolation</string>
     <string name="settings_preview_smoothness_off">Original Passthrough (Default)</string>
     <string name="settings_preview_smoothness_pacing">Real-Frame Pacing (Experimental)</string>
     <string name="settings_preview_smoothness_optical_flow">Optical Flow 60 FPS (Dangerous)</string>

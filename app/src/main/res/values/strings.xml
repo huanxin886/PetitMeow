@@ -3072,7 +3072,7 @@
 
     <!-- 内置预览稳帧与光流补帧（全局危险性设置） -->
     <string name="settings_dangerous_badge">危险设置</string>
-    <string name="settings_preview_smoothness_title">预览稳帧与补帧</string>
+    <string name="settings_preview_smoothness_title">补帧</string>
     <string name="settings_preview_smoothness_off">原画直通（默认）</string>
     <string name="settings_preview_smoothness_pacing">真帧稳帧（实验性）</string>
     <string name="settings_preview_smoothness_optical_flow">光流补帧 60 FPS（危险）</string>

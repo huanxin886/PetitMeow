@@ -1,6 +1,11 @@
 package com.aliothmoon.maafw.ui.stats
 
 import android.widget.Toast
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -281,25 +289,82 @@ internal fun AccountSwitcherBar(
             }
         }
 
-        // 悬浮小卡片下拉切换（Popup 独立浮层，不触发下方图表重排，丝滑不卡顿，支持上下滑动）
-        if (pickerExpanded && triggerSize.width > 0) {
+        // 悬浮小卡片下拉切换（Popup 独立浮层 + GPU graphicsLayer 展开/收起动画，不触发下方图表重排，丝滑不卡顿）
+        val popupTransitionState = remember { MutableTransitionState(false) }
+        popupTransitionState.targetState = pickerExpanded
+        val showPopup = (popupTransitionState.currentState || popupTransitionState.targetState) &&
+            triggerSize.width > 0
+        if (showPopup) {
             Popup(
                 alignment = Alignment.TopStart,
                 offset = IntOffset(0, triggerSize.height + popupGapPx),
                 onDismissRequest = { pickerExpanded = false },
                 properties = PopupProperties(focusable = true),
             ) {
-                Surface(
-                    modifier = Modifier.width(with(density) { triggerSize.width.toDp() }),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                    ),
-                    shadowElevation = 8.dp,
-                    tonalElevation = 4.dp,
+                val transition = rememberTransition(popupTransitionState, label = "account_picker_popup")
+                val popupAlpha by transition.animateFloat(
+                    transitionSpec = {
+                        if (targetState) {
+                            tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                        } else {
+                            tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                        }
+                    },
+                    label = "account_picker_alpha",
+                ) { visible -> if (visible) 1f else 0f }
+                val popupScaleY by transition.animateFloat(
+                    transitionSpec = {
+                        if (targetState) {
+                            tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        } else {
+                            tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                        }
+                    },
+                    label = "account_picker_scale_y",
+                ) { visible -> if (visible) 1f else 0.84f }
+                val popupScaleX by transition.animateFloat(
+                    transitionSpec = {
+                        if (targetState) {
+                            tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        } else {
+                            tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                        }
+                    },
+                    label = "account_picker_scale_x",
+                ) { visible -> if (visible) 1f else 0.96f }
+                val popupTranslationY by transition.animateFloat(
+                    transitionSpec = {
+                        if (targetState) {
+                            tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        } else {
+                            tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                        }
+                    },
+                    label = "account_picker_translation_y",
+                ) { visible -> if (visible) 0f else with(density) { -8.dp.toPx() } }
+
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .graphicsLayer {
+                            alpha = popupAlpha
+                            scaleY = popupScaleY
+                            scaleX = popupScaleX
+                            translationY = popupTranslationY
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                        },
                 ) {
+                    Surface(
+                        modifier = Modifier.width(with(density) { triggerSize.width.toDp() }),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                        ),
+                        shadowElevation = 8.dp,
+                        tonalElevation = 4.dp,
+                    ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -418,6 +483,7 @@ internal fun AccountSwitcherBar(
                             }
                         }
                     }
+                }
                 }
             }
         }

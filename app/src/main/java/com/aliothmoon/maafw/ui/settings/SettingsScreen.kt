@@ -280,8 +280,9 @@ fun SettingsScreen(
                 // 6. 日志与诊断（日志详细程度与调试图像抽屉、归档/错误日志、导出、遥测与隐私）
                 LogAndDiagnosticsSection(state, onIntent, onOpenRunLogArchive, onOpenAppLog, onExportLogs)
 
-                // 7. 更新与关于 + 默认收起的开发者模式
-                AboutSection(state, settingsState, onSettingsIntent)
+                // 7. 更新、关于与默认收起的开发者模式
+                UpdateSection(settingsState, onSettingsIntent)
+                AboutSection(state)
                 DeveloperModeSection(
                     state = state,
                     settingsState = settingsState,
@@ -892,16 +893,45 @@ private fun Context.openLink(url: String) {
 
 private const val APP_REPOSITORY_URL = "https://github.com/huanxin886/PetitMeow"
 
+/** 只剩启动自检与自动下载两个开关；源/渠道/CDK 与检查、下载入口在首页的更新卡 */
 @Composable
-private fun AboutSection(
-    state: SessionUiState,
-    settingsState: SettingsUiState,
+private fun UpdateSection(
+    state: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
+    val update = state.update
+    // 下载过程中更新设置锁死，防止改到进行中那一轮的语义；VM 写入口有二次校验
+    val settingsEnabled = !update.downloading
+    MaaSettingsSection(
+        title = stringResource(R.string.settings_section_update),
+        revealToken = sectionRevealToken(SettingsSections.UPDATE),
+    ) {
+        SettingSearchTarget(SettingAnchors.AUTO_CHECK_UPDATE) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_update_auto_check),
+                icon = MaaIcons.Update,
+                checked = update.autoCheckUpdate,
+                enabled = settingsEnabled,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoCheckUpdate(it)) },
+            )
+        }
+        SettingSearchTarget(SettingAnchors.AUTO_DOWNLOAD_UPDATE) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_update_auto_download),
+                icon = MaaIcons.Download,
+                info = stringResource(R.string.settings_update_auto_download_desc),
+                checked = update.autoDownloadUpdate,
+                enabled = update.autoCheckUpdate && settingsEnabled,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoDownloadUpdate(it)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutSection(state: SessionUiState) {
     val context = LocalContext.current
     val metadata = state.projectMetadata
-    val update = settingsState.update
-    val updateSettingsEnabled = !update.downloading
     var licenseVisible by remember { mutableStateOf(false) }
     var welcomeVisible by remember { mutableStateOf(false) }
     val okHttpClient: OkHttpClient = koinInject()
@@ -918,28 +948,9 @@ private fun AboutSection(
     }
 
     MaaSettingsSection(
-        title = stringResource(R.string.settings_section_update_about),
-        revealToken = sectionRevealToken(SettingsSections.ABOUT) ?: sectionRevealToken(SettingsSections.UPDATE),
+        title = stringResource(R.string.settings_about),
+        revealToken = sectionRevealToken(SettingsSections.ABOUT),
     ) {
-        SettingSearchTarget(SettingAnchors.AUTO_CHECK_UPDATE) {
-            MaaSettingSwitchRow(
-                title = stringResource(R.string.settings_update_auto_check),
-                icon = MaaIcons.Update,
-                checked = update.autoCheckUpdate,
-                enabled = updateSettingsEnabled,
-                onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoCheckUpdate(it)) },
-            )
-        }
-        SettingSearchTarget(SettingAnchors.AUTO_DOWNLOAD_UPDATE) {
-            MaaSettingSwitchRow(
-                title = stringResource(R.string.settings_update_auto_download),
-                icon = MaaIcons.Download,
-                info = stringResource(R.string.settings_update_auto_download_desc),
-                checked = update.autoDownloadUpdate,
-                enabled = update.autoCheckUpdate && updateSettingsEnabled,
-                onCheckedChange = { onSettingsIntent(SettingsIntent.SetAutoDownloadUpdate(it)) },
-            )
-        }
         SettingSearchTarget(SettingAnchors.ABOUT) {
             AboutHeader(name = appLabel, icon = metadata.icon, description = metadata.description)
         }
