@@ -8003,12 +8003,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                          " near=" + std::to_string(startup_pier.near_feet_px) +
                          " grass=" + std::to_string(static_cast<int>(scene.inland_grass_ratio * 100.0)) + "%");
             const bool startup_dock_facing_bridge =
-                scene.ocean.ocean_ratio < 0.08 &&
-                scene.raw_deep_ocean_ratio < 0.06 &&
+                scene.ocean.ocean_ratio < 0.14 &&
+                scene.raw_deep_ocean_ratio < 0.11 &&
                 (scene.pier_ratio >= 0.12 || startup_pier.near_feet_px >= 2500 ||
                  startup_pier.under_feet_px >= 1200);
             const bool startup_dock_facing_sea =
-                (scene.ocean.ocean_ratio >= 0.08 || scene.raw_deep_ocean_ratio >= 0.06) &&
+                (scene.ocean.ocean_ratio >= 0.14 || scene.raw_deep_ocean_ratio >= 0.11) &&
                 (scene.pier_ratio >= 0.16 ||
                  (startup_pier.under_feet_px >= 3500 && startup_pier.near_feet_px >= 7000));
             const bool startup_on_home_dock =

@@ -2380,9 +2380,6 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                 hit.has_value()) {
                 return hit->box.center();
             }
-            if (has_top_home_return_visual_cue(fv, *ctx.mapper)) {
-                return detail::map_pt_720(*ctx.mapper, 728.0, 48.0);
-            }
             return std::nullopt;
         };
 
