@@ -883,7 +883,8 @@ std::optional<Rect> FishDetectorOnnx::compute_ocean_search_roi(const ImageView& 
 }
 
 std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_frame,
-                                                          FishLetterboxMeta* out_meta) {
+                                                          FishLetterboxMeta* out_meta,
+                                                          const FishDetLutTable* lut) {
     FishLetterboxMeta meta{};
     meta.input_w = kInputW;
     meta.input_h = kInputH;
@@ -931,16 +932,38 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_f
     float* dst_b = dst_g + plane;
 
     const int rc = resized.channels();
-    for (int y = 0; y < nh; ++y) {
-        const std::uint8_t* srow = resized.row(y);
-        const std::size_t dst_row = static_cast<std::size_t>(pad_y + y) * static_cast<std::size_t>(kInputW) +
-                                    static_cast<std::size_t>(pad_x);
-        for (int x = 0; x < nw; ++x) {
-            const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(rc);
-            const std::size_t idx = dst_row + static_cast<std::size_t>(x);
-            dst_r[idx] = static_cast<float>(sp[2]) * kInv255;
-            dst_g[idx] = static_cast<float>(sp[1]) * kInv255;
-            dst_b[idx] = static_cast<float>(sp[0]) * kInv255;
+    if (lut != nullptr) {
+        const auto& lut_r = lut->lut[0];
+        const auto& lut_g = lut->lut[1];
+        const auto& lut_b = lut->lut[2];
+        for (int y = 0; y < nh; ++y) {
+            const std::uint8_t* srow = resized.row(y);
+            const std::size_t dst_row =
+                static_cast<std::size_t>(pad_y + y) * static_cast<std::size_t>(kInputW) +
+                static_cast<std::size_t>(pad_x);
+            for (int x = 0; x < nw; ++x) {
+                const std::uint8_t* sp =
+                    srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(rc);
+                const std::size_t idx = dst_row + static_cast<std::size_t>(x);
+                dst_r[idx] = lut_r[sp[2]];
+                dst_g[idx] = lut_g[sp[1]];
+                dst_b[idx] = lut_b[sp[0]];
+            }
+        }
+    } else {
+        for (int y = 0; y < nh; ++y) {
+            const std::uint8_t* srow = resized.row(y);
+            const std::size_t dst_row =
+                static_cast<std::size_t>(pad_y + y) * static_cast<std::size_t>(kInputW) +
+                static_cast<std::size_t>(pad_x);
+            for (int x = 0; x < nw; ++x) {
+                const std::uint8_t* sp =
+                    srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(rc);
+                const std::size_t idx = dst_row + static_cast<std::size_t>(x);
+                dst_r[idx] = static_cast<float>(sp[2]) * kInv255;
+                dst_g[idx] = static_cast<float>(sp[1]) * kInv255;
+                dst_b[idx] = static_cast<float>(sp[0]) * kInv255;
+            }
         }
     }
     return tensor;
@@ -951,7 +974,8 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox_roi(const ImageView& b
                                                               FishLetterboxMeta* out_meta,
                                                               const ImageView& water_mask_small,
                                                               const ImageView& pier_mask_small,
-                                                              const FishRoiPreprocessOptions& opts) {
+                                                              const FishRoiPreprocessOptions& opts,
+                                                              const FishDetLutTable* lut) {
     FishLetterboxMeta meta{};
     meta.input_w = kInputW;
     meta.input_h = kInputH;
@@ -1055,6 +1079,7 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox_roi(const ImageView& b
     }
 
     const int rc = resized.channels();
+    const bool use_lut = (lut != nullptr);
     const float keep = 1.0f - blend;
     const float pad_mix = kLetterboxPadFloat * blend;
     for (int y = 0; y < nh; ++y) {
@@ -1083,9 +1108,9 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox_roi(const ImageView& b
         for (int x = 0; x < nw; ++x) {
             const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(rc);
             const std::size_t idx = dst_row + static_cast<std::size_t>(x);
-            float rv = static_cast<float>(sp[2]) * kInv255;
-            float gv = static_cast<float>(sp[1]) * kInv255;
-            float bv = static_cast<float>(sp[0]) * kInv255;
+            float rv = use_lut ? lut->lut[0][sp[2]] : (static_cast<float>(sp[2]) * kInv255);
+            float gv = use_lut ? lut->lut[1][sp[1]] : (static_cast<float>(sp[1]) * kInv255);
+            float bv = use_lut ? lut->lut[2][sp[0]] : (static_cast<float>(sp[0]) * kInv255);
             if (apply_mask) {
                 const bool in_pier = (prow != nullptr && prow[px_map[static_cast<std::size_t>(x)]] != 0);
                 const bool in_water = (wrow == nullptr || wrow[wx_map[static_cast<std::size_t>(x)]] != 0);
@@ -1257,8 +1282,16 @@ std::vector<FishDetBox> FishDetectorOnnx::detect(const ImageView& bgr_frame,
     if (!ready()) {
         return {};
     }
+    FishDetLutTable lut_table{};
+    const FishDetLutTable* lut_ptr = nullptr;
+    if (lut_controller_.is_enabled()) {
+        lut_table = lut_controller_.observe_and_get_lut(bgr_frame, {}, {});
+        if (!lut_table.is_identity) {
+            lut_ptr = &lut_table;
+        }
+    }
     FishLetterboxMeta meta{};
-    const std::vector<float> input = preprocess_letterbox(bgr_frame, &meta);
+    const std::vector<float> input = preprocess_letterbox(bgr_frame, &meta, lut_ptr);
     if (input.empty()) {
         return {};
     }
@@ -1297,9 +1330,17 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_in_roi(const ImageView& bgr_fra
     if (!ready()) {
         return {};
     }
+    FishDetLutTable lut_table{};
+    const FishDetLutTable* lut_ptr = nullptr;
+    if (lut_controller_.is_enabled()) {
+        lut_table = lut_controller_.observe_and_get_lut(bgr_frame, roi_rect, water_mask_small);
+        if (!lut_table.is_identity) {
+            lut_ptr = &lut_table;
+        }
+    }
     FishLetterboxMeta meta{};
-    const std::vector<float> input =
-        preprocess_letterbox_roi(bgr_frame, roi_rect, &meta, water_mask_small, pier_mask_small, opts);
+    const std::vector<float> input = preprocess_letterbox_roi(
+        bgr_frame, roi_rect, &meta, water_mask_small, pier_mask_small, opts, lut_ptr);
     if (input.empty()) {
         return {};
     }
@@ -2144,6 +2185,8 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.beachcombing_det_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_BEACHCOMBING_DET", "auto");
     opts.beachcombing_det_crop_precision =
         read_env_str_or_default("PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP", "auto");
+    opts.fish_det_lut = fish_det_lut_config_from_env();
+    opts.fish_det_lut_enabled = opts.fish_det_lut.enabled;
     return opts;
 }
 
@@ -2353,6 +2396,11 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         load_report_.fish_det,
                                         diag_warnings)) {
         any_loaded = true;
+    }
+    {
+        FishDetLutConfig lut_cfg = opts.fish_det_lut;
+        lut_cfg.enabled = opts.fish_det_lut.enabled || opts.fish_det_lut_enabled;
+        fish.set_lut_config(lut_cfg);
     }
     if (load_inland_seg_chain(inland_seg,
                               resolver,

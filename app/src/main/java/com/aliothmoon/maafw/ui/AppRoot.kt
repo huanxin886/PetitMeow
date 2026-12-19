@@ -1154,6 +1154,7 @@ fun AppRoot(
                 onTouch = { x, y, action, contact ->
                     viewModel.onIntent(SessionIntent.PreviewTouch(x, y, action, contact))
                 },
+                onSendText = { text -> viewModel.sendPreviewText(text) },
                 content = previewContent,
                 activeVirtualDisplayId = activeVirtualDisplayId,
                 hadActiveVirtualDisplay = hadActiveVirtualDisplay,

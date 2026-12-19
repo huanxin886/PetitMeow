@@ -205,12 +205,6 @@ jobs:
             label: universal
             bundle_models: true
             primary: false
-          # 无模型精简版（-PbundleModels=false）：
-          # 仅发 arm64 且使用 arm64-nomodel 标签（旧客户端 ABI_MARKERS 索引 1 > 0），防误选且不破坏 universal
-          - abi: arm64-v8a
-            label: arm64-nomodel
-            bundle_models: false
-            primary: false
     uses: ./.github/workflows/_build-and-check.yml
     permissions:
       contents: read
@@ -287,16 +281,6 @@ jobs:
             echo "::error::未找到可发布的构建产物（release-assets/ 为空）"
             exit 1
           fi
-          # 拆分标准资产与无模型精简包：先上传标准包再追加 nomodel，确保标准 arm64-v8a 在 API assets 列表中始终靠前
-          std_files=()
-          nomodel_files=()
-          for f in "${files[@]}"; do
-            if [[ "$(basename "${f}")" == *-nomodel.apk* ]]; then
-              nomodel_files+=("${f}")
-            else
-              std_files+=("${f}")
-            fi
-          done
 
           notes="${RUNNER_TEMP}/release-notes.md"
           {
@@ -319,8 +303,6 @@ jobs:
               case "${apk}" in
                 *-universal.apk)
                   desc='多 ABI 通用包（`arm64-v8a` + `x86_64`，真机与模拟器通用，体积更大）' ;;
-                *-arm64-nomodel.apk)
-                  desc='Android `arm64-v8a` 无模型精简包（不含内置 ONNX 模型，极致小包体，需配合独立资源包使用）' ;;
                 *-arm64-v8a.apk)
                   desc='Android `arm64-v8a` 安装包（真机首选，内置主力 INT8 视觉 + FP16-B OCR 与 `libpetit_agent.so`）' ;;
                 *-x86_64.apk)
@@ -365,12 +347,7 @@ jobs:
               exit 0
             fi
             echo "[INFO] Release ${TAG} 已存在且 force_publish=true，执行幂等覆盖上传与说明更新。"
-            if (( ${#std_files[@]} > 0 )); then
-              gh release upload "${TAG}" "${std_files[@]}" --repo "${REPO}" --clobber
-            fi
-            if (( ${#nomodel_files[@]} > 0 )); then
-              gh release upload "${TAG}" "${nomodel_files[@]}" --repo "${REPO}" --clobber
-            fi
+            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
             gh release edit "${TAG}" \
               --repo "${REPO}" \
               "${edit_pre_flag[@]}" \
@@ -378,12 +355,7 @@ jobs:
               --notes-file "${notes}"
           elif [[ "${rel_state}" == "draft" ]]; then
             echo "[INFO] 检测到同名草稿 Release ${TAG}，覆盖上传产物并正式发布。"
-            if (( ${#std_files[@]} > 0 )); then
-              gh release upload "${TAG}" "${std_files[@]}" --repo "${REPO}" --clobber
-            fi
-            if (( ${#nomodel_files[@]} > 0 )); then
-              gh release upload "${TAG}" "${nomodel_files[@]}" --repo "${REPO}" --clobber
-            fi
+            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
             gh release edit "${TAG}" \
               --repo "${REPO}" \
               --draft=false \
@@ -398,10 +370,7 @@ jobs:
               "${create_pre_flag[@]}" \
               --title "PetitMeow ${TAG}" \
               --notes-file "${notes}" \
-              "${std_files[@]}"
-            if (( ${#nomodel_files[@]} > 0 )); then
-              gh release upload "${TAG}" "${nomodel_files[@]}" --repo "${REPO}" --clobber
-            fi
+              "${files[@]}"
           fi
           echo "published=true" >> "${GITHUB_OUTPUT}"
 

@@ -15,12 +15,19 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateIntOffsetAsState
+import androidx.compose.animation.core.spring
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
@@ -32,15 +39,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.OndemandVideo
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -57,6 +73,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -65,12 +83,16 @@ import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.hypot
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -599,12 +621,130 @@ private fun PreviewInactiveOverlay(
  * 必须挂在 AppRoot 顶层而不是 pager 里，否则盖不住底部 tab 栏
  * 进出时接管系统栏与屏幕方向，退出时一律还原成进来前的值
  */
+internal enum class PreviewButtonHorizontalEdge {
+    LEFT,
+    RIGHT,
+}
+
+/**
+ * 全屏预览悬浮键盘按钮的停靠锚点：默认贴右侧正中央（`RIGHT`, `yFraction = 0.5f`），
+ * 拖动松手后自动吸附到左/右边缘并按纵向比例持久化，跨分辨率/横竖屏保持相对位置。
+ */
+internal data class PreviewKeyboardButtonAnchor(
+    val edge: PreviewButtonHorizontalEdge = PreviewButtonHorizontalEdge.RIGHT,
+    val yFraction: Float = DEFAULT_Y_FRACTION,
+) {
+    companion object {
+        const val DEFAULT_Y_FRACTION = 0.5f
+    }
+}
+
+private const val PREVIEW_UI_PREFS_NAME = "preview_ui_prefs"
+private const val KEY_KEYBOARD_BTN_ANCHOR = "keyboard_button_anchor"
+
+internal fun clampPreviewKeyboardAnchor(anchor: PreviewKeyboardButtonAnchor): PreviewKeyboardButtonAnchor {
+    val safeY = if (anchor.yFraction.isFinite()) {
+        anchor.yFraction.coerceIn(0f, 1f)
+    } else {
+        PreviewKeyboardButtonAnchor.DEFAULT_Y_FRACTION
+    }
+    return anchor.copy(yFraction = safeY)
+}
+
+internal fun encodePreviewKeyboardButtonAnchor(anchor: PreviewKeyboardButtonAnchor): String {
+    val safe = clampPreviewKeyboardAnchor(anchor)
+    val edgeToken = if (safe.edge == PreviewButtonHorizontalEdge.LEFT) "left" else "right"
+    return "$edgeToken:${safe.yFraction}"
+}
+
+internal fun decodePreviewKeyboardButtonAnchor(raw: String?): PreviewKeyboardButtonAnchor {
+    if (raw.isNullOrBlank()) return PreviewKeyboardButtonAnchor()
+    val sep = raw.indexOf(':')
+    if (sep <= 0 || sep >= raw.lastIndex) return PreviewKeyboardButtonAnchor()
+    val edge = when (raw.substring(0, sep).trim().lowercase()) {
+        "left" -> PreviewButtonHorizontalEdge.LEFT
+        "right" -> PreviewButtonHorizontalEdge.RIGHT
+        else -> return PreviewKeyboardButtonAnchor()
+    }
+    val yFraction = raw.substring(sep + 1).trim().toFloatOrNull()
+        ?.takeIf { it.isFinite() }
+        ?: return PreviewKeyboardButtonAnchor()
+    return clampPreviewKeyboardAnchor(PreviewKeyboardButtonAnchor(edge = edge, yFraction = yFraction))
+}
+
+internal fun resolvePreviewKeyboardButtonOffset(
+    anchor: PreviewKeyboardButtonAnchor,
+    containerSize: IntSize,
+    buttonSizePx: Int,
+    edgeMarginPx: Int,
+    verticalMarginPx: Int,
+): IntOffset {
+    val safe = clampPreviewKeyboardAnchor(anchor)
+    val maxX = (containerSize.width - buttonSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val minX = edgeMarginPx.coerceAtMost(maxX)
+    val x = when (safe.edge) {
+        PreviewButtonHorizontalEdge.LEFT -> minX
+        PreviewButtonHorizontalEdge.RIGHT -> maxX
+    }
+    val maxY = (containerSize.height - buttonSizePx - verticalMarginPx).coerceAtLeast(verticalMarginPx)
+    val minY = verticalMarginPx.coerceAtMost(maxY)
+    val y = if (maxY > minY) {
+        (minY + (maxY - minY) * safe.yFraction).roundToInt().coerceIn(minY, maxY)
+    } else {
+        minY
+    }
+    return IntOffset(x, y)
+}
+
+internal fun snapPreviewKeyboardButtonToEdge(
+    currentLeftPx: Float,
+    currentTopPx: Float,
+    containerSize: IntSize,
+    buttonSizePx: Int,
+    verticalMarginPx: Int,
+): PreviewKeyboardButtonAnchor {
+    val centerX = currentLeftPx + buttonSizePx / 2f
+    val edge = if (centerX < containerSize.width / 2f) {
+        PreviewButtonHorizontalEdge.LEFT
+    } else {
+        PreviewButtonHorizontalEdge.RIGHT
+    }
+    val maxY = (containerSize.height - buttonSizePx - verticalMarginPx).coerceAtLeast(verticalMarginPx)
+    val minY = verticalMarginPx.coerceAtMost(maxY)
+    val yFraction = if (maxY > minY) {
+        ((currentTopPx - minY) / (maxY - minY).toFloat()).coerceIn(0f, 1f)
+    } else {
+        PreviewKeyboardButtonAnchor.DEFAULT_Y_FRACTION
+    }
+    return PreviewKeyboardButtonAnchor(edge = edge, yFraction = yFraction)
+}
+
+private fun loadPreviewKeyboardButtonAnchor(context: Context): PreviewKeyboardButtonAnchor {
+    val raw = runCatching {
+        context.applicationContext
+            .getSharedPreferences(PREVIEW_UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_KEYBOARD_BTN_ANCHOR, null)
+    }.getOrNull()
+    return decodePreviewKeyboardButtonAnchor(raw)
+}
+
+private fun savePreviewKeyboardButtonAnchor(context: Context, anchor: PreviewKeyboardButtonAnchor) {
+    runCatching {
+        context.applicationContext
+            .getSharedPreferences(PREVIEW_UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_KEYBOARD_BTN_ANCHOR, encodePreviewKeyboardButtonAnchor(anchor))
+            .apply()
+    }
+}
+
 @Composable
 internal fun FullscreenPreview(
     resolution: DisplayResolution,
     onExit: () -> Unit,
     onTouch: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
     content: @Composable () -> Unit,
+    onSendText: (suspend (String) -> Boolean)? = null,
     activeVirtualDisplayId: Int? = null,
     hadActiveVirtualDisplay: Boolean = false,
     runMode: RunMode? = null,
@@ -612,13 +752,16 @@ internal fun FullscreenPreview(
     watchdogState: WatchdogState? = null,
     running: Boolean? = null,
 ) {
-    val activity = LocalContext.current.findActivity()
+    val context = LocalContext.current
+    val activity = context.findActivity()
     val sessionVm = rememberOptionalSessionViewModel()
     val sessionState = sessionVm?.uiState?.collectAsStateWithLifecycle()?.value
     val effectiveRunMode = runMode ?: sessionState?.runMode
     val effectivePrivilegedConnected = privilegedConnected ?: sessionState?.privilegedServiceConnected
     val effectiveWatchdogState = watchdogState ?: sessionState?.watchdogState
     val effectiveRunning = running ?: sessionState?.runner?.phase?.isBusy
+    val effectiveSendText: (suspend (String) -> Boolean)? = onSendText
+        ?: sessionVm?.let { vm -> { text -> vm.sendPreviewText(text) } }
     val interactiveState = if (
         activeVirtualDisplayId != null &&
         effectiveRunMode != null &&
@@ -636,6 +779,16 @@ internal fun FullscreenPreview(
         )
     } else {
         PreviewInteractiveState.INTERACTIVE
+    }
+
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var keyboardButtonAnchor by remember { mutableStateOf(loadPreviewKeyboardButtonAnchor(context)) }
+    var inputBarVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(effectiveRunning, interactiveState) {
+        if (effectiveRunning == true || interactiveState != PreviewInteractiveState.INTERACTIVE) {
+            inputBarVisible = false
+        }
     }
 
     DisposableEffect(activity) {
@@ -657,12 +810,19 @@ internal fun FullscreenPreview(
         onDispose { if (original != null) activity.requestedOrientation = original }
     }
 
-    BackHandler(onBack = onExit)
+    BackHandler {
+        if (inputBarVisible) {
+            inputBarVisible = false
+        } else {
+            onExit()
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .onSizeChanged { containerSize = it },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -686,6 +846,35 @@ internal fun FullscreenPreview(
                 modifier = Modifier.align(Alignment.Center),
             )
         }
+        if (
+            interactiveState == PreviewInteractiveState.INTERACTIVE &&
+            effectiveRunning != true &&
+            effectiveSendText != null &&
+            !inputBarVisible &&
+            containerSize.width > 0 &&
+            containerSize.height > 0
+        ) {
+            DraggablePreviewKeyboardButton(
+                containerSize = containerSize,
+                anchor = keyboardButtonAnchor,
+                onAnchorChanged = { nextAnchor ->
+                    keyboardButtonAnchor = nextAnchor
+                    savePreviewKeyboardButtonAnchor(context, nextAnchor)
+                },
+                onClick = { inputBarVisible = true },
+                modifier = Modifier.align(Alignment.TopStart),
+            )
+        }
+        if (inputBarVisible && effectiveSendText != null) {
+            PreviewTextInputOverlay(
+                onSendText = effectiveSendText,
+                onDismiss = { inputBarVisible = false },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .imePadding(),
+            )
+        }
         IconButton(
             onClick = onExit,
             modifier = Modifier
@@ -698,6 +887,223 @@ internal fun FullscreenPreview(
                 tint = Color.White,
                 modifier = Modifier.size(MaaDesignTokens.IconSize.md),
             )
+        }
+    }
+}
+
+@Composable
+private fun DraggablePreviewKeyboardButton(
+    containerSize: IntSize,
+    anchor: PreviewKeyboardButtonAnchor,
+    onAnchorChanged: (PreviewKeyboardButtonAnchor) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val buttonSizeDp = 44.dp
+    val buttonSizePx = with(density) { buttonSizeDp.roundToPx() }
+    val edgeMarginPx = with(density) { 12.dp.roundToPx() }
+    val verticalMarginPx = with(density) { 16.dp.roundToPx() }
+
+    val targetOffset = resolvePreviewKeyboardButtonOffset(
+        anchor = anchor,
+        containerSize = containerSize,
+        buttonSizePx = buttonSizePx,
+        edgeMarginPx = edgeMarginPx,
+        verticalMarginPx = verticalMarginPx,
+    )
+    var isDragging by remember { mutableStateOf(false) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    val animatedOffset by animateIntOffsetAsState(
+        targetValue = if (isDragging) {
+            IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt())
+        } else {
+            targetOffset
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "previewKeyboardButtonSnap",
+    )
+    val latestTargetOffset by rememberUpdatedState(targetOffset)
+    val latestOnAnchorChanged by rememberUpdatedState(onAnchorChanged)
+    val latestOnClick by rememberUpdatedState(onClick)
+    val displayOffset = if (isDragging) {
+        IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt())
+    } else {
+        animatedOffset
+    }
+
+    Box(
+        modifier = modifier
+            .offset { displayOffset }
+            .size(buttonSizeDp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = if (isDragging) 0.78f else 0.56f))
+            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+            .pointerInput(containerSize, buttonSizePx, edgeMarginPx, verticalMarginPx) {
+                val touchSlop = viewConfiguration.touchSlop
+                val minX = edgeMarginPx.toFloat()
+                val maxX = (containerSize.width - buttonSizePx - edgeMarginPx)
+                    .coerceAtLeast(edgeMarginPx)
+                    .toFloat()
+                val minY = verticalMarginPx.toFloat()
+                val maxY = (containerSize.height - buttonSizePx - verticalMarginPx)
+                    .coerceAtLeast(verticalMarginPx)
+                    .toFloat()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    var currentLeft = latestTargetOffset.x.toFloat()
+                    var currentTop = latestTargetOffset.y.toFloat()
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var dragged = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.changedToUpIgnoreConsumed()) {
+                            change.consume()
+                            break
+                        }
+                        val delta = change.position - change.previousPosition
+                        if (delta != Offset.Zero) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (!dragged && hypot(totalDx, totalDy) >= touchSlop) {
+                                dragged = true
+                                isDragging = true
+                            }
+                            if (dragged) {
+                                currentLeft = (currentLeft + delta.x).coerceIn(minX, maxX)
+                                currentTop = (currentTop + delta.y).coerceIn(minY, maxY)
+                                dragOffset = Offset(currentLeft, currentTop)
+                            }
+                            change.consume()
+                        }
+                    }
+                    if (dragged) {
+                        isDragging = false
+                        latestOnAnchorChanged(
+                            snapPreviewKeyboardButtonToEdge(
+                                currentLeftPx = currentLeft,
+                                currentTopPx = currentTop,
+                                containerSize = containerSize,
+                                buttonSizePx = buttonSizePx,
+                                verticalMarginPx = verticalMarginPx,
+                            ),
+                        )
+                    } else {
+                        latestOnClick()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Keyboard,
+            contentDescription = stringResource(R.string.preview_keyboard_button_cd),
+            tint = Color.White,
+            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+        )
+    }
+}
+
+@Composable
+private fun PreviewTextInputOverlay(
+    onSendText: suspend (String) -> Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    var text by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    val failMessage = stringResource(R.string.preview_text_input_failed)
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    fun submit() {
+        val payload = text
+        if (payload.isEmpty() || sending) return
+        sending = true
+        scope.launch {
+            val ok = runCatching { onSendText(payload) }.getOrDefault(false)
+            sending = false
+            if (ok) {
+                text = ""
+                onDismiss()
+            } else {
+                Toast.makeText(context, failMessage, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                }
+            },
+        shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
+        color = Color.Black.copy(alpha = 0.84f),
+        contentColor = Color.White,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = MaaDesignTokens.Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester),
+                singleLine = true,
+                enabled = !sending,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.preview_text_input_placeholder),
+                        color = Color.White.copy(alpha = 0.6f),
+                    )
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submit() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    cursorColor = Color.White,
+                    focusedBorderColor = Color.White.copy(alpha = 0.7f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.35f),
+                ),
+            )
+            IconButton(
+                onClick = { submit() },
+                enabled = text.isNotEmpty() && !sending,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                    contentDescription = stringResource(R.string.preview_text_input_send),
+                    tint = if (text.isNotEmpty() && !sending) Color.White else Color.White.copy(alpha = 0.38f),
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                enabled = !sending,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.preview_text_input_close),
+                    tint = Color.White.copy(alpha = 0.85f),
+                )
+            }
         }
     }
 }

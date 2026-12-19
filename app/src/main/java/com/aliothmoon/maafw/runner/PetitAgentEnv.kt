@@ -36,6 +36,13 @@ object PetitAgentEnv {
     const val KEY_MODEL_PRECISION_BEACHCOMBING_DET_CROP = "PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP"
     const val KEY_ACCOUNT_SALT_FILE = "PETIT_ACCOUNT_SALT_FILE"
     const val KEY_MULTI_ACCOUNT_STATS = "PETIT_MULTI_ACCOUNT_STATS"
+    const val KEY_FISH_DET_LUT = "PETIT_FISH_DET_LUT"
+    const val KEY_FISH_DET_LUT_MODE = "PETIT_FISH_DET_LUT_MODE"
+    const val KEY_FISH_DET_LUT_DARK_LUMA_THRESHOLD = "PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD"
+    const val KEY_FISH_DET_LUT_GAMMA_MIN = "PETIT_FISH_DET_LUT_GAMMA_MIN"
+    const val KEY_FISH_DET_LUT_WB = "PETIT_FISH_DET_LUT_WB"
+    const val KEY_FISH_DET_LUT_GAIN_MAX = "PETIT_FISH_DET_LUT_GAIN_MAX"
+    const val KEY_FISH_DET_LUT_UPDATE_INTERVAL = "PETIT_FISH_DET_LUT_UPDATE_INTERVAL"
 
     private const val MIN_VALID_DISPLAY_DPI = 80
     private const val MAX_VALID_DISPLAY_DPI = 1200
@@ -135,6 +142,7 @@ object PetitAgentEnv {
         displayShortSide: Int? = null,
         accountSaltFile: String? = null,
         multiAccountStatsEnabled: Boolean? = null,
+        fishDetLut: FishDetLutConfig? = null,
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
@@ -168,6 +176,33 @@ object PetitAgentEnv {
             }
             if (multiAccountStatsEnabled != null) {
                 put(KEY_MULTI_ACCOUNT_STATS, if (multiAccountStatsEnabled) "1" else "0")
+            }
+            if (fishDetLut != null && fishDetLut.enabled) {
+                put(KEY_FISH_DET_LUT, "1")
+                put(KEY_FISH_DET_LUT_MODE, FishDetLutConfig.sanitizeMode(fishDetLut.mode))
+                put(
+                    KEY_FISH_DET_LUT_DARK_LUMA_THRESHOLD,
+                    FishDetLutConfig.formatPctDecimal(
+                        FishDetLutConfig.clampDarkLumaThresholdPct(fishDetLut.darkLumaThresholdPct),
+                    ),
+                )
+                put(
+                    KEY_FISH_DET_LUT_GAMMA_MIN,
+                    FishDetLutConfig.formatPctDecimal(
+                        FishDetLutConfig.clampGammaMinPct(fishDetLut.gammaMinPct),
+                    ),
+                )
+                put(KEY_FISH_DET_LUT_WB, if (fishDetLut.wbEnabled) "1" else "0")
+                put(
+                    KEY_FISH_DET_LUT_GAIN_MAX,
+                    FishDetLutConfig.formatPctDecimal(
+                        FishDetLutConfig.clampGainMaxPct(fishDetLut.gainMaxPct),
+                    ),
+                )
+                put(
+                    KEY_FISH_DET_LUT_UPDATE_INTERVAL,
+                    FishDetLutConfig.sanitizeUpdateInterval(fishDetLut.updateInterval).toString(),
+                )
             }
         }
     }

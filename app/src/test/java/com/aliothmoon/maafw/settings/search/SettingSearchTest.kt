@@ -270,4 +270,18 @@ class SettingSearchTest {
             assertFalse("en keywords must not contain retired name $retired", enKeywords.contains(retired, ignoreCase = true))
         }
     }
+
+    @Test
+    fun `experimental fish det lut entry is indexed and reveals its drawer`() {
+        val lutEntry = SettingSearchIndex.staticEntries.singleOrNull { it.anchor == SettingAnchors.FISH_DET_LUT }
+        assertTrue("FISH_DET_LUT must be indexed in staticEntries", lutEntry != null)
+        assertEquals(
+            SettingsSections.EXPERIMENTAL,
+            (lutEntry!!.location as SettingLocation.Section).sectionKey,
+        )
+        assertTrue(
+            "FISH_DET_LUT drawer must auto-expand on anchor reveal",
+            "anchorRevealToken(SettingAnchors.FISH_DET_LUT)" in mainSources,
+        )
+    }
 }

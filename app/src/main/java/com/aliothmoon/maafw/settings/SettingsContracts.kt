@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.runner.DeviceConfigReport
+import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -43,6 +44,7 @@ data class SettingsUiState(
     val virtualDisplayFocusBoost: Boolean = false,
     val previewSmoothnessMode: PreviewSmoothnessMode = PreviewSmoothnessMode.OFF,
     val multiAccountStatsEnabled: Boolean = true,
+    val fishDetLut: FishDetLutConfig = FishDetLutConfig(),
 )
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -179,6 +181,34 @@ sealed interface SettingsIntent {
     data class SetVirtualDisplayFocusBoost(val enabled: Boolean) : SettingsIntent
     data class SetPreviewSmoothnessMode(val mode: PreviewSmoothnessMode) : SettingsIntent
     data class SetMultiAccountStatsEnabled(val enabled: Boolean) : SettingsIntent
+    data class SetFishDetLutEnabled(
+        val enabled: Boolean,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetFishDetLutMode(
+        val mode: String,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetFishDetLutDarkLumaThresholdPct(
+        val pct: Int,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetFishDetLutGammaMinPct(
+        val pct: Int,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetFishDetLutWbEnabled(
+        val enabled: Boolean,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetFishDetLutGainMaxPct(
+        val pct: Int,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetFishDetLutUpdateInterval(
+        val interval: Int,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
     data object CheckUpdate : SettingsIntent
     data object DownloadUpdate : SettingsIntent
     data object CancelDownload : SettingsIntent

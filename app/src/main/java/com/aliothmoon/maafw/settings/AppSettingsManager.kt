@@ -25,6 +25,7 @@ import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
+import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.ResolutionPreset
@@ -336,6 +337,31 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _multiAccountStatsEnabled = MutableStateFlow(defaults.multiAccountStatsEnabled.toBoolean())
     override val multiAccountStatsEnabled: StateFlow<Boolean> = _multiAccountStatsEnabled.asStateFlow()
 
+    private val _fishDetLutEnabled = MutableStateFlow(defaults.fishDetLutEnabled.toBoolean())
+    override val fishDetLutEnabled: StateFlow<Boolean> = _fishDetLutEnabled.asStateFlow()
+
+    private val _fishDetLutMode = MutableStateFlow(FishDetLutConfig.sanitizeMode(defaults.fishDetLutMode))
+    override val fishDetLutMode: StateFlow<String> = _fishDetLutMode.asStateFlow()
+
+    private val _fishDetLutDarkLumaThresholdPct =
+        MutableStateFlow(FishDetLutConfig.parseDarkLumaThresholdPct(defaults.fishDetLutDarkLumaThresholdPct))
+    override val fishDetLutDarkLumaThresholdPct: StateFlow<Int> = _fishDetLutDarkLumaThresholdPct.asStateFlow()
+
+    private val _fishDetLutGammaMinPct =
+        MutableStateFlow(FishDetLutConfig.parseGammaMinPct(defaults.fishDetLutGammaMinPct))
+    override val fishDetLutGammaMinPct: StateFlow<Int> = _fishDetLutGammaMinPct.asStateFlow()
+
+    private val _fishDetLutWbEnabled = MutableStateFlow(defaults.fishDetLutWbEnabled.toBoolean())
+    override val fishDetLutWbEnabled: StateFlow<Boolean> = _fishDetLutWbEnabled.asStateFlow()
+
+    private val _fishDetLutGainMaxPct =
+        MutableStateFlow(FishDetLutConfig.parseGainMaxPct(defaults.fishDetLutGainMaxPct))
+    override val fishDetLutGainMaxPct: StateFlow<Int> = _fishDetLutGainMaxPct.asStateFlow()
+
+    private val _fishDetLutUpdateInterval =
+        MutableStateFlow(FishDetLutConfig.parseUpdateInterval(defaults.fishDetLutUpdateInterval))
+    override val fishDetLutUpdateInterval: StateFlow<Int> = _fishDetLutUpdateInterval.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -427,6 +453,14 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _virtualDisplayFocusBoost.value = s.virtualDisplayFocusBoost.toBoolean()
                 _previewSmoothnessMode.value = PreviewSmoothnessMode.parse(s.previewSmoothnessMode)
                 _multiAccountStatsEnabled.value = s.multiAccountStatsEnabled.toBoolean()
+                _fishDetLutEnabled.value = s.fishDetLutEnabled.toBoolean()
+                _fishDetLutMode.value = FishDetLutConfig.sanitizeMode(s.fishDetLutMode)
+                _fishDetLutDarkLumaThresholdPct.value =
+                    FishDetLutConfig.parseDarkLumaThresholdPct(s.fishDetLutDarkLumaThresholdPct)
+                _fishDetLutGammaMinPct.value = FishDetLutConfig.parseGammaMinPct(s.fishDetLutGammaMinPct)
+                _fishDetLutWbEnabled.value = s.fishDetLutWbEnabled.toBoolean()
+                _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
+                _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -761,6 +795,46 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         context.dataStore.edit { it[multiAccountStatsEnabled] = enabled.toString() }
         _multiAccountStatsEnabled.value = enabled
         com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(enabled)
+    }
+
+    override suspend fun setFishDetLutEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[fishDetLutEnabled] = enabled.toString() }
+        _fishDetLutEnabled.value = enabled
+    }
+
+    override suspend fun setFishDetLutMode(mode: String): Unit = with(AppSettingsSchema) {
+        val sanitized = FishDetLutConfig.sanitizeMode(mode)
+        context.dataStore.edit { it[fishDetLutMode] = sanitized }
+        _fishDetLutMode.value = sanitized
+    }
+
+    override suspend fun setFishDetLutDarkLumaThresholdPct(pct: Int): Unit = with(AppSettingsSchema) {
+        val clamped = FishDetLutConfig.clampDarkLumaThresholdPct(pct)
+        context.dataStore.edit { it[fishDetLutDarkLumaThresholdPct] = clamped.toString() }
+        _fishDetLutDarkLumaThresholdPct.value = clamped
+    }
+
+    override suspend fun setFishDetLutGammaMinPct(pct: Int): Unit = with(AppSettingsSchema) {
+        val clamped = FishDetLutConfig.clampGammaMinPct(pct)
+        context.dataStore.edit { it[fishDetLutGammaMinPct] = clamped.toString() }
+        _fishDetLutGammaMinPct.value = clamped
+    }
+
+    override suspend fun setFishDetLutWbEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[fishDetLutWbEnabled] = enabled.toString() }
+        _fishDetLutWbEnabled.value = enabled
+    }
+
+    override suspend fun setFishDetLutGainMaxPct(pct: Int): Unit = with(AppSettingsSchema) {
+        val clamped = FishDetLutConfig.clampGainMaxPct(pct)
+        context.dataStore.edit { it[fishDetLutGainMaxPct] = clamped.toString() }
+        _fishDetLutGainMaxPct.value = clamped
+    }
+
+    override suspend fun setFishDetLutUpdateInterval(interval: Int): Unit = with(AppSettingsSchema) {
+        val sanitized = FishDetLutConfig.sanitizeUpdateInterval(interval)
+        context.dataStore.edit { it[fishDetLutUpdateInterval] = sanitized.toString() }
+        _fishDetLutUpdateInterval.value = sanitized
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */
