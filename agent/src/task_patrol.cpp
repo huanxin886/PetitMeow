@@ -13044,6 +13044,35 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         }
 
         if (trigger_stall) {
+            // 卡滞（画面零位移）时优先做一次节流断网/顶号兜底 OCR，避免在陌生暗色掉线弹窗上先白跑转镜滑步脱困。
+            if (const auto nr = net_guard.check_throttled(
+                    ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/4.0);
+                !nr.ok_to_continue()) {
+                res.ok = false;
+                res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    network_fatal_triggered = true;
+                    res.interrupt_reason = "network_fatal";
+                }
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                session_interrupted = true;
+                break;
+            } else if (nr.recovered()) {
+                no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
+                hud_missing_since = -1.0;
+                hud_no_ocean_since = -1.0;
+                lost_coast_streak = 0;
+                unknown_side_scan_fails = 0;
+                (void)lock_top_down_pitch(ctx, stick, 4);
+                last_pitch_t = ctx.clock->now_s();
+                stall_ticks = 0;
+                place_history.clear();
+                place_warned = false;
+                stall_grace_until = last_pitch_t + 2.0;
+                prev_frame = {};
+                if (nav.active()) nav_trk.reset(last_pitch_t);
+                continue;
+            }
             const auto rec = recover_from_accidental_dialogue(
                 ctx, &stick, 12.0, /*relock_pitch_after=*/true, &fv);
             if (rec.was_blocked) {
