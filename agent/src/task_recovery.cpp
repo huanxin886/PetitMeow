@@ -1994,16 +1994,18 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         };
         Image prev_dock_f;
         int dock_fwd_stalls = 0;
-        constexpr int kMaxExtraDockSteps = 8;
+        constexpr int kMaxExtraDockSteps = 14;
         for (int ext = 0; ext < kMaxExtraDockSteps && !ctx.should_stop(); ++ext) {
             auto dc = ctx.frames->capture();
             if (!dc.ok() || dc.value.empty()) break;
             const DockCoastProbe dp = probe_dock_coast_frame(ctx, dc.value.view());
             const double dp_inland_land = std::max(dp.inland_grass_ratio, dp.inland_snow_ratio);
-            if (!is_still_on_dock(dp) || dp_inland_land >= 0.14) {
-                if (extra_dock_steps > 0 && dp_inland_land < 0.10 && !ctx.should_stop()) {
-                    // 刚迈出大码头北端坡道口，再补 0.45s 缓冲步离栈道边缘，防止横移蹭回护栏。
-                    (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.45, /*release_after=*/true);
+            const bool still_on_heavy_deck =
+                dp.pier_detected || dp.pier_near_feet_px >= 12000 || dp.pier_under_feet_px >= 6000;
+            if ((!is_still_on_dock(dp) || dp_inland_land >= 0.22) && !still_on_heavy_deck) {
+                if (extra_dock_steps > 0 && dp_inland_land < 0.20 && !ctx.should_stop()) {
+                    // 刚迈出大码头北端坡道口，再补 0.90s 缓冲步彻底离开港口木栈道/咖啡厅雨棚区，防止横移蹭回护栏。
+                    (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.90, /*release_after=*/true);
                 }
                 break;
             }
