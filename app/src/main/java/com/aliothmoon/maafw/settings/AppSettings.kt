@@ -319,4 +319,32 @@ data class AppSettings(
      */
     @PrefKey(default = "true")
     val multiAccountStatsEnabled: String = "true",
+
+    /** 实验性设置：鱼影暗夜 3x256 LUT 预处理总开关（默认关闭；严禁加入 PORTABLE_SETTINGS） */
+    @PrefKey(default = "false")
+    val fishDetLutEnabled: String = "false",
+
+    /** 实验性设置：鱼影暗夜 LUT 预设模式（night_gamma / night_gamma_strong / wb_and_gamma / custom） */
+    @PrefKey(default = "night_gamma")
+    val fishDetLutMode: String = "night_gamma",
+
+    /** 实验性设置：鱼影暗夜 LUT 暗度触发阈值百分比（12..60，对应 0.12..0.60） */
+    @PrefKey(default = "28")
+    val fishDetLutDarkLumaThresholdPct: String = "28",
+
+    /** 实验性设置：鱼影暗夜 LUT 暗部 Gamma 下限百分比（50..100，对应 0.50..1.00） */
+    @PrefKey(default = "78")
+    val fishDetLutGammaMinPct: String = "78",
+
+    /** 实验性设置：鱼影暗夜 LUT 灰世界白平衡开关（默认关闭） */
+    @PrefKey(default = "false")
+    val fishDetLutWbEnabled: String = "false",
+
+    /** 实验性设置：鱼影暗夜 LUT 白平衡增益上限百分比（100..160，对应 1.00..1.60） */
+    @PrefKey(default = "135")
+    val fishDetLutGainMaxPct: String = "135",
+
+    /** 实验性设置：鱼影暗夜 LUT 统计刷新间隔帧数（30 / 45 / 60） */
+    @PrefKey(default = "45")
+    val fishDetLutUpdateInterval: String = "45",
 )

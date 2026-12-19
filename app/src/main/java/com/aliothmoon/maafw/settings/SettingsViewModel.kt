@@ -16,6 +16,7 @@ import com.aliothmoon.maafw.runner.CpuInferenceBounds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DeviceConfigProbe
 import com.aliothmoon.maafw.runner.DeviceConfigReport
+import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.runner.ScannedModelVariants
@@ -227,6 +228,26 @@ class SettingsViewModel(
         )
     }
 
+    private val fishDetLutPanel: Flow<FishDetLutConfig> = combine(
+        appSettings.fishDetLutEnabled,
+        appSettings.fishDetLutMode,
+        appSettings.fishDetLutDarkLumaThresholdPct,
+        appSettings.fishDetLutGammaMinPct,
+        appSettings.fishDetLutWbEnabled,
+    ) { enabled, mode, darkPct, gammaPct, wbEnabled ->
+        FishDetLutConfig(
+            enabled = enabled,
+            mode = mode,
+            darkLumaThresholdPct = darkPct,
+            gammaMinPct = gammaPct,
+            wbEnabled = wbEnabled,
+        )
+    }.combine(appSettings.fishDetLutGainMaxPct) { base, gainMaxPct ->
+        base.copy(gainMaxPct = gainMaxPct)
+    }.combine(appSettings.fishDetLutUpdateInterval) { base, interval ->
+        base.copy(updateInterval = interval)
+    }
+
     val uiState: StateFlow<SettingsUiState> = combine(
         permissionGateway.state,
         updatePanel,
@@ -269,6 +290,8 @@ class SettingsViewModel(
         base.copy(continueOnTaskFailure = continueOnFailure)
     }.combine(appSettings.maxConsecutiveTaskFailures) { base, maxFailures ->
         base.copy(maxConsecutiveTaskFailures = maxFailures)
+    }.combine(fishDetLutPanel) { base, lut ->
+        base.copy(fishDetLut = lut)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -421,6 +444,60 @@ class SettingsViewModel(
                 multiAccountToggleJob = viewModelScope.launch {
                     appSettings.setMultiAccountStatsEnabled(intent.enabled)
                 }
+            }
+
+            is SettingsIntent.SetFishDetLutEnabled -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setFishDetLutEnabled(intent.enabled)
+            }
+
+            is SettingsIntent.SetFishDetLutMode -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                val target = appSettings.fishDetLutConfigSnapshot().withPresetMode(intent.mode)
+                appSettings.setFishDetLutMode(target.mode)
+                if (target.mode != FishDetLutConfig.MODE_CUSTOM) {
+                    appSettings.setFishDetLutDarkLumaThresholdPct(target.darkLumaThresholdPct)
+                    appSettings.setFishDetLutGammaMinPct(target.gammaMinPct)
+                    appSettings.setFishDetLutWbEnabled(target.wbEnabled)
+                    appSettings.setFishDetLutGainMaxPct(target.gainMaxPct)
+                }
+            }
+
+            is SettingsIntent.SetFishDetLutDarkLumaThresholdPct -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setFishDetLutDarkLumaThresholdPct(intent.pct)
+                if (appSettings.fishDetLutEnabled.value) {
+                    appSettings.setFishDetLutMode(FishDetLutConfig.MODE_CUSTOM)
+                }
+            }
+
+            is SettingsIntent.SetFishDetLutGammaMinPct -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setFishDetLutGammaMinPct(intent.pct)
+                if (appSettings.fishDetLutEnabled.value) {
+                    appSettings.setFishDetLutMode(FishDetLutConfig.MODE_CUSTOM)
+                }
+            }
+
+            is SettingsIntent.SetFishDetLutWbEnabled -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setFishDetLutWbEnabled(intent.enabled)
+                if (appSettings.fishDetLutEnabled.value) {
+                    appSettings.setFishDetLutMode(FishDetLutConfig.MODE_CUSTOM)
+                }
+            }
+
+            is SettingsIntent.SetFishDetLutGainMaxPct -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setFishDetLutGainMaxPct(intent.pct)
+                if (appSettings.fishDetLutEnabled.value) {
+                    appSettings.setFishDetLutMode(FishDetLutConfig.MODE_CUSTOM)
+                }
+            }
+
+            is SettingsIntent.SetFishDetLutUpdateInterval -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setFishDetLutUpdateInterval(intent.interval)
             }
 
             SettingsIntent.CheckUpdate -> {

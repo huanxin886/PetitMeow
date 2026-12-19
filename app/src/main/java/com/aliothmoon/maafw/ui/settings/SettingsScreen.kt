@@ -240,6 +240,13 @@ fun SettingsScreen(
                     onOpenAiSettings = onOpenAiSettings,
                 )
 
+                // 3.5 实验性设置（默认收起：鱼影暗夜 LUT 预处理等）
+                ExperimentalSettingsSection(
+                    state = state,
+                    settingsState = settingsState,
+                    onSettingsIntent = onSettingsIntent,
+                )
+
                 // 4. 外观与通知提醒（主题、主题风格/页面缩放/语言抽屉、自定义背景、画中画与通知）
                 DisplaySection(
                     state = state,

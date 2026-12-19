@@ -504,6 +504,7 @@ object CapabilityFactory {
                     foregroundSafeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext),
                     displayDpi = effectiveDpi,
                     displayShortSide = effectiveShortSide,
+                    fishDetLut = appSettings.fishDetLutConfigSnapshot(),
                 )
             },
         )

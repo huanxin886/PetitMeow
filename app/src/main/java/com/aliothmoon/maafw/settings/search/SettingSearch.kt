@@ -32,6 +32,7 @@ object SettingsSections {
     const val PI = "settings.pi"
     const val MCP = "settings.mcp"
     const val AI = "settings.ai"
+    const val EXPERIMENTAL = "settings.experimental"
     const val OTHER = "settings.other"
     const val ABOUT = "settings.about"
 
@@ -72,6 +73,7 @@ object SettingAnchors {
     const val DEVICE_CONFIG_CHECK = "ai.device_config_check"
     const val AI_INFERENCE_THREADS = "ai.inference_threads"
     const val AI_INFERENCE_PRECISION = "ai.inference_precision"
+    const val FISH_DET_LUT = "experimental.fish_det_lut"
     const val FISHING_STATS = "petit.fishing_stats"
     const val BACKEND = "other.backend"
     const val PRESERVE_ROOT_PRIVILEGE = "other.preserve_root_privilege"
@@ -162,6 +164,7 @@ object SettingSearchIndex {
     private val pi = section(SettingsSections.PI, R.string.settings_section_pi)
     private val mcp = section(SettingsSections.MCP, R.string.mcp_settings_title)
     private val ai = section(SettingsSections.AI, R.string.settings_section_performance_inference)
+    private val experimental = section(SettingsSections.EXPERIMENTAL, R.string.settings_section_experimental)
     private val other = section(SettingsSections.OTHER, R.string.settings_section_runtime_permissions)
     private val about = section(SettingsSections.ABOUT, R.string.settings_about)
 
@@ -241,6 +244,13 @@ object SettingSearchIndex {
             SettingAnchors.AI_INFERENCE_PRECISION,
             R.string.settings_ai_inference_desc,
             R.string.search_keywords_ai_inference,
+        ),
+        entry(
+            R.string.settings_fish_det_lut_title,
+            experimental,
+            SettingAnchors.FISH_DET_LUT,
+            R.string.settings_fish_det_lut_enable_desc,
+            R.string.search_keywords_fish_det_lut,
         ),
         entry(R.string.fishing_stats_entry_title, fishingStatsPage, SettingAnchors.FISHING_STATS, R.string.fishing_stats_entry_desc, R.string.search_keywords_fishing_stats),
         entry(R.string.permission_backend, other, SettingAnchors.BACKEND, keywordsRes = R.string.search_keywords_backend),

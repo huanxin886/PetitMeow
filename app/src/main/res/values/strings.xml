@@ -3092,4 +3092,27 @@
     <string name="preview_fps_tag_thermal">温控降级</string>
     <string name="preview_fps_tag_degraded">已降级</string>
     <string name="account_switch_locked_running">任务运行中已锁定当前账号账本，停止任务后可切换</string>
+
+    <!-- 实验性设置：鱼影暗夜 LUT 预处理 -->
+    <string name="settings_section_experimental">实验性设置</string>
+    <string name="settings_experimental_badge">实验</string>
+    <string name="settings_fish_det_lut_title">鱼影暗夜 LUT 预处理</string>
+    <string name="settings_fish_det_lut_info">对极暗夜间水面应用 3x256 LUT 亮度与可选白平衡预处理，仅作用于鱼影检测推理输入。默认关闭，防止白天水面误判或降检出。</string>
+    <string name="settings_fish_det_lut_status_off">已关闭</string>
+    <string name="settings_fish_det_lut_enable_title">启用暗夜 LUT 预处理</string>
+    <string name="settings_fish_det_lut_enable_desc">针对极暗夜间水面，默认关闭防误判</string>
+    <string name="settings_fish_det_lut_preset_title">预处理预设</string>
+    <string name="settings_fish_det_lut_mode_night_gamma">极暗温和 Gamma（推荐）</string>
+    <string name="settings_fish_det_lut_mode_night_gamma_short">极暗温和 Gamma</string>
+    <string name="settings_fish_det_lut_mode_night_gamma_strong">极暗强提亮</string>
+    <string name="settings_fish_det_lut_mode_wb_and_gamma">白平衡 + Gamma</string>
+    <string name="settings_fish_det_lut_mode_custom">自定义</string>
+    <string name="settings_fish_det_lut_dark_luma_title">暗度触发阈值</string>
+    <string name="settings_fish_det_lut_gamma_min_title">暗部 Gamma 下限</string>
+    <string name="settings_fish_det_lut_wb_title">灰世界白平衡</string>
+    <string name="settings_fish_det_lut_wb_desc">白天青蓝水体开启可能降检出，建议仅夜间偏色时开启</string>
+    <string name="settings_fish_det_lut_gain_max_title">白平衡增益上限</string>
+    <string name="settings_fish_det_lut_update_interval_title">统计刷新间隔</string>
+    <string name="settings_fish_det_lut_interval_frames_fmt">%1$d 帧</string>
+    <string name="search_keywords_fish_det_lut">实验 鱼影 暗夜 夜间 LUT 预处理 gamma 白平衡 提亮 暗度 fish_det</string>
 </resources>
