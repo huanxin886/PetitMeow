@@ -2484,18 +2484,27 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                 static_cast<double>(rbh.center.x) - pfx,
                                 static_cast<double>(rbh.center.y) - pfy) / s;
                         }
-                        // r100: 实心命中即稳停直抛 + 轻阻尼防甩飞：
+                        // r100/r115: 实心命中即稳停直抛 + 轻阻尼防甩飞：
                         // 1) 静态/慢速鱼实心命中且 <= 18px（或已收心/重锚 <= 36px）直接松手；
-                        // 2) 超出阈值才柔和微调：步幅封顶 32px（原 75px）、阻尼 0.78、kx/ky 钳制 [0.75/0.60, 1.35]，彻底杜绝往左上甩飞！
+                        // 2) r115 高置信实心命中快速通道：实心标定 >= 0.84 且 <= 46px 且浮标停稳时直接松手，避免因 core_release_r 过严强行微调后取消；
+                        // 3) 超出阈值才柔和微调：步幅封顶 32px（原 75px）、阻尼 0.78、kx/ky 钳制 [0.75/0.60, 1.35]，彻底杜绝往左上甩飞！
                         const bool pseudo_speed = (v_sp_720 > 145.0);
                         const bool dynamic_or_reloc = pseudo_speed || (telem.verify2_relocates > 0) || (v037_nudges >= 1 && v_sp_720 >= 20.0);
                         const double core_release_r_720 = (telem.verify2_relocates > 0)
                             ? eff_v037_release_max_dist_720
                             : (dynamic_or_reloc ? 36.0 : 18.0);
+                        const bool high_conf_solid_fast_release =
+                            (v037_nudges >= 1 || remain_s < 0.85) &&
+                            (rbh.state == BobberState::Hit) &&
+                            is_verified_solid_reticle(rbh) &&
+                            (!rbh.ai_used || rbh.ai_confidence >= 0.84) &&
+                            (nearby_d_720 <= 46.0) &&
+                            (drift_720 <= eff_v037_release_max_drift_720);
                         const bool solid_core_ready =
-                            (nearby_d_720 <= core_release_r_720) &&
-                            (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) &&
-                            (!rbh.ai_used || rbh.ai_confidence >= 0.65);
+                            high_conf_solid_fast_release ||
+                            ((nearby_d_720 <= core_release_r_720) &&
+                             (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) &&
+                             (!rbh.ai_used || rbh.ai_confidence >= 0.65));
                         const double nudge_thresh_720 = (valid_lead_speed && v_sp_720 >= 18.0) ? 16.0 : 18.0;
                         const double max_off_720 = (valid_lead_speed && v_sp_720 >= 18.0)
                             ? std::max(nearby_d_720, pred_d_720)
