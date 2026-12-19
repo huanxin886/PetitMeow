@@ -1132,15 +1132,19 @@ std::optional<double> compute_ocean_centroid_x_norm(const ImageView& mask_small)
 
 void turn_camera_horizontal_deg(TaskContext& ctx, VirtualJoystick& stick, double degrees) {
     if (ctx.should_stop() || std::abs(degrees) < 1.0) return;
-    const double deg_per_px = std::max(0.05, stick.effective_deg_per_camera_px720());
+    const bool has_online_cal = stick.calibrated_deg_per_camera_px720().has_value() ||
+                                global_calibrated_deg_per_camera_px720().has_value();
+    // 实测 720P@240dpi 分段拖拽受触控起步阈值(touchSlop)影响，无在线标定时默认增益偏乐观约 25%，需保守校正。
+    const double raw_dpp = std::max(0.05, stick.effective_deg_per_camera_px720());
+    const double deg_per_px = has_online_cal ? raw_dpp : std::max(0.08, raw_dpp * 0.78);
     double remaining = degrees / deg_per_px;
-    constexpr double kMaxSegPx720 = 220.0;
+    constexpr double kMaxSegPx720 = 260.0;
     while (std::abs(remaining) >= 1.0 && !ctx.should_stop()) {
         const double step = std::clamp(remaining, -kMaxSegPx720, kMaxSegPx720);
-        (void)stick.drag_camera(step, 0.0, 6, 0.020, /*resume_move=*/false);
+        (void)stick.drag_camera(step, 0.0, 8, 0.018, /*resume_move=*/false);
         remaining -= step;
         if (std::abs(remaining) >= 1.0 && ctx.clock != nullptr && !ctx.should_stop()) {
-            ctx.clock->sleep_s(0.03);
+            ctx.clock->sleep_s(0.04);
         }
     }
 }
@@ -1984,13 +1988,19 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
 
     // 1. 标准大码头出生点视角对齐（平视态判定区分度最高）：
     //    刚返航/落地默认镜头面向角色正面与大海灯塔（码头桥在镜头背后），先水平转镜 180° 对准角色背后，
-    //    让左前方的码头桥与岛上绿树进入视野；若当前已面向角色背后看到绿树与码头桥，则跳过转镜避免反转向海。
+    //    让左前方的码头桥与岛上绿树进入视野，并用平视帧视觉闭环确认已彻底背对大海（oc<6%）。
     if (cfg.align_camera_behind_spawn && !ctx.should_stop()) {
         bool need_turn_180 = cfg.force_turn_180_to_bridge;
         if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
             const DockCoastProbe pre = probe_dock_coast_frame(ctx, pre_cap.value.view());
             const double pre_land = std::max(pre.inland_grass_ratio, pre.inland_snow_ratio);
             const bool facing_sea = (pre.ocean_ratio >= 0.06 || pre.raw_deep_ratio >= 0.05) && pre_land < 0.03;
+            detail::emit_info(ctx, "标准大码头出港前探针: oc=" + std::to_string(static_cast<int>(pre.ocean_ratio * 100.0)) +
+                                       "% deep=" + std::to_string(static_cast<int>(pre.raw_deep_ratio * 100.0)) +
+                                       "% land=" + std::to_string(static_cast<int>(pre_land * 100.0)) +
+                                       "% pier=" + std::to_string(static_cast<int>(pre.pier_ratio * 100.0)) +
+                                       "% under=" + std::to_string(pre.pier_under_feet_px) +
+                                       " near=" + std::to_string(pre.pier_near_feet_px));
             if (pre_land >= 0.05 && pre.ocean_ratio < 0.06 && pre.raw_deep_ratio < 0.05) {
                 need_turn_180 = false;
             } else if (facing_sea) {
@@ -2000,7 +2010,21 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         if (need_turn_180 && !ctx.should_stop()) {
             detail::emit_info(ctx, "标准大码头出生点面向大海，先分段转镜 180° 对准角色背后以锁定码头桥……");
             turn_camera_horizontal_deg(ctx, stick, 180.0);
-            ctx.clock->sleep_s(0.20);
+            ctx.clock->sleep_s(0.22);
+            // 平视闭环复核：若仍见大片海面说明欠转，按 45° 补转直至彻底背对大海面向码头桥。
+            for (int fix = 0; fix < 3 && !ctx.should_stop(); ++fix) {
+                auto post_cap = ctx.frames->capture();
+                if (!post_cap.ok() || post_cap.value.empty()) break;
+                const DockCoastProbe post = probe_dock_coast_frame(ctx, post_cap.value.view());
+                if (post.ocean_ratio < 0.06 && post.raw_deep_ratio < 0.05) {
+                    break;
+                }
+                detail::emit_info(ctx, "转镜 180° 后仍见海面(oc=" +
+                                           std::to_string(static_cast<int>(post.ocean_ratio * 100.0)) +
+                                           "%)，补转 +45° 对准角色背后码头桥……");
+                turn_camera_horizontal_deg(ctx, stick, 45.0);
+                ctx.clock->sleep_s(0.20);
+            }
         } else {
             detail::emit_info(ctx, "视角已对准角色背后与码头桥，直接执行标准大码头固定出港动作……");
         }
@@ -2011,12 +2035,15 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     (void)lock_top_down_pitch(ctx, stick, std::clamp(cfg.pitch_passes, 1, 8));
     if (ctx.should_stop()) return res;
 
-    // 3. 标准大码头自定义固定出港动作：
-    //    (a) 从台阶顶向左上(-PI/2 - 0.50 rad)斜切绕过正前偏右的木箱堆，切入左前方码头桥中线；
-    //    (b) 沿码头桥正前方(-PI/2)笔直走出桥面踏上开阔沙滩，若仍在木桥上则视觉闭环续走直至彻底离桥。
+    // 3. 标准大码头自定义三段式固定出港动作：
+    //    (a) 先正前(-PI/2)走 0.55s 离开台阶，彻底越过角色左侧蓝色栏杆与木长椅；
+    //    (b) 再左前(-PI/2 - 0.65 rad)斜切绕过正前偏右的木箱堆，切入左前方码头桥中线；
+    //    (c) 沿码头桥正前方(-PI/2)笔直走出桥面踏上开阔沙滩，若仍在木桥上则视觉闭环续走直至彻底离桥。
     const double align_s = std::clamp(cfg.align_bridge_step_s, 0.0, 2.0);
     if (align_s >= 0.10 && !ctx.should_stop()) {
-        (void)stick.step_move(-VirtualJoystick::kPi * 0.5 - 0.50, 1.0, align_s, /*release_after=*/true);
+        (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.55, /*release_after=*/true);
+        if (ctx.should_stop()) return res;
+        (void)stick.step_move(-VirtualJoystick::kPi * 0.5 - 0.65, 1.0, std::max(0.85, align_s), /*release_after=*/true);
     }
     if (ctx.should_stop()) return res;
 
@@ -2119,10 +2146,23 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     res.buffer_direction = buffer_dir;
     if (ctx.should_stop()) return res;
 
-    // 5. 水平分段转镜 180° 对准海边。
+    // 5. 水平分段转镜 180° 对准海边（若欠转未见海面，按 45° 闭环补转直至锁定海面）。
     detail::emit_info(ctx, "已走出码头桥并留足沙滩缓冲，分段转镜 180° 对准海边……");
     turn_camera_horizontal_deg(ctx, stick, 180.0);
-    ctx.clock->sleep_s(0.20);
+    ctx.clock->sleep_s(0.22);
+    for (int fix = 0; fix < 3 && !ctx.should_stop(); ++fix) {
+        auto sea_cap = ctx.frames->capture();
+        if (!sea_cap.ok() || sea_cap.value.empty()) break;
+        const DockCoastProbe sp = probe_dock_coast_frame(ctx, sea_cap.value.view());
+        if (sp.ocean_ratio >= 0.06 || sp.raw_deep_ratio >= 0.05) {
+            break;
+        }
+        detail::emit_info(ctx, "转海 180° 后海面仍偏少(oc=" +
+                                   std::to_string(static_cast<int>(sp.ocean_ratio * 100.0)) +
+                                   "%)，补转 +45° 对准海边……");
+        turn_camera_horizontal_deg(ctx, stick, 45.0);
+        ctx.clock->sleep_s(0.20);
+    }
     if (ctx.should_stop()) return res;
 
     // 6. 视觉闭环自动朝海走到黄金海岸线（未见海时 360° 环扫自动锁海，见海后按质心微调对准海面）。
