@@ -1133,8 +1133,16 @@ std::optional<double> compute_ocean_centroid_x_norm(const ImageView& mask_small)
 void turn_camera_horizontal_deg(TaskContext& ctx, VirtualJoystick& stick, double degrees) {
     if (ctx.should_stop() || std::abs(degrees) < 1.0) return;
     const double deg_per_px = std::max(0.05, stick.effective_deg_per_camera_px720());
-    const double dx_720 = degrees / deg_per_px;
-    (void)stick.drag_camera(dx_720, 0.0, 6, 0.022, /*resume_move=*/false);
+    double remaining = degrees / deg_per_px;
+    constexpr double kMaxSegPx720 = 220.0;
+    while (std::abs(remaining) >= 1.0 && !ctx.should_stop()) {
+        const double step = std::clamp(remaining, -kMaxSegPx720, kMaxSegPx720);
+        (void)stick.drag_camera(step, 0.0, 6, 0.020, /*resume_move=*/false);
+        remaining -= step;
+        if (std::abs(remaining) >= 1.0 && ctx.clock != nullptr && !ctx.should_stop()) {
+            ctx.clock->sleep_s(0.03);
+        }
+    }
 }
 
 struct DockCoastProbe {
@@ -1974,11 +1982,44 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         return res;
     }
 
-    // 1. 先压至全俯视角，消除落地默认低仰角导致的远景蓝雾误判海域。
+    // 1. 标准大码头出生点视角对齐（平视态判定区分度最高）：
+    //    刚返航/落地默认镜头面向角色正面与大海灯塔（码头桥在镜头背后），先水平转镜 180° 对准角色背后，
+    //    让左前方的码头桥与岛上绿树进入视野；若当前已面向角色背后看到绿树与码头桥，则跳过转镜避免反转向海。
+    if (cfg.align_camera_behind_spawn && !ctx.should_stop()) {
+        bool need_turn_180 = cfg.force_turn_180_to_bridge;
+        if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+            const DockCoastProbe pre = probe_dock_coast_frame(ctx, pre_cap.value.view());
+            const double pre_land = std::max(pre.inland_grass_ratio, pre.inland_snow_ratio);
+            const bool facing_sea = (pre.ocean_ratio >= 0.06 || pre.raw_deep_ratio >= 0.05) && pre_land < 0.03;
+            if (pre_land >= 0.05 && pre.ocean_ratio < 0.06 && pre.raw_deep_ratio < 0.05) {
+                need_turn_180 = false;
+            } else if (facing_sea) {
+                need_turn_180 = true;
+            }
+        }
+        if (need_turn_180 && !ctx.should_stop()) {
+            detail::emit_info(ctx, "标准大码头出生点面向大海，先分段转镜 180° 对准角色背后以锁定码头桥……");
+            turn_camera_horizontal_deg(ctx, stick, 180.0);
+            ctx.clock->sleep_s(0.20);
+        } else {
+            detail::emit_info(ctx, "视角已对准角色背后与码头桥，直接执行标准大码头固定出港动作……");
+        }
+    }
+    if (ctx.should_stop()) return res;
+
+    // 2. 压至全俯视角，稳定后续桥面与海岸视觉判定。
     (void)lock_top_down_pitch(ctx, stick, std::clamp(cfg.pitch_passes, 1, 8));
     if (ctx.should_stop()) return res;
 
-    // 2. 确定性直线走出木码头北端，迈入宽阔开阔沙滩；若仍在长/大码头木栈道上则视觉闭环续走直至彻底离桥。
+    // 3. 标准大码头自定义固定出港动作：
+    //    (a) 从台阶顶向左上(-PI/2 - 0.50 rad)斜切绕过正前偏右的木箱堆，切入左前方码头桥中线；
+    //    (b) 沿码头桥正前方(-PI/2)笔直走出桥面踏上开阔沙滩，若仍在木桥上则视觉闭环续走直至彻底离桥。
+    const double align_s = std::clamp(cfg.align_bridge_step_s, 0.0, 2.0);
+    if (align_s >= 0.10 && !ctx.should_stop()) {
+        (void)stick.step_move(-VirtualJoystick::kPi * 0.5 - 0.50, 1.0, align_s, /*release_after=*/true);
+    }
+    if (ctx.should_stop()) return res;
+
     const double fwd_total = std::clamp(cfg.exit_dock_forward_s, 0.3, 4.0);
     const double fwd_seg = fwd_total * 0.5;
     for (int i = 0; i < 2 && !ctx.should_stop(); ++i) {
@@ -1994,7 +2035,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         };
         Image prev_dock_f;
         int dock_fwd_stalls = 0;
-        constexpr int kMaxExtraDockSteps = 14;
+        constexpr int kMaxExtraDockSteps = 12;
         for (int ext = 0; ext < kMaxExtraDockSteps && !ctx.should_stop(); ++ext) {
             auto dc = ctx.frames->capture();
             if (!dc.ok() || dc.value.empty()) break;
@@ -2004,8 +2045,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
                 dp.pier_detected || dp.pier_near_feet_px >= 12000 || dp.pier_under_feet_px >= 6000;
             if ((!is_still_on_dock(dp) || dp_inland_land >= 0.22) && !still_on_heavy_deck) {
                 if (extra_dock_steps > 0 && dp_inland_land < 0.20 && !ctx.should_stop()) {
-                    // 刚迈出大码头北端坡道口，再补 0.90s 缓冲步彻底离开港口木栈道/咖啡厅雨棚区，防止横移蹭回护栏。
-                    (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.90, /*release_after=*/true);
+                    (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.60, /*release_after=*/true);
                 }
                 break;
             }
@@ -2013,7 +2053,7 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
                 const double mad = compute_center_world_mad_gray(prev_dock_f.view(), dc.value.view());
                 if (mad >= 0.0 && mad < 2.5) {
                     if (++dock_fwd_stalls >= 2) {
-                        detail::emit_info(ctx, "出大码头直行遇前方阻挡，提前转入横向缓冲绕离……");
+                        detail::emit_info(ctx, "出码头桥直行遇前方阻挡，提前转入横向缓冲绕离……");
                         break;
                     }
                 } else {
@@ -2022,22 +2062,21 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
             }
             prev_dock_f = std::move(dc.value);
             if (extra_dock_steps == 0) {
-                detail::emit_info(ctx, "检测到长/大码头延伸段，视觉闭环继续直行直至彻底走出码头……");
+                detail::emit_info(ctx, "仍在码头桥延伸段，视觉闭环继续直行直至彻底下桥进入沙滩……");
             }
-            (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.55, /*release_after=*/true);
+            (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.50, /*release_after=*/true);
             ++extra_dock_steps;
         }
     }
     if (ctx.should_stop()) return res;
 
-    // 3. 留足横向安全缓冲空间（优先向东 E，任一段遇灯塔/玩家家具卡滞则立即自适应切换向西 W）。
-    const double base_buf_total = std::clamp(cfg.lateral_buffer_s, 0.4, 6.0);
-    const double buf_total = (extra_dock_steps > 0) ? std::min(6.0, base_buf_total + 1.0) : base_buf_total;
+    // 4. 下桥后沿开阔沙滩留足横向安全缓冲（默认优先西侧/左移避开东侧咖啡厅与拱门，遇阻自适应切换东侧）。
+    const double buf_total = std::clamp(cfg.lateral_buffer_s, 0.4, 6.0);
     constexpr int kBufferSegs = 4;
     const double buf_seg = buf_total / static_cast<double>(kBufferSegs);
-    int buffer_dir = 1; // +1=东侧(angle=0), -1=西侧(angle=PI)
-    int east_stalls = 0;
-    int east_pier_hits = 0;
+    int buffer_dir = -1; // -1=西侧(angle=PI，左侧开阔沙滩), +1=东侧(angle=0)
+    int primary_stalls = 0;
+    int primary_pier_hits = 0;
     auto is_on_wooden_deck = [](const DockCoastProbe& p) -> bool {
         return p.pier_detected || p.pier_near_feet_px >= 18000 || p.pier_under_feet_px >= 10000;
     };
@@ -2049,32 +2088,28 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
         const double ang = (buffer_dir > 0) ? 0.0 : VirtualJoystick::kPi;
         (void)stick.step_move(ang, 1.0, buf_seg, /*release_after=*/true);
         if (ctx.should_stop()) return res;
-        if (buffer_dir > 0 && cfg.lateral_stall_mad > 0.0) {
+        if (buffer_dir < 0 && cfg.lateral_stall_mad > 0.0) {
             if (auto ci = ctx.frames->capture(); ci.ok() && !ci.value.empty()) {
                 if (!prev_buf_frame.empty()) {
                     const double mad = compute_center_world_mad_gray(prev_buf_frame.view(), ci.value.view());
                     if (mad >= 0.0 && mad < cfg.lateral_stall_mad) {
-                        ++east_stalls;
+                        ++primary_stalls;
                     } else {
-                        east_stalls = 0;
+                        primary_stalls = 0;
                     }
                 }
                 const DockCoastProbe bp = probe_dock_coast_frame(ctx, ci.value.view());
                 if (is_on_wooden_deck(bp)) {
-                    ++east_pier_hits;
+                    ++primary_pier_hits;
                 } else {
-                    east_pier_hits = 0;
+                    primary_pier_hits = 0;
                 }
                 prev_buf_frame = std::move(ci.value);
-                if (east_stalls >= 2 || east_pier_hits >= 2) {
-                    // 东侧遇阻或踏入东侧大码头/咖啡厅木甲板：切向西侧完整走出横向缓冲（并补足反向抵消步）。
-                    buffer_dir = -1;
-                    detail::emit_info(ctx, east_pier_hits >= 2
-                                               ? "码头东侧缓冲仍处木甲板/咖啡厅平台，自动切换西侧走出开阔沙滩……"
-                                               : "码头东侧缓冲遇阻，自动切换西侧留足缓冲空间……");
-                    const int west_segs = kBufferSegs + (east_pier_hits >= 2 ? 2 : 0);
-                    for (int w = 0; w < west_segs && !ctx.should_stop(); ++w) {
-                        (void)stick.step_move(VirtualJoystick::kPi, 1.0, buf_seg, /*release_after=*/true);
+                if (primary_stalls >= 2 || primary_pier_hits >= 2) {
+                    buffer_dir = 1;
+                    detail::emit_info(ctx, "码头西侧缓冲遇阻，自动切换东侧留足开阔沙滩缓冲……");
+                    for (int e = 0; e < kBufferSegs + 1 && !ctx.should_stop(); ++e) {
+                        (void)stick.step_move(0.0, 1.0, buf_seg, /*release_after=*/true);
                     }
                     break;
                 }
@@ -2084,12 +2119,13 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     res.buffer_direction = buffer_dir;
     if (ctx.should_stop()) return res;
 
-    // 4. 水平转镜 180° 面向大海。
+    // 5. 水平分段转镜 180° 对准海边。
+    detail::emit_info(ctx, "已走出码头桥并留足沙滩缓冲，分段转镜 180° 对准海边……");
     turn_camera_horizontal_deg(ctx, stick, 180.0);
     ctx.clock->sleep_s(0.20);
     if (ctx.should_stop()) return res;
 
-    // 5. 视觉闭环自动朝海走到黄金海岸线（未见海时 360° 环扫自动锁海，见海后按质心微调对准海面）。
+    // 6. 视觉闭环自动朝海走到黄金海岸线（未见海时 360° 环扫自动锁海，见海后按质心微调对准海面）。
     auto check_reached = [&](const DockCoastProbe& p) -> bool {
         if (is_on_wooden_deck(p)) {
             return false;
@@ -2101,9 +2137,15 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     };
 
     DockCoastProbe last_probe{};
+    if (auto init_sea = ctx.frames->capture(); init_sea.ok() && !init_sea.value.empty()) {
+        last_probe = probe_dock_coast_frame(ctx, init_sea.value.view());
+        if (check_reached(last_probe)) {
+            res.reached_coast = true;
+        }
+    }
     int blind_steps = 0;
     const int max_steps = std::clamp(cfg.max_sea_walk_steps + (extra_dock_steps > 0 ? 3 : 0), 1, 12);
-    for (int step = 0; step < max_steps && !ctx.should_stop(); ++step) {
+    for (int step = 0; step < max_steps && !res.reached_coast && !ctx.should_stop(); ++step) {
         double move_ang = -VirtualJoystick::kPi * 0.5;
         if (last_probe.centroid_x_norm.has_value() && last_probe.ocean_ratio >= 0.05) {
             const double err = std::clamp((*last_probe.centroid_x_norm - 0.5) * 2.0, -1.0, 1.0);
@@ -2771,7 +2813,10 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
 
             if (verified_back_home && !ctx.should_stop()) {
                 if (stick != nullptr && cfg.exit_dock_to_coast) {
-                    const auto dock_res = navigate_out_of_dock_to_coast(ctx, *stick);
+                    DockExitToCoastConfig dock_cfg{};
+                    dock_cfg.align_camera_behind_spawn = true;
+                    dock_cfg.force_turn_180_to_bridge = true;
+                    const auto dock_res = navigate_out_of_dock_to_coast(ctx, *stick, dock_cfg);
                     res.exited_dock_to_coast = dock_res.reached_coast;
                 }
                 res.recovered = true;

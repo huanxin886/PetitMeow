@@ -7994,18 +7994,29 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 }
             }
             const PierObstacleState startup_pier = analyze_pier_obstacle(scene.pier_mask_small.view());
-            const bool startup_on_home_dock =
-                !startup_on_inland_grass_or_snow &&
-                !has_top_home_return_visual_cue(fv, *ctx.mapper) &&
+            const bool startup_dock_facing_bridge =
                 scene.ocean.ocean_ratio < 0.06 &&
                 scene.raw_deep_ocean_ratio < 0.05 &&
                 scene.beach_sand_ratio < 0.22 &&
                 (scene.pier_ratio >= 0.14 || startup_pier.near_feet_px >= 3000 ||
                  startup_pier.under_feet_px >= 1500);
+            const bool startup_dock_facing_sea =
+                scene.beach_sand_ratio < 0.12 &&
+                (scene.pier_ratio >= 0.24 ||
+                 (startup_pier.under_feet_px >= 4500 && startup_pier.near_feet_px >= 9000));
+            const bool startup_on_home_dock =
+                !startup_on_inland_grass_or_snow &&
+                !has_top_home_return_visual_cue(fv, *ctx.mapper) &&
+                (startup_dock_facing_bridge || startup_dock_facing_sea);
             if (startup_on_home_dock && cfg.patrol_minutes >= 0.10 &&
                 !ctx.should_stop() && (deadline - ctx.clock->now_s()) >= 12.0) {
-                detail::emit_info(ctx, "开局检测到位于本岛码头出生点，执行固定出港动作直抵黄金海岸线……");
-                const auto dock_res = navigate_out_of_dock_to_coast(ctx, stick);
+                detail::emit_info(ctx, startup_dock_facing_sea && !startup_dock_facing_bridge
+                                           ? "开局检测到位于本岛标准大码头出生点（面向大海），先转镜对准角色背后并执行固定出港动作……"
+                                           : "开局检测到位于本岛标准大码头出生点（已对准码头桥），执行固定出港动作直抵海岸线……");
+                DockExitToCoastConfig dock_cfg{};
+                dock_cfg.align_camera_behind_spawn = true;
+                dock_cfg.force_turn_180_to_bridge = startup_dock_facing_sea && !startup_dock_facing_bridge;
+                const auto dock_res = navigate_out_of_dock_to_coast(ctx, stick, dock_cfg);
                 if (ctx.should_stop()) {
                     break;
                 }
