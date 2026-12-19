@@ -8,6 +8,7 @@
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/pose_estimator.hpp"
+#include "petit/tasks_v2.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -794,6 +795,13 @@ PETIT_TEST(FishingAudio_KnockDetectorAndGate) {
     EXPECT_TRUE(gate.knocks() >= 1);
     EXPECT_NEAR(gate.silent_seconds(11.5), 0.0, 1e-6);
     EXPECT_NEAR(gate.silent_seconds(19.6), 8.1, 1e-6);
+
+    // 3. 开关默认值与 JSON 解析：默认开启，显式传 false 时关闭。
+    EXPECT_TRUE(FixedFishingConfig::from_json("{}").use_knock_audio);
+    EXPECT_TRUE(!FixedFishingConfig::from_json(R"({"use_knock_audio":false})").use_knock_audio);
+    EXPECT_TRUE(PatrolFishingConfig::from_json("{}").use_knock_audio);
+    EXPECT_TRUE(!PatrolFishingConfig::from_json(R"({"use_knock_audio":false})").use_knock_audio);
+    EXPECT_TRUE(PatrolFishingConfig::from_json(R"({"use_knock_audio":true})").use_knock_audio);
 }
 
 int main() {

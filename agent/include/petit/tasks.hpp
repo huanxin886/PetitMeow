@@ -292,6 +292,7 @@ struct FixedFishingConfig {
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
+    bool use_knock_audio = true;
     bool auto_aim = false;            // 兼容 v0.1 单测直抛默认；from_json 按 #19 默认 true
     bool require_fish_shadow = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true
     bool recenter_water_after_catch = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true

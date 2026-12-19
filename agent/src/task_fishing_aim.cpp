@@ -4092,6 +4092,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
         cfg.radiant_screenshot.mask_uid = v->as_bool();
     }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
+    if (const auto* v = obj.find("use_knock_audio"); v && v->is_bool()) cfg.use_knock_audio = v->as_bool();
     if (const auto* v = obj.find("bite_timeout_s"); v && v->is_number()) {
         cfg.bite_timeout_s = std::clamp(v->as_double(20.0), 8.0, 40.0);
     }
@@ -4263,6 +4264,7 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("auto_radiant_screenshot", res.config.radiant_screenshot.enabled) ||
         !read_strict_bool("radiant_screenshot_mask_uid", res.config.radiant_screenshot.mask_uid) ||
         !read_strict_bool("gentle_redline", res.config.gentle_redline) ||
+        !read_strict_bool("use_knock_audio", res.config.use_knock_audio) ||
         !read_strict_bool("use_onnx", res.config.use_onnx) ||
         !read_strict_bool("patrol_only", res.config.patrol_only) ||
         !read_strict_bool("use_map", res.config.use_map) ||

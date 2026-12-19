@@ -2781,7 +2781,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         constexpr int kIdleCheckStrideAfterGrace = 6;
         CastButtonWatcher btn_watcher;
         const double wait_start = ctx.clock->now_s();
-        IKnockGate* knock_gate = ctx.knock_gate;
+        IKnockGate* knock_gate = cfg.use_knock_audio ? ctx.knock_gate : nullptr;
         bool knock_was_available = false;
         bool knock_failure_logged = false;
         bool knock_veto_logged = false;
