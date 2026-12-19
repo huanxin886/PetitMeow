@@ -1,6 +1,6 @@
 #include "test_framework.hpp"
 
-#include "stamina_toast_latch.hpp"
+#include "../src/tasks/explore/stamina_toast_latch.hpp"
 
 using namespace petit;
 using namespace petit::detail;

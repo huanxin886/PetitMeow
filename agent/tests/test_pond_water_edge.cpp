@@ -4,10 +4,10 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/pond.hpp"
-#include "pond_cast_gate.hpp"
-#include "pond_patrol_guard.hpp"
-#include "pond_stall_watchdog.hpp"
-#include "pond_water_edge.hpp"
+#include "../src/tasks/fishing/pond_cast_gate.hpp"
+#include "../src/tasks/fishing/pond_patrol_guard.hpp"
+#include "../src/tasks/fishing/pond_stall_watchdog.hpp"
+#include "../src/tasks/fishing/pond_water_edge.hpp"
 
 namespace {
 

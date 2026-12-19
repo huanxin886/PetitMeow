@@ -1,0 +1,342 @@
+#include "pond_session.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+namespace petit::pond_internal {
+
+PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
+                                                   PondConfirmedCastCtx& cc,
+                                                   const AimCastOutcome& aim,
+                                                   bool release_verified,
+                                                   const FishShadow& tracked,
+                                                   double aim_elapsed_s) {
+    (void)ts;
+    (void)aim_elapsed_s;
+    const ImageView cf = cc.cf;
+    const auto& confirmed_scene = cc.confirmed_scene;
+    const auto& confirmed_route = cc.confirmed_route;
+
+    auto reel = detail::PondReelOutcome::Miss;
+    if (aim.cast_released && aim.hit_fish && release_verified) {
+        ++out.casts_attempted;
+        funnel.record_cast();
+        const double pond_cast_t0 = ctx.clock->now_s();
+        const int esc_before = escaped;
+        const int bite_to_before = out.bite_timeouts;
+        const int reel_to_before = out.reel_timeouts;
+        std::optional<Point> real_float;
+        std::optional<Point> candidate;
+        const auto pre_release = aim.last_frame.view();
+        // 瞄准阶段角色原地未动，若 confirmed_scene 水面有效直接复用，省去抛竿后 400ms 冗余 ONNX 分割并提前启动早咬黄波监视。
+        const detail::PondSceneSegment owned_old_scene =
+            pond_scene_water_valid(confirmed_scene) ? detail::PondSceneSegment{} : segment_frame(pre_release);
+        const detail::PondSceneSegment& old_scene =
+            pond_scene_water_valid(confirmed_scene) ? confirmed_scene : owned_old_scene;
+        auto old_floats = pond_floats(pre_release, old_scene, *ctx.mapper,
+                                      confirmed_route.feet, aim.final_bobber);
+        const auto earlier = pond_floats(cf, confirmed_scene, *ctx.mapper,
+                                         confirmed_route.feet, aim.final_bobber);
+        old_floats.insert(old_floats.end(), earlier.begin(), earlier.end());
+        Image previous = aim.last_frame.clone();
+        Image last_poll_frame;
+
+        // 缩短前置抬竿盲等并在浮漂确认窗口并发运行按钮小 ROI 黄波监视，早咬钩可即时中断浮漂确认直接提竿。
+        CastButtonWatcher pond_btn_watcher;
+        bool early_bite_hit = false;
+        const double confirm_start_s = ctx.clock->now_s();
+        if (pond_scene_water_valid(old_scene) && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            ctx.clock->sleep_s(kFloatPreSettleS);
+        }
+        int float_polls = 0;
+        int non_idle_confirm_polls = 0;
+        double last_float_poll_s = confirm_start_s - kFloatConfirmPollIntervalS;
+        while (pond_scene_water_valid(old_scene) && float_polls < kFloatConfirmPolls &&
+               !ctx.should_stop() && !elapsed(ctx, deadline) &&
+               (ctx.clock->now_s() - confirm_start_s) < kFloatConfirmWindowS) {
+            const double tick_start_s = ctx.clock->now_s();
+            const double next_tick_s = tick_start_s + kWaitBiteFastPollS;
+            auto cast_frame = ctx.frames->capture();
+            if (!cast_frame.ok()) {
+                if (!ctx.should_stop() || frames.failed()) {
+                    reel = detail::PondReelOutcome::CaptureFailed;
+                }
+                break;
+            }
+            const auto cast_view = cast_frame.value.view();
+            const double now_confirm_s = ctx.clock->now_s();
+            last_poll_frame = cast_frame.value.clone();
+
+            // 每帧并发运行 <0.05ms 按钮黄波检测，捕获抛竿后早期咬钩无需苦等 2 轮 inland_seg ONNX。
+            const CastButtonWatchResult btn =
+                pond_btn_watcher.step(cast_view, *ctx.mapper, now_confirm_s);
+            if (btn.triggered && !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper)) {
+                early_bite_hit = true;
+                real_float = aim.final_bobber;
+                detail::emit_info(ctx, "鱼塘浮漂确认期捕获早期按钮黄波咬钩，直接提竿收线");
+                break;
+            }
+
+            const double since_cast_s = now_confirm_s - confirm_start_s;
+            if (since_cast_s >= kFloatDetectStartS &&
+                (now_confirm_s - last_float_poll_s) >= kFloatConfirmPollIntervalS) {
+                last_float_poll_s = now_confirm_s;
+                ++float_polls;
+                const bool hud_idle_now = ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper);
+                if (!hud_idle_now) {
+                    ++non_idle_confirm_polls;
+                } else {
+                    non_idle_confirm_polls = 0;
+                }
+                if (since_cast_s >= 0.70 && non_idle_confirm_polls >= 3) {
+                    real_float = aim.final_bobber;
+                    detail::emit_info(ctx, "抛竿后非空闲 HUD 快速确认落水（non_idle=" +
+                                               std::to_string(non_idle_confirm_polls) +
+                                               "），直接进入等咬收线");
+                    break;
+                }
+                if (route_frame_changed(previous.view(), cast_view)) {
+                    const auto cast_scene = segment_frame(cast_view);
+                    const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
+                                                      confirmed_route.feet, aim.final_bobber);
+                    const double same_radius = 10.0 * ctx.mapper->scale();
+                    const bool unique_new =
+                        observed.size() == 1 &&
+                        !hud_idle_now &&
+                        std::none_of(old_floats.begin(), old_floats.end(), [&](Point p) {
+                            return distance(p, observed.front()) <= same_radius;
+                        });
+                    previous = std::move(cast_frame.value);
+                    if (!unique_new) {
+                        candidate.reset();
+                    } else if (candidate && distance(*candidate, observed.front()) <= same_radius) {
+                        real_float = observed.front();
+                        break;
+                    } else {
+                        candidate = observed.front();
+                    }
+                }
+            }
+            detail::sleep_until_deadline(ctx.clock, next_tick_s);
+        }
+        if (!real_float && reel != detail::PondReelOutcome::CaptureFailed &&
+            !ctx.should_stop() && !elapsed(ctx, deadline) &&
+            non_idle_confirm_polls >= 2 && !last_poll_frame.empty() &&
+            !ctx.hud_probe->is_idle_hud(last_poll_frame.view(), *ctx.mapper)) {
+            // 实线白圈放行后若因绿水/波纹/镜头回切未检出红白浮漂像素，但连续多帧确认非空闲 HUD
+            // （说明鱼线已在水中等咬），直接沿用落点进入等咬收线，避免一抛下有鱼就误收钩。
+            real_float = aim.final_bobber;
+            detail::emit_info(ctx, "抛竿后非空闲 HUD 已确认落水（non_idle=" +
+                                       std::to_string(non_idle_confirm_polls) +
+                                       "），直接进入等咬收线");
+        }
+
+        if (real_float && !ctx.should_stop()) {
+            consecutive_float_unverified = 0;
+            // 白线高吞吐模式：实机有效咬钩多在 4.5~7.5s 内触发；默认 20s 等咬超时在鱼影背向游走时白耗 20s，
+            // 仅在白线 + v037_fast_precise 且使用默认 20s 配置时收紧至 11.0s（不改写用户自定义超时与 v034_classic）。
+            PatrolFishingConfig pond_reel_cfg = cfg.fishing;
+            if (cfg.route_material == "white_line" &&
+                cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
+                pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
+                pond_reel_cfg.bite_timeout_s = tuning.wl_fast_bite_timeout_s;
+            }
+            reel = detail::reel_pond_cast(ctx, pond_reel_cfg, illuminant, out,
+                                          last_call_check_s, deadline, *real_float,
+                                          tracked.is_gold, session.session_id(),
+                                          start_s, escaped, timeouts, early_bite_hit,
+                                          tuning.allow_visual_toast_catch_fallback,
+                                          tuning.post_reel_wait_s);
+            if (reel == detail::PondReelOutcome::Caught) {
+                funnel.record_catch();
+                emit_fishing_shot(ctx, "pond_catch", tracked.is_gold ? "gold" : "normal", nullptr, &shot_throttle);
+            } else if (reel == detail::PondReelOutcome::Miss) {
+                // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。
+                if (escaped > esc_before) {
+                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                  "escaped", escaped, out.bite_timeouts, out.reel_timeouts);
+                    funnel.record_hooked_lost();
+                    emit_fishing_shot(ctx, "pond_escaped", "escaped", nullptr, &shot_throttle);
+                } else if (out.reel_timeouts > reel_to_before) {
+                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                  "reel_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
+                    funnel.record_hooked_lost();
+                    emit_fishing_shot(ctx, "pond_reel_timeout", "reel_timeout", nullptr, &shot_throttle);
+                } else if (out.bite_timeouts > bite_to_before) {
+                    detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
+                                                  "bite_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
+                    funnel.record_empty_cast();
+                    emit_fishing_shot(ctx, "pond_bite_timeout", "bite_timeout", nullptr, &shot_throttle);
+                    // 等咬超时后将目标鱼影与落漂点加入跳过区，避免原地反复对同一条贴墙/假影死磕。
+                    const double bt_now_s = ctx.clock->now_s();
+                    const double bt_scale = ctx.mapper->scale();
+                    const Point tracked_pt = center(tracked);
+                    fail_skip_zone.add(tracked_pt, tracked.is_gold, bt_now_s, bt_scale);
+                    if (aim.final_bobber.x > 0 && aim.final_bobber.y > 0) {
+                        fail_skip_zone.add(aim.final_bobber, tracked.is_gold, bt_now_s, bt_scale);
+                    }
+                    detail::emit_info(ctx, "[鱼塘等咬超时] 鱼影未咬钩，已加入跳过区防原地反复空竿");
+                } else {
+                    funnel.record_hooked_lost();
+                }
+            }
+            const double pond_cycle_s = std::max(0.0, ctx.clock->now_s() - pond_cast_t0);
+            funnel.record_stage_s(FunnelStage::Cycle, pond_cycle_s);
+            PETIT_DBG_LOG(ctx, "[TELEM][CYCLE] algo=pond outcome=" +
+                                   std::string(reel == detail::PondReelOutcome::Caught ? "caught" : "miss") +
+                                   " total_ms=" +
+                                   std::to_string(static_cast<int>(std::lround(pond_cycle_s * 1000.0))) +
+                                   " aim_ms=" +
+                                   std::to_string(static_cast<int>(std::lround(aim_elapsed_s * 1000.0))) +
+                                   " early_bite=" + std::to_string(early_bite_hit ? 1 : 0));
+            if (funnel.should_emit_periodic(10)) {
+                funnel.mark_periodic_emitted();
+                detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_s));
+            }
+        } else if (reel != detail::PondReelOutcome::CaptureFailed &&
+                   !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            funnel.record_verify_reject();
+            funnel.record_empty_cast();
+            // 修复 [H-04]：单次未确认浮漂时先安全收竿防挂线并记 Miss，连续 3 次未确认再报错停机。
+            if (!last_poll_frame.empty() &&
+                frame_geometry_ok(ctx, last_poll_frame.view(), geometry, safe)) {
+                (void)retract_if_line_still_active(ctx, last_poll_frame.view(), 0.15);
+            } else if (auto recover = ctx.frames->capture();
+                       recover.ok() && frame_geometry_ok(ctx, recover.value.view(), geometry, safe)) {
+                (void)retract_if_line_still_active(ctx, recover.value.view(), 0.15);
+            }
+            ++consecutive_float_unverified;
+            fail_skip_zone.add(aim.final_bobber, tracked.is_gold, ctx.clock->now_s(), ctx.mapper->scale());
+            detail::emit_warn(ctx, "抛竿后未确认水中浮漂，已尝试安全收竿（连续 " +
+                                       std::to_string(consecutive_float_unverified) + "/" +
+                                       std::to_string(kMaxConsecutiveFloatUnverified) + " 次）");
+            emit_cast_shot(ctx, "pond_float_unverified", "unverified", nullptr, &shot_throttle);
+            if (consecutive_float_unverified >= kMaxConsecutiveFloatUnverified) {
+                fail("pond_float_unverified", "连续抛竿未能确认水中浮漂，已停止触控");
+                return PondFlow::BreakLoop;
+            }
+            reel = detail::PondReelOutcome::Miss;
+        }
+    }
+
+    if (frames.failed()) return PondFlow::BreakLoop;
+    if (ctx.should_stop() || reel == detail::PondReelOutcome::Stopped) return PondFlow::BreakLoop;
+    if (reel == detail::PondReelOutcome::CaptureFailed) {
+        fail("pond_reel_capture", "等咬或收线时截屏失败");
+        return PondFlow::BreakLoop;
+    }
+    if (aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina) {
+        if (elapsed(ctx, deadline)) {
+            return PondFlow::BreakLoop;
+        }
+        if (!cfg.fishing.auto_eat || !ctx.food) {
+            const auto stop_r = !cfg.fishing.auto_eat
+                                    ? detail::EatStopReason::Disabled
+                                    : detail::EatStopReason::StateBlocked;
+            fail(detail::eat_stop_reason_code(stop_r),
+                 std::string(detail::eat_stop_reason_cn(stop_r)) + "，鱼塘钓鱼已停止");
+            return PondFlow::BreakLoop;
+        }
+        auto live_frame = ctx.frames->capture();
+        if (ctx.should_stop()) return PondFlow::BreakLoop;
+        if (live_frame.ok() && frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe)) {
+            (void)retract_if_line_still_active(ctx, live_frame.value.view(), 0.15);
+        }
+        AutoEatConfig ecfg{};
+        ecfg.defer_when_slot_hidden = false;
+        bool pre_blocked = false;
+        const AutoEatResult meal = fishing_core::run_safe_eat_with_rod_retry(
+            ctx, ecfg, true, out.eat_attempts, pre_blocked, 2.6, 0.12,
+            [&](const ImageView& fv) { return frame_geometry_ok(ctx, fv, geometry, safe); });
+        if (ctx.should_stop() || meal.outcome == EatOutcome::Stopped) {
+            return PondFlow::BreakLoop;
+        }
+        if (pre_blocked ||
+            (meal.outcome != EatOutcome::AteRestored &&
+             meal.outcome != EatOutcome::OvereatDismissed)) {
+            const auto stop_r = detail::classify_eat_stop_reason(
+                meal, pre_blocked, cfg.fishing.auto_eat);
+            const std::string code = detail::eat_stop_reason_code(stop_r);
+            const std::string desc = detail::eat_stop_reason_cn(stop_r);
+            fail(code.empty() ? "pond_stamina" : code,
+                 (desc.empty() ? "补食未确认" : desc) + "，鱼塘钓鱼已停止");
+            return PondFlow::BreakLoop;
+        }
+        // 补食成功后角色仍在原地且正面向鱼影，清除 skip_search_once 并标记原地连钓，
+        // 避免补食完白白放弃眼前的鱼影走开寻路（v62 实测浪费 4s+）。
+        skip_search_once = false;
+        if (cfg.route_material == "white_line") {
+            last_cast_released_here = true;
+            chain_fish_ready = true;
+        }
+    }
+    if (reel == detail::PondReelOutcome::Caught && cfg.fishing.auto_claim_footprints &&
+        !ctx.should_stop() && !elapsed(ctx, deadline) &&
+        (catch_limit <= 0 || out.total_catches < catch_limit) &&
+        !fishing_core::claim_footprints_after_catch(ctx, fp_state, out.footprints_claimed)) {
+        fail("pond_footprints_unclosed", "钓获后足迹领奖未能确认返回主世界 HUD，停止鱼塘钓鱼");
+        return PondFlow::BreakLoop;
+    }
+    if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline) &&
+        (catch_limit <= 0 || out.total_catches < catch_limit)) {
+        release_sprint_hold(TouchReleaseReason::Interact);
+        // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
+        clear_stale_turn_state();
+        bool skip_pitch_for_chain = false;
+        // 未进入钓获过场（瞄准取消/等咬超时收竿）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
+        // 但若全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
+        const bool blind_aim_cancel =
+            !aim.cast_released && !aim.cast_rejected &&
+            aim.final_bobber.x == 0 && aim.final_bobber.y == 0;
+        if (cfg.route_material == "white_line" &&
+            (cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise ||
+             tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
+            (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
+            !blind_aim_cancel &&
+            pond_scene_water_valid(confirmed_scene)) {
+            skip_pitch_for_chain = true;
+        } else if (tuning.skip_pitch_after_catch_if_fish &&
+            reel == detail::PondReelOutcome::Caught &&
+            cfg.route_material == "white_line" &&
+            pond_scene_water_valid(confirmed_scene)) {
+            if (auto post_catch = ctx.frames->capture();
+                post_catch.ok() && !post_catch.value.empty() &&
+                frame_geometry_ok(ctx, post_catch.value.view(), geometry, safe) &&
+                water_watch_sees_fish(post_catch.value.view(), confirmed_scene,
+                                      confirmed_route.mask.view(), confirmed_route.feet,
+                                      /*bypass_enable_and_cooldown=*/true)) {
+                skip_pitch_for_chain = true;
+                chain_fish_ready = true;
+                PETIT_DBG_LOG(ctx, "[鱼塘原地连钓] 钓获后水中已有可达鱼影，跳过重复压视角与回线直连下竿");
+            }
+        }
+        if (!skip_pitch_for_chain) {
+            const int pitch_passes = (cfg.route_material == "white_line")
+                                         ? tuning.post_fish_pitch_passes
+                                         : kPondPostFishPitchPasses;
+            if (pitch_passes > 0) {
+                (void)lock_top_down_pitch(ctx, stick, pitch_passes);
+            } else {
+                skip_pitch_for_chain = true;
+            }
+        }
+        // 刚钓上鱼或当前画面已有明确池塘水面时，不强制大幅转镜以免把镜头甩离池塘白白寻路 15 秒；
+        // 仅在未上鱼且水域视野丢失时才重新对齐水域。
+        if (reel != detail::PondReelOutcome::Caught && !pond_scene_water_valid(confirmed_scene)) {
+            need_water_cam_realign = true;
+        }
+        water_cam_tracker.reset();
+        clear_motion_anchor();
+        if (!skip_pitch_for_chain) {
+            detail::emit_info(ctx, "钓完鱼已自动恢复俯视角，继续沿白线巡逻");
+        }
+    } else {
+        clear_stale_turn_state();
+        clear_motion_anchor();
+    }
+    pond_find_t0 = ctx.clock->now_s();
+    return PondFlow::ContinueTick;
+}
+
+} // namespace petit::pond_internal

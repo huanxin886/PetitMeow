@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "chop_tile_ai.hpp"
+#include "../src/tasks/woodcutting/chop_tile_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/resource_resolver.hpp"

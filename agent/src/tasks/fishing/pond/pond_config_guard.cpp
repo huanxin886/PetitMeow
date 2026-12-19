@@ -1,0 +1,649 @@
+#include "pond_session.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "petit/dialogue_detector.hpp"
+#include "petit/json_lite.hpp"
+#include "petit/nav/task_nav_actions.hpp"
+#include "petit/paving.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/services/overlay_guard.hpp"
+#include "petit/task_recovery.hpp"
+
+namespace petit {
+
+std::vector<Point> detail::find_inland_red_white_bobber(const ImageView& frame,
+                                                        const ImageView& water_mask,
+                                                        const CoordMapper& mapper,
+                                                        Point feet,
+                                                        std::optional<Point> landing_hint,
+                                                        double search_radius_720) {
+    std::vector<Point> hits;
+    if (frame.empty() || frame.channels() < 3 || water_mask.empty() || water_mask.channels() != 1) {
+        return hits;
+    }
+    const Size frame_sz{frame.width(), frame.height()};
+    const double scale = std::max(0.25, mapper.scale());
+    const double scale2 = scale * scale;
+
+    Rect window{0, 0, frame.width(), frame.height()};
+    if (landing_hint.has_value() && search_radius_720 > 0.0) {
+        const int r = std::max(8, static_cast<int>(std::lround(search_radius_720 * scale)));
+        window = Rect{landing_hint->x - r, landing_hint->y - r, 2 * r + 1, 2 * r + 1}
+                     .clamped(frame.width(), frame.height());
+    } else {
+        window = mapper.safe_rect().clamped(frame.width(), frame.height());
+    }
+    if (window.empty()) return hits;
+
+    Image red_mask(window.w, window.h, 1, 0);
+    for (int y = 0; y < window.h; ++y) {
+        std::uint8_t* dst = red_mask.row(y);
+        for (int x = 0; x < window.w; ++x) {
+            const auto* bgr = frame.ptr(window.x + x, window.y + y);
+            const int b = bgr[0], g = bgr[1], r = bgr[2];
+            bool is_red = (r >= 150 && r - b >= 45 && r - g >= 15);
+            if (!is_red && r >= 120 && r > b + 35 && r > g + 20) {
+                std::uint8_t hh = 0, ss = 0, vv = 0;
+                bgr_to_hsv_pixel(static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(g),
+                                 static_cast<std::uint8_t>(r), hh, ss, vv);
+                is_red = ((hh <= 14 || hh >= 165) && ss >= 85 && vv >= 120);
+            }
+            if (is_red) {
+                dst[x] = 255;
+            }
+        }
+    }
+
+    const double ring_r = 56.0 * scale;
+    const double ring_r2 = ring_r * ring_r;
+    const int ring_i = std::max(4, static_cast<int>(std::lround(ring_r)));
+    const int ring_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
+    const int cap_half = std::max(6, static_cast<int>(std::lround(24.0 * scale)));
+    const double player_excl_r = 78.0 * scale;
+
+    // #613 懒采样当前帧水域中位 BGR，仅在存在通过步骤 1~3 的浮漂候选时计算一次。
+    bool water_bgr_ready = false;
+    bool water_bgr_valid = false;
+    int water_med_b = 0;
+    int water_med_g = 0;
+    int water_med_r = 0;
+    auto ensure_water_median_bgr = [&]() -> bool {
+        if (water_bgr_ready) return water_bgr_valid;
+        water_bgr_ready = true;
+        std::vector<int> bs;
+        std::vector<int> gs;
+        std::vector<int> rs;
+        const int stride = std::max(2, static_cast<int>(std::lround(4.0 * scale)));
+        const Rect safe = mapper.safe_rect().clamped(frame.width(), frame.height());
+        for (int y = safe.y; y < safe.bottom(); y += stride) {
+            for (int x = safe.x; x < safe.right(); x += stride) {
+                if (!pond_internal::mask_at(water_mask, frame_sz, {x, y})) continue;
+                const auto* bgr = frame.ptr(x, y);
+                bs.push_back(bgr[0]);
+                gs.push_back(bgr[1]);
+                rs.push_back(bgr[2]);
+            }
+        }
+        if (bs.size() < 24) {
+            water_bgr_valid = false;
+            return false;
+        }
+        const std::size_t mid = bs.size() / 2;
+        std::nth_element(bs.begin(), bs.begin() + static_cast<std::ptrdiff_t>(mid), bs.end());
+        std::nth_element(gs.begin(), gs.begin() + static_cast<std::ptrdiff_t>(mid), gs.end());
+        std::nth_element(rs.begin(), rs.begin() + static_cast<std::ptrdiff_t>(mid), rs.end());
+        water_med_b = bs[mid];
+        water_med_g = gs[mid];
+        water_med_r = rs[mid];
+        water_bgr_valid = true;
+        return true;
+    };
+
+    for (const auto& part : connected_components(red_mask.view())) {
+        const double area_720 = static_cast<double>(part.area) / scale2;
+        if (area_720 < 35.0 || area_720 > 380.0) {
+            continue;
+        }
+        const Point p{window.x + part.x + part.w / 2, window.y + part.y + part.h / 2};
+
+        // 1. 剔除角色 78px 半径内误检（防止粉红袖口/衣领混入浮漂）。
+        if (pond_internal::distance(p, feet) <= player_excl_r) {
+            continue;
+        }
+
+        // 2. 56px 环水覆盖 >= 0.52 且上下左右 4 个正交扇区水域均值均 >= 0.22。
+        int ring_total = 0;
+        int ring_water = 0;
+        int sec_total[4] = {0, 0, 0, 0}; // 0:上, 1:下, 2:左, 3:右
+        int sec_water[4] = {0, 0, 0, 0};
+        for (int dy = -ring_i; dy <= ring_i; dy += ring_step) {
+            const int sy = p.y + dy;
+            for (int dx = -ring_i; dx <= ring_i; dx += ring_step) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 == 0 || static_cast<double>(d2) > ring_r2) continue;
+                const int sx = p.x + dx;
+                const bool in_water = (sx >= 0 && sx < frame.width() && sy >= 0 && sy < frame.height()) &&
+                                      pond_internal::mask_at(water_mask, frame_sz, {sx, sy});
+                ++ring_total;
+                if (in_water) ++ring_water;
+
+                const int sec = (std::abs(dy) >= std::abs(dx)) ? ((dy < 0) ? 0 : 1) : ((dx < 0) ? 2 : 3);
+                ++sec_total[sec];
+                if (in_water) ++sec_water[sec];
+            }
+        }
+        if (ring_total == 0 || static_cast<double>(ring_water) / static_cast<double>(ring_total) < 0.52) {
+            continue;
+        }
+        bool all_four_wet = true;
+        for (int s = 0; s < 4; ++s) {
+            if (sec_total[s] == 0 || static_cast<double>(sec_water[s]) / static_cast<double>(sec_total[s]) < 0.22) {
+                all_four_wet = false;
+                break;
+            }
+        }
+        if (!all_four_wet) {
+            continue;
+        }
+
+        // 3. 周围 48x48 窗口白色浮帽像素（S <= 70 && V >= 155）>= 40 px (720p 归一化)。
+        const int wx0 = std::max(0, p.x - cap_half);
+        const int wx1 = std::min(frame.width() - 1, p.x + cap_half - 1);
+        const int wy0 = std::max(0, p.y - cap_half);
+        const int wy1 = std::min(frame.height() - 1, p.y + cap_half - 1);
+        int white_px = 0;
+        for (int y = wy0; y <= wy1; ++y) {
+            for (int x = wx0; x <= wx1; ++x) {
+                const auto* bgr = frame.ptr(x, y);
+                std::uint8_t hh = 0, ss = 0, vv = 0;
+                bgr_to_hsv_pixel(bgr[0], bgr[1], bgr[2], hh, ss, vv);
+                if (ss <= 70 && vv >= 155) {
+                    ++white_px;
+                }
+            }
+        }
+        const double white_px_720 = static_cast<double>(white_px) / scale2;
+        if (white_px_720 < 40.0) {
+            continue;
+        }
+
+        // 4. (#613) 113x113 邻域水域颜色一致性校验（剔除中心 12px 浮漂本体），拒绝镜头偏转时岸边衣物误判。
+        if (ensure_water_median_bgr()) {
+            const int nb_half = std::max(8, static_cast<int>(std::lround(56.0 * scale)));
+            const double core_r2 = (12.0 * scale) * (12.0 * scale);
+            const int nb_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
+            int nb_total = 0;
+            int nb_match = 0;
+            int q_total[4] = {0, 0, 0, 0};
+            int q_match[4] = {0, 0, 0, 0};
+            for (int dy = -nb_half; dy <= nb_half; dy += nb_step) {
+                const int sy = p.y + dy;
+                if (sy < 0 || sy >= frame.height()) continue;
+                for (int dx = -nb_half; dx <= nb_half; dx += nb_step) {
+                    const int sx = p.x + dx;
+                    if (sx < 0 || sx >= frame.width()) continue;
+                    if (static_cast<double>(dx * dx + dy * dy) <= core_r2) continue;
+                    const auto* bgr = frame.ptr(sx, sy);
+                    const int l1 = std::abs(static_cast<int>(bgr[0]) - water_med_b) +
+                                   std::abs(static_cast<int>(bgr[1]) - water_med_g) +
+                                   std::abs(static_cast<int>(bgr[2]) - water_med_r);
+                    bool water_like = (l1 <= 95);
+                    if (!water_like) {
+                        std::uint8_t hh = 0, ss = 0, vv = 0;
+                        bgr_to_hsv_pixel(bgr[0], bgr[1], bgr[2], hh, ss, vv);
+                        water_like = (vv <= 90 && ss <= 120);
+                    }
+                    const int qi = (dy >= 0 ? 2 : 0) + (dx >= 0 ? 1 : 0);
+                    ++nb_total;
+                    ++q_total[qi];
+                    if (water_like) {
+                        ++nb_match;
+                        ++q_match[qi];
+                    }
+                }
+            }
+            if (nb_total > 0) {
+                const double overall = static_cast<double>(nb_match) / static_cast<double>(nb_total);
+                int q_ge_50 = 0;
+                bool all_q_ge_22 = true;
+                for (int qi = 0; qi < 4; ++qi) {
+                    if (q_total[qi] == 0) {
+                        all_q_ge_22 = false;
+                        break;
+                    }
+                    const double qr = static_cast<double>(q_match[qi]) / static_cast<double>(q_total[qi]);
+                    if (qr < 0.22) all_q_ge_22 = false;
+                    if (qr >= 0.50) ++q_ge_50;
+                }
+                if (overall < 0.65 || !all_q_ge_22 || q_ge_50 < 3) {
+                    continue;
+                }
+            }
+        }
+
+        hits.push_back(p);
+    }
+
+    if (landing_hint.has_value() && hits.size() > 1) {
+        std::sort(hits.begin(), hits.end(), [&](Point a, Point b) {
+            return pond_internal::distance(a, *landing_hint) < pond_internal::distance(b, *landing_hint);
+        });
+    }
+    return hits;
+}
+
+namespace {
+
+bool dismiss_stuck_mobile_map_in_pond(TaskContext& ctx,
+                                      const ImageView& frame,
+                                      VirtualJoystick* stick = nullptr) {
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty() || !is_map_overlay_frame(frame)) {
+        return false;
+    }
+    if (stick != nullptr && stick->is_camera_held()) {
+        stick->release_camera(TouchReleaseReason::Interact);
+    }
+    // 移动端严禁发送键盘 M / Esc / keyevent 4；仅点击右上角地图关闭按钮 (1212, 54)。
+    const Point close_pt = detail::map_pt_720(*ctx.mapper, nav::kMobileMapCloseX, nav::kMobileMapCloseY);
+    detail::emit_info(ctx, "检测到世界地图意外滞留，点击移动端右上角关闭钮恢复鱼塘巡逻");
+    (void)ctx.touch->click(close_pt.x, close_pt.y);
+    ctx.clock->sleep_s(0.35);
+    return true;
+}
+
+bool has_pond_main_world_toolbar_ocr(TaskContext& ctx,
+                                     const ImageView& frame,
+                                     perception::FramePerception& fp) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || frame.empty() || ctx.should_stop()) {
+        return false;
+    }
+    if (is_map_overlay_frame(frame) || DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper)) {
+        return false;
+    }
+    const Rect roi = detail::map_720(*ctx.mapper, 1040.0, 10.0, 235.0, 95.0).clamped(frame.width(), frame.height());
+    if (roi.empty()) {
+        return false;
+    }
+    const auto ocr_res = fp.get_ocr_roi(*ctx.ocr, roi);
+    if (ctx.should_stop() || !ocr_res.ok() || ocr_res.value.empty()) {
+        return false;
+    }
+    // 统一走 L1 UiLexicon 右上 HUD 词表（内置含关闭/退出/返回/跳过拦截与全部主世界工具栏词）。
+    return perception::default_ui_lexicon().is_top_right_hud(
+        perception::extract_ocr_texts(ocr_res.value), /*reject_blocking=*/true);
+}
+
+} // namespace
+
+namespace pond_internal {
+
+bool try_mobile_safe_overlay_dismiss(TaskContext& ctx,
+                                     VirtualJoystick& stick,
+                                     const ImageView& frame,
+                                     bool allow_corner_skip) {
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
+        return false;
+    }
+    if (dismiss_stuck_mobile_map_in_pond(ctx, frame, &stick)) {
+        return true;
+    }
+    if (dismiss_photo_mode_if_open(ctx, frame, &stick)) {
+        return true;
+    }
+    if (detail::dismiss_blocking_overlay_if_safe(ctx, frame)) {
+        return true;
+    }
+    if (allow_corner_skip) {
+        if (const auto skip_pt = find_corner_skip_button(ctx, frame); skip_pt.has_value()) {
+            detail::emit_info(ctx, "检测到模糊遮罩角标「跳过」按钮，安全点击关闭恢复巡逻");
+            (void)ctx.touch->click(skip_pt->x, skip_pt->y);
+            ctx.clock->sleep_s(0.45);
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace pond_internal
+
+detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx,
+                                                                VirtualJoystick& stick,
+                                                                const ImageView& frame,
+                                                                PondPopupGuardState& state,
+                                                                bool allow_blurred_rod_hint,
+                                                                std::optional<bool>* out_rod_equipped) {
+    if (out_rod_equipped != nullptr) {
+        out_rod_equipped->reset();
+    }
+    if (ctx.should_stop()) {
+        return PondPopupGuardOutcome::Stopped;
+    }
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || !ctx.hud_probe || frame.empty()) {
+        return PondPopupGuardOutcome::Ok;
+    }
+
+    const double now = ctx.clock->now_s();
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+
+    // 1. 节流检测右上角「友邻来电」胶囊并纯触控挂断（经 FramePerception + OverlayGuard 单帧仅检测 1 次）。
+    if ((now - state.last_call_check_s) >= 1.5) {
+        state.last_call_check_s = now;
+        services::ServiceContext call_sctx = detail::make_service_context(ctx);
+        services::GuardPolicy call_policy = services::GuardPolicy::standard();
+        call_policy.release_joystick = [&stick]() { stick.release_all(TouchReleaseReason::Interact); };
+
+        services::OverlayEvalOptions call_opts{};
+        call_opts.check_network_modal = false;
+        call_opts.check_blocking_overlays = false;
+        call_opts.check_friend_summary = false;
+        call_opts.check_incoming_call = true;
+
+        services::OverlayGuard call_guard;
+        const auto call_verdict = call_guard.evaluate_overlay(fp, call_sctx, call_policy, now, call_opts);
+        if (call_verdict.kind == services::OverlayKind::IncomingCall && call_verdict.safe_to_act) {
+            const auto hr = call_guard.handle_overlay(call_sctx, fp, call_verdict, call_policy);
+            if (hr.handled) {
+                stick.release_all(TouchReleaseReason::Interact);
+                state.reset_after_overlay();
+                return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+            }
+        }
+    }
+
+    // 2. 滞留世界地图或误入拍照模式（零 OCR 极速检测，移动端纯触控关闭）。
+    if (dismiss_stuck_mobile_map_in_pond(ctx, frame, &stick) || dismiss_photo_mode_if_open(ctx, frame, &stick)) {
+        stick.release_all(TouchReleaseReason::Interact);
+        state.reset_after_overlay();
+        return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+    }
+
+    // 3. 对话气泡误判逃生（对齐 #547：暖色月卡/季卡弹窗若连续 3 帧被误判为对话，每 3 帧节流走安全弹窗关闭，
+    //    连续 12 帧且 HUD 持续受阻时收敛为 OverlayBlocked，绝不死循环点推进）。
+    const auto d_hit = ctx.dialogue ? ctx.dialogue->detect(frame, *ctx.mapper) : std::optional<DialogueHit>{};
+    if (d_hit.has_value()) {
+        stick.release_all(TouchReleaseReason::Interact);
+        ++state.consecutive_skip_ticks;
+        if (state.consecutive_skip_ticks >= 3 && (state.consecutive_skip_ticks % 3) == 0) {
+            if (pond_internal::try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/true)) {
+                state.reset_after_overlay();
+                return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+            }
+            const bool hud_blocked =
+                !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper) ||
+                (allow_blurred_rod_hint && is_blurred_rod_occluded(*ctx.hud_probe, frame, *ctx.mapper));
+            if (state.consecutive_skip_ticks >= 6 && (state.consecutive_skip_ticks % 6) == 0 && hud_blocked) {
+                ++state.dialogue_recovery_failures;
+                if (state.dialogue_recovery_failures >= 2) {
+                    emit_warn(ctx, "鱼塘巡逻对话/遮挡弹窗连续恢复失败，收敛停止触控");
+                    return PondPopupGuardOutcome::OverlayBlocked;
+                }
+            }
+        }
+        const Point adv = ctx.mapper->point("dialogue_continue");
+        (void)ctx.touch->click(adv.x, adv.y);
+        ctx.clock->sleep_s(0.35);
+        return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+    }
+    state.consecutive_skip_ticks = 0;
+    state.dialogue_recovery_failures = 0;
+
+    // 4. 半透明/模糊月卡/季卡遮挡检测（#547）：工具栏仍可见但钓竿连续 >=3 帧消失且未在冷却期内时，
+    //    抢在主循环第 3 帧 pond_route_lost 熔断前尝试移动端安全关闭与角标「跳过」钮恢复；
+    //    透出本帧已探测的持竿状态供主循环复用，零冗余调用。
+    const bool idle_now = ctx.hud_probe->is_idle_hud(frame, *ctx.mapper);
+    bool rod_now = true;
+    bool rod_checked = false;
+    bool blurred_now = false;
+    if (allow_blurred_rod_hint && idle_now) {
+        rod_now = ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper);
+        rod_checked = true;
+        blurred_now = !rod_now;
+    }
+    if (out_rod_equipped != nullptr) {
+        *out_rod_equipped = rod_checked ? std::optional<bool>(rod_now) : std::nullopt;
+    }
+    if (blurred_now) {
+        ++state.blurred_rod_occluded_streak;
+    } else {
+        state.blurred_rod_occluded_streak = 0;
+    }
+    // 冷却节流前置：冷却期内不重复触发模糊遮挡恢复与无谓 OCR。
+    const bool blurred_modal_hint =
+        (state.blurred_rod_occluded_streak >= kPondBlurredRodOccludedTicks) &&
+        (now >= state.next_blurred_recovery_at);
+    const bool popup_cue = (now >= state.next_popup_check_at) &&
+                           (detect_friend_summary_popup(frame, *ctx.mapper).has_value() ||
+                            has_center_guide_modal_cue(frame, *ctx.mapper));
+
+    if (!idle_now || popup_cue || blurred_modal_hint) {
+        stick.release_all(TouchReleaseReason::Interact);
+        if (pond_internal::try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/blurred_modal_hint || !idle_now)) {
+            state.reset_after_overlay();
+            return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        }
+        if (popup_cue) {
+            state.next_popup_check_at = ctx.clock->now_s() + 5.0;
+        }
+        if (blurred_modal_hint) {
+            state.next_blurred_recovery_at = ctx.clock->now_s() + 8.0;
+            state.blurred_rod_occluded_streak = 0;
+            // 若模糊遮挡未识别出已知安全弹窗按钮，交由主循环继续做常规切竿检查，不误判普通空手为阻挡。
+            return PondPopupGuardOutcome::Ok;
+        }
+        if (!idle_now) {
+            if (!popup_cue && has_pond_main_world_toolbar_ocr(ctx, frame, fp)) {
+                state.hidden_hud_miss_streak = 0;
+                state.hidden_hud_diag_logged = false;
+                return PondPopupGuardOutcome::Ok;
+            }
+            ++state.hidden_hud_miss_streak;
+            if (state.hidden_hud_miss_streak >= 12) {
+                state.hidden_hud_diag_logged = true;
+                emit_warn(ctx, "鱼塘巡逻主界面工具栏连续 12 帧被未知界面遮挡，安全停止触控");
+                return PondPopupGuardOutcome::OverlayBlocked;
+            }
+            ctx.clock->sleep_s(0.20);
+            return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        }
+    }
+
+    state.hidden_hud_miss_streak = 0;
+    state.hidden_hud_diag_logged = false;
+    return PondPopupGuardOutcome::Ok;
+}
+
+namespace {
+
+void apply_pond_tuning_json_obj(const JsonValue& obj, PondTuningConfig& dst, bool read_tuning_file) {
+    if (!obj.is_object()) return;
+    const auto rd_bool = [&](std::string_view k, bool& v_dst) {
+        if (const auto* v = obj.find(k); v != nullptr && v->is_bool()) v_dst = v->as_bool();
+    };
+    const auto rd_int = [&](std::string_view k, int lo, int hi, int& v_dst) {
+        if (const auto* v = obj.find(k); v != nullptr && v->is_number()) {
+            const double n = v->as_double();
+            if (std::isfinite(n)) v_dst = std::clamp(static_cast<int>(std::lround(n)), lo, hi);
+        }
+    };
+    const auto rd_dbl = [&](std::string_view k, double lo, double hi, double& v_dst) {
+        if (const auto* v = obj.find(k); v != nullptr && v->is_number()) {
+            const double n = v->as_double();
+            if (std::isfinite(n)) v_dst = std::clamp(n, lo, hi);
+        }
+    };
+    if (read_tuning_file) {
+        if (const auto* tf = obj.find("tuning_file"); tf != nullptr && tf->is_string()) {
+            dst.tuning_file = tf->as_string();
+        }
+    }
+    rd_dbl("hot_reload_interval_s", 0.5, 30.0, dst.hot_reload_interval_s);
+    rd_bool("water_watch_enabled", dst.water_watch_enabled);
+    rd_int("water_watch_slice_ms", 20, 200, dst.water_watch_slice_ms);
+    rd_dbl("water_watch_min_score", 10.0, 120.0, dst.water_watch_min_score);
+    rd_dbl("water_watch_false_brake_cooldown_s", 0.2, 10.0, dst.water_watch_false_brake_cooldown_s);
+    rd_dbl("water_watch_confirm_fail_cooldown_s", 0.2, 10.0, dst.water_watch_confirm_fail_cooldown_s);
+    rd_bool("water_watch_during_guide_back", dst.water_watch_during_guide_back);
+    rd_bool("allow_fish_during_turn", dst.allow_fish_during_turn);
+    rd_bool("prefer_closest_fish", dst.prefer_closest_fish);
+    rd_bool("skip_confirm_when_still", dst.skip_confirm_when_still);
+    rd_bool("direct_turn_to_fish_on_sight", dst.direct_turn_to_fish_on_sight);
+    rd_dbl("confirm_min_score", 20.0, 95.0, dst.confirm_min_score);
+    rd_dbl("confirm_match_radius_720", 60.0, 260.0, dst.confirm_match_radius_720);
+    rd_dbl("turn_to_fish_mag", 0.35, 0.90, dst.turn_to_fish_mag);
+    rd_int("corner_red_sidestep_ms", 0, 400, dst.corner_red_sidestep_ms);
+    rd_dbl("wl_min_fish_cy_720", 95.0, 360.0, dst.wl_min_fish_cy_720);
+    rd_dbl("wl_max_fish_dist_720", 120.0, 420.0, dst.wl_max_fish_dist_720);
+    rd_dbl("confirm_settle_moving_s", 0.04, 0.40, dst.confirm_settle_moving_s);
+    rd_dbl("confirm_settle_still_s", 0.04, 0.40, dst.confirm_settle_still_s);
+    rd_int("post_move_lost_recoveries", 1, 15, dst.post_move_lost_recoveries);
+    rd_bool("skip_pitch_after_catch_if_fish", dst.skip_pitch_after_catch_if_fish);
+    rd_int("post_fish_pitch_passes", 0, 3, dst.post_fish_pitch_passes);
+    rd_dbl("cruise_step_s", 0.0, 1.5, dst.cruise_step_s);
+    rd_dbl("wl_fast_bite_timeout_s", 5.0, 40.0, dst.wl_fast_bite_timeout_s);
+    rd_bool("allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback);
+    rd_dbl("post_reel_wait_s", 0.2, 2.5, dst.post_reel_wait_s);
+}
+
+} // namespace
+
+PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
+    PondFishingConfig cfg;
+    cfg.fishing = PatrolFishingConfig::from_json(json);
+    // 独立视觉鱼塘路线：强制关闭地图、缓存、海边寻路与海岸遗留三态疾跑，防止旧覆写带入 sprint_mode=always ([M-02])。
+    cfg.fishing.use_map = false;
+    cfg.fishing.use_cached_map = false;
+    cfg.fishing.auto_nav_to_coast = false;
+    cfg.fishing.continuous_sprint = false;
+    cfg.fishing.sprint_mode = PatrolSprintMode::Off;
+    cfg.fishing.sprint_mode_explicit = false;
+    cfg.fishing.enable_sprint = false;
+    cfg.fishing.auto_claim_footprints = false;
+    cfg.fishing.patrol_only = false;
+
+    const auto root = parse_json(json);
+    if (!root.ok() || !root.value.is_object()) {
+        cfg.error = "invalid_config";
+        return cfg;
+    }
+    if (const auto* acf = root.value.find("auto_claim_footprints"); acf != nullptr && acf->is_bool()) {
+        cfg.fishing.auto_claim_footprints = acf->as_bool();
+    }
+    parse_footprints_schedule_json(root.value, cfg.fishing.footprints_schedule);
+    const auto timeout = [&](std::string_view key, int lo, int hi, double& dest) {
+        const auto* v = root.value.find(key);
+        if (!v) return true;
+        const double n = v->as_double();
+        if (!v->is_number() || !std::isfinite(n) || n < lo || n > hi || std::trunc(n) != n) return false;
+        dest = n;
+        return true;
+    };
+    if (!timeout("bite_timeout_s", 8, 40, cfg.fishing.bite_timeout_s) ||
+        !timeout("reel_timeout_s", 15, 120, cfg.fishing.reel_timeout_s)) {
+        cfg.error = "invalid_pond_timeout";
+        return cfg;
+    }
+    if (const auto* sun = root.value.find("sun_hours")) {
+        if (!sun->is_string() || !pond_internal::parse_sun_hours_hhmm(sun->as_string(), cfg.sunrise, cfg.sunset)) {
+            cfg.error = "invalid_sun_hours";
+            return cfg;
+        }
+    }
+    auto rd_strict_bool = [&](std::string_view key, const char* err, bool& dst) -> bool {
+        if (const auto* v = root.value.find(key)) {
+            if (!v->is_bool()) { cfg.error = err; return false; }
+            dst = v->as_bool();
+        }
+        return true;
+    };
+    if (!rd_strict_bool("enable_sprint", "invalid_enable_sprint", cfg.enable_sprint)) return cfg;
+    cfg.fishing.enable_sprint = cfg.enable_sprint;
+    if (!rd_strict_bool("auto_lock_pitch", "invalid_auto_lock_pitch", cfg.auto_lock_pitch)) return cfg;
+    if (const auto* material = root.value.find("route_material")) {
+        cfg.route_material = material->as_string_or("");
+        if (cfg.route_material.empty()) cfg.error = "invalid_route_material";
+    }
+    auto rd_norm_str = [&](std::string_view key, const char* err, auto&& norm_fn, std::string& dst) {
+        if (const auto* v = root.value.find(key)) {
+            const std::string normalized = v->is_string() ? norm_fn(v->as_string()) : std::string();
+            if (normalized.empty()) cfg.error = err; else dst = normalized;
+        }
+    };
+    rd_norm_str("patrol_source", "invalid_patrol_source", normalize_pond_patrol_source, cfg.patrol_source);
+    (void)rd_strict_bool("water_edge_fallback", "invalid_water_edge_fallback", cfg.water_edge_fallback);
+    rd_norm_str("line_model", "invalid_line_model", normalize_inland_line_model, cfg.line_model);
+    if (const auto* custom = root.value.find("custom_hsv")) {
+        if (!custom->is_string()) cfg.error = "invalid_custom_hsv"; else cfg.custom_hsv = custom->as_string();
+    }
+    if (cfg.error.empty() && cfg.route_material != "white_line" &&
+        !valid_paving_config(cfg.route_material, cfg.custom_hsv)) {
+        cfg.error = "invalid_route_material";
+    }
+    // 同时支持扁平键与嵌套 "pond_tuning": {...} 对象（嵌套键优先级高于扁平键），便于 MCP param_override 与配置文件共用同一套 Schema。
+    apply_pond_tuning_json_obj(root.value, cfg.tuning, /*read_tuning_file=*/true);
+    if (const auto* pt = root.value.find("pond_tuning"); pt != nullptr && pt->is_object()) {
+        apply_pond_tuning_json_obj(*pt, cfg.tuning, /*read_tuning_file=*/true);
+    }
+    return cfg;
+}
+
+namespace pond_internal {
+
+bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& dst) {
+    const auto parsed = parse_json(json_text);
+    if (!parsed.ok() || !parsed.value.is_object()) return false;
+    const JsonValue* obj = &parsed.value;
+    if (const auto* nested = parsed.value.find("pond_tuning"); nested != nullptr && nested->is_object()) {
+        obj = nested;
+    }
+    apply_pond_tuning_json_obj(*obj, dst, /*read_tuning_file=*/false);
+    return true;
+}
+
+bool wl_fish_reachable_720(const FishShadow& fish,
+                           Point feet,
+                           double scale,
+                           const PondFishingConfig& cfg,
+                           const PondTuningConfig& tuning) {
+    if (cfg.route_material != "white_line" ||
+        cfg.fishing.cast_strategy != CastStrategy::V037FastPrecise) {
+        return true;
+    }
+    const double s = std::max(0.25, scale);
+    const Point fpt = center(fish);
+    const double cy_720 = static_cast<double>(fpt.y) / s;
+    if (cy_720 < tuning.wl_min_fish_cy_720) return false;
+    const double dist_720 = std::hypot(static_cast<double>(fpt.x - feet.x),
+                                       static_cast<double>(fpt.y - feet.y)) / s;
+    if (dist_720 > tuning.wl_max_fish_dist_720) return false;
+    return true;
+}
+
+// 白线砖台防误判湿脚：分割边缘单帧抖动可能把脚底 1~2px 判成水，若脚底 ±18px 邻域存在白线/路基像素则仍视为站在干燥砖台上。
+bool feet_truly_wet_wl(const detail::PondSceneSegment& scene,
+                       const ImageView& route_mask,
+                       Point feet,
+                       double scale,
+                       const PondFishingConfig& cfg) {
+    if (!mask_at(scene.water.mask_small.view(), scene.size, feet)) return false;
+    if (cfg.route_material != "white_line" || route_mask.empty()) return true;
+    const int r = std::max(6, static_cast<int>(std::lround(18.0 * std::max(0.25, scale))));
+    static constexpr std::array<std::pair<int, int>, 9> kOffsets = {{
+        {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+    }};
+    for (const auto& [ox, oy] : kOffsets) {
+        if (mask_at(route_mask, scene.size, Point{feet.x + ox * r, feet.y + oy * r})) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace pond_internal
+
+} // namespace petit

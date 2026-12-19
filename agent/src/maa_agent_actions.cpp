@@ -16,8 +16,8 @@
 #include "petit/task_routine_ext.hpp"
 #include "petit/task_star_visit.hpp"
 #include "petit/tasks_v2.hpp"
-#include "recovery_in_place.hpp"
-#include "recovery_star_code.hpp"
+#include "tasks/lifecycle/recovery_in_place.hpp"
+#include "tasks/lifecycle/recovery_star_code.hpp"
 
 namespace petit::agent_rt {
 

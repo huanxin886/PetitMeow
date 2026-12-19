@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-#include "chop_tile_ai.hpp"
+#include "../src/tasks/woodcutting/chop_tile_ai.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/image.hpp"
 #include "petit/ort_session.hpp"

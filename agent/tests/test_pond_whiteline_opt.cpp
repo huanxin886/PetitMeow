@@ -1,9 +1,9 @@
 #include "test_framework.hpp"
 
-#include "../src/pond_cast_audit.hpp"
-#include "../src/pond_cast_gate.hpp"
-#include "../src/pond_patrol_guard.hpp"
-#include "../src/pond_stall_watchdog.hpp"
+#include "../src/tasks/fishing/pond_cast_audit.hpp"
+#include "../src/tasks/fishing/pond_cast_gate.hpp"
+#include "../src/tasks/fishing/pond_patrol_guard.hpp"
+#include "../src/tasks/fishing/pond_stall_watchdog.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/pose_estimator.hpp"

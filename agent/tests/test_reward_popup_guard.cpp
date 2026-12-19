@@ -11,8 +11,8 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
-#include "../src/reward_popup_guard.hpp"
-#include "../src/task_internal.hpp"
+#include "../src/tasks/lifecycle/reward_popup_guard.hpp"
+#include "../src/tasks/task_internal.hpp"
 
 namespace {
 

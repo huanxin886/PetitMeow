@@ -30,7 +30,7 @@
 #include "petit/tasks.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
-#include "../src/task_internal.hpp"
+#include "../src/tasks/task_internal.hpp"
 
 namespace {
 

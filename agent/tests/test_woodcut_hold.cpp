@@ -10,7 +10,7 @@
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
-#include "../src/nav/woodcut_hold.hpp"
+#include "../src/tasks/woodcutting/woodcut_hold.hpp"
 
 namespace {
 

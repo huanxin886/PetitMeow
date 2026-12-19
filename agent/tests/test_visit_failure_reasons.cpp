@@ -10,7 +10,7 @@
 #include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
-#include "../src/visit_failure_reasons.hpp"
+#include "../src/tasks/lifecycle/visit_failure_reasons.hpp"
 
 namespace {
 

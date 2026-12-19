@@ -7,7 +7,7 @@
 #include "petit/image.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
-#include "../src/recovery_star_code.hpp"
+#include "../src/tasks/lifecycle/recovery_star_code.hpp"
 
 namespace {
 

@@ -65,14 +65,14 @@ option(PETIT_DEBUG_PACKAGE "Compile debug-only diagnostic fishing/patrol telemet
 set(MAA_SDK_INCLUDE_DIR "" CACHE PATH "Path to MaaFramework SDK include directory")
 set(MAA_SDK_LIB_DIR "" CACHE PATH "Path to directory containing libMaaAgentServer.so")
 
-# 轻量 JSON 公共基础库：由 petit_core 与隔离蓝图库 petit_blueprint_b0 共同链接，避免重复编译与 ODR 冲突。
+# 轻量 JSON 公共基础库：由 L0 petit_common 与隔离蓝图库 petit_blueprint_b0 共同链接，避免重复编译与 ODR 冲突。
 add_library(petit_json_lite STATIC
-    src/json_lite.cpp
+    src/common/json/json_lite.cpp
 )
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -83,30 +83,30 @@ else()
 endif()
 petit_apply_android_release_lto(petit_json_lite)
 
-# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_services / petit_core 或上层业务头。
+# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_services / petit_tasks 或上层业务头。
 add_library(petit_common STATIC
     src/common/text/sha256.cpp
+    src/common/text/intl_lexicon.cpp
     src/common/vision/morphology.cpp
     src/common/vision/connected_components.cpp
     src/common/vision/resize_area.cpp
+    src/common/vision/image.cpp
+    src/common/vision/image_ops.cpp
+    src/common/vision/image_match.cpp
+    src/common/vision/png_loader.cpp
+    src/common/vision/illuminant.cpp
     src/common/runtime/telemetry.cpp
-    src/image.cpp
-    src/image_ops.cpp
-    src/image_match.cpp
-    src/png_loader.cpp
-    src/illuminant.cpp
-    src/coord_mapper.cpp
-    src/resource_resolver.cpp
-    src/frame_stamp.cpp
-    src/model_metrics.cpp
-    src/touch_guard.cpp
-    src/intl_lexicon.cpp
+    src/common/runtime/coord_mapper.cpp
+    src/common/runtime/resource_resolver.cpp
+    src/common/runtime/frame_stamp.cpp
+    src/common/runtime/model_metrics.cpp
+    src/common/input/touch_guard.cpp
 )
 target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -128,7 +128,7 @@ else()
 endif()
 petit_apply_android_release_lto(petit_common)
 
-# L1 统一感知静态库（纯只读、零触控）：仅依赖 L0 petit_common，编译期物理隔离上层 petit_services / petit_core / L3。
+# L1 统一感知静态库（纯只读、零触控）：仅依赖 L0 petit_common，编译期物理隔离上层 petit_services / petit_tasks。
 add_library(petit_perception STATIC
     src/perception/lexicon/ui_lexicon.cpp
     src/perception/frame_perception.cpp
@@ -139,22 +139,22 @@ add_library(petit_perception STATIC
     src/perception/onnx/fish_fusion.cpp
     src/perception/onnx/model_executor.cpp
     src/perception/onnx/model_registry.cpp
-    src/ort_session.cpp
-    src/fish_det_lut.cpp
-    src/coastal_ai.cpp
-    src/chop_tile_ai.cpp
-    src/dialogue_detector.cpp
-    src/food_vision.cpp
-    src/coastal/tongs_catch_detector.cpp
-    src/exploration_vision.cpp
-    src/claim_vision.cpp
-    src/rhythm_vision.cpp
-    src/bobber_vision.cpp
-    src/coastal_contour.cpp
-    src/beach_vision.cpp
-    src/water_vision.cpp
-    src/water_river_vision.cpp
-    src/water_fish_vision.cpp
+    src/perception/onnx/ort_session.cpp
+    src/perception/onnx/fish_det_lut.cpp
+    src/perception/onnx/coastal_ai.cpp
+    src/perception/onnx/chop_tile_ai.cpp
+    src/perception/dialogue_detector.cpp
+    src/perception/food_vision.cpp
+    src/perception/tongs_catch_detector.cpp
+    src/perception/exploration_vision.cpp
+    src/perception/claim_vision.cpp
+    src/perception/rhythm_vision.cpp
+    src/perception/bobber_vision.cpp
+    src/perception/coastal_contour.cpp
+    src/perception/beach_vision.cpp
+    src/perception/water_vision.cpp
+    src/perception/water_river_vision.cpp
+    src/perception/water_fish_vision.cpp
 )
 target_include_directories(petit_perception PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -168,7 +168,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -180,7 +180,7 @@ endif()
 petit_apply_android_release_lto(petit_perception)
 
 # L2 跨任务统一服务静态库（GuardPolicy / GuardArbiter / 对话 / 弹窗与断网守卫 / 手机菜单 / 工具与进食）：
-# 仅链 petit_perception + petit_common，从编译与链接期物理锁死零反向依赖 petit_core。
+# 仅链 petit_perception + petit_common，从编译与链接期物理锁死零反向依赖 petit_tasks。
 add_library(petit_services STATIC
     src/services/dialogue_service.cpp
     src/services/overlay_guard.cpp
@@ -194,7 +194,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -205,17 +205,17 @@ else()
 endif()
 petit_apply_android_release_lto(petit_services)
 
-# 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），Android 与宿主机共享零侵入生产导航路径。
+# 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），保持独立不依赖 petit_tasks。
 add_library(petit_blueprint_b0 STATIC
-    src/blueprint/world_grid_transform.cpp
-    src/blueprint/blueprint_snapshot.cpp
-    src/blueprint/task_blueprint_build.cpp
+    src/tasks/blueprint/world_grid_transform.cpp
+    src/tasks/blueprint/blueprint_snapshot.cpp
+    src/tasks/blueprint/task_blueprint_build.cpp
 )
 target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -226,125 +226,187 @@ else()
 endif()
 petit_apply_android_release_lto(petit_blueprint_b0)
 
-add_library(petit_core STATIC
-    src/axe_probe.cpp
-    src/eat_diagnostics.cpp
-    src/line_route.cpp
-    src/water_mask_common.cpp
-    src/pond_water_edge.cpp
-    src/pond_cast_gate.cpp
-    src/pond_cast_audit.cpp
-    src/pond_stall_watchdog.cpp
-    src/pond_patrol_guard.cpp
-    src/paving.cpp
-    src/task_pond.cpp
-    src/virtual_joystick.cpp
-    src/pitch_control.cpp
-    src/bite_detector.cpp
-    src/reel_background.cpp
-    src/redline_detector.cpp
-    src/radiant_screenshot.cpp
-    src/chop_tile_ai_logic.cpp
-    src/fish_tracker.cpp
-    src/coastal/coastal_contour_tracker.cpp
-    src/coastal/coastal_obstacle_avoidance.cpp
-    src/coastal/large_dock_escape.cpp
-    src/coastal/smooth_turn_servo.cpp
-    src/coastal/mobile_cast_controller.cpp
-    src/coastal/coastal_micro_runner.cpp
-    src/crafting_vision.cpp
-    src/shop_vision.cpp
-    src/footprints_scheduler.cpp
-    src/fishing_funnel.cpp
-    src/movement_steps_common.cpp
-    src/task_custom_sequence_config.cpp
-    src/task_custom_sequence.cpp
-    src/probe_runner.cpp
-    src/probe_vision_ops.cpp
-    src/route_metrics.cpp
-    src/harvest_catalog.cpp
-    src/harvest_toast_ocr.cpp
-    src/account_uid_reader.cpp
-    src/task_album_sync.cpp
-    src/tasks.cpp
-    src/cast_calibration.cpp
-    src/task_fishing.cpp
-    src/task_fishing_aim.cpp
-    src/fixed_fishing_helper.cpp
-    src/task_start_game.cpp
-    src/task_routine.cpp
-    src/task_routine_extra.cpp
-    src/task_routine_ext.cpp
-    src/task_star_visit.cpp
-    src/task_patrol.cpp
-    src/task_patrol_pickup.cpp
-    src/task_assist.cpp
-    src/explore_auto_sprint.cpp
-    src/task_cook.cpp
-    src/task_craft.cpp
-    src/task_shop.cpp
-    src/task_recovery.cpp
-    src/recovery_in_place.cpp
-    src/visit_failure_reasons.cpp
-    src/recovery_star_code.cpp
-    src/network_recovery.cpp
-    src/reward_popup_guard.cpp
-    src/runtime_shot.cpp
-    src/nav/homography_stitch.cpp
-    src/nav/spherical_stitch.cpp
-    src/nav/spherical_graph.cpp
-    src/nav/spherical_affine.cpp
-    src/nav/spherical_blend.cpp
-    src/nav/spherical_grid.cpp
-    src/nav/flat_grid_stitch.cpp
-    src/nav/island_cache.cpp
-    src/nav/bpp_map_rebuild.cpp
-    src/nav/voxel_detector.cpp
-    src/nav/pose_estimator.cpp
-    src/nav/map_player_locator.cpp
-    src/nav/player_locator.cpp
-    src/nav/player_locator_offscreen.cpp
-    src/nav/player_locator_adaptive.cpp
-    src/nav/woodcutting_vision.cpp
-    src/nav/route_planner.cpp
-    src/nav/mobile_map_io.cpp
-    src/nav/nav_session.cpp
-    src/nav/coast_navigator.cpp
-    src/nav/map_sweep_calib.cpp
-    src/nav/task_nav_actions.cpp
-    src/nav/task_woodcutting.cpp
-    src/nav/woodcut_hold.cpp
+# L3 业务任务静态库（替代历史单一 petit_core）：
+# 仅单向依赖 L2 petit_services 与独立隔离库 petit_blueprint_b0（L0/L1 由 petit_services PUBLIC 传递），
+# 按 8 大业务域组织源码，并保留 petit_core ALIAS 兼容全部既有单测与脚本。
+add_library(petit_tasks STATIC
+    # Domain 1: lifecycle（启动/复位/断网恢复/弹窗守卫/离线探针）
+    src/tasks/lifecycle/task_start_game.cpp
+    src/tasks/lifecycle/task_recovery.cpp
+    src/tasks/lifecycle/recovery_in_place.cpp
+    src/tasks/lifecycle/recovery_star_code.cpp
+    src/tasks/lifecycle/visit_failure_reasons.cpp
+    src/tasks/lifecycle/network_recovery.cpp
+    src/tasks/lifecycle/reward_popup_guard.cpp
+    src/tasks/lifecycle/probe_runner.cpp
+    src/tasks/lifecycle/probe_vision_ops.cpp
+    src/tasks/lifecycle/task_inspect_ui.cpp
+
+    # Domain 2: fishing（定点/巡海/鱼塘/瞄准/白线/赶海巡逻控制器）
+    src/tasks/fishing/task_fishing.cpp
+    src/tasks/fishing/task_fishing_aim.cpp
+    src/tasks/fishing/task_auto_reel.cpp
+    src/tasks/fishing/task_pond.cpp
+    src/tasks/fishing/core/fishing_eat_rod.cpp
+    src/tasks/fishing/core/fishing_reel_loop.cpp
+    src/tasks/fishing/core/fishing_session_common.cpp
+    src/tasks/fishing/core/fishing_settle.cpp
+    src/tasks/fishing/aim/fish_trajectory.cpp
+    src/tasks/fishing/aim/aim_observe_step.cpp
+    src/tasks/fishing/aim/aim_verify_step.cpp
+    src/tasks/fishing/aim/aim_steer_step.cpp
+    src/tasks/fishing/patrol/patrol_config.cpp
+    src/tasks/fishing/patrol/patrol_terrain.cpp
+    src/tasks/fishing/patrol/patrol_terrain_masks.cpp
+    src/tasks/fishing/patrol/patrol_motion.cpp
+    src/tasks/fishing/patrol/patrol_approach.cpp
+    src/tasks/fishing/patrol/patrol_fish_attempt.cpp
+    src/tasks/fishing/patrol/patrol_coast_scan.cpp
+    src/tasks/fishing/patrol/patrol_pier_bypass.cpp
+    src/tasks/fishing/patrol/patrol_inland_bypass.cpp
+    src/tasks/fishing/patrol/patrol_river.cpp
+    src/tasks/fishing/patrol/patrol_bazaar_bridge.cpp
+    src/tasks/fishing/patrol/patrol_coastal.cpp
+    src/tasks/fishing/patrol/coastal_recovery.cpp
+    src/tasks/fishing/patrol/coastal_dock_escape.cpp
+    src/tasks/fishing/patrol/coastal_turnaround.cpp
+    src/tasks/fishing/patrol/coastal_startup_step.cpp
+    src/tasks/fishing/patrol/coastal_fish_step.cpp
+    src/tasks/fishing/patrol/coastal_obstacle_step.cpp
+    src/tasks/fishing/patrol/coastal_contour_step.cpp
+    src/tasks/fishing/patrol/coastal_lost_coast.cpp
+    src/tasks/fishing/patrol/coastal_steer_pivot.cpp
+    src/tasks/fishing/patrol/coastal_steer_cruise.cpp
+    src/tasks/fishing/patrol/coastal_stall_step.cpp
+    src/tasks/fishing/patrol/coastal_stall_recover.cpp
+    src/tasks/fishing/pond/pond_vision_ops.cpp
+    src/tasks/fishing/pond/pond_config_guard.cpp
+    src/tasks/fishing/pond/pond_align_stall.cpp
+    src/tasks/fishing/pond/pond_route_resolve.cpp
+    src/tasks/fishing/pond/pond_fish_confirm.cpp
+    src/tasks/fishing/pond/pond_cast_aim.cpp
+    src/tasks/fishing/pond/pond_reel_post.cpp
+    src/tasks/fishing/pond/pond_cruise_step.cpp
+    src/tasks/fishing/fixed_fishing_helper.cpp
+    src/tasks/fishing/bite_detector.cpp
+    src/tasks/fishing/reel_background.cpp
+    src/tasks/fishing/redline_detector.cpp
+    src/tasks/fishing/cast_calibration.cpp
+    src/tasks/fishing/fish_tracker.cpp
+    src/tasks/fishing/fishing_funnel.cpp
+    src/tasks/fishing/line_route.cpp
+    src/tasks/fishing/paving.cpp
+    src/tasks/fishing/water_mask_common.cpp
+    src/tasks/fishing/pond_water_edge.cpp
+    src/tasks/fishing/pond_cast_gate.cpp
+    src/tasks/fishing/pond_cast_audit.cpp
+    src/tasks/fishing/pond_stall_watchdog.cpp
+    src/tasks/fishing/pond_patrol_guard.cpp
+    src/tasks/fishing/coastal/coastal_contour_tracker.cpp
+    src/tasks/fishing/coastal/coastal_obstacle_avoidance.cpp
+    src/tasks/fishing/coastal/large_dock_escape.cpp
+    src/tasks/fishing/coastal/smooth_turn_servo.cpp
+    src/tasks/fishing/coastal/mobile_cast_controller.cpp
+    src/tasks/fishing/coastal/coastal_micro_runner.cpp
+
+    # Domain 3: routine（日常领取/图鉴同步/星码拜访/足迹/收获目录与 UID）
+    src/tasks/routine/routine_common.cpp
+    src/tasks/routine/task_claim_basic.cpp
+    src/tasks/routine/task_claim_footprints.cpp
+    src/tasks/routine/hud_footprints_claim.cpp
+    src/tasks/routine/task_claim_encyclopedia.cpp
+    src/tasks/routine/task_redeem_codes.cpp
+    src/tasks/routine/npc_chat_dialogue.cpp
+    src/tasks/routine/task_npc_chat.cpp
+    src/tasks/routine/task_routine_ext.cpp
+    src/tasks/routine/task_album_sync.cpp
+    src/tasks/routine/task_star_visit.cpp
+    src/tasks/routine/footprints_scheduler.cpp
+    src/tasks/routine/harvest_catalog.cpp
+    src/tasks/routine/harvest_toast_ocr.cpp
+    src/tasks/routine/account_uid_reader.cpp
+
+    # Domain 4: craft_shop（做菜/手工制作/商店批量采购/奇迹盛宴截图）
+    src/tasks/craft_shop/task_cook.cpp
+    src/tasks/craft_shop/task_craft.cpp
+    src/tasks/craft_shop/task_shop.cpp
+    src/tasks/craft_shop/crafting_vision.cpp
+    src/tasks/craft_shop/shop_vision.cpp
+    src/tasks/craft_shop/radiant_screenshot.cpp
+
+    # Domain 5: explore（常驻探索辅助/拾取/自定义序列/移动控制与运行期诊断）
+    src/tasks/explore/tasks.cpp
+    src/tasks/explore/task_assist.cpp
+    src/tasks/explore/task_assist_single.cpp
+    src/tasks/explore/resident_tracking.cpp
+    src/tasks/explore/task_auto_navigate.cpp
+    src/tasks/explore/task_patrol_pickup.cpp
+    src/tasks/explore/task_custom_sequence_config.cpp
+    src/tasks/explore/task_custom_sequence.cpp
+    src/tasks/explore/explore_auto_sprint.cpp
+    src/tasks/explore/movement_steps_common.cpp
+    src/tasks/explore/pitch_control.cpp
+    src/tasks/explore/eat_diagnostics.cpp
+    src/tasks/explore/route_metrics.cpp
+    src/tasks/explore/runtime_shot.cpp
+    src/tasks/explore/virtual_joystick.cpp
+
+    # Domain 6: woodcutting（白线砍树/长按挥斧/树冠遮挡追踪/斧头探针）
+    src/tasks/woodcutting/task_woodcutting.cpp
+    src/tasks/woodcutting/woodcut_hold.cpp
+    src/tasks/woodcutting/woodcutting_vision.cpp
+    src/tasks/woodcutting/chop_tile_ai_logic.cpp
+    src/tasks/woodcutting/axe_probe.cpp
+
+    # Domain 7: nav（岛屿地图建图/拼接/定位/路径规划与导航会话）
+    src/tasks/nav/homography_stitch.cpp
+    src/tasks/nav/spherical_stitch.cpp
+    src/tasks/nav/spherical_graph.cpp
+    src/tasks/nav/spherical_affine.cpp
+    src/tasks/nav/spherical_blend.cpp
+    src/tasks/nav/spherical_grid.cpp
+    src/tasks/nav/flat_grid_stitch.cpp
+    src/tasks/nav/island_cache.cpp
+    src/tasks/nav/bpp_map_rebuild.cpp
+    src/tasks/nav/voxel_detector.cpp
+    src/tasks/nav/pose_estimator.cpp
+    src/tasks/nav/map_player_locator.cpp
+    src/tasks/nav/player_locator.cpp
+    src/tasks/nav/player_locator_offscreen.cpp
+    src/tasks/nav/player_locator_adaptive.cpp
+    src/tasks/nav/route_planner.cpp
+    src/tasks/nav/mobile_map_io.cpp
+    src/tasks/nav/nav_session.cpp
+    src/tasks/nav/coast_navigator.cpp
+    src/tasks/nav/map_sweep_calib.cpp
+    src/tasks/nav/task_nav_actions.cpp
 )
 
-target_include_directories(petit_core PUBLIC
+target_include_directories(petit_tasks PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_include_directories(petit_core SYSTEM PRIVATE
+target_include_directories(petit_tasks SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
-target_link_libraries(petit_core PUBLIC petit_json_lite petit_common petit_perception petit_services petit_blueprint_b0)
-# 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121906)
+target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
+# 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
-    target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
+    target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
 endif()
 
 if (MSVC)
-    target_compile_options(petit_core PRIVATE /W4 /utf-8)
+    target_compile_options(petit_tasks PRIVATE /W4 /utf-8)
 else()
-    target_compile_options(petit_core PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(petit_tasks PRIVATE -Wall -Wextra -Wpedantic)
     if (CMAKE_BUILD_TYPE STREQUAL "Release")
-        target_compile_options(petit_core PRIVATE -O2 -ffunction-sections -fdata-sections)
+        target_compile_options(petit_tasks PRIVATE -O2 -ffunction-sections -fdata-sections)
     endif()
 endif()
-petit_apply_android_release_lto(petit_core)
+petit_apply_android_release_lto(petit_tasks)
 
-# ZLIB 由 L0 petit_common PUBLIC 统一链接与传播；此处仅补充平台 dl 依赖。
-if (ANDROID)
-    target_link_libraries(petit_core PUBLIC dl)
-elseif (UNIX AND NOT ANDROID)
-    target_link_libraries(petit_core PUBLIC ${CMAKE_DL_LIBS})
-endif()
+# 兼容所有既有单测与脚本的历史库名别名（L3 真实目标已收编为 petit_tasks）。
+add_library(petit_core ALIAS petit_tasks)
 
 if (PETIT_BUILD_AGENT_BIN)
     if (NOT MAA_SDK_INCLUDE_DIR OR NOT EXISTS "${MAA_SDK_INCLUDE_DIR}/MaaAgentServer/MaaAgentServerAPI.h")
@@ -372,7 +434,7 @@ if (PETIT_BUILD_AGENT_BIN)
         PETIT_INPROC_AGENT_EXPORTS=1
     )
     target_include_directories(petit_agent_inproc PRIVATE "${MAA_SDK_INCLUDE_DIR}")
-    target_link_libraries(petit_agent_inproc PRIVATE petit_core)
+    target_link_libraries(petit_agent_inproc PRIVATE petit_tasks)
     if (NOT MSVC)
         target_compile_options(petit_agent_inproc PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden)
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -637,7 +699,7 @@ if (PETIT_BUILD_TESTS)
     # 进食停止原因细分诊断独立离线单测
     add_executable(test_eat_diagnostics tests/test_eat_diagnostics.cpp)
     target_link_libraries(test_eat_diagnostics PRIVATE petit_core)
-    target_include_directories(test_eat_diagnostics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_eat_diagnostics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     if (NOT MSVC)
         target_compile_options(test_eat_diagnostics PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -650,7 +712,7 @@ if (PETIT_BUILD_TESTS)
     # 探索/伴随自动吃食体力吐司单次锁存器离线单测（#729）
     add_executable(test_stamina_toast_latch tests/test_stamina_toast_latch.cpp)
     target_link_libraries(test_stamina_toast_latch PRIVATE petit_core)
-    target_include_directories(test_stamina_toast_latch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_stamina_toast_latch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     if (NOT MSVC)
         target_compile_options(test_stamina_toast_latch PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -891,7 +953,7 @@ if (PETIT_BUILD_TESTS)
     # 鱼塘贴岸水缘巡逻、出杆可达门控、真静止看门狗与摆头防锁离线独立单测
     add_executable(test_pond_water_edge tests/test_pond_water_edge.cpp)
     target_link_libraries(test_pond_water_edge PRIVATE petit_core)
-    target_include_directories(test_pond_water_edge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_pond_water_edge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     if (NOT MSVC)
         target_compile_options(test_pond_water_edge PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -904,7 +966,7 @@ if (PETIT_BUILD_TESTS)
     # #739 砍树点 3 类语义分割模型、树冠遮挡半块砖两帧复核与拐角脚下白线锚定离线单测
     add_executable(test_chop_tile_ai tests/test_chop_tile_ai.cpp)
     target_link_libraries(test_chop_tile_ai PRIVATE petit_core)
-    target_include_directories(test_chop_tile_ai PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_chop_tile_ai PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     if (NOT MSVC)
         target_compile_options(test_chop_tile_ai PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -1034,7 +1096,7 @@ if (PETIT_BUILD_TESTS)
     # M0 宿主机全现役 8 个非 OCR ONNX 模型分阶段耗时与确定性输出黄金基线测试
     add_executable(test_m0_model_baseline tests/test_m0_model_baseline.cpp)
     target_link_libraries(test_m0_model_baseline PRIVATE petit_core)
-    target_include_directories(test_m0_model_baseline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_m0_model_baseline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     if (NOT MSVC)
         target_compile_options(test_m0_model_baseline PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -1067,7 +1129,7 @@ if (PETIT_BUILD_TESTS)
     )
     target_compile_definitions(test_m1_common_base PRIVATE PETIT_INPROC_AGENT_STATIC=1)
     target_link_libraries(test_m1_common_base PRIVATE petit_core)
-    target_include_directories(test_m1_common_base PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_m1_common_base PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     if (NOT MSVC)
         target_compile_options(test_m1_common_base PRIVATE -Wall -Wextra -Wpedantic)
     endif()
