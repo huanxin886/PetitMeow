@@ -10492,12 +10492,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (lost_coast_streak >= 1 && lost_coast_streak <= soft_keep_max_streak && side != OceanSide::None &&
                 !on_true_inland_turf && !true_bridge_jump_glide && !ctx.should_stop()) {
                 glide_until = -1e9;
-                // 浅滩前方已见高占比纯深水 (>=35%) 或前方木码头遮挡海面时严禁继续向海侧偏头（避免直插木码头坡道V形夹角），
-                // 改为向内陆侧偏转找回绕弯走廊（L/R 对称）。
+                // 浅滩前方已见高占比纯深水 (>=35%) 或前方木码头明确遮挡海面时严禁继续向海侧偏头（避免直插木码头坡道V形夹角），
+                // 改为向内陆侧偏转找回绕弯走廊（L/R 对称）；严禁用宽松 total_px，避免干沙/泥土误触发把角色拉向草地。
                 const bool pier_blocking_ocean =
-                    (pier_state.ahead_px >= 10000 || pier_state.side_front_px >= 8000 ||
-                     pier_state.total_px >= 16000 || pier_state.in_no_go_zone ||
-                     pier_state.under_feet_px >= 2500);
+                    (pier_state.ahead_px >= 18000 || pier_state.in_no_go_zone ||
+                     pier_state.under_feet_px >= 5000);
                 const bool tidal_bay_ahead =
                     (scene.on_tidal_flat && (deep_ahead_water_ratio >= 0.35)) ||
                     pier_blocking_ocean;
@@ -10510,10 +10509,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool tidal_single_frame_flicker = (lost_coast_streak == 1) && tidal_shallow_flicker;
                 const bool tidal_second_frame_gentle = (lost_coast_streak == 2) && tidal_shallow_flicker;
                 const bool soft_keep_move = will_soft_keep_lost_peek;
+                const bool dry_zero_water =
+                    !pier_blocking_ocean && (coast.ocean_ratio < 0.02) && (scene.tidal_ratio < 0.15);
                 const double dry_ramp_mag =
                     pier_blocking_ocean
                         ? ((lost_coast_streak == 1) ? 24.0 : 32.0)
-                        : ((lost_coast_streak == 1) ? 36.0 : ((lost_coast_streak == 2) ? 48.0 : 58.0));
+                        : (dry_zero_water
+                               ? ((lost_coast_streak == 1) ? 48.0 : ((lost_coast_streak == 2) ? 64.0 : 72.0))
+                               : ((lost_coast_streak == 1) ? 36.0 : ((lost_coast_streak == 2) ? 48.0 : 58.0)));
                 const double peek_mag =
                     pier_tuning.pure_yaw_steer_enabled
                         ? (soft_keep_move ? dry_ramp_mag : 64.0)
@@ -11227,8 +11230,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                     coastal_tracker.reset(side);
                     if (!scene.on_tidal_flat && side != OceanSide::None && !ctx.should_stop()) {
-                        (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 1.8, seg_ai,
-                                                          /*target_max_ocean_dist_px=*/75.0);
+                        (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 3.8, seg_ai,
+                                                          /*target_max_ocean_dist_px=*/70.0);
                     }
                     lost_coast_streak = 0;
                     low_raw_ocean_ticks = 0;
