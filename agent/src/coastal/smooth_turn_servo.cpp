@@ -984,9 +984,11 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     const double b = std::clamp(in.contour_bearing_deg, -135.0, 135.0);
     const double prev_b = prev_bearing_deg_;
     const bool grass_guard = (in.inland_grass_ratio >= 0.04 || in.inland_snow_ratio >= 0.10);
-    const bool has_real_deep_sea = (raw_deep >= 0.25 || ema_deep_oc_ >= 0.28);
+    const bool has_real_deep_sea = (raw_deep >= 0.24);
     const bool ahead_deep_wall =
-        has_real_deep_sea && (std::max(ema_aw_, raw_aw) >= 0.46 || in.feet_water_ratio >= 0.28);
+        has_real_deep_sea && (raw_aw >= 0.42 || in.feet_water_ratio >= 0.26);
+    const bool ocean_slipping_away =
+        !ahead_deep_wall && (raw_deep < 0.15) && (raw_aw < 0.16) && (in.feet_water_ratio < 0.08);
 
     double target_yaw = 0.0;
     bool urgent = false;
@@ -1008,9 +1010,14 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
             26.0 + std::max(0.0, aw_eff - 0.42) * 85.0 + std::max(0.0, in.feet_water_ratio - 0.22) * 55.0,
             26.0, cfg_.cap_sharp_px);
         target_yaw = -sea_sign * wall_mag;
+    } else if (ocean_slipping_away) {
+        // 安全兜底 3：真实深海占比已跌破 15% 且前方无水，严禁顺着边缘噪声向陆转走，主动轻拉回海。
+        urgent = true;
+        const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * cfg_.gain_normal : 0.0;
+        target_yaw = sea_sign * std::clamp(std::max(24.0, b_sea), 24.0, cfg_.cap_sustained_px);
     } else if (std::abs(b) <= cfg_.bearing_deadband_deg &&
                in.dist_to_lane_px <= cfg_.lane_comfort_hi_px &&
-               ema_aw_ < 0.34) {
+               raw_aw < 0.34) {
         // 直道 / 缓弯贴边舒适带：严格 0 滑屏！释放右手触点，自然贴着海边滑行，零 S 形。
         target_yaw = 0.0;
     } else if (std::abs(b) > cfg_.sharp_bend_deg) {
@@ -1032,8 +1039,11 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         target_yaw = std::clamp(b * gain, -cap, cap);
     }
 
-    // 低深海且眼前无深海墙时，禁止镜头向陆地偏转（防止浅滩噪声把角色踢上沙滩）。
-    if (!ahead_deep_wall && raw_deep < 0.22 && ema_aw_ < 0.28 && (target_yaw * sea_sign < 0.0)) {
+    // 实时帧低深海 (<24%) 或已偏离水线 (>95px) 且眼前无深海墙时，绝对禁止向陆转镜（不受旧 EMA 残留或浅滩脚水绕过）。
+    if (!ahead_deep_wall &&
+        (raw_deep < 0.24 || in.ctrl_ocean_dist_px > 95.0) &&
+        raw_aw < 0.26 &&
+        (target_yaw * sea_sign < 0.0)) {
         target_yaw = 0.0;
     }
 

@@ -602,6 +602,26 @@ PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_low_deep_no_inland_kick)
     low_sea.dt_s = 0.10;
     const auto out = ctrl.step(low_sea);
     EXPECT_TRUE(std::abs(out.yaw_dx_px) < 1e-6);
+
+    // R132 回归：高 aw 帧后紧接低深海帧 (side=L, deep=10%, aw=8%, b=+104°)，严禁被旧 EMA 放行向陆甩镜，应主动向海拉回。
+    PureYawEdgePDController ctrl2;
+    PureYawEdgePDInput prev_hi{};
+    prev_hi.ocean_side = OceanSide::Left;
+    prev_hi.contour_bearing_deg = 45.0;
+    prev_hi.raw_deep_ocean_ratio = 0.40;
+    prev_hi.raw_ahead_water_ratio = 0.60;
+    prev_hi.dt_s = 0.10;
+    (void)ctrl2.step(prev_hi);
+
+    PureYawEdgePDInput drop_lo{};
+    drop_lo.ocean_side = OceanSide::Left;
+    drop_lo.contour_bearing_deg = 104.0;
+    drop_lo.raw_deep_ocean_ratio = 0.10;
+    drop_lo.raw_ahead_water_ratio = 0.08;
+    drop_lo.feet_water_ratio = 0.0;
+    drop_lo.dt_s = 0.10;
+    const auto o_drop = ctrl2.step(drop_lo);
+    EXPECT_TRUE(o_drop.yaw_dx_px < -10.0);
 }
 
 } // namespace
