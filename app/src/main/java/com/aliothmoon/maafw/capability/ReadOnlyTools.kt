@@ -364,6 +364,7 @@ private suspend fun buildListTasksResult(platform: CapabilityPlatform): Capabili
                                 put("label", task.label)
                                 put("description", task.description ?: "")
                                 put("default_enabled", task.defaultCheck)
+                                put("maturity", task.maturity.wireValue)
                                 put("groups", buildJsonArray { task.groups.forEach { add(JsonPrimitive(it)) } })
                                 put("options", buildJsonArray { task.optionNames.forEach { add(JsonPrimitive(it)) } })
                             },
@@ -402,6 +403,7 @@ private suspend fun executeGetTaskOptions(platform: CapabilityPlatform, args: Js
         buildJsonObject {
             put("task", taskDef.name)
             put("label", taskDef.label)
+            put("maturity", taskDef.maturity.wireValue)
             if (pageRef != null) put("page", pageRef)
             put(
                 "options",

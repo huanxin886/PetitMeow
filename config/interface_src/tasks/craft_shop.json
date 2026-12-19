@@ -1,0 +1,69 @@
+[
+  {
+    "name": "PetitAutoCooking",
+    "entry": "PetitAutoCooking",
+    "label": "自动烹饪",
+    "description": "在烹饪界面主动连续做菜（默认自动点「+」拉满 5 份、品质上限守卫与 2 帧防误判，永不消耗炫彩/焕彩食材），也支持切换为仅辅助跳过动画与确认出锅。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Cooking_Mode",
+      "Cooking_Plan",
+      "Cooking_PlanFallback",
+      "Cooking_ExploreUnmastered",
+      "Cooking_MaxQuality",
+      "Cooking_MaxBatch",
+      "Cooking_MaxRounds",
+      "Cooking_MiracleFeastScreenshot",
+      "Cooking_SkipAnimation",
+      "Cooking_AutoConfirm"
+    ]
+  },
+  {
+    "name": "PetitAssistCrafting",
+    "entry": "PetitAssistCrafting",
+    "label": "手工制作",
+    "description": "支持工作台主动连续制作（默认每轮自动点 + 拉满至最大 5 次）与仅辅助跳过动画/自动继续双模式，复用跳过图标并在制作完成页自动点击「继续制作」或「收下」。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Crafting_Mode",
+      "Crafting_MaxBatch",
+      "Crafting_MaxRounds",
+      "Crafting_SkipAnimation",
+      "Crafting_AutoContinue"
+    ]
+  },
+  {
+    "name": "PetitShopBulkBuy",
+    "entry": "PetitShopBulkBuy",
+    "label": "商店批量采购",
+    "description": "按格连商店「备忘所需 / 杂货小物 / 缤纷园艺 / 服饰家居」4 页签自由组合多个预设或自定义商品并批量采购；支持动态拉满各商品独立限购上限、金币不足或售罄自动跳过，以及买完自动按 4 步退出链安全回大世界。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "ShopBuy_ItemsList",
+      "ShopBuy_MaxBatch",
+      "ShopBuy_Loops",
+      "ShopBuy_AutoClose"
+    ]
+  }
+]

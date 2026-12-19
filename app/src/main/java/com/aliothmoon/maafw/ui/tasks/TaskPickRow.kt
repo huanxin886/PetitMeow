@@ -36,6 +36,7 @@ internal fun TaskPickRow(
     icon: String? = null,
     labelColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
     trailing: (@Composable () -> Unit)? = null,
+    badge: (@Composable () -> Unit)? = null,
     belowLabel: (@Composable () -> Unit)? = null,
 ) {
     MaaSelectableCard(
@@ -61,13 +62,20 @@ internal fun TaskPickRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = labelColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    badge?.invoke()
+                }
                 belowLabel?.invoke()
             }
             trailing?.invoke()

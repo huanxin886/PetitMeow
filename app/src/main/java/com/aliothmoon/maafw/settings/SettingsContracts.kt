@@ -46,6 +46,7 @@ data class SettingsUiState(
     val previewSmoothnessMode: PreviewSmoothnessMode = PreviewSmoothnessMode.OFF,
     val multiAccountStatsEnabled: Boolean = true,
     val fishDetLut: FishDetLutConfig = FishDetLutConfig(),
+    val experimentalTasksEnabled: Boolean = false,
 )
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -210,6 +211,10 @@ sealed interface SettingsIntent {
     ) : SettingsIntent
     data class SetFishDetLutUpdateInterval(
         val interval: Int,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data class SetExperimentalTasksEnabled(
+        val enabled: Boolean,
         val configurationLocked: Boolean = false,
     ) : SettingsIntent
     data object CheckUpdate : SettingsIntent

@@ -1,0 +1,47 @@
+[
+  {
+    "name": "PetitIslandMapInit",
+    "entry": "PetitIslandMapInit",
+    "label": "初始化岛屿地图",
+    "description": "自动打开手机大地图并缩至最小档，默认采用四边见海自适应扫图与球面反投影校正拼接岛屿全景图（亦可切回固定行列蛇形扫图），离线识别普通树、果树与可通行栅格，可选执行步速自动标定并保留已有手动覆写。推荐使用 Shizuku 或 Root；无障碍单指模式将在宽限时间内提示手动双指缩至最小档（也可开启「假定已缩至最小档」跳过等待）。",
+    "group": [
+      "mapping"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "MapInit_TerrainSource",
+      "MapInit_SweepMode",
+      "MapInit_PreserveOverrides",
+      "MapInit_AssumeMinZoom",
+      "MapInit_ManualZoomGraceS",
+      "MapInit_FallbackName",
+      "MapInit_SaveDebugTiles"
+    ]
+  },
+  {
+    "name": "PetitIslandMapUpdate",
+    "entry": "PetitIslandMapUpdate",
+    "label": "增量更新岛屿地图",
+    "description": "按当前岛屿指纹（或指定岛屿 ID）重新扫描大地图（默认四边见海自适应扫图），增量刷新果树当前挂果状态与树位缓存，同时保留既有区域圈选、手动改标与步速标定参数。",
+    "group": [
+      "mapping"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "MapUpdate_TerrainSource",
+      "MapUpdate_IslandId",
+      "MapUpdate_SweepMode",
+      "MapUpdate_AssumeMinZoom",
+      "MapUpdate_ManualZoomGraceS",
+      "MapUpdate_SaveDebugTiles"
+    ]
+  }
+]

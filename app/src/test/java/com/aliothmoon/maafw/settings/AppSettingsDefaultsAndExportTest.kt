@@ -32,6 +32,7 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("false", defaults.fishDetLutWbEnabled)
         assertEquals("135", defaults.fishDetLutGainMaxPct)
         assertEquals("45", defaults.fishDetLutUpdateInterval)
+        assertEquals("false", defaults.experimentalTasksEnabled)
     }
 
     @Test
@@ -68,6 +69,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(AppSettingsSchema.fishDetLutWbEnabled.name in portableKeys)
         assertFalse(AppSettingsSchema.fishDetLutGainMaxPct.name in portableKeys)
         assertFalse(AppSettingsSchema.fishDetLutUpdateInterval.name in portableKeys)
+        assertFalse(
+            "experimentalTasksEnabled is a local safety guardrail toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.experimentalTasksEnabled.name in portableKeys,
+        )
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
             AppSettingsSchema.themeStyle.name in portableKeys,
@@ -155,5 +160,11 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("default", gateway.redeemSelectedAccountHash.value)
         gateway.setRedeemSelectedAccountHash("acct_0123456789abcdef")
         assertEquals("acct_0123456789abcdef", gateway.redeemSelectedAccountHash.value)
+
+        assertFalse(gateway.experimentalTasksEnabled.value)
+        gateway.setExperimentalTasksEnabled(true)
+        assertTrue(gateway.experimentalTasksEnabled.value)
+        gateway.setExperimentalTasksEnabled(false)
+        assertFalse(gateway.experimentalTasksEnabled.value)
     }
 }

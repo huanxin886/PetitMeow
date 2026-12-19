@@ -13,6 +13,7 @@
 #include "petit/account_uid_reader.hpp"
 #include "petit/bite_detector.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
+#include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
@@ -362,7 +363,9 @@ void AgentRuntime::emit_structured_task_result(
                             ? *active_snapshot
                             : petit::read_active_task_context(result_dir);
     const petit::ActiveTaskContext eff_ctx = active.has_value() ? *active : petit::ActiveTaskContext{};
-    const std::string json_payload = petit::format_start_game_result_json(r, eff_ctx, action_name);
+    const std::string base_payload = petit::format_start_game_result_json(r, eff_ctx, action_name);
+    const std::string json_payload = petit::common::enrich_task_result_json_with_descriptor(
+        base_payload, action_name, eff_ctx.task_name);
     if (active.has_value()) {
         (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
     }
@@ -385,7 +388,11 @@ void AgentRuntime::emit_generic_task_result(
         if (enriched.task_attempt == 0) enriched.task_attempt = active->task_attempt;
         if (enriched.display_generation == 0) enriched.display_generation = active->display_generation;
     }
-    const std::string json_payload = petit::common::format_task_result_json(enriched);
+    const std::string base_payload = petit::common::format_task_result_json(enriched);
+    const std::string json_payload = petit::common::enrich_task_result_json_with_descriptor(
+        base_payload,
+        enriched.action,
+        active.has_value() ? std::string_view(active->task_name) : std::string_view{});
     if (active.has_value()) {
         (void)petit::write_task_result_atomic(result_dir, *active, json_payload);
     }
@@ -578,9 +585,20 @@ MaaBool run_guarded_action(MaaContext* context,
         }
         petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
         auto base_log = session.task_ctx.log;
-        session.task_ctx.log = [base_log = std::move(base_log), &inner_task_result_emitted](std::string_view msg) {
+        const std::string entry_task_name = entry_active.has_value() ? entry_active->task_name : std::string{};
+        session.task_ctx.log = [base_log = std::move(base_log),
+                                &inner_task_result_emitted,
+                                action_name,
+                                entry_task_name](std::string_view msg) {
             if (petit::common::starts_with(msg, petit::common::kPrefixTaskResult)) {
                 inner_task_result_emitted.store(true, std::memory_order_relaxed);
+                if (base_log) {
+                    const std::string_view body = msg.substr(petit::common::kPrefixTaskResult.size());
+                    const std::string enriched_body =
+                        petit::common::enrich_task_result_json_with_descriptor(body, action_name, entry_task_name);
+                    base_log(std::string(petit::common::kPrefixTaskResult) + enriched_body);
+                }
+                return;
             }
             if (base_log) {
                 base_log(msg);

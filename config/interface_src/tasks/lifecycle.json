@@ -1,0 +1,74 @@
+[
+  {
+    "name": "PetitStartApp",
+    "entry": "PetitStartApp",
+    "label": "启动并进入星布谷地",
+    "description": "先通过标准 StartApp 拉起游戏（适配后台虚拟屏检测），再自动运行 PetitStartGame 点击「开始游戏」与「进入游戏」、处理热更新与重启重拉起、遇登录验证弹窗安全等待、关闭进服弹窗，连续 2 帧确认进入主世界 HUD 后才算完成。",
+    "group": [
+      "game_control"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "StartApp_Server",
+      "StartApp_TimeoutS",
+      "StartApp_AutoRelaunch"
+    ]
+  },
+  {
+    "name": "PetitStopApp",
+    "entry": "PetitStopApp",
+    "label": "关闭星布谷地",
+    "description": "在日常或挂机任务结束后强制停止《星布谷地》进程以节省电量。",
+    "group": [
+      "game_control"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "StopApp_Server"
+    ]
+  },
+  {
+    "name": "PetitAutoRecovery",
+    "entry": "PetitAutoRecovery",
+    "label": "自动复位",
+    "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球或开启指定星空码直连拜访后返航本岛并执行自定义步进；指定星空码失败即停不回退好友列表）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "stable",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "AutoRecovery_CustomMovement",
+      "AutoRecovery_UseStarCode",
+      "AutoRecovery_Movements"
+    ]
+  },
+  {
+    "name": "PetitInspectUI",
+    "entry": "PetitInspectUI",
+    "label": "界面诊断快照",
+    "description": "抓取当前游戏画面诊断图并输出本地 OCR 识别报告至私有目录 debug 下的 inspect 子目录，纯离线保存用于排查偏移与适配新机型。",
+    "group": [
+      "developer"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Inspect_Tag"
+    ]
+  }
+]

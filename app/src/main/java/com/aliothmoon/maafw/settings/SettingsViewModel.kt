@@ -294,6 +294,8 @@ class SettingsViewModel(
         base.copy(maxConsecutiveTaskFailures = maxFailures)
     }.combine(fishDetLutPanel) { base, lut ->
         base.copy(fishDetLut = lut)
+    }.combine(appSettings.experimentalTasksEnabled) { base, expTasks ->
+        base.copy(experimentalTasksEnabled = expTasks)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -505,6 +507,11 @@ class SettingsViewModel(
             is SettingsIntent.SetFishDetLutUpdateInterval -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 appSettings.setFishDetLutUpdateInterval(intent.interval)
+            }
+
+            is SettingsIntent.SetExperimentalTasksEnabled -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setExperimentalTasksEnabled(intent.enabled)
             }
 
             SettingsIntent.CheckUpdate -> {

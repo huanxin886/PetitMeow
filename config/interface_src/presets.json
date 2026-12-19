@@ -1,0 +1,388 @@
+[
+  {
+    "name": "DailyClaims",
+    "label": "日常领奖一条龙",
+    "description": "一键编排飞件箱、活动中心签到、络米足迹、万象收藏图鉴与星空街市日常领取；启动游戏、兑换码与关闭游戏默认取消勾选，可按需开启。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitStartApp",
+        "enabled": false,
+        "option": {
+          "StartApp_Package": {
+            "package": "com.miHoYo.Planet"
+          },
+          "StartApp_TimeoutS": {
+            "timeout_s": "300"
+          },
+          "StartApp_AutoRelaunch": "on"
+        }
+      },
+      {
+        "name": "PetitClaimMail",
+        "enabled": true,
+        "option": {
+          "Mail_DeleteRead": "off"
+        }
+      },
+      {
+        "name": "PetitClaimEvents",
+        "enabled": true,
+        "option": {
+          "Events_MaxRounds": {
+            "max_rounds": "6"
+          }
+        }
+      },
+      {
+        "name": "PetitClaimFootprints",
+        "enabled": true,
+        "option": {
+          "Footprints_MaxRounds": {
+            "max_rounds": "40"
+          }
+        }
+      },
+      {
+        "name": "PetitClaimEncyclopedia",
+        "enabled": true,
+        "option": {
+          "Encyclopedia_MaxRounds": {
+            "max_rounds": "30"
+          }
+        }
+      },
+      {
+        "name": "PetitClaimBazaarDaily",
+        "enabled": true,
+        "option": {
+          "BazaarDaily_MaxRounds": {
+            "max_rounds": "12"
+          }
+        }
+      },
+      {
+        "name": "PetitRedeemCodes",
+        "enabled": false,
+        "option": {
+          "Redeem_UseBuiltin": "on",
+          "Redeem_CustomCodes": {
+            "custom_codes": ""
+          }
+        }
+      },
+      {
+        "name": "PetitStopApp",
+        "enabled": false,
+        "option": {
+          "StopApp_Package": {
+            "package": "com.miHoYo.Planet"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "FixedFishing",
+    "label": "定点自动钓鱼",
+    "description": "面向水面手持鱼竿即可运行（默认 20 竿）：开启自动瞄准、ONNX 鱼影融合、零饥饿自动吃食、渔获 OCR 统计与红线温和脉冲。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitFixedFishing",
+        "enabled": true,
+        "option": {
+          "Fishing_MaxCasts": {
+            "max_casts": "20"
+          },
+          "Fishing_CastHoldMs": {
+            "cast_hold_ms": "350"
+          },
+          "Fishing_BiteTimeoutS": {
+            "bite_timeout_s": "20"
+          },
+          "Fishing_ReelTimeoutS": {
+            "reel_timeout_s": "60"
+          },
+          "Fishing_AutoAim": "on",
+          "Fishing_RequireFishShadow": "on",
+          "Fishing_PostCatchRecenterWater": "on",
+          "Fishing_CastStrategy": "v034_classic",
+          "Fishing_TargetQuality": "all",
+          "Fishing_UseOnnx": "on",
+          "Fishing_AutoEat": "on",
+          "Fishing_OcrCatchName": "on",
+          "Fishing_GentleRedline": "on"
+        }
+      },
+      {
+        "name": "PetitStopApp",
+        "enabled": false,
+        "option": {
+          "StopApp_Package": {
+            "package": "com.miHoYo.Planet"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "CoastalFishing",
+    "label": "海岸巡逻海钓",
+    "description": "支持从岛上任意位置一键开钓（默认 20 条、15 分钟往返巡逻）：不在海边时先自动寻路前往海岸，再以 2D 等高线纯追踪与多光照水域分割融合 ONNX 鱼影检测，遇礁石或栈桥自动掉头。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitStartApp",
+        "enabled": true,
+        "option": {
+          "StartApp_Package": {
+            "package": "com.miHoYo.Planet"
+          },
+          "StartApp_TimeoutS": {
+            "timeout_s": "300"
+          },
+          "StartApp_AutoRelaunch": "on"
+        }
+      },
+      {
+        "name": "PetitCoastalFishing",
+        "enabled": true,
+        "option": {
+          "CoastalFish_PatrolMode": "loop",
+          "CoastalFish_PatrolOnly": "off",
+          "CoastalFish_UseMap": "on",
+          "CoastalFish_ContinuousSprint": "smart",
+          "CoastalFish_ShoreMode": "contour_2d",
+          "CoastalFish_AutoNavToCoast": "on",
+          "CoastalFish_UseCachedMap": "on",
+          "CoastalFish_TargetQuality": "all",
+          "CoastalFish_CastStrategy": "v034_classic",
+          "CoastalFish_AutoEat": "on",
+          "CoastalFish_OcrCatchName": "on",
+          "CoastalFish_GentleRedline": "on",
+          "CoastalFish_UseOnnx": "on"
+        }
+      },
+      {
+        "name": "PetitStopApp",
+        "enabled": false,
+        "option": {
+          "StopApp_Package": {
+            "package": "com.miHoYo.Planet"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "CoastalPatrolAcceptance",
+    "label": "纯海岸巡逻验收（零开图不钓鱼）",
+    "description": "纯巡逻验收专用方案：强制开启仅巡海不钓鱼、关闭大地图定位与自动领奖补食，采用海岸语义分割紧贴海边往返巡逻，便于零干扰验证连续巡逻与绕障。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitStartApp",
+        "enabled": true,
+        "option": {
+          "StartApp_Package": {
+            "package": "com.miHoYo.Planet"
+          },
+          "StartApp_TimeoutS": {
+            "timeout_s": "300"
+          },
+          "StartApp_AutoRelaunch": "on"
+        }
+      },
+      {
+        "name": "PetitCoastalFishing",
+        "enabled": true,
+        "option": {
+          "CoastalFish_PatrolMinutes": {
+            "patrol_minutes": "15"
+          },
+          "CoastalFish_PatrolMode": "loop",
+          "CoastalFish_PatrolOnly": "on",
+          "CoastalFish_UseMap": "off",
+          "CoastalFish_ContinuousSprint": "smart",
+          "CoastalFish_ShoreMode": "contour_2d",
+          "CoastalFish_AutoNavToCoast": "off",
+          "CoastalFish_UseCachedMap": "off",
+          "CoastalFish_AutoEat": "off",
+          "CoastalFish_AutoClaimFootprints": "off",
+          "CoastalFish_UseOnnx": "on"
+        }
+      },
+      {
+        "name": "PetitStopApp",
+        "enabled": false,
+        "option": {
+          "StopApp_Package": {
+            "package": "com.miHoYo.Planet"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "CoastalPickup",
+    "label": "定时自动赶海",
+    "description": "默认沿沙滩往返巡逻 5 分钟（不在海边时先自动寻路前往海岸），仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海（默认 1 轮，可按需调大循环轮数与 30 分钟间隔）。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitCoastalPickup",
+        "enabled": true,
+        "option": {
+          "CoastalPickup_FilterMode": "shell_coral",
+          "CoastalPickup_BlockSnowball": "on",
+          "CoastalPickup_PatrolMode": "loop",
+          "CoastalPickup_AutoNavToCoast": "on",
+          "CoastalPickup_UseCachedMap": "on",
+          "CoastalPickup_PatrolMinutes": {
+            "patrol_minutes": "5"
+          },
+          "CoastalPickup_IntervalMinutes": {
+            "interval_minutes": "30"
+          },
+          "CoastalPickup_MaxCycles": {
+            "max_cycles": "1"
+          },
+          "CoastalPickup_EnableTongs": "on",
+          "CoastalPickup_AutoEat": "on"
+        }
+      },
+      {
+        "name": "PetitStopApp",
+        "enabled": false,
+        "option": {
+          "StopApp_Package": {
+            "package": "com.miHoYo.Planet"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "ExplorationFull",
+    "label": "常驻探索全开",
+    "description": "开启节拍演奏、自动对话、零饥饿吃食、自动收线、自动拾取、自动跳跃、钳子赶海、自动捕虫与自动烹饪 9 项伴随辅助（默认屏蔽雪球、遇分支选项暂停）。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitExplorationAssist",
+        "enabled": true,
+        "option": {
+          "Explore_EnableRhythm": "on",
+          "Explore_EnableDialogue": "on",
+          "Explore_EnableAutoEat": "on",
+          "Explore_EnableAutoReel": "on",
+          "Explore_EnablePickup": "on",
+          "Explore_EnableAutoJump": "on",
+          "Explore_AutoSprint": "off",
+          "Explore_EnableTongs": "on",
+          "Explore_EnableBugCatch": "on",
+          "Explore_EnableCooking": "on",
+          "Explore_EnableFootprints": "off",
+          "Explore_EnableEncyclopedia": "off",
+          "Explore_PickupMode": "tap",
+          "Explore_PickupAllowPick": "on",
+          "Explore_PickupAllowHarvest": "off",
+          "Explore_PickupAllowSnowball": "off",
+          "Explore_PickupAllowOpen": "off",
+          "Explore_PickupWhitelist": {
+            "pickup_whitelist": ""
+          },
+          "Explore_PickupBlacklist": {
+            "pickup_blacklist": ""
+          },
+          "Explore_PauseOnChoice": "on",
+          "Explore_MaxMinutes": {
+            "max_minutes": "0"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "AutoWoodcutting",
+    "label": "白线砍树",
+    "description": "沿铺好的白线依次到站砍树；有明确摇树提示时先摇果。无需建图。请先装备斧头。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitAutoWoodcutting",
+        "enabled": true,
+        "option": {
+          "Wood_SpeciesMode": "shake_then_chop",
+          "Wood_MaxTrees": {
+            "max_trees": "0"
+          },
+          "Wood_HitsPerTree": {
+            "hits_per_tree": "3"
+          },
+          "Wood_AutoEat": "on",
+          "Wood_NavTimeoutPerTreeS": {
+            "nav_timeout_per_tree_s": "45"
+          },
+          "Wood_MaxTotalMinutes": {
+            "max_total_minutes": "60"
+          },
+          "Wood_SunHours": {
+            "sun_hours": "07:00-16:00"
+          }
+        }
+      },
+      {
+        "name": "PetitStopApp",
+        "enabled": false,
+        "option": {
+          "StopApp_Package": {
+            "package": "com.miHoYo.Planet"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "InlandLakeFishing",
+    "label": "鱼塘沿线钓鱼",
+    "description": "可选白线或铺路，沿鱼塘岸线找鱼、抛竿与收线。默认白线，15 分钟或 20 条停止。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitInlandLakeFishing",
+        "enabled": true,
+        "option": {
+          "PondFish_CastStrategy": "v034_classic",
+          "PondFish_MaxCatches": {
+            "max_catches": "20"
+          },
+          "PondFish_PatrolMinutes": {
+            "patrol_minutes": "15"
+          },
+          "PondFish_RouteMaterial": "white_line",
+          "PondFish_SunHours": {
+            "sun_hours": "07:00-16:00"
+          }
+        }
+      }
+    ]
+  }
+]

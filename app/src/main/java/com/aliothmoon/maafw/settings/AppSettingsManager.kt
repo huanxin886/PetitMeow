@@ -372,6 +372,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         MutableStateFlow(FishDetLutConfig.parseUpdateInterval(defaults.fishDetLutUpdateInterval))
     override val fishDetLutUpdateInterval: StateFlow<Int> = _fishDetLutUpdateInterval.asStateFlow()
 
+    private val _experimentalTasksEnabled = MutableStateFlow(defaults.experimentalTasksEnabled.toBoolean())
+    override val experimentalTasksEnabled: StateFlow<Boolean> = _experimentalTasksEnabled.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -473,6 +476,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _fishDetLutWbEnabled.value = s.fishDetLutWbEnabled.toBoolean()
                 _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
                 _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
+                _experimentalTasksEnabled.value = s.experimentalTasksEnabled.toBoolean()
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -860,6 +864,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         val sanitized = FishDetLutConfig.sanitizeUpdateInterval(interval)
         context.dataStore.edit { it[fishDetLutUpdateInterval] = sanitized.toString() }
         _fishDetLutUpdateInterval.value = sanitized
+    }
+
+    override suspend fun setExperimentalTasksEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[experimentalTasksEnabled] = enabled.toString() }
+        _experimentalTasksEnabled.value = enabled
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

@@ -1,0 +1,406 @@
+{
+  "Cooking_Mode": {
+    "$kind": "select",
+    "label": "烹饪运行模式",
+    "description": "默认「主动连续做菜」会自动调满份数并连续点击开始烹饪；选择「仅辅助跳过与确认」仅在手动点做菜后自动跳过动画与确认出锅。",
+    "node": "PetitAutoCooking",
+    "param": "mode",
+    "default_case": "auto_cook",
+    "cases": [
+      {
+        "name": "auto_cook",
+        "label": "主动连续做菜（默认）"
+      },
+      {
+        "name": "assist_only",
+        "label": "仅辅助跳过与确认",
+        "option": [
+          "Cooking_MaxDishes"
+        ]
+      }
+    ]
+  },
+  "Cooking_MaxQuality": {
+    "$kind": "select",
+    "label": "允许消耗食材品质上限",
+    "description": "开火前连续 2 帧校验右侧全部食材槽品质；超上限或检测到未知/炫彩（焕彩）品质时立即拒做并安全停机，永不消耗炫彩/焕彩食材。",
+    "node": "PetitAutoCooking",
+    "param": "max_quality",
+    "default_case": "blue",
+    "cases": [
+      {
+        "name": "white",
+        "label": "仅白色（普通）"
+      },
+      {
+        "name": "blue",
+        "label": "蓝色及以下（默认）"
+      },
+      {
+        "name": "purple",
+        "label": "紫色及以下"
+      },
+      {
+        "name": "gold",
+        "label": "金色及以下"
+      }
+    ]
+  },
+  "Cooking_MaxBatch": {
+    "$use": "max_batch",
+    "$vars": {
+      "node": "PetitAutoCooking"
+    }
+  },
+  "Cooking_MaxRounds": {
+    "$kind": "select",
+    "label": "最多烹饪轮数",
+    "description": "限制主动连续做菜的总轮数；选「不限」将持续烹饪直至材料耗尽、触发品质守卫或手动停止。",
+    "node": "PetitAutoCooking",
+    "param": "max_rounds",
+    "default_case": "unlimited",
+    "cases": [
+      {
+        "name": "unlimited",
+        "label": "不限（默认）",
+        "value": 0
+      },
+      {
+        "name": "5",
+        "label": "5 轮",
+        "value": 5
+      },
+      {
+        "name": "10",
+        "label": "10 轮",
+        "value": 10
+      },
+      {
+        "name": "20",
+        "label": "20 轮",
+        "value": 20
+      },
+      {
+        "name": "50",
+        "label": "50 轮",
+        "value": 50
+      },
+      {
+        "name": "custom",
+        "label": "自定义轮数",
+        "option": [
+          "Cooking_CustomMaxRounds"
+        ],
+        "pipeline_override": {}
+      }
+    ]
+  },
+  "Cooking_CustomMaxRounds": {
+    "$kind": "input",
+    "label": "自定义烹饪轮数",
+    "description": "输入希望连续烹饪的轮数（范围 0–10000；填 0 表示不限次数，持续烹饪直至手动停止、材料耗尽或触发品质上限守卫；仅当上方选择「自定义轮数」时生效）。",
+    "node": "PetitAutoCooking",
+    "param": "max_rounds",
+    "input_label": "轮数（0=不限，1–10000）",
+    "default": "0",
+    "verify": "^(0|[1-9][0-9]{0,3}|10000)$",
+    "pattern_msg": "请输入 0 到 10000 之间的整数（0 表示不限次数）"
+  },
+  "Cooking_MiracleFeastScreenshot": {
+    "$kind": "switch",
+    "label": "奇迹的盛宴自动截图",
+    "description": "结算识别到「奇迹的盛宴」时短暂停留并自动保存一张防覆盖 PNG 截图（默认关闭）。",
+    "node": "PetitAutoCooking",
+    "param": "auto_miracle_feast_screenshot",
+    "names": [
+      "Yes",
+      "No"
+    ],
+    "labels": [
+      "开启",
+      "关闭"
+    ],
+    "default": "No",
+    "case_options": {
+      "Yes": [
+        "Cooking_MiracleFeastMaskUid",
+        "Cooking_MiracleFeastScreenshotDir"
+      ]
+    }
+  },
+  "Cooking_MiracleFeastMaskUid": {
+    "$kind": "switch",
+    "label": "遮挡截图中的 UID",
+    "description": "保存奇迹的盛宴截图时自动涂黑右下角玩家 UID 水印（默认开启，严禁泄露明文 UID）。",
+    "node": "PetitAutoCooking",
+    "param": "miracle_feast_screenshot_mask_uid",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  },
+  "Cooking_MiracleFeastScreenshotDir": {
+    "$kind": "input",
+    "label": "奇迹盛宴截图目录（可选）",
+    "description": "留空默认保存在 overrides/cooking_screenshots/miracle_feast，支持安全相对子目录，禁止包含 .. 路径遍历。",
+    "node": "PetitAutoCooking",
+    "param": "miracle_feast_screenshot_dir",
+    "input_label": "保存目录（可留空）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Cooking_MaxDishes": {
+    "$kind": "input",
+    "label": "计划烹饪道数",
+    "description": "允许范围 0–200，默认 20；填 0 表示持续运行直至手动停止。",
+    "node": "PetitAutoCooking",
+    "param": "max_dishes",
+    "input_label": "烹饪道数（0–200）",
+    "default": "20",
+    "verify": "^(0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
+    "pattern_msg": "请输入 0 到 200 之间的整数"
+  },
+  "Cooking_SkipAnimation": {
+    "$use": "skip_animation",
+    "$vars": {
+      "node": "PetitAutoCooking"
+    }
+  },
+  "Cooking_AutoConfirm": {
+    "$kind": "switch",
+    "label": "自动确认出锅奖励",
+    "description": "自动关闭料理展示叶饰与获得物品弹窗。",
+    "node": "PetitAutoCooking",
+    "param": "auto_confirm"
+  },
+  "Cooking_Plan": {
+    "$kind": "input",
+    "label": "烹饪食谱计划",
+    "description": "可选的多菜谱执行计划（留空则沿用当前已选菜谱）；支持按菜系、厨具与食材库存反推并手动调整轮数与顺序。",
+    "node": "PetitAutoCooking",
+    "param": "cooking_plan",
+    "input_label": "食谱计划序列",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Cooking_PlanFallback": {
+    "$kind": "switch",
+    "label": "库存识别失败回退已选菜谱",
+    "description": "当食材库存或食谱界面识别失败时，自动安全回退到当前已选菜谱继续烹饪（默认开启）。",
+    "node": "PetitAutoCooking",
+    "param": "plan_fallback_to_selected",
+    "names": [
+      "Yes",
+      "No"
+    ],
+    "labels": [
+      "开启（推荐）",
+      "关闭（识别失败即停机）"
+    ]
+  },
+  "Cooking_ExploreUnmastered": {
+    "$kind": "switch",
+    "label": "探索未掌握食谱（默认关闭）",
+    "description": "计划模式下优先尝试解锁或提升熟练度未满的食谱（默认关闭，需配合烹饪计划使用）。",
+    "node": "PetitAutoCooking",
+    "param": "explore_unmastered",
+    "names": [
+      "Yes",
+      "No"
+    ],
+    "labels": [
+      "开启",
+      "关闭（默认）"
+    ],
+    "default": "No"
+  },
+  "Crafting_Mode": {
+    "$kind": "select",
+    "label": "制作运行模式",
+    "description": "主动连续制作会自动点击「+」拉满数量并点「确认制作」循环生产；仅辅助模式则只在玩家手动点制作后自动跳过动画与点击继续。",
+    "node": "PetitAssistCrafting",
+    "param": "mode",
+    "default_case": "auto_craft",
+    "cases": [
+      {
+        "name": "auto_craft",
+        "label": "主动连续制作（默认）"
+      },
+      {
+        "name": "assist_only",
+        "label": "仅辅助跳过与继续"
+      }
+    ]
+  },
+  "Crafting_MaxBatch": {
+    "$kind": "switch",
+    "label": "每轮自动拉满 5 次制作",
+    "description": "开启后每轮先自动点击「+」直到达到最大 5 次或材料上限再点「确认制作」；关闭则按当前默认 1 份制作。",
+    "node": "PetitAssistCrafting",
+    "param": "auto_max_batch",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  },
+  "Crafting_MaxRounds": {
+    "$kind": "select",
+    "label": "最多制作轮数",
+    "description": "达到指定轮数后自动停止；选择不限次数则会持续制作直至材料不足或手动停止。",
+    "node": "PetitAssistCrafting",
+    "param": "max_rounds",
+    "default_case": "unlimited",
+    "cases": [
+      {
+        "name": "unlimited",
+        "label": "不限次数（默认）",
+        "value": 0
+      },
+      {
+        "name": "5",
+        "label": "5 轮",
+        "value": 5
+      },
+      {
+        "name": "10",
+        "label": "10 轮",
+        "value": 10
+      },
+      {
+        "name": "20",
+        "label": "20 轮",
+        "value": 20
+      },
+      {
+        "name": "50",
+        "label": "50 轮",
+        "value": 50
+      }
+    ]
+  },
+  "Crafting_SkipAnimation": {
+    "$use": "skip_animation",
+    "$vars": {
+      "node": "PetitAssistCrafting"
+    },
+    "label": "自动跳过制作动画",
+    "description": "复用右上角跳过图标自动跳过手工制作动画。",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  },
+  "Crafting_AutoContinue": {
+    "$kind": "switch",
+    "label": "制作完成自动继续",
+    "description": "制作完成后自动点击「继续制作」（若材料耗尽则自动点「收下」收尾）。",
+    "node": "PetitAssistCrafting",
+    "param": "auto_continue",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  },
+  "ShopBuy_ItemsList": {
+    "$kind": "input",
+    "label": "自定义购买商品列表",
+    "description": "支持按 4 个商店页签（备忘所需 / 杂货小物 / 缤纷园艺 / 服饰家居）点选预设或自由添加多个自定义商品名，默认包含「肉、蛋、奶」开箱可用。",
+    "node": "PetitShopBulkBuy",
+    "param": "items_list",
+    "input_label": "购买商品清单",
+    "pipeline_type": "string",
+    "default": "groceries:肉,groceries:蛋,groceries:奶"
+  },
+  "ShopBuy_MaxBatch": {
+    "$kind": "switch",
+    "label": "单次购买滑块拉满",
+    "description": "开启后每次打开购买弹窗自动将滑块拖至最右，适配各商品 5/10/20 等独立限购上限；关闭则按默认 1 份购买。",
+    "node": "PetitShopBulkBuy",
+    "param": "max_batch",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  },
+  "ShopBuy_Loops": {
+    "$kind": "select",
+    "label": "每种商品购买轮数",
+    "description": "每个商品依次循环采购的次数；售罄或金币不足时会自动跳过当前商品。",
+    "node": "PetitShopBulkBuy",
+    "default_case": "10",
+    "cases": [
+      {
+        "name": "5",
+        "label": "5 轮",
+        "params": {
+          "loops": 5,
+          "use_custom_loops": false
+        }
+      },
+      {
+        "name": "10",
+        "label": "10 轮（默认）",
+        "params": {
+          "loops": 10,
+          "use_custom_loops": false
+        }
+      },
+      {
+        "name": "20",
+        "label": "20 轮",
+        "params": {
+          "loops": 20,
+          "use_custom_loops": false
+        }
+      },
+      {
+        "name": "30",
+        "label": "30 轮",
+        "params": {
+          "loops": 30,
+          "use_custom_loops": false
+        }
+      },
+      {
+        "name": "50",
+        "label": "50 轮",
+        "params": {
+          "loops": 50,
+          "use_custom_loops": false
+        }
+      },
+      {
+        "name": "custom",
+        "label": "自定义轮数",
+        "option": [
+          "ShopBuy_CustomLoops"
+        ],
+        "params": {
+          "use_custom_loops": true
+        }
+      }
+    ]
+  },
+  "ShopBuy_CustomLoops": {
+    "$kind": "input",
+    "label": "自定义购买轮数",
+    "description": "允许范围 1–999，仅当上方选择「自定义轮数」时生效。",
+    "node": "PetitShopBulkBuy",
+    "param": "custom_loops",
+    "input_label": "轮数（1–999）",
+    "default": "15",
+    "verify": "^[1-9][0-9]{0,2}$",
+    "pattern_msg": "请输入 1 到 999 之间的整数"
+  },
+  "ShopBuy_AutoClose": {
+    "$kind": "switch",
+    "label": "买完自动退店回大世界",
+    "description": "全部商品采购结束后，按安全 4 步退出链（关闭 X → 推进对白 → 下次再来…… → 关闭结语）返回主世界。",
+    "node": "PetitShopBulkBuy",
+    "param": "auto_close",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  }
+}

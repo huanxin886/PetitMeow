@@ -1,0 +1,733 @@
+{
+  "$bundles": [
+    {
+      "bundle": "fishing_core_suite",
+      "prefix": "Fishing",
+      "vars": {
+        "node": "PetitFixedFishing"
+      }
+    },
+    {
+      "bundle": "custom_stop_suite",
+      "prefix": "Fishing",
+      "vars": {
+        "node": "PetitFixedFishing"
+      },
+      "overrides": {
+        "CustomStop": {
+          "description": "开启后改按自定义的钓获条数或最长运行时长停止（接管最大抛竿数，任一先达标即安全收尾）。",
+          "labels": [
+            "开启",
+            "关闭（沿用最大抛竿数）"
+          ]
+        },
+        "CustomStopLimits": {
+          "inputs": [
+            {
+              "name": "custom_target_catches",
+              "label": "目标钓获条数（0=不限，1–999）",
+              "pipeline_type": "int",
+              "default": "20",
+              "verify": "^(0|[1-9][0-9]{0,2})$",
+              "pattern_msg": "请输入 0 到 999 之间的整数"
+            },
+            {
+              "name": "custom_max_duration_minutes",
+              "label": "最长执行分钟数（0=不限，1–999）",
+              "pipeline_type": "int",
+              "default": "0",
+              "verify": "^(0|[1-9][0-9]{0,2})$",
+              "pattern_msg": "请输入 0 到 999 之间的整数"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bundle": "footprints_suite",
+      "prefix": "Fishing",
+      "vars": {
+        "node": "PetitFixedFishing"
+      }
+    },
+    {
+      "bundle": "radiant_screenshot_suite",
+      "prefix": "Fishing",
+      "vars": {
+        "node": "PetitFixedFishing"
+      }
+    },
+    {
+      "bundle": "fishing_core_suite",
+      "prefix": "CoastalFish",
+      "vars": {
+        "node": "PetitCoastalFishing"
+      },
+      "overrides": {
+        "UseOnnx": {
+          "description": "融合 ONNX 鱼影检测与多光照水域分割（晴天、翡翠晨光、黄昏晚霞、强日落与热带浅海）；缺失模型自动降级。"
+        },
+        "BiteTimeoutS": {
+          "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。"
+        },
+        "OcrCatchName": {
+          "description": "收竿后识别新图鉴对白与左侧获得提示中的鱼名并汇总到日志。"
+        },
+        "GentleRedline": {
+          "description": "鱼线变红时自动松手并切换脉冲点按缓钓，无障碍模式自动切换保守节奏。"
+        },
+        "AutoEat": {
+          "description": "抛竿前检测零饥饿并自动吃快捷食物，过饱或食物耗尽时安全熔断。"
+        }
+      }
+    },
+    {
+      "bundle": "custom_stop_suite",
+      "prefix": "CoastalFish",
+      "vars": {
+        "node": "PetitCoastalFishing"
+      }
+    },
+    {
+      "bundle": "footprints_suite",
+      "prefix": "CoastalFish",
+      "vars": {
+        "node": "PetitCoastalFishing"
+      },
+      "overrides": {
+        "AutoClaimFootprints": {
+          "label": "海钓顺手自动领「络米足迹」",
+          "description": "默认关闭（关闭时隐藏全部子设置）；开启后默认跟随全局统一时间集中领取，返回后重锁俯视角继续巡海；关闭统一时间开关可单独配置。"
+        },
+        "FootprintsUseUnifiedTime": {
+          "description": "默认开启：跟随全局「钓鱼络米足迹统一领取策略」在设定时间集中领取，减少海钓中途频繁打开；关闭后展开本任务独立策略与时间设置。"
+        }
+      }
+    },
+    {
+      "bundle": "radiant_screenshot_suite",
+      "prefix": "CoastalFish",
+      "vars": {
+        "node": "PetitCoastalFishing"
+      }
+    },
+    {
+      "bundle": "fishing_core_suite",
+      "prefix": "RiverFish",
+      "vars": {
+        "node": "PetitRiverFishing"
+      },
+      "overrides": {
+        "UseOnnx": {
+          "description": "融合 ONNX 鱼影检测与河道水域分割；缺失模型自动降级为纯视觉。"
+        },
+        "BiteTimeoutS": {
+          "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。"
+        },
+        "ReelTimeoutS": {
+          "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；遇到高张力大型鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。"
+        },
+        "OcrCatchName": {
+          "description": "收竿后识别新图鉴对白与左侧获得提示中的鱼名并汇总到日志。"
+        },
+        "GentleRedline": {
+          "description": "鱼线变红时自动松手并采用脉冲点按缓钓，无障碍模式自动切换保守节奏。"
+        },
+        "AutoEat": {
+          "description": "抛竿前检测零饥饿并自动吃快捷食物，过饱或食物耗尽时安全熔断。"
+        }
+      }
+    },
+    {
+      "bundle": "custom_stop_suite",
+      "prefix": "RiverFish",
+      "vars": {
+        "node": "PetitRiverFishing"
+      }
+    },
+    {
+      "bundle": "footprints_suite",
+      "prefix": "RiverFish",
+      "vars": {
+        "node": "PetitRiverFishing"
+      },
+      "overrides": {
+        "AutoClaimFootprints": {
+          "label": "河钓顺手自动领「络米足迹」",
+          "description": "默认关闭（关闭时隐藏全部子设置）；开启后默认跟随全局统一时间集中领取，返回后重锁俯视角继续沿河巡逻；关闭统一时间开关可单独配置。"
+        }
+      }
+    },
+    {
+      "bundle": "radiant_screenshot_suite",
+      "prefix": "RiverFish",
+      "vars": {
+        "node": "PetitRiverFishing"
+      }
+    },
+    {
+      "bundle": "fishing_core_suite",
+      "prefix": "PondFish",
+      "vars": {
+        "node": "PetitInlandLakeFishing"
+      },
+      "overrides": {
+        "UseOnnx": {
+          "description": "融合 ONNX 鱼影检测与内陆水域/白线/耕土 4 类分割；缺失模型自动降级为纯视觉。"
+        },
+        "BiteTimeoutS": {
+          "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿，收竿后重新确认路线与鱼影。"
+        },
+        "ReelTimeoutS": {
+          "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；钓大型鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。"
+        },
+        "OcrCatchName": {
+          "description": "选择是否汇总鱼名；关闭后仍检查渔获提示，无确切证据不记作钓获。"
+        },
+        "GentleRedline": {
+          "description": "鱼线变红时自动松手并采用脉冲点按缓钓，无障碍模式自动切换保守节奏。"
+        },
+        "AutoEat": {
+          "description": "体力不足时尝试使用快捷食物。补食未确认则停止。"
+        }
+      }
+    },
+    {
+      "bundle": "custom_stop_suite",
+      "prefix": "PondFish",
+      "vars": {
+        "node": "PetitInlandLakeFishing"
+      }
+    },
+    {
+      "bundle": "footprints_suite",
+      "prefix": "PondFish",
+      "vars": {
+        "node": "PetitInlandLakeFishing"
+      },
+      "overrides": {
+        "AutoClaimFootprints": {
+          "label": "鱼塘顺手自动领「络米足迹」",
+          "description": "默认关闭（关闭时隐藏全部子设置）；开启后默认跟随全局统一时间集中领取，确认返回主世界后继续沿线钓鱼；关闭统一时间开关可单独配置。"
+        },
+        "FootprintsUseUnifiedTime": {
+          "description": "默认开启：跟随全局「钓鱼络米足迹统一领取策略」在设定时间集中领取，避免白线鱼塘钓鱼途中频繁打开；关闭后展开本任务独立策略与时间设置。"
+        }
+      }
+    },
+    {
+      "bundle": "radiant_screenshot_suite",
+      "prefix": "PondFish",
+      "vars": {
+        "node": "PetitInlandLakeFishing"
+      }
+    },
+    {
+      "bundle": "fishing_core_suite",
+      "prefix": "BazaarFish",
+      "vars": {
+        "node": "PetitBazaarBridgeFishing"
+      },
+      "overrides": {
+        "UseOnnx": {
+          "description": "融合 ONNX 鱼影检测与运河水域分割；缺失模型自动降级为纯视觉。"
+        },
+        "BiteTimeoutS": {
+          "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。"
+        },
+        "ReelTimeoutS": {
+          "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；遇到高张力大型鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。"
+        },
+        "OcrCatchName": {
+          "description": "收竿后识别新图鉴对白与左侧获得提示中的鱼名并汇总到日志。"
+        },
+        "GentleRedline": {
+          "description": "鱼线变红时自动松手并采用脉冲点按缓钓，无障碍模式自动切换保守节奏。"
+        },
+        "AutoEat": {
+          "description": "抛竿前检测零饥饿并自动吃快捷食物，过饱或食物耗尽时安全熔断。"
+        }
+      }
+    }
+  ],
+  "Fishing_MaxCasts": {
+    "$kind": "input",
+    "label": "计划抛竿次数",
+    "description": "允许范围 1–200，默认 20；达到次数或检测到背包已满、鱼竿损坏时自动停止。",
+    "node": "PetitFixedFishing",
+    "param": "max_casts",
+    "input_label": "抛竿次数（1–200）",
+    "default": "20",
+    "verify": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
+    "pattern_msg": "请输入 1 到 200 之间的整数"
+  },
+  "Fishing_CastHoldMs": {
+    "$kind": "input",
+    "label": "抛竿蓄力时长（毫秒）",
+    "description": "按住抛竿按钮的蓄力毫秒数，范围 80–1500，默认 350（中抛）。",
+    "node": "PetitFixedFishing",
+    "param": "cast_hold_ms",
+    "input_label": "蓄力毫秒数（80–1500）",
+    "default": "350",
+    "verify": "^([89][0-9]|[1-9][0-9][0-9]|1[0-4][0-9][0-9]|1500)$",
+    "pattern_msg": "请输入 80 到 1500 之间的整数"
+  },
+  "Fishing_AutoAim": {
+    "$kind": "switch",
+    "label": "自动瞄准鱼影",
+    "description": "抛竿前检测视野内鱼影位置并微调蓄力落点与视角；关闭则按固定时长直接抛竿。",
+    "node": "PetitFixedFishing",
+    "param": "auto_aim",
+    "case_options": {
+      "on": [
+        "Fishing_RequireFishShadow",
+        "Fishing_PostCatchRecenterWater"
+      ]
+    }
+  },
+  "Fishing_RequireFishShadow": {
+    "$kind": "switch",
+    "label": "仅见鱼影才抛竿",
+    "description": "在当前站位原地等待前方水域刷新并二次确认鱼影后再瞄准抛竿（绝不移动离开定点站位，也绝不无鱼盲抛）；关闭则兼容无鱼时仍按固定蓄力直抛。",
+    "node": "PetitFixedFishing",
+    "param": "require_fish_shadow"
+  },
+  "Fishing_PostCatchRecenterWater": {
+    "$kind": "switch",
+    "label": "钓后修正视角对准水面",
+    "description": "每竿结束后仅通过右侧微调镜头，将偏离的水面重新平滑回正至视野前方可抛区（绝不触碰左摇杆移动站位）；关闭则保留当前视角构图。",
+    "node": "PetitFixedFishing",
+    "param": "recenter_water_after_catch"
+  },
+  "Fishing_TargetQuality": {
+    "$use": "fishing_target_quality",
+    "$vars": {
+      "node": "PetitFixedFishing"
+    }
+  },
+  "CoastalFish_MaxCatches": {
+    "$use": "max_catches",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "CoastalFish_PatrolMinutes": {
+    "$use": "patrol_minutes",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "CoastalFish_PatrolMode": {
+    "$use": "patrol_mode",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "CoastalFish_PatrolOnly": {
+    "$kind": "switch",
+    "label": "仅来回巡海（不钓鱼测试）",
+    "description": "开启后仅沿岸线执行往返巡逻、绕障与掉头测试，不掏竿也不停步钓鱼。",
+    "node": "PetitCoastalFishing",
+    "param": "patrol_only",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（正常巡海钓鱼）",
+      "开启（只巡逻不钓鱼）"
+    ]
+  },
+  "CoastalFish_UseMap": {
+    "$kind": "switch",
+    "label": "使用地图定位导航",
+    "description": "开启时使用离线地图缓存与大地图辅助返海和校位；关闭后全程采用纯海岸视觉识别巡逻，绝不打开大地图。",
+    "node": "PetitCoastalFishing",
+    "param": "use_map",
+    "labels": [
+      "开启（地图辅助定位）",
+      "关闭（纯海岸视觉识别，零开图）"
+    ]
+  },
+  "CoastalFish_ContinuousSprint": {
+    "$kind": "select",
+    "label": "跑步设置",
+    "description": "选择海岸巡逻时的跑步策略：智能疾跑（推荐）在直道与缓弯自动保持疾跑，遇急弯、障碍绕行或偏离岸线时稳步控速紧贴海边；持续疾跑全程维持疾跑状态；不疾跑全程步行，不点击疾跑按钮。",
+    "node": "PetitCoastalFishing",
+    "default_case": "smart",
+    "cases": [
+      {
+        "name": "smart",
+        "label": "智能疾跑（推荐）",
+        "params": {
+          "sprint_mode": "smart",
+          "continuous_sprint": true
+        }
+      },
+      {
+        "name": "always",
+        "label": "持续疾跑",
+        "params": {
+          "sprint_mode": "always",
+          "continuous_sprint": true
+        }
+      },
+      {
+        "name": "off",
+        "label": "不疾跑",
+        "params": {
+          "sprint_mode": "off",
+          "continuous_sprint": false
+        }
+      }
+    ]
+  },
+  "CoastalFish_ShoreMode": {
+    "$kind": "select",
+    "label": "沿岸循迹算法",
+    "description": "2D 等高线纯追踪基于距离场精确贴岸并自动忽略半岛对岸海面，显著降低凹湾卡顿与涉水误判；传统 1D 扫描线可作为兼容回退。",
+    "node": "PetitCoastalFishing",
+    "param": "shore_mode",
+    "default_case": "contour_2d",
+    "cases": [
+      {
+        "name": "contour_2d",
+        "label": "2D 等高线纯追踪（推荐）"
+      },
+      {
+        "name": "legacy_1d",
+        "label": "传统 1D 扫描线"
+      }
+    ]
+  },
+  "CoastalFish_AutoNavToCoast": {
+    "$use": "auto_nav_to_coast",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "CoastalFish_UseCachedMap": {
+    "$use": "use_cached_map",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "CoastalFish_TargetQuality": {
+    "$use": "fishing_target_quality",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    },
+    "description": "筛选要停步瞄准抛竿的鱼影品质，默认「全部鱼影」。"
+  },
+  "CoastalFish_AutoJump": {
+    "$use": "auto_jump",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "RiverFish_AutoJump": {
+    "$use": "auto_jump",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    },
+    "description": "河道巡逻与寻路途中碰到右下角黄色跳跃提示图标时是否自动按跳；默认关闭。"
+  },
+  "PondFish_AutoJump": {
+    "$use": "auto_jump",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    },
+    "description": "沿线巡逻途中碰到右下角黄色跳跃提示图标时是否自动按跳；默认关闭。"
+  },
+  "CoastalFish_NoCatchStopMin": {
+    "$kind": "select",
+    "label": "无鱼获自动停止（分钟）",
+    "description": "海岸巡逻连续指定分钟未成功钓获上鱼时自动触发保护（开启深度脱卡时先拜访回家复位一次续钓，否则安全收竿停止）。仅成功上鱼后重置计时，自动剔除暂停、加载、脱卡与重连耗时；纯巡逻模式不生效。",
+    "node": "PetitCoastalFishing",
+    "param": "no_catch_stop_minutes",
+    "default_case": "5",
+    "cases": [
+      {
+        "name": "0",
+        "label": "关闭（不限制）",
+        "value": 0
+      },
+      {
+        "name": "3",
+        "label": "3 分钟",
+        "value": 3
+      },
+      {
+        "name": "5",
+        "label": "5 分钟（默认）",
+        "value": 5
+      },
+      {
+        "name": "8",
+        "label": "8 分钟",
+        "value": 8
+      },
+      {
+        "name": "10",
+        "label": "10 分钟",
+        "value": 10
+      },
+      {
+        "name": "15",
+        "label": "15 分钟",
+        "value": 15
+      }
+    ]
+  },
+  "RiverFish_MaxCatches": {
+    "$use": "max_catches",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    },
+    "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。"
+  },
+  "RiverFish_PatrolMinutes": {
+    "$use": "patrol_minutes",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    },
+    "description": "河道巡逻钓鱼的最长运行时长，范围 1–180，默认 15。"
+  },
+  "RiverFish_PatrolMode": {
+    "$use": "patrol_mode",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    },
+    "description": "往返循环沿河岸自动掉头续跑；单程模式巡完一趟后结束。"
+  },
+  "RiverFish_UseCachedMap": {
+    "$use": "use_cached_map",
+    "$vars": {
+      "node": "PetitRiverFishing"
+    },
+    "description": "优先复用当前岛屿离线导航图辅助沿岸寻路、区域过滤与脱困；无缓存时自动静默降级为纯视觉河岸巡逻。"
+  },
+  "BazaarFish_MaxCatches": {
+    "$use": "max_catches",
+    "$vars": {
+      "node": "PetitBazaarBridgeFishing"
+    },
+    "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。"
+  },
+  "BazaarFish_PatrolMinutes": {
+    "$use": "patrol_minutes",
+    "$vars": {
+      "node": "PetitBazaarBridgeFishing"
+    },
+    "description": "星空街市绕桥钓鱼的最长运行时长，范围 1–180，默认 15。"
+  },
+  "BazaarFish_AvoidCompetition": {
+    "$kind": "switch",
+    "label": "礼貌避让其他玩家",
+    "description": "检测到同一桥角已有其他玩家正在下竿时主动跳过并前往下一个桥角。",
+    "node": "PetitBazaarBridgeFishing",
+    "param": "avoid_competition"
+  },
+  "BazaarFish_UseCachedMap": {
+    "$kind": "switch",
+    "label": "使用离线地图缓存辅助（被动挂载）",
+    "description": "仅在匹配到已有地图缓存时被动挂载辅助导航与状态上报，绝不主动开图或覆盖家园岛屿缓存；无缓存时静默回退。",
+    "node": "PetitBazaarBridgeFishing",
+    "param": "use_cached_map"
+  },
+  "AutoReel_MaxCatches": {
+    "$use": "max_catches",
+    "$vars": {
+      "node": "PetitAutoReel"
+    },
+    "label": "目标收竿数量",
+    "description": "允许范围 0–200，默认 0（常驻等待手动抛竿直至手动停止）。",
+    "input_label": "收竿数量（0–200）",
+    "default": "0",
+    "verify": "^(0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
+    "pattern_msg": "请输入 0 到 200 之间的整数"
+  },
+  "AutoReel_ReelTimeoutS": {
+    "$use": "fishing_reel_timeout_s",
+    "$vars": {
+      "node": "PetitAutoReel"
+    },
+    "description": "检测到咬钩进入自动拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；钓花尾燕魟等大型金鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。"
+  },
+  "AutoReel_AutoEat": {
+    "$use": "auto_eat",
+    "$vars": {
+      "node": "PetitAutoReel"
+    },
+    "description": "提竿前后检测零饥饿并自动吃快捷食物。"
+  },
+  "AutoReel_OcrCatchName": {
+    "$use": "fishing_ocr_catch_name",
+    "$vars": {
+      "node": "PetitAutoReel"
+    },
+    "description": "收竿后识别新图鉴对白与左侧获得提示中的鱼名并汇总到日志。"
+  },
+  "AutoReel_GentleRedline": {
+    "$use": "fishing_gentle_redline",
+    "$vars": {
+      "node": "PetitAutoReel"
+    },
+    "description": "鱼线变红时立即松手并采用脉冲点按缓钓，无障碍模式自动降级保守节奏。"
+  },
+  "CoastalFish_VisitUnstuck": {
+    "$use": "visit_unstuck",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "CoastalFish_VisitStarCode": {
+    "$use": "visit_star_code",
+    "$vars": {
+      "node": "PetitCoastalFishing"
+    }
+  },
+  "PondFish_MaxCatches": {
+    "$use": "max_catches",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    },
+    "description": "达到该钓获数或超出巡逻时长时停止，范围 1–200，默认 20。"
+  },
+  "PondFish_PatrolMinutes": {
+    "$use": "patrol_minutes",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    },
+    "description": "沿线鱼塘钓鱼的最长运行时长，范围 1–180，默认 15。"
+  },
+  "PondFish_TargetQuality": {
+    "$use": "fishing_target_quality",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    }
+  },
+  "PondFish_EnableSprint": {
+    "$kind": "switch",
+    "label": "鱼塘巡逻直道疾跑",
+    "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认关闭，窄弯小路建议保持关闭防冲出岸线）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "enable_sprint",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（默认）",
+      "开启（直道自动疾跑）"
+    ]
+  },
+  "PondFish_PatrolSource": {
+    "$kind": "select",
+    "label": "巡逻路线来源",
+    "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」，按分割水面陆地侧等距带贴岸巡逻（丢失时按配置回退白线并写日志）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "patrol_source",
+    "default_case": "white_line",
+    "cases": [
+      {
+        "name": "white_line",
+        "label": "沿白线（默认）"
+      },
+      {
+        "name": "water_edge",
+        "label": "沿塘水岸（雪天/白线被遮挡时可选，仅环塘）"
+      }
+    ]
+  },
+  "PondFish_LineModel": {
+    "$kind": "select",
+    "label": "白线寻路模型",
+    "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用多光照 4 类 v7 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；也可回切 4 类 v6 或 3 类轻量经典 v4 模型（缺失时按所选→v7→v6→v4→CV 自动回退）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "line_model",
+    "default_case": "v7",
+    "cases": [
+      {
+        "name": "v7",
+        "label": "多光照四类 v7（默认，480×288）"
+      },
+      {
+        "name": "v6",
+        "label": "四类经典 v6（480×288）"
+      },
+      {
+        "name": "v4",
+        "label": "三类轻量经典 v4（320×192，量化版）"
+      }
+    ]
+  },
+  "PondFish_RouteMaterial": {
+    "$kind": "select",
+    "label": "鱼塘路线",
+    "description": "白线铺在单格宽耕种土路上；其他路线直接跟随所选路面的中线。请保持铺路连续且宽度稳定，不要分叉。混合路面允许沿途切换材质。",
+    "node": "PetitInlandLakeFishing",
+    "param": "route_material",
+    "default_case": "white_line",
+    "cases": [
+      {
+        "name": "white_line",
+        "label": "白线（默认）"
+      },
+      {
+        "name": "urban_asphalt",
+        "label": "城市柏油路"
+      },
+      {
+        "name": "retro_street",
+        "label": "复古街区路"
+      },
+      {
+        "name": "square_stone",
+        "label": "四方砖路"
+      },
+      {
+        "name": "fan_stone",
+        "label": "扇形拼砖路"
+      },
+      {
+        "name": "multi_road",
+        "label": "混合路面（四种内置材质）"
+      },
+      {
+        "name": "custom",
+        "label": "自定义 HSV 色域",
+        "option": [
+          "PondFish_CustomHSV"
+        ]
+      }
+    ]
+  },
+  "PondFish_SunHours": {
+    "$use": "sun_hours",
+    "$vars": {
+      "node": "PetitInlandLakeFishing"
+    },
+    "description": "日出–日落，用于补偿鱼塘白线在夜间、清晨和黄昏的颜色变化；与手机时区无关。"
+  },
+  "PondFish_CustomHSV": {
+    "$kind": "input",
+    "label": "自定义路面颜色",
+    "description": "按 H下限-H上限, S下限-S上限, V下限-V上限 填写（允许逗号与分号旁留空格）。H 为 0–179 且支持跨 0° 红区回绕（如 166-12）；S、V 为 0–255 且下限不可大于上限。多组用英文分号隔开，最多 8 组。",
+    "node": "PetitInlandLakeFishing",
+    "param": "custom_hsv",
+    "input_label": "HSV 范围",
+    "pipeline_type": "string",
+    "default": "0-179,0-35,43-155",
+    "verify": "^[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:[ \\t]*;[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-7][0-9])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*,[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])[ \\t]*-[ \\t]*(?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])){0,7}[ \\t]*$",
+    "pattern_msg": "请填写 1–8 组有效 HSV 范围（允许空格与 H 红区回绕），例如 166-12, 85-190, 64-235。"
+  }
+}

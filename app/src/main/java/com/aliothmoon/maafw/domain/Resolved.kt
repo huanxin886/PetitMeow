@@ -87,6 +87,7 @@ data class ResolvedConfiguredTask(
     val unavailableReason: UiText?,
     val options: List<OptionEditorState>,
     val icon: String? = null,
+    val maturity: TaskMaturity = TaskMaturity.STABLE,
 ) {
     /** 这一轮跑不了，与勾没勾无关；保存的 enabled 不动，环境恢复后照旧 */
     val skipped: Boolean get() = !applicable || missingDefinition
@@ -119,6 +120,7 @@ data class TaskCatalogItem(
     val icon: String? = null,
     /** 没有一个 Adb controller 能跑：不会随环境恢复，目录里不可选、不能新增 */
     val unsupported: Boolean = false,
+    val maturity: TaskMaturity = TaskMaturity.STABLE,
 )
 
 /** PI v2.8.0 `setting` 分区的展示投影；选项按分区声明的顺序排 */

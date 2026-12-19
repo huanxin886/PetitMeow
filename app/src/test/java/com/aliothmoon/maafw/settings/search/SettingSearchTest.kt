@@ -283,5 +283,11 @@ class SettingSearchTest {
             "FISH_DET_LUT drawer must auto-expand on anchor reveal",
             "anchorRevealToken(SettingAnchors.FISH_DET_LUT)" in mainSources,
         )
+        val expTasksEntry = SettingSearchIndex.staticEntries.singleOrNull { it.anchor == SettingAnchors.EXPERIMENTAL_TASKS }
+        assertTrue("EXPERIMENTAL_TASKS must be indexed in staticEntries", expTasksEntry != null)
+        assertEquals(
+            SettingsSections.EXPERIMENTAL,
+            (expTasksEntry!!.location as SettingLocation.Section).sectionKey,
+        )
     }
 }

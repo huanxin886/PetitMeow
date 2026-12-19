@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.ui.tasks
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddTask
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.AlertDialog
@@ -36,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +56,9 @@ import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogGroup
+import com.aliothmoon.maafw.domain.TaskMaturityFilter
+import com.aliothmoon.maafw.domain.countTaskMaturities
+import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.domain.uniqueCopyLabel
 import com.aliothmoon.maafw.runner.RunLogSnapshot
 import com.aliothmoon.maafw.runner.RunLogTaskStatus
@@ -287,9 +293,14 @@ internal fun TaskList(
     groupLookup: Map<String, TaskGroupMeta> = emptyMap(),
     taskStatusLookup: Map<String, TaskLastRunInfo> = emptyMap(),
     onInspectTaskError: ((String) -> Unit)? = null,
+    experimentalTasksEnabled: Boolean = false,
+    acknowledgedExperimentalTasks: Set<String> = emptySet(),
+    onAcknowledgeExperimentalTask: (String) -> Unit = {},
 ) {
     val copySuffix = stringResource(R.string.tasks_copy_suffix)
     var renamingTask by remember { mutableStateOf<ResolvedConfiguredTask?>(null) }
+    var maturityFilter by rememberSaveable(active.id) { mutableStateOf(TaskMaturityFilter.ALL) }
+    var pendingExperimentalTask by remember { mutableStateOf<ResolvedConfiguredTask?>(null) }
 
     if (active.tasks.isEmpty()) {
         MaaEmptyState(
@@ -330,59 +341,127 @@ internal fun TaskList(
         }
     }
     val tasksById = remember(active.tasks) { active.tasks.associateBy { it.instanceId } }
+    val maturityCounts = remember(active.tasks) {
+        countTaskMaturities(active.tasks.map { it.maturity })
+    }
+    val isFiltering = maturityFilter != TaskMaturityFilter.ALL
+    val orderedIds = currentOrder()
+    val visibleIds = remember(orderedIds, tasksById, maturityFilter) {
+        if (maturityFilter == TaskMaturityFilter.ALL) {
+            orderedIds
+        } else {
+            orderedIds.filter { id -> tasksById[id]?.let { maturityFilter.matches(it.maturity) } == true }
+        }
+    }
 
-    LazyColumn(
-        state = listState,
+    Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-        contentPadding = PaddingValues(bottom = MaaDesignTokens.Spacing.sm),
     ) {
-        items(
-            items = currentOrder(),
-            key = { it },
-            contentType = { "task" },
-        ) { instanceId ->
-            val task = tasksById[instanceId] ?: return@items
-            val lastRun = taskStatusLookup[task.taskName] ?: taskStatusLookup[task.label]
-            ReorderableItem(reorderableState, key = instanceId) { isDragging ->
-                TaskRow(
-                    task = task,
-                    locked = locked,
-                    isDragging = isDragging,
-                    showDragHandle = true,
-                    groupMeta = groupLookup[task.taskName],
-                    lastRunInfo = lastRun,
-                    onInspectError = if (lastRun?.status == RunLogTaskStatus.Failed && onInspectTaskError != null) {
-                        { onInspectTaskError(task.taskName) }
-                    } else {
-                        null
-                    },
-                    dragHandleModifier = Modifier.draggableHandle(
-                        enabled = !locked,
-                        onDragStopped = {
-                            val target = currentOrder().indexOf(instanceId)
-                            val origin = canonicalState.value.indexOf(instanceId)
-                            if (target >= 0 && origin >= 0 && target != origin) {
-                                onIntent(SessionIntent.MoveTask(active.id, instanceId, target))
-                            }
-                        },
-                    ),
-                    onToggle = { enabled ->
-                        onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, enabled))
-                    },
-                    onRemove = {
-                        onIntent(SessionIntent.RemoveTask(active.id, task.instanceId))
-                    },
-                    onDuplicate = {
-                        val copyName = uniqueCopyLabel(task.label, copySuffix, active.tasks.map { it.label })
-                        onIntent(SessionIntent.DuplicateTask(active.id, task.instanceId, copyName))
-                    },
-                    onRename = { renamingTask = task },
-                    onClick = { onEditTask(task.instanceId) },
-                    modifier = Modifier.animateItem(),
-                )
+        TaskMaturityFilterBar(
+            selected = maturityFilter,
+            counts = maturityCounts,
+            onSelect = { maturityFilter = it },
+        )
+        if (visibleIds.isEmpty()) {
+            MaaEmptyState(
+                icon = Icons.Outlined.FilterList,
+                title = stringResource(R.string.task_maturity_filter_empty_title),
+                hint = stringResource(R.string.task_maturity_filter_empty_hint),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                action = {
+                    FilledTonalButton(onClick = { maturityFilter = TaskMaturityFilter.ALL }) {
+                        Text(stringResource(R.string.task_maturity_filter_reset))
+                    }
+                },
+            )
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                contentPadding = PaddingValues(bottom = MaaDesignTokens.Spacing.sm),
+            ) {
+                items(
+                    items = visibleIds,
+                    key = { it },
+                    contentType = { "task" },
+                ) { instanceId ->
+                    val task = tasksById[instanceId] ?: return@items
+                    val lastRun = taskStatusLookup[task.taskName] ?: taskStatusLookup[task.label]
+                    ReorderableItem(reorderableState, key = instanceId) { isDragging ->
+                        TaskRow(
+                            task = task,
+                            locked = locked,
+                            isDragging = isDragging,
+                            showDragHandle = !isFiltering,
+                            groupMeta = groupLookup[task.taskName],
+                            lastRunInfo = lastRun,
+                            onInspectError = if (lastRun?.status == RunLogTaskStatus.Failed && onInspectTaskError != null) {
+                                { onInspectTaskError(task.taskName) }
+                            } else {
+                                null
+                            },
+                            dragHandleModifier = Modifier.draggableHandle(
+                                enabled = !locked && !isFiltering,
+                                onDragStopped = {
+                                    val target = currentOrder().indexOf(instanceId)
+                                    val origin = canonicalState.value.indexOf(instanceId)
+                                    if (target >= 0 && origin >= 0 && target != origin) {
+                                        onIntent(SessionIntent.MoveTask(active.id, instanceId, target))
+                                    }
+                                },
+                            ),
+                            onToggle = { enabled ->
+                                if (requiresExperimentalGuardrail(
+                                        maturity = task.maturity,
+                                        enabling = enabled,
+                                        experimentalTasksEnabled = experimentalTasksEnabled,
+                                        acknowledgedInSession = task.taskName in acknowledgedExperimentalTasks,
+                                    )
+                                ) {
+                                    pendingExperimentalTask = task
+                                } else {
+                                    onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, enabled))
+                                }
+                            },
+                            onRemove = {
+                                onIntent(SessionIntent.RemoveTask(active.id, task.instanceId))
+                            },
+                            onDuplicate = {
+                                val copyName = uniqueCopyLabel(task.label, copySuffix, active.tasks.map { it.label })
+                                onIntent(SessionIntent.DuplicateTask(active.id, task.instanceId, copyName))
+                            },
+                            onRename = { renamingTask = task },
+                            onClick = { onEditTask(task.instanceId) },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
             }
         }
+    }
+
+    pendingExperimentalTask?.let { task ->
+        ExperimentalTaskConfirmDialog(
+            taskLabel = task.label,
+            onAllowOnce = {
+                onAcknowledgeExperimentalTask(task.taskName)
+                onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, true))
+                pendingExperimentalTask = null
+            },
+            onEnableGlobalAndAllow = {
+                onIntent(SessionIntent.SetExperimentalTasksEnabled(true))
+                onAcknowledgeExperimentalTask(task.taskName)
+                onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, true))
+                pendingExperimentalTask = null
+            },
+            onDismiss = { pendingExperimentalTask = null },
+        )
     }
 
     renamingTask?.let { task ->

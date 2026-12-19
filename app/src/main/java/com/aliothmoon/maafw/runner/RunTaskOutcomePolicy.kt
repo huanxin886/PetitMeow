@@ -639,6 +639,7 @@ class RunDispatchCoordinator(
             }
             validReceipt.elapsedMs?.let { evidence["elapsedMs"] = it.toString() }
             validReceipt.lastStage?.takeIf(String::isNotBlank)?.let { evidence["lastStage"] = it }
+            validReceipt.domain?.takeIf(String::isNotBlank)?.let { evidence["domain"] = it }
             validReceipt.maturity?.takeIf(String::isNotBlank)?.let { evidence["maturity"] = it }
             validReceipt.detail?.takeIf(String::isNotBlank)?.let { evidence["detail"] = it }
             validReceipt.repeatCount?.takeIf { it > 1 }?.let { evidence["repeat_count"] = it.toString() }

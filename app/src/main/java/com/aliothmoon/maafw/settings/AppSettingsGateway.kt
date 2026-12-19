@@ -244,6 +244,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW
     suspend fun setFishDetLutUpdateInterval(interval: Int) = Unit
 
+    /** 实验性设置：允许直接启用实验性任务（跳过首次勾选风险弹窗；默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
+    val experimentalTasksEnabled: StateFlow<Boolean>
+        get() = DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW
+    suspend fun setExperimentalTasksEnabled(enabled: Boolean) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -284,5 +289,6 @@ interface AppSettingsGateway {
             MutableStateFlow(FishDetLutConfig.DEFAULT_GAIN_MAX_PCT)
         private val DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW =
             MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
+        private val DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW = MutableStateFlow(false)
     }
 }

@@ -1,0 +1,688 @@
+{
+  "CoastalPickup_FilterMode": {
+    "$kind": "select",
+    "label": "拾取目标过滤",
+    "description": "默认仅拾取贝壳与珊瑚枝，避免误捡杂物或反复触发 NPC 对话。",
+    "node": "PetitCoastalPickup",
+    "param": "filter_mode",
+    "default_case": "shell_coral",
+    "cases": [
+      {
+        "name": "shell_coral",
+        "label": "贝壳与珊瑚枝（推荐）"
+      },
+      {
+        "name": "all",
+        "label": "全部可拾取物"
+      },
+      {
+        "name": "shell",
+        "label": "仅贝壳类"
+      },
+      {
+        "name": "coral",
+        "label": "仅珊瑚枝"
+      }
+    ]
+  },
+  "CoastalPickup_BlockSnowball": {
+    "$use": "block_snowball",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    }
+  },
+  "CoastalPickup_PatrolMode": {
+    "$use": "patrol_mode",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    },
+    "description": "往返循环在海岸双道间交替巡逻；单程模式扫完一趟即结束本轮。"
+  },
+  "CoastalPickup_AutoNavToCoast": {
+    "$use": "auto_nav_to_coast",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    },
+    "description": "开启后若当前不在海岸沙滩，先自动寻路前往海边再开始定时赶海巡逻。",
+    "labels": [
+      "开启（推荐）",
+      "关闭（假定已在海边）"
+    ]
+  },
+  "CoastalPickup_UseCachedMap": {
+    "$use": "use_cached_map",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    }
+  },
+  "CoastalPickup_PatrolMinutes": {
+    "$use": "patrol_minutes",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    },
+    "label": "单轮巡逻时长（分钟）",
+    "description": "每轮海岸赶海巡逻的运行时长，范围 1–120，默认 5。",
+    "input_label": "单轮分钟数（1–120）",
+    "default": "5",
+    "verify": "^([1-9]|[1-9][0-9]|1[01][0-9]|120)$",
+    "pattern_msg": "请输入 1 到 120 之间的整数"
+  },
+  "CoastalPickup_IntervalMinutes": {
+    "$kind": "input",
+    "label": "轮间刷新间隔（分钟）",
+    "description": "多轮定时赶海时相邻两轮之间的等待分钟数，范围 1–240，默认 30。",
+    "node": "PetitCoastalPickup",
+    "param": "interval_minutes",
+    "input_label": "间隔分钟数（1–240）",
+    "default": "30",
+    "verify": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-3][0-9]|240)$",
+    "pattern_msg": "请输入 1 到 240 之间的整数"
+  },
+  "CoastalPickup_MaxCycles": {
+    "$kind": "input",
+    "label": "最大循环轮数",
+    "description": "允许范围 0–50，默认 1（仅跑一轮）；填 0 表示持续按间隔循环直至手动停止。",
+    "node": "PetitCoastalPickup",
+    "param": "max_cycles",
+    "input_label": "循环轮数（0–50）",
+    "default": "1",
+    "verify": "^(0|[1-9]|[1-4][0-9]|50)$",
+    "pattern_msg": "请输入 0 到 50 之间的整数"
+  },
+  "CoastalPickup_EnableTongs": {
+    "$kind": "switch",
+    "label": "联动钳子赶海",
+    "description": "巡逻期间同步识别黄色钳子图标并触发赶海抓取。",
+    "node": "PetitCoastalPickup",
+    "param": "enable_tongs"
+  },
+  "CoastalPickup_AutoEat": {
+    "$use": "auto_eat",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    },
+    "description": "赶海钳子耗体力前检测零饥饿并自动补食。"
+  },
+  "Explore_EnableRhythm": {
+    "$kind": "switch",
+    "label": "自动节拍演奏（最高优先级）",
+    "description": "检测到演奏横幅后独占接管听音记录与三键回放，直至本曲结束。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_rhythm"
+  },
+  "Explore_EnableDialogue": {
+    "$kind": "switch",
+    "label": "自动对话推进",
+    "description": "检测到奶油气泡与引号时自动推进对话；激活期间自动抑制拾取、跳跃与工具动作。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_dialogue"
+  },
+  "Explore_EnableAutoEat": {
+    "$kind": "switch",
+    "label": "零饥饿自动吃食",
+    "description": "定期与耗体力工具触发前检查饥饿值是否为 0，进食后保留短暂保护期。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_auto_eat"
+  },
+  "Explore_EnableAutoReel": {
+    "$kind": "switch",
+    "label": "自动提竿收线",
+    "description": "手动抛竿后自动识别咬钩金光并脉冲控线收竿。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_auto_reel"
+  },
+  "Explore_EnablePickup": {
+    "$kind": "switch",
+    "label": "自动拾取地上物品",
+    "description": "检测到拾取提示并经名牌过滤后自动点击交互键。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_pickup"
+  },
+  "Explore_EnableAutoJump": {
+    "$kind": "switch",
+    "label": "自动跳跃提示",
+    "description": "检测到右下角黄色跳跃提示时自动点击跳跃键。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_auto_jump"
+  },
+  "Explore_AutoSprint": {
+    "$kind": "switch",
+    "label": "自动疾跑（实验性）",
+    "description": "摇杆持续推至外圈后自动补点疾跑键；低体力、钓鱼、对话保护期或非主世界界面自动抑制（默认关闭）。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_auto_sprint",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（默认）",
+      "开启"
+    ]
+  },
+  "Explore_EnableTongs": {
+    "$kind": "switch",
+    "label": "自动钳子赶海",
+    "description": "识别沙滩黄色钳子提示图标自动点击抓取，同帧与捕虫互斥。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_tongs"
+  },
+  "Explore_EnableBugCatch": {
+    "$kind": "switch",
+    "label": "自动捕虫网抓取",
+    "description": "识别黄色捕虫提示图标自动挥网捕捉。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_bug_catch"
+  },
+  "Explore_EnableCooking": {
+    "$kind": "switch",
+    "label": "自动烹饪跳过与确认",
+    "description": "烹饪动画阶段自动跳过并确认出锅奖励弹窗。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_cooking"
+  },
+  "Explore_EnableCrafting": {
+    "$kind": "switch",
+    "label": "自动手工制作跳过与继续",
+    "description": "在手工图桌确认制作后自动跳过制作动画并点击「继续制作」（带详情页门禁，不误跳剧情动画，默认关闭）。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_crafting",
+    "names": [
+      "Yes",
+      "No"
+    ],
+    "labels": [
+      "开启",
+      "关闭（默认）"
+    ],
+    "default": "No"
+  },
+  "Explore_EnableFootprints": {
+    "$kind": "switch",
+    "label": "顺手领取络米足迹",
+    "description": "手动打开足迹手册界面时自动识别并领取可见奖励（默认关闭）。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_footprints",
+    "labels": [
+      "开启",
+      "关闭（推荐）"
+    ],
+    "default": "off"
+  },
+  "Explore_EnableEncyclopedia": {
+    "$kind": "switch",
+    "label": "顺手领取万象收藏图鉴",
+    "description": "手动打开图鉴界面时自动识别礼物角标并领取奖励（默认关闭）。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_encyclopedia",
+    "labels": [
+      "开启",
+      "关闭（推荐）"
+    ],
+    "default": "off"
+  },
+  "Explore_PickupMode": {
+    "$kind": "select",
+    "label": "自动拾取触发方式",
+    "description": "按采集场景选择交互方式：海滩珊瑚/贝壳等常规掉落选点按，花卉采集选长按，砍树后散落掉落物选向前一步拾取。",
+    "node": "PetitExplorationAssist",
+    "param": "pickup_mode",
+    "default_case": "tap",
+    "cases": [
+      {
+        "name": "tap",
+        "label": "点按自动拾取（海滩珊瑚 / 贝壳，默认）"
+      },
+      {
+        "name": "hold",
+        "label": "长按自动拾取（花卉采集）"
+      },
+      {
+        "name": "step_forward",
+        "label": "向前一步自动拾取（砍树拾取）"
+      }
+    ]
+  },
+  "Explore_PickupAllowPick": {
+    "$kind": "switch",
+    "label": "常规拾取（拾取 / 采集）",
+    "description": "开启后自动触发地面掉落物、杂草、贝壳、鲜花等常规拾取提示，不会误匹配雪球或家具。",
+    "node": "PetitExplorationAssist",
+    "param": "allow_pick"
+  },
+  "Explore_PickupAllowHarvest": {
+    "$kind": "switch",
+    "label": "成熟作物采摘（采摘）",
+    "description": "开启后经过成熟农作物弹出「采摘」时自动交互；默认关闭，防止路过菜地误摘观赏作物。",
+    "node": "PetitExplorationAssist",
+    "param": "allow_harvest",
+    "labels": [
+      "开启",
+      "关闭（推荐）"
+    ],
+    "default": "off"
+  },
+  "Explore_PickupAllowSnowball": {
+    "$use": "allow_snowball",
+    "$vars": {
+      "node": "PetitExplorationAssist"
+    }
+  },
+  "Explore_PickupAllowOpen": {
+    "$kind": "switch",
+    "label": "宝箱打开（精确「打开」）",
+    "description": "开启后仅对精确「打开」提示（如宝箱）自动交互，不会误匹配「打开冰箱」等复合家具提示；默认关闭。",
+    "node": "PetitExplorationAssist",
+    "param": "allow_open",
+    "labels": [
+      "开启",
+      "关闭（推荐）"
+    ],
+    "default": "off"
+  },
+  "Explore_BlockSnowball": {
+    "$use": "block_snowball",
+    "$vars": {
+      "node": "PetitExplorationAssist"
+    },
+    "label": "拾取屏蔽雪球",
+    "description": "开启自动拾取时自动忽略雪球，避免背包杂物堆积。"
+  },
+  "Explore_PickupWhitelist": {
+    "$kind": "input",
+    "label": "拾取白名单关键词",
+    "description": "可选；填入关键词（逗号或空格分隔）后仅拾取名称命中的物品，留空表示不限制。",
+    "node": "PetitExplorationAssist",
+    "param": "pickup_whitelist",
+    "input_label": "白名单（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Explore_PickupBlacklist": {
+    "$kind": "input",
+    "label": "拾取黑名单关键词",
+    "description": "可选；填入要跳过的物品名称关键词（逗号或空格分隔），留空则仅按雪球开关过滤。",
+    "node": "PetitExplorationAssist",
+    "param": "pickup_blacklist",
+    "input_label": "黑名单（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Explore_PauseOnChoice": {
+    "$kind": "switch",
+    "label": "对话遇选项胶囊暂停",
+    "description": "自动对话检测到金色任务选项或炭黑分支选项时暂停交由玩家手动选择；关闭后将自动点击选项，并可配置敏感/功能选项黑名单防误点。",
+    "node": "PetitExplorationAssist",
+    "param": "pause_on_choice",
+    "labels": [
+      "开启（推荐）",
+      "关闭（自动选择并启用黑名单保护）"
+    ],
+    "case_options": {
+      "off": [
+        "Explore_DialogueSkipNpc",
+        "Explore_DialogueChoiceBlacklist"
+      ]
+    }
+  },
+  "Explore_DialogueSkipNpc": {
+    "$kind": "switch",
+    "label": "对话选项避开友邻与功能菜单",
+    "description": "开启后，若可见对话选项包含内置敏感/功能黑名单词（如星海旅行、去星空街市、聊一聊、送礼、友邻服饰、搬家、商店、购买、再见等），自动暂停等待手动操作。",
+    "node": "PetitExplorationAssist",
+    "param": "dialogue_skip_npc_menu"
+  },
+  "Explore_DialogueChoiceBlacklist": {
+    "$kind": "input",
+    "label": "对话选项自定义排除关键词",
+    "description": "可选；右侧任意可见选项包含此处任一关键词时暂停自动选择（支持逗号、顿号或空格分隔），与内置友邻功能菜单保护叠加生效。",
+    "node": "PetitExplorationAssist",
+    "param": "dialogue_choice_blacklist",
+    "input_label": "排除词（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Explore_MaxMinutes": {
+    "$use": "max_minutes",
+    "$vars": {
+      "node": "PetitExplorationAssist"
+    },
+    "description": "允许范围 0–480，默认 0（常驻运行直至手动或急停终止）。"
+  },
+  "Pickup_TriggerMode": {
+    "$kind": "select",
+    "label": "拾取触发方式",
+    "description": "按实际采集场景选择交互方式：海滩珊瑚/贝壳选点按，花卉采集选长按，砍树拾取选向前一步。",
+    "node": "PetitAutoPickup",
+    "param": "pickup_mode",
+    "default_case": "tap",
+    "cases": [
+      {
+        "name": "tap",
+        "label": "点按自动拾取（海滩珊瑚 / 贝壳，默认）"
+      },
+      {
+        "name": "hold",
+        "label": "长按自动拾取（花卉采集）"
+      },
+      {
+        "name": "step_forward",
+        "label": "向前一步自动拾取（砍树拾取）"
+      }
+    ]
+  },
+  "Pickup_AllowPick": {
+    "$kind": "switch",
+    "label": "常规拾取（拾取 / 采集）",
+    "description": "开启后自动拾取地面掉落物、杂草、贝壳与鲜花，不会误匹配雪球或家具。",
+    "node": "PetitAutoPickup",
+    "param": "allow_pick"
+  },
+  "Pickup_AllowHarvest": {
+    "$kind": "switch",
+    "label": "成熟作物采摘（采摘）",
+    "description": "开启后经过成熟农作物弹出「采摘」时自动交互；默认关闭以防误摘观赏作物。",
+    "node": "PetitAutoPickup",
+    "param": "allow_harvest",
+    "labels": [
+      "开启",
+      "关闭（推荐）"
+    ],
+    "default": "off"
+  },
+  "Pickup_AllowSnowball": {
+    "$use": "allow_snowball",
+    "$vars": {
+      "node": "PetitAutoPickup"
+    },
+    "description": "开启后允许自动拾取雪地「拾取雪球」；默认关闭防止雪球堆积背包。"
+  },
+  "Pickup_AllowOpen": {
+    "$kind": "switch",
+    "label": "宝箱打开（精确「打开」）",
+    "description": "开启后仅对精确「打开」提示自动交互，不误匹配「打开冰箱」等家具复合词；默认关闭。",
+    "node": "PetitAutoPickup",
+    "param": "allow_open",
+    "labels": [
+      "开启",
+      "关闭（推荐）"
+    ],
+    "default": "off"
+  },
+  "Pickup_BlockSnowball": {
+    "$use": "block_snowball",
+    "$vars": {
+      "node": "PetitAutoPickup"
+    },
+    "description": "自动跳过冬季雪球拾取提示。"
+  },
+  "Pickup_Whitelist": {
+    "$kind": "input",
+    "label": "拾取白名单关键词",
+    "description": "可选；逗号或空格分隔，填写后仅拾取名称匹配的物品。",
+    "node": "PetitAutoPickup",
+    "param": "whitelist",
+    "input_label": "白名单（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Pickup_Blacklist": {
+    "$kind": "input",
+    "label": "拾取黑名单关键词",
+    "description": "可选；逗号或空格分隔，命中任意关键词时跳过拾取。",
+    "node": "PetitAutoPickup",
+    "param": "blacklist",
+    "input_label": "黑名单（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Pickup_MaxMinutes": {
+    "$use": "max_minutes",
+    "$vars": {
+      "node": "PetitAutoPickup"
+    }
+  },
+  "BugCatch_MaxCatches": {
+    "$use": "max_catches",
+    "$vars": {
+      "node": "PetitAutoBugCatch"
+    },
+    "label": "目标捕捉数量",
+    "description": "允许范围 0–200，默认 0（不限次数直至手动停止）。",
+    "input_label": "捕捉次数（0–200）",
+    "default": "0",
+    "verify": "^(0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
+    "pattern_msg": "请输入 0 到 200 之间的整数"
+  },
+  "BugCatch_AutoEat": {
+    "$use": "auto_eat",
+    "$vars": {
+      "node": "PetitAutoBugCatch"
+    },
+    "description": "挥网捕捉前检测零饥饿并自动吃快捷食物。"
+  },
+  "BugCatch_UseCachedMap": {
+    "$use": "use_cached_map",
+    "$vars": {
+      "node": "PetitAutoBugCatch"
+    },
+    "label": "使用离线岛屿地图缓存巡航",
+    "description": "存在当前岛屿离线导航图时按白/黑名单区域巡航找虫；无缓存或关闭时自动回退为原地监听捕捉。",
+    "labels": [
+      "开启（推荐）",
+      "关闭（仅原地监听）"
+    ]
+  },
+  "BugCatch_MaxMinutes": {
+    "$use": "max_minutes",
+    "$vars": {
+      "node": "PetitAutoBugCatch"
+    }
+  },
+  "Tongs_MaxCatches": {
+    "$use": "max_catches",
+    "$vars": {
+      "node": "PetitAutoTongs"
+    },
+    "label": "目标抓取数量",
+    "description": "允许范围 0–200，默认 0（不限次数直至手动停止）。",
+    "input_label": "抓取次数（0–200）",
+    "default": "0",
+    "verify": "^(0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
+    "pattern_msg": "请输入 0 到 200 之间的整数"
+  },
+  "Tongs_AutoEat": {
+    "$use": "auto_eat",
+    "$vars": {
+      "node": "PetitAutoTongs"
+    },
+    "description": "使用钳子赶海前检测零饥饿并自动吃快捷食物。"
+  },
+  "Tongs_UseCachedMap": {
+    "$use": "use_cached_map",
+    "$vars": {
+      "node": "PetitAutoTongs"
+    },
+    "label": "使用离线岛屿地图缓存巡航",
+    "description": "存在当前岛屿离线导航图时按白/黑名单区域巡航赶海；无缓存或关闭时自动回退为原地监听抓取。",
+    "labels": [
+      "开启（推荐）",
+      "关闭（仅原地监听）"
+    ]
+  },
+  "Tongs_MaxMinutes": {
+    "$use": "max_minutes",
+    "$vars": {
+      "node": "PetitAutoTongs"
+    }
+  },
+  "Rhythm_MaxSongs": {
+    "$kind": "input",
+    "label": "目标演奏场数",
+    "description": "允许范围 0–50，默认 0（持续监听并演奏直至手动停止）。",
+    "node": "PetitAutoRhythm",
+    "param": "max_songs",
+    "input_label": "演奏场数（0–50）",
+    "default": "0",
+    "verify": "^(0|[1-9]|[1-4][0-9]|50)$",
+    "pattern_msg": "请输入 0 到 50 之间的整数"
+  },
+  "Rhythm_ReplayBiasMs": {
+    "$kind": "input",
+    "label": "节拍回放偏移（毫秒）",
+    "description": "微调按键提前或延后时间，范围 -100 到 100，默认 -15（负数表示提前触发以补偿触控延迟）。",
+    "node": "PetitAutoRhythm",
+    "param": "replay_bias_ms",
+    "input_label": "偏移毫秒数（-100–100）",
+    "default": "-15",
+    "verify": "^(-?(100|[1-9][0-9]|[1-9])|0)$",
+    "pattern_msg": "请输入 -100 到 100 之间的整数"
+  },
+  "Food_MaxEatAttempts": {
+    "$kind": "input",
+    "label": "单轮最大吃食尝试次数",
+    "description": "允许范围 1–5，默认 2；达到上限未恢复体力或连续 3 次误开便携餐食包时触发熔断停机，挥斧期隐藏食物槽不误判空食。",
+    "node": "PetitAutoEat",
+    "param": "max_eat_attempts",
+    "input_label": "尝试次数（1–5）",
+    "default": "2",
+    "verify": "^[1-5]$",
+    "pattern_msg": "请输入 1 到 5 之间的整数"
+  },
+  "Dialogue_PauseOnChoice": {
+    "$kind": "switch",
+    "label": "遇选项胶囊暂停",
+    "description": "检测到金色任务选项或炭黑对话选项胶囊时暂停交由玩家手动选择；关闭后将自动点击首项并启用敏感/功能黑名单防误点。",
+    "node": "PetitAutoDialogue",
+    "param": "pause_on_choice",
+    "labels": [
+      "开启（推荐）",
+      "关闭（自动选择并启用黑名单保护）"
+    ],
+    "case_options": {
+      "off": [
+        "Dialogue_SkipNpcMenu",
+        "Dialogue_ChoiceBlacklist"
+      ]
+    }
+  },
+  "Dialogue_SkipNpcMenu": {
+    "$kind": "switch",
+    "label": "对话选项避开友邻与功能菜单",
+    "description": "开启后，若可见选项包含内置敏感/功能黑名单词（如星海旅行、去星空街市、聊一聊、送礼、友邻服饰、搬家、商店、购买、再见等），立即暂停交由玩家手动操作。",
+    "node": "PetitAutoDialogue",
+    "param": "skip_npc_menu"
+  },
+  "Dialogue_ChoiceBlacklist": {
+    "$kind": "input",
+    "label": "对话选项自定义排除关键词",
+    "description": "可选；右侧任意可见选项包含此处任一关键词时暂停自动选择（支持逗号、顿号或空格分隔），与默认友邻菜单保护叠加生效。",
+    "node": "PetitAutoDialogue",
+    "param": "choice_blacklist",
+    "input_label": "排除词（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Dialogue_TapWhileTyping": {
+    "$kind": "switch",
+    "label": "打字机阶段点按加速",
+    "description": "对话文本逐字展开期间点击继续区域加快显示；三点等待波浪期间始终暂停。",
+    "node": "PetitAutoDialogue",
+    "param": "tap_while_typing",
+    "labels": [
+      "开启（推荐）",
+      "关闭（仅出现泪滴箭头时点击）"
+    ]
+  },
+  "Nav_TargetType": {
+    "$kind": "select",
+    "label": "寻路目标类型",
+    "description": "选择追踪屏幕友邻/信标，或自动寻路前往海边（可配合一键海岸海钓与赶海）。",
+    "node": "PetitAutoNavigate",
+    "param": "target_type",
+    "default_case": "npc",
+    "cases": [
+      {
+        "name": "npc",
+        "label": "追踪友邻 / 信标"
+      },
+      {
+        "name": "coast",
+        "label": "自动寻路到海边（配合一键海钓）"
+      }
+    ]
+  },
+  "Nav_TargetName": {
+    "$kind": "input",
+    "label": "到达校验目标名称",
+    "description": "可选；填写目标友邻或地点名称用于到达交互提示 OCR 确认，留空则追踪当前屏幕信标直至消失。",
+    "node": "PetitAutoNavigate",
+    "param": "target_name",
+    "input_label": "目标名称（可选）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "Nav_UseCachedMap": {
+    "$use": "use_cached_map",
+    "$vars": {
+      "node": "PetitAutoNavigate"
+    },
+    "description": "优先复用当前岛屿离线导航图与 A* 通行栅格规划路径；无缓存时自动静默降级为纯信标视觉追踪。",
+    "labels": [
+      "开启（推荐）",
+      "关闭（仅视觉追踪）"
+    ]
+  },
+  "Nav_TimeoutS": {
+    "$kind": "input",
+    "label": "寻路超时（秒）",
+    "description": "单次信标寻路的最长秒数，范围 15–600，默认 120。",
+    "node": "PetitAutoNavigate",
+    "param": "timeout_s",
+    "input_label": "超时秒数（15–600）",
+    "default": "120",
+    "verify": "^(1[5-9]|[2-9][0-9]|[1-5][0-9][0-9]|600)$",
+    "pattern_msg": "请输入 15 到 600 之间的整数"
+  },
+  "Nav_AllowSprint": {
+    "$kind": "switch",
+    "label": "允许行进中冲刺",
+    "description": "直线步行稳定且远离目标近距抑制区时自动点击冲刺键提速。",
+    "node": "PetitAutoNavigate",
+    "param": "allow_sprint"
+  },
+  "Nav_AllowJump": {
+    "$kind": "switch",
+    "label": "允许自动跳跃脱困",
+    "description": "遇到黄色跳跃提示或陆地帧差停滞时自动尝试跳跃与侧翼绕行。",
+    "node": "PetitAutoNavigate",
+    "param": "allow_jump"
+  },
+  "CoastalPickup_VisitUnstuck": {
+    "$use": "visit_unstuck",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    },
+    "description": "持续卡死时，拜访指定星空码或好友星球后返航本岛码头，并自动走出码头留足缓冲朝海返回海岸线（默认关闭）。"
+  },
+  "CoastalPickup_VisitStarCode": {
+    "$use": "visit_star_code",
+    "$vars": {
+      "node": "PetitCoastalPickup"
+    }
+  },
+  "CustomSeq_StepsJson": {
+    "$kind": "input",
+    "label": "自定义动作步骤",
+    "description": "使用可视化编辑器编排移动、等待、截图选点与找字点击步骤（兼容纯移动步骤数组格式），保存前自动执行强校验。",
+    "node": "PetitCustomSequence",
+    "param": "steps_json",
+    "input_label": "动作序列 JSON",
+    "pipeline_type": "string",
+    "default": "{\"schemaVersion\":1,\"name\":\"\",\"steps\":[{\"id\":\"s1\",\"type\":\"move\",\"direction\":\"backward\",\"durationMs\":700},{\"id\":\"s2\",\"type\":\"move\",\"direction\":\"right\",\"durationMs\":1000}]}"
+  }
+}

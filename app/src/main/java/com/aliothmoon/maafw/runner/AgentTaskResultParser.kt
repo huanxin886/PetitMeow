@@ -75,6 +75,7 @@ internal object AgentTaskResultParser {
         val lastStage = obj.stringOf("lastStage", "last_stage", "stage")?.takeIf(String::isNotBlank)
         val detail = obj.stringOf("detail")?.takeIf(String::isNotBlank)
         val message = obj.stringOf("message")?.takeIf(String::isNotBlank) ?: detail.orEmpty()
+        val domain = obj.stringOf("domain")?.takeIf(String::isNotBlank)
         val maturity = obj.stringOf("maturity")?.takeIf(String::isNotBlank)
         val repeatCount = obj.intOf("repeatCount", "repeat_count")?.takeIf { it > 0 }
         val source = obj.stringOf("source")?.trim()?.lowercase()
@@ -112,6 +113,7 @@ internal object AgentTaskResultParser {
             enterClicks = obj.intOf("enterClicks", "enter_clicks") ?: 0,
             popupsDismissed = obj.intOf("popupsDismissed", "popups_dismissed") ?: 0,
             message = message,
+            domain = domain,
             maturity = maturity,
             detail = detail,
             repeatCount = repeatCount,
@@ -213,6 +215,7 @@ internal object AgentTaskResultParser {
         if (text.isNotEmpty() && text.lowercase() !in GENERIC_MESSAGES) {
             score += 12
         }
+        if (!r.domain.isNullOrBlank()) score += 2
         if (!r.maturity.isNullOrBlank()) score += 4
         if (r.repeatCount != null && r.repeatCount > 1) score += 6
         if (r.elapsedMs != null) score += 3
@@ -233,6 +236,7 @@ internal object AgentTaskResultParser {
         }
         return primary.copy(
             action = primary.action.ifBlank { secondary.action },
+            domain = primary.domain?.takeIf(String::isNotBlank) ?: secondary.domain?.takeIf(String::isNotBlank),
             maturity = primary.maturity?.takeIf(String::isNotBlank) ?: secondary.maturity?.takeIf(String::isNotBlank),
             elapsedMs = primary.elapsedMs ?: secondary.elapsedMs,
             repeatCount = mergedRepeat,

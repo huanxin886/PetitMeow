@@ -244,6 +244,8 @@ class SessionViewModel(
 
     /** 启动任务前检测到 UNUSABLE / MAY_HAVE_ISSUES 时的拦截提示态 */
     private val pendingDeviceConfigWarning = MutableStateFlow<DeviceConfigWarningUiState?>(null)
+    /** 当前会话内已确认过风险的实验性任务名集合（主界面与悬浮窗共享） */
+    private val acknowledgedExperimentalTasks = MutableStateFlow<Set<String>>(emptySet())
 
     val uiState: StateFlow<SessionUiState> = combine(
         projectRepository.state,
@@ -276,6 +278,12 @@ class SessionViewModel(
         }
         .combine(appSettings.customThemeConfig) { base, customTheme ->
             base.copy(customThemeConfig = customTheme)
+        }
+        .combine(appSettings.experimentalTasksEnabled) { base, expTasks ->
+            base.copy(experimentalTasksEnabled = expTasks)
+        }
+        .combine(acknowledgedExperimentalTasks) { base, acked ->
+            base.copy(acknowledgedExperimentalTasks = acked)
         }
         .stateIn(
             scope = viewModelScope,
@@ -979,6 +987,17 @@ class SessionViewModel(
 
             is SessionIntent.SetTouchPreviewEnabled ->
                 appSettings.setTouchPreviewEnabled(intent.enabled)
+
+            is SessionIntent.SetExperimentalTasksEnabled -> guarded {
+                appSettings.setExperimentalTasksEnabled(intent.enabled)
+            }
+
+            is SessionIntent.AcknowledgeExperimentalTask -> {
+                val name = intent.taskName.trim()
+                if (name.isNotEmpty()) {
+                    acknowledgedExperimentalTasks.value = acknowledgedExperimentalTasks.value + name
+                }
+            }
 
             SessionIntent.ShowOverlay -> openControlOverlay()
             SessionIntent.ApplyForegroundResolution -> applyForegroundResolution()

@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.domain.PipelineType
 import com.aliothmoon.maafw.domain.ProjectMetadata
 import com.aliothmoon.maafw.domain.SettingSectionDefinition
 import com.aliothmoon.maafw.domain.TaskDefinition
+import com.aliothmoon.maafw.domain.TaskMaturity
 import com.aliothmoon.maafw.domain.TelemetryDefinition
 import com.aliothmoon.maafw.domain.TaskGroupDefinition
 import com.aliothmoon.maafw.domain.TemplateTask
@@ -438,6 +439,7 @@ object PiParser {
             // 规范键 default_check 优先，静默兼容早期数据的 check
             defaultCheck = obj.boolean("default_check") ?: obj.boolean("check") ?: false,
             icon = obj.iconPath(),
+            maturity = TaskMaturity.fromRaw(obj.string("maturity")),
         )
     }
 

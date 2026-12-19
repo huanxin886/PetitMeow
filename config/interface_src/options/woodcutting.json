@@ -1,0 +1,194 @@
+{
+  "Wood_CustomStop": {
+    "$kind": "switch",
+    "label": "自定义停止条件",
+    "description": "开启后改按自定义的砍树棵数、最长运行时长或单趟最大步数保护上限停止（接管上方棵数与总时长，任一先达标即安全收尾）。",
+    "node": "PetitAutoWoodcutting",
+    "param": "custom_stop",
+    "labels": [
+      "开启",
+      "关闭（沿用默认棵数/时长）"
+    ],
+    "default": "off",
+    "case_options": {
+      "on": [
+        "Wood_CustomStopLimits"
+      ]
+    }
+  },
+  "Wood_CustomStopLimits": {
+    "$kind": "input",
+    "label": "自定义停止阈值",
+    "description": "填写目标砍树棵数、最长执行分钟数或单趟最大步数保护上限；0 表示不限，全填 0 时一直运行（最长 24 小时，由手动或双音量键急停结束）。",
+    "node": "PetitAutoWoodcutting",
+    "inputs": [
+      {
+        "name": "custom_target_trees",
+        "label": "目标砍树棵数（0=不限，1–999）",
+        "pipeline_type": "int",
+        "default": "0",
+        "verify": "^(0|[1-9][0-9]{0,2})$",
+        "pattern_msg": "请输入 0 到 999 之间的整数"
+      },
+      {
+        "name": "custom_max_duration_minutes",
+        "label": "最长执行分钟数（0=不限，1–999）",
+        "pipeline_type": "int",
+        "default": "60",
+        "verify": "^(0|[1-9][0-9]{0,2})$",
+        "pattern_msg": "请输入 0 到 999 之间的整数"
+      },
+      {
+        "name": "custom_max_steps",
+        "label": "单趟最大步数保护上限（0=不限，1–9999）",
+        "pipeline_type": "int",
+        "default": "0",
+        "verify": "^(0|[1-9][0-9]{0,3})$",
+        "pattern_msg": "请输入 0 到 9999 之间的整数"
+      }
+    ]
+  },
+  "Wood_AutoJump": {
+    "$use": "auto_jump",
+    "$vars": {
+      "node": "PetitAutoWoodcutting"
+    },
+    "description": "沿白线巡走途中碰到右下角黄色跳跃提示图标时是否自动按跳；默认关闭。"
+  },
+  "Wood_SpeciesMode": {
+    "$kind": "select",
+    "label": "砍树方式",
+    "description": "在沙土站点砍树；先摇果只在识别到明确摇树提示时尝试。三种旧计划专用模式会停止并提示修改，不会改成砍树。",
+    "node": "PetitAutoWoodcutting",
+    "param": "species_mode",
+    "default_case": "all",
+    "cases": [
+      {
+        "name": "all",
+        "label": "砍标记站点的树（默认）"
+      },
+      {
+        "name": "shake_then_chop",
+        "label": "有摇树提示时先摇果，再砍树"
+      },
+      {
+        "name": "shake_only",
+        "label": "旧计划：仅摇果（不兼容，会停止）"
+      },
+      {
+        "name": "fruit_only",
+        "label": "旧计划：仅果树（不兼容，会停止）"
+      },
+      {
+        "name": "plain_only",
+        "label": "旧计划：仅普通树（不兼容，会停止）"
+      }
+    ]
+  },
+  "Wood_SunHours": {
+    "$use": "sun_hours",
+    "$vars": {
+      "node": "PetitAutoWoodcutting"
+    }
+  },
+  "Wood_MaxTrees": {
+    "$kind": "input",
+    "label": "单次最大采集棵数",
+    "description": "最多处理的标记站点数，0 表示不限，仍受线路结束和总时长限制。",
+    "node": "PetitAutoWoodcutting",
+    "param": "max_trees",
+    "input_label": "最大棵数（0=不限，0–500）",
+    "default": "0",
+    "verify": "^([0-9]|[1-9][0-9]|[1-4][0-9][0-9]|500)$",
+    "pattern_msg": "请输入 0 到 500 之间的整数"
+  },
+  "Wood_ChopMode": {
+    "$kind": "select",
+    "label": "挥斧方式",
+    "description": "默认使用计次点击（逐斧确认命中）；长按模式将持续按住挥斧键并在树倒或出现掉落物时提前松手。",
+    "node": "PetitAutoWoodcutting",
+    "param": "chop_mode",
+    "default_case": "tap",
+    "cases": [
+      {
+        "name": "tap",
+        "label": "计次点击（默认）"
+      },
+      {
+        "name": "hold",
+        "label": "长按连续挥斧"
+      }
+    ]
+  },
+  "Wood_HitsPerTree": {
+    "$kind": "input",
+    "label": "每棵树挥斧次数",
+    "description": "每个有站点的树最多挥斧 1–8 次，默认 3。",
+    "node": "PetitAutoWoodcutting",
+    "param": "hits_per_tree",
+    "input_label": "挥斧次数（1–8）",
+    "default": "3",
+    "verify": "^[1-8]$",
+    "pattern_msg": "请输入 1 到 8 之间的整数"
+  },
+  "Wood_HoldChopSeconds": {
+    "$kind": "input",
+    "label": "长按连续挥斧时长（秒）",
+    "description": "仅「挥斧方式」选择长按连续挥斧时生效，支持 1–15 秒（可含小数，默认 3.5）；树倒或出现掉落物时将提前松手。",
+    "node": "PetitAutoWoodcutting",
+    "param": "hold_chop_seconds",
+    "input_label": "长按秒数（1–15）",
+    "pipeline_type": "string",
+    "default": "3.5",
+    "verify": "^([1-9](\\.[0-9]{1,2})?|1[0-4](\\.[0-9]{1,2})?|15(\\.0{1,2})?)$",
+    "pattern_msg": "请输入 1 到 15 之间的数字（最多 2 位小数）"
+  },
+  "Wood_AutoEat": {
+    "$use": "auto_eat",
+    "$vars": {
+      "node": "PetitAutoWoodcutting"
+    },
+    "label": "零饥饿自动补食",
+    "description": "检测到饥饿归零或低体力提示时自动进食；无可用食物时安全停机。"
+  },
+  "Wood_NavTimeoutPerTreeS": {
+    "$kind": "input",
+    "label": "两站之间最多寻路（秒）",
+    "description": "未找到下一站或寻路超时时停止，范围 5–180，默认 45。",
+    "node": "PetitAutoWoodcutting",
+    "param": "nav_timeout_per_tree_s",
+    "input_label": "超时秒数（5–180）",
+    "default": "45",
+    "verify": "^([5-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
+    "pattern_msg": "请输入 5 到 180 之间的整数"
+  },
+  "Wood_MaxTotalMinutes": {
+    "$kind": "input",
+    "label": "总运行时间上限（分钟）",
+    "description": "本次自动砍树任务的最长运行分钟数，范围 1–360，默认 60。",
+    "node": "PetitAutoWoodcutting",
+    "param": "max_total_minutes",
+    "input_label": "最长分钟数（1–360）",
+    "default": "60",
+    "verify": "^([1-9]|[1-9][0-9]|[12][0-9][0-9]|3[0-5][0-9]|360)$",
+    "pattern_msg": "请输入 1 到 360 之间的整数"
+  },
+  "TreeChopping_LineDetector": {
+    "$kind": "select",
+    "label": "白线检测方式",
+    "description": "默认使用 AI 增强：复用多光照 4 类 inland_seg（默认 v7）提取白线，并结合专用 3 类 chop_tile_seg 识别沙土砍树点（含树冠遮挡半块砖两帧复核，不依赖日照设置；缺失模型自动回退传统 CV）；也可切回传统视觉 CV。",
+    "node": "PetitAutoWoodcutting",
+    "param": "line_detector",
+    "default_case": "ai",
+    "cases": [
+      {
+        "name": "ai",
+        "label": "AI 增强（默认）"
+      },
+      {
+        "name": "cv",
+        "label": "传统视觉 CV"
+      }
+    ]
+  }
+}

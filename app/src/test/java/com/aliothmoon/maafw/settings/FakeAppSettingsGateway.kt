@@ -304,4 +304,10 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override suspend fun setFishDetLutUpdateInterval(interval: Int) {
         fishDetLutUpdateInterval.value = FishDetLutConfig.sanitizeUpdateInterval(interval)
     }
+
+    override val experimentalTasksEnabled = MutableStateFlow(false)
+
+    override suspend fun setExperimentalTasksEnabled(enabled: Boolean) {
+        experimentalTasksEnabled.value = enabled
+    }
 }

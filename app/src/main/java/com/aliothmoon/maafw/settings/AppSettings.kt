@@ -359,4 +359,11 @@ data class AppSettings(
     /** 实验性设置：鱼影暗夜 LUT 统计刷新间隔帧数（30 / 45 / 60） */
     @PrefKey(default = "45")
     val fishDetLutUpdateInterval: String = "45",
+
+    /**
+     * 实验性设置：允许直接启用实验性任务（跳过首次勾选风险确认弹窗；默认关闭，严禁加入 PORTABLE_SETTINGS）。
+     * 关闭时老配置中已勾选的实验性任务依然可见、可运行、可取消勾选，绝不静默丢弃。
+     */
+    @PrefKey(default = "false")
+    val experimentalTasksEnabled: String = "false",
 )

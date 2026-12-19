@@ -96,6 +96,22 @@
     <string name="tasks_confirm_add">确认添加</string>
     <string name="tasks_confirm_add_count">确认添加（%1$d）</string>
 
+    <!-- 任务成熟度分级与实验性护栏 -->
+    <string name="task_maturity_badge_new">新功能</string>
+    <string name="task_maturity_badge_experimental">实验</string>
+    <string name="task_maturity_filter_all">全部</string>
+    <string name="task_maturity_filter_stable">稳定</string>
+    <string name="task_maturity_filter_new">新功能</string>
+    <string name="task_maturity_filter_experimental">实验</string>
+    <string name="task_maturity_filter_count_fmt">%1$s · %2$d</string>
+    <string name="task_maturity_filter_empty_title">当前筛选下暂无任务</string>
+    <string name="task_maturity_filter_empty_hint">试试切换到其他成熟度或恢复显示全部任务</string>
+    <string name="task_maturity_filter_reset">显示全部</string>
+    <string name="task_experimental_confirm_title">启用实验性任务</string>
+    <string name="task_experimental_confirm_body">「%1$s」属于实验性任务，流程或识别策略仍在迭代，可能出现中断或波动。建议先观察执行日志，再决定是否长期启用。</string>
+    <string name="task_experimental_confirm_allow_once">本次允许</string>
+    <string name="task_experimental_confirm_enable_global">开启总开关并允许</string>
+
     <!-- 首页 -->
     <string name="home_project">项目</string>
     <string name="home_project_loading">正在加载 ProjectInterface…</string>
@@ -3110,6 +3126,9 @@
     <!-- 实验性设置：鱼影暗夜 LUT 预处理 -->
     <string name="settings_section_experimental">实验性设置</string>
     <string name="settings_experimental_badge">实验</string>
+    <string name="settings_experimental_tasks_title">允许实验性任务</string>
+    <string name="settings_experimental_tasks_desc">开启后启用实验性任务不再弹出风险确认；关闭时已有配置中的实验性任务仍可正常查看与运行</string>
+    <string name="search_keywords_experimental_tasks">实验 实验性 任务 成熟度 护栏 确认 新功能 experimental maturity</string>
     <string name="settings_fish_det_lut_title">鱼影暗夜 LUT 预处理</string>
     <string name="settings_fish_det_lut_info">对极暗夜间水面应用 3x256 LUT 亮度与可选白平衡预处理，仅作用于鱼影检测推理输入。默认关闭，防止白天水面误判或降检出。</string>
     <string name="settings_fish_det_lut_status_off">已关闭</string>

@@ -105,6 +105,10 @@ data class SessionUiState(
     val pendingScreenCaptureStart: PendingScreenCaptureStart? = null,
     /** 启动任务前检测到本机配置为 UNUSABLE / MAY_HAVE_ISSUES 时的拦截提示态（非空即展示） */
     val pendingDeviceConfigWarning: DeviceConfigWarningUiState? = null,
+    /** 全局实验性任务开关：开启后勾选实验性任务不再弹出首次确认 */
+    val experimentalTasksEnabled: Boolean = false,
+    /** 当前会话内已确认过的实验性任务名集合（主界面与悬浮窗共享，跨 Tab/旋转不丢失） */
+    val acknowledgedExperimentalTasks: Set<String> = emptySet(),
 ) {
     val remoteAccessGranted: Boolean
         get() = remoteAccess.isGranted(remoteAccess.configuredBackend)
@@ -439,6 +443,8 @@ sealed interface SessionIntent {
     data object RefreshPermissions : SessionIntent
 
     data object ClearRunLog : SessionIntent
+    data class SetExperimentalTasksEnabled(val enabled: Boolean) : SessionIntent
+    data class AcknowledgeExperimentalTask(val taskName: String) : SessionIntent
 }
 
 /** 一次性 Effect，不进 UiState */

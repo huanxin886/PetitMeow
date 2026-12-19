@@ -99,6 +99,22 @@
     <string name="tasks_confirm_add">Add selected</string>
     <string name="tasks_confirm_add_count">Add selected (%1$d)</string>
 
+    <!-- Task maturity grading & experimental guardrail -->
+    <string name="task_maturity_badge_new">New</string>
+    <string name="task_maturity_badge_experimental">Experimental</string>
+    <string name="task_maturity_filter_all">All</string>
+    <string name="task_maturity_filter_stable">Stable</string>
+    <string name="task_maturity_filter_new">New</string>
+    <string name="task_maturity_filter_experimental">Experimental</string>
+    <string name="task_maturity_filter_count_fmt">%1$s · %2$d</string>
+    <string name="task_maturity_filter_empty_title">No tasks in this filter</string>
+    <string name="task_maturity_filter_empty_hint">Switch to another maturity level or show all tasks</string>
+    <string name="task_maturity_filter_reset">Show all</string>
+    <string name="task_experimental_confirm_title">Enable experimental task</string>
+    <string name="task_experimental_confirm_body">“%1$s” is an experimental task whose workflow or recognition strategy is still iterating and may fluctuate. Check the run log before using it unattended.</string>
+    <string name="task_experimental_confirm_allow_once">Allow once</string>
+    <string name="task_experimental_confirm_enable_global">Enable switch &amp; allow</string>
+
     <!-- Home screen -->
     <string name="home_project">Project</string>
     <string name="home_project_loading">Loading ProjectInterface…</string>
@@ -3124,6 +3140,9 @@
     <!-- Experimental: Night Fish-Shadow LUT Preprocess -->
     <string name="settings_section_experimental">Experimental</string>
     <string name="settings_experimental_badge">Experimental</string>
+    <string name="settings_experimental_tasks_title">Allow experimental tasks</string>
+    <string name="settings_experimental_tasks_desc">Skip confirmation prompts when enabling experimental tasks; existing enabled experimental tasks remain visible and runnable even when off</string>
+    <string name="search_keywords_experimental_tasks">experimental task maturity guardrail confirm preview beta</string>
     <string name="settings_fish_det_lut_title">Night Fish-Shadow LUT Preprocess</string>
     <string name="settings_fish_det_lut_info">Applies 3x256 LUT brightness and optional white-balance preprocessing to very dark nighttime water surfaces for fish-shadow detection only. Off by default to avoid daytime false positives or recall drops.</string>
     <string name="settings_fish_det_lut_status_off">Off</string>

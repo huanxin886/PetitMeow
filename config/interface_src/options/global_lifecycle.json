@@ -1,0 +1,521 @@
+{
+  "Game_ClientServer": {
+    "$kind": "select",
+    "label": "游戏服务器 / 客户端",
+    "description": "全局选择《星布谷地》客户端渠道，自动同步应用于启动游戏、关闭游戏与岛屿地形缓存读取；单任务仍可按需覆盖。",
+    "default_case": "official",
+    "cases": [
+      {
+        "name": "official",
+        "label": "官服（默认 · com.miHoYo.Planet）",
+        "pipeline_override": {
+          "PetitStartApp": {
+            "package": "com.miHoYo.Planet"
+          },
+          "PetitStartGame": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet"
+            }
+          },
+          "PetitStopApp": {
+            "package": "com.miHoYo.Planet"
+          },
+          "PetitIslandMapInit": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet"
+            }
+          },
+          "PetitIslandMapUpdate": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet"
+            }
+          },
+          "PetitAutoWoodcutting": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet"
+            }
+          },
+          "PetitPlanetBlueprintBuild": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet"
+            }
+          }
+        }
+      },
+      {
+        "name": "bilibili",
+        "label": "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）",
+        "pipeline_override": {
+          "PetitStartApp": {
+            "package": "com.miHoYo.Planet.bilibili"
+          },
+          "PetitStartGame": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet.bilibili"
+            }
+          },
+          "PetitStopApp": {
+            "package": "com.miHoYo.Planet.bilibili"
+          },
+          "PetitIslandMapInit": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet.bilibili"
+            }
+          },
+          "PetitIslandMapUpdate": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet.bilibili"
+            }
+          },
+          "PetitAutoWoodcutting": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet.bilibili"
+            }
+          },
+          "PetitPlanetBlueprintBuild": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet.bilibili"
+            }
+          }
+        }
+      },
+      {
+        "name": "global",
+        "label": "国际服（com.HoYoverse.Planet）",
+        "pipeline_override": {
+          "PetitStartApp": {
+            "package": "com.HoYoverse.Planet"
+          },
+          "PetitStartGame": {
+            "custom_action_param": {
+              "package": "com.HoYoverse.Planet"
+            }
+          },
+          "PetitStopApp": {
+            "package": "com.HoYoverse.Planet"
+          },
+          "PetitIslandMapInit": {
+            "custom_action_param": {
+              "package": "com.HoYoverse.Planet"
+            }
+          },
+          "PetitIslandMapUpdate": {
+            "custom_action_param": {
+              "package": "com.HoYoverse.Planet"
+            }
+          },
+          "PetitAutoWoodcutting": {
+            "custom_action_param": {
+              "package": "com.HoYoverse.Planet"
+            }
+          },
+          "PetitPlanetBlueprintBuild": {
+            "custom_action_param": {
+              "package": "com.HoYoverse.Planet"
+            }
+          }
+        }
+      },
+      {
+        "name": "custom",
+        "label": "自定义包名",
+        "option": [
+          "Game_CustomPackage"
+        ],
+        "pipeline_override": {}
+      }
+    ]
+  },
+  "Global_FootprintsUnifiedPolicy": {
+    "$kind": "select",
+    "label": "钓鱼「络米足迹」统一领取策略",
+    "description": "供开启「使用统一时间领取」的巡逻海钓、鱼塘沿线钓鱼、定点钓鱼与河道钓鱼共用；默认每日定点集中领取，避免钓鱼中途频繁打开打断节奏。",
+    "nodes": [
+      "PetitFixedFishing",
+      "PetitCoastalFishing",
+      "PetitRiverFishing",
+      "PetitInlandLakeFishing"
+    ],
+    "param": "unified_footprints_trigger_mode",
+    "default_case": "scheduled",
+    "cases": [
+      {
+        "name": "scheduled",
+        "label": "每日定点集中领取（推荐 · 不打断钓鱼）",
+        "option": [
+          "Global_FootprintsUnifiedScheduleTime"
+        ]
+      },
+      {
+        "name": "interval",
+        "label": "按统一长间隔顺便领取",
+        "option": [
+          "Global_FootprintsUnifiedIntervalMin"
+        ]
+      },
+      {
+        "name": "hybrid",
+        "label": "统一间隔领取 + 每日定点兜底",
+        "option": [
+          "Global_FootprintsUnifiedIntervalMin",
+          "Global_FootprintsUnifiedScheduleTime"
+        ]
+      },
+      {
+        "name": "realtime",
+        "label": "出现角标即时触发"
+      }
+    ]
+  },
+  "Global_FootprintsUnifiedScheduleTime": {
+    "$kind": "input",
+    "label": "统一每日领取时间",
+    "description": "所有启用「使用统一时间领取」的钓鱼任务共用的本地 24 小时制时间（HH:MM），默认 05:50（每日 06:00 重置前集中领取一次）。",
+    "nodes": [
+      "PetitFixedFishing",
+      "PetitCoastalFishing",
+      "PetitRiverFishing",
+      "PetitInlandLakeFishing"
+    ],
+    "param": "unified_footprints_schedule_time",
+    "input_name": "schedule_time",
+    "input_label": "统一领取时间（HH:MM）",
+    "pipeline_type": "string",
+    "default": "05:50",
+    "verify": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+    "pattern_msg": "请输入有效的 24 小时制时间，例如 05:50 或 23:30"
+  },
+  "Global_FootprintsUnifiedIntervalMin": {
+    "$kind": "select",
+    "label": "统一领取间隔（分钟）",
+    "description": "统一间隔模式下每隔多久在空闲边界检查一次右上角络米足迹角标，默认 60 分钟减少钓鱼打断。",
+    "nodes": [
+      "PetitFixedFishing",
+      "PetitCoastalFishing",
+      "PetitRiverFishing",
+      "PetitInlandLakeFishing"
+    ],
+    "param": "unified_footprints_interval_min",
+    "default_case": "60",
+    "cases": [
+      {
+        "name": "30",
+        "label": "30 分钟",
+        "value": 30
+      },
+      {
+        "name": "60",
+        "label": "60 分钟（推荐）",
+        "value": 60
+      },
+      {
+        "name": "90",
+        "label": "90 分钟",
+        "value": 90
+      },
+      {
+        "name": "120",
+        "label": "120 分钟（2 小时）",
+        "value": 120
+      },
+      {
+        "name": "180",
+        "label": "180 分钟（3 小时）",
+        "value": 180
+      },
+      {
+        "name": "240",
+        "label": "240 分钟（4 小时）",
+        "value": 240
+      }
+    ]
+  },
+  "Game_CustomPackage": {
+    "$kind": "input",
+    "label": "自定义游戏包名",
+    "description": "填写自定义渠道包名或 package/Activity（例如 com.miHoYo.Planet.bilibili），自动同步应用于游戏启停与地形缓存读取。",
+    "input_name": "package",
+    "pipeline_override": {
+      "PetitStartApp": {
+        "package": "{package}"
+      },
+      "PetitStartGame": {
+        "custom_action_param": {
+          "package": "{package}"
+        }
+      },
+      "PetitStopApp": {
+        "package": "{package}"
+      },
+      "PetitIslandMapInit": {
+        "custom_action_param": {
+          "package": "{package}"
+        }
+      },
+      "PetitIslandMapUpdate": {
+        "custom_action_param": {
+          "package": "{package}"
+        }
+      },
+      "PetitAutoWoodcutting": {
+        "custom_action_param": {
+          "package": "{package}"
+        }
+      },
+      "PetitPlanetBlueprintBuild": {
+        "custom_action_param": {
+          "package": "{package}"
+        }
+      }
+    },
+    "input_label": "包名",
+    "input_description": "支持合法 Android 包名或包名与主 Activity 全名。",
+    "pipeline_type": "string",
+    "default": "com.miHoYo.Planet",
+    "verify": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+(/[a-zA-Z0-9_.$]+)?$",
+    "pattern_msg": "请填写合法的 Android 包名（例如 com.miHoYo.Planet 或 com.miHoYo.Planet.bilibili）"
+  },
+  "StartApp_Server": {
+    "$kind": "select",
+    "label": "启动服务器 / 客户端",
+    "description": "默认跟随全局服务器设置；如需仅对当前启动任务单独指定官服、B服、国际服或自定义包名，可在此覆写。",
+    "default_case": "follow_global",
+    "cases": [
+      {
+        "name": "follow_global",
+        "label": "跟随全局设置（推荐）",
+        "pipeline_override": {}
+      },
+      {
+        "name": "official",
+        "label": "官服（com.miHoYo.Planet）",
+        "pipeline_override": {
+          "PetitStartApp": {
+            "package": "com.miHoYo.Planet"
+          },
+          "PetitStartGame": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet"
+            }
+          }
+        }
+      },
+      {
+        "name": "bilibili",
+        "label": "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）",
+        "pipeline_override": {
+          "PetitStartApp": {
+            "package": "com.miHoYo.Planet.bilibili"
+          },
+          "PetitStartGame": {
+            "custom_action_param": {
+              "package": "com.miHoYo.Planet.bilibili"
+            }
+          }
+        }
+      },
+      {
+        "name": "global",
+        "label": "国际服（com.HoYoverse.Planet）",
+        "pipeline_override": {
+          "PetitStartApp": {
+            "package": "com.HoYoverse.Planet"
+          },
+          "PetitStartGame": {
+            "custom_action_param": {
+              "package": "com.HoYoverse.Planet"
+            }
+          }
+        }
+      },
+      {
+        "name": "custom",
+        "label": "自定义包名",
+        "option": [
+          "StartApp_Package"
+        ],
+        "pipeline_override": {}
+      }
+    ]
+  },
+  "StartApp_Package": {
+    "$kind": "input",
+    "label": "目标应用包名",
+    "description": "默认已填入国服实测包名 com.miHoYo.Planet（支持包名或包名与主 Activity 全名），同时用于更新重启后的自动重拉起，不同渠道可按需修改。",
+    "input_name": "package",
+    "pipeline_override": {
+      "PetitStartApp": {
+        "package": "{package}"
+      },
+      "PetitStartGame": {
+        "custom_action_param": {
+          "package": "{package}"
+        }
+      }
+    },
+    "input_label": "包名",
+    "input_description": "可通过 adb shell pm list packages 或系统应用信息页查询。",
+    "pipeline_type": "string",
+    "default": "com.miHoYo.Planet",
+    "verify": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+(/[a-zA-Z0-9_.$]+)?$",
+    "pattern_msg": "请填写合法的 Android 包名（例如 com.miHoYo.Planet），或取消勾选本任务"
+  },
+  "StartApp_TimeoutS": {
+    "$kind": "input",
+    "label": "进服等待超时（秒）",
+    "description": "等待点击「开始游戏」「进入游戏」并确认进入主世界 HUD 的最长秒数，范围 60–900，默认 300；热更新较大时可适当调大。",
+    "node": "PetitStartGame",
+    "param": "timeout_s",
+    "input_label": "超时秒数（60–900）",
+    "default": "300",
+    "verify": "^([6-9][0-9]|[1-8][0-9][0-9]|900)$",
+    "pattern_msg": "请输入 60 到 900 之间的整数"
+  },
+  "StartApp_AutoRelaunch": {
+    "$kind": "switch",
+    "label": "热更新重启后自动重拉起",
+    "description": "检测到更新完成需要重启弹窗并点击确认后，自动等待 3 秒并重新拉起游戏继续等待进服。",
+    "node": "PetitStartGame",
+    "param": "auto_relaunch"
+  },
+  "StopApp_Server": {
+    "$kind": "select",
+    "label": "关闭服务器 / 客户端",
+    "description": "默认跟随全局服务器设置；如需仅对当前关闭任务单独指定官服、B服、国际服或自定义包名，可在此覆写。",
+    "default_case": "follow_global",
+    "cases": [
+      {
+        "name": "follow_global",
+        "label": "跟随全局设置（推荐）",
+        "pipeline_override": {}
+      },
+      {
+        "name": "official",
+        "label": "官服（com.miHoYo.Planet）",
+        "pipeline_override": {
+          "PetitStopApp": {
+            "package": "com.miHoYo.Planet"
+          }
+        }
+      },
+      {
+        "name": "bilibili",
+        "label": "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）",
+        "pipeline_override": {
+          "PetitStopApp": {
+            "package": "com.miHoYo.Planet.bilibili"
+          }
+        }
+      },
+      {
+        "name": "global",
+        "label": "国际服（com.HoYoverse.Planet）",
+        "pipeline_override": {
+          "PetitStopApp": {
+            "package": "com.HoYoverse.Planet"
+          }
+        }
+      },
+      {
+        "name": "custom",
+        "label": "自定义包名",
+        "option": [
+          "StopApp_Package"
+        ],
+        "pipeline_override": {}
+      }
+    ]
+  },
+  "StopApp_Package": {
+    "$kind": "input",
+    "label": "待关闭应用包名",
+    "description": "默认关闭 com.miHoYo.Planet，不同渠道包请改为对应包名。",
+    "input_name": "package",
+    "pipeline_override": {
+      "PetitStopApp": {
+        "package": "{package}"
+      }
+    },
+    "input_label": "包名",
+    "pipeline_type": "string",
+    "default": "com.miHoYo.Planet",
+    "verify": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+(/[a-zA-Z0-9_.$]+)?$",
+    "pattern_msg": "请填写合法的 Android 包名（例如 com.miHoYo.Planet）"
+  },
+  "Inspect_Tag": {
+    "$kind": "input",
+    "label": "诊断快照标签",
+    "description": "用于区分导出快照文件名，仅允许 1 到 32 位英文字母、数字、下划线或短横线。",
+    "node": "PetitInspectUI",
+    "param": "tag",
+    "input_label": "快照标签",
+    "pipeline_type": "string",
+    "default": "manual",
+    "verify": "^[a-zA-Z0-9_-]{1,32}$",
+    "pattern_msg": "请输入 1 到 32 位英文字母、数字、下划线或短横线"
+  },
+  "AutoRecovery_CustomMovement": {
+    "$kind": "select",
+    "label": "复位流程",
+    "description": "「拜访回家并移动」（默认）：先拜访好友星球再回家等待主世界 HUD，然后执行下方自定义步进；「原地脱困」：跳过手机/拜访/回家，直接原地按自定义步进脱离卡位（适合鱼塘卡视角等场景）。",
+    "node": "PetitAutoRecovery",
+    "param": "flow",
+    "default_case": "visit_return_move",
+    "cases": [
+      {
+        "name": "visit_return_move",
+        "label": "拜访回家并移动（默认）"
+      },
+      {
+        "name": "in_place_move",
+        "label": "原地脱困（跳过拜访）"
+      }
+    ]
+  },
+  "AutoRecovery_UseStarCode": {
+    "$kind": "switch",
+    "label": "使用指定星空码复位",
+    "description": "默认关闭（通过好友列表拜访复位）；开启后仅使用下方指定的星空码拜访，失败即停止且不回退好友列表。仅作用于独立「自动复位」任务，不改变海岸巡逻内部复位方式。",
+    "node": "PetitAutoRecovery",
+    "param": "use_star_code",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（好友列表拜访，默认）",
+      "开启（仅使用指定星空码）"
+    ],
+    "case_options": {
+      "on": [
+        "AutoRecovery_StarCode"
+      ]
+    }
+  },
+  "AutoRecovery_StarCode": {
+    "$kind": "input",
+    "label": "自动复位指定星空码",
+    "description": "仅在开启「使用指定星空码复位」时生效：输入 8 位字母与数字组合（至少 1 位字母）。按隐私字段遮罩显示并加密存储，绝不写入日志、诊断、遥测或通知。",
+    "node": "PetitAutoRecovery",
+    "param": "star_code",
+    "input_label": "星空码（8 位字母数字）",
+    "pipeline_type": "string",
+    "verify": "^(?:|(?=.*[A-Za-z])[A-Za-z0-9]{8})$",
+    "pattern_msg": "请留空或输入 8 位字母与数字组合（至少包含 1 位字母）",
+    "password": true
+  },
+  "AutoRecovery_Movements": {
+    "$kind": "input",
+    "label": "自定义移动步骤",
+    "description": "JSON 数组格式，每步为 [方向, 秒数]，方向支持 forward/backward/left/right/wait（或 off），秒数范围 0.01~30.0（最多两位小数），最多 20 步。",
+    "node": "PetitAutoRecovery",
+    "param": "movements",
+    "input_label": "步骤列表（JSON）",
+    "pipeline_type": "string",
+    "default": "[[\"backward\",2.0],[\"right\",0.7],[\"backward\",2.5],[\"right\",2.0]]"
+  }
+}

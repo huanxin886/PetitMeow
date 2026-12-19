@@ -129,6 +129,7 @@ data class AgentTaskResultWire(
     val enterClicks: Int = 0,
     val popupsDismissed: Int = 0,
     val message: String = "",
+    val domain: String? = null,
     val maturity: String? = null,
     val detail: String? = null,
     val repeatCount: Int? = null,

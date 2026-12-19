@@ -1,0 +1,23 @@
+[
+  {
+    "name": "PetitPlanetBlueprintBuild",
+    "entry": "PetitPlanetBlueprintBuild",
+    "label": "星球蓝图自动建设",
+    "description": "按已激活的星球蓝图包执行三方差分、KEEP 保护区核验与分批建设计划（支持用户上传 JSON/ZIP 蓝图包或由内置 AI/MCP 声明式创建托管）；默认运行在只读预演模式（dry_run），绝不盲目执行实机落点。",
+    "group": [
+      "mapping"
+    ],
+    "maturity": "experimental",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Blueprint_Source",
+      "Blueprint_ExecutionMode",
+      "Blueprint_BatchLimit",
+      "Blueprint_ConflictPolicy",
+      "Blueprint_VerifyIslandMatch"
+    ]
+  }
+]

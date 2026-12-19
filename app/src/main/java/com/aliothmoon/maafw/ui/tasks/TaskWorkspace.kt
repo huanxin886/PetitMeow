@@ -215,6 +215,11 @@ internal fun TaskWorkspace(
                 groupLookup = groupLookup,
                 taskStatusLookup = taskStatusLookup,
                 onInspectTaskError = { taskName -> openDiagnostics(DIAG_TAB_ERRORS, taskName) },
+                experimentalTasksEnabled = state.experimentalTasksEnabled,
+                acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
+                onAcknowledgeExperimentalTask = { taskName ->
+                    onIntent(SessionIntent.AcknowledgeExperimentalTask(taskName))
+                },
                 modifier = Modifier.weight(if (logOpen) 0.44f else 1f),
             )
         }
@@ -275,6 +280,14 @@ internal fun TaskWorkspace(
                 showAddTasks = false
             },
             onDismiss = { showAddTasks = false },
+            experimentalTasksEnabled = state.experimentalTasksEnabled,
+            acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
+            onAcknowledgeExperimentalTask = { taskName ->
+                onIntent(SessionIntent.AcknowledgeExperimentalTask(taskName))
+            },
+            onEnableExperimentalTasks = {
+                onIntent(SessionIntent.SetExperimentalTasksEnabled(true))
+            },
         )
     }
 
@@ -760,6 +773,9 @@ private fun TaskWorkspaceBody(
     groupLookup: Map<String, TaskGroupMeta>,
     taskStatusLookup: Map<String, TaskLastRunInfo>,
     onInspectTaskError: (String) -> Unit,
+    experimentalTasksEnabled: Boolean,
+    acknowledgedExperimentalTasks: Set<String>,
+    onAcknowledgeExperimentalTask: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -789,6 +805,9 @@ private fun TaskWorkspaceBody(
             groupLookup = groupLookup,
             taskStatusLookup = taskStatusLookup,
             onInspectTaskError = onInspectTaskError,
+            experimentalTasksEnabled = experimentalTasksEnabled,
+            acknowledgedExperimentalTasks = acknowledgedExperimentalTasks,
+            onAcknowledgeExperimentalTask = onAcknowledgeExperimentalTask,
             modifier = modifier.fillMaxSize(),
         )
     }
