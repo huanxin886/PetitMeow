@@ -12233,6 +12233,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     pd_in.dt_s = pd_dt_s;
                     const auto pd_out = pure_yaw_pd.step(pd_in);
                     yaw_dx_cmd = pd_out.yaw_dx_px;
+                    if (pier_auto_pre_steer && side != OceanSide::None) {
+                        // R135：纯镜头模式下发现前方木码头时，禁止向海转镜冲坡道，轻向陆预偏顺利绕过桥口。
+                        if (side == OceanSide::Left) {
+                            yaw_dx_cmd = std::clamp(std::max(yaw_dx_cmd, 22.0), 0.0, 42.0);
+                        } else if (side == OceanSide::Right) {
+                            yaw_dx_cmd = std::clamp(std::min(yaw_dx_cmd, -22.0), -42.0, 0.0);
+                        }
+                    }
                 } else if (inland_grass_guard) {
                     // R43 内陆草地/雪坡柔和硬拉回：使用 68px/48px 持续回海，避免 118px/96px 单拍暴力过冲。
                     const double min_sea_yaw = (coast.ocean_ratio < 0.22) ? 68.0 : 48.0;
