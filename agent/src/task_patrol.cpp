@@ -11160,6 +11160,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     (scene.on_tidal_flat || scene.tidal_ratio >= 0.35)
                         ? 0.10
                         : (on_open_dry_sand ? 0.025 : 0.045);
+                const OceanSide pre_scan_side = (side != OceanSide::None) ? side : last_known_side;
                 bool locked = false;
                 if (repeat_shallow_loss) {
                     detail::emit_info(ctx, "短时再次丢海（疑似困在绿色浅沙滩），切平视视角左右扫海寻找真海面……");
@@ -11177,6 +11178,25 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 last_lost_scan_t = ctx.clock->now_s();
                 if (ctx.should_stop()) break;
                 if (locked) {
+                    // R127: 丢海平视扫海若把海侧翻成与原巡逻方向相反（等价隐蔽错误掉头），
+                    // 立即经海面回正 180° 恢复原巡逻方向，防止在同一段海岸线来回折返。
+                    if (pre_scan_side != OceanSide::None && side != OceanSide::None &&
+                        side != pre_scan_side && !ctx.should_stop()) {
+                        const double eff_dpp = stick.effective_deg_per_camera_px720(nav.calibrated_deg_per_camera_px());
+                        const double half_px = std::clamp(180.0 / std::max(0.10, eff_dpp), 620.0, 960.0);
+                        const double flip_sign = (side == OceanSide::Left) ? -1.0 : 1.0;
+                        constexpr int kFlipSegs = 4;
+                        for (int fi = 0; fi < kFlipSegs && !ctx.should_stop(); ++fi) {
+                            const double seg_dx = flip_sign * (half_px / static_cast<double>(kFlipSegs));
+                            if (stick.drag_camera(seg_dx, 0.0, 4, 0.015, false)) {
+                                nav::record_cam_drag_yaw(nav, seg_dx);
+                            }
+                            ctx.clock->sleep_s(0.05);
+                        }
+                        side = pre_scan_side;
+                        last_known_side = pre_scan_side;
+                        detail::emit_info(ctx, std::string("平视扫海方向与原巡逻侧相反，经海面回正 180° 保持原方向：海面在") + side_cn(side));
+                    }
                     coastal_tracker.reset(side);
                     if (!scene.on_tidal_flat && side != OceanSide::None && !ctx.should_stop()) {
                         (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 1.8, seg_ai,
@@ -11233,12 +11253,30 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     low_raw_ocean_ticks = 0;
                     stick.release_move();
                     nav_trk.flush_yaw();
+                    const OceanSide pre_shallow_side = (side != OceanSide::None) ? side : last_known_side;
                     detail::emit_info(ctx, "浅沙滩区域深海占比持续偏低，切平视视角左右扫海寻找真海面并贴岸……");
                     const bool locked = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side, coast_track_offset, seg_ai);
                     last_raised_scan_t = ctx.clock->now_s();
                     last_lost_scan_t = last_raised_scan_t;
                     if (ctx.should_stop()) break;
                     if (locked) {
+                        if (pre_shallow_side != OceanSide::None && side != OceanSide::None &&
+                            side != pre_shallow_side && !ctx.should_stop()) {
+                            const double eff_dpp = stick.effective_deg_per_camera_px720(nav.calibrated_deg_per_camera_px());
+                            const double half_px = std::clamp(180.0 / std::max(0.10, eff_dpp), 620.0, 960.0);
+                            const double flip_sign = (side == OceanSide::Left) ? -1.0 : 1.0;
+                            constexpr int kFlipSegs = 4;
+                            for (int fi = 0; fi < kFlipSegs && !ctx.should_stop(); ++fi) {
+                                const double seg_dx = flip_sign * (half_px / static_cast<double>(kFlipSegs));
+                                if (stick.drag_camera(seg_dx, 0.0, 4, 0.015, false)) {
+                                    nav::record_cam_drag_yaw(nav, seg_dx);
+                                }
+                                ctx.clock->sleep_s(0.05);
+                            }
+                            side = pre_shallow_side;
+                            last_known_side = pre_shallow_side;
+                            detail::emit_info(ctx, std::string("浅滩平视扫海方向与原巡逻侧相反，经海面回正 180° 保持原方向：海面在") + side_cn(side));
+                        }
                         coastal_tracker.reset(side);
                         shallow_patrol_sec = 0.0;
                         stall_ticks = 0;
