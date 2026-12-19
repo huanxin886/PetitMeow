@@ -226,8 +226,13 @@ fun SettingsScreen(
                 },
                 verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
             ) {
-                // 0. 使用文档（顶部默认折叠，内含 6 篇内置指南）
-                UserGuideSection()
+                // 0. 引导设置 + 使用文档（顶部默认折叠，内含 6 篇内置指南页内展开）
+                UserGuideSection(
+                    state = state,
+                    settingsState = settingsState,
+                    onIntent = onIntent,
+                    onSettingsIntent = onSettingsIntent,
+                )
 
                 // 1. 运行与权限（后端、权限保持、焦点增益、虚拟屏分辨率、单轮时长上限、音量键急停）
                 RuntimeAndPermissionsSection(state, settingsState, onIntent, onSettingsIntent)

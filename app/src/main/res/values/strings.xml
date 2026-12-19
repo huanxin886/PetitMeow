@@ -2110,7 +2110,7 @@
     <string name="account_multi_toggle_title">启用多账号统计</string>
     <string name="account_multi_toggle_desc">按游戏账号分桶记录鱼获、采集与图鉴进度；账号标识仅在本地加盐哈希保存，明文 UID 不落盘也不外泄</string>
     <string name="account_switcher_title">当前统计账号</string>
-    <string name="account_default_label">默认账本</string>
+    <string name="account_default_label">全部账号</string>
     <string name="account_slot_label_fmt">账号 %1$d</string>
     <string name="account_unrecognized_label">未识别账号</string>
     <string name="account_rename_action">重命名</string>
@@ -3157,6 +3157,18 @@
     <string name="config_backup_drawer_title">配置备份与恢复</string>
     <string name="config_backup_drawer_summary">导出 / 导入 / 分享码</string>
     <string name="account_switcher_sheet_title">切换账号</string>
-    <string name="account_switcher_tap_hint">点击切换账号</string>
+    <string name="account_switcher_tap_hint">点击展开切换账号</string>
     <string name="account_switcher_active_badge">当前</string>
+    <string name="setup_guide_button_title">引导设置</string>
+    <string name="setup_guide_button_desc">新手分步引导：快速完成权限后端、分辨率与提速建议配置</string>
+    <string name="setup_guide_button_cta">开始引导</string>
+    <string name="setup_guide_dialog_title">新手引导设置</string>
+    <string name="setup_guide_step_fmt">第 %1$d / %2$d 步</string>
+    <string name="setup_guide_prev">上一步</string>
+    <string name="setup_guide_next">下一步</string>
+    <string name="setup_guide_finish">完成引导</string>
+    <string name="setup_guide_s1_tab">1. 权限</string>
+    <string name="setup_guide_s2_tab">2. 画面</string>
+    <string name="setup_guide_s3_tab">3. 任务</string>
+    <string name="setup_guide_s4_tab">4. 完成</string>
 </resources>

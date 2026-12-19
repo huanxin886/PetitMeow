@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.ui.stats
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,8 +25,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -56,10 +58,11 @@ import com.aliothmoon.maafw.stats.FishingHourlySnapshot
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.ui.components.CardCollapse
+import com.aliothmoon.maafw.ui.components.CardExpand
 import com.aliothmoon.maafw.ui.components.MaaCard
-import com.aliothmoon.maafw.ui.components.MaaModalSheet
+import com.aliothmoon.maafw.ui.components.MaaExpandChevron
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
-import com.aliothmoon.maafw.ui.components.MaaSheetHeader
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
 
 private data class AccountPickerItem(
@@ -122,7 +125,7 @@ internal fun AccountSwitcherBar(
     val switchLockedMessage = stringResource(R.string.account_switch_locked_running)
     if (!registry.multiAccountEnabled) return
 
-    var pickerSheetVisible by remember { mutableStateOf(false) }
+    var pickerExpanded by remember { mutableStateOf(false) }
     var renamingTarget by remember { mutableStateOf<AccountProfileEntry?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var removeStepOneTarget by remember { mutableStateOf<AccountProfileEntry?>(null) }
@@ -178,7 +181,7 @@ internal fun AccountSwitcherBar(
         if (!switched && isRunActive && targetKey != registry.activeAccountKey) {
             Toast.makeText(context, switchLockedMessage, Toast.LENGTH_SHORT).show()
         } else {
-            pickerSheetVisible = false
+            pickerExpanded = false
         }
     }
 
@@ -191,211 +194,204 @@ internal fun AccountSwitcherBar(
             MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
         ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { pickerSheetVisible = true }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .clickable { pickerExpanded = !pickerExpanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.PersonOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
                 ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PersonOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = activeItem.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        MaaExpandChevron(expanded = pickerExpanded)
+                    }
                     Text(
-                        text = activeItem.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        text = stringResource(R.string.account_switcher_tap_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Icon(
-                        imageVector = Icons.Outlined.UnfoldMore,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
                 }
-                Text(
-                    text = stringResource(R.string.account_switcher_tap_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                activeItem.entry?.let { editable ->
-                    AccountLinearActionButton(
-                        icon = Icons.Outlined.Edit,
-                        contentDescription = stringResource(R.string.account_rename_action),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        enabled = true,
-                        onClick = {
-                            renameInput = editable.alias
-                            renamingTarget = editable
-                        },
-                    )
-                }
-                activeItem.removableTarget?.let { removable ->
-                    AccountLinearActionButton(
-                        icon = Icons.Outlined.DeleteOutline,
-                        contentDescription = stringResource(R.string.account_remove_action),
-                        tint = MaterialTheme.colorScheme.error,
-                        enabled = !isRunActive,
-                        onClick = { removeStepOneTarget = removable },
-                    )
-                }
-            }
-        }
-    }
-
-    if (pickerSheetVisible) {
-        MaaModalSheet(onDismiss = { pickerSheetVisible = false }) { sheetModifier ->
-            Column(
-                modifier = sheetModifier
-                    .fillMaxWidth()
-                    .padding(bottom = MaaDesignTokens.Spacing.lg),
-            ) {
-                MaaSheetHeader(
-                    title = stringResource(R.string.account_switcher_sheet_title),
-                    onClose = { pickerSheetVisible = false },
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = MaaDesignTokens.Spacing.md),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    pickerItems.forEach { item ->
-                        val isSelected = item.accountKey == registry.activeAccountKey
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
+                    activeItem.entry?.let { editable ->
+                        AccountLinearActionButton(
+                            icon = Icons.Outlined.Edit,
+                            contentDescription = stringResource(R.string.account_rename_action),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            enabled = true,
+                            onClick = {
+                                renameInput = editable.alias
+                                renamingTarget = editable
                             },
-                            border = BorderStroke(
-                                width = if (isSelected) 1.25.dp else MaaDesignTokens.Separator.thickness,
+                        )
+                    }
+                    activeItem.removableTarget?.let { removable ->
+                        AccountLinearActionButton(
+                            icon = Icons.Outlined.DeleteOutline,
+                            contentDescription = stringResource(R.string.account_remove_action),
+                            tint = MaterialTheme.colorScheme.error,
+                            enabled = !isRunActive,
+                            onClick = { removeStepOneTarget = removable },
+                        )
+                    }
+                }
+            }
+
+            // 页内展开式小卡片账号列表（支持上下滑动，不使用底部弹窗）
+            AnimatedVisibility(
+                visible = pickerExpanded,
+                enter = CardExpand,
+                exit = CardCollapse,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        thickness = MaaDesignTokens.Separator.thickness,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        pickerItems.forEach { item ->
+                            val isSelected = item.accountKey == registry.activeAccountKey
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                                 } else {
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                    MaterialTheme.colorScheme.surface
                                 },
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onSelectAccount(item.accountKey) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.25.dp else MaaDesignTokens.Separator.thickness,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                    },
+                                ),
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isSelected) {
-                                                MaterialTheme.colorScheme.primary
+                                        .fillMaxWidth()
+                                        .clickable { onSelectAccount(item.accountKey) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSelected) {
+                                                Icons.Outlined.Check
                                             } else {
-                                                MaterialTheme.colorScheme.surfaceVariant
+                                                Icons.Outlined.PersonOutline
                                             },
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (isSelected) {
-                                            Icons.Outlined.Check
-                                        } else {
-                                            Icons.Outlined.PersonOutline
-                                        },
-                                        contentDescription = null,
-                                        tint = if (isSelected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = item.displayName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (isSelected) {
-                                        MaaToneBadge(
-                                            text = stringResource(R.string.account_switcher_active_badge),
-                                            tone = MaaTheme.palette.info,
+                                            contentDescription = null,
+                                            tint = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(14.dp),
                                         )
                                     }
-                                }
 
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    item.entry?.let { editable ->
-                                        AccountLinearActionButton(
-                                            icon = Icons.Outlined.Edit,
-                                            contentDescription = stringResource(R.string.account_rename_action),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            enabled = true,
-                                            onClick = {
-                                                pickerSheetVisible = false
-                                                renameInput = editable.alias
-                                                renamingTarget = editable
-                                            },
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = item.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (isSelected) {
+                                            MaaToneBadge(
+                                                text = stringResource(R.string.account_switcher_active_badge),
+                                                tone = MaaTheme.palette.info,
+                                            )
+                                        }
                                     }
-                                    item.removableTarget?.let { removable ->
-                                        AccountLinearActionButton(
-                                            icon = Icons.Outlined.DeleteOutline,
-                                            contentDescription = stringResource(R.string.account_remove_action),
-                                            tint = MaterialTheme.colorScheme.error,
-                                            enabled = !isRunActive,
-                                            onClick = {
-                                                pickerSheetVisible = false
-                                                removeStepOneTarget = removable
-                                            },
-                                        )
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        item.entry?.let { editable ->
+                                            AccountLinearActionButton(
+                                                icon = Icons.Outlined.Edit,
+                                                contentDescription = stringResource(R.string.account_rename_action),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                enabled = true,
+                                                onClick = {
+                                                    renameInput = editable.alias
+                                                    renamingTarget = editable
+                                                },
+                                            )
+                                        }
+                                        item.removableTarget?.let { removable ->
+                                            AccountLinearActionButton(
+                                                icon = Icons.Outlined.DeleteOutline,
+                                                contentDescription = stringResource(R.string.account_remove_action),
+                                                tint = MaterialTheme.colorScheme.error,
+                                                enabled = !isRunActive,
+                                                onClick = { removeStepOneTarget = removable },
+                                            )
+                                        }
                                     }
                                 }
                             }

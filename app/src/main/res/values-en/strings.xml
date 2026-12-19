@@ -2114,8 +2114,8 @@
     <string name="account_last_catch_label">Last Catch</string>
     <string name="account_multi_toggle_title">Multi-Account Stats</string>
     <string name="account_multi_toggle_desc">Isolate fishing, harvest, and album progress per game account using local salted hashing; plaintext UID is never stored or shared</string>
-    <string name="account_switcher_title">Active Account Ledger</string>
-    <string name="account_default_label">Default Ledger</string>
+    <string name="account_switcher_title">Active Account</string>
+    <string name="account_default_label">All Accounts</string>
     <string name="account_slot_label_fmt">Account %1$d</string>
     <string name="account_unrecognized_label">Unrecognized</string>
     <string name="account_rename_action">Rename</string>
@@ -3171,6 +3171,18 @@
     <string name="config_backup_drawer_title">Config Backup &amp; Restore</string>
     <string name="config_backup_drawer_summary">Export / Import / Share Code</string>
     <string name="account_switcher_sheet_title">Switch Account</string>
-    <string name="account_switcher_tap_hint">Tap to switch account</string>
+    <string name="account_switcher_tap_hint">Tap to expand account switcher</string>
     <string name="account_switcher_active_badge">Active</string>
+    <string name="setup_guide_button_title">Guided Setup</string>
+    <string name="setup_guide_button_desc">Step-by-step wizard for backend, resolution, and fishing speed tips</string>
+    <string name="setup_guide_button_cta">Start</string>
+    <string name="setup_guide_dialog_title">Guided Setup Wizard</string>
+    <string name="setup_guide_step_fmt">Step %1$d / %2$d</string>
+    <string name="setup_guide_prev">Back</string>
+    <string name="setup_guide_next">Next</string>
+    <string name="setup_guide_finish">Finish</string>
+    <string name="setup_guide_s1_tab">1. Backend</string>
+    <string name="setup_guide_s2_tab">2. Display</string>
+    <string name="setup_guide_s3_tab">3. Tasks</string>
+    <string name="setup_guide_s4_tab">4. Ready</string>
 </resources>
