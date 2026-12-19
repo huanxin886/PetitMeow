@@ -11110,11 +11110,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         detail::emit_info(ctx, std::string("掉头翻侧后沿新方向探步 1.2s 脱出盲区并信任新海侧锁定：海面在") + side_cn(side));
                     }
                     if (!found) {
-                        OceanSide scan_side = turn_flipped_side ? expected_new_side : side;
+                        const OceanSide pre_beach_rescan_side =
+                            turn_flipped_side ? expected_new_side
+                                              : ((side != OceanSide::None) ? side : last_known_side);
+                        OceanSide scan_side = pre_beach_rescan_side;
                         const double scan_dir_hint =
-                            turn_flipped_side
-                                ? ((expected_new_side == OceanSide::Left) ? -1.0 : 1.0)
-                                : 0.0;
+                            (pre_beach_rescan_side == OceanSide::Left)
+                                ? -1.0
+                                : ((pre_beach_rescan_side == OceanSide::Right) ? 1.0 : 0.0);
                         found = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, scan_side,
                                                   coast_track_offset, seg_ai, /*require_turn=*/false,
                                                   /*deep_confirm_min=*/0.025, nullptr, /*max_sweep_s=*/4.2,
@@ -11123,6 +11126,25 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             if (turn_flipped_side && pre_inland_side != OceanSide::None &&
                                 scan_side == pre_inland_side) {
                                 side = expected_new_side;
+                            } else if (!turn_flipped_side && pre_beach_rescan_side != OceanSide::None &&
+                                       scan_side != OceanSide::None && scan_side != pre_beach_rescan_side &&
+                                       !ctx.should_stop()) {
+                                // R128: 未触发 180° 掉头（如 inland_escape_beach 退回滩面就地扫海）时，
+                                // 若扫海锁到相反海侧，立即经海面回正 180° 保持原巡逻方向，杜绝隐蔽反向折返。
+                                const double eff_dpp = stick.effective_deg_per_camera_px720(nav.calibrated_deg_per_camera_px());
+                                const double half_px = std::clamp(180.0 / std::max(0.10, eff_dpp), 620.0, 960.0);
+                                const double flip_sign = (scan_side == OceanSide::Left) ? -1.0 : 1.0;
+                                constexpr int kFlipSegs = 4;
+                                for (int fi = 0; fi < kFlipSegs && !ctx.should_stop(); ++fi) {
+                                    const double seg_dx = flip_sign * (half_px / static_cast<double>(kFlipSegs));
+                                    if (stick.drag_camera(seg_dx, 0.0, 4, 0.015, false)) {
+                                        nav::record_cam_drag_yaw(nav, seg_dx);
+                                    }
+                                    ctx.clock->sleep_s(0.05);
+                                }
+                                side = pre_beach_rescan_side;
+                                last_known_side = pre_beach_rescan_side;
+                                detail::emit_info(ctx, std::string("滩面就地扫海方向与原巡逻侧相反，经海面回正 180° 保持原方向：海面在") + side_cn(side));
                             } else if (scan_side != OceanSide::None) {
                                 side = scan_side;
                             }
