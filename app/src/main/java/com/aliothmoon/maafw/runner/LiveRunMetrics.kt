@@ -253,6 +253,7 @@ data class LiveRunMetricsSnapshot(
     // 包含父子重叠阶段耗时，各阶段不可直接相加；默认仅在本地使用。
     val routeTimingCounters: Map<String, Double> = emptyMap(),
     val modelTimings: List<ModelTimingEntry> = emptyList(),
+    val modelEpNotes: List<String> = emptyList(),
     val recentCastResults: List<RecentCastResult> = emptyList(),
 ) {
     val hasMetrics: Boolean
@@ -292,6 +293,7 @@ class LiveRunMetricsAccumulator(
     private val counters = LinkedHashMap<String, Double>()
     private val matchScores = LinkedHashMap<String, Double>()
     private val modelMetrics = ModelInferenceMetricsStore()
+    private val modelEpNotes = LinkedHashSet<String>()
     private val recentCasts = ArrayDeque<RecentCastResult>(MAX_RECENT_CASTS)
     private var current = LiveRunMetricsSnapshot.EMPTY
 
@@ -304,6 +306,7 @@ class LiveRunMetricsAccumulator(
             counters.clear()
             matchScores.clear()
             modelMetrics.reset()
+            modelEpNotes.clear()
             recentCasts.clear()
             current = LiveRunMetricsSnapshot(
                 runId = runId,
@@ -379,14 +382,32 @@ class LiveRunMetricsAccumulator(
                 MODEL_INFERENCE_SUMMARY_EVENT -> {
                     val entry = payload.toModelTimingEntry() ?: return
                     modelMetrics.record(entry)
+                    val epNote = if (isModelEpMetricEvent(payload)) {
+                        formatModelEpMetricNote(payload) ?: entry.toModelEpNoteOrNull()
+                    } else {
+                        entry.toModelEpNoteOrNull()
+                    }
+                    epNote?.let(::recordModelEpNoteLocked)
                     current = current.copy(
                         modelTimings = modelMetrics.snapshot(),
+                        modelEpNotes = modelEpNotes.toList(),
                         startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                         updatedAtMs = now,
                     )
                     _state.value = current
                     return
                 }
+            }
+            if (isModelEpMetricEvent(payload)) {
+                val note = formatModelEpMetricNote(payload) ?: return
+                recordModelEpNoteLocked(note)
+                current = current.copy(
+                    modelEpNotes = modelEpNotes.toList(),
+                    startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+                    updatedAtMs = now,
+                )
+                _state.value = current
+                return
             }
             payload.fps?.let(fpsTracker::record)
             val prevEscaped = counters["escaped"] ?: 0.0
@@ -445,6 +466,15 @@ class LiveRunMetricsAccumulator(
             )
             _state.value = current
         }
+    }
+
+    private fun recordModelEpNoteLocked(note: String) {
+        if (note in modelEpNotes) return
+        if (modelEpNotes.size >= MAX_MODEL_EP_NOTES) {
+            val eldest = modelEpNotes.firstOrNull()
+            if (eldest != null) modelEpNotes.remove(eldest)
+        }
+        modelEpNotes.add(note)
     }
 
     private fun recordCastOutcomeLocked(
@@ -506,6 +536,7 @@ class LiveRunMetricsAccumulator(
             counters.clear()
             matchScores.clear()
             modelMetrics.reset()
+            modelEpNotes.clear()
             recentCasts.clear()
             current = LiveRunMetricsSnapshot.EMPTY
             _state.value = current
@@ -517,6 +548,7 @@ class LiveRunMetricsAccumulator(
     private companion object {
         const val MAX_MAP_ENTRIES = 32
         const val MAX_RECENT_CASTS = 8
+        const val MAX_MODEL_EP_NOTES = 32
     }
 }
 

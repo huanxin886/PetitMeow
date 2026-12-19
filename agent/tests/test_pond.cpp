@@ -12,7 +12,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/pond.hpp"
@@ -1859,7 +1859,7 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
 }
 
 PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
-    // 1. 默认配置升级为 v7，支持显式 v7 / v6 / v4（忽略大小写），严格拒绝非法模型名与非字符串。
+    // 1. M2 彻底收口为现役主力 v7：历史 v6 / v4 配置键自动兼容归一至 v7，严格拒绝非法模型名与非字符串。
     {
         const auto def = PondFishingConfig::from_json("{}");
         EXPECT_TRUE(def.error.empty());
@@ -1871,11 +1871,11 @@ PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
 
         const auto v4 = PondFishingConfig::from_json(R"({"line_model":"V4"})");
         EXPECT_TRUE(v4.error.empty());
-        EXPECT_EQ(v4.line_model, std::string("v4"));
+        EXPECT_EQ(v4.line_model, std::string("v7"));
 
         const auto v6 = PondFishingConfig::from_json(R"({"line_model":"v6"})");
         EXPECT_TRUE(v6.error.empty());
-        EXPECT_EQ(v6.line_model, std::string("v6"));
+        EXPECT_EQ(v6.line_model, std::string("v7"));
 
         const auto bad_val = PondFishingConfig::from_json(R"({"line_model":"v3"})");
         EXPECT_EQ(bad_val.error, std::string("invalid_line_model"));
@@ -1884,15 +1884,18 @@ PETIT_TEST(PondLineModelConfigAndV4LazyResolution) {
         EXPECT_EQ(bad_type.error, std::string("invalid_line_model"));
     }
 
-    // 2. 预处理重载按 v4 320x192 精确输出 NCHW 张量尺寸。
+    // 2. 预处理重载按指定尺寸精确输出 NCHW 张量尺寸（v7 默认 480x288 与显式 320x192 覆盖）。
     {
         Image solid(640, 360, PixelFormat::BGR24, 0);
         solid.fill_bgr(51, 102, 204);
-        const auto tensor = InlandSegmenterAI::preprocess_frame(
-            solid.view(), InlandSegmenterAI::kV4InputW, InlandSegmenterAI::kV4InputH);
-        const std::size_t plane = static_cast<std::size_t>(InlandSegmenterAI::kV4InputW) *
-                                  static_cast<std::size_t>(InlandSegmenterAI::kV4InputH);
+        const auto tensor = InlandSegmenterAI::preprocess_frame(solid.view(), 320, 192);
+        const std::size_t plane = static_cast<std::size_t>(320) * static_cast<std::size_t>(192);
         EXPECT_EQ(tensor.size(), 3u * plane);
+        const auto tensor_v7 = InlandSegmenterAI::preprocess_frame(
+            solid.view(), InlandSegmenterAI::kInputW, InlandSegmenterAI::kInputH);
+        const std::size_t plane_v7 = static_cast<std::size_t>(InlandSegmenterAI::kInputW) *
+                                     static_cast<std::size_t>(InlandSegmenterAI::kInputH);
+        EXPECT_EQ(tensor_v7.size(), 3u * plane_v7);
     }
 }
 

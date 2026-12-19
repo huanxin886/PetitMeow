@@ -133,6 +133,8 @@ data class AgentTaskResultWire(
     val detail: String? = null,
     val repeatCount: Int? = null,
     val isFallback: Boolean = false,
+    val requestedEp: String? = null,
+    val actualEp: String? = null,
 )
 
 /** 派发端发往 App 侧的单任务权威终态 JSON（IMaaRunnerCallback.onTaskOutcomeJson）。 */

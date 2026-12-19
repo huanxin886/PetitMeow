@@ -26,6 +26,7 @@ import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.ResolutionPreset
@@ -296,6 +297,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     )
     override val aiInferenceThreads: StateFlow<Int> = _aiInferenceThreads.asStateFlow()
 
+    private val _aiInferenceEp = MutableStateFlow(InferenceEp.fromWire(defaults.aiInferenceEp))
+    override val aiInferenceEp: StateFlow<InferenceEp> = _aiInferenceEp.asStateFlow()
+
     private val _aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionCoastalSeg))
     override val aiPrecisionCoastalSeg: StateFlow<ModelPrecision> = _aiPrecisionCoastalSeg.asStateFlow()
 
@@ -445,6 +449,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
                 _aiInferenceThreads.value =
                     CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
+                _aiInferenceEp.value = InferenceEp.fromWire(s.aiInferenceEp)
                 _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
                 _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
                 _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
@@ -735,6 +740,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         context.dataStore.edit { it[aiInferenceThreads] = clamped.toString() }
         // 落盘后立即同步内存快照，避免紧随其后的 startRun 读到旧线程数未能热切重拉 agent
         _aiInferenceThreads.value = clamped
+    }
+
+    override suspend fun setAiInferenceEp(ep: InferenceEp): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[aiInferenceEp] = ep.wire }
+        _aiInferenceEp.value = ep
     }
 
     override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision): Unit = with(AppSettingsSchema) {

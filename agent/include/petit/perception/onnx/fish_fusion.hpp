@@ -1,18 +1,21 @@
 #pragma once
 
-#include <array>
+#include <cmath>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
-#include <string>
-#include <string_view>
+#include <optional>
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/model_probe.hpp"
 #include "petit/types.hpp"
 
 namespace petit {
+
+// 极简鱼影检测结构与后处理滤波（保留供 water_fish_vision 融合与离线模拟单测注入；
+// 所有 Letterbox / YOLO / NMS 算子统一委托至 petit::perception::onnx::ops，零重复实现）。
 
 struct LetterboxInfo {
     int input_size = 640;
@@ -32,35 +35,6 @@ struct RawYoloTensor {
     std::vector<float> data;
 };
 
-// M5 9 类统一检测标签（索引 0 对应鱼影 fish）。
-inline constexpr std::array<std::string_view, 9> kDefaultMultiClassLabels = {
-    "fish",
-    "bobber_idle",
-    "bobber_bite",
-    "coral",
-    "shell",
-    "bug",
-    "tree_plain",
-    "tree_fruit",
-    "building",
-};
-
-inline std::vector<std::string> default_multiclass_label_list() {
-    std::vector<std::string> out;
-    out.reserve(kDefaultMultiClassLabels.size());
-    for (std::string_view sv : kDefaultMultiClassLabels) {
-        out.emplace_back(sv);
-    }
-    return out;
-}
-
-struct MultiClassDetection {
-    int class_id = -1;
-    std::string label;
-    Rect box{};
-    float score = 0.0f;
-};
-
 struct FishDetection {
     double x1 = 0.0;
     double y1 = 0.0;
@@ -69,10 +43,10 @@ struct FishDetection {
     double score = 0.0;
     int class_id = 0;
 
-    double width() const { return x2 - x1; }
-    double height() const { return y2 - y1; }
-    double area() const { return (x2 > x1 && y2 > y1) ? (x2 - x1) * (y2 - y1) : 0.0; }
-    Point center() const {
+    double width() const noexcept { return x2 - x1; }
+    double height() const noexcept { return y2 - y1; }
+    double area() const noexcept { return (x2 > x1 && y2 > y1) ? (x2 - x1) * (y2 - y1) : 0.0; }
+    Point center() const noexcept {
         return {static_cast<int>(std::lround((x1 + x2) * 0.5)),
                 static_cast<int>(std::lround((y1 + y2) * 0.5))};
     }
@@ -86,14 +60,11 @@ struct FishDetectOptions {
     double min_box_area_720 = 140.0;
     double min_water_ratio = 0.22;
     int water_dilate_px = 15;
-    // 默认遵循 mapper.roi("fish_detect")；当内陆鱼塘显式放开下底视野（max_y_720 > 585）时由外层门禁接管。
     bool respect_fish_detect_roi = true;
-    // 可选外部水域掩膜；严禁在本模块内硬编码晴天深海 `B - G >= 12` 过滤，
-    // 否则清晨翡翠海、黄昏晚霞、强日落、热带浅海与河道会整片漏检。
     ImageView water_mask{};
 };
 
-// 可插拔 ONNX 推理后端接口（未配置或模型缺失时优雅降级返回空列表）。
+// 离线测试替身注入接口（生产路径全部走 FishDetectorOnnx + ModelRegistry，无生产实现）。
 class IFishInferenceEngine {
 public:
     virtual ~IFishInferenceEngine() = default;
@@ -103,31 +74,21 @@ public:
                                       int input_h) = 0;
 };
 
-// 生成 640x640 letterbox (灰值 114) BGR->RGB 并归一化 /255.0 的 NCHW float32 张量。
 std::vector<float> preprocess_fish_letterbox(const ImageView& bgr,
                                              int input_size,
                                              LetterboxInfo& out_info,
                                              Image* out_letterbox_bgr = nullptr);
 
-// 解码 YOLOv8/v11 两类输出：(1, N, 6) end2end 与 (1, 4+C, N) / (1, N, 4+C) 标准 Ultralytics + NMS。
 std::vector<FishDetection> decode_yolo_fish_output(const RawYoloTensor& tensor,
                                                    const LetterboxInfo& info,
                                                    double conf_threshold = 0.38,
                                                    double nms_iou = 0.45,
                                                    int fish_class_id = 0);
 
-// 解码多类别 YOLOv8/v11 输出：支持 (1, N, 6) end2end、(1, 4+C, N) 与 (1, N, 4+C) 布局，
-// 按类别隔离执行 NMS（class-aware NMS），可选 allowed_classes 过滤并逆映射回原图坐标。
-// labels 为空时默认按 kDefaultMultiClassLabels 映射，越界索引回退为 "class_<id>"。
-std::vector<MultiClassDetection> decode_multiclass_yolo_output(
-    const RawYoloTensor& tensor,
-    const LetterboxInfo& info,
-    double score_thresh = 0.38,
-    double iou_thresh = 0.45,
-    const std::vector<std::string>& labels = {},
-    const std::vector<int>& allowed_classes = {});
-
 std::vector<int> nms_boxes(const std::vector<FishDetection>& boxes, double iou_threshold);
+
+// 遮蔽移动端左下摇杆与右下动作按钮簇，消除 HUD 控件引起的鱼影假阳性。
+void mask_hud_for_fish_detect(Image& bgr_frame, const CoordMapper& mapper);
 
 class FishDetector {
 public:
@@ -137,9 +98,8 @@ public:
     explicit FishDetector(std::shared_ptr<IFishInferenceEngine> engine);
 
     void set_engine(std::shared_ptr<IFishInferenceEngine> engine);
-    bool available() const;
+    [[nodiscard]] bool available() const;
 
-    // 若引擎未挂载或模型未就绪，直接返回空列表（优雅降级）。
     std::vector<FishDetection> detect(const ImageView& frame,
                                       const CoordMapper& mapper,
                                       const FishDetectOptions& opts = {}) const;
@@ -147,5 +107,30 @@ public:
 private:
     std::shared_ptr<IFishInferenceEngine> engine_;
 };
+
+struct FishOnnxFusionOptions {
+    double conf_threshold = 0.40;
+    double nms_iou = 0.45;
+    int fish_class_id = 0;
+    int min_y_720 = 92;
+    int max_y_720 = 575;
+    int margin_x_720 = 55;
+    double max_side_720 = 220.0;
+    double min_area_720 = 140.0;
+    int water_pad_px_720 = 15;
+    double min_box_water_ratio = 0.30;
+    int min_water_area_720 = 8000;
+    bool normalize_strong_sunset = true;
+    bool mask_hud = true;
+    std::optional<Point> exclude_xy;
+    double exclude_rx_720 = 78.0;
+    double exclude_ry_720 = 54.0;
+    ImageView water_mask{};
+};
+
+std::vector<FishDetection> detect_fish_onnx_fused(const ImageView& frame,
+                                                  const CoordMapper& mapper,
+                                                  const FishDetector* fallback_detector,
+                                                  const FishOnnxFusionOptions& opts = {});
 
 } // namespace petit

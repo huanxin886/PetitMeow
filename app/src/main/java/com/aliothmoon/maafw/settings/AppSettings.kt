@@ -245,6 +245,14 @@ data class AppSettings(
     @PrefKey(default = "0")
     val aiInferenceThreads: String = "0",
 
+    /**
+     * 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）：
+     * `"auto"`（默认：Android NNAPI 自检通过启用、否则回退 XNNPACK）/ `"nnapi"` / `"xnnpack"` / `"cpu"`，
+     * 兼容读取旧配置 `"ncnn"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "auto")
+    val aiInferenceEp: String = "auto",
+
     /** `coastal_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")
     val aiPrecisionCoastalSeg: String = "auto",

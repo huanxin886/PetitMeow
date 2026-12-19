@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.FishDetLutConfig
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -73,6 +74,7 @@ data class InferenceSettingsUiState(
     val maxAllowedThreads: Int = 1,
     /** 0 表示自动（取 <=50% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
     val configuredThreads: Int = 0,
+    val inferenceEp: InferenceEp = InferenceEp.AUTO,
     val models: List<ModelPrecisionItemUiState> = emptyList(),
     val scanned: Boolean = false,
 ) {
@@ -167,6 +169,7 @@ sealed interface SettingsIntent {
     data class SetThermalGuardEnabled(val enabled: Boolean) : SettingsIntent
     data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent
     data class SetInferenceThreads(val threads: Int, val configurationLocked: Boolean = false) : SettingsIntent
+    data class SetInferenceEp(val ep: InferenceEp, val configurationLocked: Boolean = false) : SettingsIntent
     data class SetModelPrecision(
         val modelId: String,
         val precision: ModelPrecision,

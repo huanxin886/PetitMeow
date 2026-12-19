@@ -14,8 +14,8 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
-#include "petit/ort_fish_engine.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/perception/onnx/model_probe.hpp"
 #include "petit/water_vision.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -161,14 +161,6 @@ JsonValue build_anonymous_nn_models_json(const ResourceResolver& resolver) {
     models.set("inland_seg_v7_int8.onnx",
                build_anonymous_nn_model_entry(resolver, "inland_seg_v7_int8.onnx",
                                               "inland/inland_seg_v7_int8.onnx",
-                                              ""));
-    models.set("inland_seg.onnx",
-               build_anonymous_nn_model_entry(resolver, "inland_seg.onnx",
-                                              "inland/inland_seg.onnx",
-                                              ""));
-    models.set("inland_seg_int8.onnx",
-               build_anonymous_nn_model_entry(resolver, "inland_seg_int8.onnx",
-                                              "inland/inland_seg_int8.onnx",
                                               ""));
     models.set("beach_seg.onnx",
                build_anonymous_nn_model_entry(resolver, "beach_seg.onnx",

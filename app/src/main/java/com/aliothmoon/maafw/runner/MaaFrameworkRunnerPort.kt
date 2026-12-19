@@ -94,6 +94,8 @@ class MaaFrameworkRunnerPort(
     private val piMirrorSyncer: PiMirrorSyncer = BinderPiMirrorSyncer,
     /** 本地视觉推理线程预算（0=自动取 <=50% 上限，>0 为手动档位；null 表示保持兼容不注入） */
     private val inferenceThreadsProvider: () -> Int? = { null },
+    /** 本地视觉推理计算后端（auto/nnapi/xnnpack/cpu/ncnn；null 表示保持兼容不注入） */
+    private val inferenceEpProvider: () -> InferenceEp? = { null },
     /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
     private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },
     /** 鱼影暗夜 LUT 预处理配置快照（默认关闭不注入环境变量） */
@@ -1052,6 +1054,7 @@ class MaaFrameworkRunnerPort(
                 effectivePiRoot = effectivePiRoot,
                 foregroundSafeInsets = foregroundSafeInsets(),
                 inferenceThreads = inferenceThreadsProvider(),
+                inferenceEp = inferenceEpProvider(),
                 modelPrecisions = modelPrecisionsProvider(),
                 displayDpi = effectiveDisplayDpi,
                 displayShortSide = effectiveDisplayShortSide,

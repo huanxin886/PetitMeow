@@ -8,9 +8,8 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
-#include "petit/fish_onnx.hpp"
 #include "petit/image.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/types.hpp"
 

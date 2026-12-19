@@ -11,7 +11,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -299,10 +299,6 @@ PETIT_TEST(OrtFishEngineDetailParsingFusionAndGracefulDegrade) {
 
     // 无引擎时优雅降级返回空列表。
     EXPECT_TRUE(petit::detect_fish_onnx_fused(frame.view(), mapper, nullptr).empty());
-
-    // 动态探测不存在的库也不应崩溃。
-    const auto probe = petit::probe_onnxruntime_library("nonexistent_ort_xyz.so");
-    EXPECT_FALSE(probe.loaded);
 
     auto mock_engine = std::make_shared<MockFishEngine>();
     mock_engine->next_dets = {

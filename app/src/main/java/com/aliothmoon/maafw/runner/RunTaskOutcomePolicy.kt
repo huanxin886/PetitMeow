@@ -642,6 +642,8 @@ class RunDispatchCoordinator(
             validReceipt.maturity?.takeIf(String::isNotBlank)?.let { evidence["maturity"] = it }
             validReceipt.detail?.takeIf(String::isNotBlank)?.let { evidence["detail"] = it }
             validReceipt.repeatCount?.takeIf { it > 1 }?.let { evidence["repeat_count"] = it.toString() }
+            validReceipt.requestedEp?.takeIf(String::isNotBlank)?.let { evidence["requested_ep"] = it }
+            validReceipt.actualEp?.takeIf(String::isNotBlank)?.let { evidence["actual_ep"] = it }
             if (validReceipt.stopRequested) evidence["agentPostStop"] = "true"
         }
 

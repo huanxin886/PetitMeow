@@ -13,6 +13,8 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "woodcut_hold.hpp"
 
 namespace petit {
@@ -54,15 +56,13 @@ public:
         inland_ai = (want_ai_line && ctx.coastal_ai != nullptr)
                         ? ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver)
                         : nullptr;
-        chop_tile_ai_.reset();
+        chop_tile_ai = nullptr;
         tile_tracker_.reset();
-        if (want_ai_line && ctx.resolver != nullptr) {
+        if (want_ai_line && ctx.coastal_ai != nullptr) {
             std::vector<std::string> tile_warnings;
             std::string tile_file;
-            const int threads = (ctx.coastal_ai != nullptr)
-                                    ? std::max(1, ctx.coastal_ai->load_report().inference.single_model_threads())
-                                    : 1;
-            if (chop_tile_ai_.load_from_resolver(*ctx.resolver, "auto", threads, &tile_warnings, &tile_file)) {
+            chop_tile_ai = ctx.coastal_ai->resolve_chop_tile_segmenter(ctx.resolver, &tile_warnings, &tile_file);
+            if (chop_tile_ai != nullptr) {
                 detail::emit_info(
                     ctx, "白线砍树：已启用砍树点 AI 语义分割模型（" + tile_file + "），支持树冠遮挡半块砖两帧复核进站。");
             } else {
@@ -467,11 +467,15 @@ private:
                             Image* out_recovery_wl = nullptr,
                             bool include_tiles = true,
                             BehindRevealPick* out_behind_reveal = nullptr) {
+        // 绑定单帧 FramePerception 缓存：同帧 chop_tile_seg 与 inland_seg_v7 共享唯一一次 1280x720->480x288 缩放。
+        frame_perception_.reset_for_frame(frame, ++observe_frame_seq_);
+        perception::onnx::ScopedFramePerception frame_scope(frame_perception_);
+
         const int minute = server_minute();
         std::optional<ChopTileSegResult> tile_seg;
         // 非找树控制帧（如离开刚砍站点/回线重居中）跳过 chop_tile_seg 推理以降低 CPU 耗时（对齐上游 #777）。
-        if (include_tiles && !returning && chop_tile_ai_.ready()) {
-            tile_seg = chop_tile_ai_.segment(
+        if (include_tiles && !returning && chop_tile_ai != nullptr && chop_tile_ai->ready()) {
+            tile_seg = chop_tile_ai->segment(
                 frame, frame.width(), frame.height(),
                 ChopTileSegmenterAI::kDefaultTileThr,
                 ChopTileSegmenterAI::kDefaultSoilThr,
@@ -822,7 +826,9 @@ private:
     double heading = -kPi / 2.0;
     int done = 0;
     const InlandSegmenterAI* inland_ai = nullptr;
-    ChopTileSegmenterAI chop_tile_ai_{};
+    const ChopTileSegmenterAI* chop_tile_ai = nullptr;
+    perception::FramePerception frame_perception_{};
+    std::uint64_t observe_frame_seq_ = 0;
     ChopTileTrustTracker tile_tracker_{};
     bool backtrack_used_ = false;
     int steps_since_last_harvest_ = 100;

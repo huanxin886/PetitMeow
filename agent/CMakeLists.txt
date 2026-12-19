@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -83,19 +83,26 @@ else()
 endif()
 petit_apply_android_release_lto(petit_json_lite)
 
-# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_core 或上层业务头。
+# L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_core 或上层业务头。
 add_library(petit_common STATIC
     src/common/text/sha256.cpp
     src/common/vision/morphology.cpp
     src/common/vision/connected_components.cpp
     src/common/vision/resize_area.cpp
     src/common/runtime/telemetry.cpp
+    src/image.cpp
+    src/image_ops.cpp
+    src/illuminant.cpp
+    src/coord_mapper.cpp
+    src/resource_resolver.cpp
+    src/frame_stamp.cpp
+    src/model_metrics.cpp
 )
 target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
 if (MSVC)
     target_compile_options(petit_common PRIVATE /W4 /utf-8)
 else()
@@ -105,6 +112,45 @@ else()
     endif()
 endif()
 petit_apply_android_release_lto(petit_common)
+
+# L1 统一感知静态库（纯只读、零触控）：仅依赖 L0 petit_common，编译期物理隔离上层 petit_core / L2 / L3。
+add_library(petit_perception STATIC
+    src/perception/lexicon/ui_lexicon.cpp
+    src/perception/frame_perception.cpp
+    src/perception/onnx/model_probe.cpp
+    src/perception/onnx/ep_policy.cpp
+    src/perception/onnx/ops.cpp
+    src/perception/onnx/ops_seg.cpp
+    src/perception/onnx/fish_fusion.cpp
+    src/perception/onnx/model_executor.cpp
+    src/perception/onnx/model_registry.cpp
+    src/ort_session.cpp
+    src/fish_det_lut.cpp
+    src/coastal_ai.cpp
+    src/chop_tile_ai.cpp
+)
+target_include_directories(petit_perception PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_include_directories(petit_perception SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+target_link_libraries(petit_perception PUBLIC petit_common)
+if (ANDROID)
+    target_link_libraries(petit_perception PUBLIC dl)
+elseif (UNIX)
+    target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
+endif()
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
+if (MSVC)
+    target_compile_options(petit_perception PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_perception PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_perception PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+petit_apply_android_release_lto(petit_perception)
 
 # 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），Android 与宿主机共享零侵入生产导航路径。
 add_library(petit_blueprint_b0 STATIC
@@ -116,7 +162,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -130,7 +176,6 @@ petit_apply_android_release_lto(petit_blueprint_b0)
 add_library(petit_core STATIC
     src/axe_probe.cpp
     src/eat_diagnostics.cpp
-    src/frame_stamp.cpp
     src/line_route.cpp
     src/water_mask_common.cpp
     src/pond_water_edge.cpp
@@ -140,28 +185,17 @@ add_library(petit_core STATIC
     src/pond_patrol_guard.cpp
     src/paving.cpp
     src/task_pond.cpp
-    src/image.cpp
-    src/image_ops.cpp
     src/image_match.cpp
     src/png_loader.cpp
-    src/coord_mapper.cpp
-    src/resource_resolver.cpp
     src/touch_guard.cpp
     src/virtual_joystick.cpp
     src/pitch_control.cpp
-    src/illuminant.cpp
     src/bite_detector.cpp
     src/reel_background.cpp
     src/redline_detector.cpp
     src/radiant_screenshot.cpp
     src/food_vision.cpp
     src/dialogue_detector.cpp
-    src/fish_onnx.cpp
-    src/ort_fish_engine.cpp
-    src/ort_session.cpp
-    src/fish_det_lut.cpp
-    src/coastal_ai.cpp
-    src/chop_tile_ai.cpp
     src/chop_tile_ai_logic.cpp
     src/beach_vision.cpp
     src/water_vision.cpp
@@ -190,7 +224,6 @@ add_library(petit_core STATIC
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
     src/route_metrics.cpp
-    src/model_metrics.cpp
     src/harvest_catalog.cpp
     src/harvest_toast_ocr.cpp
     src/account_uid_reader.cpp
@@ -252,9 +285,9 @@ target_include_directories(petit_core PUBLIC
 target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
-target_link_libraries(petit_core PUBLIC petit_json_lite petit_common petit_blueprint_b0)
+target_link_libraries(petit_core PUBLIC petit_json_lite petit_common petit_perception petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121903)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121905)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -1014,4 +1047,30 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_m1_common_base COMMAND test_m1_common_base)
     petit_configure_test_env(test_m1_common_base 60)
+
+    # M2 L1 感知缓存与单一真源词表单测（仅链接 petit_perception，物理验证 L1 零向上依赖）
+    add_executable(test_m2_perception_cache tests/test_m2_perception_cache.cpp)
+    target_link_libraries(test_m2_perception_cache PRIVATE petit_perception)
+    target_include_directories(test_m2_perception_cache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_m2_perception_cache PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_m2_perception_cache PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_m2_perception_cache COMMAND test_m2_perception_cache)
+    petit_configure_test_env(test_m2_perception_cache 30)
+
+    # M2 L1 统一模型推理引擎、算子等价性、懒加载/空闲释放与 NNAPI 自检回退/熔断单测（仅链接 petit_perception）
+    add_executable(test_m2_perception_engine tests/test_m2_perception_engine.cpp)
+    target_link_libraries(test_m2_perception_engine PRIVATE petit_perception)
+    target_include_directories(test_m2_perception_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_m2_perception_engine PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_m2_perception_engine PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_m2_perception_engine COMMAND test_m2_perception_engine)
+    petit_configure_test_env(test_m2_perception_engine 60)
 endif()

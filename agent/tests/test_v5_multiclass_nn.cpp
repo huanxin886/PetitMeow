@@ -10,12 +10,13 @@
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
-#include "petit/fish_onnx.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/voxel_detector.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
+#include "petit/perception/onnx/model_probe.hpp"
 #include "petit/probe_runner.hpp"
 
 namespace fs = std::filesystem;
@@ -87,210 +88,6 @@ petit::Image make_synthetic_voxel_pano() {
 }
 
 } // namespace
-
-PETIT_TEST(M5MultiClassYoloDecodeEnd2EndAndUltralytics) {
-    // 1. 校验规范 9 类与旧 3 类标签表。
-    EXPECT_EQ(petit::kDefaultMultiClassLabels.size(), std::size_t{9});
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[0], "fish");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[1], "bobber_idle");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[2], "bobber_bite");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[3], "coral");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[4], "shell");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[5], "bug");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[6], "tree_plain");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[7], "tree_fruit");
-    EXPECT_EQ(petit::kDefaultMultiClassLabels[8], "building");
-
-    petit::LetterboxInfo info{};
-    info.input_size = 640;
-    info.resized_w = 640;
-    info.resized_h = 360;
-    info.pad_x = 0;
-    info.pad_y = 140;
-    info.scale = 0.5;
-    info.src_w = 1280;
-    info.src_h = 720;
-
-    const float nan_v = std::numeric_limits<float>::quiet_NaN();
-    const auto labels9 = petit::default_multiclass_label_list();
-
-    // 2. End-to-end [1, N, 6]：验证同类 NMS 抑制、跨类重叠保留、padding 丢弃、NaN 丢弃、越界标签与 allowed_classes。
-    petit::RawYoloTensor e2e{1, 7, 6, {
-        100.0f, 240.0f, 160.0f, 280.0f, 0.90f, 0.0f, // fish -> (200,200,120,80)
-        102.0f, 241.0f, 162.0f, 281.0f, 0.72f, 0.0f, // 与上框同类高 IoU -> 抑制
-        101.0f, 240.0f, 161.0f, 280.0f, 0.85f, 3.0f, // coral 跨类重叠 -> 保留！
-        300.0f, 200.0f, 340.0f, 250.0f, 0.78f, 7.0f, // tree_fruit -> (600,120,80,100)
-        400.0f, 200.0f, 430.0f, 230.0f, 0.25f, 8.0f, // 低分 -> 丢弃
-        10.0f,  10.0f,  40.0f,  40.0f,  0.95f, 4.0f, // 完全位于顶部 padding -> 丢弃
-        nan_v,  200.0f, 250.0f, 240.0f, 0.99f, 5.0f, // NaN -> 丢弃
-    }};
-    const auto d_e2e = petit::decode_multiclass_yolo_output(e2e, info, 0.38, 0.45, labels9);
-    EXPECT_EQ(d_e2e.size(), std::size_t{3});
-    EXPECT_EQ(d_e2e[0].class_id, 0);
-    EXPECT_EQ(d_e2e[0].label, std::string("fish"));
-    EXPECT_EQ(d_e2e[0].box, (petit::Rect{200, 200, 120, 80}));
-    EXPECT_NEAR(d_e2e[0].score, 0.90, 1e-5);
-    EXPECT_EQ(d_e2e[1].class_id, 3);
-    EXPECT_EQ(d_e2e[1].label, std::string("coral"));
-    EXPECT_EQ(d_e2e[2].class_id, 7);
-    EXPECT_EQ(d_e2e[2].label, std::string("tree_fruit"));
-    EXPECT_EQ(d_e2e[2].box, (petit::Rect{600, 120, 80, 100}));
-
-    // allowed_classes 仅保留 {0, 7}。
-    const auto d_e2e_filt =
-        petit::decode_multiclass_yolo_output(e2e, info, 0.38, 0.45, labels9, {0, 7});
-    EXPECT_EQ(d_e2e_filt.size(), std::size_t{2});
-    EXPECT_EQ(d_e2e_filt[0].class_id, 0);
-    EXPECT_EQ(d_e2e_filt[1].class_id, 7);
-
-    // 越界类别 ID 回退 "class_<id>"；超大/负溢出 raw_cls 安全丢弃不触发 lround 域溢出。
-    petit::RawYoloTensor e2e_oob{1, 3, 6, {
-        100.0f, 240.0f, 140.0f, 280.0f, 0.80f, 12.0f,
-        100.0f, 240.0f, 140.0f, 280.0f, 0.95f, 1e20f,
-        100.0f, 240.0f, 140.0f, 280.0f, 0.95f, -1e20f,
-    }};
-    const auto d_oob = petit::decode_multiclass_yolo_output(e2e_oob, info, 0.38, 0.45, labels9);
-    EXPECT_EQ(d_oob.size(), std::size_t{1});
-    EXPECT_EQ(d_oob[0].label, std::string("class_12"));
-
-    // 3. 标准 Ultralytics [1, 4+C, N] = [1, 13, 5]（同时覆盖 N <= 4+C 时基于 labels 消歧）。
-    constexpr int kC = 9;
-    constexpr int kCols = 4 + kC;
-    constexpr int kN = 5;
-    petit::RawYoloTensor ultra{1, kCols, kN, std::vector<float>(static_cast<std::size_t>(kCols * kN), 0.01f)};
-    auto set_cf = [&](int col, int anchor, float v) {
-        ultra.data[static_cast<std::size_t>(col * kN + anchor)] = v;
-    };
-    // anchor 0: fish (cls 0), cx=130, cy=260, bw=60, bh=40 -> (100,240)-(160,280) -> src (200,200,120,80)
-    set_cf(0, 0, 130.0f); set_cf(1, 0, 260.0f); set_cf(2, 0, 60.0f); set_cf(3, 0, 40.0f); set_cf(4 + 0, 0, 0.92f);
-    // anchor 1: fish 同类高重叠 -> 应被 NMS 抑制
-    set_cf(0, 1, 132.0f); set_cf(1, 1, 261.0f); set_cf(2, 1, 60.0f); set_cf(3, 1, 40.0f); set_cf(4 + 0, 1, 0.76f);
-    // anchor 2: bobber_bite (cls 2) 与 anchor 0 跨类完全重叠 -> 应保留！
-    set_cf(0, 2, 130.0f); set_cf(1, 2, 260.0f); set_cf(2, 2, 60.0f); set_cf(3, 2, 40.0f); set_cf(4 + 2, 2, 0.84f);
-    // anchor 3: building (cls 8), cx=450, cy=300, bw=80, bh=60 -> (410,270)-(490,330) -> src (820,260,160,120)
-    set_cf(0, 3, 450.0f); set_cf(1, 3, 300.0f); set_cf(2, 3, 80.0f); set_cf(3, 3, 60.0f); set_cf(4 + 8, 3, 0.65f);
-    // anchor 4: 低分 shell (cls 4) -> 丢弃
-    set_cf(0, 4, 220.0f); set_cf(1, 4, 300.0f); set_cf(2, 4, 20.0f); set_cf(3, 4, 20.0f); set_cf(4 + 4, 4, 0.30f);
-
-    const auto d_ultra = petit::decode_multiclass_yolo_output(ultra, info, 0.38, 0.45, labels9);
-    EXPECT_EQ(d_ultra.size(), std::size_t{3});
-    EXPECT_EQ(d_ultra[0].label, std::string("fish"));
-    EXPECT_EQ(d_ultra[0].box, (petit::Rect{200, 200, 120, 80}));
-    EXPECT_EQ(d_ultra[1].label, std::string("bobber_bite"));
-    EXPECT_EQ(d_ultra[1].class_id, 2);
-    EXPECT_EQ(d_ultra[2].label, std::string("building"));
-    EXPECT_EQ(d_ultra[2].box, (petit::Rect{820, 260, 160, 120}));
-
-    // 3b. [1, 13, 6] 消歧：dim2 == 6 但 dim1 == 4 + labels.size() (13 != 6)，必须走 Ultralytics 而非 end2end。
-    constexpr int kN6 = 6;
-    petit::RawYoloTensor ultra_n6{
-        1, kCols, kN6, std::vector<float>(static_cast<std::size_t>(kCols * kN6), 0.01f)};
-    auto set_cf6 = [&](int col, int anchor, float v) {
-        ultra_n6.data[static_cast<std::size_t>(col * kN6 + anchor)] = v;
-    };
-    set_cf6(0, 2, 130.0f); set_cf6(1, 2, 260.0f); set_cf6(2, 2, 60.0f); set_cf6(3, 2, 40.0f);
-    set_cf6(4 + 3, 2, 0.89f); // coral -> src (200,200,120,80)
-    set_cf6(0, 5, 340.0f); set_cf6(1, 5, 290.0f); set_cf6(2, 5, 40.0f); set_cf6(3, 5, 30.0f);
-    set_cf6(4 + 7, 5, 0.77f); // tree_fruit -> src (640,270,80,60)
-    const auto d_n6 = petit::decode_multiclass_yolo_output(ultra_n6, info, 0.38, 0.45, labels9);
-    EXPECT_EQ(d_n6.size(), std::size_t{2});
-    EXPECT_EQ(d_n6[0].class_id, 3);
-    EXPECT_EQ(d_n6[0].label, std::string("coral"));
-    EXPECT_EQ(d_n6[0].box, (petit::Rect{200, 200, 120, 80}));
-    EXPECT_EQ(d_n6[1].class_id, 7);
-    EXPECT_EQ(d_n6[1].label, std::string("tree_fruit"));
-
-    // 4. 转置 Ultralytics [1, N, 4+C] = [1, 3, 13]。
-    petit::RawYoloTensor ultra_t{1, 3, kCols, std::vector<float>(static_cast<std::size_t>(3 * kCols), 0.01f)};
-    auto set_cl = [&](int anchor, int col, float v) {
-        ultra_t.data[static_cast<std::size_t>(anchor * kCols + col)] = v;
-    };
-    set_cl(0, 0, 200.0f); set_cl(0, 1, 280.0f); set_cl(0, 2, 40.0f); set_cl(0, 3, 20.0f); set_cl(0, 4 + 5, 0.81f); // bug
-    set_cl(1, 0, 201.0f); set_cl(1, 1, 280.0f); set_cl(1, 2, 40.0f); set_cl(1, 3, 20.0f); set_cl(1, 4 + 5, 0.60f); // 同类抑制
-    set_cl(2, 0, 360.0f); set_cl(2, 1, 300.0f); set_cl(2, 2, 50.0f); set_cl(2, 3, 50.0f); set_cl(2, 4 + 6, 0.88f); // tree_plain
-
-    const auto d_ut = petit::decode_multiclass_yolo_output(ultra_t, info, 0.38, 0.45, labels9);
-    EXPECT_EQ(d_ut.size(), std::size_t{2});
-    EXPECT_EQ(d_ut[0].class_id, 6);
-    EXPECT_EQ(d_ut[0].label, std::string("tree_plain"));
-    EXPECT_EQ(d_ut[1].class_id, 5);
-    EXPECT_EQ(d_ut[1].label, std::string("bug"));
-
-    // 5. 与既有单类 decode_yolo_fish_output 索引 0 完全一致。
-    const auto legacy_fish = petit::decode_yolo_fish_output(e2e, info, 0.38, 0.45, 0);
-    const auto multi_fish = petit::decode_multiclass_yolo_output(e2e, info, 0.38, 0.45, {}, {0});
-    EXPECT_EQ(legacy_fish.size(), std::size_t{2}); // end2end 旧接口不做 NMS
-    EXPECT_EQ(multi_fish.size(), std::size_t{1});  // 多类接口执行按类 NMS
-    EXPECT_EQ(multi_fish[0].box.x, static_cast<int>(legacy_fish[0].x1));
-    EXPECT_EQ(multi_fish[0].box.y, static_cast<int>(legacy_fish[0].y1));
-}
-
-PETIT_TEST(M5MultiClassMaaDetectParamAndDetailCompat) {
-    const auto labels9 = petit::default_multiclass_label_list();
-    const petit::Rect roi{32, 92, 1216, 493};
-
-    // 1. 9 类参数构造（NCNN EP）。
-    const std::string param_mc = petit::build_maa_multiclass_detect_param(
-        "detect/fishing/fish_det.onnx",
-        labels9,
-        {0, 1, 2, 3, 7},
-        0.42,
-        roi,
-        petit::InferenceEp::Ncnn);
-    const auto parsed_mc = petit::parse_json(param_mc);
-    EXPECT_TRUE(parsed_mc.ok());
-    EXPECT_EQ(parsed_mc.value.find("model")->as_string(), std::string("detect/fishing/fish_det.onnx"));
-    EXPECT_EQ(parsed_mc.value.find("labels")->as_array().size(), std::size_t{9});
-    EXPECT_EQ(parsed_mc.value.find("labels")->as_array()[0].as_string(), std::string("fish"));
-    EXPECT_EQ(parsed_mc.value.find("labels")->as_array()[8].as_string(), std::string("building"));
-    EXPECT_EQ(parsed_mc.value.find("expected")->as_array().size(), std::size_t{5});
-    EXPECT_EQ(parsed_mc.value.find("threshold")->as_array().size(), std::size_t{5});
-    EXPECT_NEAR(parsed_mc.value.find("threshold")->as_array()[0].as_double(), 0.42, 1e-6);
-    EXPECT_EQ(parsed_mc.value.find("inference_ep")->as_string(), std::string("ncnn"));
-
-    // 默认 Auto 不附带 inference_ep；labels 为空回退 9 类默认表；threshold 裁剪到 [0.05, 0.99]。
-    const std::string param_auto = petit::build_maa_multiclass_detect_param(
-        "detect/fishing/fish_det.onnx", {}, {0, 8}, 1.5, roi, petit::InferenceEp::Auto);
-    const auto parsed_auto = petit::parse_json(param_auto);
-    EXPECT_TRUE(parsed_auto.ok());
-    EXPECT_FALSE(parsed_auto.value.contains("inference_ep"));
-    EXPECT_EQ(parsed_auto.value.find("labels")->as_array().size(), std::size_t{9});
-    EXPECT_NEAR(parsed_auto.value.find("threshold")->as_array()[0].as_double(), 0.99, 1e-6);
-
-    // 2. parse_maa_multiclass_detect_detail 保留所有请求类别并映射规范标签。
-    const std::string detail = R"({"all":[
-        {"cls_index":0,"label":"fishA","score":0.86,"box":[300,260,40,28]},
-        {"cls_index":2,"label":"yupiao2","score":0.79,"box":[510,310,18,22]},
-        {"cls_index":5,"score":0.64,"box":[720,400,26,24]},
-        {"cls_index":7,"label":"tree_fruit","score":0.38,"box":[880,180,52,60]},
-        {"cls_index":7,"label":"tree_fruit","score":0.37,"box":[900,180,52,60]}
-    ]})";
-    const auto all_dets =
-        petit::parse_maa_multiclass_detect_detail(detail, labels9, {}, 0.38);
-    EXPECT_EQ(all_dets.size(), std::size_t{4});
-    EXPECT_EQ(all_dets[0].label, std::string("fish"));
-    EXPECT_EQ(all_dets[0].box, (petit::Rect{300, 260, 40, 28}));
-    EXPECT_EQ(all_dets[1].class_id, 2);
-    EXPECT_EQ(all_dets[1].label, std::string("bobber_bite"));
-    EXPECT_EQ(all_dets[2].class_id, 5);
-    EXPECT_EQ(all_dets[2].label, std::string("bug"));
-    EXPECT_EQ(all_dets[3].class_id, 7);
-    EXPECT_NEAR(all_dets[3].score, 0.38, 1e-6);
-
-    const auto subset =
-        petit::parse_maa_multiclass_detect_detail(detail, labels9, {2, 5}, 0.0);
-    EXPECT_EQ(subset.size(), std::size_t{2});
-    EXPECT_EQ(subset[0].class_id, 2);
-    EXPECT_EQ(subset[1].class_id, 5);
-
-    // filtered 数组兼容。
-    const std::string filt_only =
-        R"({"filtered":[{"cls_index":3,"score":0.73,"box":[120,240,30,30]}]})";
-    const auto from_filtered =
-        petit::parse_maa_multiclass_detect_detail(filt_only, labels9, {3});
-    EXPECT_EQ(from_filtered.size(), std::size_t{1});
-    EXPECT_EQ(from_filtered[0].label, std::string("coral"));
-}
 
 PETIT_TEST(M5HudMaskAndInferenceEpMapping) {
     // 1. InferenceEp 字符串解析与 MaaFramework 枚举值映射。
@@ -647,8 +444,6 @@ PETIT_TEST(M5ProbeWaterVisionReportsAnonymousNnModels) {
              "reticle_cls_int8.onnx",
              "inland_seg_v7.onnx",
              "inland_seg_v7_int8.onnx",
-             "inland_seg.onnx",
-             "inland_seg_int8.onnx",
              "beach_seg.onnx",
              "beach_seg_int8.onnx",
              "beachcombing_det.onnx",

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -18,23 +19,28 @@ data class ModelTimingEntry(
     val minMs: Double,
     val maxMs: Double,
     val totalMs: Double,
+    val ep: String? = null,
+    val fallbackReason: String? = null,
 ) {
     val bucketKey: String get() = "$task|$action|$model"
 
-    fun formatCompactLine(): String = String.format(
-        Locale.US,
-        "[%s/%s] %s calls=%d err=%d cold=%d avg=%.2fms p50=%.2fms p95=%.2fms max=%.2fms",
-        task,
-        action,
-        model,
-        calls,
-        errors,
-        coldCalls,
-        avgMs,
-        p50Ms,
-        p95Ms,
-        maxMs,
-    )
+    fun formatCompactLine(): String {
+        val base = String.format(
+            Locale.US,
+            "[%s/%s] %s calls=%d err=%d cold=%d avg=%.2fms p50=%.2fms p95=%.2fms max=%.2fms",
+            task,
+            action,
+            model,
+            calls,
+            errors,
+            coldCalls,
+            avgMs,
+            p50Ms,
+            p95Ms,
+            maxMs,
+        )
+        return if (!ep.isNullOrBlank()) "$base ep=$ep" else base
+    }
 }
 
 /** Parses a `model_inference_summary` `@@PETIT:METRIC@@` payload into [ModelTimingEntry]. */
@@ -53,6 +59,12 @@ fun ParsedMetricPayload.toModelTimingEntry(): ModelTimingEntry? {
     val p95Ms = (counters["p95_ms"] ?: p50Ms).coerceAtLeast(0.0)
     val minMs = (counters["min_ms"] ?: avgMs).coerceAtLeast(0.0)
     val maxMs = (counters["max_ms"] ?: p95Ms).coerceAtLeast(minMs)
+    val ep = sanitizeSingleLineEpField(
+        extras["actual_ep"] ?: extras["active_ep"] ?: extras["activeEp"] ?: extras["ep"] ?: extras["inference_ep"],
+    )
+    val fallbackReason = sanitizeSingleLineEpField(
+        extras["fallback_reason"] ?: extras["ep_fallback_reason"] ?: extras["reason"],
+    )
     return ModelTimingEntry(
         task = taskName,
         action = action,
@@ -66,6 +78,8 @@ fun ParsedMetricPayload.toModelTimingEntry(): ModelTimingEntry? {
         minMs = minMs,
         maxMs = maxMs,
         totalMs = totalMs,
+        ep = ep,
+        fallbackReason = fallbackReason,
     )
 }
 
@@ -99,6 +113,8 @@ class ModelInferenceMetricsStore(
                     minMs = min(existing.minMs, entry.minMs),
                     maxMs = max(existing.maxMs, entry.maxMs),
                     totalMs = totalMs,
+                    ep = entry.ep ?: existing.ep,
+                    fallbackReason = entry.fallbackReason ?: existing.fallbackReason,
                 )
             }
         }
@@ -122,3 +138,73 @@ class ModelInferenceMetricsStore(
 }
 
 const val MODEL_INFERENCE_SUMMARY_EVENT = "model_inference_summary"
+const val MODEL_EP_FALLBACK_EVENT = "model_ep_fallback"
+const val MODEL_EP_CIRCUIT_OPEN_EVENT = "model_ep_circuit_open"
+const val MODEL_EP_STATUS_EVENT = "model_ep_status"
+const val MODEL_EP_SUMMARY_EVENT = "model_ep_summary"
+
+private fun sanitizeSingleLineEpField(raw: String?): String? =
+    raw?.replace("\r\n", " ")
+        ?.replace('\r', ' ')
+        ?.replace('\n', ' ')
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+
+/** 判断 `@@PETIT:METRIC@@` 载荷是否为推理后端降级/熔断或实际 EP 状态/摘要事件。 */
+internal fun isModelEpMetricEvent(payload: ParsedMetricPayload): Boolean {
+    val eventName = payload.extras["event"]
+    if (eventName == MODEL_EP_FALLBACK_EVENT ||
+        eventName == MODEL_EP_CIRCUIT_OPEN_EVENT ||
+        eventName == MODEL_EP_STATUS_EVENT ||
+        eventName == MODEL_EP_SUMMARY_EVENT
+    ) {
+        return true
+    }
+    return payload.errorCode == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+        payload.errorCode == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN
+}
+
+/** 将 EP 降级/熔断/实际后端指标格式化为单行可读诊断摘要，供报告与导出直接展示。 */
+internal fun formatModelEpMetricNote(payload: ParsedMetricPayload): String? {
+    val eventName = payload.extras["event"]
+    val epCode = when {
+        payload.errorCode == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+            payload.errorCode == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN -> payload.errorCode
+        eventName == MODEL_EP_FALLBACK_EVENT -> ObservabilityErrorCode.MODEL_EP_FALLBACK
+        eventName == MODEL_EP_CIRCUIT_OPEN_EVENT -> ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN
+        else -> null
+    }
+    val model = sanitizeSingleLineEpField(payload.extras["model"])
+    val requestedEp = sanitizeSingleLineEpField(payload.extras["requested_ep"] ?: payload.extras["requestedEp"])
+    val actualEp = sanitizeSingleLineEpField(
+        payload.extras["actual_ep"]
+            ?: payload.extras["active_ep"]
+            ?: payload.extras["activeEp"]
+            ?: payload.extras["ep"]
+            ?: payload.extras["inference_ep"],
+    )
+    val reason = sanitizeSingleLineEpField(
+        payload.extras["fallback_reason"] ?: payload.extras["reason"] ?: payload.extras["detail"],
+    )
+    if (epCode == null && actualEp == null) return null
+    return buildString {
+        if (epCode != null) append(epCode) else append("MODEL_EP")
+        if (model != null) append(" model=").append(model)
+        if (requestedEp != null) append(" requested_ep=").append(requestedEp)
+        if (actualEp != null) append(" actual_ep=").append(actualEp)
+        if (reason != null) append(" detail=").append(reason)
+    }
+}
+
+/** 从带 EP 字段的 [ModelTimingEntry] 提炼精简后端摘要。 */
+internal fun ModelTimingEntry.toModelEpNoteOrNull(): String? {
+    val cleanModel = sanitizeSingleLineEpField(model) ?: return null
+    val actualEp = sanitizeSingleLineEpField(ep)
+    val reason = sanitizeSingleLineEpField(fallbackReason)
+    if (actualEp == null && reason == null) return null
+    return buildString {
+        append("MODEL_EP model=").append(cleanModel)
+        if (actualEp != null) append(" actual_ep=").append(actualEp)
+        if (reason != null) append(" detail=").append(reason)
+    }
+}

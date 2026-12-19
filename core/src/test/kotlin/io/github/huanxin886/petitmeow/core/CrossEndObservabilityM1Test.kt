@@ -290,4 +290,91 @@ class CrossEndObservabilityM1Test {
         assertTrue(aggLine.contains("detail=line1 line2"))
         assertFalse(aggLine.contains("98765432"))
     }
+
+    @Test
+    fun `DiagnosticExportFormatter renders redacted Model Execution Provider section for EP fallback and circuit open`() {
+        val aggregator = RunProgressAggregator(appSessionId = "app-m2-ep", clock = { 1_766_100_000_000L })
+        aggregator.beginRun(
+            executionId = "exec-m2-ep",
+            attemptId = "att-m2-ep",
+            plannedTasks = listOf(PlannedTaskSpec("wood-1", "PetitAutoWoodcutting", "Woodcutting")),
+        )
+        aggregator.onTaskStarted("exec-m2-ep", "wood-1", taskAttempt = 1)
+        aggregator.onTaskSettled(
+            executionId = "exec-m2-ep",
+            taskInstanceId = "wood-1",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.SUCCEEDED,
+            eventId = "ev-wood-1",
+            stage = "model_probe",
+            evidence = mapOf(
+                "degradedErrorCode" to ObservabilityErrorCode.MODEL_EP_FALLBACK,
+                "requested_ep" to "nnapi",
+                "actual_ep" to "xnnpack",
+                "detail" to "probe diff > 0.05",
+            ),
+        )
+        val snap = aggregator.endRun("exec-m2-ep", SessionOutcome.COMPLETED)
+        val circuitEvent = StructuredLogEvent(
+            appSessionId = "app-m2-ep",
+            executionId = "exec-m2-ep",
+            eventId = "ev-ep-open",
+            source = "agent",
+            wallTime = "2026-12-19T12:10:00Z",
+            stage = "model",
+            event = "ep_circuit_open",
+            outcome = EventOutcome.DEGRADED,
+            errorCode = ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN,
+            evidence = mapOf(
+                "model" to "fish_det",
+                "requested_ep" to "nnapi",
+                "actual_ep" to "xnnpack",
+                "detail" to "consecutive failures\nuid=11223344",
+            ),
+            repeatCount = 4,
+        )
+        val summary = DiagnosticExportFormatter.renderSummaryText(
+            scope = DiagnosticExportScope.CurrentRun,
+            snapshot = snap,
+            events = listOf(circuitEvent),
+            health = DiagnosticsHealth(),
+        )
+        assertTrue(summary.contains("[Model Execution Provider]"))
+        assertTrue(summary.contains("[model] MODEL_EP_CIRCUIT_OPEN (x4) model=fish_det requested_ep=nnapi actual_ep=xnnpack"))
+        assertTrue(summary.contains("[PetitAutoWoodcutting] MODEL_EP_FALLBACK requested_ep=nnapi actual_ep=xnnpack detail=probe diff > 0.05"))
+        assertFalse(summary.contains("11223344"))
+
+        // 普通带 active_ep 的状态事件（无错误码）绝不可因 coveredTask 跳过同任务真正的 MODEL_EP_FALLBACK
+        val statusOnlySameTaskEvent = StructuredLogEvent(
+            appSessionId = "app-m2-ep",
+            executionId = "exec-m2-ep",
+            taskInstanceId = "wood-1",
+            taskAttempt = 1,
+            eventId = "ev-wood-status-only",
+            source = "agent",
+            wallTime = "2026-12-19T12:09:00Z",
+            stage = "model_probe",
+            event = "model_ep_summary",
+            outcome = EventOutcome.RUNNING,
+            errorCode = null,
+            evidence = mapOf(
+                "model" to "chop_tile_seg",
+                "active_ep" to "xnnpack",
+            ),
+        )
+        val mergedSummary = DiagnosticExportFormatter.renderSummaryText(
+            scope = DiagnosticExportScope.CurrentRun,
+            snapshot = snap,
+            events = listOf(statusOnlySameTaskEvent),
+            health = DiagnosticsHealth(),
+        )
+        assertTrue(
+            "Status-only event with active_ep must appear: $mergedSummary",
+            mergedSummary.contains("[model_probe] model=chop_tile_seg actual_ep=xnnpack"),
+        )
+        assertTrue(
+            "Status-only event must NOT hide task's MODEL_EP_FALLBACK: $mergedSummary",
+            mergedSummary.contains("[PetitAutoWoodcutting] MODEL_EP_FALLBACK requested_ep=nnapi actual_ep=xnnpack detail=probe diff > 0.05"),
+        )
+    }
 }

@@ -80,6 +80,8 @@ internal object AgentTaskResultParser {
         val source = obj.stringOf("source")?.trim()?.lowercase()
         val isFallback = obj.boolOf("isFallback", "is_fallback", "fallback")
             ?: (source != null && source in FALLBACK_SOURCES)
+        val requestedEp = obj.stringOf("requestedEp", "requested_ep")?.takeIf(String::isNotBlank)
+        val actualEp = obj.stringOf("actualEp", "actual_ep", "activeEp", "active_ep", "ep")?.takeIf(String::isNotBlank)
 
         // 拒绝与任务回执完全无关的任意 JSON 对象
         val hasRecognizedField = executionId.isNotBlank() ||
@@ -114,6 +116,8 @@ internal object AgentTaskResultParser {
             detail = detail,
             repeatCount = repeatCount,
             isFallback = isFallback,
+            requestedEp = requestedEp,
+            actualEp = actualEp,
         )
     }
 
@@ -232,6 +236,10 @@ internal object AgentTaskResultParser {
             maturity = primary.maturity?.takeIf(String::isNotBlank) ?: secondary.maturity?.takeIf(String::isNotBlank),
             elapsedMs = primary.elapsedMs ?: secondary.elapsedMs,
             repeatCount = mergedRepeat,
+            requestedEp = primary.requestedEp?.takeIf(String::isNotBlank)
+                ?: secondary.requestedEp?.takeIf(String::isNotBlank),
+            actualEp = primary.actualEp?.takeIf(String::isNotBlank)
+                ?: secondary.actualEp?.takeIf(String::isNotBlank),
         )
     }
 

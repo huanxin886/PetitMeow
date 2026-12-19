@@ -12,9 +12,12 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/error.hpp"
 #include "petit/fish_det_lut.hpp"
 #include "petit/image.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/perception/onnx/chop_tile_segmenter.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/types.hpp"
 
@@ -45,10 +48,19 @@ public:
 
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 2,
-              std::string* err_out = nullptr);
+              std::string* err_out = nullptr,
+              InferenceEp ep = InferenceEp::Auto);
     void reset() noexcept { session_.reset(); }
-    bool ready() const noexcept { return session_.loaded(); }
-    int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+
+    [[nodiscard]] Result<ReticleClassification> classify_result(const ImageView& bgr_frame,
+                                                                int cx,
+                                                                int cy,
+                                                                double ui_scale = 1.0,
+                                                                double vertical_scale = 1.0) const;
 
     std::optional<ReticleClassification> classify(const ImageView& bgr_frame,
                                                   int cx,
@@ -56,7 +68,6 @@ public:
                                                   double ui_scale = 1.0,
                                                   double vertical_scale = 1.0) const;
 
-    // 离线预处理与后处理辅助函数（零 ORT 依赖，便于纯 CPU 单测验证）。
     static Image extract_crop_replicate(const ImageView& bgr_frame,
                                         int cx,
                                         int cy,
@@ -80,10 +91,10 @@ struct CoastalSegResult {
     Image pier_mask;
     double ocean_ratio = 0.0;
     double pier_ratio = 0.0;
-    double land_ratio = 0.0; // class 0 非海非栈桥陆地占比，用于核验 3 类语义互补完备性
-    int src_width = 0;       // 输入原图尺寸，便于掩膜坐标缩放回原图空间
+    double land_ratio = 0.0;
+    int src_width = 0;
     int src_height = 0;
-    int grid_width = 0;      // 模型推理网格尺寸（默认 320x192）
+    int grid_width = 0;
     int grid_height = 0;
     bool from_onnx = false;
 };
@@ -95,10 +106,19 @@ public:
 
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 2,
-              std::string* err_out = nullptr);
+              std::string* err_out = nullptr,
+              InferenceEp ep = InferenceEp::Auto);
     void reset() noexcept { session_.reset(); }
-    bool ready() const noexcept { return session_.loaded(); }
-    int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+
+    [[nodiscard]] Result<CoastalSegResult> segment_result(const ImageView& bgr_frame,
+                                                          int out_w = 320,
+                                                          int out_h = 180,
+                                                          double ocean_thr = 0.50,
+                                                          double pier_thr = 0.50) const;
 
     std::optional<CoastalSegResult> segment(const ImageView& bgr_frame,
                                             int out_w = 320,
@@ -126,28 +146,15 @@ private:
     OrtSession session_;
 };
 
-// ---- 2b. 内陆白线 + 内陆水域 + 耕种土路语义分割（默认 v7 4 类多光照 480x288，保留 v6 480x288 与 v4 3 类 320x192 可选） ----
-// 通道语义：0 = background, 1 = white_line (p1 >= 0.42, 严禁开运算), 2 = inland_water (p2 >= 0.50, 3x3 椭圆开运算),
-//          3 = tilled_soil (p3 >= 0.45, 3x3 椭圆开运算并按 water_mask 擦除；兼容旧 3 类模型输出)。
+// ---- 2b. 内陆白线 + 内陆水域 + 耕种土路 4 类语义分割（现役唯一主力 inland_seg_v7 480x288） ----
 
-struct InlandLineModelSpec {
-    std::string_view version;    // "v7" | "v6" | "v4"
-    const char* model_id;        // "inland_seg_v7" | "inland_seg" | "inland_seg_v4"
-    std::string_view stem;       // "inland_seg_v7" | "inland_seg" | "inland_seg_v4"
-    int input_w = 480;
-    int input_h = 288;
-    bool is_v4_classic = false;
-};
-
-// 归一化内陆白线分割模型选择器：空串与 "v7" 返回 "v7"，支持 "v6"/"v4"，未知值返回空串。
+// 归一化内陆白线分割模型选择器：空串与现役 "v7"（及旧配置键 "v6"/"v4"）统一收口为 "v7"，未知值返回空串。
 std::string normalize_inland_line_model(std::string_view raw);
-// 根据版本键返回对应模型规格（非法或空值默认返回 v7）。
-InlandLineModelSpec inland_line_model_spec(std::string_view version) noexcept;
 
 struct InlandSegResult {
     Image white_line_mask;       // 上采样至 out_w x out_h 的二值白线掩膜 (0/255，已按水体擦除)
     Image water_mask;            // 上采样至 out_w x out_h 的二值内陆水域掩膜 (0/255)
-    Image soil_mask;             // 上采样至 out_w x out_h 的二值耕种土路掩膜 (0/255，3 类模型为空)
+    Image soil_mask;             // 上采样至 out_w x out_h 的二值耕种土路掩膜 (0/255)
     Image white_line_mask_small; // grid_w x grid_h 网络尺度白线掩膜 (0/255)
     Image water_mask_small;      // grid_w x grid_h 网络尺度水域掩膜 (0/255，已 3x3 开运算)
     Image soil_mask_small;       // grid_w x grid_h 网络尺度耕种土路掩膜 (0/255，已 3x3 开运算)
@@ -155,10 +162,10 @@ struct InlandSegResult {
     double water_ratio = 0.0;
     double soil_ratio = 0.0;
     double land_ratio = 0.0;
-    int white_line_px = 0;       // out_w x out_h 尺度白线非零像素数
-    int water_px = 0;            // out_w x out_h 尺度水域非零像素数
-    int soil_px = 0;             // out_w x out_h 尺度耕种土路非零像素数
-    int num_classes = 4;         // 模型输出通道数（3 或 4）
+    int white_line_px = 0;
+    int water_px = 0;
+    int soil_px = 0;
+    int num_classes = 4;
     int src_width = 0;
     int src_height = 0;
     int grid_width = 0;
@@ -170,8 +177,6 @@ class InlandSegmenterAI {
 public:
     static constexpr int kInputW = 480;
     static constexpr int kInputH = 288;
-    static constexpr int kV4InputW = 320;
-    static constexpr int kV4InputH = 192;
     static constexpr int kNumClasses = 4;
     static constexpr double kDefaultWhiteLineThr = 0.42;
     static constexpr double kDefaultWaterThr = 0.50;
@@ -185,18 +190,27 @@ public:
 
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 1,
-              std::string* err_out = nullptr);
+              std::string* err_out = nullptr,
+              InferenceEp ep = InferenceEp::Auto);
     void reset() noexcept {
         session_.reset();
         input_w_ = default_input_w_;
         input_h_ = default_input_h_;
     }
-    bool ready() const noexcept { return session_.loaded(); }
-    int intra_threads() const noexcept { return session_.intra_threads(); }
-    int input_width() const noexcept { return input_w_; }
-    int input_height() const noexcept { return input_h_; }
+    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    [[nodiscard]] int input_width() const noexcept { return input_w_; }
+    [[nodiscard]] int input_height() const noexcept { return input_h_; }
 
-    // out_w/out_h <= 0 时自动使用原图 bgr_frame 尺寸，并保留模型网格尺寸（v6: 480x288 / v4: 320x192）小图掩膜。
+    [[nodiscard]] Result<InlandSegResult> segment_result(const ImageView& bgr_frame,
+                                                         int out_w = 0,
+                                                         int out_h = 0,
+                                                         double white_line_thr = kDefaultWhiteLineThr,
+                                                         double water_thr = kDefaultWaterThr,
+                                                         double soil_thr = kDefaultSoilThr) const;
+
     std::optional<InlandSegResult> segment(const ImageView& bgr_frame,
                                            int out_w = 0,
                                            int out_h = 0,
@@ -226,8 +240,6 @@ private:
 };
 
 // ---- 2c. 沙滩 + 浅滩 + 深海 4 类语义分割（beach_seg.onnx, [1,3,192,320] -> [1,4,192,320]） ----
-// 通道语义：0=SEG_OTHER, 1=SEG_DEEP_OCEAN, 2=SEG_SHALLOW_SHOAL, 3=SEG_BEACH_SAND（直接 argmax，不做强制开运算）。
-// ImageNet Sub/Div 已内置于模型首层，严禁重复减均值除方差。
 
 inline constexpr std::uint8_t kBeachSegOther = 0;
 inline constexpr std::uint8_t kBeachSegDeepOcean = 1;
@@ -235,7 +247,7 @@ inline constexpr std::uint8_t kBeachSegShallowShoal = 2;
 inline constexpr std::uint8_t kBeachSegBeachSand = 3;
 
 struct BeachSegResult {
-    Image class_mask; // Gray8 out_w x out_h（默认 320x192），像素值 0/1/2/3
+    Image class_mask;
     double other_ratio = 0.0;
     double deep_ocean_ratio = 0.0;
     double shallow_shoal_ratio = 0.0;
@@ -261,13 +273,21 @@ public:
 
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 1,
-              std::string* err_out = nullptr);
+              std::string* err_out = nullptr,
+              InferenceEp ep = InferenceEp::Auto);
     void reset() noexcept;
-    bool ready() const noexcept { return session_.loaded(); }
-    int intra_threads() const noexcept { return session_.intra_threads(); }
-    // 已实际触发 ORT 推理次数（用于验证开阔深海快路跳过零额外开销）。
-    std::uint64_t inference_count() const noexcept { return inference_count_.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    [[nodiscard]] std::uint64_t inference_count() const noexcept {
+        return inference_count_.load(std::memory_order_relaxed);
+    }
     void reset_inference_count() const noexcept { inference_count_.store(0u, std::memory_order_relaxed); }
+
+    [[nodiscard]] Result<BeachSegResult> segment_result(const ImageView& bgr_frame,
+                                                        int out_w = kInputW,
+                                                        int out_h = kInputH) const;
 
     std::optional<BeachSegResult> segment(const ImageView& bgr_frame,
                                           int out_w = kInputW,
@@ -307,7 +327,6 @@ struct FishLetterboxMeta {
     double scale = 1.0;
     int src_w = 0;
     int src_h = 0;
-    // ROI 裁剪元信息（roi_w/roi_h <= 0 表示整帧，保持既有初始化 100% 向后兼容）。
     int roi_x = 0;
     int roi_y = 0;
     int roi_w = 0;
@@ -316,16 +335,12 @@ struct FishLetterboxMeta {
 
 struct FishRoiPreprocessOptions {
     bool suppress_non_water = true;
-    // 320x180 网格外扩 2px（720p 约 8px），保护贴近浅蓝水线过渡带的真鱼影不被抹除。
     int mask_dilate_small_px = 2;
-    // 非水域与木码头像素柔和混合向 YOLOv8 letterbox 中性灰 (114)，消除岸边暗斑且不引入黑边伪影。
     double suppress_blend = 0.72;
     int pad_px_720 = 36;
     double min_ocean_ratio = 0.015;
     double min_roi_w_720 = 240.0;
     double min_roi_h_720 = 180.0;
-    // 720p 等效缩放倍率上限（<=0 表示不限；生产海面 ROI / 瞄准局部裁窗建议 0.62~0.72，
-    // 防止 300x300 小窗被过度放大 2.5x 超出 YOLOv8n 鱼影训练尺度分布而掉检）。
     double max_scale_720 = 0.0;
 };
 
@@ -342,29 +357,42 @@ public:
 
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 2,
-              std::string* err_out = nullptr);
+              std::string* err_out = nullptr,
+              InferenceEp ep = InferenceEp::Auto);
     void reset() noexcept {
         session_.reset();
-        try {
-            lut_controller_.reset();
-        } catch (...) {
-        }
+        lut_controller_.reset();
     }
-    bool ready() const noexcept { return session_.loaded(); }
-    int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
 
     void set_lut_config(const FishDetLutConfig& cfg) { lut_controller_.set_config(cfg); }
     FishDetLutConfig lut_config() const { return lut_controller_.config(); }
     void reset_lut_state() { lut_controller_.reset(); }
     const FishDetLutController& lut_controller() const noexcept { return lut_controller_; }
 
+    [[nodiscard]] Result<std::vector<FishDetBox>> detect_result(const ImageView& bgr_frame,
+                                                                double conf_fish = 0.20,
+                                                                double conf_gold = 0.26,
+                                                                double nms_iou = 0.45) const;
+
     std::vector<FishDetBox> detect(const ImageView& bgr_frame,
                                    double conf_fish = 0.20,
                                    double conf_gold = 0.26,
                                    double nms_iou = 0.45) const;
 
-    // 紧致 ROI / 局部裁窗鱼影检测：在 roi_rect 内可选施加非水域与木码头低开销灰化抑制，
-    // 再 letterbox 至 384x640 推理，并将检测框精确映射回原图坐标系。
+    [[nodiscard]] Result<std::vector<FishDetBox>> detect_in_roi_result(
+        const ImageView& bgr_frame,
+        const Rect& roi_rect,
+        double conf_fish = 0.20,
+        double conf_gold = 0.26,
+        double nms_iou = 0.45,
+        const ImageView& water_mask_small = {},
+        const ImageView& pier_mask_small = {},
+        const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{}) const;
+
     std::vector<FishDetBox> detect_in_roi(const ImageView& bgr_frame,
                                           const Rect& roi_rect,
                                           double conf_fish = 0.20,
@@ -374,7 +402,6 @@ public:
                                           const ImageView& pier_mask_small = {},
                                           const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{}) const;
 
-    // 基于海面掩膜自动计算外扩安全边距的紧致外接框并检测；无海面或极小海面且 fallback_full_frame=true 时退回全图兜底。
     std::vector<FishDetBox> detect_with_ocean_mask(
         const ImageView& bgr_frame,
         const ImageView& ocean_mask_small,
@@ -416,24 +443,23 @@ private:
     mutable FishDetLutController lut_controller_;
 };
 
-// ---- 3b. 赶海 15 类 YOLOv8 检测器（beachcombing_det.onnx [1,3,544,960] & beachcombing_det_crop.onnx [1,3,384,384]） ----
-// 输出 [1, 19, N] (4 box + 15 cls)，输入尺寸在 load() 时由 ORT 会话动态读取，共用 letterbox(114) + RGB/255 + YOLO15 解码。
+// ---- 3b. 赶海 15 类 YOLOv8 检测器（beachcombing_det & beachcombing_det_crop） ----
 
-inline constexpr int kBeachClassShrimp = 0;               // 虾 / shrimp
-inline constexpr int kBeachClassCrab = 1;                 // 蟹 / crab
-inline constexpr int kBeachClassHermitCrab = 2;           // 寄居蟹 / hermit_crab
-inline constexpr int kBeachClassSeaUrchin = 3;            // 海胆 / sea_urchin
-inline constexpr int kBeachClassShell = 4;                // 贝壳 / shell
-inline constexpr int kBeachClassLangoustine = 5;          // 海螯虾 / langoustine
-inline constexpr int kBeachClassLangoustineFront = 6;     // 海螯虾正面 / langoustine_front (LOBSTER_WARNINGS)
-inline constexpr int kBeachClassClawedLobster = 7;        // 螯龙虾 / clawed_lobster
-inline constexpr int kBeachClassClawedLobsterFront = 8;   // 螯龙虾正面 / clawed_lobster_front
-inline constexpr int kBeachClassClawedLobsterRaised = 9;  // 螯龙虾举钳 / clawed_lobster_raised (LOBSTER_WARNINGS)
-inline constexpr int kBeachClassSpinyLobster = 10;        // 龙虾 / spiny_lobster (Ignored)
-inline constexpr int kBeachClassUnknown = 11;             // 未知 / unknown (Ignored)
-inline constexpr int kBeachClassOther = 12;               // 其他 / other (Ignored)
-inline constexpr int kBeachClassFishShadow = 13;          // 鱼影 / fish_shadow (Non-beachcombing)
-inline constexpr int kBeachClassReefRock = 14;            // 礁岩 / reef_rock (擦除 deep_ocean 4px)
+inline constexpr int kBeachClassShrimp = 0;
+inline constexpr int kBeachClassCrab = 1;
+inline constexpr int kBeachClassHermitCrab = 2;
+inline constexpr int kBeachClassSeaUrchin = 3;
+inline constexpr int kBeachClassShell = 4;
+inline constexpr int kBeachClassLangoustine = 5;
+inline constexpr int kBeachClassLangoustineFront = 6;
+inline constexpr int kBeachClassClawedLobster = 7;
+inline constexpr int kBeachClassClawedLobsterFront = 8;
+inline constexpr int kBeachClassClawedLobsterRaised = 9;
+inline constexpr int kBeachClassSpinyLobster = 10;
+inline constexpr int kBeachClassUnknown = 11;
+inline constexpr int kBeachClassOther = 12;
+inline constexpr int kBeachClassFishShadow = 13;
+inline constexpr int kBeachClassReefRock = 14;
 inline constexpr int kBeachDetectorNumClasses = 15;
 
 const char* beach_class_to_string(int class_id) noexcept;
@@ -472,10 +498,10 @@ struct BeachLetterboxMeta {
     double scale = 1.0;
     int src_w = 0;
     int src_h = 0;
-    int offset_x = 0; // detect_crop 左上角 cx0，解码坐标回加
-    int offset_y = 0; // detect_crop 左上角 cy0
-    int clip_w = 0;   // 原图全尺寸宽（<=0 时默认 offset_x + src_w）
-    int clip_h = 0;   // 原图全尺寸高（<=0 时默认 offset_y + src_h）
+    int offset_x = 0;
+    int offset_y = 0;
+    int clip_w = 0;
+    int clip_h = 0;
 };
 
 class BeachDetectorAI {
@@ -494,18 +520,30 @@ public:
 
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 1,
-              std::string* err_out = nullptr);
+              std::string* err_out = nullptr,
+              InferenceEp ep = InferenceEp::Auto);
     void reset() noexcept;
-    bool ready() const noexcept { return session_.loaded(); }
-    int intra_threads() const noexcept { return session_.intra_threads(); }
-    int input_width() const noexcept { return input_w_; }
-    int input_height() const noexcept { return input_h_; }
+    [[nodiscard]] bool ready() const noexcept { return session_.loaded(); }
+    [[nodiscard]] int intra_threads() const noexcept { return session_.intra_threads(); }
+    [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return session_.active_ep(); }
+    void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept { session_.set_outcome_hook(hook, ctx); }
+    [[nodiscard]] int input_width() const noexcept { return input_w_; }
+    [[nodiscard]] int input_height() const noexcept { return input_h_; }
+
+    [[nodiscard]] Result<std::vector<BeachDetection>> detect_result(const ImageView& bgr_frame,
+                                                                    float conf = kDefaultConf,
+                                                                    float nms_iou = kDefaultNmsIou) const;
 
     std::vector<BeachDetection> detect(const ImageView& bgr_frame,
                                        float conf = kDefaultConf,
                                        float nms_iou = kDefaultNmsIou) const;
 
-    // Tracking-by-Crop 局部复核：围绕 center_xy 裁切 side=clamp(crop_size, 128, min(w,h)) 方形窗口推理，坐标回加 (cx0, cy0)。
+    [[nodiscard]] Result<std::vector<BeachDetection>> detect_crop_result(const ImageView& bgr_frame,
+                                                                         Point center_xy,
+                                                                         int crop_size = kDefaultCropSize,
+                                                                         float conf = kDefaultConf,
+                                                                         float nms_iou = kDefaultNmsIou) const;
+
     std::vector<BeachDetection> detect_crop(const ImageView& bgr_frame,
                                             Point center_xy,
                                             int crop_size = kDefaultCropSize,
@@ -539,7 +577,7 @@ private:
     int input_h_ = kDefaultFullH;
 };
 
-// ---- 4. 模型精度变体解析、受控预算加载与自适应并发/串行推理辅助（单模型独立加载，缺失时优雅回退纯视觉） ----
+// ---- 4. 模型精度变体解析与 CoastalAiBundle（底层统一委托 ModelRegistry 管理 8 模型） ----
 
 struct ResolvedModelVariant {
     std::filesystem::path path;
@@ -551,18 +589,11 @@ struct ResolvedModelVariant {
     std::string fallback_reason;
 };
 
-// 按统一命名优先级解析模型精度变体（overrides > overlay > resource > fallback）：
-// - fp32/auto: <stem>.onnx > <stem>_fp32.onnx
-// - fp16     : <stem>_fp16.onnx > <stem>_fp16_weights.onnx
-// - int8     : <stem>_int8.onnx > <stem>_int8_qdq_balanced.onnx > <stem>_int8_qdq_hiacc.onnx
-//              > <stem>_int8_qdq_fast.onnx > 其余 <stem>_int8*.onnx（字典序第一）
-// 对候选文件执行大小与 ONNX ModelProto 头校验；缺失或损坏时自动回退默认 <stem>.onnx 并标记 fell_back=true。
 ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
                                            std::string_view dir,
                                            std::string_view stem,
                                            std::string_view precision_pref);
 
-// 支持兼容旧目录列表的模型精度变体解析（先查 primary_dir，再按顺序查 fallback_dirs，保持三层目录优先级）。
 ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
                                            std::string_view primary_dir,
                                            const std::vector<std::string_view>& fallback_dirs,
@@ -571,6 +602,7 @@ ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
 
 struct CoastalAiLoadOptions {
     InferenceConfig inference = InferenceConfig::from_cores(1, 0);
+    InferenceEp inference_ep = InferenceEp::Auto;
     std::string coastal_seg_precision = "auto";
     std::string fish_det_precision = "auto";
     std::string reticle_cls_precision = "auto";
@@ -578,12 +610,15 @@ struct CoastalAiLoadOptions {
     std::string beach_seg_precision = "auto";
     std::string beachcombing_det_precision = "auto";
     std::string beachcombing_det_crop_precision = "auto";
+    std::string chop_tile_seg_precision = "auto";
     bool enable_beach_seg = true;
     bool load_beachcombing_detectors = true;
+    bool lazy_load = false;
+    double idle_ttl_s = 120.0;
+    std::filesystem::path nnapi_cache_path;
     bool fish_det_lut_enabled = false;
     FishDetLutConfig fish_det_lut{};
 
-    // 读取 PETIT_ORT_THREADS、PETIT_FISH_DET_LUT* 与全部 7 项 PETIT_MODEL_PRECISION_* 环境变量。
     static CoastalAiLoadOptions from_env(int real_cores_override = 0) noexcept;
 };
 
@@ -591,6 +626,7 @@ struct CoastalAiModelLoadStatus {
     std::string model_id;
     ModelPrecision requested = ModelPrecision::Auto;
     ModelPrecision resolved = ModelPrecision::Auto;
+    ActiveExecutionProvider active_ep = ActiveExecutionProvider::Cpu;
     std::string filename;
     std::string rel_path;
     int intra_threads = 0;
@@ -613,6 +649,7 @@ struct CoastalAiLoadReport {
     CoastalAiModelLoadStatus beach_seg{};
     CoastalAiModelLoadStatus beachcombing_det{};
     CoastalAiModelLoadStatus beachcombing_det_crop{};
+    CoastalAiModelLoadStatus chop_tile_seg{};
 
     std::string format_diag_summary() const;
 };
@@ -625,9 +662,7 @@ struct CoastalParallelOptions {
     double conf_fish = 0.18;
     double conf_gold = 0.24;
     double nms_iou = 0.45;
-    // 巡逻/连续帧：用上一帧 t-1 ocean_mask 先行构造 fish_det ROI，与当前帧 t coastal_seg 真并行。
     bool use_prev_mask_roi = true;
-    // 静止镜头定点钓鱼：直接复用首帧缓存 seg，零重跑 coastal_seg。
     bool skip_seg_when_cached = false;
     bool fallback_full_frame_if_no_roi = true;
     FishRoiPreprocessOptions roi_opts{};
@@ -648,26 +683,31 @@ struct CoastalAiBundle {
     ReticleClassifierAI reticle;
     CoastalSegmenterAI segmenter;
     FishDetectorOnnx fish;
-    // 单实例按需常驻内陆分割模型（默认 v7 480x288；切换 v6/v4 时释放旧实例后再加载，避免多版本并存占内存）。
     mutable InlandSegmenterAI inland_seg;
     BeachSegmenterAI beach_seg;
     mutable BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
     mutable BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
+    mutable ChopTileSegmenterAI chop_tile;
+
+    CoastalAiBundle();
+    ~CoastalAiBundle();
+    CoastalAiBundle(const CoastalAiBundle&) = delete;
+    CoastalAiBundle& operator=(const CoastalAiBundle&) = delete;
+
+    // 仅记录配置与预算、零启动加载（供生产按需懒加载与空闲释放使用）。
+    void configure_lazy(const ResourceResolver& resolver, const CoastalAiLoadOptions& opts);
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
-    // 专模专用核数绑定加载（显式分核接口，保留向后兼容）。
-    bool load_from_resolver_split(const ResourceResolver& resolver,
-                                  int seg_threads = 2,
-                                  int fish_threads = 2,
-                                  int reticle_threads = 2);
-    // 生产统一加载入口：强制执行 <=50% 真实 CPU 核数硬上限、预算门禁与分模型精度变体解析及损坏回退。
+
+    // 生产与测试统一加载入口（强制 <=50% CPU 核数硬上限、变体回退与 NNAPI/XNNPACK 策略；lazy_load=true 时仅配置）。
     bool load_from_resolver_with_options(const ResourceResolver& resolver,
                                          const CoastalAiLoadOptions& opts,
                                          std::vector<std::string>* diag_warnings = nullptr);
-    // 按需线程安全懒加载赶海双检测器（load_beachcombing_detectors=false 初始化后首次进入赶海时调用，严守同一 effective_budget）。
+
     bool ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
                                               std::vector<std::string>* diag_warnings = nullptr) const;
-    // 统一内陆分割模型解析入口：默认 v7，按需切换 v6/v4（切换时释放旧版本）；缺失或失败时按 所选 -> v7 -> v6 -> v4 逐级回退。
+
+    // 内陆分割统一收口至现役主力 inland_seg_v7（按需懒加载，移除 v4/v6 死回退分支）。
     const InlandSegmenterAI* resolve_inland_segmenter(std::string_view line_model = "v7",
                                                       const ResourceResolver* resolver = nullptr,
                                                       bool* used_v4_out = nullptr,
@@ -675,28 +715,37 @@ struct CoastalAiBundle {
                                                       std::string* active_version_out = nullptr,
                                                       bool* fell_back_out = nullptr) const;
 
+    // 砍树分割统一收编至 ModelRegistry 按需懒加载（消除 task_woodcutting 私有独立实例）。
+    const ChopTileSegmenterAI* resolve_chop_tile_segmenter(const ResourceResolver* resolver = nullptr,
+                                                           std::vector<std::string>* diag_warnings = nullptr,
+                                                           std::string* resolved_filename_out = nullptr) const;
+
+    void prepare_for_action(std::string_view action_name,
+                            double now_s,
+                            std::vector<std::string>* diag_warnings = nullptr) const;
+    bool release_model(perception::onnx::ModelId id) const noexcept;
+    std::size_t release_idle(double now_s, double idle_ttl_s = -1.0) const noexcept;
+    void release_all() const noexcept;
+
+    [[nodiscard]] perception::onnx::ModelRegistry& registry() noexcept { return *registry_; }
+    [[nodiscard]] const perception::onnx::ModelRegistry& registry() const noexcept { return *registry_; }
+
     std::string active_inland_version() const;
     bool allow_parallel() const noexcept { return allow_parallel_; }
     const CoastalAiLoadReport& load_report() const noexcept { return load_report_; }
 
-    // 线程安全双模型推理入口：
-    // - allow_parallel_ == true (budget >= 2) 时将 coastal_seg 与 fish_det 分派至独立线程并发执行；
-    // - allow_parallel_ == false (budget == 1) 时严格串行：先 1 核 coastal_seg，再用本帧最新掩膜 1 核 fish_det。
+    // 双模型并行/串行推理入口：使用常驻 SingleWorkerExecutor 消除每帧 std::async 线程建毁开销。
     CoastalParallelResult segment_and_detect_fish_parallel(
         const ImageView& bgr_frame,
         const CoastalSegResult* prev_or_cached_seg = nullptr,
         const CoastalParallelOptions& opts = CoastalParallelOptions{}) const;
 
 private:
+    void sync_load_report_from_registry() const;
+
     bool allow_parallel_ = true;
     mutable CoastalAiLoadReport load_report_{};
-    mutable std::unique_ptr<std::mutex> lazy_inland_mu_ = std::make_unique<std::mutex>();
-    mutable std::string active_inland_version_;
-    mutable std::unique_ptr<std::mutex> lazy_beach_det_mu_ = std::make_unique<std::mutex>();
-    std::string deferred_inland_seg_precision_ = "auto";
-    int deferred_inland_seg_threads_ = 1;
-    std::string deferred_beach_det_precision_ = "auto";
-    std::string deferred_beach_crop_precision_ = "auto";
+    mutable std::unique_ptr<perception::onnx::ModelRegistry> registry_;
 };
 
 } // namespace petit

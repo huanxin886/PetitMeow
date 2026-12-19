@@ -637,6 +637,7 @@ object ObservabilityRedactor {
         "entryNode",
         "appliedSummary",
         "ortAllowSpinningDisabled",
+        "inferenceEp",
     )
 
     /** 严禁进入导出/证据包的敏感键名（命中任意词根即整项剔除，防止明文或无前缀值漏出）。 */

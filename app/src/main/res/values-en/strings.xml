@@ -2386,6 +2386,14 @@
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_title">Local Vision Inference</string>
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
+    <string name="settings_ai_ep_title">Inference Backend (EP)</string>
+    <string name="settings_ai_ep_desc">Auto mode probes Android NNAPI for accuracy and speed first, falling back seamlessly to XNNPACK if needed</string>
+    <string name="settings_ai_ep_auto">Auto (NNAPI / XNNPACK)</string>
+    <string name="settings_ai_ep_nnapi">NNAPI (Hardware)</string>
+    <string name="settings_ai_ep_xnnpack">XNNPACK (CPU Fast)</string>
+    <string name="settings_ai_ep_cpu">CPU (Fallback)</string>
+    <string name="settings_ai_ep_ncnn_legacy">NCNN (Legacy)</string>
+    <string name="settings_ai_ep_ncnn_migrate_hint">Keeping legacy NCNN setting; select any option below to migrate to the new backend</string>
     <string name="settings_ai_threads_title">Inference Thread Cap</string>
     <string name="settings_ai_threads_summary">Detected %1$d cores · Cap %2$d (≤50%%)</string>
     <string name="settings_ai_threads_auto">Auto (Cap %1$d)</string>
@@ -2416,7 +2424,7 @@
     <string name="settings_ai_precision_column_precision">Precision</string>
     <string name="settings_ai_precision_absent_short">Classical CV fallback</string>
     <string name="settings_ai_precision_fixed_short">%1$s only</string>
-    <string name="search_keywords_ai_inference">local vision inference threads cores cpu cap model precision fp32 fp16 int8 quantized onnx coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop inland white-line tilled soil beach beachcombing</string>
+    <string name="search_keywords_ai_inference">local vision inference backend ep nnapi xnnpack hardware acceleration threads cores cpu cap model precision fp32 fp16 int8 quantized onnx coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop inland white-line tilled soil beach beachcombing</string>
 
     <!-- Four-tier device configuration check & pre-start warning -->
     <string name="settings_device_config_check_title">Check Device Config</string>

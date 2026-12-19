@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.LogSeverityFilter
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
@@ -136,6 +137,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_AI_INFERENCE_THREADS_FLOW
     suspend fun setAiInferenceThreads(threads: Int) = Unit
 
+    /** 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）；仅本机生效，绝不跨机导入导出 */
+    val aiInferenceEp: StateFlow<InferenceEp>
+        get() = DEFAULT_AI_INFERENCE_EP_FLOW
+    suspend fun setAiInferenceEp(ep: InferenceEp) = Unit
+
     /** 各受管本地模型的持久化精度偏好（未命中实存变体时由扫描层与 C++ 自动回退） */
     val aiPrecisionCoastalSeg: StateFlow<ModelPrecision>
         get() = DEFAULT_AI_PRECISION_FLOW
@@ -255,6 +261,7 @@ interface AppSettingsGateway {
         private val DEFAULT_RESOLUTION_POLICY_FLOW = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)
         private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
         private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
+        private val DEFAULT_AI_INFERENCE_EP_FLOW = MutableStateFlow(InferenceEp.AUTO)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_AUTO_SYNC_FLOW = MutableStateFlow(false)

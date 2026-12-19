@@ -318,16 +318,114 @@ object DiagnosticExportFormatter {
                 ev.errorCode?.takeIf(String::isNotBlank)?.let { sb.append(" error_code=").append(it) }
                 sb.append(formatRepeatSuffix(count))
                 ev.evidence["detail"]
-                    ?.replace("\r\n", " ")
-                    ?.replace('\r', ' ')
-                    ?.replace('\n', ' ')
-                    ?.trim()
-                    ?.takeIf(String::isNotBlank)
+                    ?.let(::sanitizeSingleLine)
                     ?.let { sb.append(" detail=").append(it) }
                 sb.append('\n')
             }
         }
 
+        val epLines = collectModelEpSummaryLines(snapshot, events)
+        if (epLines.isNotEmpty()) {
+            sb.append("\n[Model Execution Provider]\n")
+            for (line in epLines) {
+                sb.append("- ").append(line).append('\n')
+            }
+        }
+
         return ObservabilityRedactor.redactText(sb.toString(), dynamicSecrets)
+    }
+
+    private fun sanitizeSingleLine(raw: String): String? =
+        raw.replace("\r\n", " ")
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+            .trim()
+            .takeIf(String::isNotBlank)
+
+    private fun collectModelEpSummaryLines(
+        snapshot: AuthoritativeRunSnapshot,
+        events: List<StructuredLogEvent>,
+    ): List<String> {
+        val lines = LinkedHashSet<String>()
+        val coveredTaskEpCodes = HashSet<Pair<String, String>>()
+        val coveredTaskStatusOnly = HashSet<String>()
+        for (ev in events) {
+            val epCode = resolveEpErrorCode(ev.errorCode, ev.evidence)
+            val actualEp = ev.evidence["actual_ep"]?.takeIf(String::isNotBlank)
+                ?: ev.evidence["active_ep"]?.takeIf(String::isNotBlank)
+                ?: ev.evidence["ep"]?.takeIf(String::isNotBlank)
+            val requestedEp = ev.evidence["requested_ep"]?.takeIf(String::isNotBlank)
+            if (epCode == null && actualEp == null) continue
+            val instanceId = ev.taskInstanceId?.takeIf(String::isNotBlank)
+            if (instanceId != null) {
+                if (epCode != null) {
+                    coveredTaskEpCodes.add(instanceId to epCode)
+                } else {
+                    coveredTaskStatusOnly.add(instanceId)
+                }
+            }
+            lines += formatModelEpLine(
+                scope = ev.stage,
+                code = epCode,
+                model = ev.evidence["model"]?.takeIf(String::isNotBlank),
+                requestedEp = requestedEp,
+                actualEp = actualEp,
+                repeatCount = ev.effectiveRepeatCount(),
+                detail = ev.evidence["fallback_reason"] ?: ev.evidence["detail"],
+            )
+        }
+        for (t in snapshot.tasks) {
+            val epCode = resolveEpErrorCode(t.errorCode, t.evidence)
+            val actualEp = t.evidence["actual_ep"]?.takeIf(String::isNotBlank)
+                ?: t.evidence["active_ep"]?.takeIf(String::isNotBlank)
+                ?: t.evidence["ep"]?.takeIf(String::isNotBlank)
+            val requestedEp = t.evidence["requested_ep"]?.takeIf(String::isNotBlank)
+            if (epCode == null && actualEp == null) continue
+            if (epCode != null && (t.taskInstanceId to epCode) in coveredTaskEpCodes) continue
+            if (epCode == null && t.taskInstanceId in coveredTaskStatusOnly) continue
+            lines += formatModelEpLine(
+                scope = t.taskName,
+                code = epCode,
+                model = t.evidence["model"]?.takeIf(String::isNotBlank),
+                requestedEp = requestedEp,
+                actualEp = actualEp,
+                repeatCount = t.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 },
+                detail = t.evidence["fallback_reason"] ?: t.evidence["detail"],
+            )
+        }
+        return lines.toList()
+    }
+
+    private fun resolveEpErrorCode(errorCode: String?, evidence: Map<String, String>): String? {
+        val candidate = when {
+            errorCode == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                errorCode == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN -> errorCode
+            else -> evidence["degradedErrorCode"]?.takeIf {
+                it == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                    it == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN
+            }
+        }
+        return candidate
+    }
+
+    private fun formatModelEpLine(
+        scope: String,
+        code: String?,
+        model: String?,
+        requestedEp: String?,
+        actualEp: String?,
+        repeatCount: Int?,
+        detail: String?,
+    ): String {
+        val sb = StringBuilder()
+        sb.append('[').append(scope.ifBlank { "model" }).append(']')
+        if (code != null) {
+            sb.append(' ').append(code).append(formatRepeatSuffix(repeatCount))
+        }
+        model?.let(::sanitizeSingleLine)?.let { sb.append(" model=").append(it) }
+        requestedEp?.let(::sanitizeSingleLine)?.let { sb.append(" requested_ep=").append(it) }
+        actualEp?.let(::sanitizeSingleLine)?.let { sb.append(" actual_ep=").append(it) }
+        detail?.let(::sanitizeSingleLine)?.let { sb.append(" detail=").append(it) }
+        return sb.toString()
     }
 }

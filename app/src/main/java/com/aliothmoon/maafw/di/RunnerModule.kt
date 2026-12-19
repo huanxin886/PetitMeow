@@ -142,6 +142,7 @@ val runnerModule = module {
             foregroundDisplayShortSide = { PetitAgentEnv.readForegroundDisplayShortSide(context) },
             backendProvider = settings.startupBackend::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
+            inferenceEpProvider = settings.aiInferenceEp::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
             onDisplaySummaryCaptured = { summary -> get<RunJournal>().updateDisplaySummary(summary) },
@@ -153,6 +154,7 @@ val runnerModule = module {
             debugMode = settings.debugMode::value,
             saveOnError = settings.saveOnError::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
+            inferenceEpProvider = settings.aiInferenceEp::value,
             modelPrecisionsProvider = modelPrecisionsProvider,
             fishDetLutProvider = fishDetLutProvider,
         )

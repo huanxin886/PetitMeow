@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.FpsStats
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
+import com.aliothmoon.maafw.runner.MODEL_INFERENCE_SUMMARY_EVENT
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunErrorCode
@@ -27,6 +28,7 @@ import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.SlidingFpsTracker
 import com.aliothmoon.maafw.runner.StopOrigin
+import com.aliothmoon.maafw.runner.isModelEpMetricEvent
 import com.aliothmoon.maafw.runner.isPetitMetricLine
 import com.aliothmoon.maafw.runner.parsePetitMetricLine
 import com.aliothmoon.maafw.runner.parseStructuredAgentLine
@@ -266,6 +268,7 @@ class TelemetryController internal constructor(
         val displayMode: String,
         val resolution: String,
         val safeInsets: String,
+        val inferenceEp: String,
     ) {
         var activeTask: LocalTaskState? = null
         var lastIndex = -1
@@ -518,6 +521,8 @@ class TelemetryController internal constructor(
                 ?: PetitAgentEnv.displayModeValue(settings.runMode.value, backendMode),
             resolution = settings.resolutionPreset.value.id,
             safeInsets = env[PetitAgentEnv.KEY_SAFE_INSETS] ?: "0,0,0,0",
+            inferenceEp = env[PetitAgentEnv.KEY_INFERENCE_EP]?.takeIf(String::isNotBlank)
+                ?: settings.aiInferenceEp.value.wire,
         )
     }
 
@@ -576,8 +581,18 @@ class TelemetryController internal constructor(
                 event.line.lineSequence().forEach { line ->
                     if (!event.fromStderr) {
                         if (isPetitMetricLine(line)) {
-                            val owner = run.activeTask ?: return@forEach
                             val payload = parsePetitMetricLine(line) ?: return@forEach
+                            if (payload.extras["event"] == MODEL_INFERENCE_SUMMARY_EVENT || isModelEpMetricEvent(payload)) {
+                                val explicitRunId = payload.extras["executionId"]
+                                    ?: payload.extras["execution_id"]
+                                    ?: payload.extras["metric_run"]
+                                if (!explicitRunId.isNullOrBlank() && explicitRunId != run.runId) {
+                                    return@forEach
+                                }
+                                metricsAccumulator.mergeMetric(payload)
+                                return@forEach
+                            }
+                            val owner = run.activeTask ?: return@forEach
                             if (!owner.accepts(run.runId, payload)) return@forEach
                             payload.fps?.let(owner.fpsTracker::record)
                             metricsAccumulator.mergeMetric(payload)
@@ -923,6 +938,8 @@ class TelemetryController internal constructor(
             tasks = run.completedTasks.toList(),
             recentLogs = run.recentLogs.toList(),
             stderrTail = run.stderrTail.toList(),
+            inferenceEp = run.inferenceEp,
+            modelEpNotes = snap.modelEpNotes,
         )
         cacheFinishedLocalReportLocked(rawReport)
         val auth = authoritativeSnapshotFlow?.value

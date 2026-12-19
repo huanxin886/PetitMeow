@@ -18,7 +18,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/fish_tracker.hpp"
 #include "petit/image.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -779,13 +779,17 @@ PETIT_TEST(V11DualModelParallel2Plus2AndRealOnnxBenchmark) {
 
     petit::ResourceResolver resolver(repo_res, fs::path{});
     petit::CoastalAiBundle bundle;
-    EXPECT_TRUE(bundle.load_from_resolver_split(resolver, /*seg_threads=*/2, /*fish_threads=*/2, /*reticle_threads=*/2));
+    petit::CoastalAiLoadOptions load_opts{};
+    load_opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+    load_opts.enable_beach_seg = false;
+    load_opts.load_beachcombing_detectors = false;
+    EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, load_opts));
     EXPECT_TRUE(bundle.segmenter.ready());
     EXPECT_TRUE(bundle.fish.ready());
     EXPECT_EQ(bundle.segmenter.intra_threads(), 2);
     EXPECT_EQ(bundle.fish.intra_threads(), 2);
     if (bundle.reticle.ready()) {
-        EXPECT_EQ(bundle.reticle.intra_threads(), 2);
+        EXPECT_EQ(bundle.reticle.intra_threads(), 4);
     }
 
     const petit::Image frame = make_coastal_fish_scene_1280x720({{900, 360}}, /*add_shore_dark_blotch=*/true, true);

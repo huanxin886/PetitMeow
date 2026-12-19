@@ -174,9 +174,10 @@ class SettingsViewModel(
 
     private val inferencePanel: Flow<InferenceSettingsUiState> = combine(
         appSettings.aiInferenceThreads,
+        appSettings.aiInferenceEp,
         storedModelPrecisions,
         scannedModelVariants,
-    ) { storedThreads, precisions, scanned ->
+    ) { storedThreads, inferenceEp, precisions, scanned ->
         val bounds = cpuBounds
         val clampedThreads = CpuTopologyProbe.clampConfiguredThreads(storedThreads, bounds.maxAllowedThreads)
         val scannedById = scanned.orEmpty().associateBy { it.spec.modelId }
@@ -200,6 +201,7 @@ class SettingsViewModel(
             realCpuCores = bounds.realCores,
             maxAllowedThreads = bounds.maxAllowedThreads,
             configuredThreads = clampedThreads,
+            inferenceEp = inferenceEp,
             models = models,
             scanned = scanned != null,
         )
@@ -389,6 +391,11 @@ class SettingsViewModel(
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 val clamped = CpuTopologyProbe.clampConfiguredThreads(intent.threads, cpuBounds.maxAllowedThreads)
                 appSettings.setAiInferenceThreads(clamped)
+            }
+
+            is SettingsIntent.SetInferenceEp -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setAiInferenceEp(intent.ep)
             }
 
             is SettingsIntent.SetModelPrecision -> viewModelScope.launch {

@@ -27,6 +27,7 @@ object PetitAgentEnv {
     const val KEY_DISPLAY_SHORT_SIDE = "PETIT_DISPLAY_SHORT_SIDE"
     const val KEY_OVERRIDES_DIR = "PETIT_OVERRIDES_DIR"
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
+    const val KEY_INFERENCE_EP = "PETIT_INFERENCE_EP"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
     const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
     const val KEY_MODEL_PRECISION_RETICLE_CLS = "PETIT_MODEL_PRECISION_RETICLE_CLS"
@@ -140,6 +141,7 @@ object PetitAgentEnv {
         piRoot: File,
         foregroundSafeInsets: SafeInsets,
         inferenceThreads: Int? = null,
+        inferenceEp: InferenceEp? = null,
         modelPrecisions: Map<String, String> = emptyMap(),
         displayDpi: Int = 0,
         displayShortSide: Int? = null,
@@ -165,6 +167,9 @@ object PetitAgentEnv {
             }
             if (inferenceThreads != null) {
                 put(KEY_ORT_THREADS, inferenceThreads.coerceAtLeast(0).toString())
+            }
+            if (inferenceEp != null) {
+                put(KEY_INFERENCE_EP, inferenceEp.wire)
             }
             if (modelPrecisions.isNotEmpty()) {
                 for (spec in ModelVariantScanner.MANAGED_MODELS) {

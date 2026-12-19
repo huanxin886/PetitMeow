@@ -70,6 +70,7 @@ import com.aliothmoon.maafw.project.ResourcePackManager
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.PreviewPort
@@ -605,6 +606,61 @@ private fun LocalVisionInferenceRows(
     locked: Boolean,
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
+    val epValue = when (inference.inferenceEp) {
+        InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+        InferenceEp.NNAPI -> stringResource(R.string.settings_ai_ep_nnapi)
+        InferenceEp.XNNPACK -> stringResource(R.string.settings_ai_ep_xnnpack)
+        InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
+        InferenceEp.NCNN -> stringResource(R.string.settings_ai_ep_ncnn_legacy)
+    }
+    var epExpanded by rememberSaveable { mutableStateOf(false) }
+    val epRevealToken = anchorRevealToken(SettingAnchors.AI_INFERENCE_EP)
+    LaunchedEffect(epRevealToken) {
+        if (epRevealToken != null) {
+            epExpanded = true
+        }
+    }
+
+    SettingSearchTarget(SettingAnchors.AI_INFERENCE_EP) {
+        MaaExpandableSettingRow(
+            title = stringResource(R.string.settings_ai_ep_title),
+            expanded = epExpanded,
+            onExpandedChange = { epExpanded = it },
+            icon = Icons.Outlined.Memory,
+            info = stringResource(R.string.settings_ai_ep_desc),
+            value = epValue,
+            enabled = true,
+        ) {
+            val epOptions = listOf(
+                InferenceEp.AUTO to stringResource(R.string.settings_ai_ep_auto),
+                InferenceEp.NNAPI to stringResource(R.string.settings_ai_ep_nnapi),
+                InferenceEp.XNNPACK to stringResource(R.string.settings_ai_ep_xnnpack),
+                InferenceEp.CPU to stringResource(R.string.settings_ai_ep_cpu),
+            )
+            if (inference.inferenceEp == InferenceEp.NCNN) {
+                Text(
+                    text = stringResource(R.string.settings_ai_ep_ncnn_migrate_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = MaaDesignTokens.Spacing.xs),
+                )
+            }
+            MaaSingleChoiceFlow(
+                options = epOptions,
+                selected = inference.inferenceEp,
+                enabled = !locked,
+                onSelect = { selected ->
+                    onSettingsIntent(
+                        SettingsIntent.SetInferenceEp(
+                            ep = selected,
+                            configurationLocked = locked,
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
     val threadsValue = if (inference.configuredThreads <= 0) {
         stringResource(R.string.settings_ai_threads_auto, inference.maxAllowedThreads)
     } else {

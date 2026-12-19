@@ -129,6 +129,7 @@ val logModule = module {
                     "manualResolutionPinned" to (policy == DisplayResolutionPolicy.MANUAL_FIXED).toString(),
                     "debugMode" to settings.debugMode.value.toString(),
                     "saveOnError" to settings.saveOnError.value.toString(),
+                    "inferenceEp" to settings.aiInferenceEp.value.wire,
                 )
             },
         )

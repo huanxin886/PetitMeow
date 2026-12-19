@@ -19,7 +19,7 @@
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
-#include "petit/ort_fish_engine.hpp"
+#include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/redline_detector.hpp"
 #include "petit/resource_resolver.hpp"

@@ -4,6 +4,7 @@
 #include "petit/json_lite.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -95,6 +96,20 @@ RegistryData& registry_data() {
     return data;
 }
 
+// 缓存 PETIT_MODEL_METRICS / MAAPETIT_MODEL_METRICS 解析结果，消除每帧两次 std::getenv 热路径开销。
+// -1=未初始化, 0=禁用, 1=启用；reset_for_tests() 时重置以便单测动态切换环境变量。
+std::atomic<int> g_metrics_enabled_cache{-1};
+
+bool probe_metrics_enabled_env() noexcept {
+    if (const char* v = std::getenv("PETIT_MODEL_METRICS"); v != nullptr && std::string_view(v) == "0") {
+        return false;
+    }
+    if (const char* v = std::getenv("MAAPETIT_MODEL_METRICS"); v != nullptr && std::string_view(v) == "0") {
+        return false;
+    }
+    return true;
+}
+
 thread_local std::string tls_task;
 thread_local std::string tls_action;
 
@@ -110,13 +125,12 @@ ModelMetricsRegistry& ModelMetricsRegistry::instance() {
 }
 
 bool ModelMetricsRegistry::is_enabled() noexcept {
-    if (const char* v = std::getenv("PETIT_MODEL_METRICS"); v != nullptr && std::string_view(v) == "0") {
-        return false;
+    int cached = g_metrics_enabled_cache.load(std::memory_order_relaxed);
+    if (cached < 0) {
+        cached = probe_metrics_enabled_env() ? 1 : 0;
+        g_metrics_enabled_cache.store(cached, std::memory_order_relaxed);
     }
-    if (const char* v = std::getenv("MAAPETIT_MODEL_METRICS"); v != nullptr && std::string_view(v) == "0") {
-        return false;
-    }
-    return true;
+    return cached != 0;
 }
 
 void ModelMetricsRegistry::record(std::string_view model, double elapsed_ms, bool ok) {
@@ -174,6 +188,7 @@ std::vector<ModelTimingSummary> ModelMetricsRegistry::snapshot_all() const {
 }
 
 void ModelMetricsRegistry::reset_for_tests() {
+    g_metrics_enabled_cache.store(-1, std::memory_order_relaxed);
     auto& d = registry_data();
     std::lock_guard<std::mutex> lock(d.mu);
     d.buckets.clear();

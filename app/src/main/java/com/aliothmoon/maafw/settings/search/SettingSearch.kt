@@ -73,6 +73,7 @@ object SettingAnchors {
     const val MCP_SETTINGS = "mcp.entry"
     const val AI_SETTINGS = "ai.entry"
     const val DEVICE_CONFIG_CHECK = "ai.device_config_check"
+    const val AI_INFERENCE_EP = "ai.inference_ep"
     const val AI_INFERENCE_THREADS = "ai.inference_threads"
     const val AI_INFERENCE_PRECISION = "ai.inference_precision"
     const val FISH_DET_LUT = "experimental.fish_det_lut"
@@ -234,6 +235,13 @@ object SettingSearchIndex {
             SettingAnchors.DEVICE_CONFIG_CHECK,
             R.string.settings_device_config_check_desc,
             R.string.search_keywords_device_config,
+        ),
+        entry(
+            R.string.settings_ai_ep_title,
+            ai,
+            SettingAnchors.AI_INFERENCE_EP,
+            R.string.settings_ai_ep_desc,
+            R.string.search_keywords_ai_inference,
         ),
         entry(
             R.string.settings_ai_threads_title,

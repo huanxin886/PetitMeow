@@ -21,6 +21,7 @@
 #include "petit/maa_agent_adapters.hpp"
 #include "petit/model_metrics.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/task_metric_stream.hpp"
 #include "petit/user_log.hpp"
@@ -469,19 +470,27 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
         }
     }
 
-    const auto ort = petit::probe_onnxruntime_library("libonnxruntime.so");
+    // 绑定统一模型诊断发射器（MODEL_EP_FALLBACK / MODEL_EP_CIRCUIT_OPEN / 5s 限流错误走 @@PETIT:METRIC@@）。
+    petit::perception::onnx::ModelDiagnostics::instance().set_emitter(
+        petit::common::ProtocolEmitter([sink = log_sink](std::string_view line) {
+            if (!line.empty()) {
+                sink.emit_line(line, false);
+            }
+        }));
+
     auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
+    ai_load_opts.inference_ep = inference_ep;
     ai_load_opts.load_beachcombing_detectors = false;
-    std::vector<std::string> ai_warnings;
-    (void)coastal_ai.load_from_resolver_with_options(resolver, ai_load_opts, &ai_warnings);
-    for (const auto& warn : ai_warnings) {
-        log_diag("AI模型回退提示: " + warn);
-    }
+    // 启动期按需懒加载：零常驻线程池占用，进入具体 Action 时由 ModelRegistry 按需加载并按空闲 TTL 释放。
+    ai_load_opts.lazy_load = true;
+    coastal_ai.configure_lazy(resolver, ai_load_opts);
+
+    // 复用唯一 OrtRuntime::instance()，消除原启动期重复 probe_onnxruntime_library dlopen 开销。
     const auto& ort_rt = petit::OrtRuntime::instance();
-    const auto& fish_det_status = coastal_ai.load_report().fish_det;
-    const std::string fish_model_tag = fish_det_status.ready
-        ? ("ready:" + fish_det_status.filename)
-        : std::string("absent");
+    const std::string ort_tag = ort_rt.available()
+        ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()) +
+           (ort_rt.nnapi_available() ? "+nnapi" : ""))
+        : ("degraded:" + ort_rt.last_error());
 
     const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()
         ? std::string("720p_default")
@@ -493,14 +502,9 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
              " insets=" + insets_str +
              " insets_ref_short=" + std::to_string(safe_insets_ref_short_side) +
              " ep=" + std::string(petit::inference_ep_to_string(inference_ep)) +
-             " fish_onnx=" + fish_model_tag +
-             " ort=" + (ort.loaded ? (ort.version_string + "/api" + std::to_string(ort.negotiated_api_version))
-                                    : ("degraded:" + ort.error)));
-    log_diag("CoastalAiBundle 加载: ort=" +
-             (ort_rt.available()
-                  ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
-                  : ("degraded:" + ort_rt.last_error())) +
-             " " + coastal_ai.load_report().format_diag_summary());
+             " fish_det=lazy" +
+             " ort=" + ort_tag);
+    log_diag("ModelRegistry 懒加载已就绪: ort=" + ort_tag + " " + coastal_ai.load_report().format_diag_summary());
 }
 
 void AgentRuntime::init_from_env() {
@@ -582,7 +586,24 @@ MaaBool run_guarded_action(MaaContext* context,
                 base_log(msg);
             }
         };
+        // 按需准备本 Action 必需的最小模型集（自动卸载前序非必需模型，零常驻闲置占用）。
+        {
+            const double now_s = std::chrono::duration<double>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count();
+            std::vector<std::string> model_warns;
+            rt->coastal_ai.prepare_for_action(action_name, now_s, &model_warns);
+            for (const auto& w : model_warns) {
+                rt->log_diag("AI模型回退提示: " + w);
+            }
+        }
         const bool ok = fn(session.task_ctx, param_sv);
+        {
+            const double end_now_s = std::chrono::duration<double>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count();
+            (void)rt->coastal_ai.release_idle(end_now_s);
+        }
         if (inner_task_result_emitted.load(std::memory_order_relaxed)) {
             return ok ? 1 : 0;
         }
@@ -743,6 +764,7 @@ void* register_inproc_with_api(MaaResource* maa_resource,
             for (const char* name : session->registered_names) {
                 (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
             }
+            petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
             return nullptr;
         }
         session->registered_names.push_back(actions[i].name);
@@ -785,6 +807,7 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
     }
     session->runtime.log_diag("已注销 " + std::to_string(session->registered_names.size()) +
                               " 个进程内自定义 Action");
+    petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
 }
 
 PETIT_INPROC_API void petit_agent_inproc_request_stop(void* handle) {

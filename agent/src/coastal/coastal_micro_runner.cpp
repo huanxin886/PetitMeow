@@ -14,6 +14,8 @@
 #include "petit/coastal/tongs_catch_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/tasks_v2.hpp"
 
 namespace petit::coastal {
@@ -493,6 +495,11 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
         ++res.ticks_executed;
         session.touch_heartbeat(now_s);
 
+        // 绑定单帧感知缓存：同帧 coastal_seg 与 beach_seg 共享唯一一次 1280x720->320x192 降采样，消除重复缩放。
+        perception::FramePerception tick_fp;
+        tick_fp.reset_for_frame(frame.view(), static_cast<std::uint64_t>(res.ticks_executed));
+        perception::onnx::ScopedFramePerception tick_fp_scope(tick_fp);
+
         // 1. 海岸分割与赶海 15 类检测前置（严守串行与 thermal_infer_stride 节流）：
         //    赶海模式下若存在 {6, 9} 龙虾/海螯虾警戒姿态，优先停步勿出钳；同时用 class 14 礁岩 4px 擦除 deep_ocean。
         const int eff_stride = std::clamp(cfg.thermal_infer_stride, 1, 6);
@@ -667,6 +674,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                 Image verify_excl;
                 const OceanSegmentResult* verify_ocean_ptr = nullptr;
                 if (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready()) {
+                    perception::FramePerception verify_fp;
+                    verify_fp.reset_for_frame(vcap.value.view(), 0u);
+                    perception::onnx::ScopedFramePerception verify_fp_scope(verify_fp);
                     const BeachSegmenterAI* verify_beach_seg =
                         ctx.coastal_ai->beach_seg.ready() ? &ctx.coastal_ai->beach_seg : nullptr;
                     const CoastalSceneSegment vscene =

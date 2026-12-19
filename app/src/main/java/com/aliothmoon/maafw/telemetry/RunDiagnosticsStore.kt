@@ -8,6 +8,7 @@ import com.aliothmoon.maafw.log.LogExportCollector
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
 import kotlinx.serialization.EncodeDefault
@@ -105,6 +106,10 @@ data class RunDiagnosticReport(
     @SerialName("display_generation") val displayGeneration: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("post_timeout_inputs") val postTimeoutInputs: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("inference_ep") val inferenceEp: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("model_ep_notes") val modelEpNotes: List<String> = emptyList(),
 ) {
     companion object {
         const val OUTCOME_OK = "ok"
@@ -173,6 +178,36 @@ data class RunDiagnosticReport(
                     repeatCount = t.evidence["repeat_count"]?.toIntOrNull()?.takeIf { it > 1 },
                 )
             }
+            fun sanitizeSingleLine(raw: String?): String? =
+                raw?.replace("\r\n", " ")?.replace('\r', ' ')?.replace('\n', ' ')
+                    ?.trim()?.takeIf(String::isNotBlank)
+
+            val extractedEpNotes = snapshot.tasks.mapNotNull { t ->
+                val epCode = when {
+                    t.errorCode == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                        t.errorCode == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN -> t.errorCode
+                    else -> t.evidence["degradedErrorCode"]?.takeIf {
+                        it == ObservabilityErrorCode.MODEL_EP_FALLBACK ||
+                            it == ObservabilityErrorCode.MODEL_EP_CIRCUIT_OPEN
+                    }
+                }
+                val model = sanitizeSingleLine(t.evidence["model"])
+                val actualEp = sanitizeSingleLine(
+                    t.evidence["actual_ep"] ?: t.evidence["active_ep"] ?: t.evidence["ep"],
+                )
+                val requestedEp = sanitizeSingleLine(t.evidence["requested_ep"])
+                if (epCode == null && actualEp == null) return@mapNotNull null
+                val detail = sanitizeSingleLine(t.evidence["fallback_reason"] ?: t.evidence["detail"])
+                val cleanTask = sanitizeSingleLine(t.taskName) ?: "model"
+                buildString {
+                    append('[').append(cleanTask).append("] ")
+                    append(epCode ?: "MODEL_EP")
+                    if (model != null) append(" model=").append(model)
+                    if (requestedEp != null) append(" requested_ep=").append(requestedEp)
+                    if (actualEp != null) append(" actual_ep=").append(actualEp)
+                    if (detail != null) append(" detail=").append(detail)
+                }
+            }.distinct()
             return RunDiagnosticReport(
                 runId = snapshot.executionId ?: snapshot.appSessionId,
                 startedAtMs = started,
@@ -197,6 +232,7 @@ data class RunDiagnosticReport(
                 diagnosticsIncomplete = snapshot.diagnosticsHealth.degraded.takeIf { it },
                 displayGeneration = snapshot.displaySummary?.displayGeneration,
                 postTimeoutInputs = snapshot.postTimeoutInputEvidenceCount,
+                modelEpNotes = extractedEpNotes,
             )
         }
     }
@@ -269,6 +305,8 @@ data class RunDiagnosticReport(
             fpsP50 = fpsP50,
             fpsP95 = fpsP95,
             tasks = mergedTasks,
+            inferenceEp = inferenceEp ?: projected.inferenceEp,
+            modelEpNotes = (modelEpNotes + projected.modelEpNotes).distinct(),
         )
     }
 }
@@ -855,6 +893,9 @@ class RunDiagnosticsStore(
             }
             sb.append("duration_ms: ").append(scrubbed.durationMs).append('\n')
             if (scrubbed.backend.isNotBlank()) sb.append("backend: ").append(scrubbed.backend).append('\n')
+            scrubbed.inferenceEp?.takeIf(String::isNotBlank)?.let {
+                sb.append("inference_ep: ").append(it).append('\n')
+            }
             if (scrubbed.displayMode.isNotBlank()) sb.append("display_mode: ").append(scrubbed.displayMode).append('\n')
             if (scrubbed.resolution.isNotBlank()) sb.append("resolution: ").append(scrubbed.resolution).append('\n')
             sb.append("safe_insets: ").append(scrubbed.safeInsets).append('\n')
@@ -904,6 +945,10 @@ class RunDiagnosticsStore(
                     }
                 }
             }
+            if (scrubbed.modelEpNotes.isNotEmpty()) {
+                sb.append("\n[Model Execution Provider]\n")
+                scrubbed.modelEpNotes.forEach { sb.append("- ").append(it).append('\n') }
+            }
             if (scrubbed.recentLogs.isNotEmpty()) {
                 sb.append("\n[Recent Logs]\n")
                 scrubbed.recentLogs.takeLast(25).forEach { sb.append(it).append('\n') }
@@ -945,6 +990,8 @@ class RunDiagnosticsStore(
             stderrTail = stderrTail
                 .takeLast(MAX_STORED_STDERR_LINES)
                 .map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+            inferenceEp = inferenceEp?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+            modelEpNotes = modelEpNotes.map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
             screenshots = mergedShots,
         )
 
