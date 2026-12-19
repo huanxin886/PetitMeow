@@ -93,9 +93,13 @@ data class AppSettings(
     @PrefKey(default = "true")
     val saveOnError: String = "true",
 
-    /** [com.aliothmoon.maafw.theme.ThemeStyle] 的 name；DEFAULT 为经典暖石蓝，ARC 为 Arc 精密视界 */
+    /** [com.aliothmoon.maafw.theme.ThemeStyle] 的 name；DEFAULT 为经典暖石蓝，ARC 为 Arc 精密视界，CUSTOM 为自定义 */
     @PrefKey(default = "DEFAULT")
     val themeStyle: String = "DEFAULT",
+
+    /** [com.aliothmoon.maafw.theme.CustomThemeConfig] 序列化文本；仅在 themeStyle == CUSTOM 时生效 */
+    @PrefKey(default = "")
+    val customThemeConfig: String = "",
 
     /** 页面缩放：`auto` 按屏幕推荐，或 80–110 的百分比；见 [com.aliothmoon.maafw.theme.UiScale] */
     @PrefKey(default = "auto")

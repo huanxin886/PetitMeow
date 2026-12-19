@@ -124,11 +124,13 @@ private val BlueDark = createDarkColorScheme(
  * - DEFAULT：暖石色 + 钴蓝经典卡片布局
  * - ARC：Arc 精密视界（深色优先 / 浅色同等完整、克制单蓝、平铺账本与零弹动效）
  * - WARM_PAPER：星屿暖纸三层微立体 + 露卡青 / 暖琥珀克制点缀 + 等宽数字
+ * - CUSTOM：自定义主题（自由配置主题色、强调色、背景色与卡片外观）
  */
 enum class ThemeStyle {
     DEFAULT,
     ARC,
     WARM_PAPER,
+    CUSTOM,
 }
 
 /** 盘上是已下线或非法值时无异常回落 [ThemeStyle.DEFAULT] */
@@ -294,7 +296,7 @@ data class MaaPalette(
     val accents: List<MaaTone> get() = listOf(info, violet, warning, success)
 }
 
-private val LightMaaPalette = MaaPalette(
+internal val LightMaaPalette = MaaPalette(
     success = MaaTone(Color(0xFF059669), Color(0xFFD1FAE5)),
     warning = MaaTone(Color(0xFFB45309), Color(0xFFFEF3C7)),
     info = MaaTone(Color(0xFF0284C7), Color(0xFFE0F2FE)),
@@ -304,7 +306,7 @@ private val LightMaaPalette = MaaPalette(
     switchOff = Color(0xFFA8A29E),
 )
 
-private val DarkMaaPalette = MaaPalette(
+internal val DarkMaaPalette = MaaPalette(
     success = MaaTone(Color(0xFF34D399), Color(0xFF064E3B)),
     warning = MaaTone(Color(0xFFFBBF24), Color(0xFF78350F)),
     info = MaaTone(Color(0xFF38BDF8), Color(0xFF0C4A6E)),
@@ -395,11 +397,20 @@ private fun shapesOf(tokens: MaaStyleTokens): Shapes = Shapes(
     extraLarge = RoundedCornerShape(tokens.radii.large),
 )
 
-internal fun colorSchemeOf(style: ThemeStyle, dark: Boolean, pureBlack: Boolean = false): ColorScheme {
+internal fun colorSchemeOf(
+    style: ThemeStyle,
+    dark: Boolean,
+    pureBlack: Boolean = false,
+    customConfig: CustomThemeConfig = CustomThemeConfig.Default,
+): ColorScheme {
+    if (style == ThemeStyle.CUSTOM) {
+        return customColorSchemeOf(customConfig, dark = dark, pureBlack = pureBlack)
+    }
     val scheme = when (style) {
         ThemeStyle.DEFAULT -> if (dark) BlueDark else BlueLight
         ThemeStyle.ARC -> if (dark) ArcDark else ArcLight
         ThemeStyle.WARM_PAPER -> if (dark) WarmPaperDark else WarmPaperLight
+        ThemeStyle.CUSTOM -> error("Handled above")
     }
     return if (dark && pureBlack) scheme.toPureBlack(style) else scheme
 }
@@ -447,6 +458,7 @@ private fun ColorScheme.toPureBlack(style: ThemeStyle): ColorScheme = when (styl
         outline = Color(0xFF3A3F4B),
         outlineVariant = Color(0xFF272B34),
     )
+    ThemeStyle.CUSTOM -> this
 }
 
 /** 当前配色是否处于 OLED 纯黑态（区别于普通暗色与壁纸玻璃态） */
@@ -485,10 +497,15 @@ internal fun cardBorderOf(scheme: ColorScheme, tokens: MaaStyleTokens): BorderSt
     return BorderStroke(tokens.cardBorderWidth, scheme.outline.copy(alpha = alpha))
 }
 
-internal fun paletteOf(style: ThemeStyle, dark: Boolean): MaaPalette = when (style) {
+internal fun paletteOf(
+    style: ThemeStyle,
+    dark: Boolean,
+    customConfig: CustomThemeConfig = CustomThemeConfig.Default,
+): MaaPalette = when (style) {
     ThemeStyle.DEFAULT -> if (dark) DarkMaaPalette else LightMaaPalette
     ThemeStyle.ARC -> if (dark) ArcDarkMaaPalette else ArcLightMaaPalette
     ThemeStyle.WARM_PAPER -> if (dark) WarmPaperDarkMaaPalette else WarmPaperLightMaaPalette
+    ThemeStyle.CUSTOM -> customPaletteOf(customConfig, dark = dark)
 }
 
 @Composable
@@ -497,12 +514,13 @@ fun MaaFwTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     /** 只在 [darkTheme] 时生效 */
     pureBlack: Boolean = false,
+    customThemeConfig: CustomThemeConfig = CustomThemeConfig.Default,
     content: @Composable () -> Unit
 ) {
-    val styleTokens = styleTokensOf(themeStyle)
-    val colorScheme = colorSchemeOf(themeStyle, darkTheme, pureBlack)
-    val palette = paletteOf(themeStyle, darkTheme)
-    val typography = typographyOf(themeStyle)
+    val styleTokens = styleTokensOf(themeStyle, customThemeConfig)
+    val colorScheme = colorSchemeOf(themeStyle, darkTheme, pureBlack, customThemeConfig)
+    val palette = paletteOf(themeStyle, darkTheme, customThemeConfig)
+    val typography = typographyOf(themeStyle, customThemeConfig)
     val reduceMotion = rememberReduceMotion()
 
     CompositionLocalProvider(

@@ -3120,4 +3120,21 @@
     <string name="settings_fish_det_lut_update_interval_title">统计刷新间隔</string>
     <string name="settings_fish_det_lut_interval_frames_fmt">%1$d 帧</string>
     <string name="search_keywords_fish_det_lut">实验 鱼影 暗夜 夜间 LUT 预处理 gamma 白平衡 提亮 暗度 fish_det</string>
+
+    <!-- 自定义主题风格 -->
+    <string name="ui_style_custom_name">自定义风格</string>
+    <string name="ui_style_custom_desc">自由定制主题色、强调色、背景色与卡片外观</string>
+    <string name="custom_theme_editor_title">自定义配色与外观</string>
+    <string name="custom_theme_reset">恢复默认</string>
+    <string name="custom_theme_primary_label">主题色</string>
+    <string name="custom_theme_accent_label">强调色</string>
+    <string name="custom_theme_bg_light_label">亮色背景</string>
+    <string name="custom_theme_bg_dark_label">暗色背景</string>
+    <string name="custom_theme_hex_hint">自定义 HEX 色值（如 #7C3AED）</string>
+    <string name="custom_theme_corner_radius_label">卡片圆角</string>
+    <string name="custom_theme_flat_surface_title">平铺色阶表面</string>
+    <string name="custom_theme_flat_surface_desc">关闭卡片描边，使用类 Arc 的色阶分层风格</string>
+    <string name="custom_theme_border_alpha_label">卡片边框透明度</string>
+    <string name="custom_theme_tabular_numbers_title">等宽数字排版</string>
+    <string name="custom_theme_tabular_numbers_desc">统计数字与计时器对齐显示，减少跳动</string>
 </resources>

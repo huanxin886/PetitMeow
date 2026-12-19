@@ -75,6 +75,7 @@ fun themeStyleNameRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.DEFAULT -> R.string.ui_style_default_name
     ThemeStyle.ARC -> R.string.ui_style_arc_name
     ThemeStyle.WARM_PAPER -> R.string.warm_paper_style_name
+    ThemeStyle.CUSTOM -> R.string.ui_style_custom_name
 }
 
 @StringRes
@@ -82,12 +83,13 @@ fun themeStyleDescRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.DEFAULT -> R.string.ui_style_default_desc
     ThemeStyle.ARC -> R.string.ui_style_arc_desc
     ThemeStyle.WARM_PAPER -> R.string.warm_paper_style_desc
+    ThemeStyle.CUSTOM -> R.string.ui_style_custom_desc
 }
 
 /**
- * 直展自适应双栏真实标本对比样式卡（DEFAULT vs ARC）：
+ * 直展自适应双栏真实标本对比样式卡（DEFAULT / ARC / WARM_PAPER / CUSTOM）：
  * 每张卡片直接读取对应风格的真实 [colorSchemeOf]、[paletteOf]、[styleTokensOf] 与 [typographyOf]，
- * 同步联动亮/暗/纯黑 OLED 主题实时预览，呈现「经典包卡」与「Arc 平铺账本」的结构性差异
+ * 同步联动亮/暗/纯黑 OLED 主题实时预览，呈现不同风格的结构性差异
  */
 @Composable
 fun ThemeStylePicker(
@@ -96,6 +98,8 @@ fun ThemeStylePicker(
     onSelect: (ThemeStyle) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    customThemeConfig: com.aliothmoon.maafw.theme.CustomThemeConfig =
+        com.aliothmoon.maafw.theme.CustomThemeConfig.Default,
 ) {
     val systemDark = isSystemInDarkTheme()
     val isDark = when (themeMode) {
@@ -131,6 +135,7 @@ fun ThemeStylePicker(
                                 isDark = isDark,
                                 pureBlack = pureBlack,
                                 enabled = enabled,
+                                customThemeConfig = customThemeConfig,
                                 onClick = { onSelect(preset) },
                                 modifier = Modifier
                                     .weight(1f)
@@ -155,6 +160,7 @@ fun ThemeStylePicker(
                         isDark = isDark,
                         pureBlack = pureBlack,
                         enabled = enabled,
+                        customThemeConfig = customThemeConfig,
                         onClick = { onSelect(preset) },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -171,18 +177,21 @@ private fun ArchitecturalStyleCard(
     isDark: Boolean,
     pureBlack: Boolean,
     enabled: Boolean,
+    customThemeConfig: com.aliothmoon.maafw.theme.CustomThemeConfig,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val activeStyle = MaaTheme.style
     val hostScheme = MaterialTheme.colorScheme
     val reduceMotion = LocalReduceMotion.current
-    val previewTokens = remember(preset) { styleTokensOf(preset) }
-    val previewScheme = remember(preset, isDark, pureBlack) {
-        colorSchemeOf(preset, dark = isDark, pureBlack = pureBlack)
+    val previewTokens = remember(preset, customThemeConfig) { styleTokensOf(preset, customThemeConfig) }
+    val previewScheme = remember(preset, isDark, pureBlack, customThemeConfig) {
+        colorSchemeOf(preset, dark = isDark, pureBlack = pureBlack, customConfig = customThemeConfig)
     }
-    val previewPalette = remember(preset, isDark) { paletteOf(preset, dark = isDark) }
-    val previewTypography = remember(preset) { typographyOf(preset) }
+    val previewPalette = remember(preset, isDark, customThemeConfig) {
+        paletteOf(preset, dark = isDark, customConfig = customThemeConfig)
+    }
+    val previewTypography = remember(preset, customThemeConfig) { typographyOf(preset, customThemeConfig) }
 
     val cardShape = RoundedCornerShape(previewTokens.radii.card)
     val specimenShape = RoundedCornerShape((previewTokens.radii.card - 4.dp).coerceAtLeast(6.dp))

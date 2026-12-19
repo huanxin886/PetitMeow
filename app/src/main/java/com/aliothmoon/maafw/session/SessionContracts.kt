@@ -73,6 +73,8 @@ data class SessionUiState(
     val runner: RunnerState = RunnerState(),
     val themeMode: ThemeMode = ThemeMode.System,
     val themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
+    val customThemeConfig: com.aliothmoon.maafw.theme.CustomThemeConfig =
+        com.aliothmoon.maafw.theme.CustomThemeConfig.Default,
     val debugMode: Boolean = false,
     val runLogVisibility: RunLogVisibility = RunLogVisibility(),
     /** 节点出错时存现场图；默认开，对应 MaaGlobalOption_SaveOnError */
@@ -287,6 +289,7 @@ sealed interface SessionIntent {
     data class SelectController(val controllerName: String) : SessionIntent
     data class SetThemeMode(val mode: ThemeMode) : SessionIntent
     data class SetThemeStyle(val style: ThemeStyle) : SessionIntent
+    data class SetCustomThemeConfig(val config: com.aliothmoon.maafw.theme.CustomThemeConfig) : SessionIntent
 
     /**
      * null = 跟随系统；事实来源 AppLocales

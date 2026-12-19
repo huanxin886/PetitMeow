@@ -323,7 +323,9 @@ private fun DisplaySection(
             ThemeStyleCardSetting(
                 selected = state.themeStyle,
                 themeMode = state.themeMode,
+                customThemeConfig = state.customThemeConfig,
                 onSelect = { onIntent(SessionIntent.SetThemeStyle(it)) },
+                onCustomConfigChange = { onIntent(SessionIntent.SetCustomThemeConfig(it)) },
             )
         }
         SettingSearchTarget(SettingAnchors.UI_SCALE) {
@@ -371,7 +373,9 @@ private fun DisplaySection(
 private fun ThemeStyleCardSetting(
     selected: ThemeStyle,
     themeMode: ThemeMode,
+    customThemeConfig: com.aliothmoon.maafw.theme.CustomThemeConfig,
     onSelect: (ThemeStyle) -> Unit,
+    onCustomConfigChange: (com.aliothmoon.maafw.theme.CustomThemeConfig) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val revealToken = anchorRevealToken(SettingAnchors.THEME_STYLE)
@@ -388,11 +392,24 @@ private fun ThemeStyleCardSetting(
         value = stringResource(themeStyleNameRes(selected)),
         footerInset = false,
     ) {
-        ThemeStylePicker(
-            selected = selected,
-            themeMode = themeMode,
-            onSelect = onSelect,
-        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            ThemeStylePicker(
+                selected = selected,
+                themeMode = themeMode,
+                onSelect = onSelect,
+                customThemeConfig = customThemeConfig,
+            )
+            androidx.compose.animation.AnimatedVisibility(visible = selected == ThemeStyle.CUSTOM) {
+                com.aliothmoon.maafw.ui.components.CustomThemeEditor(
+                    config = customThemeConfig,
+                    themeMode = themeMode,
+                    onConfigChange = onCustomConfigChange,
+                )
+            }
+        }
     }
 }
 

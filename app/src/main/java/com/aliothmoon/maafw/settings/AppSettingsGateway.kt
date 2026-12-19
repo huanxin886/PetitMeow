@@ -65,6 +65,10 @@ interface AppSettingsGateway {
     val themeStyle: StateFlow<ThemeStyle>
     suspend fun setThemeStyle(style: ThemeStyle)
 
+    val customThemeConfig: StateFlow<com.aliothmoon.maafw.theme.CustomThemeConfig>
+        get() = DEFAULT_CUSTOM_THEME_FLOW
+    suspend fun setCustomThemeConfig(config: com.aliothmoon.maafw.theme.CustomThemeConfig) = Unit
+
     /** 页面缩放的存储值：[com.aliothmoon.maafw.theme.UiScale.AUTO] 或 80–110 */
     val uiScale: StateFlow<Int>
     suspend fun setUiScale(scale: Int)
@@ -245,6 +249,7 @@ interface AppSettingsGateway {
     )
 
     companion object {
+        private val DEFAULT_CUSTOM_THEME_FLOW = MutableStateFlow(com.aliothmoon.maafw.theme.CustomThemeConfig.Default)
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
         private val DEFAULT_RESOLUTION_POLICY_FLOW = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)

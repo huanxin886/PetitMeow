@@ -330,6 +330,7 @@ fun AppRoot(
         themeStyle = state.themeStyle,
         darkTheme = darkTheme,
         pureBlack = state.themeMode == ThemeMode.PureDark,
+        customThemeConfig = state.customThemeConfig,
     ) {
         // 小窗与全屏同一套路数：主树原样留着，只把 movableContent 借给下面的小窗宿主
         val isInPip = LocalIsInPip.current

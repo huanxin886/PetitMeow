@@ -3134,4 +3134,21 @@
     <string name="settings_fish_det_lut_update_interval_title">Stats Update Interval</string>
     <string name="settings_fish_det_lut_interval_frames_fmt">%1$d frames</string>
     <string name="search_keywords_fish_det_lut">experimental fish shadow night dark lut preprocess gamma white balance gain</string>
+
+    <!-- Custom Theme Style -->
+    <string name="ui_style_custom_name">Custom</string>
+    <string name="ui_style_custom_desc">Customize primary, accent, background colors and card style</string>
+    <string name="custom_theme_editor_title">Custom Colors &amp; Appearance</string>
+    <string name="custom_theme_reset">Reset</string>
+    <string name="custom_theme_primary_label">Primary Color</string>
+    <string name="custom_theme_accent_label">Accent Color</string>
+    <string name="custom_theme_bg_light_label">Light Background</string>
+    <string name="custom_theme_bg_dark_label">Dark Background</string>
+    <string name="custom_theme_hex_hint">Custom HEX color (e.g. #7C3AED)</string>
+    <string name="custom_theme_corner_radius_label">Card Corner Radius</string>
+    <string name="custom_theme_flat_surface_title">Flat Tonal Surface</string>
+    <string name="custom_theme_flat_surface_desc">Hide card borders and use flat tonal layering</string>
+    <string name="custom_theme_border_alpha_label">Card Border Opacity</string>
+    <string name="custom_theme_tabular_numbers_title">Tabular Numbers</string>
+    <string name="custom_theme_tabular_numbers_desc">Align counters and timers cleanly without jitter</string>
 </resources>

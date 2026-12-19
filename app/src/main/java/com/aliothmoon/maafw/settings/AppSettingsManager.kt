@@ -222,6 +222,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _themeStyle = MutableStateFlow(parseThemeStyle(defaults.themeStyle))
     override val themeStyle: StateFlow<ThemeStyle> = _themeStyle.asStateFlow()
 
+    private val _customThemeConfig = MutableStateFlow(
+        com.aliothmoon.maafw.theme.CustomThemeConfig.decode(defaults.customThemeConfig),
+    )
+    override val customThemeConfig: StateFlow<com.aliothmoon.maafw.theme.CustomThemeConfig> =
+        _customThemeConfig.asStateFlow()
+
     private val _uiScale = MutableStateFlow(UiScale.parse(defaults.uiScale))
     override val uiScale: StateFlow<Int> = _uiScale.asStateFlow()
 
@@ -384,6 +390,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _saveOnError.value = s.saveOnError.toBoolean()
                 val resolvedThemeStyle = parseThemeStyle(s.themeStyle)
                 _themeStyle.value = resolvedThemeStyle
+                _customThemeConfig.value = com.aliothmoon.maafw.theme.CustomThemeConfig.decode(s.customThemeConfig)
                 themeStyleSelfHealTarget(s.themeStyle)?.let { healed ->
                     // 异步自愈清理已下线或无效的持久化样式值；I/O 失败仅告警，绝不让启动回退崩掉进程
                     scope.launch {
@@ -553,6 +560,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     override suspend fun setThemeStyle(style: ThemeStyle): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[themeStyle] = style.name }
     }
+
+    override suspend fun setCustomThemeConfig(config: com.aliothmoon.maafw.theme.CustomThemeConfig): Unit =
+        with(AppSettingsSchema) {
+            context.dataStore.edit { it[customThemeConfig] = config.normalized().encode() }
+        }
 
     override suspend fun setUiScale(scale: Int): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[uiScale] = UiScale.format(scale) }
