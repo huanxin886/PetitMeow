@@ -10909,7 +10909,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                         break;
                                     }
                                     // 已回到低草沙滩或浅滩：立刻停止盲走，交由下方平视扫海就地重锁海面，防止冲过窄滩再次钻进草地。
-                                    if (cur_inland < 0.10 || rsc.tidal_ratio >= 0.20) {
+                                    // R126: 仅在草/雪占比本身已降到 <22% 时才信任 tidal_ratio>=20%，防止假浅滩在 50% 草地上提前中止逃离。
+                                    if (cur_inland < 0.10 || (rsc.tidal_ratio >= 0.20 && cur_inland < 0.22)) {
                                         returned_to_beach = true;
                                         PETIT_DBG_LOG(
                                             ctx, "[PATROL_EVT] inland_escape_beach seg=" + std::to_string(seg_i + 1) +
