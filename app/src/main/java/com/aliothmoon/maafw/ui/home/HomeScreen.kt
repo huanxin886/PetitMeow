@@ -51,6 +51,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,10 +88,13 @@ import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.MaaTone
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.serverGameDayKey
+import com.aliothmoon.maafw.ui.components.LocalActiveTourAnchor
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaCardSurface
 import com.aliothmoon.maafw.ui.components.MaaExpandChevron
 import com.aliothmoon.maafw.ui.components.MaaFlatLedgerSection
+import com.aliothmoon.maafw.ui.components.TourAnchor
+import com.aliothmoon.maafw.ui.components.tourAnchor
 import java.util.Locale
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSemanticOutlinedButton
@@ -130,6 +134,22 @@ fun HomeScreen(
         context.applicationInfo.loadLabel(context.packageManager).toString()
     }
     val style = MaaTheme.style
+    val homeScrollState = rememberScrollState()
+    val activeTourAnchor = LocalActiveTourAnchor.current
+    LaunchedEffect(activeTourAnchor) {
+        when (activeTourAnchor) {
+            TourAnchor.HOME_OVERVIEW, TourAnchor.HOME_HARVEST_STATS -> {
+                homeScrollState.animateScrollTo(0)
+            }
+            TourAnchor.HOME_RUN_MODE -> {
+                homeScrollState.animateScrollTo((homeScrollState.maxValue * 0.45f).toInt())
+            }
+            TourAnchor.HOME_PERMISSIONS -> {
+                homeScrollState.animateScrollTo((homeScrollState.maxValue * 0.72f).toInt())
+            }
+            else -> Unit
+        }
+    }
     // 标题钉在顶部不随内容滚动
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
@@ -152,7 +172,7 @@ fun HomeScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(homeScrollState)
                 .padding(
                     start = style.layout.pageHorizontalPadding,
                     end = style.layout.pageHorizontalPadding,
@@ -161,15 +181,25 @@ fun HomeScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(style.sectionSpacing),
         ) {
-            OverviewCard(state, update, onSettingsIntent)
-            FishingStatsHomeCard(onClick = onOpenFishingStats)
+            Box(modifier = Modifier.tourAnchor(TourAnchor.HOME_OVERVIEW)) {
+                OverviewCard(state, update, onSettingsIntent)
+            }
+            Box(modifier = Modifier.tourAnchor(TourAnchor.HOME_HARVEST_STATS)) {
+                FishingStatsHomeCard(onClick = onOpenFishingStats)
+            }
             SettingSearchTarget(SettingAnchors.RESOURCE) { ResourceCard(state, onIntent) }
             // 出不出卡得在锚点外判断：锚点的 Box 里空着也占一份 spacedBy 间距
             state.environment?.takeIf { it.controllerCandidates.size >= 2 }?.let { environment ->
                 SettingSearchTarget(SettingAnchors.CONTROLLER) { ControllerCard(environment, state, onIntent) }
             }
-            RunModeCard(state, onIntent)
-            SettingSearchTarget(SettingAnchors.PERMISSIONS) { PermissionCard(state, onIntent) }
+            Box(modifier = Modifier.tourAnchor(TourAnchor.HOME_RUN_MODE)) {
+                RunModeCard(state, onIntent)
+            }
+            SettingSearchTarget(SettingAnchors.PERMISSIONS) {
+                Box(modifier = Modifier.tourAnchor(TourAnchor.HOME_PERMISSIONS)) {
+                    PermissionCard(state, onIntent)
+                }
+            }
             ServiceActionButtons(state, onIntent)
             ProjectDiagnosticsCard(state)
         }

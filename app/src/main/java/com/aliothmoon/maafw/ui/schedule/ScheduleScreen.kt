@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.ui.schedule
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -43,6 +44,8 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.schedule.ScheduleConfigurationOption
 import com.aliothmoon.maafw.schedule.ScheduleHealthIssue
 import com.aliothmoon.maafw.schedule.ScheduleIntent
+import com.aliothmoon.maafw.ui.components.TourAnchor
+import com.aliothmoon.maafw.ui.components.tourAnchor
 import com.aliothmoon.maafw.schedule.ScheduleRow
 import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import com.aliothmoon.maafw.schedule.ScheduleUiState
@@ -134,12 +137,14 @@ fun ScheduleScreen(
             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
         ) {
             item(key = "scenario_quick_bar") {
-                ScheduleScenarioActionStrip(
-                    onAddRule = { onEdit(null) },
-                    onOpenWakeUnlock = onOpenWakeUnlock,
-                    onOpenAppBlacklist = onOpenAppBlacklist,
-                    onOpenLog = onOpenLog,
-                )
+                Box(modifier = Modifier.tourAnchor(TourAnchor.SCHEDULE_QUICK_BAR)) {
+                    ScheduleScenarioActionStrip(
+                        onAddRule = { onEdit(null) },
+                        onOpenWakeUnlock = onOpenWakeUnlock,
+                        onOpenAppBlacklist = onOpenAppBlacklist,
+                        onOpenLog = onOpenLog,
+                    )
+                }
             }
             if (state.runMode == RunMode.FOREGROUND) {
                 item(key = "foreground") {

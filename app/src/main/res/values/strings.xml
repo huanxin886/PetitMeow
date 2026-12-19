@@ -313,6 +313,7 @@
     <string name="settings_screen_saver_auto">运行时自动熄屏</string>
     <string name="screensaver_idle">等待任务开始…</string>
     <string name="screensaver_swipe_to_unlock">向右滑动解锁</string>
+    <string name="screensaver_hardware_power_off_hint">硬件熄屏保活中 · 触屏或按电源键点亮</string>
 
     <!-- 定时任务 -->
     <string name="notification_channel_schedule">定时触发</string>
@@ -1926,25 +1927,25 @@
     <string name="log_console_diag_metric_warn">警告 %1$d</string>
     <string name="log_console_diag_metric_dropped">丢弃 %1$d</string>
     <!-- Fishing stats & efficiency report -->
-    <string name="fishing_stats_title">鱼获统计</string>
-    <string name="fishing_stats_entry_title">鱼获统计与效率报表</string>
-    <string name="fishing_stats_entry_desc">查看每日鱼获日历、品质分布与每小时效率估算</string>
-    <string name="search_keywords_fishing_stats">鱼获 钓鱼 统计 报表 效率 金色 紫色 焕彩 图鉴 日历 fishing stats report</string>
+    <string name="fishing_stats_title">收获统计</string>
+    <string name="fishing_stats_entry_title">收获统计与效率报表</string>
+    <string name="fishing_stats_entry_desc">查看钓鱼、赶海、捕虫与图鉴的每日统计及效率估算</string>
+    <string name="search_keywords_fishing_stats">收获 鱼获 渔获 钓鱼 赶海 捕虫 统计 报表 效率 金色 紫色 焕彩 图鉴 日历 harvest fishing stats report</string>
     <string name="fishing_stats_settings_summary">今日 %1$d 条 · 累计 %2$d 条 · 预计 %3$s 条/时</string>
-    <string name="fishing_stats_home_card_title">鱼获统计</string>
+    <string name="fishing_stats_home_card_title">收获统计</string>
     <string name="fishing_stats_home_view_report">查看报表</string>
     <string name="fishing_stats_home_today">今日钓获</string>
     <string name="fishing_stats_home_total_meta">累计 %1$d 条</string>
     <string name="fishing_stats_home_per_min">每分钟</string>
     <string name="fishing_stats_home_est_hour">预计 / 时</string>
-    <string name="fishing_stats_home_empty_hint">运行钓鱼任务后自动记录鱼获品质与效率，点击查看完整报表</string>
+    <string name="fishing_stats_home_empty_hint">运行钓鱼或采集任务后自动记录收获品质与效率，点击查看完整报表</string>
     <string name="fishing_stats_live_badge">钓鱼中</string>
     <string name="fishing_stats_refresh">刷新统计</string>
-    <string name="fishing_stats_refreshed">已刷新鱼获统计</string>
+    <string name="fishing_stats_refreshed">已刷新收获统计</string>
     <string name="fishing_stats_clear_all">清空全部</string>
-    <string name="fishing_stats_clear_all_title">清空全部鱼获统计</string>
+    <string name="fishing_stats_clear_all_title">清空全部收获统计</string>
     <string name="fishing_stats_clear_all_message">将永久删除所有日期的钓鱼场次、鱼种统计与效率记录，此操作不可撤销。</string>
-    <string name="fishing_stats_cleared_all">已清空全部鱼获统计</string>
+    <string name="fishing_stats_cleared_all">已清空全部收获统计</string>
     <string name="fishing_stats_clear_day">清空当日</string>
     <string name="fishing_stats_clear_day_title">清空当日记录</string>
     <string name="fishing_stats_clear_day_message">删除 %1$s 的全部钓鱼场次与鱼获记录？此操作不可撤销。</string>
@@ -2110,7 +2111,7 @@
     <string name="account_multi_toggle_title">启用多账号统计</string>
     <string name="account_multi_toggle_desc">按游戏账号分桶记录鱼获、采集与图鉴进度；账号标识仅在本地加盐哈希保存，明文 UID 不落盘也不外泄</string>
     <string name="account_switcher_title">当前统计账号</string>
-    <string name="account_default_label">默认账本</string>
+    <string name="account_default_label">全部账号</string>
     <string name="account_slot_label_fmt">账号 %1$d</string>
     <string name="account_unrecognized_label">未识别账号</string>
     <string name="account_rename_action">重命名</string>
@@ -3072,7 +3073,7 @@
 
     <!-- 内置预览稳帧与光流补帧（全局危险性设置） -->
     <string name="settings_dangerous_badge">危险设置</string>
-    <string name="settings_preview_smoothness_title">预览稳帧与补帧</string>
+    <string name="settings_preview_smoothness_title">补帧</string>
     <string name="settings_preview_smoothness_off">原画直通（默认）</string>
     <string name="settings_preview_smoothness_pacing">真帧稳帧（实验性）</string>
     <string name="settings_preview_smoothness_optical_flow">光流补帧 60 FPS（危险）</string>
@@ -3120,4 +3121,56 @@
     <string name="settings_fish_det_lut_update_interval_title">统计刷新间隔</string>
     <string name="settings_fish_det_lut_interval_frames_fmt">%1$d 帧</string>
     <string name="search_keywords_fish_det_lut">实验 鱼影 暗夜 夜间 LUT 预处理 gamma 白平衡 提亮 暗度 fish_det</string>
+
+    <!-- 自定义主题风格 -->
+    <string name="ui_style_custom_name">自定义风格</string>
+    <string name="ui_style_custom_desc">自由定制主题色、强调色、背景色与卡片外观</string>
+    <string name="custom_theme_editor_title">自定义配色与外观</string>
+    <string name="custom_theme_reset">恢复默认</string>
+    <string name="custom_theme_primary_label">主题色</string>
+    <string name="custom_theme_accent_label">强调色</string>
+    <string name="custom_theme_bg_light_label">亮色背景</string>
+    <string name="custom_theme_bg_dark_label">暗色背景</string>
+    <string name="custom_theme_hex_hint">自定义 HEX 色值（如 #7C3AED）</string>
+    <string name="custom_theme_corner_radius_label">卡片圆角</string>
+    <string name="custom_theme_flat_surface_title">平铺色阶表面</string>
+    <string name="custom_theme_flat_surface_desc">关闭卡片描边，使用类 Arc 的色阶分层风格</string>
+    <string name="custom_theme_border_alpha_label">卡片边框透明度</string>
+    <string name="custom_theme_tabular_numbers_title">等宽数字排版</string>
+    <string name="custom_theme_tabular_numbers_desc">统计数字与计时器对齐显示，减少跳动</string>
+
+    <!-- 使用文档 & 设置页抽屉合并 -->
+    <string name="settings_section_user_guide">使用文档&amp;引导</string>
+    <string name="settings_section_update_about">更新与关于</string>
+    <string name="search_keywords_user_guide">文档 教程 指南 入门 帮助 说明 FAQ 常见问题 怎么用 guide help</string>
+    <string name="user_guide_ch1_title">快速上手（3 分钟入门）</string>
+    <string name="user_guide_ch1_desc">授权后端、套用预设与启动挂机流程</string>
+    <string name="user_guide_ch2_title">权限后端与后台挂机</string>
+    <string name="user_guide_ch2_desc">Shizuku / Root / 无障碍对比与虚拟屏设置</string>
+    <string name="user_guide_ch3_title">核心任务与效率技巧</string>
+    <string name="user_guide_ch3_desc">日常清体、巡逻钓鱼、赶海捕虫与多账号分账</string>
+    <string name="user_guide_ch4_title">后台预览与快捷交互</string>
+    <string name="user_guide_ch4_desc">直触操控、悬浮键盘、画中画与防误触屏保</string>
+    <string name="user_guide_ch5_title">性能温控与实验性功能</string>
+    <string name="user_guide_ch5_desc">温控熔断、推理线程、暗夜 LUT 与抛竿倍率缓存</string>
+    <string name="user_guide_ch6_title">常见问题排查（FAQ）</string>
+    <string name="user_guide_ch6_desc">断连排查、点位偏移、日志导出与防骗声明</string>
+    <string name="config_backup_drawer_title">配置备份与恢复</string>
+    <string name="config_backup_drawer_summary">导出 / 导入 / 分享码</string>
+    <string name="account_switcher_sheet_title">切换账号</string>
+    <string name="account_switcher_tap_hint">点击展开切换账号</string>
+    <string name="account_switcher_active_badge">当前</string>
+    <string name="setup_guide_button_title">新手引导（画框分步教学）</string>
+    <string name="setup_guide_button_desc">自动跳转各页面并高亮框选核心功能区，像 MAA 一样快速上手</string>
+    <string name="setup_guide_button_cta">开始引导</string>
+    <string name="guided_tour_skip">跳过引导</string>
+    <string name="setup_guide_dialog_title">新手引导设置</string>
+    <string name="setup_guide_step_fmt">第 %1$d / %2$d 步</string>
+    <string name="setup_guide_prev">上一步</string>
+    <string name="setup_guide_next">下一步</string>
+    <string name="setup_guide_finish">完成引导</string>
+    <string name="setup_guide_s1_tab">1. 权限</string>
+    <string name="setup_guide_s2_tab">2. 画面</string>
+    <string name="setup_guide_s3_tab">3. 任务</string>
+    <string name="setup_guide_s4_tab">4. 完成</string>
 </resources>

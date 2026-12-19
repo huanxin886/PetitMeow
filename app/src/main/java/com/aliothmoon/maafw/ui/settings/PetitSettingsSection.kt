@@ -294,19 +294,11 @@ internal fun PerformanceAndInferenceSection(
                 },
             )
         }
-        PreviewSmoothnessSettingRow(
-            selectedMode = settingsState.previewSmoothnessMode,
-            isPrivilegedBackend = settingsState.remoteAccess.configuredBackend.isPrivileged,
-            onSelectMode = { mode ->
-                onSettingsIntent(SettingsIntent.SetPreviewSmoothnessMode(mode))
-            },
-        )
         LocalVisionInferenceRows(
             inference = settingsState.inferenceSettings,
             locked = locked,
             onSettingsIntent = onSettingsIntent,
         )
-        CastCalibrationResetRow(locked = locked)
         SettingSearchTarget(SettingAnchors.AI_SETTINGS) {
             MaaSettingNavRow(
                 title = stringResource(R.string.ai_settings_entry_title),
@@ -428,29 +420,46 @@ internal fun DataAndBackupSection(
             info = stringResource(R.string.resmgr_entry_desc),
             onClick = { showResourceManager = true },
         )
-        SettingSearchTarget(SettingAnchors.EXPORT_CONFIG) {
-            MaaSettingNavRow(
-                title = stringResource(R.string.config_export_title),
-                icon = MaaIcons.Export,
-                info = stringResource(R.string.config_export_desc),
-                onClick = { onConfigBackup(ConfigBackupAction.Export) },
-            )
+        var backupExpanded by rememberSaveable { mutableStateOf(false) }
+        val backupRevealToken = anchorRevealToken(SettingAnchors.EXPORT_CONFIG)
+            ?: anchorRevealToken(SettingAnchors.IMPORT_CONFIG)
+            ?: anchorRevealToken(SettingAnchors.IMPORT_SHARE_CODE)
+        LaunchedEffect(backupRevealToken) {
+            if (backupRevealToken != null) backupExpanded = true
         }
-        SettingSearchTarget(SettingAnchors.IMPORT_CONFIG) {
-            MaaSettingNavRow(
-                title = stringResource(R.string.config_import_title),
-                icon = MaaIcons.Import,
-                info = stringResource(R.string.config_import_desc),
-                onClick = { onConfigBackup(ConfigBackupAction.Import) },
-            )
-        }
-        SettingSearchTarget(SettingAnchors.IMPORT_SHARE_CODE) {
-            MaaSettingNavRow(
-                title = stringResource(R.string.config_import_share_code_title),
-                icon = MaaIcons.ShareCode,
-                info = stringResource(R.string.config_import_share_code_desc),
-                onClick = { onConfigBackup(ConfigBackupAction.PasteShareCode) },
-            )
+        MaaExpandableSettingRow(
+            title = stringResource(R.string.config_backup_drawer_title),
+            expanded = backupExpanded,
+            onExpandedChange = { backupExpanded = it },
+            icon = MaaIcons.Export,
+            value = stringResource(R.string.config_backup_drawer_summary),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingSearchTarget(SettingAnchors.EXPORT_CONFIG) {
+                    MaaSettingNavRow(
+                        title = stringResource(R.string.config_export_title),
+                        icon = MaaIcons.Export,
+                        info = stringResource(R.string.config_export_desc),
+                        onClick = { onConfigBackup(ConfigBackupAction.Export) },
+                    )
+                }
+                SettingSearchTarget(SettingAnchors.IMPORT_CONFIG) {
+                    MaaSettingNavRow(
+                        title = stringResource(R.string.config_import_title),
+                        icon = MaaIcons.Import,
+                        info = stringResource(R.string.config_import_desc),
+                        onClick = { onConfigBackup(ConfigBackupAction.Import) },
+                    )
+                }
+                SettingSearchTarget(SettingAnchors.IMPORT_SHARE_CODE) {
+                    MaaSettingNavRow(
+                        title = stringResource(R.string.config_import_share_code_title),
+                        icon = MaaIcons.ShareCode,
+                        info = stringResource(R.string.config_import_share_code_desc),
+                        onClick = { onConfigBackup(ConfigBackupAction.PasteShareCode) },
+                    )
+                }
+            }
         }
     }
 
@@ -479,12 +488,17 @@ internal fun DataAndBackupSection(
 }
 
 @Composable
-private fun PreviewSmoothnessSettingRow(
+internal fun PreviewSmoothnessSettingRow(
     selectedMode: PreviewSmoothnessMode,
     isPrivilegedBackend: Boolean,
     onSelectMode: (PreviewSmoothnessMode) -> Unit,
 ) {
     var pendingConfirmMode by rememberSaveable { mutableStateOf<PreviewSmoothnessMode?>(null) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val revealToken = anchorRevealToken(SettingAnchors.PREVIEW_SMOOTHNESS)
+    LaunchedEffect(revealToken) {
+        if (revealToken != null) expanded = true
+    }
     val dangerTone = MaaTone(
         content = MaterialTheme.colorScheme.error,
         container = MaterialTheme.colorScheme.errorContainer,
@@ -495,6 +509,9 @@ private fun PreviewSmoothnessSettingRow(
         PreviewSmoothnessMode.OPTICAL_FLOW_60FPS to stringResource(R.string.settings_preview_smoothness_optical_flow),
         PreviewSmoothnessMode.OPTICAL_FLOW_120FPS to stringResource(R.string.settings_preview_smoothness_optical_flow_120),
     )
+    val effectiveSelected = if (isPrivilegedBackend) selectedMode else PreviewSmoothnessMode.OFF
+    val currentLabel = options.firstOrNull { it.first == effectiveSelected }?.second
+        ?: stringResource(R.string.settings_preview_smoothness_off)
     val infoText = if (isPrivilegedBackend) {
         stringResource(R.string.settings_preview_smoothness_risk_desc)
     } else {
@@ -502,36 +519,37 @@ private fun PreviewSmoothnessSettingRow(
     }
 
     SettingSearchTarget(SettingAnchors.PREVIEW_SMOOTHNESS) {
-        MaaSettingRow(
+        MaaExpandableSettingRow(
             title = stringResource(R.string.settings_preview_smoothness_title),
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
             icon = Icons.Outlined.Tune,
             info = infoText,
-            enabled = isPrivilegedBackend,
-            trailing = {
+            value = currentLabel,
+            badge = {
                 MaaToneBadge(
                     text = stringResource(R.string.settings_dangerous_badge),
                     tone = dangerTone,
                 )
             },
-            footer = {
-                MaaSingleChoiceFlow(
-                    options = options,
-                    selected = if (isPrivilegedBackend) selectedMode else PreviewSmoothnessMode.OFF,
-                    enabled = isPrivilegedBackend,
-                    onSelect = { target ->
-                        if (target == selectedMode) return@MaaSingleChoiceFlow
-                        val needsConfirm =
-                            (selectedMode == PreviewSmoothnessMode.OFF && target.requiresRiskConfirmation) ||
-                                target == PreviewSmoothnessMode.OPTICAL_FLOW_120FPS
-                        if (needsConfirm) {
-                            pendingConfirmMode = target
-                        } else {
-                            onSelectMode(target)
-                        }
-                    },
-                )
-            },
-        )
+        ) {
+            MaaSingleChoiceFlow(
+                options = options,
+                selected = effectiveSelected,
+                enabled = isPrivilegedBackend,
+                onSelect = { target ->
+                    if (target == selectedMode) return@MaaSingleChoiceFlow
+                    val needsConfirm =
+                        (selectedMode == PreviewSmoothnessMode.OFF && target.requiresRiskConfirmation) ||
+                            target == PreviewSmoothnessMode.OPTICAL_FLOW_120FPS
+                    if (needsConfirm) {
+                        pendingConfirmMode = target
+                    } else {
+                        onSelectMode(target)
+                    }
+                },
+            )
+        }
     }
 
     pendingConfirmMode?.let { target ->
@@ -1057,13 +1075,11 @@ internal fun DeveloperModeSection(
     val projectRepository: ProjectRepository = koinInject()
     val resourceManager: ResourceFileManager = koinInject()
     val runLauncher: RunLauncher = koinInject()
-    val previewPort: PreviewPort = koinInject()
 
     var isCustomPack by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var showReinstallConfirm by remember { mutableStateOf(false) }
     var showDebugConfirm by remember { mutableStateOf(false) }
-    var previewTelemetryEnabled by rememberSaveable { mutableStateOf(false) }
 
     // Auto-expand developer drawer if user explicitly searches for a developer anchor.
     val devSearchReveal = anchorRevealToken(SettingAnchors.REINSTALL_PI)
@@ -1200,45 +1216,6 @@ internal fun DeveloperModeSection(
                         onClick = { showReinstallConfirm = true },
                     )
                 }
-                MaaSettingSwitchRow(
-                    title = stringResource(R.string.settings_dev_preview_telemetry_title),
-                    icon = MaaIcons.Telemetry,
-                    info = stringResource(R.string.settings_dev_preview_telemetry_desc),
-                    checked = previewTelemetryEnabled,
-                    onCheckedChange = { enabled ->
-                        previewTelemetryEnabled = enabled
-                        scope.launch(Dispatchers.IO) {
-                            previewPort.setPreviewTelemetryDebugEnabled(enabled)
-                        }
-                    },
-                )
-                MaaSettingNavRow(
-                    title = stringResource(R.string.settings_dev_preview_telemetry_export_title),
-                    icon = Icons.Outlined.FolderZip,
-                    info = stringResource(R.string.settings_dev_preview_telemetry_export_desc),
-                    onClick = {
-                        scope.launch {
-                            val json = withContext(Dispatchers.IO) {
-                                previewPort.exportPreviewTelemetrySummaryJson()
-                            }
-                            if (json.isNullOrBlank()) {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.settings_dev_preview_telemetry_export_empty),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            } else {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("preview_telemetry", json))
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.settings_dev_preview_telemetry_export_copied),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        }
-                    },
-                )
             }
         }
     }

@@ -60,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -154,12 +155,17 @@ import com.aliothmoon.maafw.theme.isPureBlackSurface
 import com.aliothmoon.maafw.wallpaper.WallpaperStore
 import com.aliothmoon.maafw.ui.blueprint.BlueprintPackManagerSheet
 import com.aliothmoon.maafw.ui.wallpaper.WallpaperScreen
+import com.aliothmoon.maafw.ui.components.DefaultGuidedTourSteps
+import com.aliothmoon.maafw.ui.components.GuidedTourOverlay
+import com.aliothmoon.maafw.ui.components.LocalActiveTourAnchor
+import com.aliothmoon.maafw.ui.components.LocalTourAnchorRegistry
 import com.aliothmoon.maafw.ui.components.MaaDiagnosticList
 import com.aliothmoon.maafw.ui.components.MaaAnnouncementDialog
 import com.aliothmoon.maafw.ui.components.MaaPressIndication
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.PiInstallDialog
 import com.aliothmoon.maafw.ui.components.ShizukuReadinessDialog
+import com.aliothmoon.maafw.ui.components.TourAnchorRegistry
 import com.aliothmoon.maafw.ui.components.UpdatePromptDialog
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
 import com.aliothmoon.maafw.ui.components.maaPressScale
@@ -330,6 +336,7 @@ fun AppRoot(
         themeStyle = state.themeStyle,
         darkTheme = darkTheme,
         pureBlack = state.themeMode == ThemeMode.PureDark,
+        customThemeConfig = state.customThemeConfig,
     ) {
         // 小窗与全屏同一套路数：主树原样留着，只把 movableContent 借给下面的小窗宿主
         val isInPip = LocalIsInPip.current
@@ -696,7 +703,17 @@ fun AppRoot(
             }
         }
 
+        val tourRegistry = remember { TourAnchorRegistry() }
+        var guidedTourVisible by rememberSaveable { mutableStateOf(false) }
+        var guidedTourStep by rememberSaveable { mutableIntStateOf(0) }
+
         // 整窗的空白失焦铺在这一层；另开窗口的（sheet、Dialog）不在这棵命中树里，各自挂
+        CompositionLocalProvider(
+            LocalTourAnchorRegistry provides tourRegistry,
+            LocalActiveTourAnchor provides (
+                if (guidedTourVisible) DefaultGuidedTourSteps.getOrNull(guidedTourStep)?.anchor else null
+                ),
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -845,6 +862,10 @@ fun AppRoot(
                         onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
                         onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
                         onOpenFishingStats = openFishingStats,
+                        onStartGuidedTour = {
+                            guidedTourStep = 0
+                            guidedTourVisible = true
+                        },
                         onExportLogs = { exportSheetVisible = true },
                         onConfigBackup = { configBackupAction = it },
                         onOpenSearchResult = { entry ->
@@ -1127,6 +1148,19 @@ fun AppRoot(
             }
         }
 
+        }
+        if (guidedTourVisible) {
+            GuidedTourOverlay(
+                steps = DefaultGuidedTourSteps,
+                currentStepIndex = guidedTourStep,
+                registry = tourRegistry,
+                onNavigateToPage = { page ->
+                    scope.launch { pagerState.animateScrollToPage(page) }
+                },
+                onStepChange = { guidedTourStep = it },
+                onDismiss = { guidedTourVisible = false },
+            )
+        }
         }
         }
 

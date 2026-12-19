@@ -274,6 +274,9 @@ class SessionViewModel(
         .combine(pendingDeviceConfigWarning) { base, warning ->
             base.copy(pendingDeviceConfigWarning = warning)
         }
+        .combine(appSettings.customThemeConfig) { base, customTheme ->
+            base.copy(customThemeConfig = customTheme)
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -904,6 +907,9 @@ class SessionViewModel(
 
             is SessionIntent.SetThemeStyle ->
                 appSettings.setThemeStyle(intent.style)
+
+            is SessionIntent.SetCustomThemeConfig ->
+                appSettings.setCustomThemeConfig(intent.config)
 
 
             // 运行模式在 prepare 阶段读一次就固定，运行中改会让这轮的屏与下轮的判定对不上

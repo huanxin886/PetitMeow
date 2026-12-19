@@ -25,11 +25,38 @@ class ThemeStyleTokensTest {
     }
 
     @Test
-    fun `three canonical ThemeStyle entries exist including WARM_PAPER`() {
-        assertEquals(listOf(ThemeStyle.DEFAULT, ThemeStyle.ARC, ThemeStyle.WARM_PAPER), ThemeStyle.entries)
+    fun `four canonical ThemeStyle entries exist including WARM_PAPER and CUSTOM`() {
+        assertEquals(
+            listOf(ThemeStyle.DEFAULT, ThemeStyle.ARC, ThemeStyle.WARM_PAPER, ThemeStyle.CUSTOM),
+            ThemeStyle.entries,
+        )
         assertEquals("DEFAULT", ThemeStyle.DEFAULT.name)
         assertEquals("ARC", ThemeStyle.ARC.name)
         assertEquals("WARM_PAPER", ThemeStyle.WARM_PAPER.name)
+        assertEquals("CUSTOM", ThemeStyle.CUSTOM.name)
+    }
+
+    @Test
+    fun `CustomThemeConfig encode decode roundtrip preserves values and clamps bounds`() {
+        val raw = CustomThemeConfig(
+            primaryHex = "e11d48",
+            accentHex = "#06b6d4",
+            lightBackgroundHex = "#F4F7FB",
+            darkBackgroundHex = "#0F141D",
+            cardCornerRadiusDp = 99,
+            flatLedgerSurface = true,
+            cardBorderAlphaPct = -10,
+            tabularNumbers = false,
+        )
+        val decoded = CustomThemeConfig.decode(raw.encode())
+        assertEquals("#E11D48", decoded.primaryHex)
+        assertEquals("#06B6D4", decoded.accentHex)
+        assertEquals("#F4F7FB", decoded.lightBackgroundHex)
+        assertEquals("#0F141D", decoded.darkBackgroundHex)
+        assertEquals(CustomThemeConfig.MAX_CORNER_DP, decoded.cardCornerRadiusDp)
+        assertTrue(decoded.flatLedgerSurface)
+        assertEquals(0, decoded.cardBorderAlphaPct)
+        assertFalse(decoded.tabularNumbers)
     }
 
     @Test

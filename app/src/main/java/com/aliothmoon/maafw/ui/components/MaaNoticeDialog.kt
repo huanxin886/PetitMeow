@@ -266,7 +266,7 @@ fun MaaAnnouncementDialog(
             selectedTab = index
             if (index > 0) seenTabs = seenTabs + index
         },
-        navStyle = NoticeNavStyle.LEFT_SIDEBAR,
+        navStyle = NoticeNavStyle.TOP_PILLS,
         confirmText = stringResource(R.string.notice_dialog_confirm),
         onConfirm = {
             if (showDontShowAgain && checkboxEnabled && dontShowChecked) {

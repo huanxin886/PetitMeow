@@ -1,19 +1,26 @@
 package com.aliothmoon.maafw.overlay.screensaver
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.overlay.OverlayViewModelOwner
+import com.aliothmoon.maafw.privileged.PrivilegedServicePort
+import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.runner.FocusDispatcher
 import com.aliothmoon.maafw.runner.LatestVisibleLog
 import com.aliothmoon.maafw.runner.ScreenSaverShow
@@ -32,18 +39,24 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import kotlin.time.Duration.Companion.seconds
 
 /**
- * 后台模式的运行期屏保
+ * 后台模式的运行期屏保与硬件熄屏保活管理
  *
+ * Shizuku / Root 特权服务就绪时，优先通过 SurfaceControl 切断物理面板电源（POWER_MODE_OFF）
+ * 并持有 PARTIAL_WAKE_LOCK 保持后台虚拟屏与任务全速运行；触屏、按电源键或任务结束时立即恢复亮屏，
+ * 无特权连接或设备不支持时自动回落为纯黑低亮屏保遮罩。
  */
 class ScreenSaverOverlayManager(
     private val context: Context,
     private val focusDispatcher: FocusDispatcher,
     private val appSettings: AppSettingsGateway,
+    private val servicePort: PrivilegedServicePort,
 ) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     /**
@@ -54,9 +67,19 @@ class ScreenSaverOverlayManager(
 
     private var composeView: ComposeView? = null
     private var logJob: Job? = null
+    private var panelPowerJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var screenWakeReceiver: BroadcastReceiver? = null
 
     private val _isShowing = MutableStateFlow(false)
     val isShowing: StateFlow<Boolean> = _isShowing.asStateFlow()
+
+    /** 当前是否具备 Shizuku/Root 硬件熄屏能力（供屏保界面显示保活提示并走硬件断电周期） */
+    private val hardwarePowerAvailable = MutableStateFlow(false)
+
+    /** 本次屏保期间是否曾下发过硬件断电，用于退出或电源键唤醒时精准恢复 */
+    @Volatile
+    private var hardwarePoweredOff = false
 
     /** 屏保上滚动那一行；只保最新一条，历史留在运行日志里 */
     private val latestLog = MutableStateFlow<String?>(null)
@@ -83,31 +106,148 @@ class ScreenSaverOverlayManager(
             return@withContext ScreenSaverShow.FAILED
         }
 
+        hardwarePowerAvailable.value = servicePort.serviceOrNull() != null
         val view = createView()
         runCatching { windowManager.addView(view, createLayoutParams()) }
             .onSuccess {
                 composeView = view
                 viewModelOwner.start()
+                acquireKeepAliveWakeLock()
+                registerScreenWakeReceiver()
                 startLogRelay()
                 _isShowing.value = true
-                Timber.d("Screen saver shown")
+                Timber.d("Screen saver shown (hardwarePowerAvailable=%s)", hardwarePowerAvailable.value)
             }
             .onFailure { Timber.e(it, "Failed to show screen saver") }
         if (_isShowing.value) ScreenSaverShow.SHOWN else ScreenSaverShow.FAILED
     }
 
     suspend fun hide() = withContext(Dispatchers.Main.immediate) {
-        val view = composeView ?: return@withContext
+        val view = composeView ?: run {
+            restoreHardwareDisplayPower(force = false)
+            releaseKeepAliveWakeLock()
+            unregisterScreenWakeReceiver()
+            return@withContext
+        }
         composeView = null
         _isShowing.value = false
+        panelPowerJob?.cancel()
+        panelPowerJob = null
         logJob?.cancel()
         logJob = null
+        unregisterScreenWakeReceiver()
+        restoreHardwareDisplayPower(force = false)
+        releaseKeepAliveWakeLock()
         // 清掉，否则下一轮盖上的瞬间显示的是上一轮的尾句
         latestLog.value = null
         viewModelOwner.stop()
         runCatching { windowManager.removeView(view) }
             .onSuccess { Timber.d("Screen saver dismissed") }
             .onFailure { Timber.e(it, "Failed to remove screen saver") }
+    }
+
+    private fun requestHardwarePanelPower(on: Boolean) {
+        if (!on && (!_isShowing.value || servicePort.serviceOrNull() == null)) return
+        panelPowerJob?.cancel()
+        panelPowerJob = scope.launch(Dispatchers.IO) {
+            if (!on) {
+                if (!_isShowing.value) return@launch
+                val ok = servicePort.callWithTimeout(POWER_CALL_TIMEOUT) {
+                    it.setDisplayPowerSync(false)
+                } == true
+                if (ok) {
+                    hardwarePoweredOff = true
+                    Timber.i("Runtime hardware screen-off engaged (POWER_MODE_OFF)")
+                } else {
+                    hardwarePowerAvailable.value = false
+                    Timber.w("Runtime hardware screen-off unavailable, staying on dim overlay")
+                }
+            } else {
+                restoreHardwareDisplayPowerLocked(force = true)
+            }
+        }
+    }
+
+    private fun restoreHardwareDisplayPower(force: Boolean) {
+        if (!force && !hardwarePoweredOff) return
+        scope.launch(Dispatchers.IO) {
+            restoreHardwareDisplayPowerLocked(force = force)
+        }
+    }
+
+    private suspend fun restoreHardwareDisplayPowerLocked(force: Boolean) {
+        if (!force && !hardwarePoweredOff) return
+        val restored = servicePort.callWithTimeout(POWER_CALL_TIMEOUT) {
+            it.setDisplayPowerSync(true)
+        } == true
+        if (restored) {
+            hardwarePoweredOff = false
+            Timber.i("Runtime hardware screen-off restored (POWER_MODE_NORMAL)")
+        } else {
+            Timber.w("Failed to restore hardware display power (service may be disconnected)")
+        }
+    }
+
+    private fun acquireKeepAliveWakeLock() {
+        val pm = powerManager ?: return
+        runCatching {
+            val lock = wakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                WAKE_LOCK_TAG,
+            ).apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            if (!lock.isHeld) {
+                lock.acquire(WAKE_LOCK_MAX_MS)
+            }
+        }.onFailure { Timber.w(it, "Failed to acquire screen-off keep-alive WakeLock") }
+    }
+
+    private fun releaseKeepAliveWakeLock() {
+        runCatching {
+            wakeLock?.let { lock ->
+                if (lock.isHeld) lock.release()
+            }
+        }.onFailure { Timber.w(it, "Failed to release screen-off keep-alive WakeLock") }
+    }
+
+    private fun registerScreenWakeReceiver() {
+        if (screenWakeReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_ON,
+                    Intent.ACTION_USER_PRESENT,
+                    -> {
+                        if (hardwarePoweredOff) {
+                            Timber.i("System wake broadcast (%s) received, restoring hardware display power", intent.action)
+                            restoreHardwareDisplayPower(force = true)
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            screenWakeReceiver = receiver
+        }.onFailure { Timber.w(it, "Failed to register screen wake receiver") }
+    }
+
+    private fun unregisterScreenWakeReceiver() {
+        val receiver = screenWakeReceiver ?: return
+        screenWakeReceiver = null
+        runCatching { context.unregisterReceiver(receiver) }
+            .onFailure { Timber.w(it, "Failed to unregister screen wake receiver") }
     }
 
     /**
@@ -145,11 +285,14 @@ class ScreenSaverOverlayManager(
         setContent {
             // 屏保恒为暗色：整块屏幕本来就该压到最黑；风格仍跟设置里的 ThemeStyle
             val themeStyle by appSettings.themeStyle.collectAsState()
+            val hwAvailable by hardwarePowerAvailable.collectAsState()
             MaaFwTheme(themeStyle = themeStyle, darkTheme = true) {
                 ScreenSaverView(
                     latestLog = latestLog,
                     onUnlock = { scope.launch { hide() } },
                     onBrightnessChange = ::setBrightness,
+                    hardwarePowerOffAvailable = hwAvailable,
+                    onRequestPanelPower = ::requestHardwarePanelPower,
                 )
             }
         }
@@ -165,7 +308,7 @@ class ScreenSaverOverlayManager(
 
     /**
      * 不可聚焦：返回键与音量键要原样落给系统，屏保不该改变它们的行为
-     * KEEP_SCREEN_ON + screenBrightness 压到最低是这层的核心——真息屏会让
+     * KEEP_SCREEN_ON 保持 PowerManager 逻辑唤醒（后台虚拟屏不降帧），物理面板由 Shizuku/Root 硬断电省电
      */
     private fun createLayoutParams(): WindowManager.LayoutParams {
         @Suppress("DEPRECATION")
@@ -192,5 +335,8 @@ class ScreenSaverOverlayManager(
     private companion object {
         /** 覆盖三大厂的手势条高度还有余量；解锁条本身离底 56dp，不会被这块挡住 */
         const val GESTURE_EXCLUSION_DP = 120
+        const val WAKE_LOCK_TAG = "PetitMeow:RuntimeScreenOffKeepAlive"
+        const val WAKE_LOCK_MAX_MS = 12 * 60 * 60 * 1000L
+        val POWER_CALL_TIMEOUT = 3.seconds
     }
 }

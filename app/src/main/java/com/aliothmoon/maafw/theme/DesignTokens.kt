@@ -385,8 +385,12 @@ val WarmPaperStyleTokens = MaaStyleTokens(
     showSheetHandle = true,
 )
 
-fun styleTokensOf(style: ThemeStyle): MaaStyleTokens = when (style) {
+fun styleTokensOf(
+    style: ThemeStyle,
+    customConfig: CustomThemeConfig = CustomThemeConfig.Default,
+): MaaStyleTokens = when (style) {
     ThemeStyle.DEFAULT -> DefaultStyleTokens
     ThemeStyle.ARC -> ArcStyleTokens
     ThemeStyle.WARM_PAPER -> WarmPaperStyleTokens
+    ThemeStyle.CUSTOM -> customStyleTokensOf(customConfig)
 }

@@ -316,8 +316,12 @@ private val WarmPaperTypography = Typography(
 )
 
 /** 按 [ThemeStyle] 返回缓存字阶；中英文混排均保持舒适字重与行高 */
-fun typographyOf(style: ThemeStyle): Typography = when (style) {
+fun typographyOf(
+    style: ThemeStyle,
+    customConfig: CustomThemeConfig = CustomThemeConfig.Default,
+): Typography = when (style) {
     ThemeStyle.DEFAULT -> Typography
     ThemeStyle.ARC -> ArcTypography
     ThemeStyle.WARM_PAPER -> WarmPaperTypography
+    ThemeStyle.CUSTOM -> if (customConfig.tabularNumbers) WarmPaperTypography else Typography
 }

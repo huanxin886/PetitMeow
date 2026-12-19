@@ -320,6 +320,7 @@
     <string name="settings_screen_saver_auto">Turn the screen off while running</string>
     <string name="screensaver_idle">Waiting for task to start…</string>
     <string name="screensaver_swipe_to_unlock">Swipe right to unlock</string>
+    <string name="screensaver_hardware_power_off_hint">Hardware screen-off keep-alive · Tap or press Power to wake</string>
 
     <!-- Schedules -->
     <string name="notification_channel_schedule">Schedule triggers</string>
@@ -1931,25 +1932,25 @@
     <string name="log_console_diag_metric_warn">Warn %1$d</string>
     <string name="log_console_diag_metric_dropped">Drop %1$d</string>
     <!-- Fishing stats & efficiency report -->
-    <string name="fishing_stats_title">Fishing Stats</string>
-    <string name="fishing_stats_entry_title">Fishing Stats &amp; Efficiency</string>
-    <string name="fishing_stats_entry_desc">Daily catch calendar, rarity breakdown, and hourly rate estimates</string>
-    <string name="search_keywords_fishing_stats">fishing stats report efficiency gold purple radiant calendar catch rate</string>
+    <string name="fishing_stats_title">Harvest Stats</string>
+    <string name="fishing_stats_entry_title">Harvest Stats &amp; Efficiency</string>
+    <string name="fishing_stats_entry_desc">Daily fishing, shore, insect, and handbook stats with rate estimates</string>
+    <string name="search_keywords_fishing_stats">harvest fishing shore insect stats report efficiency gold purple radiant calendar catch rate</string>
     <string name="fishing_stats_settings_summary">Today %1$d · Total %2$d · Est. %3$s/h</string>
-    <string name="fishing_stats_home_card_title">Fishing Stats</string>
+    <string name="fishing_stats_home_card_title">Harvest Stats</string>
     <string name="fishing_stats_home_view_report">Report</string>
     <string name="fishing_stats_home_today">Today</string>
     <string name="fishing_stats_home_total_meta">Total %1$d</string>
     <string name="fishing_stats_home_per_min">Per Min</string>
     <string name="fishing_stats_home_est_hour">Est. / Hr</string>
-    <string name="fishing_stats_home_empty_hint">Catches, rarities, and pace will record automatically during fishing runs</string>
+    <string name="fishing_stats_home_empty_hint">Catches, rarities, and pace will record automatically during harvest runs</string>
     <string name="fishing_stats_live_badge">Live</string>
     <string name="fishing_stats_refresh">Refresh stats</string>
-    <string name="fishing_stats_refreshed">Fishing stats refreshed</string>
+    <string name="fishing_stats_refreshed">Harvest stats refreshed</string>
     <string name="fishing_stats_clear_all">Clear all</string>
-    <string name="fishing_stats_clear_all_title">Clear all fishing stats</string>
+    <string name="fishing_stats_clear_all_title">Clear all harvest stats</string>
     <string name="fishing_stats_clear_all_message">Permanently delete all recorded fishing sessions, species counts, and efficiency history? This cannot be undone.</string>
-    <string name="fishing_stats_cleared_all">Cleared all fishing stats</string>
+    <string name="fishing_stats_cleared_all">Cleared all harvest stats</string>
     <string name="fishing_stats_clear_day">Clear day</string>
     <string name="fishing_stats_clear_day_title">Clear day records</string>
     <string name="fishing_stats_clear_day_message">Delete all fishing sessions and catches on %1$s? This cannot be undone.</string>
@@ -2114,8 +2115,8 @@
     <string name="account_last_catch_label">Last Catch</string>
     <string name="account_multi_toggle_title">Multi-Account Stats</string>
     <string name="account_multi_toggle_desc">Isolate fishing, harvest, and album progress per game account using local salted hashing; plaintext UID is never stored or shared</string>
-    <string name="account_switcher_title">Active Account Ledger</string>
-    <string name="account_default_label">Default Ledger</string>
+    <string name="account_switcher_title">Active Account</string>
+    <string name="account_default_label">All Accounts</string>
     <string name="account_slot_label_fmt">Account %1$d</string>
     <string name="account_unrecognized_label">Unrecognized</string>
     <string name="account_rename_action">Rename</string>
@@ -3086,7 +3087,7 @@
 
     <!-- Built-in preview frame pacing and optical-flow interpolation (Global Dangerous Setting) -->
     <string name="settings_dangerous_badge">Dangerous</string>
-    <string name="settings_preview_smoothness_title">Preview Pacing &amp; Interpolation</string>
+    <string name="settings_preview_smoothness_title">Frame Interpolation</string>
     <string name="settings_preview_smoothness_off">Original Passthrough (Default)</string>
     <string name="settings_preview_smoothness_pacing">Real-Frame Pacing (Experimental)</string>
     <string name="settings_preview_smoothness_optical_flow">Optical Flow 60 FPS (Dangerous)</string>
@@ -3134,4 +3135,56 @@
     <string name="settings_fish_det_lut_update_interval_title">Stats Update Interval</string>
     <string name="settings_fish_det_lut_interval_frames_fmt">%1$d frames</string>
     <string name="search_keywords_fish_det_lut">experimental fish shadow night dark lut preprocess gamma white balance gain</string>
+
+    <!-- Custom Theme Style -->
+    <string name="ui_style_custom_name">Custom</string>
+    <string name="ui_style_custom_desc">Customize primary, accent, background colors and card style</string>
+    <string name="custom_theme_editor_title">Custom Colors &amp; Appearance</string>
+    <string name="custom_theme_reset">Reset</string>
+    <string name="custom_theme_primary_label">Primary Color</string>
+    <string name="custom_theme_accent_label">Accent Color</string>
+    <string name="custom_theme_bg_light_label">Light Background</string>
+    <string name="custom_theme_bg_dark_label">Dark Background</string>
+    <string name="custom_theme_hex_hint">Custom HEX color (e.g. #7C3AED)</string>
+    <string name="custom_theme_corner_radius_label">Card Corner Radius</string>
+    <string name="custom_theme_flat_surface_title">Flat Tonal Surface</string>
+    <string name="custom_theme_flat_surface_desc">Hide card borders and use flat tonal layering</string>
+    <string name="custom_theme_border_alpha_label">Card Border Opacity</string>
+    <string name="custom_theme_tabular_numbers_title">Tabular Numbers</string>
+    <string name="custom_theme_tabular_numbers_desc">Align counters and timers cleanly without jitter</string>
+
+    <!-- User Guide & Settings Drawers -->
+    <string name="settings_section_user_guide">User Guide &amp; Tour</string>
+    <string name="settings_section_update_about">Updates &amp; About</string>
+    <string name="search_keywords_user_guide">guide tutorial manual docs help faq quickstart usage</string>
+    <string name="user_guide_ch1_title">Quick Start (3 Minutes)</string>
+    <string name="user_guide_ch1_desc">Authorize backend, pick presets, and start running</string>
+    <string name="user_guide_ch2_title">Backends &amp; Background Mode</string>
+    <string name="user_guide_ch2_desc">Shizuku vs Root vs Accessibility and virtual display</string>
+    <string name="user_guide_ch3_title">Core Tasks &amp; Tips</string>
+    <string name="user_guide_ch3_desc">Dailies, patrol fishing, shore/insect &amp; multi-account</string>
+    <string name="user_guide_ch4_title">Preview &amp; Quick Controls</string>
+    <string name="user_guide_ch4_desc">Direct touch, edge keyboard, PiP, and screen saver</string>
+    <string name="user_guide_ch5_title">Performance &amp; Experimental</string>
+    <string name="user_guide_ch5_desc">Thermal guard, AI threads, night LUT &amp; cast cache</string>
+    <string name="user_guide_ch6_title">Troubleshooting FAQ</string>
+    <string name="user_guide_ch6_desc">Disconnections, calibration, log export &amp; anti-scam</string>
+    <string name="config_backup_drawer_title">Config Backup &amp; Restore</string>
+    <string name="config_backup_drawer_summary">Export / Import / Share Code</string>
+    <string name="account_switcher_sheet_title">Switch Account</string>
+    <string name="account_switcher_tap_hint">Tap to expand account switcher</string>
+    <string name="account_switcher_active_badge">Active</string>
+    <string name="setup_guide_button_title">Interactive Guided Tour</string>
+    <string name="setup_guide_button_desc">Spotlight walkthrough across Home, Tasks, Schedule, and Settings</string>
+    <string name="setup_guide_button_cta">Start Tour</string>
+    <string name="guided_tour_skip">Skip</string>
+    <string name="setup_guide_dialog_title">Guided Setup Wizard</string>
+    <string name="setup_guide_step_fmt">Step %1$d / %2$d</string>
+    <string name="setup_guide_prev">Back</string>
+    <string name="setup_guide_next">Next</string>
+    <string name="setup_guide_finish">Finish</string>
+    <string name="setup_guide_s1_tab">1. Backend</string>
+    <string name="setup_guide_s2_tab">2. Display</string>
+    <string name="setup_guide_s3_tab">3. Tasks</string>
+    <string name="setup_guide_s4_tab">4. Ready</string>
 </resources>
