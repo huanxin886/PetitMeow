@@ -161,10 +161,9 @@ private:
 };
 
 // 鱼塘水体固定侧边（左/右）视角追踪常量：
-// 初始水体在视角左侧（locked_water_side=-1）时固定将水体保持在左前方 -42°（死区 ±14°）；
-// 初始水体在视角右侧（locked_water_side=+1）时固定将水体保持在右前方 +42°（死区 ±14°）。
-inline constexpr double kPondWaterSideTargetBearingDeg = 42.0;
-inline constexpr double kPondWaterSideDeadbandDeg = 14.0;
+// 白线朝正上方（-90°）时，近岸水体自然位于左侧 -72° 或右侧 +72°（宽死区 ±22°，避免与航向跟弯互相拉锯）。
+inline constexpr double kPondWaterSideTargetBearingDeg = 72.0;
+inline constexpr double kPondWaterSideDeadbandDeg = 22.0;
 
 // 计算将鱼塘镜头水平转向目标水面方位角 (target_bearing_deg，默认 0° 居中；固定侧边时为 ±42°) 所需的 720p 右手滑动增量 (dx_720)：
 // 水面位于目标方位右侧返回正值向右转镜，左侧返回负值向左转镜；

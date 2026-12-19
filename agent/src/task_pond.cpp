@@ -2248,26 +2248,28 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                     const double target_bearing_deg =
                         static_cast<double>(locked_water_side) * kPondWaterSideTargetBearingDeg;
-                    yaw_dx = compute_pond_water_camera_yaw_dx720(
-                        wc->x, wc->y, cur_feet_x_720, cur_feet_y_720,
-                        deg_per_px, deadband_deg, max_step_dx, target_bearing_deg);
-                    // 巡逻拐弯触发停步重对齐时，若水体已在锁定侧但白线航向偏离屏幕正上方 >=35°，
-                    // 优先按航向角把下一条白线转正到正前方（同时自然保水在锁定侧）。
-                    if (moved && locked_water_side != 0 && std::abs(yaw_dx) < 24.0 &&
-                        std::isfinite(align_heading_rad)) {
-                        const double w_dx = wc->x - cur_feet_x_720;
-                        const double w_dy_up = cur_feet_y_720 - wc->y;
-                        const double w_bearing = std::atan2(w_dx, w_dy_up) * (180.0 / std::numbers::pi);
-                        if (w_dy_up > 0.0 && w_bearing * static_cast<double>(locked_water_side) >= 5.0) {
-                            const double h_err_deg =
-                                std::remainder(align_heading_rad - (-std::numbers::pi * 0.5),
-                                               2.0 * std::numbers::pi) *
-                                (180.0 / std::numbers::pi);
-                            if (std::abs(h_err_deg) >= 35.0) {
-                                const double eff_dpp = std::clamp(deg_per_px, 0.08, 1.0);
-                                yaw_dx = std::clamp((h_err_deg / eff_dpp) * 0.65, -max_step_dx, max_step_dx);
-                            }
+                    const double w_dx = wc->x - cur_feet_x_720;
+                    const double w_dy_up = cur_feet_y_720 - wc->y;
+                    const double w_bearing = std::atan2(w_dx, w_dy_up) * (180.0 / std::numbers::pi);
+                    const double w_signed = w_bearing * static_cast<double>(locked_water_side);
+                    // 巡逻中若水体已稳在锁定侧（[15°, 120°]），严格按白线航向把下一段转正到屏幕正上方，
+                    // 绝不再用水面质心目标反甩镜头与航向打架。
+                    if (moved && locked_water_side != 0 && std::isfinite(align_heading_rad) &&
+                        w_signed >= 15.0 && w_signed <= 120.0) {
+                        const double h_err_deg =
+                            std::remainder(align_heading_rad - (-std::numbers::pi * 0.5),
+                                           2.0 * std::numbers::pi) *
+                            (180.0 / std::numbers::pi);
+                        if (std::abs(h_err_deg) >= 25.0) {
+                            const double eff_dpp = std::clamp(deg_per_px, 0.08, 1.0);
+                            yaw_dx = std::clamp((h_err_deg / eff_dpp) * 0.62, -max_step_dx, max_step_dx);
+                        } else {
+                            yaw_dx = 0.0;
                         }
+                    } else {
+                        yaw_dx = compute_pond_water_camera_yaw_dx720(
+                            wc->x, wc->y, cur_feet_x_720, cur_feet_y_720,
+                            deg_per_px, deadband_deg, max_step_dx, target_bearing_deg);
                     }
                 } else if (locked_water_side != 0) {
                     yaw_dx = static_cast<double>(locked_water_side) * 140.0;

@@ -679,11 +679,11 @@ PETIT_TEST(PondWaterCameraTracker_SideLockedAndMissingWaterRecovery) {
     constexpr double kFeetX = 640.0;
     constexpr double kFeetY = 415.0;
 
-    // 1. 锁定左侧 (-1)：水体位于左前方 -42° -> Ahead 死区，连续 2 拍释放。
-    const auto l1 = tracker.evaluate(460.0, 215.0, kFeetX, kFeetY, 0.215, -1);
+    // 1. 锁定左侧 (-1)：水体位于左侧 -72° -> Ahead 死区，连续 2 拍释放。
+    const auto l1 = tracker.evaluate(400.0, 337.0, kFeetX, kFeetY, 0.215, -1);
     EXPECT_EQ(l1.zone, PondWaterZone::Ahead);
     EXPECT_FALSE(l1.should_slew);
-    const auto l2 = tracker.evaluate(460.0, 215.0, kFeetX, kFeetY, 0.215, -1);
+    const auto l2 = tracker.evaluate(400.0, 337.0, kFeetX, kFeetY, 0.215, -1);
     EXPECT_EQ(l2.zone, PondWaterZone::Ahead);
     EXPECT_TRUE(l2.should_release_camera);
 

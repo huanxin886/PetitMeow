@@ -406,49 +406,59 @@ PondWaterSlewDecision PondWaterCameraTracker::evaluate_with_heading(double water
 
     PondWaterSlewDecision decision{};
 
-    // 固定保水侧模式下，优先主动跟随白线前进航向（将沿线方向旋转回屏幕正上方 -90°）：
-    // 拐弯处即使水体包角导致水面质心仍停在 ±42° 附近，只要白线偏离正前方 >12° 就主动转镜跟弯；
-    // 若水体已跑偏到对侧或身后，则交由下方保水侧修正逻辑强制拉回锁定侧。
+    // 固定保水侧模式下，水体只要稳在锁定侧宽安全区（bearing * side_sign ∈ [15°, 120°]），
+    // 完全以白线前进航向（将沿线方向平滑转正到屏幕正上方 -90°）为主，不叠加反向质心拉扯，彻底消除来回抖动；
+    // 若水体跑偏到对侧或正后方，则交由下方保水侧修正逻辑强制拉回锁定侧。
+    const double signed_bearing = bearing_deg * static_cast<double>(side_sign);
     const bool water_on_locked_side =
-        (side_sign != 0) && (dy_up > 0.0) && (bearing_deg * static_cast<double>(side_sign) >= 5.0);
+        (side_sign != 0) && (signed_bearing >= 15.0) && (signed_bearing <= 120.0);
     if (side_sign != 0 && water_on_locked_side && route_heading_rad.has_value() &&
         std::isfinite(*route_heading_rad)) {
         const double heading_err_deg =
             std::remainder(*route_heading_rad - (-kPi * 0.5), 2.0 * kPi) * kRadToDeg;
         const double abs_h_err = std::abs(heading_err_deg);
-        constexpr double kHeadingDeadbandDeg = 12.0;
-        if (abs_h_err > kHeadingDeadbandDeg) {
-            deadband_streak_ = 0;
-            if (abs_h_err >= 65.0) {
-                ++behind_streak_;
-                if (behind_streak_ >= 2) {
-                    decision.prefer_stop_realign = true;
-                }
-            } else {
-                behind_streak_ = 0;
+        constexpr double kHeadingDeadbandDeg = 15.0;
+        if (abs_h_err <= kHeadingDeadbandDeg) {
+            decision.zone = PondWaterZone::Ahead;
+            decision.should_slew = false;
+            decision.dx_720 = 0.0;
+            ++deadband_streak_;
+            if (deadband_streak_ >= 2) {
+                decision.should_release_camera = true;
             }
-            if (slew_since_vo_ >= 6) {
-                decision.zone = (abs_h_err >= 50.0) ? PondWaterZone::Behind : PondWaterZone::Side;
-                decision.should_slew = false;
-                decision.dx_720 = 0.0;
-                slew_since_vo_ = 0;
-                return decision;
-            }
-            const double combined_err =
-                (abs_h_err >= 25.0) ? heading_err_deg : (0.75 * heading_err_deg + 0.25 * error_deg);
-            const double gain = (abs_h_err >= 45.0) ? 0.65 : 0.55;
-            const double cap = (abs_h_err >= 45.0) ? 105.0 : 80.0;
-            const double raw_dx = (combined_err / eff_deg_per_px) * gain;
-            const double clamped = std::clamp(raw_dx, -cap, cap);
-            if (std::abs(clamped) >= 10.0) {
-                decision.zone = (abs_h_err >= 50.0) ? PondWaterZone::Behind : PondWaterZone::Side;
-                decision.dx_720 = clamped;
-                decision.should_slew = true;
-                last_yaw_sign_ = (clamped > 0.0) ? 1 : -1;
-                ++slew_since_vo_;
-                return decision;
-            }
+            behind_streak_ = 0;
+            slew_since_vo_ = 0;
+            return decision;
         }
+        deadband_streak_ = 0;
+        if (abs_h_err >= 65.0) {
+            ++behind_streak_;
+            if (behind_streak_ >= 2) {
+                decision.prefer_stop_realign = true;
+            }
+        } else {
+            behind_streak_ = 0;
+        }
+        if (slew_since_vo_ >= 6) {
+            decision.zone = (abs_h_err >= 50.0) ? PondWaterZone::Behind : PondWaterZone::Side;
+            decision.should_slew = false;
+            decision.dx_720 = 0.0;
+            slew_since_vo_ = 0;
+            return decision;
+        }
+        const double gain = (abs_h_err >= 45.0) ? 0.62 : 0.50;
+        const double cap = (abs_h_err >= 45.0) ? 100.0 : 75.0;
+        const double raw_dx = (heading_err_deg / eff_deg_per_px) * gain;
+        const double clamped = std::clamp(raw_dx, -cap, cap);
+        if (std::abs(clamped) >= 12.0) {
+            decision.zone = (abs_h_err >= 50.0) ? PondWaterZone::Behind : PondWaterZone::Side;
+            decision.dx_720 = clamped;
+            decision.should_slew = true;
+            last_yaw_sign_ = (clamped > 0.0) ? 1 : -1;
+            ++slew_since_vo_;
+            return decision;
+        }
+        return decision;
     }
 
     if (dy_up > 0.0 && abs_error <= deadband_deg) {
