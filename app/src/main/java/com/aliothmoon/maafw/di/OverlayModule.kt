@@ -67,6 +67,7 @@ val overlayModule = module {
             context = androidContext(),
             focusDispatcher = get(),
             appSettings = get(),
+            servicePort = get(),
         )
     }
 }

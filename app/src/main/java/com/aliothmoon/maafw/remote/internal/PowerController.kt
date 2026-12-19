@@ -161,8 +161,42 @@ object PowerController {
         val restored = setDisplayPowerInternal(true)
         if (restored) {
             poweredOff.set(false)
+            nudgeBacklightIfNeeded()
         }
         return restored
+    }
+
+    /**
+     * 部分机型/ROM（Android 10+ 尤其是 Android 14/15/16 的各大厂商系统）在 SurfaceControl
+     * 恢复 POWER_MODE_NORMAL 后，背光控制器可能仍保持 0 导致恢复后黑屏；
+     * 通用地微调并立即还原系统亮度，触发系统背光重算，不限定特定品牌。
+     */
+    private fun nudgeBacklightIfNeeded() {
+        if (Build.VERSION.SDK_INT < AndroidVersions.API_29_ANDROID_10) return
+        Thread {
+            runCatching {
+                SystemClock.sleep(80L)
+                if (poweredOff.get()) return@runCatching
+                val readProc = Runtime.getRuntime().exec(arrayOf("settings", "get", "system", "screen_brightness"))
+                val raw = readProc.inputStream.bufferedReader().use { it.readText().trim() }
+                readProc.waitFor()
+                val cur = raw.toIntOrNull() ?: return@runCatching
+                if (cur <= 0) return@runCatching
+                val nudged = if (cur > 1) cur - 1 else cur + 1
+                if (poweredOff.get()) return@runCatching
+                Runtime.getRuntime().exec(arrayOf("settings", "put", "system", "screen_brightness", nudged.toString())).waitFor()
+                SystemClock.sleep(40L)
+                if (poweredOff.get()) return@runCatching
+                Runtime.getRuntime().exec(arrayOf("settings", "put", "system", "screen_brightness", cur.toString())).waitFor()
+                Ln.i("$TAG: nudged system screen_brightness ($cur -> $nudged -> $cur) for backlight restore")
+            }.onFailure {
+                Ln.w("$TAG: backlight nudge skipped: ${it.message}")
+            }
+        }.apply {
+            name = "power-backlight-nudge"
+            isDaemon = true
+            start()
+        }
     }
 
     private fun setDisplayPowerInternal(on: Boolean): Boolean {

@@ -2,7 +2,20 @@ package com.aliothmoon.maafw.ui.stats
 
 import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -53,8 +68,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -555,112 +572,100 @@ fun FishingStatsScreen(
             else -> null
         }
 
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(
-                start = MaaTheme.style.layout.pageHorizontalPadding,
-                end = MaaTheme.style.layout.pageHorizontalPadding,
-                top = MaaDesignTokens.Spacing.xs,
-                bottom = MaaDesignTokens.Spacing.xxl,
-            ),
-            verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
         ) {
             // 0. 多账号切换栏（关闭多账号时自动隐藏）与一级统计视图 Tab（钓鱼 / 赶海 / 捕虫 / 图鉴）
-            item(key = "account_switcher_bar") {
-                AccountSwitcherBar()
-            }
-            item(key = "stats_section_tabs") {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(
-                        MaaDesignTokens.Separator.thickness,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = MaaTheme.style.layout.pageHorizontalPadding,
+                        end = MaaTheme.style.layout.pageHorizontalPadding,
+                        top = MaaDesignTokens.Spacing.xs,
+                        bottom = MaaDesignTokens.Spacing.xs,
                     ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        StatsSectionTab.entries.forEach { tab ->
-                            val selected = activeTab == tab
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .clickable { activeTabName = tab.name },
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    Color.Transparent
-                                },
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = stringResource(tab.labelRes),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+            ) {
+                AccountSwitcherBar()
+                AnimatedStatsSectionTabBar(
+                    activeTab = activeTab,
+                    onSelectTab = { activeTabName = it.name },
+                )
             }
 
-            if (activeTab == StatsSectionTab.SHORE) {
-                harvestStatsSection(
-                    kind = HarvestKind.SHORE,
-                    scope = harvestScope,
-                    todayKey = todayKey,
-                    snapshot = harvestSnapshot,
-                    onSelectScope = { harvestScopeName = it.name },
-                )
-                return@LazyColumn
-            }
-            if (activeTab == StatsSectionTab.INSECT) {
-                harvestStatsSection(
-                    kind = HarvestKind.INSECT,
-                    scope = harvestScope,
-                    todayKey = todayKey,
-                    snapshot = harvestSnapshot,
-                    onSelectScope = { harvestScopeName = it.name },
-                )
-                return@LazyColumn
-            }
-            if (activeTab == StatsSectionTab.ALBUM) {
-                albumHandbookSection(
-                    snapshot = albumSnapshot,
-                    groups = albumGroups,
-                    kindFilter = albumKindFilter,
-                    collectionFilter = albumCollectionFilter,
-                    query = albumQuery,
-                    onKindFilterChange = { albumKindFilterName = it?.name },
-                    onCollectionFilterChange = { albumCollectionFilterName = it.name },
-                    onQueryChange = { albumQuery = it },
-                    onInspectSlot = { inspectingAlbumSlot = it },
-                )
-                return@LazyColumn
-            }
+            AnimatedContent(
+                targetState = activeTab,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                transitionSpec = {
+                    val forward = targetState.ordinal > initialState.ordinal
+                    val offsetFraction = 0.08f
+                    val enter = slideInHorizontally(
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        initialOffsetX = { width ->
+                            val shift = (width * offsetFraction).toInt()
+                            if (forward) shift else -shift
+                        },
+                    ) + fadeIn(animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing))
+                    val exit = slideOutHorizontally(
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        targetOffsetX = { width ->
+                            val shift = (width * offsetFraction).toInt()
+                            if (forward) -shift else shift
+                        },
+                    ) + fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing))
+                    enter togetherWith exit using SizeTransform(clip = false)
+                },
+                label = "stats_section_tab_content",
+            ) { currentTab ->
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = MaaTheme.style.layout.pageHorizontalPadding,
+                        end = MaaTheme.style.layout.pageHorizontalPadding,
+                        top = MaaDesignTokens.Spacing.xs,
+                        bottom = MaaDesignTokens.Spacing.xxl,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
+                ) {
+                    if (currentTab == StatsSectionTab.SHORE) {
+                        harvestStatsSection(
+                            kind = HarvestKind.SHORE,
+                            scope = harvestScope,
+                            todayKey = todayKey,
+                            snapshot = harvestSnapshot,
+                            onSelectScope = { harvestScopeName = it.name },
+                        )
+                        return@LazyColumn
+                    }
+                    if (currentTab == StatsSectionTab.INSECT) {
+                        harvestStatsSection(
+                            kind = HarvestKind.INSECT,
+                            scope = harvestScope,
+                            todayKey = todayKey,
+                            snapshot = harvestSnapshot,
+                            onSelectScope = { harvestScopeName = it.name },
+                        )
+                        return@LazyColumn
+                    }
+                    if (currentTab == StatsSectionTab.ALBUM) {
+                        albumHandbookSection(
+                            snapshot = albumSnapshot,
+                            groups = albumGroups,
+                            kindFilter = albumKindFilter,
+                            collectionFilter = albumCollectionFilter,
+                            query = albumQuery,
+                            onKindFilterChange = { albumKindFilterName = it?.name },
+                            onCollectionFilterChange = { albumCollectionFilterName = it.name },
+                            onQueryChange = { albumQuery = it },
+                            onInspectSlot = { inspectingAlbumSlot = it },
+                        )
+                        return@LazyColumn
+                    }
 
             // 0.5 24 小时出鱼时段分布与最近钓获卡片
             item(key = "fishing_hourly_last_catch") {
@@ -878,6 +883,8 @@ fun FishingStatsScreen(
                     )
                 }
             }
+                }
+            }
         }
     }
 
@@ -890,6 +897,95 @@ fun FishingStatsScreen(
             },
             onDismiss = { inspectingAlbumSlot = null },
         )
+    }
+}
+
+@Composable
+private fun AnimatedStatsSectionTabBar(
+    activeTab: StatsSectionTab,
+    onSelectTab: (StatsSectionTab) -> Unit,
+) {
+    val tabs = StatsSectionTab.entries
+    val selectedIndex = activeTab.ordinal.coerceIn(0, tabs.lastIndex)
+    val density = LocalDensity.current
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "stats_tab_indicator_index",
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            MaaDesignTokens.Separator.thickness,
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+        ),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+                .height(IntrinsicSize.Min),
+        ) {
+            val slotGap = 4.dp
+            val slotCount = tabs.size.coerceAtLeast(1)
+            val totalGap = slotGap * (slotCount - 1)
+            val slotWidth = ((maxWidth - totalGap) / slotCount).coerceAtLeast(0.dp)
+            val stepPx = with(density) { (slotWidth + slotGap).toPx() }
+
+            // GPU 平移滑块指示器，避免布局重排导致的掉帧
+            Box(
+                modifier = Modifier
+                    .width(slotWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = animatedIndex * stepPx
+                    }
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.primary),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(slotGap),
+            ) {
+                tabs.forEach { tab ->
+                    val selected = activeTab == tab
+                    val textColor by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        label = "stats_tab_text_color",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onSelectTab(tab) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(tab.labelRes),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = textColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

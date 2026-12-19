@@ -313,6 +313,7 @@
     <string name="settings_screen_saver_auto">运行时自动熄屏</string>
     <string name="screensaver_idle">等待任务开始…</string>
     <string name="screensaver_swipe_to_unlock">向右滑动解锁</string>
+    <string name="screensaver_hardware_power_off_hint">硬件熄屏保活中 · 触屏或按电源键点亮</string>
 
     <!-- 定时任务 -->
     <string name="notification_channel_schedule">定时触发</string>

@@ -99,6 +99,8 @@ fun ScreenSaverView(
     /** 窗口亮度由宿主窗口的 LayoutParams 管，这里只说要多亮 */
     onBrightnessChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    hardwarePowerOffAvailable: Boolean = false,
+    onRequestPanelPower: (Boolean) -> Unit = {},
 ) {
     val log by latestLog.collectAsState()
     val batteryState = rememberBatteryState()
@@ -120,15 +122,26 @@ fun ScreenSaverView(
     val barDriftDownPx = with(density) { 40.dp.roundToPx() }
     var barOffsetX by remember { mutableIntStateOf(0) }
     var barOffsetY by remember { mutableIntStateOf(0) }
-    // 显示与每次按下各算一次唤醒：稍微提亮方便看清，随后慢慢暗回去；光带也跟着扫几遍
+    // 显示与每次按下各算一次唤醒：稍微提亮方便看清，随后慢慢暗回去；具备硬件熄屏能力时再切断物理面板电源
     var wakeCount by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(wakeCount) {
+    LaunchedEffect(wakeCount, hardwarePowerOffAvailable) {
+        if (wakeCount > 0 && hardwarePowerOffAvailable) {
+            onRequestPanelPower(true)
+        }
         onBrightnessChange(WAKE_BRIGHTNESS)
-        delay(WAKE_HOLD_MS)
+        val holdMs = if (wakeCount == 0 && hardwarePowerOffAvailable) {
+            INITIAL_HW_OFF_HOLD_MS
+        } else {
+            WAKE_HOLD_MS
+        }
+        delay(holdMs)
         for (step in 1..DIM_STEPS) {
             onBrightnessChange(WAKE_BRIGHTNESS + (DIM_BRIGHTNESS - WAKE_BRIGHTNESS) * step / DIM_STEPS)
             delay(DIM_STEP_MS)
+        }
+        if (hardwarePowerOffAvailable) {
+            onRequestPanelPower(false)
         }
     }
 
@@ -187,6 +200,17 @@ fun ScreenSaverView(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = ScreenSaverDimens.BarSideInset),
             )
+
+            if (hardwarePowerOffAvailable) {
+                Text(
+                    text = stringResource(R.string.screensaver_hardware_power_off_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.36f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = ScreenSaverDimens.BarSideInset),
+                )
+            }
         }
 
         SlideToUnlockBar(
@@ -372,6 +396,7 @@ private const val SHIMMER_SWEEPS = 3
 /** 0f 在部分 ROM 上被当成「跟随系统」，给一个够小但非零的值 */
 internal const val DIM_BRIGHTNESS = 0.01f
 private const val WAKE_BRIGHTNESS = 0.15f
+private const val INITIAL_HW_OFF_HOLD_MS = 1_500L
 private const val WAKE_HOLD_MS = 6_000L
 private const val DIM_STEPS = 10
 private const val DIM_STEP_MS = 150L

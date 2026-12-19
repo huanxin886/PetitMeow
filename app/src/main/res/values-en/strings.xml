@@ -320,6 +320,7 @@
     <string name="settings_screen_saver_auto">Turn the screen off while running</string>
     <string name="screensaver_idle">Waiting for task to start…</string>
     <string name="screensaver_swipe_to_unlock">Swipe right to unlock</string>
+    <string name="screensaver_hardware_power_off_hint">Hardware screen-off keep-alive · Tap or press Power to wake</string>
 
     <!-- Schedules -->
     <string name="notification_channel_schedule">Schedule triggers</string>
