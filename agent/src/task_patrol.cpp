@@ -10284,7 +10284,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                        38.0, 120.0);
         const double eff_contour_offset =
             pier_tuning.pure_yaw_steer_enabled
-                ? 48.0
+                ? 32.0
                 : (scene.on_tidal_flat
                        ? std::min(contour_offset, 55.0)
                        : ((scene.tidal_ratio >= 0.05) ? std::min(contour_offset, 50.0) : contour_offset));
@@ -10296,7 +10296,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 ? (can_reuse_s3_plan
                        ? s3_dec.plan_2d
                        : plan_coastal_contour_2d(steer_mask_view, side, pier_mask.view(), eff_contour_offset,
-                                                 pier_state.detected ? 135.0 : 165.0, 280.0, 640.0, 420.0,
+                                                 (pier_state.detected || pier_tuning.pure_yaw_steer_enabled) ? 135.0 : 165.0,
+                                                 280.0, 640.0, 420.0,
                                                  kDefaultPierExtraPadPx720, /*allow_pier_only=*/pier_state.detected))
                 : std::nullopt;
 
@@ -10308,6 +10309,25 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
 
         if (glide.abort_water_ahead && !contour_plan.has_value()) {
             glide_until = -1e9;
+            if (pier_tuning.pure_yaw_steer_enabled && stick.is_multitouch() && side != OceanSide::None) {
+                // R139：纯镜头模式下绝不松杆且绝不 185px 猛甩+横移退上干沙滩，仅保持正前微向陆顺转 26px 贴浪滑过。
+                CruiseControlOptions aw_opts{};
+                aw_opts.enforce_outer_ring = true;
+                aw_opts.min_outer_ratio = VirtualJoystick::kMinOuterRingRatio;
+                stick.set_motion_intent("coastal_cruise");
+                (void)observed_cruise([&]() { return stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, aw_opts); });
+                const double gentle_away = (side == OceanSide::Left) ? 26.0 : -26.0;
+                CameraSlewConfig aw_slew{};
+                aw_slew.max_yaw_rate_px720_s = 580.0;
+                aw_slew.max_yaw_accel_px720_s2 = 3200.0;
+                const auto slew = stick.slew_camera(gentle_away, 0.0, /*keep_contact_held=*/true, aw_slew);
+                if (slew.ok && std::abs(slew.applied_dx_720) > 0.5 && nav.active()) {
+                    nav_trk.pending_cam_dx += slew.applied_dx_720;
+                }
+                prev_frame = {};
+                ctx.clock->sleep_s(0.02);
+                continue;
+            }
             stick.release_camera(TouchReleaseReason::SharpTurn);
             stick.release_move(TouchReleaseReason::SharpTurn);
             const double away = (side == OceanSide::Left) ? 185.0 : -185.0;
@@ -10496,7 +10516,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 // 改为向内陆侧偏转找回绕弯走廊（L/R 对称）；严禁用宽松 total_px，避免干沙/泥土误触发把角色拉向草地。
                 const bool pier_blocking_ocean =
                     (pier_state.ahead_px >= 18000 || pier_state.in_no_go_zone ||
-                     pier_state.under_feet_px >= 5000);
+                     pier_state.under_feet_px >= 5000 ||
+                     (pier_state.side_front_px >= 12000 && scene.inland_grass_ratio < 0.08));
                 const bool tidal_bay_ahead =
                     (scene.on_tidal_flat && (deep_ahead_water_ratio >= 0.35)) ||
                     pier_blocking_ocean;
@@ -12218,11 +12239,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 }
                 double yaw_dx_cmd = std::clamp(yaw_out.yaw_dx_px, -118.0, 118.0);
                 if (pure_yaw_patrol_active) {
-                    // R131：原汁原味复刻 MaaPetit 2D 等高线纯追踪移动版：
-                    // 左摇杆死按正前 0° 不断触且不疾跑，唯一由 contour_plan->bearing_deg 驱动纯镜头转向；
-                    // 直道舒适带零滑屏 (yaw=0 释放右手)，过弯/拐角高频转镜丝滑贴过。
-                    const double ctrl_ocean_dist_px =
-                        scene.on_tidal_flat ? std::min(raw_ocean_dist_px, guard_ocean_dist_px) : raw_ocean_dist_px;
+                    // R139（对照实跑视频 PetitMeow(1).mp4）：
+                    // 左摇杆死按正前 0° 不断触且不疾跑，始终以真实深海距离 raw_ocean_dist_px 紧贴白浪/浅水缘 (~32px)；
+                    // 直道舒适带零滑屏 (yaw=0 释放右手)，过弯/拐角保海克制转镜、绝不甩丢深海上干沙滩。
+                    const double ctrl_ocean_dist_px = raw_ocean_dist_px;
                     const double pd_dt_s =
                         (last_pure_yaw_t > 0.0 && now > last_pure_yaw_t)
                             ? std::clamp(now - last_pure_yaw_t, 0.04, 0.50)

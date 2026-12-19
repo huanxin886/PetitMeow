@@ -624,6 +624,47 @@ PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_low_deep_no_inland_kick)
     EXPECT_TRUE(o_drop.yaw_dx_px < -10.0);
 }
 
+PETIT_TEST(pure_yaw_edge_pd_r139_ocean_floor_and_surf_foam_hugging) {
+    PureYawEdgePDController ctrl;
+
+    // 1) 保海硬天花板：深海占比 28% (<34%) 且前方无真深海墙 (aw=20%) 时，
+    // 即使等高线角骤跳至 -60° (side=R)，也绝不允许向陆猛甩把深海甩出视野上干沙滩。
+    PureYawEdgePDInput bay_in{};
+    bay_in.ocean_side = OceanSide::Right;
+    bay_in.contour_bearing_deg = -60.0;
+    bay_in.dist_to_lane_px = 42.0;
+    bay_in.ctrl_ocean_dist_px = 45.0;
+    bay_in.raw_deep_ocean_ratio = 0.28;
+    bay_in.raw_ahead_water_ratio = 0.20;
+    bay_in.feet_water_ratio = 0.10;
+    bay_in.dt_s = 0.10;
+    const auto o_bay = ctrl.step(bay_in);
+    EXPECT_TRUE(std::abs(o_bay.yaw_dx_px) < 1e-6);
+
+    // 2) 白浪贴边零误甩：常态踩浪 (feet=0.35, aw=0.12, deep=0.45, dist=32px, b=0°) 保持舒适带 0 滑屏。
+    PureYawEdgePDController ctrl_surf;
+    PureYawEdgePDInput surf_in{};
+    surf_in.ocean_side = OceanSide::Right;
+    surf_in.contour_bearing_deg = 0.0;
+    surf_in.dist_to_lane_px = 32.0;
+    surf_in.ctrl_ocean_dist_px = 32.0;
+    surf_in.raw_deep_ocean_ratio = 0.45;
+    surf_in.raw_ahead_water_ratio = 0.12;
+    surf_in.feet_water_ratio = 0.35;
+    surf_in.dt_s = 0.10;
+    const auto o_surf = ctrl_surf.step(surf_in);
+    EXPECT_TRUE(std::abs(o_surf.yaw_dx_px) < 1e-6);
+
+    // 3) 干沙外漂阈值收紧至 68px：离真深海 82px 时即便 bearing=-25° 也主动向海拉回而非继续往陆侧偏。
+    PureYawEdgePDInput sand_in = surf_in;
+    sand_in.contour_bearing_deg = -25.0;
+    sand_in.ctrl_ocean_dist_px = 82.0;
+    sand_in.raw_deep_ocean_ratio = 0.30;
+    sand_in.feet_water_ratio = 0.0;
+    const auto o_sand = ctrl_surf.step(sand_in);
+    EXPECT_TRUE(o_sand.yaw_dx_px > 10.0);
+}
+
 } // namespace
 
 int main() {
