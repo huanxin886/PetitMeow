@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Dashboard
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.Tv
-import androidx.compose.material.icons.outlined.ViewList
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -174,7 +174,7 @@ val DefaultGuidedTourSteps: List<GuidedTourStep> = listOf(
     GuidedTourStep(
         pageIndex = 1,
         anchor = TourAnchor.TASKS_WORKSPACE,
-        icon = Icons.Outlined.ViewList,
+        icon = Icons.AutoMirrored.Outlined.ViewList,
         title = "任务队列与钓鱼提速技巧",
         body = "勾选要执行的任务或直接套用一键预设，点击任务展开参数。\n\n钓鱼提速建议：可选关闭「疾跑」和关闭「使用地图寻路」，效率会大幅度增加！",
     ),

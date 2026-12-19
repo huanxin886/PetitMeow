@@ -30,6 +30,7 @@ import com.aliothmoon.maafw.theme.MaaFwTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -131,12 +132,13 @@ class ScreenSaverOverlayManager(
         }
         composeView = null
         _isShowing.value = false
+        val hadPendingPanelJob = panelPowerJob?.isActive == true
         panelPowerJob?.cancel()
         panelPowerJob = null
         logJob?.cancel()
         logJob = null
         unregisterScreenWakeReceiver()
-        restoreHardwareDisplayPower(force = false)
+        restoreHardwareDisplayPower(force = hadPendingPanelJob)
         releaseKeepAliveWakeLock()
         // 清掉，否则下一轮盖上的瞬间显示的是上一轮的尾句
         latestLog.value = null
@@ -156,8 +158,16 @@ class ScreenSaverOverlayManager(
                     it.setDisplayPowerSync(false)
                 } == true
                 if (ok) {
-                    hardwarePoweredOff = true
-                    Timber.i("Runtime hardware screen-off engaged (POWER_MODE_OFF)")
+                    if (!_isShowing.value) {
+                        // 熄屏 IPC 在途时屏保已退出：在 NonCancellable 下立刻补发亮屏，杜绝黑屏残留
+                        withContext(NonCancellable) {
+                            hardwarePoweredOff = true
+                            restoreHardwareDisplayPowerLocked(force = true)
+                        }
+                    } else {
+                        hardwarePoweredOff = true
+                        Timber.i("Runtime hardware screen-off engaged (POWER_MODE_OFF)")
+                    }
                 } else {
                     hardwarePowerAvailable.value = false
                     Timber.w("Runtime hardware screen-off unavailable, staying on dim overlay")

@@ -12,11 +12,13 @@ import com.aliothmoon.maafw.third.wrappers.DisplayManager
 import com.aliothmoon.maafw.third.wrappers.PowerManager
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
 import com.aliothmoon.maafw.third.wrappers.SurfaceControl
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 object PowerController {
     private const val TAG = "PowerController"
     private const val USER_ACTIVITY_INTERVAL_MS = 4_000L
+    private const val SETTINGS_CMD_TIMEOUT_SEC = 2L
 
     const val KEEP_ALIVE_MODE_NONE = "none"
     const val KEEP_ALIVE_MODE_TASK = "task"
@@ -179,15 +181,26 @@ object PowerController {
                 if (poweredOff.get()) return@runCatching
                 val readProc = Runtime.getRuntime().exec(arrayOf("settings", "get", "system", "screen_brightness"))
                 val raw = readProc.inputStream.bufferedReader().use { it.readText().trim() }
-                readProc.waitFor()
+                if (!readProc.waitFor(SETTINGS_CMD_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                    readProc.destroyForcibly()
+                    return@runCatching
+                }
                 val cur = raw.toIntOrNull() ?: return@runCatching
                 if (cur <= 0) return@runCatching
                 val nudged = if (cur > 1) cur - 1 else cur + 1
                 if (poweredOff.get()) return@runCatching
-                Runtime.getRuntime().exec(arrayOf("settings", "put", "system", "screen_brightness", nudged.toString())).waitFor()
+                val nudgeProc = Runtime.getRuntime().exec(arrayOf("settings", "put", "system", "screen_brightness", nudged.toString()))
+                if (!nudgeProc.waitFor(SETTINGS_CMD_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                    nudgeProc.destroyForcibly()
+                    return@runCatching
+                }
                 SystemClock.sleep(40L)
                 if (poweredOff.get()) return@runCatching
-                Runtime.getRuntime().exec(arrayOf("settings", "put", "system", "screen_brightness", cur.toString())).waitFor()
+                val restoreProc = Runtime.getRuntime().exec(arrayOf("settings", "put", "system", "screen_brightness", cur.toString()))
+                if (!restoreProc.waitFor(SETTINGS_CMD_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                    restoreProc.destroyForcibly()
+                    return@runCatching
+                }
                 Ln.i("$TAG: nudged system screen_brightness ($cur -> $nudged -> $cur) for backlight restore")
             }.onFailure {
                 Ln.w("$TAG: backlight nudge skipped: ${it.message}")
