@@ -2353,8 +2353,9 @@ FishAttemptResult attempt_fish_with_stamina_retry(
                 }
             }
         }
+        const double eff_max_aim_s = prof.fast_damped_first_jump ? 2.8 : 5.5;
         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
-            ctx, {target.cx, target.cy}, 0.35, 5.5, strict_hit, cancel_down,
+            ctx, {target.cx, target.cy}, 0.35, eff_max_aim_s, strict_hit, cancel_down,
             side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy,
             {}, {}, cfg.use_onnx);
         if (ar.status == AimCastStatus::Stopped || ctx.should_stop()) {
@@ -3928,8 +3929,14 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             stick.release_camera(TouchReleaseReason::Interact);
             (void)stick.reseat(last_move_angle, last_step_mag, 0.06);
             if ((saw_wide_pier || p_st.total_px >= 12000) && (phase1_no_motion_s >= 1.2 || stall_cnt >= 4)) {
+                // R104：严禁绕桥停滞自愈把角色推入草地/雪地（之前 blind_bridge_terrain_guard=true 放宽到 85% 导致推入 grass=44% 触发 70s 拜访复位）。
+                if (sc.inland_grass_ratio >= 0.16 || sc.inland_snow_ratio >= 0.22) {
+                    detail::emit_warn(ctx, "木码头绕行停滞时已邻近草/雪边界，禁止继续内陆侧移，直接安全早停归岸……");
+                    if (out_hit_inland_boundary != nullptr) *out_hit_inland_boundary = true;
+                    break;
+                }
                 double dodge_back_s = 0.0;
-                const double back_dur = deep_ramp_pocket ? 1.15 : 0.65;
+                const double back_dur = deep_ramp_pocket ? 0.90 : 0.55;
                 const auto dodge_back_st = walk_coastal_guarded(
                     ctx, stick, nav, back_inland_angle, back_dur, side, desired_offset_px,
                     /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
@@ -3937,25 +3944,32 @@ bool bypass_pier_obstacle(TaskContext& ctx,
                     /*min_ocean_ratio=*/0.0, /*step_s=*/0.10, /*stall_confirm_ticks=*/3,
                     /*out_elapsed_s=*/&dodge_back_s, /*stop_on_pier=*/false, seg_ai,
                     /*allow_pier_exit=*/false, /*move_mag=*/0.88,
-                    /*stop_on_inland_terrain=*/true, /*blind_bridge_terrain_guard=*/true);
+                    /*stop_on_inland_terrain=*/true, /*blind_bridge_terrain_guard=*/false);
                 inland_moved_s += dodge_back_s * 0.70;
-                if (!deep_ramp_pocket && dodge_back_st != GuardWalkStatus::Stalled &&
-                    dodge_back_st != GuardWalkStatus::OceanLost && !ctx.should_stop()) {
+                if (dodge_back_st == GuardWalkStatus::OceanLost) {
+                    if (out_hit_inland_boundary != nullptr) *out_hit_inland_boundary = true;
+                    break;
+                }
+                if (!deep_ramp_pocket && dodge_back_st != GuardWalkStatus::Stalled && !ctx.should_stop()) {
                     const double inland_angle_dodge = (side == OceanSide::Left) ? 0.0 : VirtualJoystick::kPi;
                     double dodge_in_s = 0.0;
                     const auto dodge_in_st = walk_coastal_guarded(
-                        ctx, stick, nav, inland_angle_dodge, 0.65, side, desired_offset_px,
+                        ctx, stick, nav, inland_angle_dodge, 0.42, side, desired_offset_px,
                         /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
                         /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
                         /*min_ocean_ratio=*/0.0, /*step_s=*/0.10, /*stall_confirm_ticks=*/3,
                         /*out_elapsed_s=*/&dodge_in_s, /*stop_on_pier=*/false, seg_ai,
                         /*allow_pier_exit=*/false, /*move_mag=*/0.82,
-                        /*stop_on_inland_terrain=*/true, /*blind_bridge_terrain_guard=*/true);
+                        /*stop_on_inland_terrain=*/true, /*blind_bridge_terrain_guard=*/false);
                     inland_moved_s += dodge_in_s * 0.85;
-                    if (dodge_in_st != GuardWalkStatus::OceanLost && dodge_in_s >= 0.30) {
+                    if (dodge_in_st == GuardWalkStatus::OceanLost) {
+                        if (out_hit_inland_boundary != nullptr) *out_hit_inland_boundary = true;
+                        break;
+                    }
+                    if (dodge_in_s >= 0.25) {
                         phase1_deadline = std::min(deadline, std::max(phase1_deadline, ctx.clock->now_s() + 3.5));
                     }
-                } else if (deep_ramp_pocket && dodge_back_st != GuardWalkStatus::OceanLost && dodge_back_s >= 0.35) {
+                } else if (deep_ramp_pocket && dodge_back_s >= 0.35) {
                     phase1_deadline = std::min(deadline, std::max(phase1_deadline, ctx.clock->now_s() + 3.5));
                 }
             }
@@ -5370,6 +5384,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     PETIT_IF_DEBUG(double last_patrol_telemetry_log_t = -1e9;);
     double prev_pure_yaw_dx = 0.0;
     OceanSide prev_pure_yaw_side = OceanSide::None;
+    bool ema_water_init = false;
+    double ema_deep_oc = 0.0;
+    double ema_aw = 0.0;
+    int corner_slide_streak = 0;
+    double last_corner_slide_t = -1e9;
     int beach_guard_streak = 0;
     double last_steer_input = 0.0;
     double contour_bump_boost_until = -1e9;
@@ -8699,10 +8718,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             const double cand_cy_720 = fishes.empty()
                 ? 0.0
                 : (static_cast<double>(fishes.front().cy - safe_pre.y) / s_cf_pre);
-            // 正前方过远鱼影继续沿海岸靠近后再停步瞄准（按所选抛竿策略读取远距延迟门限；RouteRecast 已确认拉近时直接放行）。
+            // 正前方过远鱼影或极远侧边鱼影 (>365px) 继续沿海岸靠近后再停步瞄准，避免转屏顶边 y=8 丢鱼 SKIP_LOST。
             const bool fish_still_far_ahead =
                 !retrying_route_recast && has_bobber_tpl && !fishes.empty() &&
-                (cand_dist_pre > cast_prof.far_ahead_dist_720 && cand_cy_720 < cast_prof.far_ahead_cy_720);
+                ((cand_dist_pre > cast_prof.far_ahead_dist_720 && cand_cy_720 < cast_prof.far_ahead_cy_720) ||
+                 (cast_prof.fast_damped_first_jump && cand_dist_pre > 365.0));
             PETIT_IF_DEBUG(
                 if (dbg_raw_fish_n > 0) {
                     if (fishes.empty()) {
@@ -9017,7 +9037,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     const double cam_before_attempt = pre_aim_cam_dx;
                     PatrolFishingConfig eff_fish_cfg = cfg;
                     if (cast_prof.cap_coastal_onnx_bite_timeout && scene.from_onnx) {
-                        eff_fish_cfg.bite_timeout_s = std::min(cfg.bite_timeout_s, 11.2);
+                        eff_fish_cfg.bite_timeout_s = std::min(cfg.bite_timeout_s, 9.8);
                     }
                     const double coastal_cycle_t0 = ctx.clock->now_s();
                     const int casts_before = res.casts_attempted;
@@ -9174,7 +9194,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                     if (!post_idle_ok) {
                                         const int wait_iters = (f_res == FishAttemptResult::Caught) ? 3 : 2;
                                         for (int w = 0; w < wait_iters && !post_idle_ok && !ctx.should_stop(); ++w) {
-                                            ctx.clock->sleep_s(0.28);
+                                            ctx.clock->sleep_s(0.18);
                                             if (auto wcap = ctx.frames->capture(); wcap.ok() && !wcap.value.empty()) {
                                                 latest_post = std::move(wcap.value);
                                                 post_idle_ok = ctx.hud_probe->is_idle_hud(latest_post.view(), *ctx.mapper);
@@ -9190,10 +9210,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 }
                             }
                             if (std::abs(pre_aim_cam_dx) >= 15.0) {
-                                (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, 5, 0.020, /*resume_move=*/false);
+                                const int restore_steps = cast_prof.fast_damped_first_jump ? 4 : 5;
+                                const double restore_step_s = cast_prof.fast_damped_first_jump ? 0.014 : 0.020;
+                                (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, restore_steps, restore_step_s, /*resume_move=*/false);
                                 if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
                             }
-                            if (!post_idle_ok || f_res != FishAttemptResult::Caught) {
+                            if (!post_idle_ok) {
                                 (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
                             }
                             (void)lock_top_down_pitch(
@@ -9636,16 +9658,17 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         nav_trk.reset(ctx.clock->now_s());
                         continue;
                     }
-                    // R77：码头不是海岸尽头！严禁一次绕桥受阻就原地 180° 错掉头折返。
-                    // 第 1 次受阻时先沿后内陆斜退脱离海侧夹角 + 内陆横移绕过斜坡尖端，保持原方向继续前进；
-                    // 仅连续 2 次均被硬墙封死才降级掉头。
-                    if ((ctx.clock->now_s() - last_pier_bypass_fail_t) > 15.0) {
+                    // R77/r110：正常遇木桥绕行受阻时允许同向短退微调再绕一次；
+                    // 但若陆侧已直接撞到内陆草地/雪地边界（pier_hit_inland_boundary，典型为沙滩尽头褐岩崖壁贴草坪），
+                    // 说明陆侧彻底封死无路可绕，直接执行 180° 掉头并清零 small_dock_hit_count，
+                    // 避免在崖壁尽头反复重试 3 次误触发 60s 拜访回家复位。
+                    if ((ctx.clock->now_s() - last_pier_bypass_fail_t) > 35.0) {
                         pier_bypass_fail_streak = 0;
                     }
                     ++pier_bypass_fail_streak;
                     last_pier_bypass_fail_t = ctx.clock->now_s();
-                    if (pier_bypass_fail_streak < 2 && side != OceanSide::None &&
-                        !pier_hit_inland_boundary && !ctx.should_stop() &&
+                    if (!pier_hit_inland_boundary && pier_bypass_fail_streak < 2 && side != OceanSide::None &&
+                        !ctx.should_stop() &&
                         ctx.clock->now_s() < deadline) {
                         detail::emit_info(ctx, "木码头绕行受阻（不执行错误掉头），先沿后内陆斜退脱离夹角再同向绕过……");
                         const double esc_back_in = (side == OceanSide::Left)
@@ -9655,27 +9678,29 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         const double esc_fwd_in = (side == OceanSide::Left)
                                                       ? (-VirtualJoystick::kPi * 0.25)
                                                       : (-VirtualJoystick::kPi * 0.75);
-                        (void)walk_coastal_guarded(ctx, stick, nav, esc_back_in, 1.05, side, coast_track_offset,
+                        const auto eb = walk_coastal_guarded(ctx, stick, nav, esc_back_in, 0.85, side, coast_track_offset,
                                                    false, false, false, false, 0.0, 0.10, 3, nullptr,
-                                                   false, seg_ai, false, 0.92, true, true);
-                        if (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
-                            (void)walk_coastal_guarded(ctx, stick, nav, esc_inland, 0.95, side, coast_track_offset,
+                                                   false, seg_ai, false, 0.90, true, false);
+                        if (eb != GuardWalkStatus::OceanLost &&
+                            !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                            (void)walk_coastal_guarded(ctx, stick, nav, esc_inland, 0.65, side, coast_track_offset,
                                                        false, false, false, false, 0.0, 0.10, 3, nullptr,
-                                                       false, seg_ai, false, 0.95, true, true);
+                                                       false, seg_ai, false, 0.90, true, false);
                         }
                         if (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
-                            (void)walk_coastal_guarded(ctx, stick, nav, esc_fwd_in, 0.85, side, coast_track_offset,
+                            (void)walk_coastal_guarded(ctx, stick, nav, esc_fwd_in, 0.80, side, coast_track_offset,
                                                        false, true, false, false, 0.0, 0.10, 3, nullptr,
-                                                       true, seg_ai, false, 0.95, true, true);
+                                                       true, seg_ai, false, 0.92, true, false);
                         }
                         prev_frame = {};
                         nav_trk.reset(ctx.clock->now_s());
                         continue;
                     }
-                    detail::emit_info(ctx, "陆侧绕桥连续受阻（" +
-                                               std::string(pier_hit_inland_boundary ? "触及草/雪边界" : "通道受阻") +
-                                               "），降级执行 180° 掉头……");
+                    detail::emit_info(ctx, "陆侧绕桥受阻（" +
+                                               std::string(pier_hit_inland_boundary ? "触及草/雪边界" : "通道连续受阻") +
+                                               "），直接执行 180° 掉头……");
                     pier_bypass_fail_streak = 0;
+                    small_dock_hit_count = 0;
                     stick.release_move(TouchReleaseReason::SharpTurn);
                     stick.release_camera(TouchReleaseReason::SharpTurn);
                     if (ctx.should_stop()) break;
@@ -10378,16 +10403,27 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 // 浅滩前方已见高占比纯深水 (>=35%) 时严禁继续向深水侧偏头，改为向内陆侧偏转找回绕弯走廊（L/R 对称）。
                 const bool tidal_bay_ahead =
                     scene.on_tidal_flat && (deep_ahead_water_ratio >= 0.35);
+                // R103 全天候浅滩抗闪烁：早晨/白天/黄昏/夜晚光照变化下，浅滩区域常出现 deep 瞬降为 0% 但 tidal 仍 >=35% 的语义抖动。
+                // 此时角色仍在浅滩水域边，严禁大角度 (-32°/-38°) 猛拐把角色按进深海空气墙拐角卡死；
+                // 改为轻柔探海 (12px/18px + 10° 轻贴海)，仅在真离海 (tidal<35% 或见草/雪) 时加大向海拉回。
+                const bool tidal_shallow_flicker =
+                    (scene.tidal_ratio >= 0.35) &&
+                    (scene.inland_grass_ratio < 0.08) && (scene.inland_snow_ratio < 0.12);
+                const bool tidal_single_frame_flicker = (lost_coast_streak == 1) && tidal_shallow_flicker;
+                const bool tidal_second_frame_gentle = (lost_coast_streak == 2) && tidal_shallow_flicker;
                 const bool soft_keep_move = will_soft_keep_lost_peek;
-                // R78：Pure-Yaw 模式下正常巡航保持低幅，仅在已彻底丢海（lost_peek）时用 42px/56px 有效找回深海，并暂停疾跑防盲冲草地。
                 const double peek_mag =
-                    pier_tuning.pure_yaw_steer_enabled
-                        ? (soft_keep_move ? 42.0 : 56.0)
-                        : (soft_keep_move
-                               ? ((!tidal_bay_ahead && coast.ocean_ratio < 0.08)
-                                      ? ((scene.tidal_ratio >= 0.35) ? 65.0 : 75.0)
-                                      : ((scene.tidal_ratio >= 0.35) ? 55.0 : 65.0))
-                               : 120.0);
+                    tidal_single_frame_flicker
+                        ? 12.0
+                        : (tidal_second_frame_gentle
+                               ? 18.0
+                               : (pier_tuning.pure_yaw_steer_enabled
+                                      ? (soft_keep_move ? (tidal_shallow_flicker ? 22.0 : 38.0) : 52.0)
+                                      : (soft_keep_move
+                                             ? ((!tidal_bay_ahead && coast.ocean_ratio < 0.08)
+                                                    ? ((scene.tidal_ratio >= 0.35) ? 65.0 : 75.0)
+                                                    : ((scene.tidal_ratio >= 0.35) ? 55.0 : 65.0))
+                                             : 120.0)));
                 const double peek_dx = tidal_bay_ahead
                                            ? ((side == OceanSide::Left) ? peek_mag : -peek_mag)
                                            : ((side == OceanSide::Left) ? -peek_mag : peek_mag);
@@ -10402,8 +10438,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                              "% grass=" + std::to_string(static_cast<int>(std::lround(scene.inland_grass_ratio * 100.0))) +
                              "% dx=" + std::to_string(static_cast<int>(std::lround(peek_dx))) + "px");
                 if (soft_keep_move) {
-                    // R78：丢海瞬间不疾跑冲内陆，Pure-Yaw 下收小步幅并向海侧 45° 缓步切回，配合 42px 回转把深海线找回视野。
-                    const double sea_nudge_rad = pier_tuning.pure_yaw_steer_enabled ? 0.78 : 0.62;
+                    // 浅滩闪烁时保持轻度 10°~14° 贴海推进，避免把角色强按进深海空气墙死角；真离海才给 36°~42° 拉回。
+                    const double sea_nudge_rad =
+                        tidal_single_frame_flicker
+                            ? 0.18
+                            : (tidal_second_frame_gentle
+                                   ? 0.24
+                                   : (tidal_shallow_flicker
+                                          ? 0.30
+                                          : (pier_tuning.pure_yaw_steer_enabled ? 0.68 : 0.62)));
                     const double sea_nudge = tidal_bay_ahead
                                                  ? 0.0
                                                  : ((side == OceanSide::Left) ? -sea_nudge_rad : sea_nudge_rad);
@@ -10608,7 +10651,52 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         // 一旦回到低草沙滩（<10%）或浅滩（tr>=20%）立即停步找海，若草/雪占比反增则立刻中断防止越走越深。
                         bool self_healed_to_sea = false;
                         bool returned_to_beach = false;
-                        if ((scene.inland_grass_ratio >= 0.16 || scene.inland_snow_ratio >= 0.18) &&
+                        // r107：若当前视野已有明显浅滩/浪花（tidal_ratio >= 20%），说明角色仍在窄滩海边（并非深入内陆），
+                        // 严禁落入下方 force_inland_180 强制 180° 掉头把角色拧回刚离开的码头/草坡，
+                        // 先向已知海侧轻偏视角重锁海面；若仍未见深海则置 returned_to_beach 走就地平视找海。
+                        if (scene.tidal_ratio >= 0.20 &&
+                            scene.raw_deep_ocean_ratio < 0.06 && coast.ocean_ratio < 0.10 &&
+                            !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                            const OceanSide esc_side = (side != OceanSide::None) ? side : last_known_side;
+                            if (esc_side != OceanSide::None) {
+                                const double sea_look_dx = (esc_side == OceanSide::Left) ? -125.0 : 125.0;
+                                if (stick.drag_camera(sea_look_dx, 0.0, 4, 0.014, false)) {
+                                    nav::record_cam_drag_yaw(nav, sea_look_dx);
+                                }
+                                if (auto rc_tr = ctx.frames->capture(); rc_tr.ok() && !rc_tr.value.empty()) {
+                                    const CoastalSceneSegment rsc_tr = segment_coastal_scene(
+                                        rc_tr.value.view(), seg_ai, ctx.mapper, cfg.use_onnx,
+                                        resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
+                                    if (rsc_tr.raw_deep_ocean_ratio >= 0.035 || rsc_tr.ocean.ocean_ratio >= 0.06) {
+                                        side = esc_side;
+                                        last_known_side = side;
+                                        coastal_tracker.reset(side);
+                                        smoothed_bearing_deg.reset();
+                                        cruise_yaw_ctrl.reset();
+                                        prev_raw_bearing_deg.reset();
+                                        lost_coast_streak = 0;
+                                        prev_frame = {};
+                                        self_healed_to_sea = true;
+                                        PETIT_DBG_LOG(
+                                            ctx, "[PATROL_EVT] tidal_beach_peek_ok side=" +
+                                                     std::string(side == OceanSide::Left ? "L" : "R") +
+                                                     " tr=" + std::to_string(static_cast<int>(std::lround(scene.tidal_ratio * 100.0))) +
+                                                     "% oc=" + std::to_string(static_cast<int>(std::lround(rsc_tr.ocean.ocean_ratio * 100.0))) +
+                                                     "% deep=" + std::to_string(static_cast<int>(std::lround(rsc_tr.raw_deep_ocean_ratio * 100.0))) +
+                                                     "%（浅滩视野存在，向海侧偏镜重锁，禁止误判内陆掉头）");
+                                    }
+                                }
+                            }
+                            if (!self_healed_to_sea) {
+                                returned_to_beach = true;
+                                PETIT_DBG_LOG(
+                                    ctx, "[PATROL_EVT] tidal_beach_hold tr=" +
+                                             std::to_string(static_cast<int>(std::lround(scene.tidal_ratio * 100.0))) +
+                                             "%（浅滩仍在视野内，跳过 180° 内陆折返转就地扫海）");
+                            }
+                        }
+                        if (!self_healed_to_sea && !returned_to_beach &&
+                            (scene.inland_grass_ratio >= 0.16 || scene.inland_snow_ratio >= 0.18) &&
                             scene.raw_deep_ocean_ratio < 0.06 && coast.ocean_ratio < 0.10 &&
                             scene.tidal_ratio < 0.20 &&
                             !ctx.should_stop() && ctx.clock->now_s() < deadline) {
@@ -10785,12 +10873,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     bool post_turn_deep_inland = false;
                     double retreat_prev_grass = 1.0;
                     double post_turn_snow_ratio = 0.0;
+                    double post_turn_tidal_ratio = 0.0;
                     if (auto post_turn_cap = ctx.frames->capture();
                         post_turn_cap.ok() && !post_turn_cap.value.empty()) {
                         const ImageView pfv = post_turn_cap.value.view();
                         const CoastalSceneSegment post_turn_sc =
                             segment_coastal_scene(pfv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                         post_turn_snow_ratio = post_turn_sc.inland_snow_ratio;
+                        post_turn_tidal_ratio = post_turn_sc.tidal_ratio;
                         Image post_surf;
                         if (post_turn_sc.ocean.ocean_ratio >= 0.025) {
                             post_surf = extend_ocean_with_surf(
@@ -10892,8 +10982,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     const double inland_now_t = ctx.clock->now_s();
                     const bool recent_inland_uturn = (inland_now_t - last_inland_uturn_t) <= 25.0;
                     last_inland_uturn_t = inland_now_t;
-                    // R37：仅在掉头后仍未见海且真实草地或雪地占比 >=24% 时才触发「访问好友自动回码头」复位。
-                    if (!found && (retreat_prev_grass >= 0.24 || post_turn_snow_ratio >= 0.24)) {
+                    // R105：严禁在仍见浅滩 (tidal>=12%) 或草/雪未深陷 (<48%) 时误触发耗时 70s 的拜访回家复位！
+                    // 仅当真正深陷内陆草/雪 (>=48%) 且完全无浅滩时才执行拜访复位；否则交由下方直接扫海重锁（2s 恢复）。
+                    if (!found && post_turn_tidal_ratio < 0.12 &&
+                        (retreat_prev_grass >= 0.48 || post_turn_snow_ratio >= 0.48)) {
                         const auto vr = try_coastal_visit_reset("误入内陆草地自动回码头复位", /*reset_no_catch_after=*/false);
                         if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
                             lost_coast_streak = 0;
@@ -11717,6 +11809,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         hug_deg = std::min(base_hug_deg, 6.0);
                     } else if (deep_ahead_water_ratio >= 0.40 || coast.feet_water_ratio >= 0.16) {
                         hug_deg = base_hug_deg * 0.65;
+                    } else if (deep_ahead_water_ratio < 0.25 && scene.raw_deep_ocean_ratio < 0.20) {
+                        // R100：浅滩外缘/干沙滩预警——深海占比跌破 20% 且前方无深海墙，立即加大向海顶靠至 38° 压回深海碰撞线。
+                        hug_deg = std::max(base_hug_deg, 38.0);
                     } else if (deep_ahead_water_ratio < 0.22 &&
                                (scene.raw_deep_ocean_ratio < 0.36 || raw_ocean_dist_px >= 42.0)) {
                         hug_deg = std::max(base_hug_deg, 30.0);
@@ -11941,14 +12036,32 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 }
                 double yaw_dx_cmd = std::clamp(yaw_out.yaw_dx_px, -118.0, 118.0);
                 if (pure_yaw_patrol_active) {
-                    // R77：基于纯深海区线（raw_deep_mask_small）实时切向角驱动的自适应连续视角控制：
-                    // 100% 脱离白浪/浅水误导；直道/缓弯微幅稳如云台，深海直角/浅滩凸角按真实深海线曲率连续比例跟转。
+                    // R103 全天候（早/白/昏/夜）统一连续视角控制：
+                    // 彻底取消昼夜敏感的碎片特调开关，改用时序平滑的水域语义场 (ema_deep_oc / ema_aw) + 几何切向角 + 连续 PD：
+                    // 1) 前方深水墙 (ema_aw / feet_water) 连续比例向陆侧滑出，90°/135° 深海拐角丝滑不卡角；
+                    // 2) 浅滩/低深海且前方无深海墙时，封死向陆转镜并平滑向海拉回，杜绝冲出浅滩上干沙滩；
+                    // 3) 自适应滤波 alpha：直道 0.35 稳如云台，拐角/离岸自动线性提到 0.65 瞬时跟手。
                     if (prev_pure_yaw_side != side) {
                         prev_pure_yaw_dx = 0.0;
                         prev_pure_yaw_side = side;
+                        ema_water_init = false;
                     }
                     const double sea_sign = (side == OceanSide::Left) ? -1.0 : 1.0;
-                    const double deep_oc = scene.raw_deep_ocean_ratio;
+                    const double raw_deep = scene.raw_deep_ocean_ratio;
+                    const double raw_aw = deep_ahead_water_ratio;
+                    if (!ema_water_init) {
+                        ema_deep_oc = raw_deep;
+                        ema_aw = raw_aw;
+                        ema_water_init = true;
+                    } else {
+                        ema_deep_oc = 0.55 * raw_deep + 0.45 * ema_deep_oc;
+                        ema_aw = 0.60 * raw_aw + 0.40 * ema_aw;
+                    }
+                    // 合并浅滩语义作为全天候有效水域参考（早晚/黄昏/夜晚浅滩变色时依然平滑连续，不因 deep 瞬跌抽风）。
+                    const double eff_oc =
+                        (scene.inland_grass_ratio < 0.04)
+                            ? std::clamp(std::max(ema_deep_oc, ema_deep_oc + scene.tidal_ratio * 0.35), 0.0, 1.0)
+                            : ema_deep_oc;
                     const double aw_thresh = std::clamp(pier_tuning.pure_yaw_aw_turn_thresh, 0.12, 0.65);
                     const double base_max_dx = std::max(10.0, pier_tuning.pure_yaw_max_dx);
                     const std::optional<double> deep_line_b =
@@ -11956,62 +12069,53 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     const double line_b_deg = deep_line_b.has_value()
                                                   ? *deep_line_b
                                                   : std::clamp(eff_b, -55.0, 55.0);
-                    const bool true_deep_wall =
-                        (deep_ahead_water_ratio >= 0.54 || coast.feet_water_ratio >= 0.24);
-                    const bool sharp_deep_corner =
-                        (std::abs(line_b_deg) >= 24.0) || (deep_ahead_water_ratio >= aw_thresh) ||
-                        (coast.feet_water_ratio >= 0.18);
-                    // R78/R87：提高海面斜侧面占比 + 过弯深海面积保底（供钓鱼模型清晰识别深海斜侧鱼影）；
-                    // 过弯时若深海占比 <38% 或见草，向陆转镜严格封顶 6px，绝不甩丢深海斜方面积；
-                    // 仅深海充裕 (>=44%) 且真顶深海直角墙时允许 18px 平滑顺弯。
-                    const double corner_wall_cap =
-                        (deep_oc < 0.38 || scene.inland_grass_ratio >= 0.04)
-                            ? 6.0
-                            : ((deep_oc >= 0.44 && true_deep_wall)
-                                   ? 18.0
-                                   : std::min(12.0, pier_tuning.pure_yaw_max_inland_dx));
-                    const double dyn_max_dx =
-                        sharp_deep_corner ? std::max(base_max_dx, 22.0) : base_max_dx;
+                    const bool grass_guard_active =
+                        (scene.inland_grass_ratio >= 0.04 || scene.inland_snow_ratio >= 0.12);
+                    const bool ahead_deep_wall =
+                        (ema_aw >= aw_thresh || raw_aw >= aw_thresh + 0.06 || coast.feet_water_ratio >= 0.16);
+                    const double dyn_max_dx = ahead_deep_wall
+                                                  ? std::max(base_max_dx, 24.0)
+                                                  : (grass_guard_active || eff_oc < 0.24
+                                                         ? std::max(base_max_dx, 26.0)
+                                                         : base_max_dx);
 
                     double raw_yaw = 0.0;
-                    if (deep_ahead_water_ratio >= aw_thresh || coast.feet_water_ratio >= 0.18) {
+                    if (ahead_deep_wall) {
+                        // 输入 1：前方深水阻挡 → 连续比例向陆侧转头滑出拐角；见草时仍保留 8px 避障裕度防止顶死夹角。
+                        const double wall_cap = grass_guard_active ? 8.0 : std::min(22.0, dyn_max_dx);
+                        const double aw_eff = std::max(ema_aw, raw_aw);
                         const double wall_mag =
-                            std::clamp(7.0 + std::max(0.0, deep_ahead_water_ratio - aw_thresh) * 32.0 +
-                                           coast.feet_water_ratio * 20.0,
-                                       6.0, corner_wall_cap);
+                            std::clamp(7.0 + std::max(0.0, aw_eff - aw_thresh) * 38.0 +
+                                           coast.feet_water_ratio * 26.0,
+                                       6.0, wall_cap);
                         const double line_inland_mag =
                             ((-sea_sign * line_b_deg) > 0.0)
-                                ? std::clamp(std::abs(line_b_deg) * 0.30, 0.0, corner_wall_cap)
+                                ? std::clamp(std::abs(line_b_deg) * 0.34, 0.0, wall_cap)
                                 : 0.0;
                         raw_yaw = -sea_sign * std::max(wall_mag, line_inland_mag);
-                    } else if (deep_ahead_water_ratio < 0.16 &&
-                               (deep_oc < 0.28 || scene.inland_grass_ratio >= 0.04 ||
-                                scene.inland_snow_ratio >= 0.12)) {
-                        // 偏离深海线、斜侧深海偏少或见草见雪：按缺失比例平滑向深海侧拉回，扩大斜侧海面视野。
+                    } else if (grass_guard_active || (ema_aw < 0.28 && ema_deep_oc < 0.24)) {
+                        // 输入 2：偏离深海线或逼近草/雪内陆 → 封死向陆转镜并按缺口比例连续向海拉回，杜绝冲上干沙滩。
+                        const double pull_cap = std::min(26.0, dyn_max_dx);
                         const double pull_mag =
-                            std::clamp(11.0 + std::max(0.0, 0.32 - deep_oc) * 55.0, 11.0, std::min(22.0, dyn_max_dx));
+                            std::clamp(13.0 + std::max(0.0, 0.30 - ema_deep_oc) * 55.0, 13.0, pull_cap);
                         raw_yaw = sea_sign * pull_mag;
                     } else {
-                        // 正常沿纯深海分界线实时跟踪（偏海斜侧取景，给钓鱼模型更大深海斜方面积）：
-                        // 1) 深海线切向角（主项，直道≈0px，凸角/凹角实时按角度跟转）
-                        double bearing_yaw = line_b_deg * 0.36;
+                        // 常规全天候连续 PD 贴岸：切向角 + 深海距 + 平滑水域占比闭环。
+                        double bearing_yaw = line_b_deg * 0.35;
                         const bool bearing_points_inland = (bearing_yaw * sea_sign < 0.0);
-                        if (bearing_points_inland && (deep_oc < 0.38 || raw_ocean_dist_px >= 40.0)) {
-                            bearing_yaw *= 0.20;
+                        if (bearing_points_inland && (eff_oc < 0.38 || raw_ocean_dist_px >= 42.0)) {
+                            bearing_yaw *= 0.22;
                         }
-                        // 2) 到纯深海碰撞体边的实时距离闭环（紧贴深海边，少向陆退、多向海贴）
                         const double dist_err = raw_ocean_dist_px - pier_tuning.pure_yaw_target_offset_px;
                         const double dist_yaw =
                             sea_sign * std::clamp(dist_err * 0.24, -4.0, 22.0);
-                        // 3) 强化深海斜侧视野占比闭环（目标由 pure_yaw_target_ocean_ratio 热更新控制）
-                        const double oc_err = pier_tuning.pure_yaw_target_ocean_ratio - deep_oc;
+                        const double oc_err = pier_tuning.pure_yaw_target_ocean_ratio - eff_oc;
                         const double oc_yaw =
-                            sea_sign * std::clamp(oc_err * 55.0, -4.0, 20.0);
+                            sea_sign * std::clamp(oc_err * 52.0, -4.0, 20.0);
                         raw_yaw = bearing_yaw + dist_yaw + oc_yaw;
 
-                        // 严控正常追踪下的向陆转镜：深海不足 (<36%)、偏离碰撞线 (>=40px) 或见草时禁止向陆转。
                         const double max_inland =
-                            (deep_oc < 0.36 || raw_ocean_dist_px >= 40.0 || scene.inland_grass_ratio >= 0.03)
+                            (eff_oc < 0.36 || raw_ocean_dist_px >= 42.0 || scene.inland_grass_ratio >= 0.03)
                                 ? 0.0
                                 : std::min(pier_tuning.pure_yaw_max_inland_dx, base_max_dx);
                         if (side == OceanSide::Left && raw_yaw > max_inland) {
@@ -12020,12 +12124,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             raw_yaw = -max_inland;
                         }
                     }
-                    // R78/R85：目标转向与上一拍反向时清空旧惯性；平稳平滑滤波消除画面抖动。
+                    // 反向清旧惯性 + 按转向需求大小连续自适应 alpha (0.35 ~ 0.65)
                     if (raw_yaw * prev_pure_yaw_dx < 0.0) {
                         prev_pure_yaw_dx = 0.0;
                     }
-                    const double alpha =
-                        true_deep_wall ? 0.45 : (sharp_deep_corner ? 0.40 : 0.32);
+                    const double alpha = std::clamp(0.35 + std::abs(raw_yaw) * 0.015, 0.35, 0.65);
                     const double smooth_yaw = alpha * raw_yaw + (1.0 - alpha) * prev_pure_yaw_dx;
                     yaw_dx_cmd = std::clamp(smooth_yaw, -dyn_max_dx, dyn_max_dx);
                     prev_pure_yaw_dx = yaw_dx_cmd;
@@ -13054,7 +13157,45 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 (void)stick.tap_slot("jump_button", 0.04, stick.is_multitouch());
             }
             int cleared = 0;
-            if (!force_turn_quick_stall && budget.max_stages > 0 && side != OceanSide::None) {
+            // R103 一级脱困（深海转角单向滑出，不改变海侧方向、严禁中途错误掉头）：
+            // 当角色顶在深海空气墙转角停滞时，视野里仍有水域且非巨石死角、非深草坪堵死，
+            // 先保持同向巡海，向陆侧转镜头约 55° 并沿带陆侧偏移的方向滑步 0.75s 脱离拐角；
+            // 仅当 12s 内连续 2 次滑出仍卡死（确认真物理尽头）才降级进入后续绕障/掉头。
+            if ((ctx.clock->now_s() - last_corner_slide_t) > 12.0) {
+                corner_slide_streak = 0;
+            }
+            const bool can_corner_slide_escape =
+                !boulder_deadend_stall && side != OceanSide::None &&
+                corner_slide_streak < 2 &&
+                (coast.ocean_ratio >= 0.05 || scene.tidal_ratio >= 0.25) &&
+                scene.inland_grass_ratio < 0.35 && !ctx.should_stop();
+            if (can_corner_slide_escape) {
+                ++corner_slide_streak;
+                last_corner_slide_t = ctx.clock->now_s();
+                const double inland_turn_px = (side == OceanSide::Left) ? 210.0 : -210.0;
+                stick.release_camera(TouchReleaseReason::SharpTurn);
+                stick.release_move(TouchReleaseReason::SharpTurn);
+                if (stick.drag_camera(inland_turn_px, 0.0, 4, 0.016, false)) {
+                    if (nav.active()) nav_trk.pending_cam_dx += inland_turn_px;
+                }
+                if (!ctx.should_stop()) {
+                    const double slide_ang = (side == OceanSide::Left)
+                                                 ? (-VirtualJoystick::kPi * 0.5 + 0.32)
+                                                 : (-VirtualJoystick::kPi * 0.5 - 0.32);
+                    const auto sr = walk_coastal_guarded(
+                        ctx, stick, nav, slide_ang, 0.75, side, coast_track_offset,
+                        /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/true,
+                        /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
+                        0.02, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, true);
+                    if (sr != GuardWalkStatus::Stopped) {
+                        cleared = 1;
+                        detail::emit_info(ctx, "深海转角一级滑出脱困完成（第 " +
+                                                   std::to_string(corner_slide_streak) +
+                                                   "/2 次，保持原方向继续巡海）");
+                    }
+                }
+            }
+            if (cleared == 0 && !force_turn_quick_stall && budget.max_stages > 0 && side != OceanSide::None) {
                 last_inland_nudge_walk_s = walk_time_s;
                 ++res.obstacle_bypass_attempts;
                 // 开阔沙滩/浅滩上首次卡滞且非巨石死角、非草坪内陆时（例如夕阳/灰木码头未被木色掩码命中，

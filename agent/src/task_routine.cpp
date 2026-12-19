@@ -1689,7 +1689,7 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
         !ctx.ocr || frame.empty()) {
         return false;
     }
-    const Rect left_memo_roi = map_720(*ctx.mapper, 16, 150, 385, 160);
+    const Rect left_memo_roi = map_720(*ctx.mapper, 16, 105, 385, 215);
     const auto hits = ocr_roi(ctx, frame, left_memo_roi);
     if (hits.empty()) {
         return false;
@@ -1714,6 +1714,34 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
     }
     // 二次确认处于主世界 HUD（右上角有星湾/络米足迹/背包），避免在弹窗或加载页误点。
     if (!is_main_world_hud(ctx, frame)) {
+        return false;
+    }
+
+    // 优先处理左上角胶囊开关的右侧图钉页（「每日当季足迹」等固定列表）：
+    // 实机 720p 实测左侧日志图标中心 (88, 138)（右侧图钉中心 (190, 138)），点击左侧日志图标切换收起，避免文字遮挡左侧海面与鱼影。
+    static const std::vector<std::string_view> kPinnedFootprintKws = {
+        "每日当季足迹", "当季足迹", "每日足迹", "每日當季足跡", "當季足跡",
+        "沙滩拾取", "沙灘拾取", "今日伐木", "星空街市", "收获10朵", "收穫10朵",
+    };
+    if (contains_any_keyword(texts, kPinnedFootprintKws)) {
+        ctx.touch->release_all();
+        emit_info(ctx, "检测到左上角图钉固定任务栏（每日当季足迹），点击左侧日志图标 (88,138) 收起以避免文字遮挡……");
+        const Point log_icon_pt = map_pt_720(*ctx.mapper, 88, 138);
+        (void)ctx.touch->click(log_icon_pt.x, log_icon_pt.y);
+        ctx.clock->sleep_s(0.45);
+        // 复核是否已切换：仅当「每日当季足迹」关键词消失时才确认收起成功。
+        if (auto after = ctx.frames->capture(); after.ok() && !after.value.empty()) {
+            const auto after_hits = ocr_roi(ctx, after.value.view(), left_memo_roi);
+            std::vector<std::string> after_texts;
+            for (const auto& h : after_hits) {
+                if (h.text.size() >= 4) after_texts.push_back(h.text);
+            }
+            if (!contains_any_keyword(after_texts, kPinnedFootprintKws)) {
+                emit_ok(ctx, "已点击左侧日志图标收起「每日当季足迹」任务栏");
+                return true;
+            }
+            emit_warn(ctx, "点击左侧日志图标后「每日当季足迹」仍可见，跳过手机备忘录流程");
+        }
         return false;
     }
 

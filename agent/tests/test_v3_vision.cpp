@@ -386,11 +386,11 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
     EXPECT_TRUE(g_bite_global.triggered);
     EXPECT_TRUE(g_bite_global.sampled_pixels < 2000);
 
-    // 4. Cast button 外圈半环金光 (>=0.25 预触发门控，但 <0.55 不直接兜底确认)。
+    // 4. Cast button 外圈半环金光（非闭合像素圈）必须拒绝，只有完整 4 象限闭合金环才触发。
     petit::Image half_ring = calm_sea.clone();
     const int rcx = 1132, rcy = 526;
     for (int y = rcy - 90; y <= rcy + 90; ++y) {
-        for (int x = rcx; x <= rcx + 90; ++x) { // 仅右半圆，约 0.45 占比
+        for (int x = rcx; x <= rcx + 90; ++x) { // 仅右半圆，非完整闭合像素圈
             const double d = std::hypot(x - rcx, y - rcy);
             if (d >= 71.0 && d <= 80.0) {
                 half_ring.set_bgr(x, y, 60, 225, 252);
@@ -398,9 +398,22 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
         }
     }
     const auto g_half = petit::evaluate_bite_gate(half_ring.view(), mapper);
-    EXPECT_TRUE(g_half.ring_triggered);
-    EXPECT_TRUE(g_half.triggered);
+    EXPECT_FALSE(g_half.ring_triggered);
     EXPECT_FALSE(g_half.ring_confirmed);
+
+    petit::Image full_ring = calm_sea.clone();
+    for (int y = rcy - 90; y <= rcy + 90; ++y) {
+        for (int x = rcx - 90; x <= rcx + 90; ++x) { // 完整闭合 360° 金色像素圈
+            const double d = std::hypot(x - rcx, y - rcy);
+            if (d >= 71.0 && d <= 80.0) {
+                full_ring.set_bgr(x, y, 60, 225, 252);
+            }
+        }
+    }
+    const auto g_full = petit::evaluate_bite_gate(full_ring.view(), mapper);
+    EXPECT_TRUE(g_full.ring_triggered);
+    EXPECT_TRUE(g_full.triggered);
+    EXPECT_TRUE(g_full.ring_confirmed);
 
     // 5. task_fishing WaitBite + Reel 遥测 @@PETIT:METRIC@@ JSON 结构校验。
     V3SimClock clock;
