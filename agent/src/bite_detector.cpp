@@ -159,18 +159,41 @@ double sample_cast_button_gold_ring(const ImageView& frame_bgr,
             continue;
         }
 
+        // 核查外围背景参照环 r=114*s，防止按钮处于大面积暖金沙滩/强光下误把背景当金环。
+        int env_gold = 0;
+        int env_valid = 0;
+        const double r_env = 114.0 * s;
+        for (int i = 0; i < 16; ++i) {
+            const int idx32 = i * 2;
+            const int ex = static_cast<int>(std::lround(cx + r_env * trig.cos32[static_cast<std::size_t>(idx32)]));
+            const int ey = static_cast<int>(std::lround(cy + r_env * trig.sin32[static_cast<std::size_t>(idx32)]));
+            if (ex < 0 || ex >= w || ey < 0 || ey >= h) continue;
+            ++env_valid;
+            ++sampled;
+            if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ex, ey))) ++env_gold;
+        }
+        const double env_warm_ratio =
+            (env_valid > 0) ? (static_cast<double>(env_gold) / static_cast<double>(env_valid)) : 0.0;
+
         for (double rad_720 : kRingRadii720) {
             const double rad = rad_720 * s;
             int hits = 0;
+            int q_hits[4] = {0, 0, 0, 0};
             for (int i = 0; i < kRingOuterSamples; ++i) {
                 const int ox = static_cast<int>(std::lround(cx + rad * trig.cos32[static_cast<std::size_t>(i)]));
                 const int oy = static_cast<int>(std::lround(cy + rad * trig.sin32[static_cast<std::size_t>(i)]));
                 if (ox < 0 || ox >= w || oy < 0 || oy >= h) continue;
                 ++sampled;
-                if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ox, oy))) ++hits;
+                if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ox, oy))) {
+                    ++hits;
+                    ++q_hits[(i * 4) / kRingOuterSamples];
+                }
             }
+            // 必须是闭合 4 象限完整金环（每象限 >= 2 点），且与外围背景有明显对比度，严禁单侧/局部暖色像素误触发。
+            const bool full_ring = (q_hits[0] >= 2 && q_hits[1] >= 2 && q_hits[2] >= 2 && q_hits[3] >= 2);
             const double ratio = static_cast<double>(hits) / kRingOuterSamples;
-            if (ratio > best_ratio) {
+            const bool contrast_ok = (env_warm_ratio < 0.35) || (ratio >= env_warm_ratio + 0.25);
+            if (full_ring && contrast_ok && ratio > best_ratio) {
                 best_ratio = ratio;
             }
         }
@@ -178,15 +201,21 @@ double sample_cast_button_gold_ring(const ImageView& frame_bgr,
             for (double rad_720 : kWaveRadii720) {
                 const double rad = rad_720 * s;
                 int hits = 0;
+                int q_hits[4] = {0, 0, 0, 0};
                 for (int i = 0; i < kWaveOuterSamples; ++i) {
                     const int ox = static_cast<int>(std::lround(cx + rad * trig.cos24[static_cast<std::size_t>(i)]));
                     const int oy = static_cast<int>(std::lround(cy + rad * trig.sin24[static_cast<std::size_t>(i)]));
                     if (ox < 0 || ox >= w || oy < 0 || oy >= h) continue;
                     ++sampled;
-                    if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ox, oy))) ++hits;
+                    if (is_warm_ring_or_wave_bgr(frame_bgr.ptr(ox, oy))) {
+                        ++hits;
+                        ++q_hits[(i * 4) / kWaveOuterSamples];
+                    }
                 }
+                const bool full_wave = (q_hits[0] >= 2 && q_hits[1] >= 2 && q_hits[2] >= 2 && q_hits[3] >= 2);
                 const double ratio = static_cast<double>(hits) / kWaveOuterSamples;
-                if (ratio > best_ratio) {
+                const bool contrast_ok = (env_warm_ratio < 0.35) || (ratio >= env_warm_ratio + 0.25);
+                if (full_wave && contrast_ok && ratio > best_ratio) {
                     best_ratio = ratio;
                 }
             }
@@ -828,6 +857,8 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
         int env_dluma = 0;
         int ring_quads = 0;
         int wave_quads = 0;
+        int ring_delta_quads = 0;
+        int wave_delta_quads = 0;
         double base_ring_ratio = 0.0;
     };
 
@@ -899,6 +930,7 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
             int warm_hits = 0;
             int delta_hits = 0;
             int q_warm[4] = {0, 0, 0, 0};
+            int q_delta[4] = {0, 0, 0, 0};
             for (const auto& sp : band) {
                 const std::uint8_t* p = data + sp.byte_offset;
                 const int b = p[0], g = p[1], r = p[2];
@@ -916,6 +948,7 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
                     const int d_chroma = ((raw_dr + raw_dg) >> 1) - raw_db;
                     if (comp_dr >= 35 && comp_dg >= 35 && d_chroma >= 30) {
                         ++delta_hits;
+                        ++q_delta[sp.quadrant];
                     }
                 }
                 if (!first_frame) {
@@ -941,8 +974,14 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
                 }
                 if (baseline_ready_) {
                     const double dratio = static_cast<double>(delta_hits) / static_cast<double>(band.size());
-                    if (dratio > ev.ring_delta_ratio) {
+                    int dquads = 0;
+                    for (int q = 0; q < 4; ++q) {
+                        if (q_delta[q] >= 2) ++dquads;
+                    }
+                    if (dratio > ev.ring_delta_ratio ||
+                        (std::abs(dratio - ev.ring_delta_ratio) <= 1e-6 && dquads > ev.ring_delta_quads)) {
                         ev.ring_delta_ratio = dratio;
+                        ev.ring_delta_quads = dquads;
                     }
                 }
             }
@@ -954,6 +993,7 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
             int warm_hits = 0;
             int delta_hits = 0;
             int q_warm[4] = {0, 0, 0, 0};
+            int q_delta[4] = {0, 0, 0, 0};
             for (const auto& sp : band) {
                 const std::uint8_t* p = data + sp.byte_offset;
                 const int b = p[0], g = p[1], r = p[2];
@@ -971,6 +1011,7 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
                     const int d_chroma = ((raw_dr + raw_dg) >> 1) - raw_db;
                     if (comp_dr >= 35 && comp_dg >= 35 && d_chroma >= 30) {
                         ++delta_hits;
+                        ++q_delta[sp.quadrant];
                     }
                 }
                 if (!first_frame) {
@@ -996,8 +1037,14 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
                 }
                 if (baseline_ready_) {
                     const double dratio = static_cast<double>(delta_hits) / static_cast<double>(band.size());
-                    if (dratio > ev.wave_delta_ratio) {
+                    int dquads = 0;
+                    for (int q = 0; q < 4; ++q) {
+                        if (q_delta[q] >= 2) ++dquads;
+                    }
+                    if (dratio > ev.wave_delta_ratio ||
+                        (std::abs(dratio - ev.wave_delta_ratio) <= 1e-6 && dquads > ev.wave_delta_quads)) {
                         ev.wave_delta_ratio = dratio;
+                        ev.wave_delta_quads = dquads;
                     }
                 }
             }
@@ -1009,8 +1056,8 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
         }
         if (!ev.rejected_spool && !ev.rejected_inner &&
             ev.env_warm_ratio < cfg_.env_warm_static_block_ratio &&
-            ((ev.ring_ratio >= cfg_.tier2_min_ratio && ev.ring_quads >= 3) ||
-             (ev.wave_ratio >= cfg_.wave_min_ratio && ev.wave_quads >= 3))) {
+            ((ev.ring_ratio >= cfg_.tier2_min_ratio && ev.ring_quads == 4) ||
+             (ev.wave_ratio >= cfg_.wave_min_ratio && ev.wave_quads == 4))) {
             any_clean_ring_activity = true;
         }
     }
@@ -1051,13 +1098,23 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
         const auto& ev = evals[li];
         if (ev.rejected_spool || ev.rejected_inner) continue;
 
+        // 只有闭合 4 象限完整金环才允许触发：
+        // - 静态基线通道：要求外围环境非暖色且金环占比明显高于外围背景（>= env + 0.22）；
+        // - 动态增量通道（金色沙滩背景上真咬钩脉冲）：要求正暖跃迁本身也覆盖全 4 象限（delta_quads == 4）。
         const bool base_ring_clean =
-            baseline_ready_ ? (ev.base_ring_ratio < cfg_.base_clean_ring_max)
-                            : (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio);
-        const bool ring_delta_ok = baseline_ready_ && (ev.ring_delta_ratio >= cfg_.delta_warm_min_ratio);
+            baseline_ready_
+                ? (ev.base_ring_ratio < cfg_.base_clean_ring_max &&
+                   ev.env_warm_ratio < cfg_.env_warm_static_block_ratio &&
+                   ev.ring_ratio >= ev.env_warm_ratio + 0.22)
+                : (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio &&
+                   ev.ring_ratio >= ev.env_warm_ratio + 0.22);
+        const bool ring_delta_ok =
+            baseline_ready_ && (ev.ring_delta_ratio >= cfg_.delta_warm_min_ratio) && (ev.ring_delta_quads == 4);
         const bool wave_delta_ok =
-            baseline_ready_ ? (ev.wave_delta_ratio >= cfg_.wave_delta_warm_min_ratio)
-                            : (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio);
+            baseline_ready_
+                ? ((ev.wave_delta_ratio >= cfg_.wave_delta_warm_min_ratio) && (ev.wave_delta_quads == 4))
+                : (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio &&
+                   ev.wave_ratio >= ev.env_warm_ratio + 0.22);
         const bool env_jump = (ev.env_frame_l1 > cfg_.env_shift_l1_threshold);
 
         bool is_t1 = false;
@@ -1071,7 +1128,8 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
             is_t1 = (ev.ring_ratio >= cfg_.tier1_transient_full_ratio) &&
                     (ev.ring_quads == 4) &&
                     (ev.inner_gold_ratio <= cfg_.tier1_max_inner_ratio) &&
-                    (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio);
+                    (ev.env_warm_ratio < cfg_.env_warm_static_block_ratio) &&
+                    (ev.ring_ratio >= ev.env_warm_ratio + 0.25);
         }
         // 镜头/场景剧烈平移且缺乏相对基线正暖跃迁时，强降为 Tier 2 双帧确认，避免奔跑转镜单帧误提。
         if (env_jump && !ring_delta_ok) {
@@ -1079,11 +1137,11 @@ CastButtonWatchResult CastButtonWatcher::step(const ImageView& frame_bgr,
         }
 
         const bool ring_t2 = (ev.ring_ratio >= cfg_.tier2_min_ratio) &&
-                             (ev.ring_quads >= 3) &&
+                             (ev.ring_quads == 4) &&
                              (ev.inner_gold_ratio <= cfg_.max_inner_ratio) &&
                              (base_ring_clean || ring_delta_ok);
         const bool wave_t2 = (ev.wave_ratio >= cfg_.wave_min_ratio) &&
-                             (ev.wave_quads >= 3) &&
+                             (ev.wave_quads == 4) &&
                              (ev.inner_gold_ratio <= cfg_.max_inner_ratio) &&
                              wave_delta_ok;
         const bool is_t2 = !is_t1 && (ring_t2 || wave_t2);

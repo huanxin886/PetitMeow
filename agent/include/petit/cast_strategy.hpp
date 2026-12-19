@@ -471,33 +471,35 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         // 见鱼即停（high_conf=0.34）+ 正前扇区 (|dx|<=145px) 零转镜零移步直抛 + 侧向大步单次转镜 (320px/95ms)
         // + 可达射程内 (<=275px) 零靠岸直抛 + 88% 阻尼首跳（>32px）+ 单竿分轴 EMA 增益自适应（兼容真机 ky≈0.62）
         // + 36ms 高频在途 FIFO 刹车 + 二次判定收心/惊鱼重锚 + 空水快撤，兼顾比电脑端更快更准的落点收敛。
-        p.high_conf_instant_score = 0.34;
-        p.cam_max_step_dx = 320.0;
-        p.cam_center_tol_px = 145.0;
-        p.cam_face_align_dx = 140.0;
+        p.high_conf_instant_score = 0.48;
+        p.cam_max_step_dx = 420.0;
+        p.cam_center_tol_px = 95.0;
+        p.cam_min_dy_up = 90.0;
+        p.cam_face_align_dx = 95.0;
         p.cam_step_sleep_s = 0.090;
         p.cam_max_iters = 2;
         p.face_step_mag = 0.85;
         p.face_step_dur_s = 0.13;
         p.face_step_big_turn_dur_s = 0.16;
-        p.face_settle_s = 0.14;
+        p.face_settle_s = 0.12;
         p.approach_trigger_dist_720 = 285.0;
-        p.approach_ideal_dist_720 = 225.0;
+        p.approach_ideal_dist_720 = 235.0;
         p.far_ahead_dist_720 = 340.0;
         p.far_ahead_cy_720 = 175.0;
+        p.cap_coastal_onnx_bite_timeout = true;
 
         p.predictive_lead = true;
         p.direct_first_move = false;
         p.use_fixed_nominal_gain = true;
         p.fast_damped_first_jump = true;
         p.fast_first_jump_min_dist_720 = 42.0;
-        p.fast_first_jump_frac = 0.88;
+        p.fast_first_jump_frac = 0.90;
         p.min_solid_conf = 0.48;
-        p.occluded_max_dist_720 = 48.0;
+        p.occluded_max_dist_720 = 30.0;
         p.require_real_fish_obs_for_occluded = false;
         p.release_max_drift_720 = 22.0;
-        p.nudge_settle_s = 0.05;
-        p.release_max_dist_720 = 42.0;
+        p.nudge_settle_s = 0.045;
+        p.release_max_dist_720 = 34.0;
         p.micro_sweep_step_720 = 22.0;
         p.enable_reachability_precheck = true;
         p.disable_near_miss_probing = true;
@@ -513,7 +515,7 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
 
         p.reel_immediate_hold_on_bite = true;
         p.stow_rod_after_coastal_attempt = false;
-        p.post_cast_pitch_passes = 4;
+        p.post_cast_pitch_passes = 2;
         return p;
     }
 

@@ -1647,8 +1647,8 @@ PETIT_TEST(v037_fast_precise_profile_parse_and_reachability_precheck) {
     EXPECT_FALSE(prof.verify_fish_before_release);
     EXPECT_TRUE(prof.approach_trigger_dist_720 >= 270.0 && prof.approach_trigger_dist_720 <= 285.0);
     EXPECT_TRUE(prof.approach_ideal_dist_720 >= 220.0 && prof.approach_ideal_dist_720 <= 235.0);
-    EXPECT_TRUE(prof.cam_center_tol_px >= 140.0);
-    EXPECT_TRUE(prof.cam_face_align_dx >= 135.0);
+    EXPECT_TRUE(prof.cam_center_tol_px >= 80.0 && prof.cam_center_tol_px <= 110.0);
+    EXPECT_TRUE(prof.cam_face_align_dx >= 80.0 && prof.cam_face_align_dx <= 110.0);
     EXPECT_TRUE(prof.cam_max_step_dx >= 300.0);
     EXPECT_TRUE(prof.cam_step_sleep_s >= 0.09);
     EXPECT_TRUE(prof.loop_sleep_s < petit::resolve_cast_strategy_profile(petit::CastStrategy::V034Classic).loop_sleep_s);

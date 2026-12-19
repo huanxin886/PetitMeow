@@ -946,6 +946,30 @@ PETIT_TEST(CastButtonFalsePositiveGuards) {
         EXPECT_FALSE(rg.triggered);
         EXPECT_TRUE(rg.rejected_by_inner);
     }
+
+    // 5. 非闭合 3 象限暖金残弧（缺失第 4 象限）与单侧金色反光块：绝不可误触发咬钩（必须是完整闭合金色像素圈）。
+    {
+        petit::CastButtonWatcher watcher;
+        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.00).triggered);
+        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.05).triggered);
+        EXPECT_FALSE(watcher.step(calm.view(), mapper, 0.14).triggered);
+        EXPECT_TRUE(watcher.baseline_ready());
+
+        petit::Image three_quad_arc = calm.clone();
+        // 仅画前 24/32（0..270° 三个象限），第 4 象限全空 -> 75% 像素占比但不是完整闭环
+        for (int i = 0; i < 24; ++i) {
+            const double ang = (2.0 * 3.14159265358979323846 * i) / 32.0;
+            const int px = static_cast<int>(std::lround(c.x + 72.0 * std::cos(ang)));
+            const int py = static_cast<int>(std::lround(c.y + 72.0 * std::sin(ang)));
+            three_quad_arc.fill_rect_bgr({px - 4, py - 4, 9, 9}, 75, 225, 250);
+        }
+        EXPECT_FALSE(petit::BiteDetector::detect_cast_button_gold_ring(three_quad_arc.view(), mapper));
+        for (int k = 0; k < 4; ++k) {
+            const auto r3 = watcher.step(three_quad_arc.view(), mapper, 0.20 + k * 0.033);
+            EXPECT_FALSE(r3.triggered);
+            EXPECT_EQ(r3.ring_quadrants, 3);
+        }
+    }
 }
 
 PETIT_TEST(WaitBiteDeadlineAndIdleProbeBudget) {
