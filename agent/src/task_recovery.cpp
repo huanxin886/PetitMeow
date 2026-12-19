@@ -1132,11 +1132,8 @@ std::optional<double> compute_ocean_centroid_x_norm(const ImageView& mask_small)
 
 void turn_camera_horizontal_deg(TaskContext& ctx, VirtualJoystick& stick, double degrees) {
     if (ctx.should_stop() || std::abs(degrees) < 1.0) return;
-    const bool has_online_cal = stick.calibrated_deg_per_camera_px720().has_value() ||
-                                global_calibrated_deg_per_camera_px720().has_value();
-    // 实测 720P@240dpi 分段拖拽受触控起步阈值(touchSlop)影响，无在线标定时默认增益偏乐观约 25%，需保守校正。
-    const double raw_dpp = std::max(0.05, stick.effective_deg_per_camera_px720());
-    const double deg_per_px = has_online_cal ? raw_dpp : std::max(0.08, raw_dpp * 0.78);
+    // R125：VirtualJoystick::drag_camera 带起步驻留，实测无 adb swipe 的 touchSlop 损耗，直接使用 effective_deg_per_camera_px720 (0.215 deg/px -> 837px=180°)，避免 0.78x 过转 50° 撞向码头右侧木箱堆。
+    const double deg_per_px = std::max(0.08, stick.effective_deg_per_camera_px720());
     double remaining = degrees / deg_per_px;
     constexpr double kMaxSegPx720 = 260.0;
     while (std::abs(remaining) >= 1.0 && !ctx.should_stop()) {
