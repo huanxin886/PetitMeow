@@ -1,10 +1,15 @@
 package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.notification.DeliveryEvidence
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import kotlinx.serialization.json.Json
+
+/** R1 (#1065): 自动投递门控在发包前或分段前撤销授权时抛出，由上层静默中止且不计入失败弹窗。 */
+class DeliveryAbortedByGuardException : RuntimeException("delivery aborted by authorization guard")
 
 /**
  * 一个外部推送渠道
@@ -44,6 +49,28 @@ interface NotificationProvider {
             send(prefixed, body)
         }
     }
+
+    /**
+     * R1 (#1065): 带细粒度自动投递门控 [deliveryGuard] 的重载入口；默认先校验门控再委托 4 参 `send`。
+     * 需要多段/降级门控或禁重定向/禁重试的渠道（如 QqBotProvider、CustomWebhookProvider）覆写此重载。
+     */
+    suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage? = null,
+        frozenSettings: NotificationSettings? = null,
+        canAttachImage: (suspend () -> Boolean)? = null,
+        deliveryGuard: NotificationDeliveryGuard?,
+    ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
+        return send(
+            report = report,
+            image = image,
+            frozenSettings = frozenSettings,
+            canAttachImage = canAttachImage,
+        )
+    }
 }
 
 /**
@@ -54,6 +81,12 @@ sealed interface NotificationSendResult {
     data object Success : NotificationSendResult
     data class Failed(val message: UiText) : NotificationSendResult
     data class Transient(val message: UiText) : NotificationSendResult
+
+    fun toEvidence(): DeliveryEvidence = when (this) {
+        Success -> DeliveryEvidence.Accepted
+        is Failed -> DeliveryEvidence.Failed("provider_failed")
+        is Transient -> DeliveryEvidence.Unknown
+    }
 }
 
 /** 各家的请求/响应体共用一份宽容配置：字段随服务端版本增删，不该因为多一个键就解不出来 */

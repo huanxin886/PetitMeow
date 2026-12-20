@@ -2664,7 +2664,17 @@
     <string name="notification_report_status_time_limit">Time Limit</string>
     <string name="notification_report_status_progress">In Progress</string>
     <string name="notification_report_status_schedule_failed">Schedule Failed</string>
+    <string name="notification_report_status_radiant_catch">Radiant Catch</string>
+    <string name="notification_report_status_no_catch_alert">No-Catch Alert</string>
     <string name="notification_report_status_test">Test</string>
+    <string name="notification_event_radiant_catch_title">Radiant Fish Caught!</string>
+    <string name="notification_event_radiant_catch_body">Mode: %1$s · Species: %2$s (Cast #%3$d)</string>
+    <string name="notification_event_no_catch_alert_title">No-Catch Alert</string>
+    <string name="notification_event_no_catch_alert_body">Task %1$s has gone %2$d s without a catch. Please check your character or spot.</string>
+    <string name="notification_event_woodcutting_progress_title">Woodcutting Progress</string>
+    <string name="notification_event_woodcutting_progress_body">Elapsed %1$s · Confirmed trees: %2$d</string>
+    <string name="notification_event_bazaar_fishing_progress_title">Bazaar Bridge Fishing Progress</string>
+    <string name="notification_event_bazaar_fishing_progress_body">Elapsed %1$s · Task: %2$s</string>
 
     <!-- explore-auto-sprint -->
     <string name="auto_sprint_option_title">Exploration Auto Sprint</string>

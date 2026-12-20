@@ -3,6 +3,8 @@ package com.aliothmoon.maafw.notification.qqbot
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
+import com.aliothmoon.maafw.notification.provider.DeliveryAbortedByGuardException
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.readBody
 import kotlinx.coroutines.CancellationException
@@ -160,7 +162,11 @@ class QqBotApiClient(
         sandbox: Boolean = false,
         replyToMsgId: String? = null,
         keyboard: JsonObject? = null,
+        deliveryGuard: NotificationDeliveryGuard? = null,
     ): QqBotSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val openId = targetOpenId.trim()
         if (openId.isEmpty()) {
             return QqBotSendResult.Failed(uiTextOf(R.string.notification_err_qqbot_openid_empty))
@@ -202,6 +208,8 @@ class QqBotApiClient(
                 initialToken = token,
                 openId = openId,
                 sandbox = sandbox,
+                deliveryGuard = deliveryGuard,
+                segmentIndex = 0,
                 requestBuilder = { firstPayload },
             )
         ) {
@@ -221,6 +229,9 @@ class QqBotApiClient(
             lastError.errCode in QqBotErrorCodes.KEYBOARD_FALLBACK_CODES
 
         if (shouldFallbackStripKeyboard) {
+            if (deliveryGuard != null && !deliveryGuard.canDeliver(1)) {
+                throw DeliveryAbortedByGuardException()
+            }
             keyboardStripped = true
             Timber.i(
                 "QqBotApiClient: markdown+keyboard rejected (errCode=%s), degrading to markdown without keyboard",
@@ -241,6 +252,8 @@ class QqBotApiClient(
                     initialToken = freshToken,
                     openId = openId,
                     sandbox = sandbox,
+                    deliveryGuard = deliveryGuard,
+                    segmentIndex = 1,
                     requestBuilder = { mdOnlyPayload },
                 )
             ) {
@@ -262,6 +275,10 @@ class QqBotApiClient(
             return lastError.toSendResult()
         }
 
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(2)) {
+            throw DeliveryAbortedByGuardException()
+        }
+
         Timber.i(
             "QqBotApiClient: markdown rejected (errCode=%s), auto-degrading to plain text card",
             lastError.errCode,
@@ -281,6 +298,8 @@ class QqBotApiClient(
             initialToken = freshToken,
             openId = openId,
             sandbox = sandbox,
+            deliveryGuard = deliveryGuard,
+            segmentIndex = 2,
             requestBuilder = { fallbackPayload },
         )
         return when (fallbackAttempt) {
@@ -464,25 +483,41 @@ class QqBotApiClient(
         initialToken: String,
         openId: String,
         sandbox: Boolean,
+        deliveryGuard: NotificationDeliveryGuard? = null,
+        segmentIndex: Int = 0,
         requestBuilder: () -> QqBotSendMessageRequest,
     ): AttemptOutcome {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(segmentIndex)) {
+            throw DeliveryAbortedByGuardException()
+        }
+        val noRedirectNoRetry = deliveryGuard != null
         val payload = requestBuilder()
         val first = postSingleMessage(
             accessToken = initialToken,
             openId = openId,
             sandbox = sandbox,
             payload = payload,
+            noRedirectNoRetry = noRedirectNoRetry,
         )
         if (first is AttemptOutcome.Error && isTokenExpiredError(first.httpCode, first.errCode)) {
+            if (deliveryGuard != null && !deliveryGuard.canDeliver(segmentIndex)) {
+                throw DeliveryAbortedByGuardException()
+            }
             tokenManager.invalidate(initialToken)
             val refreshed = tokenManager.getAccessToken(credentials, forceRefresh = true)
             return when (refreshed) {
-                is QqBotTokenResult.Success -> postSingleMessage(
-                    accessToken = refreshed.accessToken,
-                    openId = openId,
-                    sandbox = sandbox,
-                    payload = payload,
-                )
+                is QqBotTokenResult.Success -> {
+                    if (deliveryGuard != null && !deliveryGuard.canDeliver(segmentIndex)) {
+                        throw DeliveryAbortedByGuardException()
+                    }
+                    postSingleMessage(
+                        accessToken = refreshed.accessToken,
+                        openId = openId,
+                        sandbox = sandbox,
+                        payload = payload,
+                        noRedirectNoRetry = noRedirectNoRetry,
+                    )
+                }
 
                 is QqBotTokenResult.Failed -> AttemptOutcome.Error(
                     httpCode = refreshed.httpCode,
@@ -509,17 +544,27 @@ class QqBotApiClient(
         openId: String,
         sandbox: Boolean,
         payload: QqBotSendMessageRequest,
+        noRedirectNoRetry: Boolean = false,
     ): AttemptOutcome {
         val encodedOpenId = URLEncoder.encode(openId, StandardCharsets.UTF_8.name())
         val baseUrl = QqBotApiEndpoints.resolveApiBaseUrl(sandbox, apiBaseUrlOverride)
         val url = "$baseUrl/v2/users/$encodedOpenId/messages"
         val bodyJson = qqBotJson.encodeToString(payload)
         val response = try {
-            httpClient.post(
-                url = url,
-                body = bodyJson,
-                headers = mapOf("Authorization" to "QQBot $accessToken"),
-            )
+            val headers = mapOf("Authorization" to "QQBot $accessToken")
+            if (noRedirectNoRetry) {
+                httpClient.postNoRedirectNoRetry(
+                    url = url,
+                    body = bodyJson,
+                    headers = headers,
+                )
+            } else {
+                httpClient.post(
+                    url = url,
+                    body = bodyJson,
+                    headers = headers,
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {

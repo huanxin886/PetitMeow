@@ -152,6 +152,48 @@ class HttpClientHelper(
         return okHttpClient.newCall(request).await()
     }
 
+    private val noRedirectNoRetryClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    /**
+     * R1 (#1065): 自动 Webhook 投递专用 POST：禁止 HTTP/HTTPS 重定向并禁用底层连接重试，
+     * 防止非幂等告警被重复投递或重定向到未授权端点。
+     */
+    suspend fun postNoRedirectNoRetry(
+        url: String,
+        body: String,
+        query: Map<String, String?> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
+    ): Response {
+        val contentTypeEntry = headers.entries
+            .firstOrNull { it.key.equals(CONTENT_TYPE, ignoreCase = true) }
+        val mediaType = contentTypeEntry?.value?.toMediaTypeOrNull() ?: JSON_MEDIA_TYPE
+        val request = Request.Builder().apply {
+            val requestUrl = url.toHttpUrl().run {
+                if (query.isEmpty()) {
+                    this
+                } else {
+                    newBuilder().also { builder ->
+                        for (it in query) {
+                            builder.addQueryParameter(it.key, it.value)
+                        }
+                    }.build()
+                }
+            }
+            url(requestUrl)
+        }.apply {
+            headers.forEach { (k, v) -> if (k != contentTypeEntry?.key) header(k, v) }
+        }
+            .post(body.toRequestBody(mediaType))
+            .build()
+        return noRedirectNoRetryClient.newCall(request).await()
+    }
+
     fun rawClient(): OkHttpClient = okHttpClient
 
 }

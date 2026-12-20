@@ -1017,6 +1017,121 @@ inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
     emit_metric_json(ctx, obj);
 }
 
+/** #921/#960 确认钓获焕彩鱼时的即时推送指标（任务未中止时发出）。 */
+inline void emit_radiant_catch_alert(TaskContext& ctx,
+                                     std::string_view task,
+                                     std::string_view mode,
+                                     std::string_view fish_name,
+                                     int cast_index) {
+    if (!ctx.log || ctx.should_stop()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(task));
+    obj.set("phase", "fishing_radiant_catch");
+    obj.set("mode", std::string(mode));
+    if (!fish_name.empty()) {
+        obj.set("fish_name", std::string(fish_name));
+    }
+    obj.set("cast_index", std::max(0, cast_index));
+    emit_metric_json(ctx, obj);
+}
+
+/** #950 砍树累计进度快照（任务内单调最新值，宿主绝不二次累加）。 */
+inline void emit_woodcutting_progress(TaskContext& ctx,
+                                      int count,
+                                      std::string_view unit = "confirmed") {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", "PetitAutoWoodcutting");
+    obj.set("phase", "woodcutting_progress");
+    obj.set("count", std::max(0, count));
+    obj.set("unit", unit.empty() ? std::string("confirmed") : std::string(unit));
+    emit_metric_json(ctx, obj);
+}
+
+/**
+ * #859 每任务 5 分钟（300 秒）连续无鱼获提醒追踪器。
+ *
+ * 独立于海岸无鱼获停止策略：
+ * - 有效持续无鱼获时长达到阈值（默认 300s）时发出一次 `active=true`（携带当前 `cycle`）；
+ * - 确认上鱼后重置计时，若此前处于激活态则递增 `cycle` 并发出 `active=false`；
+ * - 支持同步外部暂停累计秒数（如访问/网络重连），避免暂停期误报。
+ */
+class NoCatchAlertTracker {
+public:
+    static constexpr double kDefaultThresholdS = 300.0;
+
+    NoCatchAlertTracker(std::string task,
+                        std::string mode,
+                        double threshold_s = kDefaultThresholdS)
+        : task_(std::move(task)),
+          mode_(std::move(mode)),
+          threshold_s_(threshold_s > 0.0 ? threshold_s : kDefaultThresholdS) {}
+
+    void start(double now_s, double paused_total_s = 0.0) {
+        started_ = true;
+        active_ = false;
+        cycle_ = 0;
+        paused_total_s_ = std::max(0.0, paused_total_s);
+        last_catch_effective_s_ = effective_time(now_s);
+    }
+
+    void sync_paused_total(double paused_total_s) {
+        if (paused_total_s > paused_total_s_) {
+            paused_total_s_ = paused_total_s;
+        }
+    }
+
+    void tick(TaskContext& ctx, double now_s) {
+        if (!started_ || active_ || ctx.should_stop()) return;
+        const double elapsed_s = std::max(0.0, effective_time(now_s) - last_catch_effective_s_);
+        if (elapsed_s < threshold_s_) return;
+        active_ = true;
+        emit_state(ctx, true, elapsed_s);
+    }
+
+    void on_catch(TaskContext& ctx, double now_s) {
+        if (!started_) {
+            start(now_s, paused_total_s_);
+            return;
+        }
+        last_catch_effective_s_ = effective_time(now_s);
+        if (active_) {
+            active_ = false;
+            ++cycle_;
+            emit_state(ctx, false, 0.0);
+        }
+    }
+
+    bool active() const { return active_; }
+    int cycle() const { return cycle_; }
+
+private:
+    double effective_time(double now_s) const {
+        return now_s - paused_total_s_;
+    }
+
+    void emit_state(TaskContext& ctx, bool active, double elapsed_s) const {
+        if (!ctx.log) return;
+        JsonValue obj = JsonValue::object();
+        obj.set("task", task_);
+        obj.set("phase", "fishing_no_catch_alert");
+        obj.set("mode", mode_);
+        obj.set("active", active);
+        obj.set("cycle", cycle_);
+        obj.set("elapsed_s", round_metric_1dp(elapsed_s));
+        emit_metric_json(ctx, obj);
+    }
+
+    std::string task_;
+    std::string mode_;
+    double threshold_s_ = kDefaultThresholdS;
+    bool started_ = false;
+    bool active_ = false;
+    int cycle_ = 0;
+    double paused_total_s_ = 0.0;
+    double last_catch_effective_s_ = 0.0;
+};
+
 /** 轻量单竿失败事件（脱钩/等咬超时/收线超时），供悬浮窗实时调试面板即时记录，不进入账本入账阶段。 */
 inline void emit_fish_cast_result(TaskContext& ctx,
                                   std::string_view task,

@@ -21,14 +21,16 @@ enum class NotificationReportStatus {
     MANUAL_STOP,
     TIME_LIMIT,
     PROGRESS,
+    RADIANT_CATCH,
+    NO_CATCH_ALERT,
     SCHEDULE_FAILED,
     TEST,
     ;
 
     val defaultSeverity: NotificationReportSeverity
         get() = when (this) {
-            SUCCESS -> NotificationReportSeverity.SUCCESS
-            PARTIAL, TIME_LIMIT -> NotificationReportSeverity.WARNING
+            SUCCESS, RADIANT_CATCH -> NotificationReportSeverity.SUCCESS
+            PARTIAL, TIME_LIMIT, NO_CATCH_ALERT -> NotificationReportSeverity.WARNING
             ERROR, SERVICE_DIED, SCHEDULE_FAILED -> NotificationReportSeverity.ERROR
             MANUAL_STOP, PROGRESS, TEST -> NotificationReportSeverity.INFO
         }
@@ -41,6 +43,8 @@ enum class NotificationReportStatus {
             MANUAL_STOP -> "\u23F9\uFE0F"
             TIME_LIMIT -> "\u23F0"
             PROGRESS -> "\uD83D\uDCCA"
+            RADIANT_CATCH -> "\u2728"
+            NO_CATCH_ALERT -> "\u26A0\uFE0F"
             TEST -> "\uD83D\uDD14"
         }
 
@@ -53,6 +57,8 @@ enum class NotificationReportStatus {
             MANUAL_STOP -> "Stopped Manually"
             TIME_LIMIT -> "Time Limit"
             PROGRESS -> "In Progress"
+            RADIANT_CATCH -> "Radiant Catch"
+            NO_CATCH_ALERT -> "No-Catch Alert"
             SCHEDULE_FAILED -> "Schedule Failed"
             TEST -> "Test"
         }
@@ -221,6 +227,8 @@ data class ReportLabels(
             NotificationReportStatus.MANUAL_STOP -> renderText(uiTextOf(R.string.notification_report_status_manual_stop))
             NotificationReportStatus.TIME_LIMIT -> renderText(uiTextOf(R.string.notification_report_status_time_limit))
             NotificationReportStatus.PROGRESS -> renderText(uiTextOf(R.string.notification_report_status_progress))
+            NotificationReportStatus.RADIANT_CATCH -> renderText(uiTextOf(R.string.notification_report_status_radiant_catch))
+            NotificationReportStatus.NO_CATCH_ALERT -> renderText(uiTextOf(R.string.notification_report_status_no_catch_alert))
             NotificationReportStatus.SCHEDULE_FAILED -> renderText(uiTextOf(R.string.notification_report_status_schedule_failed))
             NotificationReportStatus.TEST -> renderText(uiTextOf(R.string.notification_report_status_test))
         }

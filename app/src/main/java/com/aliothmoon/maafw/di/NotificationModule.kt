@@ -251,6 +251,9 @@ val notificationModule = module {
                         ?.fishName,
                 )
             },
+            observerScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            ),
         )
     }
 }

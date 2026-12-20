@@ -2167,7 +2167,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         }
     }
     double last_auto_jump_s = -1e9;
+    detail::NoCatchAlertTracker pond_no_catch_alert("PetitInlandLakeFishing", "pond");
+    if (!tuning.running_mode) {
+        pond_no_catch_alert.start(start_s, route_metrics.paused_s());
+    }
     while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+        if (!tuning.running_mode) {
+            pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+            pond_no_catch_alert.tick(ctx, ctx.clock->now_s());
+        }
         if (tuning.running_mode && tuning.running_mode_target_laps > 0 &&
             running_mode_laps >= tuning.running_mode_target_laps) {
             out.message = "跑步模式已完成目标 " + std::to_string(running_mode_laps) + " 圈验证";
@@ -4827,6 +4835,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                           tuning.fast_bite);
                             if (reel == detail::PondReelOutcome::Caught) {
                                 funnel.record_catch();
+                                pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+                                pond_no_catch_alert.on_catch(ctx, ctx.clock->now_s());
                                 emit_fishing_shot(ctx, "pond_catch", tracked.is_gold ? "gold" : "normal", nullptr, &shot_throttle);
                             } else if (reel == detail::PondReelOutcome::Miss) {
                                 // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。

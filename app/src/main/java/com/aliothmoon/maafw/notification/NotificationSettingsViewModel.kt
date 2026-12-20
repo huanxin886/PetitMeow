@@ -169,6 +169,9 @@ class NotificationSettingsViewModel(
                         qqBotTokenManager.clear()
                     }.isSuccess
                 }
+                if (ok) {
+                    externalService.receiptTracker.revoke("QQBot")
+                }
                 _effects.tryEmit(
                     NotificationEffect.ShowMessage(
                         uiTextOf(
@@ -186,6 +189,7 @@ class NotificationSettingsViewModel(
                         qqBotTokenManager.clear()
                     }
                 }
+                externalService.receiptTracker.revoke("QQBot")
                 _effects.tryEmit(
                     NotificationEffect.ShowMessage(uiTextOf(R.string.qqbot_secret_cleared_toast)),
                 )

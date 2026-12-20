@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.notification.remote.wechat
 
+import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -37,6 +38,8 @@ data class WeChatSendResult(
     val messageId: String? = null,
     val revoked: Boolean = false,
     val httpCode: Int = 0,
+    val errorCode: String? = null,
+    val evidence: DeliveryEvidence = if (ok) DeliveryEvidence.Accepted else DeliveryEvidence.Failed(errorCode ?: "send_failed"),
 )
 
 /**
@@ -90,14 +93,27 @@ class WeChatClawBotApiClient(
         }
     }
 
-    /** 发送回复消息；兼容仅返回 `message_id`（无 `ok`/`errcode`）的成功响应。 */
+    /** 发送回复消息；发包前先校验 Unicode 标量数上限（>1800 拒绝为 `weixin_too_long`），兼容仅返回 `message_id` 的成功响应。 */
     suspend fun sendMessage(
         baseUrl: String,
         botToken: String,
         recipientId: String,
         text: String,
     ): WeChatSendResult {
-        val endpoint = normalizeEndpoint(baseUrl, "sendmessage") ?: return WeChatSendResult(ok = false)
+        val scalarCount = text.codePointCount(0, text.length)
+        if (scalarCount > MAX_TEXT_SCALAR_COUNT) {
+            Timber.w("WeChatClawBotApiClient: sendmessage rejected preflight errorCode=%s", ERROR_CODE_TOO_LONG)
+            return WeChatSendResult(
+                ok = false,
+                errorCode = ERROR_CODE_TOO_LONG,
+                evidence = DeliveryEvidence.Failed(ERROR_CODE_TOO_LONG),
+            )
+        }
+        val endpoint = normalizeEndpoint(baseUrl, "sendmessage") ?: return WeChatSendResult(
+            ok = false,
+            errorCode = "invalid_endpoint",
+            evidence = DeliveryEvidence.Failed("invalid_endpoint"),
+        )
         val payload = buildJsonObject {
             put("to_user_id", recipientId)
             put("text", text)
@@ -110,7 +126,14 @@ class WeChatClawBotApiClient(
                 if (!resp.isSuccessful) {
                     val isRevoked = resp.code == 401 || resp.code == 403 || rawBody.contains("REVOKED", ignoreCase = true)
                     Timber.w("WeChatClawBotApiClient: sendmessage HTTP %d revoked=%s", resp.code, isRevoked)
-                    return WeChatSendResult(ok = false, revoked = isRevoked, httpCode = resp.code)
+                    val code = if (isRevoked) "revoked" else "http_${resp.code}"
+                    return WeChatSendResult(
+                        ok = false,
+                        revoked = isRevoked,
+                        httpCode = resp.code,
+                        errorCode = code,
+                        evidence = DeliveryEvidence.Failed(code),
+                    )
                 }
                 parseSendBody(rawBody, resp.code)
             }
@@ -118,7 +141,11 @@ class WeChatClawBotApiClient(
             throw ce
         } catch (t: Throwable) {
             Timber.w("WeChatClawBotApiClient: sendmessage error %s", t.javaClass.simpleName)
-            WeChatSendResult(ok = false)
+            WeChatSendResult(
+                ok = false,
+                errorCode = "network_error",
+                evidence = DeliveryEvidence.Unknown,
+            )
         }
     }
 
@@ -168,11 +195,22 @@ class WeChatClawBotApiClient(
 
     internal fun parseSendBody(rawBody: String, httpCode: Int = 200): WeChatSendResult {
         val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
-            ?: return WeChatSendResult(ok = false, httpCode = httpCode)
+            ?: return WeChatSendResult(
+                ok = false,
+                httpCode = httpCode,
+                errorCode = "invalid_json",
+                evidence = DeliveryEvidence.Failed("invalid_json"),
+            )
 
         val statusStr = root.stringField("status")
         if (statusStr.equals("REVOKED", ignoreCase = true)) {
-            return WeChatSendResult(ok = false, revoked = true, httpCode = httpCode)
+            return WeChatSendResult(
+                ok = false,
+                revoked = true,
+                httpCode = httpCode,
+                errorCode = "revoked",
+                evidence = DeliveryEvidence.Failed("revoked"),
+            )
         }
 
         val messageId = root.stringField("message_id").takeIf(String::isNotEmpty)
@@ -186,11 +224,14 @@ class WeChatClawBotApiClient(
             messageId != null -> true
             else -> false
         }
+        val failureCode = if (isSuccess) null else (errCode?.let { "errcode_$it" } ?: "send_failed")
         return WeChatSendResult(
             ok = isSuccess,
             messageId = messageId,
             revoked = false,
             httpCode = httpCode,
+            errorCode = failureCode,
+            evidence = if (isSuccess) DeliveryEvidence.Accepted else DeliveryEvidence.Failed(failureCode!!),
         )
     }
 
@@ -207,6 +248,8 @@ class WeChatClawBotApiClient(
 
     companion object {
         const val MAX_CHUNK_CHARS: Int = 1800
+        const val MAX_TEXT_SCALAR_COUNT: Int = 1800
+        const val ERROR_CODE_TOO_LONG: String = "weixin_too_long"
 
         /** 按微信长文本上限（默认 1800 字符）切分回复，优先在换行处断开。 */
         fun chunkReplyText(text: String, maxChars: Int = MAX_CHUNK_CHARS): List<String> {
@@ -223,7 +266,17 @@ class WeChatClawBotApiClient(
                     break
                 }
                 val newlineIdx = text.lastIndexOf('\n', end - 1)
-                val splitAt = if (newlineIdx > start + safeLimit / 2) newlineIdx + 1 else end
+                var splitAt = if (newlineIdx > start + safeLimit / 2) newlineIdx + 1 else end
+                if (splitAt > start && splitAt < text.length &&
+                    Character.isHighSurrogate(text[splitAt - 1]) &&
+                    Character.isLowSurrogate(text[splitAt])
+                ) {
+                    if (splitAt - 1 > start) {
+                        splitAt -= 1
+                    } else if (splitAt + 1 <= text.length) {
+                        splitAt += 1
+                    }
+                }
                 chunks.add(text.substring(start, splitAt))
                 start = splitAt
             }

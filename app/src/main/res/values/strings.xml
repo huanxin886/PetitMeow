@@ -2650,7 +2650,17 @@
     <string name="notification_report_status_time_limit">到达时限</string>
     <string name="notification_report_status_progress">运行中</string>
     <string name="notification_report_status_schedule_failed">定时失败</string>
+    <string name="notification_report_status_radiant_catch">璀璨渔获</string>
+    <string name="notification_report_status_no_catch_alert">无渔获预警</string>
     <string name="notification_report_status_test">测试推送</string>
+    <string name="notification_event_radiant_catch_title">钓获璀璨鱼！</string>
+    <string name="notification_event_radiant_catch_body">模式：%1$s · 鱼种：%2$s（第 %3$d 杆）</string>
+    <string name="notification_event_no_catch_alert_title">连续无渔获预警</string>
+    <string name="notification_event_no_catch_alert_body">任务 %1$s 已连续 %2$d 秒未上鱼，请检查角色状态或钓点。</string>
+    <string name="notification_event_woodcutting_progress_title">伐木进度汇报</string>
+    <string name="notification_event_woodcutting_progress_body">已运行 %1$s · 累计确认砍伐 %2$d 棵</string>
+    <string name="notification_event_bazaar_fishing_progress_title">集市大桥垂钓进度</string>
+    <string name="notification_event_bazaar_fishing_progress_body">已运行 %1$s · 当前任务：%2$s</string>
 
     <!-- explore-auto-sprint -->
     <string name="auto_sprint_option_title">探索自动疾跑</string>

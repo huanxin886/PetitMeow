@@ -1656,6 +1656,18 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         cm.timeouts = session_stats->timeouts();
         cm.duration_s = ctx.clock ? std::max(0.0, ctx.clock->now_s() - session_stats->session_start_s) : 0.0;
         detail::emit_fish_catch(ctx, cm);
+        if (settled.is_radiant) {
+            detail::emit_radiant_catch_alert(
+                ctx, session_stats->task, session_stats->mode,
+                recorded_name.value_or(""), out.casts_attempted);
+        }
+    } else if (settled.is_radiant) {
+        const std::string_view mode_tag =
+            strict_pond_result ? std::string_view("pond") : std::string_view("coastal");
+        const std::string_view task_tag =
+            strict_pond_result ? std::string_view("PetitInlandLakeFishing") : std::string_view("coastal_fishing");
+        detail::emit_radiant_catch_alert(
+            ctx, task_tag, mode_tag, recorded_name.value_or(""), out.casts_attempted);
     }
     return CastReelOutcome::Caught;
 }
@@ -5456,6 +5468,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     const int eff_no_catch_s = cfg.effective_no_catch_stop_seconds();
     CoastalNoCatchTimer no_catch_timer;
     no_catch_timer.start(start_t, static_cast<double>(eff_no_catch_s));
+    detail::NoCatchAlertTracker no_catch_alert("coastal_fishing", "coastal");
+    if (!cfg.patrol_only) {
+        no_catch_alert.start(start_t, route_metrics.paused_s());
+    }
     bool visit_reset_used_since_catch = false;
     detail::FishSessionMetricGuard session_guard(
         ctx, "coastal_fishing", "coastal", start_t, [&]() {
@@ -7763,6 +7779,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             break;
         }
         const ImageView last_nc_view = last_tick_frame.empty() ? ImageView{} : last_tick_frame.view();
+        if (!cfg.patrol_only) {
+            no_catch_alert.sync_paused_total(route_metrics.paused_s());
+            no_catch_alert.tick(ctx, ctx.clock->now_s());
+        }
         if (const auto nc_rc = check_no_catch_timeout(last_tick_frame.empty() ? nullptr : &last_nc_view);
             nc_rc == NoCatchCheckOutcome::StopGoal || nc_rc == NoCatchCheckOutcome::StopAbort) {
             break;
@@ -9313,6 +9333,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         // 仅真正成功钓获上鱼才重置有效无鱼获计时器并恢复本段 VisitUnstuck 复位额度。
                         no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
                         no_catch_timer.reset(ctx.clock->now_s());
+                        no_catch_alert.sync_paused_total(route_metrics.paused_s());
+                        no_catch_alert.on_catch(ctx, ctx.clock->now_s());
                         visit_reset_used_since_catch = false;
                         exclude_xy.reset();
                         route_recast.reset();
@@ -14380,6 +14402,8 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
                                "分钟，竞争避让=" + std::string(cfg.avoid_competition ? "开" : "关"));
 
     PatrolSessionStats session_stats{"bazaar_bridge_fishing", "bazaar_bridge", {}, start_t, 0, 0, 0};
+    detail::NoCatchAlertTracker bazaar_no_catch_alert("bazaar_bridge_fishing", "bazaar_bridge");
+    bazaar_no_catch_alert.start(start_t, route_metrics.paused_s());
     bool session_interrupted = false;
     bool network_fatal_triggered = false;
     detail::FishSessionMetricGuard session_guard(
@@ -14449,6 +14473,8 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        bazaar_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+        bazaar_no_catch_alert.tick(ctx, ctx.clock->now_s());
         if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
             res.message = "已达目标上鱼数（" + std::to_string(res.total_catches) + " 条）";
             break;
@@ -14609,7 +14635,11 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             {}, {}, {}, &session_stats);
         const int b_delta_casts = std::max(0, res.casts_attempted - b_casts_before);
         for (int dc = 0; dc < b_delta_casts; ++dc) funnel.record_cast();
-        if (f_res == FishAttemptResult::Caught) funnel.record_catch();
+        if (f_res == FishAttemptResult::Caught) {
+            funnel.record_catch();
+            bazaar_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+            bazaar_no_catch_alert.on_catch(ctx, ctx.clock->now_s());
+        }
         else if (f_res == FishAttemptResult::CastRejected) funnel.record_verify_reject();
         const double bazaar_cycle_s = std::max(0.0, ctx.clock->now_s() - bazaar_cycle_t0);
         funnel.record_stage_s(FunnelStage::Cycle, bazaar_cycle_s);

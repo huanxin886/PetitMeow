@@ -32,6 +32,18 @@ data class NotificationSettings(
     @PrefKey(default = "false") val progressNotifyEnabled: String = "false",
     /** 定时进度汇报间隔（分钟，合法区间 1..1440，默认 30） */
     @PrefKey(default = "30") val progressNotifyIntervalMinutes: String = "30",
+    /** 钓鱼 5 分钟无渔获异常提醒（按任务独立计时，默认关闭） */
+    @PrefKey(default = "false") val noCatchNotifyEnabled: String = "false",
+    /** 垂钓出璀璨鱼即时外推提醒（默认开启） */
+    @PrefKey(default = "true") val radiantCatchNotifyEnabled: String = "true",
+    /** 伐木任务定时进度播报开关 */
+    @PrefKey(default = "false") val woodcuttingIntervalNotifyEnabled: String = "false",
+    /** 伐木定时进度播报间隔（分钟，合法区间 1..1440，默认 30） */
+    @PrefKey(default = "30") val woodcuttingIntervalMinutes: String = "30",
+    /** 星海集市大桥垂钓定时进度播报开关 */
+    @PrefKey(default = "false") val bazaarFishingIntervalNotifyEnabled: String = "false",
+    /** 星海集市大桥垂钓定时进度播报间隔（分钟，合法区间 1..1440，默认 30） */
+    @PrefKey(default = "30") val bazaarFishingIntervalMinutes: String = "30",
     @PrefKey(default = "false") val includeLogDetails: String = "false",
     /** 完成推送附带结束时的画面；默认关：屏上可能有账号信息 */
     @PrefKey(default = "false") val attachScreenshot: String = "false",

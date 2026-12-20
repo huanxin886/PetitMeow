@@ -13,6 +13,8 @@ import com.aliothmoon.maafw.runner.RunEndReason
 import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.TaskOutcome
 import com.aliothmoon.maafw.runner.TaskResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -54,7 +56,29 @@ class NotificationCenter(
     private val fishingSummaryProvider: (runStartMs: Long, runEndMs: Long) -> NotificationReport.FishingSummary? = { _, _ -> null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
+    val policyRevisions: NotificationPolicyRevisionStore = NotificationPolicyRevisionStore(),
+    observerScope: CoroutineScope? = null,
 ) {
+    /** #859: 按 `(executionId, task, cycle, noCatchRev)` 去重，开关切换会递增 revision 自动重新武装。 */
+    private val emittedNoCatchKeys = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+
+    init {
+        observerScope?.launch {
+            var lastObserved: NotificationSettings? = null
+            settings.settings.collect { next ->
+                lastObserved?.let { prev ->
+                    policyRevisions.syncFromSettings(prev, next)
+                    external.receiptTracker.revokeChangedProviders(
+                        previous = prev,
+                        next = next,
+                        providerIds = external.registeredProviderIds(),
+                        secretFingerprintProvider = external::currentSecretFingerprint,
+                    )
+                }
+                lastObserved = next
+            }
+        }
+    }
 
     /** 在运行启动前（`NotificationHook.engage`）原子冻结本轮通知与附图许可（Astra 05-05）。 */
     suspend fun createRunPermit(runId: String, startedAtMs: Long = clock()): NotificationRunPermit {
@@ -167,19 +191,24 @@ class NotificationCenter(
         runMeta: RunNotificationMeta,
         activeExecution: ActiveExecution? = null,
         lastSentAtMs: Long = 0L,
+        expectedPolicyRevision: Long? = null,
+        activeExecutionProvider: (() -> ActiveExecution?)? = null,
     ): Long? {
         val current = settings.current()
         if (!current.progressNotifyEnabled.toPrefBoolean()) return null
+        if (expectedPolicyRevision != null && policyRevisions.current.progressRev != expectedPolicyRevision) return null
+        val liveBefore = activeExecutionProvider?.invoke() ?: activeExecution
+        if (liveBefore != null && liveBefore.executionId != runMeta.executionId) return null
         val nowMs = clock()
         val intervalMs = ProgressNotifyInterval.parse(current.progressNotifyIntervalMinutes) * 60_000L
         if (lastSentAtMs > 0L && (nowMs - lastSentAtMs) < intervalMs) return null
         if (permit.intersectRecipients(current).isEmpty()) return null
 
-        val completedTasks = activeExecution?.taskResults.orEmpty()
-        val total = maxOf(activeExecution?.totalTaskCount ?: 0, runMeta.plannedTaskCount, completedTasks.size)
+        val completedTasks = liveBefore?.taskResults.orEmpty()
+        val total = maxOf(liveBefore?.totalTaskCount ?: 0, runMeta.plannedTaskCount, completedTasks.size)
         val succeeded = completedTasks.count { it.success }
         val failed = completedTasks.count { !it.success && it.outcome != TaskOutcome.CANCELLED }
-        val currentTask = activeExecution?.currentTaskLabel
+        val currentTask = liveBefore?.currentTaskLabel
         val elapsedSecs = ((nowMs - runMeta.startedAtMs) / 1000L).coerceAtLeast(0L)
         val labels = ReportLabels.resolve(renderText)
         val durationText = NotificationReport.formatDuration(elapsedSecs, labels)
@@ -190,6 +219,14 @@ class NotificationCenter(
         } else {
             null
         }
+        // R2 (#1066): 查询统计后再复核 run ownership + policy revision + 最新开关与交集
+        if (expectedPolicyRevision != null && policyRevisions.current.progressRev != expectedPolicyRevision) return null
+        val liveAfter = activeExecutionProvider?.invoke() ?: liveBefore
+        if (liveAfter != null && liveAfter.executionId != runMeta.executionId) return null
+        val postSettings = settings.current()
+        if (!postSettings.progressNotifyEnabled.toPrefBoolean()) return null
+        if (permit.intersectRecipients(postSettings).isEmpty()) return null
+
         val missingFishingHint = if (includeFishing && fishingSummary == null) {
             renderText(uiTextOf(R.string.notification_report_progress_no_fishing_stats))
         } else {
@@ -239,12 +276,220 @@ class NotificationCenter(
             fishingSummary = fishingSummary,
             alertDetail = missingFishingHint,
             logTail = emptyList(),
-            compact = current.compactReport.toPrefBoolean(),
+            compact = postSettings.compactReport.toPrefBoolean(),
             timestampMs = nowMs,
             labels = labels,
         )
         external.sendReport(report = report, image = null, permit = permit)
         return nowMs
+    }
+
+    /** #859: 钓鱼连续 5 分钟无渔获告警，按 `(executionId, task, cycle, noCatchRev)` 去重。 */
+    suspend fun onNoCatchAlert(
+        permit: NotificationRunPermit,
+        runMeta: RunNotificationMeta,
+        event: NotificationRuntimeEvent.NoCatchAlert,
+        activeExecution: ActiveExecution? = null,
+    ): Boolean {
+        if (!event.active) return false
+        val current = settings.current()
+        if (!current.noCatchNotifyEnabled.toPrefBoolean()) return false
+        if (activeExecution != null && activeExecution.executionId != runMeta.executionId) return false
+        if (permit.intersectRecipients(current).isEmpty()) return false
+
+        val rev = policyRevisions.current.noCatchRev
+        val dedupKey = "${runMeta.executionId}|${event.task}|${event.cycle}|$rev"
+        if (!emittedNoCatchKeys.add(dedupKey)) return false
+
+        val nowMs = clock()
+        val labels = ReportLabels.resolve(renderText)
+        val taskLabel = runMeta.taskLabels[event.task]?.takeIf(String::isNotBlank) ?: event.task.ifBlank { event.mode }
+        val title = renderText(uiTextOf(R.string.notification_event_no_catch_alert_title))
+        val body = renderText(
+            uiTextOf(R.string.notification_event_no_catch_alert_body, taskLabel, event.elapsedSeconds),
+        )
+        val report = NotificationReport(
+            status = NotificationReportStatus.NO_CATCH_ALERT,
+            datePrefix = NotificationReport.datePrefixOf(nowMs, zoneId),
+            title = title,
+            summary = body,
+            statusLabel = ReportLabels.statusLabel(NotificationReportStatus.NO_CATCH_ALERT, renderText),
+            profileName = runMeta.profileName,
+            timing = buildTiming(runMeta.startedAtMs, nowMs),
+            compact = current.compactReport.toPrefBoolean(),
+            timestampMs = nowMs,
+            labels = labels,
+        )
+        external.sendReport(report = report, image = null, permit = permit)
+        return true
+    }
+
+    /** #921/#960: 池塘/海钓钓获璀璨鱼即时外推。 */
+    suspend fun onRadiantCatch(
+        permit: NotificationRunPermit,
+        runMeta: RunNotificationMeta,
+        event: NotificationRuntimeEvent.RadiantCatch,
+        activeExecution: ActiveExecution? = null,
+    ): Boolean {
+        val current = settings.current()
+        if (!current.radiantCatchNotifyEnabled.toPrefBoolean(default = true)) return false
+        if (activeExecution != null && activeExecution.executionId != runMeta.executionId) return false
+        if (permit.intersectRecipients(current).isEmpty()) return false
+
+        val nowMs = clock()
+        val labels = ReportLabels.resolve(renderText)
+        val fishLabel = event.fishName.ifBlank { labels.labelUnknown }
+        val modeLabel = event.mode.ifBlank { event.task }
+        val title = renderText(uiTextOf(R.string.notification_event_radiant_catch_title))
+        val body = renderText(
+            uiTextOf(R.string.notification_event_radiant_catch_body, modeLabel, fishLabel, event.castIndex),
+        )
+        val report = NotificationReport(
+            status = NotificationReportStatus.RADIANT_CATCH,
+            datePrefix = NotificationReport.datePrefixOf(nowMs, zoneId),
+            title = title,
+            summary = body,
+            statusLabel = ReportLabels.statusLabel(NotificationReportStatus.RADIANT_CATCH, renderText),
+            profileName = runMeta.profileName,
+            timing = buildTiming(runMeta.startedAtMs, nowMs),
+            compact = current.compactReport.toPrefBoolean(),
+            timestampMs = nowMs,
+            labels = labels,
+        )
+        external.sendReport(report = report, image = null, permit = permit)
+        return true
+    }
+
+    /** #950: 伐木任务定时进度推送（消费累计确认砍伐数，绝不对重复快照求和，受 R2 策略修订号与任务归属保护）。 */
+    suspend fun onWoodcuttingProgressTick(
+        permit: NotificationRunPermit,
+        runMeta: RunNotificationMeta,
+        confirmedCount: Int,
+        activeExecution: ActiveExecution? = null,
+        lastSentAtMs: Long = 0L,
+        expectedPolicyRevision: Long? = null,
+        activeExecutionProvider: (() -> ActiveExecution?)? = null,
+    ): Long? {
+        val current = settings.current()
+        if (!current.woodcuttingIntervalNotifyEnabled.toPrefBoolean()) return null
+        if (expectedPolicyRevision != null && policyRevisions.current.woodcuttingRev != expectedPolicyRevision) return null
+        val liveBefore = activeExecutionProvider?.invoke() ?: activeExecution
+        if (liveBefore != null) {
+            if (liveBefore.executionId != runMeta.executionId) return null
+            if (!isWoodcuttingTask(liveBefore.currentTaskName)) return null
+        }
+        val nowMs = clock()
+        val intervalMs = ProgressNotifyInterval.parse(current.woodcuttingIntervalMinutes) * 60_000L
+        if (lastSentAtMs > 0L && (nowMs - lastSentAtMs) < intervalMs) return null
+        if (permit.intersectRecipients(current).isEmpty()) return null
+
+        // R2 (#1066): 二次复核修订号、任务归属与当前设置
+        val postSettings = settings.current()
+        if (!postSettings.woodcuttingIntervalNotifyEnabled.toPrefBoolean()) return null
+        if (permit.intersectRecipients(postSettings).isEmpty()) return null
+        if (expectedPolicyRevision != null && policyRevisions.current.woodcuttingRev != expectedPolicyRevision) return null
+        val liveAfter = activeExecutionProvider?.invoke() ?: liveBefore
+        if (liveAfter != null && (liveAfter.executionId != runMeta.executionId || !isWoodcuttingTask(liveAfter.currentTaskName))) {
+            return null
+        }
+
+        val elapsedSecs = ((nowMs - runMeta.startedAtMs) / 1000L).coerceAtLeast(0L)
+        val labels = ReportLabels.resolve(renderText)
+        val durationText = NotificationReport.formatDuration(elapsedSecs, labels)
+        val report = NotificationReport(
+            status = NotificationReportStatus.PROGRESS,
+            datePrefix = NotificationReport.datePrefixOf(nowMs, zoneId),
+            title = renderText(uiTextOf(R.string.notification_event_woodcutting_progress_title)),
+            summary = renderText(
+                uiTextOf(
+                    R.string.notification_event_woodcutting_progress_body,
+                    durationText,
+                    confirmedCount.coerceAtLeast(0),
+                ),
+            ),
+            statusLabel = ReportLabels.statusLabel(NotificationReportStatus.PROGRESS, renderText),
+            profileName = runMeta.profileName,
+            timing = buildTiming(runMeta.startedAtMs, nowMs),
+            compact = postSettings.compactReport.toPrefBoolean(),
+            timestampMs = nowMs,
+            labels = labels,
+        )
+        external.sendReport(report = report, image = null, permit = permit)
+        return nowMs
+    }
+
+    /** #881: 星海集市大桥垂钓定时进度推送（受 R2 策略修订号与任务归属双检保护）。 */
+    suspend fun onBazaarFishingProgressTick(
+        permit: NotificationRunPermit,
+        runMeta: RunNotificationMeta,
+        activeExecution: ActiveExecution? = null,
+        lastSentAtMs: Long = 0L,
+        expectedPolicyRevision: Long? = null,
+        activeExecutionProvider: (() -> ActiveExecution?)? = null,
+    ): Long? {
+        val current = settings.current()
+        if (!current.bazaarFishingIntervalNotifyEnabled.toPrefBoolean()) return null
+        if (expectedPolicyRevision != null && policyRevisions.current.bazaarRev != expectedPolicyRevision) return null
+        val liveBefore = activeExecutionProvider?.invoke() ?: activeExecution
+        if (liveBefore != null) {
+            if (liveBefore.executionId != runMeta.executionId) return null
+            if (!isBazaarBridgeFishingTask(liveBefore.currentTaskName)) return null
+        }
+        val nowMs = clock()
+        val intervalMs = ProgressNotifyInterval.parse(current.bazaarFishingIntervalMinutes) * 60_000L
+        if (lastSentAtMs > 0L && (nowMs - lastSentAtMs) < intervalMs) return null
+        if (permit.intersectRecipients(current).isEmpty()) return null
+
+        val includeFishing = current.includeFishingSummary.toPrefBoolean(default = true)
+        val fishingSummary = if (includeFishing) {
+            runCatching { fishingSummaryProvider(runMeta.startedAtMs, nowMs) }.getOrNull()
+        } else {
+            null
+        }
+        val postSettings = settings.current()
+        if (!postSettings.bazaarFishingIntervalNotifyEnabled.toPrefBoolean()) return null
+        if (permit.intersectRecipients(postSettings).isEmpty()) return null
+        if (expectedPolicyRevision != null && policyRevisions.current.bazaarRev != expectedPolicyRevision) return null
+        val liveAfter = activeExecutionProvider?.invoke() ?: liveBefore
+        if (liveAfter != null && (liveAfter.executionId != runMeta.executionId || !isBazaarBridgeFishingTask(liveAfter.currentTaskName))) {
+            return null
+        }
+
+        val elapsedSecs = ((nowMs - runMeta.startedAtMs) / 1000L).coerceAtLeast(0L)
+        val labels = ReportLabels.resolve(renderText)
+        val durationText = NotificationReport.formatDuration(elapsedSecs, labels)
+        val taskLabel = liveAfter?.currentTaskLabel ?: "PetitBazaarBridgeFishing"
+        val report = NotificationReport(
+            status = NotificationReportStatus.PROGRESS,
+            datePrefix = NotificationReport.datePrefixOf(nowMs, zoneId),
+            title = renderText(uiTextOf(R.string.notification_event_bazaar_fishing_progress_title)),
+            summary = renderText(
+                uiTextOf(
+                    R.string.notification_event_bazaar_fishing_progress_body,
+                    durationText,
+                    taskLabel,
+                ),
+            ),
+            statusLabel = ReportLabels.statusLabel(NotificationReportStatus.PROGRESS, renderText),
+            profileName = runMeta.profileName,
+            timing = buildTiming(runMeta.startedAtMs, nowMs),
+            fishingSummary = fishingSummary,
+            compact = postSettings.compactReport.toPrefBoolean(),
+            timestampMs = nowMs,
+            labels = labels,
+        )
+        external.sendReport(report = report, image = null, permit = permit)
+        return nowMs
+    }
+
+    internal fun isWoodcuttingTask(taskName: String?): Boolean {
+        val name = taskName?.lowercase().orEmpty()
+        return name.contains("woodcut") || name.contains("伐木")
+    }
+
+    internal fun isBazaarBridgeFishingTask(taskName: String?): Boolean {
+        val name = taskName?.lowercase().orEmpty()
+        return name.contains("bazaar") || name.contains("集市")
     }
 
     /** 构造带本地化标签的测试通知报告，供「发送测试通知」直观预览各渠道原生排版。 */

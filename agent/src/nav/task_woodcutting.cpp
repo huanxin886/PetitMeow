@@ -86,6 +86,7 @@ public:
             detail::emit_info(
                 ctx, "白线砍树：从路线起点向前，靠原始沙土站点停步。不开地图，不写旧岛屿进度。");
         }
+        detail::emit_woodcutting_progress(ctx, 0, "confirmed");
         const bool live_runtime = (ctx.resolver != nullptr || ctx.coastal_ai != nullptr);
         if (live_runtime && !stopped()) {
             (void)lock_top_down_pitch(ctx, joy, 5);
@@ -523,6 +524,7 @@ public:
                     ++done;
                     chopped_row_side_mask_ |= side_bit;
                     last_tree_step = trip_steps;
+                    detail::emit_woodcutting_progress(ctx, done, "confirmed");
                     detail::emit_info(ctx, "站点命中已确认，本次完成 " + std::to_string(done) + " 棵");
                     if (eff_max_trees > 0 && done >= eff_max_trees) {
                         return complete(cfg.custom_stop ? "已达到自定义砍树上限" : "已达到采集上限");
