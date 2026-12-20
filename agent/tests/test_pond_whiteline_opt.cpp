@@ -722,7 +722,7 @@ PETIT_TEST(PondWaterCameraTracker_HeadingCoupledActiveTurn) {
     constexpr double kPi = 3.14159265358979323846;
 
     // 水体质心正好在左前方 -42°（纯水体模式处于死区不转），但白线已左拐 90° (heading = pi)：
-    // 必须主动向左转镜 (dx < 0) 跟随白线拐弯，连续 2 拍大偏角 (>=65°) 触发停步对齐。
+    // 必须主动向左转镜 (dx < 0) 跟随白线拐弯，且单镜头控制器下不再触发 prefer_stop_realign 与主拐角门控互殴。
     const auto turn_left_1 =
         tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
     EXPECT_TRUE(turn_left_1.should_slew);
@@ -733,7 +733,7 @@ PETIT_TEST(PondWaterCameraTracker_HeadingCoupledActiveTurn) {
         tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
     EXPECT_TRUE(turn_left_2.should_slew);
     EXPECT_TRUE(turn_left_2.dx_720 < -40.0);
-    EXPECT_TRUE(turn_left_2.prefer_stop_realign);
+    EXPECT_FALSE(turn_left_2.prefer_stop_realign);
 
     // 白线右拐 90° (heading = 0)，水体仍在右前方 +42°：必须主动向右转镜 (dx > 0)。
     tracker.reset();
@@ -1109,6 +1109,122 @@ PETIT_TEST(PondWaterMask_RejectsBrightCyanLampTilePlazaKeepsRealPond) {
     EXPECT_EQ(left_after, left_before);
     EXPECT_EQ(right_after, 0);
     EXPECT_TRUE(water_px > 0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_LCornerNoBackwardFight) {
+    // L-shaped pond corner: water locked LEFT (-1), water centroid sits back-left (bearing ≈ -140°,
+    // signed_bearing = +140°) or ahead-left (bearing ≈ +8°, signed_bearing = -8°), while white line
+    // turns RIGHT (+90°, heading = 0 rad). Must follow heading (+dx), NEVER fight backward (-dx),
+    // and NEVER arm prefer_stop_realign against the single corner controller.
+    PondWaterCameraTracker tracker{};
+    const double dpp = 0.14;
+    // Back-left L-corner water centroid: dx = -120, dy_up = -140 -> bearing ≈ -139°, signed = +139°
+    const auto d1 = tracker.evaluate_with_heading(
+        520.0, 540.0, 640.0, 400.0, 0.0, dpp, /*locked_water_side=*/-1);
+    EXPECT_TRUE(d1.should_slew);
+    EXPECT_TRUE(d1.dx_720 > 120.0);
+    EXPECT_TRUE(!d1.prefer_stop_realign);
+
+    // Ahead-of-corner water centroid: dx = +15, dy_up = +150 -> bearing ≈ +5.7°, signed = -5.7°
+    const auto d2 = tracker.evaluate_with_heading(
+        655.0, 250.0, 640.0, 400.0, 0.0, dpp, /*locked_water_side=*/-1);
+    EXPECT_TRUE(d2.should_slew);
+    EXPECT_TRUE(d2.dx_720 > 120.0);
+    EXPECT_TRUE(!d2.prefer_stop_realign);
+
+    // Repeated large heading error while water remains on locked side must still not fight via prefer_stop_realign.
+    const auto d3 = tracker.evaluate_with_heading(
+        520.0, 540.0, 640.0, 400.0, 0.0, dpp, /*locked_water_side=*/-1);
+    EXPECT_TRUE(!d3.prefer_stop_realign);
+}
+
+PETIT_TEST(PondWaterSideInvariant_FlipsBackwardArm) {
+    constexpr double kPi = 3.14159265358979323846;
+    const Size frame{1280, 720};
+    const double feet_x = 640.0;
+    const double feet_y = 400.0;
+
+    // 场景 1：池塘在屏幕右侧 (x in [720, 1120], y in [180, 580])，locked_water_side = +1
+    Image right_water(320, 180, 1);
+    std::fill(right_water.data(), right_water.data() + 320 * 180, 0);
+    for (int y = 45; y < 145; ++y) {
+        std::uint8_t* row = right_water.ptr(0, y);
+        for (int x = 180; x < 280; ++x) {
+            row[x] = 255;
+        }
+    }
+    bool flipped = false;
+    // 真前进臂（向上 -pi/2）：水在右侧 -> 不应翻转
+    const double fwd_ok = enforce_pond_water_side_angle_720(
+        right_water.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5, +1, &flipped);
+    EXPECT_TRUE(!flipped);
+    EXPECT_TRUE(std::abs(std::remainder(fwd_ok - (-kPi * 0.5), 2.0 * kPi)) < 1e-6);
+
+    // 180° 反向臂（向下 +pi/2）：水在左侧（反侧）-> 必须翻转回 -pi/2
+    const double back_fixed = enforce_pond_water_side_angle_720(
+        right_water.view(), frame, 1.0, feet_x, feet_y, +kPi * 0.5, +1, &flipped);
+    EXPECT_TRUE(flipped);
+    EXPECT_TRUE(std::abs(std::remainder(back_fixed - (-kPi * 0.5), 2.0 * kPi)) < 1e-6);
+
+    // 场景 2：90° 凸拐角，池塘在右下方 (x in [600, 1080], y in [440, 680])，locked_water_side = +1
+    Image corner_water(320, 180, 1);
+    std::fill(corner_water.data(), corner_water.data() + 320 * 180, 0);
+    for (int y = 110; y < 170; ++y) {
+        std::uint8_t* row = corner_water.ptr(0, y);
+        for (int x = 150; x < 270; ++x) {
+            row[x] = 255;
+        }
+    }
+    // 真拐角臂（向右 0 rad）：水在下方（即向右走时的右侧）-> 不应翻转
+    const double corner_ok = enforce_pond_water_side_angle_720(
+        corner_water.view(), frame, 1.0, feet_x, feet_y, 0.0, +1, &flipped);
+    EXPECT_TRUE(!flipped);
+    EXPECT_TRUE(std::abs(std::remainder(corner_ok - 0.0, 2.0 * kPi)) < 1e-6);
+
+    // 误选反向拐角臂（向左 pi rad）：水在下方（即向左走时的左侧）-> 必须翻转回 0 rad
+    const double corner_fixed = enforce_pond_water_side_angle_720(
+        corner_water.view(), frame, 1.0, feet_x, feet_y, kPi, +1, &flipped);
+    EXPECT_TRUE(flipped);
+    EXPECT_TRUE(std::abs(std::remainder(corner_fixed - 0.0, 2.0 * kPi)) < 1e-6);
+}
+
+PETIT_TEST(PondUpcomingCorner_DetectsRightAngleAndIgnoresStraight) {
+    constexpr double kPi = 3.14159265358979323846;
+    const Size frame{1280, 720};
+    const double feet_x = 640.0;
+    const double feet_y = 400.0;
+
+    auto paint_rect = [](Image& img, int x0, int y0, int x1, int y1) {
+        for (int y = std::max(0, y0); y < std::min(img.height(), y1); ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = std::max(0, x0); x < std::min(img.width(), x1); ++x) {
+                row[x] = 255;
+            }
+        }
+    };
+
+    // 1) 直道白线：沿 x=640 一直向上延伸到 y=100（720p）-> 不应触发拐角预瞄
+    Image straight(320, 180, 1);
+    std::fill(straight.data(), straight.data() + 320 * 180, 0);
+    paint_rect(straight, 157, 25, 163, 120);  // 720p: x=[628,652], y=[100,480]
+    EXPECT_TRUE(!detect_pond_upcoming_corner_720(
+        straight.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5));
+
+    // 2) 左转 90° 拐角：垂直线在 y=300（距脚 100px）截止，向左延伸至 x=480 -> 必须触发拐角预瞄
+    Image left_corner(320, 180, 1);
+    std::fill(left_corner.data(), left_corner.data() + 320 * 180, 0);
+    paint_rect(left_corner, 157, 75, 163, 120);  // 720p: x=[628,652], y=[300,480]
+    paint_rect(left_corner, 120, 73, 163, 79);   // 720p: x=[480,652], y=[292,316]
+    EXPECT_TRUE(detect_pond_upcoming_corner_720(
+        left_corner.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5));
+
+    // 3) 右转 90° 拐角：垂直线在 y=300 截止，向右延伸至 x=800 -> 必须触发拐角预瞄
+    Image right_corner(320, 180, 1);
+    std::fill(right_corner.data(), right_corner.data() + 320 * 180, 0);
+    paint_rect(right_corner, 157, 75, 163, 120);
+    paint_rect(right_corner, 157, 73, 200, 79);
+    EXPECT_TRUE(detect_pond_upcoming_corner_720(
+        right_corner.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5));
 }
 
 int main() {
