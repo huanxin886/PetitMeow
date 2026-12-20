@@ -795,6 +795,50 @@ PETIT_TEST(start_game_global_escape_respects_payment_forbid_guardrail) {
     EXPECT_EQ(backend.keys.size(), 0u);
 }
 
+PETIT_TEST(Pr1062CombinedDailyPassRoisAndSafetyGuards) {
+    petit::CoordMapper mapper(1280, 720);
+    auto box_inside = [](const petit::Rect& inner, const petit::Rect& outer) {
+        return inner.x >= outer.x && inner.y >= outer.y &&
+               inner.right() <= outer.right() && inner.bottom() <= outer.bottom();
+    };
+    const petit::Rect zh_prompt{567, 682, 146, 17};
+    const petit::Rect vi_prompt{516, 696, 368, 23};
+    const petit::Rect right_season{958, 238, 199, 22};
+    const petit::Rect right_season_l2{1106, 258, 52, 23};
+
+    EXPECT_TRUE(box_inside(zh_prompt, mapper.roi("reward_prompt")));
+    EXPECT_TRUE(box_inside(vi_prompt, mapper.roi("reward_prompt")));
+    EXPECT_TRUE(box_inside(zh_prompt, mapper.roi("blocking_prompt")));
+    EXPECT_TRUE(box_inside(vi_prompt, mapper.roi("blocking_prompt")));
+    EXPECT_TRUE(box_inside(right_season, mapper.roi("blocking_modal")));
+    EXPECT_TRUE(box_inside(right_season_l2, mapper.roi("blocking_modal")));
+
+    EXPECT_TRUE(petit::is_daily_card_overlay_texts({"种星月卡每日福利", "季卡每日赠礼"}));
+    EXPECT_TRUE(petit::is_daily_card_overlay_texts({"季卡", "每日赠礼"}));
+    EXPECT_TRUE(petit::is_daily_card_overlay_texts({"Season Pass Daily Gift", "Tap anywhere to collect"}));
+    EXPECT_FALSE(petit::is_daily_card_overlay_texts({"点击任意处领取奖励"}));
+    EXPECT_FALSE(petit::is_daily_card_overlay_texts({"种星月卡", "立享特权"}));
+    EXPECT_FALSE(petit::is_daily_card_overlay_texts({"季卡", "立即开通"}));
+
+    // 低天数续费提醒在明确每日福利卡上放行，但「立即续费」/「前往续费」/付费硬禁词及 EN/VI 购买词必须严格拦截。
+    EXPECT_FALSE(petit::has_blocking_overlay_forbid_texts({"种星月卡每日福利", "剩余 3 天可前往续费"}));
+    EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"种星月卡每日福利", "立即续费", "点击任意处领取奖励"}));
+    EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"季卡每日赠礼", "前往续费"}));
+    EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"种星月卡每日福利", "立即购买"}));
+    EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"种星月卡每日福利", "微信支付"}));
+    EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"立即续费", "前往"}));
+    EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"Season Pass Daily Gift", "Buy", "Tap anywhere to collect"}));
+    EXPECT_TRUE(petit::has_blocking_overlay_forbid_texts({"Season Pass Daily Gift", "Renew"}));
+
+    EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"请输入验证码"}));
+    EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"用户协议与隐私政策"}));
+    EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"发现新版本"}));
+    EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"Privacy Policy"}));
+    EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"进入游戏"}));
+    EXPECT_TRUE(petit::has_startup_unsafe_overlay_texts({"Log in"}));
+    EXPECT_FALSE(petit::has_startup_unsafe_overlay_texts({"种星月卡每日福利", "点击任意处领取奖励"}));
+}
+
 } // namespace
 
 int main() {

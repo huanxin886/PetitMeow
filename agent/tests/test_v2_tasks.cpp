@@ -6322,7 +6322,7 @@ PETIT_TEST(StartGameStopSafetyAndForegroundSelfClickGuards) {
         EXPECT_EQ(res.last_stage, petit::StartGameStage::Stopped);
         EXPECT_EQ(res.start_clicks, 0);
         EXPECT_TRUE(touch_be.clicks.empty());
-        EXPECT_TRUE(ocr_calls <= 5);
+        EXPECT_TRUE(ocr_calls <= 6);
     }
 
     // (b) 前台 App 自身配置说明长句与「需要重启」说明文案绝不被误认为标题按钮或重启按钮，零点击零重拉。

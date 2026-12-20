@@ -826,6 +826,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     ctx.emit_log("正在等待《星布谷地》启动、点击开始游戏并加载进入主世界（超时 " +
                  std::to_string(static_cast<int>(cfg.timeout_s)) + "s）……");
 
+    double last_pre_enter_popup_check_at = started;
     while (ctx.clock->now_s() < deadline) {
         if (abort_if_stopped()) {
             return res;
@@ -1158,7 +1159,11 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
         }
         const bool check_popups = clicked_enter || (clicked_start && (now - first_start_click_at) >= 5.0);
-        if (check_popups && now - last_action_at >= 1.2) {
+        const bool check_pre_enter_named = !check_popups && (now - last_pre_enter_popup_check_at >= 2.0);
+        if ((check_popups && now - last_action_at >= 1.2) || check_pre_enter_named) {
+            if (check_pre_enter_named) {
+                last_pre_enter_popup_check_at = now;
+            }
             const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
             const auto title_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_title"));
             if (abort_if_stopped()) {
@@ -1175,39 +1180,51 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             for (const auto& h : dlg_hits) {
                 if (!h.text.empty()) combined_texts.push_back(h.text);
             }
-            // 防付费误点护栏：命中购买/续费/充值/支付/价格/开通/订阅/商城/退出等关键词或后置守卫已熔断时严禁继续自动点击。
+            // PR #1062：扩展并排月卡/季卡扫描并复用统一领奖恢复，同时严防登录/协议/更新/付费误点。
+            const auto modal_hits = ctx.mapper->has_roi("blocking_modal")
+                                        ? detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_modal"))
+                                        : std::vector<OcrHit>{};
+            if (abort_if_stopped()) {
+                return res;
+            }
+            for (const auto& h : modal_hits) {
+                if (!h.text.empty()) combined_texts.push_back(h.text);
+            }
             if (!bcast_guard.reward_guard_tripped &&
-                !contains_any_keyword(combined_texts, blocking_overlay_forbid_keywords()) &&
-                !contains_any_keyword(combined_texts, {"支付"})) {
+                !has_startup_unsafe_overlay_texts(combined_texts) &&
+                !has_blocking_overlay_forbid_texts(combined_texts)) {
                 const bool is_monthly_card = detail::is_monthly_card_overlay_texts(combined_texts);
-                const bool has_strict_monthly_title =
-                    contains_any_keyword(combined_texts, {"种星月卡每日福利", "季卡每日赠礼"});
                 std::optional<OcrHit> cont;
-                for (std::string_view kw : blocking_overlay_prompt_keywords()) {
-                    for (const auto& h : prompt_hits) {
-                        if (h.text.find(kw) != std::string::npos) {
-                            cont = h;
-                            break;
+                bool cont_is_reward_prompt = false;
+                if (check_popups) {
+                    for (std::string_view kw : blocking_overlay_prompt_keywords()) {
+                        for (const auto& h : prompt_hits) {
+                            if (h.text.find(kw) != std::string::npos) {
+                                cont = h;
+                                cont_is_reward_prompt = true;
+                                break;
+                            }
                         }
+                        if (cont.has_value()) break;
                     }
-                    if (cont.has_value()) break;
+                    if (!cont.has_value()) {
+                        cont = detail::find_ocr_any(prompt_hits, {"跳过", "知道了", "不再提示"});
+                    }
                 }
-                if (!cont.has_value()) {
-                    cont = detail::find_ocr_any(prompt_hits, {"跳过", "知道了", "不再提示"});
-                }
-                if (cont.has_value() || has_strict_monthly_title) {
+                if (cont.has_value() || is_monthly_card) {
                     if (abort_if_stopped()) {
                         return res;
                     }
                     res.last_stage = StartGameStage::PostEntryPopup;
-                    const Point target_pt = (is_monthly_card || has_strict_monthly_title ||
-                                             !cont.has_value() || cont->box.empty())
+                    const bool use_reward_blank =
+                        is_monthly_card || cont_is_reward_prompt || !cont.has_value() || cont->box.empty();
+                    const Point target_pt = use_reward_blank
                                                 ? reward_blank_point(*ctx.mapper)
                                                 : cont->box.center();
                     if (ctx.touch->click(target_pt.x, target_pt.y)) {
                         ++res.popups_dismissed;
                         if (is_monthly_card) {
-                            detail::emit_info(ctx, "检测到「种星月卡每日福利」弹窗，已点击左侧空白领取（累计 " +
+                            detail::emit_info(ctx, "检测到「种星月卡每日福利」/季卡每日福利弹窗，已点击左侧空白领取（累计 " +
                                                        std::to_string(res.popups_dismissed) + " 个）");
                         } else {
                             detail::emit_info(ctx, "关闭进游弹窗（" +
@@ -1218,13 +1235,15 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                             return res;
                         }
                         ctx.clock->sleep_s(0.5);
-                        if (is_monthly_card || has_strict_monthly_title) {
+                        if (is_monthly_card || cont_is_reward_prompt) {
                             const auto follow = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
                             res.popups_dismissed += follow.dismissed_clicks + follow.back_fallbacks;
                             if (follow.blocked_unsafe || follow.limit_exceeded) {
                                 bcast_guard.reward_guard_tripped = true;
                                 detail::emit_warn(ctx, "进游领奖弹窗守卫触发止损（" + follow.stop_reason +
                                                            "），已停止对该弹窗继续自动点击");
+                            } else if (!follow.cleared && !follow.stop_reason.empty() && !abort_if_stopped()) {
+                                detail::emit_warn(ctx, "进游领奖弹窗关闭后校验未确认清除（" + follow.stop_reason + "）");
                             }
                         }
                         if (abort_if_stopped()) {
@@ -1236,28 +1255,30 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                     }
                     continue;
                 }
-                std::string overlay_kind;
-                if (detail::dismiss_blocking_overlay_if_safe(
-                        ctx, fv, &overlay_kind, &bcast_guard.reward_guard_tripped)) {
-                    res.last_stage = StartGameStage::PostEntryPopup;
-                    ++res.popups_dismissed;
-                    detail::emit_info(ctx, overlay_kind == "monthly_card"
-                                               ? ("检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
-                                                  std::to_string(res.popups_dismissed) + " 个）")
-                                               : ("关闭进游奖励弹窗（累计 " +
-                                                  std::to_string(res.popups_dismissed) + " 个）"));
+                if (check_popups) {
+                    std::string overlay_kind;
+                    if (detail::dismiss_blocking_overlay_if_safe(
+                            ctx, fv, &overlay_kind, &bcast_guard.reward_guard_tripped)) {
+                        res.last_stage = StartGameStage::PostEntryPopup;
+                        ++res.popups_dismissed;
+                        detail::emit_info(ctx, overlay_kind == "monthly_card"
+                                                   ? ("检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
+                                                      std::to_string(res.popups_dismissed) + " 个）")
+                                                   : ("关闭进游奖励弹窗（累计 " +
+                                                      std::to_string(res.popups_dismissed) + " 个）"));
+                        if (abort_if_stopped()) {
+                            return res;
+                        }
+                        ctx.clock->sleep_s(0.35);
+                        last_action_at = ctx.clock->now_s();
+                        continue;
+                    }
                     if (abort_if_stopped()) {
                         return res;
                     }
-                    ctx.clock->sleep_s(0.35);
-                    last_action_at = ctx.clock->now_s();
-                    continue;
-                }
-                if (abort_if_stopped()) {
-                    return res;
                 }
             }
-            if (!is_blank_splash && ctx.vision) {
+            if (check_popups && !is_blank_splash && ctx.vision) {
                 if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
                     if (abort_if_stopped()) {
                         return res;

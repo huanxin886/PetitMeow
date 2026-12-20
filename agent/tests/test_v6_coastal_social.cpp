@@ -60,7 +60,7 @@ public:
 class V6SocialTouch final : public petit::ITouchBackend {
 public:
     std::vector<petit::Point> clicks;
-    int ops = 0, phone_clicks = 0, map_app_clicks = 0, map_close_clicks = 0;
+    int ops = 0, swipes = 0, phone_clicks = 0, map_app_clicks = 0, map_close_clicks = 0;
     bool phone_open = false;
     bool map_open = false;
 
@@ -68,7 +68,7 @@ public:
     bool touch_down(int, int, int, int) override { ++ops; return true; }
     bool touch_move(int, int, int, int) override { ++ops; return true; }
     bool touch_up(int) override { ++ops; return true; }
-    bool swipe(int, int, int, int, int, int, int) override { ++ops; return true; }
+    bool swipe(int, int, int, int, int, int, int) override { ++ops; ++swipes; return true; }
     bool click(int x, int y, int, int) override {
         ++ops;
         clicks.push_back({x, y});
@@ -741,6 +741,94 @@ PETIT_TEST(V6AutoNavigateCoastMobileTrackingAndFishingNavWiring) {
             EXPECT_TRUE(l.find("keyevent 4") == std::string::npos);
             EXPECT_TRUE(l.find("萨飞里") == std::string::npos);
         }
+    }
+
+    // 3b. PR #1044：大地图友邻横向翻页查找（目标位于第 2 页）+ 未找到时无 PII 结构化诊断日志。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Image world_frame = make_solid_bgr(1280, 720, 62, 118, 66);
+        auto make_page = [&](int base_b, bool fill_tail) {
+            petit::Image img = make_solid_bgr(1280, 720, 205, 215, 220);
+            const std::array<int, 2> xs = fill_tail ? std::array<int, 2>{148, 932} : std::array<int, 2>{148, 260};
+            for (int sx : xs) {
+                for (int dy = -20; dy < 20; dy += 4) {
+                    for (int dx = -20; dx < 20; dx += 4) {
+                        const bool dark = (((dx + dy) / 4) % 2) == 0;
+                        fill_rect(img, sx + dx, 602 + dy, 4, 4,
+                                  dark ? base_b : 235, dark ? 45 : 210, dark ? 140 : 120);
+                    }
+                }
+            }
+            return img;
+        };
+        const petit::Image page1 = make_page(35, true);
+        const petit::Image page2 = make_page(95, false);
+        V6SocialFrames frames([&](int) {
+            if (!tb.map_open) return world_frame;
+            return (tb.swipes > 0) ? page2 : page1;
+        });
+        const petit::Rect tabs_roi{50, 465, 440, 95};
+        const petit::Rect name_roi{960, 260, 310, 240};
+        const petit::Rect track_roi{960, 475, 310, 115};
+        const petit::Rect phone_apps = mapper.roi("phone_apps");
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!tb.map_open) return {};
+            if (tb.phone_open && rects_overlap(roi, phone_apps)) {
+                return {{"友呼", {180, 220, 60, 40}, 0.99}, {"地图", {252, 550, 60, 40}, 0.99}};
+            }
+            if (tb.phone_open) return {};
+            if (roi.x >= 800 && roi.y <= 40) return {{"区域负荷显示", {920, 24, 140, 32}, 0.99}};
+            if (rects_overlap(roi, tabs_roi)) return {{"友邻", {130, 480, 60, 32}, 0.99}};
+            if (rects_overlap(roi, name_roi)) {
+                if (tb.swipes > 0) return {{"云果", {1020, 310, 100, 34}, 0.98}};
+                return {{"莫白", {1020, 310, 100, 34}, 0.98}};
+            }
+            if (rects_overlap(roi, track_roi)) {
+                return {{"寻找友邻", {1040, 510, 120, 40}, 0.98}};
+            }
+            return {};
+        });
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        EXPECT_TRUE(petit::start_mobile_map_tracking(ctx, "云果"));
+        EXPECT_TRUE(tb.swipes >= 1);
+
+        // 未找到时应输出结构化诊断（页签/扫描/停止），且绝不回显原始目标名或已见友邻名。
+        tb.swipes = 0;
+        tb.map_open = false;
+        tb.phone_open = false;
+        logs.clear();
+        EXPECT_FALSE(petit::start_mobile_map_tracking(ctx, "不存在的友邻"));
+        bool has_diag = false;
+        for (const auto& l : logs) {
+            EXPECT_TRUE(l.find("不存在的友邻") == std::string::npos);
+            EXPECT_TRUE(l.find("莫白") == std::string::npos);
+            EXPECT_TRUE(l.find("云果") == std::string::npos);
+            if (l.find("页签=") != std::string::npos && l.find("扫描=") != std::string::npos &&
+                l.find("停止=") != std::string::npos) {
+                has_diag = true;
+            }
+        }
+        EXPECT_TRUE(has_diag);
+
+        // 任务被取消时应静默退出，不输出未找到告警。
+        tb.swipes = 0;
+        tb.map_open = false;
+        tb.phone_open = false;
+        logs.clear();
+        ctx.is_stopping = []() { return true; };
+        EXPECT_FALSE(petit::start_mobile_map_tracking(ctx, "云果"));
+        EXPECT_TRUE(logs.empty());
+        ctx.is_stopping = nullptr;
     }
 
     // 4. PetitRiverFishing & PetitBazaarBridgeFishing 统一 NavSession 接线验证。

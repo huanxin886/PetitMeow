@@ -116,9 +116,11 @@ const std::vector<std::string_view>& blocking_overlay_prompt_keywords() {
     // 注意："点击空白处关闭" 必须经过 dismiss_blocking_overlay_if_safe 的唯一候选护栏（#321），
     // 严禁放入此表以免 task_start_game 命中第一条直接点击绕过多候选拦截。
     static const std::vector<std::string_view> kList = {
-        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
-        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
-        "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续", "点击继续",
+        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励", "点击屏幕领取奖励",
+        "点击任意处领取", "点击任意位置领取", "点击任意区域领取",
+        "点击空白处领取", "点击屏幕领取", "点击领取奖励", "领取今日奖励",
+        "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续",
+        "点击任意区域继续", "点击继续",
     };
     return kList;
 }
@@ -126,7 +128,9 @@ const std::vector<std::string_view>& blocking_overlay_prompt_keywords() {
 const std::vector<std::string_view>& blocking_overlay_title_keywords() {
     // 严禁放入裸 "种星月卡"/"季卡"，避免推广或续费弹窗在无领取提示词时触发误点。
     static const std::vector<std::string_view> kList = {
-        "种星月卡每日福利", "季卡每日赠礼", "每日福利", "获得物品", "恭喜获得",
+        "种星月卡每日福利", "月卡每日福利", "每日月卡福利",
+        "季卡每日赠礼", "季卡每日福利", "每日季卡赠礼", "每日季卡福利",
+        "每日福利领取", "每日福利", "获得物品", "恭喜获得",
         "每日星光播报", "星光播报", "嗒啦",
     };
     return kList;
@@ -140,9 +144,27 @@ const std::vector<std::string_view>& blocking_overlay_forbid_keywords() {
     return kList;
 }
 
+const std::vector<std::string_view>& blocking_purchase_forbid_keywords() {
+    static const std::vector<std::string_view> kList = {
+        "购买", "充值", "支付", "消耗", "退出游戏", "确定退出",
+        "¥", "￥", "开通", "订阅", "商城",
+    };
+    return kList;
+}
+
 const std::vector<std::string_view>& blocking_exit_forbid_keywords() {
     static const std::vector<std::string_view> kList = {
         "退出游戏", "确定退出",
+    };
+    return kList;
+}
+
+const std::vector<std::string_view>& startup_overlay_forbid_keywords() {
+    static const std::vector<std::string_view> kList = {
+        "验证码", "密码登录", "扫码登录", "手机登录", "账号登录",
+        "找回密码", "忘记密码", "用户协议", "隐私政策", "隐私保护", "服务协议",
+        "发现新版本", "资源更新", "需要更新", "下载更新", "更新资源",
+        "重新启动", "重启游戏", "需要重启", "请重启",
     };
     return kList;
 }
@@ -152,6 +174,188 @@ const std::vector<std::string_view>& friend_summary_keywords() {
         "好友互动总结", "难忘的互动记录", "更多卫星待解锁",
     };
     return kList;
+}
+
+bool is_daily_card_overlay_texts(const std::vector<std::string>& texts) {
+    static const std::vector<std::string_view> kDirectDailyCardKeywords = {
+        "种星月卡每日福利", "月卡每日福利", "每日月卡福利",
+        "季卡每日赠礼", "季卡每日福利", "每日季卡赠礼", "每日季卡福利",
+        "每日福利领取",
+    };
+    if (contains_any_keyword(texts, kDirectDailyCardKeywords)) {
+        return true;
+    }
+    // 拆行并排标题（如「种星月卡」+「每日福利」或「季卡」+「每日赠礼/每日福利」）及英文月卡/季卡。
+    std::string joined;
+    for (const auto& t : texts) {
+        joined += t;
+        joined.push_back(' ');
+    }
+    std::string compact;
+    compact.reserve(joined.size());
+    std::string lower;
+    lower.reserve(joined.size());
+    for (unsigned char c : joined) {
+        if (c > 0x20u) {
+            compact.push_back(static_cast<char>(c));
+        }
+        lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+    }
+    if ((compact.find("种星月卡") != std::string::npos || compact.find("月卡") != std::string::npos) &&
+        compact.find("每日福利") != std::string::npos) {
+        return true;
+    }
+    if (compact.find("季卡") != std::string::npos &&
+        (compact.find("每日赠礼") != std::string::npos || compact.find("每日福利") != std::string::npos)) {
+        return true;
+    }
+    if (lower.find("planet nurturing pass") != std::string::npos &&
+        lower.find("daily reward") != std::string::npos) {
+        return true;
+    }
+    if (lower.find("season pass") != std::string::npos &&
+        (lower.find("daily gift") != std::string::npos || lower.find("daily reward") != std::string::npos)) {
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+// 仅豁免月卡/季卡低天数提示行：(有效期|当前)?剩余<数字>天可?(前往)?续费。
+bool is_daily_card_low_days_renewal_line(std::string_view raw) {
+    std::string s;
+    s.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (c > 0x20u) s.push_back(static_cast<char>(c));
+    }
+    std::string_view sv(s);
+    if (sv.starts_with("有效期")) {
+        sv.remove_prefix(std::string_view("有效期").size());
+    } else if (sv.starts_with("当前")) {
+        sv.remove_prefix(std::string_view("当前").size());
+    }
+    if (!sv.starts_with("剩余")) return false;
+    sv.remove_prefix(std::string_view("剩余").size());
+    std::size_t digits = 0;
+    while (digits < sv.size() && sv[digits] >= '0' && sv[digits] <= '9') {
+        ++digits;
+    }
+    if (digits == 0) return false;
+    sv.remove_prefix(digits);
+    if (!sv.starts_with("天")) return false;
+    sv.remove_prefix(std::string_view("天").size());
+    if (sv.starts_with("可")) {
+        sv.remove_prefix(std::string_view("可").size());
+    }
+    if (sv.starts_with("前往")) {
+        sv.remove_prefix(std::string_view("前往").size());
+    }
+    return sv == "续费";
+}
+
+bool contains_ascii_word(std::string_view lower, std::string_view word) {
+    auto is_alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    std::size_t pos = 0;
+    while ((pos = lower.find(word, pos)) != std::string_view::npos) {
+        const bool left_ok = (pos == 0) || !is_alnum(lower[pos - 1]);
+        const std::size_t end = pos + word.size();
+        const bool right_ok = (end >= lower.size()) || !is_alnum(lower[end]);
+        if (left_ok && right_ok) return true;
+        pos += word.size();
+    }
+    return false;
+}
+
+} // namespace
+
+bool has_blocking_overlay_forbid_texts(const std::vector<std::string>& texts) {
+    if (contains_any_keyword(texts, blocking_purchase_forbid_keywords())) {
+        return true;
+    }
+    const bool is_daily_card = is_daily_card_overlay_texts(texts);
+    std::vector<std::string> checked;
+    checked.reserve(texts.size());
+    for (const auto& t : texts) {
+        if (is_daily_card && is_daily_card_low_days_renewal_line(t)) {
+            continue;
+        }
+        checked.push_back(t);
+    }
+    if (contains_any_keyword(checked, blocking_overlay_forbid_keywords())) {
+        return true;
+    }
+    std::string lower;
+    for (const auto& t : checked) {
+        for (unsigned char c : t) {
+            lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+        }
+        lower.push_back(' ');
+    }
+    static constexpr std::string_view kShortWords[] = {
+        "buy", "pay", "quit", "mua", "nap",
+    };
+    for (std::string_view w : kShortWords) {
+        if (contains_ascii_word(lower, w)) return true;
+    }
+    static constexpr std::string_view kSubstrings[] = {
+        "purchase", "renew", "price", "subscribe", "top up", "top-up",
+        "mall", "exit game", "gia hạn", "gia han", "thanh toán", "thanh toan", "nạp",
+    };
+    for (std::string_view kw : kSubstrings) {
+        if (lower.find(kw) != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool has_startup_unsafe_overlay_texts(const std::vector<std::string>& texts) {
+    if (contains_any_keyword(texts, startup_overlay_forbid_keywords())) {
+        return true;
+    }
+    static constexpr std::string_view kExactForbidZh[] = {
+        "开始游戏", "进入游戏", "点击进入", "点击开始游戏",
+        "点击进入游戏", "点击屏幕开始游戏", "点击屏幕进入游戏",
+    };
+    static constexpr std::string_view kExactForbidEn[] = {
+        "log in", "sign in", "login", "start game", "enter game",
+        "tap to enter", "click to enter",
+    };
+    std::string lower_all;
+    for (const auto& t : texts) {
+        std::string compact_zh;
+        std::string trimmed_lower;
+        for (unsigned char c : t) {
+            if (c > 0x20u) compact_zh.push_back(static_cast<char>(c));
+            const char lc = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+            lower_all.push_back(lc);
+            if (c <= 0x20u) {
+                if (!trimmed_lower.empty() && trimmed_lower.back() != ' ') trimmed_lower.push_back(' ');
+            } else {
+                trimmed_lower.push_back(lc);
+            }
+        }
+        lower_all.push_back(' ');
+        while (!trimmed_lower.empty() && trimmed_lower.back() == ' ') trimmed_lower.pop_back();
+        for (std::string_view kw : kExactForbidZh) {
+            if (compact_zh == kw) return true;
+        }
+        for (std::string_view kw : kExactForbidEn) {
+            if (trimmed_lower == kw) return true;
+        }
+    }
+    static constexpr std::string_view kEnglishForbid[] = {
+        "verification code", "password", "qr code login", "scan to log in",
+        "privacy policy", "terms of service", "user agreement",
+        "update available", "new version", "restart game",
+    };
+    for (std::string_view kw : kEnglishForbid) {
+        if (lower_all.find(kw) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool contains_any_keyword(const std::vector<std::string>& texts,

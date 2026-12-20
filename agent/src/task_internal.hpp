@@ -411,13 +411,7 @@ inline int dismiss_reward_popup(TaskContext& ctx, int max_taps = 4, bool assume_
 }
 
 inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts) {
-    // 仅匹配完整月卡/季卡福利标题或明确领取提示词，拒绝裸 "种星月卡"/"季卡" 推广页误触发（对齐上游 #394）。
-    static const std::vector<std::string_view> kMonthlyKeywords = {
-        "种星月卡每日福利", "季卡每日赠礼",
-        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
-        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
-    };
-    return contains_any_keyword(texts, kMonthlyKeywords);
+    return is_daily_card_overlay_texts(texts);
 }
 
 // 关闭安全领奖/月卡/好友互动总结遮挡弹窗（命中付费/续费/充值/支付/消耗/前往/退出关键词时严禁自动点击）。
@@ -478,8 +472,7 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
         ctx.clock->sleep_s(0.55);
         return true;
     }
-    if (contains_any_keyword(combined, blocking_overlay_forbid_keywords()) ||
-        contains_any_keyword(combined, {"支付"})) {
+    if (has_blocking_overlay_forbid_texts(combined)) {
         return false;
     }
     // 同步电脑端 MaaPetit #228：钓鱼途中弹出的只读新手教学卡片（如「什么是紧绷红线」+ 底部「学会了/知道了」单按钮）自动点击按钮关闭。

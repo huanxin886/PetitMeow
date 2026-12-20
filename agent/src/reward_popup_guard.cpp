@@ -28,20 +28,11 @@ std::string strip_whitespace(std::string_view sv) {
 }
 
 bool contains_reward_unsafe_keyword(const std::vector<std::string>& texts) {
-    if (contains_any_keyword(texts, blocking_overlay_forbid_keywords())) {
-        return true;
-    }
-    static const std::vector<std::string_view> kExtraPayKeywords = {"支付"};
-    return contains_any_keyword(texts, kExtraPayKeywords);
+    return has_blocking_overlay_forbid_texts(texts);
 }
 
 bool is_monthly_or_card_reward_texts(const std::vector<std::string>& texts) {
-    static const std::vector<std::string_view> kMonthlyKeywords = {
-        "种星月卡每日福利", "季卡每日赠礼",
-        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
-        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
-    };
-    return contains_any_keyword(texts, kMonthlyKeywords);
+    return is_daily_card_overlay_texts(texts);
 }
 
 std::vector<OcrHit> run_ocr_safe(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
@@ -98,9 +89,11 @@ RewardPopupGuardResult run_guard_loop(TaskContext& ctx,
         const ImageView fv = cur.view();
         const auto p_hits = run_ocr_safe(ctx, fv, prompt_roi);
         const auto t_hits = run_ocr_safe(ctx, fv, title_roi);
-        const auto d_hits = ctx.mapper->has_roi("center_dialog")
-                                ? run_ocr_safe(ctx, fv, ctx.mapper->roi("center_dialog"))
-                                : std::vector<OcrHit>{};
+        const auto d_hits = ctx.mapper->has_roi("blocking_modal")
+                                ? run_ocr_safe(ctx, fv, ctx.mapper->roi("blocking_modal"))
+                                : (ctx.mapper->has_roi("center_dialog")
+                                       ? run_ocr_safe(ctx, fv, ctx.mapper->roi("center_dialog"))
+                                       : std::vector<OcrHit>{});
         const auto owned_hits = had_prior_click ? run_ocr_safe(ctx, fv, owned_roi) : std::vector<OcrHit>{};
 
         std::vector<std::string> all_texts;

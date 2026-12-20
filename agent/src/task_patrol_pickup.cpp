@@ -1304,67 +1304,339 @@ bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
 
     if (ctx.should_stop()) return false;
 
-    // 1. 点击底部「友邻」页签（优先 OCR，兜底移动端已校准坐标 (152, 497)）。
-    const Point resident_tab_fb = detail::map_pt_720(*ctx.mapper, 152.0, 497.0);
-    std::optional<OcrHit> tab_hit;
-    if (auto tc = ctx.frames->capture(); tc.ok()) {
-        tab_hit = detail::find_ocr_roi(ctx, tc.value.view(), tabs_roi, {"友邻"});
-        if (ctx.should_stop()) return false;
-    }
-    detail::click_hit_or(ctx, tab_hit, resident_tab_fb);
-    nav::sleep_interruptible(ctx, 0.45);
-    if (ctx.should_stop()) return false;
-
-    // 2. 扫描移动端底部 9 个友邻头像槽（y≈602，x=148..1044 步进 112px，与艾莎莎尼 (594,602) 对齐）。
-    auto strip_cap = ctx.frames->capture();
-    if (!strip_cap.ok()) return false;
-    const ImageView strip_fv = strip_cap.value.view();
-
+    // PR #1044：大地图「友邻」页签校验重试、横向翻页与无 PII 结构化诊断。
     constexpr double kMobilePortraitY = 602.0;
     constexpr std::array<double, 9> kMobilePortraitXs = {
         148.0, 260.0, 372.0, 484.0, 596.0, 708.0, 820.0, 932.0, 1044.0,
     };
+    constexpr int kMapTabSwitchMaxAttempts = 3;
+    constexpr int kMapTabReswitchMaxRetries = 2;
+    constexpr int kMapPortraitMaxPages = 5;
+    constexpr double kMapPortraitScrollMinDiff = 2.5;
+
+    const Point resident_tab_fb = detail::map_pt_720(*ctx.mapper, 152.0, 497.0);
     const Rect selected_name_roi = detail::map_720(*ctx.mapper, 960.0, 260.0, 310.0, 240.0);
     const Rect track_btn_roi = detail::map_720(*ctx.mapper, 960.0, 475.0, 310.0, 115.0);
+    const Rect portrait_diff_roi = detail::map_720(*ctx.mapper, 30.0, kMobilePortraitY - 28.0, 1020.0, 56.0);
+
+    auto roi_mean_abs_diff = [](const ImageView& a, const ImageView& b, const Rect& roi) -> double {
+        if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
+            a.channels() < 3 || b.channels() < 3) {
+            return 0.0;
+        }
+        const Rect r = roi.clamped(a.width(), a.height());
+        if (r.empty()) return 0.0;
+        const int ca = a.channels();
+        const int cb = b.channels();
+        double sum = 0.0;
+        std::int64_t cnt = 0;
+        for (int y = r.y; y < r.bottom(); y += 2) {
+            const std::uint8_t* ra = a.row(y);
+            const std::uint8_t* rb = b.row(y);
+            for (int x = r.x; x < r.right(); x += 2) {
+                const std::uint8_t* pa = ra + x * ca;
+                const std::uint8_t* pb = rb + x * cb;
+                sum += std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0])) +
+                       std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1])) +
+                       std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]));
+                cnt += 3;
+            }
+        }
+        return cnt > 0 ? (sum / static_cast<double>(cnt)) : 0.0;
+    };
+
+    auto ends_with_house = [](std::string_view sv) -> bool {
+        const std::string t = trim_ascii_ws(sv);
+        constexpr std::string_view kHouseSuffix = "的家";
+        return t.size() >= kHouseSuffix.size() &&
+               t.compare(t.size() - kHouseSuffix.size(), kHouseSuffix.size(), kHouseSuffix) == 0;
+    };
+
+    auto detect_card_category = [&](const ImageView& fv,
+                                    const std::vector<OcrHit>* name_hits) -> std::string {
+        const auto btn_hits = detail::ocr_roi(ctx, fv, track_btn_roi);
+        if (ctx.should_stop()) return {};
+        if (detail::find_ocr_any(btn_hits, {"寻找友邻"}).has_value()) return "友邻";
+        if (detail::find_ocr_any(btn_hits, {"寻找设施"}).has_value()) return "设施";
+        if (detail::find_ocr_any(btn_hits, {"寻找房屋"}).has_value()) return "房屋";
+        if (name_hits != nullptr) {
+            for (const auto& h : *name_hits) {
+                if (ends_with_house(h.text)) return "房屋";
+            }
+        }
+        return {};
+    };
+
+    bool tab_clicked = false;
+    bool tab_ocr_found = false;
+    bool tab_confirmed = false;
+    int tab_reswitches = 0;
+    std::string detected_category;
+    int pages_scanned = 0;
+    int slots_scanned = 0;
+    std::string stop_reason;
+
+    auto format_search_diag = [&]() -> std::string {
+        std::string out;
+        if (!detected_category.empty() && detected_category != "友邻") {
+            out += "页签=停留在「" + detected_category + "」";
+        } else if (tab_confirmed) {
+            out += "页签=已确认";
+        } else if (tab_ocr_found) {
+            out += "页签=已点击未校验";
+        } else if (tab_clicked) {
+            out += "页签=兜底坐标点击";
+        } else {
+            out += "页签=未识别到「友邻」";
+        }
+        if (tab_reswitches > 0) {
+            out += "，重切=" + std::to_string(tab_reswitches) + "次";
+        }
+        out += "，扫描=" + std::to_string(pages_scanned) + "页/" + std::to_string(slots_scanned) + "槽";
+        if (!stop_reason.empty()) {
+            out += "，停止=" + stop_reason;
+        }
+        return out;
+    };
 
     bool selected = false;
     Image matched_frame;
-    for (double sx : kMobilePortraitXs) {
-        if (ctx.should_stop()) return false;
-        if (!slot_has_portrait(strip_fv, *ctx.mapper, sx, kMobilePortraitY)) continue;
 
-        const Point slot_pt = detail::map_pt_720(*ctx.mapper, sx, kMobilePortraitY);
-        (void)ctx.touch->click(slot_pt.x, slot_pt.y);
-        nav::sleep_interruptible(ctx, 0.45);
-        if (ctx.should_stop()) return false;
-
-        auto sel_cap = ctx.frames->capture();
-        if (!sel_cap.ok()) continue;
-        const auto name_hits = detail::ocr_roi(ctx, sel_cap.value.view(), selected_name_roi);
-        if (ctx.should_stop()) return false;
-
-        std::string combined;
-        bool matched = false;
-        for (const auto& h : name_hits) {
-            if (matches_resident_name_fuzzy(h.text, trimmed)) {
-                matched = true;
-                break;
-            }
-            combined += trim_ascii_ws(h.text);
-        }
-        if (!matched && matches_resident_name_fuzzy(combined, trimmed)) {
-            matched = true;
-        }
-        if (matched) {
-            selected = true;
-            matched_frame = std::move(sel_cap.value);
+    for (int tab_pass = 0; tab_pass <= kMapTabReswitchMaxRetries; ++tab_pass) {
+        if (ctx.should_stop()) {
+            stop_reason = "任务已停止";
             break;
         }
+        if (tab_pass > 0) {
+            detected_category.clear();
+        }
+
+        // 1. 切换底部「友邻」页签（支持 OCR 重试、兜底坐标及卡片类别冲突复核）。
+        const int max_tab_attempts = (tab_pass == 0) ? kMapTabSwitchMaxAttempts : 2;
+        Image strip_frame;
+        bool tab_mismatch_abort = false;
+        bool tab_bar_changed = false;
+        for (int attempt = 1; attempt <= max_tab_attempts; ++attempt) {
+            if (ctx.should_stop()) {
+                stop_reason = "任务已停止";
+                break;
+            }
+            auto before_cap = ctx.frames->capture();
+            if (!before_cap.ok()) return false;
+            const auto tab_hit = detail::find_ocr_roi(ctx, before_cap.value.view(), tabs_roi, {"友邻", "Neighbors"});
+            if (ctx.should_stop()) return false;
+            if (!tab_hit.has_value()) {
+                if (attempt < max_tab_attempts) {
+                    nav::sleep_interruptible(ctx, 0.30);
+                    continue;
+                }
+                // 末次未识别到 OCR 文案时兜底移动端已校准坐标 (152, 497)。
+                detail::click_hit_or(ctx, std::nullopt, resident_tab_fb);
+                tab_clicked = true;
+            } else {
+                detail::click_hit_or(ctx, tab_hit, resident_tab_fb);
+                tab_clicked = true;
+                tab_ocr_found = true;
+            }
+            nav::sleep_interruptible(ctx, 0.45);
+            if (ctx.should_stop()) return false;
+
+            auto after_cap = ctx.frames->capture();
+            if (!after_cap.ok()) return false;
+            const double bar_diff = roi_mean_abs_diff(before_cap.value.view(), after_cap.value.view(), portrait_diff_roi);
+            if (bar_diff < kMapPortraitScrollMinDiff) {
+                const std::string cat = detect_card_category(after_cap.value.view(), nullptr);
+                if (ctx.should_stop()) return false;
+                if (cat == "友邻") {
+                    tab_confirmed = true;
+                    detected_category = "友邻";
+                } else if (!cat.empty()) {
+                    detected_category = cat;
+                    if (attempt < max_tab_attempts) {
+                        nav::sleep_interruptible(ctx, 0.30);
+                        continue;
+                    }
+                    tab_mismatch_abort = true;
+                    stop_reason = "页签未切换";
+                }
+            } else {
+                tab_bar_changed = true;
+                detected_category.clear();
+            }
+            strip_frame = std::move(after_cap.value);
+            break;
+        }
+        if (ctx.should_stop() || tab_mismatch_abort || strip_frame.empty()) {
+            break;
+        }
+
+        // 2. 扫描底部 9 个友邻头像槽，超过首屏时向左滑动翻页查找（最多 5 页）。
+        std::vector<std::string> seen_names;
+        auto has_seen_name = [&](const std::string& n) {
+            return std::find(seen_names.begin(), seen_names.end(), n) != seen_names.end();
+        };
+        bool need_tab_reswitch = false;
+        int pass_slots_scanned = 0;
+
+        for (int page_idx = 0; page_idx < kMapPortraitMaxPages; ++page_idx) {
+            if (ctx.should_stop()) {
+                stop_reason = "任务已停止";
+                break;
+            }
+            ++pages_scanned;
+            const ImageView strip_fv = strip_frame.view();
+
+            std::vector<double> occupied_xs;
+            for (double sx : kMobilePortraitXs) {
+                if (slot_has_portrait(strip_fv, *ctx.mapper, sx, kMobilePortraitY)) {
+                    occupied_xs.push_back(sx);
+                }
+            }
+
+            std::vector<std::string> page_names;
+            Image last_check;
+            for (double sx : occupied_xs) {
+                if (ctx.should_stop()) {
+                    stop_reason = "任务已停止";
+                    break;
+                }
+                ++slots_scanned;
+                ++pass_slots_scanned;
+                const Point slot_pt = detail::map_pt_720(*ctx.mapper, sx, kMobilePortraitY);
+                (void)ctx.touch->click(slot_pt.x, slot_pt.y);
+                nav::sleep_interruptible(ctx, 0.45);
+                if (ctx.should_stop()) return false;
+
+                auto sel_cap = ctx.frames->capture();
+                if (!sel_cap.ok()) continue;
+                const auto name_hits = detail::ocr_roi(ctx, sel_cap.value.view(), selected_name_roi);
+                if (ctx.should_stop()) return false;
+
+                // 先整轮检查是否包含「的家」（防止 OCR 将「艾莎莎尼」与「的家」拆框导致误命中房屋卡）。
+                bool looks_like_house = false;
+                for (const auto& h : name_hits) {
+                    const std::string ht = trim_ascii_ws(h.text);
+                    if (!ht.empty() && ends_with_house(ht)) {
+                        looks_like_house = true;
+                        break;
+                    }
+                }
+                std::string combined;
+                bool matched = false;
+                for (const auto& h : name_hits) {
+                    const std::string ht = trim_ascii_ws(h.text);
+                    if (ht.empty()) continue;
+                    if (!looks_like_house && matches_resident_name_fuzzy(ht, trimmed)) {
+                        matched = true;
+                        break;
+                    }
+                    combined += ht;
+                }
+                if (!matched && !looks_like_house && !combined.empty() &&
+                    matches_resident_name_fuzzy(combined, trimmed)) {
+                    matched = true;
+                }
+                if (!combined.empty()) {
+                    page_names.push_back(combined);
+                }
+                if (matched) {
+                    tab_confirmed = true;
+                    selected = true;
+                    matched_frame = std::move(sel_cap.value);
+                    break;
+                }
+                if (!tab_confirmed) {
+                    const std::string card_cat = detect_card_category(sel_cap.value.view(), &name_hits);
+                    if (ctx.should_stop()) return false;
+                    if (card_cat == "友邻") {
+                        tab_confirmed = true;
+                        detected_category = "友邻";
+                    } else if (!card_cat.empty()) {
+                        detected_category = card_cat;
+                        need_tab_reswitch = true;
+                        break;
+                    }
+                }
+                last_check = std::move(sel_cap.value);
+            }
+
+            if (selected || ctx.should_stop() || need_tab_reswitch) {
+                break;
+            }
+
+            if (page_idx > 0 && !page_names.empty()) {
+                bool any_new = false;
+                for (const auto& n : page_names) {
+                    if (!has_seen_name(n)) {
+                        any_new = true;
+                        break;
+                    }
+                }
+                if (!any_new) {
+                    stop_reason = "翻页无新项";
+                    break;
+                }
+            }
+            for (const auto& n : page_names) {
+                if (!has_seen_name(n)) seen_names.push_back(n);
+            }
+
+            const bool has_tail_portrait = std::any_of(
+                occupied_xs.begin(), occupied_xs.end(),
+                [&](double sx) { return sx >= kMobilePortraitXs[7] - 1.0; });
+            if (!has_tail_portrait) {
+                stop_reason = (!tab_ocr_found && occupied_xs.empty()) ? "未识别到页签" : "单页未满";
+                break;
+            }
+            if (page_idx + 1 >= kMapPortraitMaxPages) {
+                stop_reason = "达翻页上限";
+                break;
+            }
+
+            const Point swipe_start = detail::map_pt_720(*ctx.mapper, 880.0, kMobilePortraitY);
+            const Point swipe_end = detail::map_pt_720(*ctx.mapper, 180.0, kMobilePortraitY);
+            if (!ctx.touch->swipe(swipe_start.x, swipe_start.y, swipe_end.x, swipe_end.y, 360)) {
+                stop_reason = "滑动失败";
+                break;
+            }
+            nav::sleep_interruptible(ctx, 0.45);
+            if (ctx.should_stop()) return false;
+
+            auto next_cap = ctx.frames->capture();
+            if (!next_cap.ok()) break;
+            const ImageView before_swipe_fv = last_check.empty() ? strip_frame.view() : last_check.view();
+            if (roi_mean_abs_diff(before_swipe_fv, next_cap.value.view(), portrait_diff_roi) <
+                kMapPortraitScrollMinDiff) {
+                stop_reason = "列表已到底";
+                break;
+            }
+            strip_frame = std::move(next_cap.value);
+        }
+
+        if (selected || ctx.should_stop()) {
+            break;
+        }
+        if (need_tab_reswitch && tab_pass < kMapTabReswitchMaxRetries) {
+            ++tab_reswitches;
+            continue;
+        }
+        if (tab_pass == 0 && !tab_confirmed && tab_clicked && !tab_bar_changed && pass_slots_scanned == 0 &&
+            tab_pass < kMapTabReswitchMaxRetries) {
+            ++tab_reswitches;
+            continue;
+        }
+        if (need_tab_reswitch) {
+            stop_reason = "页签未切换";
+        }
+        break;
     }
 
     if (!selected) {
-        // 严格隐私：日志不回显原始 target_name。
-        detail::emit_warn(ctx, "未在地图友邻栏中找到指定目标");
+        if (ctx.should_stop()) {
+            return false;
+        }
+        // 严格隐私：日志不回显原始 target_name 或玩家名，仅输出结构化页签/页数/停止原因。
+        detail::emit_warn(ctx, "未在地图友邻栏中找到指定目标（" + format_search_diag() + "）");
         return false;
     }
 

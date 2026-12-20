@@ -31,11 +31,19 @@ const std::vector<std::string_view>& miracle_confirm_button_labels();
 const std::vector<std::string_view>& blocking_overlay_prompt_keywords();
 const std::vector<std::string_view>& blocking_overlay_title_keywords();
 const std::vector<std::string_view>& blocking_overlay_forbid_keywords();
+const std::vector<std::string_view>& blocking_purchase_forbid_keywords();
 const std::vector<std::string_view>& blocking_exit_forbid_keywords();
+const std::vector<std::string_view>& startup_overlay_forbid_keywords();
 const std::vector<std::string_view>& friend_summary_keywords();
 
 bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords);
+// PR #1062：判定 OCR 文本是否命中月卡/季卡每日福利弹窗（支持并排合并、拆行标题及英文季卡，拒绝裸推广页）。
+bool is_daily_card_overlay_texts(const std::vector<std::string>& texts);
+// PR #1062：安全禁词守卫（始终拦截付费/退出硬禁词；仅在明确每日福利卡存在时豁免低天数「续费/前往」提醒）。
+bool has_blocking_overlay_forbid_texts(const std::vector<std::string>& texts);
+// PR #1062：启动期登录/协议/更新/重启安全禁词守卫。
+bool has_startup_unsafe_overlay_texts(const std::vector<std::string>& texts);
 bool is_no_stamina_texts(const std::vector<std::string>& texts);
 bool is_coop_stamina_depleted_texts(const std::vector<std::string>& texts);
 bool is_bag_full_texts(const std::vector<std::string>& texts);
