@@ -2285,13 +2285,18 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     if ((stall_bypass_remaining > 0 && reliable_still >= 2) ||
                         (stall_bypass_remaining == 0 && stage_stalled && !stall_bypass_backout_tried)) {
                         if (!stall_bypass_backout_tried) {
-                            // 干燥侧正交绕障仍顶在突起石头/崖壁上时，执行 1 次反向退离并顺岸换向，避免死顶耗尽停机。
+                            // 干燥侧正交绕障仍顶在突起石头/崖壁上时，执行 1 次反向退离并顺岸换向，避免死顶耗尽停机；
+                            // 白线保水侧锁定下不翻转主航向 heading（防与保水侧 180° 翻转打架并冲出草地），仅退离 1 步。
                             stall_bypass_backout_tried = true;
                             stall_bypass_base_angle =
                                 std::remainder(stall_bypass_base_angle + std::numbers::pi, 2.0 * std::numbers::pi);
-                            heading = stall_bypass_base_angle;
+                            if (cfg.route_material != "white_line" || locked_water_side == 0) {
+                                heading = stall_bypass_base_angle;
+                                stall_bypass_remaining = 2;
+                            } else {
+                                stall_bypass_remaining = 1;
+                            }
                             stall_bypass_side = -stall_bypass_side;
-                            stall_bypass_remaining = 2;
                             reliable_still = 0;
                             reliable_still_since = observed_s;
                             release_sprint_hold(TouchReleaseReason::Risk);
@@ -4414,9 +4419,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
                         cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
                     // 若首轮仍触发红球无效态/拒抛（如站在 90° 砖角或背水转身未到位），
-                    // 白线模式结合水面掩膜与鱼影投影择优沿白线顺/逆切向侧移脱角，再强扭矩面向鱼影重检并重试。
+                    // 白线模式结合水面掩膜与鱼影投影择优沿白线顺/逆切向侧移脱角，再强扭矩面向鱼影重检并重试；
+                    // 若为远鱼物理限幅（浮漂距鱼心仍 >60px），再贴岸也够不到，跳过重复试抛直切同屏次优鱼影。
+                    const bool far_unreach_clamp =
+                        aim.clamped &&
+                        aim.final_bobber.x > 0 && aim.final_fish.x > 0 &&
+                        distance(aim.final_bobber, aim.final_fish) > 60.0 * ctx.mapper->scale();
                     if (!aim.cast_released &&
                         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
+                        !far_unreach_clamp &&
                         (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected ||
                          (cfg.route_material == "white_line" && aim.clamped)) &&
                         deadline - ctx.clock->now_s() >= 1.5) {

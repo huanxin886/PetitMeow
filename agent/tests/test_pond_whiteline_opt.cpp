@@ -974,7 +974,7 @@ PETIT_TEST(AllDay_RedLineDarkNightLowVAndSunsetGuard) {
 
 PETIT_TEST(PondFishReachEnvelope_CapturesUpperAndMidRangeShadows) {
     const auto cfg = PondFishingConfig::from_json("{}");
-    EXPECT_NEAR(cfg.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.wl_min_fish_cy_720, 170.0, 1e-6);
     EXPECT_NEAR(cfg.tuning.wl_max_fish_dist_720, 340.0, 1e-6);
     EXPECT_NEAR(cfg.tuning.confirm_min_score, 34.0, 1e-6);
     EXPECT_TRUE(cfg.tuning.water_watch_during_guide_back);
