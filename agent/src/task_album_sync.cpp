@@ -10,6 +10,7 @@
 
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit {
 
@@ -45,6 +46,16 @@ std::string join_delim(const std::vector<std::string>& items, char delim) {
     return out;
 }
 
+std::string canonical_category_key(std::string_view cat) {
+    if (cat == "fish") return "fish";
+    if (cat == "insect" || cat == "land") return "insect";
+    if (cat == "shore" || cat == "star") return "shore";
+    if (cat == "plant" || cat == "furniture" || cat == "clothing" || cat == "dish" || cat == "misc") {
+        return std::string(cat);
+    }
+    return {};
+}
+
 bool is_creature_sub_category(std::string_view cat) {
     return cat == "fish" || cat == "insect" || cat == "shore";
 }
@@ -54,7 +65,16 @@ bool is_extended_major_category(std::string_view cat) {
 }
 
 bool is_valid_category(std::string_view cat) {
-    return is_creature_sub_category(cat) || is_extended_major_category(cat);
+    return !canonical_category_key(cat).empty();
+}
+
+void emit_album_skipped(TaskContext& ctx, std::string_view category, int owned) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string("album_sync_skipped"));
+    obj.set("category", std::string(category));
+    obj.set("owned", static_cast<double>(owned));
+    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
 }
 
 std::string major_for_category(std::string_view cat) {
@@ -760,12 +780,16 @@ void emit_album_category_done(TaskContext& ctx,
 void emit_album_done(TaskContext& ctx,
                      const std::vector<std::string>& all_names,
                      const std::vector<std::string>& scanned_categories,
+                     const std::vector<std::string>& skipped_categories,
+                     const std::vector<std::string>& unmatched_names,
                      bool overwrite) {
     if (!ctx.log) return;
     JsonValue obj = JsonValue::object();
     obj.set("phase", std::string("album_sync_done"));
     obj.set("names", join_delim(all_names, '|'));
     obj.set("categories", join_delim(scanned_categories, ','));
+    obj.set("skipped", join_delim(skipped_categories, ','));
+    obj.set("unmatched", join_delim(unmatched_names, '|'));
     obj.set("overwrite", overwrite);
     obj.set("total_matched", static_cast<double>(all_names.size()));
     ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
@@ -941,6 +965,74 @@ void scan_extended_major_category(TaskContext& ctx,
 
 } // namespace
 
+std::string normalize_album_ocr_name(std::string_view raw, std::string_view category) {
+    std::string out(raw);
+    auto is_ws = [](unsigned char c) { return std::isspace(c) != 0; };
+    while (!out.empty() && is_ws(static_cast<unsigned char>(out.front()))) out.erase(out.begin());
+    while (!out.empty() && is_ws(static_cast<unsigned char>(out.back()))) out.pop_back();
+    if (out.empty()) return out;
+
+    // 复用 zh_text 繁简归一 + 本文件 CJK 折叠（避免维护重复映射表）
+    out = fold_trad_to_simp_cjk(to_simplified(out));
+
+    // 鱼类常见 OCR 形近误识精确别名（上游 #751 实测样例）
+    if (category.empty() || category == "fish") {
+        static constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kFishAliases = {{
+            {"银鮸", "银鲢"},
+            {"赤礅", "赤鱄"},
+            {"彩虹鮸", "彩虹鱼"},
+            {"黑珍珠鯛", "黑珍珠鲷"},
+            {"銀鰱", "银鲢"},
+        }};
+        for (const auto& [alias, canonical] : kFishAliases) {
+            if (out == alias) {
+                return std::string(canonical);
+            }
+        }
+    }
+    return out;
+}
+
+bool album_header_matches_local_count(std::string_view header_text, const AlbumLocalCount& local) {
+    if (local.total <= 0 || local.owned < 0 || local.owned > local.total) {
+        return false;
+    }
+    // 严格扫描全部 "<digits> / <digits>" 对：若出现多组或与本地 owned/total 任一不一致，绝不跳过。
+    std::vector<std::pair<int, int>> pairs;
+    std::size_t i = 0;
+    const std::size_t n = header_text.size();
+    while (i < n) {
+        if (!std::isdigit(static_cast<unsigned char>(header_text[i]))) {
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        int lhs = 0;
+        while (j < n && std::isdigit(static_cast<unsigned char>(header_text[j]))) {
+            lhs = lhs * 10 + (header_text[j] - '0');
+            ++j;
+        }
+        std::size_t k = j;
+        while (k < n && std::isspace(static_cast<unsigned char>(header_text[k]))) ++k;
+        if (k < n && header_text[k] == '/') {
+            ++k;
+            while (k < n && std::isspace(static_cast<unsigned char>(header_text[k]))) ++k;
+            if (k < n && std::isdigit(static_cast<unsigned char>(header_text[k]))) {
+                int rhs = 0;
+                while (k < n && std::isdigit(static_cast<unsigned char>(header_text[k]))) {
+                    rhs = rhs * 10 + (header_text[k] - '0');
+                    ++k;
+                }
+                pairs.emplace_back(lhs, rhs);
+                i = k;
+                continue;
+            }
+        }
+        i = j;
+    }
+    return pairs.size() == 1 && pairs[0].first == local.owned && pairs[0].second == local.total;
+}
+
 AlbumSyncConfig AlbumSyncConfig::from_json(std::string_view json_text) {
     AlbumSyncConfig cfg{};
     if (json_text.empty()) return cfg;
@@ -961,8 +1053,8 @@ AlbumSyncConfig AlbumSyncConfig::from_json(std::string_view json_text) {
         cfg.overwrite = ov->as_bool();
     }
     if (const auto* rc = root.find("resume_category"); rc && rc->is_string()) {
-        if (is_valid_category(rc->as_string())) {
-            cfg.resume_category = rc->as_string();
+        if (const auto canon = canonical_category_key(rc->as_string()); !canon.empty()) {
+            cfg.resume_category = canon;
         }
     }
     if (const auto* rp = root.find("resume_page"); rp && rp->is_number()) {
@@ -981,12 +1073,14 @@ AlbumSyncConfig AlbumSyncConfig::from_json(std::string_view json_text) {
             for (const char* c : {"fish", "insect", "shore"}) {
                 out.emplace_back(c);
             }
-        } else if (is_valid_category(token)) {
-            out.emplace_back(token);
+        } else if (const auto canon = canonical_category_key(token); !canon.empty()) {
+            out.emplace_back(canon);
         }
     };
 
-    if (const auto* cats = root.find("categories")) {
+    const auto* cats = root.find("categories");
+    if (!cats) cats = root.find("creature_tabs");
+    if (cats) {
         std::vector<std::string> picked;
         if (cats->is_array()) {
             for (const auto& el : cats->as_array()) {
@@ -1017,6 +1111,20 @@ AlbumSyncConfig AlbumSyncConfig::from_json(std::string_view json_text) {
                 if (seen.insert(c).second) dedup.push_back(std::move(c));
             }
             cfg.categories = std::move(dedup);
+        }
+    }
+    if (const auto* cc = root.find("creature_counts"); cc && cc->is_object()) {
+        for (const auto& [k, v] : cc->as_object()) {
+            const auto canon = canonical_category_key(k);
+            if (canon.empty() || !v.is_object()) continue;
+            const auto* owned = v.find("owned");
+            const auto* total = v.find("total");
+            if (owned && owned->is_number() && total && total->is_number()) {
+                cfg.local_counts[canon] = AlbumLocalCount{
+                    static_cast<int>(std::lround(owned->as_double())),
+                    static_cast<int>(std::lround(total->as_double())),
+                };
+            }
         }
     }
     return cfg;
@@ -1203,6 +1311,26 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         if (!select_creature_sub_category(ctx, cat, res)) {
             detail::emit_warn(ctx, "图鉴同步：生物子分类「" + cat + "」标题复核未命中，继续尝试扫描");
         }
+        // 对齐上游 #752：非覆盖模式下若顶栏进度 owned/total 唯一且精确匹配本地缓存，跳过重扫该分类。
+        if (!cfg.overwrite) {
+            if (const auto it = cfg.local_counts.find(cat); it != cfg.local_counts.end()) {
+                if (auto hdr_cap = ctx.frames->capture(); hdr_cap.ok() && !hdr_cap.value.empty()) {
+                    const Rect header_roi = detail::map_720(*ctx.mapper, 70, 15, 760, 75);
+                    const auto hdr_hits = ctx.ocr->recognize(hdr_cap.value.view(), header_roi);
+                    std::string header_joined;
+                    for (const auto& hh : hdr_hits) {
+                        if (!header_joined.empty()) header_joined.push_back(' ');
+                        header_joined += hh.text;
+                    }
+                    if (album_header_matches_local_count(header_joined, it->second)) {
+                        res.skipped_categories.push_back(cat);
+                        res.skipped_counts[cat] = it->second.owned;
+                        emit_album_skipped(ctx, cat, it->second.owned);
+                        continue;
+                    }
+                }
+            }
+        }
         ++res.categories_scanned;
         res.scanned_categories.push_back(cat);
         scanned_creature_cats.push_back(cat);
@@ -1240,11 +1368,18 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             if (should_record) {
                 for (const auto& h : hits) {
                     if (h.text.empty() || h.score < kMinNameOcrScore) continue;
+                    const std::string normalized = normalize_album_ocr_name(h.text, cat);
                     std::string resolved;
                     if (catalog != nullptr && !catalog->empty()) {
-                        resolved = match_album_species(*catalog, h.text, cat);
+                        resolved = match_album_species(*catalog, normalized, cat);
+                        if (resolved.empty() && normalized != h.text) {
+                            resolved = match_album_species(*catalog, h.text, cat);
+                        }
+                        if (resolved.empty() && !normalized.empty()) {
+                            res.unmatched_names.push_back(normalized);
+                        }
                     } else {
-                        resolved = h.text;
+                        resolved = normalized;
                     }
                     if (!resolved.empty() && seen_names.insert(resolved).second) {
                         page_names.push_back(resolved);
@@ -1276,8 +1411,9 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
     }
 
     if (!res.stopped) {
-        if (!scanned_creature_cats.empty() || !res.collected_names.empty()) {
-            emit_album_done(ctx, res.collected_names, scanned_creature_cats, cfg.overwrite);
+        if (!scanned_creature_cats.empty() || !res.collected_names.empty() || !res.skipped_categories.empty()) {
+            emit_album_done(ctx, res.collected_names, scanned_creature_cats, res.skipped_categories,
+                            res.unmatched_names, cfg.overwrite);
         }
         res.ok = true;
         res.message = "图鉴同步完成（分类 " + std::to_string(res.categories_scanned) +

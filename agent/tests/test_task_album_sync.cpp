@@ -528,6 +528,88 @@ int main() {
                     "near-top B&W card whose raw box reaches header must clamp to header_floor_y");
     }
 
+    // 8. #751 鱼类 OCR 繁简与形近错字归一化
+    {
+        expect_true(petit::normalize_album_ocr_name("銀鰱", "fish") == "银鲢",
+                    "traditional fish name should normalize to simplified");
+        expect_true(petit::normalize_album_ocr_name("银鮸", "fish") == "银鲢",
+                    "fish OCR alias 银鮸 should recover 银鲢");
+        expect_true(petit::normalize_album_ocr_name("赤礅", "fish") == "赤鱄",
+                    "fish OCR alias 赤礅 should recover 赤鱄");
+        expect_true(petit::normalize_album_ocr_name("彩虹鮸", "fish") == "彩虹鱼",
+                    "fish OCR alias 彩虹鮸 should recover 彩虹鱼");
+        expect_true(petit::normalize_album_ocr_name("未知短名", "fish") == "未知短名",
+                    "unknown short name must not be guessed");
+    }
+
+    // 9. #752 顶栏本地进度校验与 creature_tabs / creature_counts 解析
+    {
+        expect_true(petit::album_header_matches_local_count("水生 12 / 40", {12, 40}),
+                    "exact unique owned/total should match");
+        expect_true(!petit::album_header_matches_local_count("水生 12/41", {12, 40}),
+                    "changed catalog total must not suppress scan");
+        expect_true(!petit::album_header_matches_local_count("生物 12/40 活动 1/5", {12, 40}),
+                    "ambiguous header with multiple fractions must not suppress scan");
+        expect_true(!petit::album_header_matches_local_count("水生 12/40", {12, 0}),
+                    "invalid total=0 must not match");
+
+        const auto cfg = petit::AlbumSyncConfig::from_json(
+            R"({"creature_tabs":["fish","land","star"],"creature_counts":{"fish":{"owned":10,"total":40},"star":{"owned":5,"total":20}}})");
+        expect_true(cfg.categories.size() == 3 && cfg.categories[0] == "fish" &&
+                        cfg.categories[1] == "insect" && cfg.categories[2] == "shore",
+                    "creature_tabs should map land->insect and star->shore");
+        expect_true(cfg.local_counts.size() == 2 && cfg.local_counts.at("fish").owned == 10 &&
+                        cfg.local_counts.at("shore").total == 20,
+                    "creature_counts should parse owned/total");
+    }
+
+    // 10. #752 本地计数匹配时非覆盖模式跳过扫描，覆盖模式强制重扫
+    {
+        struct HeaderCountOcr final : public petit::IOcrProvider {
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (roi.y < 100) {
+                    return {petit::OcrHit{"生物 水生 12/40", petit::Rect{90, 25, 220, 30}, 0.98}};
+                }
+                return {petit::OcrHit{"银鮸", petit::Rect{150, 200, 80, 30}, 0.92}};
+            }
+        };
+
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        SeqFrames frames;
+        frames.greens = {50, 50, 50, 50, 50, 50, 50, 50};
+        HeaderCountOcr ocr;
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        petit::AlbumSyncConfig cfg{};
+        cfg.categories = {"fish"};
+        cfg.overwrite = false;
+        cfg.verify_entry = false;
+        cfg.local_counts["fish"] = {12, 40};
+        const auto skipped_res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(skipped_res.ok, "skip-unchanged album sync should succeed");
+        expect_true(skipped_res.categories_scanned == 0, "unchanged category should not be scanned");
+        expect_true(skipped_res.skipped_categories.size() == 1 && skipped_res.skipped_categories[0] == "fish",
+                    "fish should be recorded in skipped_categories");
+
+        cfg.overwrite = true;
+        cfg.max_pages_per_category = 1;
+        const auto overwrite_res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(overwrite_res.ok, "overwrite album sync should succeed");
+        expect_true(overwrite_res.categories_scanned == 1, "overwrite mode must not skip matching category");
+        expect_true(overwrite_res.skipped_categories.empty(), "overwrite mode must have empty skipped_categories");
+    }
+
     if (g_failures == 0) {
         std::cout << "[PASS] test_task_album_sync (all checks passed)\n";
         return 0;

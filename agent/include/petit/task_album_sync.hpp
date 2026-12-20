@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -12,7 +13,13 @@
 
 namespace petit {
 
-// 万象收藏图鉴进度同步配置（对齐上游 #717 / #748，并扩展全大类：生物/植物/家具/服饰/菜肴/杂物）
+// 本地已缓存的图鉴分类进度（对齐上游 #752 creature_counts，仅在 owned/total 唯一匹配且非覆盖模式时跳过重扫）
+struct AlbumLocalCount {
+    int owned = -1;
+    int total = -1;
+};
+
+// 万象收藏图鉴进度同步配置（对齐上游 #717 / #748 / #750 / #751 / #752，并扩展全大类：生物/植物/家具/服饰/菜肴/杂物）
 struct AlbumSyncConfig {
     // 扫描大类顺序：默认水生(fish) -> 陆地(insect) -> 海岸(shore)；
     // JSON 中 categories="all" 会展开为全六大类（fish,insect,shore,plant,furniture,clothing,dish,misc）。
@@ -30,6 +37,8 @@ struct AlbumSyncConfig {
     int resume_page = 0;
     // 是否在扫描前自动校验/导航至「万象收藏」页面（默认开启）
     bool verify_entry = true;
+    // 各生物分类本地已知进度（键为 fish/insect/shore），对齐上游 #752 跳过未变化分类
+    std::unordered_map<std::string, AlbumLocalCount> local_counts;
 
     static AlbumSyncConfig from_json(std::string_view json_text);
 };
@@ -42,9 +51,18 @@ struct AlbumSyncResult {
     int pages_scanned = 0;
     int popups_dismissed = 0;
     std::vector<std::string> scanned_categories;
+    std::vector<std::string> skipped_categories;
+    std::unordered_map<std::string, int> skipped_counts;
     std::vector<std::string> collected_names;
+    std::vector<std::string> unmatched_names;
     std::string message;
 };
+
+// 对齐上游 #751：图鉴 OCR 名称繁简与鱼类形近错字归一化（仅收敛确定性映射，不猜测模糊短名）
+std::string normalize_album_ocr_name(std::string_view raw, std::string_view category = {});
+
+// 对齐上游 #752：校验顶栏 OCR 的「owned/total」是否唯一且精确匹配本地缓存（目录变更或歧义头绝不跳过）
+bool album_header_matches_local_count(std::string_view header_text, const AlbumLocalCount& local);
 
 // 坐标辅助（全部经 CoordMapper 锚点映射，零硬编码像素）
 Point album_category_tab_point(const CoordMapper& mapper, std::string_view category);
