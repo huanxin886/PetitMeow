@@ -1848,6 +1848,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     int non_idle_hud_ticks = 0;
     int route_lost_frames = 0;
     int post_move_lost_recoveries = 0;
+    bool retried_line_loss_popup = false;
     int dead_end_ticks = 0;
     int unchanged_moves = 0;
     int low_texture_steps = 0;
@@ -3623,6 +3624,44 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 }
                 continue;
             }
+            // 对齐 PR #828：宣告白线丢失前绕过冷却复查社交/引导/领奖弹窗，确认 HUD 恢复后重置寻线。
+            if (!retried_line_loss_popup && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                retried_line_loss_popup = true;
+                auto fresh = ctx.frames->capture();
+                if (fresh.ok() && frame_geometry_ok(ctx, fresh.value.view(), geometry, safe)) {
+                    const auto fv = fresh.value.view();
+                    const bool had_popup =
+                        detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
+                        detail::has_center_guide_modal_cue(fv, *ctx.mapper) ||
+                        !ctx.hud_probe->is_idle_hud(fv, *ctx.mapper) ||
+                        detail::is_blurred_rod_occluded(*ctx.hud_probe, fv, *ctx.mapper);
+                    if (had_popup && try_mobile_safe_overlay_dismiss(ctx, stick, fv, /*allow_corner_skip=*/true)) {
+                        // 连续两帧复核（间隔 100ms），确认弹窗彻底关闭且主世界钓鱼界面恢复后再重置丢线保护。
+                        ctx.clock->sleep_s(0.20);
+                        auto v1 = ctx.frames->capture();
+                        if (!ctx.should_stop() && v1.ok()) {
+                            ctx.clock->sleep_s(0.10);
+                        }
+                        auto v2 = (!ctx.should_stop() && v1.ok()) ? ctx.frames->capture() : Result<Image>{};
+                        const auto hud_restored = [&](const Result<Image>& cap) {
+                            if (!cap.ok() || !frame_geometry_ok(ctx, cap.value.view(), geometry, safe)) return false;
+                            const auto v = cap.value.view();
+                            return !detect_friend_summary_popup(v, *ctx.mapper).has_value() &&
+                                   !detail::has_center_guide_modal_cue(v, *ctx.mapper) &&
+                                   ctx.hud_probe->is_idle_hud(v, *ctx.mapper) &&
+                                   !detail::is_blurred_rod_occluded(*ctx.hud_probe, v, *ctx.mapper);
+                        };
+                        if (hud_restored(v1) && hud_restored(v2)) {
+                            route_lost_frames = 0;
+                            dead_end_ticks = 0;
+                            popup_state.reset_after_overlay();
+                            detail::emit_info(ctx, "白线丢失前检测到弹窗，已关闭并重新寻找白线");
+                            continue;
+                        }
+                        detail::emit_info(ctx, "弹窗处理后尚未确认钓鱼界面恢复，保留丢线保护");
+                    }
+                }
+            }
             if (!moved) {
                 int wl_nz = 0;
                 if (!scene.white_line_mask.empty()) {
@@ -3652,6 +3691,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             break;
         }
         route_lost_frames = 0;
+        retried_line_loss_popup = false;
         dead_end_ticks = 0;
         if (!guiding_back) {
             fishing_last_tick = false;

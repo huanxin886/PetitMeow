@@ -2528,3 +2528,89 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_NEAR(nested.tuning.wl_fast_bite_timeout_s, 9.5, 1e-6);
     EXPECT_EQ(nested.tuning.post_move_lost_recoveries, 15);
 }
+
+PETIT_TEST(FriendSummaryCloseGlyphGeometryAndShiftedBorderPr828) {
+    const CoordMapper mapper(1280, 720);
+    auto make_book_base = [&](int border_x) {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        img.fill_bgr(45, 50, 55);
+        // 1. 暖米白总结卡片 (500..1015, 245..495)
+        for (int y = 245; y < 495; ++y) {
+            for (int x = 500; x < 1015; ++x) {
+                auto* p = img.ptr(x, y);
+                p[0] = 215;
+                p[1] = 228;
+                p[2] = 238;
+            }
+        }
+        // 2. 深海蓝顶栏 (460..950, 125..190)
+        for (int y = 125; y < 190; ++y) {
+            for (int x = 460; x < 950; ++x) {
+                auto* p = img.ptr(x, y);
+                p[0] = 135;
+                p[1] = 75;
+                p[2] = 40;
+            }
+        }
+        // 3. 右侧深海蓝书边，锚定在 border_x 处
+        for (int y = 245; y < 495; ++y) {
+            for (int x = border_x; x < std::min(1280, border_x + 38); ++x) {
+                auto* p = img.ptr(x, y);
+                p[0] = 125;
+                p[1] = 70;
+                p[2] = 40;
+            }
+        }
+        return img;
+    };
+
+    // A. 实心白圆（无 X 四轴凹口）必须被 PR #828 的 5x5 字形检验拒绝。
+    {
+        Image solid = make_book_base(1056);
+        const int cx = 1062, cy = 123;
+        for (int dy = -22; dy <= 22; ++dy) {
+            for (int dx = -22; dx <= 22; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                auto* p = solid.ptr(cx + dx, cy + dy);
+                if (d2 <= 100) {
+                    p[0] = p[1] = p[2] = 245;
+                } else if (d2 <= 440) {
+                    p[0] = 55;
+                    p[1] = 45;
+                    p[2] = 40;
+                }
+            }
+        }
+        EXPECT_FALSE(detect_friend_summary_popup(solid.view(), mapper).has_value());
+    }
+
+    // B. 偏移至 x=1086（原 1024..1096 边缘，放宽至 1010..1124）的真 X 字形 + 随 X 锚定的右侧深蓝书边，必须命中。
+    {
+        const int cx = 1086, cy = 126;
+        Image xbtn = make_book_base(cx - 6);
+        // 深色圆形底盘
+        for (int dy = -24; dy <= 24; ++dy) {
+            for (int dx = -24; dx <= 24; ++dx) {
+                if (dx * dx + dy * dy <= 480) {
+                    auto* p = xbtn.ptr(cx + dx, cy + dy);
+                    p[0] = 50;
+                    p[1] = 42;
+                    p[2] = 38;
+                }
+            }
+        }
+        // 白色 X 对角臂（半宽 10px，臂厚 ~3px）
+        for (int dy = -10; dy <= 10; ++dy) {
+            for (int dx = -10; dx <= 10; ++dx) {
+                if (std::abs(dx - dy) <= 2 || std::abs(dx + dy) <= 2) {
+                    auto* p = xbtn.ptr(cx + dx, cy + dy);
+                    p[0] = p[1] = p[2] = 248;
+                }
+            }
+        }
+        const auto hit = detect_friend_summary_popup(xbtn.view(), mapper);
+        EXPECT_TRUE(hit.has_value());
+        EXPECT_NEAR(static_cast<double>(hit->close_pt_720.x), static_cast<double>(cx), 2.5);
+        EXPECT_NEAR(static_cast<double>(hit->close_pt_720.y), static_cast<double>(cy), 2.5);
+    }
+}
