@@ -369,17 +369,31 @@ struct MiracleFeastRoundTracker {
     bool mask_uid = true;
     double pause_s = 1.5;
 
-    bool try_capture(TaskContext& ctx, const ImageView& frame, AutoCookTaskResult& res) {
-        if (!enabled || handled || ctx.should_stop() || ctx.ocr == nullptr || frame.empty()) {
+    bool try_capture(TaskContext& ctx,
+                     const ImageView& frame,
+                     AutoCookTaskResult& res,
+                     const MobileCookingVision* vision = nullptr) {
+        if (!enabled || handled || ctx.should_stop() || frame.empty()) {
             return false;
         }
-        const Rect full_roi{0, 0, frame.width(), frame.height()};
-        const auto hits = ctx.ocr->recognize(frame, full_roi);
         bool matched = false;
-        for (const auto& h : hits) {
-            if (is_miracle_feast_text(h.text)) {
+        if (vision != nullptr && ctx.mapper != nullptr) {
+            const CookResultTitleKind title = vision->detect_result_title(frame, *ctx.mapper);
+            if (title == CookResultTitleKind::MiracleFeast) {
                 matched = true;
-                break;
+            } else if (title == CookResultTitleKind::Perfect) {
+                handled = true;
+                return false;
+            }
+        }
+        if (!matched && ctx.ocr != nullptr) {
+            const Rect full_roi{0, 0, frame.width(), frame.height()};
+            const auto hits = ctx.ocr->recognize(frame, full_roi);
+            for (const auto& h : hits) {
+                if (is_miracle_feast_text(h.text)) {
+                    matched = true;
+                    break;
+                }
             }
         }
         if (!matched || ctx.should_stop()) {
@@ -591,7 +605,7 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
 
         if (cfg.auto_confirm && (armed || !cfg.skip_animation)) {
             if (auto rw = vision.detect_reward(fv, *ctx.mapper); rw.has_value() && (now - last_act) >= 0.40) {
-                (void)miracle_tracker.try_capture(ctx, fv, res);
+                (void)miracle_tracker.try_capture(ctx, fv, res, &vision);
                 if (ctx.should_stop()) break;
                 (void)ctx.touch->click(safe_cont_pt.x, safe_cont_pt.y);
                 ++res.rewards;
@@ -612,7 +626,7 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
                 miracle_tracker.handled = false;
             }
             if (auto sh = vision.detect_showcase(fv, *ctx.mapper); sh.has_value() && (now - last_act) >= 0.22) {
-                (void)miracle_tracker.try_capture(ctx, fv, res);
+                (void)miracle_tracker.try_capture(ctx, fv, res, &vision);
                 if (ctx.should_stop()) break;
                 (void)ctx.touch->click(safe_cont_pt.x, safe_cont_pt.y);
                 ++res.showcases;
@@ -787,28 +801,28 @@ bool CookStartButtonHit::dimmed() const {
 // ---- MobileCookingVision 实现 ----
 
 void MobileCookingVision::set_start_btn(const Image& img, double tpl_scale) {
-    start_btn_gray_ = img.empty() ? Image{} : to_gray8(img.view());
-    start_btn_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
+    start_btn_variants_.clear();
+    add_start_btn_variant(img, tpl_scale);
 }
 
 void MobileCookingVision::set_insufficient_btn(const Image& img, double tpl_scale) {
-    insufficient_btn_gray_ = img.empty() ? Image{} : to_gray8(img.view());
-    insufficient_btn_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
+    insufficient_btn_variants_.clear();
+    add_insufficient_btn_variant(img, tpl_scale);
 }
 
 void MobileCookingVision::set_explore_btn(const Image& img, double tpl_scale) {
-    explore_btn_gray_ = img.empty() ? Image{} : to_gray8(img.view());
-    explore_btn_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
+    explore_btn_variants_.clear();
+    add_explore_btn_variant(img, tpl_scale);
 }
 
 void MobileCookingVision::set_hq_title(const Image& img, double tpl_scale) {
-    hq_title_gray_ = img.empty() ? Image{} : to_gray8(img.view());
-    hq_title_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
+    hq_title_variants_.clear();
+    add_hq_title_variant(img, tpl_scale);
 }
 
 void MobileCookingVision::set_hq_cancel(const Image& img, double tpl_scale) {
-    hq_cancel_gray_ = img.empty() ? Image{} : to_gray8(img.view());
-    hq_cancel_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
+    hq_cancel_variants_.clear();
+    add_hq_cancel_variant(img, tpl_scale);
 }
 
 void MobileCookingVision::set_hq_confirm(const Image& img, double tpl_scale) {
@@ -823,21 +837,69 @@ void MobileCookingVision::set_skip_icon(const Image& bgra_or_bgr, double /*tpl_s
 
 void MobileCookingVision::set_reward_title(const Image& img, double tpl_scale) {
     stage_detector_.set_reward_title(img);
-    reward_title_gray_ = img.empty() ? Image{} : to_gray8(img.view());
-    reward_title_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
-    has_reward_title_tpl_ = !reward_title_gray_.empty();
+    reward_title_variants_.clear();
+    add_reward_title_variant(img, tpl_scale);
 }
 
 void MobileCookingVision::set_reward_continue(const Image& img, double tpl_scale) {
     stage_detector_.set_reward_continue(img);
-    reward_cont_gray_ = img.empty() ? Image{} : to_gray8(img.view());
-    reward_cont_scale_ = tpl_scale > 0.0 ? tpl_scale : 1.0;
-    has_reward_cont_tpl_ = !reward_cont_gray_.empty();
+    reward_cont_variants_.clear();
+    add_reward_continue_variant(img, tpl_scale);
 }
 
 void MobileCookingVision::set_showcase_leaves(const Image& img, double /*tpl_scale*/) {
     stage_detector_.set_showcase_leaves(img);
     has_showcase_tpl_ = !img.empty();
+}
+
+void MobileCookingVision::add_start_btn_variant(const Image& img, double tpl_scale) {
+    if (img.empty()) return;
+    start_btn_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+}
+
+void MobileCookingVision::add_insufficient_btn_variant(const Image& img, double tpl_scale) {
+    if (img.empty()) return;
+    insufficient_btn_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+}
+
+void MobileCookingVision::add_explore_btn_variant(const Image& img, double tpl_scale) {
+    if (img.empty()) return;
+    explore_btn_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+}
+
+void MobileCookingVision::add_hq_title_variant(const Image& img, double tpl_scale) {
+    if (img.empty()) return;
+    hq_title_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+}
+
+void MobileCookingVision::add_hq_cancel_variant(const Image& img, double tpl_scale) {
+    if (img.empty()) return;
+    hq_cancel_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+}
+
+void MobileCookingVision::add_reward_title_variant(const Image& img, double tpl_scale) {
+    if (!img.empty()) {
+        reward_title_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+    }
+    has_reward_title_tpl_ = !reward_title_variants_.empty();
+}
+
+void MobileCookingVision::add_reward_continue_variant(const Image& img, double tpl_scale) {
+    if (!img.empty()) {
+        reward_cont_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+    }
+    has_reward_cont_tpl_ = !reward_cont_variants_.empty();
+}
+
+void MobileCookingVision::add_miracle_marker(const Image& img, double tpl_scale) {
+    if (img.empty()) return;
+    miracle_marker_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
+}
+
+void MobileCookingVision::set_perfect_marker(const Image& img, double tpl_scale) {
+    perfect_marker_variants_.clear();
+    if (img.empty()) return;
+    perfect_marker_variants_.push_back({to_gray8(img.view()), tpl_scale > 0.0 ? tpl_scale : 1.0});
 }
 
 Result<bool> MobileCookingVision::load_from_resolver(const ResourceResolver& resolver) {
@@ -852,11 +914,19 @@ Result<bool> MobileCookingVision::load_from_resolver(const ResourceResolver& res
     };
 
     load_one("exploration/cook_start_btn.png", [&](const Image& im, double sc) { set_start_btn(im, sc); });
+    load_one("exploration/cook_start_btn_en.png", [&](const Image& im, double sc) { add_start_btn_variant(im, sc); });
     load_one("exploration/cook_insufficient_btn.png", [&](const Image& im, double sc) { set_insufficient_btn(im, sc); });
+    load_one("exploration/cook_insufficient_btn_en.png", [&](const Image& im, double sc) { add_insufficient_btn_variant(im, sc); });
     load_one("exploration/cook_explore_btn.png", [&](const Image& im, double sc) { set_explore_btn(im, sc); });
+    load_one("exploration/cook_explore_btn_en.png", [&](const Image& im, double sc) { add_explore_btn_variant(im, sc); });
     load_one("exploration/cook_hq_title.png", [&](const Image& im, double sc) { set_hq_title(im, sc); });
+    load_one("exploration/cook_hq_title_en.png", [&](const Image& im, double sc) { add_hq_title_variant(im, sc); });
     load_one("exploration/cook_hq_cancel.png", [&](const Image& im, double sc) { set_hq_cancel(im, sc); });
+    load_one("exploration/cook_hq_cancel_en.png", [&](const Image& im, double sc) { add_hq_cancel_variant(im, sc); });
     load_one("exploration/cook_hq_confirm.png", [&](const Image& im, double sc) { set_hq_confirm(im, sc); });
+    load_one("exploration/cook_miracle_fork.png", [&](const Image& im, double sc) { add_miracle_marker(im, sc); });
+    load_one("exploration/cook_miracle_feast_en.png", [&](const Image& im, double sc) { add_miracle_marker(im, sc); });
+    load_one("exploration/cook_perfect_en.png", [&](const Image& im, double sc) { set_perfect_marker(im, sc); });
 
     // stage_detector_ 内部保留 720P/1080P 归一化缩放因子，供 detect_skip / detect_showcase 无损采样。
     if (auto sr = stage_detector_.load_from_resolver(resolver); sr.ok()) {
@@ -864,20 +934,10 @@ Result<bool> MobileCookingVision::load_from_resolver(const ResourceResolver& res
         has_showcase_tpl_ = resolver.resolve_image("exploration/cook_showcase_leaves.png").has_value();
         ++loaded;
     }
-    if (auto p = resolver.resolve_image("exploration/cook_reward_title.png"); p.has_value()) {
-        if (auto img = load_png_file(*p); img.ok()) {
-            reward_title_gray_ = to_gray8(img.value.view());
-            reward_title_scale_ = resolver.resolve_image_scale_factor("exploration/cook_reward_title.png");
-            has_reward_title_tpl_ = !reward_title_gray_.empty();
-        }
-    }
-    if (auto p = resolver.resolve_image("exploration/cook_reward_continue.png"); p.has_value()) {
-        if (auto img = load_png_file(*p); img.ok()) {
-            reward_cont_gray_ = to_gray8(img.value.view());
-            reward_cont_scale_ = resolver.resolve_image_scale_factor("exploration/cook_reward_continue.png");
-            has_reward_cont_tpl_ = !reward_cont_gray_.empty();
-        }
-    }
+    load_one("exploration/cook_reward_title.png", [&](const Image& im, double sc) { add_reward_title_variant(im, sc); });
+    load_one("exploration/cook_reward_title_en.png", [&](const Image& im, double sc) { add_reward_title_variant(im, sc); });
+    load_one("exploration/cook_reward_continue.png", [&](const Image& im, double sc) { add_reward_continue_variant(im, sc); });
+    load_one("exploration/cook_reward_continue_en.png", [&](const Image& im, double sc) { add_reward_continue_variant(im, sc); });
 
     if (loaded == 0) {
         return Result<bool>::failure("未加载到自动烹饪识别模板");
@@ -886,7 +946,7 @@ Result<bool> MobileCookingVision::load_from_resolver(const ResourceResolver& res
 }
 
 bool MobileCookingVision::auto_cook_ready() const {
-    return !start_btn_gray_.empty() && !hq_title_gray_.empty() && !hq_cancel_gray_.empty() &&
+    return !start_btn_variants_.empty() && !hq_title_variants_.empty() && !hq_cancel_variants_.empty() &&
            has_skip_tpl_ && has_reward_title_tpl_ && has_reward_cont_tpl_;
 }
 
@@ -894,10 +954,44 @@ bool MobileCookingVision::assist_ready() const {
     return has_skip_tpl_ || has_reward_title_tpl_ || has_reward_cont_tpl_ || has_showcase_tpl_;
 }
 
+CookResultTitleKind MobileCookingVision::detect_result_title(const ImageView& frame,
+                                                             const CoordMapper& mapper) const {
+    if (frame.empty() || frame.channels() < 3) return CookResultTitleKind::None;
+    if (miracle_marker_variants_.empty() && perfect_marker_variants_.empty()) {
+        return CookResultTitleKind::None;
+    }
+    const Rect roi = mapper.map_roi(kResultTitleRoi720);
+    if (roi.empty()) return CookResultTitleKind::None;
+    const Image crop_gray = to_gray8(frame.subview(roi));
+    const double s = std::max(0.25, mapper.scale());
+
+    for (const auto& v : miracle_marker_variants_) {
+        const double eff_s = s * v.scale;
+        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
+            const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
+            if (mr.valid && mr.score >= kResultTitleCcThreshold) {
+                return CookResultTitleKind::MiracleFeast;
+            }
+        }
+    }
+    for (const auto& v : perfect_marker_variants_) {
+        const double eff_s = s * v.scale;
+        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
+            const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
+            if (mr.valid && mr.score >= kResultTitleCcThreshold) {
+                return CookResultTitleKind::Perfect;
+            }
+        }
+    }
+    return CookResultTitleKind::None;
+}
+
 std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const ImageView& frame,
                                                                           const CoordMapper& mapper) const {
     if (frame.empty() || frame.channels() < 3) return std::nullopt;
-    if (start_btn_gray_.empty() && insufficient_btn_gray_.empty()) return std::nullopt;
+    if (start_btn_variants_.empty() && insufficient_btn_variants_.empty()) return std::nullopt;
 
     const Rect roi = map_cook_roi(mapper, kStartBtnRoi720);
     if (roi.empty()) return std::nullopt;
@@ -906,13 +1000,15 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
     const double s = std::max(0.25, mapper.scale());
     const double vs = mapper.vertical_scale();
 
-    if (!start_btn_gray_.empty()) {
-        const double eff_s = s * start_btn_scale_;
-        const Image tpl = scale_tpl_xy(start_btn_gray_, eff_s, eff_s * vs,
+    std::optional<CookStartButtonHit> best_start;
+    for (const auto& v : start_btn_variants_) {
+        const double eff_s = s * v.scale;
+        const Image tpl = scale_tpl_xy(v.gray, eff_s, eff_s * vs,
                                        eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
             const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-            if (mr.valid && mr.score >= kStartBtnCcThreshold) {
+            if (mr.valid && mr.score >= kStartBtnCcThreshold &&
+                (!best_start.has_value() || mr.score > best_start->score)) {
                 const Rect local_box{mr.location.x, mr.location.y, tpl.width(), tpl.height()};
                 const ImageView patch = crop_bgr.subview(local_box);
                 int yellow = 0;
@@ -922,16 +1018,16 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
                 for (int y = 0; y < patch.height(); ++y) {
                     for (int x = 0; x < patch.width(); ++x) {
                         const std::uint8_t* p = patch.ptr(x, y);
-                        std::uint8_t h = 0, sat = 0, v = 0;
-                        bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+                        std::uint8_t h = 0, sat = 0, val = 0;
+                        bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, val);
                         if (h >= 15 && h <= 32) {
-                            if (sat >= kStartBtnYellowMinSat && v >= kStartBtnBrightMinVal) {
+                            if (sat >= kStartBtnYellowMinSat && val >= kStartBtnBrightMinVal) {
                                 ++yellow;
-                            } else if (sat >= kStartBtnDimmedMinSat && v >= kStartBtnDimmedMinVal &&
-                                       v < kStartBtnBrightMinVal) {
+                            } else if (sat >= kStartBtnDimmedMinSat && val >= kStartBtnDimmedMinVal &&
+                                       val < kStartBtnBrightMinVal) {
                                 ++dimmed_yellow;
                             }
-                        } else if (h >= 80 && h <= 105 && sat >= 80 && v >= 120) {
+                        } else if (h >= 80 && h <= 105 && sat >= 80 && val >= 120) {
                             ++teal;
                         }
                     }
@@ -950,19 +1046,24 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
                     hit.dimmed_yellow_ratio = d_ratio;
                     hit.enabled = (y_ratio >= kStartBtnYellowMinRatio);
                     hit.kind = CookButtonKind::Start;
-                    return hit;
+                    best_start = hit;
                 }
             }
         }
     }
+    if (best_start.has_value()) {
+        return best_start;
+    }
 
-    if (!insufficient_btn_gray_.empty()) {
-        const double eff_s = s * insufficient_btn_scale_;
-        const Image tpl = scale_tpl_xy(insufficient_btn_gray_, eff_s, eff_s * vs,
+    std::optional<CookStartButtonHit> best_insuff;
+    for (const auto& v : insufficient_btn_variants_) {
+        const double eff_s = s * v.scale;
+        const Image tpl = scale_tpl_xy(v.gray, eff_s, eff_s * vs,
                                        eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
             const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-            if (mr.valid && mr.score >= kStartBtnCcThreshold) {
+            if (mr.valid && mr.score >= kStartBtnCcThreshold &&
+                (!best_insuff.has_value() || mr.score > best_insuff->score)) {
                 const Rect local_box{mr.location.x, mr.location.y, tpl.width(), tpl.height()};
                 if (patch_gray_std(crop_gray.view(), local_box) >= 10.0) {
                     const Rect abs_box{roi.x + local_box.x, roi.y + local_box.y, local_box.w, local_box.h};
@@ -974,50 +1075,56 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
                     hit.dimmed_yellow_ratio = 0.0;
                     hit.enabled = false;
                     hit.kind = CookButtonKind::Insufficient;
-                    return hit;
+                    best_insuff = hit;
                 }
             }
         }
     }
-    return std::nullopt;
+    return best_insuff;
 }
 
 std::optional<CookExploreButtonHit> MobileCookingVision::detect_explore_button(const ImageView& frame,
                                                                                const CoordMapper& mapper) const {
-    if (explore_btn_gray_.empty() || frame.empty() || frame.channels() < 3) return std::nullopt;
+    if (explore_btn_variants_.empty() || frame.empty() || frame.channels() < 3) return std::nullopt;
     const Rect roi = map_cook_roi(mapper, kStartBtnRoi720);
     if (roi.empty()) return std::nullopt;
 
     const Image crop_bgr = to_bgr24(frame.subview(roi));
     const Image crop_gray = to_gray8(crop_bgr.view());
-    const double eff_s = std::max(0.25, mapper.scale()) * explore_btn_scale_;
+    const double s = std::max(0.25, mapper.scale());
     const double vs = mapper.vertical_scale();
-    const Image tpl = scale_tpl_xy(explore_btn_gray_, eff_s, eff_s * vs,
-                                   eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) return std::nullopt;
+    std::optional<CookExploreButtonHit> best_hit;
+    for (const auto& v : explore_btn_variants_) {
+        const double eff_s = s * v.scale;
+        const Image tpl = scale_tpl_xy(v.gray, eff_s, eff_s * vs,
+                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) continue;
 
-    const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-    if (!mr.valid || mr.score < kExploreBtnCcThreshold) return std::nullopt;
+        const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
+        if (!mr.valid || mr.score < kExploreBtnCcThreshold) continue;
+        if (best_hit.has_value() && mr.score <= best_hit->score) continue;
 
-    const Rect local_box{mr.location.x, mr.location.y, tpl.width(), tpl.height()};
-    const ImageView patch = crop_bgr.subview(local_box);
-    int teal = 0;
-    const int total = std::max(1, patch.width() * patch.height());
-    for (int y = 0; y < patch.height(); ++y) {
-        for (int x = 0; x < patch.width(); ++x) {
-            const std::uint8_t* p = patch.ptr(x, y);
-            std::uint8_t h = 0, sat = 0, v = 0;
-            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
-            if (h >= 80 && h <= 105 && sat >= 80 && v >= 120) {
-                ++teal;
+        const Rect local_box{mr.location.x, mr.location.y, tpl.width(), tpl.height()};
+        const ImageView patch = crop_bgr.subview(local_box);
+        int teal = 0;
+        const int total = std::max(1, patch.width() * patch.height());
+        for (int y = 0; y < patch.height(); ++y) {
+            for (int x = 0; x < patch.width(); ++x) {
+                const std::uint8_t* p = patch.ptr(x, y);
+                std::uint8_t h = 0, sat = 0, val = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, val);
+                if (h >= 80 && h <= 105 && sat >= 80 && val >= 120) {
+                    ++teal;
+                }
             }
         }
-    }
-    const double teal_ratio = static_cast<double>(teal) / static_cast<double>(total);
-    if (teal_ratio < kExploreBtnTealMinRatio) return std::nullopt;
+        const double teal_ratio = static_cast<double>(teal) / static_cast<double>(total);
+        if (teal_ratio < kExploreBtnTealMinRatio) continue;
 
-    const Rect abs_box{roi.x + local_box.x, roi.y + local_box.y, local_box.w, local_box.h};
-    return CookExploreButtonHit{abs_box.center(), abs_box, mr.score, teal_ratio};
+        const Rect abs_box{roi.x + local_box.x, roi.y + local_box.y, local_box.w, local_box.h};
+        best_hit = CookExploreButtonHit{abs_box.center(), abs_box, mr.score, teal_ratio};
+    }
+    return best_hit;
 }
 
 std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_button(
@@ -1031,8 +1138,14 @@ std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_b
     const double s = std::max(0.25, mapper.scale());
     const int bx = btn->box.x;
     const int bcy = btn->click_pt.y;
-    const int x0 = std::clamp(static_cast<int>(std::lround(bx - 148.0 * s)), 0, frame.width());
-    const int x1 = std::clamp(static_cast<int>(std::lround(bx - 74.0 * s)), 0, frame.width());
+    // #759：不同语言开始烹饪按钮模板裁切宽度不同，x 范围同时覆盖按钮左偏与 HUD 固定锚点。
+    const Point hud_plus = mapper.map_point(kQuantityPlusPoint720);
+    const int rel_x0 = static_cast<int>(std::lround(bx - 148.0 * s));
+    const int rel_x1 = static_cast<int>(std::lround(bx - 74.0 * s));
+    const int hud_x0 = static_cast<int>(std::lround(hud_plus.x - 32.0 * s));
+    const int hud_x1 = static_cast<int>(std::lround(hud_plus.x + 32.0 * s));
+    const int x0 = std::clamp(std::min(rel_x0, hud_x0), 0, frame.width());
+    const int x1 = std::clamp(std::max(rel_x1, hud_x1), 0, frame.width());
     const int y0 = std::clamp(static_cast<int>(std::lround(bcy - 26.0 * s)), 0, frame.height());
     const int y1 = std::clamp(static_cast<int>(std::lround(bcy + 42.0 * s)), 0, frame.height());
     const int min_w = std::max(10, static_cast<int>(std::lround(22.0 * s)));
@@ -1456,35 +1569,39 @@ std::optional<HighQualityWarningHit> MobileCookingVision::detect_high_quality_wa
     const double vs = mapper.vertical_scale();
 
     double title_cc = 0.0;
-    if (!hq_title_gray_.empty()) {
+    if (!hq_title_variants_.empty()) {
         const Rect roi = map_cook_roi(mapper, kHqTitleRoi720);
         const Image cg = to_gray8(frame.subview(roi));
-        const double eff_s = s * hq_title_scale_;
-        const Image tpl = scale_tpl_xy(hq_title_gray_, eff_s, eff_s * vs,
-                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-        if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
-            const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
-            if (mr.valid) title_cc = mr.score;
+        for (const auto& v : hq_title_variants_) {
+            const double eff_s = s * v.scale;
+            const Image tpl = scale_tpl_xy(v.gray, eff_s, eff_s * vs,
+                                           eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+            if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
+                const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
+                if (mr.valid && mr.score > title_cc) title_cc = mr.score;
+            }
         }
     }
 
     double cancel_cc = 0.0;
     Point cancel_pt = mapper.map_point(kHqCancelFallback720);
     bool cancel_located = false;
-    if (!hq_cancel_gray_.empty()) {
+    if (!hq_cancel_variants_.empty()) {
         const Rect roi = map_cook_roi(mapper, kHqCancelRoi720);
         const Image cg = to_gray8(frame.subview(roi));
-        const double eff_s = s * hq_cancel_scale_;
-        const Image tpl = scale_tpl_xy(hq_cancel_gray_, eff_s, eff_s * vs,
-                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-        if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
-            const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
-            if (mr.valid) {
-                cancel_cc = mr.score;
-                if (cancel_cc >= kHqStructuralCancelCc) {
-                    cancel_pt = {roi.x + mr.location.x + tpl.width() / 2,
-                                 roi.y + mr.location.y + tpl.height() / 2};
-                    cancel_located = true;
+        for (const auto& v : hq_cancel_variants_) {
+            const double eff_s = s * v.scale;
+            const Image tpl = scale_tpl_xy(v.gray, eff_s, eff_s * vs,
+                                           eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+            if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
+                const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
+                if (mr.valid && mr.score > cancel_cc) {
+                    cancel_cc = mr.score;
+                    if (cancel_cc >= kHqStructuralCancelCc) {
+                        cancel_pt = {roi.x + mr.location.x + tpl.width() / 2,
+                                     roi.y + mr.location.y + tpl.height() / 2};
+                        cancel_located = true;
+                    }
                 }
             }
         }
@@ -1540,58 +1657,70 @@ std::optional<CookHit> MobileCookingVision::detect_skip(const ImageView& frame,
 
 std::optional<double> MobileCookingVision::detect_reward_title(const ImageView& frame,
                                                                const CoordMapper& mapper) const {
-    if (reward_title_gray_.empty() || frame.empty() || frame.channels() < 3) return std::nullopt;
-    const Rect roi = mapper.map_roi({Anchor::TopCenter, -95.0, 130.0, 195.0, 85.0});
+    if (reward_title_variants_.empty() || frame.empty() || frame.channels() < 3) return std::nullopt;
+    // #759：加宽至 240px 以容纳英文「Items Obtained」结算标题。
+    const Rect roi = mapper.map_roi({Anchor::TopCenter, -120.0, 130.0, 240.0, 85.0});
     if (roi.empty()) return std::nullopt;
 
     const Image crop_bgr = to_bgr24(frame.subview(roi));
     const Image crop_gray = to_gray8(crop_bgr.view());
     const double s = std::max(0.25, mapper.scale());
-    const double eff_s = s * reward_title_scale_;
-    const Image tpl = scale_tpl(reward_title_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) return std::nullopt;
+    std::optional<double> best_score;
 
-    const MatchResult full = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-    if (full.valid && full.score >= CookingDetector::kRewardTitleCcThreshold) {
-        const Rect local_box{full.location.x, full.location.y, tpl.width(), tpl.height()};
-        if (has_gold_reward_title_ink(crop_bgr.subview(local_box))) {
-            return full.score;
-        }
-    }
+    for (const auto& v : reward_title_variants_) {
+        const double eff_s = s * v.scale;
+        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) continue;
 
-    // 闪光遮挡单字回退：三等分切片中任意 2 片命中 >= 0.80 且对齐误差 <= 3px*s 仍判定命中。
-    if (tpl.width() >= 18) {
-        const int cw = tpl.width() / 3;
-        struct SliceHit { int idx; Point expected_origin; double sc; };
-        std::vector<SliceHit> good;
-        for (int i = 0; i < 3; ++i) {
-            const ImageView sub = tpl.subview({i * cw, 0, cw, tpl.height()});
-            const MatchResult sm = match_template_best(crop_gray.view(), sub, MatchMethod::CCoeffNormed);
-            if (sm.valid && sm.score >= CookingDetector::kRewardTitleCharCcThreshold) {
-                good.push_back({i, {sm.location.x - i * cw, sm.location.y}, sm.score});
+        const MatchResult full = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
+        if (full.valid && full.score >= CookingDetector::kRewardTitleCcThreshold) {
+            const Rect local_box{full.location.x, full.location.y, tpl.width(), tpl.height()};
+            if (has_gold_reward_title_ink(crop_bgr.subview(local_box))) {
+                if (!best_score.has_value() || full.score > *best_score) {
+                    best_score = full.score;
+                }
+                continue;
             }
         }
-        const int tol = std::max(3, static_cast<int>(std::lround(3.0 * s)));
-        for (std::size_t i = 0; i < good.size(); ++i) {
-            for (std::size_t j = i + 1; j < good.size(); ++j) {
-                if (std::abs(good[i].expected_origin.x - good[j].expected_origin.x) <= tol &&
-                    std::abs(good[i].expected_origin.y - good[j].expected_origin.y) <= tol) {
-                    const int ox = std::clamp(good[i].expected_origin.x, 0, std::max(0, crop_bgr.width() - tpl.width()));
-                    const int oy = std::clamp(good[i].expected_origin.y, 0, std::max(0, crop_bgr.height() - tpl.height()));
-                    const Rect local_box{ox, oy, tpl.width(), tpl.height()};
-                    if (has_gold_reward_title_ink(crop_bgr.subview(local_box))) {
-                        return std::min(good[i].sc, good[j].sc);
+
+        // 闪光遮挡单字回退：三等分切片中任意 2 片命中 >= 0.80 且对齐误差 <= 3px*s 仍判定命中。
+        if (tpl.width() >= 18) {
+            const int cw = tpl.width() / 3;
+            struct SliceHit { int idx; Point expected_origin; double sc; };
+            std::vector<SliceHit> good;
+            for (int i = 0; i < 3; ++i) {
+                const ImageView sub = tpl.subview({i * cw, 0, cw, tpl.height()});
+                const MatchResult sm = match_template_best(crop_gray.view(), sub, MatchMethod::CCoeffNormed);
+                if (sm.valid && sm.score >= CookingDetector::kRewardTitleCharCcThreshold) {
+                    good.push_back({i, {sm.location.x - i * cw, sm.location.y}, sm.score});
+                }
+            }
+            const int tol = std::max(3, static_cast<int>(std::lround(3.0 * s)));
+            for (std::size_t i = 0; i < good.size(); ++i) {
+                for (std::size_t j = i + 1; j < good.size(); ++j) {
+                    if (std::abs(good[i].expected_origin.x - good[j].expected_origin.x) <= tol &&
+                        std::abs(good[i].expected_origin.y - good[j].expected_origin.y) <= tol) {
+                        const int ox = std::clamp(good[i].expected_origin.x, 0, std::max(0, crop_bgr.width() - tpl.width()));
+                        const int oy = std::clamp(good[i].expected_origin.y, 0, std::max(0, crop_bgr.height() - tpl.height()));
+                        const Rect local_box{ox, oy, tpl.width(), tpl.height()};
+                        if (has_gold_reward_title_ink(crop_bgr.subview(local_box))) {
+                            const double sc = std::min(good[i].sc, good[j].sc);
+                            if (!best_score.has_value() || sc > *best_score) {
+                                best_score = sc;
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    return std::nullopt;
+    return best_score;
 }
 
 std::optional<CookHit> MobileCookingVision::detect_reward(const ImageView& frame,
                                                           const CoordMapper& mapper) const {
-    if (reward_cont_gray_.empty() || reward_title_gray_.empty() || frame.empty() || frame.channels() < 3) {
+    if (reward_cont_variants_.empty() || reward_title_variants_.empty() ||
+        frame.empty() || frame.channels() < 3) {
         return std::nullopt;
     }
     const Rect cont_roi = mapper.map_roi({Anchor::BottomCenter, -110.0, -100.0, 220.0, 80.0});
@@ -1599,18 +1728,25 @@ std::optional<CookHit> MobileCookingVision::detect_reward(const ImageView& frame
 
     const Image cont_gray = to_gray8(frame.subview(cont_roi));
     const double s = std::max(0.25, mapper.scale());
-    const double eff_s = s * reward_cont_scale_;
-    const Image tpl = scale_tpl(reward_cont_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    if (tpl.width() > cont_gray.width() || tpl.height() > cont_gray.height()) return std::nullopt;
+    double best_cont_sc = -1.0;
+    Rect best_abs_box{};
+    for (const auto& v : reward_cont_variants_) {
+        const double eff_s = s * v.scale;
+        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        if (tpl.width() > cont_gray.width() || tpl.height() > cont_gray.height()) continue;
 
-    const MatchResult mr = match_template_best(cont_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-    if (!mr.valid || mr.score < CookingDetector::kRewardContinueCcThreshold) return std::nullopt;
+        const MatchResult mr = match_template_best(cont_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
+        if (mr.valid && mr.score >= CookingDetector::kRewardContinueCcThreshold && mr.score > best_cont_sc) {
+            best_cont_sc = mr.score;
+            best_abs_box = {cont_roi.x + mr.location.x, cont_roi.y + mr.location.y, tpl.width(), tpl.height()};
+        }
+    }
+    if (best_cont_sc < 0.0) return std::nullopt;
 
     const auto title_sc = detect_reward_title(frame, mapper);
     if (!title_sc.has_value()) return std::nullopt;
 
-    const Rect abs_box{cont_roi.x + mr.location.x, cont_roi.y + mr.location.y, tpl.width(), tpl.height()};
-    return CookHit{CookStage::RewardContinue, CookingDetector::safe_continue_point(mapper), abs_box, *title_sc, mr.score};
+    return CookHit{CookStage::RewardContinue, CookingDetector::safe_continue_point(mapper), best_abs_box, *title_sc, best_cont_sc};
 }
 
 std::optional<CookHit> MobileCookingVision::detect_showcase(const ImageView& frame,
@@ -1634,12 +1770,57 @@ bool is_miracle_feast_text(std::string_view text) {
             i += 2;
             continue;
         }
-        compact.push_back(static_cast<char>(c));
+        compact.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c));
     }
     return compact.find("奇迹的盛宴") != std::string::npos ||
            compact.find("奇跡的盛宴") != std::string::npos ||
-           compact.find("奇蹟的盛宴") != std::string::npos;
+           compact.find("奇蹟的盛宴") != std::string::npos ||
+           compact.find("miraclefeast") != std::string::npos;
 }
+
+bool is_cook_backpack_full_text(std::string_view text) {
+    if (text.empty()) return false;
+    std::string compact;
+    compact.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (i + 2 < text.size() && c == 0xE3 &&
+            static_cast<unsigned char>(text[i + 1]) == 0x80 &&
+            static_cast<unsigned char>(text[i + 2]) == 0x80) {
+            i += 2;
+            continue;
+        }
+        compact.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c));
+    }
+    static constexpr std::array<std::string_view, 8> kPhrases = {
+        "背包已满", "背包已滿", "请先清理背包", "請先清理背包",
+        "inventoryisfull", "backpackisfull", "inventoryfull", "backpackfull",
+    };
+    for (std::string_view phrase : kPhrases) {
+        if (compact.find(phrase) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
+constexpr double kBackpackPollS = 0.25;
+constexpr double kBackpackWatchS = 2.0;
+
+bool detect_cook_backpack_full(TaskContext& ctx, const ImageView& frame) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || frame.empty()) return false;
+    const Rect roi = ctx.mapper->map_roi(MobileCookingVision::kBackpackToastRoi720);
+    if (roi.empty()) return false;
+    const auto hits = ctx.ocr->recognize(frame, roi);
+    std::string merged;
+    for (const auto& h : hits) {
+        merged += h.text;
+    }
+    return is_cook_backpack_full_text(merged);
+}
+} // namespace
 
 // ---- 主动连续做菜状态机入口 ----
 
@@ -1760,7 +1941,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             if (now >= next_skip_at) {
                 if ((d.kind == MobileCookingSkipController::Kind::Stage2 ||
                      d.kind == MobileCookingSkipController::Kind::Reward) &&
-                    preflight_miracle.try_capture(ctx, fv, res)) {
+                    preflight_miracle.try_capture(ctx, fv, res, &vision)) {
                     start_deadline = std::max(start_deadline, ctx.clock->now_s() + 4.0);
                     hard_start_deadline = std::max(hard_start_deadline, start_deadline + 12.0);
                     continue;
@@ -2016,8 +2197,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         int disabled_streak = 0;
         std::optional<double> disabled_since;
         bool left_main_screen = false;
-        bool seen_cook_overlay = false;
         int return_menu_streak = 0;
+        bool reward_seen = false;
+        double next_backpack_check = click_started;
         // #728：主动烹饪已由本状态机在校验后的烹饪界面点击「开始烹饪」并受 round_deadline 约束，
         // 取消 8 秒菜单门控，避免 Stage 1 漏检后超过 8 秒彻底不再识别跳过与「获得物品」结算页。
         MobileCookingSkipController skip_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
@@ -2029,7 +2211,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             cfg.miracle_feast_screenshot_mask_uid,
             cfg.miracle_feast_pause_s,
         };
-        bool round_finished = false;
+        bool returned_to_menu = false;
         bool aborted = false;
 
         while (!ctx.should_stop()) {
@@ -2079,6 +2261,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                     ctx.clock->sleep_s(0.25);
                     const double now_done = ctx.clock->now_s();
                     click_started = now_done;
+                    next_backpack_check = now_done;
                     round_deadline = std::max(round_deadline, now_done + round_budget_s);
                     hard_round_deadline = std::max(hard_round_deadline, round_deadline + 12.0);
                     next_hq_confirm_at = now_done + std::max(0.0, cfg.hq_confirm_retry_s);
@@ -2096,7 +2279,29 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
 
             const bool reward_overlay = has_reward_overlay(fv);
             const auto btn = reward_overlay ? std::nullopt : vision.detect_cook_button(fv, *ctx.mapper);
-            if (btn.has_value() && !btn->dimmed() && (left_main_screen || seen_cook_overlay)) {
+            // #837 / #910：背包满时仍可能播放过场但不给物品，需检查顶部背包满提示并安全停机；
+            // 按 #910/#912 仅依满包停机，不再以未确认获得物品提前中断。
+            const bool returned = btn.has_value() && !btn->dimmed() && left_main_screen;
+            const bool check_due =
+                now >= next_backpack_check && (now - click_started) <= kBackpackWatchS;
+            if (!reward_seen && (returned || check_due)) {
+                const bool full = detect_cook_backpack_full(ctx, fv);
+                if (ctx.should_stop()) {
+                    aborted = true;
+                    break;
+                }
+                next_backpack_check = now + kBackpackPollS;
+                if (full) {
+                    res.stop_reason = "backpack_full";
+                    res.message = "背包已满，请先清理背包。自动做菜已停止（已完成 " +
+                                  std::to_string(res.rounds_completed) + " 轮，本轮未计入）。";
+                    detail::emit_warn(ctx, res.message);
+                    aborted = true;
+                    break;
+                }
+            }
+
+            if (returned) {
                 // 若仍处于 Stage 2（尚未经历结算收束），要求连续 2 帧非暗幕按钮再确认回主界面，
                 // 防止跳过动画与「获得物品」淡入之间闪现 1 帧底层烹饪菜单导致提前结束本轮。
                 const int need_return_frames = skip_ctrl.in_stage2() ? 2 : 1;
@@ -2109,7 +2314,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                     if (cfg.settle_s > 0.0) {
                         ctx.clock->sleep_s(cfg.settle_s);
                     }
-                    round_finished = true;
+                    returned_to_menu = true;
                     break;
                 }
                 ctx.clock->sleep_s(cfg.poll_s);
@@ -2124,12 +2329,15 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 disabled_since = std::nullopt;
                 left_main_screen = true;
                 const auto d = skip_ctrl.step(fv, *ctx.mapper, now, true);
+                if (d.kind == MobileCookingSkipController::Kind::Reward ||
+                    d.kind == MobileCookingSkipController::Kind::RewardFade) {
+                    reward_seen = true;
+                }
                 if (d.action != MobileCookingSkipController::Action::None) {
-                    seen_cook_overlay = true;
                     if (now >= next_act_at) {
                         if ((d.kind == MobileCookingSkipController::Kind::Stage2 ||
                              d.kind == MobileCookingSkipController::Kind::Reward) &&
-                            round_miracle.try_capture(ctx, fv, res)) {
+                            round_miracle.try_capture(ctx, fv, res, &vision)) {
                             round_deadline = std::max(round_deadline, ctx.clock->now_s() + 10.0);
                             hard_round_deadline = std::max(hard_round_deadline, round_deadline + 12.0);
                             continue;
@@ -2150,7 +2358,6 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                     step_sleep = skip_ctrl.in_stage2() ? std::min(cfg.poll_s, cfg.stage2_poll_s) : cfg.poll_s;
                 } else if (d.kind == MobileCookingSkipController::Kind::RewardFade ||
                            d.kind == MobileCookingSkipController::Kind::RewardClosing) {
-                    seen_cook_overlay = true;
                     step_sleep = (d.kind == MobileCookingSkipController::Kind::RewardFade)
                                      ? std::min(cfg.poll_s, cfg.stage2_poll_s)
                                      : cfg.poll_s;
@@ -2226,7 +2433,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             ctx.clock->sleep_s(step_sleep);
         }
 
-        if (aborted || !round_finished) {
+        if (aborted || !returned_to_menu) {
             break;
         }
     }

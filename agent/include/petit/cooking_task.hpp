@@ -168,10 +168,20 @@ struct CookExploreButtonHit {
     double teal_ratio = 0.0;
 };
 
+// 烹饪结算页左上角结果标题视觉分类（#759 叉子图标与英文标题模板）。
+enum class CookResultTitleKind {
+    None,
+    MiracleFeast,
+    Perfect,
+};
+
 class MobileCookingVision {
 public:
     // 全部几何常量均依据移动端 1280x720 实机标定清单校准，按 CoordMapper 等比映射至 1080P/异形屏。
     static constexpr RoiSpec kStartBtnRoi720{Anchor::BottomRight, -264.0, -104.0, 256.0, 88.0};
+    static constexpr RoiSpec kResultTitleRoi720{Anchor::TopLeft, 20.0, 12.0, 330.0, 80.0};
+    static constexpr RoiSpec kBackpackToastRoi720{Anchor::TopCenter, -275.0, 115.0, 550.0, 135.0};
+    static constexpr double kResultTitleCcThreshold = 0.80;
     static constexpr RoiSpec kHqTitleRoi720{Anchor::TopCenter, -240.0, 82.0, 480.0, 64.0};
     static constexpr RoiSpec kHqCancelRoi720{Anchor::BottomCenter, -270.0, -140.0, 285.0, 84.0};
     static constexpr RoiSpec kHqConfirmRoi720{Anchor::BottomCenter, -10.0, -140.0, 285.0, 84.0};
@@ -231,8 +241,22 @@ public:
     void set_reward_continue(const Image& img, double tpl_scale = 1.0);
     void set_showcase_leaves(const Image& img, double tpl_scale = 1.0);
 
+    // 多语言变体与结果标题图标追加接口（#759 英文模板与叉子图标支持）。
+    void add_start_btn_variant(const Image& img, double tpl_scale = 1.0);
+    void add_insufficient_btn_variant(const Image& img, double tpl_scale = 1.0);
+    void add_explore_btn_variant(const Image& img, double tpl_scale = 1.0);
+    void add_hq_title_variant(const Image& img, double tpl_scale = 1.0);
+    void add_hq_cancel_variant(const Image& img, double tpl_scale = 1.0);
+    void add_reward_title_variant(const Image& img, double tpl_scale = 1.0);
+    void add_reward_continue_variant(const Image& img, double tpl_scale = 1.0);
+    void add_miracle_marker(const Image& img, double tpl_scale = 1.0);
+    void set_perfect_marker(const Image& img, double tpl_scale = 1.0);
+
     bool auto_cook_ready() const;
     bool assist_ready() const;
+
+    CookResultTitleKind detect_result_title(const ImageView& frame,
+                                            const CoordMapper& mapper) const;
 
     std::optional<CookStartButtonHit> detect_cook_button(const ImageView& frame,
                                                          const CoordMapper& mapper) const;
@@ -260,40 +284,39 @@ public:
     static bool match_hq_modal_structure(const ImageView& frame_bgr, const CoordMapper& mapper);
 
 private:
-    Image start_btn_gray_;
-    double start_btn_scale_ = 1.0;
+    struct TplVariant {
+        Image gray;
+        double scale = 1.0;
+    };
 
-    Image insufficient_btn_gray_;
-    double insufficient_btn_scale_ = 1.0;
-
-    Image explore_btn_gray_;
-    double explore_btn_scale_ = 1.0;
-
-    Image hq_title_gray_;
-    double hq_title_scale_ = 1.0;
-
-    Image hq_cancel_gray_;
-    double hq_cancel_scale_ = 1.0;
+    std::vector<TplVariant> start_btn_variants_;
+    std::vector<TplVariant> insufficient_btn_variants_;
+    std::vector<TplVariant> explore_btn_variants_;
+    std::vector<TplVariant> hq_title_variants_;
+    std::vector<TplVariant> hq_cancel_variants_;
 
     Image hq_confirm_gray_;
     double hq_confirm_scale_ = 1.0;
 
     // 复用 CookingDetector 处理 skip_icon / reward_title / reward_continue / showcase_leaves。
     CookingDetector stage_detector_;
-    Image reward_title_gray_;
-    double reward_title_scale_ = 1.0;
-    Image reward_cont_gray_;
-    double reward_cont_scale_ = 1.0;
+    std::vector<TplVariant> reward_title_variants_;
+    std::vector<TplVariant> reward_cont_variants_;
+    std::vector<TplVariant> miracle_marker_variants_;
+    std::vector<TplVariant> perfect_marker_variants_;
     bool has_skip_tpl_ = false;
     bool has_reward_title_tpl_ = false;
     bool has_reward_cont_tpl_ = false;
     bool has_showcase_tpl_ = false;
 };
 
-// ---- 3. 奇迹盛宴 OCR 识别与任务入口 ----
+// ---- 3. 奇迹盛宴与背包满 OCR 识别及任务入口 ----
 
-// 严格匹配简体/繁体「奇迹的盛宴」「奇跡的盛宴」「奇蹟的盛宴」（忽略空白字符）。
+// 严格匹配简体/繁体「奇迹的盛宴」「奇跡的盛宴」「奇蹟的盛宴」与英文「Miracle Feast」（忽略空白字符）。
 bool is_miracle_feast_text(std::string_view text);
+
+// 匹配顶部背包已满提示（中/繁/英，#837 防背包满后重复烹饪与误计轮数）。
+bool is_cook_backpack_full_text(std::string_view text);
 
 // 执行 PetitAutoCooking（支持 auto_cook 主动 5 连做菜与 assist_only 兼容模式）。
 // vision_override 仅供离线单测直接注入自定义模板；生产路径传 nullptr 自动从 ctx.resolver 加载。
