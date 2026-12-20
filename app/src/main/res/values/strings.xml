@@ -3200,4 +3200,14 @@
     <string name="user_guide_ch4_body">- **直触操作**：后台运行时可直接点击或滑动预览画面手动微调角色位置，任务暂停或空闲时即可当「小窗远程操控」使用。\n- **贴边悬浮键盘**：点击预览区快捷按钮可唤出可拖拽贴边的输入键盘，方便在后台虚拟屏内输入礼包码或聊天文字。\n- **全屏预览 &amp; 切回主屏**：点预览右上角可放大全屏查看；需要接管手操时，可一键将后台游戏无损迁回主屏。\n- **画中画（PiP）与屏保**：在「外观与通知提醒」开启回桌面自动进画中画，或在任务快捷选项中开启运行期自动屏保防误触省电。</string>
     <string name="user_guide_ch5_body">- **智能温控守卫**：默认开启（42°C 降频 / 45°C 暂停保护），长时间挂机建议保持开启，防止过热掉帧或损伤电池。\n- **本地视觉推理线程与精度**：默认自动按本机 CPU 核数 50% 硬上限分配，避免抢占游戏主线程导致卡顿。\n- **实验性设置（默认收起）**：\n  - **鱼影暗夜 LUT 预处理**：仅在极暗夜间水面看不清鱼影时按需开启，白天建议保持关闭以防误判。\n  - **抛竿倍率缓存**：记录自动学习到的抛竿距离修正倍率；更换分辨率或模型后若抛竿偏近/偏远，可在此一键重置。\n  - **预览补帧 / 稳帧**：属于高风险 GPU/驱动特性，默认关闭；仅在确认本机兼容时开启。</string>
     <string name="user_guide_ch6_body">**Q1：Shizuku 显示未连接或中途断开怎么办？**\n- 请检查系统是否开启了「暂停无线调试」或后台省电限制，给 Shizuku 与本应用开启「无限制」电池白名单并锁定后台。\n\n**Q2：按钮点击偏位或识别不到界面？**\n- 确认游戏内画质与 HUD 缩放未做极端改动；如确因特殊屏幕比例导致少量点位偏移，可开启底部「开发者模式 → 实机校准模式」微调对应点位。\n\n**Q3：遇到异常如何反馈？**\n- 进入「日志与诊断 → 导出日志」，连同问题描述提交到官方 GitHub Issues（`huanxin886/PetitMeow`）。\n\n**Q4：本软件是否收费？**\n- **完全免费开源！** 若您通过任何渠道付费购买，请立即退款并举报倒卖商家。</string>
+    <string name="album_extended_title">万象收藏其他大类（已同步）</string>
+    <string name="album_major_plant">植物</string>
+    <string name="album_major_furniture">家具</string>
+    <string name="album_major_clothing">服饰</string>
+    <string name="album_major_dish">菜肴</string>
+    <string name="album_major_misc">杂物</string>
+    <string name="album_unlocked_count">%1$d 项已解锁</string>
+    <string name="album_item_separator">、</string>
+    <string name="album_unlocked_more_suffix">\u0020等 %1$d 项</string>
+    <string name="album_unlocked_preview">已解锁：%1$s%2$s</string>
 </resources>

@@ -232,17 +232,18 @@ private fun AlbumExtendedCategoriesCard(
             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
         ) {
             Text(
-                text = "万象收藏其他大类（已同步）",
+                text = stringResource(R.string.album_extended_title),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
+            val itemSeparator = stringResource(R.string.album_item_separator)
             records.forEach { record ->
                 val majorLabel = when (record.major) {
-                    "plant" -> "植物"
-                    "furniture" -> "家具"
-                    "clothing" -> "服饰"
-                    "dish" -> "菜肴"
-                    "misc" -> "杂物"
+                    "plant" -> stringResource(R.string.album_major_plant)
+                    "furniture" -> stringResource(R.string.album_major_furniture)
+                    "clothing" -> stringResource(R.string.album_major_clothing)
+                    "dish" -> stringResource(R.string.album_major_dish)
+                    "misc" -> stringResource(R.string.album_major_misc)
                     else -> record.major
                 }
                 val (collected, total) = record.summaryProgress()
@@ -269,7 +270,7 @@ private fun AlbumExtendedCategoriesCard(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = if (total > 0) "$collected / $total" else "${unlocked.size} 项已解锁",
+                            text = if (total > 0) "$collected / $total" else stringResource(R.string.album_unlocked_count, unlocked.size),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
@@ -297,10 +298,10 @@ private fun AlbumExtendedCategoriesCard(
                         )
                     }
                     if (matchedItems.isNotEmpty()) {
-                        val preview = matchedItems.take(8).joinToString("、")
-                        val suffix = if (matchedItems.size > 8) " 等 ${matchedItems.size} 项" else ""
+                        val preview = matchedItems.take(8).joinToString(itemSeparator)
+                        val suffix = if (matchedItems.size > 8) stringResource(R.string.album_unlocked_more_suffix, matchedItems.size) else ""
                         Text(
-                            text = "已解锁：$preview$suffix",
+                            text = stringResource(R.string.album_unlocked_preview, preview, suffix),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
