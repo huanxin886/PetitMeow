@@ -73,14 +73,154 @@ bool HarvestToastOcr::is_new_catch_text(std::string_view text) {
            contains_ci(text, "my first");
 }
 
+bool HarvestToastOcr::is_trailing_qty_text(std::string_view text) {
+    const std::string t = trim_ws(text);
+    if (t.empty()) return false;
+    std::size_t i = 0;
+    if (t[0] == 'x' || t[0] == 'X' || t[0] == '+') {
+        i = 1;
+    } else if (t.size() >= 2 && static_cast<unsigned char>(t[0]) == 0xC3 &&
+               static_cast<unsigned char>(t[1]) == 0x97) {
+        // UTF-8 '×'
+        i = 2;
+    } else {
+        return false;
+    }
+    if (i >= t.size()) return false;
+    for (; i < t.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(t[i]))) return false;
+    }
+    return true;
+}
+
+bool HarvestToastOcr::is_friend_catch_toast(const ImageView& frame,
+                                            const CoordMapper& mapper,
+                                            double center_y_720) {
+    if (frame.empty() || frame.channels() < 3) return false;
+    const double scale = std::max(0.25, mapper.scale());
+    const int half_h = std::max(8, static_cast<int>(std::lround(20.0 * scale)));
+    const int x0 = std::clamp(static_cast<int>(std::lround(68.0 * scale)), 0, frame.width() - 1);
+    const int x1 = std::clamp(static_cast<int>(std::lround(220.0 * scale)), x0 + 1, frame.width());
+    const int cy = static_cast<int>(std::lround(center_y_720 * scale));
+    if (cy - half_h < 0 || cy + half_h + 1 > frame.height()) return false;
+
+    const int left_x1 = std::min(x1, x0 + std::max(1, static_cast<int>(std::lround(70.0 * scale))));
+    const double upper_thresh = -6.0 * scale;
+    const double lower_thresh = 5.0 * scale;
+    int white_px = 0;
+    double white_y_sum = 0.0;
+    int upper_white_px = 0;
+    int lower_white_px = 0;
+    int left_white_px = 0;
+    std::vector<int> all_v;
+    std::vector<int> sub_v;
+    all_v.reserve(static_cast<std::size_t>((2 * half_h + 1) * (x1 - x0)));
+
+    const int sub_y0 = cy + static_cast<int>(std::lround(6.0 * scale));
+    const int sub_y1 = std::min(cy + half_h + 1, cy + static_cast<int>(std::lround(19.0 * scale)));
+
+    for (int y = cy - half_h; y <= cy + half_h; ++y) {
+        const std::uint8_t* row = frame.data() + y * frame.stride();
+        for (int x = x0; x < x1; ++x) {
+            const std::uint8_t* px = row + x * frame.channels();
+            const int b = px[0], g = px[1], r = px[2];
+            const int vmax = std::max({r, g, b});
+            const int vmin = std::min({r, g, b});
+            const int sat = vmax > 0 ? ((vmax - vmin) * 255) / vmax : 0;
+            all_v.push_back(vmax);
+            if (y >= sub_y0 && y < sub_y1 && x < left_x1) {
+                sub_v.push_back(vmax);
+            }
+            if (sat < 55 && vmax > 205) {
+                const double rel_y = static_cast<double>(y - cy);
+                ++white_px;
+                white_y_sum += rel_y;
+                if (rel_y <= upper_thresh) ++upper_white_px;
+                if (rel_y >= lower_thresh) ++lower_white_px;
+                if (y <= cy && x < left_x1) ++left_white_px;
+            }
+        }
+    }
+    const double area_scale = scale * scale;
+    const int min_white = std::max(12, static_cast<int>(std::lround(35.0 * area_scale)));
+    if (white_px < min_white || all_v.empty() || sub_v.empty()) return false;
+
+    const double white_mean_y = white_y_sum / static_cast<double>(white_px);
+    const bool shifted_up =
+        white_mean_y <= -4.5 * scale &&
+        upper_white_px >= std::max(static_cast<int>(std::lround(25.0 * area_scale)),
+                                   static_cast<int>(white_px * 0.45)) &&
+        lower_white_px <= std::max(static_cast<int>(std::lround(8.0 * area_scale)),
+                                   static_cast<int>(white_px * 0.08)) &&
+        left_white_px >= std::max(8, static_cast<int>(std::lround(25.0 * area_scale)));
+    if (!shifted_up) return false;
+
+    std::nth_element(all_v.begin(), all_v.begin() + all_v.size() * 35 / 100, all_v.end());
+    const double pill_bg_v = static_cast<double>(all_v[all_v.size() * 35 / 100]);
+    std::nth_element(sub_v.begin(), sub_v.begin() + sub_v.size() * 20 / 100, sub_v.end());
+    const double sub_p20 = static_cast<double>(sub_v[sub_v.size() * 20 / 100]);
+    if (sub_p20 > pill_bg_v + 30.0) return false;
+
+    const double sub_v_thresh = std::clamp(pill_bg_v + 40.0, 125.0, 195.0);
+    int left_sub_px = 0;
+    for (int y = sub_y0; y < sub_y1; ++y) {
+        const std::uint8_t* row = frame.data() + y * frame.stride();
+        for (int x = x0; x < left_x1; ++x) {
+            const std::uint8_t* px = row + x * frame.channels();
+            const int b = px[0], g = px[1], r = px[2];
+            const int vmax = std::max({r, g, b});
+            const int vmin = std::min({r, g, b});
+            const int sat = vmax > 0 ? ((vmax - vmin) * 255) / vmax : 0;
+            if (sat < 65 && vmax >= sub_v_thresh && vmax <= 215) {
+                ++left_sub_px;
+            }
+        }
+    }
+    const int min_sub = std::max(6, static_cast<int>(std::lround(18.0 * area_scale)));
+    const int max_sub = std::max(min_sub + 10, static_cast<int>(std::lround(580.0 * area_scale)));
+    return left_sub_px >= min_sub && left_sub_px <= max_sub;
+}
+
+bool HarvestToastOcr::has_friend_subline_in_slot(const std::vector<OcrHit>& hits,
+                                                 int main_bx,
+                                                 int main_cy,
+                                                 int main_bh,
+                                                 double scale,
+                                                 double min_sub_score) {
+    const double s = std::max(0.25, scale);
+    const double dy_min = 12.0 * s;
+    const double dy_max = 28.0 * s;
+    const double bx_tol = 36.0 * s;
+    const int bh_min = std::max(4, static_cast<int>(std::lround(7.0 * s)));
+    const int bh_max = std::max(bh_min + 4, static_cast<int>(std::lround(24.0 * s)));
+    const int bh_pad = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    for (const auto& h : hits) {
+        const std::string t = trim_ws(h.text);
+        if (t.empty() || h.score < min_sub_score) continue;
+        if (h.box.h < bh_min || h.box.h > bh_max) continue;
+        const int sub_cy = h.box.y + h.box.h / 2;
+        const double dy = static_cast<double>(sub_cy - main_cy);
+        if (dy < dy_min || dy > dy_max) continue;
+        if (std::abs(h.box.x - main_bx) > bx_tol) continue;
+        if (main_bh > 0 && h.box.h > main_bh + bh_pad) continue;
+        if (is_trailing_qty_text(t) || is_radiant_text(t) || is_new_catch_text(t)) continue;
+        return true;
+    }
+    return false;
+}
+
 std::optional<HarvestObservation> HarvestToastOcr::parse_ocr_hits(const std::vector<OcrHit>& hits,
                                                                   std::string_view kind_hint,
-                                                                  std::string_view source) const {
+                                                                  std::string_view source,
+                                                                  double scale) const {
     struct RowItem {
         int cy = 0;
         int bx = 0;
+        int bh = 0;
         std::string text;
     };
+    // 对齐上游 #811：行聚类容差从 20px 收紧至 10px（按 scale 缩放），避免主行与下方 12..28px 的好友昵称副行被合并。
+    const int merge_tol = std::max(4, static_cast<int>(std::lround(10.0 * std::max(0.25, scale))));
     std::vector<std::vector<RowItem>> rows;
     for (const auto& h : hits) {
         const std::string t = trim_ws(h.text);
@@ -88,14 +228,14 @@ std::optional<HarvestObservation> HarvestToastOcr::parse_ocr_hits(const std::vec
         const int cy = h.box.y + h.box.h / 2;
         bool placed = false;
         for (auto& grp : rows) {
-            if (std::abs(grp.front().cy - cy) <= 20) {
-                grp.push_back(RowItem{cy, h.box.x, t});
+            if (std::abs(grp.front().cy - cy) <= merge_tol) {
+                grp.push_back(RowItem{cy, h.box.x, h.box.h, t});
                 placed = true;
                 break;
             }
         }
         if (!placed) {
-            rows.push_back({RowItem{cy, h.box.x, t}});
+            rows.push_back({RowItem{cy, h.box.x, h.box.h, t}});
         }
     }
     if (rows.empty()) return std::nullopt;
@@ -104,15 +244,43 @@ std::optional<HarvestObservation> HarvestToastOcr::parse_ocr_hits(const std::vec
     std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
         return a.front().cy > b.front().cy;
     });
+    for (auto& grp : rows) {
+        std::sort(grp.begin(), grp.end(), [](const RowItem& a, const RowItem& b) {
+            return a.bx < b.bx;
+        });
+    }
+
+    // 联机好友 Toast 过滤：同时标记主行与对应的昵称副行，防止副行本身作为未识别物种泄漏到 fallback_raw。
+    std::vector<bool> skip_row(rows.size(), false);
+    if (source == "toast") {
+        const double s = std::max(0.25, scale);
+        const double dy_min = 12.0 * s;
+        const double dy_max = 28.0 * s;
+        const double bx_tol = 36.0 * s;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& main_item = rows[i].front();
+            if (!has_friend_subline_in_slot(hits, main_item.bx, main_item.cy, main_item.bh, scale)) {
+                continue;
+            }
+            skip_row[i] = true;
+            for (std::size_t j = 0; j < rows.size(); ++j) {
+                if (i == j) continue;
+                const auto& sub_item = rows[j].front();
+                const double dy = static_cast<double>(sub_item.cy - main_item.cy);
+                if (dy >= dy_min && dy <= dy_max && std::abs(sub_item.bx - main_item.bx) <= bx_tol) {
+                    skip_row[j] = true;
+                }
+            }
+        }
+    }
 
     std::string fallback_raw;
     bool fallback_radiant = false;
     bool fallback_new = false;
 
-    for (auto& grp : rows) {
-        std::sort(grp.begin(), grp.end(), [](const RowItem& a, const RowItem& b) {
-            return a.bx < b.bx;
-        });
+    for (std::size_t idx = 0; idx < rows.size(); ++idx) {
+        if (skip_row[idx]) continue;
+        auto& grp = rows[idx];
         std::string compact;
         std::string spaced;
         bool row_radiant = false;
@@ -236,8 +404,11 @@ std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result(TaskCon
     if (!obs.has_value() && ctx.ocr != nullptr && ctx.mapper != nullptr && !frame.empty() && !ctx.should_stop()) {
         const Rect roi = toast_stack_roi(*ctx.mapper);
         if (!roi.empty()) {
-            const auto hits = ctx.ocr->recognize(frame, roi);
-            obs = parse_ocr_hits(hits, kind_hint, "toast");
+            const double scale = std::max(0.25, ctx.mapper->scale());
+            if (!is_friend_catch_toast(frame, *ctx.mapper, 411.0)) {
+                const auto hits = ctx.ocr->recognize(frame, roi);
+                obs = parse_ocr_hits(hits, kind_hint, "toast", scale);
+            }
         }
     }
 
