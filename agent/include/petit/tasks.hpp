@@ -399,9 +399,22 @@ struct FixedFishingResult {
     std::string error_code;
 };
 
+struct ReelButtonVisual {
+    double bright_yellow_ratio = 0.0;
+    double white_ratio = 0.0;
+    double spool_core_fill = 0.0;
+    bool has_yellow_ripple = false;
+    bool has_reel_spool = false;
+};
+
+ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
+                                            const CoordMapper& mapper,
+                                            const ImageView& calm_baseline = {});
+
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
-                         IlluminantCache& illum_cache);
+                         IlluminantCache& illum_cache,
+                         const ImageView& calm_button_baseline = {});
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg);
 

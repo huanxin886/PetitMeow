@@ -784,18 +784,14 @@ bool has_new_catch_dialogue_evidence(const std::vector<std::string>& texts) {
     return false;
 }
 
-struct ReelButtonVisual {
-    double bright_yellow_ratio = 0.0;
-    double white_ratio = 0.0;
-    double spool_core_fill = 0.0;
-    bool has_yellow_ripple = false;
-    bool has_reel_spool = false;
-};
-
-// 零 OCR 极速识别右下角钓鱼主按钮状态（<0.15ms）：
-// 1) 普通钓鱼：咬钩点击后保持俯视角+鱼竿图标，按钮周围持续出现亮黄色波动环 (bright_yellow_ratio >= 0.010, spool_core < 0.34)，需高频连点；
+// 零 OCR 极速识别右下角钓鱼主按钮状态（<0.15ms），支持早/白/昏/夜全时段基线差分：
+// 1) 普通钓鱼：咬钩点击后保持俯视角+鱼竿图标，按钮周围持续出现亮黄色波动环 (spool_core < 0.34)，需高频连点；
+//    若提供咬钩前平静帧 calm_baseline，则要求相对背景有真实正向黄度增量，彻底抑制黄昏橙金/白天暖木静态背景误触发，
+//    同时对暗夜低亮度黄波放宽 V>=175（需强 ΔR>=48, ΔG>=36, Δ(R-B)>=40）保证暗夜不漏检；
 // 2) 需要拉线的钓鱼：点击起竿后切换为白色圆形渔轮摇柄图标且无黄色波动 (white_ratio >= 0.042, spool_core >= 0.34)，需常按拉线+红线延迟放拉。
-ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapper& mapper) {
+ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
+                                            const CoordMapper& mapper,
+                                            const ImageView& calm_baseline) {
     ReelButtonVisual out{};
     if (fv.empty() || fv.channels() < 3 || fv.width() < 320 || fv.height() < 240) {
         return out;
@@ -803,6 +799,8 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
     const double s = std::max(0.25, mapper.scale());
     const int fw = fv.width();
     const int fh = fv.height();
+    const bool has_baseline = !calm_baseline.empty() && calm_baseline.channels() >= 3 &&
+                              calm_baseline.width() == fw && calm_baseline.height() == fh;
     const int x0 = std::clamp(static_cast<int>(std::lround(fw - 245.0 * s)), 0, fw - 1);
     const int x1 = std::clamp(static_cast<int>(std::lround(fw - 45.0 * s)), x0 + 1, fw);
     const int y0 = std::clamp(static_cast<int>(std::lround(fh - 275.0 * s)), 0, fh - 1);
@@ -821,21 +819,52 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
 
     for (int y = y0; y < y1; y += step) {
         const std::uint8_t* row = fv.ptr(0, y);
+        const std::uint8_t* brow = has_baseline ? calm_baseline.ptr(0, y) : nullptr;
         for (int x = x0; x < x1; x += step) {
             const int b = row[x * 3 + 0];
             const int g = row[x * 3 + 1];
             const int r = row[x * 3 + 2];
             ++total;
-            if (r >= 215 && g >= 185 && (r - b) >= 105 && (g - b) >= 75) {
+            bool is_yellow_px = false;
+            if (has_baseline) {
+                const int bb = brow[x * 3 + 0];
+                const int bg = brow[x * 3 + 1];
+                const int br = brow[x * 3 + 2];
+                const int dr = r - br;
+                const int dg = g - bg;
+                const int db = b - bb;
+                const int l1_diff = std::abs(dr) + std::abs(dg) + std::abs(db);
+                // 过滤黄昏/白天/早晨静态橙黄背景像素，仅放行相对平静基线显著变暖/变亮的动态黄波
+                const bool has_warm_delta = (dr >= 22 && dg >= 16) || (l1_diff >= 45 && dr >= 15);
+                if (has_warm_delta) {
+                    const bool bright_day_cand = (r >= 215 && g >= 185 && (r - b) >= 105 && (g - b) >= 75);
+                    const bool dark_night_cand =
+                        (r >= 180 && g >= 150 && (r - b) >= 85 && (g - b) >= 55 &&
+                         dr >= 48 && dg >= 36 && (dr - db) >= 40);
+                    if (bright_day_cand || dark_night_cand) {
+                        std::uint8_t hh = 0, ss = 0, vv = 0;
+                        bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
+                                         static_cast<std::uint8_t>(g),
+                                         static_cast<std::uint8_t>(r), hh, ss, vv);
+                        if ((bright_day_cand && hh >= 21 && hh <= 34 && ss >= 135 && vv >= 210) ||
+                            (dark_night_cand && hh >= 19 && hh <= 36 && ss >= 115 && vv >= 175)) {
+                            is_yellow_px = true;
+                        }
+                    }
+                }
+            } else if (r >= 215 && g >= 185 && (r - b) >= 105 && (g - b) >= 75) {
                 std::uint8_t hh = 0, ss = 0, vv = 0;
                 bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
                                  static_cast<std::uint8_t>(g),
                                  static_cast<std::uint8_t>(r), hh, ss, vv);
                 if (hh >= 21 && hh <= 34 && ss >= 135 && vv >= 210) {
-                    ++yellow_cnt;
-                    const int q = (y >= roi_cy ? 2 : 0) + (x >= roi_cx ? 1 : 0);
-                    ++yellow_quad_cnt[q];
+                    is_yellow_px = true;
                 }
+            }
+            if (is_yellow_px) {
+                ++yellow_cnt;
+                const int q = (y >= roi_cy ? 2 : 0) + (x >= roi_cx ? 1 : 0);
+                ++yellow_quad_cnt[q];
             }
             if (r >= 190 && g >= 190 && b >= 180) {
                 const int mx = std::max({b, g, r});
@@ -903,7 +932,8 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
 
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
-                         IlluminantCache& illum_cache) {
+                         IlluminantCache& illum_cache,
+                         const ImageView& calm_button_baseline) {
     ReelResult res{};
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
         res.outcome = ReelOutcome::CaptureFailed;
@@ -1258,7 +1288,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
 
         // 优先级 2.5：区分「普通钓鱼（按钮黄色波动 -> 连续点击）」与「需要拉线的钓鱼（无黄波/渔轮图标 -> 持续拉线 + 红线延迟放拉）」。
-        const ReelButtonVisual btn_vis = inspect_reel_button_visual(fv, *ctx.mapper);
+        const ReelButtonVisual btn_vis = inspect_reel_button_visual(fv, *ctx.mapper, calm_button_baseline);
         if (btn_vis.has_reel_spool) {
             line_pull_confirmed = true;
             ordinary_ripple_mode = false;
@@ -2812,6 +2842,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         bool cast_cancelled = false;
         bool duration_expired_waiting = false;
         Image early_dialogue_frame;
+        Image calm_button_baseline;
         bool fatal_stop = false;
 
         while ((ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
@@ -2862,6 +2893,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             const int cur_frame_idx = wait_frame_idx++;
             const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
             const CastButtonWatchResult btn = btn_watcher.step(wv, *ctx.mapper, now_wait_t);
+            if (calm_button_baseline.empty() && !btn.candidate && !btn.triggered &&
+                (now_wait_t - wait_start) >= 0.20) {
+                calm_button_baseline = c.value.clone();
+            }
 
             bool idle_checked = false;
             bool idle_now = false;
@@ -3090,7 +3125,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         const double reel_t0 = ctx.clock->now_s();
         detail::emit_info(ctx, "第 " + std::to_string(res.casts_attempted) + " 竿检测到咬钩，开始收线控线……");
-        ReelResult rr = run_reel_loop(ctx, cfg, illum_cache);
+        ReelResult rr = run_reel_loop(ctx, cfg, illum_cache, calm_button_baseline.view());
         const double reel_ms = std::max(0.0, (ctx.clock->now_s() - reel_t0) * 1000.0);
         funnel.record_stage_ms(FunnelStage::Reel, reel_ms);
         res.red_events += rr.red_events;

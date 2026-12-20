@@ -804,6 +804,101 @@ PETIT_TEST(FishingAudio_KnockDetectorAndGate) {
     EXPECT_TRUE(PatrolFishingConfig::from_json(R"({"use_knock_audio":true})").use_knock_audio);
 }
 
+PETIT_TEST(AllDay_ReelButtonBaselineDiffFourLightingPeriods) {
+    CoordMapper mapper(1280, 720);
+    auto make_bg = [](std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+        Image img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+        return img;
+    };
+    auto paint_ring = [&](Image& img, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+        const double s = mapper.scale();
+        const int x0 = static_cast<int>(std::lround(1280 - 245.0 * s));
+        const int x1 = static_cast<int>(std::lround(1280 - 45.0 * s));
+        const int y0 = static_cast<int>(std::lround(720 - 275.0 * s));
+        const int y1 = static_cast<int>(std::lround(720 - 75.0 * s));
+        const int cx = (x0 + x1) / 2;
+        const int cy = (y0 + y1) / 2;
+        const double r_in = 42.0 * s;
+        const double r_out = 68.0 * s;
+        for (int y = y0; y < y1; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = x0; x < x1; ++x) {
+                const double d = std::hypot(x - cx, y - cy);
+                if (d >= r_in && d <= r_out) {
+                    row[x * 3 + 0] = b;
+                    row[x * 3 + 1] = g;
+                    row[x * 3 + 2] = r;
+                }
+            }
+        }
+    };
+    auto paint_spool = [&](Image& img) {
+        const double s = mapper.scale();
+        const int x0 = static_cast<int>(std::lround(1280 - 245.0 * s));
+        const int x1 = static_cast<int>(std::lround(1280 - 45.0 * s));
+        const int y0 = static_cast<int>(std::lround(720 - 275.0 * s));
+        const int y1 = static_cast<int>(std::lround(720 - 75.0 * s));
+        const int cx = (x0 + x1) / 2;
+        const int cy = (y0 + y1) / 2;
+        const double rad = 34.0 * s;
+        for (int y = y0; y < y1; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = x0; x < x1; ++x) {
+                if (std::hypot(x - cx, y - cy) <= rad) {
+                    row[x * 3 + 0] = 240;
+                    row[x * 3 + 1] = 242;
+                    row[x * 3 + 2] = 244;
+                }
+            }
+        }
+    };
+
+    // 1. 早晨 (Morning): 柔暖晨光背景 -> 静态不误报，出现亮黄波命中
+    {
+        const Image base = make_bg(155, 190, 215);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image rip = base.clone();
+        paint_ring(rip, 25, 215, 245);
+        EXPECT_TRUE(inspect_reel_button_visual(rip.view(), mapper, base.view()).has_yellow_ripple);
+    }
+    // 2. 白天 (Day): 强光暖色木桥/沙滩 -> 静态不误报，出现亮黄波命中
+    {
+        const Image base = make_bg(110, 185, 220);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image rip = base.clone();
+        paint_ring(rip, 20, 220, 250);
+        EXPECT_TRUE(inspect_reel_button_visual(rip.view(), mapper, base.view()).has_yellow_ripple);
+    }
+    // 3. 黄昏 (Dusk): 高饱和橙金夕阳反射（无基线时会命中旧绝对阈值）-> 有基线时彻底抑制，渔轮图标优先
+    {
+        const Image base = make_bg(30, 198, 232);
+        EXPECT_TRUE(inspect_reel_button_visual(base.view(), mapper).has_yellow_ripple);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image spool = base.clone();
+        paint_spool(spool);
+        const auto sv = inspect_reel_button_visual(spool.view(), mapper, base.view());
+        EXPECT_TRUE(sv.has_reel_spool);
+        EXPECT_TRUE(!sv.has_yellow_ripple);
+    }
+    // 4. 晚上 (Night): 深蓝夜色背景 + 暗夜低亮度黄波 (V=195 < 210) -> 无基线会漏检，有基线凭强 ΔYellow 精准命中
+    {
+        const Image base = make_bg(45, 32, 24);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image night_rip = base.clone();
+        paint_ring(night_rip, 40, 165, 195);
+        EXPECT_TRUE(!inspect_reel_button_visual(night_rip.view(), mapper).has_yellow_ripple);
+        EXPECT_TRUE(inspect_reel_button_visual(night_rip.view(), mapper, base.view()).has_yellow_ripple);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

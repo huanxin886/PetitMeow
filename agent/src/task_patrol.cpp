@@ -1211,6 +1211,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     bool got_early_dialogue = false;
     bool duration_expired = false;
     Image early_frame;
+    Image calm_button_baseline;
     int idle_streak = 0;
 
     while (!got_bite && (ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
@@ -1268,6 +1269,9 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         const int cur_frame_idx = wait_frame_idx++;
         const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
         const CastButtonWatchResult btn = btn_watcher.step(fv, *ctx.mapper, now_t);
+        if (calm_button_baseline.empty() && !btn.candidate && !btn.triggered && (now_t - wait_start) >= 0.15) {
+            calm_button_baseline = cap.value.clone();
+        }
 
         bool idle_checked = false;
         bool idle_now = false;
@@ -1413,7 +1417,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         fcfg.radiant_screenshot = cfg.radiant_screenshot;
         fcfg.cast_strategy = cfg.cast_strategy;
         const double reel_t0 = ctx.clock->now_s();
-        rr = run_reel_loop(ctx, fcfg, illum_cache);
+        rr = run_reel_loop(ctx, fcfg, illum_cache, calm_button_baseline.view());
         if (FishingFunnel* af = active_fishing_funnel()) {
             af->record_stage_s(FunnelStage::Reel, std::max(0.0, ctx.clock->now_s() - reel_t0));
         }
