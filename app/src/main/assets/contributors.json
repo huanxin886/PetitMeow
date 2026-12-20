@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-20T02:17:16Z",
+  "generated_at": "2026-12-20T07:01:40Z",
   "repos": {
     "petitmeow": "huanxin886/PetitMeow",
     "upstream": "architect9331/MaaPetit"
@@ -16,9 +16,9 @@
       "login": "huanxin886",
       "avatar_url": "https://avatars.githubusercontent.com/u/318361438?v=4",
       "html_url": "https://github.com/huanxin886",
-      "petitmeow_commits": 865,
+      "petitmeow_commits": 909,
       "upstream_commits": 20,
-      "total_commits": 885,
+      "total_commits": 929,
       "sources": [
         "petitmeow",
         "upstream"
@@ -52,8 +52,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/190439337?v=4",
       "html_url": "https://github.com/XiYue-FireFly",
       "petitmeow_commits": 0,
-      "upstream_commits": 54,
-      "total_commits": 54,
+      "upstream_commits": 66,
+      "total_commits": 66,
       "sources": [
         "upstream"
       ]
@@ -63,8 +63,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/54241665?v=4",
       "html_url": "https://github.com/CsuCook1e",
       "petitmeow_commits": 0,
-      "upstream_commits": 51,
-      "total_commits": 51,
+      "upstream_commits": 60,
+      "total_commits": 60,
       "sources": [
         "upstream"
       ]
@@ -74,8 +74,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/151509587?v=4",
       "html_url": "https://github.com/Kimor4h",
       "petitmeow_commits": 0,
-      "upstream_commits": 50,
-      "total_commits": 50,
+      "upstream_commits": 52,
+      "total_commits": 52,
       "sources": [
         "upstream"
       ]
@@ -107,8 +107,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/30371455?v=4",
       "html_url": "https://github.com/sssxks",
       "petitmeow_commits": 0,
-      "upstream_commits": 18,
-      "total_commits": 18,
+      "upstream_commits": 19,
+      "total_commits": 19,
       "sources": [
         "upstream"
       ]
@@ -224,6 +224,17 @@
       ]
     },
     {
+      "login": "ShengFelixL",
+      "avatar_url": "https://avatars.githubusercontent.com/u/127023283?v=4",
+      "html_url": "https://github.com/ShengFelixL",
+      "petitmeow_commits": 0,
+      "upstream_commits": 7,
+      "total_commits": 7,
+      "sources": [
+        "upstream"
+      ]
+    },
+    {
       "login": "Daydreamer114",
       "avatar_url": "https://avatars.githubusercontent.com/u/74444214?v=4",
       "html_url": "https://github.com/Daydreamer114",
@@ -312,9 +323,9 @@
       ]
     },
     {
-      "login": "ShengFelixL",
-      "avatar_url": "https://avatars.githubusercontent.com/u/127023283?v=4",
-      "html_url": "https://github.com/ShengFelixL",
+      "login": "Tastror",
+      "avatar_url": "https://avatars.githubusercontent.com/u/74226084?v=4",
+      "html_url": "https://github.com/Tastror",
       "petitmeow_commits": 0,
       "upstream_commits": 4,
       "total_commits": 4,
@@ -323,9 +334,9 @@
       ]
     },
     {
-      "login": "Tastror",
-      "avatar_url": "https://avatars.githubusercontent.com/u/74226084?v=4",
-      "html_url": "https://github.com/Tastror",
+      "login": "thxnhhxy",
+      "avatar_url": "https://avatars.githubusercontent.com/u/191706580?v=4",
+      "html_url": "https://github.com/thxnhhxy",
       "petitmeow_commits": 0,
       "upstream_commits": 4,
       "total_commits": 4,
@@ -447,17 +458,6 @@
       "login": "sah0716",
       "avatar_url": "https://avatars.githubusercontent.com/u/50413451?v=4",
       "html_url": "https://github.com/sah0716",
-      "petitmeow_commits": 0,
-      "upstream_commits": 2,
-      "total_commits": 2,
-      "sources": [
-        "upstream"
-      ]
-    },
-    {
-      "login": "thxnhhxy",
-      "avatar_url": "https://avatars.githubusercontent.com/u/191706580?v=4",
-      "html_url": "https://github.com/thxnhhxy",
       "petitmeow_commits": 0,
       "upstream_commits": 2,
       "total_commits": 2,
