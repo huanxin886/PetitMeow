@@ -981,18 +981,34 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         ema_aw_ = 0.60 * raw_aw + 0.40 * ema_aw_;
     }
 
-    const double b = std::clamp(in.contour_bearing_deg, -135.0, 135.0);
+    const double b_raw = std::clamp(in.contour_bearing_deg, -135.0, 135.0);
+    const double pb = std::clamp(in.preview_bearing_deg, -135.0, 135.0);
+    double b = b_raw;
+    // R140 预瞄入弯：深海占屏充足 (>=30%) 且远距预瞄发现前方 90° 内弯 (pb 向陆 >=38°) 且近距已起弯/前方见水时，
+    // 提前按 0.72*pb 平滑左/右切顺，复刻实操视频提前 1~1.5s 顺弯不撞深海墙。
+    const bool preview_sharp_inland =
+        (raw_deep >= 0.30) && (pb * sea_sign <= -38.0) &&
+        ((b_raw * sea_sign <= -8.0) || (raw_aw >= 0.25));
+    if (preview_sharp_inland) {
+        const double preview_b = pb * 0.72;
+        if (preview_b * sea_sign < b * sea_sign) {
+            b = preview_b;
+        }
+    }
     const double prev_b = prev_bearing_deg_;
     const bool grass_guard = (in.inland_grass_ratio >= 0.04 || in.inland_snow_ratio >= 0.10);
     const bool has_real_deep_sea = (raw_deep >= 0.26);
-    // R139（对照实跑视频 PetitMeow(1).mp4）：角色常态踩在白浪/浅水缘上行走，feet_water 0.25..0.40 属正常贴浪，
-    // 仅正前方真深海前墙 (raw_aw >= 0.40) 或深踩水且前方有水 (feet >= 0.42 && raw_aw >= 0.24) 才触发向陆顺弯，杜绝踩浪误甩干沙滩。
+    // R139/R140：角色常态踩在白浪/浅水缘上行走，仅正前方真深海前墙 (raw_aw >= 0.40) 或深踩水且前方有水才触发向陆兜底；
+    // 干沙外漂 (drifting_onto_sand) 仅在真正干沙滩 (tidal < 0.12) 且等高线未要求向陆过弯 (b*sea_sign >= -8°) 时触发，
+    // 彻底杜绝浅滩 90° 弯角因 raw_ocean_dist=130px 被误判干沙反拉进水墙造成 +35px/-25px 死锁乒乓！
     const bool ahead_deep_wall =
         has_real_deep_sea && (raw_aw >= 0.40 || (in.feet_water_ratio >= 0.42 && raw_aw >= 0.24));
     const bool ocean_slipping_away =
-        !ahead_deep_wall && (raw_deep < 0.22) && (raw_aw < 0.18) && (in.feet_water_ratio < 0.12);
+        !ahead_deep_wall && (raw_deep < 0.20) && (raw_aw < 0.18) && (in.feet_water_ratio < 0.12);
+    const bool on_dry_sand = (in.tidal_ratio < 0.12);
     const bool drifting_onto_sand =
-        !ahead_deep_wall && (in.ctrl_ocean_dist_px > 68.0) && (raw_aw < 0.24) && (in.feet_water_ratio < 0.14);
+        !ahead_deep_wall && on_dry_sand && (in.ctrl_ocean_dist_px > 75.0) &&
+        (raw_aw < 0.20) && (in.feet_water_ratio < 0.10) && (b * sea_sign >= -8.0);
 
     double target_yaw = 0.0;
     bool urgent = false;
@@ -1007,15 +1023,15 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * 1.25 : 0.0;
         target_yaw = sea_sign * std::clamp(std::max(grass_mag, b_sea), 24.0, 48.0);
     } else if (ahead_deep_wall && (b * sea_sign >= -16.0)) {
-        // 安全兜底 2：90° 深海直角前墙且等高线角未及时转向陆侧 -> 克制平滑向陆滑出直角（cap 26px，绝不单拍把海面甩出视野）。
+        // 安全兜底 2：90° 深海直角前墙且等高线角未及时转向陆侧 -> 平滑向陆滑出直角（cap 34px）。
         urgent = true;
         const double aw_eff = std::max(ema_aw_, raw_aw);
         const double wall_mag = std::clamp(
-            14.0 + std::max(0.0, aw_eff - 0.40) * 32.0 + std::max(0.0, in.feet_water_ratio - 0.35) * 20.0,
-            14.0, 26.0);
+            20.0 + std::max(0.0, aw_eff - 0.40) * 38.0 + std::max(0.0, in.feet_water_ratio - 0.35) * 20.0,
+            20.0, 34.0);
         target_yaw = -sea_sign * wall_mag;
     } else if (ocean_slipping_away) {
-        // 安全兜底 3：真实深海占比已跌破 22% 且前方无水，果断向海拉回始终保持深海占屏 35~45%。
+        // 安全兜底 3：真实深海占比已跌破 20% 且前方无水，果断向海拉回保持深海占屏。
         urgent = true;
         const double b_sea = (b * sea_sign > 0.0) ? std::abs(b) * 1.15 : 0.0;
         target_yaw = sea_sign * std::clamp(std::max(22.0, b_sea), 22.0, 44.0);
@@ -1026,42 +1042,42 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         // 直道 / 缓弯贴边舒适带：严格 0 滑屏！释放右手触点，自然贴着海边滑行，零 S 形。
         target_yaw = 0.0;
     } else if (std::abs(b) > cfg_.sharp_bend_deg) {
-        // 急弯 / 90° 拐角档：向海果断跟弯 (cap 48px)，向陆严格克制 (cap 26px) 防止把深海甩丢上干沙滩。
+        // 急弯 / 90° 拐角档：向海果断跟弯 (cap 48px)，向陆足够转出直角又不甩丢海面 (cap 34px)。
         urgent = true;
         const bool turning_seaward = (b * sea_sign > 0.0);
-        const double gain = turning_seaward ? 1.45 : 0.65;
-        const double cap = turning_seaward ? 48.0 : 26.0;
+        const double gain = turning_seaward ? 1.45 : 0.72;
+        const double cap = turning_seaward ? 48.0 : 34.0;
         target_yaw = std::clamp(b * gain, -cap, cap);
     } else {
-        // 复刻 MaaPetit 原版 _contour_2d_steer_step 三档比例律（向海果断贴浪，向陆克制防甩海：12/14/20px）
+        // 复刻 MaaPetit 原版 _contour_2d_steer_step 三档比例律（向海果断贴浪，向陆平滑过弯 14/18/26px）
         const bool turning_seaward = (b * sea_sign > 0.0);
-        double gain = turning_seaward ? 0.95 : 0.38;
-        double cap = turning_seaward ? 34.0 : 14.0;
+        double gain = turning_seaward ? 0.95 : 0.48;
+        double cap = turning_seaward ? 34.0 : 18.0;
         if (initialized_ && (prev_b * b < 0.0) && std::abs(prev_b) < 35.0) {
-            gain = turning_seaward ? 0.65 : 0.28;
-            cap = turning_seaward ? 24.0 : 12.0;
+            gain = turning_seaward ? 0.65 : 0.34;
+            cap = turning_seaward ? 24.0 : 14.0;
         } else if (initialized_ && std::abs(b) >= 16.0 && (prev_b * b > 0.0)) {
-            gain = turning_seaward ? 1.30 : 0.52;
-            cap = turning_seaward ? 44.0 : 20.0;
+            gain = turning_seaward ? 1.30 : 0.65;
+            cap = turning_seaward ? 44.0 : 26.0;
             urgent = true;
         }
         target_yaw = std::clamp(b * gain, -cap, cap);
     }
 
-    // 干沙外漂主动回拉：一旦离真深海 > 68px 且前方无水，立即按距离递增向海拉回，死守白浪/浅水缘绝不上干沙滩。
+    // 干沙外漂主动回拉：仅真正干沙滩离水 > 75px 且无需向陆过弯时向海拉回，死守白浪缘绝不上草地。
     if (drifting_onto_sand && !grass_guard) {
-        const double dist_pull = std::clamp(16.0 + (in.ctrl_ocean_dist_px - 68.0) * 0.25, 16.0, 44.0);
+        const double dist_pull = std::clamp(16.0 + (in.ctrl_ocean_dist_px - 75.0) * 0.25, 16.0, 44.0);
         if (target_yaw * sea_sign < dist_pull) {
             target_yaw = sea_sign * dist_pull;
             urgent = true;
         }
     }
 
-    // 保海硬天花板（对照实跑视频）：只要深海占比 < 34% 或离真深海 > 68px 且前方未见真深海墙 (<36%)，
-    // 绝对禁止继续向陆转镜——确保任何内弯都把深海锁在侧边 35~45% 画面内，彻底根治拐弯甩上干沙滩！
+    // 保海硬天花板（R140）：仅按真实深海屏占比 (<28%) 门控，绝不再拿浅滩 dist>68px 卡死 90° 内弯！
+    // 深海仍占 >=28% 时允许等高线平滑转出 90° 弯角；一旦深海缩到 <28% 且前方无水墙 (<30%) 立即停止向陆，绝不甩上干沙滩。
     if (!ahead_deep_wall &&
-        (raw_deep < 0.34 || in.ctrl_ocean_dist_px > 68.0) &&
-        raw_aw < 0.36 &&
+        (raw_deep < 0.28 || (on_dry_sand && in.ctrl_ocean_dist_px > 95.0)) &&
+        raw_aw < 0.30 &&
         (target_yaw * sea_sign < 0.0)) {
         target_yaw = 0.0;
     }

@@ -530,6 +530,7 @@ struct PureYawEdgePDConfig {
 struct PureYawEdgePDInput {
     OceanSide ocean_side = OceanSide::None;
     double contour_bearing_deg = 0.0;     // 2D 等高线纯追踪前瞻夹角 (正=右转, 负=左转)
+    double preview_bearing_deg = 0.0;     // 远距预瞄前瞻夹角 (用于提前识别 90° 内弯入弯)
     double dist_to_lane_px = 0.0;         // 角色到目标等高线轨道的垂直距离 (720p px)
     double raw_deep_ocean_ratio = 0.0;
     double tidal_ratio = 0.0;

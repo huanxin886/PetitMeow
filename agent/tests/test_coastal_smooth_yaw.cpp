@@ -627,14 +627,14 @@ PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_low_deep_no_inland_kick)
 PETIT_TEST(pure_yaw_edge_pd_r139_ocean_floor_and_surf_foam_hugging) {
     PureYawEdgePDController ctrl;
 
-    // 1) 保海硬天花板：深海占比 28% (<34%) 且前方无真深海墙 (aw=20%) 时，
+    // 1) 保海硬天花板：深海占比 24% (<28%) 且前方无真深海墙 (aw=20%) 时，
     // 即使等高线角骤跳至 -60° (side=R)，也绝不允许向陆猛甩把深海甩出视野上干沙滩。
     PureYawEdgePDInput bay_in{};
     bay_in.ocean_side = OceanSide::Right;
     bay_in.contour_bearing_deg = -60.0;
     bay_in.dist_to_lane_px = 42.0;
     bay_in.ctrl_ocean_dist_px = 45.0;
-    bay_in.raw_deep_ocean_ratio = 0.28;
+    bay_in.raw_deep_ocean_ratio = 0.24;
     bay_in.raw_ahead_water_ratio = 0.20;
     bay_in.feet_water_ratio = 0.10;
     bay_in.dt_s = 0.10;
@@ -655,14 +655,53 @@ PETIT_TEST(pure_yaw_edge_pd_r139_ocean_floor_and_surf_foam_hugging) {
     const auto o_surf = ctrl_surf.step(surf_in);
     EXPECT_TRUE(std::abs(o_surf.yaw_dx_px) < 1e-6);
 
-    // 3) 干沙外漂阈值收紧至 68px：离真深海 82px 时即便 bearing=-25° 也主动向海拉回而非继续往陆侧偏。
+    // 3) 真干沙外漂主动拉回：干沙 (tidal=0) 离真深海 86px、无需向陆过弯 (b=4°) 时主动向海拉回。
     PureYawEdgePDInput sand_in = surf_in;
-    sand_in.contour_bearing_deg = -25.0;
-    sand_in.ctrl_ocean_dist_px = 82.0;
+    sand_in.contour_bearing_deg = 4.0;
+    sand_in.ctrl_ocean_dist_px = 86.0;
+    sand_in.tidal_ratio = 0.0;
     sand_in.raw_deep_ocean_ratio = 0.30;
     sand_in.feet_water_ratio = 0.0;
     const auto o_sand = ctrl_surf.step(sand_in);
     EXPECT_TRUE(o_sand.yaw_dx_px > 10.0);
+
+    // 4) R140 浅滩 90° 弯角防死锁回归（复现 RMX3888 t=186s：tidal=34%, deep=38%, dist=130px, b=-39°, aw=31%）：
+    // 绝不可因 dist=130px 被截断为 0px 或反拉为 +35px，必须平滑向左转出弯角 (< -8px)。
+    PureYawEdgePDController ctrl_tidal;
+    PureYawEdgePDInput tidal_corner{};
+    tidal_corner.ocean_side = OceanSide::Right;
+    tidal_corner.contour_bearing_deg = -39.0;
+    tidal_corner.dist_to_lane_px = 97.0;
+    tidal_corner.ctrl_ocean_dist_px = 130.0;
+    tidal_corner.tidal_ratio = 0.34;
+    tidal_corner.raw_deep_ocean_ratio = 0.38;
+    tidal_corner.raw_ahead_water_ratio = 0.31;
+    tidal_corner.feet_water_ratio = 0.0;
+    tidal_corner.dt_s = 0.10;
+    const auto o_tc = ctrl_tidal.step(tidal_corner);
+    EXPECT_TRUE(o_tc.yaw_dx_px < -8.0);
+
+    // 5) R140 远距预瞄提前入弯：前方 90° 内弯 (pb=-62°, b=-14°, deep=40%, aw=26%) 提前给出左转 (< -10px)
+    //    且在深海偏窄 (deep=24%) 时仍被保海天花板严格截断为 0px。
+    PureYawEdgePDController ctrl_prev;
+    PureYawEdgePDInput prev_in{};
+    prev_in.ocean_side = OceanSide::Right;
+    prev_in.contour_bearing_deg = -14.0;
+    prev_in.preview_bearing_deg = -62.0;
+    prev_in.dist_to_lane_px = 50.0;
+    prev_in.ctrl_ocean_dist_px = 60.0;
+    prev_in.tidal_ratio = 0.25;
+    prev_in.raw_deep_ocean_ratio = 0.40;
+    prev_in.raw_ahead_water_ratio = 0.26;
+    prev_in.dt_s = 0.10;
+    const auto o_prev = ctrl_prev.step(prev_in);
+    EXPECT_TRUE(o_prev.yaw_dx_px < -10.0);
+
+    PureYawEdgePDController ctrl_prev_narrow;
+    PureYawEdgePDInput prev_narrow = prev_in;
+    prev_narrow.raw_deep_ocean_ratio = 0.24;
+    const auto o_prev_narrow = ctrl_prev_narrow.step(prev_narrow);
+    EXPECT_TRUE(std::abs(o_prev_narrow.yaw_dx_px) < 1e-6);
 }
 
 } // namespace

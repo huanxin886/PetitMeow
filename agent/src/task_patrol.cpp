@@ -12251,6 +12251,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     petit::coastal::PureYawEdgePDInput pd_in{};
                     pd_in.ocean_side = side;
                     pd_in.contour_bearing_deg = contour_plan->bearing_deg;
+                    pd_in.preview_bearing_deg = contour_plan->preview_bearing_deg;
                     pd_in.dist_to_lane_px = contour_plan->dist_to_lane_px;
                     pd_in.raw_deep_ocean_ratio = scene.raw_deep_ocean_ratio;
                     pd_in.tidal_ratio = scene.tidal_ratio;
