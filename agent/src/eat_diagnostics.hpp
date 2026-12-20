@@ -2,6 +2,7 @@
 
 #include "petit/tasks.hpp"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -59,5 +60,31 @@ EatStopReason classify_eat_stop_reason(const AutoEatResult& res,
  */
 std::string_view resolve_fishing_interrupt_reason(FishingStopReason stop_reason,
                                                   EatStopReason eat_reason);
+
+/**
+ * PR #1026：自动进食失败/超时细化诊断上下文（阻塞线索、触发源、快捷栏/食物/零值状态、已发按键与重试进度）。
+ */
+struct EatFailureDiagContext {
+    std::string trigger_source;            // 如 "力气不足提示" / "体力归零" / "强制补食"
+    std::optional<std::string> popup_cue;  // 如 "友邻摘要" / "好友完成星标" / "友邻来电"
+    bool map_overlay = false;
+    bool dialogue_active = false;
+    bool food_bag_open = false;
+    bool cast_active = false;
+    bool hud_idle = false;
+    bool has_hud_probe = false;
+    bool slot_visible = false;
+    bool food_configured = false;
+    bool hunger_zero = false;
+    int eat_clicks_sent = 0;
+    int active_contacts = 0;
+    double pre_wait_s = 0.0;
+    int retry_count = 0;
+    int max_retries = 0;
+};
+
+/** 格式化 PR #1026 风格的自动进食失败/超时中文诊断摘要。 */
+std::string format_eat_failure_summary(const EatFailureDiagContext& diag,
+                                       std::string_view next_action = {});
 
 } // namespace petit::detail

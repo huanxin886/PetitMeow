@@ -478,7 +478,7 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
         const bool main_world_hud_visible =
             idle_hud ||
             (ctx.food != nullptr &&
-             ctx.food->match_hunger_zero(frame, *ctx.mapper) >= FoodVision::kZeroMaskCcThreshold);
+             ctx.food->recheck_hunger_zero(frame, *ctx.mapper) >= FoodVision::kZeroMaskCcThreshold);
         if (!main_world_hud_visible || has_pills) {
             return false;
         }
@@ -548,11 +548,13 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
     // 进食前等待空闲主界面前先强制释放全部活跃触点，避免携带残指（如摇杆/视角手指）阻塞进食。
     ctx.touch->release_all();
 
-    const double deadline = ctx.clock->now_s() + std::max(0.0, pre_eat_timeout_s);
+    const double pre_wait_start = ctx.clock->now_s();
+    const double deadline = pre_wait_start + std::max(0.0, pre_eat_timeout_s);
     const double poll_step = std::clamp(cfg.poll_interval_s, 0.10, 0.20);
     bool hud_ready = false;
     int pre_bag_close_attempts = 0;
     double last_pre_bag_close_t = -1e9;
+    Image last_frame;
 
     while (!ctx.should_stop()) {
         auto cap = ctx.frames->capture();
@@ -561,7 +563,8 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
             res.message = cap.error;
             return res;
         }
-        const ImageView fv = cap.value.view();
+        last_frame = std::move(cap.value);
+        const ImageView fv = last_frame.view();
         if (is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
             if (pre_eat_settle_s > 0.0) {
                 ctx.clock->sleep_s(pre_eat_settle_s);
@@ -580,6 +583,7 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
                     hud_ready = true;
                     break;
                 }
+                last_frame = std::move(rechk.value);
             } else {
                 hud_ready = true;
                 break;
@@ -634,9 +638,47 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
         if (out_pre_check_blocked != nullptr) {
             *out_pre_check_blocked = true;
         }
+        detail::EatFailureDiagContext diag{};
+        diag.trigger_source = force_attempt ? "强制补食" : "体力归零/力气不足";
+        diag.active_contacts = ctx.touch->active_count();
+        diag.pre_wait_s = std::max(0.0, ctx.clock->now_s() - pre_wait_start);
+        if (!last_frame.empty()) {
+            const ImageView fv = last_frame.view();
+            if (const auto cue = blocking_popup_cue(fv, *ctx.mapper); cue.has_value()) {
+                diag.popup_cue = std::string(*cue);
+            }
+            diag.map_overlay = is_map_overlay_frame(fv);
+            diag.food_bag_open = ctx.food->detect_food_bag_open(fv, *ctx.mapper).is_any_bag_open();
+            diag.dialogue_active =
+                (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+                DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+            diag.cast_active =
+                BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) ||
+                (ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value());
+            diag.has_hud_probe = (ctx.hud_probe != nullptr);
+            diag.hud_idle = diag.has_hud_probe && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+            const FoodStatus st_now = ctx.food->inspect(fv, *ctx.mapper);
+            diag.slot_visible =
+                st_now.food_slot_visible || ctx.food->is_quick_food_slot_visible(fv, *ctx.mapper);
+            diag.hunger_zero =
+                st_now.hunger_zero ||
+                (ctx.food->recheck_hunger_zero(fv, *ctx.mapper) >= FoodVision::kZeroMaskCcThreshold);
+            if (st_now.low_stamina_toast) {
+                diag.trigger_source = "力气不足提示";
+            } else if (diag.hunger_zero) {
+                diag.trigger_source = "体力归零";
+            }
+            if (diag.slot_visible) {
+                diag.food_configured =
+                    ctx.food->has_empty_template()
+                        ? (ctx.food->match_empty_slot(fv, *ctx.mapper) < FoodVision::kEmptySlotGrayCcThreshold)
+                        : st_now.food_configured;
+            }
+        }
         res.outcome = EatOutcome::NotNeeded;
         res.stop_reason_code = detail::eat_stop_reason_code(detail::EatStopReason::PreWaitTimeout);
-        res.message = "进食前等待空闲主界面超时（仍在使用工具或存在界面遮挡），本次跳过补食";
+        res.message = "进食前等待空闲主界面超时（" +
+                      detail::format_eat_failure_summary(diag, "跳过补食") + "）";
         detail::emit_warn(ctx, res.message);
         return res;
     }

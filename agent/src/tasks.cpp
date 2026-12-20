@@ -1339,6 +1339,10 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     bool prev_attempt_unverified = false;
     bool any_verified_progress = false;
     bool last_click_failed = false;
+    bool had_confirmed_zero = false;
+    std::string trigger_source = force_attempt ? "强制补食" : "";
+    Image last_eat_frame;
+    FoodStatus last_eat_st{};
 
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         if (ctx.should_stop()) {
@@ -1390,6 +1394,33 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         }
 
         FoodStatus st = ctx.food->inspect(cap.value.view(), *ctx.mapper);
+        // PR #1025：已确认归零后在首次点击前/未验证重试阶段若默认阈值漏检鱼塘暗水面发暗的 "0"，用 pre_eat 复核兜底。
+        if (!st.hunger_zero && !any_verified_progress && had_confirmed_zero) {
+            bool recheck_geom = false;
+            const double recheck_score =
+                ctx.food->recheck_hunger_zero(cap.value.view(), *ctx.mapper, &recheck_geom);
+            if (recheck_score >= FoodVision::kZeroMaskCcThreshold) {
+                st.zero_score = recheck_score;
+                st.zero_geometry_ok = recheck_geom;
+                st.hunger_zero = true;
+                st.food_slot_visible = true;
+                st.hud_visible = true;
+                if (ctx.food->has_empty_template()) {
+                    st.empty_score = ctx.food->match_empty_slot(cap.value.view(), *ctx.mapper);
+                    st.food_configured = (st.empty_score < FoodVision::kEmptySlotGrayCcThreshold);
+                } else {
+                    st.food_configured = true;
+                }
+            }
+        }
+        if (st.hunger_zero) {
+            had_confirmed_zero = true;
+            trigger_source = "体力归零";
+        } else if (st.low_stamina_toast && trigger_source.empty()) {
+            trigger_source = "力气不足提示";
+        }
+        last_eat_frame = cap.value.clone();
+        last_eat_st = st;
 
         // 移动端实机特性：挥斧/挥工具期间快捷食物槽动态隐藏（无 food_ui_blocked 弹窗）。
         // 仅凭低体力吐司或重试态发现槽位短暂隐藏时，先短暂等待其重现，绝不误判为食物耗尽或误开背包。
@@ -1703,15 +1734,42 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         }
     }
 
+    detail::EatFailureDiagContext diag{};
+    diag.trigger_source = trigger_source.empty() ? "体力归零/力气不足" : trigger_source;
+    diag.eat_clicks_sent = res.attempts;
+    diag.active_contacts = ctx.touch->active_count();
+    diag.retry_count = res.attempts;
+    diag.max_retries = max_attempts;
+    diag.slot_visible = last_eat_st.food_slot_visible;
+    diag.food_configured = last_eat_st.food_configured;
+    diag.hunger_zero = last_eat_st.hunger_zero;
+    diag.food_bag_open = last_eat_st.food_bag_open || res.food_bag_misopened;
+    if (!last_eat_frame.empty()) {
+        const ImageView fv = last_eat_frame.view();
+        if (const auto cue = blocking_popup_cue(fv, *ctx.mapper); cue.has_value()) {
+            diag.popup_cue = std::string(*cue);
+        }
+        diag.map_overlay = is_map_overlay_frame(fv);
+        diag.dialogue_active =
+            (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+            DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        diag.cast_active =
+            BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) ||
+            (ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value());
+        diag.has_hud_probe = (ctx.hud_probe != nullptr);
+        diag.hud_idle = diag.has_hud_probe && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+    }
+
     res.outcome = EatOutcome::CircuitBroken;
     res.stop_reason_code = detail::eat_stop_reason_code(
         last_click_failed
             ? detail::EatStopReason::ClickFailed
             : (res.food_bag_misopened ? detail::EatStopReason::BagMisopened
                                       : detail::EatStopReason::Unconfirmed));
-    res.message = last_click_failed
-                      ? "连续点击进食按钮均注入失败，触发熔断"
-                      : "连续尝试吃食达到上限仍未恢复体力或未观测到生效反馈，触发熔断";
+    res.message = std::string(last_click_failed
+                                  ? "连续点击进食按钮均注入失败，触发熔断"
+                                  : "连续尝试吃食达到上限仍未恢复体力或未观测到生效反馈，触发熔断") +
+                  "（" + detail::format_eat_failure_summary(diag, "安全停止") + "）";
     detail::emit_warn(ctx, res.message);
     return res;
 }

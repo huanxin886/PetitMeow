@@ -47,8 +47,13 @@ bool is_overeat_cancel_text(std::string_view text);
 bool is_miracle_food_confirm_texts(const std::vector<std::string>& texts);
 bool is_miracle_confirm_button_text(std::string_view text);
 
-// PR #806 / #847：「成为好友」全屏遮罩金色双星视觉预检（排除瀑布旁平顶金黄鱼塘岸壁误判）。
+// PR #806 / #847 / #1025：「成为好友」全屏遮罩金色双星视觉预检（排除瀑布旁平顶金黄鱼塘岸壁及贴边裁切岸壁误判）。
 bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
+
+// PR #1026：返回当前帧命中的阻塞弹窗视觉线索类型（"友邻摘要" / "好友完成星标" / "友邻来电"），无则返回 nullopt。
+std::optional<std::string_view> blocking_popup_cue(const ImageView& frame_bgr,
+                                                   const CoordMapper& mapper) noexcept;
+bool has_blocking_popup_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
 
 struct IncomingCallHit {
     Point hangup{};      // 映射回原图物理像素的红色挂断钮中心
@@ -213,10 +218,17 @@ public:
         return !bag_tab_gray_.empty() && !portable_entry_gray_.empty();
     }
 
-    // 单独检测橙色空心 "0"：返回 geometry 是否通过及模板相关分数（无模板时几何通过返回 1.0）。
+    // 单独检测橙色空心 "0"：返回 geometry 是否通过及模板相关分数（无模板时几何通过返回 0.85）。
+    // pre_eat=true（PR #1025）仅用于已确认归零后的进食前复核，放宽暗色鱼塘水面阴影下的橙色核心阈值。
     double match_hunger_zero(const ImageView& frame,
                              const CoordMapper& mapper,
-                             bool* out_geometry_ok = nullptr) const;
+                             bool* out_geometry_ok = nullptr,
+                             bool pre_eat = false) const;
+    double recheck_hunger_zero(const ImageView& frame,
+                               const CoordMapper& mapper,
+                               bool* out_geometry_ok = nullptr) const {
+        return match_hunger_zero(frame, mapper, out_geometry_ok, /*pre_eat=*/true);
+    }
     double match_low_stamina_toast(const ImageView& frame, const CoordMapper& mapper) const;
     double match_empty_slot(const ImageView& frame, const CoordMapper& mapper) const;
 

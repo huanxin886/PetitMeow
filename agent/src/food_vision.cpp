@@ -323,6 +323,11 @@ bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper
             }
             const int cw = max_x - min_x + 1;
             const int ch = max_y - min_y + 1;
+            // PR #1025：贴靠 ROI 左右边缘且同时接触上下边缘或宽度不超过 ROI 一半的金色块多为被裁切的鱼塘岸壁/岩石，跳过。
+            const bool touches_side = (min_x == 0 || max_x == w - 1);
+            if (touches_side && (min_y == 0 || max_y == h - 1 || cw <= w / 2)) {
+                continue;
+            }
             const double w_720 = static_cast<double>(cw) / s;
             const double h_720 = static_cast<double>(ch) / s;
             const double a_720 = static_cast<double>(area) / area_scale;
@@ -352,6 +357,31 @@ bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper
         }
     }
     return false;
+}
+
+std::optional<std::string_view> blocking_popup_cue(const ImageView& frame_bgr,
+                                                   const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return std::nullopt;
+    }
+    try {
+        if (detect_friend_summary_popup(frame_bgr, mapper).has_value()) {
+            return std::string_view("友邻摘要");
+        }
+        if (has_friendship_completion_cue(frame_bgr, mapper)) {
+            return std::string_view("好友完成星标");
+        }
+        if (detect_incoming_call_popup(frame_bgr, mapper).has_value()) {
+            return std::string_view("友邻来电");
+        }
+    } catch (...) {
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+bool has_blocking_popup_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    return blocking_popup_cue(frame_bgr, mapper).has_value();
 }
 
 bool FoodBagBackoff::record_opening() noexcept {
@@ -539,7 +569,8 @@ Image FoodVision::scaled_template(const Image& base_gray, double ui_scale) {
 
 double FoodVision::match_hunger_zero(const ImageView& frame,
                                      const CoordMapper& mapper,
-                                     bool* out_geometry_ok) const {
+                                     bool* out_geometry_ok,
+                                     bool pre_eat) const {
     if (out_geometry_ok != nullptr) {
         *out_geometry_ok = false;
     }
@@ -556,75 +587,104 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
     const int h = crop.height();
     const int sc = crop.channels();
 
-    Image mask(w, h, 1, 0);
-    int px_count = 0;
-    int min_x = w;
-    int max_x = -1;
-    int min_y = h;
-    int max_y = -1;
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* row = crop.row(y);
-        std::uint8_t* mrow = mask.row(y);
-        for (int x = 0; x < w; ++x) {
-            const std::uint8_t* p = row + x * sc;
-            std::uint8_t hv = 0, sv = 0, vv = 0;
-            bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
-            if (hv >= 4 && hv <= 22 && sv >= 135 && vv >= 135) {
-                mrow[x] = 255;
-                ++px_count;
-                min_x = std::min(min_x, x);
-                max_x = std::max(max_x, x);
-                min_y = std::min(min_y, y);
-                max_y = std::max(max_y, y);
-            }
-        }
-    }
-
     // 1280x720 下移动端实测单个橙色空心 "0" 约 137..153 像素（桌面端约 85 像素），范围放宽至 45..190。
     const int min_px = std::max(12, static_cast<int>(std::lround(45.0 * s * s)));
     const int max_px = std::max(min_px + 1, static_cast<int>(std::lround(190.0 * s * s)));
-    if (px_count < min_px || px_count > max_px || max_x < min_x || max_y < min_y) {
-        return 0.0;
-    }
-
-    const int bw = max_x - min_x + 1;
-    const int bh = max_y - min_y + 1;
     const int min_bw = std::max(4, static_cast<int>(std::lround(7.0 * s)));
     const int max_bw = std::max(min_bw, static_cast<int>(std::lround(16.0 * s)));
     const int min_bh = std::max(6, static_cast<int>(std::lround(11.0 * s)));
     const int max_bh = std::max(min_bh, static_cast<int>(std::lround(21.0 * s)));
-    // 拒绝两位数（如 "10" / "20" 宽 >= 18px）或扁长噪点。
-    if (bw < min_bw || bw > max_bw || bh < min_bh || bh > max_bh) {
-        return 0.0;
-    }
 
-    // 校验 "0" 中心空心，拒绝实心橙色色块或非零数字。
-    const int cx0 = min_x + std::max(1, bw / 3);
-    const int cx1 = max_x - std::max(1, bw / 3) + 1;
-    const int cy0 = min_y + std::max(2, bh / 3);
-    const int cy1 = max_y - std::max(2, bh / 3) + 1;
-    if (cx1 > cx0 && cy1 > cy0) {
-        const int inner_area = (cx1 - cx0) * (cy1 - cy0);
-        const int inner_orange = count_nonzero(mask.view(), {cx0, cy0, cx1 - cx0, cy1 - cy0});
-        if (static_cast<double>(inner_orange) / static_cast<double>(inner_area) > 0.35) {
+    auto eval_pass = [&](int max_hue, int min_sat, int min_val, int min_rg_diff, bool& geom_ok) -> double {
+        geom_ok = false;
+        Image mask(w, h, 1, 0);
+        int px_count = 0;
+        int min_x = w;
+        int max_x = -1;
+        int min_y = h;
+        int max_y = -1;
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* row = crop.row(y);
+            std::uint8_t* mrow = mask.row(y);
+            for (int x = 0; x < w; ++x) {
+                const std::uint8_t* p = row + x * sc;
+                const int g = static_cast<int>(p[1]);
+                const int r = static_cast<int>(p[2]);
+                if (min_rg_diff > 0 && (r - g) < min_rg_diff) {
+                    continue;
+                }
+                std::uint8_t hv = 0, sv = 0, vv = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
+                if (hv >= 4 && hv <= max_hue && sv >= min_sat && vv >= min_val) {
+                    mrow[x] = 255;
+                    ++px_count;
+                    min_x = std::min(min_x, x);
+                    max_x = std::max(max_x, x);
+                    min_y = std::min(min_y, y);
+                    max_y = std::max(max_y, y);
+                }
+            }
+        }
+        if (px_count < min_px || px_count > max_px || max_x < min_x || max_y < min_y) {
             return 0.0;
         }
-    }
+        const int bw = max_x - min_x + 1;
+        const int bh = max_y - min_y + 1;
+        // 拒绝两位数（如 "10" / "20" 宽 >= 18px）或扁长噪点。
+        if (bw < min_bw || bw > max_bw || bh < min_bh || bh > max_bh) {
+            return 0.0;
+        }
+        // 校验 "0" 中心空心，拒绝实心橙色色块或非零数字。
+        const int cx0 = min_x + std::max(1, bw / 3);
+        const int cx1 = max_x - std::max(1, bw / 3) + 1;
+        const int cy0 = min_y + std::max(2, bh / 3);
+        const int cy1 = max_y - std::max(2, bh / 3) + 1;
+        if (cx1 > cx0 && cy1 > cy0) {
+            const int inner_area = (cx1 - cx0) * (cy1 - cy0);
+            const int inner_orange = count_nonzero(mask.view(), {cx0, cy0, cx1 - cx0, cy1 - cy0});
+            if (static_cast<double>(inner_orange) / static_cast<double>(inner_area) > 0.35) {
+                return 0.0;
+            }
+        }
+        geom_ok = true;
+        if (zero_mask_.empty()) {
+            // 未提供模板文件时，仅凭橙色空心几何通过给出 0.85 兜底分（高于 0.76）。
+            return 0.85;
+        }
+        const Image tpl = scaled_template(zero_mask_, s * zero_tpl_scale_);
+        if (mask.width() < tpl.width() || mask.height() < tpl.height()) {
+            return 0.0;
+        }
+        const MatchResult res = match_template_best(mask.view(), tpl.view(), MatchMethod::CCoeffNormed);
+        return (res.valid && std::isfinite(res.score) && res.score <= 1.01) ? std::max(0.0, res.score) : 0.0;
+    };
 
+    bool best_geom_ok = false;
+    double best_score = eval_pass(/*max_hue=*/22, /*min_sat=*/135, /*min_val=*/135, /*min_rg_diff=*/0, best_geom_ok);
+    // PR #1025：已确认归零后的进食前复核（pre_eat=true）在默认阈值未命中时，
+    // 依次以 R-G >= 58 / 50 的暗色阴影橙核阈值复核，避免鱼塘暗水面下发暗的 "0" 被误判为已恢复。
+    if (pre_eat && best_score < kZeroMaskCcThreshold) {
+        struct DimPass { int min_sat; int min_val; int min_rg; };
+        constexpr DimPass kDimPasses[] = {
+            {105, 105, 58},
+            {90, 90, 50},
+        };
+        for (const auto& dp : kDimPasses) {
+            bool gok = false;
+            const double sc_val = eval_pass(/*max_hue=*/24, dp.min_sat, dp.min_val, dp.min_rg, gok);
+            if (sc_val > best_score) {
+                best_score = sc_val;
+                best_geom_ok = gok;
+            }
+            if (best_score >= kZeroMaskCcThreshold) {
+                break;
+            }
+        }
+    }
     if (out_geometry_ok != nullptr) {
-        *out_geometry_ok = true;
+        *out_geometry_ok = best_geom_ok;
     }
-    if (zero_mask_.empty()) {
-        // 未提供模板文件时，仅凭橙色空心几何通过给出 0.85 兜底分（高于 0.76）。
-        return 0.85;
-    }
-
-    const Image tpl = scaled_template(zero_mask_, s * zero_tpl_scale_);
-    if (mask.width() < tpl.width() || mask.height() < tpl.height()) {
-        return 0.0;
-    }
-    const MatchResult res = match_template_best(mask.view(), tpl.view(), MatchMethod::CCoeffNormed);
-    return (res.valid && std::isfinite(res.score) && res.score <= 1.01) ? std::max(0.0, res.score) : 0.0;
+    return best_score;
 }
 
 double FoodVision::match_low_stamina_toast(const ImageView& frame, const CoordMapper& mapper) const {
