@@ -177,37 +177,44 @@ void test_rail_fit_corner_deadend_and_tiles() {
 
 void test_real_onnx_model_load_if_present() {
     using namespace petit;
-    const std::filesystem::path candidates[] = {
-        "resource/resource/model/tree/chop_viewgen_seg.onnx",
-        "../resource/resource/model/tree/chop_viewgen_seg.onnx",
-        "../../resource/resource/model/tree/chop_viewgen_seg.onnx",
+    const char* filenames[] = {
+        "chop_viewgen_seg.onnx",
+        "chop_viewgen_seg_int8.onnx",
     };
-    std::filesystem::path model_path;
-    for (const auto& p : candidates) {
-        if (std::filesystem::exists(p)) {
-            model_path = p;
-            break;
+    const std::filesystem::path prefixes[] = {
+        "resource/resource/model/tree",
+        "../resource/resource/model/tree",
+        "../../resource/resource/model/tree",
+    };
+    for (const char* fname : filenames) {
+        std::filesystem::path model_path;
+        for (const auto& dir : prefixes) {
+            const auto candidate = dir / fname;
+            if (std::filesystem::exists(candidate)) {
+                model_path = candidate;
+                break;
+            }
         }
-    }
-    if (model_path.empty()) {
-        std::cout << "[INFO] chop_viewgen_seg.onnx not found in relative paths, skipping live ONNX load.\n";
-        return;
-    }
-    ChopViewGenSegmenterAI ai;
-    std::string err;
-    EXPECT_TRUE(ai.load(model_path, 1, &err));
-    if (!err.empty()) {
-        std::cerr << "[INFO] load err: " << err << "\n";
-    }
-    if (ai.ready()) {
-        Image dummy(1280, 720, PixelFormat::BGR24, 64);
-        const auto seg = ai.segment(dummy.view(), 1280, 720);
-        EXPECT_TRUE(seg.has_value());
-        if (seg.has_value()) {
-            EXPECT_EQ(seg->white_line_mask.width(), 1280);
-            EXPECT_EQ(seg->white_line_mask.height(), 720);
-            EXPECT_EQ(seg->grid_width, 480);
-            EXPECT_EQ(seg->grid_height, 288);
+        if (model_path.empty()) {
+            std::cout << "[INFO] " << fname << " not found in relative paths, skipping live ONNX load.\n";
+            continue;
+        }
+        ChopViewGenSegmenterAI ai;
+        std::string err;
+        EXPECT_TRUE(ai.load(model_path, 1, &err));
+        if (!err.empty()) {
+            std::cerr << "[INFO] load err (" << fname << "): " << err << "\n";
+        }
+        if (ai.ready()) {
+            Image dummy(1280, 720, PixelFormat::BGR24, 64);
+            const auto seg = ai.segment(dummy.view(), 1280, 720);
+            EXPECT_TRUE(seg.has_value());
+            if (seg.has_value()) {
+                EXPECT_EQ(seg->white_line_mask.width(), 1280);
+                EXPECT_EQ(seg->white_line_mask.height(), 720);
+                EXPECT_EQ(seg->grid_width, 480);
+                EXPECT_EQ(seg->grid_height, 288);
+            }
         }
     }
 }

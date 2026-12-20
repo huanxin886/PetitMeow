@@ -344,8 +344,26 @@ bool ChopViewGenSegmenterAI::load_from_resolver(const ResourceResolver& resolver
                                                 std::vector<std::string>* diag_warnings,
                                                 std::string* resolved_filename_out) {
     const int safe_threads = std::max(1, intra_threads);
+    const ModelPrecision orig_req = parse_model_precision(precision_pref);
+    std::string_view effective_pref = precision_pref;
+    if (orig_req == ModelPrecision::Auto) {
+        if (safe_threads <= 1) {
+            const ResolvedModelVariant int8_probe =
+                resolve_model_variant(resolver, "tree", {}, "chop_viewgen_seg", "int8");
+            if (!int8_probe.path.empty() && int8_probe.resolved == ModelPrecision::Int8 && !int8_probe.fell_back) {
+                effective_pref = "int8";
+            }
+        } else {
+            const ResolvedModelVariant fp32_probe =
+                resolve_model_variant(resolver, "tree", {}, "chop_viewgen_seg", "fp32");
+            if (!fp32_probe.path.empty() && fp32_probe.resolved == ModelPrecision::Fp32 && !fp32_probe.fell_back) {
+                effective_pref = "fp32";
+            }
+        }
+    }
+
     const ResolvedModelVariant primary =
-        resolve_model_variant(resolver, "tree", {}, "chop_viewgen_seg", precision_pref);
+        resolve_model_variant(resolver, "tree", {}, "chop_viewgen_seg", effective_pref);
     if (primary.path.empty()) {
         reset();
         if (diag_warnings != nullptr) {

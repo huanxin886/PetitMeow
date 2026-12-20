@@ -247,6 +247,15 @@
       "source": "architect9331/MaaPetit PR #787 resource/model/tree/chop_viewgen_seg.onnx (5-class 480x288 FP16-B ONNX)"
     },
     {
+      "path": "resource/model/tree/chop_viewgen_seg_int8.onnx",
+      "role": "chop_viewgen_segmenter_int8",
+      "required": false,
+      "size": 2978104,
+      "sha256": "9a938af0ebe0fe875e544c62be3642ad8910c5c429e44f8c91f3f2b23991036e",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of chop_viewgen_seg.onnx (shallow-decoder, 480x288 5-class)"
+    },
+    {
       "path": "resource/model/coastal/beach_seg.onnx",
       "role": "beach_shoal_segmenter",
       "required": false,
