@@ -1349,6 +1349,12 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("max_steps")) {
         c.max_steps = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(f))), 0, 9999);
     }
+    if (const auto* f = o.find("max_steps_without_tree")) {
+        c.max_steps_without_tree = std::clamp(
+            static_cast<int>(std::lround(parse_non_neg_double(f))),
+            AutoWoodcuttingConfig::kMinStepsWithoutTree,
+            9999);
+    }
     if (const auto* f = o.find("custom_max_steps")) {
         c.custom_max_steps = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(f))), 0, 9999);
     }
