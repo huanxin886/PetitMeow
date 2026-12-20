@@ -8,6 +8,16 @@
 
 ## [Unreleased]
 
+## [0.3.11-beta.5] - 2026-12-20
+
+> The `v0.3.11-beta.5` preview lands **full album category & sub-tab sync**, **auto-equip axe & rail-sweep recovery for white-line woodcutting**, **hardened rod HUD & cast glyph probing**, and **pond fishing corner/chain tuning with far-fish filtering**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 293 options**.
+
+### 🐛 Fixes & Improvements
+
+- **Full Album Category & Sub-Tab Sync**: Expanded encyclopedia sync to cover all categories and sub-tabs, with matching upgrades in `AlbumProgressStore` and `AlbumHandbookPanel`.
+- **Woodcutting Auto-Equip Axe & Rail Recovery**: Added automatic axe-equip handling and rail-sweep recovery for white-line woodcutting, while streamlining redundant route options.
+- **Fishing Probe Hardening & Pond Tuning**: Hardened rod HUD and cast glyph probing; added far-fish filtering, stall-flip guards, and tuned corner turning and chain-fishing pacing for white-line pond fishing.
+
 ## [0.3.11-beta.4] - 2026-12-20
 
 > The `v0.3.11-beta.4` preview lands **low-angle white-line woodcutting with 5-class `chop_viewgen_seg` (including INT8 quantization)**, **dynamic game-UID audio filtering**, **coastal patrol r115–r142 continuous P/PD edge-collision cruising & standard harbor dock exit**, and **white-line pond single-swipe cornering, 4.0 adaptive casting, and all-day button baseline diffing**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 299 options**.
