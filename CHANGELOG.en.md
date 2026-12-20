@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+## [0.3.11-beta.2] - 2026-12-20
+
+> The `v0.3.11-beta.2` preview lands **white-line pond water-side locking, active camera rotation, and default-on hook-knock audio**, along with **r112–r114 fast HUD probe, anti-pingpong, and safe release** for fishing. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 297 options**.
+
+### ✨ Features & Core Upgrades
+
+- **White-Line Pond Water-Side Lock & Active Camera Turn**: Unified camera heading with the locked water side, adding bounded active camera rotation, patrol slew damping, corner flip / curb-jam prevention, live water-mask refreshes, and 6-way dry red-knob cancel-cast recovery.
+- **Default-On Hook-Knock Audio Toggle**: Added the `use_knock_audio` option (enabled by default) with refractory protection across all 5 fishing tasks, paired with guarded solid-line clamped release.
+
+### 🐛 Fixes
+
+- **Fishing r112–r114 Stability & Catch Loop Guard**: Integrated fast HUD probing, anti-pingpong damping, and safe release guards; fixed post-catch yellow-ring tap loops so off-center refinement and catch recovery remain reliable.
+
 ## [0.3.11-beta.1] - 2026-12-19
 
 > The `v0.3.11-beta.1` preview lands **r79–r111 all-weather coastal patrol & v037 aiming/bite tuning**, **UI redesign with spotlight onboarding tour & custom theme editor**, **universal Shizuku/Root hardware screen-off keep-alive**, **draggable edge-snapping virtual-display keyboard button**, and **experimental 3x256 LUT preprocessing for fish detection**. The PI V2 resource pack maintains **37 tasks · 6 groups · 8 presets · 292 options**.
