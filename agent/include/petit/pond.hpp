@@ -26,22 +26,22 @@ struct PondTuningConfig {
     // 2. 持续水体算法找鱼与刹停
     bool water_watch_enabled = true;
     int water_watch_slice_ms = 40;         // 巡航切片内水体抓帧间隔（ms）
-    double water_watch_min_score = 58.0;   // 非金鱼影最低水体差分评分（过滤弱水纹，防高频误刹）
+    double water_watch_min_score = 46.0;   // 非金鱼影最低水体差分评分（兼顾游动真鱼与抗弱水纹误刹）
     double water_watch_false_brake_cooldown_s = 2.0;
     double water_watch_confirm_fail_cooldown_s = 1.2;
-    bool water_watch_during_guide_back = false;
+    bool water_watch_during_guide_back = true;
     bool allow_fish_during_turn = true;    // 弯道/回线时是否允许找鱼
 
-    // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 消除远距 req_r 超限撤竿）
+    // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 对齐真实鱼竿抛距，不再漏掉近中岸与上半池真鱼）
     bool prefer_closest_fish = true;       // 优先锁定距脚底最近的可达鱼影
     bool skip_confirm_when_still = true;   // 静止态且全量检鱼高分命中时复用当前分割直锁（省 ~0.85s + 消 confirm_failed）
     bool direct_turn_to_fish_on_sight = true; // 见鱼直接低幅值转向面水并开钓（消除停下不转身原地 confirm_failed）
-    double confirm_min_score = 50.0;       // 直锁最低鱼影分（覆盖真实鱼影并过滤远岸假影）
+    double confirm_min_score = 34.0;       // 直锁最低鱼影分（衔接 conf_fish=0.24，覆盖亮水/斜角真鱼）
     double confirm_match_radius_720 = 200.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
     double turn_to_fish_mag = 0.42;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
     int corner_red_sidestep_ms = 280;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
-    double wl_min_fish_cy_720 = 190.0;     // 白线高吞吐模式最小 720p Y
-    double wl_max_fish_dist_720 = 245.0;   // 白线高吞吐模式最大 720p 脚距
+    double wl_min_fish_cy_720 = 135.0;     // 白线高吞吐模式最小 720p Y（覆盖鱼塘中上半池真鱼）
+    double wl_max_fish_dist_720 = 340.0;   // 白线高吞吐模式最大 720p 脚距（对齐真实鱼竿可达范围）
     double confirm_settle_moving_s = 0.10;
     double confirm_settle_still_s = 0.04;
 
@@ -49,12 +49,16 @@ struct PondTuningConfig {
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
     int post_fish_pitch_passes = 0;        // 钓获后压俯视角次数（0~3；实机验证 0 提速连钓）
-    double cruise_step_s = 0.80;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认
+    double cruise_step_s = 0.04;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认（0.04s 配合 ~400ms ONNX 形成 ~2.3Hz 闭环，防疾跑冲过 90° 拐角）
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
     double post_reel_wait_s = 0.15;        // 收线后 OCR/视觉补等上限（秒）
+
+    // 6. 跑步模式（只巡逻不钓鱼，专用于纯左/右锁水、强转镜与单向前进多圈验证）
+    bool running_mode = false;
+    int running_mode_target_laps = 0;      // >0 时按累计转角每 360° 计 1 圈，跑满后自动汇总停机
 };
 
 struct PondFishingConfig {
@@ -97,6 +101,12 @@ PondSceneSegment segment_pond_scene(const ImageView& frame,
                                     const CoordMapper& mapper,
                                     const InlandSegmenterAI* inland_seg = nullptr,
                                     bool allow_onnx = true);
+
+// 过滤水域掩膜中被误判为水体的亮青色发光圆点瓷砖广场（"蓝灯"地砖），保留真实早/白/昏/夜池塘水体。
+// 返回被剔除的 small-mask 像素数，并同步更新 water_px（原图尺度近似像素数）。
+int filter_decorative_tiled_water_mask(const ImageView& frame,
+                                       Image& water_mask_small,
+                                       int& water_px);
 
 // #578 侧方靠鱼纯横移策略：横向接近即可够到岸边时不提前前移，避免底部/侧方鱼影滑出视野。
 struct PondShoreApproach {

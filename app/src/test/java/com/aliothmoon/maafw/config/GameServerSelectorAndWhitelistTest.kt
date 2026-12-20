@@ -265,8 +265,8 @@ class GameServerSelectorAndWhitelistTest {
         val def = (loaded as ProjectLoadResult.Ready).definition
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
 
-        val expectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise")
-        val expectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "甩枪直达", "0.3.7 极速精准")
+        val expectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive")
+        val expectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "甩枪直达", "0.3.7 极速精准", "4.0 全时段自适应")
         val taskOptionPairs = listOf(
             "PetitFixedFishing" to "Fishing_CastStrategy",
             "PetitCoastalFishing" to "CoastalFish_CastStrategy",

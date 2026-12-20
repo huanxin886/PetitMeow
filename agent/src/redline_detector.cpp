@@ -12,15 +12,38 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-inline bool is_red_pixel_hsv(std::uint8_t h, std::uint8_t s, std::uint8_t v, bool is_sunset) {
+inline bool is_red_pixel_hsv(std::uint8_t h,
+                             std::uint8_t s,
+                             std::uint8_t v,
+                             IlluminantCast cast,
+                             bool is_sunset) {
     if (is_sunset) {
-        // 强日落收紧阈值：抑制橘红海面与粉紫夕阳沙滩反光，同时保留高饱和红线。
+        // 强日落/黄昏收紧阈值：抑制橘红海面与粉紫夕阳沙滩反光，同时保留高饱和红线。
         const bool high_vivid = (h >= 166 && h <= 179 && s >= 115 && v >= 150);
         const bool pure_vivid = (h <= 2 && s >= 130 && v >= 155);
         const bool warm_vivid = (h >= 3 && h <= 8 && s >= 185 && v >= 175);
         return high_vivid || pure_vivid || warm_vivid;
     }
-    // 同步电脑端 MaaPetit 双层红线掩膜 + 冷水抗锯齿粉红兼容（S>=85, V>=150 拦截夕阳粉沙滩 S≈73）。
+    if (cast == IlluminantCast::DarkNight) {
+        // 暗夜放宽低亮度 V 下限，避免深蓝夜水背景上的暗红拉扯线被 V>=140 漏检。
+        const bool high_vivid = (h >= 165 && h <= 179 && s >= 105 && v >= 105);
+        const bool pure_vivid = (h <= 3 && s >= 120 && v >= 110);
+        const bool warm_vivid = (h >= 4 && h <= 8 && s >= 170 && v >= 135);
+        const bool high_aa = (h >= 170 && h <= 179 && s >= 75 && v >= 125);
+        const bool cool_pink = (h >= 150 && h <= 165 && s >= 85 && v >= 115);
+        return high_vivid || pure_vivid || warm_vivid || high_aa || cool_pink;
+    }
+    if (cast == IlluminantCast::CoolTwilight) {
+        // 冷色暮光/拂晓适度下探 V 下限，兼顾蓝灰水面对比度。
+        const bool high_vivid = (h >= 166 && h <= 179 && s >= 108 && v >= 125);
+        const bool pure_vivid = (h <= 2 && s >= 125 && v >= 135);
+        const bool warm_vivid = (h >= 3 && h <= 8 && s >= 180 && v >= 165);
+        const bool high_aa = (h >= 170 && h <= 179 && s >= 75 && v >= 150);
+        const bool pure_aa = (h <= 2 && s >= 95 && v >= 165);
+        const bool cool_pink = (h >= 150 && h <= 165 && s >= 85 && v >= 135);
+        return high_vivid || pure_vivid || warm_vivid || high_aa || pure_aa || cool_pink;
+    }
+    // 早晨/白天：同步电脑端 MaaPetit 双层红线掩膜 + 冷水抗锯齿粉红兼容（S>=85, V>=150 拦截夕阳粉沙滩 S≈73）。
     const bool high_vivid = (h >= 166 && h <= 179 && s >= 110 && v >= 140);
     const bool pure_vivid = (h <= 2 && s >= 130 && v >= 150);
     const bool warm_vivid = (h >= 3 && h <= 8 && s >= 185 && v >= 180);
@@ -284,7 +307,12 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
     Image red_mask(rw, rh, 1, 0);
     int red_count = 0;
     std::vector<Point> red_pts;
-    const int min_r_fast = illum.is_strong_sunset ? 150 : 140;
+    const int min_r_fast = illum.is_strong_sunset
+                               ? 150
+                               : (illum.cast == IlluminantCast::DarkNight
+                                      ? 105
+                                      : (illum.cast == IlluminantCast::CoolTwilight ? 125 : 140));
+    const int min_rb_span = (illum.cast == IlluminantCast::DarkNight) ? 30 : 36;
     for (int y = 0; y < rh; ++y) {
         const std::uint8_t* srow = crop.row(y);
         const std::int16_t* trow = rmaps.tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
@@ -297,12 +325,12 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
             }
             const std::uint8_t* p = srow + x * sc;
             const int bv = p[0], gv = p[1], rv = p[2];
-            if (rv < min_r_fast || rv < gv || rv < bv || (rv - std::min(gv, bv)) < 36) {
+            if (rv < min_r_fast || rv < gv || rv < bv || (rv - std::min(gv, bv)) < min_rb_span) {
                 continue;
             }
             std::uint8_t hv = 0, sv = 0, vv = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
-            if (!is_red_pixel_hsv(hv, sv, vv, illum.is_strong_sunset)) {
+            if (!is_red_pixel_hsv(hv, sv, vv, illum.cast, illum.is_strong_sunset)) {
                 continue;
             }
             if (use_aligned_bg) {

@@ -1225,6 +1225,7 @@
     <string name="calib_reset_strategy_center_recheck">Center Recheck</string>
     <string name="calib_reset_strategy_flick_cast">Flick Cast</string>
     <string name="calib_reset_strategy_v037_fast_precise">0.3.7 Fast Precise</string>
+    <string name="calib_reset_strategy_v040_adaptive">4.0 Adaptive</string>
     <string name="settings_respack_import">Import Local Resource Pack (.zip)</string>
     <string name="settings_respack_source_bundled">Source: bundled resource pack (hot-import petitmeow-resource.zip via SAF; preserves overrides/)</string>
     <string name="settings_respack_source_custom">Source: custom imported pack (kept across restarts; preserves overrides/)</string>

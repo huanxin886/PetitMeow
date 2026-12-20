@@ -1220,6 +1220,7 @@
     <string name="calib_reset_strategy_center_recheck">落点复核微调</string>
     <string name="calib_reset_strategy_flick_cast">甩枪直达</string>
     <string name="calib_reset_strategy_v037_fast_precise">0.3.7 极速精准</string>
+    <string name="calib_reset_strategy_v040_adaptive">4.0 全时段自适应</string>
     <string name="settings_respack_import">导入本地资源包 (.zip)</string>
     <string name="settings_respack_source_bundled">当前来源：内置资源包（支持 SAF 热导入 petitmeow-resource.zip，保留 overrides/）</string>
     <string name="settings_respack_source_custom">当前来源：自定义热导入包（启动时不会被内置包覆盖，保留 overrides/）</string>

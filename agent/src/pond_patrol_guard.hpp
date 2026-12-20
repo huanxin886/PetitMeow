@@ -287,4 +287,52 @@ inline std::optional<Vec2d> compute_weighted_water_centroid_720(const ImageView&
         water_mask, Rect{0, 0, frame.width, frame.height}, scale, feet_x_720, feet_y_720);
 }
 
+// 水体侧几何不变量校验（720p 坐标系）：
+// 检验白线航向 angle_rad 是否保持锁定水体侧（locked_water_side: -1 左侧 / +1 右侧）。
+// 在屏幕坐标系（+X 向右，+Y 向下）下，航向 θ 的右侧法向量为 (-sin θ, cos θ)。
+// 若近岸加权水体明显落在错误一侧（wrong_w >= expected_w * 1.35 且有效总权重达标），
+// 说明路径规划在拐角/转镜后误选了 180° 反向臂，直接翻转 ±π 对齐真正的前进臂。
+double enforce_pond_water_side_angle_720(const ImageView& water_mask,
+                                         const Rect& geometry,
+                                         double scale,
+                                         double feet_x_720,
+                                         double feet_y_720,
+                                         double angle_rad,
+                                         int locked_water_side,
+                                         bool* out_flipped = nullptr) noexcept;
+
+inline double enforce_pond_water_side_angle_720(const ImageView& water_mask,
+                                                Size frame,
+                                                double scale,
+                                                double feet_x_720,
+                                                double feet_y_720,
+                                                double angle_rad,
+                                                int locked_water_side,
+                                                bool* out_flipped = nullptr) noexcept {
+    return enforce_pond_water_side_angle_720(
+        water_mask, Rect{0, 0, frame.width, frame.height}, scale,
+        feet_x_720, feet_y_720, angle_rad, locked_water_side, out_flipped);
+}
+
+// 白线前向拐角预瞄（720p 坐标系）：
+// 沿当前航向 angle_rad 探测远前方（140~196px）是否已无白线延伸，同时左/右正交臂（56~144px 前方、52~140px 侧向）
+// 存在明显白线延伸；用于直道疾跑接近 90° 拐点前提前降速断疾跑，消除冲出白线草坪。
+bool detect_pond_upcoming_corner_720(const ImageView& line_mask,
+                                     const Rect& geometry,
+                                     double scale,
+                                     double feet_x_720,
+                                     double feet_y_720,
+                                     double angle_rad) noexcept;
+
+inline bool detect_pond_upcoming_corner_720(const ImageView& line_mask,
+                                            Size frame,
+                                            double scale,
+                                            double feet_x_720,
+                                            double feet_y_720,
+                                            double angle_rad) noexcept {
+    return detect_pond_upcoming_corner_720(
+        line_mask, Rect{0, 0, frame.width, frame.height}, scale,
+        feet_x_720, feet_y_720, angle_rad);
+}
+
 }  // namespace petit

@@ -4,10 +4,12 @@
 #include "../src/pond_cast_gate.hpp"
 #include "../src/pond_patrol_guard.hpp"
 #include "../src/pond_stall_watchdog.hpp"
+#include "petit/fish_det_lut.hpp"
 #include "petit/fishing_audio.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/pose_estimator.hpp"
+#include "petit/pond.hpp"
 #include "petit/tasks_v2.hpp"
 
 #include <cmath>
@@ -720,7 +722,7 @@ PETIT_TEST(PondWaterCameraTracker_HeadingCoupledActiveTurn) {
     constexpr double kPi = 3.14159265358979323846;
 
     // 水体质心正好在左前方 -42°（纯水体模式处于死区不转），但白线已左拐 90° (heading = pi)：
-    // 必须主动向左转镜 (dx < 0) 跟随白线拐弯，连续 2 拍大偏角 (>=65°) 触发停步对齐。
+    // 必须主动向左转镜 (dx < 0) 跟随白线拐弯，且单镜头控制器下不再触发 prefer_stop_realign 与主拐角门控互殴。
     const auto turn_left_1 =
         tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
     EXPECT_TRUE(turn_left_1.should_slew);
@@ -731,7 +733,7 @@ PETIT_TEST(PondWaterCameraTracker_HeadingCoupledActiveTurn) {
         tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
     EXPECT_TRUE(turn_left_2.should_slew);
     EXPECT_TRUE(turn_left_2.dx_720 < -40.0);
-    EXPECT_TRUE(turn_left_2.prefer_stop_realign);
+    EXPECT_FALSE(turn_left_2.prefer_stop_realign);
 
     // 白线右拐 90° (heading = 0)，水体仍在右前方 +42°：必须主动向右转镜 (dx > 0)。
     tracker.reset();
@@ -802,6 +804,427 @@ PETIT_TEST(FishingAudio_KnockDetectorAndGate) {
     EXPECT_TRUE(PatrolFishingConfig::from_json("{}").use_knock_audio);
     EXPECT_TRUE(!PatrolFishingConfig::from_json(R"({"use_knock_audio":false})").use_knock_audio);
     EXPECT_TRUE(PatrolFishingConfig::from_json(R"({"use_knock_audio":true})").use_knock_audio);
+}
+
+PETIT_TEST(AllDay_ReelButtonBaselineDiffFourLightingPeriods) {
+    CoordMapper mapper(1280, 720);
+    auto make_bg = [](std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+        Image img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+        return img;
+    };
+    auto paint_ring = [&](Image& img, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+        const double s = mapper.scale();
+        const int x0 = static_cast<int>(std::lround(1280 - 245.0 * s));
+        const int x1 = static_cast<int>(std::lround(1280 - 45.0 * s));
+        const int y0 = static_cast<int>(std::lround(720 - 275.0 * s));
+        const int y1 = static_cast<int>(std::lround(720 - 75.0 * s));
+        const int cx = (x0 + x1) / 2;
+        const int cy = (y0 + y1) / 2;
+        const double r_in = 42.0 * s;
+        const double r_out = 68.0 * s;
+        for (int y = y0; y < y1; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = x0; x < x1; ++x) {
+                const double d = std::hypot(x - cx, y - cy);
+                if (d >= r_in && d <= r_out) {
+                    row[x * 3 + 0] = b;
+                    row[x * 3 + 1] = g;
+                    row[x * 3 + 2] = r;
+                }
+            }
+        }
+    };
+    auto paint_spool = [&](Image& img) {
+        const double s = mapper.scale();
+        const int x0 = static_cast<int>(std::lround(1280 - 245.0 * s));
+        const int x1 = static_cast<int>(std::lround(1280 - 45.0 * s));
+        const int y0 = static_cast<int>(std::lround(720 - 275.0 * s));
+        const int y1 = static_cast<int>(std::lround(720 - 75.0 * s));
+        const int cx = (x0 + x1) / 2;
+        const int cy = (y0 + y1) / 2;
+        const double rad = 34.0 * s;
+        for (int y = y0; y < y1; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = x0; x < x1; ++x) {
+                if (std::hypot(x - cx, y - cy) <= rad) {
+                    row[x * 3 + 0] = 240;
+                    row[x * 3 + 1] = 242;
+                    row[x * 3 + 2] = 244;
+                }
+            }
+        }
+    };
+
+    // 1. 早晨 (Morning): 柔暖晨光背景 -> 静态不误报，出现亮黄波命中
+    {
+        const Image base = make_bg(155, 190, 215);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image rip = base.clone();
+        paint_ring(rip, 25, 215, 245);
+        EXPECT_TRUE(inspect_reel_button_visual(rip.view(), mapper, base.view()).has_yellow_ripple);
+    }
+    // 2. 白天 (Day): 强光暖色木桥/沙滩 -> 静态不误报，出现亮黄波命中
+    {
+        const Image base = make_bg(110, 185, 220);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image rip = base.clone();
+        paint_ring(rip, 20, 220, 250);
+        EXPECT_TRUE(inspect_reel_button_visual(rip.view(), mapper, base.view()).has_yellow_ripple);
+    }
+    // 3. 黄昏 (Dusk): 高饱和橙金夕阳反射（无基线时会命中旧绝对阈值）-> 有基线时彻底抑制，渔轮图标优先
+    {
+        const Image base = make_bg(30, 198, 232);
+        EXPECT_TRUE(inspect_reel_button_visual(base.view(), mapper).has_yellow_ripple);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image spool = base.clone();
+        paint_spool(spool);
+        const auto sv = inspect_reel_button_visual(spool.view(), mapper, base.view());
+        EXPECT_TRUE(sv.has_reel_spool);
+        EXPECT_TRUE(!sv.has_yellow_ripple);
+    }
+    // 4. 晚上 (Night): 深蓝夜色背景 + 暗夜低亮度黄波 (V=195 < 210) -> 无基线会漏检，有基线凭强 ΔYellow 精准命中
+    {
+        const Image base = make_bg(45, 32, 24);
+        EXPECT_TRUE(!inspect_reel_button_visual(base.view(), mapper, base.view()).has_yellow_ripple);
+        Image night_rip = base.clone();
+        paint_ring(night_rip, 40, 165, 195);
+        EXPECT_TRUE(!inspect_reel_button_visual(night_rip.view(), mapper).has_yellow_ripple);
+        EXPECT_TRUE(inspect_reel_button_visual(night_rip.view(), mapper, base.view()).has_yellow_ripple);
+    }
+}
+
+PETIT_TEST(AllDay_RedLineDarkNightLowVAndSunsetGuard) {
+    CoordMapper mapper(1280, 720);
+    const Rect roi = mapper.roi("red_line");
+    auto make_scene = [&](std::uint8_t bg_b, std::uint8_t bg_g, std::uint8_t bg_r,
+                          std::uint8_t ln_b, std::uint8_t ln_g, std::uint8_t ln_r) {
+        Image img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = bg_b;
+                row[x * 3 + 1] = bg_g;
+                row[x * 3 + 2] = bg_r;
+            }
+        }
+        // 在 red_line ROI 中央绘制一条 3px 宽、150px 长的斜向红线
+        const int cx = roi.x + roi.w / 2;
+        const int cy = roi.y + roi.h / 2;
+        for (int i = -75; i <= 75; ++i) {
+            const int px = cx + i;
+            const int py = cy + i / 3;
+            for (int dy = -1; dy <= 1; ++dy) {
+                if (py + dy >= 0 && py + dy < 720 && px >= 0 && px < 1280) {
+                    std::uint8_t* p = img.ptr(px, py + dy);
+                    p[0] = ln_b;
+                    p[1] = ln_g;
+                    p[2] = ln_r;
+                }
+            }
+        }
+        return img;
+    };
+
+    // 1. 暗夜低亮度红线 (R=122, G=26, B=30, V=122 < 140)：DarkNight 精准检出，Neutral 严格不放宽
+    {
+        const Image night_img = make_scene(48, 30, 22, 30, 26, 122);
+        IlluminantEstimate night_illum{};
+        night_illum.cast = IlluminantCast::DarkNight;
+        night_illum.is_strong_sunset = false;
+        EXPECT_TRUE(RedLineDetector::detect(night_img.view(), mapper, night_illum).has_value());
+
+        IlluminantEstimate day_illum{};
+        day_illum.cast = IlluminantCast::Neutral;
+        day_illum.is_strong_sunset = false;
+        EXPECT_TRUE(!RedLineDetector::detect(night_img.view(), mapper, day_illum).has_value());
+    }
+    // 2. 白天标准红线 (R=220, G=40, B=45)：Neutral 正常检出
+    {
+        const Image day_img = make_scene(135, 165, 110, 45, 40, 220);
+        IlluminantEstimate day_illum{};
+        day_illum.cast = IlluminantCast::Neutral;
+        day_illum.is_strong_sunset = false;
+        EXPECT_TRUE(RedLineDetector::detect(day_img.view(), mapper, day_illum).has_value());
+    }
+    // 3. 黄昏静态橙红背景无细红线：WarmSunset 零误报
+    {
+        Image dusk_bg(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = dusk_bg.ptr(0, y);
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = 65;
+                row[x * 3 + 1] = 115;
+                row[x * 3 + 2] = 210;
+            }
+        }
+        IlluminantEstimate dusk_illum{};
+        dusk_illum.cast = IlluminantCast::WarmSunset;
+        dusk_illum.is_strong_sunset = true;
+        EXPECT_TRUE(!RedLineDetector::detect(dusk_bg.view(), mapper, dusk_illum).has_value());
+    }
+}
+
+PETIT_TEST(PondFishReachEnvelope_CapturesUpperAndMidRangeShadows) {
+    const auto cfg = PondFishingConfig::from_json("{}");
+    EXPECT_NEAR(cfg.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.wl_max_fish_dist_720, 340.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.confirm_min_score, 34.0, 1e-6);
+    EXPECT_TRUE(cfg.tuning.water_watch_during_guide_back);
+    EXPECT_NEAR(cfg.tuning.water_watch_min_score, 46.0, 1e-6);
+}
+
+PETIT_TEST(CastStrategy_V040AdaptiveProfileAndParse) {
+    CastStrategy parsed = CastStrategy::V034Classic;
+    EXPECT_TRUE(try_parse_cast_strategy("v040_adaptive", parsed));
+    EXPECT_EQ(parsed, CastStrategy::V040Adaptive);
+    EXPECT_EQ(std::string(cast_strategy_to_string(CastStrategy::V040Adaptive)), "v040_adaptive");
+    EXPECT_TRUE(is_v037_or_newer(CastStrategy::V037FastPrecise));
+    EXPECT_TRUE(is_v037_or_newer(CastStrategy::V040Adaptive));
+    EXPECT_TRUE(!is_v037_or_newer(CastStrategy::V034Classic));
+    const auto p37 = resolve_cast_strategy_profile(CastStrategy::V037FastPrecise);
+    const auto p40 = resolve_cast_strategy_profile(CastStrategy::V040Adaptive);
+    EXPECT_TRUE(p40.fast_first_jump_min_dist_720 < p37.fast_first_jump_min_dist_720);
+    EXPECT_TRUE(p40.nudge_settle_s < p37.nudge_settle_s);
+    EXPECT_TRUE(p40.loop_sleep_s < p37.loop_sleep_s);
+    EXPECT_TRUE(p40.approach_trigger_dist_720 > p37.approach_trigger_dist_720);
+}
+
+PETIT_TEST(AllDay_V040NightGammaLutIdentityDayAndLiftNight) {
+    const auto cfg = make_fish_det_lut_preset(FishDetLutPreset::NightGamma, /*enabled=*/true);
+    EXPECT_TRUE(cfg.enabled);
+
+    // 白天/早晨高亮度水域：必须零开销直通 identity，不改变白天鱼影检出特征
+    FishDetWaterStats day_stats{};
+    day_stats.mean_r = 0.42f;
+    day_stats.mean_g = 0.50f;
+    day_stats.mean_b = 0.44f;
+    day_stats.luma = 0.46f;
+    day_stats.sample_count = 400;
+    const auto day_lut = build_fish_det_lut(day_stats, cfg);
+    EXPECT_TRUE(day_lut.is_identity);
+
+    // 暗夜/暮光低亮度水域：自动柔和提亮 gamma < 0.90 提升鱼影对比度
+    FishDetWaterStats night_stats{};
+    night_stats.mean_r = 0.10f;
+    night_stats.mean_g = 0.14f;
+    night_stats.mean_b = 0.18f;
+    night_stats.luma = 0.13f;
+    night_stats.sample_count = 400;
+    const auto night_lut = build_fish_det_lut(night_stats, cfg);
+    EXPECT_TRUE(!night_lut.is_identity);
+    EXPECT_TRUE(night_lut.gamma < 0.90f);
+    EXPECT_TRUE(night_lut.lut[1][48] > (48.0f / 255.0f));
+}
+
+PETIT_TEST(PondWaterMask_RejectsBrightCyanLampTilePlazaKeepsRealPond) {
+    constexpr int kW = 1024;
+    constexpr int kH = 576;
+    Image frame(kW, kH, 3);
+    // 默认暖色陆地背景
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* row = frame.ptr(0, y);
+        for (int x = 0; x < kW; ++x) {
+            row[x * 3 + 0] = 60;
+            row[x * 3 + 1] = 110;
+            row[x * 3 + 2] = 135;
+        }
+    }
+    // 左侧真实池塘水体：橄榄青绿、低频平滑 (BGR≈78,128,74)
+    for (int y = 120; y < 500; ++y) {
+        std::uint8_t* row = frame.ptr(0, y);
+        for (int x = 40; x < 360; ++x) {
+            row[x * 3 + 0] = 78;
+            row[x * 3 + 1] = 128;
+            row[x * 3 + 2] = 74;
+        }
+    }
+    // 右下角“蓝灯”亮青色发光圆点瓷砖广场：48px 瓷砖网格 + 深缝 + 中央白青发光圆点
+    for (int y = 320; y < 560; ++y) {
+        std::uint8_t* row = frame.ptr(0, y);
+        for (int x = 600; x < 980; ++x) {
+            const int tx = (x - 600) % 48;
+            const int ty = (y - 320) % 48;
+            const int dx = tx - 24;
+            const int dy = ty - 24;
+            if (tx < 3 || ty < 3) {
+                // 瓷砖暗缝
+                row[x * 3 + 0] = 95;
+                row[x * 3 + 1] = 122;
+                row[x * 3 + 2] = 90;
+            } else if (dx * dx + dy * dy <= 14 * 14) {
+                // 发光白青色圆灯
+                row[x * 3 + 0] = 185;
+                row[x * 3 + 1] = 198;
+                row[x * 3 + 2] = 180;
+            } else {
+                // 浅青色瓷砖底面
+                row[x * 3 + 0] = 132;
+                row[x * 3 + 1] = 160;
+                row[x * 3 + 2] = 122;
+            }
+        }
+    }
+
+    // 构造模拟误分割掩膜（320x180）：左真池塘与右下蓝灯广场都被标成 255
+    Image mask_small(320, 180, 1);
+    std::fill(mask_small.data(), mask_small.data() + 320 * 180, 0);
+    int left_before = 0;
+    int right_before = 0;
+    for (int sy = 0; sy < 180; ++sy) {
+        std::uint8_t* mrow = mask_small.ptr(0, sy);
+        const int fy = (sy * kH + kH / 2) / 180;
+        for (int sx = 0; sx < 320; ++sx) {
+            const int fx = (sx * kW + kW / 2) / 320;
+            if (fx >= 40 && fx < 360 && fy >= 120 && fy < 500) {
+                mrow[sx] = 255;
+                ++left_before;
+            } else if (fx >= 600 && fx < 980 && fy >= 320 && fy < 560) {
+                mrow[sx] = 255;
+                ++right_before;
+            }
+        }
+    }
+    int water_px = (left_before + right_before) * 10;
+    const int removed = detail::filter_decorative_tiled_water_mask(frame.view(), mask_small, water_px);
+    EXPECT_EQ(removed, right_before);
+
+    int left_after = 0;
+    int right_after = 0;
+    for (int sy = 0; sy < 180; ++sy) {
+        const std::uint8_t* mrow = mask_small.ptr(0, sy);
+        for (int sx = 0; sx < 320; ++sx) {
+            if (mrow[sx] == 0) continue;
+            if (sx < 160) ++left_after;
+            else ++right_after;
+        }
+    }
+    EXPECT_EQ(left_after, left_before);
+    EXPECT_EQ(right_after, 0);
+    EXPECT_TRUE(water_px > 0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_LCornerNoBackwardFight) {
+    // L-shaped pond corner: water locked LEFT (-1), water centroid sits back-left (bearing ≈ -140°,
+    // signed_bearing = +140°) or ahead-left (bearing ≈ +8°, signed_bearing = -8°), while white line
+    // turns RIGHT (+90°, heading = 0 rad). Must follow heading (+dx), NEVER fight backward (-dx),
+    // and NEVER arm prefer_stop_realign against the single corner controller.
+    PondWaterCameraTracker tracker{};
+    const double dpp = 0.14;
+    // Back-left L-corner water centroid: dx = -120, dy_up = -140 -> bearing ≈ -139°, signed = +139°
+    const auto d1 = tracker.evaluate_with_heading(
+        520.0, 540.0, 640.0, 400.0, 0.0, dpp, /*locked_water_side=*/-1);
+    EXPECT_TRUE(d1.should_slew);
+    EXPECT_TRUE(d1.dx_720 > 120.0);
+    EXPECT_TRUE(!d1.prefer_stop_realign);
+
+    // Ahead-of-corner water centroid: dx = +15, dy_up = +150 -> bearing ≈ +5.7°, signed = -5.7°
+    const auto d2 = tracker.evaluate_with_heading(
+        655.0, 250.0, 640.0, 400.0, 0.0, dpp, /*locked_water_side=*/-1);
+    EXPECT_TRUE(d2.should_slew);
+    EXPECT_TRUE(d2.dx_720 > 120.0);
+    EXPECT_TRUE(!d2.prefer_stop_realign);
+
+    // Repeated large heading error while water remains on locked side must still not fight via prefer_stop_realign.
+    const auto d3 = tracker.evaluate_with_heading(
+        520.0, 540.0, 640.0, 400.0, 0.0, dpp, /*locked_water_side=*/-1);
+    EXPECT_TRUE(!d3.prefer_stop_realign);
+}
+
+PETIT_TEST(PondWaterSideInvariant_FlipsBackwardArm) {
+    constexpr double kPi = 3.14159265358979323846;
+    const Size frame{1280, 720};
+    const double feet_x = 640.0;
+    const double feet_y = 400.0;
+
+    // 场景 1：池塘在屏幕右侧 (x in [720, 1120], y in [180, 580])，locked_water_side = +1
+    Image right_water(320, 180, 1);
+    std::fill(right_water.data(), right_water.data() + 320 * 180, 0);
+    for (int y = 45; y < 145; ++y) {
+        std::uint8_t* row = right_water.ptr(0, y);
+        for (int x = 180; x < 280; ++x) {
+            row[x] = 255;
+        }
+    }
+    bool flipped = false;
+    // 真前进臂（向上 -pi/2）：水在右侧 -> 不应翻转
+    const double fwd_ok = enforce_pond_water_side_angle_720(
+        right_water.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5, +1, &flipped);
+    EXPECT_TRUE(!flipped);
+    EXPECT_TRUE(std::abs(std::remainder(fwd_ok - (-kPi * 0.5), 2.0 * kPi)) < 1e-6);
+
+    // 180° 反向臂（向下 +pi/2）：水在左侧（反侧）-> 必须翻转回 -pi/2
+    const double back_fixed = enforce_pond_water_side_angle_720(
+        right_water.view(), frame, 1.0, feet_x, feet_y, +kPi * 0.5, +1, &flipped);
+    EXPECT_TRUE(flipped);
+    EXPECT_TRUE(std::abs(std::remainder(back_fixed - (-kPi * 0.5), 2.0 * kPi)) < 1e-6);
+
+    // 场景 2：90° 凸拐角，池塘在右下方 (x in [600, 1080], y in [440, 680])，locked_water_side = +1
+    Image corner_water(320, 180, 1);
+    std::fill(corner_water.data(), corner_water.data() + 320 * 180, 0);
+    for (int y = 110; y < 170; ++y) {
+        std::uint8_t* row = corner_water.ptr(0, y);
+        for (int x = 150; x < 270; ++x) {
+            row[x] = 255;
+        }
+    }
+    // 真拐角臂（向右 0 rad）：水在下方（即向右走时的右侧）-> 不应翻转
+    const double corner_ok = enforce_pond_water_side_angle_720(
+        corner_water.view(), frame, 1.0, feet_x, feet_y, 0.0, +1, &flipped);
+    EXPECT_TRUE(!flipped);
+    EXPECT_TRUE(std::abs(std::remainder(corner_ok - 0.0, 2.0 * kPi)) < 1e-6);
+
+    // 误选反向拐角臂（向左 pi rad）：水在下方（即向左走时的左侧）-> 必须翻转回 0 rad
+    const double corner_fixed = enforce_pond_water_side_angle_720(
+        corner_water.view(), frame, 1.0, feet_x, feet_y, kPi, +1, &flipped);
+    EXPECT_TRUE(flipped);
+    EXPECT_TRUE(std::abs(std::remainder(corner_fixed - 0.0, 2.0 * kPi)) < 1e-6);
+}
+
+PETIT_TEST(PondUpcomingCorner_DetectsRightAngleAndIgnoresStraight) {
+    constexpr double kPi = 3.14159265358979323846;
+    const Size frame{1280, 720};
+    const double feet_x = 640.0;
+    const double feet_y = 400.0;
+
+    auto paint_rect = [](Image& img, int x0, int y0, int x1, int y1) {
+        for (int y = std::max(0, y0); y < std::min(img.height(), y1); ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = std::max(0, x0); x < std::min(img.width(), x1); ++x) {
+                row[x] = 255;
+            }
+        }
+    };
+
+    // 1) 直道白线：沿 x=640 一直向上延伸到 y=100（720p）-> 不应触发拐角预瞄
+    Image straight(320, 180, 1);
+    std::fill(straight.data(), straight.data() + 320 * 180, 0);
+    paint_rect(straight, 157, 25, 163, 120);  // 720p: x=[628,652], y=[100,480]
+    EXPECT_TRUE(!detect_pond_upcoming_corner_720(
+        straight.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5));
+
+    // 2) 左转 90° 拐角：垂直线在 y=300（距脚 100px）截止，向左延伸至 x=480 -> 必须触发拐角预瞄
+    Image left_corner(320, 180, 1);
+    std::fill(left_corner.data(), left_corner.data() + 320 * 180, 0);
+    paint_rect(left_corner, 157, 75, 163, 120);  // 720p: x=[628,652], y=[300,480]
+    paint_rect(left_corner, 120, 73, 163, 79);   // 720p: x=[480,652], y=[292,316]
+    EXPECT_TRUE(detect_pond_upcoming_corner_720(
+        left_corner.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5));
+
+    // 3) 右转 90° 拐角：垂直线在 y=300 截止，向右延伸至 x=800 -> 必须触发拐角预瞄
+    Image right_corner(320, 180, 1);
+    std::fill(right_corner.data(), right_corner.data() + 320 * 180, 0);
+    paint_rect(right_corner, 157, 75, 163, 120);
+    paint_rect(right_corner, 157, 73, 200, 79);
+    EXPECT_TRUE(detect_pond_upcoming_corner_720(
+        right_corner.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5));
 }
 
 int main() {

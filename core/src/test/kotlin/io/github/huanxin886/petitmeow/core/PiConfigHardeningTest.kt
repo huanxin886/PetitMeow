@@ -496,7 +496,7 @@ class PiConfigHardeningTest {
         assertTrue("Expected Valid for empty coastal param, got $emptyRes", emptyRes is PiNormalizedConfigResult.Valid)
 
         // 2. 5 个合法枚举全部放行，requestedValues 保留原值，16 键语义子集与黄金 SHA-256 严格零漂移
-        val allowedStrategies = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise")
+        val allowedStrategies = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive")
         for (strategy in allowedStrategies) {
             val param = Json.parseToJsonElement(
                 """
