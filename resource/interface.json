@@ -210,7 +210,7 @@
       "name": "PetitAlbumSync",
       "entry": "PetitAlbumSync",
       "label": "同步图鉴进度",
-      "description": "自动翻页扫描万象收藏图鉴（水生/陆地/海岸），识别已收集物种并同步到本地游戏图鉴与断点续扫进度。",
+      "description": "自动翻页扫描万象收藏全六大类图鉴（生物[水生/陆地/海岸]、植物、家具、服饰、菜肴、杂物），支持左侧可滚动子分类栏切换与黑白/彩色解锁判别，同步到本地游戏图鉴与断点续扫进度。",
       "group": [
         "routine"
       ],
@@ -1727,12 +1727,12 @@
     "AlbumSync_Categories": {
       "type": "select",
       "label": "同步图鉴分类",
-      "description": "选择要扫描同步的万象收藏分类，默认依次同步全部三个分类（水生/陆地/海岸）。",
+      "description": "选择要扫描同步的万象收藏分类，默认依次同步全部六大类（生物/植物/家具/服饰/菜肴/杂物）及其所有子分类。",
       "default_case": "all",
       "cases": [
         {
           "name": "all",
-          "label": "全部（水生 / 陆地 / 海岸）",
+          "label": "全部六大类（生物 / 植物 / 家具 / 服饰 / 菜肴 / 杂物）",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
@@ -1742,8 +1742,19 @@
           }
         },
         {
+          "name": "creature",
+          "label": "仅生物（水生 / 陆地 / 海岸）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "creature"
+              }
+            }
+          }
+        },
+        {
           "name": "fish",
-          "label": "仅水生图鉴",
+          "label": "仅水生生物",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
@@ -1754,7 +1765,7 @@
         },
         {
           "name": "insect",
-          "label": "仅陆地图鉴",
+          "label": "仅陆地生物",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
@@ -1765,11 +1776,66 @@
         },
         {
           "name": "shore",
-          "label": "仅海岸图鉴",
+          "label": "仅海岸生物",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
                 "categories": "shore"
+              }
+            }
+          }
+        },
+        {
+          "name": "plant",
+          "label": "仅植物",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "plant"
+              }
+            }
+          }
+        },
+        {
+          "name": "furniture",
+          "label": "仅家具（含全部子分类与黑白解锁识别）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "furniture"
+              }
+            }
+          }
+        },
+        {
+          "name": "clothing",
+          "label": "仅服饰",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "clothing"
+              }
+            }
+          }
+        },
+        {
+          "name": "dish",
+          "label": "仅菜肴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "dish"
+              }
+            }
+          }
+        },
+        {
+          "name": "misc",
+          "label": "仅杂物",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "misc"
               }
             }
           }

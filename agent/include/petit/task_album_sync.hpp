@@ -12,14 +12,15 @@
 
 namespace petit {
 
-// 万象收藏图鉴进度同步配置（对齐上游 #717 / #748）
+// 万象收藏图鉴进度同步配置（对齐上游 #717 / #748，并扩展全大类：生物/植物/家具/服饰/菜肴/杂物）
 struct AlbumSyncConfig {
-    // 扫描大类顺序：默认水生(fish) -> 陆地(insect) -> 海岸(shore)
+    // 扫描大类顺序：默认水生(fish) -> 陆地(insect) -> 海岸(shore)；
+    // JSON 中 categories="all" 会展开为全六大类（fish,insect,shore,plant,furniture,clothing,dish,misc）。
     std::vector<std::string> categories = {"fish", "insect", "shore"};
     // 翻页速度档位 0(最慢最稳) .. 3(最快)，默认 1
     int speed = 1;
-    // 单大类最大翻页上限，防止死循环
-    int max_pages_per_category = 24;
+    // 单子分类最大翻页上限，防止死循环
+    int max_pages_per_category = 36;
     // 连续静止帧判底阈值
     int boundary_repeats = 2;
     // 同步完成后是否覆写本地手工标记（默认 false 增量合并）
@@ -27,7 +28,7 @@ struct AlbumSyncConfig {
     // 断点续扫起点（非空时跳过前置大类，避免重翻已扫页面）
     std::string resume_category;
     int resume_page = 0;
-    // 是否在扫描前自动校验/导航至「万象收藏 -> 生物」页面（默认开启）
+    // 是否在扫描前自动校验/导航至「万象收藏」页面（默认开启）
     bool verify_entry = true;
 
     static AlbumSyncConfig from_json(std::string_view json_text);
@@ -47,6 +48,8 @@ struct AlbumSyncResult {
 
 // 坐标辅助（全部经 CoordMapper 锚点映射，零硬编码像素）
 Point album_category_tab_point(const CoordMapper& mapper, std::string_view category);
+Point album_major_card_point(const CoordMapper& mapper, std::string_view major_category);
+Point album_back_button_point(const CoordMapper& mapper);
 Rect album_grid_ocr_roi(const CoordMapper& mapper);
 Point album_reward_dismiss_point(const CoordMapper& mapper);
 Point album_creature_card_point(const CoordMapper& mapper);
@@ -56,7 +59,13 @@ std::pair<Point, Point> album_scroll_top_points(const CoordMapper& mapper);
 // 计算相邻两帧在图鉴网格区的平均像素变化量（用于翻页触底判定）
 double album_grid_frame_delta(const ImageView& prev_bgr, const ImageView& curr_bgr);
 
-// 执行万象收藏生物图鉴同步（支持断点续扫、触底检测、奖励弹窗清理与进度指标上报）
+// 判定非生物图鉴卡片（家具/植物/服饰/菜肴/杂物）是否已解锁：
+// 未解锁缩略图为黑白灰度（高饱和度像素占比 ≈ 0），已解锁缩略图为彩色（高饱和度像素占比明显 > 0）。
+bool is_album_card_unlocked_color(const ImageView& frame_bgr,
+                                  const Rect& text_box,
+                                  const CoordMapper& mapper);
+
+// 执行万象收藏全图鉴同步（支持全六大类、左侧可滚动子分类栏、黑白解锁判别、断点续扫与奖励弹窗清理）
 AlbumSyncResult run_album_sync(TaskContext& ctx,
                                const AlbumSyncConfig& cfg,
                                const HarvestCatalog* injected_catalog = nullptr);
