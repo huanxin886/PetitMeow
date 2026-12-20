@@ -90,7 +90,24 @@ const std::vector<std::string_view>& overeat_continue_keywords() {
 
 const std::vector<std::string_view>& overeat_cancel_keywords() {
     static const std::vector<std::string_view> kList = {
-        "取消",
+        "取消", "cancel",
+    };
+    return kList;
+}
+
+const std::vector<std::string_view>& miracle_food_confirm_keywords() {
+    // PR #806 奇迹料理确认弹窗关键词（需自动确认，绝不可按过饱取消）。
+    static const std::vector<std::string_view> kList = {
+        "难得烹饪", "難得烹飪", "奇迹般的美味", "奇蹟般的美味",
+        "miracle of flavor", "exceptionally prepared",
+    };
+    return kList;
+}
+
+const std::vector<std::string_view>& miracle_confirm_button_labels() {
+    static const std::vector<std::string_view> kList = {
+        "继续食用", "繼續食用", "eat more",
+        "确定", "確定", "确认", "確認", "confirm",
     };
     return kList;
 }
@@ -190,6 +207,147 @@ bool is_overeat_continue_texts(const std::vector<std::string>& texts) {
 bool is_overeat_cancel_text(std::string_view text) {
     for (std::string_view kw : overeat_cancel_keywords()) {
         if (text.find(kw) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_miracle_food_confirm_texts(const std::vector<std::string>& texts) {
+    return contains_any_keyword(texts, miracle_food_confirm_keywords());
+}
+
+bool is_miracle_confirm_button_text(std::string_view text) {
+    for (std::string_view kw : miracle_confirm_button_labels()) {
+        if (text.find(kw) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return false;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const Rect roi{
+        mapper.safe_rect().x + static_cast<int>(std::lround(530.0 * s)),
+        mapper.safe_rect().y + static_cast<int>(std::lround(120.0 * s)),
+        static_cast<int>(std::lround(220.0 * s)),
+        static_cast<int>(std::lround(136.0 * s)),
+    };
+    const Rect r = roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (r.empty()) {
+        return false;
+    }
+    const int w = r.w;
+    const int h = r.h;
+    const int sc = frame_bgr.channels();
+    std::vector<uint8_t> yellow(static_cast<std::size_t>(w * h), 0);
+    std::vector<int> bg_v;
+    bg_v.reserve(static_cast<std::size_t>(w * h));
+
+    for (int dy = 0; dy < h; ++dy) {
+        const std::uint8_t* row = frame_bgr.row(r.y + dy);
+        for (int dx = 0; dx < w; ++dx) {
+            const std::uint8_t* p = row + (r.x + dx) * sc;
+            const int b = p[0], g = p[1], rv = p[2];
+            const int mx = std::max({b, g, rv});
+            const int mn = std::min({b, g, rv});
+            const int diff = mx - mn;
+            const int sat = (mx > 0) ? ((diff * 255) / mx) : 0;
+            int hue = 0;
+            if (diff > 0) {
+                double hd = 0.0;
+                if (mx == rv) hd = 60.0 * (static_cast<double>(g - b) / static_cast<double>(diff));
+                else if (mx == g) hd = 120.0 + 60.0 * (static_cast<double>(b - rv) / static_cast<double>(diff));
+                else hd = 240.0 + 60.0 * (static_cast<double>(rv - g) / static_cast<double>(diff));
+                if (hd < 0.0) hd += 360.0;
+                hue = static_cast<int>(std::lround(hd * 0.5));
+            }
+            if (hue >= 12 && hue <= 42 && sat >= 90 && mx >= 140) {
+                yellow[static_cast<std::size_t>(dy * w + dx)] = 1;
+            } else {
+                bg_v.push_back(mx);
+            }
+        }
+    }
+    if (bg_v.empty()) {
+        return false;
+    }
+    std::nth_element(bg_v.begin(), bg_v.begin() + static_cast<std::ptrdiff_t>(bg_v.size() / 2u), bg_v.end());
+    if (static_cast<double>(bg_v[bg_v.size() / 2u]) > 135.0) {
+        return false;
+    }
+
+    // 4 邻域连通域标记
+    std::vector<int> labels(static_cast<std::size_t>(w * h), 0);
+    std::vector<int> q;
+    q.reserve(1024);
+    int next_label = 0;
+    const double area_scale = s * s;
+
+    for (int sy = 0; sy < h; ++sy) {
+        for (int sx = 0; sx < w; ++sx) {
+            const int idx0 = sy * w + sx;
+            if (!yellow[static_cast<std::size_t>(idx0)] || labels[static_cast<std::size_t>(idx0)] != 0) {
+                continue;
+            }
+            ++next_label;
+            q.clear();
+            q.push_back(idx0);
+            labels[static_cast<std::size_t>(idx0)] = next_label;
+            int min_x = sx, max_x = sx, min_y = sy, max_y = sy, area = 0;
+            for (std::size_t qi = 0; qi < q.size(); ++qi) {
+                const int cur = q[qi];
+                const int cy = cur / w;
+                const int cx = cur % w;
+                ++area;
+                min_x = std::min(min_x, cx);
+                max_x = std::max(max_x, cx);
+                min_y = std::min(min_y, cy);
+                max_y = std::max(max_y, cy);
+                const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (const auto& d : dirs) {
+                    const int nx = cx + d[0];
+                    const int ny = cy + d[1];
+                    if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                        const int nidx = ny * w + nx;
+                        if (yellow[static_cast<std::size_t>(nidx)] && labels[static_cast<std::size_t>(nidx)] == 0) {
+                            labels[static_cast<std::size_t>(nidx)] = next_label;
+                            q.push_back(nidx);
+                        }
+                    }
+                }
+            }
+            const int cw = max_x - min_x + 1;
+            const int ch = max_y - min_y + 1;
+            const double w_720 = static_cast<double>(cw) / s;
+            const double h_720 = static_cast<double>(ch) / s;
+            const double a_720 = static_cast<double>(area) / area_scale;
+            if (w_720 < 72.0 || w_720 > 170.0 || h_720 < 40.0 || h_720 > 106.0 ||
+                a_720 < 1800.0 || a_720 > 9000.0) {
+                continue;
+            }
+            // PR #847：暗色水面上的平顶金黄鱼塘岸壁顶部 1/5 几乎被实心填满，与星尖轮廓不同，跳过。
+            if (static_cast<double>(area) >= 0.75 * static_cast<double>(cw * ch)) {
+                const int upper_h = ch / 5;
+                if (upper_h > 0) {
+                    int upper_hits = 0;
+                    const int upper_total = upper_h * cw;
+                    for (int uy = min_y; uy < min_y + upper_h; ++uy) {
+                        for (int ux = min_x; ux <= max_x; ++ux) {
+                            if (labels[static_cast<std::size_t>(uy * w + ux)] == next_label) {
+                                ++upper_hits;
+                            }
+                        }
+                    }
+                    if (static_cast<double>(upper_hits) >= 0.90 * static_cast<double>(upper_total)) {
+                        continue;
+                    }
+                }
+            }
             return true;
         }
     }

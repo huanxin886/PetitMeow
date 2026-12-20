@@ -1005,6 +1005,54 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     return cfg;
 }
 
+bool confirm_miracle_food_modal(TaskContext& ctx, const ImageView& initial_frame) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr || ctx.clock == nullptr) {
+        return false;
+    }
+    Image owned;
+    ImageView view = initial_frame;
+    if (view.empty()) {
+        if (ctx.frames == nullptr) return false;
+        auto cap = ctx.frames->capture();
+        if (!cap.ok()) return false;
+        owned = std::move(cap.value);
+        view = owned.view();
+    }
+    const Rect miracle_modal =
+        ctx.mapper->map_roi(RoiSpec{Anchor::Center, -380.0, -160.0, 760.0, 380.0})
+            .clamped(view.width(), view.height());
+    const auto modal_hits = ctx.ocr->recognize(view, miracle_modal);
+    const auto choice_hits = ctx.ocr->recognize(view, ctx.mapper->roi("overeat_choice"));
+    std::vector<std::string> all_texts;
+    all_texts.reserve(modal_hits.size() + choice_hits.size());
+    std::optional<Point> confirm_pt;
+    auto collect = [&](const std::vector<OcrHit>& hits) {
+        for (const auto& h : hits) {
+            all_texts.push_back(h.text);
+            if (!confirm_pt.has_value() && is_miracle_confirm_button_text(h.text) && !h.box.empty()) {
+                confirm_pt = h.box.center();
+            }
+        }
+    };
+    collect(choice_hits);
+    collect(modal_hits);
+    if (!is_miracle_food_confirm_texts(all_texts)) {
+        return false;
+    }
+    const Point target =
+        confirm_pt.value_or(ctx.mapper->map_point(PointSpec{Anchor::Center, 128.0, 96.0}));
+    if (!ctx.touch->click(target.x, target.y)) {
+        ctx.touch->release_all();
+        ctx.clock->sleep_s(0.10);
+        if (!ctx.should_stop()) {
+            (void)ctx.touch->click(target.x, target.y);
+        }
+    }
+    detail::emit_info(ctx, "检测到奇迹料理确认弹窗，已自动确认食用");
+    ctx.clock->sleep_s(0.45);
+    return true;
+}
+
 bool dismiss_overeat_confirm(TaskContext& ctx, const ImageView& initial_frame) {
     if (ctx.ocr == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr || ctx.clock == nullptr) {
         return false;
@@ -1570,6 +1618,11 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                     return res;
                 }
                 break;
+            }
+            if (confirm_miracle_food_modal(ctx, after.value.view())) {
+                hud_feedback_observed = true;
+                any_verified_progress = true;
+                continue;
             }
             if (dismiss_overeat_confirm(ctx, after.value.view())) {
                 res.outcome = EatOutcome::OvereatDismissed;
