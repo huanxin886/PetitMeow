@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+## [0.3.11-beta.3] - 2026-12-20
+
+> `v0.3.11-beta.3` hotfixes the muted game audio issue in `v0.3.11-beta.2` under Root / Shizuku mode by replacing exclusive `REMOTE_SUBMIX` capture with non-exclusive loopback-and-render audio mirroring.
+
+### 🐛 Fixes
+
+- **Fix Muted System/Game Audio Under Root / Shizuku**: Removed `MediaRecorder.AudioSource.REMOTE_SUBMIX` (which hijacked audio output away from the speaker) and switched privileged fishing knock-audio capture to Android 10+ `AudioPolicy` + `AudioMix` (`ROUTE_FLAG_LOOP_BACK | ROUTE_FLAG_RENDER`) with guaranteed `unregisterAudioPolicy` cleanup; accessibility mode retains `MediaProjection` + `AudioPlaybackCaptureConfiguration`, and unsupported ROMs fall back silently to pure visual bite detection without affecting system audio.
+
 ## [0.3.11-beta.2] - 2026-12-20
 
 > The `v0.3.11-beta.2` preview lands **white-line pond water-side locking, active camera rotation, and default-on hook-knock audio**, along with **r112–r114 fast HUD probe, anti-pingpong, and safe release** for fishing. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 297 options**.

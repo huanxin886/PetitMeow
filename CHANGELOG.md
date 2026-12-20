@@ -8,6 +8,14 @@
 
 ## [待发布]
 
+## [0.3.11-beta.3] - 2026-12-20
+
+> `v0.3.11-beta.3` 紧急修复 `v0.3.11-beta.2` 在 Root / Shizuku 模式下因 `REMOTE_SUBMIX` 抢占路由导致游戏无声音的问题，改为严格非独占旁路混音采集。
+
+### 🐛 问题修复
+
+- **修复 Root / Shizuku 钓鱼音频检测导致系统静音**：移除会独占截断系统外放的 `MediaRecorder.AudioSource.REMOTE_SUBMIX` 采集路径，改用 Android 10+ `AudioPolicy` + `AudioMix`（`ROUTE_FLAG_LOOP_BACK | ROUTE_FLAG_RENDER`）非独占旁路混音采集，并在退出或失败时确保反注册 `AudioPolicy`；无障碍模式继续使用 `MediaProjection` + `AudioPlaybackCaptureConfiguration`，ROM 不支持时静默降级为纯视觉等咬钩，绝不影响系统音频。
+
 ## [0.3.11-beta.2] - 2026-12-20
 
 > `v0.3.11-beta.2` 预览版合入 **白线鱼塘水侧锁定、主动转视角与上钩敲击音效（默认开启）** 以及 **钓鱼 r112–r114 极速 HUD 探针与防抖安全放杆**。PI V2 资源包现包含 **37 项任务 · 6 大分组 · 8 套一键预设 · 297 项选项**。
