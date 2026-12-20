@@ -20,6 +20,14 @@ class PetitInProcAgentSessionTest {
         var lastWorkingDir: String? = null
         var lastEnvJson: String? = null
 
+        override fun petit_agent_inproc_set_audio_active(active: Int) = Unit
+
+        override fun petit_agent_inproc_feed_audio_pcm16(
+            samples: ShortArray,
+            sampleCount: Int,
+            sampleRateHz: Int,
+        ) = Unit
+
         override fun petit_agent_inproc_register(
             maaResource: Pointer,
             workingDir: String,

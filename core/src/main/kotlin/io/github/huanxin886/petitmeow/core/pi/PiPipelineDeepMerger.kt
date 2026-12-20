@@ -186,7 +186,7 @@ object PiPipelineDeepMerger {
     private val VALID_PATROL_MODES = setOf("loop", "one_way")
     private val VALID_SHORE_MODES = setOf("legacy_1d", "contour_2d")
     private val VALID_TARGET_QUALITIES = setOf("all", "gold_priority", "small", "medium", "large", "golden")
-    private val VALID_CAST_STRATEGIES = setOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise")
+    private val VALID_CAST_STRATEGIES = setOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive")
     private val VALID_SPRINT_MODES = setOf("smart", "always", "off")
 
     /** 加载所有 `<resourceDir>/pipeline/` JSON 节点，支持 PI V2 多路径合并。 */

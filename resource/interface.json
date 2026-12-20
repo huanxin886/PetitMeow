@@ -2852,6 +2852,17 @@
               }
             }
           }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
+              }
+            }
+          }
         }
       ]
     },
@@ -3912,6 +3923,17 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }
@@ -5075,6 +5097,17 @@
               }
             }
           }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
+              }
+            }
+          }
         }
       ]
     },
@@ -5803,6 +5836,17 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }
@@ -9701,6 +9745,17 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }

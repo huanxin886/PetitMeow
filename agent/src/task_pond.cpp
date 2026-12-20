@@ -1468,7 +1468,7 @@ bool wl_fish_reachable_720(const FishShadow& fish,
                            const PondFishingConfig& cfg,
                            const PondTuningConfig& tuning) {
     if (cfg.route_material != "white_line" ||
-        cfg.fishing.cast_strategy != CastStrategy::V037FastPrecise) {
+        !is_v037_or_newer(cfg.fishing.cast_strategy)) {
         return true;
     }
     const double s = std::max(0.25, scale);
@@ -3420,7 +3420,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             if (route_frame_changed(frame, cf) && ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper)) {
                 const bool fast_still_direct =
                     cfg.route_material == "white_line" &&
-                    cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
+                    is_v037_or_newer(cfg.fishing.cast_strategy) &&
                     (tuning.direct_turn_to_fish_on_sight ||
                      (!was_in_motion && tuning.skip_confirm_when_still)) &&
                     (candidates.front().is_gold ||
@@ -4352,7 +4352,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             // 仅在白线 + v037_fast_precise 且使用默认 20s 配置时收紧至 11.0s（不改写用户自定义超时与 v034_classic）。
                             PatrolFishingConfig pond_reel_cfg = cfg.fishing;
                             if (cfg.route_material == "white_line" &&
-                                cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
+                                is_v037_or_newer(cfg.fishing.cast_strategy) &&
                                 pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
                                 pond_reel_cfg.bite_timeout_s = tuning.wl_fast_bite_timeout_s;
                             }
@@ -4519,7 +4519,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             !aim.cast_released && !aim.cast_rejected &&
                             aim.final_bobber.x == 0 && aim.final_bobber.y == 0;
                         if (cfg.route_material == "white_line" &&
-                            (cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise ||
+                            (is_v037_or_newer(cfg.fishing.cast_strategy) ||
                              tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
                             (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
                             !blind_aim_cancel &&

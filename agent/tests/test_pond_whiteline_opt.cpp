@@ -980,6 +980,22 @@ PETIT_TEST(PondFishReachEnvelope_CapturesUpperAndMidRangeShadows) {
     EXPECT_NEAR(cfg.tuning.water_watch_min_score, 46.0, 1e-6);
 }
 
+PETIT_TEST(CastStrategy_V040AdaptiveProfileAndParse) {
+    CastStrategy parsed = CastStrategy::V034Classic;
+    EXPECT_TRUE(try_parse_cast_strategy("v040_adaptive", parsed));
+    EXPECT_EQ(parsed, CastStrategy::V040Adaptive);
+    EXPECT_EQ(std::string(cast_strategy_to_string(CastStrategy::V040Adaptive)), "v040_adaptive");
+    EXPECT_TRUE(is_v037_or_newer(CastStrategy::V037FastPrecise));
+    EXPECT_TRUE(is_v037_or_newer(CastStrategy::V040Adaptive));
+    EXPECT_TRUE(!is_v037_or_newer(CastStrategy::V034Classic));
+    const auto p37 = resolve_cast_strategy_profile(CastStrategy::V037FastPrecise);
+    const auto p40 = resolve_cast_strategy_profile(CastStrategy::V040Adaptive);
+    EXPECT_TRUE(p40.fast_first_jump_min_dist_720 < p37.fast_first_jump_min_dist_720);
+    EXPECT_TRUE(p40.nudge_settle_s < p37.nudge_settle_s);
+    EXPECT_TRUE(p40.loop_sleep_s < p37.loop_sleep_s);
+    EXPECT_TRUE(p40.approach_trigger_dist_720 > p37.approach_trigger_dist_720);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

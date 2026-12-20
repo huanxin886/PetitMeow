@@ -1135,14 +1135,23 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     return false;
                 };
                 if (!is_knob_red_now()) {
-                    const std::pair<double, double> dry_probes[] = {
-                        {160.0, 0.0},
-                        {0.0, -160.0},
-                        {-160.0, 0.0},
-                        {0.0, 150.0},
-                        {160.0, -130.0},
-                        {-160.0, -130.0},
-                    };
+                    // 4.0 干岸撤竿优先探测：先沿当前瞄准偏移的反方向拉回角色身后干岸（大概率一次变红），
+                    // 再补测正下/斜下/左右/上方，消除 clamped 撤竿未变红松手误抛入水白耗 7.4s 的问题。
+                    std::vector<std::pair<double, double>> dry_probes;
+                    dry_probes.reserve(8);
+                    const double aim_dx = static_cast<double>(cur_ax - cast_pt.x) / std::max(0.25, s);
+                    const double aim_dy = static_cast<double>(cur_ay - cast_pt.y) / std::max(0.25, s);
+                    const double aim_len = std::hypot(aim_dx, aim_dy);
+                    if (aim_len >= 18.0) {
+                        dry_probes.emplace_back(-aim_dx / aim_len * 165.0, -aim_dy / aim_len * 165.0);
+                    }
+                    dry_probes.emplace_back(0.0, 155.0);
+                    dry_probes.emplace_back(-160.0, 130.0);
+                    dry_probes.emplace_back(160.0, 130.0);
+                    dry_probes.emplace_back(-160.0, 0.0);
+                    dry_probes.emplace_back(160.0, 0.0);
+                    dry_probes.emplace_back(0.0, -160.0);
+                    dry_probes.emplace_back(-160.0, -130.0);
                     for (const auto& [ox, oy] : dry_probes) {
                         if (ctx.should_stop()) break;
                         const int dry_x = std::clamp(
