@@ -13,7 +13,7 @@
     "count": 37,
     "groups": 6,
     "presets": 8,
-    "options": 297
+    "options": 299
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -236,6 +236,15 @@
       "sha256": "6f75f866e514e0336cdca8cfd976a7c59f21c3a63c4f45ba1b327564fdd6bc6a",
       "license": "AGPL-3.0-only",
       "source": "static QDQ U8S8 INT8 quantization of chop_tile_seg.onnx v2 (shallow-decoder, 480x288 3-class)"
+    },
+    {
+      "path": "resource/model/tree/chop_viewgen_seg.onnx",
+      "role": "chop_viewgen_segmenter",
+      "required": false,
+      "size": 3829564,
+      "sha256": "d36d57553f5981cb338d202e7e37e66a2df9ebcebf853908b3593d6c9102d39c",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit PR #787 resource/model/tree/chop_viewgen_seg.onnx (5-class 480x288 FP16-B ONNX)"
     },
     {
       "path": "resource/model/coastal/beach_seg.onnx",

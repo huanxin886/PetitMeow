@@ -146,6 +146,8 @@ struct AutoWoodcuttingConfig {
     std::string island_id;
     std::string package;
     std::string species_mode = "all";  // "all" | "shake_then_chop"（其余旧模式明确报错拦截）
+    std::string route_style = "white_line"; // #787 砍树巡线方案："white_line"（默认俯视正向）| "low_angle_backward"（低俯角倒走）
+    double low_angle_pitch_u = 0.55;        // #787 低俯角归一化俯仰 [0.15, 0.95]（0.0 = 保持当前手动视角）
     std::string line_detector = "ai";  // #739 白线与砍树点检测后端："ai"（默认 AI 增强：inland_seg + chop_tile_seg）| "cv"（传统视觉）
     int max_trees = 0;                 // 0 = 不限
     int hits_per_tree = 3;             // [1, 8]

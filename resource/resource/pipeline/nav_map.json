@@ -46,6 +46,8 @@
     "custom_action": "PetitAutoWoodcutting",
     "custom_action_param": {
       "species_mode": "all",
+      "route_style": "white_line",
+      "low_angle_pitch_u": 0.55,
       "line_detector": "ai",
       "max_trees": 0,
       "chop_mode": "tap",

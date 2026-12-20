@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../chop_tile_ai.hpp"
+#include "../chop_viewgen_ai.hpp"
 #include "../task_internal.hpp"
 #include "petit/axe_probe.hpp"
 #include "petit/coastal_ai.hpp"
@@ -50,6 +51,9 @@ public:
     }
 
     bool run() {
+        if (cfg.route_style == "low_angle_backward") {
+            return run_low_angle_backward();
+        }
         const bool want_ai_line = (cfg.line_detector == "ai");
         inland_ai = (want_ai_line && ctx.coastal_ai != nullptr)
                         ? ctx.coastal_ai->resolve_inland_segmenter("v7", ctx.resolver)
@@ -810,6 +814,383 @@ private:
         return HarvestOutcome::Done;
     }
 
+    HarvestOutcome harvest_low_angle_tile(const LowAngleTile& tile, Image& frame) {
+        joy.release_all(TouchReleaseReason::Interact);
+        if (!route_axe_ready(ctx, frame.view())) {
+            fail("请预先装备斧头并校准操作图标，未确认工具时不会挥斧");
+            return HarvestOutcome::Fatal;
+        }
+
+        // 1. 侧步进站踩砖（对齐 PR #787 _SIDE_STEP_ON_TILE_MIN_PX=95 / _SIDE_STEP_OVERSHOOT_PX=245）。
+        const double step_angle = (tile.side < 0) ? kPi : 0.0;
+        const double target_px = std::clamp(std::abs(tile.dx_from_feet), 95.0, 245.0);
+        const double side_dur_s = std::clamp(target_px / 440.0, 0.34, 0.48);
+        if (stopped() || !joy.step_move(step_angle, 0.85, side_dur_s, true)) {
+            fail("低俯角侧步进站未完成");
+            return HarvestOutcome::Fatal;
+        }
+        joy.release_all(TouchReleaseReason::Interact);
+        if (!capture_settled(frame, 0.14, /*require_change=*/false)) {
+            fail("低俯角进站后无法获取画面");
+            return HarvestOutcome::Fatal;
+        }
+
+        if (cfg.species_mode == "shake_then_chop" && !interact(frame, true)) {
+            fail("摇树操作未确认");
+            return HarvestOutcome::Fatal;
+        }
+
+        // 2. 执行挥斧（复用长按 / 计次双模式与体力/背包保护）。
+        bool hit = false;
+        if (cfg.chop_mode == "hold") {
+            if (!route_axe_ready(ctx, frame.view())) {
+                fail("进站后未复核斧头图标");
+                return HarvestOutcome::Fatal;
+            }
+            nav::HoldChopOptions hold_opts{};
+            hold_opts.duration_s = cfg.hold_chop_seconds;
+            hold_opts.auto_eat = cfg.auto_eat;
+
+            const Rect feedback_roi{
+                std::max(0, width / 2 - static_cast<int>(160.0 * scale)),
+                std::max(0, height / 2 - static_cast<int>(180.0 * scale)),
+                std::min(width, static_cast<int>(320.0 * scale)),
+                std::min(height, static_cast<int>(300.0 * scale)),
+            };
+            nav::HoldChopCallbacks hold_cb{};
+            hold_cb.is_stopped = [this]() { return stopped(); };
+            hold_cb.capture_frame = [this]() { return capture(); };
+            hold_cb.has_trunk = [](const ImageView&) { return true; };
+            hold_cb.has_pickup_pill = [this](const ImageView& view) {
+                return has_pickup_pill(view);
+            };
+            hold_cb.is_axe_ready = [this](const ImageView& view) {
+                return route_axe_ready(ctx, view);
+            };
+            hold_cb.has_hit_feedback = [feedback_roi](const ImageView& before, const ImageView& after) {
+                return nav::detect_chop_hit_feedback(before, after, feedback_roi, false).hit;
+            };
+            hold_cb.is_low_stamina = [this](const ImageView& view) {
+                if (!ctx.food) return false;
+                const auto fs = ctx.food->inspect(view, *ctx.mapper);
+                return fs.hunger_zero || fs.low_stamina_toast;
+            };
+            hold_cb.try_auto_eat = [this](Image& cur) {
+                const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
+                return (eat.outcome == EatOutcome::AteRestored ||
+                        eat.outcome == EatOutcome::NotNeeded) &&
+                       capture_settled(cur, 0.10, /*require_change=*/false);
+            };
+            hold_cb.is_bag_full = [this](const ImageView& view) {
+                return ctx.ocr != nullptr &&
+                       detail::find_ocr_roi(ctx,
+                                            view,
+                                            ctx.mapper->roi("center_toast"),
+                                            {"背包已满", "背包空间不足", "行囊已满"});
+            };
+
+            const auto hr = nav::run_woodcut_hold_chop(ctx, joy, frame, hold_opts, hold_cb);
+            if (!hr.ok()) {
+                fail(hr.reason.empty() ? "长按挥斧中止" : hr.reason.c_str());
+                return HarvestOutcome::Fatal;
+            }
+            hit = hr.hit_confirmed;
+        } else {
+            for (int i = 0; i < cfg.hits_per_tree && !stopped(); ++i) {
+                if (ctx.food) {
+                    const auto fs = ctx.food->inspect(frame.view(), *ctx.mapper);
+                    if (fs.hunger_zero || fs.low_stamina_toast) {
+                        if (!cfg.auto_eat || stopped()) {
+                            fail("体力不足，已停手");
+                            return HarvestOutcome::Fatal;
+                        }
+                        const auto eat = run_auto_eat(ctx, AutoEatConfig{}, true);
+                        if ((eat.outcome != EatOutcome::AteRestored &&
+                             eat.outcome != EatOutcome::NotNeeded) ||
+                            !capture_settled(frame, 0.10, /*require_change=*/false)) {
+                            fail("补食未确认，已停手");
+                            return HarvestOutcome::Fatal;
+                        }
+                    }
+                }
+                if (!route_axe_ready(ctx, frame.view())) {
+                    fail("未能复核斧头图标");
+                    return HarvestOutcome::Fatal;
+                }
+                if (stopped() || !joy.tap_slot("cast_button", 0.09, false)) {
+                    fail("挥斧触控未受理");
+                    return HarvestOutcome::Fatal;
+                }
+                if (!capture_settled(frame, 0.42, /*require_change=*/false)) {
+                    fail("挥斧后无法获取画面");
+                    return HarvestOutcome::Fatal;
+                }
+                if (ctx.ocr && detail::find_ocr_roi(ctx,
+                                                    frame.view(),
+                                                    ctx.mapper->roi("center_toast"),
+                                                    {"背包已满", "背包空间不足", "行囊已满"})) {
+                    fail("背包已满");
+                    return HarvestOutcome::Fatal;
+                }
+                hit = true;
+                if (i + 1 < cfg.hits_per_tree && !capture_settled(frame, 0.32, /*require_change=*/false)) {
+                    fail("未确认下一次挥斧窗口");
+                    return HarvestOutcome::Fatal;
+                }
+            }
+        }
+        if (stopped() || !hit) {
+            fail("低俯角挥斧未完成");
+            return HarvestOutcome::Fatal;
+        }
+
+        // 3. 掉落物拾取与退回白线中心（_RETURN_RAIL_TOL_PX = 52）。
+        wait(0.25);
+        (void)capture_settled(frame, 0.05, /*require_change=*/false);
+        if (!interact(frame, false)) {
+            fail("拾取未确认");
+            return HarvestOutcome::Fatal;
+        }
+
+        const double return_angle = (tile.side < 0) ? 0.0 : kPi;
+        for (int attempt = 0; attempt < 4 && !stopped(); ++attempt) {
+            const double dur = (attempt == 0) ? std::clamp(side_dur_s * 0.85, 0.20, 0.40) : 0.11;
+            if (!joy.step_move(return_angle, 0.80, dur, true)) {
+                break;
+            }
+            joy.release_all(TouchReleaseReason::Interact);
+            if (!capture_settled(frame, 0.10, /*require_change=*/false)) {
+                break;
+            }
+            const auto seg = chop_viewgen_ai_.segment(
+                frame.view(), 1280, 720,
+                ChopViewGenSegmenterAI::kDefaultWhiteLineThr,
+                ChopViewGenSegmenterAI::kDefaultWaterThr,
+                ChopViewGenSegmenterAI::kDefaultSoilThr,
+                ChopViewGenSegmenterAI::kDefaultTileThr,
+                /*apply_roi_and_hud=*/true,
+                nullptr);
+            if (!seg.has_value()) break;
+            const LowAngleObs check_obs = analyze_low_angle_masks(
+                seg->white_line_mask.view(), seg->soil_mask.view(), seg->chop_tile_mask.view(), nullptr);
+            if ((check_obs.valid_rail || check_obs.has_stub) &&
+                std::abs(check_obs.rail_x_at_feet - 640.0) <= 52.0) {
+                break;
+            }
+        }
+        return HarvestOutcome::Done;
+    }
+
+    bool run_low_angle_backward() {
+        chop_viewgen_ai_.reset();
+        if (ctx.resolver == nullptr) {
+            return fail("低俯角倒走砍树需要资源解析器以加载 chop_viewgen_seg.onnx");
+        }
+        std::vector<std::string> vg_warnings;
+        std::string vg_file;
+        const int threads = (ctx.coastal_ai != nullptr)
+                                ? std::max(1, ctx.coastal_ai->load_report().inference.single_model_threads())
+                                : 1;
+        if (!chop_viewgen_ai_.load_from_resolver(*ctx.resolver, "auto", threads, &vg_warnings, &vg_file)) {
+            return fail("低俯角倒走砍树模型 chop_viewgen_seg.onnx 未找到或加载失败");
+        }
+        detail::emit_info(
+            ctx, "白线砍树（低俯角倒走模式）：已加载 5 类视角泛化分割模型 " + vg_file +
+                     "，启用防重砍记忆与 90° 拐角自动转向。");
+
+        // 归一化俯仰角初始化（u = 0.0 表示保持用户当前手动视角）。
+        if (cfg.low_angle_pitch_u > 0.0 && !stopped()) {
+            for (int i = 0; i < 3 && !stopped(); ++i) {
+                (void)joy.drag_camera(0.0, +180.0, 6, 0.020, /*resume_move=*/false);
+                wait(0.06);
+            }
+            const double total_up_dy = -cfg.low_angle_pitch_u * 380.0;
+            constexpr int kPitchChunks = 3;
+            const double chunk_dy = total_up_dy / static_cast<double>(kPitchChunks);
+            for (int i = 0; i < kPitchChunks && !stopped(); ++i) {
+                (void)joy.drag_camera(0.0, chunk_dy, 6, 0.020, /*resume_move=*/false);
+                wait(0.06);
+            }
+            wait(0.15);
+        }
+
+        BackwardChopMemory mem{};
+        int lost_frames = 0;
+        int dead_end_hits = 0;
+        int consec_recenters = 0;
+        int consec_yaw_trims = 0;
+        int trip_steps = 0;
+        double last_auto_jump_s = -1e9;
+        const int eff_max_trees = cfg.effective_max_trees();
+        const int eff_max_steps = cfg.effective_max_steps();
+        auto hit_step_limit = [&]() -> bool {
+            ++trip_steps;
+            return eff_max_steps > 0 && trip_steps >= eff_max_steps;
+        };
+
+        while (!stopped()) {
+            if (now() >= station_deadline) {
+                return fail("低俯角倒走寻找下一站超时，已停止移动");
+            }
+            Image frame = capture();
+            if (frame.empty()) {
+                if (custom_deadline_reached()) {
+                    joy.release_all();
+                    return complete("已达自定义最长时长");
+                }
+                return fail("截图失败或显示区域已改变");
+            }
+            if (cfg.auto_jump && (now() - last_auto_jump_s) >= 0.55 &&
+                JumpPromptDetector::is_visible(frame.view(), *ctx.mapper)) {
+                (void)joy.tap_slot("jump_button", 0.04);
+                last_auto_jump_s = now();
+            }
+            if (const auto nr = net_guard_.check_throttled(
+                    ctx, frame.view(), &joy, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+                !nr.ok_to_continue()) {
+                return false;
+            } else if (nr.recovered()) {
+                lost_frames = 0;
+                dead_end_hits = 0;
+                continue;
+            }
+
+            const auto seg = chop_viewgen_ai_.segment(
+                frame.view(), 1280, 720,
+                ChopViewGenSegmenterAI::kDefaultWhiteLineThr,
+                ChopViewGenSegmenterAI::kDefaultWaterThr,
+                ChopViewGenSegmenterAI::kDefaultSoilThr,
+                ChopViewGenSegmenterAI::kDefaultTileThr,
+                /*apply_roi_and_hud=*/true,
+                nullptr);
+            if (!seg.has_value()) {
+                return fail("chop_viewgen_seg 推理失败");
+            }
+
+            const LowAngleObs obs = analyze_low_angle_masks(
+                seg->white_line_mask.view(), seg->soil_mask.view(), seg->chop_tile_mask.view(), &mem);
+            mem.observe(obs.tiles);
+
+            // 1. 同行沙土砍树点就绪 -> 侧步进站挥斧拾取并回轨。
+            if (obs.ready_tile.has_value()) {
+                lost_frames = 0;
+                dead_end_hits = 0;
+                consec_recenters = 0;
+                consec_yaw_trims = 0;
+                const HarvestOutcome ho = harvest_low_angle_tile(*obs.ready_tile, frame);
+                if (ho == HarvestOutcome::Fatal) {
+                    return false;
+                }
+                if (ho == HarvestOutcome::Done) {
+                    ++done;
+                    mem.remember_chopped(*obs.ready_tile);
+                    station_deadline = now() + cfg.nav_timeout_per_tree_s;
+                    if (eff_max_trees > 0 && done >= eff_max_trees) {
+                        joy.release_all();
+                        return complete("已完成目标砍树数量（低俯角倒走）");
+                    }
+                }
+                continue;
+            }
+
+            // 2. 终点检测（连续 2 帧确认）。
+            if (obs.dead_end) {
+                if (++dead_end_hits >= 2) {
+                    joy.release_all();
+                    return complete("已到达白线终点（低俯角倒走）");
+                }
+                wait(0.14);
+                continue;
+            }
+            dead_end_hits = 0;
+
+            // 3. 90° 拐角分支检测 -> 平滑转动视角约 90°。
+            if (obs.branch_side != 0 && !obs.bottom_continues) {
+                lost_frames = 0;
+                consec_recenters = 0;
+                consec_yaw_trims = 0;
+                joy.release_all(TouchReleaseReason::SharpTurn);
+                const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
+                const double total_dx = (90.0 / deg_per_px) * static_cast<double>(obs.turn_sign);
+                constexpr int kTurnChunks = 4;
+                const double chunk_dx = total_dx / static_cast<double>(kTurnChunks);
+                for (int i = 0; i < kTurnChunks && !stopped(); ++i) {
+                    (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.020, /*resume_move=*/false);
+                    wait(0.05);
+                }
+                wait(0.15);
+                continue;
+            }
+
+            // 4. 沿白线倒走（横向居中 -> 航向微调 -> 倒退步进）。
+            if (obs.valid_rail || obs.has_stub) {
+                lost_frames = 0;
+                const double lat_err = obs.rail_x_at_feet - 640.0;
+                if (std::abs(lat_err) > 56.0 && consec_recenters < 1) {
+                    const double recenter_angle = (lat_err > 0.0) ? 0.0 : kPi;
+                    const double dur = (std::abs(lat_err) > 68.0) ? 0.16 : 0.11;
+                    if (stopped() || !joy.step_move(recenter_angle, 0.72, dur, true)) {
+                        return fail("低俯角横向回中触控未完成");
+                    }
+                    ++consec_recenters;
+                    consec_yaw_trims = 0;
+                    wait(0.08);
+                    continue;
+                }
+                if (obs.valid_rail && std::abs(lat_err) <= 60.0 &&
+                    std::abs(obs.rail_angle_deg) > 5.5 && consec_yaw_trims < 2) {
+                    const double raw_dx = std::clamp(std::abs(obs.rail_angle_deg) * 3.5, 12.0, 90.0);
+                    const double signed_dx = (obs.rail_angle_deg > 0.0) ? raw_dx : -raw_dx;
+                    (void)joy.drag_camera(signed_dx, 0.0, 6, 0.020, /*resume_move=*/false);
+                    ++consec_yaw_trims;
+                    consec_recenters = 0;
+                    wait(0.08);
+                    continue;
+                }
+
+                // 倒退走（+PI/2 为摇杆向下）；前方存在待进站砍树砖时缩短步长确保落入 [530, 574]。
+                const bool approaching = obs.approach_tile.has_value();
+                const double step_s = approaching ? 0.13 : 0.20;
+                if (stopped() || !joy.step_move(kPi * 0.5, 0.85, step_s, true)) {
+                    if (custom_deadline_reached()) {
+                        joy.release_all();
+                        return complete("已达自定义最长时长");
+                    }
+                    return fail("低俯角倒走触控未完成");
+                }
+                mem.advance_backward(approaching ? 42.0 : BackwardChopMemory::kStepBackwardProgressPx);
+                consec_recenters = 0;
+                consec_yaw_trims = 0;
+                if (hit_step_limit()) {
+                    joy.release_all();
+                    return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+                }
+                wait(0.09);
+                continue;
+            }
+
+            // 5. 连续丢失白线保护。
+            if (++lost_frames >= 4) {
+                if (const auto nr = net_guard_.check_and_recover(
+                        ctx, frame.view(), &joy, /*require_visual_hint=*/false);
+                    !nr.ok_to_continue()) {
+                    return false;
+                } else if (nr.recovered()) {
+                    lost_frames = 0;
+                    continue;
+                }
+                return fail("低俯角倒走连续丢失白线，已停止移动");
+            }
+            wait(0.14);
+        }
+
+        joy.release_all();
+        if (custom_deadline_reached()) {
+            return complete("已达自定义最长时长");
+        }
+        return false;
+    }
+
     TaskContext& ctx;
     const Config& cfg;
     VirtualJoystick joy;
@@ -823,6 +1204,7 @@ private:
     int done = 0;
     const InlandSegmenterAI* inland_ai = nullptr;
     ChopTileSegmenterAI chop_tile_ai_{};
+    ChopViewGenSegmenterAI chop_viewgen_ai_{};
     ChopTileTrustTracker tile_tracker_{};
     bool backtrack_used_ = false;
     int steps_since_last_harvest_ = 100;
@@ -846,6 +1228,14 @@ bool run_auto_woodcutting(TaskContext& ctx, const Config& cfg) {
     }
     if (cfg.species_mode != "all" && cfg.species_mode != "shake_then_chop") {
         detail::emit_err(ctx, "白线不区分树种，不会把仅摇果或限定树种改为全部砍伐。请检查旧计划。");
+        return false;
+    }
+    if (cfg.route_style != "white_line" && cfg.route_style != "low_angle_backward") {
+        detail::emit_err(ctx, "白线砍树巡线方案无效（仅支持 white_line 或 low_angle_backward）");
+        return false;
+    }
+    if (!is_valid_low_angle_pitch_u(cfg.low_angle_pitch_u)) {
+        detail::emit_err(ctx, "白线砍树低俯角俯仰参数无效（需为 0.0 保持手动或 0.15~0.95）");
         return false;
     }
     if (cfg.line_detector != "cv" && cfg.line_detector != "ai") {

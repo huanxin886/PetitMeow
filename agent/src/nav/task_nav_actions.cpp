@@ -31,6 +31,7 @@
 #include "petit/nav/voxel_detector.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
+#include "../chop_viewgen_ai.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
@@ -1176,6 +1177,34 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("pi_root"); f && f->is_string()) c.pi_root = f->as_string();
     if (const auto* f = o.find("island_id"); f && f->is_string()) c.island_id = f->as_string();
     if (const auto* f = o.find("species_mode")) c.species_mode = f->as_string_or("");
+    if (const auto* f = o.find("route_style")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string rs = f->as_string();
+            std::transform(rs.begin(), rs.end(), rs.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (rs == "white_line" || rs == "low_angle_backward") {
+                c.route_style = std::move(rs);
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("low_angle_pitch_u")) {
+        std::optional<double> parsed_u;
+        if (f->is_number()) {
+            parsed_u = normalize_low_angle_pitch_u(f->as_double(-1.0));
+        } else if (f->is_string()) {
+            parsed_u = parse_low_angle_pitch_u(f->as_string());
+        }
+        if (parsed_u.has_value()) {
+            c.low_angle_pitch_u = *parsed_u;
+        } else {
+            c.valid = false;
+        }
+    }
     if (const auto* f = o.find("line_detector")) {
         if (!f->is_string()) {
             c.valid = false;

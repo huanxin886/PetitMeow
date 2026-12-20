@@ -833,6 +833,7 @@
       ],
       "default_check": false,
       "option": [
+        "Wood_RouteStyle",
         "Wood_SpeciesMode",
         "TreeChopping_LineDetector",
         "Wood_SunHours",
@@ -9158,6 +9159,59 @@
         "PetitAutoWoodcutting": {
           "custom_action_param": {
             "max_total_minutes": "{max_total_minutes}"
+          }
+        }
+      }
+    },
+    "Wood_RouteStyle": {
+      "type": "select",
+      "label": "巡线方案",
+      "description": "默认沿白线正向巡走（适合高俯角视角）；也可切换低俯角倒走模式（启用 5 类视角泛化分割模型 chop_viewgen_seg，支持防重砍记忆与 90° 拐角自动转向，解决高树冠遮挡）。",
+      "default_case": "white_line",
+      "cases": [
+        {
+          "name": "white_line",
+          "label": "俯视正向白线（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "route_style": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "low_angle_backward",
+          "label": "低俯角倒走（5 类视角泛化 AI）",
+          "option": [
+            "Wood_LowAnglePitchU"
+          ],
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "route_style": "low_angle_backward"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_LowAnglePitchU": {
+      "type": "input",
+      "label": "低俯角视角俯仰（0=保持手动）",
+      "description": "归一化俯仰角 u（0.15~0.95，默认 0.55，数值越大视角越平）；填 0 表示保留当前手动视角不自动俯仰。",
+      "inputs": [
+        {
+          "name": "low_angle_pitch_u",
+          "label": "俯仰参数 u",
+          "default": "0.55",
+          "pipeline_type": "float"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "low_angle_pitch_u": "{low_angle_pitch_u}"
           }
         }
       }
