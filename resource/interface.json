@@ -10415,7 +10415,7 @@
     "PondFish_PatrolSource": {
       "type": "select",
       "label": "巡逻路线来源",
-      "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」，按分割水面陆地侧等距带贴岸巡逻（丢失时按配置回退白线并写日志）。",
+      "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」（连续 3 次丢岸自动回退白线，岸线恢复自动切回）；多段鱼塘围中央草地且有塘间岔路可选「分段环塘内岸」（无需白线，自动凸包修整凹岸与岔路恢复）。",
       "default_case": "white_line",
       "cases": [
         {
@@ -10431,11 +10431,22 @@
         },
         {
           "name": "water_edge",
-          "label": "沿塘水岸（雪天/白线被遮挡时可选，仅环塘）",
+          "label": "沿塘水岸（雪天/白线被遮挡时可选，回退白线保底）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "patrol_source": "water_edge"
+              }
+            }
+          }
+        },
+        {
+          "name": "inner_bank",
+          "label": "分段环塘内岸（无需白线，自动处理塘间岔路）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "inner_bank"
               }
             }
           }

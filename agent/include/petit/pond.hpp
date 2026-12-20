@@ -66,8 +66,8 @@ struct PondFishingConfig {
     PatrolFishingConfig fishing{};
     PondTuningConfig tuning{};
     std::string route_material = "white_line";
-    std::string patrol_source = "white_line"; // #707/#727 巡逻路线来源："white_line"(默认) / "water_edge"(贴岸水缘)
-    bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志
+    std::string patrol_source = "white_line"; // #707/#727/#885/#890 巡逻路线来源："white_line"(默认) / "water_edge"(贴岸水缘) / "inner_bank"(分段环塘内岸)
+    bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志（连续 3 次丢岸自动回退，岸线恢复自动切回）
     std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
     std::string custom_hsv;
     bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
@@ -119,6 +119,29 @@ struct PondShoreApproach {
 };
 
 PondShoreApproach choose_pond_shore_approach(Point feet, Point fish, double scale = 1.0) noexcept;
+
+// #900 鱼塘贴岸早退前轻点朝水面转身常数与决策计划：
+// 当角色已贴近水边（init_shore_dist <= 95px）或无水掩膜但已近鱼（<= 260px）触发 0 步靠岸早退，
+// 且目标方位含 left/right/backward 时，轻点 0.10s 朝水面转身再开抛；目标在正前方时 0 按键直接抛竿。
+inline constexpr double kShoreAlreadyAtEdgePx720 = 95.0;
+inline constexpr double kShoreFaceTurnPulseS = 0.10;
+inline constexpr double kShoreApproachCloseFishPx720 = 260.0;
+
+struct PondShoreFaceTurnPlan {
+    PondShoreApproach approach{};
+    std::optional<double> init_shore_dist_px_720;
+    bool already_at_edge = false;
+    bool already_close_no_mask = false;
+    bool needs_face_turn = false;
+    double turn_pulse_s = 0.0;
+    double turn_angle = 0.0;
+};
+
+PondShoreFaceTurnPlan plan_pond_shore_face_turn(Point feet,
+                                                Point fish,
+                                                const ImageView& water_mask,
+                                                Size frame_size,
+                                                double scale = 1.0) noexcept;
 
 // #578 拐弯单调转向锁（带累计偏航预算 _pivot_cum_dx）：
 // 仅在对称 80-90° 水平线且预算未耗尽（cum_dx < 700, ticks <= 5）时防左右震荡；

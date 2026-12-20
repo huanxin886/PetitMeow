@@ -112,6 +112,7 @@ add_library(petit_core STATIC
     src/line_route.cpp
     src/water_mask_common.cpp
     src/pond_water_edge.cpp
+    src/pond_inner_bank.cpp
     src/pond_cast_gate.cpp
     src/pond_cast_audit.cpp
     src/pond_recheck_guard.cpp
@@ -1068,4 +1069,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_unit4_stats_metrics COMMAND test_unit4_stats_metrics)
     petit_configure_test_env(test_unit4_stats_metrics)
+
+    # Unit 6 #885/#890/#900/#1006 分段环塘内岸巡逻、凸包凹岸、岔路恢复、靠岸钓位与贴岸转身单测
+    add_executable(test_pond_inner_bank tests/test_pond_inner_bank.cpp)
+    target_link_libraries(test_pond_inner_bank PRIVATE petit_core)
+    target_include_directories(test_pond_inner_bank PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_pond_inner_bank PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_pond_inner_bank PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_pond_inner_bank COMMAND test_pond_inner_bank)
+    petit_configure_test_env(test_pond_inner_bank)
 endif()
