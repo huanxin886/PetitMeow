@@ -595,6 +595,147 @@ private:
 
 } // namespace
 
+int detail::filter_decorative_tiled_water_mask(const ImageView& frame,
+                                               Image& water_mask_small,
+                                               int& water_px) {
+    if (frame.empty() || frame.channels() < 3 ||
+        water_mask_small.empty() || water_mask_small.channels() != 1) {
+        return 0;
+    }
+    const int sw = water_mask_small.width();
+    const int sh = water_mask_small.height();
+    const int fw = frame.width();
+    const int fh = frame.height();
+    if (sw <= 0 || sh <= 0 || fw <= 0 || fh <= 0) return 0;
+
+    const int n = sw * sh;
+    std::vector<int> labels(static_cast<std::size_t>(n), 0);
+    struct CompStats {
+        int area = 0;
+        int pale_tile = 0;
+        int glow_dot = 0;
+        int grid_step = 0;
+        bool reject = false;
+        bool strong_reject = false;
+    };
+    std::vector<CompStats> comps;
+    comps.emplace_back(); // 1-based label
+
+    const int edge_step = std::max(4, static_cast<int>(std::lround(6.0 * static_cast<double>(fw) / 1024.0)));
+    std::vector<int> q;
+    q.reserve(1024);
+
+    auto luma_at = [&](int x, int y) -> int {
+        const std::uint8_t* p = frame.ptr(x, y);
+        return (static_cast<int>(p[0]) * 29 + static_cast<int>(p[1]) * 150 + static_cast<int>(p[2]) * 77) >> 8;
+    };
+
+    int total_water_small = 0;
+    for (int sy = 0; sy < sh; ++sy) {
+        const std::uint8_t* mrow = water_mask_small.ptr(0, sy);
+        for (int sx = 0; sx < sw; ++sx) {
+            const int idx = sy * sw + sx;
+            if (mrow[sx] == 0 || labels[static_cast<std::size_t>(idx)] != 0) continue;
+            const int cid = static_cast<int>(comps.size());
+            comps.emplace_back();
+            CompStats& st = comps.back();
+            q.clear();
+            q.push_back(idx);
+            labels[static_cast<std::size_t>(idx)] = cid;
+            for (std::size_t qi = 0; qi < q.size(); ++qi) {
+                const int cur = q[qi];
+                const int cx = cur % sw;
+                const int cy = cur / sw;
+                ++st.area;
+                ++total_water_small;
+
+                const int fx = std::clamp((cx * fw + fw / 2) / sw, 0, fw - 1);
+                const int fy = std::clamp((cy * fh + fh / 2) / sh, 0, fh - 1);
+                const std::uint8_t* px = frame.ptr(fx, fy);
+                const int b = px[0];
+                const int g = px[1];
+                const int r = px[2];
+                const int vmax = std::max({b, g, r});
+                const int vmin = std::min({b, g, r});
+                const int sat = (vmax > 0) ? ((vmax - vmin) * 255 / vmax) : 0;
+
+                if (vmax >= 145 && sat <= 62) {
+                    ++st.glow_dot;
+                }
+                if (vmax >= 125 && sat <= 95 && b >= 95 && r >= 85) {
+                    ++st.pale_tile;
+                }
+                if (fx + edge_step < fw && fy + edge_step < fh) {
+                    const int c0 = luma_at(fx, fy);
+                    const int dx = std::abs(luma_at(fx + edge_step, fy) - c0);
+                    const int dy = std::abs(luma_at(fx, fy + edge_step) - c0);
+                    if (dx + dy >= 24) {
+                        ++st.grid_step;
+                    }
+                }
+
+                constexpr int kDx[4] = {-1, 1, 0, 0};
+                constexpr int kDy[4] = {0, 0, -1, 1};
+                for (int d = 0; d < 4; ++d) {
+                    const int nx = cx + kDx[d];
+                    const int ny = cy + kDy[d];
+                    if (nx < 0 || nx >= sw || ny < 0 || ny >= sh) continue;
+                    const int nidx = ny * sw + nx;
+                    if (labels[static_cast<std::size_t>(nidx)] != 0) continue;
+                    if (*water_mask_small.ptr(nx, ny) == 0) continue;
+                    labels[static_cast<std::size_t>(nidx)] = cid;
+                    q.push_back(nidx);
+                }
+            }
+        }
+    }
+
+    int kept_real_area = 0;
+    int any_rejected = 0;
+    for (std::size_t cid = 1; cid < comps.size(); ++cid) {
+        CompStats& st = comps[cid];
+        if (st.area < 40) {
+            kept_real_area += st.area;
+            continue;
+        }
+        const double pale_ratio = static_cast<double>(st.pale_tile) / st.area;
+        const double glow_ratio = static_cast<double>(st.glow_dot) / st.area;
+        const double grid_ratio = static_cast<double>(st.grid_step) / st.area;
+        if (pale_ratio >= 0.42 && glow_ratio >= 0.11 && (grid_ratio >= 0.10 || glow_ratio >= 0.16)) {
+            st.reject = true;
+            st.strong_reject = (pale_ratio >= 0.50 && glow_ratio >= 0.15 && grid_ratio >= 0.11);
+            ++any_rejected;
+        } else {
+            kept_real_area += st.area;
+        }
+    }
+    if (any_rejected == 0) return 0;
+
+    // 安全护栏：若剔除后剩余真实水域极少，仅剔除确凿无疑的强发光蓝灯瓷砖块，避免极端强反光整帧清空。
+    const bool allow_soft_reject = (kept_real_area >= 120);
+    int removed_small = 0;
+    for (int sy = 0; sy < sh; ++sy) {
+        std::uint8_t* mrow = water_mask_small.ptr(0, sy);
+        for (int sx = 0; sx < sw; ++sx) {
+            const int cid = labels[static_cast<std::size_t>(sy * sw + sx)];
+            if (cid <= 0) continue;
+            const CompStats& st = comps[static_cast<std::size_t>(cid)];
+            if (st.reject && (allow_soft_reject || st.strong_reject)) {
+                mrow[sx] = 0;
+                ++removed_small;
+            }
+        }
+    }
+    if (removed_small > 0) {
+        const int remain_small = std::max(0, total_water_small - removed_small);
+        const double scale_area =
+            (static_cast<double>(fw) * static_cast<double>(fh)) /
+            std::max(1.0, static_cast<double>(sw) * static_cast<double>(sh));
+        water_px = static_cast<int>(std::lround(static_cast<double>(remain_small) * scale_area));
+    }
+    return removed_small;
+}
+
 detail::PondSceneSegment detail::segment_pond_scene(const ImageView& frame,
                                                     const CoordMapper& mapper,
                                                     const InlandSegmenterAI* inland_seg,
@@ -609,6 +750,13 @@ detail::PondSceneSegment detail::segment_pond_scene(const ImageView& frame,
     out.from_onnx = shared.from_onnx;
     out.water_px = shared.water_px;
     out.soil_px = shared.soil_px;
+    if (!out.water.mask_small.empty() && out.water_px > 0) {
+        const int removed = filter_decorative_tiled_water_mask(frame, out.water.mask_small, out.water_px);
+        if (removed > 0) {
+            const double full_area = std::max(1.0, static_cast<double>(frame.width()) * static_cast<double>(frame.height()));
+            out.water.river_ratio = std::clamp(static_cast<double>(out.water_px) / full_area, 0.0, 1.0);
+        }
+    }
     return out;
 }
 
@@ -1521,6 +1669,28 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
     const double start_s = ctx.clock->now_s();
     const double deadline = start_s + cfg.fishing.effective_patrol_seconds();
+    // 4.0 全时段自适应：自动开启 NightGamma 3x256 水域 LUT（白天/早晨 luma>=0.28 自动 identity 零开销，
+    // 黄昏/暗夜低亮度水域自动柔和提亮鱼影对比度），退出时 RAII 恢复原配置不影响 0.3.7 及其他任务。
+    struct V040FishLutGuard {
+        CoastalAiBundle* ai = nullptr;
+        FishDetLutConfig prev{};
+        bool active = false;
+        ~V040FishLutGuard() {
+            if (active && ai != nullptr) {
+                ai->fish.set_lut_config(prev);
+            }
+        }
+    } v040_lut_guard;
+    if (cfg.fishing.cast_strategy == CastStrategy::V040Adaptive &&
+        ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready() &&
+        !ctx.coastal_ai->fish.lut_config().enabled) {
+        v040_lut_guard.ai = const_cast<CoastalAiBundle*>(ctx.coastal_ai);
+        v040_lut_guard.prev = ctx.coastal_ai->fish.lut_config();
+        v040_lut_guard.ai->fish.set_lut_config(
+            make_fish_det_lut_preset(FishDetLutPreset::NightGamma, /*enabled=*/true));
+        v040_lut_guard.active = true;
+        detail::emit_info(ctx, "4.0 全时段自适应：已启用暗夜/暮光 3x256 水域 LUT 对比度增强（白天自动直通）");
+    }
     int escaped = 0;
     int timeouts = 0;
     detail::FishSessionMetricGuard session(ctx, "PetitInlandLakeFishing", "pond", start_s, [&] {

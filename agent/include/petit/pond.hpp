@@ -98,6 +98,12 @@ PondSceneSegment segment_pond_scene(const ImageView& frame,
                                     const InlandSegmenterAI* inland_seg = nullptr,
                                     bool allow_onnx = true);
 
+// 过滤水域掩膜中被误判为水体的亮青色发光圆点瓷砖广场（"蓝灯"地砖），保留真实早/白/昏/夜池塘水体。
+// 返回被剔除的 small-mask 像素数，并同步更新 water_px（原图尺度近似像素数）。
+int filter_decorative_tiled_water_mask(const ImageView& frame,
+                                       Image& water_mask_small,
+                                       int& water_px);
+
 // #578 侧方靠鱼纯横移策略：横向接近即可够到岸边时不提前前移，避免底部/侧方鱼影滑出视野。
 struct PondShoreApproach {
     bool left = false;

@@ -4,6 +4,7 @@
 #include "../src/pond_cast_gate.hpp"
 #include "../src/pond_patrol_guard.hpp"
 #include "../src/pond_stall_watchdog.hpp"
+#include "petit/fish_det_lut.hpp"
 #include "petit/fishing_audio.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
@@ -994,6 +995,120 @@ PETIT_TEST(CastStrategy_V040AdaptiveProfileAndParse) {
     EXPECT_TRUE(p40.nudge_settle_s < p37.nudge_settle_s);
     EXPECT_TRUE(p40.loop_sleep_s < p37.loop_sleep_s);
     EXPECT_TRUE(p40.approach_trigger_dist_720 > p37.approach_trigger_dist_720);
+}
+
+PETIT_TEST(AllDay_V040NightGammaLutIdentityDayAndLiftNight) {
+    const auto cfg = make_fish_det_lut_preset(FishDetLutPreset::NightGamma, /*enabled=*/true);
+    EXPECT_TRUE(cfg.enabled);
+
+    // 白天/早晨高亮度水域：必须零开销直通 identity，不改变白天鱼影检出特征
+    FishDetWaterStats day_stats{};
+    day_stats.mean_r = 0.42f;
+    day_stats.mean_g = 0.50f;
+    day_stats.mean_b = 0.44f;
+    day_stats.luma = 0.46f;
+    day_stats.sample_count = 400;
+    const auto day_lut = build_fish_det_lut(day_stats, cfg);
+    EXPECT_TRUE(day_lut.is_identity);
+
+    // 暗夜/暮光低亮度水域：自动柔和提亮 gamma < 0.90 提升鱼影对比度
+    FishDetWaterStats night_stats{};
+    night_stats.mean_r = 0.10f;
+    night_stats.mean_g = 0.14f;
+    night_stats.mean_b = 0.18f;
+    night_stats.luma = 0.13f;
+    night_stats.sample_count = 400;
+    const auto night_lut = build_fish_det_lut(night_stats, cfg);
+    EXPECT_TRUE(!night_lut.is_identity);
+    EXPECT_TRUE(night_lut.gamma < 0.90f);
+    EXPECT_TRUE(night_lut.lut[1][48] > (48.0f / 255.0f));
+}
+
+PETIT_TEST(PondWaterMask_RejectsBrightCyanLampTilePlazaKeepsRealPond) {
+    constexpr int kW = 1024;
+    constexpr int kH = 576;
+    Image frame(kW, kH, 3);
+    // 默认暖色陆地背景
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* row = frame.ptr(0, y);
+        for (int x = 0; x < kW; ++x) {
+            row[x * 3 + 0] = 60;
+            row[x * 3 + 1] = 110;
+            row[x * 3 + 2] = 135;
+        }
+    }
+    // 左侧真实池塘水体：橄榄青绿、低频平滑 (BGR≈78,128,74)
+    for (int y = 120; y < 500; ++y) {
+        std::uint8_t* row = frame.ptr(0, y);
+        for (int x = 40; x < 360; ++x) {
+            row[x * 3 + 0] = 78;
+            row[x * 3 + 1] = 128;
+            row[x * 3 + 2] = 74;
+        }
+    }
+    // 右下角“蓝灯”亮青色发光圆点瓷砖广场：48px 瓷砖网格 + 深缝 + 中央白青发光圆点
+    for (int y = 320; y < 560; ++y) {
+        std::uint8_t* row = frame.ptr(0, y);
+        for (int x = 600; x < 980; ++x) {
+            const int tx = (x - 600) % 48;
+            const int ty = (y - 320) % 48;
+            const int dx = tx - 24;
+            const int dy = ty - 24;
+            if (tx < 3 || ty < 3) {
+                // 瓷砖暗缝
+                row[x * 3 + 0] = 95;
+                row[x * 3 + 1] = 122;
+                row[x * 3 + 2] = 90;
+            } else if (dx * dx + dy * dy <= 14 * 14) {
+                // 发光白青色圆灯
+                row[x * 3 + 0] = 185;
+                row[x * 3 + 1] = 198;
+                row[x * 3 + 2] = 180;
+            } else {
+                // 浅青色瓷砖底面
+                row[x * 3 + 0] = 132;
+                row[x * 3 + 1] = 160;
+                row[x * 3 + 2] = 122;
+            }
+        }
+    }
+
+    // 构造模拟误分割掩膜（320x180）：左真池塘与右下蓝灯广场都被标成 255
+    Image mask_small(320, 180, 1);
+    std::fill(mask_small.data(), mask_small.data() + 320 * 180, 0);
+    int left_before = 0;
+    int right_before = 0;
+    for (int sy = 0; sy < 180; ++sy) {
+        std::uint8_t* mrow = mask_small.ptr(0, sy);
+        const int fy = (sy * kH + kH / 2) / 180;
+        for (int sx = 0; sx < 320; ++sx) {
+            const int fx = (sx * kW + kW / 2) / 320;
+            if (fx >= 40 && fx < 360 && fy >= 120 && fy < 500) {
+                mrow[sx] = 255;
+                ++left_before;
+            } else if (fx >= 600 && fx < 980 && fy >= 320 && fy < 560) {
+                mrow[sx] = 255;
+                ++right_before;
+            }
+        }
+    }
+    int water_px = (left_before + right_before) * 10;
+    const int removed = detail::filter_decorative_tiled_water_mask(frame.view(), mask_small, water_px);
+    EXPECT_EQ(removed, right_before);
+
+    int left_after = 0;
+    int right_after = 0;
+    for (int sy = 0; sy < 180; ++sy) {
+        const std::uint8_t* mrow = mask_small.ptr(0, sy);
+        for (int sx = 0; sx < 320; ++sx) {
+            if (mrow[sx] == 0) continue;
+            if (sx < 160) ++left_after;
+            else ++right_after;
+        }
+    }
+    EXPECT_EQ(left_after, left_before);
+    EXPECT_EQ(right_after, 0);
+    EXPECT_TRUE(water_px > 0);
 }
 
 int main() {
