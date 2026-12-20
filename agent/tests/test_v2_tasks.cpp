@@ -382,6 +382,80 @@ PETIT_TEST(StartGameRejectsWhiteSplashAndFlatTemplateMatch) {
     EXPECT_TRUE(seq >= 7); // 绝不能在 seq==2 纯白开屏退出
 }
 
+// 1c. 回归测试：移动端暗水面背景下，即使 tool_wheel 钓竿模板未命中（换皮/偏移），
+// 只要 tool_wheel 米白底圆 + cast_button 分节弯竿与细鱼线几何同时成立即确认持竿；
+// 无 tool_wheel 底圆（抛竿/收线/弹窗）或 cast_button 为斧头/空白时必须判 false。
+PETIT_TEST(TemplateHudProbeMobileRodCastGlyphFallback) {
+    petit::Image dummy_tpl(48, 48, 3);
+    for (int y = 0; y < dummy_tpl.height(); ++y) {
+        auto* row = dummy_tpl.row(y);
+        for (int x = 0; x < dummy_tpl.width(); ++x) {
+            const std::uint8_t v = ((x / 4 + y / 4) % 2 == 0) ? 240 : 25;
+            row[x * 3 + 0] = v;
+            row[x * 3 + 1] = v;
+            row[x * 3 + 2] = v;
+        }
+    }
+    petit::TemplateHudProbe probe;
+    probe.set_rod_action_template(dummy_tpl);
+    petit::CoordMapper mapper(1280, 720);
+
+    auto draw_disc = [](petit::Image& img, int cx, int cy, int r, std::uint8_t b, std::uint8_t g, std::uint8_t rr) {
+        for (int y = std::max(0, cy - r); y <= std::min(img.height() - 1, cy + r); ++y) {
+            for (int x = std::max(0, cx - r); x <= std::min(img.width() - 1, cx + r); ++x) {
+                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) {
+                    auto* p = img.ptr(x, y);
+                    p[0] = b;
+                    p[1] = g;
+                    p[2] = rr;
+                }
+            }
+        }
+    };
+    auto draw_seg = [&](petit::Image& img, int x0, int y0, int x1, int y1, int half_w) {
+        const int steps = std::max(std::abs(x1 - x0), std::abs(y1 - y0)) + 1;
+        for (int i = 0; i <= steps; ++i) {
+            const int x = x0 + (x1 - x0) * i / steps;
+            const int y = y0 + (y1 - y0) * i / steps;
+            draw_disc(img, x, y, half_w, 224, 236, 238);
+        }
+    };
+
+    const petit::Point wheel = mapper.point("tool_wheel");
+    const petit::Point cast = mapper.point("cast_button");
+
+    // 1) 正例：暗绿水面 + tool_wheel 米白底圆 + cast_button 分节弯竿(/)与顶部细鱼线
+    petit::Image rod_frame = blank_frame(32, 62, 28);
+    draw_disc(rod_frame, wheel.x, wheel.y, 42, 220, 236, 240);
+    // 顶部细鱼线 + 左上浮漂圆点
+    draw_disc(rod_frame, cast.x - 34, cast.y - 30, 3, 226, 236, 238);
+    draw_seg(rod_frame, cast.x - 34, cast.y - 26, cast.x - 16, cast.y - 20, 1);
+    draw_seg(rod_frame, cast.x - 16, cast.y - 20, cast.x + 12, cast.y - 28, 1);
+    draw_seg(rod_frame, cast.x + 12, cast.y - 28, cast.x + 34, cast.y - 22, 1);
+    // 4 段分节弯竿（左下 -> 右上，右下角留空）
+    draw_seg(rod_frame, cast.x - 30, cast.y + 34, cast.x - 22, cast.y + 18, 5);
+    draw_seg(rod_frame, cast.x - 17, cast.y + 10, cast.x - 7, cast.y - 1, 4);
+    draw_seg(rod_frame, cast.x - 1, cast.y - 7, cast.x + 11, cast.y - 15, 3);
+    draw_seg(rod_frame, cast.x + 18, cast.y - 19, cast.x + 30, cast.y - 22, 2);
+
+    EXPECT_TRUE(probe.is_rod_equipped(rod_frame.view(), mapper));
+    EXPECT_TRUE(probe.is_idle_hud(rod_frame.view(), mapper));
+
+    // 2) 负例：缺少 tool_wheel 米白底圆（模拟抛竿/等咬钩/收线态）必须返回 false
+    petit::Image no_wheel = rod_frame;
+    draw_disc(no_wheel, wheel.x, wheel.y, 46, 32, 62, 28);
+    EXPECT_FALSE(probe.is_rod_equipped(no_wheel.view(), mapper));
+    EXPECT_FALSE(probe.is_idle_hud(no_wheel.view(), mapper));
+
+    // 3) 负例：tool_wheel 存在但 cast_button 为斜向 \ 双段斧头图标必须返回 false
+    petit::Image axe_frame = blank_frame(32, 62, 28);
+    draw_disc(axe_frame, wheel.x, wheel.y, 42, 220, 236, 240);
+    draw_seg(axe_frame, cast.x - 26, cast.y - 18, cast.x - 6, cast.y + 2, 10);
+    draw_seg(axe_frame, cast.x + 4, cast.y + 6, cast.x + 28, cast.y + 30, 5);
+    EXPECT_FALSE(probe.is_rod_equipped(axe_frame.view(), mapper));
+    EXPECT_FALSE(probe.is_idle_hud(axe_frame.view(), mapper));
+}
+
 // 2. PetitStartGame：热更新确认 + 重启弹窗重拉起。
 PETIT_TEST(StartGameHotUpdateAndRestartAutoRelaunch) {
     FakeClock clock;
