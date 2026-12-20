@@ -14,6 +14,7 @@
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/footprints_scheduler.hpp"
 #include "petit/frame_stamp.hpp"
@@ -171,6 +172,7 @@ struct TaskContext {
     const ResourceResolver* resolver = nullptr;
     VisionBundle* vision = nullptr;
     const CoastalAiBundle* coastal_ai = nullptr;
+    IKnockGate* knock_gate = nullptr;
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;
@@ -290,6 +292,7 @@ struct FixedFishingConfig {
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
+    bool use_knock_audio = true;
     bool auto_aim = false;            // 兼容 v0.1 单测直抛默认；from_json 按 #19 默认 true
     bool require_fish_shadow = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true
     bool recenter_water_after_catch = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true

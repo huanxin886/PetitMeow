@@ -811,6 +811,9 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
 
     int total = 0;
     int yellow_cnt = 0;
+    int yellow_quad_cnt[4] = {0, 0, 0, 0};
+    const int roi_cx = (x0 + x1) / 2;
+    const int roi_cy = (y0 + y1) / 2;
     std::vector<int> wx;
     std::vector<int> wy;
     wx.reserve(256);
@@ -823,13 +826,15 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
             const int g = row[x * 3 + 1];
             const int r = row[x * 3 + 2];
             ++total;
-            if (r >= 195 && g >= 168 && (r - b) >= 80 && (g - b) >= 55) {
+            if (r >= 215 && g >= 185 && (r - b) >= 105 && (g - b) >= 75) {
                 std::uint8_t hh = 0, ss = 0, vv = 0;
                 bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
                                  static_cast<std::uint8_t>(g),
                                  static_cast<std::uint8_t>(r), hh, ss, vv);
-                if (hh >= 20 && hh <= 35 && ss >= 105 && vv >= 185) {
+                if (hh >= 21 && hh <= 34 && ss >= 135 && vv >= 210) {
                     ++yellow_cnt;
+                    const int q = (y >= roi_cy ? 2 : 0) + (x >= roi_cx ? 1 : 0);
+                    ++yellow_quad_cnt[q];
                 }
             }
             if (r >= 190 && g >= 190 && b >= 180) {
@@ -883,8 +888,16 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
         }
     }
 
+    int yellow_quads = 0;
+    const int min_quad_px = std::max(3, total / 250);
+    for (int q = 0; q < 4; ++q) {
+        if (yellow_quad_cnt[q] >= min_quad_px) {
+            ++yellow_quads;
+        }
+    }
     out.has_reel_spool = (out.white_ratio >= 0.042 && out.spool_core_fill >= 0.34);
-    out.has_yellow_ripple = !out.has_reel_spool && (out.bright_yellow_ratio >= 0.010);
+    out.has_yellow_ripple =
+        !out.has_reel_spool && (out.bright_yellow_ratio >= 0.025) && (yellow_quads >= 3);
     return out;
 }
 
@@ -1265,9 +1278,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
 
         if (ordinary_ripple_mode) {
-            if (idle_streak > 0) {
+            if (idle_streak > 0 || saw_toast_visual_pop_in) {
                 ensure_release();
-                ctx.clock->sleep_s(0.045);
+                ctx.clock->sleep_s(0.055);
                 continue;
             }
             pulser.reset();
@@ -2781,6 +2794,15 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         constexpr int kIdleCheckStrideAfterGrace = 6;
         CastButtonWatcher btn_watcher;
         const double wait_start = ctx.clock->now_s();
+        IKnockGate* knock_gate = cfg.use_knock_audio ? ctx.knock_gate : nullptr;
+        bool knock_was_available = false;
+        bool knock_failure_logged = false;
+        bool knock_veto_logged = false;
+        int knock_logged_count = 0;
+        if (knock_gate != nullptr) {
+            knock_gate->arm(wait_start);
+            knock_was_available = knock_gate->available(wait_start);
+        }
         double last_wait_metric_t = wait_start;
         double last_friend_popup_t = wait_start;
         int wait_frame_idx = 0;
@@ -2813,6 +2835,30 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             }
             const ImageView wv = c.value.view();
             const double now_wait_t = ctx.clock->now_s();
+            bool knock_protects_visual = false;
+            if (knock_gate != nullptr) {
+                const bool avail = knock_gate->available(now_wait_t);
+                if (avail) {
+                    knock_was_available = true;
+                    const int k_cnt = knock_gate->knocks();
+                    const double k_silent = knock_gate->silent_seconds(now_wait_t);
+                    if (k_cnt > knock_logged_count) {
+                        knock_logged_count = k_cnt;
+                        detail::emit_info(ctx, "检测到碰钩声（第 " + std::to_string(k_cnt) + " 次），继续等咬钩");
+                    }
+                    if (k_cnt > 0 && k_silent < kKnockSilenceSeconds) {
+                        knock_protects_visual = true;
+                    } else if (k_silent >= kKnockSilenceSeconds) {
+                        detail::emit_info(ctx, "连续 8.0 秒未闻碰钩声，判定未入鱼口提前收竿");
+                        (void)retract_cast_and_wait(ctx);
+                        cast_cancelled = true;
+                        break;
+                    }
+                } else if (knock_was_available && !knock_failure_logged) {
+                    knock_failure_logged = true;
+                    detail::emit_info(ctx, "碰钩声监听在等待中失效，降级为纯视觉等咬钩");
+                }
+            }
             const int cur_frame_idx = wait_frame_idx++;
             const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
             const CastButtonWatchResult btn = btn_watcher.step(wv, *ctx.mapper, now_wait_t);
@@ -2890,6 +2936,16 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     if (check_idle_once()) {
                         ++idle_reappear_streak;
                         if (idle_reappear_streak >= 3) {
+                            if (knock_protects_visual) {
+                                if (!knock_veto_logged) {
+                                    knock_veto_logged = true;
+                                    detail::emit_info(
+                                        ctx, "已检测到碰钩声（" + std::to_string(knock_logged_count) +
+                                                 " 次），暂停视觉提前收竿，继续等咬钩");
+                                }
+                                idle_reappear_streak = 0;
+                                continue;
+                            }
                             cast_cancelled = true;
                             break;
                         }

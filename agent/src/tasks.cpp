@@ -734,6 +734,9 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) {
         cfg.gentle_redline = v->as_bool();
     }
+    if (const auto* v = obj.find("use_knock_audio"); v && v->is_bool()) {
+        cfg.use_knock_audio = v->as_bool();
+    }
     if (const auto* v = obj.find("auto_aim"); v && v->is_bool()) {
         cfg.auto_aim = v->as_bool();
     }

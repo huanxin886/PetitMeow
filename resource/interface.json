@@ -342,7 +342,8 @@
         "Fishing_AutoClaimFootprints",
         "Fishing_OcrCatchName",
         "Fishing_RadiantScreenshot",
-        "Fishing_GentleRedline"
+        "Fishing_GentleRedline",
+        "Fishing_UseKnockAudio"
       ]
     },
     {
@@ -379,6 +380,7 @@
         "CoastalFish_OcrCatchName",
         "CoastalFish_RadiantScreenshot",
         "CoastalFish_GentleRedline",
+        "CoastalFish_UseKnockAudio",
         "CoastalFish_UseOnnx",
         "CoastalFish_VisitUnstuck",
         "CoastalFish_VisitStarCode"
@@ -411,6 +413,7 @@
         "RiverFish_OcrCatchName",
         "RiverFish_RadiantScreenshot",
         "RiverFish_GentleRedline",
+        "RiverFish_UseKnockAudio",
         "RiverFish_UseOnnx"
       ]
     },
@@ -445,6 +448,7 @@
         "PondFish_OcrCatchName",
         "PondFish_RadiantScreenshot",
         "PondFish_GentleRedline",
+        "PondFish_UseKnockAudio",
         "PondFish_UseOnnx"
       ]
     },
@@ -471,6 +475,7 @@
         "BazaarFish_AutoEat",
         "BazaarFish_OcrCatchName",
         "BazaarFish_GentleRedline",
+        "BazaarFish_UseKnockAudio",
         "BazaarFish_UseOnnx"
       ]
     },
@@ -3478,6 +3483,36 @@
         }
       ]
     },
+    "Fishing_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFish_MaxCatches": {
       "type": "input",
       "label": "目标钓获数量",
@@ -4846,6 +4881,36 @@
         }
       ]
     },
+    "CoastalFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFish_UseOnnx": {
       "type": "switch",
       "label": "启用 ONNX 鱼影模型辅助",
@@ -5517,6 +5582,36 @@
         }
       ]
     },
+    "RiverFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "RiverFish_UseOnnx": {
       "type": "switch",
       "label": "启用 ONNX 鱼影模型辅助",
@@ -5842,6 +5937,36 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "gentle_redline": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BazaarFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
               }
             }
           }
@@ -10160,6 +10285,36 @@
         }
       ]
     },
+    "PondFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "PondFish_UseOnnx": {
       "type": "switch",
       "label": "启用 ONNX 鱼影模型辅助",
@@ -10909,7 +11064,8 @@
             "Fishing_UseOnnx": "on",
             "Fishing_AutoEat": "on",
             "Fishing_OcrCatchName": "on",
-            "Fishing_GentleRedline": "on"
+            "Fishing_GentleRedline": "on",
+            "Fishing_UseKnockAudio": "on"
           }
         },
         {
@@ -10960,7 +11116,8 @@
             "CoastalFish_AutoEat": "on",
             "CoastalFish_OcrCatchName": "on",
             "CoastalFish_GentleRedline": "on",
-            "CoastalFish_UseOnnx": "on"
+            "CoastalFish_UseOnnx": "on",
+            "CoastalFish_UseKnockAudio": "on"
           }
         },
         {

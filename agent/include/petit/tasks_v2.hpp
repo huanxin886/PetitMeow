@@ -561,6 +561,7 @@ struct PatrolFishingConfig {
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
+    bool use_knock_audio = true;
     bool use_onnx = true;
     bool patrol_only = false;          // 仅执行海岸来回巡逻绕障测试，不掏竿也不钓鱼
     double bite_timeout_s = 20.0;      // [8.0, 40.0] 抛钩等咬超时（黄圈亮起前）

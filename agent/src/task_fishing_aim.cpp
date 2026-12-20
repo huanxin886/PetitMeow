@@ -1084,6 +1084,19 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     auto cancel_cast = [&](bool already_invalid = false) {
         const double cancel_t0 = ctx.clock->now_s();
+        // 若摇杆刚发生移动后检到瞬时红球，先复核一帧确认松手前仍为红球无效态；
+        // 避免落点圈在移动惯性中已滑入水面时直接松手导致误抛空水（耗时 6.3s 收竿兜底）。
+        if (already_invalid && (cur_ax != cast_pt.x || cur_ay != cast_pt.y) &&
+            !ctx.should_stop() && ctx.frames != nullptr) {
+            ctx.clock->sleep_s(0.05);
+            if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
+                const auto knob_chk = BobberDetector::detect_cast_knob_red_invalid(
+                    chk.value.view(), *ctx.mapper, cast_pt);
+                if (!knob_chk.is_red_invalid) {
+                    already_invalid = false;
+                }
+            }
+        }
         // 红球/红圈无效态下直接松手即可取消抛竿；若先斜坡滑向右上取消区，反而可能把红圈拖过水面触发误抛空水再耗时 3.2s 收竿。
         if (!already_invalid && !ctx.should_stop()) {
             const int cancel_x_max = std::max(safe_x1, std::max(0, frame_w - 20));
@@ -1110,29 +1123,48 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 cur_ay = sy;
                 ctx.clock->sleep_s(step < kCancelSteps ? 0.020 : 0.22);
             }
-            // 真机实测：若池塘水面在右上方延伸，滑到 (1218,336) 后抛竿摇杆仍未变红，松手会直接抛竿入水并触发 6.7s 收竿兜底；
-            // 此时补拉向下岸侧（脚后干地）触发红球无效态再松手，可将取消耗时从 6.7s 压降至 ~1.0s。
+            // 真机实测：若水面位于屏幕下方或右方，单一方向滑拉可能仍落在水面而未变红，松手会误抛入水触发 6.8s 收竿兜底；
+            // 依次向 4 个干地候选项（上、左上、下、左下）短拉探红，首次检测到红球无效态立刻松手，通用适配任意池塘朝向。
             if (reached_cancel && !ctx.should_stop() && ctx.frames != nullptr && ctx.hud_probe != nullptr) {
-                if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
-                    const auto knob_chk = BobberDetector::detect_cast_knob_red_invalid(
-                        chk.value.view(), *ctx.mapper, cast_pt);
-                    if (!knob_chk.is_red_invalid) {
-                        const int dry_x = std::clamp(cast_pt.x, safe_x0, safe_x1);
+                auto is_knob_red_now = [&]() -> bool {
+                    if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
+                        return BobberDetector::detect_cast_knob_red_invalid(
+                                   chk.value.view(), *ctx.mapper, cast_pt)
+                            .is_red_invalid;
+                    }
+                    return false;
+                };
+                if (!is_knob_red_now()) {
+                    const std::pair<double, double> dry_probes[] = {
+                        {160.0, 0.0},
+                        {0.0, -160.0},
+                        {-160.0, 0.0},
+                        {0.0, 150.0},
+                        {160.0, -130.0},
+                        {-160.0, -130.0},
+                    };
+                    for (const auto& [ox, oy] : dry_probes) {
+                        if (ctx.should_stop()) break;
+                        const int dry_x = std::clamp(
+                            static_cast<int>(std::lround(cast_pt.x + ox * s)),
+                            safe_x0,
+                            cancel_x_max);
                         const int dry_y = std::clamp(
-                            static_cast<int>(std::lround(cast_pt.y + 150.0 * s)),
+                            static_cast<int>(std::lround(cast_pt.y + oy * s)),
                             safe_y0,
                             safe_y1);
                         const int d_sx = cur_ax;
                         const int d_sy = cur_ay;
-                        constexpr int kDrySteps = 4;
+                        constexpr int kDrySteps = 3;
                         for (int step = 1; step <= kDrySteps && !ctx.should_stop(); ++step) {
                             const int sx = d_sx + (dry_x - d_sx) * step / kDrySteps;
                             const int sy = d_sy + (dry_y - d_sy) * step / kDrySteps;
                             if (!ctx.touch->move(0, sx, sy)) break;
                             cur_ax = sx;
                             cur_ay = sy;
-                            ctx.clock->sleep_s(step < kDrySteps ? 0.020 : 0.16);
+                            ctx.clock->sleep_s(step < kDrySteps ? 0.018 : 0.09);
                         }
+                        if (is_knob_red_now()) break;
                     }
                 }
             }
@@ -3310,8 +3342,36 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.cast_released = false;
         res.status = AimCastStatus::CaptureFailed;
     } else if (res.clamped) {
-        cancel_cast();
-        res.status = AimCastStatus::Clamped;
+        // 仅在 strict_hit 模式下，若摇杆触边受限时落点圈已稳定实心白圈锁中目标鱼影附近（<=65px@720P），直接校验放行抛竿；
+        // 非 strict_hit 模式或落点圈仍远离目标（如超出射程/被遮挡）必须取消并返回 Clamped，绝不盲放。
+        bool release_solid_clamped = false;
+        const double clamp_dist_720 =
+            (res.final_bobber.x > 0 && res.final_bobber.y > 0)
+                ? (std::hypot(static_cast<double>(res.final_bobber.x - target_xy.x),
+                              static_cast<double>(res.final_bobber.y - target_xy.y)) /
+                   std::max(0.5, s))
+                : 1e9;
+        if (strict_hit && last_seen_state == BobberState::Hit && !dashed_cancel_abort &&
+            clamp_dist_720 <= 65.0) {
+            release_solid_clamped = true;
+            if (authorize_release) {
+                auto fin_cap = ctx.frames->capture();
+                if (!fin_cap.ok() || fin_cap.value.empty() ||
+                    !authorize_release(fin_cap.value.view(), res.final_bobber)) {
+                    release_solid_clamped = false;
+                }
+            }
+        }
+        if (release_solid_clamped && ctx.touch->up(0)) {
+            res.clamped = false;
+            res.cast_released = true;
+            res.status = AimCastStatus::Released;
+            PETIT_DBG_LOG(ctx, "[AIM] ClampedSolidRelease bob=(" + std::to_string(res.final_bobber.x) + "," +
+                                   std::to_string(res.final_bobber.y) + ")");
+        } else {
+            cancel_cast();
+            res.status = AimCastStatus::Clamped;
+        }
     } else if (last_seen_state == BobberState::Red) {
         if (auto fin_cap = ctx.frames->capture();
             fin_cap.ok() && !fin_cap.value.empty() &&
@@ -4092,6 +4152,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
         cfg.radiant_screenshot.mask_uid = v->as_bool();
     }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
+    if (const auto* v = obj.find("use_knock_audio"); v && v->is_bool()) cfg.use_knock_audio = v->as_bool();
     if (const auto* v = obj.find("bite_timeout_s"); v && v->is_number()) {
         cfg.bite_timeout_s = std::clamp(v->as_double(20.0), 8.0, 40.0);
     }
@@ -4263,6 +4324,7 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("auto_radiant_screenshot", res.config.radiant_screenshot.enabled) ||
         !read_strict_bool("radiant_screenshot_mask_uid", res.config.radiant_screenshot.mask_uid) ||
         !read_strict_bool("gentle_redline", res.config.gentle_redline) ||
+        !read_strict_bool("use_knock_audio", res.config.use_knock_audio) ||
         !read_strict_bool("use_onnx", res.config.use_onnx) ||
         !read_strict_bool("patrol_only", res.config.patrol_only) ||
         !read_strict_bool("use_map", res.config.use_map) ||

@@ -1194,6 +1194,15 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     CastButtonWatcher btn_watcher;
     auto bite_timing = RouteMetrics::measure_active(ctx, RoutePhase::BiteWait);
     const double wait_start = ctx.clock->now_s();
+    IKnockGate* knock_gate = cfg.use_knock_audio ? ctx.knock_gate : nullptr;
+    bool knock_was_available = false;
+    bool knock_failure_logged = false;
+    bool knock_veto_logged = false;
+    int knock_logged_count = 0;
+    if (knock_gate != nullptr) {
+        knock_gate->arm(wait_start);
+        knock_was_available = knock_gate->available(wait_start);
+    }
     double last_stamina_check_t = wait_start - 1.0;
     double last_stamina_ocr_t = wait_start;
     double last_friend_popup_t = wait_start;
@@ -1230,6 +1239,32 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         const ImageView fv = cap.value.view();
         const double now_t = ctx.clock->now_s();
+        bool knock_protects_visual = false;
+        if (knock_gate != nullptr) {
+            const bool avail = knock_gate->available(now_t);
+            if (avail) {
+                knock_was_available = true;
+                const int k_cnt = knock_gate->knocks();
+                const double k_silent = knock_gate->silent_seconds(now_t);
+                if (k_cnt > knock_logged_count) {
+                    knock_logged_count = k_cnt;
+                    detail::emit_info(ctx, "检测到碰钩声（第 " + std::to_string(k_cnt) + " 次），继续等咬钩");
+                }
+                if (k_cnt > 0 && k_silent < kKnockSilenceSeconds) {
+                    knock_protects_visual = true;
+                } else if (k_silent >= kKnockSilenceSeconds) {
+                    detail::emit_info(ctx, "连续 8.0 秒未闻碰钩声，判定未入鱼口提前收竿");
+                    const Point cp = ctx.mapper->point("cast_button");
+                    (void)ctx.touch->click(cp.x, cp.y);
+                    ctx.clock->sleep_s(0.45);
+                    bite_timing.finish(RouteResult::Failed);
+                    return CastReelOutcome::Miss;
+                }
+            } else if (knock_was_available && !knock_failure_logged) {
+                knock_failure_logged = true;
+                detail::emit_info(ctx, "碰钩声监听在等待中失效，降级为纯视觉等咬钩");
+            }
+        }
         const int cur_frame_idx = wait_frame_idx++;
         const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
         const CastButtonWatchResult btn = btn_watcher.step(fv, *ctx.mapper, now_t);
@@ -1314,6 +1349,16 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                 bite_timing.finish(RouteResult::Failed);
                                 return CastReelOutcome::CastRejected;
                             }
+                        }
+                        if (knock_protects_visual) {
+                            if (!knock_veto_logged) {
+                                knock_veto_logged = true;
+                                detail::emit_info(
+                                    ctx, "已检测到碰钩声（" + std::to_string(knock_logged_count) +
+                                             " 次），暂停视觉鱼影游走提前收竿，继续等咬钩");
+                            }
+                            idle_streak = 0;
+                            continue;
                         }
                         bite_timing.finish(RouteResult::Failed);
                         return CastReelOutcome::Miss;

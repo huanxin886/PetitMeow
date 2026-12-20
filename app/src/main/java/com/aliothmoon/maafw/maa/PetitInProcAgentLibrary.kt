@@ -35,6 +35,10 @@ internal interface PetitInProcAgentLibrary : Library {
     fun petit_agent_inproc_reset_stop(handle: Pointer)
 
     fun petit_agent_inproc_action_count(): Int
+
+    fun petit_agent_inproc_set_audio_active(active: Int)
+
+    fun petit_agent_inproc_feed_audio_pcm16(samples: ShortArray, sampleCount: Int, sampleRateHz: Int)
 }
 
 internal object PetitInProcAgentLoader {
@@ -63,6 +67,7 @@ internal class PetitInProcAgentSession private constructor(
     private var handle: Pointer?,
     @Suppress("unused")
     private val logCallbackRef: PetitInProcAgentLibrary.PetitAgentLogCallback,
+    private val audioCapture: FishingAudioCapture? = null,
 ) : AutoCloseable {
 
     private val closed = AtomicBoolean(false)
@@ -85,6 +90,7 @@ internal class PetitInProcAgentSession private constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        runCatching { audioCapture?.close() }
         val h = handle
         handle = null
         if (h != null) {
@@ -130,11 +136,15 @@ internal class PetitInProcAgentSession private constructor(
             val handle = runCatching {
                 lib.petit_agent_inproc_register(resource, workingDir, envJson, callback, null)
             }.getOrNull() ?: return null
+            val audioCapture = runCatching {
+                FishingAudioCapture(lib).also { it.start() }
+            }.getOrNull()
             return PetitInProcAgentSession(
                 executable = INPROC_EXECUTABLE_TAG,
                 lib = lib,
                 handle = handle,
                 logCallbackRef = callback,
+                audioCapture = audioCapture,
             )
         }
     }

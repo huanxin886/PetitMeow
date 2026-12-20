@@ -4,9 +4,11 @@
 #include "../src/pond_cast_gate.hpp"
 #include "../src/pond_patrol_guard.hpp"
 #include "../src/pond_stall_watchdog.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/pose_estimator.hpp"
+#include "petit/tasks_v2.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -634,6 +636,172 @@ PETIT_TEST(PondCameraYawRotation_AllQuadrantsAndOptionalAngles) {
     const auto rot_opt = rotate_pond_optional_angle_by_camera_yaw(std::optional<double>{kPi / 2.0}, 45.0);
     EXPECT_TRUE(rot_opt.has_value());
     EXPECT_NEAR(*rot_opt, kPi / 4.0, 1e-6);
+}
+
+PETIT_TEST(PondWaterSideLock_InitialDetectionAndTargetBearing) {
+    constexpr int kMW = 480;
+    constexpr int kMH = 288;
+    const Size frame{1280, 720};
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+
+    // 1. 左侧水域 -> 锁定 -1；右侧水域 -> 锁定 +1；空掩膜 -> 0。
+    Image left_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    for (int y = 40; y < 180; ++y) {
+        std::uint8_t* row = left_mask.row(y);
+        for (int x = 30; x < 170; ++x) row[x] = 255;
+    }
+    EXPECT_EQ(detect_initial_pond_water_side_720(left_mask.view(), frame, 1.0, kFeetX, kFeetY), -1);
+
+    Image right_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    for (int y = 40; y < 180; ++y) {
+        std::uint8_t* row = right_mask.row(y);
+        for (int x = 310; x < 450; ++x) row[x] = 255;
+    }
+    EXPECT_EQ(detect_initial_pond_water_side_720(right_mask.view(), frame, 1.0, kFeetX, kFeetY), 1);
+
+    Image empty_mask(kMW, kMH, PixelFormat::Gray8, 0);
+    EXPECT_EQ(detect_initial_pond_water_side_720(empty_mask.view(), frame, 1.0, kFeetX, kFeetY), 0);
+
+    // 2. 锁定左侧 (-42°) 时：左前方 -42° 在死区内不转；偏左 -80° 向左转；偏中/右 0° 向右转回左侧。
+    EXPECT_NEAR(compute_pond_water_camera_yaw_dx720(460.0, 215.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, -42.0), 0.0, 1e-6);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(340.0, 360.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, -42.0) < -28.0);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(640.0, 200.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, -42.0) > 28.0);
+
+    // 3. 锁定右侧 (+42°) 时对称：右前方 +42° 在死区内不转；偏右 +80° 向右转；偏中 0° 向左转回右侧。
+    EXPECT_NEAR(compute_pond_water_camera_yaw_dx720(820.0, 215.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, 42.0), 0.0, 1e-6);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(940.0, 360.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, 42.0) > 28.0);
+    EXPECT_TRUE(compute_pond_water_camera_yaw_dx720(640.0, 200.0, kFeetX, kFeetY, 0.215, 14.0, 220.0, 42.0) < -28.0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_SideLockedAndMissingWaterRecovery) {
+    PondWaterCameraTracker tracker;
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+
+    // 1. 锁定左侧 (-1)：水体位于左侧 -72° -> Ahead 死区，连续 2 拍释放。
+    const auto l1 = tracker.evaluate(400.0, 337.0, kFeetX, kFeetY, 0.215, -1);
+    EXPECT_EQ(l1.zone, PondWaterZone::Ahead);
+    EXPECT_FALSE(l1.should_slew);
+    const auto l2 = tracker.evaluate(400.0, 337.0, kFeetX, kFeetY, 0.215, -1);
+    EXPECT_EQ(l2.zone, PondWaterZone::Ahead);
+    EXPECT_TRUE(l2.should_release_camera);
+
+    // 2. 水体滑到正前方 (0°) -> 相对 -42° 目标偏右 +42°，向右转把水体放回左侧。
+    const auto drift_center = tracker.evaluate(640.0, 200.0, kFeetX, kFeetY, 0.215, -1);
+    EXPECT_EQ(drift_center.zone, PondWaterZone::Side);
+    EXPECT_TRUE(drift_center.should_slew);
+    EXPECT_TRUE(drift_center.dx_720 > 10.0);
+
+    // 3. 画面丢失水体时，按锁定左侧 (-1) 主动向左回转找水，第 2 拍触发停步对齐。
+    const auto m1 = tracker.observe_missing_water(-1, 0.215);
+    EXPECT_EQ(m1.zone, PondWaterZone::Behind);
+    EXPECT_TRUE(m1.should_slew);
+    EXPECT_TRUE(m1.dx_720 < -10.0);
+    EXPECT_FALSE(m1.prefer_stop_realign);
+
+    const auto m2 = tracker.observe_missing_water(-1, 0.215);
+    EXPECT_EQ(m2.zone, PondWaterZone::Behind);
+    EXPECT_TRUE(m2.should_slew);
+    EXPECT_TRUE(m2.dx_720 < -10.0);
+    EXPECT_TRUE(m2.prefer_stop_realign);
+
+    // 4. 锁定右侧 (+1) 画面丢失水体时向右回转找水。
+    tracker.reset();
+    const auto r1 = tracker.observe_missing_water(1, 0.215);
+    EXPECT_TRUE(r1.should_slew);
+    EXPECT_TRUE(r1.dx_720 > 10.0);
+}
+
+PETIT_TEST(PondWaterCameraTracker_HeadingCoupledActiveTurn) {
+    PondWaterCameraTracker tracker;
+    constexpr double kFeetX = 640.0;
+    constexpr double kFeetY = 415.0;
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 水体质心正好在左前方 -42°（纯水体模式处于死区不转），但白线已左拐 90° (heading = pi)：
+    // 必须主动向左转镜 (dx < 0) 跟随白线拐弯，连续 2 拍大偏角 (>=65°) 触发停步对齐。
+    const auto turn_left_1 =
+        tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
+    EXPECT_TRUE(turn_left_1.should_slew);
+    EXPECT_TRUE(turn_left_1.dx_720 < -40.0);
+    EXPECT_FALSE(turn_left_1.prefer_stop_realign);
+
+    const auto turn_left_2 =
+        tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, kPi, 0.215, -1);
+    EXPECT_TRUE(turn_left_2.should_slew);
+    EXPECT_TRUE(turn_left_2.dx_720 < -40.0);
+    EXPECT_TRUE(turn_left_2.prefer_stop_realign);
+
+    // 白线右拐 90° (heading = 0)，水体仍在右前方 +42°：必须主动向右转镜 (dx > 0)。
+    tracker.reset();
+    const auto turn_right =
+        tracker.evaluate_with_heading(820.0, 215.0, kFeetX, kFeetY, 0.0, 0.215, 1);
+    EXPECT_TRUE(turn_right.should_slew);
+    EXPECT_TRUE(turn_right.dx_720 > 40.0);
+
+    // 白线直行向上 (heading = -pi/2) 且水体在左前方 -42°：处于死区不乱转。
+    tracker.reset();
+    const auto straight =
+        tracker.evaluate_with_heading(460.0, 215.0, kFeetX, kFeetY, -kPi * 0.5, 0.215, -1);
+    EXPECT_EQ(straight.zone, PondWaterZone::Ahead);
+    EXPECT_FALSE(straight.should_slew);
+}
+
+PETIT_TEST(FishingAudio_KnockDetectorAndGate) {
+    constexpr int kSr = 48000;
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 1. 构造 0.4s 低电平本底 + 一次典型 3.8 kHz 双弹跳碰钩声（主峰 + 10ms 处二次弹跳 + 14ms 拖尾）+ 0.2s 尾部
+    auto make_noise = [](int n, float amp) {
+        std::vector<float> v(static_cast<std::size_t>(n), 0.0f);
+        std::uint32_t s = 1234567u;
+        for (int i = 0; i < n; ++i) {
+            s = s * 1664525u + 1013904223u;
+            const float u = static_cast<float>(s & 0xFFFFu) / 32768.0f - 1.0f;
+            v[static_cast<std::size_t>(i)] = u * amp;
+        }
+        return v;
+    };
+
+    auto pcm = make_noise(kSr, 0.002f); // 1.0 s 背景
+    // 在 t = 0.40s 注入碰钩声（2500-6000Hz 带内双峰弹跳，持续 >12ms）
+    const int knock_start = static_cast<int>(0.40 * kSr);
+    for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+        const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+        const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+        const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+        const double carrier = std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr);
+        pcm[static_cast<std::size_t>(knock_start + i)] += static_cast<float>(0.35 * (env1 + env2) * carrier);
+    }
+
+    KnockDetector det(kSr);
+    const auto hits = det.feed(pcm.data(), pcm.size());
+    EXPECT_TRUE(!hits.empty());
+
+    // 2. AudioKnockGate: 抛钩后 0.9s 内入水飞溅不计入碰钩；0.9s 后听见碰钩计入并重置静默时长。
+    AudioKnockGate gate;
+    gate.set_stream_active(true, 10.0);
+    gate.arm(10.0);
+    // 喂 0.4s 本底（t=10.4s，处于 0.9s 屏蔽期内）
+    gate.feed_float(pcm.data(), static_cast<std::size_t>(0.35 * kSr), kSr, 10.35);
+    EXPECT_TRUE(gate.available(10.4));
+    EXPECT_EQ(gate.knocks(), 0);
+    EXPECT_NEAR(gate.silent_seconds(10.5), 0.0, 1e-6);
+
+    // 在 t=11.5s（屏蔽期 10.9s 之后）喂入碰钩段
+    gate.feed_float(pcm.data() + static_cast<std::size_t>(0.35 * kSr),
+                    static_cast<std::size_t>(0.35 * kSr), kSr, 11.5);
+    EXPECT_TRUE(gate.knocks() >= 1);
+    EXPECT_NEAR(gate.silent_seconds(11.5), 0.0, 1e-6);
+    EXPECT_NEAR(gate.silent_seconds(19.6), 8.1, 1e-6);
+
+    // 3. 开关默认值与 JSON 解析：默认开启，显式传 false 时关闭。
+    EXPECT_TRUE(FixedFishingConfig::from_json("{}").use_knock_audio);
+    EXPECT_TRUE(!FixedFishingConfig::from_json(R"({"use_knock_audio":false})").use_knock_audio);
+    EXPECT_TRUE(PatrolFishingConfig::from_json("{}").use_knock_audio);
+    EXPECT_TRUE(!PatrolFishingConfig::from_json(R"({"use_knock_audio":false})").use_knock_audio);
+    EXPECT_TRUE(PatrolFishingConfig::from_json(R"({"use_knock_audio":true})").use_knock_audio);
 }
 
 int main() {
