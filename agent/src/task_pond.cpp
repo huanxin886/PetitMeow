@@ -4773,7 +4773,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 need_water_cam_realign = true;
             }
             if (slew_dec.should_slew) {
-                const auto sr = stick.slew_camera(slew_dec.dx_720, 0.0, /*keep_contact_held=*/true);
+                const double damped_slew_dx = std::clamp(slew_dec.dx_720 * 0.55, -55.0, 55.0);
+                const auto sr = stick.slew_camera(damped_slew_dx, 0.0, /*keep_contact_held=*/true);
                 if (sr.ok && std::abs(sr.expected_yaw_deg) > 1e-3) {
                     apply_camera_yaw_rotation(sr.expected_yaw_deg);
                     move_step.heading = rotate_pond_angle_by_camera_yaw(move_step.heading, sr.expected_yaw_deg);
