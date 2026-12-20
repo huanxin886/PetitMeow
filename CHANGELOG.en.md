@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+## [0.3.11-beta.4] - 2026-12-20
+
+> The `v0.3.11-beta.4` preview lands **low-angle white-line woodcutting with 5-class `chop_viewgen_seg` (including INT8 quantization)**, **dynamic game-UID audio filtering**, **coastal patrol r115–r142 continuous P/PD edge-collision cruising & standard harbor dock exit**, and **white-line pond single-swipe cornering, 4.0 adaptive casting, and all-day button baseline diffing**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 299 options**.
+
+### ✨ Features & Core Upgrades
+
+- **Low-Angle White-Line Woodcutting & `chop_viewgen_seg` INT8**: Added low-angle backward rail-following woodcutting (`Wood_RouteStyle` / `Wood_LowAnglePitchU`), the 5-class 480×288 segmentation model (`white_line` / `inland_water` / `tilled_soil` / `chop_tile`), `BackwardChopMemory`, and its static INT8 QDQ variant (bundled in the standard pack, saving ~1.26 MB compressed; FP16-B moved to the `models-fp32` extension pack).
+- **Dynamic Game-UID Audio Filtering**: Filtered both Root / Shizuku `AudioPolicy` and Accessibility `AudioPlaybackCaptureConfiguration` streams by the dynamically resolved target game UID so music or media playing on the same device no longer interferes with hook-knock detection.
+- **Coastal Patrol r115–r142 Continuous P/PD & Dock Exit**: Replaced boolean guard overrides with a continuous P/PD edge-collision controller, tightened surf-rim hugging and tidal-flat 90° corner anti-deadlock with pier pre-steering, rewrote standard harbor dock 180° visual closed-loop exit, and added r115 fast release after the first high-confidence solid-hit nudge.
+- **Pond Fishing Upgrades & 4.0 Adaptive Strategy**: Added the 4.0 adaptive casting strategy branch and all-day button baseline diffing; improved pond single-swipe cornering, forward-only patrol stick, wider fish reach, nighttime red-line detection, blue-lamp tile filtering, dry-hemisphere cancel-cast, and knock timeout guards.
+
 ## [0.3.11-beta.3] - 2026-12-20
 
 > `v0.3.11-beta.3` hotfixes the muted game audio issue in `v0.3.11-beta.2` under Root / Shizuku mode by replacing exclusive `REMOTE_SUBMIX` capture with non-exclusive loopback-and-render audio mirroring.
