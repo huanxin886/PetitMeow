@@ -775,9 +775,14 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        // 优先级 6：自动跳跃（冷却 0.55s）。
+        // 优先级 6：自动跳跃（冷却 0.55s；#871 即使关闭自动对话也在跳前独立守卫对话气泡，避免对话期间误跳）。
         if (cfg.enable_auto_jump && !in_dlg_action_guard && (now - last_jump_t) >= 0.55) {
-            if (JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
+            const bool jump_dlg_guard =
+                (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+                DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+            if (jump_dlg_guard) {
+                dlg_exit_t = now;
+            } else if (JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
                 const Point jp = ctx.mapper->point("jump_button");
                 (void)ctx.touch->click(jp.x, jp.y);
                 ++res.jumps;

@@ -7,12 +7,14 @@
 #include <string>
 #include <vector>
 
+#include "petit/bite_detector.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/ort_fish_engine.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/pond.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
@@ -552,16 +554,34 @@ PETIT_TEST(ExplorationVisionCookingPickupYellowJumpClaimBeaconAndRhythm30Fps) {
         EXPECT_FALSE(yd.detect_tongs(frame.view(), mapper).has_value());
     }
 
-    // 4. JumpPromptDetector：[0.15, 0.72] 区间（对齐实测 jump_prompt 924,343,136,136）。
+    // 4. JumpPromptDetector：[0.15, 0.72] 区间（对齐实测 jump_prompt 924,343,136,136）+ #871/#1079 触边黄景拒绝与草地/中心图标校验。
     {
         petit::Image low(1280, 720, 3, 20);
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(low.view(), mapper));
         petit::Image mid(1280, 720, 3, 20);
-        mid.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240); // ~34.6% 黄色
+        mid.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240); // ~34.6% 黄色紧凑内嵌块
         EXPECT_TRUE(petit::JumpPromptDetector::is_visible(mid.view(), mapper));
         petit::Image full(1280, 720, 3, 20);
         full.fill_rect_bgr({924, 343, 136, 136}, 20, 215, 240); // 100% 过饱和
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(full.view(), mapper));
+
+        // #871：触及 ROI 边界的黄色背景/花海（即便面积比落入 [0.15, 0.72]）必须拒绝。
+        petit::Image edge_yellow(1280, 720, 3, 20);
+        edge_yellow.fill_rect_bgr({924, 343, 72, 90}, 20, 215, 240); // 约 35% 但触碰左上边界
+        EXPECT_FALSE(petit::JumpPromptDetector::is_visible(edge_yellow.view(), mapper));
+
+        // #1079：向阳草地（H≈31）铺满 ROI + 暖黄跳跃按钮（H≈24）含中心白色上行图标 -> 应分离草地并命中。
+        petit::Image grass_with_btn(1280, 720, 3, 20);
+        grass_with_btn.fill_rect_bgr({924, 343, 136, 136}, 25, 215, 208); // H≈31 向阳草地
+        grass_with_btn.fill_rect_bgr({954, 373, 76, 76}, 20, 195, 245);   // H≈24 暖黄按钮
+        grass_with_btn.fill_rect_bgr({982, 401, 20, 20}, 245, 245, 245);  // 中心白色图标
+        EXPECT_TRUE(petit::JumpPromptDetector::is_visible(grass_with_btn.view(), mapper));
+
+        // #1079：向阳草地 + 无中心白色图标的纯暖黄景物块 -> 必须拒绝。
+        petit::Image grass_no_glyph(1280, 720, 3, 20);
+        grass_no_glyph.fill_rect_bgr({924, 343, 136, 136}, 25, 215, 208);
+        grass_no_glyph.fill_rect_bgr({954, 373, 76, 76}, 20, 195, 245);
+        EXPECT_FALSE(petit::JumpPromptDetector::is_visible(grass_no_glyph.view(), mapper));
     }
 
     // 5. ClaimVision：红点 + 安全词排斥 + header_signature + 兑换码分类。
@@ -794,4 +814,43 @@ PETIT_TEST(CookingDetectorUnpackedSwatchTolerance) {
         build_frame(kCases[1].unpacked_bgr, kCases[3].unpacked_bgr).view(), mapper);
     EXPECT_FALSE(gold_rep.safe_to_cook);
     EXPECT_EQ(gold_rep.blocked_reason, std::string("gold_slot"));
+}
+
+PETIT_TEST(FastBiteLocalRoiAndPondTuningConfig) {
+    petit::CoordMapper mapper(1280, 720, petit::Insets{});
+
+    // 1. PondFishingConfig 默认关闭 fast_bite，支持扁平键与 pond_tuning 嵌套键解析。
+    const auto def_cfg = petit::PondFishingConfig::from_json("{}");
+    EXPECT_FALSE(def_cfg.tuning.fast_bite);
+    const auto flat_cfg = petit::PondFishingConfig::from_json(R"({"fast_bite": true})");
+    EXPECT_TRUE(flat_cfg.tuning.fast_bite);
+    const auto nested_cfg = petit::PondFishingConfig::from_json(R"({"pond_tuning": {"fast_bite": true}})");
+    EXPECT_TRUE(nested_cfg.tuning.fast_bite);
+
+    // 2. fast_bite_local_roi：在浮漂 (640, 360) 处生成 240x240（向上偏移 160、向下 80）且严格落于 bite_search 内。
+    const petit::Rect base = mapper.roi("bite_search").clamped(1280, 720);
+    const petit::Rect local = petit::BiteDetector::fast_bite_local_roi({640, 360}, mapper, 1280, 720);
+    EXPECT_FALSE(local.empty());
+    EXPECT_TRUE(local.x >= base.x && local.y >= base.y);
+    EXPECT_TRUE(local.right() <= base.right() && local.bottom() <= base.bottom());
+    EXPECT_EQ(local.w, 240);
+    EXPECT_EQ(local.h, 240);
+
+    // 3. BiteDetector::detect 支持 override_search_roi：在局部 ROI 内命中，在无关 ROI 内不命中。
+    const auto resolver = repo_resolver();
+    petit::BiteDetector det;
+    EXPECT_TRUE(det.load_from_resolver(resolver, 1.0).ok());
+    const auto tpl_path = resolver.resolve_image("fishing/bite_icon.png");
+    if (tpl_path.has_value()) {
+        auto tpl = petit::load_png_file(*tpl_path);
+        EXPECT_TRUE(tpl.ok());
+        petit::Image frame(1280, 720, 3);
+        frame.fill_bgr(45, 70, 50);
+        blit_image(frame, tpl.value, 630, 290); // 位于 (640,360) 浮漂上方局部 ROI 内
+        const auto hit_local = det.detect(frame.view(), mapper, nullptr, &local);
+        EXPECT_TRUE(hit_local.has_value());
+        const petit::Rect far_roi{base.x, base.y, 120, 120};
+        const auto miss_far = det.detect(frame.view(), mapper, nullptr, &far_roi);
+        EXPECT_FALSE(miss_far.has_value());
+    }
 }

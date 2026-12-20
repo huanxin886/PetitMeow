@@ -449,6 +449,7 @@
         "PondFish_RadiantScreenshot",
         "PondFish_GentleRedline",
         "PondFish_UseKnockAudio",
+        "PondFish_FastBite",
         "PondFish_UseOnnx"
       ]
     },
@@ -10375,6 +10376,36 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "enable_sprint": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_FastBite": {
+      "type": "switch",
+      "label": "鱼塘快速咬钩识别",
+      "description": "开启后优先在浮漂周边 240×240 局部区域检索咬钩感叹号（每 0.20 秒回退一次全区扫描保底），并在调试日志中记录逐竿耗时，降低等咬延迟（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "fast_bite": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（局部快检 + 逐竿耗时日志）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "fast_bite": true
               }
             }
           }

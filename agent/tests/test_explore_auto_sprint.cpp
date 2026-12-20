@@ -168,12 +168,19 @@ void test_dwell_prevents_micro_adjustments_and_cooldown_limits_taps() {
     EXPECT_FALSE(d7.should_tap_sprint);
     EXPECT_EQ(d7.reason, AutoSprintSuppressReason::AlreadySprinting);
 
-    // t=3.65: 疾跑消失且冷却已过 -> 允许补点一次
+    // t=3.65: #1048 首次检测到非疾跑 -> 等待连续第二帧确认步行，不立刻切换（防单帧漏检反把疾跑关掉）
     obs.now_s = 3.65;
     obs.is_sprinting = false;
     auto d8 = ctrl.evaluate(obs);
-    EXPECT_TRUE(d8.should_tap_sprint);
-    EXPECT_EQ(d8.reason, AutoSprintSuppressReason::None);
+    EXPECT_FALSE(d8.should_tap_sprint);
+    EXPECT_EQ(d8.reason, AutoSprintSuppressReason::WalkingConfirmPending);
+
+    // t=3.90: 连续第 2 帧确认步行且冷却已过 -> 允许补点一次
+    obs.now_s = 3.90;
+    obs.is_sprinting = false;
+    auto d9 = ctrl.evaluate(obs);
+    EXPECT_TRUE(d9.should_tap_sprint);
+    EXPECT_EQ(d9.reason, AutoSprintSuppressReason::None);
 }
 
 void test_safety_suppression_dialogue_fishing_indoor_low_stamina() {
@@ -585,6 +592,88 @@ void test_food_bag_backoff_suppresses_sprint() {
     EXPECT_TRUE(touch_backend.clicks.empty());
 }
 
+void test_consecutive_walking_confirm_guards_transient_sprint_miss() {
+    ExploreAutoSprintConfig cfg{};
+    cfg.enabled = true;
+    cfg.outer_ring_dwell_s = 0.25;
+    cfg.poll_interval_s = 0.20;
+    cfg.cooldown_s = 1.80;
+    cfg.min_walking_confirm_frames = 2;
+    ExploreAutoSprintController ctrl(cfg);
+
+    ExploreAutoSprintObservation obs{};
+    obs.movement_outer_ring_active = true;
+    obs.is_sprinting = true;
+    obs.now_s = 10.00;
+    (void)ctrl.evaluate(obs);
+    obs.now_s = 10.30;
+    EXPECT_EQ(ctrl.evaluate(obs).reason, AutoSprintSuppressReason::AlreadySprinting);
+
+    // 单帧瞬时漏检疾跑光环 -> 必须暂缓，不得点击
+    obs.now_s = 10.55;
+    obs.is_sprinting = false;
+    auto d_miss = ctrl.evaluate(obs);
+    EXPECT_FALSE(d_miss.should_tap_sprint);
+    EXPECT_EQ(d_miss.reason, AutoSprintSuppressReason::WalkingConfirmPending);
+
+    // 下一帧恢复疾跑光环 -> 步行连续计数清零
+    obs.now_s = 10.80;
+    obs.is_sprinting = true;
+    EXPECT_EQ(ctrl.evaluate(obs).reason, AutoSprintSuppressReason::AlreadySprinting);
+
+    // 再次单帧漏检 -> 仍暂缓
+    obs.now_s = 11.05;
+    obs.is_sprinting = false;
+    EXPECT_EQ(ctrl.evaluate(obs).reason, AutoSprintSuppressReason::WalkingConfirmPending);
+
+    // 连续第 2 帧确认步行 -> 触发补点
+    obs.now_s = 11.30;
+    obs.is_sprinting = false;
+    auto d_confirm = ctrl.evaluate(obs);
+    EXPECT_TRUE(d_confirm.should_tap_sprint);
+    EXPECT_EQ(d_confirm.reason, AutoSprintSuppressReason::None);
+}
+
+void test_dialogue_bubble_suppresses_auto_jump_even_when_auto_dialogue_disabled() {
+    CoordMapper mapper(1280, 720, Insets{});
+    Image frame = make_dark_720p();
+    // 绘制有效的跳跃提示按钮 + 底部奶油对话气泡
+    frame.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240);
+    draw_cream_dialogue_bubble(frame, mapper);
+
+    MockClock clock{};
+    MockTouch touch_backend{};
+    TouchGuard guard(touch_backend, BackendCapability{});
+    StaticFrameSource frames(std::move(frame));
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    ExplorationAssistConfig cfg{};
+    cfg.enable_rhythm = false;
+    cfg.enable_dialogue = false; // #871：关闭自动对话时仍需拦截对话期间误跳
+    cfg.enable_auto_eat = false;
+    cfg.enable_auto_reel = false;
+    cfg.enable_pickup = false;
+    cfg.enable_auto_jump = true;
+    cfg.enable_auto_sprint = false;
+    cfg.enable_tongs = false;
+    cfg.enable_bug_catch = false;
+    cfg.enable_cooking = false;
+    cfg.enable_crafting = false;
+    cfg.enable_footprints = false;
+    cfg.enable_encyclopedia = false;
+    cfg.max_ticks = 4;
+
+    const auto res = run_exploration_assist(ctx, cfg);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.jumps, 0);
+    EXPECT_TRUE(touch_backend.clicks.empty());
+}
+
 } // namespace
 
 int main() {
@@ -599,6 +688,8 @@ int main() {
     test_release_sprint_taps_only_when_currently_sprinting();
     test_1080p_with_insets_and_outer_ring_min_ratio();
     test_food_bag_backoff_suppresses_sprint();
+    test_consecutive_walking_confirm_guards_transient_sprint_miss();
+    test_dialogue_bubble_suppresses_auto_jump_even_when_auto_dialogue_disabled();
     if (g_failures > 0) {
         std::cerr << "test_explore_auto_sprint FAILED with " << g_failures << " failure(s).\n";
         return 1;

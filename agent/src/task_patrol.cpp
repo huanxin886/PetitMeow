@@ -1184,7 +1184,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       bool strict_pond_result = false,
                                       bool already_bitten = false,
                                       bool allow_visual_toast_fallback = false,
-                                      double max_post_wait_s = 1.20) {
+                                      double max_post_wait_s = 1.20,
+                                      bool fast_bite = false) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
     }
@@ -1195,6 +1196,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     }
     constexpr int kSafetyRefineStride = 6;
     constexpr int kIdleCheckStrideAfterGrace = 6;
+    constexpr double kFastBiteFullScanIntervalS = 0.20; // #1068：快速咬钩局部 ROI 模式下每 0.20s 回退一次全区扫描保底
     CastButtonWatcher btn_watcher;
     auto bite_timing = RouteMetrics::measure_active(ctx, RoutePhase::BiteWait);
     const double wait_start = ctx.clock->now_s();
@@ -1210,7 +1212,33 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     double last_stamina_check_t = wait_start - 1.0;
     double last_stamina_ocr_t = wait_start;
     double last_friend_popup_t = wait_start;
+    double last_full_bite_scan_t = wait_start - 1.0;
+    double prev_frame_t = -1.0;
     int wait_frame_idx = 0;
+    int fast_local_scans = 0;
+    int fast_full_scans = 0;
+    std::vector<double> frame_intervals_ms;
+    std::vector<double> detect_costs_ms;
+    frame_intervals_ms.reserve(256);
+    detect_costs_ms.reserve(256);
+    auto pct_ms = [](std::vector<double> vals, double q) -> int {
+        if (vals.empty()) return 0;
+        std::sort(vals.begin(), vals.end());
+        const std::size_t idx = std::min(
+            vals.size() - 1,
+            static_cast<std::size_t>(std::floor(q * static_cast<double>(vals.size() - 1))));
+        return static_cast<int>(std::lround(vals[idx]));
+    };
+    [[maybe_unused]] auto format_bite_perf = [&]() -> std::string {
+        return " fast_bite=" + std::string(fast_bite ? "1" : "0") +
+               " frames=" + std::to_string(wait_frame_idx) +
+               " local=" + std::to_string(fast_local_scans) +
+               " full=" + std::to_string(fast_full_scans) +
+               " frame_p50_ms=" + std::to_string(pct_ms(frame_intervals_ms, 0.50)) +
+               " frame_p95_ms=" + std::to_string(pct_ms(frame_intervals_ms, 0.95)) +
+               " det_p50_ms=" + std::to_string(pct_ms(detect_costs_ms, 0.50)) +
+               " det_p95_ms=" + std::to_string(pct_ms(detect_costs_ms, 0.95));
+    };
     bool got_bite = already_bitten;
     bool got_early_dialogue = false;
     bool duration_expired = false;
@@ -1244,6 +1272,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         const ImageView fv = cap.value.view();
         const double now_t = ctx.clock->now_s();
+        if (prev_frame_t >= 0.0 && now_t >= prev_frame_t) {
+            frame_intervals_ms.push_back((now_t - prev_frame_t) * 1000.0);
+        }
+        prev_frame_t = now_t;
         bool knock_protects_visual = false;
         if (knock_gate != nullptr) {
             const bool avail = knock_gate->available(now_t);
@@ -1291,10 +1323,32 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         const bool bite_by_ring = btn.triggered && !check_idle_once();
         bool bite_by_icon = false;
         if (!bite_by_ring && ctx.bite->ready()) {
-            const BiteGateResult gate =
-                BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint, /*sample_cast_ring=*/false);
-            if (gate.bobber_triggered || btn.candidate || safety_refine) {
-                bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+            if (fast_bite && bobber_hint.has_value()) {
+                // #1068：快速咬钩识别优先在浮漂 240x240 局部 ROI 匹配，每 0.20s 回退一次全区扫描保底。
+                const double det_t0 = ctx.clock->now_s();
+                const bool need_full = (now_t - last_full_bite_scan_t) >= kFastBiteFullScanIntervalS;
+                const Rect local_roi = need_full
+                                           ? Rect{}
+                                           : BiteDetector::fast_bite_local_roi(
+                                                 *bobber_hint, *ctx.mapper, fv.width(), fv.height());
+                if (!need_full && !local_roi.empty()) {
+                    bite_by_icon = ctx.bite->detect(fv, *ctx.mapper, nullptr, &local_roi).has_value();
+                    ++fast_local_scans;
+                } else {
+                    bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+                    last_full_bite_scan_t = now_t;
+                    ++fast_full_scans;
+                }
+                detect_costs_ms.push_back(std::max(0.0, (ctx.clock->now_s() - det_t0) * 1000.0));
+            } else {
+                const BiteGateResult gate =
+                    BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint, /*sample_cast_ring=*/false);
+                if (gate.bobber_triggered || btn.candidate || safety_refine) {
+                    const double det_t0 = ctx.clock->now_s();
+                    bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+                    ++fast_full_scans;
+                    detect_costs_ms.push_back(std::max(0.0, (ctx.clock->now_s() - det_t0) * 1000.0));
+                }
             }
         }
         if (bite_by_ring || bite_by_icon) {
@@ -1404,14 +1458,16 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     if (got_early_dialogue) {
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=early_dialogue wait_ms=" +
-                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
+                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_perf());
         rr.outcome = ReelOutcome::NewCatch;
         rr.dialogue_frame = std::move(early_frame);
     } else if (got_bite) {
         detail::emit_info(ctx, "检测到咬钩！开始收线控线……");
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=bite wait_ms=" +
-                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
+                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_perf());
         FixedFishingConfig fcfg{};
         fcfg.reel_timeout_s = strict_pond_result
                                   ? std::min(cfg.reel_timeout_s, std::max(0.0, deadline_s - ctx.clock->now_s()))
@@ -1460,7 +1516,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=timeout wait_ms=" +
-                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
+                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_perf());
         detail::emit_warn(ctx, "抛钩等咬超时（未亮黄圈），收竿继续巡逻");
         const Point cp = ctx.mapper->point("cast_button");
         (void)ctx.touch->click(cp.x, cp.y);
@@ -1475,7 +1532,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=timeout_pond wait_ms=" +
-                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
+                               std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_perf());
         bool non_idle_hud = false;
         if (ctx.hud_probe && can_start_pond() && ctx.clock->now_s() + 0.70 < deadline_s) {
             auto frame_ok = [&](const Image& f) {
@@ -14635,14 +14693,15 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                int& timeouts,
                                                bool already_bitten,
                                                bool allow_visual_toast_fallback,
-                                               double max_post_wait_s) {
+                                               double max_post_wait_s,
+                                               bool fast_bite) {
     PatrolSessionStats stats{
         "PetitInlandLakeFishing", "pond", session_id, session_start_s,
         escaped, result.bite_timeouts, result.reel_timeouts,
     };
     const auto outcome = run_one_bite_and_reel(ctx, cfg, illuminant, result, last_call_check_s,
                                                nullptr, deadline, bobber, &stats, gold, true, already_bitten,
-                                               allow_visual_toast_fallback, max_post_wait_s);
+                                               allow_visual_toast_fallback, max_post_wait_s, fast_bite);
     escaped = stats.escaped;
     timeouts = stats.timeouts();
     switch (outcome) {

@@ -20,6 +20,7 @@ enum class AutoSprintSuppressReason {
     NotOuterRing,
     DwellNotElapsed,
     AlreadySprinting,
+    WalkingConfirmPending,
     PollInterval,
     Cooldown,
 };
@@ -33,6 +34,7 @@ struct ExploreAutoSprintConfig {
     double poll_interval_s = 0.20;    // 对齐 #146 AUTO_SPRINT_INTERVAL = 0.20s
     double cooldown_s = 1.80;         // 对齐 #146 AUTO_SPRINT_COOLDOWN = 1.80s
     double dialogue_guard_s = 0.55;   // 对齐 #146 对话退出后 0.55s 保护期
+    int min_walking_confirm_frames = 2; // 对齐 #1048：连续确认步行帧数后再切疾跑，防单帧漏检反把疾跑关掉
 };
 
 struct ExploreAutoSprintObservation {
@@ -104,6 +106,7 @@ private:
     double last_tap_s_ = -1e9;
     double outer_ring_since_s_ = -1.0;
     double last_dialogue_seen_s_ = -1e9;
+    int walking_confirm_streak_ = 0;
     int total_taps_ = 0;
     bool sprint_engaged_ = false;
 };

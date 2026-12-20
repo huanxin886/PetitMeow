@@ -1546,6 +1546,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         rd_int("post_fish_pitch_passes", 0, 3, t.post_fish_pitch_passes);
         rd_dbl("cruise_step_s", 0.0, 1.5, t.cruise_step_s);
         rd_dbl("wl_fast_bite_timeout_s", 5.0, 40.0, t.wl_fast_bite_timeout_s);
+        rd_bool("fast_bite", t.fast_bite);
         rd_bool("allow_visual_toast_catch_fallback", t.allow_visual_toast_catch_fallback);
         rd_dbl("post_reel_wait_s", 0.2, 2.5, t.post_reel_wait_s);
         rd_bool("patrol_only", t.running_mode);
@@ -1609,6 +1610,7 @@ bool apply_pond_tuning_json_text(std::string_view json_text, PondTuningConfig& d
     rd_int("post_fish_pitch_passes", 0, 3, dst.post_fish_pitch_passes);
     rd_dbl("cruise_step_s", 0.0, 1.5, dst.cruise_step_s);
     rd_dbl("wl_fast_bite_timeout_s", 5.0, 40.0, dst.wl_fast_bite_timeout_s);
+    rd_bool("fast_bite", dst.fast_bite);
     rd_bool("allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback);
     rd_dbl("post_reel_wait_s", 0.2, 2.5, dst.post_reel_wait_s);
     rd_bool("patrol_only", dst.running_mode);
@@ -4770,7 +4772,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                           tracked.is_gold, session.session_id(),
                                                           start_s, escaped, timeouts, early_bite_hit,
                                                           tuning.allow_visual_toast_catch_fallback,
-                                                          tuning.post_reel_wait_s);
+                                                          tuning.post_reel_wait_s,
+                                                          tuning.fast_bite);
                             if (reel == detail::PondReelOutcome::Caught) {
                                 funnel.record_catch();
                                 emit_fishing_shot(ctx, "pond_catch", tracked.is_gold ? "gold" : "normal", nullptr, &shot_throttle);

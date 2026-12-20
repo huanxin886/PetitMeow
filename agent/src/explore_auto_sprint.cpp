@@ -36,6 +36,7 @@ const char* auto_sprint_suppress_reason_to_string(AutoSprintSuppressReason reaso
         case AutoSprintSuppressReason::NotOuterRing: return "not_outer_ring";
         case AutoSprintSuppressReason::DwellNotElapsed: return "dwell_not_elapsed";
         case AutoSprintSuppressReason::AlreadySprinting: return "already_sprinting";
+        case AutoSprintSuppressReason::WalkingConfirmPending: return "walking_confirm_pending";
         case AutoSprintSuppressReason::PollInterval: return "poll_interval";
         case AutoSprintSuppressReason::Cooldown: return "cooldown";
     }
@@ -158,6 +159,7 @@ ExploreAutoSprintController::ExploreAutoSprintController(ExploreAutoSprintConfig
 void ExploreAutoSprintController::reset() noexcept {
     outer_ring_since_s_ = -1.0;
     last_dialogue_seen_s_ = -1e9;
+    walking_confirm_streak_ = 0;
     sprint_engaged_ = false;
 }
 
@@ -167,6 +169,7 @@ ExploreAutoSprintDecision ExploreAutoSprintController::evaluate(
 
     auto suppress_and_maybe_release = [&](AutoSprintSuppressReason reason, bool allow_release) {
         outer_ring_since_s_ = -1.0;
+        walking_confirm_streak_ = 0;
         if (allow_release && sprint_engaged_) {
             dec.should_release_sprint = true;
             sprint_engaged_ = false;
@@ -195,9 +198,17 @@ ExploreAutoSprintDecision ExploreAutoSprintController::evaluate(
     }
     if (!obs.movement_outer_ring_active) {
         outer_ring_since_s_ = -1.0;
+        walking_confirm_streak_ = 0;
         sprint_engaged_ = false;
         dec.reason = AutoSprintSuppressReason::NotOuterRing;
         return dec;
+    }
+
+    if (obs.is_sprinting) {
+        walking_confirm_streak_ = 0;
+        sprint_engaged_ = true;
+    } else {
+        ++walking_confirm_streak_;
     }
 
     if (outer_ring_since_s_ < 0.0 || obs.now_s < outer_ring_since_s_) {
@@ -209,7 +220,6 @@ ExploreAutoSprintDecision ExploreAutoSprintController::evaluate(
     }
 
     if (obs.is_sprinting) {
-        sprint_engaged_ = true;
         dec.reason = AutoSprintSuppressReason::AlreadySprinting;
         return dec;
     }
@@ -220,12 +230,19 @@ ExploreAutoSprintDecision ExploreAutoSprintController::evaluate(
     }
     last_poll_s_ = obs.now_s;
 
+    const int min_confirm = std::max(1, cfg_.min_walking_confirm_frames);
+    if (walking_confirm_streak_ < min_confirm) {
+        dec.reason = AutoSprintSuppressReason::WalkingConfirmPending;
+        return dec;
+    }
+
     if ((obs.now_s - last_tap_s_) < cfg_.cooldown_s) {
         dec.reason = AutoSprintSuppressReason::Cooldown;
         return dec;
     }
 
     last_tap_s_ = obs.now_s;
+    walking_confirm_streak_ = 0;
     sprint_engaged_ = true;
     dec.should_tap_sprint = true;
     dec.reason = AutoSprintSuppressReason::None;
@@ -238,6 +255,7 @@ ExploreAutoSprintDecision ExploreAutoSprintController::apply_decision(
     const ExploreAutoSprintObservation& obs) {
     const double prev_last_tap_s = last_tap_s_;
     const bool prev_sprint_engaged = sprint_engaged_;
+    const int prev_walking_streak = walking_confirm_streak_;
 
     ExploreAutoSprintDecision dec = evaluate(obs);
     if (dec.should_tap_sprint) {
@@ -250,6 +268,7 @@ ExploreAutoSprintDecision ExploreAutoSprintController::apply_decision(
             // 触控注入失败时回滚冷却与锁存态，避免空耗 1.80s 冷却或虚增计数。
             last_tap_s_ = prev_last_tap_s;
             sprint_engaged_ = prev_sprint_engaged;
+            walking_confirm_streak_ = std::max(prev_walking_streak, std::max(1, cfg_.min_walking_confirm_frames));
             dec.should_tap_sprint = false;
         } else {
             ++total_taps_;

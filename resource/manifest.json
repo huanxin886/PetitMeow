@@ -115,19 +115,19 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 6404841,
-      "sha256": "51127ee2e0cf4eb959068f8347af226c34e33edab4c9c41e9e0baacadf7e1b8c",
+      "size": 6404626,
+      "sha256": "85ebe6ce98bc816fc1726cbffe5b9ed93871a769824d96d6cb011ab1a931c417",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit resource/model/fish/fish_det.onnx (v8.1 multi-lighting style-augmented, Opset 13 + FP16-B)"
+      "source": "architect9331/MaaPetit@263e0298 resource/model/fish/fish_det.onnx (v9 clean COCO retrain, Opset 13 + FP16-B)"
     },
     {
       "path": "resource/model/detect/fishing/fish_det_int8.onnx",
       "role": "fish_shadow_detector_int8",
       "required": false,
-      "size": 3917368,
-      "sha256": "b3c67da4ddc909126ec804b0bf09a1906646d991fca57a872c085a83fe42bb63",
+      "size": 3917153,
+      "sha256": "53c49e78eb01198fc8d890dc70ecc26c11d0fe3b3c66e707d9b4618af2cebe41",
       "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v8.1 (early-p3cls-head-tail)"
+      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v9 (early-p3cls-head-tail, opset 13)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",

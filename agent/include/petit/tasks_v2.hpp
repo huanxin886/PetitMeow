@@ -213,6 +213,9 @@ struct CatchOcrInfo {
 
 // 解析【焕彩】个体标记（严格区分「焕彩」与鱼种固有词「炫彩」，如薄荷炫彩灯鱼不误判）。
 bool is_radiant_catch_text(const std::vector<std::string>& texts);
+// 识别联机好友/友邻渔获提示（#1092：避免他人钓获气泡在跑鱼后被误计为本人钓获）。
+bool is_friend_catch_toast_text(std::string_view text);
+bool is_friend_catch_toast_texts(const std::vector<std::string>& texts);
 CatchOcrInfo extract_catch_info(const std::vector<std::string>& texts, bool dialogue_only = false);
 
 // 进食前零 OCR 空闲守卫（#52）：确认非大地图、无友邻来电、无对话气泡、非活跃抛线/收线。

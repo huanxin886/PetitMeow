@@ -53,6 +53,7 @@ struct PondTuningConfig {
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
+    bool fast_bite = false;                // #1068 鱼塘可选快速咬钩识别（浮漂 240x240 局部 ROI + 0.20s 全区保底 + 逐竿性能日志）
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
     double post_reel_wait_s = 0.15;        // 收线后 OCR/视觉补等上限（秒）
 
@@ -223,7 +224,8 @@ PondReelOutcome reel_pond_cast(TaskContext& ctx,
                                int& timeouts,
                                bool already_bitten = false,
                                bool allow_visual_toast_fallback = false,
-                               double max_post_wait_s = 1.20);
+                               double max_post_wait_s = 1.20,
+                               bool fast_bite = false);
 
 } // namespace detail
 } // namespace petit

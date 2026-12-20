@@ -167,6 +167,7 @@
       "radiant_screenshot_mask_uid": true,
       "gentle_redline": true,
       "use_knock_audio": true,
+      "fast_bite": false,
       "use_onnx": true
     },
     "timeout": 14400000

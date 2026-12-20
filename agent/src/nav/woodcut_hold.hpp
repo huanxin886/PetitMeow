@@ -3,6 +3,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "petit/image.hpp"
 #include "petit/tasks.hpp"
@@ -14,6 +15,15 @@ inline constexpr double kMinHoldChopSeconds = 1.0;
 inline constexpr double kMaxHoldChopSeconds = 15.0;
 inline constexpr double kDefaultHoldChopSeconds = 3.5;
 inline constexpr double kDefaultHoldChopPollIntervalS = 0.25;
+// #1113：砍树收刀后掉落物可能延迟出现，首次未见「拾取」胶囊时最多复查一次的等待时长（秒）。
+inline constexpr double kWoodcutPickupRetryWaitS = 0.12;
+// #1063/#1052：移动停步瞬间可能出现工具图标瞬时未稳定，切换斧头前最多复查次数与间隔（秒）。
+inline constexpr int kWoodcutAxeConfirmRechecks = 2;
+inline constexpr double kWoodcutAxeConfirmDelayS = 0.15;
+
+// #1113：校验暗色交互胶囊 OCR 文本是否为允许的砍树交互（拾取/摇树），
+// 显式排除「雪球」与友邻对话/社交胶囊（避免附近存在友邻时误触对话）。
+bool is_woodcut_interact_pill_allowed(const std::vector<OcrHit>& hits, bool shake) noexcept;
 
 enum class HoldChopStatus {
     CompletedDuration,

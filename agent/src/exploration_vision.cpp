@@ -1115,8 +1115,85 @@ double JumpPromptDetector::yellow_ratio(const ImageView& frame_bgr, const CoordM
 }
 
 bool JumpPromptDetector::is_visible(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    const double r = yellow_ratio(frame_bgr, mapper);
-    return r >= kMinRatio && r <= kMaxRatio;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    const Rect roi = mapper.roi("jump_prompt").clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.empty()) return false;
+
+    const double scale = std::max(0.25, mapper.scale());
+    const int total = std::max(1, roi.w * roi.h);
+    const int max_span = std::max(12, static_cast<int>(std::lround(86.0 * scale)));
+
+    Image full_mask(roi.w, roi.h, 1, 0);
+    Image warm_mask(roi.w, roi.h, 1, 0);
+    for (int y = 0; y < roi.h; ++y) {
+        std::uint8_t* frow = full_mask.row(y);
+        std::uint8_t* wrow = warm_mask.row(y);
+        for (int x = 0; x < roi.w; ++x) {
+            const std::uint8_t* p = frame_bgr.ptr(roi.x + x, roi.y + y);
+            std::uint8_t h = 0, s = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
+            if (h >= 18 && h <= 32 && s >= 130 && v >= 170) {
+                frow[x] = 255;
+                if (h <= 29) {
+                    wrow[x] = 255;
+                }
+            }
+        }
+    }
+
+    auto has_compact_button = [&](const Image& mask, bool require_center_glyph) -> bool {
+        const auto comps = connected_components(mask.view());
+        for (const auto& st : comps) {
+            // #871：触及 ROI 边界的色块多为大面积黄色地面/花海/向阳草地，直接拒绝。
+            if (st.x <= 0 || st.y <= 0 || (st.x + st.w) >= roi.w || (st.y + st.h) >= roi.h) {
+                continue;
+            }
+            if (st.w > max_span || st.h > max_span) {
+                continue;
+            }
+            const double ratio = static_cast<double>(st.area) / static_cast<double>(total);
+            if (ratio < kMinRatio || ratio > kMaxRatio) {
+                continue;
+            }
+            const double fill = static_cast<double>(st.area) / static_cast<double>(std::max(1, st.w * st.h));
+            if (fill < 0.50) {
+                continue;
+            }
+            if (require_center_glyph) {
+                // #1079：草地/暖黄分离回退路径要求按钮核心区域存在高亮低饱和中心图标（白色上行箭头/脚印），
+                // 防止纯黄景物误触跳跃。
+                const int cx0 = st.x + st.w / 4;
+                const int cy0 = st.y + st.h / 4;
+                const int cx1 = std::max(cx0 + 1, st.x + st.w - st.w / 4);
+                const int cy1 = std::max(cy0 + 1, st.y + st.h - st.h / 4);
+                int core_total = 0;
+                int core_glyph = 0;
+                for (int y = cy0; y < cy1; ++y) {
+                    for (int x = cx0; x < cx1; ++x) {
+                        ++core_total;
+                        const std::uint8_t* p = frame_bgr.ptr(roi.x + x, roi.y + y);
+                        std::uint8_t h = 0, s = 0, v = 0;
+                        bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
+                        (void)h;
+                        if (v >= 195 && s <= 75) {
+                            ++core_glyph;
+                        }
+                    }
+                }
+                if (core_total <= 0 || static_cast<double>(core_glyph) / static_cast<double>(core_total) < 0.03) {
+                    continue;
+                }
+            }
+            return true;
+        }
+        return false;
+    };
+
+    if (has_compact_button(full_mask, /*require_center_glyph=*/false)) {
+        return true;
+    }
+    // #1079：向阳草地（H=30..32）与按钮外缘相连触边时，用暖黄子区间（H=18..29）分离草地并校验中心白色图标。
+    return has_compact_button(warm_mask, /*require_center_glyph=*/true);
 }
 
 } // namespace petit

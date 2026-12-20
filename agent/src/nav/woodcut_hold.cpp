@@ -7,6 +7,17 @@
 #include "../task_internal.hpp"
 
 namespace petit::nav {
+
+bool is_woodcut_interact_pill_allowed(const std::vector<OcrHit>& hits, bool shake) noexcept {
+    if (hits.empty()) return false;
+    // 排除雪球与常见友邻/NPC 对话交互胶囊（#1113：防砍树后附近出现友邻时误触对话）。
+    if (detail::find_ocr_any(
+            hits, {"雪球", "对话", "交谈", "聊天", "打招呼", "送礼", "好友", "拜访", "查看"})) {
+        return false;
+    }
+    return detail::find_ocr_any(hits, {shake ? "摇树" : "拾取"}).has_value();
+}
+
 namespace {
 
 // RAII 长按触点守卫：无论正常结束、提前松手、低体力补食还是外部打断，析构前必释放触点。
