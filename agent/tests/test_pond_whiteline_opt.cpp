@@ -899,6 +899,77 @@ PETIT_TEST(AllDay_ReelButtonBaselineDiffFourLightingPeriods) {
     }
 }
 
+PETIT_TEST(AllDay_RedLineDarkNightLowVAndSunsetGuard) {
+    CoordMapper mapper(1280, 720);
+    const Rect roi = mapper.roi("red_line");
+    auto make_scene = [&](std::uint8_t bg_b, std::uint8_t bg_g, std::uint8_t bg_r,
+                          std::uint8_t ln_b, std::uint8_t ln_g, std::uint8_t ln_r) {
+        Image img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.ptr(0, y);
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = bg_b;
+                row[x * 3 + 1] = bg_g;
+                row[x * 3 + 2] = bg_r;
+            }
+        }
+        // 在 red_line ROI 中央绘制一条 3px 宽、150px 长的斜向红线
+        const int cx = roi.x + roi.w / 2;
+        const int cy = roi.y + roi.h / 2;
+        for (int i = -75; i <= 75; ++i) {
+            const int px = cx + i;
+            const int py = cy + i / 3;
+            for (int dy = -1; dy <= 1; ++dy) {
+                if (py + dy >= 0 && py + dy < 720 && px >= 0 && px < 1280) {
+                    std::uint8_t* p = img.ptr(px, py + dy);
+                    p[0] = ln_b;
+                    p[1] = ln_g;
+                    p[2] = ln_r;
+                }
+            }
+        }
+        return img;
+    };
+
+    // 1. 暗夜低亮度红线 (R=122, G=26, B=30, V=122 < 140)：DarkNight 精准检出，Neutral 严格不放宽
+    {
+        const Image night_img = make_scene(48, 30, 22, 30, 26, 122);
+        IlluminantEstimate night_illum{};
+        night_illum.cast = IlluminantCast::DarkNight;
+        night_illum.is_strong_sunset = false;
+        EXPECT_TRUE(RedLineDetector::detect(night_img.view(), mapper, night_illum).has_value());
+
+        IlluminantEstimate day_illum{};
+        day_illum.cast = IlluminantCast::Neutral;
+        day_illum.is_strong_sunset = false;
+        EXPECT_TRUE(!RedLineDetector::detect(night_img.view(), mapper, day_illum).has_value());
+    }
+    // 2. 白天标准红线 (R=220, G=40, B=45)：Neutral 正常检出
+    {
+        const Image day_img = make_scene(135, 165, 110, 45, 40, 220);
+        IlluminantEstimate day_illum{};
+        day_illum.cast = IlluminantCast::Neutral;
+        day_illum.is_strong_sunset = false;
+        EXPECT_TRUE(RedLineDetector::detect(day_img.view(), mapper, day_illum).has_value());
+    }
+    // 3. 黄昏静态橙红背景无细红线：WarmSunset 零误报
+    {
+        Image dusk_bg(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = dusk_bg.ptr(0, y);
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = 65;
+                row[x * 3 + 1] = 115;
+                row[x * 3 + 2] = 210;
+            }
+        }
+        IlluminantEstimate dusk_illum{};
+        dusk_illum.cast = IlluminantCast::WarmSunset;
+        dusk_illum.is_strong_sunset = true;
+        EXPECT_TRUE(!RedLineDetector::detect(dusk_bg.view(), mapper, dusk_illum).has_value());
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

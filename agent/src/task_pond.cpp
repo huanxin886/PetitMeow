@@ -2415,8 +2415,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         // observe_route 会因双臂并存返回 Ambiguous 并跳过所有自救通道。按转向记忆或无水侧探测正交航向：
         // 仅当正交航向能消解为唯一 Follow 臂且前方无水时采纳（360° 满载环与真三岔口仍维持 Ambiguous）。
         if (route.status == RouteStatus::Ambiguous &&
-            (returned_from_guide_back || pivot_turn_active || turn_hint_sign != 0 || pivot_lock.lock_sign != 0)) {
-            int preferred_sign = (pivot_lock.lock_sign != 0) ? pivot_lock.lock_sign : turn_hint_sign;
+            (returned_from_guide_back || pivot_turn_active || turn_hint_sign != 0 ||
+             pivot_lock.lock_sign != 0 || locked_water_side != 0)) {
+            int preferred_sign = (locked_water_side != 0)
+                                     ? locked_water_side
+                                     : ((pivot_lock.lock_sign != 0) ? pivot_lock.lock_sign : turn_hint_sign);
             if (preferred_sign == 0) {
                 preferred_sign = select_dry_orthogonal_side(scene_water_view, geometry, cur_feet, heading, cur_scale);
             }
@@ -2427,14 +2430,31 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 std::remainder(heading - static_cast<double>(first_sign) * (std::numbers::pi * 0.5),
                                2.0 * std::numbers::pi),
             };
+            std::optional<LineObservation> fallback_arm;
+            bool resolved_locked = false;
             for (const double cand_h : cand_headings) {
                 auto resolved = observe_pond_route(frame, cand_h, scene);
-                if (resolved.status == RouteStatus::Follow &&
-                    !ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
+                if (resolved.status != RouteStatus::Follow ||
+                    ray_hits_water(scene_water_view, geometry, cur_feet, resolved.angle, cur_scale, false)) {
+                    continue;
+                }
+                if (locked_water_side == 0 ||
+                    heading_preserves_water_side(
+                        scene_water_view, geometry, cur_feet, resolved.heading, locked_water_side, cur_scale)) {
                     route = std::move(resolved);
-                    detail::emit_info(ctx, "回线/入线遇双臂歧义，已沿无水侧有效航向恢复跟线");
+                    heading = route.heading;
+                    resolved_locked = true;
+                    detail::emit_info(ctx, "回线/入线遇双臂歧义，按固定水体侧选定单向前行航向恢复跟线");
                     break;
                 }
+                if (!fallback_arm.has_value()) {
+                    fallback_arm = std::move(resolved);
+                }
+            }
+            if (!resolved_locked && fallback_arm.has_value()) {
+                route = std::move(*fallback_arm);
+                heading = route.heading;
+                detail::emit_info(ctx, "回线/入线遇双臂歧义，已沿无水侧有效航向恢复跟线");
             }
         }
         bool guiding_back = false;
@@ -2822,7 +2842,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
             // #578 + #646 拐弯冲出草地脱线重获（独立门控 reacquire_steps < kMaxOfftrackReacquireSteps，
             // 仅在已建立有效巡逻移动 moved==true 后允许触发，严禁开局首帧尚未确认路线时盲追远处亮边/路缘）。
-            const int preferred_turn_sign = (pivot_lock.lock_sign != 0) ? pivot_lock.lock_sign : turn_hint_sign;
+            const int preferred_turn_sign =
+                (pivot_lock.lock_sign != 0)
+                    ? pivot_lock.lock_sign
+                    : ((turn_hint_sign != 0) ? turn_hint_sign : locked_water_side);
             if (turn_hint_ttl > 0 && --turn_hint_ttl == 0) {
                 turn_hint_sign = 0;
             }
