@@ -361,7 +361,8 @@ public:
     std::vector<FishDetBox> detect(const ImageView& bgr_frame,
                                    double conf_fish = 0.20,
                                    double conf_gold = 0.26,
-                                   double nms_iou = 0.45) const;
+                                   double nms_iou = 0.45,
+                                   bool* infer_ok = nullptr) const;
 
     // 紧致 ROI / 局部裁窗鱼影检测：在 roi_rect 内可选施加非水域与木码头低开销灰化抑制，
     // 再 letterbox 至 384x640 推理，并将检测框精确映射回原图坐标系。
@@ -372,7 +373,8 @@ public:
                                           double nms_iou = 0.45,
                                           const ImageView& water_mask_small = {},
                                           const ImageView& pier_mask_small = {},
-                                          const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{}) const;
+                                          const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{},
+                                          bool* infer_ok = nullptr) const;
 
     // 基于海面掩膜自动计算外扩安全边距的紧致外接框并检测；无海面或极小海面且 fallback_full_frame=true 时退回全图兜底。
     std::vector<FishDetBox> detect_with_ocean_mask(
@@ -384,7 +386,8 @@ public:
         double nms_iou = 0.45,
         bool fallback_full_frame = true,
         const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{},
-        Rect* out_used_roi = nullptr) const;
+        Rect* out_used_roi = nullptr,
+        bool* infer_ok = nullptr) const;
 
     static std::optional<Rect> compute_ocean_search_roi(
         const ImageView& ocean_mask_small,

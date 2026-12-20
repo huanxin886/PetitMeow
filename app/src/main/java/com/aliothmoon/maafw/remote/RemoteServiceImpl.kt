@@ -137,6 +137,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val automationStopRequested = AtomicBoolean(false)
     // 08-F：预览 / 工具 / 自动任务触控槽位租约隔离，禁止跨归属踩踏与运行中静默抢占
     private val inputLease = InputLeaseManager(isAutomationRunning = ::isTaskKeepAlive)
+    // 08-D：后台预览坐标源（实测宽高 + displayGeneration）原子同步与跨代次触控守卫
+    private val previewCoordGuard = PreviewCoordinateGuard()
     private val previewShellTracker = PreviewShellGestureTracker()
     private val previewShellExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "preview-shell-touch").apply { isDaemon = true }
@@ -864,6 +866,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
         withVirtualDisplay { displayId ->
             if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
             val displayGeneration = VirtualDisplayManager.getDisplayGeneration()
+            val (maxW, maxH) = resolveTouchClampBounds()
+            if (previewCoordGuard.resync(maxW, maxH, displayGeneration)) {
+                previewShellTracker.invalidateAll()
+            }
+            val (clampedX, clampedY) = previewCoordGuard.clamp(x, y)
             val startedDuringAutomation = isTaskKeepAlive()
             executePreviewTouchDown(
                 leaseManager = inputLease,
@@ -877,11 +884,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
                 },
                 onAccepted = {
                     noteManualTouchInteraction()
-                    previewShellTracker.onDown(
+                    val accepted = previewShellTracker.onDown(
                         displayId = displayId,
                         contact = contact,
-                        x = x,
-                        y = y,
+                        x = clampedX,
+                        y = clampedY,
                         nowUptimeMs = SystemClock.uptimeMillis(),
                         activePreviewContactCount = inputLease.activeContactCount(InputLeaseOwner.PREVIEW),
                         isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
@@ -907,6 +914,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
                         displayGeneration = displayGeneration,
                         startedDuringAutomation = startedDuringAutomation,
                     )
+                    if (accepted) {
+                        previewCoordGuard.onDownAccepted(contact, displayGeneration)
+                    }
+                    accepted
                 },
             )
         }
@@ -914,13 +925,25 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun touchMove(x: Int, y: Int, contact: Int) =
         withVirtualDisplay { displayId ->
             if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
+            val displayGeneration = VirtualDisplayManager.getDisplayGeneration()
+            val (maxW, maxH) = resolveTouchClampBounds()
+            if (previewCoordGuard.resync(maxW, maxH, displayGeneration)) {
+                previewShellTracker.invalidateAll()
+            }
+            if (!previewCoordGuard.isContactGenerationValid(contact, displayGeneration)) {
+                Ln.w(
+                    "$TAG: discarded stale preview touchMove contact=$contact display=$displayId gen=$displayGeneration",
+                )
+                return@withVirtualDisplay
+            }
+            val (clampedX, clampedY) = previewCoordGuard.clamp(x, y)
             executePreviewTouchMove(
                 leaseManager = inputLease,
                 contact = contact,
                 onMove = {
                     noteManualTouchInteraction()
-                    if (!previewShellTracker.onMove(contact, x, y)) {
-                        InputControlUtils.move(x, y, contact, displayId)
+                    if (!previewShellTracker.onMove(contact, clampedX, clampedY)) {
+                        InputControlUtils.move(clampedX, clampedY, contact, displayId)
                     }
                 },
             )
@@ -929,17 +952,31 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun touchUp(x: Int, y: Int, contact: Int) =
         withVirtualDisplay { displayId ->
             if (contact !in 0..MAX_TOUCH_CONTACT) return@withVirtualDisplay
+            val displayGeneration = VirtualDisplayManager.getDisplayGeneration()
+            val (maxW, maxH) = resolveTouchClampBounds()
+            if (previewCoordGuard.resync(maxW, maxH, displayGeneration)) {
+                previewShellTracker.invalidateAll()
+            }
+            val sameGeneration = previewCoordGuard.onUp(contact, displayGeneration)
+            val (clampedX, clampedY) = previewCoordGuard.clamp(x, y)
             executePreviewTouchUp(
                 leaseManager = inputLease,
                 contact = contact,
                 onUp = {
+                    if (!sameGeneration) {
+                        // 代次已切换：仅释放租约与丢弃旧手势，绝不向新虚拟屏补发旧坐标 UP
+                        previewShellTracker.onUp(contact, clampedX, clampedY, SystemClock.uptimeMillis())
+                        Ln.w(
+                            "$TAG: discarded stale preview touchUp contact=$contact display=$displayId gen=$displayGeneration",
+                        )
+                        return@executePreviewTouchUp
+                    }
                     noteManualTouchInteraction()
-                    val shellGesture = previewShellTracker.onUp(contact, x, y, SystemClock.uptimeMillis())
+                    val shellGesture = previewShellTracker.onUp(contact, clampedX, clampedY, SystemClock.uptimeMillis())
                     if (shellGesture != null) {
-                        val (maxW, maxH) = resolveTouchClampBounds()
                         dispatchPreviewShellGestureAsync(shellGesture, maxW, maxH)
                     } else {
-                        InputControlUtils.up(x, y, contact, displayId)
+                        InputControlUtils.up(clampedX, clampedY, contact, displayId)
                     }
                 },
             )
@@ -1003,6 +1040,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun releaseStrandedPreviewTouches() {
         previewShellTracker.clear()
+        previewCoordGuard.clear()
         val displayId = activeVirtualDisplayId()
         executeReleaseStrandedPreviewTouches(
             leaseManager = inputLease,
@@ -2755,6 +2793,63 @@ internal class PreviewDetachDebouncer(
         attached = false
         pendingCommitAtMs = null
         seq++
+    }
+}
+
+/**
+ * 08-D 后台预览坐标源与 displayGeneration 原子守卫（纯 JVM 可测）：
+ * - 原子保存当前虚拟屏实测 `(width, height, displayGeneration)` 快照；
+ * - 当 `displayGeneration` 发生变化时自动失效旧代次的活跃触控槽位记录，防止跨代次注入残留 MOVE/UP；
+ * - 按当前代次实测边界安全裁剪坐标，避免切分辨率瞬间越界。
+ */
+internal class PreviewCoordinateGuard {
+    internal data class Snapshot(
+        val width: Int = 0,
+        val height: Int = 0,
+        val displayGeneration: Long = -1L,
+    )
+
+    private val lock = Any()
+    private var snapshot = Snapshot()
+    private val contactGenerations = HashMap<Int, Long>()
+
+    fun currentSnapshot(): Snapshot = synchronized(lock) { snapshot }
+
+    /** 原子重同步 `(width, height, displayGeneration)`；若发生跨代次切换则清空旧触点映射并返回 true。 */
+    fun resync(width: Int, height: Int, displayGeneration: Long): Boolean = synchronized(lock) {
+        val prevGen = snapshot.displayGeneration
+        val generationChanged = prevGen > 0L && displayGeneration > 0L && prevGen != displayGeneration
+        snapshot = Snapshot(width = width, height = height, displayGeneration = displayGeneration)
+        if (generationChanged) {
+            contactGenerations.clear()
+        }
+        generationChanged
+    }
+
+    fun clamp(x: Int, y: Int): Pair<Int, Int> = synchronized(lock) {
+        val maxX = snapshot.width - 1
+        val maxY = snapshot.height - 1
+        val cx = if (maxX >= 0) x.coerceIn(0, maxX) else x
+        val cy = if (maxY >= 0) y.coerceIn(0, maxY) else y
+        cx to cy
+    }
+
+    fun onDownAccepted(contact: Int, displayGeneration: Long) = synchronized(lock) {
+        contactGenerations[contact] = displayGeneration
+    }
+
+    fun isContactGenerationValid(contact: Int, currentGeneration: Long): Boolean = synchronized(lock) {
+        val startedGen = contactGenerations[contact] ?: return@synchronized false
+        startedGen == currentGeneration && currentGeneration > 0L
+    }
+
+    fun onUp(contact: Int, currentGeneration: Long): Boolean = synchronized(lock) {
+        val startedGen = contactGenerations.remove(contact) ?: return@synchronized false
+        startedGen == currentGeneration && currentGeneration > 0L
+    }
+
+    fun clear() = synchronized(lock) {
+        contactGenerations.clear()
     }
 }
 

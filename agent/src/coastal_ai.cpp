@@ -1278,7 +1278,11 @@ std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
 std::vector<FishDetBox> FishDetectorOnnx::detect(const ImageView& bgr_frame,
                                                  double conf_fish,
                                                  double conf_gold,
-                                                 double nms_iou) const {
+                                                 double nms_iou,
+                                                 bool* infer_ok) const {
+    if (infer_ok != nullptr) {
+        *infer_ok = false;
+    }
     if (!ready()) {
         return {};
     }
@@ -1316,6 +1320,9 @@ std::vector<FishDetBox> FishDetectorOnnx::detect(const ImageView& bgr_frame,
     if (out_data.size() < expected) {
         return {};
     }
+    if (infer_ok != nullptr) {
+        *infer_ok = true;
+    }
     return decode_output(out_data.data(), out_shape, meta, conf_fish, conf_gold, nms_iou);
 }
 
@@ -1326,7 +1333,11 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_in_roi(const ImageView& bgr_fra
                                                         double nms_iou,
                                                         const ImageView& water_mask_small,
                                                         const ImageView& pier_mask_small,
-                                                        const FishRoiPreprocessOptions& opts) const {
+                                                        const FishRoiPreprocessOptions& opts,
+                                                        bool* infer_ok) const {
+    if (infer_ok != nullptr) {
+        *infer_ok = false;
+    }
     if (!ready()) {
         return {};
     }
@@ -1365,6 +1376,9 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_in_roi(const ImageView& bgr_fra
     if (out_data.size() < expected) {
         return {};
     }
+    if (infer_ok != nullptr) {
+        *infer_ok = true;
+    }
     return decode_output(out_data.data(), out_shape, meta, conf_fish, conf_gold, nms_iou);
 }
 
@@ -1376,7 +1390,11 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_with_ocean_mask(const ImageView
                                                                  double nms_iou,
                                                                  bool fallback_full_frame,
                                                                  const FishRoiPreprocessOptions& opts,
-                                                                 Rect* out_used_roi) const {
+                                                                 Rect* out_used_roi,
+                                                                 bool* infer_ok) const {
+    if (infer_ok != nullptr) {
+        *infer_ok = false;
+    }
     if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
         return {};
     }
@@ -1386,15 +1404,18 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_with_ocean_mask(const ImageView
             *out_used_roi = *roi;
         }
         return detect_in_roi(
-            bgr_frame, *roi, conf_fish, conf_gold, nms_iou, ocean_mask_small, pier_mask_small, opts);
+            bgr_frame, *roi, conf_fish, conf_gold, nms_iou, ocean_mask_small, pier_mask_small, opts, infer_ok);
     }
     if (!fallback_full_frame) {
+        if (infer_ok != nullptr) {
+            *infer_ok = true;
+        }
         return {};
     }
     if (out_used_roi != nullptr) {
         *out_used_roi = Rect{0, 0, bgr_frame.width(), bgr_frame.height()};
     }
-    return detect(bgr_frame, conf_fish, conf_gold, nms_iou);
+    return detect(bgr_frame, conf_fish, conf_gold, nms_iou, infer_ok);
 }
 
 // ============================================================================
@@ -2298,7 +2319,8 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
                                                int reticle_threads) {
     const int safe_seg = std::max(1, seg_threads);
     const int safe_fish = std::max(1, fish_threads);
-    const int safe_reticle = std::max(1, reticle_threads);
+    // #836: reticle_cls 为极小分类网络，多核设备上封顶 2 线程以降低线程池同步开销（同时保持 allow_spinning=0）。
+    const int safe_reticle = std::min(2, std::max(1, reticle_threads));
 
     allow_parallel_ = true;
     load_report_ = {};
@@ -2361,6 +2383,8 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
     deferred_beach_crop_precision_ = opts.beachcombing_det_crop_precision;
 
     bool any_loaded = false;
+    // #836: reticle_cls 为极小分类网络，多核设备上封顶 2 线程以降低线程池同步开销（同时保持 allow_spinning=0）。
+    const int reticle_threads = std::min(2, safe_cfg.single_model_threads());
     if (load_single_model_with_fallback(reticle,
                                         resolver,
                                         "reticle_cls",
@@ -2368,7 +2392,7 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         {},
                                         "reticle_cls",
                                         opts.reticle_cls_precision,
-                                        safe_cfg.single_model_threads(),
+                                        reticle_threads,
                                         load_report_.reticle,
                                         diag_warnings)) {
         any_loaded = true;

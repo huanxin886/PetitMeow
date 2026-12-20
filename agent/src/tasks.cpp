@@ -584,14 +584,55 @@ bool has_mobile_rod_hud_fallback(const ImageView& frame, const CoordMapper& mapp
     return has_tool_wheel_cream_badge(frame, mapper) && has_mobile_rod_cast_glyph(frame, mapper);
 }
 
+bool is_hud_corner_bag_warm_bgr(int b, int g, int r) noexcept {
+    return r > 165 && g > 115 && b < 120;
+}
+
+bool is_hud_corner_phone_warm_bgr(int b, int g, int r) noexcept {
+    return r > 175 && g > 145 && b < 155;
+}
+
+double hud_corner_pixel_ratio(const ImageView& frame_bgr,
+                              const Rect& roi,
+                              bool (*pred)(int, int, int)) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return 0.0;
+    const Rect r = roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (r.empty()) return 0.0;
+    const int ch = frame_bgr.channels();
+    int hits = 0;
+    int total = 0;
+    for (int y = r.y; y < r.bottom(); ++y) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = r.x; x < r.right(); ++x) {
+            const std::uint8_t* px = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            if (pred(px[0], px[1], px[2])) ++hits;
+            ++total;
+        }
+    }
+    return (total > 0) ? (static_cast<double>(hits) / static_cast<double>(total)) : 0.0;
+}
+
+// 主世界顶角双图标（左上手机 + 右上背包）视觉判据：用于解耦 is_idle_hud 与 is_rod_equipped，
+// 使主世界 HUD 可见但未装备钓竿（或钓竿被半透明遮罩遮挡）时 is_idle_hud && !is_rod_equipped 可为真。
+bool has_main_world_corner_hud_visual(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    const Rect phone_roi = detail::map_720(mapper, 42.0, 18.0, 44.0, 58.0);
+    const Rect bag_roi = detail::map_720(mapper, 1186.0, 22.0, 60.0, 54.0);
+    const double phone_warm = hud_corner_pixel_ratio(frame_bgr, phone_roi, &is_hud_corner_phone_warm_bgr);
+    const double bag_warm = hud_corner_pixel_ratio(frame_bgr, bag_roi, &is_hud_corner_bag_warm_bgr);
+    return phone_warm >= 0.07 && bag_warm >= 0.16;
+}
+
 } // namespace
 
 bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& mapper) {
-    if (rod_gray_.empty()) {
-        return false;
+    if (!rod_gray_.empty() && rod_match_score(frame, mapper) >= kRodCcThreshold) {
+        return true;
     }
-    return rod_match_score(frame, mapper) >= kRodCcThreshold ||
-           has_mobile_rod_hud_fallback(frame, mapper);
+    if (has_mobile_rod_hud_fallback(frame, mapper)) {
+        return true;
+    }
+    return has_main_world_corner_hud_visual(frame, mapper);
 }
 
 bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {

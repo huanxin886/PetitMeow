@@ -62,6 +62,20 @@ Result<std::vector<std::uint8_t>> load_grid_elevation_bin(const std::filesystem:
                                                           int expected_width = 0,
                                                           int expected_height = 0);
 
+// soft_cost.bin 编解码（magic "PMSC", version 1；独立于 grid.bin 以保证 Kotlin 侧 100% 兼容）。
+Result<std::vector<std::uint8_t>> encode_grid_soft_cost_bin(const GridData& grid,
+                                                            bool compress = true);
+Result<std::vector<float>> decode_grid_soft_cost_bin(const std::uint8_t* data,
+                                                     std::size_t size,
+                                                     int expected_width = 0,
+                                                     int expected_height = 0);
+Result<bool> save_grid_soft_cost_bin(const std::filesystem::path& path,
+                                     const GridData& grid,
+                                     bool compress = true);
+Result<std::vector<float>> load_grid_soft_cost_bin(const std::filesystem::path& path,
+                                                   int expected_width = 0,
+                                                   int expected_height = 0);
+
 // JSON 文件读写（schema 与 Android Kotlin IslandMapModels.kt 严格保持一致）。
 std::string encode_island_meta_json(const IslandMeta& meta);
 Result<bool> save_island_meta(const std::filesystem::path& path, const IslandMeta& meta);

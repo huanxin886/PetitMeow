@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.edit
@@ -162,10 +163,13 @@ class ScheduleAlarmManager(private val context: Context) {
 
     /** @return 闹钟有没有挂上 */
     private fun register(strategyId: String, scheduledTimeMs: Long, triggerMs: Long, retryCount: Int = 0): Boolean {
+        // 03-04：修改重试账本前先快照旧值；若系统拒绝注册闹钟，立即回滚账本防止残留脏重试记录
+        val retryKey = RETRY_PREFIX + strategyId
+        val priorRetry = ledger.getString(retryKey, null)
         // 先记账再挂：挂上了却没记住，整批重排时这发重试会被正常的下一环顶掉
         if (retryCount > 0) {
             ledger.edit(commit = true) {
-                putString(RETRY_PREFIX + strategyId, PendingRetry(scheduledTimeMs, retryCount, triggerMs).encode())
+                putString(retryKey, PendingRetry(scheduledTimeMs, retryCount, triggerMs).encode())
             }
         } else {
             clearPendingRetry(strategyId)
@@ -179,11 +183,13 @@ class ScheduleAlarmManager(private val context: Context) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pendingIntent)
             }
         } catch (e: SecurityException) {
-            // 检查与调用之间权限被撤：系统随后杀进程、清闹钟，下次进程启动会重排，这里不能把调用方带崩
+            // 检查与调用之间权限被撤：先回滚账本再返回 false，系统随后杀进程、清闹钟，下次进程启动会重排
+            restorePendingRetry(ledger, strategyId, priorRetry)
             Timber.e(e, "Strategy %s alarm rejected: exact alarm permission revoked", strategyId)
             return false
         } catch (e: IllegalStateException) {
-            // 部分 ROM 给单个 app 的闹钟数设了上限，超了直接抛
+            // 部分 ROM 给单个 app 的闹钟数设了上限，超了直接抛；先回滚账本再返回 false
+            restorePendingRetry(ledger, strategyId, priorRetry)
             Timber.e(e, "Strategy %s alarm rejected by the system", strategyId)
             return false
         }
@@ -372,6 +378,22 @@ class ScheduleAlarmManager(private val context: Context) {
         /** 漏触发队列，"missed:<id>@<原定时刻>" → 是否重启过 */
         private const val MISSED_PREFIX = "missed:"
         private const val MISSED_SEP = '@'
+
+        /** 03-04：闹钟注册失败时原子恢复重试账本旧值（旧值为空则移除新增脏键） */
+        internal fun restorePendingRetry(
+            ledger: SharedPreferences,
+            strategyId: String,
+            priorValue: String?,
+        ) {
+            val retryKey = RETRY_PREFIX + strategyId
+            ledger.edit(commit = true) {
+                if (priorValue != null) {
+                    putString(retryKey, priorValue)
+                } else {
+                    remove(retryKey)
+                }
+            }
+        }
     }
 }
 

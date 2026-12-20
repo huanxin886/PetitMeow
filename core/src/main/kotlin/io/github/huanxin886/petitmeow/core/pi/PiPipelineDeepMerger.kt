@@ -161,6 +161,9 @@ object PiPipelineDeepMerger {
     private val SENSITIVE_GENERIC_SEMANTIC_KEYS = setOf(
         "star_code",
         "visit_star_code",
+        "custom_codes",
+        "online_codes",
+        "skip_codes",
     )
 
     private val COASTAL_BOOL_FIELDS = setOf(

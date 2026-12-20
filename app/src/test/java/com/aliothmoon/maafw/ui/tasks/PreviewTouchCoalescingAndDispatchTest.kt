@@ -153,15 +153,15 @@ class PreviewTouchCoalescingAndDispatchTest {
             override val surfaceEpoch = kotlinx.coroutines.flow.MutableStateFlow(0)
             override fun attachSurface(surface: android.view.Surface) = Unit
             override fun detachSurface() = Unit
-            override fun touchDown(x: Int, y: Int, contact: Int) {
+            override fun touchDown(x: Int, y: Int, contact: Int, displayGeneration: Long) {
                 delivered += "down:$contact"
             }
 
-            override fun touchMove(x: Int, y: Int, contact: Int) {
+            override fun touchMove(x: Int, y: Int, contact: Int, displayGeneration: Long) {
                 throw IllegalStateException("transient ipc failure")
             }
 
-            override fun touchUp(x: Int, y: Int, contact: Int) {
+            override fun touchUp(x: Int, y: Int, contact: Int, displayGeneration: Long) {
                 delivered += "up:$contact"
             }
         }

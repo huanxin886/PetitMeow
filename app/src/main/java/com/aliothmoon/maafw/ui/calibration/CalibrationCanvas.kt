@@ -29,6 +29,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.aliothmoon.maafw.calibration.CalibrationIconKind
@@ -119,6 +123,26 @@ fun CalibrationCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF101216))
+            .semantics {
+                // U10：为非触控无障碍服务提供标定画布语义描述与缩放/重置快捷动作
+                contentDescription = "Calibration canvas (${latestSlotKind.name}, zoom=${"%.1f".format(zoom)}x)"
+                customActions = listOf(
+                    CustomAccessibilityAction("Zoom in") {
+                        zoom = (zoom * 1.25f).coerceIn(1f, 6f)
+                        true
+                    },
+                    CustomAccessibilityAction("Zoom out") {
+                        zoom = (zoom / 1.25f).coerceIn(1f, 6f)
+                        if (zoom <= 1.01f) pan = Offset.Zero
+                        true
+                    },
+                    CustomAccessibilityAction("Reset view") {
+                        zoom = 1f
+                        pan = Offset.Zero
+                        true
+                    },
+                )
+            }
             .onSizeChanged { viewSize = it }
             .pointerInput(bitmap) {
                 awaitEachGesture {

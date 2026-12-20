@@ -887,7 +887,8 @@ class LogExportService(
                     file.inputStream().use { input ->
                         val entry = ZipEntry(name).apply { time = file.lastModified() }
                         out.putNextEntry(entry)
-                        if (secrets.isNotEmpty() && isText(file)) {
+                        // #823：文本日志即使 secrets 为空也必须执行 ObservabilityRedactor + SecretRedaction 脱敏
+                        if (isText(file)) {
                             copyRedacted(input, out, secrets)
                         } else {
                             input.copyTo(out, BUFFER_SIZE)
@@ -922,12 +923,43 @@ class LogExportService(
         }
     }
 
-    /** 逐行替换，大文件不整份读进内存，换行统一成 LF；writer 只 flush 不 close，close 会把整个 zip 流关掉 */
+    /** 逐行脱敏（#823：同时执行 SecretRedaction 与 ObservabilityRedactor），writer 只 flush 不 close，close 会把整个 zip 流关掉 */
     private fun copyRedacted(input: InputStream, out: ZipOutputStream, secrets: List<String>) {
         val writer = out.bufferedWriter(Charsets.UTF_8)
-        input.bufferedReader(Charsets.UTF_8).forEachLine { line ->
-            writer.write(SecretRedaction.redact(line, secrets))
-            writer.write("\n")
+        if (secrets.isNotEmpty()) {
+            input.bufferedReader(Charsets.UTF_8).forEachLine { line ->
+                val secretMasked = SecretRedaction.redact(line, secrets)
+                writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
+                writer.write("\n")
+            }
+            writer.flush()
+            return
+        }
+        // secrets 为空时保留原始行尾换行语义，避免给无换行短文本额外追加 LF 破坏既有快照比对
+        val reader = input.bufferedReader(Charsets.UTF_8)
+        val lineBuf = StringBuilder()
+        var ch = reader.read()
+        while (ch != -1) {
+            val c = ch.toChar()
+            if (c == '\n') {
+                val rawLine = if (lineBuf.isNotEmpty() && lineBuf[lineBuf.length - 1] == '\r') {
+                    lineBuf.substring(0, lineBuf.length - 1)
+                } else {
+                    lineBuf.toString()
+                }
+                lineBuf.setLength(0)
+                val secretMasked = SecretRedaction.redact(rawLine, secrets)
+                writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
+                writer.write("\n")
+            } else {
+                lineBuf.append(c)
+            }
+            ch = reader.read()
+        }
+        if (lineBuf.isNotEmpty()) {
+            val rawLine = lineBuf.toString()
+            val secretMasked = SecretRedaction.redact(rawLine, secrets)
+            writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
         }
         writer.flush()
     }

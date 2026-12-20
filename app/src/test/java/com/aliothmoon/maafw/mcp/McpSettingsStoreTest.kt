@@ -123,7 +123,10 @@ class McpSettingsStoreTest {
         assertTrue(prefs.contains("lan_opt_in"))
         assertTrue(prefs.getBoolean("lan_opt_in", false))
         assertEquals("0.0.0.0", prefs.getString("bind_host", null))
-        assertEquals(debugToken, prefs.getString("bearer_token", null))
+        val persistedToken = checkNotNull(prefs.getString("bearer_token", null))
+        assertTrue(persistedToken.startsWith("enc:v1:"))
+        assertFalse(persistedToken.contains(debugToken))
+        assertEquals(debugToken, McpSettingsStore(prefs = prefs).current().bearerToken)
         assertFalse(initial.toString().contains(debugToken))
         assertTrue(initial.toString().contains(McpTokenCodec.maskToken(debugToken)))
     }

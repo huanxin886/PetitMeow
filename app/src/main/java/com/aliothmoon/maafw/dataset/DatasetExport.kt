@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.dataset
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.util.Locale
 import java.util.zip.ZipEntry
@@ -16,13 +17,21 @@ import timber.log.Timber
  * 把本机已涂黑的运行期样本目录打成 ZIP 交给 SAF（用户手动导出，透明可控）。
  *
  * 仅打包 `pending/<runId>/` 下在内存内完成 UID 涂黑与强压缩的图片及脱敏 `index.jsonl` / `run_meta.jsonl`，
- * 跳过一切隐藏标记与临时文件。导出成功后对对应轮次打 `.exported` 标记，
+ * 跳过一切隐藏标记与临时文件。导出成功后对完整导出的轮次打 `.exported` 标记，
  * 下次启动运行或触发配额回收时优先释放空间。
  */
 object DatasetExport {
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
-    data class Result(val files: Int, val bytes: Long, val runs: Int)
+    /** U03：单次导出 ZIP 体积上限（8 MiB），防止大量样本撑爆导出流或内存 */
+    const val MAX_ZIP_BYTES: Long = 8L * 1024L * 1024L
+
+    data class Result(
+        val files: Int,
+        val bytes: Long,
+        val runs: Int,
+        val truncatedFiles: Int = 0,
+    )
 
     suspend fun export(
         context: Context,
@@ -42,24 +51,46 @@ object DatasetExport {
         }
     }
 
-    /** 纯 JVM 可测试的 ZIP 导出实现：写入所有已涂黑帧与脱敏索引，成功后为各轮打 `.exported` 标记 */
-    fun exportToStream(rootDir: File, outputStream: OutputStream): Result? {
+    /** 纯 JVM 可测试的 ZIP 导出实现：写入已涂黑帧与脱敏索引（受 [maxZipBytes] 上限约束），成功后为完整导出的轮次打 `.exported` 标记 */
+    fun exportToStream(
+        rootDir: File,
+        outputStream: OutputStream,
+        maxZipBytes: Long = MAX_ZIP_BYTES,
+    ): Result? {
         val pending = File(rootDir, DatasetCaptureStore.PENDING_DIR)
         val (runs, images) = listExportableImages(rootDir, pending)
         if (images.isEmpty()) return null
 
+        val capBytes = maxZipBytes.coerceAtLeast(1L)
+        val countingOut = CountingOutputStream(outputStream.buffered())
+        var exportedFiles = 0
+        var truncatedFiles = 0
         var bytes = 0L
-        ZipOutputStream(outputStream.buffered()).use { zip ->
+        val truncatedRuns = HashSet<File>()
+        val includedRuns = HashSet<File>()
+
+        ZipOutputStream(countingOut).use { zip ->
             for (file in images) {
+                val runDir = runs.firstOrNull { file.toPath().startsWith(it.toPath()) }
+                val fileSize = file.length().coerceAtLeast(0L)
+                // 预估写入后是否超出 8 MiB ZIP 上限（同时兼顾已写入压缩字节与当前文件大小）
+                if (countingOut.count + fileSize > capBytes || bytes + fileSize > capBytes) {
+                    truncatedFiles++
+                    if (runDir != null) truncatedRuns += runDir
+                    continue
+                }
                 val entryName = file.relativeTo(rootDir).invariantSeparatorsPath
                 zip.putNextEntry(ZipEntry(entryName))
                 file.inputStream().buffered().use { it.copyTo(zip) }
                 zip.closeEntry()
-                bytes += file.length()
+                zip.flush()
+                exportedFiles++
+                bytes += fileSize
+                if (runDir != null) includedRuns += runDir
             }
             for (dir in runs) {
                 val runMeta = File(dir, DatasetCaptureStore.RUN_META_FILE)
-                if (runMeta.isFile) {
+                if (runMeta.isFile && countingOut.count + runMeta.length() <= capBytes) {
                     val entryName = runMeta.relativeTo(rootDir).invariantSeparatorsPath
                     zip.putNextEntry(ZipEntry(entryName))
                     runMeta.inputStream().buffered().use { it.copyTo(zip) }
@@ -67,19 +98,46 @@ object DatasetExport {
                 }
             }
             val index = File(rootDir, DatasetCaptureStore.INDEX_FILE)
-            if (index.isFile) {
+            if (index.isFile && countingOut.count + index.length() <= capBytes) {
                 zip.putNextEntry(ZipEntry(DatasetCaptureStore.INDEX_FILE))
                 index.inputStream().buffered().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
         }
 
-        // 完整写完 ZIP 才打标记：中途失败则保留样本待用户重试
-        runs.forEach { dir ->
+        // 仅对本轮全部图片均已导出的目录打 `.exported` 标记，被截断的轮次保留待后续重试
+        val fullyExportedRuns = runs.filter { it in includedRuns && it !in truncatedRuns }
+        fullyExportedRuns.forEach { dir ->
             runCatching { File(dir, DatasetCaptureStore.EXPORTED_MARKER).createNewFile() }
         }
-        Timber.i("DatasetExport: %d files / %d bytes / %d runs", images.size, bytes, runs.size)
-        return Result(files = images.size, bytes = bytes, runs = runs.size)
+        Timber.i(
+            "DatasetExport: %d files / %d bytes / %d runs (truncated=%d)",
+            exportedFiles,
+            bytes,
+            includedRuns.size,
+            truncatedFiles,
+        )
+        return Result(
+            files = exportedFiles,
+            bytes = bytes,
+            runs = includedRuns.size,
+            truncatedFiles = truncatedFiles,
+        )
+    }
+
+    private class CountingOutputStream(out: OutputStream) : FilterOutputStream(out) {
+        var count: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            out.write(b)
+            count++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+            count += len
+        }
     }
 
     private fun listExportableImages(rootDir: File, pending: File): Pair<List<File>, List<File>> {

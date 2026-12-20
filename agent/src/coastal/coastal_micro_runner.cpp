@@ -221,7 +221,7 @@ std::optional<std::string> format_pi_config_ack_line(std::string_view action_nam
     ack.set("sessionId", session_id);
     ack.set("taskName", task_name);
     ack.set("appliedConfigHash", config_hash);
-    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("ortAllowSpinningDisabled", petit::ort_allow_spinning_disabled());
     ack.set("appliedSummary", summarize_applied_params(action_name, parsed.value));
     return std::string(kPetitConfigAckPrefix) + ack.dump();
 }
@@ -272,7 +272,8 @@ bool is_excluded_generic_semantic_key(std::string_view key) noexcept {
 // 与 Kotlin PiPipelineDeepMerger.SENSITIVE_GENERIC_SEMANTIC_KEYS 对齐：
 // 非空敏感字符串在通用 CONFIG_ACK 中统一掩码为 [REDACTED_SECRET]，杜绝明文上 stdout 或入 SQLite。
 bool is_sensitive_generic_semantic_key(std::string_view key) noexcept {
-    return key == "star_code" || key == "visit_star_code";
+    return key == "star_code" || key == "visit_star_code" ||
+           key == "custom_codes" || key == "online_codes" || key == "skip_codes";
 }
 
 JsonValue sanitize_generic_semantic_value(std::string_view key, JsonValue value) {
@@ -371,7 +372,7 @@ GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_
     ack.set("sequence", sequence);
     ack.set("appliedConfigHash", config_hash);
     ack.set("semanticHash", result.semantic_hash);
-    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("ortAllowSpinningDisabled", petit::ort_allow_spinning_disabled());
     ack.set("accepted", result.accepted);
     ack.set("rejectCode", result.reject_code);
     ack.set("rejectReason", result.reject_reason);
@@ -617,7 +618,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
 
     const double start_s = ctx.clock->now_s();
     if (ctx.should_stop()) {
+        (void)ctx.touch->up(VirtualJoystick::kActionContact);
         session.cancel_and_release(TouchReleaseReason::UserStop);
+        res.ok = false;
         res.outcome = CoastalMicroOutcome::Stopped;
         res.last_release_reason = TouchReleaseReason::UserStop;
         res.message = "stopped";
@@ -683,7 +686,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
 
     while (true) {
         if (ctx.should_stop() || joy.is_stop_locked()) {
+            (void)ctx.touch->up(VirtualJoystick::kActionContact);
             session.cancel_and_release(TouchReleaseReason::UserStop);
+            res.ok = false;
             res.outcome = CoastalMicroOutcome::Stopped;
             res.active_ocean_side = session.tracker().active_side();
             res.elapsed_s = ctx.clock->now_s() - start_s;
@@ -945,7 +950,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                     if (ctx.touch->down(VirtualJoystick::kActionContact, cast_pt.x, cast_pt.y)) {
                         int held_ms = 0;
                         bool cancelled = false;
-                        while (held_ms < charge.planned_hold_ms && !ctx.should_stop()) {
+                        while (held_ms < charge.planned_hold_ms && !ctx.should_stop() && !joy.is_stop_locked()) {
                             constexpr int kSliceMs = 60;
                             ctx.clock->sleep_s(static_cast<double>(kSliceMs) / 1000.0);
                             held_ms += kSliceMs;
@@ -980,6 +985,14 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                         (void)ctx.touch->up(VirtualJoystick::kActionContact);
                         res.active_ocean_side = session.tracker().active_side();
                         res.elapsed_s = ctx.clock->now_s() - start_s;
+                        if (ctx.should_stop() || joy.is_stop_locked()) {
+                            session.cancel_and_release(TouchReleaseReason::UserStop);
+                            res.ok = false;
+                            res.outcome = CoastalMicroOutcome::Stopped;
+                            res.last_release_reason = TouchReleaseReason::UserStop;
+                            res.message = "stopped during charge cast";
+                            return res;
+                        }
                         res.last_release_reason = TouchReleaseReason::Interact;
                         if (cancelled) {
                             ++res.casts_cancelled;

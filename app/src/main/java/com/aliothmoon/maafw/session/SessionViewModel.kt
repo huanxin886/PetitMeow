@@ -277,6 +277,20 @@ class SessionViewModel(
         .combine(appSettings.customThemeConfig) { base, customTheme ->
             base.copy(customThemeConfig = customTheme)
         }
+        .combine(previewPort.coordinateSource) { base, coordSource ->
+            // 08-D: 后台模式将预览尺寸与 displayGeneration 原子绑定到同一坐标源，前台模式统一清空
+            if (base.runMode == RunMode.BACKGROUND && base.projectState is ProjectState.Ready) {
+                base.copy(
+                    previewResolution = coordSource.resolution ?: base.previewResolution,
+                    previewDisplayGeneration = coordSource.displayGeneration,
+                )
+            } else {
+                base.copy(
+                    previewResolution = null,
+                    previewDisplayGeneration = -1L,
+                )
+            }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -325,6 +339,13 @@ class SessionViewModel(
         if (text.isEmpty()) return true
         if (uiState.value.runner.phase.isBusy) return false
         return previewPort.inputText(text)
+    }
+
+    /** 08-D: 主动重同步后台虚拟屏坐标源（实测尺寸 + displayGeneration） */
+    fun resyncPreviewCoordinateSource() {
+        viewModelScope.launch {
+            previewPort.resyncCoordinateSource()
+        }
     }
 
     /**
@@ -380,6 +401,31 @@ class SessionViewModel(
         viewModelScope.launch {
             runnerPort.state.map { it.phase.isBusy }.distinctUntilChanged().collect { busy ->
                 if (!busy && localeReloadPending.compareAndSet(true, false)) projectRepository.reload()
+            }
+        }
+        // 08-D: 特权服务连上、分辨率档位切换或看门狗/运行态变化时，原子重同步后台预览坐标源
+        viewModelScope.launch {
+            combine(
+                permissionGateway.serviceState,
+                appSettings.resolutionPreset,
+                permissionGateway.watchdogState,
+                runnerPort.state.map { it.phase }.distinctUntilChanged(),
+            ) { serviceState, preset, watchdog, phase ->
+                listOf(serviceState, preset.id, watchdog, phase)
+            }.distinctUntilChanged().collect {
+                if (permissionGateway.serviceState.value == PrivilegedServiceState.Connected) {
+                    previewPort.resyncCoordinateSource()
+                }
+            }
+        }
+        // 08-D/08-G: 虚拟屏 displayGeneration 变更时立即清空排队中的旧代次手操触点
+        viewModelScope.launch {
+            var lastGeneration = -1L
+            previewPort.coordinateSource.map { it.displayGeneration }.distinctUntilChanged().collect { currentGen ->
+                if (lastGeneration >= 0L && currentGen != lastGeneration) {
+                    previewTouchDispatcher.clearActiveContacts()
+                }
+                lastGeneration = currentGen
             }
         }
         // 解包在前、加载在后；解包没成不要 reload，半包会被当成已解包
@@ -1584,6 +1630,7 @@ internal class PreviewTouchDispatcher(
         var y: Int,
         val action: PreviewTouchAction,
         val contact: Int,
+        val displayGeneration: Long,
     )
 
     private val lock = Any()
@@ -1604,18 +1651,22 @@ internal class PreviewTouchDispatcher(
         synchronized(lock) {
             if (event.action == PreviewTouchAction.Move) {
                 val existing = coalescableMoves[event.contact]
-                if (existing != null) {
+                if (existing != null && existing.displayGeneration == event.displayGeneration) {
                     existing.x = event.x
                     existing.y = event.y
                     return
                 }
-                val node = QueuedTouch(event.x, event.y, event.action, event.contact)
+                if (existing != null) {
+                    // 代次变化视为顺序屏障，不跨 displayGeneration 合并坐标
+                    coalescableMoves.clear()
+                }
+                val node = QueuedTouch(event.x, event.y, event.action, event.contact, event.displayGeneration)
                 queue.addLast(node)
                 coalescableMoves[event.contact] = node
             } else {
                 // DOWN / UP 建立顺序屏障，防止后续 MOVE 合并到离散边界之前破坏手势时序
                 coalescableMoves.clear()
-                queue.addLast(QueuedTouch(event.x, event.y, event.action, event.contact))
+                queue.addLast(QueuedTouch(event.x, event.y, event.action, event.contact, event.displayGeneration))
             }
         }
         wakeSignal.trySend(Unit)
@@ -1628,7 +1679,7 @@ internal class PreviewTouchDispatcher(
         if (node.action == PreviewTouchAction.Move && coalescableMoves[node.contact] === node) {
             coalescableMoves.remove(node.contact)
         }
-        SessionIntent.PreviewTouch(node.x, node.y, node.action, node.contact)
+        SessionIntent.PreviewTouch(node.x, node.y, node.action, node.contact, node.displayGeneration)
     }
 
     internal fun clearActiveContacts() {
@@ -1642,10 +1693,28 @@ internal class PreviewTouchDispatcher(
         }
     }
 
+    private fun isStaleGeneration(displayGeneration: Long): Boolean {
+        if (displayGeneration < 0L) return false
+        val activeGeneration = previewPort.coordinateSource.value.displayGeneration
+        return displayGeneration != activeGeneration
+    }
+
     internal fun drain() {
         while (true) {
             val event = pollNext() ?: return
             try {
+                if (isStaleGeneration(event.displayGeneration)) {
+                    // 08-G: 丢弃旧 displayGeneration 触摸，同时若为 UP 需清理本地活跃触点计数
+                    if (event.action == PreviewTouchAction.Up) {
+                        val nowEmpty = synchronized(lock) {
+                            activeContacts.remove(event.contact) && activeContacts.isEmpty()
+                        }
+                        if (nowEmpty) {
+                            runCatching { previewPort.notifyPreviewTouchActive(false) }
+                        }
+                    }
+                    continue
+                }
                 when (event.action) {
                     PreviewTouchAction.Down -> {
                         val firstContact = synchronized(lock) {
@@ -1656,12 +1725,13 @@ internal class PreviewTouchDispatcher(
                         if (firstContact) {
                             runCatching { previewPort.notifyPreviewTouchActive(true) }
                         }
-                        previewPort.touchDown(event.x, event.y, event.contact)
+                        previewPort.touchDown(event.x, event.y, event.contact, event.displayGeneration)
                     }
-                    PreviewTouchAction.Move -> previewPort.touchMove(event.x, event.y, event.contact)
+                    PreviewTouchAction.Move ->
+                        previewPort.touchMove(event.x, event.y, event.contact, event.displayGeneration)
                     PreviewTouchAction.Up -> {
                         try {
-                            previewPort.touchUp(event.x, event.y, event.contact)
+                            previewPort.touchUp(event.x, event.y, event.contact, event.displayGeneration)
                         } finally {
                             val nowEmpty = synchronized(lock) {
                                 activeContacts.remove(event.contact)

@@ -1,5 +1,6 @@
 #include "petit/maa_agent_runtime.hpp"
 
+#include <cmath>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -151,11 +152,9 @@ DEFINE_ACTION(act_npc_chat, "PetitNpcChat", true, {
 })
 DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
     const auto r = petit::run_fixed_fishing(ctx, petit::FixedFishingConfig::from_json(p));
-    const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
-    const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed ||
-                         r.reason == petit::FishingStopReason::InvalidCustomStop ||
-                         r.reason == petit::FishingStopReason::NetworkFatal);
-    rt->log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("定点钓鱼", r));
+    const bool failed = petit::fishing_stop_reason_is_fatal(r.reason);
+    const char* lvl = (!failed && ctx.should_stop()) ? "WARN" : petit::fishing_stop_reason_log_level(r.reason);
+    rt->log_user(lvl, format_fishing_summary_cn("定点钓鱼", r));
     return !failed && !ctx.should_stop();
 })
 
@@ -171,9 +170,14 @@ MaaBool MAA_CALL act_coastal_fishing(MaaContext* context,
     return run_guarded_action(
         context, param, trans_arg, "PetitCoastalFishing", true,
         [rt](petit::TaskContext& ctx, std::string_view p) -> bool {
+            const auto parsed_cfg = petit::PatrolFishingConfig::from_json(p, 165.0);
             petit::PatrolConfigRuntimeMeta meta{};
             meta.coastal_seg_ready = (rt != nullptr && rt->coastal_ai.segmenter.ready());
-            meta.contour_offset_px_720 = 50;
+            // 按解析后的 shore_mode（legacy_1d vs contour_2d/tight_shore）回填实际离岸偏移，不再硬编码 50。
+            const double eff_offset = (parsed_cfg.shore_mode == "legacy_1d")
+                                          ? parsed_cfg.offset_px_720
+                                          : parsed_cfg.contour_offset_px_720;
+            meta.contour_offset_px_720 = static_cast<int>(std::lround(eff_offset));
             meta.touch_backend =
                 (rt != nullptr) ? petit::backend_mode_to_string(rt->capability.mode) : std::string("unknown");
             const auto r = petit::run_coastal_fishing_from_json(ctx, p, 165.0, "PetitCoastalFishing", &meta);

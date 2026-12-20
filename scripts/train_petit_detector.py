@@ -93,6 +93,49 @@ def measure_zip_deflate_size(path: Path, compress_level: int = DEFAULT_ZIP_COMPR
         return raw_bytes, int(info.compress_size)
 
 
+def resolve_baseline_model_sizes(
+    schema: Dict[str, Any],
+    *,
+    baseline_model_raw_bytes: Optional[int] = None,
+    baseline_model_zip_bytes: Optional[int] = None,
+    compress_level: int = DEFAULT_ZIP_COMPRESS_LEVEL,
+    pi_root: Path = DEFAULT_PI_ROOT,
+) -> Tuple[int, int, str, List[str]]:
+    """解析基线模型字节数：优先显式覆盖，其次自动读取磁盘上存在的 baseline.model_path，漂移时给出告警。"""
+    baseline = schema.get("baseline", {})
+    schema_raw = int(baseline["model_raw_bytes"])
+    schema_zip = int(baseline["model_zip_bytes"])
+    warnings: List[str] = []
+
+    if baseline_model_raw_bytes is not None and baseline_model_zip_bytes is not None:
+        return int(baseline_model_raw_bytes), int(baseline_model_zip_bytes), "explicit_override", warnings
+
+    rel_model = baseline.get("model_path")
+    disk_path: Optional[Path] = None
+    if isinstance(rel_model, str) and rel_model.strip():
+        candidate_pi = pi_root / rel_model
+        candidate_repo = REPO_ROOT / rel_model
+        if candidate_pi.is_file():
+            disk_path = candidate_pi
+        elif candidate_repo.is_file():
+            disk_path = candidate_repo
+
+    if disk_path is not None:
+        disk_raw, disk_zip = measure_zip_deflate_size(disk_path, compress_level=compress_level)
+        if disk_raw != schema_raw or disk_zip != schema_zip:
+            warnings.append(
+                f"baseline model size drift for {rel_model}: schema=({schema_raw}, {schema_zip}) "
+                f"!= on-disk=({disk_raw}, {disk_zip}); using on-disk sizes"
+            )
+        resolved_raw = int(baseline_model_raw_bytes) if baseline_model_raw_bytes is not None else disk_raw
+        resolved_zip = int(baseline_model_zip_bytes) if baseline_model_zip_bytes is not None else disk_zip
+        return resolved_raw, resolved_zip, f"on_disk:{disk_path.as_posix()}", warnings
+
+    resolved_raw = int(baseline_model_raw_bytes) if baseline_model_raw_bytes is not None else schema_raw
+    resolved_zip = int(baseline_model_zip_bytes) if baseline_model_zip_bytes is not None else schema_zip
+    return resolved_raw, resolved_zip, "schema_fallback", warnings
+
+
 def evaluate_model_budget(
     model_path: Path,
     schema: Dict[str, Any],
@@ -103,6 +146,7 @@ def evaluate_model_budget(
     mode: str = "replace",
     compress_level: int = DEFAULT_ZIP_COMPRESS_LEVEL,
     strict_target: bool = False,
+    pi_root: Path = DEFAULT_PI_ROOT,
 ) -> Dict[str, Any]:
     if not model_path.is_file():
         raise FileNotFoundError(f"model file not found: {model_path}")
@@ -114,8 +158,13 @@ def evaluate_model_budget(
     target_raw_max = int(schema["target_model_raw_max_bytes"])
     target_zip_max = int(schema["target_model_zip_max_bytes"])
     base_apk = int(baseline_apk_bytes if baseline_apk_bytes is not None else baseline["apk_bytes"])
-    base_raw = int(baseline_model_raw_bytes if baseline_model_raw_bytes is not None else baseline["model_raw_bytes"])
-    base_zip = int(baseline_model_zip_bytes if baseline_model_zip_bytes is not None else baseline["model_zip_bytes"])
+    base_raw, base_zip, baseline_model_source, baseline_warnings = resolve_baseline_model_sizes(
+        schema,
+        baseline_model_raw_bytes=baseline_model_raw_bytes,
+        baseline_model_zip_bytes=baseline_model_zip_bytes,
+        compress_level=compress_level,
+        pi_root=pi_root,
+    )
 
     raw_bytes, zip_bytes = measure_zip_deflate_size(model_path, compress_level=compress_level)
     delta_raw = raw_bytes - base_raw if mode == "replace" else raw_bytes
@@ -149,6 +198,7 @@ def evaluate_model_budget(
         "zip_mib": round(zip_bytes / (1024 * 1024), 3),
         "baseline_model_raw_bytes": base_raw,
         "baseline_model_zip_bytes": base_zip,
+        "baseline_model_source": baseline_model_source,
         "delta_raw_bytes": delta_raw,
         "delta_zip_bytes": delta_zip,
         "baseline_apk_bytes": base_apk,
@@ -163,6 +213,7 @@ def evaluate_model_budget(
         "within_target_raw": within_target_raw,
         "within_target_zip": within_target_zip,
         "strict_target": strict_target,
+        "warnings": baseline_warnings,
         "failures": failures,
     }
 
@@ -1300,6 +1351,8 @@ def _cmd_budget_check(args: argparse.Namespace) -> int:
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    for warn in res.get("warnings", []):
+        print(f"warning: {warn}", file=sys.stderr)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:

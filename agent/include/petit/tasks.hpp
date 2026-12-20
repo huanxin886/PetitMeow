@@ -326,6 +326,34 @@ enum class FishingStopReason {
     NetworkFatal,
 };
 
+// 统一归类钓鱼停止原因的致命性与用户日志级别（OK/WARN/ERR），防止早停或非法配置误报为成功。
+inline bool fishing_stop_reason_is_fatal(FishingStopReason reason) noexcept {
+    return reason == FishingStopReason::CaptureFailed ||
+           reason == FishingStopReason::InvalidCustomStop ||
+           reason == FishingStopReason::NetworkFatal;
+}
+
+inline const char* fishing_stop_reason_log_level(FishingStopReason reason) noexcept {
+    switch (reason) {
+    case FishingStopReason::CompletedMaxCasts:
+    case FishingStopReason::CustomTargetCatchesReached:
+    case FishingStopReason::CustomDurationReached:
+        return "OK";
+    case FishingStopReason::CaptureFailed:
+    case FishingStopReason::InvalidCustomStop:
+    case FishingStopReason::NetworkFatal:
+        return "ERR";
+    case FishingStopReason::Stopped:
+    case FishingStopReason::BagFullOrToolBroken:
+    case FishingStopReason::RejectCastSpot:
+    case FishingStopReason::OutOfStaminaNoFood:
+    case FishingStopReason::EatCircuitBroken:
+    case FishingStopReason::LoopLimitReached:
+    default:
+        return "WARN";
+    }
+}
+
 enum class ReelOutcome {
     Caught,
     NewCatch,

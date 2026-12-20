@@ -173,6 +173,8 @@ struct RedeemCodesResult {
 
 // 将 6..18 位数字 UID 单向哈希为 "acct_<16位小写hex>"；非法输入返回空串（严禁明文 UID 落盘或写日志）。
 std::string hash_account_uid_for_storage(std::string_view raw_text);
+// 对兑换码日志脱敏（长度 <= 4 输出 "***"，否则保留首 2 位 + "***" + 尾 2 位），严禁明文兑换码写入日志。
+std::string mask_redeem_code_for_log(std::string_view code);
 std::vector<std::string> load_builtin_redeem_codes(const ResourceResolver* resolver);
 std::vector<std::string> merge_redeem_codes(const RedeemCodesConfig& cfg, const ResourceResolver* resolver);
 RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cfg);

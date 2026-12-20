@@ -38,9 +38,11 @@ namespace fs = std::filesystem;
 constexpr std::uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 constexpr std::uint8_t kGridMagic[4] = {'P', 'M', 'G', 'D'};
 constexpr std::uint8_t kElevMagic[4] = {'P', 'M', 'E', 'L'};
+constexpr std::uint8_t kSoftCostMagic[4] = {'P', 'M', 'S', 'C'};
 constexpr std::size_t kGridHeaderBytes = 24;
 constexpr std::uint32_t kMaxGridDim = 8192;
 constexpr std::size_t kMaxGridCells = 16u * 1024u * 1024u;
+constexpr std::size_t kMaxGridPayloadBytes = kMaxGridCells * sizeof(float);
 
 std::atomic<std::uint64_t> g_tmp_counter{1};
 
@@ -185,7 +187,7 @@ Result<std::vector<std::uint8_t>> zlib_decode_stored(const std::uint8_t* src,
         if (static_cast<std::uint16_t>(clen ^ 0xFFFFu) != nlen) {
             return Result<std::vector<std::uint8_t>>::failure("zlib stored block 长度反码错误");
         }
-        if (pos + clen > src_len - 4u || out.size() + clen > kMaxGridCells) {
+        if (pos + clen > src_len - 4u || out.size() + clen > kMaxGridPayloadBytes) {
             return Result<std::vector<std::uint8_t>>::failure("zlib stored block 越界");
         }
         out.insert(out.end(), src + pos, src + pos + clen);
@@ -224,7 +226,7 @@ Result<std::vector<std::uint8_t>> zlib_decompress_buf(const std::uint8_t* src,
                                                       std::size_t src_len,
                                                       std::size_t expected_len) {
 #ifdef PETIT_HAS_ZLIB
-    if (expected_len > kMaxGridCells) {
+    if (expected_len > kMaxGridPayloadBytes) {
         return Result<std::vector<std::uint8_t>>::failure("grid.bin 解压尺寸超出安全上限");
     }
     std::vector<std::uint8_t> out(expected_len);
@@ -740,6 +742,129 @@ Result<std::vector<std::uint8_t>> load_grid_elevation_bin(const fs::path& path,
         return Result<std::vector<std::uint8_t>>::failure(raw.error);
     }
     return decode_grid_elevation_bin(raw.value.data(), raw.value.size(), expected_width, expected_height);
+}
+
+Result<std::vector<std::uint8_t>> encode_grid_soft_cost_bin(const GridData& grid, bool compress) {
+    if (!grid.has_soft_cost()) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_grid_soft_cost_bin: 栅格缺少软代价数据");
+    }
+    if (static_cast<std::uint32_t>(grid.width) > kMaxGridDim ||
+        static_cast<std::uint32_t>(grid.height) > kMaxGridDim ||
+        grid.soft_cost.size() > kMaxGridCells) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_grid_soft_cost_bin: 软代价尺寸超出安全上限");
+    }
+
+    // 逐格序列化为小端 IEEE-754 float32（非法非有限/负值安全归一为 0.0f）。
+    std::vector<std::uint8_t> raw;
+    raw.reserve(grid.soft_cost.size() * sizeof(float));
+    for (float v : grid.soft_cost) {
+        const float safe_v = (std::isfinite(v) && v > 0.0f) ? v : 0.0f;
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &safe_v, sizeof(bits));
+        append_le32(raw, bits);
+    }
+
+    std::uint16_t flags = 0;
+    std::vector<std::uint8_t> payload;
+    if (compress) {
+        auto zres = zlib_compress_buf(raw.data(), raw.size());
+        if (!zres.ok()) {
+            return Result<std::vector<std::uint8_t>>::failure(zres.error);
+        }
+        flags |= kGridBinFlagZlib;
+        payload = std::move(zres.value);
+    } else {
+        payload = std::move(raw);
+    }
+
+    std::vector<std::uint8_t> out;
+    out.reserve(kGridHeaderBytes + payload.size());
+    out.insert(out.end(), kSoftCostMagic, kSoftCostMagic + 4);
+    append_le16(out, kGridBinVersion);
+    append_le16(out, flags);
+    append_le32(out, static_cast<std::uint32_t>(grid.width));
+    append_le32(out, static_cast<std::uint32_t>(grid.height));
+    append_le32(out, 0u);
+    append_le32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return Result<std::vector<std::uint8_t>>::success(std::move(out));
+}
+
+Result<std::vector<float>> decode_grid_soft_cost_bin(const std::uint8_t* data,
+                                                     std::size_t size,
+                                                     int expected_width,
+                                                     int expected_height) {
+    if (data == nullptr || size < kGridHeaderBytes) {
+        return Result<std::vector<float>>::failure("decode_grid_soft_cost_bin: 文件头不足 24 字节");
+    }
+    if (std::memcmp(data, kSoftCostMagic, 4) != 0) {
+        return Result<std::vector<float>>::failure("decode_grid_soft_cost_bin: magic 不是 PMSC");
+    }
+    const std::uint16_t ver = read_le16(data + 4);
+    if (ver != kGridBinVersion) {
+        return Result<std::vector<float>>::failure(
+            "decode_grid_soft_cost_bin: 不支持的版本 " + std::to_string(ver));
+    }
+    const std::uint16_t flags = read_le16(data + 6);
+    const std::uint32_t w = read_le32(data + 8);
+    const std::uint32_t h = read_le32(data + 12);
+    const std::uint32_t payload_sz = read_le32(data + 20);
+    if (w == 0 || h == 0 || w > kMaxGridDim || h > kMaxGridDim) {
+        return Result<std::vector<float>>::failure("decode_grid_soft_cost_bin: 软代价宽高非法");
+    }
+    if ((expected_width > 0 && static_cast<int>(w) != expected_width) ||
+        (expected_height > 0 && static_cast<int>(h) != expected_height)) {
+        return Result<std::vector<float>>::failure("decode_grid_soft_cost_bin: 软代价尺寸与栅格不匹配");
+    }
+    const std::size_t expected_cells = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (expected_cells > kMaxGridCells) {
+        return Result<std::vector<float>>::failure("decode_grid_soft_cost_bin: 软代价总单元数超限");
+    }
+    const std::size_t expected_bytes = expected_cells * sizeof(float);
+    if (kGridHeaderBytes + static_cast<std::size_t>(payload_sz) != size) {
+        return Result<std::vector<float>>::failure("decode_grid_soft_cost_bin: payload 长度与文件大小不符");
+    }
+
+    std::vector<std::uint8_t> raw;
+    if ((flags & kGridBinFlagZlib) != 0u) {
+        auto dec = zlib_decompress_buf(data + kGridHeaderBytes, payload_sz, expected_bytes);
+        if (!dec.ok()) {
+            return Result<std::vector<float>>::failure(dec.error);
+        }
+        raw = std::move(dec.value);
+    } else {
+        if (payload_sz != expected_bytes) {
+            return Result<std::vector<float>>::failure("decode_grid_soft_cost_bin: 未压缩 payload 长度不匹配");
+        }
+        raw.assign(data + kGridHeaderBytes, data + kGridHeaderBytes + payload_sz);
+    }
+
+    std::vector<float> out(expected_cells, 0.0f);
+    for (std::size_t i = 0; i < expected_cells; ++i) {
+        const std::uint32_t bits = read_le32(raw.data() + i * sizeof(float));
+        float v = 0.0f;
+        std::memcpy(&v, &bits, sizeof(v));
+        out[i] = (std::isfinite(v) && v > 0.0f) ? v : 0.0f;
+    }
+    return Result<std::vector<float>>::success(std::move(out));
+}
+
+Result<bool> save_grid_soft_cost_bin(const fs::path& path, const GridData& grid, bool compress) {
+    auto encoded = encode_grid_soft_cost_bin(grid, compress);
+    if (!encoded.ok()) {
+        return Result<bool>::failure(encoded.error);
+    }
+    return atomic_write_bytes(path, encoded.value.data(), encoded.value.size());
+}
+
+Result<std::vector<float>> load_grid_soft_cost_bin(const fs::path& path,
+                                                   int expected_width,
+                                                   int expected_height) {
+    auto raw = read_binary_file(path);
+    if (!raw.ok()) {
+        return Result<std::vector<float>>::failure(raw.error);
+    }
+    return decode_grid_soft_cost_bin(raw.value.data(), raw.value.size(), expected_width, expected_height);
 }
 
 std::string encode_island_meta_json(const IslandMeta& meta) {

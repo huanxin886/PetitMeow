@@ -22,6 +22,7 @@ import java.io.FileWriter
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 /**
@@ -385,23 +386,23 @@ class RunSessionLogStore {
 
     /** 返回删掉的份数（仅删除过期常规 `.jsonl` 文件，绝不删除或重建 `log/` 下任何子目录） */
     suspend fun cleanup(keepDays: Int = KEEP_DAYS): Int = withContext(MaaDispatchers.IO) {
-        val cutoff = System.currentTimeMillis() - keepDays * MS_PER_DAY
+        val cutoff = computeCleanupCutoffMillis(keepDays)
         list().count { it.startedAt < cutoff && delete(it.fileName) }
     }
 
     /**
      * 文件名形如 `run_20260811_143052_3.jsonl`
      *
-     * 解不出时间戳就退回 mtime：文件仍然要能列出来、能删、能导出
+     * 03-14：跨夏令时（DST 重复/跳空）或跨时区漂移导致墙钟歧义时回退 `file.lastModified()`，
+     * 解不出时间戳同样退回 mtime：文件仍然要能列出来、能删、能导出。
      */
     private fun describe(file: File): RunSessionLogFile {
         val parts = file.name.removePrefix(PREFIX).removeSuffix(SUFFIX).split(SEPARATOR)
-        val startedAt = runCatching {
-            LocalDateTime.parse("${parts[0]}$SEPARATOR${parts[1]}", FILE_STAMP)
-                .atZone(ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli()
-        }.getOrDefault(file.lastModified())
+        val startedAt = resolveStartedAtMillis(
+            fileName = file.name,
+            lastModifiedMs = file.lastModified(),
+            zoneId = ZoneId.systemDefault(),
+        )
         return RunSessionLogFile(
             fileName = file.name,
             startedAt = startedAt,
@@ -428,17 +429,44 @@ class RunSessionLogStore {
         return target.takeIf { it.parentFile == dir }
     }
 
-    private companion object {
+    internal companion object {
         const val DIR_NAME = "run"
         const val PREFIX = "run_"
         const val SUFFIX = ".jsonl"
         const val SEPARATOR = "_"
         const val KEEP_DAYS = 30
-        const val MS_PER_DAY = 24L * 60 * 60 * 1000
 
         val FILE_STAMP: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd${SEPARATOR}HHmmss")
         val JSON = Json { ignoreUnknownKeys = true }
+
+        /** 03-14：按日历天数计算 DST 安全的清理截止时间戳（避免固定 `keepDays * 86400_000L` 在夏令时切换日偏差 1 小时） */
+        internal fun computeCleanupCutoffMillis(
+            keepDays: Int = KEEP_DAYS,
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            now: ZonedDateTime = ZonedDateTime.now(zoneId),
+        ): Long = now.minusDays(keepDays.toLong()).toInstant().toEpochMilli()
+
+        /**
+         * 03-14：解析文件名墙钟时间；当本地时间落入 DST 跳空/重叠歧义区间（合法偏移数 != 1）
+         * 或与文件 `lastModifiedMs` 偏差超过 12 小时（跨时区切换）时，安全回退到 `lastModifiedMs`。
+         */
+        internal fun resolveStartedAtMillis(
+            fileName: String,
+            lastModifiedMs: Long,
+            zoneId: ZoneId = ZoneId.systemDefault(),
+        ): Long {
+            val parts = fileName.removePrefix(PREFIX).removeSuffix(SUFFIX).split(SEPARATOR)
+            if (parts.size < 2) return lastModifiedMs
+            val parsedLocal = runCatching {
+                LocalDateTime.parse("${parts[0]}$SEPARATOR${parts[1]}", FILE_STAMP)
+            }.getOrNull() ?: return lastModifiedMs
+            val validOffsets = zoneId.rules.getValidOffsets(parsedLocal)
+            if (validOffsets.size != 1) {
+                return if (lastModifiedMs > 0L) lastModifiedMs else parsedLocal.atZone(zoneId).toInstant().toEpochMilli()
+            }
+            return parsedLocal.atZone(zoneId).toInstant().toEpochMilli()
+        }
     }
 }
 

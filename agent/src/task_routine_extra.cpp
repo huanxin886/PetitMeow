@@ -942,6 +942,19 @@ std::string hash_account_uid_for_storage(std::string_view raw_text) {
     return "acct_" + digest.substr(0, 16);
 }
 
+std::string mask_redeem_code_for_log(std::string_view code) {
+    while (!code.empty() && std::isspace(static_cast<unsigned char>(code.front()))) code.remove_prefix(1);
+    while (!code.empty() && std::isspace(static_cast<unsigned char>(code.back()))) code.remove_suffix(1);
+    if (code.empty()) return {};
+    if (code.size() <= 4) return "***";
+    std::string out;
+    out.reserve(7);
+    out.append(code.substr(0, 2));
+    out.append("***");
+    out.append(code.substr(code.size() - 2));
+    return out;
+}
+
 namespace {
 
 std::string normalize_redeem_key_upper(std::string_view sv) {
@@ -1332,6 +1345,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     for (std::size_t idx = 0; idx < codes.size(); ++idx) {
         if (ctx.should_stop()) { stopped_by_user = true; break; }
         const std::string& code = codes[idx];
+        const std::string masked_code = mask_redeem_code_for_log(code);
         const std::string tag = "[" + std::to_string(idx + 1) + "/" + std::to_string(total_codes) + "] ";
 
         bool modal_reopened = false;
@@ -1343,7 +1357,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                 ++res.retryable_errors;
                 res.retryable_codes.push_back(code);
                 const int rem = std::max(0, total_codes - res.total_attempted);
-                detail::emit_warn(ctx, tag + code + " → 兑换弹窗已关闭且未能重新打开（已跳过提交，待重试）｜成功 " +
+                detail::emit_warn(ctx, tag + masked_code + " → 兑换弹窗已关闭且未能重新打开（已跳过提交，待重试）｜成功 " +
                                            std::to_string(res.succeeded) +
                                            " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
                                            " / 失败待重试 " + std::to_string(res.retryable_errors) +
@@ -1372,7 +1386,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             ++res.retryable_errors;
             res.retryable_codes.push_back(code);
             const int rem = std::max(0, total_codes - res.total_attempted);
-            detail::emit_warn(ctx, tag + code + " → 输入失败（待重试）｜成功 " + std::to_string(res.succeeded) +
+            detail::emit_warn(ctx, tag + masked_code + " → 输入失败（待重试）｜成功 " + std::to_string(res.succeeded) +
                                        " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
                                        " / 失败待重试 " + std::to_string(res.retryable_errors) +
                                        " / 待兑换 " + std::to_string(rem));
@@ -1419,12 +1433,12 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                         if (!logged_cd) {
                             logged_cd = true;
                             const double rem_cd = std::max(0.1, kRedeemSubmitCooldownS - (now_poll - last_submit_at));
-                            detail::emit_info(ctx, tag + code + " 等待 5s 兑换冷却（剩余约 " +
+                            detail::emit_info(ctx, tag + masked_code + " 等待 5s 兑换冷却（剩余约 " +
                                                        std::to_string(static_cast<int>(std::ceil(rem_cd))) + "s）");
                         }
                     } else if (!logged_cd && h.text.find("兑换") != std::string::npos) {
                         logged_cd = true;
-                        detail::emit_info(ctx, tag + code + " 等待冷却：" + h.text);
+                        detail::emit_info(ctx, tag + masked_code + " 等待冷却：" + h.text);
                     }
                 }
                 if (submit_hit.has_value()) break;
@@ -1438,7 +1452,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                     if (!tried_blank_dismiss && submit_absent_polls >= 2 && (ctx.clock->now_s() - wait_start) >= 0.70) {
                         tried_blank_dismiss = true;
                         const Point safe_blank = detail::map_pt_720(*ctx.mapper, 640, 115);
-                        detail::emit_info(ctx, tag + code + " 提交按钮疑似被软键盘遮挡，点击弹窗上方安全空白处收起软键盘");
+                        detail::emit_info(ctx, tag + masked_code + " 提交按钮疑似被软键盘遮挡，点击弹窗上方安全空白处收起软键盘");
                         (void)ctx.touch->click(safe_blank.x, safe_blank.y);
                         ctx.clock->sleep_s(0.35);
                         continue;
@@ -1463,7 +1477,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                     : (!modal_seen_while_waiting
                            ? "兑换弹窗未就绪或已关闭（已跳过提交，待重试）"
                            : "提交按钮冷却未结束或未识别（已跳过提交，待重试）");
-            detail::emit_warn(ctx, tag + code + " → " + skip_reason + "｜成功 " + std::to_string(res.succeeded) +
+            detail::emit_warn(ctx, tag + masked_code + " → " + skip_reason + "｜成功 " + std::to_string(res.succeeded) +
                                        " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
                                        " / 失败待重试 " + std::to_string(res.retryable_errors) +
                                        " / 待兑换 " + std::to_string(rem));
@@ -1479,7 +1493,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             ++res.retryable_errors;
             res.retryable_codes.push_back(code);
             const int rem = std::max(0, total_codes - res.total_attempted);
-            detail::emit_warn(ctx, tag + code + " → 提交按钮点击失败（待重试）｜成功 " + std::to_string(res.succeeded) +
+            detail::emit_warn(ctx, tag + masked_code + " → 提交按钮点击失败（待重试）｜成功 " + std::to_string(res.succeeded) +
                                        " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
                                        " / 失败待重试 " + std::to_string(res.retryable_errors) +
                                        " / 待兑换 " + std::to_string(rem));
@@ -1552,7 +1566,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             ++res.succeeded;
             res.succeeded_codes.push_back(code);
             detail::emit_redeem_outcome_metric(ctx, res.account_hash, code, "redeemed");
-            detail::emit_ok(ctx, tag + code + " → 兑换成功" + tally());
+            detail::emit_ok(ctx, tag + masked_code + " → 兑换成功" + tally());
         } else if (status == RedeemStatus::TerminalFailed) {
             ++res.already_or_invalid;
             res.terminal_codes.push_back(code);
@@ -1561,7 +1575,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                 res.account_hash,
                 code,
                 is_already_redeemed_detail(detail_text) ? "redeemed" : "invalid");
-            detail::emit_warn(ctx, tag + code + " → " + (detail_text.empty() ? "已兑换或失效" : detail_text) + tally());
+            detail::emit_warn(ctx, tag + masked_code + " → " + (detail_text.empty() ? "已兑换或失效" : detail_text) + tally());
         } else {
             ++res.retryable_errors;
             res.retryable_codes.push_back(code);
@@ -1572,7 +1586,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                            ? (detail_text.empty() ? "（检测到红字提示但未能识别，归入待重试）"
                                                   : ("（红字未分类：" + detail_text + "，归入待重试）"))
                            : (detail_text.empty() ? "（未识别到结果提示）" : ("（" + detail_text + "）")));
-            detail::emit_warn(ctx, tag + code + " → 失败/待重试" + unk_note + tally());
+            detail::emit_warn(ctx, tag + masked_code + " → 失败/待重试" + unk_note + tally());
             if (result_capture_failed) {
                 capture_failed_in_loop = true;
                 break;
@@ -1621,11 +1635,20 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                   "，已兑换或失效 " + std::to_string(res.already_or_invalid) +
                   "，失败待重试 " + std::to_string(res.retryable_errors) +
                   "，剩余待兑换 " + std::to_string(remaining);
+    // 汇总消息中的兑换码同样脱敏，避免日志/回调泄露明文礼包码。
+    auto mask_code_list = [](const std::vector<std::string>& raw_list) {
+        std::vector<std::string> masked;
+        masked.reserve(raw_list.size());
+        for (const auto& c : raw_list) {
+            masked.push_back(mask_redeem_code_for_log(c));
+        }
+        return masked;
+    };
     if (!res.succeeded_codes.empty()) {
-        res.message += "｜成功码: " + detail::join_codes_preview(res.succeeded_codes);
+        res.message += "｜成功码: " + detail::join_codes_preview(mask_code_list(res.succeeded_codes));
     }
     if (!res.retryable_codes.empty()) {
-        res.message += "｜待重试: " + detail::join_codes_preview(res.retryable_codes);
+        res.message += "｜待重试: " + detail::join_codes_preview(mask_code_list(res.retryable_codes));
     }
     return res;
 }

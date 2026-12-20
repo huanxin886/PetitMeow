@@ -438,9 +438,13 @@ fun AppRoot(
             while (isActive) {
                 val vdId = servicePort.callWithTimeout(2.seconds) { it.virtualDisplayId }
                     ?: DefaultDisplayConfig.DISPLAY_NONE
+                val vdChanged = vdId != activeVirtualDisplayId
                 activeVirtualDisplayId = vdId
                 if (vdId > 0) {
                     hadActiveVirtualDisplay = true
+                }
+                if (vdChanged || previewFullscreen) {
+                    viewModel.resyncPreviewCoordinateSource()
                 }
                 floatingMinimapController.enforceIsolation(backendMode, vdId)
                 if (!isMapUiVisible && !isFloatingMinimapActive && !previewFullscreen) break
@@ -1181,12 +1185,21 @@ fun AppRoot(
 
         // 挂在 Scaffold 之外，才盖得住底部 tab 栏与系统栏
         val fullscreenResolution = state.previewResolution
+        val fullscreenDisplayGeneration = state.previewDisplayGeneration
         if (previewFullscreen && previewContent != null && fullscreenResolution != null) {
             FullscreenPreview(
                 resolution = fullscreenResolution,
                 onExit = { previewFullscreen = false },
                 onTouch = { x, y, action, contact ->
-                    viewModel.onIntent(SessionIntent.PreviewTouch(x, y, action, contact))
+                    viewModel.onIntent(
+                        SessionIntent.PreviewTouch(
+                            x = x,
+                            y = y,
+                            action = action,
+                            contact = contact,
+                            displayGeneration = fullscreenDisplayGeneration,
+                        ),
+                    )
                 },
                 onSendText = { text -> viewModel.sendPreviewText(text) },
                 content = previewContent,

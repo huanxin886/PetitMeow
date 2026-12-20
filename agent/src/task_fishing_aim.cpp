@@ -4499,7 +4499,7 @@ std::optional<std::string> format_patrol_config_ack_v2_line(const PatrolConfigVa
     ack.set("sequence", validation.stamp.sequence);
     ack.set("appliedConfigHash", validation.stamp.config_hash);
     ack.set("semanticHash", validation.semantic_hash);
-    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("ortAllowSpinningDisabled", petit::ort_allow_spinning_disabled());
     ack.set("accepted", validation.ok);
     ack.set("rejectCode", validation.reject_code);
     ack.set("rejectReason", validation.reject_reason);
