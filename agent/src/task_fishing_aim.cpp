@@ -1097,95 +1097,101 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
             }
         }
-        // 红球/红圈无效态下直接松手即可取消抛竿；若先斜坡滑向右上取消区，反而可能把红圈拖过水面触发误抛空水再耗时 3.2s 收竿。
+        // 红球/红圈无效态下直接松手即可取消抛竿；若先盲滑其他方向，反而可能把红圈拖过水面触发误抛空水再耗时 5s+ 收竿。
         bool confirmed_red_before_up = already_invalid;
         if (!already_invalid && !ctx.should_stop()) {
             const int orig_ax = cur_ax;
             const int orig_ay = cur_ay;
             const int cancel_x_max = std::max(safe_x1, std::max(0, frame_w - 20));
-            const int cancel_x = std::clamp(
-                static_cast<int>(std::lround(cast_pt.x + kCancelOffsetX720 * s)),
-                safe_x0,
-                cancel_x_max);
-            const int cancel_y = std::clamp(
-                static_cast<int>(std::lround(cast_pt.y + kCancelOffsetY720 * s)),
-                safe_y0,
-                safe_y1);
-            const int start_ax = cur_ax;
-            const int start_ay = cur_ay;
-            constexpr int kCancelSteps = 6;
-            bool reached_cancel = true;
-            for (int step = 1; step <= kCancelSteps && !ctx.should_stop(); ++step) {
-                const int sx = start_ax + (cancel_x - start_ax) * step / kCancelSteps;
-                const int sy = start_ay + (cancel_y - start_ay) * step / kCancelSteps;
-                if (!ctx.touch->move(0, sx, sy)) {
-                    reached_cancel = false;
-                    break;
+            const int cancel_y_max = std::max(safe_y1, std::max(0, frame_h - 20));
+
+            // 物理几何定位干地方向：角色脚底 feet 始终站在干地，目标鱼影 res.final_fish 始终在水中，
+            // 因此 (feet - final_fish) 方向严格指向角色身后干岸；绝不向水体半球试探或松手！
+            const Point feet_pt{frame_w / 2, static_cast<int>(std::lround(frame_h * 0.56))};
+            double dry_ux = 0.0;
+            double dry_uy = 1.0;
+            const double dfx = static_cast<double>(feet_pt.x - res.final_fish.x);
+            const double dfy = static_cast<double>(feet_pt.y - res.final_fish.y);
+            const double dflen = std::hypot(dfx, dfy);
+            if (dflen >= 24.0 * std::max(0.25, s)) {
+                dry_ux = dfx / dflen;
+                dry_uy = dfy / dflen;
+            } else {
+                const double aim_dx = static_cast<double>(orig_ax - cast_pt.x) / std::max(0.25, s);
+                const double aim_dy = static_cast<double>(orig_ay - cast_pt.y) / std::max(0.25, s);
+                const double aim_len = std::hypot(aim_dx, aim_dy);
+                if (aim_len >= 18.0) {
+                    dry_ux = -aim_dx / aim_len;
+                    dry_uy = -aim_dy / aim_len;
                 }
-                cur_ax = sx;
-                cur_ay = sy;
-                ctx.clock->sleep_s(step < kCancelSteps ? 0.020 : 0.22);
             }
-            // 真机实测：若水面位于屏幕下方或右方，单一方向滑拉可能仍落在水面而未变红，松手会误抛入水触发 6.8s 收竿兜底；
-            // 依次向 4 个干地候选项（上、左上、下、左下）短拉探红，首次检测到红球无效态立刻松手，通用适配任意池塘朝向。
-            if (reached_cancel && !ctx.should_stop() && ctx.frames != nullptr && ctx.hud_probe != nullptr) {
-                auto is_knob_red_now = [&]() -> bool {
-                    if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
-                        return BobberDetector::detect_cast_knob_red_invalid(
-                                   chk.value.view(), *ctx.mapper, cast_pt)
-                            .is_red_invalid;
-                    }
-                    return false;
-                };
+
+            // 仅在干地半球 (±70°) 内生成 5 个向岸拉红探测点，严禁滑入水体半球
+            constexpr double kDryFanDeg[5] = {0.0, 35.0, -35.0, 70.0, -70.0};
+            constexpr double kDryProbeRadius720 = 142.0;
+            std::vector<Point> dry_targets;
+            dry_targets.reserve(6);
+            for (double deg : kDryFanDeg) {
+                const double rad = deg * (3.14159265358979323846 / 180.0);
+                const double c = std::cos(rad);
+                const double sn = std::sin(rad);
+                const double rx = dry_ux * c - dry_uy * sn;
+                const double ry = dry_ux * sn + dry_uy * c;
+                const int tx = std::clamp(
+                    static_cast<int>(std::lround(cast_pt.x + rx * kDryProbeRadius720 * s)),
+                    safe_x0, cancel_x_max);
+                const int ty = std::clamp(
+                    static_cast<int>(std::lround(cast_pt.y + ry * kDryProbeRadius720 * s)),
+                    safe_y0, cancel_y_max);
+                dry_targets.push_back(Point{tx, ty});
+            }
+            // 若右上 UI 取消区 (kCancelOffsetX720, kCancelOffsetY720) 恰好也在干地半球内，追加为备选
+            if ((kCancelOffsetX720 * dry_ux + kCancelOffsetY720 * dry_uy) >= 0.0) {
+                const int ux = std::clamp(
+                    static_cast<int>(std::lround(cast_pt.x + kCancelOffsetX720 * s)),
+                    safe_x0, cancel_x_max);
+                const int uy = std::clamp(
+                    static_cast<int>(std::lround(cast_pt.y + kCancelOffsetY720 * s)),
+                    safe_y0, cancel_y_max);
+                dry_targets.push_back(Point{ux, uy});
+            }
+
+            auto slide_to = [&](Point dst, int steps, double settle_s) -> bool {
+                const int d_sx = cur_ax;
+                const int d_sy = cur_ay;
+                for (int step = 1; step <= steps && !ctx.should_stop(); ++step) {
+                    const int sx = d_sx + (dst.x - d_sx) * step / steps;
+                    const int sy = d_sy + (dst.y - d_sy) * step / steps;
+                    if (!ctx.touch->move(0, sx, sy)) return false;
+                    cur_ax = sx;
+                    cur_ay = sy;
+                    ctx.clock->sleep_s(step < steps ? 0.018 : settle_s);
+                }
+                return true;
+            };
+            auto is_knob_red_now = [&]() -> bool {
+                if (ctx.frames == nullptr || ctx.mapper == nullptr) return false;
+                if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
+                    return BobberDetector::detect_cast_knob_red_invalid(
+                               chk.value.view(), *ctx.mapper, cast_pt)
+                        .is_red_invalid;
+                }
+                return false;
+            };
+
+            for (std::size_t i = 0; i < dry_targets.size() && !ctx.should_stop(); ++i) {
+                const int steps = (i == 0) ? 5 : 3;
+                const double settle_s = (i == 0) ? 0.14 : 0.09;
+                if (!slide_to(dry_targets[i], steps, settle_s)) break;
                 if (is_knob_red_now()) {
                     confirmed_red_before_up = true;
-                } else {
-                    // 4.0 干岸撤竿优先探测：基于取消前真实瞄准偏移 orig_ax/orig_ay 的反方向拉回角色身后干岸（一次变红），
-                    // 再补测正下/斜下/左右/上方，消除 clamped 撤竿未变红松手误抛入水白耗 7.4s 的问题。
-                    std::vector<std::pair<double, double>> dry_probes;
-                    dry_probes.reserve(8);
-                    const double aim_dx = static_cast<double>(orig_ax - cast_pt.x) / std::max(0.25, s);
-                    const double aim_dy = static_cast<double>(orig_ay - cast_pt.y) / std::max(0.25, s);
-                    const double aim_len = std::hypot(aim_dx, aim_dy);
-                    if (aim_len >= 18.0) {
-                        dry_probes.emplace_back(-aim_dx / aim_len * 165.0, -aim_dy / aim_len * 165.0);
-                    }
-                    dry_probes.emplace_back(0.0, 155.0);
-                    dry_probes.emplace_back(-160.0, 130.0);
-                    dry_probes.emplace_back(160.0, 130.0);
-                    dry_probes.emplace_back(-160.0, 0.0);
-                    dry_probes.emplace_back(160.0, 0.0);
-                    dry_probes.emplace_back(0.0, -160.0);
-                    dry_probes.emplace_back(-160.0, -130.0);
-                    for (const auto& [ox, oy] : dry_probes) {
-                        if (ctx.should_stop()) break;
-                        const int dry_x = std::clamp(
-                            static_cast<int>(std::lround(cast_pt.x + ox * s)),
-                            safe_x0,
-                            cancel_x_max);
-                        const int dry_y = std::clamp(
-                            static_cast<int>(std::lround(cast_pt.y + oy * s)),
-                            safe_y0,
-                            safe_y1);
-                        const int d_sx = cur_ax;
-                        const int d_sy = cur_ay;
-                        constexpr int kDrySteps = 3;
-                        for (int step = 1; step <= kDrySteps && !ctx.should_stop(); ++step) {
-                            const int sx = d_sx + (dry_x - d_sx) * step / kDrySteps;
-                            const int sy = d_sy + (dry_y - d_sy) * step / kDrySteps;
-                            if (!ctx.touch->move(0, sx, sy)) break;
-                            cur_ax = sx;
-                            cur_ay = sy;
-                            ctx.clock->sleep_s(step < kDrySteps ? 0.018 : 0.09);
-                        }
-                        if (is_knob_red_now()) {
-                            confirmed_red_before_up = true;
-                            break;
-                        }
-                    }
+                    break;
                 }
             }
-            (void)reached_cancel;
+            // 兜底安全锁：即便红球检测未触发，松手前也强制回到正干岸方向 dry_targets[0]，严禁在水面方向抬指！
+            if (!confirmed_red_before_up && !dry_targets.empty() && !ctx.should_stop()) {
+                (void)slide_to(dry_targets.front(), 3, 0.10);
+            }
         }
         if (!ctx.touch->up(0)) {
             ctx.touch->release_all();

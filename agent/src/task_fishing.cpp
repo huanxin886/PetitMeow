@@ -2844,8 +2844,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         Image early_dialogue_frame;
         Image calm_button_baseline;
         bool fatal_stop = false;
+        double effective_bite_timeout_s = cfg.bite_timeout_s;
 
-        while ((ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
+        while ((ctx.clock->now_s() - wait_start) < effective_bite_timeout_s) {
             const double iter_start_s = ctx.clock->now_s();
             const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
             if (ctx.should_stop()) {
@@ -2879,6 +2880,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                     if (k_cnt > 0 && k_silent < kKnockSilenceSeconds) {
                         knock_protects_visual = true;
+                        effective_bite_timeout_s = std::max(
+                            effective_bite_timeout_s, std::min(16.0, cfg.bite_timeout_s + 4.0));
                     } else if (k_silent >= kKnockSilenceSeconds) {
                         detail::emit_info(ctx, "连续 8.0 秒未闻碰钩声，判定未入鱼口提前收竿");
                         (void)retract_cast_and_wait(ctx);
