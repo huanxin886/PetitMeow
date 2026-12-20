@@ -508,23 +508,29 @@ struct TopDownPitchGuard {
     double poll_periodic_relock_px(double now_s, bool camera_held, bool in_cruise) noexcept;
 };
 
-// ---- R131: MaaPetit 原版 2D 等高线纯追踪移动版控制器 ----
-// 左摇杆全程死按正前 0° 不断触且不疾跑；唯一由 plan_coastal_contour_2d 的 bearing_deg 驱动纯镜头转向：
-// - 直道/缓弯舒适带 (|bearing| <= 8° 且 dist_to_lane <= 85px)：严格 0 滑屏，释放右手触点自然贴边滑行，彻底消除 S 形；
-// - 过弯/拐角：直接移植原版 _contour_2d_steer_step 三档比例律（按手机端 4.65/8.0 灵敏度校准）+ 90° 深海直角/草地兜底。
+// ---- R142: 统一连续 P/PD 边缘碰撞贴岸控制器（对齐 MaaPetit 2D 等高线 + 消除布尔抢权补丁）----
+// 常规巡航左摇杆保持正前 0° 不断触且不疾跑；单一连续公式叠加四项物理势场：
+//   u = u_heading(P+D, 含远距预瞄) + u_collide(正前方深海边缘碰撞排斥 P+D) + u_edge(离岸/低海回归 P) + u_grass_soft(碰撞衰减软势场)
+// - 直道舒适带：严格 0 滑屏释放右手触点，零 S 形；
+// - 极端贴脸 90° 深海墙（连续 2 拍 aw>=0.55 且急内弯）：置位 need_pivot=true（对齐 PC _contour_2d_steer_step），短暂停步转出直角。
 struct PureYawEdgePDConfig {
-    double bearing_deadband_deg = 8.0;    // 直道/缓弯零滑屏死区（度）
+    double bearing_deadband_deg = 6.5;    // 直道/缓弯零滑屏死区（度）
     double lane_comfort_hi_px = 85.0;     // 轨道舒适带上限 (720p px)
-    double sharp_bend_deg = 52.0;         // 急弯/90° 拐角强转镜阈值（度）
-    double gain_reverse = 0.40;           // 反向消振低增益 (px/deg，适配 8 FPS 高频)
-    double gain_normal = 0.55;            // 常规弯道中增益 (px/deg)
-    double gain_sustained = 0.85;         // 持续同向大弯高增益 (px/deg)
-    double gain_sharp = 1.15;             // 急弯/直角拐角高增益 (px/deg)
-    double cap_reverse_px = 16.0;         // 反向消振单拍限幅 (720p px)
-    double cap_normal_px = 20.0;          // 常规弯道单拍限幅 (720p px)
-    double cap_sustained_px = 28.0;       // 持续大弯单拍限幅 (720p px)
-    double cap_sharp_px = 38.0;           // 急弯/直角拐角单拍限幅 (720p px)
+    double target_dist_px = 36.0;         // 目标贴白浪/浅水缘距离 (720p px)
+    double dist_deadband_px = 24.0;       // 干沙离岸允许自由带 (+24px 内不主动拉海)
+    double aw_safe = 0.18;                // 正前方深海碰撞安全门槛（超过则产生连续向陆排斥）
+    double kp_heading = 0.62;             // 航向跟踪比例增益 (px/deg，向海/向陆对称)
+    double kp_reverse = 0.42;             // 过零反号防画龙降增益 (px/deg)
+    double kd_heading = 0.055;            // 航向变化率阻尼微分增益 (px/(deg/s))
+    double kp_collide = 58.0;             // 深海边缘碰撞排斥比例增益 (px/ratio)
+    double kd_collide = 14.0;             // 深海边缘碰撞逼近率微分增益 (px/(ratio/s))
+    double kp_dist = 0.45;                // 干沙离岸回归比例增益 (px/px)
+    double max_collide_px = 44.0;         // 碰撞排斥项上限 (720p px)
+    double max_step_px = 48.0;            // 单拍总输出上限 (720p px)
     double deadband_px = 3.0;             // 输出死区，带内严格归零释放右手触点
+    double pivot_aw_thr = 0.55;           // 触发极端贴墙原地转出的前方深海阈值
+    double pivot_bearing_deg = 52.0;      // 触发极端贴墙原地转出的急内弯角阈值
+    int pivot_confirm_ticks = 2;          // 连续确认拍数（常规 90° 弯预瞄即可滑过，仅真贴墙才停步）
 };
 
 struct PureYawEdgePDInput {
@@ -545,11 +551,12 @@ struct PureYawEdgePDInput {
 
 struct PureYawEdgePDOutput {
     double yaw_dx_px = 0.0;               // 最终镜头横移指令 (720p px，0 表示释放右手零滑屏)
-    double composite_err_px = 0.0;        // 当前有效前瞻角 (deg)
-    double d_term_px = 0.0;               // 保留诊断字段
+    double composite_err_px = 0.0;        // 当前有效前瞻角 b_eff (deg)
+    double d_term_px = 0.0;               // 本拍微分阻尼总贡献 (航向 D + 碰撞逼近 D, 720p px)
     double ema_deep_oc = 0.0;
     double ema_aw = 0.0;
     bool urgent = false;
+    bool need_pivot = false;              // 极端 90° 贴墙需短暂停步原地转出（对齐 PC need_pivot）
 };
 
 class PureYawEdgePDController {
@@ -566,8 +573,11 @@ private:
     bool initialized_ = false;
     double ema_deep_oc_ = 0.0;
     double ema_aw_ = 0.0;
+    double prev_aw_ = 0.0;
     double prev_bearing_deg_ = 0.0;
+    double prev_db_dt_ = 0.0;
     double prev_yaw_dx_ = 0.0;
+    int wall_pivot_streak_ = 0;
 };
 
 } // namespace petit::coastal
