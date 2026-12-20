@@ -2475,6 +2475,10 @@ LineObservation observe_route(const ImageView& frame,
     const double tangent = angle(out.nearest, near.front());
     if (diff(tangent, heading) > 2.22) return out;
     out.heading = tangent;
+    out.target_xy = near.front();
+    if (!far.empty()) {
+        out.preview_xy = far.front();
+    }
     out.bend = far.empty() || diff(tangent, heading) > 0.42 ||
                diff(tangent, angle(out.nearest, far.front())) > 0.24;
     const Point target = out.bend ? near.front() : far.front();
@@ -2724,6 +2728,139 @@ RouteMotionSample route_motion_detail(const ImageView& prev,
 
 RouteMotionStatus route_motion(const ImageView& prev, const ImageView& cur) {
     return route_motion_detail(prev, cur).status;
+}
+
+std::optional<double> white_line_corner_leg_slope(const LineObservation& obs,
+                                                  std::optional<Point> player_xy,
+                                                  double min_run_px,
+                                                  double max_slope) {
+    if (obs.status != RouteStatus::Follow || !obs.target_xy.has_value() || !obs.preview_xy.has_value()) {
+        return std::nullopt;
+    }
+    const double px_x = static_cast<double>(player_xy.has_value() ? player_xy->x : obs.feet.x);
+    const double tx = static_cast<double>(obs.target_xy->x);
+    const double ty = static_cast<double>(obs.target_xy->y);
+    const double qx = static_cast<double>(obs.preview_xy->x);
+    const double qy = static_cast<double>(obs.preview_xy->y);
+    const double run = qx - tx;
+    if (std::abs(run) < min_run_px || (tx - px_x) * run < 0.0) {
+        return std::nullopt;
+    }
+    const double slope = (qy - ty) / run;
+    if (!std::isfinite(slope) || std::abs(slope) > max_slope) {
+        return std::nullopt;
+    }
+    return slope;
+}
+
+std::optional<double> white_line_corner_ahead_px(const LineObservation& obs,
+                                                 std::optional<Point> player_xy,
+                                                 std::optional<double> leg_slope,
+                                                 double min_run_px,
+                                                 double max_slope) {
+    const auto slope = white_line_corner_leg_slope(obs, player_xy, min_run_px, max_slope);
+    if (!slope.has_value()) {
+        return std::nullopt;
+    }
+    const Point feet_pt = player_xy.value_or(obs.feet);
+    const double px_x = static_cast<double>(feet_pt.x);
+    const double px_y = static_cast<double>(feet_pt.y);
+    const double tx = static_cast<double>(obs.target_xy->x);
+    const double ty = static_cast<double>(obs.target_xy->y);
+    const double use_slope = leg_slope.value_or(*slope);
+    return px_y - (ty + (px_x - tx) * use_slope);
+}
+
+void WhiteLineCornerApproachState::reset_on_lost_or_dead_end() noexcept {
+    last_tap_ahead_px.reset();
+    last_tap_held_s = 0.0;
+    corner_slopes.clear();
+    at_corner = false;
+}
+
+void WhiteLineCornerApproachState::reset_after_pause() noexcept {
+    last_tap_ahead_px.reset();
+    last_tap_held_s = 0.0;
+    corner_slopes.clear();
+}
+
+std::optional<double> WhiteLineCornerApproachState::evaluate_step(const LineObservation& obs,
+                                                                  bool align_camera,
+                                                                  bool pivoting,
+                                                                  bool after_pause,
+                                                                  double scale,
+                                                                  double held_s) {
+    const auto prev_tap_ahead = last_tap_ahead_px;
+    const double prev_tap_held = last_tap_held_s;
+    last_tap_ahead_px.reset();
+    last_tap_held_s = 0.0;
+    at_corner = false;
+
+    const double safe_scale = std::max(0.25, scale);
+    const std::optional<double> slope =
+        (align_camera && !pivoting)
+            ? white_line_corner_leg_slope(obs, std::nullopt, 36.0 * safe_scale)
+            : std::nullopt;
+
+    // 沙地/花丛在单帧会将远端前瞻点拉偏 10-15px；利用直行逼近期间视角不变的特性，
+    // 累帧收集斜率并额外计入一次水平先验 0.0 取中值，避免单帧歪斜导致过早转向或冲过拐点。
+    std::vector<double> slopes = after_pause ? std::vector<double>{} : corner_slopes;
+    if (slope.has_value()) {
+        slopes.push_back(*slope);
+    }
+    corner_slopes.clear();
+
+    std::optional<double> ahead;
+    if (slope.has_value()) {
+        std::vector<double> with_level = slopes;
+        with_level.push_back(0.0);
+        std::sort(with_level.begin(), with_level.end());
+        const size_t n = with_level.size();
+        const double med_slope =
+            (n % 2 == 1) ? with_level[n / 2] : 0.5 * (with_level[n / 2 - 1] + with_level[n / 2]);
+        ahead = white_line_corner_ahead_px(obs, std::nullopt, med_slope, 36.0 * safe_scale);
+    }
+
+    if (!ahead.has_value()) {
+        corner_steps = 0;
+        corner_stalls = 0;
+        corner_skip = false;
+        return std::nullopt;
+    }
+
+    if (prev_tap_ahead.has_value() && !after_pause && prev_tap_held > 1e-4) {
+        const double moved = *prev_tap_ahead - *ahead;
+        if (moved < kMinProgressPx720 * safe_scale) {
+            // 对齐上游 #758：单次点按未前进不直接判定受阻，连续 2 次无进展再交回常规转向。
+            ++corner_stalls;
+            if (corner_stalls >= kStallTapsLimit) {
+                corner_skip = true;
+            }
+        } else {
+            corner_stalls = 0;
+            const double sample =
+                std::clamp(moved / prev_tap_held, kMinTapPxPerS * safe_scale, kMaxTapPxPerS * safe_scale);
+            tap_px_per_s = 0.5 * (tap_px_per_s + sample);
+        }
+    }
+
+    if (corner_skip || *ahead > kMaxAheadPx720 * safe_scale) {
+        return std::nullopt;
+    }
+    if (*ahead <= kAtCornerThresholdPx720 * safe_scale) {
+        at_corner = true;
+        return std::nullopt;
+    }
+    ++corner_steps;
+    if (corner_steps > kMaxSteps) {
+        corner_skip = true;
+        return std::nullopt;
+    }
+
+    corner_slopes = std::move(slopes);
+    last_tap_ahead_px = *ahead;
+    last_tap_held_s = std::max(0.05, held_s);
+    return *ahead;
 }
 
 } // namespace petit
