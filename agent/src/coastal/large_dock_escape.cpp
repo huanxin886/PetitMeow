@@ -24,6 +24,12 @@ constexpr double kDodgeRepeatedStallRad = 1.65;     // 连续停滞微退+沿栏
 }  // namespace
 
 bool is_trapped_on_large_dock(const LargeDockScanSample& sample) noexcept {
+    const double eff_oc = std::max(sample.ocean_ratio, sample.raw_deep_ocean_ratio);
+    const double eff_land = std::max(sample.inland_grass_ratio, sample.inland_snow_ratio);
+    // 纯内陆草地/广场（零海面且高草地/雪地占比）绝不误判为大码头甲板。
+    if (eff_oc < 0.01 && eff_land >= 0.25) {
+        return false;
+    }
     if (sample.under_feet_px >= kLargeDockEnterUnderFeetPx) {
         return true;
     }

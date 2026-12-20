@@ -508,6 +508,245 @@ PETIT_TEST(large_dock_escape_trapped_and_clear_gates_prevent_false_success) {
     EXPECT_TRUE(filtered_choice.best_index != 5);
 }
 
+PETIT_TEST(pure_yaw_edge_pd_symmetric_smooth_pull_and_d_term_damping) {
+    PureYawEdgePDController ctrl_l;
+    PureYawEdgePDController ctrl_r;
+
+    PureYawEdgePDInput in_l{};
+    in_l.ocean_side = OceanSide::Left;
+    in_l.contour_bearing_deg = -24.0;
+    in_l.dist_to_lane_px = 65.0;
+    in_l.raw_deep_ocean_ratio = 0.30;
+    in_l.dt_s = 0.10;
+
+    PureYawEdgePDInput in_r = in_l;
+    in_r.ocean_side = OceanSide::Right;
+    in_r.contour_bearing_deg = 24.0;
+
+    const auto out_l1 = ctrl_l.step(in_l);
+    const auto out_r1 = ctrl_r.step(in_r);
+
+    // 1) 严格 L/R 镜像对称，单拍不超过 max_step_px。
+    EXPECT_TRUE(out_l1.yaw_dx_px < -6.0);
+    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px + out_r1.yaw_dx_px) < 1e-6);
+    EXPECT_TRUE(std::abs(out_l1.yaw_dx_px) <= ctrl_l.config().max_step_px + 1e-6);
+
+    // 2) 收敛中（-24° -> -16°）：微分 D 项必须与当前转向反号，产生提前刹车防过冲！
+    PureYawEdgePDInput conv_l = in_l;
+    conv_l.contour_bearing_deg = -16.0;
+    const auto out_conv = ctrl_l.step(conv_l);
+    EXPECT_TRUE(out_conv.d_term_px > 1.0);
+    EXPECT_TRUE(std::abs(out_conv.yaw_dx_px) < std::abs(out_l1.yaw_dx_px));
+}
+
+PETIT_TEST(pure_yaw_edge_pd_right_angle_wall_collision_pd_and_pivot) {
+    PureYawEdgePDController ctrl;
+
+    // 1) 直道贴边舒适带（|b|<=6.5°, aw<0.18, dist<=85px）：严格 0 滑屏！
+    PureYawEdgePDInput steady{};
+    steady.ocean_side = OceanSide::Right;
+    steady.contour_bearing_deg = 5.0;
+    steady.dist_to_lane_px = 45.0;
+    steady.ctrl_ocean_dist_px = 42.0;
+    steady.raw_deep_ocean_ratio = 0.36;
+    steady.raw_ahead_water_ratio = 0.10;
+    steady.dt_s = 0.10;
+    const auto out0 = ctrl.step(steady);
+    EXPECT_TRUE(std::abs(out0.yaw_dx_px) < 1e-6);
+    EXPECT_FALSE(out0.need_pivot);
+
+    // 2) 突然逼近 90° 深海碰撞体（aw: 0.10 -> 0.68, b=-58°）：碰撞排斥 P+D 强向陆转出，第 1 拍不立即停步。
+    PureYawEdgePDInput wall = steady;
+    wall.contour_bearing_deg = -58.0;
+    wall.raw_ahead_water_ratio = 0.68;
+    wall.feet_water_ratio = 0.28;
+    const auto out1 = ctrl.step(wall);
+    EXPECT_TRUE(out1.urgent);
+    EXPECT_TRUE(out1.yaw_dx_px < -25.0);
+    EXPECT_TRUE(out1.d_term_px < -5.0); // 碰撞逼近 D 项产生显著向陆排斥
+    EXPECT_FALSE(out1.need_pivot);
+    EXPECT_TRUE(std::abs(out1.yaw_dx_px) <= ctrl.config().max_step_px + 1e-6);
+
+    // 3) 连续第 2 拍仍贴脸深海墙 -> 触发 need_pivot 原地转出；脱墙后立刻退出 need_pivot。
+    const auto out2 = ctrl.step(wall);
+    EXPECT_TRUE(out2.need_pivot);
+    EXPECT_TRUE(out2.yaw_dx_px < -30.0);
+
+    PureYawEdgePDInput cleared = wall;
+    cleared.contour_bearing_deg = -25.0;
+    cleared.raw_ahead_water_ratio = 0.25;
+    const auto out3 = ctrl.step(cleared);
+    EXPECT_FALSE(out3.need_pivot);
+}
+
+PETIT_TEST(pure_yaw_edge_pd_reverse_damping_and_attenuated_grass_potential) {
+    PureYawEdgePDController ctrl;
+
+    // 1) 过零反号消振：刚从 +20° 反转到 -20° 时自动降为低增益防 S 形画龙。
+    PureYawEdgePDInput p1{};
+    p1.ocean_side = OceanSide::Right;
+    p1.contour_bearing_deg = 20.0;
+    p1.dist_to_lane_px = 45.0;
+    p1.ctrl_ocean_dist_px = 42.0;
+    p1.raw_deep_ocean_ratio = 0.36;
+    p1.dt_s = 0.10;
+    const auto o1 = ctrl.step(p1);
+
+    PureYawEdgePDInput p2 = p1;
+    p2.contour_bearing_deg = -20.0;
+    const auto o2 = ctrl.step(p2);
+    EXPECT_TRUE(o2.yaw_dx_px < 0.0);
+    EXPECT_TRUE(std::abs(o2.yaw_dx_px) < std::abs(o1.yaw_dx_px));
+
+    // 2) 真偏上草地（grass=0.22, aw=0.04, deep=0.20, b=-10°）：无深海墙，软势场全额拉海 (> +12px)。
+    PureYawEdgePDController ctrl_g;
+    PureYawEdgePDInput grass = p1;
+    grass.contour_bearing_deg = -10.0;
+    grass.raw_deep_ocean_ratio = 0.20;
+    grass.raw_ahead_water_ratio = 0.04;
+    grass.inland_grass_ratio = 0.22;
+    const auto o_g = ctrl_g.step(grass);
+    EXPECT_TRUE(o_g.urgent);
+    EXPECT_TRUE(o_g.yaw_dx_px > 12.0);
+}
+
+PETIT_TEST(pure_yaw_edge_pd_comfort_band_zero_swipe_and_low_deep_no_inland_kick) {
+    PureYawEdgePDController ctrl;
+
+    // 低深海无水墙时，即使 bearing 偶发向陆也绝不把角色踢上沙滩（被低海回归或软门控压住，不会向陆 < 0）。
+    PureYawEdgePDInput low_sea{};
+    low_sea.ocean_side = OceanSide::Right;
+    low_sea.contour_bearing_deg = -22.0;
+    low_sea.dist_to_lane_px = 50.0;
+    low_sea.ctrl_ocean_dist_px = 50.0;
+    low_sea.raw_deep_ocean_ratio = 0.12;
+    low_sea.raw_ahead_water_ratio = 0.05;
+    low_sea.feet_water_ratio = 0.40;
+    low_sea.dt_s = 0.10;
+    const auto out = ctrl.step(low_sea);
+    EXPECT_TRUE(out.yaw_dx_px >= 0.0);
+
+    // R132 回归：高 aw 帧后紧接低深海帧 (side=L, deep=10%, aw=8%, b=+104°)，严禁向陆猛甩，应受低海防甩海约束 (>=0 被阻断或拉海 <=0)。
+    PureYawEdgePDController ctrl2;
+    PureYawEdgePDInput prev_hi{};
+    prev_hi.ocean_side = OceanSide::Left;
+    prev_hi.contour_bearing_deg = 45.0;
+    prev_hi.raw_deep_ocean_ratio = 0.40;
+    prev_hi.raw_ahead_water_ratio = 0.60;
+    prev_hi.dt_s = 0.10;
+    (void)ctrl2.step(prev_hi);
+
+    PureYawEdgePDInput drop_lo{};
+    drop_lo.ocean_side = OceanSide::Left;
+    drop_lo.contour_bearing_deg = 104.0;
+    drop_lo.raw_deep_ocean_ratio = 0.10;
+    drop_lo.raw_ahead_water_ratio = 0.08;
+    drop_lo.feet_water_ratio = 0.0;
+    drop_lo.dt_s = 0.10;
+    const auto o_drop = ctrl2.step(drop_lo);
+    EXPECT_TRUE(o_drop.yaw_dx_px <= 0.0);
+}
+
+PETIT_TEST(pure_yaw_edge_pd_r142_closed_loop_regressions_and_narrow_grass_corner) {
+    // 1) 低深海无水墙不甩上干沙滩：deep=20%, aw=15%, b=-60° (side=R) -> 不向陆猛甩 (>= 0)。
+    PureYawEdgePDController ctrl;
+    PureYawEdgePDInput bay_in{};
+    bay_in.ocean_side = OceanSide::Right;
+    bay_in.contour_bearing_deg = -60.0;
+    bay_in.dist_to_lane_px = 42.0;
+    bay_in.ctrl_ocean_dist_px = 45.0;
+    bay_in.raw_deep_ocean_ratio = 0.20;
+    bay_in.raw_ahead_water_ratio = 0.15;
+    bay_in.feet_water_ratio = 0.10;
+    bay_in.dt_s = 0.10;
+    const auto o_bay = ctrl.step(bay_in);
+    EXPECT_TRUE(o_bay.yaw_dx_px >= 0.0);
+
+    // 2) 白浪贴边零误甩：常态踩浪 (feet=0.35, aw=0.12, deep=0.45, dist=36px, b=0°) 保持舒适带 0 滑屏。
+    PureYawEdgePDController ctrl_surf;
+    PureYawEdgePDInput surf_in{};
+    surf_in.ocean_side = OceanSide::Right;
+    surf_in.contour_bearing_deg = 0.0;
+    surf_in.dist_to_lane_px = 36.0;
+    surf_in.ctrl_ocean_dist_px = 36.0;
+    surf_in.raw_deep_ocean_ratio = 0.45;
+    surf_in.raw_ahead_water_ratio = 0.12;
+    surf_in.feet_water_ratio = 0.35;
+    surf_in.dt_s = 0.10;
+    const auto o_surf = ctrl_surf.step(surf_in);
+    EXPECT_TRUE(std::abs(o_surf.yaw_dx_px) < 1e-6);
+
+    // 3) 真干沙外漂主动拉回：干沙 (tidal=0) 离真深海 86px、b=4° 时温和向海拉回。
+    PureYawEdgePDInput sand_in = surf_in;
+    sand_in.contour_bearing_deg = 4.0;
+    sand_in.ctrl_ocean_dist_px = 86.0;
+    sand_in.tidal_ratio = 0.0;
+    sand_in.raw_deep_ocean_ratio = 0.30;
+    sand_in.feet_water_ratio = 0.0;
+    const auto o_sand = ctrl_surf.step(sand_in);
+    EXPECT_TRUE(o_sand.yaw_dx_px > 6.0);
+
+    // 4) R140 粉蘑菇浅滩 90° 弯角防死锁回归（RMX3888 t=186s：tidal=34%, deep=38%, dist=130px, b=-39°, aw=31%）：
+    //    必须平滑向左转出弯角 (< -12px)。
+    PureYawEdgePDController ctrl_tidal;
+    PureYawEdgePDInput tidal_corner{};
+    tidal_corner.ocean_side = OceanSide::Right;
+    tidal_corner.contour_bearing_deg = -39.0;
+    tidal_corner.dist_to_lane_px = 97.0;
+    tidal_corner.ctrl_ocean_dist_px = 130.0;
+    tidal_corner.tidal_ratio = 0.34;
+    tidal_corner.raw_deep_ocean_ratio = 0.38;
+    tidal_corner.raw_ahead_water_ratio = 0.31;
+    tidal_corner.feet_water_ratio = 0.0;
+    tidal_corner.dt_s = 0.10;
+    const auto o_tc = ctrl_tidal.step(tidal_corner);
+    EXPECT_TRUE(o_tc.yaw_dx_px < -12.0);
+
+    // 5) 远距预瞄提前入弯：前方 90° 内弯 (pb=-62°, b=-14°, deep=40%, aw=26%) 提前给出平滑左转 (< -12px)。
+    PureYawEdgePDController ctrl_prev;
+    PureYawEdgePDInput prev_in{};
+    prev_in.ocean_side = OceanSide::Right;
+    prev_in.contour_bearing_deg = -14.0;
+    prev_in.preview_bearing_deg = -62.0;
+    prev_in.dist_to_lane_px = 50.0;
+    prev_in.ctrl_ocean_dist_px = 60.0;
+    prev_in.tidal_ratio = 0.25;
+    prev_in.raw_deep_ocean_ratio = 0.40;
+    prev_in.raw_ahead_water_ratio = 0.26;
+    prev_in.dt_s = 0.10;
+    const auto o_prev = ctrl_prev.step(prev_in);
+    EXPECT_TRUE(o_prev.yaw_dx_px < -12.0);
+
+    // 6) R140 实机卡死序列闭环仿真（RMX3888 t=309s..441s 窄滩草角：side=L, deep=48~54%, aw=56~78%, grass=8~15%）：
+    //    每一拍都必须坚决向右转出直角 (> +20px)，绝不能再出现一帧反拉向左 (< 0) 把角色按进深海碰撞体！
+    PureYawEdgePDController ctrl_r140;
+    struct Sample { double deep, aw, b, pb, grass; };
+    const Sample seq[] = {
+        {0.48, 0.71,  97.0,  92.0, 0.08},
+        {0.54, 0.70,  86.0,  85.0, 0.10},
+        {0.44, 0.78, 106.0,  83.0, 0.12},
+        {0.54, 0.72, 112.0, 107.0, 0.15},
+        {0.36, 0.56,  32.0,  45.0, 0.08},
+    };
+    for (int i = 0; i < 5; ++i) {
+        PureYawEdgePDInput s_in{};
+        s_in.ocean_side = OceanSide::Left;
+        s_in.raw_deep_ocean_ratio = seq[i].deep;
+        s_in.raw_ahead_water_ratio = seq[i].aw;
+        s_in.contour_bearing_deg = seq[i].b;
+        s_in.preview_bearing_deg = seq[i].pb;
+        s_in.inland_grass_ratio = seq[i].grass;
+        s_in.ctrl_ocean_dist_px = 48.0;
+        s_in.dist_to_lane_px = 16.0;
+        s_in.dt_s = 0.10;
+        const auto so = ctrl_r140.step(s_in);
+        EXPECT_TRUE(so.yaw_dx_px > 20.0);
+        if (i >= 1 && i <= 3) {
+            EXPECT_TRUE(so.need_pivot);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
