@@ -79,13 +79,19 @@ interface NotificationProvider {
  */
 sealed interface NotificationSendResult {
     data object Success : NotificationSendResult
-    data class Failed(val message: UiText) : NotificationSendResult
-    data class Transient(val message: UiText) : NotificationSendResult
+    data class Failed(
+        val message: UiText,
+        val evidenceOverride: DeliveryEvidence? = null,
+    ) : NotificationSendResult
+    data class Transient(
+        val message: UiText,
+        val evidenceOverride: DeliveryEvidence? = null,
+    ) : NotificationSendResult
 
     fun toEvidence(): DeliveryEvidence = when (this) {
         Success -> DeliveryEvidence.Accepted
-        is Failed -> DeliveryEvidence.Failed("provider_failed")
-        is Transient -> DeliveryEvidence.Unknown
+        is Failed -> evidenceOverride ?: DeliveryEvidence.Failed("provider_failed")
+        is Transient -> evidenceOverride ?: DeliveryEvidence.Unknown
     }
 }
 

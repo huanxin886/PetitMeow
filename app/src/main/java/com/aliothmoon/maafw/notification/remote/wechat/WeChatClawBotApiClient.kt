@@ -251,32 +251,28 @@ class WeChatClawBotApiClient(
         const val MAX_TEXT_SCALAR_COUNT: Int = 1800
         const val ERROR_CODE_TOO_LONG: String = "weixin_too_long"
 
-        /** 按微信长文本上限（默认 1800 字符）切分回复，优先在换行处断开。 */
+        /** 按微信长文本上限（默认 1800 Unicode 标量）切分回复，优先在换行处断开。 */
         fun chunkReplyText(text: String, maxChars: Int = MAX_CHUNK_CHARS): List<String> {
             val safeLimit = maxChars.coerceAtLeast(1)
             if (text.isEmpty()) return emptyList()
-            if (text.length <= safeLimit) return listOf(text)
+            if (text.codePointCount(0, text.length) <= safeLimit) return listOf(text)
 
             val chunks = mutableListOf<String>()
             var start = 0
             while (start < text.length) {
-                val end = (start + safeLimit).coerceAtMost(text.length)
+                var end = start
+                var scalars = 0
+                while (end < text.length && scalars < safeLimit) {
+                    val cp = text.codePointAt(end)
+                    end += Character.charCount(cp)
+                    scalars++
+                }
                 if (end == text.length) {
                     chunks.add(text.substring(start, end))
                     break
                 }
                 val newlineIdx = text.lastIndexOf('\n', end - 1)
-                var splitAt = if (newlineIdx > start + safeLimit / 2) newlineIdx + 1 else end
-                if (splitAt > start && splitAt < text.length &&
-                    Character.isHighSurrogate(text[splitAt - 1]) &&
-                    Character.isLowSurrogate(text[splitAt])
-                ) {
-                    if (splitAt - 1 > start) {
-                        splitAt -= 1
-                    } else if (splitAt + 1 <= text.length) {
-                        splitAt += 1
-                    }
-                }
+                val splitAt = if (newlineIdx > start + (end - start) / 2) newlineIdx + 1 else end
                 chunks.add(text.substring(start, splitAt))
                 start = splitAt
             }

@@ -3289,4 +3289,41 @@
     <string name="neighbor_filter_unmet">未结识</string>
     <string name="neighbor_badge_settled">入住</string>
     <string name="neighbor_badge_met">结识</string>
+
+    <!-- Unit 5: #632 星订单整点提醒 & #681/#1098 微信 ClawBot 渠道与会话同步 -->
+    <string name="notification_provider_wechat_clawbot">微信 ClawBot</string>
+    <string name="star_order_section_title">星订单整点提醒</string>
+    <string name="star_order_enable_label">启用整点提醒</string>
+    <string name="star_order_enable_desc">默认关闭；无需连接游戏控制器，每逢整点发出本机与外部提醒，延迟超 60 秒自动跳过不补发。</string>
+    <string name="star_order_mute_label">本机静音</string>
+    <string name="star_order_mute_desc">仅静音本机双响提示音与提醒音效，不影响外部通知渠道推送。</string>
+    <string name="star_order_external_label">同步外部通知</string>
+    <string name="star_order_external_desc">复用已启用的自动推送渠道（如 QQ 机器人、微信 ClawBot、Webhook）。</string>
+    <string name="star_order_reminder_notify_title">星订单已刷新</string>
+    <string name="star_order_reminder_notify_body">打开游戏查看本轮星订单。</string>
+    <string name="wechat_session_status_label">连接与绑定状态</string>
+    <string name="wechat_phase_unbound">未绑定</string>
+    <string name="wechat_phase_bound">已绑定</string>
+    <string name="wechat_phase_paused">已暂停</string>
+    <string name="wechat_phase_rebinding">换绑中</string>
+    <string name="wechat_phase_revoked">授权已撤销</string>
+    <string name="wechat_phase_error">凭据异常</string>
+    <string name="wechat_label_api_base_url">ClawBot API 地址</string>
+    <string name="wechat_label_owner_user_id">绑定接收者 ID</string>
+    <string name="wechat_placeholder_owner_user_id">输入授权用户 ID（留空仅响应 /info）</string>
+    <string name="wechat_token_input_hint">输入 Bot Token（加密保存）</string>
+    <string name="wechat_token_rebind_hint">输入新 Bot Token 以完成换绑</string>
+    <string name="wechat_action_save_token">保存 Token</string>
+    <string name="wechat_action_rebind">换绑 Token</string>
+    <string name="wechat_action_clear_token">清除绑定</string>
+    <string name="wechat_token_saved_toast">微信 ClawBot Token 已加密保存</string>
+    <string name="wechat_token_save_failed_toast">Token 保存失败或渠道处于暂停状态，已清理异常绑定</string>
+    <string name="wechat_token_cleared_toast">已清除微信 ClawBot 加密绑定</string>
+    <string name="wechat_listener_hint">开启后按 1.5 秒间隔轮询 / 指令（普通聊天忽略）；遇到 REVOKED 自动挂起本地绑定。</string>
+    <string name="notification_err_wechat_base_url_empty">请先填写微信 ClawBot API 地址</string>
+    <string name="notification_err_wechat_token_empty">请先保存微信 ClawBot Bot Token</string>
+    <string name="notification_err_wechat_owner_empty">请先填写微信 ClawBot 绑定接收者 ID</string>
+    <string name="notification_err_wechat_revoked">微信 ClawBot 授权已被服务端撤销，请重新绑定</string>
+    <string name="notification_err_wechat_network">微信 ClawBot 网络请求超时或异常</string>
+    <string name="notification_err_wechat_send_failed">微信 ClawBot 发送失败：%1$s</string>
 </resources>

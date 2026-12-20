@@ -26,6 +26,7 @@ import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
+import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
 import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
@@ -242,10 +243,12 @@ class MaaFwApp : Application() {
         val discordCommandListener = koin.get<DiscordCommandListener>()
         val kookCommandListener = koin.get<KookCommandListener>()
         val weChatCommandListener = koin.get<WeChatCommandListener>()
+        val starOrderReminderScheduler = koin.get<StarOrderReminderScheduler>()
         telegramCommandListener.startWatching()
         discordCommandListener.startWatching()
         kookCommandListener.startWatching()
         weChatCommandListener.startWatching()
+        starOrderReminderScheduler.startWatching()
         registerShutdownHooks(
             koin,
             mcpServerManager,
@@ -254,6 +257,7 @@ class MaaFwApp : Application() {
             discordCommandListener,
             kookCommandListener,
             weChatCommandListener,
+            starOrderReminderScheduler,
         )
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
@@ -267,6 +271,7 @@ class MaaFwApp : Application() {
         discordCommandListener: DiscordCommandListener,
         kookCommandListener: KookCommandListener,
         weChatCommandListener: WeChatCommandListener,
+        starOrderReminderScheduler: StarOrderReminderScheduler,
     ) {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
@@ -285,6 +290,7 @@ class MaaFwApp : Application() {
                     discordCommandListener.stop()
                     kookCommandListener.stop()
                     weChatCommandListener.stop()
+                    starOrderReminderScheduler.stop()
                 },
                 shutdownRemote = { budgetMs ->
                     RemoteServiceManager.shutdownAndUnbind(budgetMs)

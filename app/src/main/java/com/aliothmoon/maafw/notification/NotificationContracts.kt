@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.live.LiveBackend
 import com.aliothmoon.maafw.notification.live.LiveCapability
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayState
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionSnapshot
 
 /**
  * 通知设置页的聚合态
@@ -34,6 +35,10 @@ data class NotificationUiState(
     val discordListenerRunning: Boolean = false,
     /** KOOK 双向远程指令监听实时运行态 */
     val kookListenerRunning: Boolean = false,
+    /** 微信 ClawBot 脱敏会话快照（#1098 E4） */
+    val wechatSession: WeChatSessionSnapshot = WeChatSessionSnapshot(),
+    /** 星订单整点提醒实时运行态（#632） */
+    val starOrderState: StarOrderReminderState = StarOrderReminderState(),
 )
 
 sealed interface NotificationIntent {
@@ -70,6 +75,18 @@ sealed interface NotificationIntent {
 
     /** 手动触发 QQ Bot 网关重连 */
     data object RetryQqBotGateway : NotificationIntent
+
+    /** 保存并加密微信 ClawBot Bot Token（#681/#1098） */
+    data class SaveWeChatToken(val token: String) : NotificationIntent
+
+    /** 清除已保存的微信 ClawBot 加密凭据并退出换绑/错误态 */
+    data object ClearWeChatToken : NotificationIntent
+
+    /** 进入微信 ClawBot 换绑流程 */
+    data object BeginWeChatRebind : NotificationIntent
+
+    /** 取消微信 ClawBot 换绑流程 */
+    data object CancelWeChatRebind : NotificationIntent
 }
 
 sealed interface NotificationEffect {

@@ -202,6 +202,12 @@ data class NotificationRunPermit(
                     settings.qqBotMarkdownTemplateId.trim(),
                     secretFingerprintProvider?.invoke(providerId).orEmpty(),
                 )
+                "WeChatClawBot" -> listOf(
+                    providerId,
+                    settings.wechatApiBaseUrl.trim().trimEnd('/'),
+                    settings.wechatOwnerUserId.trim(),
+                    secretFingerprintProvider?.invoke(providerId).orEmpty(),
+                )
                 else -> listOf(providerId)
             }
             return sha256Hex(parts.joinToString(FIELD_SEP))

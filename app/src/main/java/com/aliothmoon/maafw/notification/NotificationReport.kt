@@ -23,6 +23,7 @@ enum class NotificationReportStatus {
     PROGRESS,
     RADIANT_CATCH,
     NO_CATCH_ALERT,
+    STAR_ORDER,
     SCHEDULE_FAILED,
     TEST,
     ;
@@ -32,7 +33,7 @@ enum class NotificationReportStatus {
             SUCCESS, RADIANT_CATCH -> NotificationReportSeverity.SUCCESS
             PARTIAL, TIME_LIMIT, NO_CATCH_ALERT -> NotificationReportSeverity.WARNING
             ERROR, SERVICE_DIED, SCHEDULE_FAILED -> NotificationReportSeverity.ERROR
-            MANUAL_STOP, PROGRESS, TEST -> NotificationReportSeverity.INFO
+            MANUAL_STOP, PROGRESS, STAR_ORDER, TEST -> NotificationReportSeverity.INFO
         }
 
     val badgeEmoji: String
@@ -45,6 +46,7 @@ enum class NotificationReportStatus {
             PROGRESS -> "\uD83D\uDCCA"
             RADIANT_CATCH -> "\u2728"
             NO_CATCH_ALERT -> "\u26A0\uFE0F"
+            STAR_ORDER -> "\u2B50"
             TEST -> "\uD83D\uDD14"
         }
 
@@ -59,6 +61,7 @@ enum class NotificationReportStatus {
             PROGRESS -> "In Progress"
             RADIANT_CATCH -> "Radiant Catch"
             NO_CATCH_ALERT -> "No-Catch Alert"
+            STAR_ORDER -> "Star Order"
             SCHEDULE_FAILED -> "Schedule Failed"
             TEST -> "Test"
         }
@@ -229,6 +232,7 @@ data class ReportLabels(
             NotificationReportStatus.PROGRESS -> renderText(uiTextOf(R.string.notification_report_status_progress))
             NotificationReportStatus.RADIANT_CATCH -> renderText(uiTextOf(R.string.notification_report_status_radiant_catch))
             NotificationReportStatus.NO_CATCH_ALERT -> renderText(uiTextOf(R.string.notification_report_status_no_catch_alert))
+            NotificationReportStatus.STAR_ORDER -> renderText(uiTextOf(R.string.star_order_section_title))
             NotificationReportStatus.SCHEDULE_FAILED -> renderText(uiTextOf(R.string.notification_report_status_schedule_failed))
             NotificationReportStatus.TEST -> renderText(uiTextOf(R.string.notification_report_status_test))
         }

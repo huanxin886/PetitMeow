@@ -110,6 +110,7 @@ fun NotificationSettingsScreen(
         ) {
             item(key = "live") { RunNotificationCard(state, viewModel::onIntent, onOpenLiveStyle) }
             item(key = "internal") { InternalCard(state, viewModel::onIntent) }
+            item(key = "star_order") { StarOrderReminderCard(state, viewModel::onIntent) }
             item(key = "triggers") { TriggerCard(state, viewModel::onIntent) }
             items(NOTIFICATION_PROVIDER_ORDER, key = { it }) { id ->
                 ProviderCard(id, state, viewModel::onIntent)
@@ -608,6 +609,60 @@ private fun ProviderConfig(
         }
 
         "QQBot" -> QqBotConfigSection(state = state, onIntent = onIntent)
+
+        "WeChatClawBot" -> WeChatClawBotConfigSection(state = state, onIntent = onIntent)
+    }
+}
+
+@Composable
+private fun StarOrderReminderCard(
+    state: NotificationUiState,
+    onIntent: (NotificationIntent) -> Unit,
+) {
+    val enabled = state.settings.starOrderReminderEnabled.toPrefBoolean()
+    val muted = state.settings.starOrderReminderMuted.toPrefBoolean()
+    val externalEnabled = state.settings.starOrderExternalNotifyEnabled.toPrefBoolean(default = true)
+    MaaCard(title = stringResource(R.string.star_order_section_title)) {
+        MaaSwitchRow(
+            label = stringResource(R.string.star_order_enable_label),
+            checked = enabled,
+            onCheckedChange = { v ->
+                onIntent(NotificationIntent.UpdateSettings { copy(starOrderReminderEnabled = v.toString()) })
+            },
+        )
+        Text(
+            text = stringResource(R.string.star_order_enable_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        AnimatedVisibility(visible = enabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
+                MaaSwitchRow(
+                    label = stringResource(R.string.star_order_mute_label),
+                    checked = muted,
+                    onCheckedChange = { v ->
+                        onIntent(NotificationIntent.UpdateSettings { copy(starOrderReminderMuted = v.toString()) })
+                    },
+                )
+                Text(
+                    text = stringResource(R.string.star_order_mute_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                MaaSwitchRow(
+                    label = stringResource(R.string.star_order_external_label),
+                    checked = externalEnabled,
+                    onCheckedChange = { v ->
+                        onIntent(NotificationIntent.UpdateSettings { copy(starOrderExternalNotifyEnabled = v.toString()) })
+                    },
+                )
+                Text(
+                    text = stringResource(R.string.star_order_external_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -676,5 +731,6 @@ private fun providerNameRes(id: String): Int = when (id) {
     "QmsgV3" -> R.string.notification_provider_qmsg_v3
     "Gotify" -> R.string.notification_provider_gotify
     "QQBot" -> R.string.notification_provider_qq_bot
+    "WeChatClawBot" -> R.string.notification_provider_wechat_clawbot
     else -> R.string.notification_provider_custom_webhook
 }

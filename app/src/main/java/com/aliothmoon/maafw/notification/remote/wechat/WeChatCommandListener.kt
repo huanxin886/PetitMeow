@@ -36,6 +36,7 @@ class WeChatCommandListener(
     private val appScope: CoroutineScope,
     private val replyAdapter: WeChatReplyAdapter = WeChatReplyAdapter(apiClient),
     private val pollIntervalMs: Long = 1_500L,
+    private val sessionController: WeChatSessionController? = null,
 ) {
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
@@ -51,6 +52,7 @@ class WeChatCommandListener(
     fun startWatching() {
         if (watchJob != null) return
         watchJob = appScope.launch {
+            var lastBindingKey = ""
             combine(settingsManager.settings, secretStore.hasToken) { settings, hasToken ->
                 settings to hasToken
             }.collectLatest { (settings, hasToken) ->
@@ -58,14 +60,22 @@ class WeChatCommandListener(
                 pollJob = null
                 _running.value = false
                 latestEnabled = shouldListen(settings, hasToken)
+                sessionController?.syncFromSettings(settings, isListenerRunning = false)
                 if (!latestEnabled) return@collectLatest
                 val token = secretStore.readBotToken() ?: return@collectLatest
-                _bindingSuspended.value = false
+                val bindingKey = "${settings.wechatApiBaseUrl.trim()}|${settings.wechatOwnerUserId.trim()}|${secretStore.tokenFingerprintFlow.value}"
+                val controllerRevoked = sessionController?.snapshot?.value?.phase == WeChatSessionPhase.REVOKED
+                if (bindingKey != lastBindingKey || !controllerRevoked) {
+                    _bindingSuspended.value = false
+                    lastBindingKey = bindingKey
+                }
+                if (_bindingSuspended.value) return@collectLatest
                 pollJob = launch {
                     runPollingLoop(
                         baseUrl = settings.wechatApiBaseUrl.trim(),
                         botToken = token,
                         ownerUserId = settings.wechatOwnerUserId.trim(),
+                        settings = settings,
                     )
                 }
             }
@@ -94,6 +104,7 @@ class WeChatCommandListener(
         val updates = apiClient.fetchUpdates(baseUrl, botToken, currentCursor)
         if (updates.revoked) {
             _bindingSuspended.value = true
+            sessionController?.onRemoteRevoked()
             Timber.w("WeChatCommandListener: remote binding revoked, suspending channel")
             return updates.nextCursor
         }
@@ -143,6 +154,7 @@ class WeChatCommandListener(
             )
             if (sendRes.revoked) {
                 _bindingSuspended.value = true
+                sessionController?.onRemoteRevoked()
                 Timber.w("WeChatCommandListener: sendmessage reported REVOKED, suspending channel")
                 break
             }
@@ -154,8 +166,10 @@ class WeChatCommandListener(
         baseUrl: String,
         botToken: String,
         ownerUserId: String,
+        settings: NotificationSettings,
     ) {
         _running.value = true
+        sessionController?.syncFromSettings(settings, isListenerRunning = true)
         var cursor = ""
         var backoffMs = pollIntervalMs
         try {
@@ -176,6 +190,7 @@ class WeChatCommandListener(
             throw ce
         } finally {
             _running.value = false
+            sessionController?.syncFromSettings(settingsManager.current(), isListenerRunning = false)
         }
     }
 

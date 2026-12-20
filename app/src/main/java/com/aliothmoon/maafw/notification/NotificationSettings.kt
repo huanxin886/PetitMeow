@@ -106,4 +106,10 @@ data class NotificationSettings(
     @PrefKey(default = "false") val wechatCommandListenerEnabled: String = "false",
     @PrefKey(default = "") val wechatApiBaseUrl: String = "",
     @PrefKey(default = "") val wechatOwnerUserId: String = "",
+    /** 星订单整点提醒总开关（#632）：默认关闭，无需连接游戏控制器即可独立运行 */
+    @PrefKey(default = "false") val starOrderReminderEnabled: String = "false",
+    /** 星订单整点提醒本机静音开关（#632）：仅静音本机提示音，不影响外部推送 */
+    @PrefKey(default = "false") val starOrderReminderMuted: String = "false",
+    /** 星订单整点提醒同步外部通知开关（#632）：复用已启用自动推送渠道 */
+    @PrefKey(default = "true") val starOrderExternalNotifyEnabled: String = "true",
 )

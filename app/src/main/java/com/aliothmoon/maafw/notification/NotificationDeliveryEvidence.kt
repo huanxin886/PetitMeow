@@ -42,6 +42,7 @@ data class NotificationPolicyRevisions(
     val progressRev: Long = 0L,
     val woodcuttingRev: Long = 0L,
     val bazaarRev: Long = 0L,
+    val starOrderRev: Long = 0L,
 )
 
 class NotificationPolicyRevisionStore {
@@ -55,6 +56,7 @@ class NotificationPolicyRevisionStore {
     fun bumpProgress(): Long = update { it.copy(progressRev = it.progressRev + 1) }.progressRev
     fun bumpWoodcutting(): Long = update { it.copy(woodcuttingRev = it.woodcuttingRev + 1) }.woodcuttingRev
     fun bumpBazaar(): Long = update { it.copy(bazaarRev = it.bazaarRev + 1) }.bazaarRev
+    fun bumpStarOrder(): Long = update { it.copy(starOrderRev = it.starOrderRev + 1) }.starOrderRev
 
     /** 对比前后 [NotificationSettings]，自动递增发生变更的策略修订号。 */
     fun syncFromSettings(previous: NotificationSettings, next: NotificationSettings) {
@@ -74,6 +76,11 @@ class NotificationPolicyRevisionStore {
             previous.bazaarFishingIntervalMinutes != next.bazaarFishingIntervalMinutes
         ) {
             bumpBazaar()
+        }
+        if (previous.starOrderReminderEnabled != next.starOrderReminderEnabled ||
+            previous.starOrderExternalNotifyEnabled != next.starOrderExternalNotifyEnabled
+        ) {
+            bumpStarOrder()
         }
     }
 

@@ -3303,4 +3303,41 @@
     <string name="neighbor_filter_unmet">Unmet</string>
     <string name="neighbor_badge_settled">Settled</string>
     <string name="neighbor_badge_met">Met</string>
+
+    <!-- Unit 5: #632 Star-Order Hourly Alert & #681/#1098 WeChat ClawBot Channel & Session Sync -->
+    <string name="notification_provider_wechat_clawbot">WeChat ClawBot</string>
+    <string name="star_order_section_title">Star-Order Hourly Reminder</string>
+    <string name="star_order_enable_label">Enable Hourly Reminder</string>
+    <string name="star_order_enable_desc">Off by default; runs standalone without a game controller and skips stale alerts delayed over 60 seconds.</string>
+    <string name="star_order_mute_label">Mute Local Chime</string>
+    <string name="star_order_mute_desc">Silences local chime and notification sound only; external notifications still deliver.</string>
+    <string name="star_order_external_label">Send External Notifications</string>
+    <string name="star_order_external_desc">Reuses enabled auto-push channels (QQ Bot, WeChat ClawBot, Webhook, etc.).</string>
+    <string name="star_order_reminder_notify_title">Star Orders Refreshed</string>
+    <string name="star_order_reminder_notify_body">Open the game to check this hour\'s Star Orders.</string>
+    <string name="wechat_session_status_label">Binding &amp; Session Status</string>
+    <string name="wechat_phase_unbound">Unbound</string>
+    <string name="wechat_phase_bound">Bound</string>
+    <string name="wechat_phase_paused">Paused</string>
+    <string name="wechat_phase_rebinding">Rebinding</string>
+    <string name="wechat_phase_revoked">Revoked</string>
+    <string name="wechat_phase_error">Credential Error</string>
+    <string name="wechat_label_api_base_url">ClawBot API Base URL</string>
+    <string name="wechat_label_owner_user_id">Bound Recipient User ID</string>
+    <string name="wechat_placeholder_owner_user_id">Authorized user ID (leave blank for /info only)</string>
+    <string name="wechat_token_input_hint">Enter Bot Token (stored encrypted)</string>
+    <string name="wechat_token_rebind_hint">Enter new Bot Token to rebind</string>
+    <string name="wechat_action_save_token">Save Token</string>
+    <string name="wechat_action_rebind">Rebind Token</string>
+    <string name="wechat_action_clear_token">Clear Binding</string>
+    <string name="wechat_token_saved_toast">WeChat ClawBot token saved securely</string>
+    <string name="wechat_token_save_failed_toast">Failed to save token or channel is paused; stale binding cleared</string>
+    <string name="wechat_token_cleared_toast">WeChat ClawBot encrypted binding cleared</string>
+    <string name="wechat_listener_hint">Polls slash commands every 1.5s (normal chat ignored); suspends local binding automatically on REVOKED.</string>
+    <string name="notification_err_wechat_base_url_empty">Please enter the WeChat ClawBot API Base URL</string>
+    <string name="notification_err_wechat_token_empty">Please save a WeChat ClawBot Bot Token first</string>
+    <string name="notification_err_wechat_owner_empty">Please enter the bound WeChat ClawBot recipient User ID</string>
+    <string name="notification_err_wechat_revoked">WeChat ClawBot authorization was revoked remotely; please rebind</string>
+    <string name="notification_err_wechat_network">WeChat ClawBot network request failed or timed out</string>
+    <string name="notification_err_wechat_send_failed">WeChat ClawBot send failed: %1$s</string>
 </resources>
