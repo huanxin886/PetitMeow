@@ -702,6 +702,23 @@ PETIT_TEST(pure_yaw_edge_pd_r139_ocean_floor_and_surf_foam_hugging) {
     prev_narrow.raw_deep_ocean_ratio = 0.24;
     const auto o_prev_narrow = ctrl_prev_narrow.step(prev_narrow);
     EXPECT_TRUE(std::abs(o_prev_narrow.yaw_dx_px) < 1e-6);
+
+    // 6) R141 窄滩草角防顶深海墙回归（复现 RMX3888 t=309s：side=L, deep=48%, aw=71%, dist=49px, b=+97°, grass=8%）：
+    // 绝不可被边缘 8% 草地触发 grass_guard 反拉向海 (<0)，必须果断向右转出 90° 弯角 (> +15px)！
+    PureYawEdgePDController ctrl_narrow_grass;
+    PureYawEdgePDInput ng_in{};
+    ng_in.ocean_side = OceanSide::Left;
+    ng_in.contour_bearing_deg = 97.0;
+    ng_in.preview_bearing_deg = 92.0;
+    ng_in.dist_to_lane_px = 14.0;
+    ng_in.ctrl_ocean_dist_px = 49.0;
+    ng_in.tidal_ratio = 0.16;
+    ng_in.raw_deep_ocean_ratio = 0.48;
+    ng_in.raw_ahead_water_ratio = 0.71;
+    ng_in.inland_grass_ratio = 0.08;
+    ng_in.dt_s = 0.10;
+    const auto o_ng = ctrl_narrow_grass.step(ng_in);
+    EXPECT_TRUE(o_ng.yaw_dx_px > 15.0);
 }
 
 } // namespace

@@ -996,13 +996,19 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         }
     }
     const double prev_b = prev_bearing_deg_;
-    const bool grass_guard = (in.inland_grass_ratio >= 0.04 || in.inland_snow_ratio >= 0.10);
     const bool has_real_deep_sea = (raw_deep >= 0.26);
-    // R139/R140：角色常态踩在白浪/浅水缘上行走，仅正前方真深海前墙 (raw_aw >= 0.40) 或深踩水且前方有水才触发向陆兜底；
-    // 干沙外漂 (drifting_onto_sand) 仅在真正干沙滩 (tidal < 0.12) 且等高线未要求向陆过弯 (b*sea_sign >= -8°) 时触发，
-    // 彻底杜绝浅滩 90° 弯角因 raw_ocean_dist=130px 被误判干沙反拉进水墙造成 +35px/-25px 死锁乒乓！
+    // R139/R140/R141：角色常态踩在白浪/浅水缘上行走，仅正前方真深海前墙 (raw_aw >= 0.40) 或深踩水且前方有水才触发向陆兜底；
+    // 干沙外漂 (drifting_onto_sand) 仅在真正干沙滩 (tidal < 0.12) 且等高线未要求向陆过弯 (b*sea_sign >= -8°) 时触发；
+    // 草/雪护栏 (grass_guard) 严禁在深海充裕 (>=28%) 或正前方有水墙 (>=25%) 时误触发，
+    // 否则窄滩边草角 (grass=5~8%, deep=48~54%, aw=70%) 会把角色反手按进深海空气墙死锁！
     const bool ahead_deep_wall =
         has_real_deep_sea && (raw_aw >= 0.40 || (in.feet_water_ratio >= 0.42 && raw_aw >= 0.24));
+    const bool grass_guard =
+        !ahead_deep_wall &&
+        (raw_aw < 0.22) &&
+        ((in.inland_grass_ratio >= 0.10 && raw_deep < 0.38) ||
+         (in.inland_grass_ratio >= 0.06 && raw_deep < 0.26) ||
+         (in.inland_snow_ratio >= 0.14 && raw_deep < 0.35));
     const bool ocean_slipping_away =
         !ahead_deep_wall && (raw_deep < 0.20) && (raw_aw < 0.18) && (in.feet_water_ratio < 0.12);
     const bool on_dry_sand = (in.tidal_ratio < 0.12);
