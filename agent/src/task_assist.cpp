@@ -121,6 +121,12 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
             } else if (b != phase && (t - phase_t) >= RhythmDetector::kMinBarSwitchS) {
                 if (phase == RhythmBanner::Listen && b == RhythmBanner::Play) {
                     pending_notes = RhythmDetector::parse_listen_notes(samples, phase_t, t);
+                    // #776：慢速曲目首轮开场 3-2-1 倒计时校准。
+                    if (bars_replayed == 0 && !pending_notes.empty()) {
+                        auto [calibrated, _est_bar] =
+                            RhythmDetector::calibrate_initial_listen_notes(pending_notes, t - phase_t);
+                        pending_notes = std::move(calibrated);
+                    }
                     next_note_idx = 0;
                     if (!pending_notes.empty()) ++bars_replayed;
                 } else if (b == RhythmBanner::Listen) {
@@ -144,13 +150,14 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
         if (phase == RhythmBanner::Listen && rd.has_host_templates()) {
             const Rect host_roi = ctx.mapper->roi("rhythm_host");
             const Image hgray = to_gray8(fv.subview(host_roi));
-            const double motion = RhythmDetector::compute_pose_motion(hgray.view(), pose_hist, t);
+            const auto mm = RhythmDetector::compute_pose_motion_metrics(hgray.view(), pose_hist, t);
             pose_hist.emplace_back(t, hgray.clone());
             while (pose_hist.size() > 10 && (t - pose_hist.front().first) > 0.14) {
                 pose_hist.erase(pose_hist.begin());
             }
             const auto pr = rd.match_host_pose(fv, *ctx.mapper);
-            samples.push_back({t, pr.pose, pr.score, pr.margin(), motion});
+            samples.push_back({t, pr.pose, pr.score, pr.margin(), mm.mean,
+                               pr.primary_score, mm.local_p90, mm.is_duplicate, mm.valid});
         }
 
         ctx.clock->sleep_s(0.015);

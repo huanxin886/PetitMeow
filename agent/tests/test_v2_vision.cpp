@@ -854,3 +854,74 @@ PETIT_TEST(FastBiteLocalRoiAndPondTuningConfig) {
         EXPECT_FALSE(miss_far.has_value());
     }
 }
+
+PETIT_TEST(RhythmRetriggerLookaheadAndRound1Calibration) {
+    // 1. #776 快歌小节尾部同键连击回弹前瞻（在 t_play - end_margin 到 t_play 区间完成回升）。
+    {
+        std::vector<petit::RhythmSample> seq;
+        const double t0 = 20.0;
+        const double t1 = 21.60; // bar = 1.60s, end_margin = 0.04s -> window 截断于 21.56s
+        // t=20.20: 首次切姿 A，local_motion=45.0
+        seq.push_back({20.20, petit::RhythmPose::A, 0.92, 0.30, 14.0, 0.92, 45.0, false, true});
+        seq.push_back({20.24, petit::RhythmPose::A, 0.93, 0.30, 8.0, 0.93, 20.0, false, true});
+        // 稳定谷底（local_motion=12.0 < 23.0 武装）
+        seq.push_back({20.60, petit::RhythmPose::A, 0.94, 0.32, 4.0, 0.94, 12.0, false, true});
+        // 重复卡顿帧应被跳过，不误触发
+        seq.push_back({20.64, petit::RhythmPose::A, 0.94, 0.32, 0.1, 0.94, 0.2, true, true});
+        // 小节尾部 t=21.44 (距 t_play=0.16s <= 0.26s)：深谷起手 + 局部运动 38.0 >= 34.0
+        seq.push_back({21.44, petit::RhythmPose::A, 0.78, 0.22, 12.0, 0.78, 38.0, false, true});
+        // 落在 t_play - end_margin (21.56) 之后的尾帧，驱动 2 帧回升（+0.05）
+        seq.push_back({21.50, petit::RhythmPose::A, 0.80, 0.24, 11.0, 0.80, 35.0, false, true});
+        seq.push_back({21.58, petit::RhythmPose::A, 0.83, 0.26, 9.0, 0.83, 26.0, false, true});
+
+        const auto notes = petit::RhythmDetector::parse_listen_notes(seq, t0, t1);
+        EXPECT_EQ(notes.size(), std::size_t{2});
+        EXPECT_EQ(notes[0].key, petit::RhythmPose::A);
+        EXPECT_FALSE(notes[0].is_retrig);
+        EXPECT_EQ(notes[1].key, petit::RhythmPose::A);
+        EXPECT_TRUE(notes[1].is_retrig);
+    }
+
+    // 2. #776 深谷 3 帧连续回升（dip >= 0.105 && gain >= 0.042 && rising >= 3）。
+    {
+        std::vector<petit::RhythmSample> seq;
+        const double t0 = 30.0;
+        const double t1 = 32.0;
+        seq.push_back({30.20, petit::RhythmPose::D, 0.92, 0.30, 14.0, 0.92, 42.0, false, true});
+        seq.push_back({30.24, petit::RhythmPose::D, 0.93, 0.30, 8.0, 0.93, 18.0, false, true});
+        seq.push_back({30.50, petit::RhythmPose::D, 0.94, 0.32, 4.0, 0.94, 10.0, false, true});
+        // 深谷 dip = 0.94 - 0.82 = 0.12 >= 0.105，随后 3 帧缓慢回升至 0.868 (gain=0.048 >= 0.042)
+        seq.push_back({30.80, petit::RhythmPose::D, 0.82, 0.20, 11.0, 0.82, 28.0, false, true});
+        seq.push_back({30.84, petit::RhythmPose::D, 0.835, 0.21, 9.0, 0.835, 22.0, false, true});
+        seq.push_back({30.88, petit::RhythmPose::D, 0.852, 0.22, 8.0, 0.852, 18.0, false, true});
+        seq.push_back({30.92, petit::RhythmPose::D, 0.868, 0.24, 6.0, 0.868, 15.0, false, true});
+
+        const auto notes = petit::RhythmDetector::parse_listen_notes(seq, t0, t1);
+        EXPECT_EQ(notes.size(), std::size_t{2});
+        EXPECT_TRUE(notes[1].is_retrig);
+    }
+
+    // 3. #776 慢速曲目首轮 7/8 小节校准（true_bar = 2.80s，observed = 2.45s，倒计时占位 0.35s）。
+    {
+        const double true_bar = 2.80;
+        const double step = true_bar / 8.0; // 0.35s
+        const double obs_bar = 2.45;        // 7/8 * 2.80s
+        const double delta = true_bar - obs_bar;
+        const double lag = petit::RhythmDetector::kInitialBarCalibOnsetLagS;
+        // 真实位于第 2, 4, 6 八分音符拍点
+        std::vector<petit::RhythmNote> raw = {
+            {2.0 * step - delta + lag, petit::RhythmPose::A, false, 0.90},
+            {4.0 * step - delta + lag, petit::RhythmPose::W, false, 0.90},
+            {6.0 * step - delta + lag, petit::RhythmPose::D, false, 0.90},
+        };
+        const auto [cal, est_bar] = petit::RhythmDetector::calibrate_initial_listen_notes(raw, obs_bar);
+        EXPECT_EQ(cal.size(), raw.size());
+        EXPECT_TRUE(std::abs(est_bar - true_bar) < 0.02);
+        EXPECT_TRUE(std::abs(cal[0].offset_s - (2.0 * step + lag)) < 0.02);
+
+        // 快歌（bar < 2.20s）不做首轮拉伸
+        const auto [fast_cal, fast_bar] = petit::RhythmDetector::calibrate_initial_listen_notes(raw, 1.80);
+        EXPECT_TRUE(std::abs(fast_bar - 1.80) < 1e-6);
+        EXPECT_TRUE(std::abs(fast_cal[0].offset_s - raw[0].offset_s) < 1e-6);
+    }
+}
