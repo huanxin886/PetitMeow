@@ -146,17 +146,18 @@ void test_02_10_allow_spinning_ack_reflects_real_state() {
     petit::set_ort_allow_spinning_disabled_for_test(false);
 }
 
-// 3. 02-11：TouchGuard::click 失败时保留活跃触点以便 emergency_stop() 释放
+// 3. 02-11：TouchGuard::click 失败时立即尝试 touch_up；若补救失败则保留活跃触点供 emergency_stop() 释放
 class FailingClickBackend : public petit::ITouchBackend {
 public:
     bool click_result = true;
+    bool touch_up_result = true;
     std::vector<int> released_contacts;
 
     bool touch_down(int, int, int, int) override { return true; }
     bool touch_move(int, int, int, int) override { return true; }
     bool touch_up(int contact) override {
         released_contacts.push_back(contact);
-        return true;
+        return touch_up_result;
     }
     bool click(int, int, int, int) override { return click_result; }
     bool swipe(int, int, int, int, int, int, int) override { return true; }
@@ -170,13 +171,24 @@ void test_02_11_touch_guard_click_tracks_active_on_failure() {
     check(guard.click(100, 200, 2), "02-11 succeeding click returns true");
     check(!guard.is_pressed(2), "02-11 succeeding click clears active contact");
 
+    // 失败但即时 touch_up 成功：立即清理活跃触点。
     backend.click_result = false;
+    backend.touch_up_result = true;
+    check(!guard.click(100, 200, 2), "02-11 failing click with immediate touch_up returns false");
+    check(!guard.is_pressed(2), "02-11 failing click cleared when immediate touch_up succeeds");
+    check(backend.released_contacts.size() == 1 && backend.released_contacts[0] == 2,
+          "02-11 failing click invokes immediate touch_up");
+
+    // 失败且即时 touch_up 也失败：保留活跃触点供 emergency_stop() 补救释放。
+    backend.released_contacts.clear();
+    backend.touch_up_result = false;
     check(!guard.click(100, 200, 3), "02-11 failing click returns false");
     check(guard.is_pressed(3), "02-11 failing click leaves contact active for recovery");
 
+    backend.touch_up_result = true;
     guard.emergency_stop();
     check(!guard.is_pressed(3), "02-11 emergency_stop clears failed click contact");
-    check(backend.released_contacts.size() == 1 && backend.released_contacts[0] == 3,
+    check(backend.released_contacts.size() == 2 && backend.released_contacts[1] == 3,
           "02-11 emergency_stop calls touch_up on failed click contact");
 }
 
