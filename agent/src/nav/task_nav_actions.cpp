@@ -1220,6 +1220,29 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             }
         }
     }
+    auto parse_hhmm = [](const std::string& s) -> int {
+        std::size_t a = 0;
+        while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+        std::size_t b = s.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+        const std::string t = s.substr(a, b - a);
+        const std::size_t colon = t.find(':');
+        if (colon == std::string::npos || colon == 0 || colon > 2 || t.size() - colon - 1 != 2) {
+            return -1;
+        }
+        auto all_digits = [](std::string_view sv) {
+            for (char ch : sv) {
+                if (ch < '0' || ch > '9') return false;
+            }
+            return !sv.empty();
+        };
+        const std::string_view hs(t.data(), colon);
+        const std::string_view ms(t.data() + colon + 1, 2);
+        if (!all_digits(hs) || !all_digits(ms)) return -1;
+        const int h = std::stoi(std::string(hs));
+        const int m = std::stoi(std::string(ms));
+        return (h >= 0 && h < 24 && m >= 0 && m < 60) ? (60 * h + m) : -1;
+    };
     if (const auto* f = o.find("sun_hours")) {
         const auto text = f->as_string_or("");
         auto minutes = [&](std::size_t i) -> int {
@@ -1237,6 +1260,25 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
         c.valid = c.valid && text.size() == 11 && text[5] == '-' &&
                   (c.sunrise = minutes(0)) >= 0 && (c.sunset = minutes(6)) >= 0 &&
                   c.sunrise != c.sunset;
+    }
+    if (const auto* f = o.find("sunrise"); f && f->is_string()) {
+        const int sr = parse_hhmm(f->as_string());
+        if (sr >= 0) {
+            c.sunrise = sr;
+        } else {
+            c.valid = false;
+        }
+    }
+    if (const auto* f = o.find("sunset"); f && f->is_string()) {
+        const int ss = parse_hhmm(f->as_string());
+        if (ss >= 0) {
+            c.sunset = ss;
+        } else {
+            c.valid = false;
+        }
+    }
+    if (c.sunrise == c.sunset) {
+        c.valid = false;
     }
     if (const auto* f = o.find("max_trees")) c.max_trees = std::clamp(f->as_int(c.max_trees), 0, 500);
     if (const auto* f = o.find("hits_per_tree")) {
@@ -1272,6 +1314,7 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             c.hold_chop_seconds = sec;
         }
     }
+    if (const auto* f = o.find("auto_pickup")) c.auto_pickup = f->as_bool(c.auto_pickup);
     if (const auto* f = o.find("auto_eat")) c.auto_eat = f->as_bool(c.auto_eat);
     if (const auto* f = o.find("nav_timeout_per_tree_s")) {
         c.nav_timeout_per_tree_s = std::clamp(f->as_double(c.nav_timeout_per_tree_s), 5.0, 180.0);

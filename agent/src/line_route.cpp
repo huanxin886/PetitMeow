@@ -2104,14 +2104,14 @@ LineObservation observe_route(const ImageView& frame,
                     // 并禁止跨开放水域桥接，绝不误桥到对面平行白线或真死路。
                     const double ux = std::cos(heading);
                     const double uy = std::sin(heading);
-                    const double max_across = 42.0 * scale;
+                    const double max_across = 68.0 * scale;
                     const double min_ahead = 16.0 * scale;
                     const double max_ahead = 140.0 * scale;
                     const double min_behind = 8.0 * scale;
                     const double max_behind = 100.0 * scale;
                     const double max_bridge_span = 210.0 * scale;
-                    const double max_lateral_shift = 32.0 * scale;
-                    constexpr double kMaxBridgeAngleDiffRad = 0.25;
+                    const double max_foot_to_bridge = 36.0 * scale;
+                    constexpr double kMaxBridgeAngleDiffRad = 0.58;
                     bool has_ahead = false;
                     bool has_behind = false;
                     double best_ahead_score = 1e9;
@@ -2169,12 +2169,19 @@ LineObservation observe_route(const ImageView& frame,
                         -uy * static_cast<double>(behind_ctr.x - out.feet.x) +
                         ux * static_cast<double>(behind_ctr.y - out.feet.y);
                     const double span = (has_ahead && has_behind) ? distance(ahead_ctr, behind_ctr) : 1e9;
-                    const double lateral_shift = std::abs(ahead_ctr_across - behind_ctr_across);
+                    const double foot_to_bridge =
+                        (has_ahead && has_behind && span > 1e-3)
+                            ? std::abs(static_cast<double>(ahead_ctr.x - behind_ctr.x) *
+                                           static_cast<double>(out.feet.y - behind_ctr.y) -
+                                       static_cast<double>(ahead_ctr.y - behind_ctr.y) *
+                                           static_cast<double>(out.feet.x - behind_ctr.x)) /
+                                  span
+                            : 1e9;
                     const bool collinear = has_ahead && has_behind &&
                                            std::abs(ahead_ctr_across) <= max_across &&
                                            std::abs(behind_ctr_across) <= max_across &&
                                            span <= max_bridge_span &&
-                                           lateral_shift <= max_lateral_shift &&
+                                           foot_to_bridge <= max_foot_to_bridge &&
                                            diff(angle(behind_ctr, ahead_ctr), heading) <= kMaxBridgeAngleDiffRad;
                     if (collinear) {
                         const Image wa_full = (!water_mask.empty() && water_mask.channels() == 1)

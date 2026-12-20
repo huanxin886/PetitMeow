@@ -153,6 +153,7 @@ struct AutoWoodcuttingConfig {
     int hits_per_tree = 3;             // [1, 8]
     std::string chop_mode = "tap";     // "tap"（默认计次点击）| "hold"（长按连续挥斧）
     double hold_chop_seconds = 3.5;    // [1.0, 15.0]，仅 chop_mode == "hold" 生效
+    bool auto_pickup = true;
     bool auto_eat = true;
     double nav_timeout_per_tree_s = 45.0;
     double max_total_minutes = 60.0;

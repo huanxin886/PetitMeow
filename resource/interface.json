@@ -823,8 +823,8 @@
     {
       "name": "PetitAutoWoodcutting",
       "entry": "PetitAutoWoodcutting",
-      "label": "白线砍树",
-      "description": "沿单宽耕种土路上的白线巡走，按路旁原始沙土砖站点停步砍树（可按需先摇树再砍，自动拾取掉落物）。不打开大地图、不依赖旧岛屿缓存；支持无文字纯图标主动作钮识别，也支持在 overrides 目录放置自定义斧头校准图覆盖。",
+      "label": "自动砍树",
+      "description": "路线铺法：路面铺「耕种土路」，路中间印上「印花 → 绿茵场」白线，砍树点铺「原始沙土路」。默认启用 AI 增强识别（自动俯视 + 沿白线巡走 + 停步长按挥斧 + 自动拾取）。",
       "group": [
         "assist"
       ],
@@ -833,19 +833,7 @@
       ],
       "default_check": false,
       "option": [
-        "Wood_RouteStyle",
-        "Wood_SpeciesMode",
-        "TreeChopping_LineDetector",
-        "Wood_SunHours",
-        "Wood_MaxTrees",
-        "Wood_ChopMode",
-        "Wood_HitsPerTree",
-        "Wood_HoldChopSeconds",
-        "Wood_AutoEat",
-        "Wood_AutoJump",
-        "Wood_NavTimeoutPerTreeS",
-        "Wood_MaxTotalMinutes",
-        "Wood_CustomStop"
+        "Wood_RouteStyle"
       ]
     },
     {
@@ -8952,173 +8940,45 @@
         }
       }
     },
-    "Wood_SpeciesMode": {
-      "type": "select",
-      "label": "砍树方式",
-      "description": "在沙土站点砍树；先摇果只在识别到明确摇树提示时尝试。三种旧计划专用模式会停止并提示修改，不会改成砍树。",
-      "default_case": "all",
-      "cases": [
-        {
-          "name": "all",
-          "label": "砍标记站点的树（默认）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "all"
-              }
-            }
-          }
-        },
-        {
-          "name": "shake_then_chop",
-          "label": "有摇树提示时先摇果，再砍树",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "shake_then_chop"
-              }
-            }
-          }
-        },
-        {
-          "name": "shake_only",
-          "label": "旧计划：仅摇果（不兼容，会停止）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "shake_only"
-              }
-            }
-          }
-        },
-        {
-          "name": "fruit_only",
-          "label": "旧计划：仅果树（不兼容，会停止）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "fruit_only"
-              }
-            }
-          }
-        },
-        {
-          "name": "plain_only",
-          "label": "旧计划：仅普通树（不兼容，会停止）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "plain_only"
-              }
-            }
-          }
-        }
-      ]
-    },
     "Wood_SunHours": {
       "type": "input",
-      "label": "游戏服务器日照时段（UTC+8）",
-      "description": "日出–日落，用于补偿白线在夜间和清晨或黄昏的颜色变化；与手机时区无关。",
+      "label": "游戏日照设置（日出 / 日落）",
+      "description": "按游戏内气象钟设置的日出与日落时间（UTC+8），用于补偿白线在清晨、黄昏与夜间的颜色变化。",
       "inputs": [
         {
-          "name": "sun_hours",
-          "label": "日出–日落（HH:mm-HH:mm）",
+          "name": "sunrise",
+          "label": "日出时间",
           "pipeline_type": "string",
-          "default": "07:00-16:00",
-          "verify": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$",
-          "pattern_msg": "请输入 UTC+8 24 小时时段，例如 07:00-16:00"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "sun_hours": "{sun_hours}"
-          }
-        }
-      }
-    },
-    "Wood_MaxTrees": {
-      "type": "input",
-      "label": "单次最大采集棵数",
-      "description": "最多处理的标记站点数，0 表示不限，仍受线路结束和总时长限制。",
-      "inputs": [
-        {
-          "name": "max_trees",
-          "label": "最大棵数（0=不限，0–500）",
-          "pipeline_type": "int",
-          "default": "0",
-          "verify": "^([0-9]|[1-9][0-9]|[1-4][0-9][0-9]|500)$",
-          "pattern_msg": "请输入 0 到 500 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "max_trees": "{max_trees}"
-          }
-        }
-      }
-    },
-    "Wood_ChopMode": {
-      "type": "select",
-      "label": "挥斧方式",
-      "description": "默认使用计次点击（逐斧确认命中）；长按模式将持续按住挥斧键并在树倒或出现掉落物时提前松手。",
-      "default_case": "tap",
-      "cases": [
-        {
-          "name": "tap",
-          "label": "计次点击（默认）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "chop_mode": "tap"
-              }
-            }
-          }
+          "default": "07:00",
+          "verify": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$",
+          "pattern_msg": "请输入 24 小时时间，例如 07:00"
         },
         {
-          "name": "hold",
-          "label": "长按连续挥斧",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "chop_mode": "hold"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "Wood_HitsPerTree": {
-      "type": "input",
-      "label": "每棵树挥斧次数",
-      "description": "每个有站点的树最多挥斧 1–8 次，默认 3。",
-      "inputs": [
-        {
-          "name": "hits_per_tree",
-          "label": "挥斧次数（1–8）",
-          "pipeline_type": "int",
-          "default": "3",
-          "verify": "^[1-8]$",
-          "pattern_msg": "请输入 1 到 8 之间的整数"
+          "name": "sunset",
+          "label": "日落时间",
+          "pipeline_type": "string",
+          "default": "16:00",
+          "verify": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$",
+          "pattern_msg": "请输入 24 小时时间，例如 16:00"
         }
       ],
       "pipeline_override": {
         "PetitAutoWoodcutting": {
           "custom_action_param": {
-            "hits_per_tree": "{hits_per_tree}"
+            "sunrise": "{sunrise}",
+            "sunset": "{sunset}"
           }
         }
       }
     },
     "Wood_HoldChopSeconds": {
       "type": "input",
-      "label": "长按连续挥斧时长（秒）",
-      "description": "仅「挥斧方式」选择长按连续挥斧时生效，支持 1–15 秒（可含小数，默认 3.5）；树倒或出现掉落物时将提前松手。",
+      "label": "挥斧长按总时长（秒）",
+      "description": "到站后持续按住挥斧键的最长时长（1–15 秒，默认 3.5）；检测到树倒或掉落物时会提前松手。",
       "inputs": [
         {
           "name": "hold_chop_seconds",
-          "label": "长按秒数（1–15）",
+          "label": "挥斧长按总时长（秒）",
           "pipeline_type": "string",
           "default": "3.5",
           "verify": "^([1-9](\\.[0-9]{1,2})?|1[0-4](\\.[0-9]{1,2})?|15(\\.0{1,2})?)$",
@@ -9128,14 +8988,45 @@
       "pipeline_override": {
         "PetitAutoWoodcutting": {
           "custom_action_param": {
+            "chop_mode": "hold",
             "hold_chop_seconds": "{hold_chop_seconds}"
           }
         }
       }
     },
+    "Wood_AutoPickup": {
+      "type": "switch",
+      "label": "自动拾取",
+      "description": "砍倒树木后自动拾取地面木头与果实掉落物。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "auto_pickup": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "auto_pickup": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Wood_AutoEat": {
       "type": "switch",
-      "label": "零饥饿自动补食",
+      "label": "饥饿值为 0 时自动吃食物",
       "description": "检测到饥饿归零或低体力提示时自动进食；无可用食物时安全停机。",
       "default_case": "on",
       "cases": [
@@ -9163,77 +9054,47 @@
         }
       ]
     },
-    "Wood_NavTimeoutPerTreeS": {
-      "type": "input",
-      "label": "两站之间最多寻路（秒）",
-      "description": "未找到下一站或寻路超时时停止，范围 5–180，默认 45。",
-      "inputs": [
-        {
-          "name": "nav_timeout_per_tree_s",
-          "label": "超时秒数（5–180）",
-          "pipeline_type": "int",
-          "default": "45",
-          "verify": "^([5-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
-          "pattern_msg": "请输入 5 到 180 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "nav_timeout_per_tree_s": "{nav_timeout_per_tree_s}"
-          }
-        }
-      }
-    },
-    "Wood_MaxTotalMinutes": {
-      "type": "input",
-      "label": "总运行时间上限（分钟）",
-      "description": "本次自动砍树任务的最长运行分钟数，范围 1–360，默认 60。",
-      "inputs": [
-        {
-          "name": "max_total_minutes",
-          "label": "最长分钟数（1–360）",
-          "pipeline_type": "int",
-          "default": "60",
-          "verify": "^([1-9]|[1-9][0-9]|[12][0-9][0-9]|3[0-5][0-9]|360)$",
-          "pattern_msg": "请输入 1 到 360 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "max_total_minutes": "{max_total_minutes}"
-          }
-        }
-      }
-    },
     "Wood_RouteStyle": {
       "type": "select",
-      "label": "巡线方案",
-      "description": "默认沿白线正向巡走（适合高俯角视角）；也可切换低俯角倒走模式（启用 5 类视角泛化分割模型 chop_viewgen_seg，支持防重砍记忆与 90° 拐角自动转向，解决高树冠遮挡）。",
+      "label": "路线方案",
+      "description": "默认沿「耕种土路 + 绿茵场白线」俯视正向巡走（内置 AI 增强识别，缺失模型自动回退传统 CV）；也可切换「低俯角倒走白线（实验）」解决高树冠遮挡。",
       "default_case": "white_line",
       "cases": [
         {
           "name": "white_line",
-          "label": "俯视正向白线（默认）",
+          "label": "耕种土路 + 绿茵场白线（推荐）",
+          "option": [
+            "Wood_SunHours",
+            "Wood_HoldChopSeconds",
+            "Wood_AutoPickup",
+            "Wood_AutoEat"
+          ],
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "route_style": "white_line"
+                "route_style": "white_line",
+                "line_detector": "ai",
+                "species_mode": "all",
+                "chop_mode": "hold"
               }
             }
           }
         },
         {
           "name": "low_angle_backward",
-          "label": "低俯角倒走（5 类视角泛化 AI）",
+          "label": "低俯角倒走白线（实验）",
           "option": [
-            "Wood_LowAnglePitchU"
+            "Wood_LowAnglePitchU",
+            "Wood_HoldChopSeconds",
+            "Wood_AutoPickup",
+            "Wood_AutoEat"
           ],
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "route_style": "low_angle_backward"
+                "route_style": "low_angle_backward",
+                "species_mode": "all",
+                "chop_mode": "hold"
               }
             }
           }
@@ -9259,36 +9120,6 @@
           }
         }
       }
-    },
-    "TreeChopping_LineDetector": {
-      "type": "select",
-      "label": "白线检测方式",
-      "description": "默认使用 AI 增强：复用多光照 4 类 inland_seg（默认 v7）提取白线，并结合专用 3 类 chop_tile_seg 识别沙土砍树点（含树冠遮挡半块砖两帧复核，不依赖日照设置；缺失模型自动回退传统 CV）；也可切回传统视觉 CV。",
-      "default_case": "ai",
-      "cases": [
-        {
-          "name": "ai",
-          "label": "AI 增强（默认）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "line_detector": "ai"
-              }
-            }
-          }
-        },
-        {
-          "name": "cv",
-          "label": "传统视觉 CV",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "line_detector": "cv"
-              }
-            }
-          }
-        }
-      ]
     },
     "CoastalFish_VisitUnstuck": {
       "type": "switch",
@@ -11377,8 +11208,8 @@
     },
     {
       "name": "AutoWoodcutting",
-      "label": "白线砍树",
-      "description": "沿铺好的白线依次到站砍树；有明确摇树提示时先摇果。无需建图。请先装备斧头。",
+      "label": "自动砍树",
+      "description": "沿铺好的白线依次到站长按挥斧砍树并自动拾取。无需建图。请先装备斧头。",
       "controller": [
         "petit_android"
       ],
@@ -11387,23 +11218,16 @@
           "name": "PetitAutoWoodcutting",
           "enabled": true,
           "option": {
-            "Wood_SpeciesMode": "shake_then_chop",
-            "Wood_MaxTrees": {
-              "max_trees": "0"
-            },
-            "Wood_HitsPerTree": {
-              "hits_per_tree": "3"
-            },
-            "Wood_AutoEat": "on",
-            "Wood_NavTimeoutPerTreeS": {
-              "nav_timeout_per_tree_s": "45"
-            },
-            "Wood_MaxTotalMinutes": {
-              "max_total_minutes": "60"
-            },
+            "Wood_RouteStyle": "white_line",
             "Wood_SunHours": {
-              "sun_hours": "07:00-16:00"
-            }
+              "sunrise": "07:00",
+              "sunset": "16:00"
+            },
+            "Wood_HoldChopSeconds": {
+              "hold_chop_seconds": "3.5"
+            },
+            "Wood_AutoPickup": "on",
+            "Wood_AutoEat": "on"
           }
         },
         {

@@ -820,25 +820,15 @@ class ConfigurationResolverTest {
 
     @Test
     fun `AR-041 pruneObsoleteEntries preserves invalid protected route controls instead of dropping them to defaults`() {
-        val woodSpecies = OptionDefinition.Select(
-            name = "Wood_SpeciesMode",
-            label = "树种",
+        val woodRoute = OptionDefinition.Select(
+            name = "Wood_RouteStyle",
+            label = "路线方案",
             description = null,
             cases = listOf(
-                OptionCaseDefinition("all", "全部", null, emptyJson, emptyList()),
-                OptionCaseDefinition("birch", "白桦", null, emptyJson, emptyList()),
+                OptionCaseDefinition("white_line", "耕种土路+白线", null, emptyJson, emptyList()),
+                OptionCaseDefinition("low_angle_backward", "低俯角倒走白线", null, emptyJson, emptyList()),
             ),
-            defaultCase = "all",
-        )
-        val lineDetector = OptionDefinition.Select(
-            name = "TreeChopping_LineDetector",
-            label = "检测器",
-            description = null,
-            cases = listOf(
-                OptionCaseDefinition("auto", "自动", null, emptyJson, emptyList()),
-                OptionCaseDefinition("onnx", "ONNX", null, emptyJson, emptyList()),
-            ),
-            defaultCase = "auto",
+            defaultCase = "white_line",
         )
         val pondMaterial = OptionDefinition.Select(
             name = "PondFish_RouteMaterial",
@@ -856,7 +846,7 @@ class ConfigurationResolverTest {
             label = "自动伐木",
             description = null,
             groups = emptyList(),
-            optionNames = listOf("Wood_SpeciesMode", "TreeChopping_LineDetector"),
+            optionNames = listOf("Wood_RouteStyle"),
             pipelineOverride = emptyJson,
             controllers = emptyList(),
             resources = emptyList(),
@@ -882,8 +872,7 @@ class ConfigurationResolverTest {
             tasks = listOf(woodTask, pondTask),
             groups = listOf(TaskGroupDefinition(name = "ungrouped", isUngrouped = true)),
             options = mapOf(
-                "Wood_SpeciesMode" to woodSpecies,
-                "TreeChopping_LineDetector" to lineDetector,
+                "Wood_RouteStyle" to woodRoute,
                 "PondFish_RouteMaterial" to pondMaterial,
             ),
             templates = emptyList(),
@@ -901,8 +890,7 @@ class ConfigurationResolverTest {
                             taskName = "PetitAutoWoodcutting",
                             instanceId = "wood-1",
                             optionValues = mapOf(
-                                "Wood_SpeciesMode" to OptionValue.SingleCase("legacy_pine_only"),
-                                "TreeChopping_LineDetector" to OptionValue.SingleCase("removed_hsv_v1"),
+                                "Wood_RouteStyle" to OptionValue.SingleCase("legacy_pine_only"),
                                 "obsolete_key" to OptionValue.SingleCase("drop_me"),
                             ),
                         ),
@@ -923,8 +911,7 @@ class ConfigurationResolverTest {
         val woodOpts = prunedOnce.configurations.single().tasks[0].optionValues
         val pondOpts = prunedOnce.configurations.single().tasks[1].optionValues
 
-        assertEquals(OptionValue.SingleCase("legacy_pine_only"), woodOpts["Wood_SpeciesMode"])
-        assertEquals(OptionValue.SingleCase("removed_hsv_v1"), woodOpts["TreeChopping_LineDetector"])
+        assertEquals(OptionValue.SingleCase("legacy_pine_only"), woodOpts["Wood_RouteStyle"])
         assertFalse("Ordinary deleted option key must still be pruned", "obsolete_key" in woodOpts)
         assertEquals(OptionValue.SingleCase("removed_cobble"), pondOpts["PondFish_RouteMaterial"])
 

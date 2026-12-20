@@ -73,68 +73,61 @@ class WoodcuttingRoutePlanTest {
         assertFalse(preset.tasks.any { it.taskName == "PetitIslandMapInit" })
         for (hd in listOf(false, true)) {
             val param = woodParam(plan(preset, hd))
-            assertEquals("shake_then_chop", param.getValue("species_mode").jsonPrimitive.content)
-            assertEquals("07:00-16:00", param.getValue("sun_hours").jsonPrimitive.content)
+            assertEquals("white_line", param.getValue("route_style").jsonPrimitive.content)
+            assertEquals("07:00", param.getValue("sunrise").jsonPrimitive.content)
+            assertEquals("16:00", param.getValue("sunset").jsonPrimitive.content)
             val fresh = woodParam(plan(singleTask(), hd))
-            assertEquals("all", fresh.getValue("species_mode").jsonPrimitive.content)
+            assertEquals("white_line", fresh.getValue("route_style").jsonPrimitive.content)
             assertEquals("ai", fresh.getValue("line_detector").jsonPrimitive.content)
-            assertEquals("07:00-16:00", fresh.getValue("sun_hours").jsonPrimitive.content)
+            assertEquals("07:00", fresh.getValue("sunrise").jsonPrimitive.content)
+            assertEquals("16:00", fresh.getValue("sunset").jsonPrimitive.content)
         }
         val legacyPreset = preset.copy(tasks = listOf(ConfiguredTask("PetitIslandMapInit", false)) + preset.tasks)
-        assertEquals("shake_then_chop", woodParam(plan(legacyPreset, hd = false)).getValue("species_mode").jsonPrimitive.content)
+        assertEquals("white_line", woodParam(plan(legacyPreset, hd = false)).getValue("route_style").jsonPrimitive.content)
         assertTrue(definition.task("PetitIslandMapInit") != null)
         assertTrue(definition.task("PetitIslandMapUpdate") != null)
     }
 
     @Test
-    fun treeChoppingLineDetectorDefaultsCvAllowsAiAndRejectsUnknown() {
+    fun woodRouteStyleSupportsWhiteLineAndLowAngleBackwardAndRejectsUnknown() {
         val defTask = checkNotNull(definition.task(wood))
-        assertTrue("Task $wood must bind TreeChopping_LineDetector", "TreeChopping_LineDetector" in defTask.optionNames)
+        assertTrue("Task $wood must bind Wood_RouteStyle", "Wood_RouteStyle" in defTask.optionNames)
 
-        val cvParam = woodParam(plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.SingleCase("cv"))), hd = false))
-        assertEquals("cv", cvParam.getValue("line_detector").jsonPrimitive.content)
+        val wlParam = woodParam(plan(singleTask(mapOf("Wood_RouteStyle" to OptionValue.SingleCase("white_line"))), hd = false))
+        assertEquals("white_line", wlParam.getValue("route_style").jsonPrimitive.content)
 
-        val aiParam = woodParam(plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.SingleCase("ai"))), hd = true))
-        assertEquals("ai", aiParam.getValue("line_detector").jsonPrimitive.content)
+        val laParam = woodParam(plan(singleTask(mapOf("Wood_RouteStyle" to OptionValue.SingleCase("low_angle_backward"))), hd = true))
+        assertEquals("low_angle_backward", laParam.getValue("route_style").jsonPrimitive.content)
 
-        val badCase = plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.SingleCase("invalid"))), hd = false)
+        val badCase = plan(singleTask(mapOf("Wood_RouteStyle" to OptionValue.SingleCase("invalid"))), hd = false)
         assertTrue(badCase is RunPlanResult.Invalid)
-        val badType = plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.Inputs(emptyMap()))), hd = false)
+        val badType = plan(singleTask(mapOf("Wood_RouteStyle" to OptionValue.Inputs(emptyMap()))), hd = false)
         assertTrue(badType is RunPlanResult.Invalid)
     }
 
     @Test
-    fun legacyModesReachNativeGuardUnchangedAndOldMapFieldsAreNotForwarded() {
-        for (mode in listOf("all", "shake_then_chop", "shake_only", "fruit_only", "plain_only")) {
-            val options = oldMapOption + ("Wood_SpeciesMode" to OptionValue.SingleCase(mode))
-            val param = woodParam(plan(singleTask(options), hd = false))
-            assertEquals(mode, param.getValue("species_mode").jsonPrimitive.content)
-        }
-    }
-
-    @Test
-    fun unknownLegacyModeDoesNotBecomeChopAll() {
-        val result = plan(singleTask(mapOf("Wood_SpeciesMode" to OptionValue.SingleCase("unknown-old-mode"))), hd = false)
-        assertTrue(result is RunPlanResult.Invalid)
-        val resultWrongType = plan(singleTask(mapOf("Wood_SpeciesMode" to OptionValue.Inputs(emptyMap()))), hd = false)
-        assertTrue(resultWrongType is RunPlanResult.Invalid)
+    fun legacyMapFieldsAreNotForwarded() {
+        val options = oldMapOption + ("Wood_RouteStyle" to OptionValue.SingleCase("white_line"))
+        val param = woodParam(plan(singleTask(options), hd = false))
+        assertEquals("white_line", param.getValue("route_style").jsonPrimitive.content)
     }
 
     @Test
     fun daylightHoursAreValidatedAndSurviveDeepMergeWithTheOtherControls() {
         val options = mapOf(
-            "Wood_SunHours" to OptionValue.Inputs(mapOf("sun_hours" to "06:30-18:40")),
-            "Wood_MaxTrees" to OptionValue.Inputs(mapOf("max_trees" to "9")),
-            "Wood_MaxTotalMinutes" to OptionValue.Inputs(mapOf("max_total_minutes" to "21")),
+            "Wood_SunHours" to OptionValue.Inputs(mapOf("sunrise" to "06:30", "sunset" to "18:40")),
+            "Wood_HoldChopSeconds" to OptionValue.Inputs(mapOf("hold_chop_seconds" to "4.2")),
+            "Wood_AutoPickup" to OptionValue.SingleCase("off"),
             "Wood_AutoEat" to OptionValue.SingleCase("off"),
         )
         val param = woodParam(plan(singleTask(options), hd = true))
-        assertEquals("06:30-18:40", param.getValue("sun_hours").jsonPrimitive.content)
-        assertEquals("9", param.getValue("max_trees").jsonPrimitive.content)
-        assertEquals("21", param.getValue("max_total_minutes").jsonPrimitive.content)
+        assertEquals("06:30", param.getValue("sunrise").jsonPrimitive.content)
+        assertEquals("18:40", param.getValue("sunset").jsonPrimitive.content)
+        assertEquals("4.2", param.getValue("hold_chop_seconds").jsonPrimitive.content)
+        assertEquals("false", param.getValue("auto_pickup").jsonPrimitive.content)
         assertEquals("false", param.getValue("auto_eat").jsonPrimitive.content)
-        for (bad in listOf("24:00-16:00", "07:61-16:00", "7:00-16:00", "07:00 - 16:00")) {
-            val badOption = mapOf("Wood_SunHours" to OptionValue.Inputs(mapOf("sun_hours" to bad)))
+        for (bad in listOf("24:00", "07:61", "abc", "07:00-16:00")) {
+            val badOption = mapOf("Wood_SunHours" to OptionValue.Inputs(mapOf("sunrise" to bad, "sunset" to "16:00")))
             assertTrue("accepted malformed hours $bad", plan(singleTask(badOption), hd = false) is RunPlanResult.Invalid)
         }
     }
@@ -156,7 +149,7 @@ class WoodcuttingRoutePlanTest {
             return (parsed as ConfigImportParse.Parsed).import as ConfigImport.FromMxu
         }
         for ((task, key, valid) in listOf(
-            Triple(wood, "Wood_SpeciesMode", "shake_only"),
+            Triple(wood, "Wood_RouteStyle", "low_angle_backward"),
             Triple("PetitInlandLakeFishing", "PondFish_RouteMaterial", "white_line"),
         )) {
             for (bad in listOf(

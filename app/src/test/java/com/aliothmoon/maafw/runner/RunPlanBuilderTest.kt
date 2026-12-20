@@ -433,25 +433,15 @@ class RunPlanBuilderTest {
     @Test
     fun `AR-041 invalid route option survives pruneObsoleteEntries and fails RunPlanBuilder validation without default fallback`() {
         val emptyObj = JsonObject(emptyMap())
-        val woodSpecies = OptionDefinition.Select(
-            name = "Wood_SpeciesMode",
-            label = "树种",
+        val woodRoute = OptionDefinition.Select(
+            name = "Wood_RouteStyle",
+            label = "路线方案",
             description = null,
             cases = listOf(
-                OptionCaseDefinition("all", "全部", null, emptyObj, emptyList()),
-                OptionCaseDefinition("birch", "白桦", null, emptyObj, emptyList()),
+                OptionCaseDefinition("white_line", "耕种土路+白线", null, emptyObj, emptyList()),
+                OptionCaseDefinition("low_angle_backward", "低俯角倒走白线", null, emptyObj, emptyList()),
             ),
-            defaultCase = "all",
-        )
-        val lineDetector = OptionDefinition.Select(
-            name = "TreeChopping_LineDetector",
-            label = "检测器",
-            description = null,
-            cases = listOf(
-                OptionCaseDefinition("auto", "自动", null, emptyObj, emptyList()),
-                OptionCaseDefinition("onnx", "ONNX", null, emptyObj, emptyList()),
-            ),
-            defaultCase = "auto",
+            defaultCase = "white_line",
         )
         val pondMaterial = OptionDefinition.Select(
             name = "PondFish_RouteMaterial",
@@ -467,7 +457,7 @@ class RunPlanBuilderTest {
         val woodTaskDef = baseTask.copy(
             name = "PetitAutoWoodcutting",
             entry = "PetitAutoWoodcutting",
-            optionNames = listOf("Wood_SpeciesMode", "TreeChopping_LineDetector"),
+            optionNames = listOf("Wood_RouteStyle"),
             pipelineOverride = emptyObj,
         )
         val pondTaskDef = baseTask.copy(
@@ -479,8 +469,7 @@ class RunPlanBuilderTest {
         val defWithRoutes = definition.copy(
             tasks = definition.tasks + woodTaskDef + pondTaskDef,
             options = definition.options + mapOf(
-                "Wood_SpeciesMode" to woodSpecies,
-                "TreeChopping_LineDetector" to lineDetector,
+                "Wood_RouteStyle" to woodRoute,
                 "PondFish_RouteMaterial" to pondMaterial,
             ),
         )
@@ -490,8 +479,7 @@ class RunPlanBuilderTest {
                 taskName = "PetitAutoWoodcutting",
                 enabled = true,
                 optionValues = mapOf(
-                    "Wood_SpeciesMode" to OptionValue.SingleCase("expired_oak_route"),
-                    "TreeChopping_LineDetector" to OptionValue.SingleCase("expired_hsv"),
+                    "Wood_RouteStyle" to OptionValue.SingleCase("expired_oak_route"),
                 ),
             ),
             ConfiguredTask(
@@ -508,9 +496,9 @@ class RunPlanBuilderTest {
         val buildResult = RunPlanBuilder.build(defWithRoutes, pruned)
         assertTrue("Invalid route config must remain rejected after prune: $buildResult", buildResult is RunPlanResult.Invalid)
         val diagnostics = (buildResult as RunPlanResult.Invalid).diagnostics
-        assertTrue("Expected diagnostic for Wood_SpeciesMode", diagnostics.any { it.source == "task:PetitAutoWoodcutting" })
+        assertTrue("Expected diagnostic for Wood_RouteStyle", diagnostics.any { it.source == "task:PetitAutoWoodcutting" })
         assertTrue("Expected diagnostic for PondFish_RouteMaterial", diagnostics.any { it.source == "task:PetitInlandLakeFishing" })
-        assertTrue("Expected all 3 invalid protected controls reported", diagnostics.size >= 3)
+        assertTrue("Expected both invalid protected controls reported", diagnostics.size >= 2)
 
         // 切换为合法路线值后应正常通过构建。
         val validConfig = configWith(
@@ -518,8 +506,7 @@ class RunPlanBuilderTest {
                 taskName = "PetitAutoWoodcutting",
                 enabled = true,
                 optionValues = mapOf(
-                    "Wood_SpeciesMode" to OptionValue.SingleCase("birch"),
-                    "TreeChopping_LineDetector" to OptionValue.SingleCase("onnx"),
+                    "Wood_RouteStyle" to OptionValue.SingleCase("low_angle_backward"),
                 ),
             ),
             ConfiguredTask(
