@@ -3752,19 +3752,37 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             !frame_geometry_ok(ctx, fv, geometry, safe)) {
                             return false;
                         }
-                        // 瞄准阶段角色原地未动，confirmed_scene 水面有效时直接复用（省去每次 HitCast 2×400ms 冗余 ONNX 分割），
-                        // 仅在 confirmed_scene 水面无效时回退现跑分割。
-                        const detail::PondSceneSegment owned_auth_scene =
-                            pond_scene_water_valid(confirmed_scene) ? detail::PondSceneSegment{} : segment_frame(fv);
+                        // 瞄准阶段优先复用 confirmed_scene；但若因见鱼转向跨步导致旧水面掩膜偏移而未命中，
+                        // 必须对当前帧现跑一次分割再判定，避免将水体中正中鱼影的白圈误判为 unsafe_target。
+                        auto bobber_in_water_nbhd = [&](const detail::PondSceneSegment& sc) -> bool {
+                            if (!pond_scene_water_valid(sc) ||
+                                !mask_at(sc.hud_valid.view(), sc.size, bobber)) {
+                                return false;
+                            }
+                            if (mask_at(sc.water.mask_small.view(), sc.size, bobber)) {
+                                return true;
+                            }
+                            const int r = std::max(4, static_cast<int>(std::lround(12.0 * ctx.mapper->scale())));
+                            const Point offs[] = {{r, 0}, {-r, 0}, {0, r}, {0, -r}};
+                            for (const auto& o : offs) {
+                                const Point p{std::clamp(bobber.x + o.x, 0, sc.size.width - 1),
+                                              std::clamp(bobber.y + o.y, 0, sc.size.height - 1)};
+                                if (mask_at(sc.water.mask_small.view(), sc.size, p)) return true;
+                            }
+                            return false;
+                        };
+                        detail::PondSceneSegment owned_auth_scene{};
+                        bool bobber_on_live_water =
+                            pond_scene_water_valid(confirmed_scene) && bobber_in_water_nbhd(confirmed_scene);
+                        if (!bobber_on_live_water) {
+                            owned_auth_scene = segment_frame(fv);
+                            bobber_on_live_water = bobber_in_water_nbhd(owned_auth_scene);
+                        }
                         const detail::PondSceneSegment& fresh_scene =
-                            pond_scene_water_valid(confirmed_scene) ? confirmed_scene : owned_auth_scene;
+                            !owned_auth_scene.water.mask_small.empty() ? owned_auth_scene : confirmed_scene;
                         const ImageView auth_route_mask = fresh_scene.white_line_mask.empty()
                                                               ? ImageView{}
                                                               : fresh_scene.white_line_mask.view();
-                        const bool bobber_on_live_water =
-                            pond_scene_water_valid(fresh_scene) &&
-                            mask_at(fresh_scene.hud_valid.view(), fresh_scene.size, bobber) &&
-                            mask_at(fresh_scene.water.mask_small.view(), fresh_scene.size, bobber);
                         if (!bobber_on_live_water) {
                             PETIT_DBG_LOG(ctx, "[鱼塘放行拒收] unsafe_target bob=(" +
                                                    std::to_string(bobber.x) + "," + std::to_string(bobber.y) + ")");
@@ -3921,13 +3939,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     bool aligned_pushed = false;
                     if (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
                         const double abs_diff = std::abs(turn_diff_deg);
-                        if (abs_diff > 28.0) {
+                        if (!last_cast_released_here || abs_diff > 28.0) {
                             const double base_mag = std::clamp(tuning.turn_to_fish_mag, 0.35, 0.85);
                             const double turn_mag = abs_diff > 110.0
                                                         ? std::max(base_mag, 0.70)
                                                         : (abs_diff > 65.0 ? std::max(base_mag, 0.62)
-                                                                           : std::clamp(base_mag, 0.45, 0.70));
-                            const double turn_dur = abs_diff > 110.0 ? 0.340 : (abs_diff > 65.0 ? 0.240 : 0.110);
+                                                                           : std::clamp(base_mag, 0.56, 0.70));
+                            const double turn_dur = abs_diff > 110.0 ? 0.340 : (abs_diff > 65.0 ? 0.240 : 0.190);
                             const double settle_s = abs_diff > 110.0 ? 0.14 : (abs_diff > 65.0 ? 0.12 : 0.10);
                             if (stick.step_move(fish_turn_ang, turn_mag, turn_dur, /*release_after=*/true)) {
                                 aligned_pushed = true;
