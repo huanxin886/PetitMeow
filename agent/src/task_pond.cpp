@@ -15,6 +15,7 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/paving.hpp"
+#include "petit/pond_recheck_guard.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
 #include "petit/task_recovery.hpp"
@@ -3853,7 +3854,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             clear_motion_anchor();
             reliable_still = 0;
             low_texture_steps = 0;
-            ctx.clock->sleep_s(was_in_motion ? tuning.confirm_settle_moving_s : tuning.confirm_settle_still_s);
+            const double scan_elapsed_s = std::max(0.0, ctx.clock->now_s() - pond_det_t0);
+            const double confirm_wait_s = was_in_motion
+                                              ? tuning.confirm_settle_moving_s
+                                              : std::min(tuning.confirm_settle_still_s,
+                                                         compute_pond_chain_recheck_delay_s(
+                                                             scan_elapsed_s, cfg.fishing.cast_strategy));
+            ctx.clock->sleep_s(confirm_wait_s);
             if (ctx.should_stop() || elapsed(ctx, deadline)) break;
             auto confirm = ctx.frames->capture();
             if (ctx.should_stop()) break;
@@ -4766,8 +4773,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
                                                                       confirmed_route.feet, aim.final_bobber);
                                     const double same_radius = 10.0 * ctx.mapper->scale();
-                                    const bool unique_new =
+                                    const double remote_float_limit = 140.0 * ctx.mapper->scale();
+                                    const bool within_drop_guard =
                                         observed.size() == 1 &&
+                                        distance(observed.front(), aim.final_bobber) <= remote_float_limit;
+                                    const bool unique_new =
+                                        within_drop_guard &&
                                         !hud_idle_now &&
                                         std::none_of(old_floats.begin(), old_floats.end(), [&](Point p) {
                                             return distance(p, observed.front()) <= same_radius;
