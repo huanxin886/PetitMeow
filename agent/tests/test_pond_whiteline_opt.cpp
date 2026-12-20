@@ -8,6 +8,7 @@
 #include "petit/image.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/pose_estimator.hpp"
+#include "petit/pond.hpp"
 #include "petit/tasks_v2.hpp"
 
 #include <cmath>
@@ -968,6 +969,15 @@ PETIT_TEST(AllDay_RedLineDarkNightLowVAndSunsetGuard) {
         dusk_illum.is_strong_sunset = true;
         EXPECT_TRUE(!RedLineDetector::detect(dusk_bg.view(), mapper, dusk_illum).has_value());
     }
+}
+
+PETIT_TEST(PondFishReachEnvelope_CapturesUpperAndMidRangeShadows) {
+    const auto cfg = PondFishingConfig::from_json("{}");
+    EXPECT_NEAR(cfg.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.wl_max_fish_dist_720, 340.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.confirm_min_score, 34.0, 1e-6);
+    EXPECT_TRUE(cfg.tuning.water_watch_during_guide_back);
+    EXPECT_NEAR(cfg.tuning.water_watch_min_score, 46.0, 1e-6);
 }
 
 int main() {

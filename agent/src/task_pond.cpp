@@ -50,7 +50,7 @@ constexpr int kFloatConfirmPolls = 10;
 constexpr double kFloatConfirmPollIntervalS = 0.14;
 constexpr int kMaxConsecutiveFloatUnverified = 3;
 // 鱼塘岸边常隔红砖+草埂，720p 下近岸鱼影距脚底多在 180~255px；260px 兼顾可抛竿距离与隔半岛防误抛（pond_has_single_shore 限制陆地跨度 <= 180px）。
-constexpr double kCastDistance720 = 260.0;
+constexpr double kCastDistance720 = 360.0;
 constexpr double kLockRadius720 = 42.0;
 constexpr double kHeadingForward = -VirtualJoystick::kPi / 2.0;
 // #507 鱼塘直道可选疾跑闭环参数（对齐移动端多指契约：先左指外圈满推驻留，再副指 contact 2 点按，同代次暗点有上限）。
