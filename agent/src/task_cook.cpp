@@ -72,13 +72,44 @@ bool parse_nonneg_int_string(std::string_view sv, int& out) {
     return true;
 }
 
-Image scale_tpl(const Image& src, double eff_scale, InterpMode mode) {
-    if (src.empty() || std::abs(eff_scale - 1.0) < 0.02) {
+Image scale_tpl_xy(const Image& src, double sx, double sy, InterpMode mode) {
+    if (src.empty() || (std::abs(sx - 1.0) < 0.02 && std::abs(sy - 1.0) < 0.02)) {
         return src;
     }
-    const int w = std::max(2, static_cast<int>(std::lround(src.width() * eff_scale)));
-    const int h = std::max(2, static_cast<int>(std::lround(src.height() * eff_scale)));
+    const int w = std::max(2, static_cast<int>(std::lround(src.width() * sx)));
+    const int h = std::max(2, static_cast<int>(std::lround(src.height() * sy)));
     return resize(src.view(), w, h, mode);
+}
+
+Image scale_tpl(const Image& src, double eff_scale, InterpMode mode) {
+    return scale_tpl_xy(src, eff_scale, eff_scale, mode);
+}
+
+// #728: 非 16:9 窄屏（如 16:10 平板 vertical_scale=0.90）下纵向收窄并合并 ROI 覆盖范围。
+Rect map_cook_roi(const CoordMapper& mapper, const RoiSpec& spec, int pad_y = 6) {
+    const Rect base = mapper.map_roi(spec);
+    const double vs = mapper.vertical_scale();
+    if (base.empty() || vs >= 0.99) return base;
+    if (spec.anchor == Anchor::BottomLeft || spec.anchor == Anchor::BottomCenter ||
+        spec.anchor == Anchor::BottomRight) {
+        const Rect sr = mapper.safe_rect();
+        const Rect squeezed = CoordMapper::scale_bottom_anchored_roi(
+            base, sr.y + sr.h, mapper.frame_height(), vs, pad_y);
+        const int x0 = std::min(base.x, squeezed.x);
+        const int y0 = std::min(base.y, squeezed.y);
+        const int x1 = std::max(base.x + base.w, squeezed.x + squeezed.w);
+        const int y1 = std::max(base.y + base.h, squeezed.y + squeezed.h);
+        return Rect{x0, y0, x1 - x0, y1 - y0}.clamped(mapper.frame_width(), mapper.frame_height());
+    }
+    RoiSpec squeezed_spec = spec;
+    squeezed_spec.y *= vs;
+    squeezed_spec.h = std::max(4.0, spec.h * vs + static_cast<double>(pad_y));
+    const Rect squeezed = mapper.map_roi(squeezed_spec);
+    const int x0 = std::min(base.x, squeezed.x);
+    const int y0 = std::min(base.y, squeezed.y);
+    const int x1 = std::max(base.x + base.w, squeezed.x + squeezed.w);
+    const int y1 = std::max(base.y + base.h, squeezed.y + squeezed.h);
+    return Rect{x0, y0, x1 - x0, y1 - y0}.clamped(mapper.frame_width(), mapper.frame_height());
 }
 
 double dist3_bgr(const std::array<double, 3>& a, const std::array<double, 3>& b) {
@@ -868,15 +899,17 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
     if (frame.empty() || frame.channels() < 3) return std::nullopt;
     if (start_btn_gray_.empty() && insufficient_btn_gray_.empty()) return std::nullopt;
 
-    const Rect roi = mapper.map_roi(kStartBtnRoi720);
+    const Rect roi = map_cook_roi(mapper, kStartBtnRoi720);
     if (roi.empty()) return std::nullopt;
     const Image crop_bgr = to_bgr24(frame.subview(roi));
     const Image crop_gray = to_gray8(crop_bgr.view());
     const double s = std::max(0.25, mapper.scale());
+    const double vs = mapper.vertical_scale();
 
     if (!start_btn_gray_.empty()) {
         const double eff_s = s * start_btn_scale_;
-        const Image tpl = scale_tpl(start_btn_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image tpl = scale_tpl_xy(start_btn_gray_, eff_s, eff_s * vs,
+                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
             const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid && mr.score >= kStartBtnCcThreshold) {
@@ -925,7 +958,8 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
 
     if (!insufficient_btn_gray_.empty()) {
         const double eff_s = s * insufficient_btn_scale_;
-        const Image tpl = scale_tpl(insufficient_btn_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image tpl = scale_tpl_xy(insufficient_btn_gray_, eff_s, eff_s * vs,
+                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
             const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid && mr.score >= kStartBtnCcThreshold) {
@@ -951,13 +985,15 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
 std::optional<CookExploreButtonHit> MobileCookingVision::detect_explore_button(const ImageView& frame,
                                                                                const CoordMapper& mapper) const {
     if (explore_btn_gray_.empty() || frame.empty() || frame.channels() < 3) return std::nullopt;
-    const Rect roi = mapper.map_roi(kStartBtnRoi720);
+    const Rect roi = map_cook_roi(mapper, kStartBtnRoi720);
     if (roi.empty()) return std::nullopt;
 
     const Image crop_bgr = to_bgr24(frame.subview(roi));
     const Image crop_gray = to_gray8(crop_bgr.view());
     const double eff_s = std::max(0.25, mapper.scale()) * explore_btn_scale_;
-    const Image tpl = scale_tpl(explore_btn_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+    const double vs = mapper.vertical_scale();
+    const Image tpl = scale_tpl_xy(explore_btn_gray_, eff_s, eff_s * vs,
+                                   eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) return std::nullopt;
 
     const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
@@ -1227,14 +1263,15 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
     }
 
     const double s = std::max(0.25, mapper.scale());
+    const double vs = std::max(0.50, mapper.vertical_scale());
     const int rad = std::max(10, static_cast<int>(std::lround(kSlotPatchRadius720 * s)));
-    const int nms_dy = std::max(14, static_cast<int>(std::lround(kSlotNmsMinDy720 * s)));
+    const int nms_dy = std::max(14, static_cast<int>(std::lround(kSlotNmsMinDy720 * s * vs)));
     const int probe_dx = std::max(6, static_cast<int>(std::lround(kSlotProbeDx720 * s)));
     constexpr double kRimMinRatio = 0.62;
     constexpr double kRimMinContrast = 24.0;
     constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
 
-    // 移动端实机标定左弧采样环：r_rim = 38..41, r_bg = 31..35（避开右上交换标与右下角数量角标）。
+    // 移动端实机标定左弧采样环：r_rim = 38..41, r_bg = 31..35（非 16:9 窄屏按 vs 适配椭圆纵轴）。
     std::vector<std::pair<int, int>> rim_offs;
     std::vector<std::pair<int, int>> bg_offs;
     const double r_rim_lo = kSlotRimRadiusLo720 * s;
@@ -1245,7 +1282,7 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame
         for (int dx = -rad; dx <= rad; ++dx) {
             const double ang = std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * kRadToDeg;
             if (ang < 100.0 && ang > -90.0) continue;
-            const double d = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+            const double d = std::hypot(static_cast<double>(dx), static_cast<double>(dy) / vs);
             if (d >= r_rim_lo && d <= r_rim_hi) rim_offs.emplace_back(dx, dy);
             if (d >= r_bg_lo && d <= r_bg_hi) bg_offs.emplace_back(dx, dy);
         }
@@ -1390,21 +1427,22 @@ bool MobileCookingVision::match_hq_modal_structure(const ImageView& frame_bgr, c
     static constexpr std::array<double, 3> kCreamRef{212.0, 234.0, 236.0};
     static constexpr std::array<double, 3> kBtnRef{42.0, 46.0, 53.0};
 
-    // 按移动端实机标定弹窗几何采样：深棕顶栏 y=75..135、米白主体 y=450..560、底部双深色胶囊 y=600..644。
-    const Rect hdr_l = mapper.map_roi({Anchor::TopCenter, -440.0, 75.0, 160.0, 60.0});
-    const Rect hdr_r = mapper.map_roi({Anchor::TopCenter, 280.0, 75.0, 160.0, 60.0});
+    // 按移动端实机标定弹窗几何采样：深棕顶栏 y=75..135、米白主体 y=450..560、底部双深色胶囊 y=600..644（窄屏按 vs 纵向收窄）。
+    const double vs = mapper.vertical_scale();
+    const Rect hdr_l = mapper.map_roi({Anchor::TopCenter, -440.0, 75.0 * vs, 160.0, 60.0 * vs});
+    const Rect hdr_r = mapper.map_roi({Anchor::TopCenter, 280.0, 75.0 * vs, 160.0, 60.0 * vs});
     if (region_color_match_ratio(frame_bgr, hdr_l, kHdrRef, 28.0) < 0.70 ||
         region_color_match_ratio(frame_bgr, hdr_r, kHdrRef, 28.0) < 0.70) {
         return false;
     }
 
-    const Rect body = mapper.map_roi({Anchor::TopCenter, -380.0, 450.0, 760.0, 110.0});
+    const Rect body = mapper.map_roi({Anchor::TopCenter, -380.0, 450.0 * vs, 760.0, 110.0 * vs});
     if (region_color_match_ratio(frame_bgr, body, kCreamRef, 28.0) < 0.70) {
         return false;
     }
 
-    const Rect left_btn = mapper.map_roi({Anchor::BottomCenter, -230.0, -120.0, 200.0, 44.0});
-    const Rect right_btn = mapper.map_roi({Anchor::BottomCenter, 25.0, -120.0, 200.0, 44.0});
+    const Rect left_btn = mapper.map_roi({Anchor::BottomCenter, -230.0, -120.0 * vs, 200.0, 44.0 * vs});
+    const Rect right_btn = mapper.map_roi({Anchor::BottomCenter, 25.0, -120.0 * vs, 200.0, 44.0 * vs});
     return region_color_match_ratio(frame_bgr, left_btn, kBtnRef, 30.0) >= 0.55 &&
            region_color_match_ratio(frame_bgr, right_btn, kBtnRef, 30.0) >= 0.55;
 }
@@ -1415,13 +1453,15 @@ std::optional<HighQualityWarningHit> MobileCookingVision::detect_high_quality_wa
     bool allow_structural_fallback) const {
     if (frame.empty() || frame.channels() < 3) return std::nullopt;
     const double s = std::max(0.25, mapper.scale());
+    const double vs = mapper.vertical_scale();
 
     double title_cc = 0.0;
     if (!hq_title_gray_.empty()) {
-        const Rect roi = mapper.map_roi(kHqTitleRoi720);
+        const Rect roi = map_cook_roi(mapper, kHqTitleRoi720);
         const Image cg = to_gray8(frame.subview(roi));
         const double eff_s = s * hq_title_scale_;
-        const Image tpl = scale_tpl(hq_title_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image tpl = scale_tpl_xy(hq_title_gray_, eff_s, eff_s * vs,
+                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
             const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid) title_cc = mr.score;
@@ -1432,10 +1472,11 @@ std::optional<HighQualityWarningHit> MobileCookingVision::detect_high_quality_wa
     Point cancel_pt = mapper.map_point(kHqCancelFallback720);
     bool cancel_located = false;
     if (!hq_cancel_gray_.empty()) {
-        const Rect roi = mapper.map_roi(kHqCancelRoi720);
+        const Rect roi = map_cook_roi(mapper, kHqCancelRoi720);
         const Image cg = to_gray8(frame.subview(roi));
         const double eff_s = s * hq_cancel_scale_;
-        const Image tpl = scale_tpl(hq_cancel_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image tpl = scale_tpl_xy(hq_cancel_gray_, eff_s, eff_s * vs,
+                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
             const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid) {
@@ -1453,10 +1494,11 @@ std::optional<HighQualityWarningHit> MobileCookingVision::detect_high_quality_wa
     Point confirm_pt = mapper.map_point(kHqConfirmFallback720);
     bool confirm_located = false;
     if (!hq_confirm_gray_.empty()) {
-        const Rect roi = mapper.map_roi(kHqConfirmRoi720);
+        const Rect roi = map_cook_roi(mapper, kHqConfirmRoi720);
         const Image cg = to_gray8(frame.subview(roi));
         const double eff_s = s * hq_confirm_scale_;
-        const Image tpl = scale_tpl(hq_confirm_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image tpl = scale_tpl_xy(hq_confirm_gray_, eff_s, eff_s * vs,
+                                       eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
             const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid) {

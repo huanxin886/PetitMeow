@@ -45,8 +45,31 @@ void append_zh_keywords(LexiconDomain domain, std::vector<std::string_view>& out
     }
 }
 
-void append_en_keywords(LexiconDomain /*domain*/, std::vector<std::string_view>& /*out*/) {
-    // 英文客户端全量 OCR 词库在实机分支（feat/parity-life-extras-device）补充挂载。
+void append_en_keywords(LexiconDomain domain, std::vector<std::string_view>& out) {
+    switch (domain) {
+        case LexiconDomain::MapHeader:
+            out.insert(out.end(), {"Display Area Load", "Area Load", "Planet Map"});
+            break;
+        case LexiconDomain::MapTabs:
+            out.insert(out.end(), {"Neighbors", "Facilities", "Houses"});
+            break;
+        case LexiconDomain::WorldLandmarks:
+            out.insert(out.end(), {"Starry Market", "Starsea Market", "Dock", "Plaza", "Lighthouse"});
+            break;
+        case LexiconDomain::DailyUi:
+            out.insert(out.end(), {"Claim", "Claim All", "Daily", "Market Guide", "Collect"});
+            break;
+        case LexiconDomain::StarVisit:
+            out.insert(out.end(), {"Star Code", "Visit", "Skip", "Welcome to", "Already on"});
+            break;
+        case LexiconDomain::CoopStatus:
+            out.insert(out.end(), {
+                "Co-op Vitality Depleted",
+                "Vitality Depleted",
+                "Co-op Stamina Depleted",
+            });
+            break;
+    }
 }
 
 } // namespace

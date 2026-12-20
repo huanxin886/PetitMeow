@@ -19,6 +19,7 @@ inline constexpr double kOvereatToastCooldownS = 1.2;
 
 // 关键词表。
 const std::vector<std::string_view>& no_stamina_keywords();
+const std::vector<std::string_view>& coop_stamina_depleted_keywords();
 const std::vector<std::string_view>& bag_full_keywords();
 const std::vector<std::string_view>& reject_cast_keywords();
 const std::vector<std::string_view>& line_snap_keywords();
@@ -34,6 +35,7 @@ const std::vector<std::string_view>& friend_summary_keywords();
 bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords);
 bool is_no_stamina_texts(const std::vector<std::string>& texts);
+bool is_coop_stamina_depleted_texts(const std::vector<std::string>& texts);
 bool is_bag_full_texts(const std::vector<std::string>& texts);
 bool is_reject_cast_texts(const std::vector<std::string>& texts);
 bool is_line_snap_texts(const std::vector<std::string>& texts);
