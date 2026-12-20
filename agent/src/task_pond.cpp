@@ -2083,14 +2083,14 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         need_stall_reseat = false;
         need_stall_bypass_plan = false;
     };
-    // 俯视角真机实测标定灵敏度（含游戏右屏滑镜起步死区补偿）：
-    // Round 29 实测 dx=252px（steps=6, step_s=0.010）实转约 99°，回调斜率至 1.65：
-    // 90° 拐角单次线性快滑 ~233px 精确转正，零过冲、零二转。
+    // 俯视角真机实测标定灵敏度（含游戏右屏滑镜 ~140px 起步死区补偿）：
+    // Round 29/30/32 实测：dx=183~200 仅转 28~38°，dx=234 转 ~88°，dx=252 转 ~99°；
+    // 采用 145 + |turn_deg|*1.05：90°≈240px 单次转正，60°~76° 提升至 208~225px 消除连滑 3 拍。
     constexpr double kPondTopDownDegPerPx720 = 0.48;
     auto pond_corner_yaw_dx = [](double turn_deg) -> double {
         if (std::abs(turn_deg) < 12.0) return 0.0;
         const double sign = (turn_deg >= 0.0) ? 1.0 : -1.0;
-        return sign * std::clamp(85.0 + std::abs(turn_deg) * 1.65, 95.0, 260.0);
+        return sign * std::clamp(145.0 + std::abs(turn_deg) * 1.05, 165.0, 260.0);
     };
     double running_mode_cum_yaw_deg = 0.0;
     double running_mode_lap_yaw_deg = 0.0;
@@ -3083,6 +3083,21 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             } else if (turn_hint_ttl > 0 && --turn_hint_ttl == 0) {
                 turn_hint_sign = 0;
             }
+        } else if (!bypass_step_active && chain_fish_ready &&
+                   (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
+            // 原地连钓/补食连钓触发帧：眼前已确认有可达鱼影，优先直达找鱼下竿，
+            // 严禁被拐角顶点 90° 转镜或失线回线打断（Round 32 t=24.8s 实测浪费 13s）。
+            LineObservation chain_obs{};
+            chain_obs.status = RouteStatus::Follow;
+            chain_obs.feet = cur_feet;
+            chain_obs.nearest = cur_feet;
+            chain_obs.angle = kHeadingForward;
+            chain_obs.heading = kHeadingForward;
+            chain_obs.bend = false;
+            chain_obs.mask = std::move(route.mask);
+            route = std::move(chain_obs);
+            dead_end_ticks = 0;
+            canopy_missing_ticks = 0;
         } else if (!bypass_step_active && (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
             if (missing_line_guard.observe_missing()) {
                 pivot_turn_active = false;
@@ -4896,12 +4911,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
                         clear_stale_turn_state();
                         bool skip_pitch_for_chain = false;
-                        // 未进入钓获过场（瞄准取消/等咬超时收竿）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
-                        // 但若全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
+                        // 未进入钓获过场（瞄准取消/等咬超时收竿/体力补食）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
+                        // 但若非体力耗尽且全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
+                        const bool stamina_recovered =
+                            aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina;
                         const bool blind_aim_cancel =
-                            !aim.cast_released && !aim.cast_rejected &&
+                            !aim.cast_released && !aim.cast_rejected && !stamina_recovered &&
                             aim.final_bobber.x == 0 && aim.final_bobber.y == 0;
-                        if (cfg.route_material == "white_line" &&
+                        if (cfg.route_material == "white_line" && stamina_recovered) {
+                            skip_pitch_for_chain = true;
+                            PETIT_DBG_LOG(ctx, "[鱼塘补食连钓] 补食成功跳过重复压视角，原地直连复检眼前鱼影");
+                        } else if (cfg.route_material == "white_line" &&
                             (is_v037_or_newer(cfg.fishing.cast_strategy) ||
                              tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
                             (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
@@ -5151,10 +5171,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     ++running_mode_backward_blocks;
                     release_sprint_hold(TouchReleaseReason::Interact);
                     double turn_deg = heading_err_deg;
-                    if (std::abs(turn_deg) > 135.0) {
+                    if (std::abs(turn_deg) >= 165.0) {
                         const int locked_turn_sign =
-                            (last_corner_turn_sign != 0) ? last_corner_turn_sign : locked_water_side;
+                            (last_corner_turn_sign != 0) ? last_corner_turn_sign : -locked_water_side;
                         turn_deg = static_cast<double>(locked_turn_sign) * 90.0;
+                    } else if (std::abs(turn_deg) > 135.0) {
+                        turn_deg = (turn_deg >= 0.0 ? 1.0 : -1.0) * 90.0;
                     } else {
                         turn_deg = std::clamp(turn_deg, -110.0, 110.0);
                     }
