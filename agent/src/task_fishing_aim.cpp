@@ -1136,17 +1136,19 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 };
                 if (!is_knob_red_now()) {
                     const std::pair<double, double> dry_probes[] = {
+                        {160.0, 0.0},
                         {0.0, -160.0},
-                        {-160.0, -130.0},
+                        {-160.0, 0.0},
                         {0.0, 150.0},
-                        {-160.0, 120.0},
+                        {160.0, -130.0},
+                        {-160.0, -130.0},
                     };
                     for (const auto& [ox, oy] : dry_probes) {
                         if (ctx.should_stop()) break;
                         const int dry_x = std::clamp(
                             static_cast<int>(std::lround(cast_pt.x + ox * s)),
                             safe_x0,
-                            safe_x1);
+                            cancel_x_max);
                         const int dry_y = std::clamp(
                             static_cast<int>(std::lround(cast_pt.y + oy * s)),
                             safe_y0,
@@ -3340,8 +3342,29 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.cast_released = false;
         res.status = AimCastStatus::CaptureFailed;
     } else if (res.clamped) {
-        cancel_cast();
-        res.status = AimCastStatus::Clamped;
+        // 若摇杆触边受限时落点圈已稳定实心白圈锁中鱼影（Solid），直接校验放行抛竿，不再白白取消丢鱼。
+        bool release_solid_clamped = false;
+        if (last_seen_state == BobberState::Hit && !dashed_cancel_abort &&
+            res.final_bobber.x > 0 && res.final_bobber.y > 0) {
+            release_solid_clamped = true;
+            if (authorize_release) {
+                auto fin_cap = ctx.frames->capture();
+                if (!fin_cap.ok() || fin_cap.value.empty() ||
+                    !authorize_release(fin_cap.value.view(), res.final_bobber)) {
+                    release_solid_clamped = false;
+                }
+            }
+        }
+        if (release_solid_clamped && ctx.touch->up(0)) {
+            res.clamped = false;
+            res.cast_released = true;
+            res.status = AimCastStatus::Released;
+            PETIT_DBG_LOG(ctx, "[AIM] ClampedSolidRelease bob=(" + std::to_string(res.final_bobber.x) + "," +
+                                   std::to_string(res.final_bobber.y) + ")");
+        } else {
+            cancel_cast();
+            res.status = AimCastStatus::Clamped;
+        }
     } else if (last_seen_state == BobberState::Red) {
         if (auto fin_cap = ctx.frames->capture();
             fin_cap.ok() && !fin_cap.value.empty() &&
