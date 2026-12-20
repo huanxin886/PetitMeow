@@ -2540,14 +2540,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         const double core_release_r_720 = (telem.verify2_relocates > 0)
                             ? eff_v037_release_max_dist_720
                             : (dynamic_or_reloc ? 36.0 : 18.0);
-                        // 4.0 全时段自适应：reticle_cls_int8 已高置信确认实心命中(>=80%)且在 62px 鱼身包络内时，
+                        // 4.0 全时段自适应：reticle_cls_int8 已确认实心命中时（>=80% 且 <=62px，或近距 <=46px 且 >=68%），
                         // 直接稳停锁死松手，禁止继续前瞻/收心微调把已命中的实心圈拖飞漂移。
                         const bool v040_ai_solid_lock =
                             (prof.strategy == CastStrategy::V040Adaptive) &&
                             rbh.ai_used &&
                             (rbh.ai_label == ReticleClass::Solid) &&
-                            (rbh.ai_confidence >= 0.80) &&
-                            (nearby_d_720 <= 62.0);
+                            ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= 62.0) ||
+                             (rbh.ai_confidence >= 0.68 && nearby_d_720 <= 46.0));
                         const bool solid_core_ready =
                             v040_ai_solid_lock ||
                             ((nearby_d_720 <= core_release_r_720) &&
@@ -2559,7 +2559,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             : nearby_d_720;
                         const bool need_nudge = !solid_core_ready && (max_off_720 >= nudge_thresh_720);
                         const int max_v037_nudges =
-                            (rbh.ai_used && dynamic_or_reloc && nearby_d_720 <= eff_v037_release_max_dist_720) ? 1 : 2;
+                            ((prof.strategy == CastStrategy::V040Adaptive && rbh.ai_used && rbh.ai_label == ReticleClass::Solid) ||
+                             (rbh.ai_used && dynamic_or_reloc && nearby_d_720 <= eff_v037_release_max_dist_720)) ? 1 : 2;
                         if (need_nudge && remain_s > 0.22) {
                             // 若上一拍刚发出的收心指令仍在管线在途，先等其落地（最多 4 拍 / settle_s）再决定是否补推，杜绝叠推过冲。
                             if (v037_nudges > 0 && drift_720 < 4.0 && v037_nudge_waits < 4 &&
