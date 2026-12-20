@@ -811,6 +811,9 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
 
     int total = 0;
     int yellow_cnt = 0;
+    int yellow_quad_cnt[4] = {0, 0, 0, 0};
+    const int roi_cx = (x0 + x1) / 2;
+    const int roi_cy = (y0 + y1) / 2;
     std::vector<int> wx;
     std::vector<int> wy;
     wx.reserve(256);
@@ -823,13 +826,15 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
             const int g = row[x * 3 + 1];
             const int r = row[x * 3 + 2];
             ++total;
-            if (r >= 195 && g >= 168 && (r - b) >= 80 && (g - b) >= 55) {
+            if (r >= 215 && g >= 185 && (r - b) >= 105 && (g - b) >= 75) {
                 std::uint8_t hh = 0, ss = 0, vv = 0;
                 bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
                                  static_cast<std::uint8_t>(g),
                                  static_cast<std::uint8_t>(r), hh, ss, vv);
-                if (hh >= 20 && hh <= 35 && ss >= 105 && vv >= 185) {
+                if (hh >= 21 && hh <= 34 && ss >= 135 && vv >= 210) {
                     ++yellow_cnt;
+                    const int q = (y >= roi_cy ? 2 : 0) + (x >= roi_cx ? 1 : 0);
+                    ++yellow_quad_cnt[q];
                 }
             }
             if (r >= 190 && g >= 190 && b >= 180) {
@@ -883,8 +888,16 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
         }
     }
 
+    int yellow_quads = 0;
+    const int min_quad_px = std::max(3, total / 250);
+    for (int q = 0; q < 4; ++q) {
+        if (yellow_quad_cnt[q] >= min_quad_px) {
+            ++yellow_quads;
+        }
+    }
     out.has_reel_spool = (out.white_ratio >= 0.042 && out.spool_core_fill >= 0.34);
-    out.has_yellow_ripple = !out.has_reel_spool && (out.bright_yellow_ratio >= 0.010);
+    out.has_yellow_ripple =
+        !out.has_reel_spool && (out.bright_yellow_ratio >= 0.025) && (yellow_quads >= 3);
     return out;
 }
 
@@ -1265,9 +1278,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
 
         if (ordinary_ripple_mode) {
-            if (idle_streak > 0) {
+            if (idle_streak > 0 || saw_toast_visual_pop_in) {
                 ensure_release();
-                ctx.clock->sleep_s(0.045);
+                ctx.clock->sleep_s(0.055);
                 continue;
             }
             pulser.reset();
