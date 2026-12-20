@@ -2224,7 +2224,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 (locked_water_side != 0)
                     ? (moved ? 22.0 : kPondWaterSideDeadbandDeg)
                     : (moved ? (need_water_cam_realign ? 22.0 : 24.0) : 15.0);
-            const double max_step_dx = moved ? 100.0 : (need_water_cam_realign ? 140.0 : 120.0);
+            const double max_step_dx = moved ? 65.0 : (need_water_cam_realign ? 120.0 : 100.0);
             const double deg_per_px = stick.effective_deg_per_camera_px720();
             bool turned_any = false;
             ImageView align_water = scene_water_view;
@@ -2254,14 +2254,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     const double w_dy_up = cur_feet_y_720 - wc->y;
                     const double w_bearing = std::atan2(w_dx, w_dy_up) * (180.0 / std::numbers::pi);
                     const double w_signed = w_bearing * static_cast<double>(locked_water_side);
-                    // 巡逻中若水体已稳在锁定侧（[15°, 120°]），严格按白线航向把下一段转正到屏幕正上方，
-                    // 绝不再用水面质心目标反甩镜头与航向打架。
+                    // 巡逻中若水体已稳在锁定侧（[15°, 120°]），且白线航向未反向（<=95°），按航向把下一段转正到屏幕正上方；
+                    // 若航向因拐角抖动超过 95° 则退回保水方位对齐，绝不把水体甩到对侧。
+                    const double h_err_deg =
+                        std::isfinite(align_heading_rad)
+                            ? (std::remainder(align_heading_rad - (-std::numbers::pi * 0.5),
+                                              2.0 * std::numbers::pi) *
+                               (180.0 / std::numbers::pi))
+                            : 180.0;
                     if (moved && locked_water_side != 0 && std::isfinite(align_heading_rad) &&
-                        w_signed >= 15.0 && w_signed <= 120.0) {
-                        const double h_err_deg =
-                            std::remainder(align_heading_rad - (-std::numbers::pi * 0.5),
-                                           2.0 * std::numbers::pi) *
-                            (180.0 / std::numbers::pi);
+                        w_signed >= 15.0 && w_signed <= 120.0 && std::abs(h_err_deg) <= 95.0) {
                         if (std::abs(h_err_deg) >= 25.0) {
                             const double eff_dpp = std::clamp(deg_per_px, 0.08, 1.0);
                             yaw_dx = std::clamp((h_err_deg / eff_dpp) * 0.62, -max_step_dx, max_step_dx);
@@ -2964,7 +2966,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     // 连续持杆（multitouch）下首步转身+起步耗时约 0.3~0.5s，容许最多 3 次距离未缩减（< 4），
                     // 避免刚转身后尚未产生位移就被 ni=2 永久拒收后续回线；
                     // 当连续 >=2 步沿直指目标无位移（如双白边下沉庭院护栏阻挡直行），切沿目标法向切线 ±90° 侧移绕离。
-                    if (!reversal && next_no_improve < 4 && !wet_ahead) {
+                    // 已贴近白线（<=36px）且连续回线不再缩距时，停止继续顶向拐角护栏，交还拐角/绕障逻辑。
+                    const bool near_line_stalled =
+                        guide_back_steps >= 2 && stalled_dist && gb->dist_px <= 36.0 * cur_scale;
+                    if (!reversal && !near_line_stalled && next_no_improve < 4 && !wet_ahead) {
                         double exec_gb_angle = gb->angle;
                         if (next_no_improve >= 2) {
                             const double tan_a =
@@ -4763,7 +4768,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             } else {
                 slew_dec = water_cam_tracker.observe_skipped();
             }
-            if (slew_dec.prefer_stop_realign) {
+            if (slew_dec.prefer_stop_realign && !slew_dec.should_slew &&
+                (ctx.clock->now_s() - last_water_cam_align_s) >= 1.5) {
                 need_water_cam_realign = true;
             }
             if (slew_dec.should_slew) {
