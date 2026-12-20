@@ -11,6 +11,7 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Process
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
+import com.aliothmoon.maafw.config.GameServerPackageResolver
 import com.aliothmoon.maafw.third.FakeContext
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -19,10 +20,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - 无障碍/MediaProjection 场景使用 Android 10+ AudioPlaybackCaptureConfiguration 旁路复制游戏内音频；
  * - Root/Shizuku 特权进程场景使用 Android 10+ AudioPolicy + AudioMix (ROUTE_FLAG_LOOP_BACK | ROUTE_FLAG_RENDER)
  *   非独占旁路混音，严禁使用会劫持并静音系统外放的 REMOTE_SUBMIX；
+ * - 动态通过 PackageManager 解析目标游戏 UID（支持官服 / B服 / 国际服及自定义包名），
+ *   仅匹配游戏自身音频流，避免同设备播放音乐或视频干扰碰钩声检测；
  * - 任一权限缺失、设备静音或 ROM 不支持时均静默降级为纯视觉等咬钩，绝不影响系统音频、不崩溃或阻塞任务。
  */
 internal class FishingAudioCapture(
     private val lib: PetitInProcAgentLibrary,
+    private val appContext: Context? = null,
+    private val targetPackage: String? = null,
 ) : AutoCloseable {
     private class CaptureHandle(
         val record: AudioRecord,
@@ -127,15 +132,16 @@ internal class FishingAudioCapture(
             ScreenCaptureSession.activeMediaProjection()
         }.getOrNull()
         if (proj != null) {
+            val targetUids = appContext?.let { resolveTargetGameUids(it, targetPackage) }.orEmpty()
             val rec = runCatching {
-                val cfg = AudioPlaybackCaptureConfiguration.Builder(proj)
+                val cfgBuilder = AudioPlaybackCaptureConfiguration.Builder(proj)
                     .addMatchingUsage(AudioAttributes.USAGE_GAME)
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .build()
+                targetUids.forEach { cfgBuilder.addMatchingUid(it) }
                 AudioRecord.Builder()
                     .setAudioFormat(fmt)
                     .setBufferSizeInBytes(bufBytes)
-                    .setAudioPlaybackCaptureConfig(cfg)
+                    .setAudioPlaybackCaptureConfig(cfgBuilder.build())
                     .build()
             }.getOrNull()
             if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
@@ -153,6 +159,34 @@ internal class FishingAudioCapture(
         return null
     }
 
+    /**
+     * 动态解析目标游戏 UID（绝不硬编码数值 UID）：
+     * - 若调用方传入活跃目标包名（如 AppWatchdog 锁定的自定义渠道/当前运行服），优先精确锁定该包 UID；
+     * - 否则遍历官服 / B服 / 国际服包名，收集本机已安装游戏 UID，实现与音乐/视频 App 的音频隔离。
+     */
+    private fun resolveTargetGameUids(ctx: Context, preferredPackage: String?): List<Int> {
+        val pm = ctx.packageManager ?: return emptyList()
+        val preferred = GameServerPackageResolver.normalizePackageName(preferredPackage)
+        if (preferred != null) {
+            val preferredUid = runCatching {
+                pm.getApplicationInfo(preferred, 0).uid
+            }.getOrNull()
+            if (preferredUid != null && preferredUid > 0) {
+                return listOf(preferredUid)
+            }
+        }
+        val uids = LinkedHashSet<Int>()
+        for (pkg in KNOWN_GAME_PACKAGES) {
+            val appUid = runCatching {
+                pm.getApplicationInfo(pkg, 0).uid
+            }.getOrNull()
+            if (appUid != null && appUid > 0) {
+                uids += appUid
+            }
+        }
+        return uids.toList()
+    }
+
     @SuppressLint("PrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi")
     private fun createAudioPolicyLoopbackRenderCapture(fmt: AudioFormat): CaptureHandle? {
         var registeredAudioManager: AudioManager? = null
@@ -160,6 +194,7 @@ internal class FishingAudioCapture(
         return try {
             val ctx: Context = FakeContext.get()
             val audioManager = ctx.getSystemService(AudioManager::class.java) ?: return null
+            val targetUids = resolveTargetGameUids(ctx, targetPackage)
 
             val ruleCls = Class.forName("android.media.audiopolicy.AudioMixingRule")
             val ruleBuilderCls = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
@@ -188,6 +223,17 @@ internal class FishingAudioCapture(
                 .build()
             addRuleMethod.invoke(ruleBuilder, gameAttrs, ruleMatchUsage)
             addRuleMethod.invoke(ruleBuilder, mediaAttrs, ruleMatchUsage)
+            if (targetUids.isNotEmpty()) {
+                val ruleMatchUid = ruleCls.getField("RULE_MATCH_UID").getInt(null)
+                val addMixRuleMethod = ruleBuilderCls.getMethod(
+                    "addMixRule",
+                    Int::class.javaPrimitiveType,
+                    Any::class.java,
+                )
+                for (gameUid in targetUids) {
+                    addMixRuleMethod.invoke(ruleBuilder, ruleMatchUid, Integer.valueOf(gameUid))
+                }
+            }
             val rule = ruleBuilderCls.getMethod("build").invoke(ruleBuilder) ?: return null
 
             val mixBuilder = mixBuilderCls.getConstructor(ruleCls).newInstance(rule)
@@ -250,5 +296,10 @@ internal class FishingAudioCapture(
     companion object {
         private const val SAMPLE_RATE_HZ = 48000
         private const val CHUNK_SAMPLES = 960 // 20 ms @ 48 kHz
+        private val KNOWN_GAME_PACKAGES = listOf(
+            GameServerPackageResolver.OFFICIAL_GAME_PACKAGE,
+            GameServerPackageResolver.BILIBILI_GAME_PACKAGE,
+            GameServerPackageResolver.GLOBAL_GAME_PACKAGE,
+        )
     }
 }

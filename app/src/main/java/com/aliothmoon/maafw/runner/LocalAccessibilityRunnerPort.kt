@@ -555,6 +555,7 @@ class LocalAccessibilityRunnerPort(
                             workingDir = piRoot.absolutePath,
                             piEnv = mergedEnv,
                             onOutputLine = onAgentOutput,
+                            context = appContext,
                         )
                         if (inProc != null) {
                             inProcAgents += inProc

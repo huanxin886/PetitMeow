@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.maa
 
+import android.content.Context
 import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -126,6 +127,8 @@ internal class PetitInProcAgentSession private constructor(
             workingDir: String,
             piEnv: Map<String, String>,
             onOutputLine: (line: String, fromStderr: Boolean) -> Unit,
+            context: Context? = null,
+            targetPackage: String? = null,
         ): PetitInProcAgentSession? {
             val callback = PetitInProcAgentLibrary.PetitAgentLogCallback { line, fromStderr, _ ->
                 if (!line.isNullOrEmpty()) {
@@ -137,7 +140,11 @@ internal class PetitInProcAgentSession private constructor(
                 lib.petit_agent_inproc_register(resource, workingDir, envJson, callback, null)
             }.getOrNull() ?: return null
             val audioCapture = runCatching {
-                FishingAudioCapture(lib).also { it.start() }
+                FishingAudioCapture(
+                    lib = lib,
+                    appContext = context,
+                    targetPackage = targetPackage,
+                ).also { it.start() }
             }.getOrNull()
             return PetitInProcAgentSession(
                 executable = INPROC_EXECUTABLE_TAG,
