@@ -157,6 +157,10 @@ class MaaFwApp : Application() {
             val legacyHarvestDir = File(AppPaths.ROOT, "harvest_stats")
             val statsRootDir = File(AppPaths.ROOT, "account_stats")
             val sharedCatalog = runCatching { HarvestCatalog.fromAssets(app) }.getOrDefault(HarvestCatalog.EMPTY)
+            val pickupNormalizer = runCatching {
+                val json = app.assets.open("data/pickup_ocr_corrections.json").bufferedReader().use { it.readText() }
+                com.aliothmoon.maafw.stats.PickupOcrNormalizer.fromJson(json)
+            }.getOrDefault(com.aliothmoon.maafw.stats.PickupOcrNormalizer())
             runCatching { FishingStatsBus.initialize(legacyFishingDir) }
                 .onFailure { Timber.w(it, "fishing stats init failed") }
             runCatching {
@@ -171,6 +175,20 @@ class MaaFwApp : Application() {
                     catalogProvider = { sharedCatalog },
                 )
             }.onFailure { Timber.w(it, "album progress init failed") }
+            runCatching {
+                com.aliothmoon.maafw.stats.PickupStatsBus.initialize(
+                    storageDir = File(statsRootDir, "pickup_default"),
+                    normalizerProvider = { pickupNormalizer },
+                )
+            }.onFailure { Timber.w(it, "pickup stats init failed") }
+            runCatching {
+                com.aliothmoon.maafw.stats.DailyTodoBus.initialize(
+                    storageDir = File(statsRootDir, "daily_todo_default"),
+                )
+                com.aliothmoon.maafw.stats.NeighborHandbookBus.initialize(
+                    storageDir = File(statsRootDir, "neighbors_default"),
+                )
+            }.onFailure { Timber.w(it, "neighbor/todo store init failed") }
             settings.loaded.first { it }
             runCatching {
                 AccountScopedStatsBus.initialize(
@@ -182,6 +200,10 @@ class MaaFwApp : Application() {
                         FishingStatsBus.switchStorageDir(fishingDir)
                         HarvestStatsBus.switchStorageDir(harvestDir)
                         AlbumProgressBus.switchStorageDir(albumDir)
+                        val acctDir = albumDir.parentFile ?: statsRootDir
+                        com.aliothmoon.maafw.stats.PickupStatsBus.switchStorageDir(File(acctDir, "pickup"))
+                        com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(File(acctDir, "daily_todo"))
+                        com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(File(acctDir, "neighbors"))
                     },
                 )
                 AccountScopedStatsBus.setMultiAccountEnabled(settings.multiAccountStatsEnabled.value)

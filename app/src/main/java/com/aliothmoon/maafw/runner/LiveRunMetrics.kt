@@ -535,6 +535,7 @@ object LiveRunMetricsBus {
         AccountScopedStatsBus.onMetric(payload)
         FishingStatsBus.onMetric(payload)
         HarvestStatsBus.onMetric(payload)
+        com.aliothmoon.maafw.stats.PickupStatsBus.onMetric(payload)
         AlbumProgressBus.onMetric(payload)
         RedeemCodeSyncBus.onMetric(payload)
         dispatchNotificationRuntimeEvent(payload)

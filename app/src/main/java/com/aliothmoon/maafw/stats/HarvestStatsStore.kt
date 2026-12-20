@@ -56,6 +56,7 @@ data class HarvestSessionRecord(
 data class HarvestLedgerFile(
     val schemaVersion: Int = HARVEST_STATS_SCHEMA_VERSION,
     val updatedAtMs: Long = 0L,
+    val lastAcceptedAtUs: Long = 0L,
     val sessions: List<HarvestSessionRecord> = emptyList(),
     val unrecognized: List<UnrecognizedHarvestEntry> = emptyList(),
 )
@@ -180,6 +181,7 @@ class HarvestStatsStore(
     private val ledgerFile = File(storageDir, LEDGER_FILE_NAME)
     private val sessionsById = LinkedHashMap<String, HarvestSessionRecord>()
     private val unrecognizedByRaw = LinkedHashMap<String, UnrecognizedHarvestEntry>()
+    private var lastAcceptedAtUs: Long = 0L
 
     private val _state = MutableStateFlow(HarvestLedgerSnapshot.EMPTY)
     val state: StateFlow<HarvestLedgerSnapshot> = _state.asStateFlow()
@@ -194,9 +196,11 @@ class HarvestStatsStore(
         synchronized(lock) {
             sessionsById.clear()
             unrecognizedByRaw.clear()
+            lastAcceptedAtUs = 0L
             val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
             val parsed = readLedgerOrNull(ledgerFile) ?: readLedgerOrNull(bakFile)
             if (parsed != null && parsed.schemaVersion > 0) {
+                lastAcceptedAtUs = parsed.lastAcceptedAtUs.coerceAtLeast(0L)
                 for (s in parsed.sessions) {
                     if (s.sessionId.isBlank() || s.dayKey.isBlank()) continue
                     sessionsById[s.sessionId] = s
@@ -280,39 +284,175 @@ class HarvestStatsStore(
         }
     }
 
+    /**
+     * #1099 迟到图鉴/焕彩补录（`mode="upgrade"`）：
+     * 绝不新建零收获场次，也不增加总数或物种数；仅当当前游戏日已存在活跃场次且包含该物种时，
+     * 原地补记焕彩/新图鉴标记，避免跨 06:00 日切或切号后残留事件污染新日账本。
+     */
+    fun upgradeHarvestItem(
+        rawText: String,
+        kindHint: HarvestKind? = null,
+        isRadiant: Boolean = false,
+        isNew: Boolean = false,
+        sessionId: String? = null,
+        timestampMs: Long = clock(),
+    ): Boolean {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || (!isRadiant && !isNew)) return false
+        val catalog = catalogProvider()
+        val match = catalog.match(trimmed, kindHint)
+        if (!match.matched || match.species == null) return false
+        val sp = match.species
+        val todayKey = serverGameDayKey(timestampMs, zoneId)
+        synchronized(lock) {
+            val targetSid = sessionId?.takeIf { it.isNotBlank() }
+            val candidate = if (targetSid != null) {
+                sessionsById[targetSid]?.takeIf { it.dayKey == todayKey }
+            } else {
+                sessionsById.values.lastOrNull { it.kind == sp.kind && it.dayKey == todayKey }
+            } ?: return false
+
+            val currentSpeciesCount = candidate.speciesCounts[sp.name] ?: 0
+            if (currentSpeciesCount <= 0) return false
+
+            val nextRadiantMap = LinkedHashMap(candidate.radiantSpeciesCounts)
+            val prevSpeciesRadiant = nextRadiantMap[sp.name] ?: 0
+            val addRadiant = isRadiant && prevSpeciesRadiant < currentSpeciesCount
+            if (addRadiant) {
+                nextRadiantMap[sp.name] = prevSpeciesRadiant + 1
+            }
+            val nextRadiantTotal = candidate.radiantCount + if (addRadiant) 1 else 0
+            val nextNewTotal = candidate.newCount + if (isNew && candidate.newCount < candidate.totalCount) 1 else 0
+            if (nextRadiantTotal == candidate.radiantCount && nextNewTotal == candidate.newCount) {
+                return false
+            }
+
+            sessionsById[candidate.sessionId] = candidate.copy(
+                updatedAtMs = maxOf(candidate.updatedAtMs, timestampMs),
+                radiantCount = nextRadiantTotal,
+                newCount = nextNewTotal,
+                radiantSpeciesCounts = nextRadiantMap,
+            )
+            persistLocked(timestampMs)
+            publishLocked(timestampMs)
+            return true
+        }
+    }
+
+    /**
+     * #1099 显式空场次快照复位（`session_id="empty"`）：
+     * 清理当前游戏日同分类旧场次，防止切号/跨日后同场景残留旧计数。
+     */
+    fun resetEmptySessionForKind(
+        kind: HarvestKind,
+        timestampMs: Long = clock(),
+    ): Boolean {
+        val todayKey = serverGameDayKey(timestampMs, zoneId)
+        synchronized(lock) {
+            val removed = sessionsById.entries.removeIf { (_, rec) ->
+                rec.harvestKind == kind && rec.dayKey == todayKey
+            }
+            if (removed) {
+                persistLocked(timestampMs)
+                publishLocked(timestampMs)
+            }
+            return removed
+        }
+    }
+
     fun onMetric(payload: ParsedMetricPayload) {
         if (payload.phase !in HARVEST_METRIC_PHASES) return
         val nowMs = clock()
+        val atUs = extractAtUs(payload)
+        if (atUs != null && atUs > 0L) {
+            synchronized(lock) {
+                if (atUs <= lastAcceptedAtUs) {
+                    return
+                }
+            }
+        }
+        var accepted = false
         when (payload.phase) {
+            PHASE_HARVEST_SESSION_RESET -> {
+                val kind = HarvestKind.fromWire(payload.extras["kind"]) ?: return
+                val sid = payload.extras["session_id"]?.trim().orEmpty()
+                if (sid == EMPTY_SESSION_ID) {
+                    resetEmptySessionForKind(kind, nowMs)
+                    accepted = true
+                }
+            }
             PHASE_HARVEST_ITEM -> {
-                val raw = payload.extras["species"]
-                    ?: payload.extras["raw_text"]
-                    ?: return
-                val kindHint = HarvestKind.fromWire(payload.extras["kind"])
-                val rarity = payload.extras["rarity"]
-                val isRadiant = payload.extras["is_radiant"] == "true" || payload.extras["radiant"] == "1"
-                val isNew = payload.extras["is_new"] == "true" || payload.extras["new"] == "1"
-                val sid = payload.extras["session_id"]
-                recordHarvestItem(
-                    rawText = raw,
-                    kindHint = kindHint,
-                    rarityOverride = rarity,
-                    isRadiant = isRadiant,
-                    isNew = isNew,
-                    sessionId = sid,
-                    timestampMs = nowMs,
-                )
+                val sid = payload.extras["session_id"]?.trim()
+                val caughtRaw = payload.extras["caught"]?.trim()?.lowercase()
+                if (caughtRaw == "false" || caughtRaw == "0") {
+                    // #1099 仅显式 session_id="empty" 才清理同场景当前日统计；传统 caught=false 保留已确认总数
+                    if (sid == EMPTY_SESSION_ID) {
+                        val kind = HarvestKind.fromWire(payload.extras["kind"]) ?: return
+                        resetEmptySessionForKind(kind, nowMs)
+                        accepted = true
+                    }
+                } else {
+                    val raw = payload.extras["species"]
+                        ?: payload.extras["raw_text"]
+                        ?: return
+                    val kindHint = HarvestKind.fromWire(payload.extras["kind"])
+                    val rarity = payload.extras["rarity"]
+                    val isRadiant = payload.extras["is_radiant"] == "true" || payload.extras["radiant"] == "1"
+                    val isNew = payload.extras["is_new"] == "true" || payload.extras["new"] == "1"
+                    val mode = payload.extras["mode"]?.trim()?.lowercase().orEmpty()
+                    if (mode == MODE_UPGRADE) {
+                        upgradeHarvestItem(
+                            rawText = raw,
+                            kindHint = kindHint,
+                            isRadiant = isRadiant,
+                            isNew = isNew,
+                            sessionId = sid,
+                            timestampMs = nowMs,
+                        )
+                        accepted = true
+                    } else {
+                        accepted = recordHarvestItem(
+                            rawText = raw,
+                            kindHint = kindHint,
+                            rarityOverride = rarity,
+                            isRadiant = isRadiant,
+                            isNew = isNew,
+                            sessionId = sid,
+                            timestampMs = nowMs,
+                        )
+                    }
+                }
             }
             PHASE_HARVEST_SESSION_END -> {
                 val sid = payload.extras["session_id"]?.takeIf { it.isNotBlank() } ?: return
                 synchronized(lock) {
                     val prev = sessionsById[sid] ?: return
                     sessionsById[sid] = prev.copy(updatedAtMs = nowMs, endedAtMs = nowMs)
+                    if (atUs != null && atUs > lastAcceptedAtUs) {
+                        lastAcceptedAtUs = atUs
+                    }
                     persistLocked(nowMs)
                     publishLocked(nowMs)
                 }
+                return
             }
         }
+        if (accepted && atUs != null && atUs > 0L) {
+            synchronized(lock) {
+                if (atUs > lastAcceptedAtUs) {
+                    lastAcceptedAtUs = atUs
+                    persistLocked(nowMs)
+                }
+            }
+        }
+    }
+
+    private fun extractAtUs(payload: ParsedMetricPayload): Long? {
+        val fromCounter = payload.counters["at_us"] ?: payload.counters["at"]
+        if (fromCounter != null && fromCounter.isFinite() && fromCounter > 0.0) {
+            return fromCounter.toLong()
+        }
+        return payload.extras["at_us"]?.toLongOrNull() ?: payload.extras["at"]?.toLongOrNull()
     }
 
     fun clearAll(): Boolean = synchronized(lock) {
@@ -381,6 +521,7 @@ class HarvestStatsStore(
             val payload = HarvestLedgerFile(
                 schemaVersion = HARVEST_STATS_SCHEMA_VERSION,
                 updatedAtMs = nowMs,
+                lastAcceptedAtUs = lastAcceptedAtUs,
                 sessions = sessionsById.values.sortedByDescending { it.updatedAtMs },
                 unrecognized = unrecognizedByRaw.values.sortedByDescending { it.lastSeenAtMs },
             )
@@ -421,12 +562,47 @@ class HarvestStatsStore(
         const val PHASE_HARVEST_SESSION_START = "harvest_session_start"
         const val PHASE_HARVEST_ITEM = "harvest_item"
         const val PHASE_HARVEST_SESSION_END = "harvest_session_end"
+        const val PHASE_HARVEST_SESSION_RESET = "harvest_session_reset"
+        const val EMPTY_SESSION_ID = "empty"
+        const val MODE_UPGRADE = "upgrade"
 
         val HARVEST_METRIC_PHASES: Set<String> = setOf(
             PHASE_HARVEST_SESSION_START,
             PHASE_HARVEST_ITEM,
             PHASE_HARVEST_SESSION_END,
+            PHASE_HARVEST_SESSION_RESET,
         )
+    }
+}
+
+/**
+ * #1099 统计同步每小时快照去重器：
+ * - 同一小时桶（`floor(nowMs / 3_600_000)`）内相同快照签名跳过重复同步；
+ * - 跨小时边界强制重算，避免小时桶陈旧；
+ * - 任务启停时可通过 [markDirty] 触发即时同步。
+ */
+class StatsHourlySyncDeduplicator {
+    private val lock = Any()
+    private var lastHourBucket: Long = Long.MIN_VALUE
+    private var lastSignature: String? = null
+
+    fun shouldSync(snapshotSignature: String, nowMs: Long): Boolean = synchronized(lock) {
+        val bucket = Math.floorDiv(nowMs, HOUR_MS)
+        if (bucket == lastHourBucket && snapshotSignature == lastSignature) {
+            return false
+        }
+        lastHourBucket = bucket
+        lastSignature = snapshotSignature
+        true
+    }
+
+    fun markDirty() = synchronized(lock) {
+        lastHourBucket = Long.MIN_VALUE
+        lastSignature = null
+    }
+
+    companion object {
+        const val HOUR_MS = 3_600_000L
     }
 }
 

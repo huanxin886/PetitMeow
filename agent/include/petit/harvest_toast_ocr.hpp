@@ -91,9 +91,20 @@ public:
                                      std::string_view session_id = {});
 
     // 输出与 Kotlin HarvestStatsStore.onMetric 对齐的 @@PETIT:METRIC@@ JSON 行
+    // mode: "record"（正常新增）或 "upgrade"（迟到图鉴/焕彩补录，不新建空场次）
     static void emit_harvest_metric(TaskContext& ctx,
                                     const HarvestObservation& obs,
-                                    std::string_view session_id = {});
+                                    std::string_view session_id = {},
+                                    std::string_view mode = "record");
+
+    // #1099 显式发送空场次快照（session_id="empty", caught=false），用于切号/跨日时清理同场景旧统计
+    static void emit_harvest_empty_session(TaskContext& ctx, std::string_view kind);
+
+    // #421 输出与 Kotlin PickupStatsStore.onMetric 对齐的拾取/获得物品统计指标
+    static void emit_pickup_metric(TaskContext& ctx,
+                                   std::string_view raw_text,
+                                   std::string_view source = "pickup",
+                                   int quantity = 1);
 
     void reset_dedup() { recent_seen_s_.clear(); }
 

@@ -142,6 +142,14 @@ data class FishingSessionRecord(
     val rolloverSplit: Boolean = false,
     /** 跨日切分时保存原始 C++ `session_id`，便于同轮多片关联追踪与汇总去重。 */
     val parentSessionId: String? = null,
+    /** #1031 本场实际生效目标品质（all / gold_priority / gold_only），缺失时不按当前配置推断。 */
+    val targetQuality: String? = null,
+    /** #1031 本场实际生效鱼塘巡逻策略（white_line / white_line_legacy / water_edge / inner_bank）。 */
+    val patrolStrategy: String? = null,
+    /** #1031 本场实际生效抛竿策略（predictive_flick / flick_cast / adaptive_flick / center_recheck 等）。 */
+    val castStrategy: String? = null,
+    /** #1031 本场实际生效鱼塘分割模型（v7 / v6 / v4 / cv / v4_fallback_v7 / v6_fallback_v7）。 */
+    val lineModel: String? = null,
 ) {
     val fishingMode: FishingMode get() = FishingMode.fromWire(mode)
     val catchesPerMinute: Double get() = calcCatchesPerMinute(catches, durationSecs)
@@ -709,6 +717,14 @@ object FishingStatsAggregator {
                     fishRarityHints = mergedHints,
                     rolloverSplit = slices.any { it.rolloverSplit },
                     parentSessionId = null,
+                    targetQuality = last.targetQuality
+                        ?: slices.lastOrNull { !it.targetQuality.isNullOrBlank() }?.targetQuality,
+                    patrolStrategy = last.patrolStrategy
+                        ?: slices.lastOrNull { !it.patrolStrategy.isNullOrBlank() }?.patrolStrategy,
+                    castStrategy = last.castStrategy
+                        ?: slices.lastOrNull { !it.castStrategy.isNullOrBlank() }?.castStrategy,
+                    lineModel = last.lineModel
+                        ?: slices.lastOrNull { !it.lineModel.isNullOrBlank() }?.lineModel,
                 )
             }
         }.sortedWith(compareBy<FishingSessionRecord> { it.startedAtMs }.thenBy { it.updatedAtMs })

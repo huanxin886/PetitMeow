@@ -337,6 +337,7 @@ class FishingStatsStore(
                     handleSessionStartLocked(payload, nowMs)
                     true
                 }
+                PHASE_SESSION_META -> handleSessionMetaLocked(payload, nowMs)
                 PHASE_CATCH -> handleCatchLocked(payload, nowMs)
                 PHASE_SESSION_END -> handleSessionEndLocked(payload, nowMs)
                 else -> false
@@ -378,12 +379,21 @@ class FishingStatsStore(
         }
         activeSliceByRawId.keys.retainAll(setOf(sessionId))
 
+        val targetQuality = extractStrategyField(payload, "target_quality")
+        val patrolStrategy = extractStrategyField(payload, "patrol_strategy")
+        val castStrategy = extractStrategyField(payload, "cast_strategy")
+        val lineModel = extractStrategyField(payload, "line_model")
+
         val existing = sessionsById[currentSliceId]
         if (existing != null) {
             val resumed = existing.copy(
                 mode = mode.wire,
                 status = FishingSessionRecord.STATUS_RUNNING,
                 updatedAtMs = nowMs,
+                targetQuality = targetQuality ?: existing.targetQuality,
+                patrolStrategy = patrolStrategy ?: existing.patrolStrategy,
+                castStrategy = castStrategy ?: existing.castStrategy,
+                lineModel = lineModel ?: existing.lineModel,
             )
             sessionsById[currentSliceId] = resumed
             if (sessionId !in activeSliceByRawId) {
@@ -402,6 +412,10 @@ class FishingStatsStore(
             endedAtMs = null,
             durationSecs = 0L,
             status = FishingSessionRecord.STATUS_RUNNING,
+            targetQuality = targetQuality,
+            patrolStrategy = patrolStrategy,
+            castStrategy = castStrategy,
+            lineModel = lineModel,
         )
         sessionsById[sessionId] = created
         activeSliceByRawId[sessionId] = ActiveSliceState(
@@ -410,6 +424,34 @@ class FishingStatsStore(
             dayKey = dayKey,
         )
     }
+
+    private fun handleSessionMetaLocked(payload: ParsedMetricPayload, nowMs: Long): Boolean {
+        val targetQuality = extractStrategyField(payload, "target_quality")
+        val patrolStrategy = extractStrategyField(payload, "patrol_strategy")
+        val castStrategy = extractStrategyField(payload, "cast_strategy")
+        val lineModel = extractStrategyField(payload, "line_model")
+        if (targetQuality == null && patrolStrategy == null && castStrategy == null && lineModel == null) {
+            return false
+        }
+        val mode = resolveMode(payload)
+        val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
+        if (rawSid in suppressedSessionIds) return false
+        val sliceId = activeSliceByRawId[rawSid]?.currentSliceId ?: rawSid
+        val existing = sessionsById[sliceId] ?: return false
+        val updated = existing.copy(
+            updatedAtMs = maxOf(existing.updatedAtMs, nowMs),
+            targetQuality = targetQuality ?: existing.targetQuality,
+            patrolStrategy = patrolStrategy ?: existing.patrolStrategy,
+            castStrategy = castStrategy ?: existing.castStrategy,
+            lineModel = lineModel ?: existing.lineModel,
+        )
+        if (updated == existing) return false
+        sessionsById[sliceId] = updated
+        return true
+    }
+
+    private fun extractStrategyField(payload: ParsedMetricPayload, key: String): String? =
+        payload.extras[key]?.trim()?.takeIf(String::isNotEmpty)
 
     private fun handleCatchLocked(payload: ParsedMetricPayload, nowMs: Long): Boolean {
         val mode = resolveMode(payload)
@@ -633,6 +675,10 @@ class FishingStatsStore(
             reelTimeouts = finalReelTimeouts,
             timeouts = finalTimeouts,
             redEvents = finalRed,
+            targetQuality = extractStrategyField(payload, "target_quality") ?: existing.targetQuality,
+            patrolStrategy = extractStrategyField(payload, "patrol_strategy") ?: existing.patrolStrategy,
+            castStrategy = extractStrategyField(payload, "cast_strategy") ?: existing.castStrategy,
+            lineModel = extractStrategyField(payload, "line_model") ?: existing.lineModel,
         )
         sessionsById[slice.currentSliceId] = FishingStatsAggregator.sanitizeSession(updated)
         activeSliceByRawId.remove(rawSid)
@@ -769,6 +815,10 @@ class FishingStatsStore(
             status = FishingSessionRecord.STATUS_RUNNING,
             rolloverSplit = false,
             parentSessionId = slice.rawSessionId,
+            targetQuality = sealedPrev.targetQuality,
+            patrolStrategy = sealedPrev.patrolStrategy,
+            castStrategy = sealedPrev.castStrategy,
+            lineModel = sealedPrev.lineModel,
         )
         sessionsById[nextSliceId] = fresh
         return fresh
@@ -1042,6 +1092,7 @@ class FishingStatsStore(
 
     companion object {
         const val PHASE_SESSION_START = "fish_session_start"
+        const val PHASE_SESSION_META = "fish_session_meta"
         const val PHASE_CATCH = "fish_catch"
         const val PHASE_SESSION_END = "fish_session_end"
         const val LEDGER_FILE_NAME = "ledger.json"
@@ -1051,6 +1102,7 @@ class FishingStatsStore(
 
         val FISHING_METRIC_PHASES: Set<String> = setOf(
             PHASE_SESSION_START,
+            PHASE_SESSION_META,
             PHASE_CATCH,
             PHASE_SESSION_END,
         )

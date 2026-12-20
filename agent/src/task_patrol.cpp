@@ -5490,6 +5490,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             return m;
         });
     session_stats.session_id = session_guard.session_id();
+    {
+        detail::FishSessionStrategyMeta strategy_meta{};
+        strategy_meta.target_quality = cfg.target_quality;
+        strategy_meta.cast_strategy = detail::cast_strategy_wire_name(cfg.cast_strategy);
+        session_guard.set_strategy_meta(std::move(strategy_meta));
+    }
 
     OceanSide side = OceanSide::None;
     bool startup_joy_calibrated = false;

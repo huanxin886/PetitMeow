@@ -1,7 +1,9 @@
 #include "petit/harvest_toast_ocr.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 
 #include "petit/json_lite.hpp"
@@ -444,6 +446,12 @@ std::optional<HarvestObservation> HarvestToastOcr::observe_pickup_result(TaskCon
     }
 
     emit_harvest_metric(ctx, *obs, session_id);
+    const std::string& pickup_raw = obs->matched ? obs->canonical_name : obs->raw_text;
+    if (!pickup_raw.empty()) {
+        const std::string_view pickup_src =
+            (obs->kind == "shore" || obs->kind == "insect") ? std::string_view(obs->kind) : std::string_view("pickup");
+        emit_pickup_metric(ctx, pickup_raw, pickup_src, 1);
+    }
     return obs;
 }
 
@@ -456,12 +464,35 @@ void HarvestToastOcr::observe_pickup_event(TaskContext& ctx,
     (void)s_hook.observe_pickup_result_lazy(ctx, pickup_tag_text, kind_hint, session_id);
 }
 
+namespace {
+
+std::int64_t next_monotonic_harvest_us() {
+    static std::atomic<std::int64_t> s_last_us{0};
+    const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+    std::int64_t prev = s_last_us.load(std::memory_order_relaxed);
+    while (true) {
+        const std::int64_t next = std::max<std::int64_t>(now_us, prev + 1);
+        if (s_last_us.compare_exchange_weak(prev, next, std::memory_order_relaxed)) {
+            return next;
+        }
+    }
+}
+
+} // namespace
+
 void HarvestToastOcr::emit_harvest_metric(TaskContext& ctx,
                                           const HarvestObservation& obs,
-                                          std::string_view session_id) {
+                                          std::string_view session_id,
+                                          std::string_view mode) {
     if (!ctx.log) return;
     JsonValue obj = JsonValue::object();
     obj.set("phase", std::string("harvest_item"));
+    obj.set("at_us", static_cast<double>(next_monotonic_harvest_us()));
+    if (!mode.empty()) {
+        obj.set("mode", std::string(mode));
+    }
     if (obs.matched) {
         obj.set("species", obs.canonical_name);
         obj.set("species_id", obs.species_id);
@@ -481,6 +512,33 @@ void HarvestToastOcr::emit_harvest_metric(TaskContext& ctx,
     if (!session_id.empty()) {
         obj.set("session_id", std::string(session_id));
     }
+    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+}
+
+void HarvestToastOcr::emit_harvest_empty_session(TaskContext& ctx, std::string_view kind) {
+    if (!ctx.log || kind.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string("harvest_session_reset"));
+    obj.set("at_us", static_cast<double>(next_monotonic_harvest_us()));
+    obj.set("kind", std::string(kind));
+    obj.set("caught", false);
+    obj.set("session_id", std::string("empty"));
+    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+}
+
+void HarvestToastOcr::emit_pickup_metric(TaskContext& ctx,
+                                         std::string_view raw_text,
+                                         std::string_view source,
+                                         int quantity) {
+    if (!ctx.log) return;
+    const std::string trimmed = trim_ws(raw_text);
+    if (trimmed.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string("pickup_item"));
+    obj.set("at_us", static_cast<double>(next_monotonic_harvest_us()));
+    obj.set("raw_text", trimmed);
+    obj.set("source", source.empty() ? std::string("pickup") : std::string(source));
+    obj.set("quantity", std::max(1, quantity));
     ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
 }
 

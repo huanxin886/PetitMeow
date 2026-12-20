@@ -959,16 +959,99 @@ inline void emit_redeem_outcome_metric(TaskContext& ctx,
     emit_metric_json(ctx, obj);
 }
 
+struct FishSessionStrategyMeta {
+    std::string target_quality;  // "all" | "gold_priority" | "gold_only"
+    std::string patrol_strategy; // "white_line" | "white_line_legacy" | "water_edge" | "inner_bank"
+    std::string cast_strategy;   // "v034_classic" | "mobile_refined" | "center_recheck" | "flick_cast" | "v037_fast_precise" | "v040_adaptive" | "predictive_flick" | "adaptive_flick" | "independent_reticle"
+    std::string line_model;      // "v4" | "v6" | "v7" | "cv" | "v4_fallback_v7" | "v6_fallback_v7"
+
+    bool empty() const noexcept {
+        return target_quality.empty() && patrol_strategy.empty() &&
+               cast_strategy.empty() && line_model.empty();
+    }
+};
+
+inline std::string cast_strategy_wire_name(CastStrategy strategy) {
+    switch (strategy) {
+    case CastStrategy::V034Classic:
+        return "v034_classic";
+    case CastStrategy::MobileRefined:
+        return "mobile_refined";
+    case CastStrategy::CenterRecheck:
+        return "center_recheck";
+    case CastStrategy::FlickCast:
+        return "flick_cast";
+    case CastStrategy::V037FastPrecise:
+        return "predictive_flick";
+    case CastStrategy::V040Adaptive:
+        return "adaptive_flick";
+    }
+    return {};
+}
+
+inline std::string format_effective_line_model(std::string_view requested,
+                                               std::string_view active,
+                                               bool has_ai,
+                                               bool fell_back) {
+    if (!has_ai) {
+        return "cv";
+    }
+    if (fell_back && !requested.empty() && !active.empty() && requested != active) {
+        return std::string(requested) + "_fallback_" + std::string(active);
+    }
+    if (!active.empty()) {
+        return std::string(active);
+    }
+    if (!requested.empty()) {
+        return std::string(requested);
+    }
+    return "cv";
+}
+
+inline void attach_strategy_meta(JsonValue& obj, const FishSessionStrategyMeta& meta) {
+    if (!meta.target_quality.empty()) {
+        obj.set("target_quality", meta.target_quality);
+    }
+    if (!meta.patrol_strategy.empty()) {
+        obj.set("patrol_strategy", meta.patrol_strategy);
+    }
+    if (!meta.cast_strategy.empty()) {
+        obj.set("cast_strategy", meta.cast_strategy);
+    }
+    if (!meta.line_model.empty()) {
+        obj.set("line_model", meta.line_model);
+    }
+}
+
 inline void emit_fish_session_start(TaskContext& ctx,
                                     std::string_view task,
                                     std::string_view mode,
-                                    std::string_view session_id) {
+                                    std::string_view session_id,
+                                    const FishSessionStrategyMeta* meta = nullptr) {
     if (!ctx.log) return;
     JsonValue obj = JsonValue::object();
     obj.set("task", std::string(task));
     obj.set("phase", "fish_session_start");
     obj.set("mode", std::string(mode));
     obj.set("session_id", std::string(session_id));
+    if (meta != nullptr) {
+        attach_strategy_meta(obj, *meta);
+    }
+    emit_metric_json(ctx, obj);
+}
+
+inline void emit_fish_session_meta(TaskContext& ctx,
+                                   std::string_view task,
+                                   std::string_view mode,
+                                   std::string_view session_id,
+                                   const FishSessionStrategyMeta& meta) {
+    if (!ctx.log || meta.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(task));
+    obj.set("phase", "fish_session_meta");
+    obj.set("mode", std::string(mode));
+    obj.set("session_id", std::string(session_id));
+    attach_strategy_meta(obj, meta);
     emit_metric_json(ctx, obj);
 }
 
@@ -1174,6 +1257,7 @@ struct FishSessionEndMetric {
     int reel_timeouts = 0;
     int timeouts = 0;
     double duration_s = 0.0;
+    FishSessionStrategyMeta strategy_meta{};
 };
 
 inline void emit_fish_session_end(TaskContext& ctx, const FishSessionEndMetric& m) {
@@ -1198,6 +1282,9 @@ inline void emit_fish_session_end(TaskContext& ctx, const FishSessionEndMetric& 
     obj.set("reel_timeouts", m.reel_timeouts);
     obj.set("timeouts", std::max(m.timeouts, m.bite_timeouts + m.reel_timeouts));
     obj.set("duration_s", round_metric_1dp(m.duration_s));
+    if (!m.strategy_meta.empty()) {
+        attach_strategy_meta(obj, m.strategy_meta);
+    }
     emit_metric_json(ctx, obj);
 }
 
@@ -1250,6 +1337,13 @@ public:
         return ctx_.clock ? std::max(0.0, ctx_.clock->now_s() - start_t_) : 0.0;
     }
 
+    void set_strategy_meta(FishSessionStrategyMeta meta) {
+        strategy_meta_ = std::move(meta);
+        if (!emitted_ && !strategy_meta_.empty()) {
+            emit_fish_session_meta(ctx_, task_, mode_, session_id_, strategy_meta_);
+        }
+    }
+
     void finish(std::string_view status, std::string_view interrupt_reason = {}) {
         if (emitted_) return;
         emitted_ = true;
@@ -1260,6 +1354,9 @@ public:
         m.status = status;
         if (!interrupt_reason.empty()) {
             m.interrupt_reason = interrupt_reason;
+        }
+        if (m.strategy_meta.empty() && !strategy_meta_.empty()) {
+            m.strategy_meta = strategy_meta_;
         }
         m.duration_s = elapsed_s();
         emit_fish_session_end(ctx_, m);
@@ -1272,6 +1369,7 @@ private:
     std::string session_id_;
     double start_t_ = 0.0;
     std::function<FishSessionEndMetric()> snapshot_fn_;
+    FishSessionStrategyMeta strategy_meta_{};
     bool emitted_ = false;
 };
 

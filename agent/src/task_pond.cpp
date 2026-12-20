@@ -1763,6 +1763,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         ctx.log("鱼塘巡逻路线来源：沿塘水岸（water_edge，丢失时" +
                 std::string(cfg.water_edge_fallback ? "允许回退白线" : "不自动回退白线") + "）");
     }
+    {
+        detail::FishSessionStrategyMeta strategy_meta{};
+        strategy_meta.target_quality = cfg.fishing.target_quality;
+        strategy_meta.patrol_strategy = water_edge_enabled ? "water_edge" : "white_line";
+        strategy_meta.cast_strategy = detail::cast_strategy_wire_name(cfg.fishing.cast_strategy);
+        strategy_meta.line_model = detail::format_effective_line_model(
+            cfg.line_model, active_line_model, inland_ai != nullptr, line_model_fell_back);
+        session.set_strategy_meta(std::move(strategy_meta));
+    }
     int locked_water_side = 0;
     std::string last_water_edge_fallback_reason;
     PondCastGateStats cast_gate_stats;
