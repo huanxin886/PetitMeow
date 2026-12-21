@@ -1198,40 +1198,63 @@ std::optional<CookExploreButtonHit> MobileCookingVision::detect_explore_button(c
 std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_button(
     const ImageView& frame,
     const CoordMapper& mapper,
-    const std::optional<CookStartButtonHit>& cook_btn) const {
+    const std::optional<CookStartButtonHit>& cook_btn,
+    double horizontal_scale) const {
     if (frame.empty() || frame.channels() < 3) return std::nullopt;
     const auto btn = cook_btn.has_value() ? cook_btn : detect_cook_button(frame, mapper);
     if (!btn.has_value() || !btn->enabled) return std::nullopt;
 
     const double s = std::max(0.25, mapper.scale());
+    const double h_scale = (std::isfinite(horizontal_scale) && horizontal_scale > 0.0)
+                               ? std::clamp(horizontal_scale, 0.35, 1.0)
+                               : 1.0;
+    const bool need_desquash = (h_scale < 0.999);
     const int bx = btn->box.x;
     const int bcy = btn->click_pt.y;
-    // #759：不同语言开始烹饪按钮模板裁切宽度不同，x 范围同时覆盖按钮左偏与 HUD 固定锚点。
+    // #759/#1311：不同语言开始烹饪按钮模板裁切宽度不同，x 范围同时覆盖按钮左偏与 HUD 固定锚点；
+    // 超宽屏横向压缩帧（h_scale < 1.0）按 h_scale 收缩横向 ROI 并在反拉伸（desquash）后保持圆形与十字对比度校验。
     const Point hud_plus = mapper.map_point(kQuantityPlusPoint720);
-    const int rel_x0 = static_cast<int>(std::lround(bx - 148.0 * s));
-    const int rel_x1 = static_cast<int>(std::lround(bx - 74.0 * s));
-    const int hud_x0 = static_cast<int>(std::lround(hud_plus.x - 32.0 * s));
-    const int hud_x1 = static_cast<int>(std::lround(hud_plus.x + 32.0 * s));
+    const int rel_x0 = static_cast<int>(std::lround(bx - 148.0 * s * h_scale));
+    const int rel_x1 = static_cast<int>(std::lround(bx - 74.0 * s * h_scale));
+    const int hud_x0 = static_cast<int>(std::lround(hud_plus.x - 32.0 * s * h_scale));
+    const int hud_x1 = static_cast<int>(std::lround(hud_plus.x + 32.0 * s * h_scale));
     const int x0 = std::clamp(std::min(rel_x0, hud_x0), 0, frame.width());
     const int x1 = std::clamp(std::max(rel_x1, hud_x1), 0, frame.width());
     const int y0 = std::clamp(static_cast<int>(std::lround(bcy - 26.0 * s)), 0, frame.height());
     const int y1 = std::clamp(static_cast<int>(std::lround(bcy + 42.0 * s)), 0, frame.height());
+    const int raw_w = x1 - x0;
+    const int raw_h = y1 - y0;
     const int min_w = std::max(10, static_cast<int>(std::lround(22.0 * s)));
     const int max_w = std::max(min_w + 4, static_cast<int>(std::lround(48.0 * s)));
     const int min_h = std::max(10, static_cast<int>(std::lround(20.0 * s)));
     const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(48.0 * s)));
     const int min_area = std::max(60, static_cast<int>(std::lround(240.0 * s * s)));
-    if ((x1 - x0) < min_w || (y1 - y0) < min_h) return std::nullopt;
+    if (raw_w < std::max(6, static_cast<int>(std::lround(min_w * h_scale))) || raw_h < min_h) {
+        return std::nullopt;
+    }
 
-    Image white_mask(x1 - x0, y1 - y0, 1, 0);
-    for (int y = y0; y < y1; ++y) {
-        std::uint8_t* mr = white_mask.row(y - y0);
-        for (int x = x0; x < x1; ++x) {
-            const std::uint8_t* p = frame.ptr(x, y);
+    Image desquashed_roi;
+    ImageView roi_view = frame.subview({x0, y0, raw_w, raw_h});
+    if (need_desquash) {
+        const int target_w = std::max(raw_w, static_cast<int>(std::lround(static_cast<double>(raw_w) / h_scale)));
+        desquashed_roi = resize(roi_view, target_w, raw_h, InterpMode::Bilinear);
+        if (desquashed_roi.empty()) return std::nullopt;
+        roi_view = desquashed_roi.view();
+    }
+    const int roi_w = roi_view.width();
+    const int roi_h = roi_view.height();
+    if (roi_w < min_w || roi_h < min_h) return std::nullopt;
+    const double x_ratio = static_cast<double>(raw_w) / static_cast<double>(std::max(1, roi_w));
+
+    Image white_mask(roi_w, roi_h, 1, 0);
+    for (int y = 0; y < roi_h; ++y) {
+        std::uint8_t* mr = white_mask.row(y);
+        for (int x = 0; x < roi_w; ++x) {
+            const std::uint8_t* p = roi_view.ptr(x, y);
             std::uint8_t h = 0, sat = 0, v = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
             if (sat <= kQuantityPlusWhiteMaxSat && v >= kQuantityPlusWhiteMinVal) {
-                mr[x - x0] = 255;
+                mr[x] = 255;
             }
         }
     }
@@ -1240,7 +1263,7 @@ std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_b
     if (comps.empty()) return std::nullopt;
 
     const int rad = std::max(6, static_cast<int>(std::lround(12.0 * s)));
-    const double expected_cx = static_cast<double>(bx) - kQuantityPlusRelDx720 * s;
+    const double expected_cx = static_cast<double>(bx) - kQuantityPlusRelDx720 * s * h_scale;
     const double expected_cy = static_cast<double>(bcy) + kQuantityPlusRelDy720 * s;
 
     bool has_best = false;
@@ -1272,10 +1295,12 @@ std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_b
             }
         }
         if (cnt <= 0) continue;
-        const int abs_cx = x0 + static_cast<int>(std::lround(sum_x / static_cast<double>(cnt)));
-        const int abs_cy = y0 + static_cast<int>(std::lround(sum_y / static_cast<double>(cnt)));
-        if (abs_cx - rad < 0 || abs_cx + rad >= frame.width() ||
-            abs_cy - rad < 0 || abs_cy + rad >= frame.height()) {
+        const double cx_roi = sum_x / static_cast<double>(cnt);
+        const double cy_roi = sum_y / static_cast<double>(cnt);
+        const int icx_roi = static_cast<int>(std::lround(cx_roi));
+        const int icy_roi = static_cast<int>(std::lround(cy_roi));
+        if (icx_roi - rad < 0 || icx_roi + rad >= roi_w ||
+            icy_roi - rad < 0 || icy_roi + rad >= roi_h) {
             continue;
         }
 
@@ -1293,7 +1318,7 @@ std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_b
                 const bool is_cross = (adx <= 2.0 && ady <= 6.0) || (ady <= 2.0 && adx <= 6.0);
                 const bool is_diag = (d >= 6.0 && d <= 11.0 && adx >= 4.0 && ady >= 4.0);
                 if (!is_cross && !is_diag) continue;
-                const std::uint8_t* p = frame.ptr(abs_cx + dx, abs_cy + dy);
+                const std::uint8_t* p = roi_view.ptr(icx_roi + dx, icy_roi + dy);
                 const double v = static_cast<double>(std::max({p[0], p[1], p[2]}));
                 if (is_cross) {
                     cross_sum += v;
@@ -1313,11 +1338,18 @@ std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_b
             continue;
         }
 
+        const int abs_cx = x0 + static_cast<int>(std::lround(cx_roi * x_ratio));
+        const int abs_cy = y0 + icy_roi;
         const double dist = std::hypot(static_cast<double>(abs_cx) - expected_cx,
                                        static_cast<double>(abs_cy) - expected_cy);
         QuantityPlusButtonHit cand{
             {abs_cx, abs_cy},
-            {x0 + c.x, y0 + c.y, c.w, c.h},
+            {
+                x0 + static_cast<int>(std::lround(static_cast<double>(c.x) * x_ratio)),
+                y0 + c.y,
+                std::max(1, static_cast<int>(std::lround(static_cast<double>(c.w) * x_ratio))),
+                c.h,
+            },
             contrast,
             diag_v,
             cross_v,

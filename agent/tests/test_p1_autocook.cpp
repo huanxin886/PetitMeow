@@ -1728,6 +1728,53 @@ PETIT_TEST(Unit11DimmedCatalogCardsPadlocksAndQualitySkipHint) {
     EXPECT_TRUE(r_radiant.find("炫彩") != std::string::npos || r_radiant.find("焕彩") != std::string::npos);
 }
 
+PETIT_TEST(UltrawideQuantityPlusDesquashDetection1311) {
+    // 1) 超宽屏横向压缩帧（h_scale = 0.55）：白色圆盘与「+」十字在横向压缩为椭圆，
+    //    默认 horizontal_scale=1.0 会因 aspect < 0.65 漏检，传入 horizontal_scale=0.55 反拉伸后精确还原坐标。
+    const double h_scale = 0.55;
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(45, 55, 60);
+
+    petit::CookStartButtonHit btn{};
+    btn.box = {1052, 624, 160, 58};
+    btn.click_pt = {1132, 653};
+    btn.enabled = true;
+
+    const int expected_cx = static_cast<int>(std::lround(btn.box.x - petit::MobileCookingVision::kQuantityPlusRelDx720 * h_scale));
+    const int expected_cy = static_cast<int>(std::lround(btn.click_pt.y + petit::MobileCookingVision::kQuantityPlusRelDy720));
+
+    // 在压缩后的原始帧上绘制被横向压缩 0.55x 的白色圆盘 + 深色「+」十字。
+    for (int dy = -16; dy <= 16; ++dy) {
+        for (int dx = -16; dx <= 16; ++dx) {
+            const double ux = static_cast<double>(dx) / h_scale;
+            const double uy = static_cast<double>(dy);
+            if (std::hypot(ux, uy) <= 15.0) {
+                const bool is_cross = (std::abs(ux) <= 2.2 && std::abs(uy) <= 6.5) ||
+                                      (std::abs(uy) <= 2.2 && std::abs(ux) <= 6.5);
+                const int px = expected_cx + dx;
+                const int py = expected_cy + dy;
+                if (px >= 0 && px < frame.width() && py >= 0 && py < frame.height()) {
+                    std::uint8_t* p = frame.ptr(px, py);
+                    if (is_cross) {
+                        p[0] = 60; p[1] = 65; p[2] = 75;
+                    } else {
+                        p[0] = 242; p[1] = 244; p[2] = 248;
+                    }
+                }
+            }
+        }
+    }
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::MobileCookingVision vision;
+    // 未传 horizontal_scale 时，椭圆宽高比 ~0.55 < 0.65，应漏检。
+    EXPECT_FALSE(vision.detect_quantity_plus_button(frame.view(), mapper, btn, 1.0).has_value());
+    // 传入 horizontal_scale=0.55 反拉伸后，应准确检出并映射回压缩帧质心。
+    const auto hit = vision.detect_quantity_plus_button(frame.view(), mapper, btn, h_scale);
+    EXPECT_TRUE(hit.has_value());
+    EXPECT_TRUE(near_pt(hit->click_pt, expected_cx, expected_cy, 3));
+}
+
 } // namespace
 
 int main() {

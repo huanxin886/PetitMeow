@@ -286,7 +286,8 @@ public:
     std::optional<QuantityPlusButtonHit> detect_quantity_plus_button(
         const ImageView& frame,
         const CoordMapper& mapper,
-        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt) const;
+        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt,
+        double horizontal_scale = 1.0) const;
     std::optional<HighQualityWarningHit> detect_high_quality_warning(
         const ImageView& frame,
         const CoordMapper& mapper,
