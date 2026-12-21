@@ -3252,6 +3252,8 @@
     <string name="fishing_strategy_patrol_white_line_legacy">Legacy White Line</string>
     <string name="fishing_strategy_patrol_water_edge">Water Edge</string>
     <string name="fishing_strategy_patrol_inner_bank">Inner Bank</string>
+    <string name="fishing_strategy_cast_v040_adaptive">4.0 Adaptive</string>
+    <string name="fishing_strategy_cast_v037_fast_precise">0.3.7 Fast Precise</string>
     <string name="fishing_strategy_cast_predictive_flick">Predictive Flick</string>
     <string name="fishing_strategy_cast_flick_cast">Flick Cast</string>
     <string name="fishing_strategy_cast_adaptive_flick">Adaptive Flick</string>

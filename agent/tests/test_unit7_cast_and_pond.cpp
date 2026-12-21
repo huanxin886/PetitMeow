@@ -214,11 +214,13 @@ void test_pr896_pr905_pr983_pr793() {
 }
 
 void test_audit_hardening_and_outer_corner_grab() {
-    // Wire-name distinction: V040Adaptive vs AdaptiveFlick must not collide
-    check(petit::detail::cast_strategy_wire_name(petit::CastStrategy::V040Adaptive) == "adaptive_flick",
-          "V040Adaptive wire name remains adaptive_flick");
-    check(petit::detail::cast_strategy_wire_name(petit::CastStrategy::AdaptiveFlick) == "adaptive_flick_v2",
-          "AdaptiveFlick wire name is adaptive_flick_v2");
+    // Wire-name distinction: canonical cast_strategy_to_string() parity (V040Adaptive vs AdaptiveFlick)
+    check(petit::detail::cast_strategy_wire_name(petit::CastStrategy::V040Adaptive) == "v040_adaptive",
+          "V040Adaptive wire name is canonical v040_adaptive");
+    check(petit::detail::cast_strategy_wire_name(petit::CastStrategy::AdaptiveFlick) == "adaptive_flick",
+          "AdaptiveFlick wire name is canonical adaptive_flick");
+    check(petit::detail::cast_strategy_wire_name(petit::CastStrategy::V037FastPrecise) == "v037_fast_precise",
+          "V037FastPrecise wire name is canonical v037_fast_precise");
     check(petit::detail::cast_strategy_wire_name(petit::CastStrategy::IndependentReticle) == "independent_reticle",
           "IndependentReticle wire name is independent_reticle");
 

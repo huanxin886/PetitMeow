@@ -1218,7 +1218,8 @@
     <string name="calib_reset_strategy_mobile_refined">移動微調</string>
     <string name="calib_reset_strategy_center_recheck">落點复核微調</string>
     <string name="calib_reset_strategy_flick_cast">甩槍直達</string>
-    <string name="calib_reset_strategy_v037_fast_precise">0.3.7 極速精准</string>
+    <string name="calib_reset_strategy_v037_fast_precise">0.3.7 極速精準</string>
+    <string name="calib_reset_strategy_v040_adaptive">4.0 全時段自適應</string>
     <string name="settings_respack_import">匯入本地資源包 (.zip)</string>
     <string name="settings_respack_source_bundled">目前來源：內置資源包（支持 SAF 熱匯入 petitmeow-resource.zip，保留 overrides/）</string>
     <string name="settings_respack_source_custom">目前來源：自訂熱匯入包（啟動時不會被內置包覆蓋，保留 overrides/）</string>
@@ -3115,6 +3116,8 @@
     <string name="fishing_strategy_patrol_white_line_legacy">經典白線</string>
     <string name="fishing_strategy_patrol_water_edge">貼岸水緣</string>
     <string name="fishing_strategy_patrol_inner_bank">內岸分段</string>
+    <string name="fishing_strategy_cast_v040_adaptive">4.0 全時段自適應</string>
+    <string name="fishing_strategy_cast_v037_fast_precise">0.3.7 極速精準</string>
     <string name="fishing_strategy_cast_predictive_flick">預測彈甩</string>
     <string name="fishing_strategy_cast_flick_cast">彈甩拋竿</string>
     <string name="fishing_strategy_cast_adaptive_flick">自適應彈甩</string>

@@ -76,9 +76,11 @@ object FishingStrategyFormatter {
     fun formatCastStrategy(raw: String?): StrategyBadge {
         val norm = raw?.trim()?.lowercase().orEmpty()
         val valueRes = when (norm) {
+            "v040_adaptive" -> R.string.fishing_strategy_cast_v040_adaptive
+            "v037_fast_precise" -> R.string.fishing_strategy_cast_v037_fast_precise
             "predictive_flick" -> R.string.fishing_strategy_cast_predictive_flick
             "flick_cast" -> R.string.fishing_strategy_cast_flick_cast
-            "adaptive_flick" -> R.string.fishing_strategy_cast_adaptive_flick
+            "adaptive_flick", "adaptive_flick_v2" -> R.string.fishing_strategy_cast_adaptive_flick
             "center_recheck" -> R.string.fishing_strategy_cast_center_recheck
             "independent_reticle" -> R.string.fishing_strategy_cast_independent_reticle
             "v034_classic" -> R.string.fishing_strategy_cast_v034_classic

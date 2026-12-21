@@ -77,6 +77,24 @@ class Unit4StatsAndTodoParityTest {
         val unrecordedBadges = FishingStrategyFormatter.buildBadges(unrecordedPond)
         assertEquals(4, unrecordedBadges.size)
         assertTrue(unrecordedBadges.all { it.isUnrecorded && it.valueRes == R.string.fishing_strategy_unrecorded })
+
+        // Canonical v040_adaptive / v037_fast_precise plus legacy adaptive_flick / adaptive_flick_v2
+        assertEquals(
+            R.string.fishing_strategy_cast_v040_adaptive,
+            FishingStrategyFormatter.formatCastStrategy("v040_adaptive").valueRes,
+        )
+        assertEquals(
+            R.string.fishing_strategy_cast_v037_fast_precise,
+            FishingStrategyFormatter.formatCastStrategy("v037_fast_precise").valueRes,
+        )
+        assertEquals(
+            R.string.fishing_strategy_cast_adaptive_flick,
+            FishingStrategyFormatter.formatCastStrategy("adaptive_flick").valueRes,
+        )
+        assertEquals(
+            R.string.fishing_strategy_cast_adaptive_flick,
+            FishingStrategyFormatter.formatCastStrategy("adaptive_flick_v2").valueRes,
+        )
     }
 
     @Test

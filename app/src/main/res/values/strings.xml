@@ -3238,6 +3238,8 @@
     <string name="fishing_strategy_patrol_white_line_legacy">经典白线</string>
     <string name="fishing_strategy_patrol_water_edge">贴岸水缘</string>
     <string name="fishing_strategy_patrol_inner_bank">内岸分段</string>
+    <string name="fishing_strategy_cast_v040_adaptive">4.0 全时段自适应</string>
+    <string name="fishing_strategy_cast_v037_fast_precise">0.3.7 极速精准</string>
     <string name="fishing_strategy_cast_predictive_flick">预测弹甩</string>
     <string name="fishing_strategy_cast_flick_cast">弹甩抛竿</string>
     <string name="fishing_strategy_cast_adaptive_flick">自适应弹甩</string>

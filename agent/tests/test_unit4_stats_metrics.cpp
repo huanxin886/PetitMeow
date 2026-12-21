@@ -71,8 +71,10 @@ void test_strategy_meta_and_model_fallback() {
     REQUIRE(detail::cast_strategy_wire_name(CastStrategy::MobileRefined) == "mobile_refined");
     REQUIRE(detail::cast_strategy_wire_name(CastStrategy::CenterRecheck) == "center_recheck");
     REQUIRE(detail::cast_strategy_wire_name(CastStrategy::FlickCast) == "flick_cast");
-    REQUIRE(detail::cast_strategy_wire_name(CastStrategy::V037FastPrecise) == "predictive_flick");
-    REQUIRE(detail::cast_strategy_wire_name(CastStrategy::V040Adaptive) == "adaptive_flick");
+    REQUIRE(detail::cast_strategy_wire_name(CastStrategy::V037FastPrecise) == "v037_fast_precise");
+    REQUIRE(detail::cast_strategy_wire_name(CastStrategy::V040Adaptive) == "v040_adaptive");
+    REQUIRE(detail::cast_strategy_wire_name(CastStrategy::AdaptiveFlick) == "adaptive_flick");
+    REQUIRE(detail::cast_strategy_wire_name(CastStrategy::IndependentReticle) == "independent_reticle");
 
     REQUIRE(detail::format_effective_line_model("v4", "v7", true, true) == "v4_fallback_v7");
     REQUIRE(detail::format_effective_line_model("v6", "v7", true, true) == "v6_fallback_v7");
@@ -104,7 +106,7 @@ void test_strategy_meta_and_model_fallback() {
         REQUIRE(str_field(meta_json, "phase") == "fish_session_meta");
         REQUIRE(str_field(meta_json, "target_quality") == "gold_priority");
         REQUIRE(str_field(meta_json, "patrol_strategy") == "water_edge");
-        REQUIRE(str_field(meta_json, "cast_strategy") == "predictive_flick");
+        REQUIRE(str_field(meta_json, "cast_strategy") == "v037_fast_precise");
         REQUIRE(str_field(meta_json, "line_model") == "v4_fallback_v7");
 
         clock.sleep_s(12.5);
@@ -115,7 +117,7 @@ void test_strategy_meta_and_model_fallback() {
     REQUIRE(str_field(end_json, "phase") == "fish_session_end");
     REQUIRE(str_field(end_json, "target_quality") == "gold_priority");
     REQUIRE(str_field(end_json, "patrol_strategy") == "water_edge");
-    REQUIRE(str_field(end_json, "cast_strategy") == "predictive_flick");
+    REQUIRE(str_field(end_json, "cast_strategy") == "v037_fast_precise");
     REQUIRE(str_field(end_json, "line_model") == "v4_fallback_v7");
     REQUIRE(int_field(end_json, "catches") == 4);
 }
