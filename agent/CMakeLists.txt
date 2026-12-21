@@ -238,7 +238,9 @@ add_library(petit_core STATIC
     src/nav/coast_navigator.cpp
     src/nav/map_sweep_calib.cpp
     src/nav/task_nav_actions.cpp
+    src/nav/white_line_navigator.cpp
     src/nav/task_woodcutting.cpp
+    src/nav/task_flower_picking.cpp
     src/nav/woodcut_hold.cpp
     src/nav/woodcut_orchard.cpp
     src/nav/woodcut_side.cpp
@@ -1189,4 +1191,28 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_rhythm_challenge COMMAND test_rhythm_challenge)
     petit_configure_test_env(test_rhythm_challenge)
+    # 白线自动采花（配置解析、原地侧向角度与拐角转镜几何）独立离线单测
+    add_executable(test_flower_picking tests/test_flower_picking.cpp)
+    target_link_libraries(test_flower_picking PRIVATE petit_core)
+    target_include_directories(test_flower_picking PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_flower_picking PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_flower_picking PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_flower_picking COMMAND test_flower_picking)
+    petit_configure_test_env(test_flower_picking)
+
+    add_executable(test_white_line_navigator tests/test_white_line_navigator.cpp)
+    target_link_libraries(test_white_line_navigator PRIVATE petit_core)
+    target_include_directories(test_white_line_navigator PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_white_line_navigator PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_white_line_navigator PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_white_line_navigator COMMAND test_white_line_navigator)
+    petit_configure_test_env(test_white_line_navigator)
 endif()

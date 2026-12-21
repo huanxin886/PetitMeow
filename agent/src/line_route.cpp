@@ -14,6 +14,7 @@
 
 #include "petit/coastal_contour.hpp"
 #include "petit/nav/pose_estimator.hpp"
+#include "petit/nav/white_line_navigator.hpp"
 #include "petit/paving.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/water_vision.hpp"
@@ -2080,10 +2081,10 @@ LineObservation observe_route(const ImageView& frame,
         const bool has_neural_wl = !neural_white_line_mask.empty() && neural_white_line_mask.channels() == 1;
         const bool has_neural_soil = !neural_soil_mask.empty() && neural_soil_mask.channels() == 1;
         if (prefer_neural_white_line && (has_neural_wl || has_neural_soil)) {
-            // 对齐 #578：启用 4 类神经语义分割后，不再与经典 CV 顶帽白线盲目按位或，
-            // 直接使用神经白线 + 耕土引导亮脊 + 神经种子空间门控，彻底消除木桥/白浪/家具误检。
-            line = fuse_inland_white_line_mask(
-                frame, neural_white_line_mask, water_mask, &mapper, /*include_soil_sandwich=*/true, neural_soil_mask);
+            // 统一接入全时段白线感知（White-Patch 归一化 + 局部 Z-score 亮脊 + AI 语义与耕土种子门控），
+            // 让白线鱼塘 / 白线砍树 / 白线采花全部共享同一套早晨/白天/黄昏/夜晚全时段自适应掩膜，彻底摆脱时钟阈值。
+            line = nav::fuse_all_day_white_line_mask(
+                frame, neural_white_line_mask, water_mask, &mapper, neural_soil_mask);
             // 4 类模型与耕土引导掩膜均会将角色身体判为 background，从而在脚下沿 heading 方向切出约 60–110px 断口；
             // 仅当脚下被遮挡且前/后两侧沿航向走廊内均存在可靠白线端点（排除真死路与脱线）时，按无水线段桥接该人体遮挡断口。
             if (!line.empty()) {
@@ -2099,16 +2100,41 @@ LineObservation observe_route(const ImageView& frame,
                         if (lrow[x] != 0) ++foot_px;
                     }
                 }
-                if (foot_px < 6) {
+                // 宽帽/披风/长裙经常在脚底仍露出一截白线 (foot_px >= 6) 时，把脚前 18..64px 的躯干/帽檐段彻底遮断，
+                // 导致前后两段白线断开、Track 只能连到脚后段而误报 Lost；同步检测脚前躯干走廊断口。
+                const double ux = std::cos(heading);
+                const double uy = std::sin(heading);
+                int torso_px = 0;
+                if (foot_px >= 6) {
+                    const double torso_along_min = 18.0 * scale;
+                    const double torso_along_max = 64.0 * scale;
+                    const double torso_across_max = 28.0 * scale;
+                    const int scan_r = px(72.0 * scale);
+                    for (int y = std::max(roi.y, out.feet.y - scan_r);
+                         y < std::min(roi.bottom(), out.feet.y + scan_r + 1); ++y) {
+                        const std::uint8_t* lrow = line.row(y);
+                        const double dy = static_cast<double>(y - out.feet.y);
+                        for (int x = std::max(roi.x, out.feet.x - scan_r);
+                             x < std::min(roi.right(), out.feet.x + scan_r + 1); ++x) {
+                            if (lrow[x] == 0) continue;
+                            const double dx = static_cast<double>(x - out.feet.x);
+                            const double along = ux * dx + uy * dy;
+                            if (along < torso_along_min || along > torso_along_max) continue;
+                            const double across = std::abs(-uy * dx + ux * dy);
+                            if (across <= torso_across_max) {
+                                ++torso_px;
+                            }
+                        }
+                    }
+                }
+                if (foot_px < 6 || torso_px < 6) {
                     // 适配宽帽/披风/长裙等长服饰遮挡（实机可达 ~180px）：放宽前后搜索与桥接总跨距，
-                    // 同时严格施加 across <= 42px、端点邻域中心线横向偏移差 <= 32px 与共线航向角 <= 0.25 rad，
+                    // 同时严格施加 across <= 68px、foot_to_bridge <= 36px 与共线航向角 <= 0.58 rad，
                     // 并禁止跨开放水域桥接，绝不误桥到对面平行白线或真死路。
-                    const double ux = std::cos(heading);
-                    const double uy = std::sin(heading);
                     const double max_across = 68.0 * scale;
-                    const double min_ahead = 16.0 * scale;
+                    const double min_ahead = (foot_px < 6) ? (16.0 * scale) : (64.0 * scale);
                     const double max_ahead = 140.0 * scale;
-                    const double min_behind = 8.0 * scale;
+                    const double min_behind = (foot_px < 6) ? (8.0 * scale) : (-12.0 * scale);
                     const double max_behind = 100.0 * scale;
                     const double max_bridge_span = 210.0 * scale;
                     const double max_foot_to_bridge = 36.0 * scale;

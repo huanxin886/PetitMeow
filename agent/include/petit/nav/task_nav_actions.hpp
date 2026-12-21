@@ -191,9 +191,33 @@ struct AutoWoodcuttingConfig {
     static AutoWoodcuttingConfig from_json(std::string_view json_text);
 };
 
+struct AutoFlowerPickingConfig {
+    std::string line_detector = "ai";      // "ai"（优先 inland_seg 白线掩码）| "cv"（传统视觉）
+    std::string harvest_sides = "both";    // "both"（左右两排）| "left"（仅左侧）| "right"（仅右侧）| "none"（不采摘）
+    bool patrol_only = false;              // true = 仅沿白线寻路与拐弯（不原地转向、不检测或长按拾取）
+    int steps_per_stop = 2;                // [1, 6] 每前进 N 步停下原地转向采花（默认 2 步，适配 3x3 范围重叠）
+    double hold_pickup_seconds = 0.85;     // [0.35, 1.50] 长按「拾取」胶囊时长（秒）
+    double max_total_minutes = 30.0;       // [1.0, 240.0] 最长运行时长（分钟）
+    int max_steps = 0;                     // 0 = 不限
+    int max_harvests = 0;                  // 0 = 不限
+    std::string dead_end_mode = "stop";    // "stop"（到头即停）| "uturn"（到头掉头往返一次）| "loop"（循环巡采）
+    bool auto_jump = false;                // 遇跳跃图标自动跳跃（默认关闭）
+    int sunrise = 420;                     // UTC+8 日出分钟（默认 07:00）
+    int sunset = 960;                      // UTC+8 日落分钟（默认 16:00）
+    std::int64_t now_epoch_sec_override = 0;
+    bool valid = true;
+
+    static AutoFlowerPickingConfig from_json(std::string_view json_text);
+};
+
+// 白线采花几何与转镜纯函数（供运行时与单测共享）
+double flower_corner_yaw_dx(double turn_deg) noexcept;
+double flower_side_facing_angle(double heading_rad, int side_sign) noexcept;
+int flower_choose_corner_turn_sign(int left_arm_px, int right_arm_px, int min_arm_px = 12) noexcept;
+
 } // namespace nav
 
-// 三个主 Action 入口（同时提供无参默认配置与显式配置重载，便于 MaaAgentServer 注册与离线单测）。
+// 主 Action 入口（同时提供无参默认配置与显式配置重载，便于 MaaAgentServer 注册与离线单测）。
 bool run_island_map_init(TaskContext& ctx);
 bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg);
 
@@ -203,11 +227,15 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
 bool run_auto_woodcutting(TaskContext& ctx);
 bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cfg);
 
+bool run_auto_flower_picking(TaskContext& ctx);
+bool run_auto_flower_picking(TaskContext& ctx, const nav::AutoFlowerPickingConfig& cfg);
+
 // 离线 `--probe` 视觉探针辅助：mode 支持 "objects" | "arrow" | "dhash" | "all"，返回单行 JSON。
 std::string nav_probe_detect_json(const ImageView& img, const std::string& mode);
 
 namespace nav {
 using ::petit::nav_probe_detect_json;
+using ::petit::run_auto_flower_picking;
 using ::petit::run_auto_woodcutting;
 using ::petit::run_island_map_init;
 using ::petit::run_island_map_update;

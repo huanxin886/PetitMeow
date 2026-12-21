@@ -1655,8 +1655,10 @@
     <string name="telemetry_dialog_status_screenshots_off">Capture pack: OFF</string>
     <string name="tasks_category_game_control">Game Control</string>
     <string name="tasks_category_routine">Daily Routine</string>
-    <string name="tasks_category_periodic">Fishing &amp; Tide</string>
-    <string name="tasks_category_mapping">Island Mapping</string>
+    <string name="tasks_category_periodic">Auto Fishing</string>
+    <string name="tasks_category_gathering">Auto Gathering</string>
+    <string name="tasks_category_crafting">Cooking &amp; Crafting</string>
+    <string name="tasks_category_mapping">Mapping &amp; Tools</string>
     <string name="tasks_category_assist">Assist</string>
     <string name="tasks_category_developer">Developer</string>
     <string name="tasks_group_collapse">Collapse group</string>

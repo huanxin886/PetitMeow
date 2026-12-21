@@ -65,5 +65,24 @@
       "sun_hours": "07:00-16:00"
     },
     "timeout": 21600000
+  },
+  "PetitAutoFlowerPicking": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitAutoFlowerPicking",
+    "custom_action_param": {
+      "line_detector": "ai",
+      "harvest_sides": "both",
+      "patrol_only": false,
+      "steps_per_stop": 2,
+      "hold_pickup_seconds": 0.85,
+      "max_total_minutes": 30,
+      "max_steps": 0,
+      "max_harvests": 0,
+      "dead_end_mode": "stop",
+      "auto_jump": false,
+      "sun_hours": "07:00-16:00"
+    },
+    "timeout": 14400000
   }
 }

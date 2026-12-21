@@ -1380,11 +1380,18 @@ bool VirtualJoystick::step_cruise(double angle_rad,
 }
 
 void VirtualJoystick::release_move(TouchReleaseReason reason) noexcept {
+    const bool move_was_pressed = moving_ || touch_.is_pressed(kMoveContact);
     if (tracked_up(kMoveContact, reason)) {
         moving_ = false;
         current_mag_ = 0.0;
         move_full_outer_since_s_ = -1.0;
         last_release_reason_ = reason;
+        if (move_was_pressed) {
+            try {
+                last_move_up_s_ = clock_.now_s();
+            } catch (...) {
+            }
+        }
         // 保持会话内已抬升的 reseat_dwell_level_，禁止 NormalHold 自动降级回退，避免每钓完一条鱼重新踩低帧吞触。
     } else {
         // 08-H: 抬指失败时保持真实按压态，避免上层误判已松杆。
@@ -1437,6 +1444,7 @@ void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_d
 }
 
 void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
+    const bool move_was_pressed = moving_ || touch_.is_pressed(kMoveContact);
     const bool cam_was_pressed = camera_held_ || touch_.is_pressed(kCameraContact);
     const bool move_ok = tracked_up(kMoveContact, reason);
     const bool cam_ok = tracked_up(kCameraContact, reason);
@@ -1445,6 +1453,12 @@ void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
         moving_ = false;
         current_mag_ = 0.0;
         move_full_outer_since_s_ = -1.0;
+        if (move_was_pressed && move_ok) {
+            try {
+                last_move_up_s_ = clock_.now_s();
+            } catch (...) {
+            }
+        }
     } else {
         moving_ = true;
     }
@@ -1931,6 +1945,17 @@ bool VirtualJoystick::drag_camera(double dx_720,
             (void)push(saved_angle, saved_mag);
         }
         return ok && !check_stop_and_cleanup();
+    }
+
+    // 防止刚松开左摇杆 (contact=0) 0~1ms 内立刻按下镜头指 (contact=1) 被游戏/输入系统吞触：
+    // 保证松杆后至少间隔 kMoveToCameraGapS (120ms) 再发起镜头拖拽。
+    if (!touch_.is_pressed(kMoveContact) && last_move_up_s_ > -1e8) {
+        const double since_move_up = clock_.now_s() - last_move_up_s_;
+        if (since_move_up >= 0.0 && since_move_up < kMoveToCameraGapS) {
+            if (!sleep_guarded(kMoveToCameraGapS - since_move_up)) {
+                return false;
+            }
+        }
     }
 
     motion_intent_ = "camera_drag";

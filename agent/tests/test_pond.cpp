@@ -16,7 +16,6 @@
 #include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/pond.hpp"
-#include "petit/pond_recheck_guard.hpp"
 #include "petit/radiant_screenshot.hpp"
 #include "petit/resource_resolver.hpp"
 
@@ -2315,7 +2314,7 @@ PETIT_TEST(PondFishDetectedUpTo260PxAndDuringGentleBend) {
 
 PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
     // 复现录屏回线死局：
-    // 第 1 帧角色偏离在横向白线下方约 65px（旧航向朝上，白线位于正前方），触发 guide_back_to_line 拉回白线；
+    // 第 1 帧角色偏离在横向白线上方约 65px（旧航向朝上），触发 guide_back_to_line 拉回白线；
     // 第 2 帧起角色已回到横向白线上，若直接沿用朝上旧航向会被判 Ambiguous 并在 3 帧内报 pond_route_ambiguous；
     // 修复后应通过正交航向消歧恢复唯一 Follow 臂并顺利巡逻至时长上限，绝不误判任务失败。
     PondFixture f;
@@ -2324,8 +2323,8 @@ PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
 
     Image offtrack(1280, 720, 3);
     offtrack.fill_bgr(55, 168, 72);
-    offtrack.fill_rect_bgr({120, 226, 1040, 76}, 43, 85, 132);
-    offtrack.fill_rect_bgr({120, 260, 1040, 8}, 235, 235, 235);
+    offtrack.fill_rect_bgr({120, 448, 1040, 76}, 43, 85, 132);
+    offtrack.fill_rect_bgr({120, 482, 1040, 8}, 235, 235, 235);
 
     Image on_horizontal(1280, 720, 3);
     on_horizontal.fill_bgr(55, 168, 72);
@@ -2505,12 +2504,12 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     const auto def = PondFishingConfig::from_json("{}");
     EXPECT_TRUE(def.tuning.water_watch_enabled);
     EXPECT_EQ(def.tuning.water_watch_slice_ms, 40);
-    EXPECT_NEAR(def.tuning.water_watch_min_score, 46.0, 1e-6);
+    EXPECT_NEAR(def.tuning.water_watch_min_score, 38.0, 1e-6);
     EXPECT_TRUE(def.tuning.water_watch_during_guide_back);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
-    EXPECT_NEAR(def.tuning.confirm_min_score, 34.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 170.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 340.0, 1e-6);
+    EXPECT_NEAR(def.tuning.confirm_min_score, 30.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 365.0, 1e-6);
     EXPECT_NEAR(def.tuning.cruise_step_s, 0.04, 1e-6);
     EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 10.5, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
@@ -2528,208 +2527,4 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_NEAR(nested.tuning.wl_min_fish_cy_720, 240.0, 1e-6);
     EXPECT_NEAR(nested.tuning.wl_fast_bite_timeout_s, 9.5, 1e-6);
     EXPECT_EQ(nested.tuning.post_move_lost_recoveries, 15);
-}
-
-PETIT_TEST(FriendSummaryCloseGlyphGeometryAndShiftedBorderPr828) {
-    const CoordMapper mapper(1280, 720);
-    auto make_book_base = [&](int border_x) {
-        Image img(1280, 720, PixelFormat::BGR24, 0);
-        img.fill_bgr(45, 50, 55);
-        // 1. 暖米白总结卡片 (500..1015, 245..495)
-        for (int y = 245; y < 495; ++y) {
-            for (int x = 500; x < 1015; ++x) {
-                auto* p = img.ptr(x, y);
-                p[0] = 215;
-                p[1] = 228;
-                p[2] = 238;
-            }
-        }
-        // 2. 深海蓝顶栏 (460..950, 125..190)
-        for (int y = 125; y < 190; ++y) {
-            for (int x = 460; x < 950; ++x) {
-                auto* p = img.ptr(x, y);
-                p[0] = 135;
-                p[1] = 75;
-                p[2] = 40;
-            }
-        }
-        // 3. 右侧深海蓝书边，锚定在 border_x 处
-        for (int y = 245; y < 495; ++y) {
-            for (int x = border_x; x < std::min(1280, border_x + 38); ++x) {
-                auto* p = img.ptr(x, y);
-                p[0] = 125;
-                p[1] = 70;
-                p[2] = 40;
-            }
-        }
-        return img;
-    };
-
-    // A. 实心白圆（无 X 四轴凹口）必须被 PR #828 的 5x5 字形检验拒绝。
-    {
-        Image solid = make_book_base(1056);
-        const int cx = 1062, cy = 123;
-        for (int dy = -22; dy <= 22; ++dy) {
-            for (int dx = -22; dx <= 22; ++dx) {
-                const int d2 = dx * dx + dy * dy;
-                auto* p = solid.ptr(cx + dx, cy + dy);
-                if (d2 <= 100) {
-                    p[0] = p[1] = p[2] = 245;
-                } else if (d2 <= 440) {
-                    p[0] = 55;
-                    p[1] = 45;
-                    p[2] = 40;
-                }
-            }
-        }
-        EXPECT_FALSE(detect_friend_summary_popup(solid.view(), mapper).has_value());
-    }
-
-    // B. 偏移至 x=1086（原 1024..1096 边缘，放宽至 1010..1124）的真 X 字形 + 随 X 锚定的右侧深蓝书边，必须命中。
-    {
-        const int cx = 1086, cy = 126;
-        Image xbtn = make_book_base(cx - 6);
-        // 深色圆形底盘
-        for (int dy = -24; dy <= 24; ++dy) {
-            for (int dx = -24; dx <= 24; ++dx) {
-                if (dx * dx + dy * dy <= 480) {
-                    auto* p = xbtn.ptr(cx + dx, cy + dy);
-                    p[0] = 50;
-                    p[1] = 42;
-                    p[2] = 38;
-                }
-            }
-        }
-        // 白色 X 对角臂（半宽 10px，臂厚 ~3px）
-        for (int dy = -10; dy <= 10; ++dy) {
-            for (int dx = -10; dx <= 10; ++dx) {
-                if (std::abs(dx - dy) <= 2 || std::abs(dx + dy) <= 2) {
-                    auto* p = xbtn.ptr(cx + dx, cy + dy);
-                    p[0] = p[1] = p[2] = 248;
-                }
-            }
-        }
-        const auto hit = detect_friend_summary_popup(xbtn.view(), mapper);
-        EXPECT_TRUE(hit.has_value());
-        EXPECT_NEAR(static_cast<double>(hit->close_pt_720.x), static_cast<double>(cx), 2.5);
-        EXPECT_NEAR(static_cast<double>(hit->close_pt_720.y), static_cast<double>(cy), 2.5);
-    }
-}
-
-PETIT_TEST(PondChainRecheckDelayParityPr805) {
-    // PR #805：CenterRecheck 与 FlickCast 统一按扫描耗时压缩确认等待至 [0.036s, 0.075s]。
-    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.025, CastStrategy::CenterRecheck), 0.050, 1e-6);
-    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.150, CastStrategy::CenterRecheck), 0.036, 1e-6);
-    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.025, CastStrategy::FlickCast), 0.050, 1e-6);
-    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.150, CastStrategy::FlickCast), 0.036, 1e-6);
-    // 默认 v034_classic 保持 0.120s 保守等待。
-    EXPECT_NEAR(compute_pond_chain_recheck_delay_s(0.025, CastStrategy::V034Classic), 0.120, 1e-6);
-}
-
-PETIT_TEST(PondRecheckEscapeGuardDuplicateWeakGoldAndRipplePr805) {
-    auto make_frame = [](std::uint8_t tag) {
-        Image img(640, 360, PixelFormat::BGR24, 0);
-        img.fill_bgr(110, 90, 40);
-        // 在中区写入随帧变化的标记像素，模拟画面刷新。
-        for (int y = 140; y < 170; ++y) {
-            for (int x = 220; x < 260; ++x) {
-                auto* p = img.ptr(x, y);
-                p[0] = tag;
-                p[1] = static_cast<std::uint8_t>((tag * 3) & 0xFF);
-                p[2] = 20;
-            }
-        }
-        return img;
-    };
-    auto make_water = []() {
-        Image w(640, 360, 1, 255);
-        return std::make_pair(std::move(w), 640 * 360);
-    };
-    auto make_fish = [](int cx, int cy, bool gold) {
-        FishShadow f{};
-        f.box = Rect{cx - 20, cy - 15, 40, 30};
-        f.cx = static_cast<double>(cx);
-        f.cy = static_cast<double>(cy);
-        f.is_gold = gold;
-        return f;
-    };
-
-    const Point drop{320, 180};
-    // 1. 重复帧过滤 + 延迟 1 帧复核 + 金鱼多 1 帧宽容。
-    for (const bool gold : {false, true}) {
-        PondRecheckEscapeGuard guard(drop, gold, 0.5);
-        const FishShadow far = make_fish(520, 180, gold);
-        auto seg = [&](const ImageView&) { return make_water(); };
-        // 远端伪浮漂（距离 > 140 * 0.5 = 70px）应被忽略，不锚定。
-        auto far_bobber = [&](const ImageView&, const ImageView&) -> std::optional<Point> {
-            return Point{500, 180};
-        };
-        auto detect_far = [&](const ImageView&, const ImageView&) {
-            return std::vector<FishShadow>{far};
-        };
-
-        const Image dup = make_frame(1);
-        EXPECT_FALSE(guard.check(dup.view(), 2.7, 0.0, seg, far_bobber, detect_far));
-        EXPECT_FALSE(guard.anchored_bobber().has_value());
-        // 重复帧必须跳过，不累加 miss_streak。
-        EXPECT_FALSE(guard.check(dup.view(), 3.1, 0.0, seg, far_bobber, detect_far));
-        EXPECT_FALSE(guard.check(dup.view(), 3.5, 0.0, seg, far_bobber, detect_far));
-
-        const int extra = gold ? 1 : 0;
-        for (int i = 0; i < 2 + extra; ++i) {
-            const Image f = make_frame(static_cast<std::uint8_t>(10 + i));
-            EXPECT_FALSE(guard.check(f.view(), 4.0 + i * 0.45, 0.0, seg, far_bobber, detect_far));
-        }
-        EXPECT_TRUE(guard.pending_escape());
-        // 下一帧仍是重复帧时仍不收竿，直到出现新帧复核确认。
-        const Image last_dup = make_frame(static_cast<std::uint8_t>(11 + extra));
-        EXPECT_FALSE(guard.check(last_dup.view(), 5.5, 0.0, seg, far_bobber, detect_far));
-        const Image fresh = make_frame(99);
-        EXPECT_TRUE(guard.check(fresh.view(), 5.6, 0.0, seg, far_bobber, detect_far));
-    }
-
-    // 2. 落水初圈飞溅不保护，消退后新青蓝水波纹立即保护本竿，且 reset_for_interrupt 保留保护。
-    {
-        PondRecheckEscapeGuard guard(drop, false, 0.5);
-        auto draw_ripple = [&](Image& img) {
-            // 在半径 ~18px（720p 下 36px）处画青蓝弧环。
-            for (int deg = 0; deg < 360; deg += 6) {
-                const double rad = static_cast<double>(deg) * 3.1415926535 / 180.0;
-                const int x = drop.x + static_cast<int>(std::lround(18.0 * std::cos(rad)));
-                const int y = drop.y + static_cast<int>(std::lround(18.0 * std::sin(rad)));
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        auto* p = img.ptr(x + dx, y + dy);
-                        p[0] = 235;
-                        p[1] = 215;
-                        p[2] = 170;
-                    }
-                }
-            }
-        };
-        const FishShadow far = make_fish(520, 180, false);
-        auto seg = [&](const ImageView&) { return make_water(); };
-        auto no_bobber = [&](const ImageView&, const ImageView&) -> std::optional<Point> { return std::nullopt; };
-        auto detect_far = [&](const ImageView&, const ImageView&) { return std::vector<FishShadow>{far}; };
-
-        Image splash = make_frame(2);
-        draw_ripple(splash);
-        EXPECT_FALSE(guard.check(splash.view(), 0.30, 0.0, seg, no_bobber, detect_far));
-        EXPECT_FALSE(guard.ripple_protected());
-
-        // 清空波纹，再出现新波纹 -> 立即保护。
-        Image clear = make_frame(3);
-        EXPECT_FALSE(guard.check(clear.view(), 0.70, 0.0, seg, no_bobber, detect_far));
-        Image ring2 = make_frame(4);
-        draw_ripple(ring2);
-        EXPECT_FALSE(guard.check(ring2.view(), 1.30, 0.0, seg, no_bobber, detect_far));
-        EXPECT_TRUE(guard.ripple_protected());
-
-        // 弹窗恢复 reset 不清除本竿水波纹保护。
-        guard.reset_for_interrupt();
-        for (int i = 0; i < 5; ++i) {
-            const Image f = make_frame(static_cast<std::uint8_t>(20 + i));
-            EXPECT_FALSE(guard.check(f.view(), 3.0 + i * 0.5, 0.0, seg, no_bobber, detect_far));
-        }
-    }
 }

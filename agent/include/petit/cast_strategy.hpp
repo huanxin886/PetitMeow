@@ -590,14 +590,14 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.use_fixed_nominal_gain = true;
         p.fast_damped_first_jump = true;
         p.fast_first_jump_min_dist_720 = 32.0;
-        p.fast_first_jump_frac = 0.92;
+        p.fast_first_jump_frac = 0.85;
         p.min_solid_conf = 0.46;
         p.occluded_max_dist_720 = 30.0;
         p.require_real_fish_obs_for_occluded = false;
-        p.release_max_drift_720 = 24.0;
+        p.release_max_drift_720 = 20.0;
         p.nudge_settle_s = 0.036;
         p.release_max_dist_720 = 36.0;
-        p.micro_sweep_step_720 = 22.0;
+        p.micro_sweep_step_720 = 10.0;
         p.enable_reachability_precheck = true;
         p.disable_near_miss_probing = true;
         p.fast_fish_miss_abort_ticks = 4;

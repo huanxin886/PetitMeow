@@ -443,7 +443,38 @@ bool has_tool_wheel_cream_badge(const ImageView& frame, const CoordMapper& mappe
         const int wout_med = wout_vals[kRays / 2];
         const int wsat_med = wsat_vals[kRays / 2];
         if (win_med >= 175 && win_med >= wout_med + 25 && wsat_med <= 55) {
-            return true;
+            // 防止庭院米白波点地砖误判为空闲态 tool_wheel 圆钮：
+            // 真实 tool_wheel 内部必有深色工具图标笔画（r<=18 内至少 10% 像素比底色暗 >=40 且 luma<=175），
+            // 且外缘米白圆环（r=30）亮度 >= 190；波点地砖内部平滑无图标（dark_frac≈0）。
+            const double r_rim = 30.0 * scale;
+            std::array<int, kRays> rim_vals{};
+            for (int i = 0; i < kRays; ++i) {
+                const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
+                const int rx = wheel.x + static_cast<int>(std::lround(std::cos(ang) * r_rim));
+                const int ry = wheel.y + static_cast<int>(std::lround(std::sin(ang) * r_rim));
+                rim_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, rx, ry);
+            }
+            std::ranges::sort(rim_vals);
+            if (rim_vals[kRays / 2] < 190) {
+                continue;
+            }
+            const int core_rad = std::max(6, static_cast<int>(std::lround(18.0 * scale)));
+            const int core_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
+            int core_total = 0;
+            int core_dark = 0;
+            for (int py = -core_rad; py <= core_rad; py += core_step) {
+                for (int px = -core_rad; px <= core_rad; px += core_step) {
+                    if (px * px + py * py > core_rad * core_rad) continue;
+                    const int lv = hud_luma_at(frame, wheel.x + px, wheel.y + py);
+                    ++core_total;
+                    if (lv <= win_med - 40 && lv <= 175) {
+                        ++core_dark;
+                    }
+                }
+            }
+            if (core_total > 0 && core_dark * 10 >= core_total) {
+                return true;
+            }
         }
     }
     return false;

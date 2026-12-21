@@ -194,12 +194,13 @@ public:
     static constexpr double kCameraStartDwellS = 0.025;          // 25ms 起手驻留
     static constexpr double kCameraEndDwellS = 0.020;            // 20ms 尾驻留
     static constexpr double kCameraSegmentGapS = 0.120;          // 120ms 段间保护
+    static constexpr double kMoveToCameraGapS = 0.120;           // 120ms 松左摇杆->划镜头跨触点保护
     static constexpr double kMoveStartDwellS = 0.065;            // 65ms 默认左摇杆落指驻留（稳定跨过 30 FPS 完整 2 帧防同帧合并吞触）
     static constexpr double kMoveStartDwellReseatStep1S = 0.080; // 80ms 首次重按/低帧阶梯驻留（跨 15 FPS 66.7ms 帧窗）
     static constexpr double kMoveStartDwellReseatStep2S = 0.100; // 100ms 连续重按阶梯驻留上限（跨 ~10 FPS 帧窗）
     static constexpr double kMoveStartDwellMaxS = 0.250;         // 可配置低帧驻留硬上限
     static constexpr double kCameraDegPerPx720 = kCameraBaseDegPerPx720;
-    static constexpr double kMaxCameraSegDx720 = 220.0;
+    static constexpr double kMaxCameraSegDx720 = 280.0;
     static constexpr double kMaxCameraSegDy720 = 130.0;
 
     using TimelineSink = std::function<void(const TouchTimelineSample&)>;
@@ -372,6 +373,7 @@ private:
     double camera_rate_px720_s_ = 0.0;
     double camera_last_move_s_ = -1.0;
     double last_camera_up_s_ = -1e9;
+    double last_move_up_s_ = -1e9;
     double camera_segment_start_s_ = 0.0;
 
     // 停止锁止与外部停止探针

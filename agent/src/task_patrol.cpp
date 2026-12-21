@@ -1246,8 +1246,9 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     Image early_frame;
     Image calm_button_baseline;
     int idle_streak = 0;
+    double effective_bite_timeout_s = cfg.bite_timeout_s;
 
-    while (!got_bite && (ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
+    while (!got_bite && (ctx.clock->now_s() - wait_start) < effective_bite_timeout_s) {
         const double iter_start_s = ctx.clock->now_s();
         const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
         if (ctx.should_stop()) {
@@ -1259,7 +1260,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             break;
         }
         auto cap = ctx.frames->capture();
-        if (strict_pond_result && (!can_start_pond() || ctx.clock->now_s() - wait_start >= cfg.bite_timeout_s)) {
+        if (strict_pond_result && (!can_start_pond() || ctx.clock->now_s() - wait_start >= effective_bite_timeout_s)) {
             if (ctx.clock->now_s() >= deadline_s) duration_expired = true;
             break;
         }
@@ -1290,6 +1291,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 }
                 if (k_cnt > 0 && k_silent < kKnockSilenceSeconds) {
                     knock_protects_visual = true;
+                    if (k_silent < 3.5) {
+                        effective_bite_timeout_s = std::max(
+                            effective_bite_timeout_s, std::min(16.0, cfg.bite_timeout_s + 4.5));
+                    }
                 } else if (k_silent >= kKnockSilenceSeconds) {
                     detail::emit_info(ctx, "连续 8.0 秒未闻碰钩声，判定未入鱼口提前收竿");
                     const Point cp = ctx.mapper->point("cast_button");
