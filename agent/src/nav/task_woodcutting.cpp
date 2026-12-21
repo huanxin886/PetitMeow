@@ -12,6 +12,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/nav/white_line_navigator.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/task_recovery.hpp"
@@ -77,534 +78,236 @@ public:
         }
         if (want_ai_line && inland_ai != nullptr) {
             detail::emit_info(
-                ctx, "白线砍树（AI 增强模式）：复用 4 类 inland_seg 识别白线与耕土，结合砍树点 AI 模型停步。不开地图，不写旧岛屿进度。");
+                ctx, "白线砍树（全时段通用寻路 + AI 增强）：已接入 WhiteLineNavigator 统一内核与砍树点 AI 模型。不开地图，不写旧岛屿进度。");
         } else {
             if (want_ai_line) {
                 detail::emit_warn(
-                    ctx, "白线砍树：已选 AI 白线但 inland_seg 模型未就绪，自动回退传统 CV 白线检测。");
+                    ctx, "白线砍树：已选 AI 白线但 inland_seg 模型未就绪，自动回退传统 CV（全时段自适应）白线检测。");
             }
             detail::emit_info(
-                ctx, "白线砍树：从路线起点向前，靠原始沙土站点停步。不开地图，不写旧岛屿进度。");
+                ctx, "白线砍树（全时段通用寻路）：已接入 WhiteLineNavigator 统一内核，靠沙土站点停步。不开地图，不写旧岛屿进度。");
         }
         const bool live_runtime = (ctx.resolver != nullptr || ctx.coastal_ai != nullptr);
-        if (live_runtime && !stopped()) {
-            (void)lock_top_down_pitch(ctx, joy, 5);
-            if (!stopped()) {
-                detail::emit_info(ctx, "白线砍树：开局已自动压至俯视角");
-                wait(0.15);
-            }
-            Image startup_frame = capture();
-            if (!startup_frame.empty() && !ensure_axe_equipped(startup_frame)) {
-                return fail("自动切换「镐斧」失败，请确认工具栏中包含镐斧后重试");
-            }
-        }
-        Image previous;
-        int unchanged = 0;
-        int low_texture_steps = 0;
-        int lost = 0;
-        int still = 0;
-        int clear_steps = 0;
-        int steps_since_harvest = 0;
-        int offtrack_steps = 0;
-        int guide_back_steps = 0;
-        int turn_hint_sign = 0;
-        int turn_hint_decay = 0;
-        bool pivot_turn_active = false;
-        double still_since = 0.0;
-        double total_turn = 0.0;
-        bool leaving = false;
-        bool moved = false;
-        bool startup_aligned = false;
-        bool startup_flipped_180 = false;
-        bool has_prev_route = false;
-        Point prev_nearest{};
-        double prev_heading = heading;
-        int trip_steps = 0;
-        double last_auto_jump_s = -1e9;
         const int eff_max_trees = cfg.effective_max_trees();
         const int eff_max_steps = cfg.effective_max_steps();
-        auto hit_step_limit = [&]() -> bool {
-            ++trip_steps;
-            return eff_max_steps > 0 && trip_steps >= eff_max_steps;
-        };
 
-        while (!stopped()) {
-            if (now() >= station_deadline) {
-                return fail("寻找下一站超时，已停止移动");
-            }
-            Image frame = capture();
-            if (frame.empty()) {
-                if (custom_deadline_reached()) {
-                    joy.release_all();
-                    return complete("已达自定义最长时长");
+        class WoodcuttingHooks final : public nav::IWhiteLineTaskHooks {
+        public:
+            WoodcuttingHooks(WoodRun& r, bool live, int max_trees)
+                : run_(r), live_runtime_(live), eff_max_trees_(max_trees) {}
+
+            nav::WhiteLineHookResult on_start_ready(Image& frame,
+                                                    const nav::WhiteLineSnapshot& /*snap*/,
+                                                    VirtualJoystick& /*j*/) override {
+                if (live_runtime_ && !frame.empty() && !run_.ensure_axe_equipped(frame)) {
+                    return {nav::HookDecision::Abort,
+                            "自动切换「镐斧」失败，请确认工具栏中包含镐斧后重试"};
                 }
-                return fail("截图失败或显示区域已改变");
-            }
-            if (cfg.auto_jump && (now() - last_auto_jump_s) >= 0.55 &&
-                JumpPromptDetector::is_visible(frame.view(), *ctx.mapper)) {
-                (void)joy.tap_slot("jump_button", 0.04);
-                last_auto_jump_s = now();
-            }
-            if (const auto nr = net_guard_.check_throttled(
-                    ctx, frame.view(), &joy, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
-                !nr.ok_to_continue()) {
-                return false;
-            } else if (nr.recovered()) {
-                previous = {};
-                unchanged = 0;
-                lost = 0;
-                still = 0;
-                continue;
-            }
-            bool pending_low_texture_verify = false;
-            bool step_progressed = false;
-            if (!previous.empty()) {
-                const auto motion = route_motion_detail(previous.view(), frame.view());
-                if (!motion.frame_changed) {
-                    // 缓存/静止帧：保持移动前帧作为基准，不重复推杆。
-                    still = 0;
-                    if (++unchanged >= kMaxUnchangedFrames) {
-                        const auto nr = net_guard_.check_and_recover(
-                            ctx, frame.view(), &joy, /*require_visual_hint=*/false);
-                        if (!nr.ok_to_continue()) {
-                            return false;
-                        }
-                        if (nr.recovered()) {
-                            previous = {};
-                            unchanged = 0;
-                            lost = 0;
-                            still = 0;
-                            continue;
-                        }
-                        return fail("移动后无法确认画面更新，已停止推杆");
-                    }
-                    wait(0.12);
-                    continue;
-                }
-                unchanged = 0;
-                if (motion.status == RouteMotionStatus::Unknown && motion.low_texture_vo) {
-                    // 画面已变但低纹理土路 VO 不可信：先观察白线连续性，再决定是否按白线兜底续走 ([H-05])。
-                    still = 0;
-                    pending_low_texture_verify = true;
-                } else if (motion.status == RouteMotionStatus::NoProgress) {
-                    low_texture_steps = 0;
-                    if (++still == 1) still_since = now();
-                    if (still == 2) {
-                        // 连续两次无进展时先主动释放摇杆重置触点，防止虚拟摇杆漂移卡死。
-                        joy.release_all();
-                        wait(0.10);
-                    }
-                    if (still >= 3 && now() - still_since >= 2.5) {
-                        return fail("连续移动后确认受阻");
-                    }
-                    previous = {};
-                } else {
-                    still = 0;
-                    low_texture_steps = 0;
-                    step_progressed = true;
-                    previous = {};
-                }
+                return {};
             }
 
-            Image recovery_wl;
-            BehindRevealPick behind_reveal{};
-            bool tile_ahead = false;
-            bool has_opposite_pair = false;
-            auto route = observe(frame.view(),
-                                 leaving,
-                                 &recovery_wl,
-                                 /*include_tiles=*/!leaving,
-                                 &behind_reveal,
-                                 &tile_ahead,
-                                 &has_opposite_pair);
-            // 起步阶段（尚未锁定前进方向）：若默认朝上(-PI/2)未检出有效前进白线或偏角>=45°，
-            // 扫描四个正交方向并按前方扇区白线像素量择优（防止站在路端时误选极短残段），
-            // 再按上游 LineRouteNavigator.startup 旋转镜头让主白线朝屏幕上方(-PI/2)延伸。
-            const bool need_startup_probe =
-                !moved && live_runtime && !startup_aligned &&
-                (route.status == RouteStatus::Lost || route.status == RouteStatus::End ||
-                 (route.status == RouteStatus::Follow &&
-                  std::abs(std::remainder(route.heading - (-kPi * 0.5), 2.0 * kPi)) >= 0.78));
-            if (need_startup_probe) {
-                startup_aligned = true;
-                constexpr double kStartHeadings[4] = {-kPi * 0.5, kPi, 0.0, kPi * 0.5};
-                const Image& wl_probe =
-                    recovery_wl.empty()
-                        ? extract_soil_sandwich_white_line(frame.view(), {}, ctx.mapper)
-                        : recovery_wl;
-                auto count_forward_wl = [&](double dir_rad, const Point& origin) -> int {
-                    if (wl_probe.empty()) return 0;
-                    const int step = std::max(2, static_cast<int>(std::lround(3.0 * scale)));
-                    const double r_min = 18.0 * scale;
-                    const double r_max = 320.0 * scale;
-                    const int w = wl_probe.width();
-                    const int h = wl_probe.height();
-                    const int x0 = std::max(0, static_cast<int>(origin.x - r_max));
-                    const int x1 = std::min(w - 1, static_cast<int>(origin.x + r_max));
-                    const int y0 = std::max(0, static_cast<int>(origin.y - r_max));
-                    const int y1 = std::min(h - 1, static_cast<int>(origin.y + r_max));
-                    const ImageView v = wl_probe.view();
-                    int hits = 0;
-                    for (int py = y0; py <= y1; py += step) {
-                        const uint8_t* row = v.row(py);
-                        for (int px = x0; px <= x1; px += step) {
-                            if (row[px] == 0) continue;
-                            const double dx = static_cast<double>(px) - origin.x;
-                            const double dy = static_cast<double>(py) - origin.y;
-                            const double dist = std::hypot(dx, dy);
-                            if (dist < r_min || dist > r_max) continue;
-                            if (std::abs(std::remainder(std::atan2(dy, dx) - dir_rad, 2.0 * kPi)) <= 0.65) {
-                                ++hits;
-                            }
-                        }
-                    }
-                    return hits;
-                };
-                const double saved_heading = heading;
-                bool found_alt = false;
-                double best_h = saved_heading;
-                int best_score = -1;
-                for (double cand_h : kStartHeadings) {
-                    heading = cand_h;
-                    Image cand_wl;
-                    BehindRevealPick cand_behind{};
-                    auto cand_route = observe(frame.view(), false, &cand_wl, /*include_tiles=*/false, &cand_behind);
-                    if (cand_route.status == RouteStatus::Follow) {
-                        const int score = count_forward_wl(cand_route.heading, cand_route.feet);
-                        if (!found_alt || score > best_score) {
-                            found_alt = true;
-                            best_score = score;
-                            best_h = cand_route.heading;
-                        }
-                    }
+            nav::WhiteLineHookResult on_frame_observed(Image& frame,
+                                                       int forward_steps,
+                                                       const nav::WhiteLineSnapshot& snap,
+                                                       VirtualJoystick& j) override {
+                if (run_.now() >= run_.station_deadline) {
+                    return {nav::HookDecision::Abort, "寻找下一站超时，已停止移动"};
                 }
-                heading = saved_heading;
-                if (found_alt) {
-                    const double yaw_deg =
-                        std::remainder(best_h - (-kPi * 0.5), 2.0 * kPi) * (180.0 / kPi);
-                    if (std::abs(yaw_deg) >= 25.0) {
-                        const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
-                        const double total_dx = yaw_deg / deg_per_px;
-                        const int chunks = std::clamp(
-                            static_cast<int>(std::ceil(std::abs(total_dx) / 140.0)), 2, 6);
-                        const double chunk_dx = total_dx / static_cast<double>(chunks);
-                        joy.release_all(TouchReleaseReason::SharpTurn);
-                        for (int ci = 0; ci < chunks && !stopped(); ++ci) {
-                            (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.018, /*resume_move=*/false);
-                            wait(0.05);
+                run_.heading = snap.route.heading;
+                LineObservation route = snap.route;
+                bool tile_ahead = false;
+                bool has_opposite_pair = false;
+                BehindRevealPick behind_reveal{};
+
+                if (!leaving_ && run_.chop_tile_ai_.ready()) {
+                    const auto tile_seg = run_.chop_tile_ai_.segment(
+                        frame.view(), frame.width(), frame.height(),
+                        ChopTileSegmenterAI::kDefaultTileThr,
+                        ChopTileSegmenterAI::kDefaultSoilThr,
+                        /*mask_hud_and_player=*/true,
+                        run_.ctx.mapper,
+                        ChopTileSegmenterAI::kDefaultGrowThr);
+                    if (tile_seg.has_value() && !tile_seg->tile_mask.empty()) {
+                        const auto fresh = extract_chop_tile_candidates(
+                            tile_seg->tile_mask.view(), route.feet, route.heading, run_.scale, /*using_ai=*/true);
+                        auto trusted = run_.tile_tracker_.update_and_filter(
+                            fresh, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+                        if (run_.chopped_row_side_mask_ != 0) {
+                            trusted.erase(std::remove_if(
+                                              trusted.begin(), trusted.end(),
+                                              [&](const ChopTileCandidate& t) {
+                                                  if (std::abs(t.along_720) > 62.0) return false;
+                                                  const int bit = (t.side < 0) ? 1 : (t.side > 0 ? 2 : 0);
+                                                  return (run_.chopped_row_side_mask_ & bit) != 0;
+                                              }),
+                                          trusted.end());
                         }
-                        detail::emit_info(
-                            ctx, "白线砍树：起步检测到主白线偏角 " +
-                                     std::to_string(static_cast<int>(std::lround(yaw_deg))) +
-                                     "°，已转镜将白线对齐至屏幕上方");
-                        heading = -kPi * 0.5;
-                        previous = {};
-                        lost = 0;
-                        wait(0.18);
-                        continue;
-                    }
-                }
-            }
-            if (route.status != RouteStatus::Follow &&
-                !(route.status == RouteStatus::End && route.station_side && !leaving)) {
-                still = 0;
-                // 拐弯冲出草地、砍树偏移或起步微偏白线（对齐上游 PR #777 起步回线）时，
-                // 优先尝试有界脱线重获与宽窗回线，避免起步偏半步或直角弯过早判死路。
-                const bool allow_startup_reacquire = (!moved && live_runtime);
-                if ((moved || allow_startup_reacquire) && !route.station_side &&
-                    (route.status == RouteStatus::Lost || route.status == RouteStatus::End)) {
-                    if (offtrack_steps < kMaxOfftrackReacquireSteps) {
-                        const Image& wl_mask =
-                            recovery_wl.empty()
-                                ? extract_soil_sandwich_white_line(frame.view(), {}, ctx.mapper)
-                                : recovery_wl;
-                        if (const auto reacq = check_offtrack_reacquire(
-                                wl_mask.view(), route.feet, scale, heading, turn_hint_sign, ctx.mapper);
-                            reacq.has_value() && reacq->found &&
-                            (allow_startup_reacquire ||
-                             std::abs(std::remainder(reacq->angle - heading, 2.0 * kPi)) <= 2.35)) {
-                            ++offtrack_steps;
-                            lost = 0;
-                            if (reacq->side_sign != 0) {
-                                turn_hint_sign = reacq->side_sign;
-                                turn_hint_decay = kTurnHintDecayFrames;
-                            }
-                            if (stopped() || !joy.step_move(reacq->angle, 0.72, 0.16, true)) {
-                                if (custom_deadline_reached()) {
-                                    joy.release_all();
-                                    return complete("已达自定义最长时长");
+                        constexpr double kReadyAlongTol720 = 54.0;
+                        const auto pick = pick_trusted_chop_station(
+                            trusted, kReadyAlongTol720, /*allow_opposite_pair=*/true);
+                        if (pick.ambiguous) {
+                            return {nav::HookDecision::Abort, "白线分叉或两侧站点有歧义"};
+                        }
+                        if (pick.found) {
+                            route.station_side = pick.side;
+                            route.station = pick.station;
+                            has_opposite_pair = pick.has_opposite_pair;
+                        } else {
+                            for (const auto& t : trusted) {
+                                if (t.along_720 > kReadyAlongTol720 && t.along_720 <= 135.0) {
+                                    tile_ahead = true;
+                                    break;
                                 }
-                                return fail("脱线重获触控未完成");
                             }
-                            if (hit_step_limit()) {
-                                joy.release_all();
-                                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
-                            }
-                            wait(0.10);
-                            previous = std::move(frame);
-                            continue;
-                        }
-                    }
-                    if (guide_back_steps < kMaxGuideBackSteps) {
-                        if (const auto gb = guide_back_to_line(
-                                frame.view(),
-                                *ctx.mapper,
-                                route,
-                                heading,
-                                "white_line",
-                                {},
-                                server_minute(),
-                                cfg.sunrise,
-                                cfg.sunset,
-                                recovery_wl.empty() ? ImageView{} : recovery_wl.view());
-                            gb.has_value() && gb->found &&
-                            (allow_startup_reacquire ||
-                             std::abs(std::remainder(gb->angle - heading, 2.0 * kPi)) <= 2.35)) {
-                            ++guide_back_steps;
-                            lost = 0;
-                            if (stopped() || !route_step(ctx, joy, gb->synthetic)) {
-                                if (custom_deadline_reached()) {
-                                    joy.release_all();
-                                    return complete("已达自定义最长时长");
-                                }
-                                return fail("回线引导触控未完成");
-                            }
-                            if (hit_step_limit()) {
-                                joy.release_all();
-                                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
-                            }
-                            wait(0.10);
-                            previous = std::move(frame);
-                            continue;
+                            const bool recently_chopped = (run_.steps_since_last_harvest_ < 8);
+                            behind_reveal = pick_behind_reveal_station(trusted, recently_chopped);
                         }
                     }
                 }
-                if (++lost < 3) {
-                    wait(0.14);
-                    continue;
-                }
-                if (const auto nr = net_guard_.check_and_recover(
-                        ctx, frame.view(), &joy, /*require_visual_hint=*/false);
-                    !nr.ok_to_continue()) {
-                    return false;
-                } else if (nr.recovered()) {
-                    previous = {};
-                    unchanged = 0;
-                    lost = 0;
-                    still = 0;
-                    continue;
-                }
-                if (route.status == RouteStatus::End && done == 0 && live_runtime && !startup_flipped_180) {
-                    const double saved_heading = heading;
-                    heading = std::remainder(saved_heading + kPi, 2.0 * kPi);
-                    Image back_wl;
-                    BehindRevealPick back_behind{};
-                    const auto back_route = observe(frame.view(), false, &back_wl, /*include_tiles=*/false, &back_behind);
-                    heading = saved_heading;
-                    if (back_route.status == RouteStatus::Follow) {
-                        startup_flipped_180 = true;
-                        const double yaw_deg =
-                            std::remainder(back_route.heading - (-kPi * 0.5), 2.0 * kPi) * (180.0 / kPi);
-                        const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
-                        const double total_dx = (std::abs(yaw_deg) >= 25.0 ? yaw_deg : 180.0) / deg_per_px;
-                        const int chunks = std::clamp(
-                            static_cast<int>(std::ceil(std::abs(total_dx) / 140.0)), 2, 6);
-                        const double chunk_dx = total_dx / static_cast<double>(chunks);
-                        joy.release_all(TouchReleaseReason::SharpTurn);
-                        for (int ci = 0; ci < chunks && !stopped(); ++ci) {
-                            (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.018, /*resume_move=*/false);
-                            wait(0.05);
-                        }
-                        detail::emit_info(ctx, "白线砍树：起点朝向死路，已自动掉头 180° 对齐身后白线");
-                        heading = -kPi * 0.5;
-                        previous = {};
-                        lost = 0;
-                        wait(0.18);
-                        continue;
+                tile_ahead_ = tile_ahead;
+
+                if (leaving_) {
+                    if (route.station_side ||
+                        std::hypot(route.nearest.x - route.feet.x, route.nearest.y - route.feet.y) >
+                            22.0 * run_.scale) {
+                        clear_steps_ = 0;
+                    } else if (steps_since_harvest_ >= 2 && ++clear_steps_ >= 2) {
+                        leaving_ = false;
+                        run_.chopped_row_side_mask_ = 0;
                     }
                 }
-                if (route.status == RouteStatus::End && moved) {
-                    return done > 0 ? complete("已到开放路线尽头")
-                                    : fail("已到尽头，未确认任何砍树站点");
-                }
-                return fail(route.status == RouteStatus::Ambiguous
-                                ? "白线分叉或两侧站点有歧义"
-                                : "无法确认脚下白线，请站在单宽土路起点并对准前方");
-            }
-            lost = 0;
-            offtrack_steps = 0;
-            guide_back_steps = 0;
 
-            if (pending_low_texture_verify) {
-                const bool route_progressed =
-                    route.station_side != 0 ||
-                    (has_prev_route &&
-                     (std::hypot(route.nearest.x - prev_nearest.x, route.nearest.y - prev_nearest.y) >= 2.0 * scale ||
-                      std::abs(std::remainder(route.heading - prev_heading, 2.0 * kPi)) >= 0.03));
-                if (route_progressed) {
-                    low_texture_steps = 0;
-                    step_progressed = true;
-                } else if (++low_texture_steps > kMaxLowTextureFallbackSteps) {
-                    return fail("低纹理路段连续移动未确认进展，已停止推杆");
+                // #762 密集树冠下身后晚露点位短距回退补砍（单次有界 <= 1.50s）
+                if (behind_reveal.found && !route.station_side && !leaving_ && forward_steps > 0 &&
+                    !run_.backtrack_used_ && run_.steps_since_last_harvest_ >= 6) {
+                    run_.backtrack_used_ = true;
+                    const double back_angle = std::remainder(run_.heading + kPi, 2.0 * kPi);
+                    const double back_s = std::clamp(
+                        behind_reveal.back_dist_720 / 220.0, 0.22, ChopTileThresholds::kBehindRevealMaxBackS);
+                    if (!run_.stopped() && j.step_move(back_angle, 0.72, back_s, true)) {
+                        j.release_all();
+                        run_.wait(0.12);
+                    }
+                    return {};
                 }
-                previous = {};
+
+                if (route.station_side && !leaving_) {
+                    pending_route_ = route;
+                    pending_has_opposite_pair_ = has_opposite_pair;
+                    return {nav::HookDecision::PauseAndAct, {}};
+                }
+                return {};
             }
 
-            // 弯向记忆（TURN_HINT）与转正退出门限：为直角弯脱线重获提供优先弯向。
-            if (route.status == RouteStatus::Follow) {
-                const double turn_rad = std::remainder(route.angle - heading, 2.0 * kPi);
-                const double turn_deg = std::abs(turn_rad) * (180.0 / kPi);
-                if (route.bend || turn_deg >= 32.0) {
-                    turn_hint_sign = (turn_rad >= 0.0) ? 1 : -1;
-                    turn_hint_decay = kTurnHintDecayFrames;
-                    pivot_turn_active = true;
-                } else if (pivot_turn_active && turn_deg <= kPivotExitDeg) {
-                    pivot_turn_active = false;
-                } else if (turn_hint_decay > 0 && --turn_hint_decay == 0) {
-                    turn_hint_sign = 0;
-                }
-            }
-
-            if (leaving) {
-                // 每次采收后必须真实推进至少 2 步并重新经过普通白线，防止静止/抖动帧或离站跳过 tile 推理时过早解除冷却导致同站复砍。
-                if (route.station_side ||
-                    std::hypot(route.nearest.x - route.feet.x, route.nearest.y - route.feet.y) > 22.0 * scale) {
-                    clear_steps = 0;
-                } else if (steps_since_harvest >= 2 && step_progressed && ++clear_steps >= 2) {
-                    leaving = false;
-                    chopped_row_side_mask_ = 0;
-                }
-            }
-
-            // #762 密集树冠下身后晚露点位短距回退补砍（单次有界 <= 1.50s，且须远离刚砍站点 >= 6 步避免倒退复砍死循环）。
-            if (behind_reveal.found && !route.station_side && !leaving && moved &&
-                !backtrack_used_ && steps_since_last_harvest_ >= 6) {
-                backtrack_used_ = true;
-                const double back_angle = std::remainder(heading + kPi, 2.0 * kPi);
-                const double back_s = std::clamp(
-                    behind_reveal.back_dist_720 / 220.0, 0.22, ChopTileThresholds::kBehindRevealMaxBackS);
-                if (!stopped() && joy.step_move(back_angle, 0.72, back_s, true)) {
-                    joy.release_all();
-                    wait(0.12);
-                    previous = {};
-                    continue;
-                }
-            }
-            if (route.station_side && !leaving) {
-                still = 0;
-                low_texture_steps = 0;
-                const int side_bit = (route.station_side < 0) ? 1 : 2;
-                const HarvestOutcome outcome = harvest(route, frame);
+            nav::WhiteLineHookResult on_pause_act(Image& frame,
+                                                  double /*heading*/,
+                                                  VirtualJoystick& /*j*/) override {
+                const int side_bit = (pending_route_.station_side < 0) ? 1 : 2;
+                const HarvestOutcome outcome = run_.harvest(pending_route_, frame);
                 if (outcome == HarvestOutcome::Fatal) {
-                    if (custom_deadline_reached()) {
-                        joy.release_all();
-                        return complete("已达自定义最长时长");
+                    if (run_.custom_deadline_reached()) {
+                        return {nav::HookDecision::Complete, "已达自定义最长时长"};
                     }
-                    return false;
+                    fatal_reported_ = true;
+                    return {nav::HookDecision::Abort, "砍树动作执行失败"};
                 }
                 if (outcome == HarvestOutcome::Done) {
-                    ++done;
-                    chopped_row_side_mask_ |= side_bit;
-                    detail::emit_info(ctx, "站点命中已确认，本次完成 " + std::to_string(done) + " 棵");
-                    if (eff_max_trees > 0 && done >= eff_max_trees) {
-                        return complete(cfg.custom_stop ? "已达到自定义砍树上限" : "已达到采集上限");
-                    }
-                    if (route.status == RouteStatus::End && (!has_opposite_pair || chopped_row_side_mask_ == 3)) {
-                        return complete("已完成开放路线末站");
-                    }
-                } else if (route.status == RouteStatus::End) {
-                    return done > 0 ? complete("已到开放路线尽头")
-                                    : fail("已到尽头，未确认任何砍树站点");
-                }
-                station_deadline = now() + cfg.nav_timeout_per_tree_s;
-                // 双侧对称沙土站点（左右同行两棵树）：砍完一侧后留在同行并屏蔽已砍侧，直接砍对侧树，不再跳过对侧。
-                if (outcome == HarvestOutcome::Done && has_opposite_pair && chopped_row_side_mask_ != 3) {
-                    leaving = false;
-                } else {
-                    leaving = true;
-                    chopped_row_side_mask_ = 0;
-                }
-                clear_steps = 0;
-                steps_since_harvest = 0;
-                steps_since_last_harvest_ = 0;
-                pivot_turn_active = false;
-                has_prev_route = false;
-                previous = {};
-                continue;
-            }
-
-            // 拐角转镜对齐（对齐上游 LineRouteNavigator._advance_corner）：
-            // 当白线航向偏离屏幕上方(-PI/2) >= 66° 时，自动旋转镜头使新路段重新朝上延伸，避免横向路段被南侧树冠遮挡。
-            if (live_runtime && moved && route.status == RouteStatus::Follow && !route.station_side) {
-                const double off_up_rad = std::remainder(route.heading - (-kPi * 0.5), 2.0 * kPi);
-                if (std::abs(off_up_rad) >= 1.15) {
-                    const double yaw_deg = off_up_rad * (180.0 / kPi);
-                    const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
-                    const double total_dx = yaw_deg / deg_per_px;
-                    const int chunks = std::clamp(
-                        static_cast<int>(std::ceil(std::abs(total_dx) / 140.0)), 2, 6);
-                    const double chunk_dx = total_dx / static_cast<double>(chunks);
-                    joy.release_all(TouchReleaseReason::SharpTurn);
-                    for (int ci = 0; ci < chunks && !stopped(); ++ci) {
-                        (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.018, /*resume_move=*/false);
-                        wait(0.05);
-                    }
+                    ++run_.done;
+                    run_.chopped_row_side_mask_ |= side_bit;
                     detail::emit_info(
-                        ctx, "白线砍树：拐角自动转镜 " +
-                                 std::to_string(static_cast<int>(std::lround(yaw_deg))) +
-                                 "°，重新对齐白线朝屏幕上方");
-                    heading = -kPi * 0.5;
-                    pivot_turn_active = false;
-                    has_prev_route = false;
-                    previous = {};
-                    wait(0.18);
-                    continue;
+                        run_.ctx, "站点命中已确认，本次完成 " + std::to_string(run_.done) + " 棵");
+                    if (eff_max_trees_ > 0 && run_.done >= eff_max_trees_) {
+                        return {nav::HookDecision::Complete,
+                                run_.cfg.custom_stop ? "已达到自定义砍树上限" : "已达到采集上限"};
+                    }
+                    if (pending_route_.status == RouteStatus::End &&
+                        (!pending_has_opposite_pair_ || run_.chopped_row_side_mask_ == 3)) {
+                        return {nav::HookDecision::Complete, "已完成开放路线末站"};
+                    }
+                } else if (pending_route_.status == RouteStatus::End) {
+                    return run_.done > 0
+                               ? nav::WhiteLineHookResult{nav::HookDecision::Complete, "已到开放路线尽头"}
+                               : nav::WhiteLineHookResult{nav::HookDecision::Abort,
+                                                          "已到尽头，未确认任何砍树站点"};
                 }
+                run_.station_deadline = run_.now() + run_.cfg.nav_timeout_per_tree_s;
+                if (outcome == HarvestOutcome::Done && pending_has_opposite_pair_ &&
+                    run_.chopped_row_side_mask_ != 3) {
+                    leaving_ = false;
+                } else {
+                    leaving_ = true;
+                    run_.chopped_row_side_mask_ = 0;
+                }
+                clear_steps_ = 0;
+                steps_since_harvest_ = 0;
+                run_.steps_since_last_harvest_ = 0;
+                return {};
             }
 
-            total_turn += std::remainder(route.heading - heading, 2.0 * kPi);
-            if (std::abs(total_turn) > 1.96 * kPi) {
-                return fail("路线疑似成环，防止重复采集");
-            }
-            LineObservation step_route = route;
-            if (pivot_turn_active || tile_ahead) {
-                // 转正退出门限（<= 18°）达成前或前方接近沙土砍树点时保持小步稳进，避免冲出窄路或跨过砍树点。
-                step_route.bend = true;
-            }
-            if (stopped() || !route_step(ctx, joy, step_route)) {
-                if (custom_deadline_reached()) {
-                    joy.release_all();
-                    return complete("已达自定义最长时长");
+            nav::WhiteLineHookResult on_step_progress(int /*forward_steps*/,
+                                                      const nav::WhiteLineSnapshot& /*snap*/) override {
+                if (leaving_) {
+                    ++steps_since_harvest_;
                 }
-                return fail("移动触控未完成");
+                if (run_.steps_since_last_harvest_ < 100) {
+                    ++run_.steps_since_last_harvest_;
+                }
+                if (run_.steps_since_last_harvest_ >= 6) {
+                    run_.backtrack_used_ = false;
+                }
+                return {};
             }
-            if (hit_step_limit()) {
-                joy.release_all();
-                return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+
+            bool request_gentle_step() const override { return tile_ahead_; }
+
+            nav::WhiteLineHookResult on_dead_end(int /*uturn_count*/,
+                                                 Image& /*frame*/,
+                                                 double /*heading*/,
+                                                 VirtualJoystick& /*j*/) override {
+                if (run_.done > 0) {
+                    return {nav::HookDecision::Complete, "已到开放路线尽头"};
+                }
+                return {nav::HookDecision::Abort, "已到尽头，未确认任何砍树站点"};
             }
-            if (leaving) {
-                ++steps_since_harvest;
-            }
-            if (steps_since_last_harvest_ < 100) {
-                ++steps_since_last_harvest_;
-            }
-            if (steps_since_last_harvest_ >= 6) {
-                backtrack_used_ = false;
-            }
-            // 修复 [H-05]：推杆结束后补齐 >= 0.10s 画面结算等待，避免紧贴抬指截到移动前缓存帧。
-            wait(0.10);
-            prev_nearest = route.nearest;
-            prev_heading = route.heading;
-            has_prev_route = true;
-            heading = route.heading;
-            moved = true;
-            previous = std::move(frame);
+
+            bool fatal_reported() const noexcept { return fatal_reported_; }
+
+        private:
+            WoodRun& run_;
+            bool live_runtime_ = false;
+            int eff_max_trees_ = 0;
+            bool leaving_ = false;
+            int clear_steps_ = 0;
+            int steps_since_harvest_ = 0;
+            bool tile_ahead_ = false;
+            LineObservation pending_route_{};
+            bool pending_has_opposite_pair_ = false;
+            bool fatal_reported_ = false;
+        };
+
+        nav::WhiteLineNavConfig nav_cfg{};
+        nav_cfg.task_label = "白线砍树";
+        nav_cfg.line_detector = cfg.line_detector;
+        nav_cfg.dead_end_mode = "stop";
+        nav_cfg.auto_lock_pitch = live_runtime;
+        nav_cfg.auto_jump = cfg.auto_jump;
+        nav_cfg.wood_stations = !chop_tile_ai_.ready();
+        nav_cfg.continuous_cruise = false;
+        nav_cfg.max_total_minutes = cfg.effective_max_total_minutes();
+        nav_cfg.max_steps = eff_max_steps;
+        nav_cfg.hot_reload_path = "/data/local/tmp/petit_wood_tuning.json";
+
+        WoodcuttingHooks hooks(*this, live_runtime, eff_max_trees);
+        nav::WhiteLineNavigator navigator(ctx, nav_cfg, &hooks);
+        const nav::WhiteLineRunStats stats = navigator.run();
+        if (stats.completed) {
+            return complete(stats.reason.empty() ? "白线砍树完成" : stats.reason);
         }
         if (custom_deadline_reached()) {
             joy.release_all();
             return complete("已达自定义最长时长");
         }
-        return fail("运行时间已到");
+        return false;
     }
 
 private:

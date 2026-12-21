@@ -324,6 +324,8 @@ internal class RunsTelemetryReporter(
             "game_control",
             "routine",
             "periodic",
+            "gathering",
+            "crafting",
             "mapping",
             "assist",
             "developer",

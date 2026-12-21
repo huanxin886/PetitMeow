@@ -78,31 +78,43 @@
     {
       "name": "routine",
       "label": "日常领取",
-      "description": "飞件箱、活动中心签到、络米足迹、万象收藏图鉴、星空街市日常、礼包码兑换与友邻 NPC 对话。",
+      "description": "飞件箱、活动中心签到、络米足迹、万象收藏图鉴与同步、星空街市日常、礼包码、商店采购与友邻 NPC 对话。",
       "default_expand": true
     },
     {
       "name": "periodic",
-      "label": "钓鱼与赶海",
-      "description": "定点钓鱼、独立沿线鱼塘、海岸与河道巡逻钓鱼、星空街市绕桥钓鱼以及定时双道沙滩赶海。",
+      "label": "自动钓鱼",
+      "description": "定点钓鱼、海岸与河道巡逻钓鱼、独立沿线鱼塘钓鱼以及星空街市绕桥钓鱼。",
       "default_expand": true
     },
     {
-      "name": "mapping",
-      "label": "地图与采集",
-      "description": "岛屿大地图离线拼接建图、增量刷新果树挂果状态以及星球蓝图差分预演与分批建设（实验性）。",
+      "name": "gathering",
+      "label": "自动采集",
+      "description": "白线自动砍树、白线自动采花、定时自动赶海、自动捕虫与自动钳子赶海。",
+      "default_expand": true
+    },
+    {
+      "name": "crafting",
+      "label": "烹饪与制作",
+      "description": "灶台自动烹饪与工作台手工制作。",
       "default_expand": true
     },
     {
       "name": "assist",
-      "label": "常驻探索辅助",
-      "description": "综合常驻伴随助手，以及白线砍树、烹饪、拾取、捕虫、钳子赶海、节拍演奏、自动收线、吃食、对话与信标寻路单项任务。",
+      "label": "常驻辅助",
+      "description": "综合常驻探索辅助，以及自动拾取、手动抛竿自动收线、节拍演奏、零饥饿吃食、对话推进与信标寻路。",
+      "default_expand": true
+    },
+    {
+      "name": "mapping",
+      "label": "地图与工具",
+      "description": "岛屿大地图建图与刷新、星球蓝图自动建设（实验性）、自动复位与自定义动作序列。",
       "default_expand": true
     },
     {
       "name": "developer",
       "label": "开发与调试",
-      "description": "纯离线抓取当前帧诊断快照与 OCR 报告，用于排查偏移与机型适配。",
+      "description": "纯离线抓取当前帧诊断快照与试验性扩展日常子任务，用于排查偏移与机型适配。",
       "default_expand": false
     }
   ],
@@ -485,7 +497,7 @@
       "label": "定时自动赶海",
       "description": "沿海岸沙滩双道交替巡逻防涉水（支持不在海边时先自动寻路前往海岸），自动拾取贝壳与珊瑚枝（可屏蔽雪球）并联动钳子赶海，支持按设定间隔多轮循环。推荐使用 Shizuku 或 Root，无障碍模式下将自动降级为分段单指移动。",
       "group": [
-        "periodic"
+        "gathering"
       ],
       "controller": [
         "petit_android"
@@ -549,7 +561,7 @@
       "label": "自动烹饪",
       "description": "在烹饪界面主动连续做菜（默认自动点「+」拉满 5 份、品质上限守卫与 2 帧防误判，永不消耗炫彩/焕彩食材），也支持切换为仅辅助跳过动画与确认出锅。",
       "group": [
-        "assist"
+        "crafting"
       ],
       "controller": [
         "petit_android"
@@ -574,7 +586,7 @@
       "label": "手工制作",
       "description": "支持工作台主动连续制作（默认每轮自动点 + 拉满至最大 5 次）与仅辅助跳过动画/自动继续双模式，复用跳过图标并在制作完成页自动点击「继续制作」或「收下」。",
       "group": [
-        "assist"
+        "crafting"
       ],
       "controller": [
         "petit_android"
@@ -636,7 +648,7 @@
       "label": "自动捕虫",
       "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别捕虫提示图标，命中后自动挥网捕捉，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
       "group": [
-        "assist"
+        "gathering"
       ],
       "controller": [
         "petit_android"
@@ -655,7 +667,7 @@
       "label": "自动钳子赶海",
       "description": "采用半分辨率黄色候选预筛与 5 尺度透明掩膜模板匹配识别钳子赶海提示图标，命中后自动抓取，支持零饥饿补食与可选离线岛屿地图缓存巡航。",
       "group": [
-        "assist"
+        "gathering"
       ],
       "controller": [
         "petit_android"
@@ -765,7 +777,7 @@
       "label": "自动复位",
       "description": "独立防卡死复位任务：支持「拜访回家并移动」（默认，拜访好友星球或开启指定星空码直连拜访后返航本岛并执行自定义步进；指定星空码失败即停不回退好友列表）与「原地脱困」（跳过手机/拜访/回家，直接原地按自定义步进脱离卡位，并检测位移防无效顶墙）。",
       "group": [
-        "assist"
+        "mapping"
       ],
       "controller": [
         "petit_android"
@@ -826,7 +838,7 @@
       "label": "自动砍树",
       "description": "路线铺法：路面铺「耕种土路」，路中间印上「印花 → 绿茵场」白线，砍树点铺「原始沙土路」。默认启用 AI 增强识别（自动俯视 + 沿白线巡走 + 停步长按挥斧 + 自动拾取）。",
       "group": [
-        "assist"
+        "gathering"
       ],
       "controller": [
         "petit_android"
@@ -834,6 +846,26 @@
       "default_check": false,
       "option": [
         "Wood_RouteStyle"
+      ]
+    },
+    {
+      "name": "PetitAutoFlowerPicking",
+      "label": "白线自动采花",
+      "description": "沿地面白线自动巡走采花：直段不转镜头，每前进若干步停下原地轻转角色面向左右两排花田，检测右侧「拾取」胶囊并长按范围采摘（3x3/3x2，跳过已采花苞）；遇到白线拐弯自动在拐角补采并水平转镜对齐新直段。",
+      "entry": "PetitAutoFlowerPicking",
+      "group": [
+        "gathering"
+      ],
+      "default_check": false,
+      "option": [
+        "Flower_PatrolOnly",
+        "Flower_LineDetector",
+        "Flower_HarvestSides",
+        "Flower_StepsPerStop",
+        "Flower_HoldPickupSeconds",
+        "Flower_DeadEndMode",
+        "Flower_MaxTotalMinutes",
+        "Flower_AutoJump"
       ]
     },
     {
@@ -862,7 +894,7 @@
       "label": "自定义动作序列",
       "description": "按可视化编排的移动、等待、归一化坐标点击与 OCR 找字点击步骤顺序执行，支持单步试运行预览、虚拟屏隔离校验与排班 / QQ Bot 远程触发。",
       "group": [
-        "assist"
+        "mapping"
       ],
       "controller": [
         "petit_android"
@@ -10945,6 +10977,323 @@
             "PetitShopBulkBuy": {
               "custom_action_param": {
                 "auto_close": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_PatrolOnly": {
+      "type": "switch",
+      "label": "仅白线寻路（不采摘）",
+      "description": "开启后仅沿地面白线直走、拐角主动转镜与到头掉头/停止，不原地转角色朝向也不触发「拾取」，适合测试白线铺设与拐弯路线。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（正常巡线采花）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "patrol_only": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅沿白线寻路）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "patrol_only": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_LineDetector": {
+      "type": "select",
+      "label": "白线检测后端",
+      "description": "推荐使用 AI 语义分割，可准确区分地面白线与路旁白百合等浅色花朵；模型未就绪时自动回退传统视觉。",
+      "default_case": "ai",
+      "cases": [
+        {
+          "name": "ai",
+          "label": "AI 语义分割（推荐，防白花干扰）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "line_detector": "ai"
+              }
+            }
+          }
+        },
+        {
+          "name": "cv",
+          "label": "传统视觉（CV）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "line_detector": "cv"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_HarvestSides": {
+      "type": "select",
+      "label": "采摘侧向",
+      "description": "站在白线上时原地轻转角色面向哪些侧向触发长按「拾取」（左右各覆盖两排花田）。",
+      "default_case": "both",
+      "cases": [
+        {
+          "name": "both",
+          "label": "左右双侧（默认，各两排）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "harvest_sides": "both"
+              }
+            }
+          }
+        },
+        {
+          "name": "left",
+          "label": "仅左侧花田",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "harvest_sides": "left"
+              }
+            }
+          }
+        },
+        {
+          "name": "right",
+          "label": "仅右侧花田",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "harvest_sides": "right"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_StepsPerStop": {
+      "type": "select",
+      "label": "采花停步间隔",
+      "description": "每沿白线前进多少步停下采一次花。默认 2 步可与 3x3 范围拾取形成重叠，避免漏采。",
+      "default_case": "2",
+      "cases": [
+        {
+          "name": "1",
+          "label": "每 1 步停采（最密集，不漏花）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "每 2 步停采（推荐，3x3 重叠）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "每 3 步停采（高效推进）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "4",
+          "label": "每 4 步停采（快速稀疏花田）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 4
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_HoldPickupSeconds": {
+      "type": "select",
+      "label": "长按拾取时长",
+      "description": "长按右侧「拾取」胶囊以触发 3x3 范围采花的按住时长。",
+      "default_case": "0.85",
+      "cases": [
+        {
+          "name": "0.65",
+          "label": "0.65 秒（较快）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "hold_pickup_seconds": 0.65
+              }
+            }
+          }
+        },
+        {
+          "name": "0.85",
+          "label": "0.85 秒（推荐）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "hold_pickup_seconds": 0.85
+              }
+            }
+          }
+        },
+        {
+          "name": "1.10",
+          "label": "1.10 秒（稳妥蓄满）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "hold_pickup_seconds": 1.1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_DeadEndMode": {
+      "type": "select",
+      "label": "白线到头处理",
+      "description": "巡走到白线尽头且左右无拐弯白线臂时的行为。",
+      "default_case": "stop",
+      "cases": [
+        {
+          "name": "stop",
+          "label": "到头结束任务（默认）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "dead_end_mode": "stop"
+              }
+            }
+          }
+        },
+        {
+          "name": "uturn",
+          "label": "到头 180° 掉头往返一次",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "dead_end_mode": "uturn"
+              }
+            }
+          }
+        },
+        {
+          "name": "loop",
+          "label": "到头掉头持续循环",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "dead_end_mode": "loop"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_MaxTotalMinutes": {
+      "type": "select",
+      "label": "最长运行时长",
+      "description": "单趟白线自动采花的安全超时上限。",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "15",
+          "label": "15 分钟",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 分钟（默认）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "60 分钟",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "120 分钟",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 120
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_AutoJump": {
+      "type": "switch",
+      "label": "遇跳跃图标自动跳跃",
+      "description": "巡走过程中右下角出现跳跃提示时是否自动点击跳跃（默认关闭）。",
+      "default_case": "no",
+      "cases": [
+        {
+          "name": "no",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "auto_jump": false
+              }
+            }
+          }
+        },
+        {
+          "name": "yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "auto_jump": true
               }
             }
           }

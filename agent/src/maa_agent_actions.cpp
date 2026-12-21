@@ -337,6 +337,9 @@ DEFINE_ACTION(act_island_map_update, "PetitIslandMapUpdate", true, {
 DEFINE_ACTION(act_auto_woodcutting, "PetitAutoWoodcutting", true, {
     return petit::run_auto_woodcutting(ctx, petit::nav::AutoWoodcuttingConfig::from_json(p));
 })
+DEFINE_ACTION(act_auto_flower_picking, "PetitAutoFlowerPicking", true, {
+    return petit::run_auto_flower_picking(ctx, petit::nav::AutoFlowerPickingConfig::from_json(p));
+})
 DEFINE_ACTION(act_coastal_micro_step, "PetitCoastalMicroStep", true, {
     const auto r = petit::coastal::run_coastal_micro_slice(
         ctx, petit::coastal::CoastalMicroConfig::from_json(p));
@@ -420,6 +423,7 @@ const ActionReg kActions[] = {
     {"PetitIslandMapInit", act_island_map_init},
     {"PetitIslandMapUpdate", act_island_map_update},
     {"PetitAutoWoodcutting", act_auto_woodcutting},
+    {"PetitAutoFlowerPicking", act_auto_flower_picking},
     {"PetitCoastalMicroStep", act_coastal_micro_step},
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
     {"PetitCustomSequence", act_custom_sequence},

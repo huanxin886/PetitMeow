@@ -1650,8 +1650,10 @@
     <string name="telemetry_dialog_status_screenshots_off">优化截图包：已关闭</string>
     <string name="tasks_category_game_control">游戏启停</string>
     <string name="tasks_category_routine">日常领奖</string>
-    <string name="tasks_category_periodic">钓鱼赶海</string>
-    <string name="tasks_category_mapping">地图建图</string>
+    <string name="tasks_category_periodic">自动钓鱼</string>
+    <string name="tasks_category_gathering">自动采集</string>
+    <string name="tasks_category_crafting">烹饪制作</string>
+    <string name="tasks_category_mapping">地图工具</string>
     <string name="tasks_category_assist">常驻辅助</string>
     <string name="tasks_category_developer">开发调试</string>
     <string name="tasks_group_collapse">收起分组</string>

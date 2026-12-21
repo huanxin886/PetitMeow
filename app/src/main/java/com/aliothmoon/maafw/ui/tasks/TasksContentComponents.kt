@@ -96,6 +96,8 @@ enum class TaskExecutionModeBadge {
 internal const val GROUP_KEY_GAME_CONTROL = "game_control"
 internal const val GROUP_KEY_ROUTINE = "routine"
 internal const val GROUP_KEY_PERIODIC = "periodic"
+internal const val GROUP_KEY_GATHERING = "gathering"
+internal const val GROUP_KEY_CRAFTING = "crafting"
 internal const val GROUP_KEY_MAPPING = "mapping"
 internal const val GROUP_KEY_ASSIST = "assist"
 internal const val GROUP_KEY_DEVELOPER = "developer"
@@ -108,6 +110,12 @@ internal val MAP_EDITOR_TASK_NAMES = setOf(
 
 internal const val BLUEPRINT_TASK_NAME = "PetitPlanetBlueprintBuild"
 internal const val WOODCUTTING_TASK_NAME = "PetitAutoWoodcutting"
+internal const val FLOWER_PICKING_TASK_NAME = "PetitAutoFlowerPicking"
+
+internal val WHITE_LINE_GATHERING_TASK_NAMES = setOf(
+    WOODCUTTING_TASK_NAME,
+    FLOWER_PICKING_TASK_NAME,
+)
 
 internal fun resolveExecutionModeBadge(runMode: RunMode, backend: RemoteBackend): TaskExecutionModeBadge = when {
     backend == RemoteBackend.ACCESSIBILITY -> TaskExecutionModeBadge.ACCESSIBILITY_FALLBACK
@@ -167,8 +175,8 @@ internal fun resolveTaskGroupLookup(
     tasks.forEach { task ->
         val mapped = taskToGroupKey[task.taskName]
         val key = when {
-            task.taskName == WOODCUTTING_TASK_NAME -> GROUP_KEY_ASSIST
             mapped != null && mapped != GROUP_KEY_UNGROUPED -> mapped
+            task.taskName in WHITE_LINE_GATHERING_TASK_NAMES -> GROUP_KEY_GATHERING
             task.taskName in MAP_EDITOR_TASK_NAMES || task.taskName == BLUEPRINT_TASK_NAME -> GROUP_KEY_MAPPING
             else -> mapped ?: GROUP_KEY_UNGROUPED
         }
@@ -198,6 +206,8 @@ internal fun buildTaskGroupLookup(
         GROUP_KEY_GAME_CONTROL to stringResource(R.string.tasks_category_game_control),
         GROUP_KEY_ROUTINE to stringResource(R.string.tasks_category_routine),
         GROUP_KEY_PERIODIC to stringResource(R.string.tasks_category_periodic),
+        GROUP_KEY_GATHERING to stringResource(R.string.tasks_category_gathering),
+        GROUP_KEY_CRAFTING to stringResource(R.string.tasks_category_crafting),
         GROUP_KEY_MAPPING to stringResource(R.string.tasks_category_mapping),
         GROUP_KEY_ASSIST to stringResource(R.string.tasks_category_assist),
         GROUP_KEY_DEVELOPER to stringResource(R.string.tasks_category_developer),
@@ -213,6 +223,8 @@ internal fun buildTaskGroupLookup(
                 GROUP_KEY_GAME_CONTROL -> palette.info
                 GROUP_KEY_ROUTINE -> palette.success
                 GROUP_KEY_PERIODIC -> palette.violet
+                GROUP_KEY_GATHERING -> palette.success
+                GROUP_KEY_CRAFTING -> palette.warning
                 GROUP_KEY_MAPPING -> palette.warning
                 GROUP_KEY_ASSIST -> palette.info
                 GROUP_KEY_DEVELOPER -> palette.neutral

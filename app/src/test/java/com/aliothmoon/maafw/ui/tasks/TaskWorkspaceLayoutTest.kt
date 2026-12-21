@@ -20,8 +20,10 @@ class TaskWorkspaceLayoutTest {
     private val defaultLabels = mapOf(
         GROUP_KEY_GAME_CONTROL to "Game Control",
         GROUP_KEY_ROUTINE to "Daily Routine",
-        GROUP_KEY_PERIODIC to "Fishing & Tide",
-        GROUP_KEY_MAPPING to "Island Mapping",
+        GROUP_KEY_PERIODIC to "Auto Fishing",
+        GROUP_KEY_GATHERING to "Auto Gathering",
+        GROUP_KEY_CRAFTING to "Cooking & Crafting",
+        GROUP_KEY_MAPPING to "Mapping & Tools",
         GROUP_KEY_ASSIST to "Assist",
         GROUP_KEY_DEVELOPER to "Developer",
         GROUP_KEY_UNGROUPED to "Ungrouped",
@@ -31,6 +33,8 @@ class TaskWorkspaceLayoutTest {
         GROUP_KEY_GAME_CONTROL to MaaTone(Color(0xFF111111), Color(0xFFEEEEEE)),
         GROUP_KEY_ROUTINE to MaaTone(Color(0xFF222222), Color(0xFFDDDDDD)),
         GROUP_KEY_PERIODIC to MaaTone(Color(0xFF333333), Color(0xFFCCCCCC)),
+        GROUP_KEY_GATHERING to MaaTone(Color(0xFF3A3A3A), Color(0xFFC5C5C5)),
+        GROUP_KEY_CRAFTING to MaaTone(Color(0xFF3F3F3F), Color(0xFFC0C0C0)),
         GROUP_KEY_MAPPING to MaaTone(Color(0xFF444444), Color(0xFFBBBBBB)),
         GROUP_KEY_UNGROUPED to MaaTone(Color(0xFF555555), Color(0xFFAAAAAA)),
     )
@@ -84,6 +88,7 @@ class TaskWorkspaceLayoutTest {
             sampleTask("t3", "PetitAutoWoodcutting"),
             sampleTask("t4", "CustomOrphanTask"),
             sampleTask("t5", "PetitIslandMapUpdate"),
+            sampleTask("t6", "PetitAutoFlowerPicking"),
         )
 
         val lookup = resolveTaskGroupLookup(
@@ -103,12 +108,14 @@ class TaskWorkspaceLayoutTest {
         assertEquals(GROUP_KEY_ROUTINE, lookup.getValue("DailyCheckIn").key)
         assertEquals("Daily Routine", lookup.getValue("DailyCheckIn").label)
 
-        // Map editor tasks fall back to mapping group even when absent from catalog
+        // Map editor tasks fall back to mapping group; white-line gathering tasks fall back to gathering group
         assertEquals(GROUP_KEY_MAPPING, lookup.getValue("PetitIslandMapUpdate").key)
-        assertEquals(GROUP_KEY_ASSIST, lookup.getValue("PetitAutoWoodcutting").key)
+        assertEquals(GROUP_KEY_GATHERING, lookup.getValue("PetitAutoWoodcutting").key)
+        assertEquals(GROUP_KEY_GATHERING, lookup.getValue("PetitAutoFlowerPicking").key)
         assertFalse("PetitAutoWoodcutting" in MAP_EDITOR_TASK_NAMES)
-        assertEquals("Island Mapping", lookup.getValue("PetitIslandMapUpdate").label)
-        assertEquals("Assist", lookup.getValue("PetitAutoWoodcutting").label)
+        assertEquals("Mapping & Tools", lookup.getValue("PetitIslandMapUpdate").label)
+        assertEquals("Auto Gathering", lookup.getValue("PetitAutoWoodcutting").label)
+        assertEquals("Auto Gathering", lookup.getValue("PetitAutoFlowerPicking").label)
         assertFalse(lookup.getValue("PetitAutoWoodcutting").isUngrouped)
 
         // Unknown tasks fall back to ungrouped metadata

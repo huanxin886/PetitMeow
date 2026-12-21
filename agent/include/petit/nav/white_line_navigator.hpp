@@ -1,0 +1,278 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "petit/image.hpp"
+#include "petit/line_route.hpp"
+#include "petit/network_recovery.hpp"
+#include "petit/tasks.hpp"
+#include "petit/virtual_joystick.hpp"
+
+namespace petit {
+class InlandSegmenterAI;
+} // namespace petit
+
+namespace petit::nav {
+
+// 全时段自适应白线寻路状态机（鱼塘 / 砍树 / 采花共用同一内核）
+enum class WhiteLineNavState {
+    AlignStart,
+    CruiseStraight,
+    CornerTurn,
+    CornerExit,
+    Recover,
+    DeadEnd,
+};
+
+// 全时段光照统计（每帧自动估计地面色温与对比度，无任何时钟/时段硬编码）
+struct IlluminationStats {
+    double gain_b = 1.0;
+    double gain_g = 1.0;
+    double gain_r = 1.0;
+    double mean_luma = 128.0;
+    double luma_std = 32.0;
+};
+
+// 帧内地面灰世界色温归一化：抹平早晨暖金、白天高曝、黄昏橙红、夜晚冷蓝的全局色偏。
+IlluminationStats estimate_ground_illumination(const ImageView& bgr_frame,
+                                               const Rect& safe_rect);
+
+// 返回色温归一化后的 BGR 图像（与输入同尺寸，不修改原图）。
+Image normalize_ground_white_balance_bgr(const ImageView& bgr_frame,
+                                         const Rect& safe_rect,
+                                         IlluminationStats* out_stats = nullptr);
+
+// 光照不变的白线局部脊线响应（暗边—亮芯—暗边相对对比度 + 低残余饱和度 + 自适应滞回生长），
+// 严格不依赖绝对 RGB/HSV 亮度或游戏时钟，在早晨/白天/黄昏/夜晚输出一致的白线骨架掩膜。
+Image extract_adaptive_white_line_ridge(const ImageView& bgr_frame,
+                                        const ImageView& water_mask = {},
+                                        const CoordMapper* mapper = nullptr);
+
+// 全时段白线感知融合：AI 语义白线/耕土先验 + 光照不变脊线证据 + 神经种子门控 + 擦除开放水域。
+Image fuse_all_day_white_line_mask(const ImageView& bgr_frame,
+                                   const ImageView& neural_white_line_mask = {},
+                                   const ImageView& water_mask = {},
+                                   const CoordMapper* mapper = nullptr,
+                                   const ImageView& neural_soil_mask = {});
+
+// 光照无关的局部对比度归一化灰度图（供低照度黄昏/夜晚稳定计算视觉里程计 VO）。
+Image normalize_luma_for_motion(const ImageView& bgr_frame);
+
+// 标定水平转镜工具（死区补偿 + 分块慢推）：供 WhiteLineNavigator 与白线鱼塘/砍树/采花共用。
+void drag_camera_yaw_calibrated(VirtualJoystick& joy,
+                                double yaw_deg,
+                                double yaw_deadzone_px = 110.0,
+                                double yaw_deg_per_px = 0.30,
+                                const std::function<bool()>& stop_probe = {},
+                                const std::function<void(double)>& wait_fn = {});
+
+// 滑动时间窗真受阻检测器：
+// 仅在持续推杆窗口 >= min_window_s 且期间无转镜/作业暂停时，评估窗口首末帧在归一化灰度图上的累计位移，
+// 彻底消除短步启停或低对比度夜景下的「连续移动后确认受阻」误报。
+struct StallGuardConfig {
+    double min_window_s = 1.8;
+    double stall_confirm_s = 2.6;
+    double min_disp_px_720 = 4.5;
+    int max_recovery_attempts = 1;
+};
+
+enum class StallCheckResult {
+    Ok,
+    NeedRecovery,
+    ConfirmedStalled,
+};
+
+class SlidingWindowStallGuard {
+public:
+    explicit SlidingWindowStallGuard(StallGuardConfig cfg = {}) noexcept : cfg_(cfg) {}
+
+    void reset() noexcept;
+    // 在转镜、停步采摘/砍树/钓鱼、或脱线拉回后调用，重置滑动窗基准。
+    void mark_non_cruise_event() noexcept { reset(); }
+
+    // 在持续巡航推进期间每帧调用；返回 Ok / NeedRecovery / ConfirmedStalled。
+    StallCheckResult update(const ImageView& bgr_frame,
+                            double now_s,
+                            double scale,
+                            double* out_disp_px = nullptr);
+
+    int recovery_attempts() const noexcept { return recovery_attempts_; }
+
+private:
+    StallGuardConfig cfg_{};
+    Image anchor_luma_;
+    double anchor_time_s_ = 0.0;
+    double stalled_since_s_ = 0.0;
+    bool has_anchor_ = false;
+    bool in_stall_ = false;
+    int recovery_attempts_ = 0;
+};
+
+// 单帧标准化白线感知快照
+struct WhiteLineSnapshot {
+    LineObservation route;
+    Image fused_mask;       // 全时段融合白线掩膜（Gray8）
+    Image water_mask;       // 水域掩膜（供鱼塘保水侧用，可为空）
+    Image soil_mask;        // 耕土掩膜（供砍树/采花用，可为空）
+    IlluminationStats illum{};
+    int up_px = 0;
+    int left_px = 0;
+    int right_px = 0;
+    int down_px = 0;
+    double heading_err_deg = 0.0; // 相对正上方 (-PI/2) 的偏角 [-180, 180]
+};
+
+// 通用白线寻路配置
+struct WhiteLineNavConfig {
+    std::string task_label = "白线寻路";
+    std::string line_detector = "ai"; // "ai" | "cv"
+    std::string dead_end_mode = "stop"; // "stop" | "uturn" | "loop"
+    bool auto_lock_pitch = true;
+    bool auto_jump = true;
+    bool wood_stations = false;
+    bool continuous_cruise = true; // 多指默认持续推杆巡航
+    double max_total_minutes = 60.0;
+    int max_steps = 0; // 0 表示不限
+    int corner_arm_min_px = 24;
+    int up_straight_guard_px = 40;
+    int dead_end_up_max_px = 24;
+    double yaw_deadzone_px = 110.0;
+    double yaw_deg_per_px = 0.30;
+    double corner_cooldown_s = 1.2;
+    double opposite_bounce_lock_s = 2.8;
+    int post_turn_exit_steps = 2;
+    double straight_steer_clamp_deg = 22.0;
+    StallGuardConfig stall_cfg{};
+    std::string hot_reload_path = "/data/local/tmp/petit_white_line_tuning.json";
+};
+
+enum class HookDecision {
+    Continue,
+    PauseAndAct,
+    Complete,
+    Abort,
+};
+
+struct WhiteLineHookResult {
+    HookDecision decision = HookDecision::Continue;
+    std::string reason;
+};
+
+struct WhiteLineRunStats {
+    bool completed = false;
+    std::string reason;
+    int forward_steps = 0;
+    int corner_turns = 0;
+    int uturns = 0;
+    int pause_actions = 0;
+};
+
+// 业务钩子接口：鱼塘 / 砍树 / 采花只实现自己关心的回调，零寻路逻辑重复
+class IWhiteLineTaskHooks {
+public:
+    virtual ~IWhiteLineTaskHooks() = default;
+
+    // 任务开始、俯视角压完且首次跟线成功时调用（如采花起点先采一次）
+    virtual WhiteLineHookResult on_start_ready(Image& /*frame*/,
+                                               const WhiteLineSnapshot& /*snap*/,
+                                               VirtualJoystick& /*joy*/) {
+        return {};
+    }
+
+    // 每帧感知到白线快照后、推进巡航前调用（供砍树识别沙土站点 / 鱼塘鱼影判定等）
+    // 返回 PauseAndAct 时内核会先松杆再调用 on_pause_act。
+    virtual WhiteLineHookResult on_frame_observed(Image& /*frame*/,
+                                                  int /*forward_steps*/,
+                                                  const WhiteLineSnapshot& /*snap*/,
+                                                  VirtualJoystick& /*joy*/) {
+        return {};
+    }
+
+    // 正常直道推进后的每帧回调：返回 PauseAndAct 时内核会先松杆再调用 on_pause_act
+    virtual WhiteLineHookResult on_step_progress(int /*forward_steps*/,
+                                                 const WhiteLineSnapshot& /*snap*/) {
+        return {};
+    }
+
+    // 请求本步切换为慢速点步（如前方接近砍树沙土站点时防止冲过站）
+    virtual bool request_gentle_step() const { return false; }
+
+    // 内核已松杆停稳，执行具体业务动作（如原地转角色采花 / 砍树 / 钓鱼）
+    virtual WhiteLineHookResult on_pause_act(Image& /*frame*/,
+                                             double /*heading*/,
+                                             VirtualJoystick& /*joy*/) {
+        return {};
+    }
+
+    // 拐角转镜前回调（例如采花可在外角顺手采一次）
+    virtual WhiteLineHookResult on_corner_before_turn(Image& /*frame*/,
+                                                      double /*heading*/,
+                                                      VirtualJoystick& /*joy*/) {
+        return {};
+    }
+
+    // 可选方向偏好：-1 偏左，+1 偏右，0 自动（供鱼塘 locked_water_side 消歧）
+    virtual int preferred_turn_sign() const { return 0; }
+
+    // 到达确认真尽头时回调（在执行 stop / uturn 之前）
+    virtual WhiteLineHookResult on_dead_end(int /*uturn_count*/,
+                                            Image& /*frame*/,
+                                            double /*heading*/,
+                                            VirtualJoystick& /*joy*/) {
+        return {};
+    }
+};
+
+// 独立通用白线寻路控制器
+class WhiteLineNavigator {
+public:
+    WhiteLineNavigator(TaskContext& ctx,
+                       WhiteLineNavConfig cfg,
+                       IWhiteLineTaskHooks* hooks = nullptr);
+
+    WhiteLineRunStats run();
+
+    // 暴露给业务侧或单测的标定水平转镜工具
+    void drag_yaw_calibrated(double yaw_deg);
+    int forward_steps() const noexcept { return forward_steps_; }
+    int corner_turns() const noexcept { return corner_turns_; }
+    WhiteLineNavState state() const noexcept { return state_; }
+
+private:
+    double now() const;
+    bool stopped() const;
+    void wait(double s);
+    Image capture();
+    WhiteLineSnapshot observe_snapshot(const ImageView& frame);
+    void rotate_camera_to_vertical(double initial_turn_deg);
+    void rotate_camera_180();
+    bool advance_step_or_cruise(const LineObservation& step_route, bool force_step = false);
+    void load_hot_reload_tuning();
+    WhiteLineRunStats finish_ok(std::string_view reason);
+    WhiteLineRunStats finish_err(std::string_view reason);
+
+    TaskContext& ctx_;
+    WhiteLineNavConfig cfg_;
+    IWhiteLineTaskHooks* hooks_ = nullptr;
+    VirtualJoystick joy_;
+    Rect safe_{};
+    int width_ = 0;
+    int height_ = 0;
+    double scale_ = 1.0;
+    double deadline_ = 0.0;
+    double heading_ = -3.14159265358979323846 * 0.5;
+    int forward_steps_ = 0;
+    int corner_turns_ = 0;
+    int uturns_ = 0;
+    int pause_actions_ = 0;
+    WhiteLineNavState state_ = WhiteLineNavState::AlignStart;
+    SlidingWindowStallGuard stall_guard_;
+    const InlandSegmenterAI* inland_ai_ = nullptr;
+    NetworkReconnectGuard net_guard_{};
+};
+
+} // namespace petit::nav

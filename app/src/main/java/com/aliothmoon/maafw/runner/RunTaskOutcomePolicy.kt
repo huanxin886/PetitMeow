@@ -62,6 +62,7 @@ object PetitTaskDependencyRegistry {
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
         "PetitAutoWoodcutting",
+        "PetitAutoFlowerPicking",
     )
 
     /**
