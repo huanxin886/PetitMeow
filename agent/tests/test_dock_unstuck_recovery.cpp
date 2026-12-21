@@ -221,13 +221,14 @@ PETIT_TEST(DockUnstuckFullFriendVisitAndCoastExitFlow) {
         if (page != Page::HomeDock) return;
         if (d.contact == petit::VirtualJoystick::kMoveContact) {
             ++move_drags_after_dock;
-            // 前 2 步直出码头 + 4 步东侧缓冲后进入朝海步进。
-            if (move_drags_after_dock > 6) {
+            // 1 次连续过桥 (align release_after=false -> forward) + 4 步西侧缓冲后进入朝海步进。
+            if (move_drags_after_dock > 5) {
                 ++sea_steps_taken;
             }
         } else if (d.contact == petit::VirtualJoystick::kCameraContact) {
             total_cam_dx_after_dock += static_cast<double>(d.x1 - d.x0);
-            if (d.x1 - d.x0 < -50 && sea_steps_taken > 0) {
+            // 默认西侧缓冲(-1) 抵岸后右转 +90° (dx > 50) 使海在左、码头在后。
+            if (d.x1 - d.x0 > 50 && sea_steps_taken > 0) {
                 turned_parallel = true;
             }
         }
@@ -244,7 +245,7 @@ PETIT_TEST(DockUnstuckFullFriendVisitAndCoastExitFlow) {
         }
         if (page == Page::HomeDock) {
             if (turned_parallel) {
-                return make_ocean_side_frame(/*right_side=*/true);
+                return make_ocean_side_frame(/*right_side=*/false);
             }
             if (sea_steps_taken >= 2) {
                 return make_ocean_ahead_frame(0.55);
@@ -328,30 +329,30 @@ PETIT_TEST(DockUnstuckFullFriendVisitAndCoastExitFlow) {
     EXPECT_EQ(guard.active_count(), 0);
 }
 
-PETIT_TEST(DockExitSwitchesToWestBufferOnEastStallAndScansForSea) {
+PETIT_TEST(DockExitSwitchesToEastBufferOnWestStallAndScansForSea) {
     DockFakeClock clk;
     DockMockTouch tb;
     int move_count = 0;
     double cumulative_yaw_dx = 0.0;
-    bool moved_west = false;
+    bool moved_east = false;
     bool scan_found_sea = false;
-    bool final_right_turn = false;
+    bool final_left_turn = false;
 
     tb.on_drag_end = [&](const RecordedDrag& d) {
         if (d.contact == petit::VirtualJoystick::kMoveContact) {
             ++move_count;
-            if (d.x1 < d.x0 - 40) {
-                moved_west = true;
+            if (d.x1 > d.x0 + 40) {
+                moved_east = true;
             }
         } else if (d.contact == petit::VirtualJoystick::kCameraContact) {
             const double dx = static_cast<double>(d.x1 - d.x0);
             cumulative_yaw_dx += dx;
-            // 180° 先验后走 2 步未见海触发 60° 环扫；第 2 个扇区（+120°）模拟发现大海。
-            if (cumulative_yaw_dx > 1200.0 && !scan_found_sea) {
+            // 180° 先验后走 2 步未见海触发 60° 环扫；环扫第 1 个扇区后（累计 >1600px）模拟发现大海。
+            if (cumulative_yaw_dx > 1600.0 && !scan_found_sea) {
                 scan_found_sea = true;
             }
-            if (scan_found_sea && dx > 100.0 && move_count >= 10) {
-                final_right_turn = true;
+            if (scan_found_sea && dx < -100.0 && move_count >= 9) {
+                final_left_turn = true;
             }
         }
     };
@@ -360,10 +361,10 @@ PETIT_TEST(DockExitSwitchesToWestBufferOnEastStallAndScansForSea) {
     petit::CoordMapper mapper(1280, 720);
     petit::VirtualJoystick stick(guard, mapper, clk);
 
-    // 东侧前 2 段返回静态相同画面模拟家具卡滞 -> 切西侧缓冲；环扫发现大海后切左海交棒帧。
+    // 西侧前 2 段返回静态相同画面模拟遇阻 -> 切东侧缓冲；环扫发现大海后切右海交棒帧。
     DockScriptFrames frames{[&](int) -> petit::Image {
-        if (final_right_turn) {
-            return make_ocean_side_frame(/*right_side=*/false);
+        if (final_left_turn) {
+            return make_ocean_side_frame(/*right_side=*/true);
         }
         if (scan_found_sea) {
             return make_ocean_ahead_frame(0.55);
@@ -383,11 +384,11 @@ PETIT_TEST(DockExitSwitchesToWestBufferOnEastStallAndScansForSea) {
     const auto r = petit::navigate_out_of_dock_to_coast(ctx, stick, dcfg);
 
     EXPECT_TRUE(r.completed);
-    EXPECT_EQ(r.buffer_direction, -1); // 东侧卡滞成功切换西侧
-    EXPECT_TRUE(moved_west);
+    EXPECT_EQ(r.buffer_direction, 1); // 西侧卡滞成功切换东侧
+    EXPECT_TRUE(moved_east);
     EXPECT_TRUE(r.used_visual_scan);   // 触发 360° 视觉环扫自动锁海
     EXPECT_TRUE(r.reached_coast);
-    EXPECT_EQ(r.final_side, petit::OceanSide::Left);
+    EXPECT_EQ(r.final_side, petit::OceanSide::Right);
     EXPECT_TRUE(r.final_ocean_ratio >= 0.14);
     EXPECT_EQ(guard.active_count(), 0);
 }
@@ -557,8 +558,8 @@ PETIT_TEST(DockUnstuckWaitsThrough10sBlackLoadingWithoutEarlyBreak) {
         if (page != Page::HomeDock) return;
         if (d.contact == petit::VirtualJoystick::kMoveContact) {
             ++move_drags_after_dock;
-            if (move_drags_after_dock > 6) ++sea_steps;
-        } else if (d.contact == petit::VirtualJoystick::kCameraContact && d.x1 - d.x0 < -50 && sea_steps > 0) {
+            if (move_drags_after_dock > 5) ++sea_steps;
+        } else if (d.contact == petit::VirtualJoystick::kCameraContact && d.x1 - d.x0 > 50 && sea_steps > 0) {
             turned_parallel = true;
         }
     };
@@ -583,7 +584,7 @@ PETIT_TEST(DockUnstuckWaitsThrough10sBlackLoadingWithoutEarlyBreak) {
             return make_friend_planet_hud_frame(/*with_home_door=*/true);
         }
         if (page == Page::HomeDock) {
-            if (turned_parallel) return make_ocean_side_frame(/*right_side=*/true);
+            if (turned_parallel) return make_ocean_side_frame(/*right_side=*/false);
             if (sea_steps >= 2) return make_ocean_ahead_frame(0.55);
             if (sea_steps == 1) return make_ocean_ahead_frame(0.22);
             sand_scroll += 45;

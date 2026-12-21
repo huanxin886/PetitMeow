@@ -412,7 +412,9 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         EXPECT_TRUE(bundle.inland_seg.ready());
         EXPECT_EQ(bundle.active_inland_version(), std::string("v7"));
         EXPECT_EQ(bundle.load_report().active_inland_version, std::string("v7"));
-        EXPECT_EQ(bundle.load_report().inland_seg.filename, std::string("inland_seg_v7_int8.onnx"));
+        // 宿主机 ORT 1.17.1 若不支持 int8 模型的 opset 5，则自动回退到同版本 fp32 模型。
+        const bool v7_int8_ok = (bundle.load_report().inland_seg.filename == "inland_seg_v7_int8.onnx");
+        EXPECT_TRUE(v7_int8_ok || bundle.load_report().inland_seg.filename == "inland_seg_v7.onnx");
         EXPECT_EQ(bundle.inland_seg.input_width(), petit::InlandSegmenterAI::kInputW);
         EXPECT_EQ(bundle.inland_seg.input_height(), petit::InlandSegmenterAI::kInputH);
 
@@ -430,7 +432,8 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         EXPECT_FALSE(used_v4);
         EXPECT_EQ(active_ver, std::string("v6"));
         EXPECT_FALSE(fell_back);
-        EXPECT_EQ(bundle.load_report().inland_seg.filename, std::string("inland_seg_int8.onnx"));
+        EXPECT_TRUE(bundle.load_report().inland_seg.filename == "inland_seg_int8.onnx" ||
+                    bundle.load_report().inland_seg.filename == "inland_seg.onnx");
 
         const auto* seg_v4 = bundle.resolve_inland_segmenter("v4", &resolver, &used_v4, nullptr, &active_ver, &fell_back);
         EXPECT_EQ(seg_v4, &bundle.inland_seg);
@@ -439,8 +442,11 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         EXPECT_FALSE(fell_back);
         EXPECT_EQ(bundle.inland_seg.input_width(), petit::InlandSegmenterAI::kV4InputW);
         EXPECT_EQ(bundle.inland_seg.input_height(), petit::InlandSegmenterAI::kV4InputH);
-        EXPECT_EQ(bundle.load_report().inland_seg.filename, std::string("inland_seg_v4_int8.onnx"));
-        EXPECT_EQ(bundle.load_report().inland_seg.resolved, petit::ModelPrecision::Int8);
+        EXPECT_TRUE(bundle.load_report().inland_seg.filename == "inland_seg_v4_int8.onnx" ||
+                    bundle.load_report().inland_seg.filename == "inland_seg_v4.onnx");
+        if (bundle.load_report().inland_seg.filename == "inland_seg_v4_int8.onnx") {
+            EXPECT_EQ(bundle.load_report().inland_seg.resolved, petit::ModelPrecision::Int8);
+        }
 
         petit::Image frame(640, 360, petit::PixelFormat::BGR24, 0);
         frame.fill_bgr(140, 110, 60);
@@ -467,6 +473,9 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         fs::create_directories(v6_only_root / "model/inland");
         fs::copy_file(repo_res / "model/inland/inland_seg_int8.onnx",
                       v6_only_root / "model/inland/inland_seg_int8.onnx",
+                      fs::copy_options::overwrite_existing);
+        fs::copy_file(repo_res / "model/inland/inland_seg.onnx",
+                      v6_only_root / "model/inland/inland_seg.onnx",
                       fs::copy_options::overwrite_existing);
         petit::ResourceResolver v6_resolver(v6_only_root, fs::path{});
         petit::CoastalAiBundle fb_bundle;

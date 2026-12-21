@@ -2315,7 +2315,7 @@ PETIT_TEST(PondFishDetectedUpTo260PxAndDuringGentleBend) {
 
 PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
     // 复现录屏回线死局：
-    // 第 1 帧角色偏离在横向白线上方约 65px（旧航向朝上），触发 guide_back_to_line 拉回白线；
+    // 第 1 帧角色偏离在横向白线下方约 65px（旧航向朝上，白线位于正前方），触发 guide_back_to_line 拉回白线；
     // 第 2 帧起角色已回到横向白线上，若直接沿用朝上旧航向会被判 Ambiguous 并在 3 帧内报 pond_route_ambiguous；
     // 修复后应通过正交航向消歧恢复唯一 Follow 臂并顺利巡逻至时长上限，绝不误判任务失败。
     PondFixture f;
@@ -2324,8 +2324,8 @@ PETIT_TEST(PondGuideBackToPerpendicularHorizontalLineResolvesAmbiguous) {
 
     Image offtrack(1280, 720, 3);
     offtrack.fill_bgr(55, 168, 72);
-    offtrack.fill_rect_bgr({120, 448, 1040, 76}, 43, 85, 132);
-    offtrack.fill_rect_bgr({120, 482, 1040, 8}, 235, 235, 235);
+    offtrack.fill_rect_bgr({120, 226, 1040, 76}, 43, 85, 132);
+    offtrack.fill_rect_bgr({120, 260, 1040, 8}, 235, 235, 235);
 
     Image on_horizontal(1280, 720, 3);
     on_horizontal.fill_bgr(55, 168, 72);
@@ -2509,9 +2509,9 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_TRUE(def.tuning.water_watch_during_guide_back);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
     EXPECT_NEAR(def.tuning.confirm_min_score, 34.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 170.0, 1e-6);
     EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 340.0, 1e-6);
-    EXPECT_NEAR(def.tuning.cruise_step_s, 0.80, 1e-6);
+    EXPECT_NEAR(def.tuning.cruise_step_s, 0.04, 1e-6);
     EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 10.5, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
     EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.15, 1e-6);

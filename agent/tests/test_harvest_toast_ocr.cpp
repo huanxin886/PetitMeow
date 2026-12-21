@@ -114,13 +114,13 @@ int main() {
         const auto first = hook.observe_pickup_result(ctx, frame.view(), "兰花螳螂", "insect", "sess_1");
         expect_true(first.has_value() && first->matched, "tag match should succeed");
         expect_true(ocr.calls == 0, "direct tag match should not invoke extra OCR");
-        expect_true(logs.size() == 1, "should emit 1 metric line");
+        expect_true(logs.size() == 2, "should emit 2 metric lines (harvest_item + pickup_item)");
 
         // 3s 去重窗口内重复触发不重复上报
         clock.now += 1.0;
         const auto dup = hook.observe_pickup_result(ctx, frame.view(), "兰花螳螂", "insect", "sess_1");
         expect_true(!dup.has_value(), "duplicate within window should be suppressed");
-        expect_true(logs.size() == 1, "duplicate should not emit metric");
+        expect_true(logs.size() == 2, "duplicate should not emit metric");
 
         // 解析 JSON 校验字段
         if (!logs.empty()) {

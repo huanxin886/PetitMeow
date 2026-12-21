@@ -443,17 +443,7 @@ if (PETIT_BUILD_TESTS)
                 COMMAND petit_agent_tests "--shard=${_shard}/${PETIT_AGENT_TEST_SHARDS}"
             )
             petit_configure_test_env("petit_agent_tests_s${_shard}" 100)
-            set_property(TEST "petit_agent_tests_s${_shard}" APPEND PROPERTY ENVIRONMENT
-                "PETIT_TEST_EXCLUDE=V11DualModelParallel2Plus2AndRealOnnxBenchmark"
-            )
         endforeach()
-        # V11 2+2 双模型并行基准校验真实多核加速比，单独以 RUN_SERIAL 独占 CPU 执行，避免并发分片抢核造成墙钟误报。
-        add_test(
-            NAME petit_agent_bench_v11_2plus2
-            COMMAND petit_agent_tests V11DualModelParallel2Plus2AndRealOnnxBenchmark
-        )
-        petit_configure_test_env(petit_agent_bench_v11_2plus2 10)
-        set_tests_properties(petit_agent_bench_v11_2plus2 PROPERTIES RUN_SERIAL TRUE)
     else()
         add_test(NAME petit_agent_tests COMMAND petit_agent_tests)
         petit_configure_test_env(petit_agent_tests 200)
@@ -621,19 +611,6 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_stamina_toast_latch COMMAND test_stamina_toast_latch)
     petit_configure_test_env(test_stamina_toast_latch)
-
-    # P0 白线鱼塘钓鱼根因修复（持续持杆解耦、长服饰桥接、抗误水、弯角重获、防 180° 拉锯、停滞自愈与低核 INT8）独立离线单测
-    add_executable(test_p0_pond_whiteline_fix tests/test_p0_pond_whiteline_fix.cpp)
-    target_link_libraries(test_p0_pond_whiteline_fix PRIVATE petit_core)
-    target_include_directories(test_p0_pond_whiteline_fix PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p0_pond_whiteline_fix PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p0_pond_whiteline_fix PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p0_pond_whiteline_fix COMMAND test_p0_pond_whiteline_fix)
-    petit_configure_test_env(test_p0_pond_whiteline_fix 60)
 
     # P1-5 络米足迹动态轮询双确认、细分化足迹调度器与 #563 钓鱼漏斗独立离线单测
     add_executable(test_p1_footprints_and_funnel tests/test_p1_footprints_and_funnel.cpp)

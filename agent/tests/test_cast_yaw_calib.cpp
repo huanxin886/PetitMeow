@@ -628,8 +628,8 @@ PETIT_TEST(pre_cast_body_heading_alignment_gate_45_deg) {
         // 身体面朝左侧 (-90°)，鱼影在正前方 (+20°) -> |Δθ| ≈ 110° > 45°。
         const auto out = petit::ensure_body_facing_fish_before_cast(ctx, stick, {720, 200}, -90.0, false);
         EXPECT_TRUE(out.aligned_pushed);
-        EXPECT_TRUE(out.push_duration_s >= 0.08 - 1e-6);
-        EXPECT_TRUE(out.push_duration_s <= 0.12 + 1e-6);
+        EXPECT_TRUE(out.push_duration_s >= petit::kCastPreAlignMinPushS - 1e-6);
+        EXPECT_TRUE(out.push_duration_s <= petit::kCastPreAlignMaxPushS + 1e-6);
         EXPECT_TRUE(std::abs(out.heading_diff_deg) > 45.0);
         EXPECT_EQ(guard.active_count(), 0);
 
@@ -736,22 +736,27 @@ PETIT_TEST(cast_knob_red_ball_early_abort_and_260ms_hold_gate) {
         EXPECT_EQ(guard.active_count(), 0);
 
         double down_t = -1.0;
-        double first_move_t = -1.0;
+        double up_t = -1.0;
+        int move_cnt = 0;
         for (const auto& ev : backend.events) {
             if (ev.contact == 0 && ev.op == "down" && down_t < 0.0) {
                 down_t = ev.ts;
                 EXPECT_EQ(ev.x, 1132);
                 EXPECT_EQ(ev.y, 526);
             }
-            if (ev.contact == 0 && ev.op == "move" && first_move_t < 0.0) {
-                first_move_t = ev.ts;
+            if (ev.contact == 0 && ev.op == "move") {
+                ++move_cnt;
+            }
+            if (ev.contact == 0 && ev.op == "up" && up_t < 0.0) {
+                up_t = ev.ts;
             }
         }
         EXPECT_TRUE(down_t > 0.0);
-        EXPECT_TRUE(first_move_t > 0.0);
-        // 严格越过 Unity 250ms 长按门槛（>= 260ms），且早停远快于旧 1.2s 红圈等待。
-        EXPECT_TRUE((first_move_t - down_t) >= petit::kCastHoldBeforeDragS - 1e-6);
-        EXPECT_TRUE((first_move_t - down_t) <= 0.45);
+        EXPECT_TRUE(up_t > down_t);
+        // 红球无效态下直接原地松手取消（0 次拖拽），且早停严格越过 Unity 250ms 长按门槛并远快于旧 1.2s 等待。
+        EXPECT_EQ(move_cnt, 0);
+        EXPECT_TRUE((up_t - down_t) >= petit::kCastHoldBeforeDragS - 1e-6);
+        EXPECT_TRUE((up_t - down_t) <= 0.45);
     }
 }
 
