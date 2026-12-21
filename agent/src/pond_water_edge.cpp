@@ -300,6 +300,9 @@ std::string normalize_pond_patrol_source(std::string_view raw) {
     if (lower.empty() || lower == "white_line" || lower == "whiteline" || lower == "official") {
         return "white_line";
     }
+    if (lower == "white_line_legacy" || lower == "whitelinelegacy" || lower == "legacy_white_line") {
+        return "white_line_legacy";
+    }
     if (lower == "water_edge" || lower == "wateredge") {
         return "water_edge";
     }

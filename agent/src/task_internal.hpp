@@ -985,6 +985,10 @@ inline std::string cast_strategy_wire_name(CastStrategy strategy) {
         return "predictive_flick";
     case CastStrategy::V040Adaptive:
         return "adaptive_flick";
+    case CastStrategy::AdaptiveFlick:
+        return "adaptive_flick_v2";
+    case CastStrategy::IndependentReticle:
+        return "independent_reticle";
     }
     return {};
 }

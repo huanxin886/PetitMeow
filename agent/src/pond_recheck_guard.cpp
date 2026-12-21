@@ -80,8 +80,9 @@ bool detect_pond_bobber_ripple(const ImageView& frame,
 }
 
 double compute_pond_chain_recheck_delay_s(double scan_elapsed_s, CastStrategy strategy) noexcept {
-    // 对齐 PR #805：CenterRecheck 与 FlickCast 统一启用连抛确认等待压缩。
-    if (strategy == CastStrategy::CenterRecheck || strategy == CastStrategy::FlickCast) {
+    // 对齐 PR #805/#884/#887：CenterRecheck、FlickCast、AdaptiveFlick、IndependentReticle 统一启用连抛确认等待压缩。
+    if (strategy == CastStrategy::CenterRecheck || strategy == CastStrategy::FlickCast ||
+        strategy == CastStrategy::AdaptiveFlick || strategy == CastStrategy::IndependentReticle) {
         const double clamped_scan = std::max(0.0, scan_elapsed_s);
         return std::clamp(0.075 - clamped_scan, 0.036, 0.075);
     }

@@ -118,6 +118,7 @@ add_library(petit_core STATIC
     src/pond_recheck_guard.cpp
     src/pond_stall_watchdog.cpp
     src/pond_patrol_guard.cpp
+    src/cast_adaptive_v2.cpp
     src/paving.cpp
     src/task_pond.cpp
     src/image.cpp
@@ -1082,4 +1083,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_pond_inner_bank COMMAND test_pond_inner_bank)
     petit_configure_test_env(test_pond_inner_bank)
+
+    # Unit 7 #793/#884/#887/#896/#905/#937/#983 甩狙2.0/独立标定/40px门禁/白线控制/OCR门控/试投单测
+    add_executable(test_unit7_cast_and_pond tests/test_unit7_cast_and_pond.cpp)
+    target_link_libraries(test_unit7_cast_and_pond PRIVATE petit_core)
+    target_include_directories(test_unit7_cast_and_pond PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_unit7_cast_and_pond PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_unit7_cast_and_pond PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_unit7_cast_and_pond COMMAND test_unit7_cast_and_pond)
+    petit_configure_test_env(test_unit7_cast_and_pond)
 endif()

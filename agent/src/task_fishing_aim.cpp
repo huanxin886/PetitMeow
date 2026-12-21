@@ -12,6 +12,7 @@
 #include <string>
 #include <tuple>
 
+#include "petit/cast_adaptive_v2.hpp"
 #include "petit/cast_calibration.hpp"
 #include "petit/fish_tracker.hpp"
 #include "petit/fishing_funnel.hpp"
@@ -985,6 +986,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     const double started = ctx.clock->now_s();
     double last_stamina_ocr_t = started - 1.0;
+    bool reticle_ever_seen = false;
+    int recheck_center_nudge_count = 0;
     double stick_x = 0.0; // 相对 cast_pt 的 720p 归一化偏移
     double stick_y = 0.0;
     int cur_ax = std::clamp(cast_pt.x, safe_x0, safe_x1);
@@ -1040,7 +1043,6 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     std::optional<double> direct_settle_prev_gap_720;
     std::optional<Point> direct_start_bobber;
     std::optional<Point> direct_target_pt;
-    bool recheck_center_nudged = false;
     int hit_confirm_streak = 0;
     int miss_center_streak = 0;
     int static_rock_miss_streak = 0;
@@ -1352,12 +1354,20 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
         const BobberHit bh = detect_bobber_now(fv, prev_bobber);
         last_seen_state = bh.state;
-        // 仅在浮标连续未出现或持续红圈不可抛时才做节流 OCR（同一次 OCR 复用校验零体力 + 离水面近一点/无法钓鱼）；
-        // 浮标正常跟鱼期间绝不跑 OCR 拖慢瞄准/松手。
-        const bool allow_ocr =
-            ((bh.state == BobberState::None && none_streak >= 1) ||
-             (bh.state == BobberState::Red && red_streak >= 4)) &&
-            (now - last_stamina_ocr_t) >= 0.80;
+        if (bh.state == BobberState::Hit || bh.state == BobberState::Miss) {
+            reticle_ever_seen = true;
+        }
+        // #983 直推快瞄引入 reticle_ever_seen + food_vision 门控；无实时体力视觉读数时按 fail-safe 保守放行 OCR。
+        const bool allow_ocr = should_run_aim_stamina_ocr(
+            prof.strategy,
+            reticle_ever_seen,
+            /*food_vision_ready=*/ctx.food != nullptr,
+            /*toast_ready=*/ctx.food != nullptr,
+            /*has_center_toast_pill=*/false,
+            /*stamina_healthy=*/false,
+            (bh.state == BobberState::None) ? none_streak : 0,
+            (bh.state == BobberState::Red) ? red_streak : 0,
+            now - last_stamina_ocr_t);
         if (allow_ocr) {
             last_stamina_ocr_t = now;
         }
@@ -2118,7 +2128,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             ever_saw_real_fish = true;
                             last_real_fish_obs_t = rnow;
                             last_fish_sync_t = rnow;
-                            recheck_center_nudged = false;
+                            recheck_center_nudge_count = 0;
                             relocated_target = true;
                         }
                         last_sent_dx = 0.0;
@@ -2190,20 +2200,53 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
                         const double remain_s = timeout_s - (post_det_now - started);
                         const double eff_offset_720 = std::max(nearby_d_720, pred_d_720);
-                        if (!recheck_center_nudged && eff_offset_720 >= kCastCenterMinOffset720 &&
-                            remain_s > kCastCenterMinRemainS) {
-                            recheck_center_nudged = true;
+                        const bool is_adaptive_v2 =
+                            (prof.strategy == CastStrategy::AdaptiveFlick ||
+                             prof.strategy == CastStrategy::IndependentReticle);
+                        bool do_center_nudge = false;
+                        double center_base_frac = kCastCenterMaxFrac;
+                        double center_max_step_720 = kCastCenterMaxStepPx720;
+                        double center_nudge_sleep_s = kCastCenterNudgeSleepS;
+                        if (is_adaptive_v2) {
+                            const ReleaseSafetyGateDecision gate = evaluate_release_safety_gate(ReleaseSafetyGateInput{
+                                .has_fish = true,
+                                .solid_line_stable = true,
+                                .offset_720 = eff_offset_720,
+                                .clamped_at_edge = (edge_clamp_streak > 0),
+                                .in_direct_or_predict_tier = (prof.strategy == CastStrategy::IndependentReticle),
+                                .tracked_target = ever_saw_real_fish,
+                                .recenter_count = recheck_center_nudge_count,
+                                .min_offset_720 = resolve_recenter_min_offset_720(prof.strategy, recheck_center_nudge_count),
+                                .has_time_budget = (remain_s > kCastCenterMinRemainS),
+                            });
+                            if (gate.action == ReleaseSafetyAction::Recenter) {
+                                do_center_nudge = true;
+                                center_base_frac = (recheck_center_nudge_count >= 1) ? 0.70 : prof.solid_nudge_frac;
+                                center_max_step_720 = prof.solid_nudge_cap_px_720;
+                                center_nudge_sleep_s = prof.solid_nudge_sleep_s;
+                            } else if (gate.action == ReleaseSafetyAction::ContinueAimOrCancel) {
+                                detail::emit_info(ctx, "落点复核偏心 " +
+                                                           std::to_string(static_cast<int>(std::lround(eff_offset_720))) +
+                                                           "px >= 40px 安全门禁，拦截直接松手继续闭环瞄准");
+                                continue;
+                            }
+                        } else if (recheck_center_nudge_count == 0 && eff_offset_720 >= kCastCenterMinOffset720 &&
+                                   remain_s > kCastCenterMinRemainS) {
+                            do_center_nudge = true;
+                        }
+                        if (do_center_nudge) {
+                            ++recheck_center_nudge_count;
                             const double edge_dx_720 = (target_cx - static_cast<double>(rbh.center.x)) / s;
                             const double edge_dy_720 = (target_cy - static_cast<double>(rbh.center.y)) / s;
                             const double edge_dist_720 = std::max(1e-3, std::hypot(edge_dx_720, edge_dy_720));
-                            const double step_frac = std::min(kCastCenterMaxFrac, kCastCenterMaxStepPx720 / edge_dist_720);
+                            const double step_frac = std::min(center_base_frac, center_max_step_720 / edge_dist_720);
                             const double safe_kx = std::max(1.0, g_reticle_aim_calib.live_kx());
                             const double safe_ky = std::max(1.0, g_reticle_aim_calib.live_ky());
                             const AntiWindupStickStep aw_step = compute_reticle_anti_windup_step(
                                 stick_x, stick_y,
                                 edge_dx_720 * step_frac, edge_dy_720 * step_frac,
                                 1.0 / safe_kx, 1.0 / safe_ky,
-                                kCastCenterMaxStepPx720, kMaxStickRadius720);
+                                center_max_step_720, kMaxStickRadius720);
                             if (std::hypot(aw_step.delta_sx, aw_step.delta_sy) >= 1.5) {
                                 const int nax = std::clamp(
                                     static_cast<int>(std::lround(cast_pt.x + aw_step.next_sx * s)), safe_x0, safe_x1);
@@ -2222,8 +2265,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                     cur_ay = nay;
                                     detail::emit_info(ctx, "落点复核检出偏心 " +
                                                                std::to_string(static_cast<int>(std::lround(nearby_d_720))) +
-                                                               "px，执行单次柔和居中后重核");
-                                    ctx.clock->sleep_s(kCastCenterNudgeSleepS);
+                                                               "px，执行第 " + std::to_string(recheck_center_nudge_count) +
+                                                               " 次柔和居中后重核");
+                                    ctx.clock->sleep_s(center_nudge_sleep_s);
                                     continue;
                                 }
                                 last_sent_dx = 0.0;
@@ -2269,7 +2313,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         last_fish_sync_t = rnow;
                         last_sent_dx = 0.0;
                         last_sent_dy = 0.0;
-                        recheck_center_nudged = false;
+                        recheck_center_nudge_count = 0;
                         relocated_target = true;
                         detail::emit_info(ctx, "落点复核发现鱼影已游离至 " +
                                                    std::to_string(static_cast<int>(std::lround(relocated_d_720))) +
@@ -4438,6 +4482,18 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
             return reject("CONFIG_INVALID_ENUM", "未知 cast_strategy=" + v->as_string());
         }
         res.config.cast_strategy = parsed_strategy;
+    }
+    if (const JsonValue* v = obj.find("motion_lead"); v != nullptr) {
+        if (!v->is_bool()) return reject("CONFIG_TYPE_MISMATCH", "字段 motion_lead 必须为布尔值");
+        res.config.motion_lead = v->as_bool();
+    }
+    if (const JsonValue* v = obj.find("auto_calibrate_reticle"); v != nullptr) {
+        if (!v->is_bool()) return reject("CONFIG_TYPE_MISMATCH", "字段 auto_calibrate_reticle 必须为布尔值");
+        res.config.auto_calibrate_reticle = v->as_bool();
+    }
+    if (const JsonValue* v = obj.find("reticle_motion_lead"); v != nullptr) {
+        if (!v->is_bool()) return reject("CONFIG_TYPE_MISMATCH", "字段 reticle_motion_lead 必须为布尔值");
+        res.config.reticle_motion_lead = v->as_bool();
     }
 
     if (const JsonValue* v = obj.find("island_id"); v != nullptr) {

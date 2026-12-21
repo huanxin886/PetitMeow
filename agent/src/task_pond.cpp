@@ -1,3 +1,4 @@
+#include "petit/cast_adaptive_v2.hpp"
 #include "petit/pond.hpp"
 
 #include <algorithm>
@@ -1545,6 +1546,13 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
             cfg.error = "invalid_water_edge_fallback";
         } else {
             cfg.water_edge_fallback = wef->as_bool();
+        }
+    }
+    if (const auto* tcm = root.value.find("trial_cast_mode")) {
+        if (!tcm->is_bool()) {
+            cfg.error = "invalid_trial_cast_mode";
+        } else {
+            cfg.trial_cast_mode = tcm->as_bool();
         }
     }
     if (const auto* lm = root.value.find("line_model")) {
@@ -3190,7 +3198,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             const double bearing_deg =
                 std::remainder(route.angle - heading, 2.0 * std::numbers::pi) * 180.0 / std::numbers::pi;
             missing_line_guard.observe_follow(bearing_deg);
-            pivot_lock.maybe_unlock_aligned(bearing_deg);
+            const bool legacy_white_line = (cfg.patrol_source == "white_line_legacy");
+            pivot_lock.maybe_unlock_aligned(
+                bearing_deg, legacy_white_line ? kPondPivotUnlockLegacyDeg : kPondPivotUnlockAlignedDeg);
             if (route.bend && std::abs(bearing_deg) >= 35.0) {
                 // 移动端鱼塘为 2D 固定俯视摇杆跟线（无 PC 右键视角旋转），此处仅维护单调转向锁 lock_sign 与
                 // 累计偏航预算 cum_dx，供拐弯冲出草地 check_offtrack_reacquire 的 preferred_side_sign 决策复用。

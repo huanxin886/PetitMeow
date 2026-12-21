@@ -555,6 +555,9 @@ struct PatrolFishingConfig {
     std::string patrol_mode = "loop";  // "loop" | "one_way"
     std::string shore_mode = "contour_2d"; // "contour_2d" (默认 2D 等高线纯追踪) | "legacy_1d"
     CastStrategy cast_strategy = CastStrategy::V034Classic;
+    bool motion_lead = false;            // #884 甩狙 2.0 鱼影运动预判开关（默认关闭）
+    bool auto_calibrate_reticle = true;  // #887 独立标定瞄准首次自动标定开关（默认开启）
+    bool reticle_motion_lead = true;     // #887 独立标定瞄准移动鱼影提前量开关（默认开启）
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;

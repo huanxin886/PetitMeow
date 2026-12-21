@@ -2851,7 +2851,7 @@
     "Fishing_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -2889,7 +2889,7 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
@@ -3925,7 +3925,7 @@
     "CoastalFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -3963,11 +3963,33 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "adaptive_flick",
+          "label": "甩狙 2.0",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "adaptive_flick"
+              }
+            }
+          }
+        },
+        {
+          "name": "independent_reticle",
+          "label": "独立标定瞄准",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "independent_reticle"
               }
             }
           }
@@ -5096,7 +5118,7 @@
     "RiverFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -5134,7 +5156,7 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitRiverFishing": {
               "custom_action_param": {
@@ -5838,7 +5860,7 @@
     "BazaarFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -5876,7 +5898,7 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
@@ -9643,7 +9665,7 @@
     "PondFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -9681,11 +9703,33 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "adaptive_flick",
+          "label": "甩狙 2.0",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "adaptive_flick"
+              }
+            }
+          }
+        },
+        {
+          "name": "independent_reticle",
+          "label": "独立标定瞄准",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "independent_reticle"
               }
             }
           }
@@ -10420,11 +10464,22 @@
       "cases": [
         {
           "name": "white_line",
-          "label": "沿白线（默认）",
+          "label": "白线寻路（默认）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "patrol_source": "white_line"
+              }
+            }
+          }
+        },
+        {
+          "name": "white_line_legacy",
+          "label": "白线寻路（旧版）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "white_line_legacy"
               }
             }
           }
