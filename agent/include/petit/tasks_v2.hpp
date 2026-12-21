@@ -211,10 +211,13 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg);
 struct CatchOcrInfo {
     std::optional<std::string> name;
     bool is_radiant = false;
+    bool has_new_cue = false;
 };
 
 // 解析【焕彩】个体标记（严格区分「焕彩」与鱼种固有词「炫彩」，如薄荷炫彩灯鱼不误判）。
 bool is_radiant_catch_text(const std::vector<std::string>& texts);
+// 检测新图鉴/首次钓获提示词（#1301：已收录鱼种的焕彩个体也会弹出奶油气泡，需显式新图鉴线索才计为新图鉴）。
+bool has_new_catch_cue_text(const std::vector<std::string>& texts);
 // 识别联机好友/友邻渔获提示（#1092：避免他人钓获气泡在跑鱼后被误计为本人钓获）。
 bool is_friend_catch_toast_text(std::string_view text);
 bool is_friend_catch_toast_texts(const std::vector<std::string>& texts);

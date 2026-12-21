@@ -1242,6 +1242,70 @@ PETIT_TEST(ChoiceDialogueEmptyNewCatchAndGenericObtainRejectedC1C2) {
         EXPECT_EQ(settled.fish_name.value_or(""), std::string("花尾燕魟"));
     }
 
+    // C1-d (#1301): 已收录鱼种的焕彩奶油气泡（无首次/新图鉴词）必须判 Caught + is_radiant=true，但 is_new_catch=false！
+    {
+        EXPECT_FALSE(petit::has_new_catch_cue_text({"钓到了少见的青鱼的焕彩个体！"}));
+        EXPECT_TRUE(petit::has_new_catch_cue_text({"第一次钓到青鱼的焕彩个体！"}));
+        EXPECT_TRUE(petit::has_new_catch_cue_text({"My first radiant carp!"}));
+        EXPECT_FALSE(petit::has_new_catch_cue_text({"radiant carp caught"}));
+
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"钓到了少见的青鱼的焕彩个体！", {380, 560, 300, 30}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = plain_dlg.clone();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = false;
+        sopts.max_dialogue_dismiss_clicks = 1;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.is_radiant);
+        EXPECT_FALSE(settled.is_new_catch);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("青鱼"));
+    }
+
+    // C1-e (#1301): 焕彩奶油气泡若同时含新图鉴线索（如「第一次」），则 is_radiant=true 且 is_new_catch=true。
+    {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Rect droi = mapper.bottom_anchored_roi("dialogue_text", 4);
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"第一次钓到了青鱼的焕彩个体！", {droi.x + 12, droi.y + 10, 260, 30}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = plain_dlg.clone();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = true;
+        sopts.max_dialogue_dismiss_clicks = 1;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.is_radiant);
+        EXPECT_TRUE(settled.is_new_catch);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("青鱼"));
+    }
+
     // C2-a: 左栏通用「获得经验 +50」/「获得物品」（无鱼名）绝不单独凭「获得」放行 Caught！
     {
         Issue16Clock clk;

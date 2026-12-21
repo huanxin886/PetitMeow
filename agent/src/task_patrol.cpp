@@ -1615,7 +1615,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         ++out.radiant_catches;
         if (cfg.radiant_screenshot.enabled) {
             const ImageView primary_shot =
-                (settled.is_new_catch && !rr.dialogue_frame.empty())
+                ((settled.is_new_catch || settled.is_radiant) && !rr.dialogue_frame.empty())
                     ? rr.dialogue_frame.view()
                     : (!settled.radiant_live_frame.empty()
                            ? settled.radiant_live_frame.view()

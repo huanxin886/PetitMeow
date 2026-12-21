@@ -372,7 +372,41 @@ bool is_radiant_catch_text(const std::vector<std::string>& texts) {
     // 严格匹配「焕彩」，绝不将鱼种名「薄荷炫彩灯鱼」中的「炫彩」误判为焕彩个体。
     return joined.find("焕彩个体") != std::string::npos ||
            joined.find("焕发了新光彩") != std::string::npos ||
-           joined.find("焕彩") != std::string::npos;
+           joined.find("焕彩") != std::string::npos ||
+           joined.find("煥彩") != std::string::npos;
+}
+
+bool has_new_catch_cue_text(const std::vector<std::string>& texts) {
+    std::string joined;
+    for (const auto& t : texts) {
+        if (!joined.empty() && !t.empty()) joined.push_back(' ');
+        joined += t;
+    }
+    if (joined.empty()) return false;
+    if (joined.find("第一次") != std::string::npos ||
+        joined.find("首次") != std::string::npos ||
+        joined.find("初次") != std::string::npos ||
+        joined.find("新图鉴") != std::string::npos ||
+        joined.find("新圖鑑") != std::string::npos) {
+        return true;
+    }
+    std::string lower;
+    lower.reserve(joined.size());
+    for (unsigned char ch : joined) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    auto has_word_phrase = [&](std::string_view phrase) {
+        std::size_t pos = 0;
+        while ((pos = lower.find(phrase, pos)) != std::string::npos) {
+            const bool left_ok = (pos == 0) || !std::isalnum(static_cast<unsigned char>(lower[pos - 1]));
+            const std::size_t end = pos + phrase.size();
+            const bool right_ok = (end >= lower.size()) || !std::isalnum(static_cast<unsigned char>(lower[end]));
+            if (left_ok && right_ok) return true;
+            pos += phrase.size();
+        }
+        return false;
+    };
+    return has_word_phrase("my first") || has_word_phrase("first time");
 }
 
 bool is_friend_catch_toast_text(std::string_view text) {
@@ -401,6 +435,9 @@ CatchOcrInfo extract_catch_info(const std::vector<std::string>& texts, bool dial
     CatchOcrInfo info{};
     if (texts.empty()) return info;
     info.is_radiant = is_radiant_catch_text(texts);
+    if (dialogue_only) {
+        info.has_new_cue = has_new_catch_cue_text(texts);
+    }
 
     std::vector<std::string> cleaned_lines;
     cleaned_lines.reserve(texts.size());
@@ -1581,6 +1618,7 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
     const CatchOcrInfo parsed = extract_catch_info(usable_texts, dialogue);
     info.name = parsed.name;
     info.is_radiant = info.name.has_value() && (parsed.is_radiant || is_radiant_catch_text(texts));
+    info.has_new_cue = dialogue && (parsed.has_new_cue || has_new_catch_cue_text(texts));
     return info;
 }
 
@@ -1755,9 +1793,10 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
                 return nc;
             }
             nc.outcome = SettledReelOutcome::Caught;
-            nc.is_new_catch = true;
             nc.fish_name = sinfo.name;
             nc.is_radiant = sinfo.is_radiant;
+            const bool has_new_cue = sinfo.has_new_cue || has_new_catch_cue_text(dtexts);
+            nc.is_new_catch = (!nc.is_radiant) || has_new_cue;
             dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
             return nc;
         }
@@ -1772,7 +1811,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         }
 
         nc.outcome = SettledReelOutcome::Caught;
-        nc.is_new_catch = true;
+        nc.is_new_catch = (!info.is_radiant) || info.has_new_cue;
         dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
 
         if (need_ocr && can_run() && (!nc.fish_name.has_value() || (opts.radiant_screenshot && !nc.is_radiant))) {
@@ -2296,7 +2335,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             ++radiant_catches;
             if (cfg.radiant_screenshot.enabled) {
                 const ImageView primary_shot =
-                    (settled.is_new_catch && !rr.dialogue_frame.empty())
+                    ((settled.is_new_catch || settled.is_radiant) && !rr.dialogue_frame.empty())
                         ? rr.dialogue_frame.view()
                         : (!settled.radiant_live_frame.empty()
                                ? settled.radiant_live_frame.view()
