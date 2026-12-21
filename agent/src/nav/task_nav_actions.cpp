@@ -1199,6 +1199,36 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             }
         }
     }
+    if (const auto* f = o.find("line_walk")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string lw = f->as_string();
+            std::transform(lw.begin(), lw.end(), lw.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (lw == "forward" || lw == "side") {
+                c.line_walk = std::move(lw);
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("tree_side")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string ts = f->as_string();
+            std::transform(ts.begin(), ts.end(), ts.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (ts == "left" || ts == "right") {
+                c.tree_side = std::move(ts);
+            } else if (!(ts.empty() && c.line_walk != "side")) {
+                c.valid = false;
+            }
+        }
+    }
     if (const auto* f = o.find("low_angle_pitch_u")) {
         std::optional<double> parsed_u;
         if (f->is_number()) {
@@ -1250,7 +1280,8 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
         const int m = std::stoi(std::string(ms));
         return (h >= 0 && h < 24 && m >= 0 && m < 60) ? (60 * h + m) : -1;
     };
-    if (const auto* f = o.find("sun_hours")) {
+    const bool sun_hours_applicable = !(c.route_style == "white_line" && c.line_walk == "side");
+    if (const auto* f = o.find("sun_hours"); f && sun_hours_applicable) {
         const auto text = f->as_string_or("");
         auto minutes = [&](std::size_t i) -> int {
             auto digit = [&](std::size_t k) {
@@ -1268,7 +1299,7 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
                   (c.sunrise = minutes(0)) >= 0 && (c.sunset = minutes(6)) >= 0 &&
                   c.sunrise != c.sunset;
     }
-    if (const auto* f = o.find("sunrise"); f && f->is_string()) {
+    if (const auto* f = o.find("sunrise"); f && f->is_string() && sun_hours_applicable) {
         const int sr = parse_hhmm(f->as_string());
         if (sr >= 0) {
             c.sunrise = sr;
@@ -1276,7 +1307,7 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             c.valid = false;
         }
     }
-    if (const auto* f = o.find("sunset"); f && f->is_string()) {
+    if (const auto* f = o.find("sunset"); f && f->is_string() && sun_hours_applicable) {
         const int ss = parse_hhmm(f->as_string());
         if (ss >= 0) {
             c.sunset = ss;
@@ -1284,7 +1315,7 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             c.valid = false;
         }
     }
-    if (c.sunrise == c.sunset) {
+    if (sun_hours_applicable && c.sunrise == c.sunset) {
         c.valid = false;
     }
     if (const auto* f = o.find("max_trees")) c.max_trees = std::clamp(f->as_int(c.max_trees), 0, 500);

@@ -12,6 +12,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/nav/woodcut_side.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/task_recovery.hpp"
@@ -54,6 +55,9 @@ public:
     bool run() {
         if (cfg.route_style == "low_angle_backward") {
             return run_low_angle_backward();
+        }
+        if (cfg.route_style == "white_line" && cfg.line_walk == "side") {
+            return nav::run_woodcut_side_route(ctx, cfg);
         }
         const bool want_ai_line = (cfg.line_detector == "ai");
         inland_ai = (want_ai_line && ctx.coastal_ai != nullptr)
@@ -553,26 +557,62 @@ public:
                 continue;
             }
 
-            // 拐角转镜对齐（对齐上游 LineRouteNavigator._advance_corner）：
-            // 当白线航向偏离屏幕上方(-PI/2) >= 66° 时，自动旋转镜头使新路段重新朝上延伸，避免横向路段被南侧树冠遮挡。
+            // 拐角转镜对齐（对齐上游 PR #1047 LineRouteNavigator._advance_corner 灵敏度自适应闭环转向）：
+            // 当白线航向偏离屏幕上方(-PI/2) >= 66° 时，使用闭环四分之一转镜 + 180° 过冲防回绕检查，
+            // 避免高鼠标/触控灵敏度下开环大拖拽过冲成 180° 调头。
             if (live_runtime && moved && route.status == RouteStatus::Follow && !route.station_side) {
                 const double off_up_rad = std::remainder(route.heading - (-kPi * 0.5), 2.0 * kPi);
                 if (std::abs(off_up_rad) >= 1.15) {
-                    const double yaw_deg = off_up_rad * (180.0 / kPi);
-                    const double deg_per_px = std::max(0.05, joy.effective_deg_per_camera_px720());
-                    const double total_dx = yaw_deg / deg_per_px;
-                    const int chunks = std::clamp(
-                        static_cast<int>(std::ceil(std::abs(total_dx) / 140.0)), 2, 6);
-                    const double chunk_dx = total_dx / static_cast<double>(chunks);
+                    const int k = (off_up_rad >= 0.0) ? +1 : -1;
+                    auto skew_fn = [this](const ImageView& f) {
+                        return estimate_route_yaw_deg(f, ctx.mapper);
+                    };
                     joy.release_all(TouchReleaseReason::SharpTurn);
-                    for (int ci = 0; ci < chunks && !stopped(); ++ci) {
-                        (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.018, /*resume_move=*/false);
-                        wait(0.05);
+                    const auto turned_skew = turn_quarter_closed_loop(ctx, joy, k, yaw_cal_, skew_fn);
+                    Image after_turn = capture();
+                    if (!after_turn.empty()) {
+                        const Image wl_after = extract_soil_sandwich_white_line(
+                            after_turn.view(), {}, ctx.mapper);
+                        if (!wl_after.empty()) {
+                            const Point feet = route.feet;
+                            const ImageView wlv = wl_after.view();
+                            auto max_extent_along = [&](double dir_x, double dir_y) -> double {
+                                double best = 0.0;
+                                for (double r = 20.0 * scale; r <= 240.0 * scale; r += 6.0 * scale) {
+                                    int hits = 0;
+                                    for (double off = -18.0 * scale; off <= 18.0 * scale; off += 6.0 * scale) {
+                                        const int px = static_cast<int>(std::lround(feet.x + dir_x * r - dir_y * off));
+                                        const int py = static_cast<int>(std::lround(feet.y + dir_y * r + dir_x * off));
+                                        if (px >= 0 && px < wlv.width() && py >= 0 && py < wlv.height() &&
+                                            wlv.row(py)[px] != 0) {
+                                            ++hits;
+                                        }
+                                    }
+                                    if (hits >= 2) best = r / scale;
+                                }
+                                return best;
+                            };
+                            const double ahead_px = max_extent_along(0.0, -1.0);
+                            const double behind_px = max_extent_along(0.0, 1.0);
+                            const double left_px = max_extent_along(-1.0, 0.0);
+                            const double right_px = max_extent_along(1.0, 0.0);
+                            const bool opposite_branch = (k > 0 ? left_px : right_px) >= 55.0;
+                            const bool expected_back_branch = (k > 0 ? right_px : left_px) >= 55.0;
+                            if (looks_like_corner_180_overshoot(
+                                    ahead_px, behind_px, opposite_branch, expected_back_branch, k)) {
+                                detail::emit_warn(
+                                    ctx, "白线砍树：检测到拐角疑似 180° 过冲，重置转向灵敏度并反向纠偏 90°");
+                                yaw_cal_.reset();
+                                (void)turn_quarter_closed_loop(ctx, joy, -k, yaw_cal_, skew_fn);
+                            }
+                        }
                     }
                     detail::emit_info(
-                        ctx, "白线砍树：拐角自动转镜 " +
-                                 std::to_string(static_cast<int>(std::lround(yaw_deg))) +
-                                 "°，重新对齐白线朝屏幕上方");
+                        ctx, "白线砍树：拐角闭环转镜 90°（残余偏角=" +
+                                 (turned_skew.has_value()
+                                      ? std::to_string(static_cast<int>(std::lround(*turned_skew))) + "°"
+                                      : std::string("未知")) +
+                                 "），重新对齐白线朝屏幕上方");
                     heading = -kPi * 0.5;
                     pivot_turn_active = false;
                     has_prev_route = false;
@@ -1742,6 +1782,7 @@ private:
     int steps_since_last_harvest_ = 100;
     int chopped_row_side_mask_ = 0;
     NetworkReconnectGuard net_guard_{};
+    YawSensitivity yaw_cal_{};
 };
 
 } // namespace

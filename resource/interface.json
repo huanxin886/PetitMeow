@@ -9153,7 +9153,7 @@
           "name": "white_line",
           "label": "耕种土路 + 绿茵场白线（推荐）",
           "option": [
-            "Wood_SunHours",
+            "Wood_LineWalk",
             "Wood_HoldChopSeconds",
             "Wood_AutoPickup",
             "Wood_AutoEat"
@@ -9184,6 +9184,52 @@
                 "route_style": "low_angle_backward",
                 "species_mode": "all",
                 "chop_mode": "hold"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_LineWalk": {
+      "type": "select",
+      "label": "行走方式",
+      "description": "默认正向沿线走（支持双侧树木）；若所有树都在白线同一侧，可切换「侧向平移」让镜头面向树侧平移，避免南侧高树冠遮挡。",
+      "default_case": "forward",
+      "cases": [
+        {
+          "name": "forward",
+          "label": "正向沿线（默认）",
+          "option": [
+            "Wood_SunHours"
+          ],
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_walk": "forward"
+              }
+            }
+          }
+        },
+        {
+          "name": "side_left",
+          "label": "侧向平移（树在前进方向左侧）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_walk": "side",
+                "tree_side": "left"
+              }
+            }
+          }
+        },
+        {
+          "name": "side_right",
+          "label": "侧向平移（树在前进方向右侧）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_walk": "side",
+                "tree_side": "right"
               }
             }
           }
@@ -11382,6 +11428,7 @@
           "enabled": true,
           "option": {
             "Wood_RouteStyle": "white_line",
+            "Wood_LineWalk": "forward",
             "Wood_SunHours": {
               "sunrise": "07:00",
               "sunset": "16:00"

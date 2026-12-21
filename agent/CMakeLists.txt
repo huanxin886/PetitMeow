@@ -229,6 +229,7 @@ add_library(petit_core STATIC
     src/nav/task_nav_actions.cpp
     src/nav/task_woodcutting.cpp
     src/nav/woodcut_hold.cpp
+    src/nav/woodcut_side.cpp
 )
 
 target_include_directories(petit_core PUBLIC
@@ -1096,4 +1097,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_unit7_cast_and_pond COMMAND test_unit7_cast_and_pond)
     petit_configure_test_env(test_unit7_cast_and_pond)
+
+    # Unit 8 #763/#1038/#1047/#1061 白线侧向平移、无 60 格上限、闭环灵敏度自适应转向、重连状态清理与路尽头亚像素边界单测
+    add_executable(test_woodcut_side_and_yaw tests/test_woodcut_side_and_yaw.cpp)
+    target_link_libraries(test_woodcut_side_and_yaw PRIVATE petit_core)
+    target_include_directories(test_woodcut_side_and_yaw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_woodcut_side_and_yaw PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_woodcut_side_and_yaw PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_woodcut_side_and_yaw COMMAND test_woodcut_side_and_yaw)
+    petit_configure_test_env(test_woodcut_side_and_yaw)
 endif()
