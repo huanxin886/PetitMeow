@@ -1229,6 +1229,13 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             }
         }
     }
+    if (const auto* f = o.find("orchard_fast")) {
+        if (f->is_bool()) {
+            c.orchard_fast = f->as_bool();
+        } else {
+            c.valid = false;
+        }
+    }
     if (const auto* f = o.find("line_walk")) {
         if (!f->is_string()) {
             c.valid = false;

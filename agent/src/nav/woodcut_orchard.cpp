@@ -325,13 +325,115 @@ std::string OrchardSelection::compute_version(const ImageView& atlas_bgr) {
     return AccountUidReader::sha256_hex(payload).substr(0, 12);
 }
 
+bool OrchardSelection::save_candidates(const std::filesystem::path& folder,
+                                       std::string_view version_hex,
+                                       const std::vector<OrchardPoint>& candidate_points) {
+    if (version_hex.size() != 12) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    JsonValue root = JsonValue::object();
+    root.set("version", std::string(version_hex));
+    JsonValue pts = JsonValue::array();
+    for (const auto& p : candidate_points) {
+        JsonValue pair = JsonValue::array();
+        pair.push_back(static_cast<int>(std::llround(p.x)));
+        pair.push_back(static_cast<int>(std::llround(p.y)));
+        pts.push_back(std::move(pair));
+    }
+    root.set("points", std::move(pts));
+    const auto target = folder / "candidates.json";
+    std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    ofs << root.dump();
+    return ofs.good();
+}
+
+std::optional<std::vector<OrchardPoint>> OrchardSelection::load_obstacles(
+    const std::filesystem::path& folder,
+    std::string* error_out) const {
+    auto fail = [&](const char* msg) -> std::optional<std::vector<OrchardPoint>> {
+        if (error_out) *error_out = msg;
+        return std::nullopt;
+    };
+    const auto cand_path = folder / "candidates.json";
+    std::ifstream ifs(cand_path);
+    if (!ifs.is_open()) {
+        return fail("缺少当前地图的候选树位文件，请重新扫描");
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    const auto parsed = parse_json(oss.str());
+    if (!parsed.ok() || !parsed.value.is_object()) {
+        return fail("候选树位文件损坏，请重新扫描");
+    }
+    const auto* ver_f = parsed.value.find("version");
+    if (!ver_f || !ver_f->is_string() || ver_f->as_string() != version) {
+        return fail("候选树位版本与当前地图不匹配，请重新扫描");
+    }
+    const auto* pts_f = parsed.value.find("points");
+    if (!pts_f || !pts_f->is_array()) {
+        return fail("候选树位格式非法，请重新扫描");
+    }
+
+    auto same_foot_cell = [](const OrchardPoint& a, const OrchardPoint& b) -> bool {
+        const auto fa = a.tree_foot();
+        const auto fb = b.tree_foot();
+        const int ax = static_cast<int>(std::llround(fa.x / static_cast<double>(kOrchardStep)));
+        const int ay = static_cast<int>(std::llround(fa.y / static_cast<double>(kOrchardStep)));
+        const int bx = static_cast<int>(std::llround(fb.x / static_cast<double>(kOrchardStep)));
+        const int by = static_cast<int>(std::llround(fb.y / static_cast<double>(kOrchardStep)));
+        return ax == bx && ay == by;
+    };
+
+    std::vector<OrchardPoint> candidates;
+    candidates.reserve(pts_f->as_array().size());
+    for (const auto& item : pts_f->as_array()) {
+        if (!item.is_array() || item.as_array().size() != 2 ||
+            !item.as_array()[0].is_number() || !item.as_array()[1].is_number()) {
+            return fail("候选树位坐标非法，请重新扫描");
+        }
+        const int px = item.as_array()[0].as_int(-1);
+        const int py = item.as_array()[1].as_int(-1);
+        if (!in_atlas_bounds(px, py)) {
+            return fail("候选树位坐标超出图幅范围，请重新扫描");
+        }
+        candidates.push_back({static_cast<double>(px), static_cast<double>(py)});
+    }
+
+    // 校验手动补标树位不会跨格紧贴候选导致无法区分两棵树（PR #1128）。
+    for (const auto& sel_p : trees) {
+        for (const auto& cand_p : candidates) {
+            if (same_foot_cell(sel_p, cand_p)) continue;
+            if (sel_p.dist(cand_p) < kOrchardMinTreeDist) {
+                return fail("手动补标树位与候选树干过近且跨格，请复核选树位置");
+            }
+        }
+    }
+
+    std::vector<OrchardPoint> obstacles;
+    for (const auto& cand_p : candidates) {
+        bool is_selected = false;
+        for (const auto& sel_p : trees) {
+            if (same_foot_cell(sel_p, cand_p)) {
+                is_selected = true;
+                break;
+            }
+        }
+        if (!is_selected) {
+            obstacles.push_back(cand_p);
+        }
+    }
+    return obstacles;
+}
+
 // ---------------------------------------------------------------------------
 // OrchardTerrain
 // ---------------------------------------------------------------------------
 
 bool OrchardTerrain::build_from_atlas(const ImageView& atlas_bgr,
                                       const OrchardSelection& selection,
-                                      std::string* error_out) {
+                                      std::string* error_out,
+                                      const std::vector<OrchardPoint>& unselected_obstacles) {
     auto fail = [&](const char* msg) -> bool {
         if (error_out) *error_out = msg;
         return false;
@@ -432,10 +534,14 @@ bool OrchardTerrain::build_from_atlas(const ImageView& atlas_bgr,
         carve_circle(isolated_tint_mask, grid_w, grid_h, bx, by, 4);
     }
 
-    // grid_mask = floor_mask 扣除每棵树树根圆（半径 1 格）
+    // grid_mask = floor_mask 扣除每棵树（含未选中候选障碍树干，PR #1128）树根圆（半径 1 格）
     grid_mask = floor_mask;
     for (const auto& tp : selection.trees) {
         const auto [fx, fy] = to_grid(tp.tree_foot());
+        carve_circle(grid_mask, grid_w, grid_h, fx, fy, 1);
+    }
+    for (const auto& op : unselected_obstacles) {
+        const auto [fx, fy] = to_grid(op.tree_foot());
         carve_circle(grid_mask, grid_w, grid_h, fx, fy, 1);
     }
     return true;
@@ -726,7 +832,9 @@ double OrchardRoute::estimate_spacing(const std::vector<OrchardPoint>& pts) {
     return std::clamp(median_value(std::move(nearest)), 24.0, 80.0);
 }
 
-OrchardRoute OrchardRoute::from_selection(const OrchardSelection& sel, int heading_dir) {
+OrchardRoute OrchardRoute::from_selection(const OrchardSelection& sel,
+                                          int heading_dir,
+                                          const std::vector<OrchardPoint>& unselected_obstacles) {
     OrchardRoute r;
     r.heading = (heading_dir < 0) ? kOrchardHeadingSouth : kOrchardHeadingNorth;
     r.spacing = estimate_spacing(sel.trees);
@@ -738,12 +846,27 @@ OrchardRoute OrchardRoute::from_selection(const OrchardSelection& sel, int headi
         t.side = 1;
         r.trees.push_back(t);
     }
+    r.obstacle_trees.reserve(unselected_obstacles.size());
+    for (std::size_t i = 0; i < unselected_obstacles.size(); ++i) {
+        OrchardTree obs;
+        obs.index = -1 - static_cast<int>(i);
+        obs.center = unselected_obstacles[i];
+        obs.side = 1;
+        r.obstacle_trees.push_back(obs);
+    }
     return r;
 }
 
+std::vector<OrchardTree> OrchardRoute::all_trees_with_obstacles() const {
+    std::vector<OrchardTree> all = trees;
+    all.insert(all.end(), obstacle_trees.begin(), obstacle_trees.end());
+    return all;
+}
+
 bool OrchardRoute::near_target(const OrchardPoint& pos, const OrchardTree& target) const noexcept {
+    const auto all = all_trees_with_obstacles();
     return pos.dist(target.stand(spacing)) <= 8.0 &&
-           OrchardTerrain::aligned_to_tree(pos, target, spacing, trees);
+           OrchardTerrain::aligned_to_tree(pos, target, spacing, all);
 }
 
 bool OrchardRoute::correctable(const OrchardPoint& pos,
@@ -751,6 +874,80 @@ bool OrchardRoute::correctable(const OrchardPoint& pos,
                                const OrchardTerrain& terrain) const noexcept {
     const OrchardPoint stand = target.stand(spacing);
     return pos.dist(stand) <= 32.0 && terrain.clear_segment(pos, stand, false);
+}
+
+bool OrchardRoute::correctable_landing(const OrchardPoint& start,
+                                       const OrchardPoint& goal,
+                                       const OrchardPoint& landed,
+                                       const OrchardTerrain& terrain) const noexcept {
+    if (!terrain.clear_segment(start, landed, false) ||
+        !terrain.clear_segment(landed, goal, false)) {
+        return false;
+    }
+    const double px = goal.x - start.x;
+    const double py = goal.y - start.y;
+    const double p2 = px * px + py * py;
+    const double mx = landed.x - start.x;
+    const double my = landed.y - start.y;
+    const double m_len = std::hypot(mx, my);
+    if (p2 < 1e-6 || m_len < 2.0) {
+        return false;
+    }
+    // complex division (mx + i*my) / (px + i*py)
+    const double ratio_re = (mx * px + my * py) / p2;
+    const double ratio_im = (my * px - mx * py) / p2;
+    if (landed.dist(goal) > 24.0) {
+        const double p_len = std::sqrt(p2);
+        if (m_len < 4.0 || p_len > 46.0 || ratio_re >= 1.0) {
+            return false;
+        }
+    }
+    return (ratio_re >= 0.05 && ratio_re <= 1.9 &&
+            std::abs(ratio_im) <= std::min(0.2, ratio_re * 0.3));
+}
+
+std::optional<OrchardLaneStep> OrchardRoute::plan_fast_lane_step(int current_idx,
+                                                                 int next_idx,
+                                                                 const OrchardPoint& at,
+                                                                 const OrchardTerrain& terrain,
+                                                                 bool wood_received) const {
+    if (!wood_received || !motion.straight_walk()) return std::nullopt;
+    if (current_idx < 0 || next_idx < 0 ||
+        static_cast<std::size_t>(current_idx) >= trees.size() ||
+        static_cast<std::size_t>(next_idx) >= trees.size() ||
+        current_idx == next_idx) {
+        return std::nullopt;
+    }
+    const OrchardTree& cur = trees[static_cast<std::size_t>(current_idx)];
+    const OrchardTree& nxt = trees[static_cast<std::size_t>(next_idx)];
+    if (cur.side != nxt.side) return std::nullopt;
+
+    const double dx = nxt.center.x - cur.center.x;
+    const double dy = nxt.center.y - cur.center.y;
+    if (std::abs(dx) > 9.0 || std::abs(dy) < 24.0 || std::abs(dy) > 46.0) {
+        return std::nullopt;
+    }
+    const OrchardPoint goal = nxt.stand(std::max(spacing, kOrchardDefaultSpacing));
+    if (!terrain.clear_segment(at, goal, false)) {
+        return std::nullopt;
+    }
+    const auto all = all_trees_with_obstacles();
+    if (!OrchardTerrain::clear_of_neighbours(goal, nxt, all)) {
+        return std::nullopt;
+    }
+    // 单段快速直走上限 1100ms（PR #957），随后必须开地图核对实测落点。
+    const double dist_px = std::abs(goal.y - at.y);
+    const double speed_px_per_s = 55.0 * motion.gain_y();
+    const int dur_ms = std::clamp(
+        static_cast<int>(std::lround((dist_px / std::max(25.0, speed_px_per_s)) * 1000.0)),
+        180,
+        1100);
+    OrchardLaneStep step;
+    step.target_index = next_idx;
+    step.goal = goal;
+    step.direction = (dy < 0.0) ? kOrchardHeadingNorth : kOrchardHeadingSouth;
+    step.duration_ms = dur_ms;
+    return step;
 }
 
 std::optional<int> OrchardRoute::select_successor(int current_idx,
@@ -772,11 +969,12 @@ std::optional<int> OrchardRoute::select_successor(int current_idx,
     int best_global = -1;
     double best_global_cost = 1e9;
 
+    const auto all_trees = all_trees_with_obstacles();
     for (std::size_t i = 0; i < trees.size(); ++i) {
         if (i == static_cast<std::size_t>(current_idx)) continue;
         if (i < done.size() && done[i]) continue;
         const OrchardTree& cand = trees[i];
-        const auto plan = terrain.next_stop(cur_stand, cand, trees, spacing, false);
+        const auto plan = terrain.next_stop(cur_stand, cand, all_trees, spacing, false);
         if (!plan.reachable) continue;
 
         const double dx = cand.center.x - cur.center.x;
@@ -1360,6 +1558,253 @@ double orchard_visible_score(const ImageView& frame_bgr) {
         }
     }
     return (total > 0) ? (static_cast<double>(foliage) / static_cast<double>(total)) : 0.0;
+}
+
+bool orchard_map_notice_visible(const ImageView& frame_bgr) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    Image resized;
+    ImageView view = frame_bgr;
+    if (view.width() != kOrchardNormW || view.height() != kOrchardNormH) {
+        resized = resize(view, kOrchardNormW, kOrchardNormH, InterpMode::Bilinear);
+        view = resized.view();
+    }
+    // PR #1131：ROI [840..1172) x [108..280)，检测浅色通知横幅连通域。
+    constexpr int kX0 = 840;
+    constexpr int kY0 = 108;
+    constexpr int kW = 1172 - kX0; // 332
+    constexpr int kH = 280 - kY0;  // 172
+    std::vector<std::uint8_t> mask(static_cast<std::size_t>(kW) * static_cast<std::size_t>(kH), 0);
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* row = view.row(kY0 + y);
+        for (int x = 0; x < kW; ++x) {
+            const std::uint8_t* px = row + static_cast<std::size_t>(kX0 + x) * 3u;
+            if (px[0] >= 185 && px[1] >= 190 && px[2] >= 190) {
+                mask[static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(x)] = 1;
+            }
+        }
+    }
+    std::vector<std::uint8_t> vis(mask.size(), 0);
+    std::vector<int> qx;
+    std::vector<int> qy;
+    qx.reserve(4096);
+    qy.reserve(4096);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(x);
+            if (!mask[idx] || vis[idx]) continue;
+            vis[idx] = 1;
+            qx.clear();
+            qy.clear();
+            qx.push_back(x);
+            qy.push_back(y);
+            int min_x = x, max_x = x, min_y = y, max_y = y;
+            int area = 0;
+            for (std::size_t head = 0; head < qx.size(); ++head) {
+                const int cx = qx[head];
+                const int cy = qy[head];
+                ++area;
+                if (cx < min_x) min_x = cx;
+                if (cx > max_x) max_x = cx;
+                if (cy < min_y) min_y = cy;
+                if (cy > max_y) max_y = cy;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = cy + dy;
+                    if (ny < 0 || ny >= kH) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = cx + dx;
+                        if (nx < 0 || nx >= kW) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(nx);
+                        if (mask[nidx] && !vis[nidx]) {
+                            vis[nidx] = 1;
+                            qx.push_back(nx);
+                            qy.push_back(ny);
+                        }
+                    }
+                }
+            }
+            const int bw = max_x - min_x + 1;
+            const int bh = max_y - min_y + 1;
+            if (min_x >= 12 && min_x <= 78 && min_y >= 12 && min_y <= 68 &&
+                min_x + bw >= 308 && bh >= 48 && bh <= 122 && area >= 8000) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool orchard_repeats_path(const std::vector<OrchardPoint>& landings) noexcept {
+    constexpr double kTol = static_cast<double>(kOrchardStep) * 0.5;
+    for (const std::size_t period : {std::size_t{2}, std::size_t{3}}) {
+        const std::size_t need = 2 * period + 1;
+        if (landings.size() < need) continue;
+        const std::size_t base = landings.size() - need;
+        if (landings[base].dist(landings.back()) > kTol) continue;
+        bool moved = false;
+        for (std::size_t i = 1; i < period; ++i) {
+            if (landings[base + i].dist(landings[base]) > kTol) {
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) continue;
+        bool all_match = true;
+        for (std::size_t i = 0; i <= period; ++i) {
+            if (landings[base + i].dist(landings[base + i + period]) > kTol) {
+                all_match = false;
+                break;
+            }
+        }
+        if (all_match) return true;
+    }
+    return false;
+}
+
+bool orchard_has_orange_center(const ImageView& frame_bgr, int cx, int cy) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    const int w = frame_bgr.width();
+    const int h = frame_bgr.height();
+    if (cx < 0 || cx >= w || cy < 0 || cy >= h) return false;
+    double sum_b = 0.0, sum_g = 0.0, sum_r = 0.0;
+    int cnt = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        const int y = std::clamp(cy + dy, 0, h - 1);
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int x = std::clamp(cx + dx, 0, w - 1);
+            const std::uint8_t* px = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(frame_bgr.channels());
+            sum_b += static_cast<double>(px[0]);
+            sum_g += static_cast<double>(px[1]);
+            sum_r += static_cast<double>(px[2]);
+            ++cnt;
+        }
+    }
+    if (cnt <= 0) return false;
+    const double mb = sum_b / cnt;
+    const double mg = sum_g / cnt;
+    const double mr = sum_r / cnt;
+    return (mr - mb >= 26.0) && (mr >= 1.24 * mg);
+}
+
+std::vector<Rect> orchard_outlined_nameplates(const ImageView& frame_bgr) {
+    std::vector<Rect> out;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
+    Image resized;
+    ImageView view = frame_bgr;
+    if (view.width() != kOrchardNormW || view.height() != kOrchardNormH) {
+        resized = resize(view, kOrchardNormW, kOrchardNormH, InterpMode::Bilinear);
+        view = resized.view();
+    }
+    constexpr int kW = kOrchardNormW;
+    constexpr int kH = kOrchardNormH;
+    const std::size_t n = static_cast<std::size_t>(kW) * static_cast<std::size_t>(kH);
+    std::vector<std::uint8_t> gray(n, 0);
+    std::vector<std::uint8_t> strokes(n, 0);
+
+    // 1x15 horizontal opening (erode then dilate with radius 7) for top-hat contrast >= 55.
+    std::vector<std::uint8_t> row_min(kW, 0);
+    for (int y = 72; y < 560; ++y) {
+        const std::uint8_t* row = view.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        for (int x = 0; x < kW; ++x) {
+            const std::uint8_t* px = row + static_cast<std::size_t>(x) * 3u;
+            gray[roff + static_cast<std::size_t>(x)] =
+                static_cast<std::uint8_t>((px[0] * 114 + px[1] * 587 + px[2] * 299) / 1000);
+        }
+        // Horizontal erode (r=7)
+        for (int x = 0; x < kW; ++x) {
+            std::uint8_t m = 255;
+            const int x0 = std::max(0, x - 7);
+            const int x1 = std::min(kW - 1, x + 7);
+            for (int k = x0; k <= x1; ++k) {
+                const std::uint8_t v = gray[roff + static_cast<std::size_t>(k)];
+                if (v < m) m = v;
+            }
+            row_min[static_cast<std::size_t>(x)] = m;
+        }
+        // Horizontal dilate (r=7) -> opening; top-hat = gray - opening >= 55 + low-light letter color
+        for (int x = 0; x < kW; ++x) {
+            if (y >= 480 && x < 450) continue;
+            std::uint8_t op = 0;
+            const int x0 = std::max(0, x - 7);
+            const int x1 = std::min(kW - 1, x + 7);
+            for (int k = x0; k <= x1; ++k) {
+                const std::uint8_t v = row_min[static_cast<std::size_t>(k)];
+                if (v > op) op = v;
+            }
+            const int tophat = static_cast<int>(gray[roff + static_cast<std::size_t>(x)]) - static_cast<int>(op);
+            if (tophat < 55) continue;
+            const std::uint8_t* px = row + static_cast<std::size_t>(x) * 3u;
+            if (px[0] >= 136 && px[1] >= 154 && px[2] >= 158) {
+                strokes[roff + static_cast<std::size_t>(x)] = 1;
+            }
+        }
+    }
+
+    // Dilate 4x8 (ry=2, rx=4) to group letters into nameplate bands.
+    std::vector<std::uint8_t> grouped(n, 0);
+    for (int y = 72; y < 560; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            if (!strokes[static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(x)]) continue;
+            const int y0 = std::max(72, y - 1);
+            const int y1 = std::min(559, y + 2);
+            const int x0 = std::max(0, x - 4);
+            const int x1 = std::min(kW - 1, x + 3);
+            for (int gy = y0; gy <= y1; ++gy) {
+                const std::size_t goff = static_cast<std::size_t>(gy) * static_cast<std::size_t>(kW);
+                for (int gx = x0; gx <= x1; ++gx) {
+                    grouped[goff + static_cast<std::size_t>(gx)] = 1;
+                }
+            }
+        }
+    }
+
+    std::vector<std::uint8_t> vis(n, 0);
+    std::vector<int> qx, qy;
+    qx.reserve(1024);
+    qy.reserve(1024);
+    for (int y = 72; y < 560; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(x);
+            if (!grouped[idx] || vis[idx]) continue;
+            vis[idx] = 1;
+            qx.clear();
+            qy.clear();
+            qx.push_back(x);
+            qy.push_back(y);
+            int min_x = x, max_x = x, min_y = y, max_y = y;
+            for (std::size_t head = 0; head < qx.size(); ++head) {
+                const int cx = qx[head];
+                const int cy = qy[head];
+                if (cx < min_x) min_x = cx;
+                if (cx > max_x) max_x = cx;
+                if (cy < min_y) min_y = cy;
+                if (cy > max_y) max_y = cy;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = cy + dy;
+                    if (ny < 72 || ny >= 560) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = cx + dx;
+                        if (nx < 0 || nx >= kW) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(nx);
+                        if (grouped[nidx] && !vis[nidx]) {
+                            vis[nidx] = 1;
+                            qx.push_back(nx);
+                            qy.push_back(ny);
+                        }
+                    }
+                }
+            }
+            const int bw = max_x - min_x + 1;
+            const int bh = max_y - min_y + 1;
+            if (bw >= 12 && bw <= 230 && bh >= 6 && bh <= 36) {
+                out.push_back(Rect{min_x, min_y, bw, bh});
+            }
+        }
+    }
+    return out;
 }
 
 std::vector<std::uint8_t> OrchardSceneTrack::downsample_gray(const ImageView& bgr,

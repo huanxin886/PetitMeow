@@ -9690,6 +9690,7 @@
           "option": [
             "Wood_OrchardCode",
             "Wood_OrchardHeading",
+            "Wood_OrchardFast",
             "Wood_AutoEat"
           ],
           "pipeline_override": {
@@ -9748,6 +9749,36 @@
             "PetitAutoWoodcutting": {
               "custom_action_param": {
                 "orchard_heading": "south"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_OrchardFast": {
+      "type": "switch",
+      "label": "同列快速走位（实验）",
+      "description": "仅限平坦且间距规则的林区。确认木材到账后沿同一列定时走到相邻树位再核对落点；换列或通道不明时自动恢复地图寻路。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_fast": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（实验）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_fast": true
               }
             }
           }

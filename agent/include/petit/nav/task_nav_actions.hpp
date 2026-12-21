@@ -151,6 +151,7 @@ struct AutoWoodcuttingConfig {
     std::string tree_side = "left";         // #763 侧向平移树在前进方向的哪一侧："left"（默认左）| "right"（右）
     std::string orchard_code;               // #584 林区地图选树码（空 = 扫图取版本号模式）
     std::string orchard_heading = "north";  // #584 林区选树巡收初始朝向："north" | "south"
+    bool orchard_fast = false;              // #957 地图选树同列快速走位（实验，默认关闭）
     double low_angle_pitch_u = 0.55;        // #787 低俯角归一化俯仰 [0.15, 0.95]（0.0 = 保持当前手动视角）
     std::string line_detector = "ai";  // #739 白线与砍树点检测后端："ai"（默认 AI 增强：inland_seg + chop_tile_seg）| "cv"（传统视觉）
     int max_trees = 0;                 // 0 = 不限

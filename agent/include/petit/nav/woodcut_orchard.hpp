@@ -68,6 +68,13 @@ struct OrchardSelection {
     static std::optional<OrchardSelection> parse(std::string_view code, std::string* error_out = nullptr);
     std::string encode() const;
     static std::string compute_version(const ImageView& atlas_bgr);
+
+    // PR #1128：读写候选树位 candidates.json，提取未选中的障碍树干（校验版本与邻近冲突）。
+    static bool save_candidates(const std::filesystem::path& folder,
+                                std::string_view version_hex,
+                                const std::vector<OrchardPoint>& candidate_points);
+    std::optional<std::vector<OrchardPoint>> load_obstacles(const std::filesystem::path& folder,
+                                                            std::string* error_out = nullptr) const;
 };
 
 struct OrchardStopPlan {
@@ -89,7 +96,8 @@ public:
 
     bool build_from_atlas(const ImageView& atlas_bgr,
                           const OrchardSelection& selection,
-                          std::string* error_out = nullptr);
+                          std::string* error_out = nullptr,
+                          const std::vector<OrchardPoint>& unselected_obstacles = {});
 
     bool in_grid(int gx, int gy) const noexcept {
         return gx >= 0 && gy >= 0 && gx < grid_w && gy < grid_h;
@@ -142,6 +150,7 @@ public:
     double yaw_offset_rad() const noexcept;
     double gain_x() const noexcept;
     double gain_y() const noexcept;
+    bool straight_walk() const noexcept { return std::abs(yaw_offset_rad()) <= 0.08; }
     OrchardPoint compensate(double target_dx, double target_dy) const noexcept;
 
 private:
@@ -165,24 +174,49 @@ struct OrchardStepDirective {
     int facing_steps = 0; // 小幅朝向微调步数
 };
 
+struct OrchardLaneStep {
+    int target_index = -1;
+    OrchardPoint goal{};
+    int direction = 0; // +1 north (-y), -1 south (+y)
+    int duration_ms = 0;
+};
+
 class OrchardRoute {
 public:
     std::vector<OrchardTree> trees;
+    std::vector<OrchardTree> obstacle_trees; // PR #1128：未选中候选树干，仅参与避障，不计入砍伐目标
     double spacing = kOrchardDefaultSpacing;
     int heading = kOrchardHeadingNorth; // +1 north, -1 south
     OrchardMotionHistory motion;
 
-    static OrchardRoute from_selection(const OrchardSelection& sel, int heading_dir = kOrchardHeadingNorth);
+    static OrchardRoute from_selection(const OrchardSelection& sel,
+                                       int heading_dir = kOrchardHeadingNorth,
+                                       const std::vector<OrchardPoint>& unselected_obstacles = {});
     static double estimate_spacing(const std::vector<OrchardPoint>& pts);
+
+    // 合并已选树与未选障碍树（供邻树避障与对齐判断使用）。
+    std::vector<OrchardTree> all_trees_with_obstacles() const;
 
     bool near_target(const OrchardPoint& pos, const OrchardTree& target) const noexcept;
     bool correctable(const OrchardPoint& pos,
                      const OrchardTree& target,
                      const OrchardTerrain& terrain) const noexcept;
+    // PR #1131：校验短步实测落点是否同向有效推进且余下路径畅通。
+    bool correctable_landing(const OrchardPoint& start,
+                             const OrchardPoint& goal,
+                             const OrchardPoint& landed,
+                             const OrchardTerrain& terrain) const noexcept;
 
     std::optional<int> select_successor(int current_idx,
                                         const std::vector<bool>& done,
                                         const OrchardTerrain& terrain) const;
+
+    // PR #957：同列快速走位规划（仅限确认木材到账、同列规则间距、直行无偏航且通道无阻挡；单段上限 1100ms）。
+    std::optional<OrchardLaneStep> plan_fast_lane_step(int current_idx,
+                                                       int next_idx,
+                                                       const OrchardPoint& at,
+                                                       const OrchardTerrain& terrain,
+                                                       bool wood_received) const;
 
     OrchardStepDirective plan_step(const OrchardPoint& pos,
                                    const OrchardTree& target,
@@ -318,6 +352,18 @@ public:
 
 // 林区视野与镜头辅助（纯 C++20，零 OpenCV 依赖）。
 double orchard_visible_score(const ImageView& frame_bgr);
+
+// PR #1131：检测地图右上角是否被浅色大幅通知横幅遮挡（1280x720 规范坐标）。
+bool orchard_map_notice_visible(const ImageView& frame_bgr);
+
+// PR #1131：检测最近落点序列是否出现周期为 2 或 3 的重复折返循环。
+bool orchard_repeats_path(const std::vector<OrchardPoint>& landings) noexcept;
+
+// PR #860：低光色度检查 3x3 中心是否为橙色玩家箭头内部（排除白箭头棕色轮廓）。
+bool orchard_has_orange_center(const ImageView& frame_bgr, int cx, int cy) noexcept;
+
+// PR #860：1x15 横向顶帽 + 低光字色提取带暗描边的名牌字带（浅色广场分离名牌与地面）。
+std::vector<Rect> orchard_outlined_nameplates(const ImageView& frame_bgr);
 
 struct OrchardSceneDelta {
     double dx = 0.0;

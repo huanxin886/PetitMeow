@@ -288,11 +288,16 @@ void test_ledger_persistence_and_zero_pii() {
 
 void test_config_from_json_orchard() {
     const auto c1 = AutoWoodcuttingConfig::from_json(
-        R"({"route_style":"orchard_select","orchard_code":"a1b2c3d4e5f6|100,200|","orchard_heading":"south"})");
+        R"({"route_style":"orchard_select","orchard_code":"a1b2c3d4e5f6|100,200|","orchard_heading":"south","orchard_fast":true})");
     assert(c1.valid);
     assert(c1.route_style == "orchard_select");
     assert(c1.orchard_code == "a1b2c3d4e5f6|100,200|");
     assert(c1.orchard_heading == "south");
+    assert(c1.orchard_fast);
+
+    const auto c_bad_fast = AutoWoodcuttingConfig::from_json(
+        R"({"route_style":"orchard_select","orchard_fast":"yes"})");
+    assert(!c_bad_fast.valid);
 
     const auto c_bad = AutoWoodcuttingConfig::from_json(
         R"({"route_style":"orchard_select","orchard_heading":"east"})");
@@ -304,6 +309,152 @@ void test_config_from_json_orchard() {
     std::cout << "[PASS] test_config_from_json_orchard\n";
 }
 
+void test_pr1128_unselected_obstacles_and_pr957_fast_lane() {
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "petit_test_orchard_c6";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+
+    const std::string ver = "0123456789ab";
+    const std::vector<OrchardPoint> candidates = {{200, 120}, {200, 156}, {200, 192}};
+    REQUIRE(OrchardSelection::save_candidates(tmp_dir, ver, candidates));
+
+    const auto sel = OrchardSelection::parse("0123456789ab|200,120;200,192|");
+    REQUIRE(sel.has_value());
+    std::string err;
+    const auto obs = sel->load_obstacles(tmp_dir, &err);
+    REQUIRE(obs.has_value());
+    REQUIRE(obs->size() == 1);
+    REQUIRE(std::abs((*obs)[0].y - 156.0) < 1e-6);
+
+    // Build flat green atlas and verify unselected middle trunk blocks grid_mask but stays walkable on floor_mask
+    Image atlas(420, 320, PixelFormat::BGR24, 0);
+    for (int y = 0; y < atlas.height(); ++y) {
+        std::uint8_t* row = atlas.row(y);
+        for (int x = 0; x < atlas.width(); ++x) {
+            row[x * 3 + 0] = 30;
+            row[x * 3 + 1] = 140;
+            row[x * 3 + 2] = 50;
+        }
+    }
+    OrchardTerrain terrain;
+    REQUIRE(terrain.build_from_atlas(atlas.view(), *sel, &err, *obs));
+    const OrchardPoint mid_foot = OrchardPoint{200, 156}.tree_foot();
+    const auto [mgx, mgy] = terrain.to_grid(mid_foot);
+    REQUIRE(terrain.is_floor(mgx, mgy));
+    REQUIRE(!terrain.is_walkable_cell(mgx, mgy, false));
+
+    // Route includes obstacle_trees for avoidance without making them targets
+    OrchardRoute route = OrchardRoute::from_selection(*sel, kOrchardHeadingNorth, *obs);
+    REQUIRE(route.trees.size() == 2);
+    REQUIRE(route.obstacle_trees.size() == 1);
+    REQUIRE(!OrchardTerrain::clear_of_neighbours(mid_foot, route.trees[0], route.all_trees_with_obstacles()));
+
+    // Fast column travel: same-column regular pair (200,192) -> (200,156) when clear and wood_received=true
+    const auto sel_adj = OrchardSelection::parse("0123456789ab|200,156;200,192|");
+    REQUIRE(sel_adj.has_value());
+    OrchardTerrain terrain_adj;
+    REQUIRE(terrain_adj.build_from_atlas(atlas.view(), *sel_adj, &err));
+    OrchardRoute route_adj = OrchardRoute::from_selection(*sel_adj, kOrchardHeadingNorth);
+    const OrchardPoint start_stand = route_adj.trees[1].stand(kOrchardDefaultSpacing);
+    // Without wood receipt -> no fast lane
+    REQUIRE(!route_adj.plan_fast_lane_step(1, 0, start_stand, terrain_adj, false).has_value());
+    // With wood receipt -> valid fast lane step <= 1100ms
+    const auto lane = route_adj.plan_fast_lane_step(1, 0, start_stand, terrain_adj, true);
+    REQUIRE(lane.has_value());
+    REQUIRE(lane->target_index == 0);
+    REQUIRE(lane->direction == kOrchardHeadingNorth);
+    REQUIRE(lane->duration_ms >= 180 && lane->duration_ms <= 1100);
+
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::cout << "[PASS] test_pr1128_unselected_obstacles_and_pr957_fast_lane\n";
+}
+
+void test_pr1131_and_pr860_helpers() {
+    // 1. Map notice banner detection (PR #1131)
+    Image clear_map(1280, 720, PixelFormat::BGR24, 0);
+    for (int y = 0; y < clear_map.height(); ++y) {
+        std::uint8_t* row = clear_map.row(y);
+        for (int x = 0; x < clear_map.width(); ++x) {
+            row[x * 3 + 0] = 35;
+            row[x * 3 + 1] = 120;
+            row[x * 3 + 2] = 55;
+        }
+    }
+    REQUIRE(!orchard_map_notice_visible(clear_map.view()));
+    Image notice_map = Image::from_view(clear_map.view());
+    for (int y = 148; y < 252; ++y) {
+        std::uint8_t* row = notice_map.row(y);
+        for (int x = 874; x < 1171; ++x) {
+            row[x * 3 + 0] = 218;
+            row[x * 3 + 1] = 230;
+            row[x * 3 + 2] = 235;
+        }
+    }
+    REQUIRE(orchard_map_notice_visible(notice_map.view()));
+
+    // 2. Repeated path loop detection (PR #1131)
+    REQUIRE(!orchard_repeats_path({{653, 244}, {658, 249}, {652, 244}}));
+    REQUIRE(orchard_repeats_path({{653, 244}, {658, 249}, {652, 244}, {659, 250}, {653, 244}}));
+
+    // 3. Short-step landing verification (PR #1131)
+    Image atlas(420, 320, PixelFormat::BGR24, 0);
+    for (int y = 0; y < atlas.height(); ++y) {
+        std::uint8_t* row = atlas.row(y);
+        for (int x = 0; x < atlas.width(); ++x) {
+            row[x * 3 + 0] = 30;
+            row[x * 3 + 1] = 140;
+            row[x * 3 + 2] = 50;
+        }
+    }
+    const auto sel = OrchardSelection::parse("0123456789ab|200,156|");
+    OrchardTerrain terrain;
+    REQUIRE(terrain.build_from_atlas(atlas.view(), *sel));
+    OrchardRoute route = OrchardRoute::from_selection(*sel, kOrchardHeadingNorth);
+    const OrchardPoint s{186, 224};
+    const OrchardPoint g{186, 185};
+    REQUIRE(route.correctable_landing(s, g, {186, 219}, terrain));  // forward 5px
+    REQUIRE(!route.correctable_landing(s, g, {186, 222}, terrain)); // too short (2px < 4px)
+    REQUIRE(!route.correctable_landing(s, g, {186, 230}, terrain)); // backward
+
+    // 4. Low-light orange center & outlined nameplate (PR #860)
+    Image arrow_img(64, 64, PixelFormat::BGR24, 0);
+    for (int y = 28; y <= 36; ++y) {
+        std::uint8_t* row = arrow_img.row(y);
+        for (int x = 28; x <= 36; ++x) {
+            row[x * 3 + 0] = 20;  // B
+            row[x * 3 + 1] = 110; // G
+            row[x * 3 + 2] = 190; // R
+        }
+    }
+    REQUIRE(orchard_has_orange_center(arrow_img.view(), 32, 32));
+    REQUIRE(!orchard_has_orange_center(arrow_img.view(), 5, 5));
+
+    // Light plaza background with a dark-outlined white nameplate band at (600..660, 200..214)
+    Image plaza(1280, 720, PixelFormat::BGR24, 0);
+    for (int y = 0; y < plaza.height(); ++y) {
+        std::uint8_t* row = plaza.row(y);
+        for (int x = 0; x < plaza.width(); ++x) {
+            row[x * 3 + 0] = 210;
+            row[x * 3 + 1] = 210;
+            row[x * 3 + 2] = 210;
+        }
+    }
+    // Dark outline box + thin bright strokes (width 2px each) so 1x15 horizontal top-hat >= 55
+    for (int y = 200; y < 214; ++y) {
+        std::uint8_t* row = plaza.row(y);
+        for (int x = 600; x < 656; ++x) {
+            const bool stroke = ((x - 600) % 6 < 2) && (y >= 202 && y < 212);
+            const std::uint8_t v = stroke ? 245 : 60;
+            row[x * 3 + 0] = v;
+            row[x * 3 + 1] = v;
+            row[x * 3 + 2] = v;
+        }
+    }
+    const auto plates = orchard_outlined_nameplates(plaza.view());
+    REQUIRE(!plates.empty());
+    std::cout << "[PASS] test_pr1131_and_pr860_helpers\n";
+}
+
 } // namespace
 
 int main() {
@@ -313,6 +464,8 @@ int main() {
     test_receipts_and_attempt_statuses();
     test_ledger_persistence_and_zero_pii();
     test_config_from_json_orchard();
+    test_pr1128_unselected_obstacles_and_pr957_fast_lane();
+    test_pr1131_and_pr860_helpers();
     std::cout << "ALL test_woodcut_orchard PASSED\n";
     return 0;
 }
