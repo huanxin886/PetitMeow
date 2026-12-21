@@ -70,12 +70,18 @@ bool sleep_cancellable(TaskContext& ctx, double duration_s) noexcept {
     if (duration_s <= 0.0) return !ctx.should_stop();
     const double start_s = ctx.clock ? ctx.clock->now_s() : 0.0;
     double remaining = duration_s;
-    while (remaining > 0.0) {
+    while (remaining > 1e-9) {
         if (ctx.should_stop()) return false;
         const double slice = std::min(remaining, kSleepSliceS);
         if (ctx.clock) {
+            const double before_s = ctx.clock->now_s();
             ctx.clock->sleep_s(slice);
-            remaining = duration_s - (ctx.clock->now_s() - start_s);
+            const double after_s = ctx.clock->now_s();
+            if (after_s <= before_s) {
+                remaining -= slice;
+            } else {
+                remaining = duration_s - (after_s - start_s);
+            }
         } else {
             remaining -= slice;
         }
@@ -436,7 +442,7 @@ CustomSequenceResult run_custom_sequence(TaskContext& ctx, const CustomSequenceC
 
                 // 未命中：检查是否超时（dry_run 只检一帧）
                 const double now_s = ctx.clock ? ctx.clock->now_s() : deadline_s;
-                if (cfg.dry_run || now_s >= deadline_s) {
+                if (cfg.dry_run || now_s + 1e-9 >= deadline_s) {
                     trace.actual_ms = static_cast<int>(
                         std::llround(std::max(0.0, now_s - step_start_s) * 1000.0));
                     if (step.on_miss == CustomOcrOnMiss::Skip) {
