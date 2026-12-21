@@ -227,6 +227,38 @@ public final class DriverClass {
      * cross the fallback threshold, and otherwise return false honestly.
      */
     public static boolean touchDown(int x, int y, int contact, int displayId) {
+        if (isBusinessInputBlocked(displayId, "touchDown")) {
+            TouchAttempt blocked = new TouchAttempt();
+            blocked.startX = x;
+            blocked.startY = y;
+            blocked.lastX = x;
+            blocked.lastY = y;
+            blocked.abortEpoch = automationAbortEpoch.get();
+            blocked.acceptedDown = false;
+            blocked.failed = true;
+            attempts.put(contact, blocked);
+            return false;
+        }
+        // 在登记 attempts 与申请 InputLease 之前原子检查空槽流重置间隔：
+        // 1. 仅当同锁下无活跃触点（即将新开 ACTION_DOWN）时补齐缺失差值；并发多指 0ms 瞬发；
+        // 2. 上游 C++ TouchGuard 已等够时此处补睡严格为 0ms（零叠加）；
+        // 3. 补睡期尚未占用 attempts/lease，若期间发生急停或撤销立即返回 false，零竞态零泄露。
+        if (!isAutomationStopped()) {
+            long sinceStreamEnd = InputControlUtils.getMillisSinceStreamEndIfIdle(displayId);
+            if (sinceStreamEnd >= 0L) {
+                float fps = GameFpsMonitor.currentFps();
+                long gapPad = TapHoldPolicy.streamResetPadMs(sinceStreamEnd, fps);
+                if (gapPad > 0L) {
+                    long preSleepEpoch = automationAbortEpoch.get();
+                    SystemClock.sleep(gapPad);
+                    if (preSleepEpoch != automationAbortEpoch.get()
+                            || isAutomationStopped()
+                            || isBusinessInputBlocked(displayId, "touchDown")) {
+                        return false;
+                    }
+                }
+            }
+        }
         TouchAttempt attempt = new TouchAttempt();
         attempt.startX = x;
         attempt.startY = y;
@@ -234,11 +266,6 @@ public final class DriverClass {
         attempt.lastY = y;
         attempt.abortEpoch = automationAbortEpoch.get();
         attempts.put(contact, attempt);
-        if (isBusinessInputBlocked(displayId, "touchDown")) {
-            attempt.acceptedDown = false;
-            attempt.failed = true;
-            return false;
-        }
         InputLeaseManager leaseMgr = inputLeaseManager;
         InputLeaseToken lease = null;
         if (leaseMgr != null) {
@@ -412,6 +439,7 @@ public final class DriverClass {
                 if (delivered) {
                     int clampedX = ShellTouchFallback.clampCoord(upX, maxW);
                     int clampedY = ShellTouchFallback.clampCoord(upY, maxH);
+                    InputControlUtils.recordStreamEnded(displayId);
                     InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_DOWN, 0);
                     InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_UP, 0);
                 }

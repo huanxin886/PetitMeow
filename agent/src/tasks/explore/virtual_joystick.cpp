@@ -458,10 +458,18 @@ VirtualJoystick::VirtualJoystick(TouchGuard& touch,
     : touch_(touch),
       mapper_(mapper),
       clock_(clock),
-      radius_720_(std::clamp(radius_720, 24.0, 220.0)) {}
+      radius_720_(std::clamp(radius_720, 24.0, 220.0)) {
+    if (touch_.clock() == nullptr) {
+        touch_.attach_clock(&clock_);
+        attached_guard_clock_ = true;
+    }
+}
 
 VirtualJoystick::~VirtualJoystick() noexcept {
     release_all(TouchReleaseReason::UserStop);
+    if (attached_guard_clock_ && touch_.clock() == &clock_) {
+        touch_.attach_clock(nullptr);
+    }
 }
 
 bool VirtualJoystick::is_multitouch() const {
@@ -643,9 +651,16 @@ bool VirtualJoystick::tracked_down(int contact,
         return false;
     }
     const double t0 = clock_.now_s();
-    const bool ok = touch_.down(contact, x, y);
+    bool ok = false;
+    {
+        TouchCommandScope scope(touch_, [&]() {
+            return !stop_locked_ && !touch_.is_stopped() && !(external_stop_probe_ && external_stop_probe_());
+        });
+        ok = touch_.down(contact, x, y);
+    }
     const double lat_ms = std::max(0.0, (clock_.now_s() - t0) * 1000.0);
     if (!ok) {
+        (void)check_stop_and_cleanup();
         return false;
     }
     if (contact >= 0 && contact < TouchGuard::kMaxContacts) {
@@ -1016,10 +1031,11 @@ bool VirtualJoystick::reseat(double angle_rad, double magnitude, double settle_s
     if (settle_s > 0.0 && !sleep_guarded(std::clamp(settle_s, 0.01, 0.35))) {
         return false;
     }
-    // 后台/低帧触发左摇杆空圈重按时阶梯抬升 DOWN->MOVE 驻留（18ms -> 75ms -> 90ms），跨过 15 FPS 66.7ms 帧窗防吞触。
+    // 后台/低帧触发左摇杆空圈重按时阶梯抬升 DOWN->MOVE 驻留（65ms -> 80ms -> 100ms），跨过 15 FPS 66.7ms 帧窗防吞触。
     if (reseat_dwell_level_ < 2) {
         ++reseat_dwell_level_;
     }
+    reseat_stable_since_s_ = -1.0;
     return push(angle_rad, magnitude);
 }
 
@@ -1050,25 +1066,68 @@ void VirtualJoystick::sync_move_outer_hold_state(bool force_rearm) noexcept {
             ++move_hold_generation_;
         }
         move_full_outer_since_s_ = -1.0;
+        reseat_stable_since_s_ = -1.0;
+        return;
+    }
+    double now = 0.0;
+    try {
+        now = clock_.now_s();
+    } catch (...) {
+        // 时钟瞬态异常时保留现有稳定起点，严禁用 0.0 覆盖导致误衰减。
+        return;
+    }
+    if (!std::isfinite(now)) {
         return;
     }
     if (force_rearm || move_full_outer_since_s_ < 0.0) {
         if (force_rearm) {
             ++move_hold_generation_;
         }
-        try {
-            move_full_outer_since_s_ = clock_.now_s();
-        } catch (...) {
-            move_full_outer_since_s_ = 0.0;
+        move_full_outer_since_s_ = now;
+        reseat_stable_since_s_ = now;
+        return;
+    }
+    // 连续稳定满推超过 45s 且未发生空圈重按时，逐步回落一档驻留（100ms->80ms->65ms），避免开局偶发卡顿拖慢整局；
+    // 短时 NormalHold 松杆不会重置 reseat_dwell_level_，保持防每条鱼后掉触控的保护。
+    if (reseat_dwell_level_ > 0) {
+        if (reseat_stable_since_s_ < 0.0 || now < reseat_stable_since_s_) {
+            reseat_stable_since_s_ = now;
+        } else if ((now - reseat_stable_since_s_) >= kReseatDwellDecayStableWindowS) {
+            --reseat_dwell_level_;
+            reseat_stable_since_s_ = now;
         }
     }
 }
 
-void VirtualJoystick::wait_accessibility_gap() {
-    const int gap_ms = touch_.capability().min_gesture_gap_ms;
-    if (gap_ms > 0) {
-        (void)sleep_guarded(static_cast<double>(gap_ms) / 1000.0);
+bool VirtualJoystick::wait_contact_gap_guarded(int contact, double min_gap_s) {
+    if (check_stop_and_cleanup()) {
+        return false;
     }
+    TouchCommandScope scope(touch_, [&]() {
+        if (stop_locked_ || touch_.is_stopped()) {
+            return false;
+        }
+        if (external_stop_probe_ && external_stop_probe_()) {
+            return false;
+        }
+        return true;
+    });
+    if (!touch_.wait_contact_gap(contact, min_gap_s)) {
+        (void)check_stop_and_cleanup();
+        return false;
+    }
+    return !check_stop_and_cleanup();
+}
+
+void VirtualJoystick::wait_accessibility_gap() {
+    // 无障碍手势间距已统一收口至 L0 TouchGuard（按时间戳差值扣减，零重复盲等）。
+    if (check_stop_and_cleanup()) {
+        return;
+    }
+    TouchCommandScope scope(touch_, [&]() {
+        return !stop_locked_ && !touch_.is_stopped() && !(external_stop_probe_ && external_stop_probe_());
+    });
+    (void)touch_.wait_stream_reset_gap();
 }
 
 double VirtualJoystick::angle_diff_abs(double a, double b) {
@@ -1272,10 +1331,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
         if (touch_.is_pressed(kMoveContact) || check_stop_and_cleanup()) {
             return false;
         }
-        // 给游戏 1 帧间隔消化 OnPointerUp，防止 UP->DOWN 零间隔导致新摇杆触点被吞。
-        if (!sleep_guarded(0.035)) {
-            return false;
-        }
+        // 流重置与同指重按间隔（>=50ms / 35ms）已由 L0 TouchGuard::down 统一按时间戳差值补齐，无需手写 35ms 重复盲等。
         if (!tracked_down(kMoveContact, c.x, c.y, target_r, TouchReleaseReason::NormalHold)) {
             moving_ = false;
             return false;
@@ -1410,10 +1466,7 @@ void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_d
     if (!urgent && camera_last_move_s_ > 0.0) {
         const double eff_dwell = std::max(kCameraEndDwellS, min_end_dwell_s);
         try {
-            const double elapsed = clock_.now_s() - camera_last_move_s_;
-            if (elapsed < eff_dwell) {
-                clock_.sleep_s(eff_dwell - elapsed);
-            }
+            (void)touch_.wait_contact_dwell_since_move(kCameraContact, eff_dwell);
         } catch (...) {
         }
     }
@@ -1422,22 +1475,17 @@ void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_d
         seg_ms = std::max(0.0, (clock_.now_s() - camera_segment_start_s_) * 1000.0);
     } catch (...) {
     }
-    // 08-H: 仅释放 contact 1 镜头指，绝不影响 contact 0 移动指；仅确认抬指成功后才置 false 并后置更新冷却时间戳。
+    // 08-H: 仅释放 contact 1 镜头指，绝不影响 contact 0 移动指；冷却时间戳由 L0 TouchGuard 统一记账。
     const bool released = tracked_up(kCameraContact, reason, seg_ms);
     camera_rate_px720_s_ = 0.0;
     if (released) {
         camera_held_ = false;
-        try {
-            last_camera_up_s_ = clock_.now_s();
-        } catch (...) {
-        }
     } else {
         camera_held_ = touch_.is_pressed(kCameraContact);
     }
 }
 
 void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
-    const bool cam_was_pressed = camera_held_ || touch_.is_pressed(kCameraContact);
     const bool move_ok = tracked_up(kMoveContact, reason);
     const bool cam_ok = tracked_up(kCameraContact, reason);
     (void)tracked_up(kActionContact, reason);
@@ -1445,18 +1493,13 @@ void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
         moving_ = false;
         current_mag_ = 0.0;
         move_full_outer_since_s_ = -1.0;
+        reseat_stable_since_s_ = -1.0;
     } else {
         moving_ = true;
     }
     camera_rate_px720_s_ = 0.0;
     if (cam_ok || !touch_.is_pressed(kCameraContact)) {
         camera_held_ = false;
-        if (cam_was_pressed && cam_ok) {
-            try {
-                last_camera_up_s_ = clock_.now_s();
-            } catch (...) {
-            }
-        }
     } else {
         camera_held_ = true;
     }
@@ -1581,11 +1624,8 @@ bool VirtualJoystick::begin_camera_contact(Point origin, double start_dwell_s, d
         return false;
     }
     const double eff_gap = std::max(kCameraSegmentGapS, segment_gap_s);
-    const double since_up = clock_.now_s() - last_camera_up_s_;
-    if (since_up >= 0.0 && since_up < eff_gap) {
-        if (!sleep_guarded(eff_gap - since_up)) {
-            return false;
-        }
+    if (!wait_contact_gap_guarded(kCameraContact, eff_gap)) {
+        return false;
     }
     if (!tracked_down(kCameraContact, origin.x, origin.y, 0.0, TouchReleaseReason::NormalHold)) {
         return false;
@@ -1597,32 +1637,32 @@ bool VirtualJoystick::begin_camera_contact(Point origin, double start_dwell_s, d
     camera_last_move_s_ = -1.0;
 
     const double eff_start = std::max(kCameraStartDwellS, start_dwell_s);
-    if (!sleep_guarded(eff_start)) {
+    TouchCommandScope scope(touch_, [&]() {
+        return !stop_locked_ && !touch_.is_stopped() && !(external_stop_probe_ && external_stop_probe_());
+    });
+    if (!touch_.wait_contact_dwell_since_down(kCameraContact, eff_start)) {
+        (void)check_stop_and_cleanup();
+        if (touch_.is_pressed(kCameraContact) || camera_held_) {
+            release_camera(TouchReleaseReason::UserStop, 0.0);
+        }
         return false;
     }
-    return true;
+    return !check_stop_and_cleanup();
 }
 
 bool VirtualJoystick::end_camera_contact_for_reset(double end_dwell_s, double seg_ms) noexcept {
     const double eff_end = std::max(kCameraEndDwellS, end_dwell_s);
     if (!stop_locked_ && !touch_.is_stopped() && camera_last_move_s_ > 0.0) {
         try {
-            const double elapsed = clock_.now_s() - camera_last_move_s_;
-            if (elapsed < eff_end) {
-                clock_.sleep_s(eff_end - elapsed);
-            }
+            (void)touch_.wait_contact_dwell_since_move(kCameraContact, eff_end);
         } catch (...) {
         }
     }
-    // 08-H/09-G: 边界重置仅抬起 contact 1 镜头指，移动指 contact 0 保持零断触；仅确认抬指成功后更新冷却时间戳。
+    // 08-H/09-G: 边界重置仅抬起 contact 1 镜头指，移动指 contact 0 保持零断触；冷却时间戳由 L0 TouchGuard 统一记账。
     const bool released = tracked_up(kCameraContact, TouchReleaseReason::BoundaryReset, seg_ms);
     camera_rate_px720_s_ = 0.0;
     if (released) {
         camera_held_ = false;
-        try {
-            last_camera_up_s_ = clock_.now_s();
-        } catch (...) {
-        }
         return true;
     }
     camera_held_ = touch_.is_pressed(kCameraContact);
@@ -1850,14 +1890,11 @@ bool VirtualJoystick::drag_camera(double dx_720,
     if (std::abs(dx_720) < 1.0 && std::abs(dy_720) < 1.0) {
         return true;
     }
-    // 若先前由 slew_camera 保持了 contact 1，先做尾驻留释放与段间保护，避免与分段 drag 冲突。
+    // 若先前由 slew_camera 保持了 contact 1，先做尾驻留释放；120ms 段间保护由下方每段入口统一通过 TouchGuard 差值守门。
     if (camera_held_ || touch_.is_pressed(kCameraContact)) {
         release_camera(TouchReleaseReason::BoundaryReset, kCameraEndDwellS);
         if (touch_.is_pressed(kCameraContact)) {
             // 09-G: 镜头指释放失败时阻断后续分段拖拽，避免粘指叠加。
-            return false;
-        }
-        if (!sleep_guarded(kCameraSegmentGapS)) {
             return false;
         }
     }
@@ -1913,7 +1950,15 @@ bool VirtualJoystick::drag_camera(double dx_720,
         const int dur_ms = std::clamp(static_cast<int>(std::lround(move_dur_s * 1000.0)) + 45, 90, 1200);
         bool ok = true;
         for (int seg = 0; seg < seg_count && !check_stop_and_cleanup(); ++seg) {
-            wait_accessibility_gap();
+            // 首段复用流重置间距，后续分段保留 120ms 镜头段间保护防止无障碍 dispatchGesture 队列堆积。
+            if (seg > 0) {
+                if (!wait_contact_gap_guarded(kMoveContact, kCameraSegmentGapS)) {
+                    ok = false;
+                    break;
+                }
+            } else {
+                wait_accessibility_gap();
+            }
             if (check_stop_and_cleanup()) {
                 ok = false;
                 break;
@@ -1940,12 +1985,28 @@ bool VirtualJoystick::drag_camera(double dx_720,
         if (check_stop_and_cleanup()) {
             return false;
         }
+        // 统一通过 L0 TouchGuard 按时间戳差值守住镜头指 120ms 段间冷却：
+        // - 业务间隔已超 120ms 时补睡 0ms；
+        // - 紧邻连续调用（如 nav_session / fixed_fishing / dock_escape）或内部多段时精准补齐剩余差值防吞段；
+        // - 若刚松开左摇杆 (active_count==0)，tracked_down 内部还会自动守住全指流重置间隔 (>=50ms) 根治 0ms 竞态。
+        if (!wait_contact_gap_guarded(kCameraContact, kCameraSegmentGapS)) {
+            return false;
+        }
         const double seg_start_s = clock_.now_s();
         if (!tracked_down(kCameraContact, x0, y0, 0.0, TouchReleaseReason::NormalHold, seg_yaw_deg)) {
             return false;
         }
-        if (!sleep_guarded(kCameraStartDwellS)) {
-            return false;
+        {
+            TouchCommandScope scope(touch_, [&]() {
+                return !stop_locked_ && !touch_.is_stopped() && !(external_stop_probe_ && external_stop_probe_());
+            });
+            if (!touch_.wait_contact_dwell_since_down(kCameraContact, kCameraStartDwellS)) {
+                (void)check_stop_and_cleanup();
+                if (touch_.is_pressed(kCameraContact) || camera_held_) {
+                    release_camera(TouchReleaseReason::UserStop, 0.0);
+                }
+                return false;
+            }
         }
         // 单调墙钟绝对时间步进：每拍按 (now - t_move_start) / move_dur_s 计算目标坐标，
         // 自动扣除跨进程 touch_move IPC 耗时，消除固定 sleep(dt) 累加引起的速度塌陷。
@@ -1992,25 +2053,27 @@ bool VirtualJoystick::drag_camera(double dx_720,
                 ok = false;
             }
         }
-        if (ok && !sleep_guarded(kCameraEndDwellS)) {
-            return false;
+        if (ok) {
+            TouchCommandScope scope(touch_, [&]() {
+                return !stop_locked_ && !touch_.is_stopped() && !(external_stop_probe_ && external_stop_probe_());
+            });
+            if (!touch_.wait_contact_dwell_since_move(kCameraContact, kCameraEndDwellS)) {
+                (void)check_stop_and_cleanup();
+                if (touch_.is_pressed(kCameraContact) || camera_held_) {
+                    release_camera(TouchReleaseReason::UserStop, 0.0);
+                }
+                return false;
+            }
         }
         const double seg_ms = std::max(0.0, (clock_.now_s() - seg_start_s) * 1000.0);
         const TouchReleaseReason up_reason =
             (seg + 1 < seg_count) ? TouchReleaseReason::BoundaryReset : TouchReleaseReason::NormalHold;
         const bool up_ok = tracked_up(kCameraContact, up_reason, seg_ms);
-        if (up_ok) {
-            last_camera_up_s_ = clock_.now_s();
-        } else {
+        if (!up_ok) {
             camera_held_ = touch_.is_pressed(kCameraContact);
             ok = false;
         }
         if (!ok) break;
-        if (seg + 1 < seg_count) {
-            if (!sleep_guarded(kCameraSegmentGapS)) {
-                return false;
-            }
-        }
     }
     return ok && !check_stop_and_cleanup();
 }
@@ -2051,7 +2114,7 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
             // 09-G: 镜头指未能安全释放，阻断 contact 2 点击防止三指粘连。
             return false;
         }
-        if (!sleep_guarded(0.015)) {
+        if (!wait_contact_gap_guarded(kCameraContact, 0.015)) {
             return false;
         }
     }

@@ -881,7 +881,7 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
             const double applied = step_px * dpp;
             (void)record_yaw_delta(static_cast<float>(applied));
             rem_deg -= applied;
-            if (rem_deg >= 6.0 && !ctx.should_stop()) ctx.clock->sleep_s(0.12);
+            // 段间防吞（多指 120ms / 无障碍首段流重置与后续段 120ms）已由 L0 TouchGuard 统一按差值守门，无需外层重复盲等。
         }
         // 遇阻右转 +90° 属于前探转向，清零拉镜像素累计避免后续 maybe_reprobe 污染 deg_per_camera_px。
         reprobe_cam_drag_dx_ = 0.0;
@@ -1023,7 +1023,8 @@ bool NavSession::step_along_path(TaskContext& ctx,
 
         if (joy.is_multitouch()) {
             if (std::abs(yaw_err) > 55.0) {
-                // 偏航角 > 55°：先结算结转步时并短停多段平滑把镜头转正到近正前方（<= 25°），段间间隔 120ms 防吞段；
+                // 偏航角 > 55°：先结算结转步时并短停多段平滑把镜头转正到近正前方（<= 25°），
+                // 段间 120ms 防吞与松杆->转镜跨帧流重置间隔均由 L0 TouchGuard 统一按差值守门；
                 // 逐段调用 record_yaw_delta 记账，避免将起步前静止大转角混入 walk_dyaw_deg_。
                 if (carryover_dt > 0.01) {
                     const double carry_rel = stick_angle_to_rel_deg(joy.current_angle_rad());
@@ -1042,9 +1043,6 @@ bool NavSession::step_along_path(TaskContext& ctx,
                     const double applied_deg = seg_dx * eff_deg_per_px;
                     (void)record_yaw_delta(static_cast<float>(applied_deg));
                     cur_yaw = pose_.pose().yaw_deg;
-                    if (!ctx.should_stop() && std::abs(angle_diff_deg(desired_yaw, cur_yaw)) > 25.0) {
-                        ctx.clock->sleep_s(0.12);
-                    }
                 }
                 if (ctx.should_stop()) break;
                 pose_.reset_visual_window();

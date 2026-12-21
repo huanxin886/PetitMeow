@@ -143,12 +143,11 @@ public final class InputControlUtils {
     static DisplayBridge displayBridge = DEFAULT_DISPLAY_BRIDGE;
     static EventFactory eventFactory = DEFAULT_EVENT_FACTORY;
     private static volatile ITouchEventCallback touchCallback;
-    /**
-     * 在场手指；只整体换引用，注入失败时保持与系统侧一致
-     */
+    /** 在场手指；只整体换引用，注入失败时保持与系统侧一致 */
     private static List<TouchPointerSequence.Pointer> slots = Collections.emptyList();
     private static long gestureDownTime = 0;
     private static long lastEventTimeMs = 0L;
+    private static final TouchStreamEndTracker streamEndTracker = new TouchStreamEndTracker();
     /**
      * 解锁注入期间 >0：失败日志不带键码与坐标、不回调触控预览，PIN 与手势轨迹不能进可导出的日志；
      * 进程级而非线程级，任务线程此刻的失败日志也会打出 slots
@@ -443,17 +442,12 @@ public final class InputControlUtils {
         return cancelFirstCount.get();
     }
 
-    private static void cancelGesture(int displayId) {
-        cancelGestureWithResult(displayId);
-    }
-
     private static boolean cancelGestureWithResult(int displayId) {
-        if (slots.isEmpty()) {
-            return true;
-        }
+        if (slots.isEmpty()) return true;
         MotionEvent cancel = obtainEvent(slots, nextMonotonicEventTime(), MotionEvent.ACTION_CANCEL, -1);
         TouchResult result = inject(cancel, slots, displayId, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH, 0);
         slots = Collections.emptyList();
+        if (result == TouchResult.DELIVERED) streamEndTracker.recordEnded(displayId, SystemClock.uptimeMillis());
         return result == TouchResult.DELIVERED;
     }
 
@@ -463,7 +457,7 @@ public final class InputControlUtils {
             Ln.w(TAG + ": touch cancelFirst triggered count=" + cfCount
                     + " displayId=" + displayId
                     + " slots=" + formatPointers(slots));
-            cancelGesture(displayId);
+            cancelGestureWithResult(displayId);
         }
         long now = nextMonotonicEventTime();
         if (slots.isEmpty()) {
@@ -491,6 +485,7 @@ public final class InputControlUtils {
         // 未送达则槽位不动；之后同 contact 再按下会先整体 CANCEL 自愈
         if (result == TouchResult.DELIVERED) {
             slots = next;
+            if (masked == TouchPointerSequence.ACTION_UP) streamEndTracker.recordEnded(displayId, SystemClock.uptimeMillis());
         }
         return result;
     }
@@ -509,18 +504,24 @@ public final class InputControlUtils {
     }
 
     public static synchronized boolean hasActiveSlot(int contact) {
-        for (TouchPointerSequence.Pointer p : slots) {
-            if (p.getContact() == contact) {
-                return true;
-            }
-        }
+        for (TouchPointerSequence.Pointer p : slots) if (p.getContact() == contact) return true;
         return false;
+    }
+
+    public static synchronized void recordStreamEnded(int displayId) { streamEndTracker.recordEnded(displayId, SystemClock.uptimeMillis()); }
+
+    public static synchronized long getMillisSinceStreamEnd(int displayId) { return streamEndTracker.elapsedMs(displayId, SystemClock.uptimeMillis()); }
+
+    /** 原子查询：仅当当前无任何活跃触点（即将开启新流 ACTION_DOWN）时返回距该屏上次流结束毫秒数，否则返回 -1 避免并发 TOCTOU。 */
+    public static synchronized long getMillisSinceStreamEndIfIdle(int displayId) {
+        return slots.isEmpty() ? streamEndTracker.elapsedMs(displayId, SystemClock.uptimeMillis()) : -1L;
     }
 
     static synchronized void resetForTest() {
         slots = Collections.emptyList();
         gestureDownTime = 0;
         lastEventTimeMs = 0L;
+        streamEndTracker.clear();
         directDropCount.set(0L);
         directSecurityExceptionCount.set(0L);
         cancelFirstCount.set(0L);
@@ -772,27 +773,23 @@ public final class InputControlUtils {
                 .toString();
     }
 
-    private static String actionName(int maskedAction) {
-        switch (maskedAction) {
+    private static String actionName(int m) {
+        switch (m) {
             case MotionEvent.ACTION_DOWN: return "DOWN";
             case MotionEvent.ACTION_UP: return "UP";
             case MotionEvent.ACTION_MOVE: return "MOVE";
             case MotionEvent.ACTION_CANCEL: return "CANCEL";
             case MotionEvent.ACTION_POINTER_DOWN: return "POINTER_DOWN";
             case MotionEvent.ACTION_POINTER_UP: return "POINTER_UP";
-            default: return "UNKNOWN_" + maskedAction;
+            default: return "UNKNOWN_" + m;
         }
     }
-
-    private static String injectModeName(int mode) {
-        switch (mode) {
-            case InputManager.INJECT_INPUT_EVENT_MODE_ASYNC: return "ASYNC";
-            case InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT: return "WAIT_FOR_RESULT";
-            case InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH: return "WAIT_FOR_FINISH";
-            default: return "UNKNOWN_" + mode;
-        }
+    private static String injectModeName(int m) {
+        if (m == InputManager.INJECT_INPUT_EVENT_MODE_ASYNC) return "ASYNC";
+        if (m == InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT) return "WAIT_FOR_RESULT";
+        if (m == InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH) return "WAIT_FOR_FINISH";
+        return "UNKNOWN_" + m;
     }
-
     private static String elapsedSuffix(long nanos) {
         return nanos < 0 ? "" : String.format(Locale.US, " elapsedMs=%.1f", nanos / 1_000_000.0);
     }

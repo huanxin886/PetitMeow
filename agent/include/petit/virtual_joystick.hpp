@@ -198,6 +198,7 @@ public:
     static constexpr double kMoveStartDwellReseatStep1S = 0.080; // 80ms 首次重按/低帧阶梯驻留（跨 15 FPS 66.7ms 帧窗）
     static constexpr double kMoveStartDwellReseatStep2S = 0.100; // 100ms 连续重按阶梯驻留上限（跨 ~10 FPS 帧窗）
     static constexpr double kMoveStartDwellMaxS = 0.250;         // 可配置低帧驻留硬上限
+    static constexpr double kReseatDwellDecayStableWindowS = 45.0; // 连续稳定满推超过 45s 后自动回落 1 档防整局迟钝
     static constexpr double kCameraDegPerPx720 = kCameraBaseDegPerPx720;
     static constexpr double kMaxCameraSegDx720 = 220.0;
     static constexpr double kMaxCameraSegDy720 = 130.0;
@@ -223,7 +224,7 @@ public:
     std::uint64_t move_hold_generation() const noexcept { return move_hold_generation_; }
     double move_full_outer_since_s() const noexcept { return move_full_outer_since_s_; }
     bool is_camera_held() const noexcept { return camera_held_; }
-    double last_camera_up_s() const noexcept { return last_camera_up_s_; }
+    double last_camera_up_s() const noexcept { return touch_.last_contact_up_s(kCameraContact); }
     bool is_stop_locked() const noexcept { return stop_locked_ || touch_.is_stopped(); }
     double current_angle_rad() const { return current_angle_; }
     double current_magnitude() const { return current_mag_; }
@@ -348,12 +349,14 @@ private:
                       double actual_segment_ms = 0.0);
     bool tracked_up(int contact, TouchReleaseReason reason, double actual_segment_ms = 0.0) noexcept;
     Rect camera_safe_bounds(double safe_margin_px_720, Point& out_origin) const;
+    bool wait_contact_gap_guarded(int contact, double min_gap_s);
     bool begin_camera_contact(Point origin, double start_dwell_s, double segment_gap_s);
     bool end_camera_contact_for_reset(double end_dwell_s, double seg_ms) noexcept;
 
     TouchGuard& touch_;
     const CoordMapper& mapper_;
     IClock& clock_;
+    bool attached_guard_clock_ = false;
     double radius_720_ = kDefaultRadius720;
 
     bool moving_ = false;
@@ -361,17 +364,17 @@ private:
     double current_mag_ = 0.0;
     std::uint64_t move_hold_generation_ = 0;
     double move_full_outer_since_s_ = -1.0;
+    double reseat_stable_since_s_ = -1.0;
     double move_start_dwell_override_s_ = 0.0;
     int reseat_dwell_level_ = 0;
     std::optional<Point> calibrated_center_;
     std::optional<double> calibrated_deg_per_px_720_;
 
-    // 连续镜头指接触状态（严格独立于 contact 0 移动指）
+    // 连续镜头指接触状态（严格独立于 contact 0 移动指；触点冷却时间统一由 L0 TouchGuard 维护）
     bool camera_held_ = false;
     Point camera_pos_{};
     double camera_rate_px720_s_ = 0.0;
     double camera_last_move_s_ = -1.0;
-    double last_camera_up_s_ = -1e9;
     double camera_segment_start_s_ = 0.0;
 
     // 停止锁止与外部停止探针

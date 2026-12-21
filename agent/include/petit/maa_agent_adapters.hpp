@@ -23,7 +23,8 @@ private:
 
 class MaaTouchBackend final : public petit::ITouchBackend {
 public:
-    MaaTouchBackend(const MaaApiTable& api, MaaController* ctrl) : api_(api), ctrl_(ctrl) {}
+    MaaTouchBackend(const MaaApiTable& api, MaaController* ctrl, int default_click_hold_ms = 75)
+        : api_(api), ctrl_(ctrl), default_click_hold_ms_(default_click_hold_ms) {}
     bool touch_down(int contact, int x, int y, int pressure) override;
     bool touch_move(int contact, int x, int y, int pressure) override;
     bool touch_up(int contact) override;
@@ -35,6 +36,7 @@ public:
 private:
     const MaaApiTable& api_;
     MaaController* ctrl_ = nullptr;
+    int default_click_hold_ms_ = 75;
 };
 
 class MaaTextInputProvider final : public petit::IInputTextProvider {

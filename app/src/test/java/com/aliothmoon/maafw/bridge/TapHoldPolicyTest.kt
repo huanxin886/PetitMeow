@@ -54,4 +54,25 @@ class TapHoldPolicyTest {
         assertEquals(118L, TapHoldPolicy.minHoldMs(17f))
         assertEquals(118L - 45L, TapHoldPolicy.padMs(45, 17f))
     }
+
+    @Test
+    fun `stream reset gap enforces 50ms baseline at 30fps and scales up on low fps`() {
+        assertEquals(50L, TapHoldPolicy.minStreamResetGapMs(-1f))
+        assertEquals(50L, TapHoldPolicy.minStreamResetGapMs(30f))
+        assertEquals(50L, TapHoldPolicy.minStreamResetGapMs(60f))
+        assertEquals(100L, TapHoldPolicy.minStreamResetGapMs(15f))
+        assertEquals(120L, TapHoldPolicy.minStreamResetGapMs(12f))
+        assertEquals(TapHoldPolicy.STREAM_RESET_GAP_CAP_MS, TapHoldPolicy.minStreamResetGapMs(5f))
+    }
+
+    @Test
+    fun `stream reset pad subtracts elapsed time and never double sleeps`() {
+        assertEquals(0L, TapHoldPolicy.streamResetPadMs(-1L, 30f))
+        assertEquals(50L, TapHoldPolicy.streamResetPadMs(0L, 30f))
+        assertEquals(49L, TapHoldPolicy.streamResetPadMs(1L, 30f))
+        assertEquals(0L, TapHoldPolicy.streamResetPadMs(50L, 30f))
+        assertEquals(0L, TapHoldPolicy.streamResetPadMs(508L, 30f))
+        // 低帧 12 FPS 且上游 C++ 已等待 50ms 时仅补剩余 70ms（零叠加）
+        assertEquals(70L, TapHoldPolicy.streamResetPadMs(50L, 12f))
+    }
 }

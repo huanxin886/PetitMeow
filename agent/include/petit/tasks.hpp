@@ -12,6 +12,7 @@
 #include "petit/bite_detector.hpp"
 #include "petit/cast_strategy.hpp"
 #include "petit/coastal_ai.hpp"
+#include "petit/common/runtime/clock.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
@@ -96,13 +97,6 @@ class IOcrProvider {
 public:
     virtual ~IOcrProvider() = default;
     virtual std::vector<OcrHit> recognize(const ImageView& frame, const Rect& roi) = 0;
-};
-
-class IClock {
-public:
-    virtual ~IClock() = default;
-    virtual double now_s() const = 0;
-    virtual void sleep_s(double seconds) = 0;
 };
 
 class IInputTextProvider {

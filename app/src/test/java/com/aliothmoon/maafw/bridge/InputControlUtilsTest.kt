@@ -346,4 +346,97 @@ class InputControlUtilsTest {
         )
         verify(atLeast = 1) { Ln.w(match<String> { it.contains("cancelFirst") }) }
     }
+
+    @Test
+    fun `bench21 stream reset pads 0ms contact0-up to contact1-down but skips elapsed and concurrent multitouch`() {
+        var nowMs = 10_000L
+        val sleeps = mutableListOf<Long>()
+        every { SystemClock.uptimeMillis() } answers { nowMs }
+        every { SystemClock.sleep(any()) } answers {
+            val ms = firstArg<Long>()
+            sleeps += ms
+            nowMs += ms
+        }
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+
+        // 1. 并发多指（contact=0 按住时按下 contact=1）：ACTION_POINTER_DOWN 必须 0ms 瞬发
+        assertTrue(DriverClass.touchDown(180, 520, 0, 2))
+        assertTrue(DriverClass.touchDown(760, 320, 1, 2))
+        assertTrue(DriverClass.touchUp(760, 320, 1, 2))
+        // contact=0 仍在按住，整条手势流尚未结束
+        assertEquals(-1L, InputControlUtils.getMillisSinceStreamEnd(2))
+        assertTrue("Concurrent multitouch must not sleep, sleeps=$sleeps", sleeps.isEmpty())
+
+        // 2. 抬起最后手指 contact=0 结束整条手势流，0ms 后紧接 contact=1 划镜头：自动补齐 50ms
+        assertTrue(DriverClass.touchUp(180, 520, 0, 2))
+        assertEquals(0L, InputControlUtils.getMillisSinceStreamEnd(2))
+        assertEquals(-1L, InputControlUtils.getMillisSinceStreamEnd(0)) // 跨屏隔离
+
+        assertTrue(DriverClass.touchDown(760, 320, 1, 2))
+        assertEquals(listOf(50L), sleeps)
+        assertTrue(DriverClass.touchUp(820, 320, 1, 2))
+
+        // 3. 间隔 508ms 后再划镜头：已超过 50ms，补睡严格为 0ms
+        nowMs += 508L
+        sleeps.clear()
+        assertTrue(DriverClass.touchDown(760, 320, 1, 2))
+        assertTrue("Elapsed >=50ms must not add extra sleep, sleeps=$sleeps", sleeps.isEmpty())
+        assertTrue(DriverClass.touchUp(820, 320, 1, 2))
+
+        // 4. 多屏交替结束手势互不覆写：displayId=0 结束流不能抹掉 displayId=2 的结束时刻
+        nowMs += 10L
+        assertTrue(DriverClass.touchDown(100, 100, 0, 0))
+        assertTrue(DriverClass.touchUp(100, 100, 0, 0))
+        assertEquals(10L, InputControlUtils.getMillisSinceStreamEndIfIdle(2))
+        assertEquals(0L, InputControlUtils.getMillisSinceStreamEndIfIdle(0))
+
+        // 5. cancelWithResult 也必须更新该屏流结束时刻
+        nowMs += 100L
+        assertEquals(InputControlUtils.TouchResult.DELIVERED, InputControlUtils.down(200, 200, 0, 2))
+        assertEquals(-1L, InputControlUtils.getMillisSinceStreamEndIfIdle(2))
+        assertTrue(InputControlUtils.cancelWithResult(2))
+        assertEquals(0L, InputControlUtils.getMillisSinceStreamEndIfIdle(2))
+
+        // 6. 补睡期间若触发 abortPendingAutomationAttempts()，醒来立即中止，不注入且不泄露触点
+        sleeps.clear()
+        every { SystemClock.sleep(any()) } answers {
+            val ms = firstArg<Long>()
+            sleeps += ms
+            nowMs += ms
+            DriverClass.abortPendingAutomationAttempts()
+        }
+        assertFalse(DriverClass.touchDown(760, 320, 1, 2))
+        assertEquals(listOf(50L), sleeps)
+        assertFalse(InputControlUtils.hasActiveContacts())
+    }
+
+    @Test
+    fun `low fps 12fps only pads missing 70ms after 50ms upstream wait without double sleep`() {
+        var nowMs = 20_000L
+        val sleeps = mutableListOf<Long>()
+        every { SystemClock.uptimeMillis() } answers { nowMs }
+        every { SystemClock.sleep(any()) } answers {
+            val ms = firstArg<Long>()
+            sleeps += ms
+            nowMs += ms
+        }
+        every { inputManager.injectInputEvent(any(), any()) } returns true
+        mockkStatic(com.aliothmoon.maafw.remote.internal.GameFpsMonitor::class)
+        try {
+            every { com.aliothmoon.maafw.remote.internal.GameFpsMonitor.currentFps() } returns 12f
+            assertTrue(DriverClass.touchDown(180, 520, 0, 2))
+            nowMs += 180L // 避免 touchUp 触发 TapHoldPolicy.padMs 干扰 sleeps 记录
+            assertTrue(DriverClass.touchUp(180, 520, 0, 2))
+            sleeps.clear()
+
+            // 模拟上游 C++ TouchGuard 已经等待了 50ms：Android 侧 12 FPS (120ms) 仅补剩余 70ms
+            nowMs += 50L
+            assertTrue(DriverClass.touchDown(760, 320, 1, 2))
+            assertEquals(listOf(70L), sleeps)
+            nowMs += 180L
+            assertTrue(DriverClass.touchUp(820, 320, 1, 2))
+        } finally {
+            unmockkStatic(com.aliothmoon.maafw.remote.internal.GameFpsMonitor::class)
+        }
+    }
 }
