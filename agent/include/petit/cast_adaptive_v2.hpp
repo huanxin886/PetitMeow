@@ -28,6 +28,39 @@ inline constexpr double kCastLeadMaxPx720 = 28.0;
 inline constexpr double kConfirmCastPollFastS = 0.050;
 inline constexpr double kPatrolStaminaOcrFallbackIntervalS = 30.0;
 inline constexpr double kCenterToastOcrCooldownS = 1.0;
+// #1053 独立标定瞄准（IndependentReticle）瞄准窗口与等咬超时上限。
+inline constexpr double kDefaultAimWindowS = 4.5;
+inline constexpr double kIndependentAimWindowDefaultS = 10.0;
+inline constexpr double kBiteTimeoutDefaultS = 20.0;
+inline constexpr double kBiteTimeoutMinS = 8.0;
+inline constexpr double kBiteTimeoutMaxS = 40.0;
+inline constexpr double kIndependentBiteTimeoutCapS = 10.0;
+
+// #1053 仅对 IndependentReticle 放宽默认瞄准窗口至 10.0s，其余策略维持 4.5s。
+double resolve_aim_window_default_s(CastStrategy strategy) noexcept;
+
+// #1053 内陆/鱼塘等咬超时解析：钳位到 [8, 40]s，仅 IndependentReticle 封顶 10.0s。
+double resolve_inland_bite_timeout_s(double configured_bite_timeout_s, CastStrategy strategy) noexcept;
+
+// #1053 提前量探测步/帧/截止时间预算守卫，中止时记录明确原因。
+struct LeadProbeBudgetDecision {
+    bool allowed = true;
+    std::string stop_reason;
+};
+
+struct LeadProbeBudgetGuard {
+    int max_steps = 4;
+    int max_frames = 12;
+    double deadline_s = 0.0;
+
+    static LeadProbeBudgetGuard create(double now_s,
+                                       double budget_s,
+                                       double estimated_frame_s = 0.12,
+                                       int max_steps = 4,
+                                       int max_frames = 12) noexcept;
+
+    LeadProbeBudgetDecision check(int steps_used, int frames_used, double now_s) const noexcept;
+};
 // #896 鱼塘白线防回头路劫持阈值。
 inline constexpr double kPondPreferredSideTriggerDeg = 42.0;
 inline constexpr double kPondPreferredSidePenaltyDeg = 38.0;
@@ -177,16 +210,20 @@ public:
     static ReticleReachEllipse default_pond_720();
 
     void set_anchor(double ax_720, double ay_720) noexcept;
+    void set_player_center(double px_720, double py_720) noexcept;
     void set_endpoint(int dir_idx, double ex_720, double ey_720) noexcept;
     void clear_endpoints() noexcept;
 
     int valid_endpoint_count() const noexcept;
     bool using_ellipse_fit() const noexcept;
+    double inner_radius() const noexcept;
     bool is_reachable(double x_720, double y_720, double margin_px_720 = 0.0) const noexcept;
     std::pair<double, double> clamp_to_reachable(double x_720, double y_720) const noexcept;
 
     double anchor_x() const noexcept { return anchor_x_; }
     double anchor_y() const noexcept { return anchor_y_; }
+    double player_center_x() const noexcept { return player_cx_; }
+    double player_center_y() const noexcept { return player_cy_; }
     double radius_x() const noexcept { return rx_; }
     double radius_y() const noexcept { return ry_; }
 
@@ -195,6 +232,8 @@ private:
 
     double anchor_x_ = 804.0;
     double anchor_y_ = 537.0;
+    double player_cx_ = 640.0;
+    double player_cy_ = 420.0;
     std::array<bool, kNumDirs> has_pt_{};
     std::array<double, kNumDirs> px_{};
     std::array<double, kNumDirs> py_{};
@@ -202,6 +241,7 @@ private:
     double rx_ = 320.0;
     double ry_ = 220.0;
     double fallback_radius_ = 300.0;
+    double inner_radius_ = 0.0;
     bool ellipse_valid_ = false;
 };
 

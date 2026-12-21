@@ -4673,9 +4673,13 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     }
                     // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize；
                     // 使用 PondFastAimWindow 自适应收缩普通鱼影瞄准超时，超时自动重置回退。
+                    // #1053: IndependentReticle 默认瞄准上限放宽至 10.0s，其余策略维持 5.5s（白线回退保持）。
                     const double aim_t0 = ctx.clock->now_s();
+                    const double aim_default_s = (cfg.fishing.cast_strategy == CastStrategy::IndependentReticle)
+                                                     ? kIndependentAimWindowDefaultS
+                                                     : 5.5;
                     const double aim_budget_s =
-                        std::min(fast_aim_window.timeout_s(tracked, geometry, 5.5), deadline - aim_t0);
+                        std::min(fast_aim_window.timeout_s(tracked, geometry, aim_default_s), deadline - aim_t0);
                     auto aim = aim_and_cast_reticle_guarded(
                         ctx, center(tracked), 0.2, aim_budget_s,
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
@@ -5026,9 +5030,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             // 白线高吞吐模式：实机有效咬钩多在 4.5~7.5s 内触发；默认 20s 等咬超时在鱼影背向游走时白耗 20s，
                             // 仅在白线 + v037_fast_precise 且使用默认 20s 配置时收紧至 11.0s（不改写用户自定义超时与 v034_classic）。
                             PatrolFishingConfig pond_reel_cfg = cfg.fishing;
-                            if (cfg.route_material == "white_line" &&
-                                is_v037_or_newer(cfg.fishing.cast_strategy) &&
-                                pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
+                            if (cfg.fishing.cast_strategy == CastStrategy::IndependentReticle) {
+                                pond_reel_cfg.bite_timeout_s = resolve_inland_bite_timeout_s(
+                                    pond_reel_cfg.bite_timeout_s, cfg.fishing.cast_strategy);
+                            } else if (cfg.route_material == "white_line" &&
+                                       is_v037_or_newer(cfg.fishing.cast_strategy) &&
+                                       pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
                                 pond_reel_cfg.bite_timeout_s = tuning.wl_fast_bite_timeout_s;
                             }
                             reel = detail::reel_pond_cast(ctx, pond_reel_cfg, illuminant, out,

@@ -278,6 +278,76 @@ void test_audit_hardening_and_outer_corner_grab() {
           "small bearing does not trigger outer-corner grab");
 }
 
+void test_pr1053_timeout_guards_and_inner_radius() {
+    // 1. resolve_aim_window_default_s: 10s for IndependentReticle, 4.5s for all others
+    check(std::abs(petit::resolve_aim_window_default_s(petit::CastStrategy::IndependentReticle) - 10.0) < 1e-6,
+          "#1053 IndependentReticle aim window defaults to 10.0s");
+    check(std::abs(petit::resolve_aim_window_default_s(petit::CastStrategy::FlickCast) - 4.5) < 1e-6,
+          "#1053 FlickCast aim window remains 4.5s");
+    check(std::abs(petit::resolve_aim_window_default_s(petit::CastStrategy::AdaptiveFlick) - 4.5) < 1e-6,
+          "#1053 AdaptiveFlick aim window remains 4.5s");
+    check(std::abs(petit::resolve_aim_window_default_s(petit::CastStrategy::CenterRecheck) - 4.5) < 1e-6,
+          "#1053 CenterRecheck aim window remains 4.5s");
+    check(std::abs(petit::resolve_aim_window_default_s(petit::CastStrategy::V040Adaptive) - 4.5) < 1e-6,
+          "#1053 V040Adaptive aim window remains 4.5s");
+
+    // 2. resolve_inland_bite_timeout_s: clamp [8, 40], cap at 10s ONLY for IndependentReticle
+    check(std::abs(petit::resolve_inland_bite_timeout_s(20.0, petit::CastStrategy::IndependentReticle) - 10.0) < 1e-6,
+          "#1053 IndependentReticle caps bite timeout at 10.0s");
+    check(std::abs(petit::resolve_inland_bite_timeout_s(9.0, petit::CastStrategy::IndependentReticle) - 9.0) < 1e-6,
+          "#1053 IndependentReticle preserves 9.0s below cap");
+    check(std::abs(petit::resolve_inland_bite_timeout_s(4.0, petit::CastStrategy::IndependentReticle) - 8.0) < 1e-6,
+          "#1053 IndependentReticle floors bite timeout at 8.0s");
+    check(std::abs(petit::resolve_inland_bite_timeout_s(20.0, petit::CastStrategy::FlickCast) - 20.0) < 1e-6,
+          "#1053 FlickCast preserves 20.0s bite timeout");
+    check(std::abs(petit::resolve_inland_bite_timeout_s(60.0, petit::CastStrategy::CenterRecheck) - 40.0) < 1e-6,
+          "#1053 CenterRecheck clamps bite timeout to 40.0s");
+
+    // 3. LeadProbeBudgetGuard: deadline, step budget, frame budget
+    const auto guard = petit::LeadProbeBudgetGuard::create(100.0, 2.0, 0.12, 5, 10);
+    const auto d_ok = guard.check(3, 7, 101.0);
+    check(d_ok.allowed && d_ok.stop_reason.empty(),
+          "#1053 LeadProbeBudgetGuard allows within budget");
+    const auto d_deadline = guard.check(1, 1, 102.0);
+    check(!d_deadline.allowed && d_deadline.stop_reason == "deadline_exceeded",
+          "#1053 LeadProbeBudgetGuard stops on deadline_exceeded");
+    const auto d_steps = guard.check(5, 1, 100.5);
+    check(!d_steps.allowed && d_steps.stop_reason == "step_budget_exhausted",
+          "#1053 LeadProbeBudgetGuard stops on step_budget_exhausted");
+    const auto d_frames = guard.check(1, 10, 100.5);
+    check(!d_frames.allowed && d_frames.stop_reason == "frame_budget_exhausted",
+          "#1053 LeadProbeBudgetGuard stops on frame_budget_exhausted");
+
+    // 4. ReticleReachEllipse inner_radius self-consistency (#1053 25104 measured fan)
+    petit::ReticleReachEllipse ell;
+    ell.set_anchor(628.0, 246.0);
+    ell.set_player_center(640.0, 420.0);
+    const std::array<std::pair<double, double>, 8> fan_25104{{
+        {750.0, 250.0},
+        {760.0, 140.0},
+        {628.0, 110.0},
+        {500.0, 145.0},
+        {410.0, 215.0},
+        {510.0, 285.0},
+        {636.0, 315.0}, // down: closer to player (640,420) than anchor (628,246)
+        {860.0, 210.0},
+    }};
+    for (int i = 0; i < 8; ++i) {
+        ell.set_endpoint(i, fan_25104[i].first, fan_25104[i].second);
+    }
+    const double expected_inner = std::hypot(636.0 - 640.0, 315.0 - 420.0);
+    check(std::abs(ell.inner_radius() - expected_inner) < 1e-6,
+          "#1053 inner_radius matches closest measured endpoint to player");
+    check(ell.is_reachable(628.0, 246.0), "#1053 anchor itself remains reachable");
+    check(ell.is_reachable(636.0, 315.0), "#1053 closest down endpoint remains reachable (not clipped by inner hole)");
+    for (const auto& ep : fan_25104) {
+        const double d_player = std::hypot(ep.first - 640.0, ep.second - 420.0);
+        check(d_player + 1e-6 >= ell.inner_radius(), "#1053 inner_radius never exceeds any measured endpoint");
+    }
+    check(!ell.is_reachable(640.0, 420.0), "#1053 player center inside inner hole is unreachable");
+    check(!ell.is_reachable(640.0, 380.0), "#1053 point strictly inside inner hole is unreachable");
+}
+
 } // namespace
 
 int main() {
@@ -285,6 +355,7 @@ int main() {
     test_pr887_pr937_reach_ellipse_speed_tiers_and_40px_gate();
     test_pr896_pr905_pr983_pr793();
     test_audit_hardening_and_outer_corner_grab();
+    test_pr1053_timeout_guards_and_inner_radius();
     if (g_failed == 0) {
         std::cout << "test_unit7_cast_and_pond PASSED\n";
         return 0;

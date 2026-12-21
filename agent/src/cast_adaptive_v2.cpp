@@ -28,6 +28,62 @@ bool mask_hit_scaled(const ImageView& mask, Size frame_size, Point p) noexcept {
 } // namespace
 
 // ============================================================================
+// 0. #1053 独立标定瞄准超时、等咬封顶与提前量探测预算守卫
+// ============================================================================
+
+double resolve_aim_window_default_s(CastStrategy strategy) noexcept {
+    return (strategy == CastStrategy::IndependentReticle)
+               ? kIndependentAimWindowDefaultS
+               : kDefaultAimWindowS;
+}
+
+double resolve_inland_bite_timeout_s(double configured_bite_timeout_s, CastStrategy strategy) noexcept {
+    const double raw = std::isfinite(configured_bite_timeout_s) ? configured_bite_timeout_s : kBiteTimeoutDefaultS;
+    const double clamped = std::clamp(raw, kBiteTimeoutMinS, kBiteTimeoutMaxS);
+    if (strategy == CastStrategy::IndependentReticle) {
+        return std::min(clamped, kIndependentBiteTimeoutCapS);
+    }
+    return clamped;
+}
+
+LeadProbeBudgetGuard LeadProbeBudgetGuard::create(double now_s,
+                                                  double budget_s,
+                                                  double estimated_frame_s,
+                                                  int max_steps,
+                                                  int max_frames) noexcept {
+    LeadProbeBudgetGuard g{};
+    const double safe_now = std::isfinite(now_s) ? now_s : 0.0;
+    const double safe_budget = (std::isfinite(budget_s) && budget_s > 0.0) ? budget_s : 0.0;
+    const double frame_s = (std::isfinite(estimated_frame_s) && estimated_frame_s > 1e-3) ? estimated_frame_s : 0.12;
+    const int est_frames = static_cast<int>(std::floor(safe_budget / frame_s));
+    g.max_steps = std::max(0, max_steps);
+    g.max_frames = std::max(0, std::min(max_frames, est_frames));
+    g.deadline_s = safe_now + safe_budget;
+    return g;
+}
+
+LeadProbeBudgetDecision LeadProbeBudgetGuard::check(int steps_used, int frames_used, double now_s) const noexcept {
+    LeadProbeBudgetDecision out{};
+    if (!std::isfinite(now_s) || now_s >= deadline_s) {
+        out.allowed = false;
+        out.stop_reason = "deadline_exceeded";
+        return out;
+    }
+    if (steps_used >= max_steps) {
+        out.allowed = false;
+        out.stop_reason = "step_budget_exhausted";
+        return out;
+    }
+    if (frames_used >= max_frames) {
+        out.allowed = false;
+        out.stop_reason = "frame_budget_exhausted";
+        return out;
+    }
+    out.allowed = true;
+    return out;
+}
+
+// ============================================================================
 // 1. #884 AdaptiveFlickCalibrationStore
 // ============================================================================
 
@@ -388,6 +444,14 @@ void ReticleReachEllipse::set_anchor(double ax_720, double ay_720) noexcept {
     }
 }
 
+void ReticleReachEllipse::set_player_center(double px_720, double py_720) noexcept {
+    if (std::isfinite(px_720) && std::isfinite(py_720)) {
+        player_cx_ = px_720;
+        player_cy_ = py_720;
+        refit();
+    }
+}
+
 void ReticleReachEllipse::set_endpoint(int dir_idx, double ex_720, double ey_720) noexcept {
     if (dir_idx < 0 || dir_idx >= kNumDirs || !std::isfinite(ex_720) || !std::isfinite(ey_720)) {
         return;
@@ -405,6 +469,7 @@ void ReticleReachEllipse::clear_endpoints() noexcept {
     rx_ = fallback_radius_;
     ry_ = fallback_radius_;
     dir_dist_.fill(fallback_radius_);
+    inner_radius_ = std::hypot(anchor_x_ - player_cx_, anchor_y_ - player_cy_);
 }
 
 int ReticleReachEllipse::valid_endpoint_count() const noexcept {
@@ -417,6 +482,10 @@ int ReticleReachEllipse::valid_endpoint_count() const noexcept {
 
 bool ReticleReachEllipse::using_ellipse_fit() const noexcept {
     return ellipse_valid_;
+}
+
+double ReticleReachEllipse::inner_radius() const noexcept {
+    return inner_radius_;
 }
 
 void ReticleReachEllipse::refit() noexcept {
@@ -454,6 +523,14 @@ void ReticleReachEllipse::refit() noexcept {
             dir_dist_[ui] = fallback_radius_;
         }
     }
+    // #1053 inner_radius = min(锚点到玩家中心距离, 所有实测端点到玩家中心距离)，保证内孔与实测可达点自洽。
+    double min_inner = std::hypot(anchor_x_ - player_cx_, anchor_y_ - player_cy_);
+    for (int i = 0; i < kNumDirs; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        if (!has_pt_[ui]) continue;
+        min_inner = std::min(min_inner, std::hypot(px_[ui] - player_cx_, py_[ui] - player_cy_));
+    }
+    inner_radius_ = min_inner;
     if (count >= 5) {
         const double rms_x = std::sqrt(2.0 * sum_dx2 / static_cast<double>(count));
         const double rms_y = std::sqrt(2.0 * sum_dy2 / static_cast<double>(count));
@@ -469,6 +546,13 @@ void ReticleReachEllipse::refit() noexcept {
 
 bool ReticleReachEllipse::is_reachable(double x_720, double y_720, double margin_px_720) const noexcept {
     if (!std::isfinite(x_720) || !std::isfinite(y_720)) return false;
+    // 内孔禁区校验：严格位于 inner_radius 以内（排除边界本身）视为不可达。
+    if (inner_radius_ > 1e-6) {
+        const double dist_to_player = std::hypot(x_720 - player_cx_, y_720 - player_cy_);
+        if (dist_to_player + 1e-6 < inner_radius_) {
+            return false;
+        }
+    }
     const double dx = x_720 - anchor_x_;
     const double dy = y_720 - anchor_y_;
     const double m = std::max(0.0, margin_px_720);
