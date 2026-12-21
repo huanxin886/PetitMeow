@@ -89,6 +89,118 @@ PETIT_TEST(Non16By9VerticalScaleCookingVisionDoesNotCrash) {
     EXPECT_FALSE(rep.allowed);
 }
 
+PETIT_TEST(InventoryScanTallyAndGapDiagnostics) {
+    // PR #954 + #1225：多屏重叠去重、冲突检测与按行缺漏解释
+    petit::InventoryScanTally tally{};
+    petit::InventoryScanPageReading p1{};
+    p1.page = 1;
+    p1.slots = {{0, 0}, {0, 1}, {0, 2}};
+    p1.cells = {
+        {0, 1, std::string("苹果"), 12},
+        {1, 2, std::nullopt, 5},
+        {0, 0, std::string("牛奶"), 8},
+    };
+    const auto f1 = tally.add(p1);
+    EXPECT_EQ(f1.size(), std::size_t{1});
+    EXPECT_EQ(f1[0].kind, std::string("icon"));
+
+    // 第 2 屏重叠读取 (0, 0) 但数量不同 → 冲突，不猜测
+    petit::InventoryScanPageReading p2{};
+    p2.page = 2;
+    p2.slots = {{0, 0}, {1, 0}};
+    p2.cells = {
+        {0, 1, std::string("苹果"), 99},
+        {0, 1, std::string("小麦"), 4},
+    };
+    const auto f2 = tally.add(p2);
+    EXPECT_EQ(f2.size(), std::size_t{1});
+    EXPECT_EQ(f2[0].kind, std::string("count"));
+    EXPECT_FALSE(tally.stacks.at({0, 0}).is_read());
+
+    // #1225 行级缺漏说明（与上游单测一致）
+    const auto lines = petit::explain_inventory_scan_gaps(
+        {{2, 1}, {2, 3}, {9, 0}},
+        {{1, {0, 6}}, {2, {2, 8}}, {3, {10, 16}}});
+    EXPECT_EQ(lines.size(), std::size_t{2});
+    EXPECT_EQ(lines[0], std::string("第 3 行第 2、4 格没有找到格子：第 1、2 屏认出的行范围包括这一行，可能是格子的外圈没认出来。"));
+    EXPECT_EQ(lines[1], std::string("第 10 行第 1 格没有找到格子：没有哪一屏认出的行范围包括这一行，可能是翻页时行数算错了，也可能是某一屏首尾整行都没认出来。"));
+}
+
+PETIT_TEST(RecipeScanCompletenessAndIngredientBudget) {
+    // PR #954：仅当完整扫描且收集数匹配时标记未解锁
+    petit::RecipeTabReading complete_tab{};
+    complete_tab.category = "simple";
+    complete_tab.label = "简单";
+    complete_tab.tiers = {{"番茄炒蛋", 4}, {"蛋包饭", 0}};
+    complete_tab.mastered = 1;
+    complete_tab.counts = std::make_pair(1, 3);
+    complete_tab.ended = true;
+    complete_tab.missed = 0;
+
+    petit::RecipeTabReading incomplete_tab{};
+    incomplete_tab.category = "signature";
+    incomplete_tab.label = "招牌";
+    incomplete_tab.tiers = {{"海鲜意面", 2}};
+    incomplete_tab.ended = false;
+
+    const auto changes = petit::compute_recipe_scan_changes(
+        {complete_tab, incomplete_tab},
+        {{"simple", {"番茄炒蛋", "蛋包饭", "隐藏料理"}}, {"signature", {"海鲜意面", "未读料理"}}});
+    EXPECT_EQ(changes.unlocked.size(), std::size_t{3});
+    EXPECT_EQ(changes.locked.size(), std::size_t{1});
+    EXPECT_EQ(changes.locked[0], std::string("隐藏料理"));
+    EXPECT_EQ(changes.notes.size(), std::size_t{1});
+
+    // PR #955：按星级保留数量与预算计算
+    petit::IngredientReserve res{};
+    res.stars = std::vector<int>{1, 2};
+    res.keep = {0, 4, 2, 0};
+    const auto budget = petit::evaluate_ingredient_stock(
+        {{1, 0, 10}, {2, 0, 5}, {3, 0, 20}},
+        1, 3, res);
+    EXPECT_TRUE(budget.problem.empty());
+    EXPECT_EQ(budget.in_range, 15);
+    EXPECT_EQ(budget.usable, 9); // 1★: 10-4=6, 2★: 5-2=3 => 9
+    EXPECT_EQ(budget.pools.size(), std::size_t{2});
+
+    // PR #955：12 份拆分为 5 + 5 + 2 与停止原因分类
+    const auto batches = petit::split_portions_to_batches(12);
+    EXPECT_EQ(batches.size(), std::size_t{3});
+    EXPECT_EQ(batches[0], 5);
+    EXPECT_EQ(batches[1], 5);
+    EXPECT_EQ(batches[2], 2);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("portions_reached") == petit::CookPlanOutcome::Done);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("hq_warning_modal") == petit::CookPlanOutcome::Skipped);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("cook_start_unknown") == petit::CookPlanOutcome::Unknown);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("round_timeout") == petit::CookPlanOutcome::Failed);
+    EXPECT_TRUE(petit::is_quality_cap_stop("gold_slot"));
+
+    // 解析带 reserves（新旧双格式）与 unlock_first 的计划 JSON
+    const std::string plan_json = R"({
+        "max_stars": 2,
+        "reserves": {
+            "番茄": {"stars": [1], "keep": {"1": 4}},
+            "牛奶": 5
+        },
+        "entries": [
+            {"name": "番茄炒蛋", "portions": 12, "unlock_first": true}
+        ]
+    })";
+    const auto p = petit::parse_cooking_plan_json(plan_json);
+    EXPECT_TRUE(p.ok());
+    EXPECT_EQ(p.value.max_stars, 2);
+    EXPECT_EQ(p.value.reserves.size(), std::size_t{2});
+    EXPECT_EQ(p.value.reserves.at("番茄").kept(1), 4);
+    EXPECT_EQ(p.value.reserves.at("牛奶").total, 5);
+    EXPECT_EQ(p.value.entries.size(), std::size_t{1});
+    EXPECT_EQ(p.value.entries[0].target_count, 12);
+    EXPECT_TRUE(p.value.entries[0].unlock_first);
+
+    // 非法负保留数应 fail-closed
+    const auto bad = petit::parse_cooking_plan_json(R"({"reserves": {"牛奶": -1}})");
+    EXPECT_FALSE(bad.ok());
+}
+
 } // namespace
 
 int main() {

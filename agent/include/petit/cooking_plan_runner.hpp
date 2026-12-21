@@ -1,9 +1,12 @@
 #pragma once
 
+#include <array>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "petit/cooking_task.hpp"
@@ -11,6 +14,141 @@
 #include "petit/image.hpp"
 
 namespace petit {
+
+constexpr int kCookMaxBatch = 5;
+constexpr int kCookMaxPortions = 999;
+constexpr int kCookQualityBlockLimit = 3;
+
+// ---- #954 / #1225 料理库存扫描与行级缺漏诊断 ----
+
+struct InventoryScanCell {
+    int rank = 0; // 0=白, 1=蓝, 2=紫, 3=金
+    int stars = 0;
+    std::optional<std::string> name;
+    std::optional<int> count;
+};
+
+struct InventoryScanStack {
+    int rank = 0;
+    int stars = 0;
+    std::optional<std::string> name;
+    std::optional<int> count;
+    std::string conflict;
+
+    void merge(const InventoryScanCell& cell);
+    bool is_read() const;
+};
+
+struct InventoryScanFailure {
+    std::string kind; // "icon" or "count"
+    std::pair<int, int> slot{0, 0};
+    std::string label;
+};
+
+struct InventoryScanPageReading {
+    int page = 1;
+    std::vector<InventoryScanCell> cells;
+    std::vector<std::pair<int, int>> slots;
+};
+
+struct InventoryScanTally {
+    std::map<std::pair<int, int>, InventoryScanStack> stacks;
+    std::set<std::pair<int, int>> reported;
+    int pages = 0;
+
+    std::vector<InventoryScanFailure> add(const InventoryScanPageReading& reading);
+    std::vector<std::pair<int, int>> gaps(int columns = 4) const;
+};
+
+// #1225：按行解释哪些格子未被任何一屏识别到（区分单格漏识与翻页行数错位/首尾整行漏识）。
+std::vector<std::string> explain_inventory_scan_gaps(
+    const std::vector<std::pair<int, int>>& gaps,
+    const std::map<int, std::pair<int, int>>& spans);
+
+// ---- #954 菜谱目录扫描完整性校验 ----
+
+constexpr int kRecipePendingProficiency = 0;
+
+struct RecipeTabReading {
+    std::string category;
+    std::string label;
+    std::map<std::string, int> tiers; // 菜名 -> 熟练度（0=待掌握, 1..4=入门..完美, -1=未读清）
+    int mastered = 0;
+    std::optional<std::pair<int, int>> counts; // {已掌握数, 总数}
+    bool ended = false;
+    int missed = 0;
+
+    bool complete() const;
+};
+
+struct RecipeScanChanges {
+    std::map<std::string, int> unlocked;
+    std::vector<std::string> locked;
+    std::vector<std::string> notes;
+};
+
+RecipeScanChanges compute_recipe_scan_changes(
+    const std::vector<RecipeTabReading>& readings,
+    const std::map<std::string, std::vector<std::string>>& categories);
+
+// ---- #955 按星级保留数量与食材预算计算 ----
+
+struct IngredientReserve {
+    std::array<int, 4> keep{0, 0, 0, 0}; // 0=无星级, 1..3=对应星级
+    std::optional<std::vector<int>> stars; // 指定允许使用的星级集合；nullopt 则沿用任务上限
+    int total = 0; // 兼容旧格式：全星级合计保留数量
+
+    bool by_star() const;
+    bool empty() const;
+    bool allows(int star_level, int max_stars = 3) const;
+    int kept(int star_level) const;
+    std::string describe() const;
+};
+
+struct IngredientStackSpec {
+    int stars = 0;
+    int rank = 0;
+    std::optional<int> units;
+};
+
+struct IngredientPoolBudget {
+    std::optional<int> stars;
+    int in_range = 0;
+    std::optional<int> total;
+    int keep = 0;
+    int usable = 0;
+
+    std::string describe() const;
+};
+
+struct IngredientStockBudget {
+    std::vector<IngredientStackSpec> allowed;
+    int in_range = 0;
+    std::optional<int> total;
+    int usable = 0;
+    std::string problem; // "", "out_of_range", "unreadable", "reserve_unreadable"
+    std::vector<IngredientPoolBudget> pools;
+};
+
+IngredientStockBudget evaluate_ingredient_stock(
+    const std::vector<IngredientStackSpec>& stacks,
+    int max_rank,
+    int max_stars,
+    const IngredientReserve& reserve);
+
+std::vector<int> split_portions_to_batches(int portions, int max_batch = kCookMaxBatch);
+
+// ---- #955 多菜连续烹饪结束原因分类 ----
+
+enum class CookPlanOutcome {
+    Done,
+    Skipped,
+    Failed,
+    Unknown,
+};
+
+CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason);
+bool is_quality_cap_stop(std::string_view stop_reason);
 
 struct PlanIngredientReq {
     std::string name;
@@ -22,11 +160,14 @@ struct CookingPlanEntry {
     std::string recipe_name;
     int target_count = 0; // 0 表示不限/跳过
     bool mastered = false;
+    bool unlock_first = false;
     std::vector<PlanIngredientReq> ingredients;
 };
 
 struct CookingPlanSpec {
     std::vector<CookingPlanEntry> entries;
+    std::map<std::string, IngredientReserve> reserves;
+    int max_stars = 3;
     bool fallback_to_selected = true;
     bool explore_unmastered = false;
 };
