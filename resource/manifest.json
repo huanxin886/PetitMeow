@@ -170,16 +170,16 @@
       "role": "inland_water_line_segmenter_v7",
       "required": false,
       "size": 3829480,
-      "sha256": "758a5f431cbd0c9d21f760f059bb18bb334bf6f0bdb2489ac6478e38cbd74fc6",
+      "sha256": "10fbd30187d98fa6cc72435fb829b189ebcd0b176f72fe2d54d857a095e53f04",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@593d6d06 resource/model/inland/inland_seg.onnx (v7 4-class 480x288 multi-lighting FP16-B ONNX)"
+      "source": "architect9331/MaaPetit@dae0e55 resource/model/inland/inland_seg.onnx (v7 clean retrain 4-class 480x288 multi-lighting FP16-B ONNX, PR #1199)"
     },
     {
       "path": "resource/model/inland/inland_seg_v7_int8.onnx",
       "role": "inland_water_line_segmenter_v7_int8",
       "required": false,
-      "size": 2978126,
-      "sha256": "63ab238484267c77b63223b3c25645daa581edc9987c67f732945333f16055b5",
+      "size": 2978127,
+      "sha256": "f830fc47a1aa6d092f48f300c4dd5a288fe6a5265710af4569a1a0ea5b27852c",
       "license": "AGPL-3.0-only",
       "source": "static QDQ U8S8 INT8 quantization of inland_seg_v7.onnx (shallow-decoder, 480x288 4-class)"
     },
