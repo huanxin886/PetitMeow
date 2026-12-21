@@ -148,6 +148,8 @@ data class FishProfitEstimate(
     val totalCatches: Int = 0,
     val isEstimateOnly: Boolean = true,
     val datasetVersion: String = "",
+    /** #1147 按鱼种归因的时鱼汤净增益（碎钱），仅记录实际入锅且产生正增益的鱼种。 */
+    val soupNetGainBySpecies: Map<String, Long> = emptyMap(),
 ) {
     val hasPricedData: Boolean get() = pricedCount > 0
     val hasUnpricedData: Boolean get() = unpricedCount > 0
@@ -275,8 +277,8 @@ class FishProfitEstimator private constructor(
         var maxSum = 0L
         var namedRadiantClamped = 0
 
-        // 记录按策略可投入时鱼汤的鱼桶（期望单价 + 数量），后续降序取高价鱼两两配对
-        val soupBuckets = ArrayList<Pair<Double, Int>>()
+        // 记录按策略可投入时鱼汤的鱼桶（鱼名 + 期望单价 + 数量），后续降序取高价鱼两两配对
+        val soupBuckets = ArrayList<Triple<String, Double, Int>>()
 
         for ((name, qty) in normalizedCounts) {
             val radiantQty = (normalizedRadiants[name] ?: 0).coerceIn(0, qty)
@@ -320,7 +322,7 @@ class FishProfitEstimator private constructor(
                     val inSoupScope = options.soupScope == SoupScope.ALL_ELIGIBLE ||
                         priceEntry.rarity.equals("normal", ignoreCase = true)
                     if (inSoupScope) {
-                        soupBuckets.add(expectedUnit to regularQty)
+                        soupBuckets.add(Triple(priceEntry.name, expectedUnit, regularQty))
                     }
                 }
             }
@@ -340,22 +342,29 @@ class FishProfitEstimator private constructor(
         }
 
         // 时鱼汤两两配对：按期望单价降序投入成锅，奇数落单时自动保留最低价 1 条直卖
-        val totalSoupPool = soupBuckets.sumOf { it.second }
+        val totalSoupPool = soupBuckets.sumOf { it.third }
         val soupPotCount = totalSoupPool / 2
         val cookedFishCount = soupPotCount * 2
+        val bonusRate = (options.effectiveSoupMultiplier - 1.0).coerceAtLeast(0.0)
         var cookedBaseSum = 0.0
+        val soupNetGainBySpecies = LinkedHashMap<String, Long>()
         if (cookedFishCount > 0) {
-            soupBuckets.sortByDescending { it.first }
+            soupBuckets.sortByDescending { it.second }
             var remainingToCook = cookedFishCount
-            for ((unitPrice, count) in soupBuckets) {
+            for ((speciesName, unitPrice, count) in soupBuckets) {
                 if (remainingToCook <= 0) break
                 val take = minOf(count, remainingToCook)
-                cookedBaseSum += unitPrice * take
+                val baseForSpecies = unitPrice * take
+                cookedBaseSum += baseForSpecies
+                val speciesGain = (baseForSpecies * bonusRate).roundToLong().coerceAtLeast(0L)
+                if (speciesGain > 0L) {
+                    soupNetGainBySpecies[speciesName] = (soupNetGainBySpecies[speciesName] ?: 0L) + speciesGain
+                }
                 remainingToCook -= take
             }
         }
 
-        val soupBonusRaw = cookedBaseSum * (options.effectiveSoupMultiplier - 1.0).coerceAtLeast(0.0)
+        val soupBonusRaw = cookedBaseSum * bonusRate
         val directCoins = directExpectedSum.roundToLong().coerceAtLeast(0L)
         val soupStrategyCoins = (directExpectedSum + soupBonusRaw).roundToLong().coerceAtLeast(directCoins)
         val soupBonusCoins = (soupStrategyCoins - directCoins).coerceAtLeast(0L)
@@ -377,6 +386,7 @@ class FishProfitEstimator private constructor(
             totalCatches = effectiveTotal,
             isEstimateOnly = true,
             datasetVersion = datasetVersion,
+            soupNetGainBySpecies = soupNetGainBySpecies,
         )
     }
 
