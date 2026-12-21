@@ -119,6 +119,7 @@ internal fun buildConfigWriteTools(platform: CapabilityPlatform): List<Capabilit
                 "option" to propString("Option key."),
                 "value" to propAny("Validated option value (string, boolean, array of strings, or field map)."),
                 "task_id" to propString("Optional task instanceId when duplicates exist."),
+                "merge" to propBool("When true on multi-field input options, preserve omitted sibling fields while updating only provided keys (default false)."),
             ),
             required = listOf("page", "task", "option", "value"),
         ),
@@ -290,6 +291,11 @@ private fun backupUserConfig(platform: CapabilityPlatform, current: UserConfigur
 private fun replacePage(config: UserConfiguration, updated: RunConfiguration): UserConfiguration =
     config.copy(configurations = config.configurations.map { if (it.id == updated.id) updated else it })
 
+private fun resolveEffectiveControllerName(platform: CapabilityPlatform, config: UserConfiguration): String? =
+    config.activeControllerName?.takeIf { it.isNotBlank() }
+        ?: (platform.projectRepository.state.value as? ProjectState.Ready)
+            ?.definition?.controllers?.firstOrNull()?.name
+
 private suspend fun executeSetTaskEnabled(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
     checkIdleForConfigWrite(platform)?.let { return it }
     val pageRef = args.reqString("page")
@@ -299,7 +305,8 @@ private suspend fun executeSetTaskEnabled(platform: CapabilityPlatform, args: Js
 
     val current = platform.configurationStore.data.first()
     val page = findPageOrThrow(current, pageRef)
-    val (updatedPage, targetId) = applyEnableOnPage(page, taskName, enabled, taskId)
+    val controllerName = resolveEffectiveControllerName(platform, current)
+    val (updatedPage, targetId) = applyEnableOnPage(page, taskName, enabled, taskId, controllerName)
     val backupName = backupUserConfig(platform, current)
     platform.configurationStore.update { replacePage(it, updatedPage) }
 
@@ -311,6 +318,7 @@ private suspend fun executeSetTaskEnabled(platform: CapabilityPlatform, args: Js
             put("task", taskName)
             put("task_id", targetId)
             put("enabled", enabled)
+            if (controllerName != null) put("controller", controllerName)
         },
     )
 }
@@ -399,10 +407,11 @@ private suspend fun executeSetTaskOption(platform: CapabilityPlatform, args: Jso
     val optionKey = args.reqString("option")
     val rawValue = args["value"] ?: throw IllegalArgumentException("Missing required argument 'value'")
     val taskId = args.optString("task_id")
+    val merge = args.optBool("merge", false)
 
     val current = platform.configurationStore.data.first()
     val page = findPageOrThrow(current, pageRef)
-    val (updatedPage, safeEcho) = applyOptionOnPage(page, def, taskName, optionKey, rawValue, taskId)
+    val (updatedPage, safeEcho) = applyOptionOnPage(page, def, taskName, optionKey, rawValue, taskId, merge = merge)
     val backupName = backupUserConfig(platform, current)
     platform.configurationStore.update { replacePage(it, updatedPage).withPasswordFieldsMarked(def) }
 
@@ -413,6 +422,7 @@ private suspend fun executeSetTaskOption(platform: CapabilityPlatform, args: Jso
             put("task", taskName)
             put("option", optionKey)
             put("value", safeEcho)
+            if (merge) put("merge", true)
         },
     )
 }
@@ -507,13 +517,21 @@ private suspend fun executeApplyBatch(platform: CapabilityPlatform, args: JsonOb
                 "enable", "set_enabled" -> {
                     val tName = opObj.reqString("task")
                     val enabled = opObj.reqBool("enabled")
-                    val (next, tid) = applyEnableOnPage(draftPage, tName, enabled, opObj.optString("task_id"))
+                    val controllerName = resolveEffectiveControllerName(platform, current)
+                    val (next, tid) = applyEnableOnPage(
+                        draftPage,
+                        tName,
+                        enabled,
+                        opObj.optString("task_id"),
+                        controllerName,
+                    )
                     draftPage = next
                     appliedSummaries += buildJsonObject {
                         put("op", "enable")
                         put("task", tName)
                         put("task_id", tid)
                         put("enabled", enabled)
+                        if (controllerName != null) put("controller", controllerName)
                     }
                 }
 
@@ -521,13 +539,23 @@ private suspend fun executeApplyBatch(platform: CapabilityPlatform, args: JsonOb
                     val tName = opObj.reqString("task")
                     val optKey = opObj.reqString("option")
                     val rawVal = opObj["value"] ?: throw IllegalArgumentException("Missing 'value'")
-                    val (next, safeEcho) = applyOptionOnPage(draftPage, def, tName, optKey, rawVal, opObj.optString("task_id"))
+                    val merge = opObj.optBool("merge", false)
+                    val (next, safeEcho) = applyOptionOnPage(
+                        draftPage,
+                        def,
+                        tName,
+                        optKey,
+                        rawVal,
+                        opObj.optString("task_id"),
+                        merge = merge,
+                    )
                     draftPage = next
                     appliedSummaries += buildJsonObject {
                         put("op", "option")
                         put("task", tName)
                         put("option", optKey)
                         put("value", safeEcho)
+                        if (merge) put("merge", true)
                     }
                 }
 
