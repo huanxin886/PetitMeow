@@ -8,6 +8,24 @@
 
 ## [Unreleased]
 
+> This release lands **Flower Hybridization Workbench & Auto-Placement**, **Auto Rhythm Challenge with audio beat recognition**, **portable cookware auto-deploy/stow & fishing auto-cook stamina recovery**, **Glenn Shop indoor auto-entry & daily fish selling**, **sensitivity-adaptive white-line woodcutting & orchard tree selection**, **`fish_det` v9 INT8 & pond fishing upgrades**, plus **hourly Star Order alerts, WeChat ClawBot notifications, Traditional Chinese / English support, and daily-routine fixes**. The PI V2 resource pack now provides **39 tasks · 6 groups · 8 presets · 304 options**.
+
+### ✨ Features & Core Upgrades
+
+- **Flower Hybridization Workbench & Auto-Placement**: Added the Flower Hybridization Workbench (multi-goal solver, daily yield forecasting, simulated-annealing layout optimizer, and persistent inventory/board/log storage) alongside vision recognition and automated flower-placement actions.
+- **Auto Rhythm Challenge (Audio Beat Recognition)**: Added audio-based beat recognition and chart tracking for rhythm challenges, with hardened first-round timing and re-trigger recovery.
+- **Portable Cookware Deploy/Stow & Fishing Stamina Recovery**: Added automatic portable-cookware deployment from the backpack (with a safe Y-axis boundary guard against accidental drops) and auto-stow; fishing now supports auto-cooking to restore stamina before returning to fish, alongside cooking/fishing polish fixes.
+- **Glenn Shop Auto-Entry, Daily Fish Selling & Bulk Buy Hardening**: Added daily fish selling at Glenn's shop and automated indoor shop entry, plus grocery-tab underline detection and bulk-buy stability fixes.
+- **White-Line Woodcutting Closed-Loop & Orchard Tree Selection**: Added strafe stepping, sensitivity-adaptive closed-loop steering, and 100-step empty-tree auto-stop for white-line woodcutting; added orchard tree-selection routing, receipt verification, and a daily ledger.
+- **Fishing `fish_det` v9 INT8 & Pond Patrol Upgrades**: Upgraded fish detection to `fish_det` v9 INT8 with adaptive casting v2 and calibrated reticles; improved pond inland patrol, 3-miss water-edge fallback, water-facing turns, unified `center_recheck` & chain-fishing waits, smooth anti-stall cornering, friend-settlement popup recovery, and co-op zero-stamina auto-stop.
+- **Notification Channels & Cross-Task Isolation**: Added hourly Star Order reminders and the WeChat ClawBot channel (with session sync), expanded no-catch/radiant and other alert types, and enforced R1–R5 anti-crosstalk guards.
+- **Stats, Encyclopedia & Multi-Language Support**: Added cast-strategy display, harvest sync, picked-item OCR tracking, and neighbor-move-in / daily-todo linkage; added encyclopedia OCR normalization and unchanged-tab skipping; added Traditional Chinese UI/OCR support plus English client vocabulary and cooking UI adaptation.
+
+### 🐛 Fixes & Improvements
+
+- **Daily Routines, Food Recovery, Map & Startup Fixes**: Fixed pond water-edge false positives and dark-scene zero-stamina verification; improved food-recovery failure diagnostics and Miracle Feast confirmation handling; handled merged pass popups, world-map friend paging and tab retries, persistent auto-jump latch, extended daily interactions, and inventory-based cooking plans.
+- **Stats & Co-op Edge-Case Fixes**: Fixed cross-day rollover reversion and filtered co-op friend toast popups so they no longer interrupt runs.
+
 ## [0.3.11-beta.5] - 2026-12-20
 
 > The `v0.3.11-beta.5` preview lands **full album category & sub-tab sync**, **auto-equip axe & rail-sweep recovery for white-line woodcutting**, **hardened rod HUD & cast glyph probing**, and **pond fishing corner/chain tuning with far-fish filtering**. The PI V2 resource pack now provides **37 tasks · 6 groups · 8 presets · 293 options**.
@@ -195,7 +213,7 @@
 
 ### ✨ Features
 
-- **Active 5x Auto-Cooking (`PetitAutoCooking`)**: Full desktop parity (active auto-cook & assist-only modes, white/blue/purple/gold quality ceiling with hard rejection of radiant/unknown slots, optional 5x max-batch auto-scaling with 2-frame post-scale quality re-verification, max rounds, and UID-masked Miracle Feast auto-screenshots), adding 6 lossless mobile 720P/1080P templates, mobile-calibrated slot/HQ-modal ROIs, and 2-frame transition stability checks.
+- **Active 5x Auto-Cooking (`PetitAutoCooking`)**: Complete feature set (active auto-cook & assist-only modes, white/blue/purple/gold quality ceiling with hard rejection of radiant/unknown slots, optional 5x max-batch auto-scaling with 2-frame post-scale quality re-verification, max rounds, and UID-masked Miracle Feast auto-screenshots), adding 6 lossless mobile 720P/1080P templates, mobile-calibrated slot/HQ-modal ROIs, and 2-frame transition stability checks.
 - **5x Assist Crafting (`PetitAssistCrafting`) & Exploration Synergy**: Added standalone crafting and mutually-exclusive `PetitExplorationAssist` integration (preventing dual-taps on shared skip icons and workbench cream-panel false pauses) with active/assist modes, optional 5x max-batch, max rounds, skip reuse, auto-continue/accept, and 3 lossless mobile templates.
 - **4-Tab Custom Multi-Item Shop Bulk Buy (`PetitShopBulkBuy`)**: Added a grouped multi-item picker (`ShopBuyCatalog` / `ShopBuyListEditor`) organized by the 4 real shop tabs (`Memo Wishlist`, `Groceries`, `Gardening`, `Fashion & Home`) allowing preset toggles and arbitrary custom item names (UTF-8 `<=40` codepoints synced across Kotlin & C++); C++ uses mobile-verified 100% PP-OCR item-name targeting, fixed 4-tab underline scanning, warm-beige modal OCR + merged-total balance verification, 1-item-limit direct purchase, full-slider max-batch, and a 4-step NPC goodbye exit chain.
 - **Cross-`06:00` Session Splitting & Compliant Fish Profit Estimator**: `FishingStatsStore` splits overnight sessions cleanly at local `06:00` (`schemaVersion=1`, `rolloverSplit=true`, zero ghost slices) with 4-layer `100.0%` catch-rate capping; added `FishProfitEstimator` + `ProfitEstimateCard` backed by numeric-only `fish_prices.json` (139/139 live fish, `loomix.fun` CC BY-NC-SA 4.0 non-commercial attribution) comparing direct sell vs. Fish Soup processing.
@@ -372,7 +390,7 @@
 - (BYOK AI Assistant) Added a **fully decoupled, default-off** built-in BYOK AI assistant (`ai/`): encrypts user-supplied API keys with AndroidKeyStore `AES/GCM/NoPadding` (excluded from cloud backup/transfer), blocks redirects, requires explicit `MaaFloatingNoticeDialog` consent, and provides `PendingToolApproval`-gated chat, scrubbed log diagnosis, announcement gift-code extraction, and a default-off UID-masked VLM slow-path fallback (hard-blocking CAPTCHA, payment, and logout actions). (`e8b6a80`) @huanxin886
 - (Offline Vision Probe) Added offline `libpetit_agent.so --probe` CLI support (6 vision ops, NDK 29 16KB page-aligned) for repeatable off-device template and segmentation checks. (`e8b6a80`) @huanxin886
 - (Structured Live Logs) Added the stdout `@@PETIT:INFO|OK|WARN|ERR@@` structured log channel routed to the default progress tab, adding live Chinese progress updates, heartbeats, summaries, cancellation fixes, and counters across all 24 C++ custom actions. (`072219e`) @huanxin886
-- (Mobile Auto-Pickup) Completed mobile auto-pickup/gather (Android equivalent of desktop auto-`[F]`): opaque charcoal-brown capsule detector + OCR gating + expanded safe interaction labels (including harvest, shake tree, and dig). (`072219e`) @huanxin886
+- (Mobile Auto-Pickup) Completed mobile auto-pickup/gather: opaque charcoal-brown capsule detector + OCR gating + expanded safe interaction labels (including harvest, shake tree, and dig). (`072219e`) @huanxin886
 - (Opt-In Diagnostics) Added default-off opt-in crash and scrubbed failure diagnostics via `sentry-android-core` `8.58.0` (compatible with self-hosted GlitchTip), disabling auto-init in `AndroidManifest.xml`, enforcing zero screenshots/attachments (`failure_attachments_sample_rate = 0.0`), scrubbing PII locally, and requiring informed consent. (`072219e`) @huanxin886
 
 ### 🚀 Improvements
