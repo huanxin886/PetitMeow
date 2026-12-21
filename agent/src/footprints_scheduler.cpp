@@ -75,6 +75,38 @@ int parse_int_or(const JsonValue* v, int fallback) {
     return fallback;
 }
 
+int normalize_periodic_interval_minutes(int raw) noexcept {
+    return (raw == 30) ? 30 : 60;
+}
+
+int parse_periodic_interval_value(const JsonValue* v, int fallback) {
+    if (!v) return normalize_periodic_interval_minutes(fallback);
+    if (v->is_number()) {
+        return normalize_periodic_interval_minutes(parse_int_or(v, fallback));
+    }
+    if (v->is_string() && !v->as_string().empty()) {
+        const std::string tok = normalize_ascii_token(v->as_string());
+        if (tok == "half_hourly" || tok == "halfhourly" || tok == "30" || tok == "30m" || tok == "30min") {
+            return 30;
+        }
+        if (tok == "hourly" || tok == "60" || tok == "60m" || tok == "60min") {
+            return 60;
+        }
+        return normalize_periodic_interval_minutes(parse_int_or(v, fallback));
+    }
+    return normalize_periodic_interval_minutes(fallback);
+}
+
+// Howard Hinnant's exact civil-date-to-days algorithm (days since 1970-01-01).
+std::int64_t days_from_civil(int y, int m, int d) noexcept {
+    const std::int64_t yr = static_cast<std::int64_t>(y) - (m <= 2 ? 1 : 0);
+    const std::int64_t era = (yr >= 0 ? yr : yr - 399) / 400;
+    const std::int64_t yoe = yr - era * 400;
+    const std::int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const std::int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
 } // namespace
 
 WallLocalTime WallLocalTime::now_local() {
@@ -153,6 +185,7 @@ std::string_view footprints_trigger_mode_name(FootprintsTriggerMode mode) noexce
     case FootprintsTriggerMode::Scheduled: return "scheduled";
     case FootprintsTriggerMode::Hybrid: return "hybrid";
     case FootprintsTriggerMode::Realtime: return "realtime";
+    case FootprintsTriggerMode::Periodic: return "periodic";
     }
     return "interval";
 }
@@ -187,8 +220,12 @@ bool try_parse_footprints_trigger_mode(std::string_view raw, FootprintsTriggerMo
         out = FootprintsTriggerMode::Hybrid;
         return true;
     }
-    if (tok == "realtime") {
+    if (tok == "realtime" || tok == "immediate") {
         out = FootprintsTriggerMode::Realtime;
+        return true;
+    }
+    if (tok == "periodic" || tok == "hourly" || tok == "half_hourly") {
+        out = FootprintsTriggerMode::Periodic;
         return true;
     }
     return false;
@@ -225,18 +262,29 @@ void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConf
 
     auto apply_timing_fields = [&](std::string_view mode_key,
                                    std::string_view interval_key,
+                                   std::string_view periodic_interval_key,
                                    std::string_view time_key) {
         const JsonValue* mode_v = obj.find(mode_key);
         if (mode_v && mode_v->is_string() && !mode_v->as_string().empty()) {
             FootprintsTriggerMode parsed = out.trigger_mode;
             if (try_parse_footprints_trigger_mode(mode_v->as_string(), parsed)) {
                 out.trigger_mode = parsed;
+                const std::string tok = normalize_ascii_token(mode_v->as_string());
+                if (tok == "half_hourly") {
+                    out.periodic_interval_minutes = 30;
+                } else if (tok == "hourly") {
+                    out.periodic_interval_minutes = 60;
+                }
             }
         }
 
         if (const JsonValue* iv = obj.find(interval_key); iv != nullptr) {
             const int mins = parse_int_or(iv, out.interval_minutes);
             out.interval_minutes = std::clamp(mins, 5, 360);
+        }
+
+        if (const JsonValue* piv = obj.find(periodic_interval_key); piv != nullptr) {
+            out.periodic_interval_minutes = parse_periodic_interval_value(piv, out.periodic_interval_minutes);
         }
 
         const JsonValue* time_v = obj.find(time_key);
@@ -282,11 +330,28 @@ void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConf
     if (out.use_unified_time) {
         apply_timing_fields("unified_footprints_trigger_mode",
                             "unified_footprints_interval_min",
+                            "unified_footprints_periodic_interval_min",
                             "unified_footprints_schedule_time");
     } else {
         apply_timing_fields("footprints_trigger_mode",
                             "footprints_interval_min",
+                            "footprints_periodic_interval_min",
                             "footprints_schedule_time");
+        // 兼容上游 #1202 键名（仅当原生键未显式指定时生效）。
+        if (obj.find("footprints_trigger_mode") == nullptr) {
+            if (const JsonValue* up_mode = obj.find("auto_claim_footprints_mode");
+                up_mode && up_mode->is_string() && !up_mode->as_string().empty()) {
+                FootprintsTriggerMode parsed = out.trigger_mode;
+                if (try_parse_footprints_trigger_mode(up_mode->as_string(), parsed)) {
+                    out.trigger_mode = parsed;
+                }
+            }
+        }
+        if (obj.find("footprints_periodic_interval_min") == nullptr) {
+            if (const JsonValue* up_iv = obj.find("auto_claim_footprints_interval_minutes"); up_iv != nullptr) {
+                out.periodic_interval_minutes = parse_periodic_interval_value(up_iv, out.periodic_interval_minutes);
+            }
+        }
     }
 
     if (const JsonValue* pol_v = obj.find("footprints_idle_policy"); pol_v && pol_v->is_string()) {
@@ -332,6 +397,18 @@ int minutes_since_game_day_reset(int hour, int minute, int daily_reset_hour) noe
     return delta_h * 60 + m;
 }
 
+std::int64_t compute_periodic_slot_index(const WallLocalTime& local, int period_minutes) noexcept {
+    const int period = normalize_periodic_interval_minutes(period_minutes);
+    const int y = std::clamp(local.year, 1970, 9999);
+    const int m = std::clamp(local.month, 1, 12);
+    const int d = std::clamp(local.day, 1, days_in_month(y, m));
+    const int h = std::clamp(local.hour, 0, 23);
+    const int min = std::clamp(local.minute, 0, 59);
+    const std::int64_t slots_per_day = 1440 / period;
+    const std::int64_t day_idx = days_from_civil(y, m, d);
+    return day_idx * slots_per_day + (h * 60 + min) / period;
+}
+
 FootprintsScheduler::FootprintsScheduler(const FootprintsScheduleConfig& cfg) {
     configure(cfg);
 }
@@ -339,6 +416,7 @@ FootprintsScheduler::FootprintsScheduler(const FootprintsScheduleConfig& cfg) {
 void FootprintsScheduler::configure(const FootprintsScheduleConfig& cfg) {
     cfg_ = cfg;
     cfg_.interval_minutes = std::clamp(cfg_.interval_minutes, 5, 360);
+    cfg_.periodic_interval_minutes = normalize_periodic_interval_minutes(cfg_.periodic_interval_minutes);
     cfg_.daily_reset_hour = std::clamp(cfg_.daily_reset_hour, 0, 23);
     cfg_.scheduled_max_retries = std::clamp(cfg_.scheduled_max_retries, 1, 10);
     if (!cfg_.schedule_time.empty()) {
@@ -368,6 +446,9 @@ void FootprintsScheduler::start_session(double mono_now_s) {
     next_interval_due_s_ = mono_now_s + static_cast<double>(cfg_.interval_minutes) * 60.0;
     interval_no_badge_retry_until_s_ = -1e9;
     realtime_cooldown_until_s_ = -1e9;
+    periodic_anchor_initialized_ = false;
+    periodic_last_handled_slot_ = -1;
+    periodic_retry_until_s_ = -1e9;
 }
 
 bool FootprintsScheduler::consume_invalid_time_warning() {
@@ -399,6 +480,12 @@ bool FootprintsScheduler::is_scheduled_due_now(const WallLocalTime& local) const
     const int cur_min = minutes_since_game_day_reset(local.hour, local.minute, cfg_.daily_reset_hour);
     const int target_min = minutes_since_game_day_reset(cfg_.schedule_hour, cfg_.schedule_minute, cfg_.daily_reset_hour);
     return cur_min >= target_min;
+}
+
+bool FootprintsScheduler::is_periodic_prereset_due_now(const WallLocalTime& local) const noexcept {
+    // 每日游戏日重置前 10 分钟窗口（默认 06:00 重置 -> 05:50..05:59）。
+    const int cur_min = minutes_since_game_day_reset(local.hour, local.minute, cfg_.daily_reset_hour);
+    return cur_min >= (24 * 60 - 10);
 }
 
 FootprintsDecision FootprintsScheduler::evaluate(double mono_now_s,
@@ -487,6 +574,40 @@ FootprintsDecision FootprintsScheduler::evaluate(double mono_now_s,
         out.is_scheduled_run = false;
         out.reason = "realtime_ready";
         return out;
+
+    case FootprintsTriggerMode::Periodic: {
+        // 1) 每日 06:00 重置前 05:50 兜底补领（每游戏日最多成功一次，跨 06:00 自动重置）。
+        if (is_periodic_prereset_due_now(local) && !scheduled_done_today_) {
+            if (scheduled_failures_ < cfg_.scheduled_max_retries && mono_now_s >= scheduled_retry_until_s_) {
+                out.should_check = true;
+                out.force_open_without_badge = true;
+                out.is_scheduled_run = true;
+                out.reason = "periodic_prereset_catchup";
+                return out;
+            }
+        }
+        // 2) 自然时钟整点 / 每半小时槽位：启动后等待下一个自然边界，跳过多档时自动合并为一次检查。
+        const std::int64_t cur_slot = compute_periodic_slot_index(local, cfg_.periodic_interval_minutes);
+        if (!periodic_anchor_initialized_) {
+            periodic_anchor_initialized_ = true;
+            periodic_last_handled_slot_ = cur_slot;
+            out.reason = "periodic_wait_next_boundary";
+            return out;
+        }
+        if (cur_slot <= periodic_last_handled_slot_) {
+            out.reason = "periodic_wait";
+            return out;
+        }
+        if (mono_now_s < periodic_retry_until_s_) {
+            out.reason = "periodic_retry_cooldown";
+            return out;
+        }
+        out.should_check = true;
+        out.force_open_without_badge = false;
+        out.is_scheduled_run = false;
+        out.reason = "periodic_due";
+        return out;
+    }
     }
 
     out.reason = "disabled";
@@ -499,6 +620,13 @@ void FootprintsScheduler::record_attempt_result(const FootprintsAttemptOutcome& 
     sync_game_day(local);
 
     if (!outcome.triggered) {
+        if (cfg_.uses_periodic() && !outcome.is_scheduled_run) {
+            // 定时周期到点但右上角无礼盒角标：直接记为本档已检，不打开手册且不重复骚扰直至下一自然边界。
+            periodic_anchor_initialized_ = true;
+            periodic_last_handled_slot_ = compute_periodic_slot_index(local, cfg_.periodic_interval_minutes);
+            periodic_retry_until_s_ = -1e9;
+            return;
+        }
         // 仅做零 OCR 角标预检未见角标：不计入打开失败，间隔模式下短节流 20s 避免每帧重复扫描。
         if (cfg_.uses_interval() && !outcome.is_scheduled_run) {
             interval_no_badge_retry_until_s_ = mono_now_s + 20.0;
@@ -524,9 +652,25 @@ void FootprintsScheduler::record_attempt_result(const FootprintsAttemptOutcome& 
                 next_interval_due_s_ = mono_now_s + static_cast<double>(cfg_.interval_minutes) * 60.0;
                 interval_no_badge_retry_until_s_ = -1e9;
             }
+            if (cfg_.uses_periodic()) {
+                periodic_anchor_initialized_ = true;
+                periodic_last_handled_slot_ = compute_periodic_slot_index(local, cfg_.periodic_interval_minutes);
+                periodic_retry_until_s_ = -1e9;
+            }
         } else {
             ++scheduled_failures_;
             scheduled_retry_until_s_ = mono_now_s + std::max(10.0, cfg_.scheduled_retry_cooldown_s);
+        }
+        return;
+    }
+
+    if (cfg_.uses_periodic()) {
+        if (clean_complete) {
+            periodic_anchor_initialized_ = true;
+            periodic_last_handled_slot_ = compute_periodic_slot_index(local, cfg_.periodic_interval_minutes);
+            periodic_retry_until_s_ = -1e9;
+        } else {
+            periodic_retry_until_s_ = mono_now_s + std::max(10.0, cfg_.fail_cooldown_s);
         }
         return;
     }
@@ -569,6 +713,11 @@ std::string FootprintsScheduler::describe_policy_cn() const {
                scope_cn + ")";
     case FootprintsTriggerMode::Realtime:
         return prefix + "实时角标(" + idle_cn + "/" + scope_cn + ")";
+    case FootprintsTriggerMode::Periodic: {
+        const std::string period_cn =
+            (cfg_.periodic_interval_minutes == 30) ? "每半小时周期(+05:50补领)" : "每小时整点周期(+05:50补领)";
+        return prefix + period_cn + "(" + idle_cn + "/" + scope_cn + ")";
+    }
     }
     return prefix + scope_cn;
 }

@@ -439,6 +439,88 @@ PETIT_TEST(FootprintsSchedulerStateMachineAndConfigParsing) {
         EXPECT_FALSE(sch.is_scheduled_done_today());
         EXPECT_TRUE(sch.evaluate(400.0, next_day_due, petit::FootprintsBoundaryKind::PatrolGap).should_check);
     }
+
+    // 3d. #1202 Periodic 模式：自然整点/每半小时定时批量领取 + 合并跳过档位 + 无角标跳过 + 05:50 重置前补领 + 上游键名兼容。
+    {
+        const std::string periodic_json = R"({
+            "auto_claim_footprints": true,
+            "footprints_trigger_mode": "periodic",
+            "footprints_periodic_interval_min": "half_hourly"
+        })";
+        const auto pcfg = petit::FixedFishingConfig::from_json(periodic_json);
+        EXPECT_TRUE(pcfg.footprints_schedule.trigger_mode == petit::FootprintsTriggerMode::Periodic);
+        EXPECT_EQ(pcfg.footprints_schedule.periodic_interval_minutes, 30);
+
+        const std::string upstream_alias_json = R"({
+            "auto_claim_footprints": true,
+            "auto_claim_footprints_mode": "periodic",
+            "auto_claim_footprints_interval_minutes": 60
+        })";
+        const auto up_cfg = petit::PatrolFishingConfig::from_json(upstream_alias_json);
+        EXPECT_TRUE(up_cfg.footprints_schedule.trigger_mode == petit::FootprintsTriggerMode::Periodic);
+        EXPECT_EQ(up_cfg.footprints_schedule.periodic_interval_minutes, 60);
+        petit::FootprintsScheduler up_sch(up_cfg.footprints_schedule);
+        EXPECT_TRUE(up_sch.describe_policy_cn().find("每小时整点周期") != std::string::npos);
+
+        // 启动于 14:15，等待下一个整点 15:00（不立即触发）
+        up_sch.start_session(0.0);
+        const petit::WallLocalTime t1415{2026, 12, 20, 14, 15, 0};
+        const petit::WallLocalTime t1459{2026, 12, 20, 14, 59, 0};
+        const petit::WallLocalTime t1500{2026, 12, 20, 15, 0, 0};
+        const petit::WallLocalTime t1510{2026, 12, 20, 15, 10, 0};
+        const petit::WallLocalTime t1805{2026, 12, 20, 18, 5, 0};
+        const petit::WallLocalTime t0550{2026, 12, 21, 5, 50, 0};
+        const petit::WallLocalTime t0555{2026, 12, 21, 5, 55, 0};
+        const petit::WallLocalTime t0600{2026, 12, 21, 6, 0, 0};
+
+        EXPECT_FALSE(up_sch.evaluate(10.0, t1415, petit::FootprintsBoundaryKind::AfterCatch).should_check);
+        EXPECT_FALSE(up_sch.evaluate(2600.0, t1459, petit::FootprintsBoundaryKind::AfterCatch).should_check);
+
+        // 15:00 到点：仅检查角标（force_open_without_badge=false）
+        const auto d1500 = up_sch.evaluate(2700.0, t1500, petit::FootprintsBoundaryKind::AfterCatch);
+        EXPECT_TRUE(d1500.should_check);
+        EXPECT_FALSE(d1500.force_open_without_badge);
+        EXPECT_FALSE(d1500.is_scheduled_run);
+
+        // 若无角标（triggered=false），记录本档已检，15:10 不再重复触发
+        petit::FootprintsAttemptOutcome no_badge{};
+        no_badge.triggered = false;
+        up_sch.record_attempt_result(no_badge, 2701.0, t1500);
+        EXPECT_FALSE(up_sch.evaluate(3300.0, t1510, petit::FootprintsBoundaryKind::AfterCatch).should_check);
+
+        // 跳过 16:00/17:00 直接到 18:05：合并为一次检查
+        const auto d1805 = up_sch.evaluate(13800.0, t1805, petit::FootprintsBoundaryKind::AfterCatch);
+        EXPECT_TRUE(d1805.should_check);
+        petit::FootprintsAttemptOutcome ok_1805{};
+        ok_1805.triggered = true;
+        ok_1805.opened = true;
+        ok_1805.returned_to_hud = true;
+        ok_1805.claimed_count = 3;
+        up_sch.record_attempt_result(ok_1805, 13810.0, t1805);
+        EXPECT_EQ(up_sch.total_claimed(), 3);
+        EXPECT_FALSE(up_sch.evaluate(13820.0, t1805, petit::FootprintsBoundaryKind::AfterCatch).should_check);
+
+        // 05:50 重置前补领窗口：强制核查一次，当日不再重复；跨 06:00 后恢复正常整点周期
+        const auto d0550 = up_sch.evaluate(56100.0, t0550, petit::FootprintsBoundaryKind::AfterCatch);
+        EXPECT_TRUE(d0550.should_check);
+        EXPECT_TRUE(d0550.force_open_without_badge);
+        EXPECT_TRUE(d0550.is_scheduled_run);
+        petit::FootprintsAttemptOutcome ok_prereset{};
+        ok_prereset.triggered = true;
+        ok_prereset.opened = true;
+        ok_prereset.returned_to_hud = true;
+        ok_prereset.claimed_count = 1;
+        ok_prereset.is_scheduled_run = true;
+        up_sch.record_attempt_result(ok_prereset, 56110.0, t0550);
+        EXPECT_TRUE(up_sch.is_scheduled_done_today());
+        EXPECT_FALSE(up_sch.evaluate(56400.0, t0555, petit::FootprintsBoundaryKind::AfterCatch).should_check);
+
+        // 06:00 新游戏日整点：重置当日补领态，并触发 06:00 整点槽位
+        const auto d0600 = up_sch.evaluate(56700.0, t0600, petit::FootprintsBoundaryKind::AfterCatch);
+        EXPECT_FALSE(up_sch.is_scheduled_done_today());
+        EXPECT_TRUE(d0600.should_check);
+        EXPECT_FALSE(d0600.is_scheduled_run);
+    }
 }
 
 // 4. #563 FishingFunnel 计数、周期摘要与 Reservoir Sampling p50/p95 精度验证。

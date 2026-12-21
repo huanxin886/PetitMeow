@@ -1089,6 +1089,35 @@
           }
         },
         {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "Global_FootprintsUnifiedPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            },
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            },
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            },
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            }
+          }
+        },
+        {
           "name": "interval",
           "label": "按统一长间隔顺便领取",
           "option": [
@@ -1169,6 +1198,66 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "unified_footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Global_FootprintsUnifiedPeriodicInterval": {
+      "type": "select",
+      "label": "统一周期领取粒度",
+      "description": "在自然整点或半点边界集中检查并批量领取络米足迹，启动后等待下一个自然边界触发，并于每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            },
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            },
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            },
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
+              }
+            },
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
+              }
+            },
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
+              }
+            },
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
               }
             }
           }
@@ -3244,6 +3333,20 @@
           }
         },
         {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "Fishing_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
+              }
+            }
+          }
+        },
+        {
           "name": "scheduled",
           "label": "每日定点集中领取",
           "option": [
@@ -3279,6 +3382,36 @@
             "PetitFixedFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
               }
             }
           }
@@ -4675,6 +4808,20 @@
           }
         },
         {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "CoastalFish_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
+              }
+            }
+          }
+        },
+        {
           "name": "scheduled",
           "label": "每日定点集中领取",
           "option": [
@@ -4710,6 +4857,36 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
               }
             }
           }
@@ -5387,6 +5564,20 @@
           }
         },
         {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "RiverFish_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
+              }
+            }
+          }
+        },
+        {
           "name": "scheduled",
           "label": "每日定点集中领取",
           "option": [
@@ -5422,6 +5613,36 @@
             "PetitRiverFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
               }
             }
           }
@@ -10204,6 +10425,20 @@
           }
         },
         {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "PondFish_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
+              }
+            }
+          }
+        },
+        {
           "name": "scheduled",
           "label": "每日定点集中领取",
           "option": [
@@ -10239,6 +10474,36 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
               }
             }
           }
