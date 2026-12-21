@@ -222,6 +222,77 @@ PETIT_TEST(JuicerMixedDrinkExcludesFishIngredients) {
     EXPECT_TRUE(juicer_fish_only.empty());
 }
 
+PETIT_TEST(FreeCookMixedDishesAndAutoExplore) {
+    // PR #1264：自由烹饪专属什锦菜在图鉴已同步但未收集时跳过；未同步时放行
+    petit::CookingPlanEntry free_dish{};
+    free_dish.recipe_id = "梦幻什锦砂锅";
+    free_dish.recipe_name = "梦幻什锦砂锅";
+    free_dish.appliance = "pot";
+    free_dish.category = "free";
+    free_dish.target_count = 2;
+    free_dish.ingredients = {{"any_fish", 1}, {"mushroom", 1}};
+
+    const auto skipped = petit::evaluate_free_cook_entry(free_dish, false, true);
+    EXPECT_FALSE(skipped.can_cook);
+    EXPECT_TRUE(skipped.is_free_only);
+    EXPECT_EQ(skipped.skip_reason, std::string("not_explored"));
+
+    const auto synced_ok = petit::evaluate_free_cook_entry(free_dish, true, true);
+    EXPECT_TRUE(synced_ok.can_cook);
+    EXPECT_TRUE(synced_ok.is_free_only);
+    EXPECT_TRUE(synced_ok.skip_reason.empty());
+
+    const auto unsynced_ok = petit::evaluate_free_cook_entry(free_dish, false, false);
+    EXPECT_TRUE(unsynced_ok.can_cook);
+    EXPECT_TRUE(unsynced_ok.is_free_only);
+
+    // PR #1264：未知结果终止计划，跳过类结果按 Skipped 分类
+    EXPECT_TRUE(petit::classify_cook_stop_reason("cook_other_dish") == petit::CookPlanOutcome::Unknown);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("cook_unverified") == petit::CookPlanOutcome::Unknown);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("not_explored") == petit::CookPlanOutcome::Skipped);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("free_cook_skipped") == petit::CookPlanOutcome::Skipped);
+
+    // PR #1233：批量自动探索候选校验（已学会 / 品质超上限 / 缺食材 / 可探索 + 榨汁机排鱼）
+    petit::CookingInventorySnapshot inv{};
+    inv.recognized = true;
+    inv.ingredient_counts = {{"any_fish", 3}, {"mushroom", 2}};
+
+    const auto learned = petit::evaluate_explore_candidate(free_dish, 3, 2, true, inv);
+    EXPECT_FALSE(learned.explorable);
+    EXPECT_EQ(learned.skip_reason, std::string("already_learned"));
+
+    const auto over_cap = petit::evaluate_explore_candidate(free_dish, 1, 2, false, inv);
+    EXPECT_FALSE(over_cap.explorable);
+    EXPECT_EQ(over_cap.skip_reason, std::string("quality_above_cap"));
+
+    const auto ok_explore = petit::evaluate_explore_candidate(free_dish, 3, 2, false, inv);
+    EXPECT_TRUE(ok_explore.explorable);
+    EXPECT_TRUE(ok_explore.free_only);
+    EXPECT_TRUE(ok_explore.skip_reason.empty());
+
+    petit::CookingPlanEntry juicer_free = free_dish;
+    juicer_free.recipe_id = "梦幻什锦饮";
+    juicer_free.appliance = "juicer";
+    const auto juicer_no_fish = petit::evaluate_explore_candidate(juicer_free, 3, 2, false, inv);
+    EXPECT_FALSE(juicer_no_fish.explorable);
+    EXPECT_EQ(juicer_no_fish.skip_reason, std::string("insufficient_ingredients"));
+
+    // 解析 explore 根字段与 category="free" 条目
+    const std::string explore_json = R"({
+        "explore": true,
+        "max_stars": 2,
+        "entries": [
+            {"name": "梦幻什锦砂锅", "appliance": "pot", "category": "free", "portions": 1}
+        ]
+    })";
+    const auto parsed = petit::parse_cooking_plan_json(explore_json);
+    EXPECT_TRUE(parsed.ok());
+    EXPECT_TRUE(parsed.value.explore_mode);
+    EXPECT_EQ(parsed.value.entries.size(), std::size_t{1});
+    EXPECT_EQ(parsed.value.entries[0].category, std::string("free"));
+    EXPECT_EQ(parsed.value.entries[0].appliance, std::string("pot"));
+}
+
 } // namespace
 
 int main() {

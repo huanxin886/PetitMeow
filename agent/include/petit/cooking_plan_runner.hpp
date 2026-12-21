@@ -169,6 +169,7 @@ struct CookingPlanEntry {
     std::string recipe_id;
     std::string recipe_name;
     std::string appliance;
+    std::string category; // #1264: "free" 表示自由烹饪专属什锦菜（无菜谱列表、无批量条）
     int target_count = 0; // 0 表示不限/跳过
     bool mastered = false;
     bool unlock_first = false;
@@ -179,9 +180,36 @@ struct CookingPlanSpec {
     std::vector<CookingPlanEntry> entries;
     std::map<std::string, IngredientReserve> reserves;
     int max_stars = 3;
+    bool explore_mode = false; // #1233: 自动探索模式（仅此模式执行探索）
     bool fallback_to_selected = true;
     bool explore_unmastered = false;
 };
+
+// ---- #1264 / #1233 自由烹饪混合菜与批量食谱自动探索 ----
+
+struct CookingInventorySnapshot;
+
+struct FreeCookPlanDecision {
+    bool can_cook = false;
+    bool is_free_only = false;
+    std::string skip_reason; // "", "not_explored"
+};
+
+struct ExploreCandidateCheck {
+    bool explorable = false;
+    bool free_only = false;
+    std::string skip_reason; // "", "already_learned", "quality_above_cap", "insufficient_ingredients"
+};
+
+FreeCookPlanDecision evaluate_free_cook_entry(const CookingPlanEntry& entry,
+                                              bool in_handbook_collection,
+                                              bool handbook_collection_synced);
+
+ExploreCandidateCheck evaluate_explore_candidate(const CookingPlanEntry& entry,
+                                                 int max_quality_rank,
+                                                 int required_slot_max_rank,
+                                                 bool already_learned_or_collected,
+                                                 const CookingInventorySnapshot& inventory);
 
 struct CookingInventorySnapshot {
     std::map<std::string, int> ingredient_counts;

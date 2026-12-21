@@ -434,7 +434,11 @@ std::vector<int> split_portions_to_batches(int portions, int max_batch) {
 }
 
 CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
-    if (stop_reason == "cook_start_unknown") return CookPlanOutcome::Unknown;
+    if (stop_reason == "cook_start_unknown" ||
+        stop_reason == "cook_other_dish" ||
+        stop_reason == "cook_unverified") {
+        return CookPlanOutcome::Unknown;
+    }
     if (stop_reason.empty() ||
         stop_reason == "portions_reached" ||
         stop_reason == "max_rounds_reached" ||
@@ -452,7 +456,9 @@ CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
         stop_reason == "radiant_slot" ||
         stop_reason == "no_slots" ||
         stop_reason == "unknown_slot" ||
-        stop_reason == "ingredient_choice_failed") {
+        stop_reason == "ingredient_choice_failed" ||
+        stop_reason == "free_cook_skipped" ||
+        stop_reason == "not_explored") {
         return CookPlanOutcome::Skipped;
     }
     return CookPlanOutcome::Failed;
@@ -523,6 +529,57 @@ std::vector<int> inventory_tabs_for_slot(const std::vector<std::string>& accepts
     return tabs;
 }
 
+FreeCookPlanDecision evaluate_free_cook_entry(const CookingPlanEntry& entry,
+                                              bool in_handbook_collection,
+                                              bool handbook_collection_synced) {
+    FreeCookPlanDecision out{};
+    out.is_free_only = (entry.category == "free");
+    if (!out.is_free_only) {
+        out.can_cook = true;
+        return out;
+    }
+    if (handbook_collection_synced && !in_handbook_collection) {
+        out.can_cook = false;
+        out.skip_reason = "not_explored";
+        return out;
+    }
+    out.can_cook = true;
+    return out;
+}
+
+ExploreCandidateCheck evaluate_explore_candidate(const CookingPlanEntry& entry,
+                                                 int max_quality_rank,
+                                                 int required_slot_max_rank,
+                                                 bool already_learned_or_collected,
+                                                 const CookingInventorySnapshot& inventory) {
+    ExploreCandidateCheck out{};
+    out.free_only = (entry.category == "free");
+    if (already_learned_or_collected) {
+        out.explorable = false;
+        out.skip_reason = "already_learned";
+        return out;
+    }
+    if (required_slot_max_rank > max_quality_rank) {
+        out.explorable = false;
+        out.skip_reason = "quality_above_cap";
+        return out;
+    }
+    for (const auto& req : entry.ingredients) {
+        if (!is_ingredient_allowed_for_appliance(req.name, entry.appliance)) {
+            out.explorable = false;
+            out.skip_reason = "insufficient_ingredients";
+            return out;
+        }
+    }
+    if (!has_enough_ingredients(entry, inventory)) {
+        out.explorable = false;
+        out.skip_reason = "insufficient_ingredients";
+        return out;
+    }
+    out.explorable = true;
+    return out;
+}
+
 Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
     CookingPlanSpec spec{};
     const std::string trimmed = trim_copy(json_text);
@@ -540,6 +597,9 @@ Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
         }
         if (const auto* ex = root.find("explore_unmastered"); ex && ex->is_bool()) {
             spec.explore_unmastered = ex->as_bool(false);
+        }
+        if (const auto* em = root.find("explore"); em && em->is_bool()) {
+            spec.explore_mode = em->as_bool(false);
         }
         if (const auto* ms = root.find("max_stars"); ms && ms->is_number()) {
             spec.max_stars = std::clamp(static_cast<int>(ms->as_int(3)), 1, 3);
@@ -595,6 +655,7 @@ Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
                 if (const auto* id = item.find("recipe_id"); id) e.recipe_id = id->as_string();
                 if (const auto* nm = item.find("recipe_name"); nm) e.recipe_name = nm->as_string();
                 if (const auto* ap = item.find("appliance"); ap) e.appliance = ap->as_string();
+                if (const auto* cat = item.find("category"); cat) e.category = cat->as_string();
                 if (e.recipe_name.empty()) {
                     if (const auto* nm2 = item.find("name"); nm2) e.recipe_name = nm2->as_string();
                 }
