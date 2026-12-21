@@ -9,8 +9,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 
@@ -59,10 +62,21 @@ class FishingStatsStore(
         var baseReelTimeouts: Int = 0,
         var baseTimeouts: Int = 0,
         var baseDurationSecs: Long = 0L,
+        // 对齐上游 #376：跨 06:00 结单写盘失败时置位，阻止后续事件污染旧切片并等待下次重试补写。
+        var rolloverBlocked: Boolean = false,
     )
+
+    /** 仅用于诊断与单测：查询指定会话是否处于跨日切分写盘阻塞态。 */
+    internal fun isRolloverBlocked(rawSessionId: String): Boolean = synchronized(lock) {
+        activeSliceByRawId[rawSessionId]?.rolloverBlocked == true
+    }
 
     private val _state = MutableStateFlow(FishingLedgerSnapshot.EMPTY)
     val state: StateFlow<FishingLedgerSnapshot> = _state.asStateFlow()
+
+    private val _commitEvents = MutableSharedFlow<HarvestSessionCommitEvent>(extraBufferCapacity = 64)
+    val commitEvents: SharedFlow<HarvestSessionCommitEvent> = _commitEvents.asSharedFlow()
+    private val revisionFloorBySession = LinkedHashMap<String, Long>()
 
     private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
     val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
@@ -179,6 +193,7 @@ class FishingStatsStore(
             sessionsById.clear()
             activeSliceByRawId.clear()
             seenCaptureIds.clear()
+            revisionFloorBySession.clear()
             activeFallbackSessionId = null
             val nowMs = clock()
             val parsed = when (
@@ -214,7 +229,12 @@ class FishingStatsStore(
             if (parsed != null) {
                 for (session in parsed.sessions) {
                     if (session.sessionId.isBlank() || session.dayKey.isBlank()) continue
-                    sessionsById[session.sessionId] = FishingStatsAggregator.sanitizeSession(session)
+                    val sanitized = FishingStatsAggregator.sanitizeSession(session)
+                    sessionsById[session.sessionId] = sanitized
+                    revisionFloorBySession[session.sessionId] = maxOf(
+                        revisionFloorBySession[session.sessionId] ?: 0L,
+                        sanitized.revision,
+                    )
                 }
                 pruneRetentionLocked()
             }
@@ -370,32 +390,115 @@ class FishingStatsStore(
     fun onMetric(payload: ParsedMetricPayload) {
         val phase = payload.phase ?: return
         if (phase !in FISHING_METRIC_PHASES) return
+        val eventsToEmit = ArrayList<HarvestSessionCommitEvent>(2)
         synchronized(lock) {
             val nowMs = clock()
+            val runIdHint = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() }
+            var committedSessions = LinkedHashMap(sessionsById)
+            var committedSuppressed = HashSet(suppressedSessionIds)
+            var committedSlices = snapshotActiveSlicesLocked()
+            var committedSeenCaptureIds = LinkedHashSet(seenCaptureIds)
+            var committedFallback = activeFallbackSessionId
+            val prevRevisions = HashMap<String, FishingSessionRecord>(sessionsById)
+            val rolloverEvents = ArrayList<HarvestSessionCommitEvent>(1)
+
+            val onRolloverCommitted: (FishingSessionRecord, String) -> Unit = { sealedPrev, rawSessionId ->
+                prevRevisions[sealedPrev.sessionId] = sealedPrev
+                committedSessions[sealedPrev.sessionId] = sealedPrev
+                committedSlices.remove(rawSessionId)
+                rolloverEvents.add(
+                    HarvestSessionCommitEvent(
+                        runId = sealedPrev.runId,
+                        dayKey = sealedPrev.dayKey,
+                        sessionId = sealedPrev.sessionId,
+                        revision = sealedPrev.revision,
+                        scene = "fish",
+                        reason = "rollover",
+                        status = sealedPrev.status,
+                        catches = sealedPrev.catches,
+                        occurredAtMs = sealedPrev.updatedAtMs,
+                    ),
+                )
+            }
+
             val mutated = when (phase) {
                 PHASE_SESSION_START -> {
                     handleSessionStartLocked(payload, nowMs)
                     true
                 }
-                PHASE_CATCH -> handleCatchLocked(payload, nowMs)
-                PHASE_SESSION_END -> {
-                    handleSessionEndLocked(payload, nowMs)
-                    true
-                }
+                PHASE_SESSION_META -> handleSessionMetaLocked(payload, nowMs)
+                PHASE_CATCH -> handleCatchLocked(payload, nowMs, runIdHint, onRolloverCommitted)
+                PHASE_SESSION_END -> handleSessionEndLocked(payload, nowMs, runIdHint, onRolloverCommitted)
                 else -> false
             }
-            if (!mutated) return
+            if (!mutated) {
+                eventsToEmit.addAll(rolloverEvents)
+                return@synchronized
+            }
+            val commitEventsToEmit = ArrayList<HarvestSessionCommitEvent>(2)
+            for ((sid, rec) in sessionsById.entries.toList()) {
+                val before = prevRevisions[sid]
+                if (before != rec) {
+                    val floor = revisionFloorBySession[sid] ?: 0L
+                    val nextRev = maxOf(rec.revision, floor) + 1L
+                    val stamped = rec.copy(
+                        revision = nextRev,
+                        runId = runIdHint ?: rec.runId,
+                    )
+                    sessionsById[sid] = stamped
+                    val reason = when {
+                        stamped.status != FishingSessionRecord.STATUS_RUNNING && stamped.rolloverSplit -> "rollover"
+                        stamped.status != FishingSessionRecord.STATUS_RUNNING -> "finish"
+                        stamped.catches > (before?.catches ?: 0) -> "catch"
+                        stamped.radiantCatches > (before?.radiantCatches ?: 0) ||
+                            stamped.newCatches > (before?.newCatches ?: 0) -> "upgrade"
+                        else -> "progress"
+                    }
+                    commitEventsToEmit.add(
+                        HarvestSessionCommitEvent(
+                            runId = stamped.runId,
+                            dayKey = stamped.dayKey,
+                            sessionId = stamped.sessionId,
+                            revision = stamped.revision,
+                            scene = "fish",
+                            reason = reason,
+                            status = stamped.status,
+                            catches = stamped.catches,
+                            occurredAtMs = nowMs,
+                        ),
+                    )
+                }
+            }
             pruneRetentionLocked()
-            publishLocked()
             if (!persistLocked(nowMs)) {
                 _persistFailureCount += 1
+                sessionsById.clear()
+                sessionsById.putAll(committedSessions)
+                suppressedSessionIds.clear()
+                suppressedSessionIds.addAll(committedSuppressed)
+                restoreActiveSlicesLocked(committedSlices)
+                seenCaptureIds.clear()
+                seenCaptureIds.addAll(committedSeenCaptureIds)
+                activeFallbackSessionId = committedFallback
+                publishLocked()
                 Timber.w(
-                    "FishingStatsStore.onMetric persist failed: phase=%s, sessionId=%s, failures=%d",
+                    "FishingStatsStore.onMetric persist failed (rolled back): phase=%s, sessionId=%s, failures=%d",
                     phase,
                     payload.extras["session_id"].orEmpty(),
                     _persistFailureCount,
                 )
+                eventsToEmit.addAll(rolloverEvents)
+            } else {
+                publishLocked()
+                eventsToEmit.addAll(rolloverEvents)
+                for (ev in commitEventsToEmit) {
+                    revisionFloorBySession[ev.sessionId] = ev.revision
+                    eventsToEmit.add(ev)
+                }
             }
+        }
+        for (ev in eventsToEmit) {
+            _commitEvents.tryEmit(ev)
         }
     }
 
@@ -421,12 +524,21 @@ class FishingStatsStore(
         }
         activeSliceByRawId.keys.retainAll(setOf(sessionId))
 
+        val targetQuality = extractStrategyField(payload, "target_quality")
+        val patrolStrategy = extractStrategyField(payload, "patrol_strategy")
+        val castStrategy = extractStrategyField(payload, "cast_strategy")
+        val lineModel = extractStrategyField(payload, "line_model")
+
         val existing = sessionsById[currentSliceId]
         if (existing != null) {
             val resumed = existing.copy(
                 mode = mode.wire,
                 status = FishingSessionRecord.STATUS_RUNNING,
                 updatedAtMs = nowMs,
+                targetQuality = targetQuality ?: existing.targetQuality,
+                patrolStrategy = patrolStrategy ?: existing.patrolStrategy,
+                castStrategy = castStrategy ?: existing.castStrategy,
+                lineModel = lineModel ?: existing.lineModel,
             )
             sessionsById[currentSliceId] = resumed
             if (sessionId !in activeSliceByRawId) {
@@ -445,6 +557,10 @@ class FishingStatsStore(
             endedAtMs = null,
             durationSecs = 0L,
             status = FishingSessionRecord.STATUS_RUNNING,
+            targetQuality = targetQuality,
+            patrolStrategy = patrolStrategy,
+            castStrategy = castStrategy,
+            lineModel = lineModel,
         )
         sessionsById[sessionId] = created
         activeSliceByRawId[sessionId] = ActiveSliceState(
@@ -454,7 +570,40 @@ class FishingStatsStore(
         )
     }
 
-    private fun handleCatchLocked(payload: ParsedMetricPayload, nowMs: Long): Boolean {
+    private fun handleSessionMetaLocked(payload: ParsedMetricPayload, nowMs: Long): Boolean {
+        val targetQuality = extractStrategyField(payload, "target_quality")
+        val patrolStrategy = extractStrategyField(payload, "patrol_strategy")
+        val castStrategy = extractStrategyField(payload, "cast_strategy")
+        val lineModel = extractStrategyField(payload, "line_model")
+        if (targetQuality == null && patrolStrategy == null && castStrategy == null && lineModel == null) {
+            return false
+        }
+        val mode = resolveMode(payload)
+        val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
+        if (rawSid in suppressedSessionIds) return false
+        val sliceId = activeSliceByRawId[rawSid]?.currentSliceId ?: rawSid
+        val existing = sessionsById[sliceId] ?: return false
+        val updated = existing.copy(
+            updatedAtMs = maxOf(existing.updatedAtMs, nowMs),
+            targetQuality = targetQuality ?: existing.targetQuality,
+            patrolStrategy = patrolStrategy ?: existing.patrolStrategy,
+            castStrategy = castStrategy ?: existing.castStrategy,
+            lineModel = lineModel ?: existing.lineModel,
+        )
+        if (updated == existing) return false
+        sessionsById[sliceId] = updated
+        return true
+    }
+
+    private fun extractStrategyField(payload: ParsedMetricPayload, key: String): String? =
+        payload.extras[key]?.trim()?.takeIf(String::isNotEmpty)
+
+    private fun handleCatchLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        runIdHint: String?,
+        onRolloverCommitted: (FishingSessionRecord, String) -> Unit,
+    ): Boolean {
         val mode = resolveMode(payload)
         val durationFromPayload = counterDurationSecs(payload)
         val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
@@ -480,7 +629,14 @@ class FishingStatsStore(
             incomingDurationSecs = durationFromPayload,
             requirePostBoundaryActivity = false,
             endPayload = null,
-        )
+            runIdHint = runIdHint,
+            onRolloverCommitted = onRolloverCommitted,
+        ) ?: run {
+            if (captureId != null) {
+                seenCaptureIds.remove("$rawSid|$captureId")
+            }
+            return false
+        }
 
         val rawFishName = payload.extras["fish_name"]
         val canonicalName = FishRarityCatalog.canonicalDisplayName(rawFishName)
@@ -590,14 +746,19 @@ class FishingStatsStore(
         }
     }
 
-    private fun handleSessionEndLocked(payload: ParsedMetricPayload, nowMs: Long) {
+    private fun handleSessionEndLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        runIdHint: String?,
+        onRolloverCommitted: (FishingSessionRecord, String) -> Unit,
+    ): Boolean {
         val mode = resolveMode(payload)
         val durationFromPayload = counterDurationSecs(payload)
         val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
         if (suppressedSessionIds.remove(rawSid)) {
             activeSliceByRawId.remove(rawSid)?.let { suppressedSessionIds.remove(it.currentSliceId) }
             if (rawSid == activeFallbackSessionId) activeFallbackSessionId = null
-            return
+            return false
         }
 
         val (slice, existingInitial) = ensureActiveSliceLocked(rawSid, mode, nowMs, durationFromPayload)
@@ -606,7 +767,7 @@ class FishingStatsStore(
             if (rawSid == activeFallbackSessionId || slice.currentSliceId == activeFallbackSessionId) {
                 activeFallbackSessionId = null
             }
-            return
+            return false
         }
 
         val existing = rolloverIfNeededLocked(
@@ -616,7 +777,9 @@ class FishingStatsStore(
             incomingDurationSecs = durationFromPayload,
             requirePostBoundaryActivity = true,
             endPayload = payload,
-        )
+            runIdHint = runIdHint,
+            onRolloverCommitted = onRolloverCommitted,
+        ) ?: return false
 
         val finalStatus = normalizeEndStatus(payload.extras["status"])
         val rawInterruptReason = (payload.extras["interrupt_reason"] ?: payload.extras["stop_reason"])
@@ -671,12 +834,17 @@ class FishingStatsStore(
             reelTimeouts = finalReelTimeouts,
             timeouts = finalTimeouts,
             redEvents = finalRed,
+            targetQuality = extractStrategyField(payload, "target_quality") ?: existing.targetQuality,
+            patrolStrategy = extractStrategyField(payload, "patrol_strategy") ?: existing.patrolStrategy,
+            castStrategy = extractStrategyField(payload, "cast_strategy") ?: existing.castStrategy,
+            lineModel = extractStrategyField(payload, "line_model") ?: existing.lineModel,
         )
         sessionsById[slice.currentSliceId] = FishingStatsAggregator.sanitizeSession(updated)
         activeSliceByRawId.remove(rawSid)
         if (rawSid == activeFallbackSessionId || slice.currentSliceId == activeFallbackSessionId) {
             activeFallbackSessionId = null
         }
+        return true
     }
 
     /**
@@ -688,7 +856,9 @@ class FishingStatsStore(
      *    `startedAtMs`，避免产生空幽灵片；
      * 3. 跨越 >24h 多日时，旧片在次日 06:00 封口、新片在 `targetDayKey` 06:00 开启，中间空日不建空片；
      * 4. 被切走的旧片置 `STATUS_COMPLETED + rolloverSplit = true + interruptReason = null`，避免被
-     *    [FishingStatsAggregator.sanitizeSession] 与 UI 误判为异常中断，真实中断原因仅落入末片。
+     *    [FishingStatsAggregator.sanitizeSession] 与 UI 误判为异常中断，真实中断原因仅落入末片；
+     * 5. 对齐上游 #376：旧片封口必须先落盘成功才推进新片；若落盘失败则完整回滚旧片并置 `rolloverBlocked=true`
+     *    返回 `null`，阻止 06:00+ 数据写入旧片，待下次调用先补写旧片再切日。
      */
     private fun rolloverIfNeededLocked(
         slice: ActiveSliceState,
@@ -697,9 +867,14 @@ class FishingStatsStore(
         incomingDurationSecs: Long?,
         requirePostBoundaryActivity: Boolean,
         endPayload: ParsedMetricPayload?,
-    ): FishingSessionRecord {
+        runIdHint: String?,
+        onRolloverCommitted: (FishingSessionRecord, String) -> Unit,
+    ): FishingSessionRecord? {
         val targetDayKey = serverGameDayKey(nowMs, zoneId)
-        if (targetDayKey <= slice.dayKey) return existing
+        if (targetDayKey <= slice.dayKey) {
+            slice.rolloverBlocked = false
+            return existing
+        }
 
         val targetDayStartMs = gameDayStartEpochMs(targetDayKey, zoneId)
         if (!hasSubstantialActivity(existing)) {
@@ -709,6 +884,7 @@ class FishingStatsStore(
                 updatedAtMs = nowMs,
             )
             slice.dayKey = targetDayKey
+            slice.rolloverBlocked = false
             sessionsById[slice.currentSliceId] = migrated
             return migrated
         }
@@ -740,10 +916,13 @@ class FishingStatsStore(
             val hasDurationDelta = nowMs > targetDayStartMs ||
                 (incomingDurationSecs != null && incomingDurationSecs > slice.baseDurationSecs + prevFinalDuration)
             if (!hasCounterDelta && !hasDurationDelta) {
+                slice.rolloverBlocked = false
                 return existing
             }
         }
 
+        val sealedFloor = revisionFloorBySession[slice.currentSliceId] ?: 0L
+        val sealedRevision = maxOf(existing.revision, sealedFloor) + 1L
         val sealedPrev = FishingStatsAggregator.sanitizeSession(
             existing.copy(
                 status = FishingSessionRecord.STATUS_COMPLETED,
@@ -753,9 +932,27 @@ class FishingStatsStore(
                 endedAtMs = prevDayEndMs,
                 updatedAtMs = prevDayEndMs,
                 durationSecs = prevFinalDuration,
+                revision = sealedRevision,
+                runId = runIdHint ?: existing.runId,
             ),
         )
         sessionsById[slice.currentSliceId] = sealedPrev
+        if (!persistLocked(prevDayEndMs)) {
+            // 跨日封口落盘失败：完整回滚旧片状态并保持 dayKey/slice 不变，等待下次调用重试。
+            sessionsById[slice.currentSliceId] = existing
+            slice.rolloverBlocked = true
+            _persistFailureCount += 1
+            Timber.w(
+                "FishingStatsStore.rolloverIfNeededLocked persist failed: rawSessionId=%s, dayKey=%s, failures=%d",
+                slice.rawSessionId,
+                slice.dayKey,
+                _persistFailureCount,
+            )
+            return null
+        }
+        slice.rolloverBlocked = false
+        revisionFloorBySession[sealedPrev.sessionId] = sealedPrev.revision
+        onRolloverCommitted(sealedPrev, slice.rawSessionId)
 
         slice.baseCasts += sealedPrev.casts
         slice.baseCatches += sealedPrev.catches
@@ -785,6 +982,10 @@ class FishingStatsStore(
             status = FishingSessionRecord.STATUS_RUNNING,
             rolloverSplit = false,
             parentSessionId = slice.rawSessionId,
+            targetQuality = sealedPrev.targetQuality,
+            patrolStrategy = sealedPrev.patrolStrategy,
+            castStrategy = sealedPrev.castStrategy,
+            lineModel = sealedPrev.lineModel,
         )
         sessionsById[nextSliceId] = fresh
         return fresh
@@ -1029,6 +1230,7 @@ class FishingStatsStore(
 
     companion object {
         const val PHASE_SESSION_START = "fish_session_start"
+        const val PHASE_SESSION_META = "fish_session_meta"
         const val PHASE_CATCH = "fish_catch"
         const val PHASE_SESSION_END = "fish_session_end"
         const val LEDGER_FILE_NAME = "ledger.json"
@@ -1038,6 +1240,7 @@ class FishingStatsStore(
 
         val FISHING_METRIC_PHASES: Set<String> = setOf(
             PHASE_SESSION_START,
+            PHASE_SESSION_META,
             PHASE_CATCH,
             PHASE_SESSION_END,
         )

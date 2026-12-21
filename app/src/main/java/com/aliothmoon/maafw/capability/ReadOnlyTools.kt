@@ -278,6 +278,9 @@ private suspend fun buildSetupStatusJson(platform: CapabilityPlatform, ctx: Capa
     val projectReady = platform.projectRepository.state.value is ProjectState.Ready
     val runnerPhase = platform.runnerPort.state.value.phase
     val activePage = config.configuration(config.activeConfigurationId)
+    val effectiveControllerName = config.activeControllerName?.takeIf { it.isNotBlank() }
+        ?: (platform.projectRepository.state.value as? ProjectState.Ready)
+            ?.definition?.controllers?.firstOrNull()?.name
 
     val requirements = buildList {
         if (!projectReady) add("PI resource bundle is not loaded yet.")
@@ -326,7 +329,7 @@ private suspend fun buildSetupStatusJson(platform: CapabilityPlatform, ctx: Capa
                             put("name", page.name)
                             put("active", page.id == config.activeConfigurationId)
                             put("task_count", page.tasks.size)
-                            put("enabled_count", page.tasks.count { it.enabled })
+                            put("enabled_count", page.tasks.count { it.isEnabledForController(effectiveControllerName) })
                             put(
                                 "loop_settings",
                                 buildJsonObject {

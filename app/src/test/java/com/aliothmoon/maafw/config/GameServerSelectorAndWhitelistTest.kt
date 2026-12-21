@@ -265,8 +265,10 @@ class GameServerSelectorAndWhitelistTest {
         val def = (loaded as ProjectLoadResult.Ready).definition
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
 
-        val expectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise")
-        val expectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "甩枪直达", "0.3.7 极速精准")
+        val baseExpectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive")
+        val baseExpectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "直推快瞄", "0.3.7 极速精准", "4.0 全时段自适应")
+        val coastalExpectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast", "adaptive_flick", "independent_reticle", "v037_fast_precise", "v040_adaptive")
+        val coastalExpectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "直推快瞄", "甩狙 2.0", "独立标定瞄准", "0.3.7 极速精准", "4.0 全时段自适应")
         val taskOptionPairs = listOf(
             "PetitFixedFishing" to "Fishing_CastStrategy",
             "PetitCoastalFishing" to "CoastalFish_CastStrategy",
@@ -281,6 +283,8 @@ class GameServerSelectorAndWhitelistTest {
             assertTrue("Option $optionName should be Select", opt != null)
             opt!!
             assertEquals("v034_classic", opt.defaultCase)
+            val expectedCases = if (optionName == "CoastalFish_CastStrategy") coastalExpectedCases else baseExpectedCases
+            val expectedLabels = if (optionName == "CoastalFish_CastStrategy") coastalExpectedLabels else baseExpectedLabels
             assertEquals(expectedCases, opt.cases.map { it.name })
             assertEquals(expectedLabels, opt.cases.map { it.label })
 
@@ -335,8 +339,8 @@ class GameServerSelectorAndWhitelistTest {
             assertTrue("Expected Valid S1 config for ${item.entry}, got $normalized", normalized is PiNormalizedConfigResult.Valid)
         }
 
-        // 所有声明的抛竿策略（含 v037_fast_precise）均须通过 PetitCoastalFishing 端到端 S1 预检，严禁枚举漂移
-        for (strategy in expectedCases) {
+        // 所有声明的抛竿策略（含 v037_fast_precise / adaptive_flick / independent_reticle）均须通过 PetitCoastalFishing 端到端 S1 预检，严禁枚举漂移
+        for (strategy in coastalExpectedCases) {
             val singleCfgId = RunConfigurationId("cfg-coastal-cast-$strategy")
             val singleCfg = UserConfiguration(
                 initialized = true,

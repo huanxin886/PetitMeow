@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
+import com.aliothmoon.maafw.notification.NotificationRuntimeEvent
+import com.aliothmoon.maafw.notification.NotificationRuntimeEventBus
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
@@ -565,8 +567,67 @@ object LiveRunMetricsBus {
         AccountScopedStatsBus.onMetric(payload)
         FishingStatsBus.onMetric(payload)
         HarvestStatsBus.onMetric(payload)
+        com.aliothmoon.maafw.stats.PickupStatsBus.onMetric(payload)
         AlbumProgressBus.onMetric(payload)
         RedeemCodeSyncBus.onMetric(payload)
+        dispatchNotificationRuntimeEvent(payload)
+    }
+
+    private fun dispatchNotificationRuntimeEvent(payload: ParsedMetricPayload) {
+        when (payload.phase) {
+            "fishing_no_catch_alert" -> {
+                val task = payload.task?.takeIf(String::isNotBlank) ?: payload.extras["task"].orEmpty()
+                val mode = payload.extras["mode"].orEmpty()
+                val active = payload.extras["active"]?.equals("true", ignoreCase = true) ?: false
+                val cycle = payload.extras["cycle"]?.toIntOrNull()
+                    ?: payload.counters["cycle"]?.toInt()
+                    ?: 0
+                val elapsedS = payload.extras["elapsed_s"]?.toDoubleOrNull()?.toInt()
+                    ?: payload.counters["elapsed_s"]?.toInt()
+                    ?: 0
+                NotificationRuntimeEventBus.emit(
+                    NotificationRuntimeEvent.NoCatchAlert(
+                        task = task,
+                        mode = mode,
+                        active = active,
+                        cycle = cycle,
+                        elapsedSeconds = elapsedS,
+                    ),
+                )
+            }
+
+            "fishing_radiant_catch" -> {
+                val task = payload.task?.takeIf(String::isNotBlank) ?: payload.extras["task"].orEmpty()
+                val mode = payload.extras["mode"].orEmpty()
+                val fishName = payload.extras["fish_name"].orEmpty()
+                val castIndex = payload.extras["cast_index"]?.toIntOrNull()
+                    ?: payload.counters["cast_index"]?.toInt()
+                    ?: 0
+                NotificationRuntimeEventBus.emit(
+                    NotificationRuntimeEvent.RadiantCatch(
+                        task = task,
+                        mode = mode,
+                        fishName = fishName,
+                        castIndex = castIndex,
+                    ),
+                )
+            }
+
+            "woodcutting_progress" -> {
+                val task = payload.task?.takeIf(String::isNotBlank) ?: payload.extras["task"].orEmpty()
+                val count = payload.extras["count"]?.toIntOrNull()
+                    ?: payload.counters["count"]?.toInt()
+                    ?: 0
+                val unit = payload.extras["unit"].orEmpty().ifBlank { "confirmed" }
+                NotificationRuntimeEventBus.emit(
+                    NotificationRuntimeEvent.WoodcuttingProgress(
+                        task = task,
+                        count = count,
+                        unit = unit,
+                    ),
+                )
+            }
+        }
     }
 }
 

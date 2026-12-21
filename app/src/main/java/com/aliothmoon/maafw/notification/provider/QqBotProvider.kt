@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.notification.provider
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
@@ -53,19 +54,37 @@ class QqBotProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
         val settings = frozenSettings ?: settingsManager.current()
         val rendered = QqBotMessageFormatter.formatReport(
             report = report,
             labels = renderText?.let(QqBotLabels::resolve) ?: QqBotLabels(),
         )
-        return sendRendered(rendered = rendered, settings = settings)
+        return sendRendered(rendered = rendered, settings = settings, deliveryGuard = deliveryGuard)
     }
 
     private suspend fun sendRendered(
         rendered: QqBotRenderedMessage,
         settings: NotificationSettings,
+        deliveryGuard: NotificationDeliveryGuard? = null,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val appId = settings.qqBotAppId.trim()
         if (appId.isEmpty()) {
             return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_qqbot_appid_empty))
@@ -98,12 +117,15 @@ class QqBotProvider(
                     templateId = settings.qqBotMarkdownTemplateId,
                     sandbox = sandbox,
                     replyToMsgId = null,
+                    deliveryGuard = deliveryGuard,
                 )
             ) {
                 is QqBotSendResult.Success -> NotificationSendResult.Success
                 is QqBotSendResult.Failed -> NotificationSendResult.Failed(result.message)
                 is QqBotSendResult.Transient -> NotificationSendResult.Transient(result.message)
             }
+        } catch (e: DeliveryAbortedByGuardException) {
+            throw e
         } catch (e: CancellationException) {
             throw e
         } catch (err: Throwable) {

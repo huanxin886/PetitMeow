@@ -79,9 +79,24 @@ internal fun applyEnableOnPage(
     taskName: String,
     enabled: Boolean,
     taskId: String?,
+    controllerName: String? = null,
 ): Pair<RunConfiguration, String> {
     val target = findConfiguredTaskOrThrow(page, taskName, taskId)
-    val nextTasks = page.tasks.map { if (it.instanceId == target.instanceId) it.copy(enabled = enabled) else it }
+    val normalizedController = controllerName?.takeIf { it.isNotBlank() }
+    val nextTasks = page.tasks.map {
+        if (it.instanceId == target.instanceId) {
+            it.copy(
+                enabled = enabled,
+                enabledByController = if (normalizedController != null) {
+                    it.enabledByController + (normalizedController to enabled)
+                } else {
+                    it.enabledByController
+                },
+            )
+        } else {
+            it
+        }
+    }
     return page.copy(tasks = nextTasks) to target.instanceId
 }
 
@@ -160,6 +175,7 @@ internal fun applyOptionOnPage(
     optionKey: String,
     rawValue: JsonElement,
     taskId: String?,
+    merge: Boolean = false,
 ): Pair<RunConfiguration, JsonElement> {
     val taskDef = def.task(taskName)
     require(taskDef != null && isPublicTask(taskDef)) { "Unknown or hidden task '$taskName'" }
@@ -168,7 +184,12 @@ internal fun applyOptionOnPage(
     val optDef = def.options[optionKey]
         ?: throw IllegalArgumentException("Option definition '$optionKey' not found")
     val target = findConfiguredTaskOrThrow(page, taskName, taskId)
-    val (validated, safeEcho) = parseAndValidateOptionValue(optDef, rawValue, target.optionValues[optionKey])
+    val (validated, safeEcho) = parseAndValidateOptionValue(
+        opt = optDef,
+        raw = rawValue,
+        existing = target.optionValues[optionKey],
+        merge = merge,
+    )
     val nextTasks = page.tasks.map { t ->
         if (t.instanceId == target.instanceId) {
             t.copy(optionValues = t.optionValues + (optionKey to validated))
@@ -183,7 +204,14 @@ internal fun parseAndValidateOptionValue(
     opt: OptionDefinition,
     raw: JsonElement,
     existing: OptionValue? = null,
-): Pair<OptionValue, JsonElement> = when (opt) {
+    merge: Boolean = false,
+): Pair<OptionValue, JsonElement> {
+    if (merge && opt !is OptionDefinition.Input) {
+        throw IllegalArgumentException(
+            "Option '${opt.name}' does not support merge=true; only multi-field input options support merge",
+        )
+    }
+    return when (opt) {
     is OptionDefinition.Select -> {
         val prim = raw as? JsonPrimitive
         require(prim != null && prim.isString) { "Option '${opt.name}' expects a string case name" }
@@ -231,15 +259,25 @@ internal fun parseAndValidateOptionValue(
     is OptionDefinition.Input -> {
         val obj = raw as? JsonObject
             ?: throw IllegalArgumentException("Option '${opt.name}' expects an object mapping field name to string")
+        if (merge && obj.isEmpty()) {
+            throw IllegalArgumentException("Merging option '${opt.name}' requires at least one field")
+        }
         val allowedFields = opt.fields.associateBy { it.name }
         val baseValues = LinkedHashMap<String, String>()
         val existingInputs = existing as? OptionValue.Inputs
         for (f in opt.fields) {
-            baseValues[f.name] = existingInputs?.values?.get(f.name) ?: if (f.password) "" else f.default
+            baseValues[f.name] = when {
+                f.password -> existingInputs?.values?.get(f.name) ?: ""
+                merge -> existingInputs?.values?.get(f.name) ?: f.default
+                else -> f.default
+            }
         }
         for ((fk, fv) in obj) {
             val fieldDef = allowedFields[fk]
                 ?: throw IllegalArgumentException("Option '${opt.name}' has no field '$fk'")
+            require(!fieldDef.password) {
+                "Option '${opt.name}.$fk' is an encrypted password field and cannot be modified via MCP"
+            }
             val prim = fv as? JsonPrimitive
                 ?: throw IllegalArgumentException("Option '${opt.name}.$fk' must be a scalar value")
             val text = prim.content
@@ -257,6 +295,7 @@ internal fun parseAndValidateOptionValue(
         }
         OptionValue.Inputs(values = baseValues, secretFields = secretFields) to echo
     }
+}
 }
 
 private fun resolveSwitchBoolCase(opt: OptionDefinition.Switch, value: Boolean): String {

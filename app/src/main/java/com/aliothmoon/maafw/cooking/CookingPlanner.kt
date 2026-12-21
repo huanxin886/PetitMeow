@@ -25,6 +25,132 @@ object CookingPlanner {
 
     private val lenientJson = Json { ignoreUnknownKeys = true }
 
+    /** PR #1277 / #1317：榨汁机不可放入的食材标签（鱼类、肉与非贝类海鲜；贝类、蛋、奶及其他厨具不受限）。 */
+    val JUICER_BANNED_TAGS: Set<String> = setOf(
+        "any_fish",
+        "freshwater_fish",
+        "sea_fish",
+        "any_seafood",
+        "crab",
+        "shrimp",
+        "lobster",
+        "sea_urchin",
+        "meat",
+    )
+
+    /** 兼容别名（PR #1277）。 */
+    val FISH_INGREDIENT_TAGS: Set<String> = setOf("any_fish", "freshwater_fish", "sea_fish")
+
+    /** PR #1277 / #1317：判断指定食材标签或大类是否允许放入给定厨具。 */
+    fun isIngredientAllowedForAppliance(
+        ingredientToken: String,
+        appliance: CookingAppliance,
+        materialCategory: String? = null,
+    ): Boolean {
+        if (appliance == CookingAppliance.JUICER) {
+            if (materialCategory.equals("aquatic", ignoreCase = true)) return false
+            val norm = ingredientToken.trim().lowercase(Locale.ROOT)
+            if (norm in JUICER_BANNED_TAGS || norm == "aquatic") return false
+        }
+        return true
+    }
+
+    /** PR #1317：按材料大类与完整标签集判断是否允许放入给定厨具（带 shellfish 的贝类优先放行）。 */
+    fun isMaterialAllowedForAppliance(
+        materialCategory: String?,
+        cookingTags: Collection<String>,
+        appliance: CookingAppliance,
+    ): Boolean {
+        if (appliance != CookingAppliance.JUICER) return true
+        if (materialCategory.equals("aquatic", ignoreCase = true)) return false
+        val normTags = cookingTags.map { it.trim().lowercase(Locale.ROOT) }
+        if ("shellfish" in normTags) return true
+        return normTags.none { it in JUICER_BANNED_TAGS }
+    }
+
+    /** PR #1264：判断菜谱是否为仅限自由烹饪的什锦类专属菜（无菜谱列表入口与批量条）。 */
+    fun isFreeOnlyDish(recipe: CookingRecipe): Boolean = recipe.category == CookingCategory.FREE
+
+    /**
+     * PR #1233 / #1264：筛选可自动探索的新食谱（未学会且未收录于图鉴、所需食材槽品质不超过上限、库存足够 1 份）。
+     * 排序优先级：常规菜谱优先于自由烹饪什锦菜，再按品质从低到高、体力从低到高与名称排序。
+     */
+    fun findExplorableRecipes(
+        catalog: List<CookingRecipe>,
+        inventory: Map<String, Int>,
+        masteredIds: Set<String> = emptySet(),
+        collectedIds: Set<String> = emptySet(),
+        maxQuality: CookingQuality? = null,
+        filter: CookingPlanFilter = CookingPlanFilter(),
+    ): List<CookingRecipe> {
+        val knownIds = masteredIds + collectedIds
+        val filtered = filterRecipes(catalog, filter.copy(onlyUnmastered = false), emptySet())
+        return filtered.filter { recipe ->
+            if (recipe.id in knownIds || recipe.name in knownIds) return@filter false
+            if (maxQuality != null) {
+                val maxSlotRank = recipe.ingredients.maxOfOrNull { CookingQuality.fromRaw(it.quality).rank }
+                    ?: recipe.quality.rank
+                if (maxSlotRank > maxQuality.rank) return@filter false
+            }
+            val (craftable, _) = evaluateRecipeAgainstInventory(recipe, inventory)
+            craftable > 0
+        }.sortedWith(
+            compareBy<CookingRecipe> { isFreeOnlyDish(it) }
+                .thenBy { it.quality.rank }
+                .thenBy { it.stamina }
+                .thenBy { it.name },
+        )
+    }
+
+    /**
+     * PR #1233 / #1264：生成批量自动探索计划（每道新菜仅安排 1 轮/1 份，并逐道扣减模拟库存，
+     * 同时遵循 PR #1277 榨汁机排除鱼类规则）。
+     */
+    fun buildAutoExplorePlan(
+        catalog: List<CookingRecipe>,
+        inventory: Map<String, Int>,
+        masteredIds: Set<String> = emptySet(),
+        collectedIds: Set<String> = emptySet(),
+        maxQuality: CookingQuality? = null,
+        maxEntries: Int = MAX_COOKING_PLAN_ENTRIES,
+        filter: CookingPlanFilter = CookingPlanFilter(),
+    ): CookingPlanPreview {
+        val safeMax = maxEntries.coerceIn(1, MAX_COOKING_PLAN_ENTRIES)
+        val remainingStock = inventory.mapValues { max(0, it.value) }.toMutableMap()
+        val chosen = mutableListOf<CookingPlanEntry>()
+        val usedIds = mutableSetOf<String>()
+
+        while (chosen.size < safeMax) {
+            val candidates = findExplorableRecipes(
+                catalog = catalog,
+                inventory = remainingStock,
+                masteredIds = masteredIds,
+                collectedIds = collectedIds + usedIds,
+                maxQuality = maxQuality,
+                filter = filter,
+            )
+            val next = candidates.firstOrNull { it.id !in usedIds } ?: break
+            for (slot in next.ingredients) {
+                val key = pickBestIngredientKey(slot, remainingStock, next.appliance) ?: break
+                remainingStock[key] = max(0, (remainingStock[key] ?: 0) - 1)
+            }
+            usedIds.add(next.id)
+            chosen.add(
+                CookingPlanEntry(
+                    recipeId = next.id,
+                    appliance = next.appliance,
+                    rounds = 1,
+                ),
+            )
+        }
+
+        return previewPlan(
+            entries = chosen,
+            catalog = catalog,
+            fallbackToSelectedOnMissing = false,
+        )
+    }
+
     /** 解析 `cuisine_recipes.json` 与可选 `cuisine_unlocks.json`。 */
     fun parseCatalog(recipesJson: String, unlocksJson: String? = null): List<CookingRecipe> {
         val unlocksMap: Map<String, String> = if (!unlocksJson.isNullOrBlank()) {
@@ -224,7 +350,7 @@ object CookingPlanner {
         val probe = stock.toMutableMap()
         var canMakeFirst = true
         for (slot in recipe.ingredients) {
-            val chosen = pickBestIngredientKey(slot, probe)
+            val chosen = pickBestIngredientKey(slot, probe, recipe.appliance)
             if (chosen == null) {
                 canMakeFirst = false
                 firstMissing.add(slot.label)
@@ -240,7 +366,7 @@ object CookingPlanner {
             var ok = true
             val snapshot = stock.toMutableMap()
             for (slot in recipe.ingredients) {
-                val chosen = pickBestIngredientKey(slot, snapshot)
+                val chosen = pickBestIngredientKey(slot, snapshot, recipe.appliance)
                 if (chosen == null) {
                     ok = false
                     break
@@ -335,7 +461,7 @@ object CookingPlanner {
             // 模拟扣减库存
             repeat(dishesToMake) {
                 for (slot in next.recipe.ingredients) {
-                    val key = pickBestIngredientKey(slot, remainingStock) ?: break
+                    val key = pickBestIngredientKey(slot, remainingStock, next.recipe.appliance) ?: break
                     remainingStock[key] = max(0, (remainingStock[key] ?: 0) - 1)
                 }
             }
@@ -383,18 +509,25 @@ object CookingPlanner {
         )
     }
 
-    /** 在可用库存中为食材槽挑选存量最充足的匹配键。 */
-    private fun pickBestIngredientKey(slot: IngredientSlot, stock: Map<String, Int>): String? {
+    /** 在可用库存中为食材槽挑选存量最充足的匹配键（PR #1277：榨汁机自动排除鱼类食材）。 */
+    private fun pickBestIngredientKey(
+        slot: IngredientSlot,
+        stock: Map<String, Int>,
+        appliance: CookingAppliance = CookingAppliance.ANY,
+    ): String? {
         var bestKey: String? = null
         var bestQty = 0
         for (token in slot.accepts) {
+            if (!isIngredientAllowedForAppliance(token, appliance)) continue
             val qty = stock[token] ?: 0
             if (qty > bestQty) {
                 bestQty = qty
                 bestKey = token
             }
         }
-        if (bestKey == null && slot.label.isNotBlank()) {
+        if (bestKey == null && slot.label.isNotBlank() &&
+            isIngredientAllowedForAppliance(slot.label, appliance)
+        ) {
             val labelQty = stock[slot.label] ?: 0
             if (labelQty > 0) bestKey = slot.label
         }

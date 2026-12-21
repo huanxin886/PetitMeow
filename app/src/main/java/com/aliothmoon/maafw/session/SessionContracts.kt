@@ -87,10 +87,12 @@ data class SessionUiState(
     val touchPreviewEnabled: Boolean = true,
     val resolutionPreset: ResolutionPreset = ResolutionPresets.default,
     /**
-     * 预览画面的尺寸：后台模式是虚拟屏尺寸（ResolutionPreset），
+     * 预览画面的尺寸：后台模式是虚拟屏尺寸（ResolutionPreset 或已同步的虚拟屏实测尺寸），
      * 前台模式无虚拟屏预览及项目未就绪时均为 null
      */
     val previewResolution: DisplayResolution? = null,
+    /** 与 [previewResolution] 原子绑定的后台虚拟屏 displayGeneration；未就绪或前台模式为 -1L */
+    val previewDisplayGeneration: Long = -1L,
     /** 目标 app 在虚拟屏上的看门狗状态；预览小窗右上角徽标用它（AppWatchdog） */
     val watchdogState: WatchdogState = WatchdogState.IDLE,
     val remoteAccess: RemoteAccessState = RemoteAccessState(),
@@ -412,12 +414,14 @@ sealed interface SessionIntent {
     /**
      * 用户在全屏预览上的手动操作；坐标由 UI 换算到虚拟屏坐标系后传入
      * 高频（一次滑动几十条），走 oneway，不产生 Effect 也不改 UiState
+     * [displayGeneration] 为触发该触摸时 UI 绑定的虚拟屏代次（默认 -1L 兼容旧调用方）
      */
     data class PreviewTouch(
         val x: Int,
         val y: Int,
         val action: PreviewTouchAction,
         val contact: Int,
+        val displayGeneration: Long = -1L,
     ) : SessionIntent
 
     /** 向当前后端发起授权；不走 guarded，运行中也允许（授权不改配置） */

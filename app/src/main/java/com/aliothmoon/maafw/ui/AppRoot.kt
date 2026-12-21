@@ -175,6 +175,7 @@ import com.aliothmoon.maafw.ui.logs.AppLogScreen
 import com.aliothmoon.maafw.ui.logs.LogExportController
 import com.aliothmoon.maafw.ui.logs.RunLogArchiveScreen
 import com.aliothmoon.maafw.ui.logs.RunLogDetailScreen
+import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
 import com.aliothmoon.maafw.ui.navigation.Routes
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
 import com.aliothmoon.maafw.ui.notification.LiveStyleScreen
@@ -438,9 +439,13 @@ fun AppRoot(
             while (isActive) {
                 val vdId = servicePort.callWithTimeout(2.seconds) { it.virtualDisplayId }
                     ?: DefaultDisplayConfig.DISPLAY_NONE
+                val vdChanged = vdId != activeVirtualDisplayId
                 activeVirtualDisplayId = vdId
                 if (vdId > 0) {
                     hadActiveVirtualDisplay = true
+                }
+                if (vdChanged || previewFullscreen) {
+                    viewModel.resyncPreviewCoordinateSource()
                 }
                 floatingMinimapController.enforceIsolation(backendMode, vdId)
                 if (!isMapUiVisible && !isFloatingMinimapActive && !previewFullscreen) break
@@ -862,6 +867,7 @@ fun AppRoot(
                         onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
                         onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
                         onOpenFishingStats = openFishingStats,
+                        onOpenFlowerWorkbench = { navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true } },
                         onStartGuidedTour = {
                             guidedTourStep = 0
                             guidedTourVisible = true
@@ -1048,6 +1054,9 @@ fun AppRoot(
                 subPage(Routes.FISHING_STATS) {
                     FishingStatsScreen(onBack = { navController.popBackStack() })
                 }
+                subPage(Routes.FLOWER_WORKBENCH) {
+                    FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
+                }
                 subPage(Routes.ISLAND_MAP_EDITOR) {
                     // 快照发起 SAF 导出时的目标 islandId，防选择器期间异步换岛或重建后写错岛
                     var pendingExportIslandId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1181,12 +1190,21 @@ fun AppRoot(
 
         // 挂在 Scaffold 之外，才盖得住底部 tab 栏与系统栏
         val fullscreenResolution = state.previewResolution
+        val fullscreenDisplayGeneration = state.previewDisplayGeneration
         if (previewFullscreen && previewContent != null && fullscreenResolution != null) {
             FullscreenPreview(
                 resolution = fullscreenResolution,
                 onExit = { previewFullscreen = false },
                 onTouch = { x, y, action, contact ->
-                    viewModel.onIntent(SessionIntent.PreviewTouch(x, y, action, contact))
+                    viewModel.onIntent(
+                        SessionIntent.PreviewTouch(
+                            x = x,
+                            y = y,
+                            action = action,
+                            contact = contact,
+                            displayGeneration = fullscreenDisplayGeneration,
+                        ),
+                    )
                 },
                 onSendText = { text -> viewModel.sendPreviewText(text) },
                 content = previewContent,

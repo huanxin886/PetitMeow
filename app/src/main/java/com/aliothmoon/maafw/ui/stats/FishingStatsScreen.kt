@@ -58,12 +58,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,6 +144,8 @@ private enum class StatsSectionTab(@param:StringRes val labelRes: Int) {
     FISHING(R.string.harvest_tab_fishing),
     SHORE(R.string.harvest_tab_shore),
     INSECT(R.string.harvest_tab_insect),
+    PICKUP(R.string.pickup_tab_title),
+    DAILY_TODO(R.string.daily_todo_tab_title),
     ALBUM(R.string.album_tab_title),
 }
 
@@ -199,10 +204,20 @@ fun FishingStatsScreen(
     val rawSnapshot by FishingStatsBus.state.collectAsStateWithLifecycle()
     val harvestSnapshot by HarvestStatsBus.state.collectAsStateWithLifecycle()
     val albumSnapshot by AlbumProgressBus.state.collectAsStateWithLifecycle()
+    val pickupSnapshot by com.aliothmoon.maafw.stats.PickupStatsBus.state.collectAsStateWithLifecycle()
+    val todoSnapshot by com.aliothmoon.maafw.stats.DailyTodoBus.state.collectAsStateWithLifecycle()
+    val neighborsSnapshot by com.aliothmoon.maafw.stats.NeighborHandbookBus.state.collectAsStateWithLifecycle()
     val todayKey = remember(rawSnapshot.updatedAtMs) { serverGameDayKey(System.currentTimeMillis()) }
     val currentYm = remember(todayKey) { parseYearMonthSafe(todayKey.take(7)) }
 
     var activeTabName by rememberSaveable { mutableStateOf(StatsSectionTab.FISHING.name) }
+    var pickupDailyOnly by rememberSaveable { mutableStateOf(true) }
+    var pickupSourceFilterName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickupSortModeName by rememberSaveable { mutableStateOf(com.aliothmoon.maafw.stats.PickupSortMode.COUNT_DESC.name) }
+    var neighborFilterName by rememberSaveable { mutableStateOf(com.aliothmoon.maafw.stats.NeighborFilter.ALL.name) }
+    var todoDraftTitle by rememberSaveable { mutableStateOf("") }
+    var showClearPickupDialog by remember { mutableStateOf(false) }
+    var todoNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var harvestScopeName by rememberSaveable { mutableStateOf(HarvestViewScope.TODAY.name) }
     var albumKindFilterName by rememberSaveable { mutableStateOf<String?>(null) }
     var albumCollectionFilterName by rememberSaveable { mutableStateOf(AlbumCollectionFilter.ALL.name) }
@@ -419,6 +434,34 @@ fun FishingStatsScreen(
         profitOptions = profitOptions,
         onDismiss = { inspectedFishName = null },
     )
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == StatsSectionTab.DAILY_TODO) {
+            while (true) {
+                todoNowMs = System.currentTimeMillis()
+                com.aliothmoon.maafw.stats.DailyTodoBus.refreshClock()
+                delay(30_000L)
+            }
+        }
+    }
+
+    if (showClearPickupDialog) {
+        MaaPromptDialog(
+            title = stringResource(R.string.pickup_clear_all_confirm_title),
+            message = stringResource(R.string.pickup_clear_all_confirm_message),
+            icon = MaaIcons.Delete,
+            iconTint = MaterialTheme.colorScheme.error,
+            titleColor = MaterialTheme.colorScheme.error,
+            confirmText = stringResource(R.string.common_delete),
+            dismissText = stringResource(R.string.dialog_cancel),
+            dismissOnOutsideClick = true,
+            onConfirm = {
+                showClearPickupDialog = false
+                com.aliothmoon.maafw.stats.PickupStatsBus.clearAll()
+            },
+            onDismissRequest = { showClearPickupDialog = false },
+        )
+    }
 
     if (showClearAllDialog) {
         MaaPromptDialog(
@@ -650,6 +693,40 @@ fun FishingStatsScreen(
                             todayKey = todayKey,
                             snapshot = harvestSnapshot,
                             onSelectScope = { harvestScopeName = it.name },
+                        )
+                        return@LazyColumn
+                    }
+                    if (currentTab == StatsSectionTab.PICKUP) {
+                        val srcFilter = pickupSourceFilterName?.let {
+                            runCatching { com.aliothmoon.maafw.stats.PickupSource.valueOf(it) }.getOrNull()
+                        }
+                        val sortMode = runCatching {
+                            com.aliothmoon.maafw.stats.PickupSortMode.valueOf(pickupSortModeName)
+                        }.getOrDefault(com.aliothmoon.maafw.stats.PickupSortMode.COUNT_DESC)
+                        pickupStatsSection(
+                            snapshot = pickupSnapshot,
+                            dailyOnly = pickupDailyOnly,
+                            sourceFilter = srcFilter,
+                            sortMode = sortMode,
+                            onDailyOnlyChange = { pickupDailyOnly = it },
+                            onSourceFilterChange = { pickupSourceFilterName = it?.name },
+                            onSortModeChange = { pickupSortModeName = it.name },
+                            onRequestClearAll = { showClearPickupDialog = true },
+                        )
+                        return@LazyColumn
+                    }
+                    if (currentTab == StatsSectionTab.DAILY_TODO) {
+                        val nbFilter = runCatching {
+                            com.aliothmoon.maafw.stats.NeighborFilter.valueOf(neighborFilterName)
+                        }.getOrDefault(com.aliothmoon.maafw.stats.NeighborFilter.ALL)
+                        dailyTodoSection(
+                            todoSnapshot = todoSnapshot,
+                            neighborsSnapshot = neighborsSnapshot,
+                            neighborFilter = nbFilter,
+                            draftTitle = todoDraftTitle,
+                            nowMs = todoNowMs,
+                            onNeighborFilterChange = { neighborFilterName = it.name },
+                            onDraftTitleChange = { todoDraftTitle = it },
                         )
                         return@LazyColumn
                     }
@@ -933,62 +1010,65 @@ private fun AnimatedStatsSectionTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(4.dp)
-                .height(IntrinsicSize.Min)
-                .onSizeChanged { trackWidthPx = it.width },
+                .onSizeChanged { trackWidthPx = it.width }
+                .horizontalScroll(rememberScrollState()),
         ) {
             val slotGap = 4.dp
             val slotCount = tabs.size.coerceAtLeast(1)
             val gapPx = with(density) { slotGap.toPx() }
-            val slotWidthPx = ((trackWidthPx - gapPx * (slotCount - 1)) / slotCount).coerceAtLeast(0f)
+            val minSlotPx = with(density) { 80.dp.toPx() }
+            val fitSlotPx = ((trackWidthPx - gapPx * (slotCount - 1)) / slotCount).coerceAtLeast(0f)
+            val slotWidthPx = maxOf(fitSlotPx, minSlotPx)
             val slotWidthDp = with(density) { slotWidthPx.toDp() }
             val stepPx = slotWidthPx + gapPx
 
-            // GPU 平移滑块指示器，避免布局重排导致的掉帧
-            if (slotWidthPx > 0f) {
-                Box(
-                    modifier = Modifier
-                        .width(slotWidthDp)
-                        .fillMaxHeight()
-                        .graphicsLayer {
-                            translationX = animatedIndex * stepPx
-                        }
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(slotGap),
-            ) {
-                tabs.forEach { tab ->
-                    val selected = activeTab == tab
-                    val textColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                        label = "stats_tab_text_color",
-                    )
+            Box(modifier = Modifier.height(IntrinsicSize.Min)) {
+                // GPU 平移滑块指示器，避免布局重排导致的掉帧
+                if (slotWidthPx > 0f) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .width(slotWidthDp)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                translationX = animatedIndex * stepPx
+                            }
                             .clip(RoundedCornerShape(9.dp))
-                            .clickable { onSelectTab(tab) }
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(tab.labelRes),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = textColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(slotGap),
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = activeTab == tab
+                        val textColor by animateColorAsState(
+                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                            label = "stats_tab_text_color",
                         )
+                        Box(
+                            modifier = Modifier
+                                .width(slotWidthDp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { onSelectTab(tab) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(tab.labelRes),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = textColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -3397,6 +3477,49 @@ private fun SessionRecordTile(
                         count = session.normalRarityCatches,
                         tone = palette.info,
                     )
+                }
+            }
+
+            val strategyBadges = remember(
+                session.mode,
+                session.targetQuality,
+                session.patrolStrategy,
+                session.castStrategy,
+                session.lineModel,
+            ) {
+                com.aliothmoon.maafw.stats.FishingStrategyFormatter.buildBadges(session)
+            }
+            if (strategyBadges.isNotEmpty()) {
+                val ctx = LocalContext.current
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+                ) {
+                    strategyBadges.forEach { badge ->
+                        val bgColor = when {
+                            badge.isFallback -> palette.warning.container.copy(alpha = 0.72f)
+                            badge.isUnrecorded -> scheme.surfaceVariant.copy(alpha = 0.65f)
+                            else -> scheme.secondaryContainer.copy(alpha = 0.65f)
+                        }
+                        val fgColor = when {
+                            badge.isFallback -> palette.warning.content
+                            badge.isUnrecorded -> scheme.onSurfaceVariant
+                            else -> scheme.onSecondaryContainer
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(bgColor)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "${stringResource(badge.labelRes)}: ${badge.resolveValue(ctx)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = fgColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
 

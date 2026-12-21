@@ -256,6 +256,8 @@ object LegacyStatsRescueMigrator {
             }.valueOrNull()
             val mergedSessions = LinkedHashMap<String, HarvestSessionRecord>()
             val mergedUnrec = LinkedHashMap<String, UnrecognizedHarvestEntry>()
+            val initialTargetAtUs = currentTarget?.lastAcceptedAtUs?.coerceAtLeast(0L) ?: 0L
+            var mergedLastAcceptedAtUs = initialTargetAtUs
             currentTarget?.sessions.orEmpty().forEach { s ->
                 if (s.sessionId.isNotBlank() && s.dayKey.isNotBlank()) mergedSessions[s.sessionId] = s
             }
@@ -264,6 +266,7 @@ object LegacyStatsRescueMigrator {
             }
             var pendingSessions = 0
             var pendingUnrec = 0
+            var pendingWatermark = false
             var pendingLegacy = false
             for ((rel, srcFile) in harvestSources) {
                 val src = readSourceStrict(rel, srcFile, HarvestStatsJson, HarvestLedgerFile.serializer()) {
@@ -271,6 +274,12 @@ object LegacyStatsRescueMigrator {
                 } ?: continue
                 var srcSessions = 0
                 var srcUnrec = 0
+                var srcWatermarkAdvanced = false
+                val srcAtUs = src.lastAcceptedAtUs.coerceAtLeast(0L)
+                if (srcAtUs > mergedLastAcceptedAtUs) {
+                    mergedLastAcceptedAtUs = srcAtUs
+                    srcWatermarkAdvanced = true
+                }
                 for (s in src.sessions) {
                     if (s.sessionId.isBlank() || s.dayKey.isBlank()) continue
                     val prev = mergedSessions[s.sessionId]
@@ -293,19 +302,21 @@ object LegacyStatsRescueMigrator {
                         srcUnrec++
                     }
                 }
-                val srcChanged = srcSessions > 0 || srcUnrec > 0
+                val srcChanged = srcSessions > 0 || srcUnrec > 0 || srcWatermarkAdvanced
                 if (srcChanged) {
                     backupFileStrict("sources/$rel", srcFile)
                     backupFileStrict("target_before/harvest_$targetKey.json", targetHarvestFile)
                     pendingSessions += srcSessions
                     pendingUnrec += srcUnrec
+                    if (srcWatermarkAdvanced) pendingWatermark = true
                     if (rel.startsWith("harvest_stats/")) pendingLegacy = true
                 }
             }
-            if (pendingSessions > 0 || pendingUnrec > 0) {
+            if (pendingSessions > 0 || pendingUnrec > 0 || pendingWatermark) {
                 val out = HarvestLedgerFile(
                     schemaVersion = HARVEST_STATS_SCHEMA_VERSION,
                     updatedAtMs = nowMs,
+                    lastAcceptedAtUs = mergedLastAcceptedAtUs,
                     sessions = mergedSessions.values.sortedByDescending { it.updatedAtMs },
                     unrecognized = mergedUnrec.values.sortedByDescending { it.lastSeenAtMs },
                 )
@@ -316,7 +327,7 @@ object LegacyStatsRescueMigrator {
             }
         }
 
-        // 3. 合并图鉴收集进度（物种 ID 集合并集去重）
+        // 3. 合并图鉴收集进度（物种 ID 集合并集去重 + 万象收藏扩展大类合并）
         var rescuedAlbum = 0
         val albumSources = collectSources(
             includeLegacyRoot = includeLegacyRoot,
@@ -329,9 +340,11 @@ object LegacyStatsRescueMigrator {
                 require(it.schemaVersion > 0)
             }.valueOrNull()
             val mergedIds = LinkedHashSet<String>(currentTarget?.collectedIds.orEmpty())
+            val mergedExtended = LinkedHashMap<String, AlbumMajorCategoryRecord>(currentTarget?.extendedCategories.orEmpty())
             var lastSyncAt = currentTarget?.lastSyncAtMs ?: 0L
             var lastSyncSource = currentTarget?.lastSyncSource ?: "manual"
             var pendingAlbum = 0
+            var pendingExtended = 0
             var pendingLegacy = false
             for ((rel, srcFile) in albumSources) {
                 val src = readSourceStrict(rel, srcFile, prettyJson, AlbumProgressFile.serializer()) {
@@ -341,7 +354,8 @@ object LegacyStatsRescueMigrator {
                 for (id in src.collectedIds) {
                     if (id.isNotBlank() && mergedIds.add(id)) addedHere++
                 }
-                if (addedHere > 0) {
+                val addedExtendedHere = mergeExtendedAlbumCategories(mergedExtended, src.extendedCategories)
+                if (addedHere > 0 || addedExtendedHere > 0) {
                     backupFileStrict("sources/$rel", srcFile)
                     backupFileStrict("target_before/album_$targetKey.json", targetAlbumFile)
                     if (src.lastSyncAtMs > lastSyncAt) {
@@ -349,10 +363,11 @@ object LegacyStatsRescueMigrator {
                         lastSyncSource = src.lastSyncSource
                     }
                     pendingAlbum += addedHere
+                    pendingExtended += addedExtendedHere
                     if (rel.startsWith("account_stats/album_default/")) pendingLegacy = true
                 }
             }
-            if (pendingAlbum > 0) {
+            if (pendingAlbum > 0 || pendingExtended > 0) {
                 val out = AlbumProgressFile(
                     schemaVersion = 1,
                     updatedAtMs = nowMs,
@@ -360,6 +375,7 @@ object LegacyStatsRescueMigrator {
                     lastSyncSource = lastSyncSource,
                     collectedIds = mergedIds.toList(),
                     checkpoint = currentTarget?.checkpoint,
+                    extendedCategories = mergedExtended.toMap(),
                 )
                 persistOrThrow(targetAlbumFile, out, prettyJson, AlbumProgressFile.serializer(), { it.schemaVersion > 0 }, "album_progress")
                 rescuedAlbum = pendingAlbum
@@ -496,6 +512,59 @@ object LegacyStatsRescueMigrator {
         if (includeLegacyRoot) add(legacyEntry)
         add(unrecEntry)
     }.filter { (_, file) -> file.isFile && !AtomicFileStore.sameCanonicalPath(file, target) }
+
+    private fun mergeExtendedAlbumCategories(
+        target: MutableMap<String, AlbumMajorCategoryRecord>,
+        incoming: Map<String, AlbumMajorCategoryRecord>,
+    ): Int {
+        var changes = 0
+        for ((rawMajor, srcMajor) in incoming) {
+            val majorKey = rawMajor.trim().lowercase()
+            if (majorKey.isEmpty() || srcMajor.subCategories.isEmpty()) continue
+            val existingMajor = target[majorKey]
+            val mergedSubs = LinkedHashMap<String, AlbumSubCategoryRecord>(existingMajor?.subCategories.orEmpty())
+            var majorChanged = false
+            for ((rawSub, srcSub) in srcMajor.subCategories) {
+                val subKey = rawSub.trim().ifEmpty { majorKey }
+                val existingSub = mergedSubs[subKey]
+                if (existingSub == null) {
+                    mergedSubs[subKey] = srcSub.copy(subName = subKey)
+                    majorChanged = true
+                    changes++
+                } else {
+                    val mergedNames = (existingSub.unlockedNames + srcSub.unlockedNames)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    val mergedTotal = maxOf(existingSub.total, srcSub.total)
+                    val rawCollected = maxOf(existingSub.collected, srcSub.collected)
+                    val mergedCollected = if (mergedTotal > 0) rawCollected.coerceIn(0, mergedTotal) else rawCollected
+                    val mergedUpdatedAt = maxOf(existingSub.updatedAtMs, srcSub.updatedAtMs)
+                    if (mergedNames != existingSub.unlockedNames ||
+                        mergedTotal > existingSub.total ||
+                        mergedCollected > existingSub.collected
+                    ) {
+                        mergedSubs[subKey] = existingSub.copy(
+                            collected = mergedCollected,
+                            total = mergedTotal,
+                            unlockedNames = mergedNames,
+                            updatedAtMs = mergedUpdatedAt,
+                        )
+                        majorChanged = true
+                        changes++
+                    }
+                }
+            }
+            if (majorChanged) {
+                target[majorKey] = AlbumMajorCategoryRecord(
+                    major = majorKey,
+                    subCategories = mergedSubs,
+                    updatedAtMs = maxOf(existingMajor?.updatedAtMs ?: 0L, srcMajor.updatedAtMs),
+                )
+            }
+        }
+        return changes
+    }
 
     private fun scopedFile(
         layout: StorageLayout,

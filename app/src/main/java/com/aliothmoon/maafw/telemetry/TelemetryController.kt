@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.telemetry
 
 import android.content.Context
+import io.sentry.protocol.SentryId
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppFiles
@@ -1023,13 +1024,22 @@ class TelemetryController internal constructor(
         } else {
             runtime.captureEvent(event)
         }
-        Timber.i(
-            "[telemetry] task failure event_id=%s run_id=%s task=%s masked_shot=%s",
-            eventId,
-            failure.runId,
-            failure.task,
-            attached,
-        )
+        if (isAcceptedSentryEventId(eventId)) {
+            Timber.i(
+                "[telemetry] task failure event_id=%s run_id=%s task=%s masked_shot=%s",
+                eventId,
+                failure.runId,
+                failure.task,
+                attached,
+            )
+        } else {
+            Timber.w(
+                "[telemetry] task failure dropped or empty event_id run_id=%s task=%s masked_shot=%s",
+                failure.runId,
+                failure.task,
+                attached,
+            )
+        }
     }
 
     private data class AgentExitSnapshotContext(
@@ -1064,7 +1074,11 @@ class TelemetryController internal constructor(
         if (!ctx.active.attachMaskedScreenshot || ctx.runId.isBlank() || ctx.startedAtMs <= 0L || ctx.consentGrantedAtMs <= 0L) {
             scrubbed.setExtra("attachment.status", ATTACHMENT_STATUS_DISABLED)
             val eventId = runtime.captureEvent(scrubbed)
-            Timber.i("[telemetry] agent exit event_id=%s %s", eventId, scrubbed.message?.formatted)
+            if (isAcceptedSentryEventId(eventId)) {
+                Timber.i("[telemetry] agent exit event_id=%s %s", eventId, scrubbed.message?.formatted)
+            } else {
+                Timber.w("[telemetry] agent exit dropped or empty event_id %s", scrubbed.message?.formatted)
+            }
             return
         }
         val syntheticFailure = TaskFailure(
@@ -1100,7 +1114,11 @@ class TelemetryController internal constructor(
             } else {
                 runtime.captureEvent(scrubbed)
             }
-            Timber.i("[telemetry] agent exit event_id=%s masked_shot=%s", eventId, attached)
+            if (isAcceptedSentryEventId(eventId)) {
+                Timber.i("[telemetry] agent exit event_id=%s masked_shot=%s", eventId, attached)
+            } else {
+                Timber.w("[telemetry] agent exit dropped or empty event_id masked_shot=%s", attached)
+            }
         }
     }
 
@@ -1199,7 +1217,7 @@ class TelemetryController internal constructor(
         return list
     }
 
-    private companion object {
+    internal companion object {
         const val CLIENT_NAME = "PetitMeow"
         const val MAX_RECENT_LOGS = 80
         const val MAX_STDERR_LINES = 60
@@ -1208,6 +1226,10 @@ class TelemetryController internal constructor(
         const val OUTCOME_FAILED = "failed"
         const val OUTCOME_STOPPED = "stopped"
         const val OUTCOME_INTERRUPTED = "interrupted"
+
+        /** U03：校验 Sentry 异步返回的 eventId 非空且非 `SentryId.EMPTY_ID` */
+        internal fun isAcceptedSentryEventId(eventId: String?): Boolean =
+            !eventId.isNullOrBlank() && eventId != SentryId.EMPTY_ID.toString()
 
         val INTERRUPT_ERROR_CODES = setOf(
             RunErrorCode.DISPLAY_GENERATION_STALE,

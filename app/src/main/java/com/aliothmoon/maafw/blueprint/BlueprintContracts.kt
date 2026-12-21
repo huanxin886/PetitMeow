@@ -1333,6 +1333,7 @@ object ObservationDiffEngine {
         journal: ExecutionJournal? = null,
         expectedNavVersionId: String? = null,
         allowNavVersionChange: Boolean = false,
+        strictUnknownBaseline: Boolean = false,
     ): ObservationDiffReport {
         val pauseReasons = mutableListOf<String>()
         val failureCategories = LinkedHashSet<DiffFailureCategory>()
@@ -1434,6 +1435,7 @@ object ObservationDiffEngine {
             current = current,
             terrainLayerEvidence = terrainLayerEvidence,
             journal = journal,
+            strictUnknownBaseline = strictUnknownBaseline,
             conflicts = conflicts,
             failureCategories = failureCategories,
         )
@@ -1454,6 +1456,7 @@ object ObservationDiffEngine {
             current = current,
             objectLayerEvidence = objectLayerEvidence,
             journal = journal,
+            strictUnknownBaseline = strictUnknownBaseline,
             conflicts = conflicts,
             failureCategories = failureCategories,
         )
@@ -1699,6 +1702,7 @@ object ObservationDiffEngine {
         current: BlueprintWorldSnapshot,
         terrainLayerEvidence: LayerEvidence?,
         journal: ExecutionJournal?,
+        strictUnknownBaseline: Boolean = false,
         conflicts: MutableList<UnexpectedChangeConflict>,
         failureCategories: MutableSet<DiffFailureCategory>,
     ): List<TerrainCellDiffItem> {
@@ -1775,18 +1779,27 @@ object ObservationDiffEngine {
             }
 
             if (m1.outcome == MatchOutcome.SATISFIED) {
+                val hasJournalEvidence =
+                    latestJournal?.submissionStatus == JournalSubmissionStatus.SUBMITTED_WAITING_SYNC ||
+                        latestJournal?.submissionStatus == JournalSubmissionStatus.CONFIRMED_VERIFIED
                 val state = when {
                     m0.outcome == MatchOutcome.SATISFIED -> TargetProgressState.ALREADY_PRESENT
                     m0.outcome == MatchOutcome.NOT_SATISFIED -> TargetProgressState.VERIFIED
-                    latestJournal?.submissionStatus == JournalSubmissionStatus.SUBMITTED_WAITING_SYNC ||
-                        latestJournal?.submissionStatus == JournalSubmissionStatus.CONFIRMED_VERIFIED ->
-                        TargetProgressState.VERIFIED
+                    hasJournalEvidence -> TargetProgressState.VERIFIED
+                    // KT-05：严格基线模式下，基线为 UNKNOWN 且无执行流水佐证时不得草率归因为 ALREADY_PRESENT
+                    strictUnknownBaseline -> {
+                        failureCategories += DiffFailureCategory.AMBIGUOUS_ATTRIBUTION
+                        TargetProgressState.UNKNOWN
+                    }
                     else -> TargetProgressState.ALREADY_PRESENT
                 }
-                val reason = if (state == TargetProgressState.ALREADY_PRESENT) {
-                    "Baseline already satisfied declared properties (not counted as current-round work)"
-                } else {
-                    "Observed before/after change matches target properties (verified)"
+                val reason = when (state) {
+                    TargetProgressState.ALREADY_PRESENT ->
+                        "Baseline already satisfied declared properties (not counted as current-round work)"
+                    TargetProgressState.UNKNOWN ->
+                        "Baseline observation is indeterminate without journal evidence; attribution remains UNKNOWN"
+                    else ->
+                        "Observed before/after change matches target properties (verified)"
                 }
                 results += TerrainCellDiffItem(
                     cell = cell,
@@ -1871,11 +1884,15 @@ object ObservationDiffEngine {
         current: BlueprintWorldSnapshot,
         objectLayerEvidence: LayerEvidence?,
         journal: ExecutionJournal?,
+        strictUnknownBaseline: Boolean = false,
         conflicts: MutableList<UnexpectedChangeConflict>,
         failureCategories: MutableSet<DiffFailureCategory>,
     ): List<ObjectTargetDiffItem> {
         val effectiveObjAvailability = BlueprintDiffGates.effectiveObjectsAvailability(objectLayerEvidence)
         val layerUnavailable = !BlueprintDiffGates.isObjectsLayerObservable(effectiveObjAvailability)
+        val baselineObjObservable = BlueprintDiffGates.isObjectsLayerObservable(
+            BlueprintDiffGates.effectiveObjectsAvailability(baseline.layers[BlueprintLayerKind.OBJECTS]),
+        )
         val baselinePresent = baseline.objects.filter { it.availability == LayerAvailability.PRESENT }
         val currentPresent = if (effectiveObjAvailability == LayerAvailability.KNOWN_EMPTY) {
             emptyList()
@@ -1893,6 +1910,11 @@ object ObservationDiffEngine {
 
         return objectTargets.map { target ->
             val expectedAnchor = WorldCell(target.gx, target.gz)
+            // KT-06：显式声明支点偏移时使用真实支点作为锚点参照，避免仅以包围盒左上角误判错位
+            val expectedPivot = WorldCell(
+                gx = target.gx + (target.pivotOffsetGx ?: 0),
+                gz = target.gz + (target.pivotOffsetGz ?: 0),
+            )
             val expectedFootprintList = target.footprintCells()
             val expectedFootprintSet = expectedFootprintList.toSet()
 
@@ -1986,10 +2008,17 @@ object ObservationDiffEngine {
                     MatchOutcome.SATISFIED -> {
                         val wasAlreadyPresent = matchedBase != null &&
                             matchObjectAttributes(matchedBase, target.set).outcome == MatchOutcome.SATISFIED
-                        val state = if (wasAlreadyPresent) {
-                            TargetProgressState.ALREADY_PRESENT
-                        } else {
-                            TargetProgressState.VERIFIED
+                        val hasJournalEvidence =
+                            latestJournal?.submissionStatus == JournalSubmissionStatus.SUBMITTED_WAITING_SYNC ||
+                                latestJournal?.submissionStatus == JournalSubmissionStatus.CONFIRMED_VERIFIED
+                        val state = when {
+                            wasAlreadyPresent -> TargetProgressState.ALREADY_PRESENT
+                            // KT-05：严格基线模式下，若基线物件层不可观测且无执行流水佐证，拒绝草率归因为 VERIFIED
+                            strictUnknownBaseline && !baselineObjObservable && !hasJournalEvidence -> {
+                                failureCategories += DiffFailureCategory.AMBIGUOUS_ATTRIBUTION
+                                TargetProgressState.UNKNOWN
+                            }
+                            else -> TargetProgressState.VERIFIED
                         }
                         ObjectTargetDiffItem(
                             targetId = target.id,
@@ -1998,10 +2027,13 @@ object ObservationDiffEngine {
                             state = state,
                             footprintConfirmed = true,
                             matchedInstanceId = matchedCurr.instanceId,
-                            reason = if (wasAlreadyPresent) {
-                                "Baseline already contains satisfied object instance"
-                            } else {
-                                "Object footprint and all declared properties verified"
+                            reason = when (state) {
+                                TargetProgressState.ALREADY_PRESENT ->
+                                    "Baseline already contains satisfied object instance"
+                                TargetProgressState.UNKNOWN ->
+                                    "Baseline objects layer is unobservable without journal evidence; attribution remains UNKNOWN"
+                                else ->
+                                    "Object footprint and all declared properties verified"
                             },
                         )
                     }
@@ -2028,19 +2060,26 @@ object ObservationDiffEngine {
                 )
             }
 
-            // 检查在作用域内是否唯一新增了未被其他目标认领、且形状与型号相符但位置偏移的物件 -> MISPLACED；多候选拒绝一对多归因
+            // 检查在作用域内是否唯一新增了未被其他目标认领、且形状、支点/锚点与型号相符但位置偏移的物件 -> MISPLACED；多候选拒绝一对多归因
+            val declaredPivotAttr = target.set.extraAttributes?.get("pivot")
+            val declaredAnchorAttr = target.set.extraAttributes?.get("anchor")
             val newlyAddedShapeMatches = currentPresent.filter { obj ->
                 val catalogMatches = when {
                     target.set.catalogId == null -> true
                     obj.catalogId == null -> false
                     else -> obj.catalogId == target.set.catalogId
                 }
+                // KT-06：若目标在 target.set 显式声明了 pivot/anchor 属性，候选物件必须与之对齐
+                val pivotAttrMatches = declaredPivotAttr == null || obj.attributes?.get("pivot") == declaredPivotAttr
+                val anchorAttrMatches = declaredAnchorAttr == null || obj.attributes?.get("anchor") == declaredAnchorAttr
                 obj.instanceId !in baselineIds &&
                     obj.instanceId !in claimedInstanceIds &&
                     obj.footprint.size == expectedFootprintSet.size &&
                     obj.footprint.all { blueprint.isInScope(it) } &&
-                    hasSameRelativeShape(obj.footprint, obj.anchor, expectedFootprintSet, expectedAnchor) &&
-                    catalogMatches
+                    hasSameRelativeShape(obj.footprint, obj.anchor, expectedFootprintSet, expectedPivot) &&
+                    catalogMatches &&
+                    pivotAttrMatches &&
+                    anchorAttrMatches
             }
             if (newlyAddedShapeMatches.size > 1) {
                 failureCategories += DiffFailureCategory.AMBIGUOUS_ATTRIBUTION
@@ -2054,8 +2093,8 @@ object ObservationDiffEngine {
             }
             if (newlyAddedShapeMatches.size == 1) {
                 val misplacedObj = newlyAddedShapeMatches.single()
-                val dx = misplacedObj.anchor.gx - expectedAnchor.gx
-                val dz = misplacedObj.anchor.gz - expectedAnchor.gz
+                val dx = misplacedObj.anchor.gx - expectedPivot.gx
+                val dz = misplacedObj.anchor.gz - expectedPivot.gz
                 return@map ObjectTargetDiffItem(
                     targetId = target.id,
                     expectedAnchor = expectedAnchor,

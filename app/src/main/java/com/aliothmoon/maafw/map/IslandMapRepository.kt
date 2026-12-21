@@ -513,15 +513,37 @@ class IslandMapRepository(
         throw lastConflict ?: IOException("Failed to persist overrides for island $islandId")
     }
 
-    /** 离线导出单个岛屿缓存为 `.zip`（仅打包 [ALLOWED_ISLAND_FILES] 白名单文件，所有早退/异常路径统一 `.use` 关流）。 */
+    /**
+     * U09：岛屿 ZIP 导出结果，记录写入文件数与非便携路径提示（如 `generation.json` 含本机 `bpp_source_root`）。
+     */
+    data class ExportIslandZipReport(
+        val islandId: String,
+        val exportedFiles: Int,
+        val includedGenerationJson: Boolean,
+        val warningNote: String? = null,
+    )
+
+    /**
+     * 离线导出单个岛屿缓存 `.zip`（包含 `generation.json` 等白名单文件），并检查是否存在非便携 `bpp_source_root` 警告。
+     * 绝不修改随机 `island_id`。
+     */
     @Throws(IOException::class)
-    fun exportIslandZip(islandId: String, output: OutputStream): Int = output.use { out ->
+    fun exportIslandZipWithReport(islandId: String, output: OutputStream): ExportIslandZipReport = output.use { out ->
         require(isSafeIslandId(islandId)) { "Unsafe island_id rejected: $islandId" }
         val dir = islandDirOrNull(islandId)
             ?: throw IOException("PI root directory is not initialized")
-        if (!dir.isDirectory) return@use 0
+        if (!dir.isDirectory) {
+            return@use ExportIslandZipReport(
+                islandId = islandId,
+                exportedFiles = 0,
+                includedGenerationJson = false,
+                warningNote = null,
+            )
+        }
         val buffer = ByteArray(IO_BUFFER_SIZE)
         var count = 0
+        var includedGenerationJson = false
+        var warningNote: String? = null
         ZipOutputStream(out).use { zip ->
             for (name in ALLOWED_ISLAND_FILES.sorted()) {
                 val file = File(dir, name)
@@ -531,6 +553,10 @@ class IslandMapRepository(
                 val prefix = canonDir.path.trimEnd(File.separatorChar) + File.separator
                 if (!canonFile.path.startsWith(prefix)) {
                     throw UnsafeZipEntryException("Source file escapes island directory: $name")
+                }
+                if (name == FILE_GENERATION) {
+                    includedGenerationJson = true
+                    warningNote = detectNonPortableSourceRootWarning(canonFile)
                 }
                 zip.putNextEntry(ZipEntry("$islandId/$name"))
                 canonFile.inputStream().use { input ->
@@ -544,8 +570,32 @@ class IslandMapRepository(
                 count++
             }
         }
-        count
+        if (warningNote != null) {
+            Timber.w("Island export [%s]: %s", islandId, warningNote)
+        }
+        ExportIslandZipReport(
+            islandId = islandId,
+            exportedFiles = count,
+            includedGenerationJson = includedGenerationJson,
+            warningNote = warningNote,
+        )
     }
+
+    /** 检查 `generation.json` 中是否携带非便携本机路径字段 `bpp_source_root`。 */
+    private fun detectNonPortableSourceRootWarning(generationFile: File): String? {
+        val raw = runCatching { generationFile.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+        val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+        val sourceRoot = obj["bpp_source_root"]?.let { el ->
+            (el as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+        }.orEmpty()
+        if (sourceRoot.isEmpty()) return null
+        return "generation.json contains non-portable local bpp_source_root ('$sourceRoot'); importing on another device keeps island_id unchanged but cannot resolve that host path."
+    }
+
+    /** 兼容既有 Int 返回值的导出入口（委托至 [exportIslandZipWithReport]）。 */
+    @Throws(IOException::class)
+    fun exportIslandZip(islandId: String, output: OutputStream): Int =
+        exportIslandZipWithReport(islandId, output).exportedFiles
 
     /**
      * 离线导入岛屿缓存 `.zip`：

@@ -3,6 +3,50 @@ package com.aliothmoon.maafw.notification
 import java.security.MessageDigest
 
 /**
+ * R3 (#1074): 显式收件人 ID 与旧版索引回退收件人 ID 严格分域，避免跨类型碰撞或重复投递。
+ */
+sealed interface RecipientIdentity {
+    val canonicalKey: String
+
+    data class Explicit(val id: String) : RecipientIdentity {
+        override val canonicalKey: String = "$EXPLICIT_PREFIX$id"
+    }
+
+    data class LegacyIndex(val index: Int) : RecipientIdentity {
+        override val canonicalKey: String = "$LEGACY_PREFIX${index}$LEGACY_SUFFIX"
+    }
+
+    companion object {
+        const val EXPLICIT_PREFIX = "__explicit__:"
+        const val LEGACY_PREFIX = "__legacy_channel_idx_"
+        const val LEGACY_SUFFIX = "__"
+
+        fun fromExplicitOrLegacy(rawId: String?, fallbackIndex: Int): RecipientIdentity {
+            val trimmed = rawId?.trim().orEmpty()
+            return if (trimmed.isNotEmpty()) Explicit(trimmed) else LegacyIndex(fallbackIndex)
+        }
+
+        /**
+         * 保留首次出现顺序去重；同时禁止同一显式 ID 与同名伪造的 legacy 键互相覆盖或重复出现。
+         */
+        fun <T> deduplicate(
+            items: List<T>,
+            idExtractor: (index: Int, item: T) -> RecipientIdentity,
+        ): List<Pair<RecipientIdentity, T>> {
+            val seenKeys = LinkedHashSet<String>()
+            val result = ArrayList<Pair<RecipientIdentity, T>>(items.size)
+            for ((idx, item) in items.withIndex()) {
+                val identity = idExtractor(idx, item)
+                if (seenKeys.add(identity.canonicalKey)) {
+                    result.add(identity to item)
+                }
+            }
+            return result
+        }
+    }
+}
+
+/**
  * Astra 05-05 单个推送渠道在运行启动时刻的冻结快照
  *
  * [destinationFingerprint] 仅保存目标路由/凭据的 SHA-256 十六进制摘要；
@@ -156,6 +200,12 @@ data class NotificationRunPermit(
                     settings.qqBotSandbox.toPrefBoolean().toString(),
                     settings.qqBotMarkdownMode.trim().lowercase(),
                     settings.qqBotMarkdownTemplateId.trim(),
+                    secretFingerprintProvider?.invoke(providerId).orEmpty(),
+                )
+                "WeChatClawBot" -> listOf(
+                    providerId,
+                    settings.wechatApiBaseUrl.trim().trimEnd('/'),
+                    settings.wechatOwnerUserId.trim(),
                     secretFingerprintProvider?.invoke(providerId).orEmpty(),
                 )
                 else -> listOf(providerId)

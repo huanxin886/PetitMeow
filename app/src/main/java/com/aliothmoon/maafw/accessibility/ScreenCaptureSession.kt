@@ -133,6 +133,9 @@ object ScreenCaptureSession {
     /** 是否需要在 RunForegroundService 启动时声明 FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION */
     fun needsMediaProjectionFgs(): Boolean = hasPermission()
 
+    /** 返回当前活跃的 MediaProjection（供钓鱼碰钩声 AudioPlaybackCapture 复用），未启动时返回 null */
+    internal fun activeMediaProjection(): MediaProjection? = synchronized(lock) { mediaProjection }
+
     fun currentSize(): Pair<Int, Int>? = synchronized(lock) {
         if (captureWidth > 0 && captureHeight > 0) captureWidth to captureHeight else null
     }

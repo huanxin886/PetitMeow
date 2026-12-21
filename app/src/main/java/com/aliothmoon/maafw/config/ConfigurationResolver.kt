@@ -60,8 +60,7 @@ object ConfigurationResolver {
      */
     fun protectedRouteControlsForEntry(taskEntry: String): List<Pair<String, String>> = when (taskEntry) {
         "PetitAutoWoodcutting" -> listOf(
-            "Wood_SpeciesMode" to "species_mode",
-            "TreeChopping_LineDetector" to "line_detector",
+            "Wood_RouteStyle" to "route_style",
         )
         "PetitInlandLakeFishing" -> listOf(
             "PondFish_RouteMaterial" to "route_material",
@@ -71,8 +70,7 @@ object ConfigurationResolver {
     }
 
     private val ALL_PROTECTED_ROUTE_OPTION_NAMES: Set<String> = setOf(
-        "Wood_SpeciesMode",
-        "TreeChopping_LineDetector",
+        "Wood_RouteStyle",
         "PondFish_RouteMaterial",
         "PondFish_LineModel",
     )

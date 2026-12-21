@@ -427,11 +427,12 @@ class RunLauncher(
                 },
             )
 
-            // 记录本次巡逻运行摘要（纯巡逻开关 / 是否禁用地图 / 往返单程 / 有效时限 / 实际模型 / 触控后端）
+            // 05-B：启动前仅记录静态预期模型与已核验的运行期模型覆写，严禁在运行期加载前预填 actualModelSummary
+            val verifiedActualModel = actualModelLabel?.invoke()?.trim()?.takeIf { it.isNotEmpty() }
             val patrolSummaries = RunPlanBuilder.summarizePatrolRun(
                 plan = plan,
                 touchBackendOverride = touchBackendLabel?.invoke(),
-                actualModelOverride = actualModelLabel?.invoke(),
+                actualModelOverride = verifiedActualModel,
             )
             for (summary in patrolSummaries) {
                 Timber.i("Patrol run summary (%s): %s", summary.taskInstanceId, summary.toDisplayLine())

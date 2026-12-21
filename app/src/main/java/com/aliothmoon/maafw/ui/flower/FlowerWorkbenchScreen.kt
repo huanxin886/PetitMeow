@@ -1,0 +1,376 @@
+package com.aliothmoon.maafw.ui.flower
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.flower.BoundaryMode
+import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
+import com.aliothmoon.maafw.flower.FlowerCatalog
+import com.aliothmoon.maafw.flower.FlowerColorId
+import com.aliothmoon.maafw.flower.FlowerDetailEntry
+import com.aliothmoon.maafw.flower.FlowerFamilyId
+import com.aliothmoon.maafw.flower.FlowerHybrid
+import com.aliothmoon.maafw.flower.FlowerRecipe
+import com.aliothmoon.maafw.flower.FlowerWorkbenchStore
+import com.aliothmoon.maafw.flower.GardenEvaluation
+import com.aliothmoon.maafw.flower.GardenEvaluationOptions
+import com.aliothmoon.maafw.flower.MAX_FLOWER_STOCK
+import com.aliothmoon.maafw.flower.QuantityMode
+import com.aliothmoon.maafw.flower.SolveMultiRecipeParams
+import com.aliothmoon.maafw.flower.SolveMultiRecipeResult
+import com.aliothmoon.maafw.flower.SolveObjective
+import com.aliothmoon.maafw.flower.SpaceMode
+import com.aliothmoon.maafw.flower.YieldEstimate
+import com.aliothmoon.maafw.flower.YieldEstimationMethod
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+private enum class FlowerTab(@param:StringRes val labelRes: Int) {
+    PLANNER(R.string.flower_workbench_tab_planner),
+    STOCK(R.string.flower_workbench_tab_stock),
+    HANDBOOK(R.string.flower_workbench_tab_handbook),
+}
+
+internal data class SolvedUiBundle(
+    val result: SolveMultiRecipeResult,
+    val evaluation: GardenEvaluation,
+    val yieldEstimate: YieldEstimate,
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun FlowerWorkbenchScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val store = remember(context) { FlowerWorkbenchStore(context.applicationContext) }
+
+    var activeTab by remember { mutableStateOf(FlowerTab.PLANNER) }
+    var selectedFamily by remember { mutableStateOf(FlowerFamilyId.DAISY) }
+    val familyRecipes = remember(selectedFamily) {
+        FlowerCatalog.getFamilyRecipes(selectedFamily)
+    }
+    var selectedRecipeIds by remember {
+        mutableStateOf(
+            FlowerCatalog.getFamilyRecipes(FlowerFamilyId.DAISY).firstOrNull()?.let { listOf(it.id) } ?: emptyList(),
+        )
+    }
+
+    var rows by remember { mutableIntStateOf(5) }
+    var cols by remember { mutableIntStateOf(5) }
+    var spaceMode by remember { mutableStateOf(SpaceMode.CUSTOM) }
+    var boundaryMode by remember { mutableStateOf(BoundaryMode.OPEN_GRASS) }
+    var objective by remember { mutableStateOf(SolveObjective.MAX_EXPECTED) }
+    var guestWaterCount by remember { mutableIntStateOf(4) }
+    var npcWaterCount by remember { mutableIntStateOf(0) }
+    var strictNoByproduct by remember { mutableStateOf(false) }
+    var blockedCells by remember { mutableStateOf(emptySet<Pair<Int, Int>>()) }
+    var solveTrigger by remember { mutableIntStateOf(0) }
+
+    var solving by remember { mutableStateOf(false) }
+    var solvedBundle by remember { mutableStateOf<SolvedUiBundle?>(null) }
+
+    var persistedState by remember { mutableStateOf(FlowerWorkbenchStore.PersistedState()) }
+    var stateLoaded by remember { mutableStateOf(false) }
+    var persistedVersion by remember { mutableIntStateOf(0) }
+    var flowerDetails by remember { mutableStateOf<Map<String, FlowerDetailEntry>>(emptyMap()) }
+
+    LaunchedEffect(store) {
+        val (loadedState, loadedDetails) = withContext(Dispatchers.IO) {
+            store.loadState() to store.loadDetails()
+        }
+        persistedState = loadedState
+        flowerDetails = loadedDetails
+        stateLoaded = true
+    }
+
+    LaunchedEffect(persistedVersion, stateLoaded) {
+        if (!stateLoaded || persistedVersion == 0) return@LaunchedEffect
+        val snapshot = persistedState
+        withContext(Dispatchers.IO) {
+            store.saveState(snapshot)
+        }
+    }
+
+    val selectedRecipes = remember(familyRecipes, selectedRecipeIds) {
+        familyRecipes.filter { it.id in selectedRecipeIds }
+    }
+
+    LaunchedEffect(
+        selectedFamily,
+        selectedRecipeIds,
+        rows,
+        cols,
+        spaceMode,
+        boundaryMode,
+        objective,
+        guestWaterCount,
+        npcWaterCount,
+        strictNoByproduct,
+        blockedCells,
+        solveTrigger,
+    ) {
+        if (selectedRecipes.isEmpty()) {
+            solvedBundle = null
+            solving = false
+            return@LaunchedEffect
+        }
+        solving = true
+        val effectiveRate = FlowerCatalog.computeEffectiveBreedingRate(0.08, guestWaterCount, npcWaterCount)
+        val obstacleArray = BooleanArray(rows * cols) { idx ->
+            val r = idx / cols
+            val c = idx % cols
+            (r to c) in blockedCells
+        }
+        val bundle = withContext(Dispatchers.Default) {
+            val res = FlowerHybrid.solveMultiRecipeFlowerLayout(
+                SolveMultiRecipeParams(
+                    family = selectedFamily,
+                    recipes = selectedRecipes,
+                    spaceMode = spaceMode,
+                    rows = rows,
+                    cols = cols,
+                    obstacles = if (spaceMode == SpaceMode.CUSTOM) obstacleArray else null,
+                    boundaryMode = boundaryMode,
+                    quantityMode = QuantityMode.UNLIMITED,
+                    strictNoByproduct = strictNoByproduct,
+                    objective = objective,
+                    effectiveRate = effectiveRate,
+                ),
+            )
+            val evalOpts = GardenEvaluationOptions(
+                obstacles = res.obstacles,
+                boundaryMode = res.boundaryMode,
+                targetFamily = selectedFamily,
+                targetColors = selectedRecipes.map { it.result }.distinct(),
+            )
+            val evaluation = FlowerHybrid.evaluateGarden(res.rows, res.cols, res.cells, evalOpts)
+            val yieldEstimate = FlowerHybrid.estimateYieldDistribution(
+                rows = res.rows,
+                cols = res.cols,
+                cells = res.cells,
+                options = evalOpts,
+                baseRate = 0.08,
+                guestWaterCount = guestWaterCount,
+                npcWaterCount = npcWaterCount,
+            )
+            SolvedUiBundle(res, evaluation, yieldEstimate)
+        }
+        solvedBundle = bundle
+        solving = false
+    }
+
+    fun updateInventory(family: FlowerFamilyId, color: FlowerColorId, nextValue: Int) {
+        if (!stateLoaded || store.isPersistBlocked) return
+        val nextInv = FlowerBoardAndJournal.updateFlowerStock(persistedState.inventory, family, color, nextValue)
+        if (nextInv === persistedState.inventory) return
+        persistedState = persistedState.copy(inventory = nextInv)
+        persistedVersion++
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.flower_workbench_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.flower_workbench_back),
+                        )
+                    }
+                },
+                actions = {
+                    if (activeTab == FlowerTab.PLANNER) {
+                        IconButton(onClick = { solveTrigger++ }) {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.flower_workbench_re_solve),
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            PrimaryTabRow(selectedTabIndex = activeTab.ordinal) {
+                FlowerTab.entries.forEach { tab ->
+                    Tab(
+                        selected = activeTab == tab,
+                        onClick = { activeTab = tab },
+                        text = { Text(stringResource(tab.labelRes)) },
+                    )
+                }
+            }
+
+            when (activeTab) {
+                FlowerTab.PLANNER -> PlannerTabContent(
+                    selectedFamily = selectedFamily,
+                    onSelectFamily = { fam ->
+                        if (fam != selectedFamily) {
+                            selectedFamily = fam
+                            selectedRecipeIds = FlowerCatalog.getFamilyRecipes(fam).firstOrNull()?.let { listOf(it.id) }
+                                ?: emptyList()
+                            blockedCells = emptySet()
+                        }
+                    },
+                    familyRecipes = familyRecipes,
+                    selectedRecipeIds = selectedRecipeIds,
+                    onToggleRecipe = { recipe ->
+                        val next = if (recipe.id in selectedRecipeIds) {
+                            selectedRecipeIds.filterNot { it == recipe.id }
+                        } else if (FlowerHybrid.canToggleMultiRecipe(selectedRecipes, recipe)) {
+                            selectedRecipeIds + recipe.id
+                        } else {
+                            listOf(recipe.id)
+                        }
+                        selectedRecipeIds = next
+                    },
+                    rows = rows,
+                    cols = cols,
+                    onRowsChange = { newR ->
+                        rows = newR.coerceIn(3, 9)
+                        blockedCells = blockedCells.filter { (r, c) -> r < rows && c < cols }.toSet()
+                    },
+                    onColsChange = { newC ->
+                        cols = newC.coerceIn(3, 9)
+                        blockedCells = blockedCells.filter { (r, c) -> r < rows && c < cols }.toSet()
+                    },
+                    spaceMode = spaceMode,
+                    onSpaceModeChange = { spaceMode = it },
+                    boundaryMode = boundaryMode,
+                    onBoundaryModeChange = { boundaryMode = it },
+                    objective = objective,
+                    onObjectiveChange = { objective = it },
+                    guestWaterCount = guestWaterCount,
+                    onGuestWaterChange = { guestWaterCount = it.coerceIn(0, 4) },
+                    npcWaterCount = npcWaterCount,
+                    onNpcWaterChange = { npcWaterCount = it.coerceIn(0, 4) },
+                    strictNoByproduct = strictNoByproduct,
+                    onStrictNoByproductChange = { strictNoByproduct = it },
+                    blockedCells = blockedCells,
+                    onToggleBlockedCell = { r, c ->
+                        if (spaceMode == SpaceMode.CUSTOM) {
+                            val key = r to c
+                            blockedCells = if (key in blockedCells) blockedCells - key else blockedCells + key
+                        }
+                    },
+                    solving = solving,
+                    solvedBundle = solvedBundle,
+                    onCopyPlacementJson = {
+                        val bundle = solvedBundle ?: return@PlannerTabContent
+                        val cells = FlowerBoardAndJournal.placementCells(bundle.result.cells, bundle.result.obstacles)
+                        val payload = FlowerBoardAndJournal.buildPlacementActionJson(
+                            action = "place",
+                            rows = bundle.result.rows,
+                            cols = bundle.result.cols,
+                            cells = cells,
+                        )
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("flower_placement", payload))
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.flower_workbench_copied_placement_json),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                )
+
+                FlowerTab.STOCK -> StockTabContent(
+                    selectedFamily = selectedFamily,
+                    onSelectFamily = { selectedFamily = it },
+                    inventory = persistedState.inventory,
+                    onUpdateInventory = ::updateInventory,
+                    onOpenRecipeInPlanner = { recipe ->
+                        selectedFamily = recipe.family
+                        selectedRecipeIds = listOf(recipe.id)
+                        activeTab = FlowerTab.PLANNER
+                    },
+                )
+
+                FlowerTab.HANDBOOK -> HandbookTabContent(
+                    selectedFamily = selectedFamily,
+                    onSelectFamily = { selectedFamily = it },
+                    inventory = persistedState.inventory,
+                    details = flowerDetails,
+                )
+            }
+        }
+    }
+}

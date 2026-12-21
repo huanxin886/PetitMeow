@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.notification.remote.wechat
 
+import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -37,6 +38,8 @@ data class WeChatSendResult(
     val messageId: String? = null,
     val revoked: Boolean = false,
     val httpCode: Int = 0,
+    val errorCode: String? = null,
+    val evidence: DeliveryEvidence = if (ok) DeliveryEvidence.Accepted else DeliveryEvidence.Failed(errorCode ?: "send_failed"),
 )
 
 /**
@@ -90,14 +93,28 @@ class WeChatClawBotApiClient(
         }
     }
 
-    /** 发送回复消息；兼容仅返回 `message_id`（无 `ok`/`errcode`）的成功响应。 */
+    /** 发送回复消息；发包前先校验 Unicode 标量数上限（>1800 拒绝为 `weixin_too_long`），兼容仅返回 `message_id` 的成功响应。 */
     suspend fun sendMessage(
         baseUrl: String,
         botToken: String,
         recipientId: String,
         text: String,
+        noRedirectNoRetry: Boolean = false,
     ): WeChatSendResult {
-        val endpoint = normalizeEndpoint(baseUrl, "sendmessage") ?: return WeChatSendResult(ok = false)
+        val scalarCount = text.codePointCount(0, text.length)
+        if (scalarCount > MAX_TEXT_SCALAR_COUNT) {
+            Timber.w("WeChatClawBotApiClient: sendmessage rejected preflight errorCode=%s", ERROR_CODE_TOO_LONG)
+            return WeChatSendResult(
+                ok = false,
+                errorCode = ERROR_CODE_TOO_LONG,
+                evidence = DeliveryEvidence.Failed(ERROR_CODE_TOO_LONG),
+            )
+        }
+        val endpoint = normalizeEndpoint(baseUrl, "sendmessage") ?: return WeChatSendResult(
+            ok = false,
+            errorCode = "invalid_endpoint",
+            evidence = DeliveryEvidence.Failed("invalid_endpoint"),
+        )
         val payload = buildJsonObject {
             put("to_user_id", recipientId)
             put("text", text)
@@ -105,12 +122,24 @@ class WeChatClawBotApiClient(
         val headers = mapOf("Authorization" to "Bearer $botToken")
 
         return try {
-            httpClient.post(url = endpoint, body = payload, headers = headers).use { resp ->
+            val response = if (noRedirectNoRetry) {
+                httpClient.postNoRedirectNoRetry(url = endpoint, body = payload, headers = headers)
+            } else {
+                httpClient.post(url = endpoint, body = payload, headers = headers)
+            }
+            response.use { resp ->
                 val rawBody = resp.body.string()
                 if (!resp.isSuccessful) {
                     val isRevoked = resp.code == 401 || resp.code == 403 || rawBody.contains("REVOKED", ignoreCase = true)
                     Timber.w("WeChatClawBotApiClient: sendmessage HTTP %d revoked=%s", resp.code, isRevoked)
-                    return WeChatSendResult(ok = false, revoked = isRevoked, httpCode = resp.code)
+                    val code = if (isRevoked) "revoked" else "http_${resp.code}"
+                    return WeChatSendResult(
+                        ok = false,
+                        revoked = isRevoked,
+                        httpCode = resp.code,
+                        errorCode = code,
+                        evidence = DeliveryEvidence.Failed(code),
+                    )
                 }
                 parseSendBody(rawBody, resp.code)
             }
@@ -118,7 +147,11 @@ class WeChatClawBotApiClient(
             throw ce
         } catch (t: Throwable) {
             Timber.w("WeChatClawBotApiClient: sendmessage error %s", t.javaClass.simpleName)
-            WeChatSendResult(ok = false)
+            WeChatSendResult(
+                ok = false,
+                errorCode = "network_error",
+                evidence = DeliveryEvidence.Unknown,
+            )
         }
     }
 
@@ -168,11 +201,22 @@ class WeChatClawBotApiClient(
 
     internal fun parseSendBody(rawBody: String, httpCode: Int = 200): WeChatSendResult {
         val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
-            ?: return WeChatSendResult(ok = false, httpCode = httpCode)
+            ?: return WeChatSendResult(
+                ok = false,
+                httpCode = httpCode,
+                errorCode = "invalid_json",
+                evidence = DeliveryEvidence.Failed("invalid_json"),
+            )
 
         val statusStr = root.stringField("status")
         if (statusStr.equals("REVOKED", ignoreCase = true)) {
-            return WeChatSendResult(ok = false, revoked = true, httpCode = httpCode)
+            return WeChatSendResult(
+                ok = false,
+                revoked = true,
+                httpCode = httpCode,
+                errorCode = "revoked",
+                evidence = DeliveryEvidence.Failed("revoked"),
+            )
         }
 
         val messageId = root.stringField("message_id").takeIf(String::isNotEmpty)
@@ -186,11 +230,14 @@ class WeChatClawBotApiClient(
             messageId != null -> true
             else -> false
         }
+        val failureCode = if (isSuccess) null else (errCode?.let { "errcode_$it" } ?: "send_failed")
         return WeChatSendResult(
             ok = isSuccess,
             messageId = messageId,
             revoked = false,
             httpCode = httpCode,
+            errorCode = failureCode,
+            evidence = if (isSuccess) DeliveryEvidence.Accepted else DeliveryEvidence.Failed(failureCode ?: "send_failed"),
         )
     }
 
@@ -207,23 +254,31 @@ class WeChatClawBotApiClient(
 
     companion object {
         const val MAX_CHUNK_CHARS: Int = 1800
+        const val MAX_TEXT_SCALAR_COUNT: Int = 1800
+        const val ERROR_CODE_TOO_LONG: String = "weixin_too_long"
 
-        /** 按微信长文本上限（默认 1800 字符）切分回复，优先在换行处断开。 */
+        /** 按微信长文本上限（默认 1800 Unicode 标量）切分回复，优先在换行处断开。 */
         fun chunkReplyText(text: String, maxChars: Int = MAX_CHUNK_CHARS): List<String> {
             val safeLimit = maxChars.coerceAtLeast(1)
             if (text.isEmpty()) return emptyList()
-            if (text.length <= safeLimit) return listOf(text)
+            if (text.codePointCount(0, text.length) <= safeLimit) return listOf(text)
 
             val chunks = mutableListOf<String>()
             var start = 0
             while (start < text.length) {
-                val end = (start + safeLimit).coerceAtMost(text.length)
+                var end = start
+                var scalars = 0
+                while (end < text.length && scalars < safeLimit) {
+                    val cp = text.codePointAt(end)
+                    end += Character.charCount(cp)
+                    scalars++
+                }
                 if (end == text.length) {
                     chunks.add(text.substring(start, end))
                     break
                 }
                 val newlineIdx = text.lastIndexOf('\n', end - 1)
-                val splitAt = if (newlineIdx > start + safeLimit / 2) newlineIdx + 1 else end
+                val splitAt = if (newlineIdx > start + (end - start) / 2) newlineIdx + 1 else end
                 chunks.add(text.substring(start, splitAt))
                 start = splitAt
             }

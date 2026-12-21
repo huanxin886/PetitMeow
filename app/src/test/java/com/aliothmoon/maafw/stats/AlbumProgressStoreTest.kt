@@ -215,4 +215,126 @@ class AlbumProgressStoreTest {
         )
         assertNull(AlbumProgressStore.buildResumePatch(listOf(overwritePatch), cp))
     }
+
+    @Test
+    fun extendedMajorCategorySyncPersistsSubCategoriesAndAvoidsSetDoubleCount() {
+        val catalog = loadRepoCatalog()
+        val dir = tempDir()
+        val store = AlbumProgressStore(dir, catalog)
+
+        // 1. 套组总览 + 两个单品子分类（家具）
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 222.0, "total" to 965.0),
+                extras = mapOf("major" to "furniture", "sub" to "套组", "names" to "", "overwrite" to "false"),
+            ),
+        )
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 66.0, "total" to 229.0),
+                extras = mapOf(
+                    "major" to "furniture",
+                    "sub" to "起居",
+                    "names" to "田园木制书桌|藤编单人椅",
+                    "overwrite" to "false",
+                ),
+            ),
+        )
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 4.0, "total" to 7.0),
+                extras = mapOf(
+                    "major" to "furniture",
+                    "sub" to "其他",
+                    "names" to "露营灯笼",
+                    "overwrite" to "false",
+                ),
+            ),
+        )
+
+        val furn = store.state.value.extendedCategories["furniture"]
+        assertNotNull(furn)
+        assertEquals(3, furn!!.subCategories.size)
+        // 套组总览(222/965)不应与单品子分类重复相加
+        assertEquals(222 to 965, furn.summaryProgress())
+        assertEquals(listOf("田园木制书桌", "藤编单人椅", "露营灯笼"), furn.allUnlockedNames())
+
+        // 2. 重载持久化文件后完整保留
+        val reloaded = AlbumProgressStore(dir, catalog)
+        val reloadedFurn = reloaded.state.value.extendedCategories["furniture"]
+        assertNotNull(reloadedFurn)
+        assertEquals(222 to 965, reloadedFurn!!.summaryProgress())
+        assertEquals(3, reloadedFurn.allUnlockedNames().size)
+
+        // 3. 覆盖模式替换单个子分类已解锁列表
+        reloaded.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 1.0, "total" to 7.0),
+                extras = mapOf("major" to "furniture", "sub" to "其他", "names" to "新露营灯", "overwrite" to "true"),
+            ),
+        )
+        val updatedOther = reloaded.state.value.extendedCategories["furniture"]?.subCategories?.get("其他")
+        assertNotNull(updatedOther)
+        assertEquals(listOf("新露营灯"), updatedOther!!.unlockedNames)
+    }
+
+    @Test
+    fun authoritativeHeaderCountIsNotInflatedByOcrNoiseAndExcludesOutfitSetOverview() {
+        val catalog = loadRepoCatalog()
+        val store = AlbumProgressStore(tempDir(), catalog)
+
+        // 1. 菜肴标题明确上报 2/157，即使 OCR 误识别出 4 条名称也不得抬高 collected
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 2.0, "total" to 157.0),
+                extras = mapOf(
+                    "major" to "dish",
+                    "sub" to "dish",
+                    "names" to "奶油蘑菇汤|草莓派|简单|招牌",
+                    "overwrite" to "true",
+                ),
+            ),
+        )
+        val dish = store.state.value.extendedCategories["dish"]
+        assertNotNull(dish)
+        assertEquals(2, dish!!.subCategories["dish"]?.collected)
+        assertEquals(157, dish.subCategories["dish"]?.total)
+        assertEquals(2 to 157, dish.summaryProgress())
+
+        // 2. 服饰含「套装」总览 (3/37) + 单品子分类，summaryProgress 不应把套装 3/37 重复累加
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 3.0, "total" to 37.0),
+                extras = mapOf("major" to "clothing", "sub" to "套装", "names" to "", "overwrite" to "true"),
+            ),
+        )
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 5.0, "total" to 52.0),
+                extras = mapOf(
+                    "major" to "clothing",
+                    "sub" to "连体装",
+                    "names" to "A|B|C|D|E|F|G|H",
+                    "overwrite" to "true",
+                ),
+            ),
+        )
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 6.0, "total" to 132.0),
+                extras = mapOf("major" to "clothing", "sub" to "上装", "names" to "X|Y", "overwrite" to "true"),
+            ),
+        )
+        val clothing = store.state.value.extendedCategories["clothing"]
+        assertNotNull(clothing)
+        assertEquals(11 to 184, clothing!!.summaryProgress())
+    }
 }

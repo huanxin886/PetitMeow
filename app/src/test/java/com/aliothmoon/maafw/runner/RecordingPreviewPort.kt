@@ -8,6 +8,15 @@ import kotlinx.coroutines.flow.StateFlow
 class RecordingPreviewPort : PreviewPort {
     override val markers: StateFlow<List<PreviewTouchMarker>> = MutableStateFlow(emptyList())
     override val surfaceEpoch: StateFlow<Int> = MutableStateFlow(0)
+    val coordinateSourceFlow = MutableStateFlow(PreviewCoordinateSource())
+    override val coordinateSource: StateFlow<PreviewCoordinateSource> = coordinateSourceFlow
+    var resyncCount: Int = 0
+        private set
+
+    override suspend fun resyncCoordinateSource(): PreviewCoordinateSource {
+        resyncCount++
+        return coordinateSourceFlow.value
+    }
 
     var attachCount: Int = 0
         private set
@@ -23,20 +32,26 @@ class RecordingPreviewPort : PreviewPort {
     }
 
     /** 预览上的手动触摸，按调用顺序记 */
-    data class Touch(val x: Int, val y: Int, val action: String, val contact: Int)
+    data class Touch(
+        val x: Int,
+        val y: Int,
+        val action: String,
+        val contact: Int,
+        val displayGeneration: Long = -1L,
+    )
 
     val touches = mutableListOf<Touch>()
 
-    override fun touchDown(x: Int, y: Int, contact: Int) {
-        touches += Touch(x, y, "down", contact)
+    override fun touchDown(x: Int, y: Int, contact: Int, displayGeneration: Long) {
+        touches += Touch(x, y, "down", contact, displayGeneration)
     }
 
-    override fun touchMove(x: Int, y: Int, contact: Int) {
-        touches += Touch(x, y, "move", contact)
+    override fun touchMove(x: Int, y: Int, contact: Int, displayGeneration: Long) {
+        touches += Touch(x, y, "move", contact, displayGeneration)
     }
 
-    override fun touchUp(x: Int, y: Int, contact: Int) {
-        touches += Touch(x, y, "up", contact)
+    override fun touchUp(x: Int, y: Int, contact: Int, displayGeneration: Long) {
+        touches += Touch(x, y, "up", contact, displayGeneration)
     }
 
     var targetAliveOnVirtualDisplay: Boolean = false

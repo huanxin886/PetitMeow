@@ -3,6 +3,8 @@ package com.aliothmoon.maafw.mcp
 import android.content.SharedPreferences
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.capability.PermissionTier
+import com.aliothmoon.maafw.security.CredentialCipher
+import com.aliothmoon.maafw.security.CredentialCipherBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -123,7 +125,10 @@ class McpSettingsStoreTest {
         assertTrue(prefs.contains("lan_opt_in"))
         assertTrue(prefs.getBoolean("lan_opt_in", false))
         assertEquals("0.0.0.0", prefs.getString("bind_host", null))
-        assertEquals(debugToken, prefs.getString("bearer_token", null))
+        val persistedToken = checkNotNull(prefs.getString("bearer_token", null))
+        assertTrue(persistedToken.startsWith("enc:v1:"))
+        assertFalse(persistedToken.contains(debugToken))
+        assertEquals(debugToken, McpSettingsStore(prefs = prefs).current().bearerToken)
         assertFalse(initial.toString().contains(debugToken))
         assertTrue(initial.toString().contains(McpTokenCodec.maskToken(debugToken)))
     }
@@ -404,6 +409,79 @@ class McpSettingsStoreTest {
         assertTrue(BuildConfig.MCP_DEBUG_DEFAULT_LAN_OPT_IN)
         assertTrue(BuildConfig.MCP_DEBUG_DEFAULT_ALLOW_CONFIG_WRITE)
         assertTrue(BuildConfig.MCP_DEBUG_DEFAULT_ALLOW_VD_CONTROL)
+    }
+
+    @Test
+    fun preservesEncryptedTokenCiphertextWhenDecryptionFailsWithoutCrashingOrSilentRotation() {
+        val prefs = InMemorySharedPreferences()
+        val workingCipher = CredentialCipher.inMemoryForTest()
+        val originalStore = McpSettingsStore(prefs = prefs, cipher = workingCipher)
+        val originalToken = originalStore.current().bearerToken
+        val originalCiphertext = prefs.getString("bearer_token", null)
+        assertTrue(workingCipher.isEncrypted(originalCiphertext))
+
+        // 模拟 Keystore 临时不可用导致密文解密失败：构造不得崩溃，且绝不静默轮换覆写磁盘原密文
+        val failingDecryptCipher = CredentialCipher(
+            object : CredentialCipherBackend {
+                override fun encrypt(plaintext: String): String =
+                    error("encrypt should not be called for non-token update while ciphertext is preserved")
+
+                override fun decrypt(ciphertext: String): String =
+                    throw IllegalStateException("keystore temporarily unavailable")
+            },
+        )
+        val degradedStore = McpSettingsStore(prefs = prefs, cipher = failingDecryptCipher)
+        assertTrue(McpTokenCodec.isValidToken(degradedStore.current().bearerToken))
+        assertEquals(originalCiphertext, prefs.getString("bearer_token", null))
+
+        // 修改非令牌设置（端口/启用态）时仍须完整保留磁盘原有密文
+        degradedStore.setPort(18422)
+        degradedStore.setEnabled(true)
+        assertEquals(18422, degradedStore.current().port)
+        assertTrue(degradedStore.current().enabled)
+        assertEquals(originalCiphertext, prefs.getString("bearer_token", null))
+
+        // Keystore 恢复后重新加载，应无损还原用户原始令牌与先前修改的非令牌设置
+        val recoveredStore = McpSettingsStore(prefs = prefs, cipher = workingCipher)
+        assertEquals(originalToken, recoveredStore.current().bearerToken)
+        assertEquals(18422, recoveredStore.current().port)
+        assertTrue(recoveredStore.current().enabled)
+
+        // 显式调用 rotateToken() 时才替换为新密文
+        val rotated = recoveredStore.rotateToken().bearerToken
+        assertNotEquals(originalToken, rotated)
+        val rotatedCiphertext = prefs.getString("bearer_token", null)
+        assertTrue(workingCipher.isEncrypted(rotatedCiphertext))
+        assertNotEquals(originalCiphertext, rotatedCiphertext)
+    }
+
+    @Test
+    fun migratesLegacyPlaintextTokenAndSurvivesEncryptFailureOnColdStart() {
+        val legacyToken = "0123456789abcdef".repeat(4)
+        val prefs = InMemorySharedPreferences().apply {
+            edit().putString("bearer_token", legacyToken).apply()
+        }
+        val workingCipher = CredentialCipher.inMemoryForTest()
+        val migratedStore = McpSettingsStore(prefs = prefs, cipher = workingCipher)
+        assertEquals(legacyToken, migratedStore.current().bearerToken)
+        val storedAfterMigration = prefs.getString("bearer_token", null)
+        assertTrue(workingCipher.isEncrypted(storedAfterMigration))
+        assertNotEquals(legacyToken, storedAfterMigration)
+
+        // 首次冷启动遇加密后端异常时，构造不抛未捕获异常，也不落明文到磁盘
+        val freshPrefs = InMemorySharedPreferences()
+        val failingEncryptCipher = CredentialCipher(
+            object : CredentialCipherBackend {
+                override fun encrypt(plaintext: String): String =
+                    throw IllegalStateException("keystore encrypt failure")
+
+                override fun decrypt(ciphertext: String): String =
+                    throw IllegalStateException("keystore decrypt failure")
+            },
+        )
+        val coldStore = McpSettingsStore(prefs = freshPrefs, cipher = failingEncryptCipher)
+        assertTrue(McpTokenCodec.isValidToken(coldStore.current().bearerToken))
+        assertNull(freshPrefs.getString("bearer_token", null))
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

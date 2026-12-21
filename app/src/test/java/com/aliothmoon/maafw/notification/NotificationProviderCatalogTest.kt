@@ -15,8 +15,11 @@ import com.aliothmoon.maafw.notification.provider.QqBotProvider
 import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
+import com.aliothmoon.maafw.notification.provider.WeChatClawBotProvider
 import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatClawBotApiClient
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatSecretStore
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -33,6 +36,8 @@ class NotificationProviderCatalogTest {
     private val settings = mockk<NotificationSettingsManager>()
     private val qqBotApiClient = mockk<QqBotApiClient>()
     private val qqBotSecretStore = mockk<QqBotSecretStore>(relaxed = true)
+    private val weChatApiClient = mockk<WeChatClawBotApiClient>()
+    private val weChatSecretStore = mockk<WeChatSecretStore>(relaxed = true)
 
     private val allProviders: List<NotificationProvider> = listOf(
         ServerChanProvider(http, settings),
@@ -48,6 +53,7 @@ class NotificationProviderCatalogTest {
         GotifyProvider(http, settings),
         CustomWebhookProvider(http, settings),
         QqBotProvider(qqBotApiClient, settings, qqBotSecretStore),
+        WeChatClawBotProvider(weChatApiClient, settings, weChatSecretStore),
     )
 
     @Test

@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.RunEventNotifier
+import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishingSessionRecord
@@ -34,6 +35,7 @@ import com.aliothmoon.maafw.notification.provider.QqBotProvider
 import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
+import com.aliothmoon.maafw.notification.provider.WeChatClawBotProvider
 import com.aliothmoon.maafw.notification.qqbot.AndroidQqBotGatewayForegroundBridge
 import com.aliothmoon.maafw.notification.qqbot.DefaultQqBotRemoteControlPort
 import com.aliothmoon.maafw.notification.qqbot.OkHttpQqBotWebSocketConnector
@@ -54,6 +56,7 @@ import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatClawBotApiClient
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatCommandListener
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSecretStore
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionController
 import com.aliothmoon.maafw.util.HttpClientHelper
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
@@ -171,6 +174,7 @@ val notificationModule = module {
     }
     single { WeChatSecretStore.create(androidContext()) }
     single { WeChatClawBotApiClient(get()) }
+    single { WeChatSessionController(secretStore = get()) }
     single {
         WeChatCommandListener(
             apiClient = get(),
@@ -178,6 +182,7 @@ val notificationModule = module {
             settingsManager = get(),
             engine = get(),
             appScope = get(named<AppCoroutineScope>()),
+            sessionController = get(),
         )
     }
 
@@ -185,6 +190,7 @@ val notificationModule = module {
         val http = get<HttpClientHelper>()
         val settings = get<NotificationSettingsManager>()
         val qqBotSecretStore = get<QqBotSecretStore>()
+        val weChatSecretStore = get<WeChatSecretStore>()
         val renderer = get<LocalizedTextRenderer>()
         ExternalNotificationService(
             settingsManager = settings,
@@ -207,15 +213,34 @@ val notificationModule = module {
                     secretStore = qqBotSecretStore,
                     renderText = renderer::render,
                 ),
+                WeChatClawBotProvider(
+                    apiClient = get(),
+                    settingsManager = settings,
+                    secretStore = weChatSecretStore,
+                    sessionController = get(),
+                ),
             ),
             scope = get(named<AppCoroutineScope>()),
             secretFingerprintProvider = { providerId ->
-                if (providerId == QqBotApiEndpoints.PROVIDER_ID) {
-                    qqBotSecretStore.secretFingerprint()
-                } else {
-                    ""
+                when (providerId) {
+                    QqBotApiEndpoints.PROVIDER_ID -> qqBotSecretStore.secretFingerprint()
+                    WeChatSessionController.PROVIDER_ID -> weChatSecretStore.tokenFingerprintFlow.value
+                    else -> ""
                 }
             },
+        )
+    }
+
+    single {
+        val renderer = get<LocalizedTextRenderer>()
+        val center = get<NotificationCenter>()
+        StarOrderReminderScheduler(
+            settingsManager = get(),
+            eventNotifier = get(),
+            externalService = get(),
+            renderText = renderer::render,
+            appScope = get(named<AppCoroutineScope>()),
+            policyRevisions = center.policyRevisions,
         )
     }
 
@@ -251,6 +276,7 @@ val notificationModule = module {
                         ?.fishName,
                 )
             },
+            observerScope = get(named<AppCoroutineScope>()),
         )
     }
 }

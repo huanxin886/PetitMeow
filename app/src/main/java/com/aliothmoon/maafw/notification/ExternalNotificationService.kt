@@ -4,8 +4,10 @@ import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.provider.DeliveryAbortedByGuardException
 import com.aliothmoon.maafw.notification.provider.NotificationProvider
 import com.aliothmoon.maafw.notification.provider.NotificationSendResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -28,9 +30,15 @@ class ExternalNotificationService(
     providerList: List<NotificationProvider>,
     private val scope: CoroutineScope,
     private val secretFingerprintProvider: ((String) -> String)? = null,
+    val receiptTracker: ManualTestReceiptTracker = ManualTestReceiptTracker(),
 ) {
 
     private val providers = providerList.associateBy(NotificationProvider::id)
+
+    fun registeredProviderIds(): Set<String> = providers.keys
+
+    fun currentSecretFingerprint(providerId: String): String =
+        secretFingerprintProvider?.invoke(providerId).orEmpty()
 
     private val _feedbackMessages = MutableSharedFlow<UiText>(extraBufferCapacity = 16)
     val feedbackMessages: SharedFlow<UiText> = _feedbackMessages.asSharedFlow()
@@ -126,6 +134,7 @@ class ExternalNotificationService(
                         frozenSettings = current,
                         image = image?.takeIf { provider.supportsImage },
                         canAttachImage = null,
+                        deliveryGuard = null,
                     )
                 }
             }
@@ -149,12 +158,23 @@ class ExternalNotificationService(
                     } else {
                         null
                     }
+                    // R1 (#1065): 获取 token 前及每次发包/分段前均重检自动推送授权与目标指纹
+                    val deliveryGuard = NotificationDeliveryGuard { _ ->
+                        val latest = settingsManager.current()
+                        snap.id in latest.autoPushProviderIds() &&
+                            snap.destinationFingerprint == NotificationRunPermit.destinationFingerprint(
+                                snap.id,
+                                latest,
+                                secretFingerprintProvider,
+                            )
+                    }
                     DispatchTarget(
                         id = snap.id,
                         provider = provider,
                         frozenSettings = snap.frozenSettings,
                         image = targetImage,
                         canAttachImage = imageGuard,
+                        deliveryGuard = deliveryGuard,
                     )
                 }
             }
@@ -168,12 +188,27 @@ class ExternalNotificationService(
                         Timber.w("unknown notification provider: %s", id)
                         return@mapNotNull null
                     }
+                    val snapFp = NotificationRunPermit.destinationFingerprint(
+                        providerId = id,
+                        settings = current,
+                        secretFingerprintProvider = secretFingerprintProvider,
+                    )
+                    val deliveryGuard = NotificationDeliveryGuard { _ ->
+                        val latest = settingsManager.current()
+                        id in latest.autoPushProviderIds() &&
+                            snapFp == NotificationRunPermit.destinationFingerprint(
+                                providerId = id,
+                                settings = latest,
+                                secretFingerprintProvider = secretFingerprintProvider,
+                            )
+                    }
                     DispatchTarget(
                         id = id,
                         provider = provider,
                         frozenSettings = current,
                         image = image?.takeIf { provider.supportsImage },
                         canAttachImage = null,
+                        deliveryGuard = deliveryGuard,
                     )
                 }
             }
@@ -181,11 +216,29 @@ class ExternalNotificationService(
 
         if (targets.isEmpty()) return
 
+        // R4 (#1076): 仅手动测试会开启新代数并记录回执；自动推送绝不覆写手动测试回执
+        val manualTestGeneration = if (isTest) {
+            receiptTracker.beginManualTest(targets.map { it.id })
+        } else {
+            null
+        }
+
         // 各渠道并发发：一个慢或超时不该拖住后面的，带结束截图时每家还要传一两百 KB。结果仍按启用顺序报
         val sent = coroutineScope {
             targets.map { target ->
                 target.id to async { sendOneReport(target, report) }
-            }.map { (id, deferred) -> id to deferred.await() }
+            }.mapNotNull { (id, deferred) ->
+                deferred.await()?.let { id to it }
+            }
+        }
+        if (manualTestGeneration != null) {
+            for ((id, result) in sent) {
+                receiptTracker.recordManualTestResult(
+                    providerId = id,
+                    generation = manualTestGeneration,
+                    evidence = result.toEvidence(),
+                )
+            }
         }
         reportResults(sent, isTest)
     }
@@ -215,15 +268,21 @@ class ExternalNotificationService(
     private suspend fun sendOneReport(
         target: DispatchTarget,
         report: NotificationReport,
-    ): NotificationSendResult = runCatching {
+    ): NotificationSendResult? = try {
         target.provider.send(
             report = report,
             image = target.image,
             frozenSettings = target.frozenSettings,
             canAttachImage = target.canAttachImage,
+            deliveryGuard = target.deliveryGuard,
         )
-    }.getOrElse {
-        Timber.e(it, "notification provider %s threw", target.id)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: DeliveryAbortedByGuardException) {
+        Timber.i("notification provider %s aborted by delivery guard", target.id)
+        null
+    } catch (t: Throwable) {
+        Timber.e(t, "notification provider %s threw", target.id)
         NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
     }
 
@@ -276,6 +335,7 @@ class ExternalNotificationService(
         val frozenSettings: NotificationSettings,
         val image: NotificationImage?,
         val canAttachImage: (suspend () -> Boolean)?,
+        val deliveryGuard: NotificationDeliveryGuard? = null,
     )
 
     companion object {

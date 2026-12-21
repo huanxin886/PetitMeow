@@ -266,6 +266,7 @@ private fun castStrategyDisplayLabel(strategy: String): String = when (strategy)
     "center_recheck" -> stringResource(R.string.calib_reset_strategy_center_recheck)
     "flick_cast" -> stringResource(R.string.calib_reset_strategy_flick_cast)
     "v037_fast_precise" -> stringResource(R.string.calib_reset_strategy_v037_fast_precise)
+    "v040_adaptive" -> stringResource(R.string.calib_reset_strategy_v040_adaptive)
     else -> strategy
 }
 

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.log
 
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -178,7 +179,8 @@ internal object GzipLogSupport {
             fun flushLine() {
                 val line = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
                 lineBuf.reset()
-                writer.write(SecretRedaction.redact(line, secrets))
+                val secretMasked = SecretRedaction.redact(line, secrets)
+                writer.write(ObservabilityRedactor.redactText(secretMasked, secrets))
                 writer.write("\n")
             }
 

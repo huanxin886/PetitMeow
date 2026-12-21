@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
 import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
 import com.aliothmoon.maafw.notification.remote.KookCommandListener
 import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionController
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -43,6 +44,8 @@ class NotificationSettingsViewModel(
     private val telegramCommandListener: TelegramCommandListener,
     private val discordCommandListener: DiscordCommandListener,
     private val kookCommandListener: KookCommandListener,
+    private val weChatSessionController: WeChatSessionController,
+    private val starOrderReminderScheduler: StarOrderReminderScheduler,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(NotificationUiState())
@@ -57,6 +60,7 @@ class NotificationSettingsViewModel(
     init {
         viewModelScope.launch {
             settingsManager.settings.collect { settings ->
+                weChatSessionController.syncFromSettings(settings)
                 _uiState.update {
                     it.copy(
                         settings = settings,
@@ -110,6 +114,16 @@ class NotificationSettingsViewModel(
         viewModelScope.launch {
             kookCommandListener.running.collect { running ->
                 _uiState.update { it.copy(kookListenerRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            weChatSessionController.snapshot.collect { snap ->
+                _uiState.update { it.copy(wechatSession = snap) }
+            }
+        }
+        viewModelScope.launch {
+            starOrderReminderScheduler.state.collect { st ->
+                _uiState.update { it.copy(starOrderState = st) }
             }
         }
     }
@@ -169,6 +183,9 @@ class NotificationSettingsViewModel(
                         qqBotTokenManager.clear()
                     }.isSuccess
                 }
+                if (ok) {
+                    externalService.receiptTracker.revoke("QQBot")
+                }
                 _effects.tryEmit(
                     NotificationEffect.ShowMessage(
                         uiTextOf(
@@ -186,12 +203,46 @@ class NotificationSettingsViewModel(
                         qqBotTokenManager.clear()
                     }
                 }
+                externalService.receiptTracker.revoke("QQBot")
                 _effects.tryEmit(
                     NotificationEffect.ShowMessage(uiTextOf(R.string.qqbot_secret_cleared_toast)),
                 )
             }
 
             NotificationIntent.RetryQqBotGateway -> qqBotGatewayManager.retryNow()
+
+            is NotificationIntent.SaveWeChatToken -> viewModelScope.launch {
+                val ok = withContext(MaaDispatchers.IO) {
+                    weChatSessionController.saveToken(intent.token)
+                }
+                externalService.receiptTracker.revoke(WeChatSessionController.PROVIDER_ID)
+                _effects.tryEmit(
+                    NotificationEffect.ShowMessage(
+                        uiTextOf(
+                            if (ok) R.string.wechat_token_saved_toast
+                            else R.string.wechat_token_save_failed_toast,
+                        ),
+                    ),
+                )
+            }
+
+            NotificationIntent.ClearWeChatToken -> viewModelScope.launch {
+                withContext(MaaDispatchers.IO) {
+                    weChatSessionController.clearToken()
+                }
+                externalService.receiptTracker.revoke(WeChatSessionController.PROVIDER_ID)
+                _effects.tryEmit(
+                    NotificationEffect.ShowMessage(uiTextOf(R.string.wechat_token_cleared_toast)),
+                )
+            }
+
+            NotificationIntent.BeginWeChatRebind -> {
+                weChatSessionController.beginRebind()
+            }
+
+            NotificationIntent.CancelWeChatRebind -> {
+                weChatSessionController.cancelRebind()
+            }
         }
     }
 

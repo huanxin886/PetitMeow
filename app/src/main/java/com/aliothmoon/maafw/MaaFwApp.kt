@@ -26,6 +26,7 @@ import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
+import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
 import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
@@ -191,6 +192,10 @@ class MaaFwApp : Application() {
             val legacyHarvestDir = layout.legacyHarvestStatsDir
             val statsRootDir = layout.accountStatsDir
             val sharedCatalog = runCatching { HarvestCatalog.fromAssets(app) }.getOrDefault(HarvestCatalog.EMPTY)
+            val pickupNormalizer = runCatching {
+                val json = app.assets.open("data/pickup_ocr_corrections.json").bufferedReader().use { it.readText() }
+                com.aliothmoon.maafw.stats.PickupOcrNormalizer.fromJson(json)
+            }.getOrDefault(com.aliothmoon.maafw.stats.PickupOcrNormalizer())
             runCatching { FishingStatsBus.initialize(legacyFishingDir) }
                 .onFailure { Timber.w(it, "fishing stats init failed") }
             runCatching {
@@ -205,6 +210,20 @@ class MaaFwApp : Application() {
                     catalogProvider = { sharedCatalog },
                 )
             }.onFailure { Timber.w(it, "album progress init failed") }
+            runCatching {
+                com.aliothmoon.maafw.stats.PickupStatsBus.initialize(
+                    storageDir = File(statsRootDir, "pickup_default"),
+                    normalizerProvider = { pickupNormalizer },
+                )
+            }.onFailure { Timber.w(it, "pickup stats init failed") }
+            runCatching {
+                com.aliothmoon.maafw.stats.DailyTodoBus.initialize(
+                    storageDir = File(statsRootDir, "daily_todo_default"),
+                )
+                com.aliothmoon.maafw.stats.NeighborHandbookBus.initialize(
+                    storageDir = File(statsRootDir, "neighbors_default"),
+                )
+            }.onFailure { Timber.w(it, "neighbor/todo store init failed") }
             settings.loaded.first { it }
             runCatching {
                 AccountScopedStatsBus.initialize(
@@ -216,6 +235,10 @@ class MaaFwApp : Application() {
                         FishingStatsBus.switchStorageDir(fishingDir)
                         HarvestStatsBus.switchStorageDir(harvestDir)
                         AlbumProgressBus.switchStorageDir(albumDir)
+                        val acctDir = albumDir.parentFile ?: statsRootDir
+                        com.aliothmoon.maafw.stats.PickupStatsBus.switchStorageDir(File(acctDir, "pickup"))
+                        com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(File(acctDir, "daily_todo"))
+                        com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(File(acctDir, "neighbors"))
                     },
                     onFirstRealAccountCreated = { accountKey, _, _, _ ->
                         // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零
@@ -261,10 +284,12 @@ class MaaFwApp : Application() {
         val discordCommandListener = koin.get<DiscordCommandListener>()
         val kookCommandListener = koin.get<KookCommandListener>()
         val weChatCommandListener = koin.get<WeChatCommandListener>()
+        val starOrderReminderScheduler = koin.get<StarOrderReminderScheduler>()
         telegramCommandListener.startWatching()
         discordCommandListener.startWatching()
         kookCommandListener.startWatching()
         weChatCommandListener.startWatching()
+        starOrderReminderScheduler.startWatching()
         registerShutdownHooks(
             koin,
             mcpServerManager,
@@ -273,6 +298,7 @@ class MaaFwApp : Application() {
             discordCommandListener,
             kookCommandListener,
             weChatCommandListener,
+            starOrderReminderScheduler,
         )
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
@@ -286,6 +312,7 @@ class MaaFwApp : Application() {
         discordCommandListener: DiscordCommandListener,
         kookCommandListener: KookCommandListener,
         weChatCommandListener: WeChatCommandListener,
+        starOrderReminderScheduler: StarOrderReminderScheduler,
     ) {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
@@ -304,6 +331,7 @@ class MaaFwApp : Application() {
                     discordCommandListener.stop()
                     kookCommandListener.stop()
                     weChatCommandListener.stop()
+                    starOrderReminderScheduler.stop()
                 },
                 shutdownRemote = { budgetMs ->
                     RemoteServiceManager.shutdownAndUnbind(budgetMs)

@@ -14,8 +14,9 @@ import com.aliothmoon.preferences.PrefSchema
  * `@PrefSchema` 按字段类型选 preferencesKey，布尔以 "true"/"false" 文本落盘，
  * 改默认值不会让老数据变成非法值
  *
- * **凭据是明文**：与 `AppSettings.wakeCredential` 同一处境，加密只能把明文在内存里
- * 晚出现一会儿，挡不住能读到 app 私有目录的攻击者；导出配置时要清空这一整份
+ * **敏感凭据落盘加密**：渠道密钥、Token、密码与自定义 Webhook URL/Headers 经
+ * [com.aliothmoon.maafw.security.CredentialCipher]（Android Keystore AES-256-GCM）加密后落盘；
+ * QQ Bot 与微信 ClawBot 令牌另行隔离于独立加密 SharedPreferences；导出配置时仍须排除全部凭据。
  */
 @PrefSchema(name = "NotificationSettings")
 data class NotificationSettings(
@@ -32,6 +33,18 @@ data class NotificationSettings(
     @PrefKey(default = "false") val progressNotifyEnabled: String = "false",
     /** 定时进度汇报间隔（分钟，合法区间 1..1440，默认 30） */
     @PrefKey(default = "30") val progressNotifyIntervalMinutes: String = "30",
+    /** 钓鱼 5 分钟无渔获异常提醒（按任务独立计时，默认关闭） */
+    @PrefKey(default = "false") val noCatchNotifyEnabled: String = "false",
+    /** 垂钓出璀璨鱼即时外推提醒（默认开启） */
+    @PrefKey(default = "true") val radiantCatchNotifyEnabled: String = "true",
+    /** 伐木任务定时进度播报开关 */
+    @PrefKey(default = "false") val woodcuttingIntervalNotifyEnabled: String = "false",
+    /** 伐木定时进度播报间隔（分钟，合法区间 1..1440，默认 30） */
+    @PrefKey(default = "30") val woodcuttingIntervalMinutes: String = "30",
+    /** 星海集市大桥垂钓定时进度播报开关 */
+    @PrefKey(default = "false") val bazaarFishingIntervalNotifyEnabled: String = "false",
+    /** 星海集市大桥垂钓定时进度播报间隔（分钟，合法区间 1..1440，默认 30） */
+    @PrefKey(default = "30") val bazaarFishingIntervalMinutes: String = "30",
     @PrefKey(default = "false") val includeLogDetails: String = "false",
     /** 完成推送附带结束时的画面；默认关：屏上可能有账号信息 */
     @PrefKey(default = "false") val attachScreenshot: String = "false",
@@ -94,4 +107,18 @@ data class NotificationSettings(
     @PrefKey(default = "false") val wechatCommandListenerEnabled: String = "false",
     @PrefKey(default = "") val wechatApiBaseUrl: String = "",
     @PrefKey(default = "") val wechatOwnerUserId: String = "",
+    /** 星订单整点提醒总开关（#632）：默认关闭，无需连接游戏控制器即可独立运行 */
+    @PrefKey(default = "false") val starOrderReminderEnabled: String = "false",
+    /** 星订单整点提醒本机静音开关（#632）：仅静音本机提示音，不影响外部推送 */
+    @PrefKey(default = "false") val starOrderReminderMuted: String = "false",
+    /** 星订单整点提醒同步外部通知开关（#632）：复用已启用自动推送渠道 */
+    @PrefKey(default = "true") val starOrderExternalNotifyEnabled: String = "true",
+    /** 星订单钓鱼巡逻间隙自动查单开关（#1268）：默认关闭，仅在鱼塘/海岸钓鱼巡逻空档查单 */
+    @PrefKey(default = "false") val starOrderFishingAutoCheckEnabled: String = "false",
+    /** 星订单最低基础报酬筛选门槛（#1268）：仅按基础报酬过滤（默认 600） */
+    @PrefKey(default = "600") val starOrderMinBaseReward: String = "600",
+    /** 星订单免打扰开关（#1268）：启用后在指定小时段静默 */
+    @PrefKey(default = "false") val starOrderQuietEnabled: String = "false",
+    /** 星订单多段免打扰时段（#1268）：逗号分隔的 `from-until` 小时段（支持跨午夜，如 `23-8,12-14`） */
+    @PrefKey(default = "23-8") val starOrderQuietPeriods: String = "23-8",
 )

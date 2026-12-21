@@ -31,8 +31,10 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.stats.AlbumCollectionFilter
 import com.aliothmoon.maafw.stats.AlbumHandbookGroup
 import com.aliothmoon.maafw.stats.AlbumHandbookSlot
+import com.aliothmoon.maafw.stats.AlbumMajorCategoryRecord
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.AlbumProgressSnapshot
+import com.aliothmoon.maafw.stats.AlbumProgressStore
 import com.aliothmoon.maafw.stats.HarvestKind
 import com.aliothmoon.maafw.stats.HarvestSpeciesSpec
 import com.aliothmoon.maafw.theme.MaaDesignTokens
@@ -113,6 +115,19 @@ internal fun LazyListScope.albumHandbookSection(
                     }
                 }
             }
+        }
+    }
+
+    // 1b. 万象收藏其他五大类（植物 / 家具 / 服饰 / 菜肴 / 杂物）同步进度概览
+    val extendedRecords = AlbumProgressStore.EXTENDED_MAJOR_ORDER
+        .mapNotNull { snapshot.extendedCategories[it] }
+        .filter { it.subCategories.isNotEmpty() }
+    if (extendedRecords.isNotEmpty()) {
+        item(key = "album_extended_overview") {
+            AlbumExtendedCategoriesCard(
+                records = extendedRecords,
+                query = query,
+            )
         }
     }
 
@@ -199,6 +214,102 @@ internal fun LazyListScope.albumHandbookSection(
                 group = group,
                 onInspectSlot = onInspectSlot,
             )
+        }
+    }
+}
+
+@Composable
+private fun AlbumExtendedCategoriesCard(
+    records: List<AlbumMajorCategoryRecord>,
+    query: String,
+) {
+    val trimmedQuery = query.trim().lowercase()
+    MaaCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(MaaDesignTokens.Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            Text(
+                text = stringResource(R.string.album_extended_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            val itemSeparator = stringResource(R.string.album_item_separator)
+            records.forEach { record ->
+                val majorLabel = when (record.major) {
+                    "plant" -> stringResource(R.string.album_major_plant)
+                    "furniture" -> stringResource(R.string.album_major_furniture)
+                    "clothing" -> stringResource(R.string.album_major_clothing)
+                    "dish" -> stringResource(R.string.album_major_dish)
+                    "misc" -> stringResource(R.string.album_major_misc)
+                    else -> record.major
+                }
+                val (collected, total) = record.summaryProgress()
+                val ratio = if (total > 0) (collected.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                val unlocked = record.allUnlockedNames()
+                val matchedItems = if (trimmedQuery.isEmpty()) {
+                    unlocked
+                } else {
+                    unlocked.filter { it.lowercase().contains(trimmedQuery) }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = majorLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = if (total > 0) "$collected / $total" else stringResource(R.string.album_unlocked_count, unlocked.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (total > 0) {
+                        LinearProgressIndicator(
+                            progress = { ratio },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val subSummary = record.subCategories.values
+                        .filterNot { com.aliothmoon.maafw.stats.AlbumMajorCategoryRecord.isOverviewSubName(it.subName) }
+                        .joinToString(" · ") { sub ->
+                            if (sub.total > 0) "${sub.subName} ${sub.collected}/${sub.total}"
+                            else "${sub.subName} ${sub.unlockedNames.size}"
+                        }
+                    if (subSummary.isNotEmpty()) {
+                        Text(
+                            text = subSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (matchedItems.isNotEmpty()) {
+                        val preview = matchedItems.take(8).joinToString(itemSeparator)
+                        val suffix = if (matchedItems.size > 8) stringResource(R.string.album_unlocked_more_suffix, matchedItems.size) else ""
+                        Text(
+                            text = stringResource(R.string.album_unlocked_preview, preview, suffix),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }

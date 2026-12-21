@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PhonelinkSetup
 import androidx.compose.material.icons.outlined.Restore
@@ -334,6 +335,7 @@ internal fun DataAndBackupSection(
     onIntent: (SessionIntent) -> Unit,
     onSettingsIntent: (SettingsIntent) -> Unit,
     onOpenFishingStats: () -> Unit,
+    onOpenFlowerWorkbench: () -> Unit = {},
     onConfigBackup: (ConfigBackupAction) -> Unit,
 ) {
     val locked = state.configurationLocked
@@ -373,6 +375,12 @@ internal fun DataAndBackupSection(
             },
             info = stringResource(R.string.fishing_stats_entry_desc),
             onClick = onOpenFishingStats,
+        )
+        MaaSettingNavRow(
+            title = stringResource(R.string.flower_workbench_title),
+            icon = Icons.Outlined.LocalFlorist,
+            info = stringResource(R.string.flower_workbench_summary),
+            onClick = onOpenFlowerWorkbench,
         )
         MaaSettingSwitchRow(
             title = stringResource(R.string.account_multi_toggle_title),

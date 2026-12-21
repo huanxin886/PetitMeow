@@ -6,8 +6,11 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
+import com.aliothmoon.maafw.security.CredentialCipher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import timber.log.Timber
 
 /**
@@ -16,9 +19,14 @@ import timber.log.Timber
  * 与 [com.aliothmoon.maafw.settings.AppSettingsManager] 不同，这里**不做阻塞首读**：
  * 那边有 `() -> RemoteBackend` 这类拿不到挂起点的同步调用方，而推送的读取全在协程里
  * （provider 的 send、NotificationCenter 的收尾、ViewModel 的 stateIn），
- * 不必为它在启动路径上再压一次 DataStore 的同步读
+ * 不必为它在启动路径上再压一次 DataStore 的同步读。
+ *
+ * 05-08：所有通知渠道密钥字段均经 [CredentialCipher] 加密落盘，读取时透明解密并自动迁移历史明文。
  */
-class NotificationSettingsManager(private val context: Context) {
+class NotificationSettingsManager(
+    private val context: Context,
+    private val cipher: CredentialCipher = CredentialCipher.default(),
+) {
 
     companion object {
         // 文件坏了不兜就抛 CorruptionException，每次推送都在这里失败；回落默认值
@@ -30,18 +38,174 @@ class NotificationSettingsManager(private val context: Context) {
                 emptyPreferences()
             },
         )
+
+        private data class DecryptionOutcome(
+            val settings: NotificationSettings,
+            val needsMigration: Boolean,
+            val failedFields: Set<String>,
+        )
+
+        /** 05-08：加密所有通知渠道敏感凭据字段后再写盘。 */
+        internal fun encryptSecrets(
+            settings: NotificationSettings,
+            cipher: CredentialCipher,
+        ): NotificationSettings = settings.copy(
+            serverChanSendKey = cipher.encrypt(settings.serverChanSendKey),
+            discordBotToken = cipher.encrypt(settings.discordBotToken),
+            discordWebhookUrl = cipher.encrypt(settings.discordWebhookUrl),
+            smtpPassword = cipher.encrypt(settings.smtpPassword),
+            barkSendKey = cipher.encrypt(settings.barkSendKey),
+            telegramBotToken = cipher.encrypt(settings.telegramBotToken),
+            dingTalkAccessToken = cipher.encrypt(settings.dingTalkAccessToken),
+            dingTalkSecret = cipher.encrypt(settings.dingTalkSecret),
+            kookBotToken = cipher.encrypt(settings.kookBotToken),
+            qmsgKey = cipher.encrypt(settings.qmsgKey),
+            qmsgV3Key = cipher.encrypt(settings.qmsgV3Key),
+            gotifyToken = cipher.encrypt(settings.gotifyToken),
+            customWebhookUrl = cipher.encrypt(settings.customWebhookUrl),
+            customWebhookHeaders = cipher.encrypt(settings.customWebhookHeaders),
+        )
+
+        /** 05-08：解密通知渠道敏感凭据；若发现历史明文则置位第二个返回值通知上层透明迁移。 */
+        internal fun decryptSecrets(
+            stored: NotificationSettings,
+            cipher: CredentialCipher,
+        ): Pair<NotificationSettings, Boolean> {
+            val outcome = decryptSecretsWithAudit(stored, cipher)
+            return outcome.settings to outcome.needsMigration
+        }
+
+        private fun decryptSecretsWithAudit(
+            stored: NotificationSettings,
+            cipher: CredentialCipher,
+        ): DecryptionOutcome {
+            var needsMigration = false
+            val failedFields = LinkedHashSet<String>()
+            fun dec(field: String, raw: String): String {
+                if (raw.isEmpty()) return ""
+                val res = try {
+                    cipher.decryptDetailed(raw)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e, "Failed to decrypt notification credential field=%s", field)
+                    failedFields += field
+                    return ""
+                }
+                if (res.migratedFromLegacyPlaintext) needsMigration = true
+                return res.plaintext
+            }
+            val decrypted = stored.copy(
+                serverChanSendKey = dec("serverChanSendKey", stored.serverChanSendKey),
+                discordBotToken = dec("discordBotToken", stored.discordBotToken),
+                discordWebhookUrl = dec("discordWebhookUrl", stored.discordWebhookUrl),
+                smtpPassword = dec("smtpPassword", stored.smtpPassword),
+                barkSendKey = dec("barkSendKey", stored.barkSendKey),
+                telegramBotToken = dec("telegramBotToken", stored.telegramBotToken),
+                dingTalkAccessToken = dec("dingTalkAccessToken", stored.dingTalkAccessToken),
+                dingTalkSecret = dec("dingTalkSecret", stored.dingTalkSecret),
+                kookBotToken = dec("kookBotToken", stored.kookBotToken),
+                qmsgKey = dec("qmsgKey", stored.qmsgKey),
+                qmsgV3Key = dec("qmsgV3Key", stored.qmsgV3Key),
+                gotifyToken = dec("gotifyToken", stored.gotifyToken),
+                customWebhookUrl = dec("customWebhookUrl", stored.customWebhookUrl),
+                customWebhookHeaders = dec("customWebhookHeaders", stored.customWebhookHeaders),
+            )
+            return DecryptionOutcome(decrypted, needsMigration, failedFields)
+        }
+
+        /**
+         * 当某字段发生解密异常时，若调用方未主动改写该字段（维持空串），
+         * 则保留磁盘原有密文，避免单次瞬态 Keystore 失败在部分更新或迁移时永久抹除其他渠道凭据。
+         */
+        private fun preserveUndecryptedFields(
+            encryptedNext: NotificationSettings,
+            stored: NotificationSettings,
+            failedFields: Set<String>,
+        ): NotificationSettings {
+            if (failedFields.isEmpty()) return encryptedNext
+            fun keep(field: String, nextVal: String, storedVal: String): String =
+                if (field in failedFields && nextVal.isEmpty()) storedVal else nextVal
+            return encryptedNext.copy(
+                serverChanSendKey = keep("serverChanSendKey", encryptedNext.serverChanSendKey, stored.serverChanSendKey),
+                discordBotToken = keep("discordBotToken", encryptedNext.discordBotToken, stored.discordBotToken),
+                discordWebhookUrl = keep("discordWebhookUrl", encryptedNext.discordWebhookUrl, stored.discordWebhookUrl),
+                smtpPassword = keep("smtpPassword", encryptedNext.smtpPassword, stored.smtpPassword),
+                barkSendKey = keep("barkSendKey", encryptedNext.barkSendKey, stored.barkSendKey),
+                telegramBotToken = keep("telegramBotToken", encryptedNext.telegramBotToken, stored.telegramBotToken),
+                dingTalkAccessToken = keep("dingTalkAccessToken", encryptedNext.dingTalkAccessToken, stored.dingTalkAccessToken),
+                dingTalkSecret = keep("dingTalkSecret", encryptedNext.dingTalkSecret, stored.dingTalkSecret),
+                kookBotToken = keep("kookBotToken", encryptedNext.kookBotToken, stored.kookBotToken),
+                qmsgKey = keep("qmsgKey", encryptedNext.qmsgKey, stored.qmsgKey),
+                qmsgV3Key = keep("qmsgV3Key", encryptedNext.qmsgV3Key, stored.qmsgV3Key),
+                gotifyToken = keep("gotifyToken", encryptedNext.gotifyToken, stored.gotifyToken),
+                customWebhookUrl = keep("customWebhookUrl", encryptedNext.customWebhookUrl, stored.customWebhookUrl),
+                customWebhookHeaders = keep("customWebhookHeaders", encryptedNext.customWebhookHeaders, stored.customWebhookHeaders),
+            )
+        }
+
+        /** 事务内迁移历史明文凭据：重读最新磁盘快照，仅加密明文字段并保留任何解密失败字段的原密文。 */
+        internal fun migrateStoredSecrets(
+            stored: NotificationSettings,
+            cipher: CredentialCipher,
+        ): NotificationSettings {
+            val latestOutcome = decryptSecretsWithAudit(stored, cipher)
+            if (!latestOutcome.needsMigration) return stored
+            return preserveUndecryptedFields(
+                encryptedNext = encryptSecrets(latestOutcome.settings, cipher),
+                stored = stored,
+                failedFields = latestOutcome.failedFields,
+            )
+        }
+
+        /** 事务内合并写入：加密 [nextPlain] 并对未改写的解密失败字段保留磁盘原密文。 */
+        internal fun mergeForWrite(
+            stored: NotificationSettings,
+            nextPlain: NotificationSettings,
+            cipher: CredentialCipher,
+        ): NotificationSettings {
+            val outcome = decryptSecretsWithAudit(stored, cipher)
+            val encryptedNext = encryptSecrets(nextPlain, cipher)
+            return preserveUndecryptedFields(encryptedNext, stored, outcome.failedFields)
+        }
     }
 
     val settings: Flow<NotificationSettings> =
-        with(NotificationSettingsSchema) { context.notificationDataStore.flow }
+        with(NotificationSettingsSchema) { context.notificationDataStore.flow }.map { raw ->
+            val outcome = decryptSecretsWithAudit(raw, cipher)
+            if (outcome.needsMigration) {
+                try {
+                    with(NotificationSettingsSchema) {
+                        context.notificationDataStore.update { stored ->
+                            migrateStoredSecrets(stored, cipher)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e, "Failed to migrate legacy plaintext notification secrets")
+                }
+            }
+            outcome.settings
+        }
 
     suspend fun current(): NotificationSettings = settings.first()
 
     suspend fun update(new: NotificationSettings) =
-        with(NotificationSettingsSchema) { context.notificationDataStore.update(new) }
+        with(NotificationSettingsSchema) {
+            context.notificationDataStore.update { stored ->
+                mergeForWrite(stored, new, cipher)
+            }
+        }
 
     suspend fun update(transform: (NotificationSettings) -> NotificationSettings) =
-        with(NotificationSettingsSchema) { context.notificationDataStore.update(transform) }
+        with(NotificationSettingsSchema) {
+            context.notificationDataStore.update { stored ->
+                val outcome = decryptSecretsWithAudit(stored, cipher)
+                val encryptedNext = encryptSecrets(transform(outcome.settings), cipher)
+                preserveUndecryptedFields(encryptedNext, stored, outcome.failedFields)
+            }
+        }
 }
 
 /** 逗号分隔的已启用渠道 id；空串要滤掉，否则会多出一个 id 为 "" 的渠道 */

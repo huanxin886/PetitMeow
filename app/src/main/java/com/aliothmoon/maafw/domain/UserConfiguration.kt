@@ -96,7 +96,12 @@ data class ConfiguredTask(
     /** 显示别名；null = 用定义 label。重命名与「(副本)」后缀都写这里，规范 taskName 不动 */
     val customLabel: String? = null,
     val instanceId: String = newTaskInstanceId(),
-)
+    /** 按控制器名覆盖的启用状态（空则回退全局 [enabled]，对齐上游 MaaPetit #1285） */
+    val enabledByController: Map<String, Boolean> = emptyMap(),
+) {
+    fun isEnabledForController(controllerName: String?): Boolean =
+        controllerName?.takeIf { it.isNotBlank() }?.let { enabledByController[it] } ?: enabled
+}
 
 fun newTaskInstanceId(): String = java.util.UUID.randomUUID().toString()
 

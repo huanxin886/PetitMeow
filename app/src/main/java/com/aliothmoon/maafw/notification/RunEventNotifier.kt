@@ -54,6 +54,40 @@ class RunEventNotifier(
         send(title, text, ID_RUN_ALERT, isError = true)
     }
 
+    /** #632 星订单整点提醒：独立通知槽位，静音仅走静默频道，不与任务结束通知互相覆盖 */
+    fun notifyStarOrder(title: String, text: String, muted: Boolean) {
+        if (!NotificationManagerCompat.from(appContext).areNotificationsEnabled()) {
+            Timber.w("StarOrder notification skipped: missing POST_NOTIFICATIONS permission")
+            return
+        }
+        ensureChannels()
+        val intent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            appContext,
+            ID_STAR_ORDER,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(
+            appContext,
+            if (muted) CHANNEL_DEFAULT else CHANNEL_HIGH,
+        )
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(pendingIntent)
+            .setPriority(if (muted) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .apply { if (!muted) setDefaults(NotificationCompat.DEFAULT_ALL) }
+            .build()
+        runCatching { manager.notify(ID_STAR_ORDER, notification) }
+            .onFailure { Timber.w(it, "Failed to post star-order reminder notification") }
+    }
+
     /** 不随整轮结局覆盖：一轮的结局与「这次定时没跑」是两件事 */
     fun notifyScheduleNotStarted(title: String, text: String, isError: Boolean, offerShizuku: Boolean) {
         val action = if (offerShizuku && appSettingsManager.startupBackend.value == RemoteBackend.SHIZUKU) {
@@ -173,5 +207,6 @@ class RunEventNotifier(
         const val ID_SHIZUKU_DOWN = 9003
         const val ID_SCHEDULE = 9004
         const val ID_RUN_ALERT = 9005
+        const val ID_STAR_ORDER = 9006
     }
 }

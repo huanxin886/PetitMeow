@@ -2,11 +2,13 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
 import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 
 /**
@@ -39,9 +41,29 @@ class CustomWebhookProvider(
         image: NotificationImage?,
         frozenSettings: NotificationSettings?,
         canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = send(
+        report = report,
+        image = image,
+        frozenSettings = frozenSettings,
+        canAttachImage = canAttachImage,
+        deliveryGuard = null,
+    )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+        deliveryGuard: NotificationDeliveryGuard?,
     ): NotificationSendResult {
+        if (deliveryGuard != null && !deliveryGuard.canDeliver(0)) {
+            throw DeliveryAbortedByGuardException()
+        }
         val settings = frozenSettings ?: settingsManager.current()
-        return sendWithRenderer(settings) { template ->
+        return sendWithRenderer(
+            settings = settings,
+            noRedirectNoRetry = deliveryGuard != null,
+        ) { template ->
             NotificationChannelFormatters.renderCustomWebhookBody(
                 template = template,
                 report = report,
@@ -51,6 +73,7 @@ class CustomWebhookProvider(
 
     private suspend fun sendWithRenderer(
         settings: NotificationSettings,
+        noRedirectNoRetry: Boolean = false,
         renderBody: (String) -> String,
     ): NotificationSendResult {
         val url = settings.customWebhookUrl.takeIf { it.isNotEmpty() }
@@ -75,23 +98,29 @@ class CustomWebhookProvider(
             }
             .toMap()
 
-        return runCatching {
-            httpClient.post(url, body, headers = headers).use { response ->
-                if (response.isSuccessful) {
+        return try {
+            val response = if (noRedirectNoRetry) {
+                httpClient.postNoRedirectNoRetry(url, body, headers = headers)
+            } else {
+                httpClient.post(url, body, headers = headers)
+            }
+            response.use { resp ->
+                if (resp.isSuccessful) {
                     NotificationSendResult.Success
                 } else {
                     Timber.w(
-                        "CustomWebhook rejected: HTTP %d, body=%s",
-                        response.code,
-                        response.body.string(),
+                        "CustomWebhook rejected: HTTP %d",
+                        resp.code,
                     )
                     NotificationSendResult.Failed(
-                        uiTextOf(R.string.notification_err_http_status, response.code),
+                        uiTextOf(R.string.notification_err_http_status, resp.code),
                     )
                 }
             }
-        }.getOrElse {
-            Timber.e(it, "CustomWebhook send failed")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Timber.w("CustomWebhook send failed: %s", t.javaClass.simpleName)
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
     }

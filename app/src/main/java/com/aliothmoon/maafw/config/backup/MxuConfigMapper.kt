@@ -258,7 +258,7 @@ internal class MxuConfigMapper(
         val INVALID_ROUTE_CHOICE = OptionValue.Inputs(emptyMap())
 
         fun protectedRouteChoice(entry: String): String? = when (entry) {
-            "PetitAutoWoodcutting" -> "Wood_SpeciesMode"
+            "PetitAutoWoodcutting" -> "Wood_RouteStyle"
             "PetitInlandLakeFishing" -> "PondFish_RouteMaterial"
             else -> null
         }

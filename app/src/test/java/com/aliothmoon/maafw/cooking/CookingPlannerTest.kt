@@ -108,4 +108,177 @@ class CookingPlannerTest {
         assertEquals(1, parsed[2].rounds)
         assertEquals(CookingAppliance.OVEN, parsed[2].appliance)
     }
+
+    @Test
+    fun `juicer excludes fish ingredients while allowing shellfish and other appliances`() {
+        assertFalse(CookingPlanner.isIngredientAllowedForAppliance("any_fish", CookingAppliance.JUICER))
+        assertFalse(CookingPlanner.isIngredientAllowedForAppliance("freshwater_fish", CookingAppliance.JUICER))
+        assertFalse(CookingPlanner.isIngredientAllowedForAppliance("sea_fish", CookingAppliance.JUICER))
+        assertFalse(
+            CookingPlanner.isIngredientAllowedForAppliance(
+                "红鲑",
+                CookingAppliance.JUICER,
+                materialCategory = "aquatic",
+            ),
+        )
+        assertTrue(
+            CookingPlanner.isIngredientAllowedForAppliance(
+                "shellfish",
+                CookingAppliance.JUICER,
+                materialCategory = "coastal",
+            ),
+        )
+        assertTrue(CookingPlanner.isIngredientAllowedForAppliance("any_fish", CookingAppliance.POT))
+
+        val juicerDrink = CookingRecipe(
+            id = "梦幻什锦饮",
+            name = "梦幻什锦饮",
+            category = CookingCategory.FREE,
+            appliance = CookingAppliance.JUICER,
+            quality = CookingQuality.GOLD,
+            stamina = 10,
+            ingredients = listOf(
+                IngredientSlot(listOf("any_fish", "shellfish", "any_fruit"), "混合食材", isCategory = true),
+            ),
+        )
+        val potDish = juicerDrink.copy(id = "梦幻什锦砂锅", name = "梦幻什锦砂锅", appliance = CookingAppliance.POT)
+
+        // 仅有鱼类时，榨汁机不可做，煮锅可做
+        val (juicerFishOnly, juicerMissing) = CookingPlanner.evaluateRecipeAgainstInventory(
+            juicerDrink,
+            mapOf("any_fish" to 5),
+        )
+        assertEquals(0, juicerFishOnly)
+        assertEquals(listOf("混合食材"), juicerMissing)
+
+        val (potFishOnly, _) = CookingPlanner.evaluateRecipeAgainstInventory(
+            potDish,
+            mapOf("any_fish" to 5),
+        )
+        assertEquals(5, potFishOnly)
+
+        // 有贝类时，榨汁机可做
+        val (juicerShellfish, _) = CookingPlanner.evaluateRecipeAgainstInventory(
+            juicerDrink,
+            mapOf("any_fish" to 5, "shellfish" to 3),
+        )
+        assertEquals(3, juicerShellfish)
+
+        // PR #1317：蟹、虾、龙虾、海胆、任意海鲜与肉类也不可放入榨汁机；贝类/蛋/奶可放，煮锅/烤箱不受限
+        for (banned in listOf("any_seafood", "crab", "shrimp", "lobster", "sea_urchin", "meat")) {
+            assertFalse(banned, CookingPlanner.isIngredientAllowedForAppliance(banned, CookingAppliance.JUICER))
+            assertTrue(banned, CookingPlanner.isIngredientAllowedForAppliance(banned, CookingAppliance.POT))
+            assertTrue(banned, CookingPlanner.isIngredientAllowedForAppliance(banned, CookingAppliance.OVEN))
+        }
+        for (allowed in listOf("shellfish", "egg", "milk")) {
+            assertTrue(allowed, CookingPlanner.isIngredientAllowedForAppliance(allowed, CookingAppliance.JUICER))
+        }
+        assertTrue(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "coastal",
+                listOf("any_seafood", "shellfish", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
+        assertFalse(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "coastal",
+                listOf("any_seafood", "crab", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
+        assertFalse(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "coastal",
+                listOf("any_seafood", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
+        assertFalse(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "material",
+                listOf("meat", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
+    }
+
+    @Test
+    fun `free-only mixed dishes and batch auto-explore filter quality, deduct stock, and exclude juicer fish`() {
+        val simpleDish = CookingRecipe(
+            id = "菌菇汤",
+            name = "菌菇汤",
+            category = CookingCategory.SIMPLE,
+            appliance = CookingAppliance.POT,
+            quality = CookingQuality.NORMAL,
+            stamina = 4,
+            ingredients = listOf(IngredientSlot(listOf("mushroom"), "蘑菇", quality = "normal")),
+        )
+        val goldDish = CookingRecipe(
+            id = "金星浓汤",
+            name = "金星浓汤",
+            category = CookingCategory.SIGNATURE,
+            appliance = CookingAppliance.POT,
+            quality = CookingQuality.GOLD,
+            stamina = 12,
+            ingredients = listOf(IngredientSlot(listOf("mushroom"), "金星蘑菇", quality = "gold")),
+        )
+        val freePot = CookingRecipe(
+            id = "梦幻什锦砂锅",
+            name = "梦幻什锦砂锅",
+            category = CookingCategory.FREE,
+            appliance = CookingAppliance.POT,
+            quality = CookingQuality.PURPLE,
+            stamina = 8,
+            ingredients = listOf(
+                IngredientSlot(listOf("mushroom"), "蘑菇", quality = "normal"),
+                IngredientSlot(listOf("any_fish"), "鱼类", quality = "normal"),
+            ),
+        )
+        val freeJuicer = CookingRecipe(
+            id = "梦幻什锦饮",
+            name = "梦幻什锦饮",
+            category = CookingCategory.FREE,
+            appliance = CookingAppliance.JUICER,
+            quality = CookingQuality.PURPLE,
+            stamina = 8,
+            ingredients = listOf(
+                IngredientSlot(listOf("any_fish"), "鱼类", quality = "normal"),
+            ),
+        )
+        val catalog = listOf(simpleDish, goldDish, freePot, freeJuicer)
+
+        assertFalse(CookingPlanner.isFreeOnlyDish(simpleDish))
+        assertTrue(CookingPlanner.isFreeOnlyDish(freePot))
+        assertTrue(CookingPlanner.isFreeOnlyDish(freeJuicer))
+
+        // maxQuality=PURPLE 时排除金星菜；榨汁机仅有鱼类时不可探索；总库存 2 蘑菇 + 1 鱼足够探索 菌菇汤 + 梦幻什锦砂锅
+        val plan = CookingPlanner.buildAutoExplorePlan(
+            catalog = catalog,
+            inventory = mapOf("mushroom" to 2, "any_fish" to 1),
+            masteredIds = emptySet(),
+            collectedIds = emptySet(),
+            maxQuality = CookingQuality.PURPLE,
+        )
+        assertEquals(listOf("菌菇汤", "梦幻什锦砂锅"), plan.entries.map { it.recipeId })
+        assertTrue(plan.entries.all { it.rounds == 1 })
+        assertFalse(plan.fallbackToSelectedOnMissing)
+
+        // 仅剩 1 蘑菇时，先探索常规菜 菌菇汤 后库存耗尽，不再排入 梦幻什锦砂锅
+        val tightPlan = CookingPlanner.buildAutoExplorePlan(
+            catalog = catalog,
+            inventory = mapOf("mushroom" to 1, "any_fish" to 1),
+            maxQuality = CookingQuality.PURPLE,
+        )
+        assertEquals(listOf("菌菇汤"), tightPlan.entries.map { it.recipeId })
+
+        // 已收录在图鉴的自由烹饪什锦菜不再重复探索
+        val collectedPlan = CookingPlanner.buildAutoExplorePlan(
+            catalog = catalog,
+            inventory = mapOf("mushroom" to 5, "any_fish" to 5),
+            collectedIds = setOf("梦幻什锦砂锅"),
+            maxQuality = CookingQuality.PURPLE,
+        )
+        assertEquals(listOf("菌菇汤"), collectedPlan.entries.map { it.recipeId })
+    }
 }

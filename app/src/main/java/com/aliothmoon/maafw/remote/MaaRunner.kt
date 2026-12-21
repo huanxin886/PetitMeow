@@ -1310,6 +1310,7 @@ class MaaRunner(
                     workingDir = workingDir,
                     piEnv = agentPiEnv,
                     onOutputLine = outputRelay::accept,
+                    targetPackage = com.aliothmoon.maafw.remote.internal.AppWatchdog.targetPackage,
                 )
                 if (inProc != null) {
                     Ln.i("MaaRunner: agent[$index] registered in-process (zero TCP loopback)")

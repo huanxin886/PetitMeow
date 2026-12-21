@@ -558,6 +558,8 @@ class LocalAccessibilityRunnerPort(
                             workingDir = piRoot.absolutePath,
                             piEnv = mergedEnv,
                             onOutputLine = onAgentOutput,
+                            context = appContext,
+                            targetPackage = com.aliothmoon.maafw.remote.internal.AppWatchdog.targetPackage,
                         )
                         if (inProc != null) {
                             inProcAgents += inProc

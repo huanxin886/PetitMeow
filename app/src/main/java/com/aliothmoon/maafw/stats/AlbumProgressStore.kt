@@ -8,86 +8,12 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import timber.log.Timber
-
-/** 图鉴同步断点（用于中断后续传，避免从头重复翻页）。 */
-@Serializable
-data class AlbumSyncCheckpoint(
-    val category: String = "fish",
-    val pageIndex: Int = 0,
-    val collectedInRun: List<String> = emptyList(),
-    val updatedAtMs: Long = 0L,
-)
-
-/**
- * 图鉴收集进度持久化文件（对齐上游 #717 存储格式，按物种 ID 集合落盘，
- * 并与 #748 游戏图鉴视图共享同一份收集态）。
- */
-@Serializable
-data class AlbumProgressFile(
-    val schemaVersion: Int = 1,
-    val updatedAtMs: Long = 0L,
-    val lastSyncAtMs: Long = 0L,
-    val lastSyncSource: String = "manual",
-    val collectedIds: List<String> = emptyList(),
-    val checkpoint: AlbumSyncCheckpoint? = null,
-)
-
-enum class AlbumCollectionFilter {
-    ALL,
-    UNCOLLECTED,
-    COLLECTED,
-}
-
-/** 单个游戏图鉴槽位（筛选时始终保留原始 1-based 槽位编号）。 */
-data class AlbumHandbookSlot(
-    val species: HarvestSpeciesSpec,
-    val slotNumber: Int,
-    val collected: Boolean,
-)
-
-/** 单个图鉴套分组（筛选时始终保留完整分组进度 collectedInSet / totalInSet）。 */
-data class AlbumHandbookGroup(
-    val set: HarvestSetSpec,
-    val kind: HarvestKind,
-    val totalInSet: Int,
-    val collectedInSet: Int,
-    val visibleSlots: List<AlbumHandbookSlot>,
-)
-
-data class AlbumKindProgress(
-    val kind: HarvestKind,
-    val collected: Int,
-    val total: Int,
-)
-
-data class AlbumProgressSnapshot(
-    val totalSpecies: Int = 0,
-    val collectedCount: Int = 0,
-    val collectedIds: Set<String> = emptySet(),
-    val byKind: List<AlbumKindProgress> = emptyList(),
-    val checkpoint: AlbumSyncCheckpoint? = null,
-    val lastSyncAtMs: Long = 0L,
-    val lastSyncSource: String = "manual",
-    val updatedAtMs: Long = 0L,
-) {
-    companion object {
-        val EMPTY = AlbumProgressSnapshot()
-    }
-}
-
-data class AlbumSyncApplyResult(
-    val matchedCount: Int,
-    val addedCount: Int,
-    val removedCount: Int,
-    val unmatchedNames: List<String>,
-)
 
 /**
  * 317 种生物图鉴收集进度账本。
@@ -111,6 +37,7 @@ class AlbumProgressStore(
 
     private val progressFile = File(storageDir, PROGRESS_FILE_NAME)
     private val collectedSet = LinkedHashSet<String>()
+    private val extendedCategoriesMap = LinkedHashMap<String, AlbumMajorCategoryRecord>()
     private var checkpoint: AlbumSyncCheckpoint? = null
     private var lastSyncAtMs: Long = 0L
     private var lastSyncSource: String = "manual"
@@ -136,6 +63,7 @@ class AlbumProgressStore(
     fun reload() {
         synchronized(lock) {
             collectedSet.clear()
+            extendedCategoriesMap.clear()
             val nowMs = clock()
             val parsed = when (
                 val read = AtomicFileStore.readText(
@@ -173,6 +101,7 @@ class AlbumProgressStore(
                         collectedSet.add(id)
                     }
                 }
+                extendedCategoriesMap.putAll(parsed.extendedCategories)
                 checkpoint = parsed.checkpoint
                 lastSyncAtMs = parsed.lastSyncAtMs
                 lastSyncSource = parsed.lastSyncSource
@@ -329,7 +258,14 @@ class AlbumProgressStore(
 
     fun clearAll(): Boolean = synchronized(lock) {
         val prevBlocked = persistBlocked
+        val prevCollected = LinkedHashSet(collectedSet)
+        val prevExtended = LinkedHashMap(extendedCategoriesMap)
+        val prevCheckpoint = checkpoint
+        val prevLastSyncAtMs = lastSyncAtMs
+        val prevLastSyncSource = lastSyncSource
+        val prevUpdatedAtMs = updatedAtMs
         collectedSet.clear()
+        extendedCategoriesMap.clear()
         checkpoint = null
         lastSyncAtMs = 0L
         lastSyncSource = "manual"
@@ -337,12 +273,88 @@ class AlbumProgressStore(
         persistBlocked = false
         val ok = persistLocked()
         if (!ok) {
+            collectedSet.addAll(prevCollected)
+            extendedCategoriesMap.putAll(prevExtended)
+            checkpoint = prevCheckpoint
+            lastSyncAtMs = prevLastSyncAtMs
+            lastSyncSource = prevLastSyncSource
+            updatedAtMs = prevUpdatedAtMs
             persistBlocked = prevBlocked
         } else {
             _lastStorageError.value = null
         }
         publishLocked()
         ok
+    }
+
+    /** 合并或覆写万象收藏非生物大类（植物/家具/服饰/菜肴/杂物）的子分类同步记录。 */
+    fun applyExtendedCategorySync(
+        major: String,
+        subName: String,
+        collected: Int,
+        total: Int,
+        unlockedNames: Collection<String>,
+        overwrite: Boolean = false,
+        source: String = "album_sync",
+    ) = synchronized(lock) {
+        val majorKey = major.trim().lowercase()
+        if (majorKey.isEmpty()) return@synchronized
+        val subKey = subName.trim().ifEmpty { majorKey }
+        val now = clock()
+        val existingMajor = extendedCategoriesMap[majorKey]
+        val existingSub = existingMajor?.subCategories?.get(subKey)
+        val mergedNames = if (overwrite || existingSub == null) {
+            unlockedNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        } else {
+            (existingSub.unlockedNames + unlockedNames.map { it.trim() }.filter { it.isNotEmpty() }).distinct()
+        }
+        val authoritativeHeader = total > 0
+        val finalTotal = if (overwrite || existingSub == null) {
+            if (authoritativeHeader) {
+                total
+            } else {
+                maxOf(collected.coerceAtLeast(0), mergedNames.size)
+            }
+        } else {
+            if (authoritativeHeader) {
+                maxOf(existingSub.total, total)
+            } else {
+                maxOf(existingSub.total, collected.coerceAtLeast(0), mergedNames.size)
+            }
+        }
+        val finalCollected = if (overwrite || existingSub == null) {
+            if (authoritativeHeader) {
+                collected.coerceIn(0, finalTotal)
+            } else {
+                maxOf(collected.coerceAtLeast(0), mergedNames.size)
+            }
+        } else {
+            if (authoritativeHeader) {
+                maxOf(existingSub.collected, collected).coerceIn(0, finalTotal)
+            } else {
+                maxOf(existingSub.collected, collected.coerceAtLeast(0), mergedNames.size)
+            }
+        }
+        val updatedSubs = LinkedHashMap<String, AlbumSubCategoryRecord>(
+            existingMajor?.subCategories.orEmpty(),
+        )
+        updatedSubs[subKey] = AlbumSubCategoryRecord(
+            subName = subKey,
+            collected = finalCollected,
+            total = finalTotal,
+            unlockedNames = mergedNames,
+            updatedAtMs = now,
+        )
+        extendedCategoriesMap[majorKey] = AlbumMajorCategoryRecord(
+            major = majorKey,
+            subCategories = updatedSubs,
+            updatedAtMs = now,
+        )
+        lastSyncAtMs = now
+        lastSyncSource = source
+        updatedAtMs = now
+        persistLocked()
+        publishLocked()
     }
 
     /** 处理 C++ 侧 `task_album_sync` 上报的进度与完成事件。 */
@@ -365,6 +377,32 @@ class AlbumProgressStore(
                     if (sp != null) matchedIds.add(sp.id)
                 }
                 updateCheckpoint(category = category, pageIndex = pageIndex, newlyCollectedIds = matchedIds)
+            }
+            PHASE_ALBUM_SYNC_CATEGORY_DONE -> {
+                val major = payload.extras["major"]?.trim().orEmpty()
+                if (major.isNotEmpty()) {
+                    val sub = payload.extras["sub"]?.trim().orEmpty().ifEmpty { major }
+                    val collected = payload.counters["collected"]?.toInt()
+                        ?: payload.extras["collected"]?.toIntOrNull()
+                        ?: 0
+                    val total = payload.counters["total"]?.toInt()
+                        ?: payload.extras["total"]?.toIntOrNull()
+                        ?: 0
+                    val overwrite = payload.extras["overwrite"] == "true" || payload.extras["overwrite"] == "1"
+                    val rawNames = payload.extras["names"]
+                        ?.split('|')
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty()
+                    applyExtendedCategorySync(
+                        major = major,
+                        subName = sub,
+                        collected = collected,
+                        total = total,
+                        unlockedNames = rawNames,
+                        overwrite = overwrite,
+                    )
+                }
             }
             PHASE_ALBUM_SYNC_DONE -> {
                 val rawNames = payload.extras["names"]
@@ -432,6 +470,7 @@ class AlbumProgressStore(
             collectedCount = snapshotIds.size,
             collectedIds = snapshotIds,
             byKind = byKind,
+            extendedCategories = extendedCategoriesMap.toMap(),
             checkpoint = checkpoint,
             lastSyncAtMs = lastSyncAtMs,
             lastSyncSource = lastSyncSource,
@@ -451,6 +490,7 @@ class AlbumProgressStore(
             lastSyncSource = lastSyncSource,
             collectedIds = collectedSet.toList(),
             checkpoint = checkpoint,
+            extendedCategories = extendedCategoriesMap.toMap(),
         )
         val encoded = runCatching { json.encodeToString(payload) }
             .onFailure { err -> Timber.w(err, "AlbumProgressStore encode failed") }
@@ -482,7 +522,17 @@ class AlbumProgressStore(
         const val PROGRESS_FILE_NAME = "album_progress.json"
         const val ALBUM_SYNC_TASK_ENTRY = "PetitAlbumSync"
         const val PHASE_ALBUM_SYNC_PROGRESS = "album_sync_progress"
+        const val PHASE_ALBUM_SYNC_CATEGORY_DONE = "album_sync_category_done"
         const val PHASE_ALBUM_SYNC_DONE = "album_sync_done"
+
+        /** 万象收藏非生物五大类固定展示顺序：植物 -> 家具 -> 服饰 -> 菜肴 -> 杂物。 */
+        val EXTENDED_MAJOR_ORDER: List<String> = listOf(
+            "plant",
+            "furniture",
+            "clothing",
+            "dish",
+            "misc",
+        )
 
         /** 构造图鉴断点续扫 patch；overwrite=true 时跳过注入以从头全量覆盖。 */
         fun buildResumePatch(

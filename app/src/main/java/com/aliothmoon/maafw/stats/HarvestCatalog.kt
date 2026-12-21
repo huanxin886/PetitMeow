@@ -84,6 +84,7 @@ data class HarvestMatchOutcome(
 class HarvestCatalog(
     val sets: List<HarvestSetSpec>,
     val species: List<HarvestSpeciesSpec>,
+    extraNonCreatureNames: Collection<String> = emptyList(),
 ) {
     val byId: Map<String, HarvestSpeciesSpec> = species.associateBy { it.id }
     val byName: Map<String, HarvestSpeciesSpec> = species.associateBy { it.name }
@@ -91,6 +92,7 @@ class HarvestCatalog(
 
     private val byNormKey: Map<String, HarvestSpeciesSpec>
     private val keysByLengthDesc: List<Pair<String, HarvestSpeciesSpec>>
+    private val nonCreatureNames: Set<String>
 
     init {
         val map = LinkedHashMap<String, HarvestSpeciesSpec>(species.size * 4)
@@ -116,6 +118,33 @@ class HarvestCatalog(
         keysByLengthDesc = map.entries
             .map { it.key to it.value }
             .sortedWith(compareByDescending<Pair<String, HarvestSpeciesSpec>> { it.first.length }.thenBy { it.first })
+
+        val nonCreatures = LinkedHashSet<String>()
+        for (raw in BUILTIN_NON_CREATURES) {
+            val n = normalizeLookupText(raw)
+            if (n.isNotEmpty() && !map.containsKey(n)) nonCreatures.add(n)
+        }
+        for (raw in extraNonCreatureNames) {
+            val n = normalizeLookupText(raw)
+            if (n.isNotEmpty() && !map.containsKey(n)) nonCreatures.add(n)
+        }
+        nonCreatureNames = nonCreatures
+    }
+
+    /** #1275 判断归一化文本是否属于已知非生物作物/料理/材料。 */
+    fun isKnownNonCreature(norm: String): Boolean {
+        if (norm.isEmpty() || byNormKey.containsKey(norm)) return false
+        if (nonCreatureNames.contains(norm)) return true
+        for (prefix in CROP_GRADE_PREFIXES) {
+            if (norm.startsWith(prefix) && norm.length > prefix.length) {
+                val rest = norm.removePrefix(prefix)
+                if (nonCreatureNames.contains(rest)) return true
+            }
+        }
+        for (suffix in DISH_SUFFIXES) {
+            if (norm.endsWith(suffix) && norm.length > suffix.length) return true
+        }
+        return false
     }
 
     fun speciesByKind(kind: HarvestKind): List<HarvestSpeciesSpec> =
@@ -133,6 +162,11 @@ class HarvestCatalog(
         // 1. 精确归一匹配
         byNormKey[norm]?.let { sp ->
             return HarvestMatchOutcome(matched = true, species = sp, rawText = trimmed, normalizedText = norm)
+        }
+
+        // #1275 已知非生物作物/料理/材料防护：禁止在子串或截断回退阶段误判为赶海/昆虫生物
+        if (isKnownNonCreature(norm)) {
+            return HarvestMatchOutcome(matched = false, rawText = trimmed, normalizedText = norm)
         }
 
         // 2. 最长包含匹配
@@ -171,8 +205,6 @@ class HarvestCatalog(
     }
 
     companion object {
-        val EMPTY = HarvestCatalog(emptyList(), emptyList())
-
         private val CatalogJson = Json { ignoreUnknownKeys = true }
 
         private val TOAST_PREFIXES = listOf(
@@ -180,7 +212,29 @@ class HarvestCatalog(
             "捕到了", "钓到了", "釣到了", "新图鉴", "新圖鑑", "new", "新",
         )
 
+        private val BUILTIN_NON_CREATURES = listOf(
+            "草莓", "菠萝", "凤梨", "仙人掌", "苹果", "橘子", "橙子", "柠檬", "桃子",
+            "西瓜", "葡萄", "蓝莓", "香蕉", "樱桃", "椰子", "芒果", "梨", "石榴",
+            "番茄", "土豆", "胡萝卜", "南瓜", "小麦", "玉米", "洋葱", "辣椒", "茄子",
+            "蘑菇", "香菇", "松茸", "碎贝壳", "贝壳", "海草", "海带", "木材", "木头",
+            "石头", "矿石", "泥土", "杂草", "树枝", "野花", "花瓣", "牛奶", "鸡蛋",
+            "黄油", "面粉", "砂糖", "蜂蜜", "咖啡豆", "茶叶", "奶油", "芝士",
+            "草莓奶油蛋糕", "海胆龙虾汤", "独角仙米面包",
+        )
+
+        private val CROP_GRADE_PREFIXES = listOf(
+            "梦幻果王", "果王", "瘦小", "奇异", "丰硕", "特大", "巨型", "精品", "新鲜",
+        )
+
+        private val DISH_SUFFIXES = listOf(
+            "蛋糕", "面包", "披萨", "汉堡", "三明治", "沙拉", "果汁", "果茶", "花茶",
+            "奶茶", "奶昔", "布丁", "饼干", "冰淇淋", "炒饭", "烩饭", "拉面", "寿司",
+            "烤串", "果酱", "汽水", "苏打", "浓汤", "龙虾汤", "鲜汤", "米饭", "意面",
+        )
+
         private val TRAILING_QTY_REGEX = Regex("[×✕✖xX*+]\\d+$")
+
+        val EMPTY = HarvestCatalog(emptyList(), emptyList())
 
         @Volatile
         private var cachedAssetCatalog: HarvestCatalog? = null
@@ -214,8 +268,9 @@ class HarvestCatalog(
 
         /** 与 C++ `HarvestCatalog::normalize_lookup_text` 保持严格一致的归一规则。 */
         fun normalizeLookupText(raw: String): String {
-            val sb = StringBuilder(raw.length)
-            for (ch in raw) {
+            val normalized = ZhTextNormalizer.normalizeRecipeName(raw)
+            val sb = StringBuilder(normalized.length)
+            for (ch in normalized) {
                 val c = when {
                     ch in '\uFF01'..'\uFF5E' -> (ch.code - 0xFEE0).toChar()
                     else -> ch

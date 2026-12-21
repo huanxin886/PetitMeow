@@ -41,6 +41,7 @@ object PetitTaskDependencyRegistry {
         "PetitClaimEncyclopedia",
         "PetitClaimBazaarDaily",
         "PetitRedeemCodes",
+        "PetitOpenMeteors",
         "PetitNpcChat",
         "PetitFixedFishing",
         "PetitCoastalFishing",
@@ -63,6 +64,7 @@ object PetitTaskDependencyRegistry {
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
         "PetitAutoWoodcutting",
+        "PetitAutoFlowerPicking",
     )
 
     /**
