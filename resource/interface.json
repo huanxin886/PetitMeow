@@ -605,7 +605,27 @@
         "ShopBuy_ItemsList",
         "ShopBuy_MaxBatch",
         "ShopBuy_Loops",
-        "ShopBuy_AutoClose"
+        "ShopBuy_AutoClose",
+        "ShopBuy_AutoNavigate"
+      ]
+    },
+    {
+      "name": "PetitGlenSellDailyFish",
+      "entry": "PetitGlenSellDailyFish",
+      "label": "格连每日渔获自动勾选",
+      "description": "在格连出售界面按今日渔获记录自动勾选待售鱼类，支持单格独立保留件数、跳过未捐赠与焕彩鱼；硬锁不点击「出售」按钮，勾选后由玩家人工确认出售。",
+      "group": [
+        "routine"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "GlenSell_QuotaMode",
+        "GlenSell_ExcludeUndonated",
+        "GlenSell_ExcludeRadiant",
+        "GlenSell_ReserveCount"
       ]
     },
     {
@@ -11156,6 +11176,189 @@
             "PetitShopBulkBuy": {
               "custom_action_param": {
                 "auto_close": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ShopBuy_AutoNavigate": {
+      "type": "switch",
+      "label": "未进店时自动寻路找格连",
+      "description": "当前处于大世界而非商店界面时，自动寻路前往格连并选择买东西选项打开商店。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "auto_navigate": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "auto_navigate": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_QuotaMode": {
+      "type": "select",
+      "label": "勾选配额模式",
+      "description": "控制按今日渔获配额、今日物种不限量，或背包全鱼种自动勾选（全鱼种模式强制每格至少保留 1 条）。",
+      "default_case": "TodayQuota",
+      "cases": [
+        {
+          "name": "TodayQuota",
+          "label": "按今日钓获数量限额（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "today_quota"
+              }
+            }
+          }
+        },
+        {
+          "name": "Unlimited",
+          "label": "今日钓获物种不限数量",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "unlimited"
+              }
+            }
+          }
+        },
+        {
+          "name": "AllSpecies",
+          "label": "全部鱼种（每格至少保留 1）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "all_species"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ExcludeUndonated": {
+      "type": "switch",
+      "label": "跳过未捐赠鱼类",
+      "description": "检测到「未捐赠」绿色徽章或文案时跳过该格，避免误卖图鉴未捐生物。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_undonated": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_undonated": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ExcludeRadiant": {
+      "type": "switch",
+      "label": "跳过焕彩鱼类",
+      "description": "检测到焕彩/稀有变异词条时跳过该格，避免误卖高价值焕彩鱼。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_radiant": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_radiant": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ReserveCount": {
+      "type": "select",
+      "label": "每格保留条数",
+      "description": "按每个背包格独立保留的鱼类数量（绝不跨格合并计算）；全鱼种模式下强制 >= 1。",
+      "default_case": "Keep1",
+      "cases": [
+        {
+          "name": "Keep0",
+          "label": "保留 0 条",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "Keep1",
+          "label": "保留 1 条（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "Keep2",
+          "label": "保留 2 条",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "Keep5",
+          "label": "保留 5 条",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 5
               }
             }
           }

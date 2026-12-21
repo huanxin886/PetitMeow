@@ -347,6 +347,54 @@ bool is_shop_forbidden_modal_text(std::string_view raw) {
     return false;
 }
 
+ShopDialogueChoiceKind classify_shop_dialogue_choice(std::string_view raw) {
+    const std::string n = normalize_shop_text(raw);
+    if (n.empty()) return ShopDialogueChoiceKind::Other;
+
+    // 严禁项优先于买东西/子菜单分支，防止"我想卖东西"/"下次再买"/"购买礼包"等短语误触。
+    static constexpr std::array<std::string_view, 45> kForbidden = {
+        "卖", "出售", "收购", "回收", "变卖", "售出", "卖掉", "换购", "回购", "交易", "寄售",
+        "菜价", "菜市", "补签", "充值", "兑换", "付费", "续费", "订阅", "礼包", "商城",
+        "抽卡", "许愿", "扭蛋", "删除", "丢弃", "分解", "销毁",
+        "赠送", "送礼", "聊天", "聊聊", "闲聊", "没事", "再见", "回见",
+        "离开", "取消", "先不", "晚点", "下次", "拍照", "搬家", "改造", "扩建",
+    };
+    for (const auto kw : kForbidden) {
+        if (n.find(kw) != std::string::npos) {
+            return ShopDialogueChoiceKind::Forbidden;
+        }
+    }
+
+    static constexpr std::array<std::string_view, 13> kShop = {
+        "我想买东西", "买东西", "买点什么", "我想买点", "看看商品", "逛逛商店",
+        "购买商品", "格连商店", "杂货商店", "杂货小物", "商店", "逛街", "购买",
+    };
+    for (const auto kw : kShop) {
+        if (n.find(kw) != std::string::npos) {
+            return ShopDialogueChoiceKind::Shop;
+        }
+    }
+
+    static constexpr std::array<std::string_view, 6> kSubmenu = {
+        "找你有点事", "有点事找你", "有事找你", "找你有事", "有事想找你", "有点事",
+    };
+    for (const auto kw : kSubmenu) {
+        if (n.find(kw) != std::string::npos) {
+            return ShopDialogueChoiceKind::Submenu;
+        }
+    }
+
+    return ShopDialogueChoiceKind::Other;
+}
+
+bool is_shop_overworld_hud_text(std::string_view raw) {
+    const std::string n = normalize_shop_text(raw);
+    if (n.empty()) return false;
+    return n.find("活动中心") != std::string::npos ||
+           n.find("络米足迹") != std::string::npos ||
+           n.find("背包") != std::string::npos;
+}
+
 // ============================================================================
 // ShopVision
 // ============================================================================
@@ -998,8 +1046,74 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
         return out;
     }
 
+    out.owned_stock = extract_modal_owned_stock(modal_ocr_hits, modal);
     out.status = ShopModalCheckStatus::Valid;
     return out;
+}
+
+std::optional<int> ShopVision::extract_modal_owned_stock(const std::vector<OcrHit>& modal_ocr_hits,
+                                                         const ShopPurchaseModal& modal) {
+    if (modal.full_bbox.w <= 0 || modal.full_bbox.h <= 0) {
+        return std::nullopt;
+    }
+    std::vector<int> matched_values;
+    for (const auto& h : modal_ocr_hits) {
+        if (h.score < 0.90) continue;
+        const Point c = h.box.center();
+        const double rx = static_cast<double>(c.x - modal.full_bbox.x) / static_cast<double>(modal.full_bbox.w);
+        const double ry = static_cast<double>(c.y - modal.full_bbox.y) / static_cast<double>(modal.full_bbox.h);
+        if (rx < 0.43 || rx > 0.61 || ry < 0.145 || ry > 0.228) {
+            continue;
+        }
+        // 去除首尾空白后必须严格匹配 [0-9]{1,7}，严禁携带文字/符号误采。
+        std::size_t a = 0;
+        std::size_t b = h.text.size();
+        while (a < b && static_cast<unsigned char>(h.text[a]) <= 0x20u) ++a;
+        while (b > a && static_cast<unsigned char>(h.text[b - 1]) <= 0x20u) --b;
+        const std::string_view sv = std::string_view(h.text).substr(a, b - a);
+        if (sv.empty() || sv.size() > 7) continue;
+        bool all_digits = true;
+        int value = 0;
+        for (char ch : sv) {
+            if (ch < '0' || ch > '9') {
+                all_digits = false;
+                break;
+            }
+            value = value * 10 + (ch - '0');
+        }
+        if (!all_digits) continue;
+        matched_values.push_back(value);
+    }
+    if (matched_values.size() != 1) {
+        return std::nullopt;
+    }
+    return matched_values.front();
+}
+
+double ShopVision::compute_card_crop_mean_abs_diff(const ImageView& frame_a,
+                                                   const ImageView& frame_b,
+                                                   const Rect& roi) {
+    if (frame_a.empty() || frame_b.empty() ||
+        frame_a.width() != frame_b.width() || frame_a.height() != frame_b.height() ||
+        frame_a.channels() < 3 || frame_b.channels() < 3 || roi.empty()) {
+        return 255.0;
+    }
+    const Rect r = roi.clamped(frame_a.width(), frame_a.height());
+    if (r.empty()) return 255.0;
+    double sum_abs = 0.0;
+    const std::size_t samples = static_cast<std::size_t>(r.w) * static_cast<std::size_t>(r.h) * 3u;
+    for (int y = r.y; y < r.bottom(); ++y) {
+        const std::uint8_t* ra = frame_a.row(y);
+        const std::uint8_t* rb = frame_b.row(y);
+        for (int x = r.x; x < r.right(); ++x) {
+            const std::uint8_t* pa = ra + x * frame_a.channels();
+            const std::uint8_t* pb = rb + x * frame_b.channels();
+            sum_abs += std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0]));
+            sum_abs += std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1]));
+            sum_abs += std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]));
+        }
+    }
+    return sum_abs / static_cast<double>(samples);
 }
 
 bool ShopVision::is_plus_button_disabled(const ImageView& frame_bgr, const ShopPurchaseModal& modal) {

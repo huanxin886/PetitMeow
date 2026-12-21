@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122003)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122004)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -93,7 +93,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122003)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122004)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -197,6 +197,7 @@ add_library(petit_core STATIC
     src/cooking_plan_runner.cpp
     src/task_craft.cpp
     src/task_shop.cpp
+    src/glen_sell.cpp
     src/task_recovery.cpp
     src/recovery_friend_paging.cpp
     src/recovery_in_place.cpp
@@ -241,7 +242,7 @@ target_include_directories(petit_core SYSTEM PRIVATE
 )
 target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026122003)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026122004)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -533,6 +534,19 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_p1_shop_craft COMMAND test_p1_shop_craft)
     petit_configure_test_env(test_p1_shop_craft)
+
+    # #789 格连每日渔获自动勾选（硬禁区、零PII账号、单格保留、物种/堆叠核对）独立离线单测
+    add_executable(test_glen_sell tests/test_glen_sell.cpp)
+    target_link_libraries(test_glen_sell PRIVATE petit_core)
+    target_include_directories(test_glen_sell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_glen_sell PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_glen_sell PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_glen_sell COMMAND test_glen_sell)
+    petit_configure_test_env(test_glen_sell)
 
     # P1-1 主动 5 连做菜（配置解析、品质/炫彩守卫、5 份拉满、HQ 弹窗、#558 稳定性、奇迹盛宴截图）独立离线单测
     add_executable(test_p1_autocook tests/test_p1_autocook.cpp)
