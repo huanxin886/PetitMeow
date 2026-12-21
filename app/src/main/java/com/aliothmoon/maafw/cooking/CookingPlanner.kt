@@ -25,10 +25,23 @@ object CookingPlanner {
 
     private val lenientJson = Json { ignoreUnknownKeys = true }
 
-    /** PR #1277：榨汁机不可放入的鱼类食材标签（贝类/海鲜及其他厨具不受限）。 */
+    /** PR #1277 / #1317：榨汁机不可放入的食材标签（鱼类、肉与非贝类海鲜；贝类、蛋、奶及其他厨具不受限）。 */
+    val JUICER_BANNED_TAGS: Set<String> = setOf(
+        "any_fish",
+        "freshwater_fish",
+        "sea_fish",
+        "any_seafood",
+        "crab",
+        "shrimp",
+        "lobster",
+        "sea_urchin",
+        "meat",
+    )
+
+    /** 兼容别名（PR #1277）。 */
     val FISH_INGREDIENT_TAGS: Set<String> = setOf("any_fish", "freshwater_fish", "sea_fish")
 
-    /** PR #1277：判断指定食材标签或大类是否允许放入给定厨具。 */
+    /** PR #1277 / #1317：判断指定食材标签或大类是否允许放入给定厨具。 */
     fun isIngredientAllowedForAppliance(
         ingredientToken: String,
         appliance: CookingAppliance,
@@ -37,9 +50,22 @@ object CookingPlanner {
         if (appliance == CookingAppliance.JUICER) {
             if (materialCategory.equals("aquatic", ignoreCase = true)) return false
             val norm = ingredientToken.trim().lowercase(Locale.ROOT)
-            if (norm in FISH_INGREDIENT_TAGS || norm == "aquatic") return false
+            if (norm in JUICER_BANNED_TAGS || norm == "aquatic") return false
         }
         return true
+    }
+
+    /** PR #1317：按材料大类与完整标签集判断是否允许放入给定厨具（带 shellfish 的贝类优先放行）。 */
+    fun isMaterialAllowedForAppliance(
+        materialCategory: String?,
+        cookingTags: Collection<String>,
+        appliance: CookingAppliance,
+    ): Boolean {
+        if (appliance != CookingAppliance.JUICER) return true
+        if (materialCategory.equals("aquatic", ignoreCase = true)) return false
+        val normTags = cookingTags.map { it.trim().lowercase(Locale.ROOT) }
+        if ("shellfish" in normTags) return true
+        return normTags.none { it in JUICER_BANNED_TAGS }
     }
 
     /** PR #1264：判断菜谱是否为仅限自由烹饪的什锦类专属菜（无菜谱列表入口与批量条）。 */

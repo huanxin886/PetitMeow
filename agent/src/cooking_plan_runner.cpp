@@ -478,7 +478,34 @@ bool is_ingredient_allowed_for_appliance(std::string_view tag_or_category,
         if (tag_or_category == "aquatic" ||
             tag_or_category == "any_fish" ||
             tag_or_category == "freshwater_fish" ||
-            tag_or_category == "sea_fish") {
+            tag_or_category == "sea_fish" ||
+            tag_or_category == "any_seafood" ||
+            tag_or_category == "crab" ||
+            tag_or_category == "shrimp" ||
+            tag_or_category == "lobster" ||
+            tag_or_category == "sea_urchin" ||
+            tag_or_category == "meat") {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_material_allowed_for_appliance(std::string_view category,
+                                       const std::vector<std::string>& cooking_tags,
+                                       std::string_view appliance) {
+    if (appliance != "juicer") return true;
+    if (category == "aquatic") return false;
+    bool has_shellfish = false;
+    for (const auto& tag : cooking_tags) {
+        if (tag == "shellfish") {
+            has_shellfish = true;
+            break;
+        }
+    }
+    if (has_shellfish) return true;
+    for (const auto& tag : cooking_tags) {
+        if (!is_ingredient_allowed_for_appliance(tag, appliance)) {
             return false;
         }
     }
@@ -510,9 +537,13 @@ std::vector<int> inventory_tabs_for_slot(const std::vector<std::string>& accepts
         }
     };
     for (const auto& tag : accepts) {
+        if (!is_ingredient_allowed_for_appliance(tag, appliance)) {
+            continue;
+        }
         if (tag == "any_fish" || tag == "freshwater_fish" || tag == "sea_fish" || tag == "aquatic") {
             push_unique(3);
-        } else if (tag == "shellfish" || tag == "coastal") {
+        } else if (tag == "shellfish" || tag == "coastal" || tag == "any_seafood" ||
+                   tag == "crab" || tag == "shrimp" || tag == "lobster" || tag == "sea_urchin") {
             push_unique(4);
         } else if (tag == "mushroom") {
             push_unique(5);

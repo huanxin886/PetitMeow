@@ -163,6 +163,44 @@ class CookingPlannerTest {
             mapOf("any_fish" to 5, "shellfish" to 3),
         )
         assertEquals(3, juicerShellfish)
+
+        // PR #1317：蟹、虾、龙虾、海胆、任意海鲜与肉类也不可放入榨汁机；贝类/蛋/奶可放，煮锅/烤箱不受限
+        for (banned in listOf("any_seafood", "crab", "shrimp", "lobster", "sea_urchin", "meat")) {
+            assertFalse(banned, CookingPlanner.isIngredientAllowedForAppliance(banned, CookingAppliance.JUICER))
+            assertTrue(banned, CookingPlanner.isIngredientAllowedForAppliance(banned, CookingAppliance.POT))
+            assertTrue(banned, CookingPlanner.isIngredientAllowedForAppliance(banned, CookingAppliance.OVEN))
+        }
+        for (allowed in listOf("shellfish", "egg", "milk")) {
+            assertTrue(allowed, CookingPlanner.isIngredientAllowedForAppliance(allowed, CookingAppliance.JUICER))
+        }
+        assertTrue(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "coastal",
+                listOf("any_seafood", "shellfish", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
+        assertFalse(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "coastal",
+                listOf("any_seafood", "crab", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
+        assertFalse(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "coastal",
+                listOf("any_seafood", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
+        assertFalse(
+            CookingPlanner.isMaterialAllowedForAppliance(
+                "material",
+                listOf("meat", "meat_dish"),
+                CookingAppliance.JUICER,
+            ),
+        )
     }
 
     @Test

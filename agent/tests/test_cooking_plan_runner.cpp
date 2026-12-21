@@ -202,13 +202,31 @@ PETIT_TEST(RecipeScanCompletenessAndIngredientBudget) {
 }
 
 PETIT_TEST(JuicerMixedDrinkExcludesFishIngredients) {
-    // PR #1277：榨汁机排除鱼类/水产，但保留贝类与其他厨具
+    // PR #1277 / #1317：榨汁机排除鱼类、肉与非贝类海鲜，但保留贝类、蛋、奶与其他厨具
     EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("any_fish", "juicer"));
     EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("freshwater_fish", "juicer"));
     EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("sea_fish", "juicer"));
     EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("aquatic", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("any_seafood", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("crab", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("shrimp", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("lobster", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("sea_urchin", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("meat", "juicer"));
     EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("shellfish", "juicer"));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("egg", "juicer"));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("milk", "juicer"));
     EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("any_fish", "pot"));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("crab", "pot"));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("meat", "oven"));
+
+    // 材料级判定：珠贝含 any_seafood + shellfish 放行；梭子蟹/海星/肉拦截
+    EXPECT_TRUE(petit::is_material_allowed_for_appliance("coastal", {"any_seafood", "shellfish", "meat_dish"}, "juicer"));
+    EXPECT_FALSE(petit::is_material_allowed_for_appliance("coastal", {"any_seafood", "crab", "meat_dish"}, "juicer"));
+    EXPECT_FALSE(petit::is_material_allowed_for_appliance("coastal", {"any_seafood", "meat_dish"}, "juicer"));
+    EXPECT_FALSE(petit::is_material_allowed_for_appliance("material", {"meat", "meat_dish"}, "juicer"));
+    EXPECT_TRUE(petit::is_material_allowed_for_appliance("material", {"egg", "meat_dish"}, "juicer"));
+    EXPECT_TRUE(petit::is_material_allowed_for_appliance("coastal", {"any_seafood", "crab", "meat_dish"}, "pot"));
 
     const auto juicer_tabs = petit::inventory_tabs_for_slot({"veg_dish", "meat_dish"}, "juicer");
     EXPECT_EQ(juicer_tabs.size(), std::size_t{6});
@@ -220,6 +238,8 @@ PETIT_TEST(JuicerMixedDrinkExcludesFishIngredients) {
 
     const auto juicer_fish_only = petit::inventory_tabs_for_slot({"any_fish"}, "juicer");
     EXPECT_TRUE(juicer_fish_only.empty());
+    EXPECT_TRUE(petit::inventory_tabs_for_slot({"crab", "meat"}, "juicer").empty());
+    EXPECT_EQ(petit::inventory_tabs_for_slot({"crab"}, "pot"), std::vector<int>({4}));
 }
 
 PETIT_TEST(FreeCookMixedDishesAndAutoExplore) {
