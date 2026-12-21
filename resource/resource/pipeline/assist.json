@@ -99,5 +99,17 @@
       "enable_rhythm_audio": true
     },
     "timeout": 14400000
+  },
+  "PetitRhythmChallenge": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitRhythmChallenge",
+    "custom_action_param": {
+      "rounds": 2,
+      "interval": 60,
+      "replay_bias_ms": -15,
+      "enable_rhythm_audio": true
+    },
+    "timeout": 14400000
   }
 }

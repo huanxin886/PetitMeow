@@ -198,6 +198,8 @@ add_library(petit_core STATIC
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
+    src/rhythm_sign.cpp
+    src/task_rhythm_challenge.cpp
     src/explore_auto_sprint.cpp
     src/task_cook.cpp
     src/cooking_plan_runner.cpp
@@ -1197,4 +1199,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_open_meteors COMMAND test_open_meteors)
     petit_configure_test_env(test_open_meteors)
+
+    # Unit C4 #992 星空街市循环节奏挑战（参数校验 / 展牌视觉搜索与回扫 / OCR 状态机 / 结算闭环）单测
+    add_executable(test_rhythm_challenge tests/test_rhythm_challenge.cpp)
+    target_link_libraries(test_rhythm_challenge PRIVATE petit_core)
+    target_include_directories(test_rhythm_challenge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_rhythm_challenge PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_rhythm_challenge PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_rhythm_challenge COMMAND test_rhythm_challenge)
+    petit_configure_test_env(test_rhythm_challenge)
 endif()

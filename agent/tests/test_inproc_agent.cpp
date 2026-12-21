@@ -136,7 +136,7 @@ void test_api_table_validation() {
 }
 
 void test_action_count_and_lifecycle() {
-    EXPECT_TRUE(petit_agent_inproc_action_count() == 45);
+    EXPECT_TRUE(petit_agent_inproc_action_count() == 46);
 
     g_fake_state = FakeRegistryState{};
     CapturedLogs logs;
@@ -158,12 +158,12 @@ void test_action_count_and_lifecycle() {
         capture_log_cb,
         &logs);
     EXPECT_TRUE(handle != nullptr);
-    EXPECT_TRUE(g_fake_state.registered.size() == 45u);
+    EXPECT_TRUE(g_fake_state.registered.size() == 46u);
     EXPECT_TRUE(g_fake_state.unregistered.empty());
 
     bool saw_inproc_diag = false;
     for (const auto& [line, is_err] : logs.lines) {
-        if (!is_err && line.find("已进程内直连注册 45 个自定义 Action") != std::string::npos) {
+        if (!is_err && line.find("已进程内直连注册 46 个自定义 Action") != std::string::npos) {
             saw_inproc_diag = true;
         }
     }
@@ -172,7 +172,7 @@ void test_action_count_and_lifecycle() {
     petit_agent_inproc_request_stop(handle);
     petit_agent_inproc_reset_stop(handle);
     petit_agent_inproc_unregister(handle);
-    EXPECT_TRUE(g_fake_state.unregistered.size() == 45u);
+    EXPECT_TRUE(g_fake_state.unregistered.size() == 46u);
 }
 
 void test_partial_registration_rollback() {

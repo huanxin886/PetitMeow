@@ -739,6 +739,23 @@
       ]
     },
     {
+      "name": "PetitRhythmChallenge",
+      "entry": "PetitRhythmChallenge",
+      "label": "循环节奏挑战（星空街市）",
+      "description": "在星空街市循环执行报名、匹配、未满员定时提前开始、演奏与结算确认；首次报名前自动标定镜头俯仰，后续轮次通过展牌视觉模板寻路回到报名点。",
+      "group": [
+        "assist"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "RhythmChallenge_Rounds",
+        "RhythmChallenge_Interval"
+      ]
+    },
+    {
       "name": "PetitAutoReel",
       "entry": "PetitAutoReel",
       "label": "手动抛竿自动收线",
@@ -8502,6 +8519,48 @@
         "PetitAutoTongs": {
           "custom_action_param": {
             "max_minutes": "{max_minutes}"
+          }
+        }
+      }
+    },
+    "RhythmChallenge_Rounds": {
+      "type": "input",
+      "label": "循环挑战场数",
+      "description": "计划连续完成的节奏挑战场数（1–9999，默认 2）。",
+      "inputs": [
+        {
+          "name": "rounds",
+          "label": "挑战场数",
+          "default": "2",
+          "verify": "^[1-9][0-9]{0,3}$",
+          "pattern_msg": "请输入 1 到 9999 之间的正整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRhythmChallenge": {
+          "custom_action_param": {
+            "rounds": "{rounds}"
+          }
+        }
+      }
+    },
+    "RhythmChallenge_Interval": {
+      "type": "input",
+      "label": "提前开始重试间隔（秒）",
+      "description": "匹配未满 4 人时每隔多少秒点击一次“提前开始”（1–9999，默认 60）。",
+      "inputs": [
+        {
+          "name": "interval",
+          "label": "重试间隔（秒）",
+          "default": "60",
+          "verify": "^[1-9][0-9]{0,3}$",
+          "pattern_msg": "请输入 1 到 9999 之间的正整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRhythmChallenge": {
+          "custom_action_param": {
+            "interval": "{interval}"
           }
         }
       }

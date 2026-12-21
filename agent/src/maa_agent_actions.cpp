@@ -293,6 +293,17 @@ DEFINE_ACTION(act_auto_rhythm, "PetitAutoRhythm", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_rhythm_challenge, "PetitRhythmChallenge", true, {
+    std::string err;
+    const auto cfg = petit::RhythmChallengeConfig::from_json(p, &err);
+    if (!err.empty()) {
+        rt->log_user("ERR", "循环节奏挑战参数错误：" + err);
+        return false;
+    }
+    const auto r = petit::run_rhythm_challenge(ctx, cfg);
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_auto_reel, "PetitAutoReel", false, {
     const auto r = petit::run_auto_reel(ctx, petit::AutoReelConfig::from_json(p));
     const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
@@ -461,6 +472,7 @@ const ActionReg kActions[] = {
     {"PetitAutoBugCatch", act_auto_bug_catch},
     {"PetitAutoTongs", act_auto_tongs},
     {"PetitAutoRhythm", act_auto_rhythm},
+    {"PetitRhythmChallenge", act_rhythm_challenge},
     {"PetitAutoReel", act_auto_reel},
     {"PetitAutoEat", act_auto_eat},
     {"PetitAutoDialogue", act_auto_dialogue},
