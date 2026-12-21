@@ -2601,16 +2601,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             (!rbh.ai_used || rbh.ai_confidence >= 0.84) &&
                             (nearby_d_720 <= 46.0) &&
                             (drift_720 <= eff_v037_release_max_drift_720);
-                        // 4.0 全时段自适应：reticle_cls_int8 已确认实心命中且浮标已停稳（drift <= max_drift）时
-                        // （>=78% 且 <=82px，或 >=68% 且 <=54px），直接锁死松手，既杜绝飞行中抢放空竿，
-                        // 又禁止停稳后继续向鱼心微调把实心圈顶出抛竿半径触发 clamped 误撤。
+                        // 实心圈一旦被 reticle_cls_int8 确认亮起且浮标已停稳（drift <= max_drift），
+                        // 不论 V040Adaptive 还是 V037Fast（白线鱼塘策略），直接锁死松手，
+                        // 既杜绝飞行中抢放空竿，又禁止实心亮起后继续向鱼心微调把实心圈顶出抛竿半径触发红球/clamped 误撤。
                         const bool v040_ai_solid_lock =
-                            (prof.strategy == CastStrategy::V040Adaptive) &&
+                            (prof.strategy == CastStrategy::V040Adaptive ||
+                             prof.strategy == CastStrategy::V037FastPrecise ||
+                             prof.strategy == CastStrategy::AdaptiveFlick) &&
                             rbh.ai_used &&
                             (rbh.ai_label == ReticleClass::Solid) &&
                             (drift_720 <= eff_v037_release_max_drift_720) &&
-                            ((rbh.ai_confidence >= 0.82 && nearby_d_720 <= 80.0) ||
-                             (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 58.0));
+                            ((rbh.ai_confidence >= 0.78 && nearby_d_720 <= 85.0) ||
+                             (rbh.ai_confidence >= 0.68 && nearby_d_720 <= 62.0));
                         const bool solid_core_ready =
                             high_conf_solid_fast_release ||
                             v040_ai_solid_lock ||
@@ -3349,23 +3351,25 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         const double cur_stick_r_now = std::hypot(stick_x, stick_y);
         const double cur_err_dist_now = std::hypot(ex, ey);
         if (prof.enable_reachability_precheck && bh.state == BobberState::Miss &&
-            aim_loop_frames >= 4 && in_flight_moves.empty() && last_bobber_step_720 <= 12.0 &&
-            cur_stick_r_now >= kMaxStickRadius720 * 0.95 && cur_err_dist_now > 55.0) {
+            aim_loop_frames >= 3 &&
+            cur_stick_r_now >= kMaxStickRadius720 * 0.90 && cur_err_dist_now > 50.0) {
             if (persistent_clamp_since_s < 0.0) {
                 persistent_clamp_since_s = now;
                 persistent_clamp_best_dist_720 = cur_err_dist_now;
             } else if (cur_err_dist_now < persistent_clamp_best_dist_720 - 10.0) {
                 persistent_clamp_since_s = now;
                 persistent_clamp_best_dist_720 = cur_err_dist_now;
-            } else if ((now - persistent_clamp_since_s) >= 1.6) {
+            } else if ((now - persistent_clamp_since_s) >= 1.5) {
                 ++edge_clamp_streak;
                 res.clamped = true;
-                detail::emit_info(ctx, "0.3.7摇杆持续顶边 1.6s 无收敛 [dist=" +
+                detail::emit_info(ctx, "0.3.7摇杆持续顶边 1.5s 无收敛 [dist=" +
                                            std::to_string(static_cast<int>(std::lround(cur_err_dist_now))) +
                                            "px]，快速放弃远鱼");
                 break;
             }
-        } else {
+        } else if (bh.state == BobberState::Hit ||
+                   cur_stick_r_now < kMaxStickRadius720 * 0.85 ||
+                   cur_err_dist_now <= 45.0) {
             persistent_clamp_since_s = -1.0;
             persistent_clamp_best_dist_720 = 1e9;
         }

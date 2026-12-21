@@ -1887,6 +1887,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     PondCastGateStats cast_gate_stats;
     PondFailSkipZone fail_skip_zone;
     PondSkipAuditTracker skip_audit;
+    int wl_consec_red_knobs = 0;
+    double wl_last_red_knob_t = -1e9;
     double last_cast_gate_log_s = -1e9;
     PondFastAimWindow fast_aim_window;
     auto segment_frame = [&](const ImageView& fv) {
@@ -4900,14 +4902,30 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 is_corner_red = true;
                             }
                         }
-                        // 白线模式 90° 砖角/隔断处触发红球早停时直接跳过，避免角落反复 420ms 重试死磕；
-                        // 直线宽砖道上仅做 1 次短步（280ms）贴岸快速复试（预算收紧至 3.2s）。
-                        if (!(cfg.route_material == "white_line" && is_corner_red)) {
+                        // 白线模式不论砖角还是直岸石埂，触发红球早停一律直接跳过二次重试（避免原地 280ms 反复顶石埂）；
+                        // 若 10s 内连续触发 2 次红球早停，沿当前巡逻方向前推 450ms@0.72 快速绕过石埂凸起。
+                        if (cfg.route_material == "white_line") {
+                            const double red_now_s = ctx.clock->now_s();
+                            wl_consec_red_knobs =
+                                ((red_now_s - wl_last_red_knob_t) <= 10.0) ? (wl_consec_red_knobs + 1) : 1;
+                            wl_last_red_knob_t = red_now_s;
+                            if (wl_consec_red_knobs >= 2) {
+                                wl_consec_red_knobs = 0;
+                                if (stick.step_move(heading, 0.72, 0.45, /*release_after=*/true)) {
+                                    last_move_angle = heading;
+                                }
+                                detail::emit_info(ctx, "白线连续2次红球早停，沿巡逻方向前推 450ms@0.72 绕过石埂障碍");
+                            } else {
+                                detail::emit_info(ctx, is_corner_red
+                                                           ? "白线砖角处红球早停，跳过本目标继续巡逻"
+                                                           : "白线直岸红球早停，跳过二次重试继续巡逻");
+                            }
+                        } else {
                             const double turn_ang = std::atan2(
                                 static_cast<double>(center(tracked).y - confirmed_route.feet.y),
                                 static_cast<double>(center(tracked).x - confirmed_route.feet.x));
-                            const double retry_mag = cfg.route_material == "white_line" ? 0.68 : 0.62;
-                            const double retry_dur_s = (cfg.route_material == "white_line") ? 0.28 : 0.24;
+                            const double retry_mag = 0.62;
+                            const double retry_dur_s = 0.24;
                             if (stick.step_move(turn_ang, retry_mag, retry_dur_s, /*release_after=*/true)) {
                                 if (!ctx.should_stop()) ctx.clock->sleep_s(0.10);
                                 detail::emit_info(
@@ -4930,9 +4948,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     true, true, OceanSide::None, false, {}, live, std::nullopt,
                                     cfg.fishing.cast_strategy, make_pond_local_fish_fn(), authorize, cfg.fishing.use_onnx);
                             }
-                        } else {
-                            detail::emit_info(ctx, "白线砖角处红球早停，跳过本目标继续巡逻");
                         }
+                    }
+                    if (aim.cast_released) {
+                        wl_consec_red_knobs = 0;
                     }
                     const double aim_elapsed_s = ctx.clock->now_s() - aim_t0;
                     const bool aim_timed_out = !aim.cast_released && aim_elapsed_s >= aim_budget_s * 0.90;
