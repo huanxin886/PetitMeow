@@ -967,6 +967,7 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
 // ---- 5. 常驻探索辅助 / 烹饪 / 拾取 / 捕虫 / 钳子 / 节拍演奏 / UI 诊断 ----
 struct ExplorationAssistConfig {
     bool enable_rhythm = true;
+    bool enable_rhythm_audio = true; // PR #145：音频识别节奏挑战（不可用或静音时自动回退视觉）
     bool enable_dialogue = true;
     bool enable_auto_eat = true;
     bool enable_auto_reel = true;
@@ -1079,6 +1080,7 @@ ExplorationAssistResult run_auto_tongs(TaskContext& ctx, const YellowCatchTaskCo
 struct AutoRhythmConfig {
     int max_songs = 0;          // [0, 50]
     int replay_bias_ms = -15;   // [-100, 100]
+    bool enable_rhythm_audio = true; // PR #145：音频识别节奏挑战（不可用或静音时自动回退视觉）
     double max_wait_s = 0.0;    // 单测可选
 
     static AutoRhythmConfig from_json(std::string_view json_text);

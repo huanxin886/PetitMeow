@@ -16,6 +16,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/fishing_audio.hpp"
+#include "petit/rhythm_audio.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/maa_agent_adapters.hpp"
@@ -687,6 +688,7 @@ PETIT_INPROC_API void petit_agent_inproc_set_audio_active(int32_t active) {
     const double now_s =
         duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
     petit::global_knock_audio_gate().set_stream_active(active != 0, now_s);
+    petit::global_rhythm_audio_hub().set_stream_active(active != 0, now_s);
 }
 
 PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples,
@@ -697,6 +699,8 @@ PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples
     const double now_s =
         duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
     petit::global_knock_audio_gate().feed_pcm16(
+        samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
+    petit::global_rhythm_audio_hub().feed_pcm16(
         samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
 }
 

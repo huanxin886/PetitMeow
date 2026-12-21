@@ -43,6 +43,7 @@ public:
     std::vector<std::filesystem::path> model_search_dirs(std::string_view rel_dir) const;
     std::optional<std::filesystem::path> resolve_profile(std::string_view rel_path) const;
     std::optional<std::filesystem::path> resolve_data(std::string_view rel_path) const;
+    std::optional<std::filesystem::path> resolve_audio(std::string_view rel_path) const;
 
     // 按从低到高优先级返回所有已存在的 profile 文件路径，用于增量 merge。
     std::vector<std::filesystem::path> profile_layer_paths(int width, int height) const;

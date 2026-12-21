@@ -521,6 +521,7 @@
       "default_check": false,
       "option": [
         "Explore_EnableRhythm",
+        "Explore_EnableRhythmAudio",
         "Explore_EnableDialogue",
         "Explore_EnableAutoEat",
         "Explore_EnableAutoReel",
@@ -716,7 +717,8 @@
       "default_check": false,
       "option": [
         "Rhythm_MaxSongs",
-        "Rhythm_ReplayBiasMs"
+        "Rhythm_ReplayBiasMs",
+        "Rhythm_EnableAudio"
       ]
     },
     {
@@ -6516,6 +6518,36 @@
         }
       ]
     },
+    "Explore_EnableRhythmAudio": {
+      "type": "switch",
+      "label": "节拍演奏音频识别",
+      "description": "通过采集游戏内音频识别阿莱演示动作并结合预编码谱面回放；音频不可用或静音时自动回退至视觉识别。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_rhythm_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（仅视觉）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_rhythm_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Explore_EnableDialogue": {
       "type": "switch",
       "label": "自动对话推进",
@@ -8175,6 +8207,36 @@
           }
         }
       }
+    },
+    "Rhythm_EnableAudio": {
+      "type": "switch",
+      "label": "节拍演奏音频识别",
+      "description": "通过采集游戏内音频识别阿莱演示动作并结合预编码谱面回放；音频不可用或静音时自动回退至视觉识别。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoRhythm": {
+              "custom_action_param": {
+                "enable_rhythm_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（仅视觉）",
+          "pipeline_override": {
+            "PetitAutoRhythm": {
+              "custom_action_param": {
+                "enable_rhythm_audio": false
+              }
+            }
+          }
+        }
+      ]
     },
     "AutoReel_MaxCatches": {
       "type": "input",

@@ -5,6 +5,7 @@
     "custom_action": "PetitExplorationAssist",
     "custom_action_param": {
       "enable_rhythm": true,
+      "enable_rhythm_audio": true,
       "enable_dialogue": true,
       "enable_auto_eat": true,
       "enable_auto_reel": true,
@@ -94,7 +95,8 @@
     "custom_action": "PetitAutoRhythm",
     "custom_action_param": {
       "max_songs": 0,
-      "replay_bias_ms": -15
+      "replay_bias_ms": -15,
+      "enable_rhythm_audio": true
     },
     "timeout": 14400000
   }
