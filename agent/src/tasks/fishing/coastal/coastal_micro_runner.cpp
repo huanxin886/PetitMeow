@@ -401,7 +401,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
 
     const double start_s = ctx.clock->now_s();
     if (ctx.should_stop()) {
+        (void)ctx.touch->up(VirtualJoystick::kActionContact);
         session.cancel_and_release(TouchReleaseReason::UserStop);
+        res.ok = false;
         res.outcome = CoastalMicroOutcome::Stopped;
         res.last_release_reason = TouchReleaseReason::UserStop;
         res.message = "stopped";
@@ -473,7 +475,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
 
     while (true) {
         if (ctx.should_stop() || joy.is_stop_locked()) {
+            (void)ctx.touch->up(VirtualJoystick::kActionContact);
             session.cancel_and_release(TouchReleaseReason::UserStop);
+            res.ok = false;
             res.outcome = CoastalMicroOutcome::Stopped;
             res.active_ocean_side = session.tracker().active_side();
             res.elapsed_s = ctx.clock->now_s() - start_s;
@@ -732,7 +736,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                     if (ctx.touch->down(VirtualJoystick::kActionContact, cast_pt.x, cast_pt.y)) {
                         int held_ms = 0;
                         bool cancelled = false;
-                        while (held_ms < charge.planned_hold_ms && !ctx.should_stop()) {
+                        while (held_ms < charge.planned_hold_ms && !ctx.should_stop() && !joy.is_stop_locked()) {
                             constexpr int kSliceMs = 60;
                             ctx.clock->sleep_s(static_cast<double>(kSliceMs) / 1000.0);
                             held_ms += kSliceMs;
@@ -767,6 +771,14 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                         (void)ctx.touch->up(VirtualJoystick::kActionContact);
                         res.active_ocean_side = session.tracker().active_side();
                         res.elapsed_s = ctx.clock->now_s() - start_s;
+                        if (ctx.should_stop() || joy.is_stop_locked()) {
+                            session.cancel_and_release(TouchReleaseReason::UserStop);
+                            res.ok = false;
+                            res.outcome = CoastalMicroOutcome::Stopped;
+                            res.last_release_reason = TouchReleaseReason::UserStop;
+                            res.message = "stopped during charge cast";
+                            return res;
+                        }
                         res.last_release_reason = TouchReleaseReason::Interact;
                         if (cancelled) {
                             ++res.casts_cancelled;

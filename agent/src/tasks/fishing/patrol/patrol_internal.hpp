@@ -48,7 +48,8 @@ double detect_front_star_grass_ratio(const ImageView& frame_bgr, const ImageView
                                      const ImageView& pier_mask, const ImageView& tidal_mask);
 InlandEscapeFrameResult detect_inland_escape_vector(const ImageView& frame_bgr, const ImageView& pier_mask,
                                                     double fallback_angle_rad = -VirtualJoystick::kPi * 0.5,
-                                                    OceanSide last_known_side = OceanSide::None);
+                                                    OceanSide last_known_side = OceanSide::None,
+                                                    bool include_night_teal_turf = false);
 HorizonCoastCandidate evaluate_horizon_coast_candidate(const ImageView& bgr_frame, const CoastalSceneSegment& scene,
                                                        const CoordMapper* mapper);
 bool is_oblique_foot_travel_progress(bool boulder_blocking_front, int inliers, double dx_1280, double dy_1280, double eff_dt);

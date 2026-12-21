@@ -245,29 +245,30 @@ AimSession::AimSession(TaskContext& ctx_in,
       authorize_release(authorize_release_in),
       use_onnx(use_onnx_in),
       prof(resolve_cast_strategy_profile(cast_strategy_in)),
-      aim_tuning(prof.fast_damped_first_jump ? resolve_effective_pier_tuning(PierBypassTuningConfig{})
-                                             : PierBypassTuningConfig{}),
-      eff_v037_first_jump_frac(prof.fast_damped_first_jump
+      use_pier_aim_tuning(prof.fast_damped_first_jump && (cast_strategy_in != CastStrategy::V040Adaptive)),
+      aim_tuning(use_pier_aim_tuning ? resolve_effective_pier_tuning(PierBypassTuningConfig{})
+                                     : PierBypassTuningConfig{}),
+      eff_v037_first_jump_frac(use_pier_aim_tuning
                                    ? std::clamp(aim_tuning.v037_first_jump_frac, 0.50, 0.96)
                                    : prof.fast_first_jump_frac),
-      eff_v037_min_solid_conf(prof.fast_damped_first_jump
+      eff_v037_min_solid_conf(use_pier_aim_tuning
                                   ? std::clamp(aim_tuning.v037_min_solid_conf, 0.40, 0.85)
                                   : prof.min_solid_conf),
-      eff_v037_occluded_max_dist_720(prof.fast_damped_first_jump
+      eff_v037_occluded_max_dist_720(use_pier_aim_tuning
                                          ? std::clamp(aim_tuning.v037_occluded_max_dist_720, 18.0, 140.0)
                                          : prof.occluded_max_dist_720),
-      eff_v037_require_real_fish(prof.fast_damped_first_jump ? aim_tuning.v037_require_real_fish_obs
-                                                             : prof.require_real_fish_obs_for_occluded),
-      eff_v037_release_max_drift_720(prof.fast_damped_first_jump
+      eff_v037_require_real_fish(use_pier_aim_tuning ? aim_tuning.v037_require_real_fish_obs
+                                                     : prof.require_real_fish_obs_for_occluded),
+      eff_v037_release_max_drift_720(use_pier_aim_tuning
                                          ? std::clamp(aim_tuning.v037_release_max_drift_720, 4.0, 36.0)
                                          : prof.release_max_drift_720),
-      eff_v037_nudge_settle_s(prof.fast_damped_first_jump
+      eff_v037_nudge_settle_s(use_pier_aim_tuning
                                   ? std::clamp(aim_tuning.v037_nudge_settle_s, 0.04, 0.30)
                                   : prof.nudge_settle_s),
-      eff_v037_release_max_dist_720(prof.fast_damped_first_jump
+      eff_v037_release_max_dist_720(use_pier_aim_tuning
                                         ? std::clamp(aim_tuning.v037_release_max_dist_720, 12.0, 60.0)
                                         : prof.release_max_dist_720),
-      eff_v037_micro_sweep_step_720(prof.fast_damped_first_jump
+      eff_v037_micro_sweep_step_720(use_pier_aim_tuning
                                         ? std::clamp(aim_tuning.v037_micro_sweep_step_720, 6.0, 30.0)
                                         : prof.micro_sweep_step_720),
       eff_loop_sleep_s(prof.loop_sleep_s),
@@ -548,12 +549,17 @@ void AimSession::apply_relocated_fish(AimTickState& ts,
     last_fish_sync_t = rnow;
 }
 
-bool AimSession::is_verified_solid_reticle(const BobberHit& h) const noexcept {
+bool AimSession::is_verified_solid_reticle(const BobberHit& h, double d_body_720) const noexcept {
     if (h.state != BobberState::Hit) return false;
     if (h.ai_used) {
         const double p_sol = h.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)];
         const double p_ms = h.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
         const double eff_sol = (h.ai_label == ReticleClass::Solid) ? std::max(p_sol, h.ai_confidence) : p_sol;
+        // 当白实圈紧贴角色帽子/遮挡物导致 AI 判 None（非 Miss）时，若传统环几何高度确信实线且已精准套鱼，允许放行。
+        if (h.ai_label == ReticleClass::None && p_ms < 0.25 && d_body_720 <= 26.0 &&
+            h.ring_cov >= 0.55 && h.ring_transitions <= 8) {
+            return true;
+        }
         if (h.ai_label != ReticleClass::Solid && p_sol < 0.72) return false;
         const double min_solid_conf =
             (prof.fast_damped_first_jump && h.ai_label == ReticleClass::Solid && p_ms < 0.38)
@@ -668,39 +674,8 @@ AimCastOutcome AimSession::run() {
         if (st_flow == AimFlow::BreakLoop) break;
     }
 
-    if (ctx.should_stop()) {
-        (void)ctx.touch->up(0);
-        (void)make_cancelled(AimCastStatus::Stopped);
-    } else if (capture_aborted) {
-        (void)ctx.touch->up(0);
-        (void)make_cancelled(AimCastStatus::CaptureFailed);
-    } else if (res.clamped) {
-        cancel_cast();
-        res.status = AimCastStatus::Clamped;
-    } else if (last_seen_state == BobberState::Red) {
-        if (auto fin_cap = ctx.frames->capture();
-            fin_cap.ok() && !fin_cap.value.empty() &&
-            check_aim_toasts(fin_cap.value.view(), /*allow_ocr=*/true, nullptr)) {
-            return abort_stamina(fin_cap.value);
-        }
-        cancel_cast(/*already_invalid=*/true);
-        res.cast_rejected = true;
-        res.status = AimCastStatus::CastRejected;
-    } else if (strict_hit || dashed_cancel_abort ||
-               (has_live_fish_fn &&
-                (fish_miss_ticks >= 6 || (ctx.clock->now_s() - last_real_fish_obs_t) > 2.2))) {
-        const bool never_saw_reticle =
-            (dbg_none_frames > 0 && last_seen_state == BobberState::None &&
-             res.final_bobber.x == 0 && res.final_bobber.y == 0);
-        cancel_cast(/*already_invalid=*/never_saw_reticle);
-        res.status = AimCastStatus::Cancelled;
-    } else if (!ctx.touch->up(0)) {
-        ctx.touch->release_all();
-        (void)make_cancelled(AimCastStatus::Cancelled);
-    } else {
-        res.cast_released = true;
-        res.status = AimCastStatus::Released;
-        detail::emit_shot(ctx, "cast", "released", "cast_released");
+    if (finalize_exit_release_or_cancel()) {
+        return res;
     }
     PETIT_DBG_LOG(ctx, "[AIM] Exit status=" + std::to_string(static_cast<int>(res.status)) +
                            " ms=" + std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - started) * 1000.0))) +

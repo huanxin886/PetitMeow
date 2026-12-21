@@ -373,6 +373,36 @@ TickFlow CoastalPatrolSession::run_contour_pivot_step(CoastalTickState& ts, cons
             return TickFlow::ContinueTick;
         }
         if (one_way) { res.message = "单程到达急弯死角"; return TickFlow::BreakLoop; }
+        if ((now - last_corner_slide_t) > 15.0) {
+            corner_slide_streak = 0;
+        }
+        if (side != OceanSide::None &&
+            (coast.ahead_corridor_water_ratio >= 0.24 || coast.feet_water_ratio >= 0.14) &&
+            corner_slide_streak < 3 && scene.inland_grass_ratio < 0.35 && !ctx.should_stop()) {
+            ++corner_slide_streak;
+            last_corner_slide_t = now;
+            detail::emit_info(
+                ctx, "深海直角原地转向达上限（第 " + std::to_string(corner_slide_streak) +
+                         "/3 次），改为顺向转角 80° 滑出（保持原巡海方向、严禁错误掉头）……");
+            const double turn_seg = (side == OceanSide::Left) ? 170.0 : -170.0;
+            for (int ts_i = 0; ts_i < 2 && !ctx.should_stop(); ++ts_i) {
+                if (stick.drag_camera(turn_seg, 0.0, 4, 0.015, false)) {
+                    if (nav.active()) nav_trk.pending_cam_dx += turn_seg;
+                }
+                if (ts_i == 0) ctx.clock->sleep_s(0.03);
+            }
+            if (!ctx.should_stop()) {
+                const double slide_ang = (side == OceanSide::Left)
+                                             ? (-VirtualJoystick::kPi * 0.5 + 0.25)
+                                             : (-VirtualJoystick::kPi * 0.5 - 0.25);
+                (void)stick.step_move(slide_ang, 0.90, 0.65, /*release_after=*/false);
+                nav::record_kinematic_step(nav, slide_ang, 0.90, 0.65);
+            }
+            smoothed_bearing_deg.reset();
+            cruise_yaw_ctrl.reset();
+            prev_frame = {};
+            return TickFlow::ContinueTick;
+        }
         detail::emit_info(
             ctx, "原地转向" + std::to_string(bail_ticks) + "拍（反号 " +
                      std::to_string(bail_flips) + " 次）触发急弯/岩壁死角快退脱困，先退步离墙再执行优雅 S-curve 掉头");

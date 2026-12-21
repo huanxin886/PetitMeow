@@ -16,6 +16,7 @@
 #include "petit/png_loader.hpp"
 #include "petit/services/dialogue_service.hpp"
 #include "petit/services/eat_service.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit {
 
@@ -213,31 +214,6 @@ bool catch_ocr_hit_usable(const OcrHit& h, const Rect& roi) {
     return true;
 }
 
-const std::map<std::uint32_t, std::uint32_t>& trad_to_simp_table() {
-    static const std::map<std::uint32_t, std::uint32_t> kTable = [] {
-        static constexpr std::pair<std::string_view, std::string_view> kPairs[] = {
-            {"魚", "鱼"}, {"鮭", "鲑"}, {"鯧", "鲳"}, {"鱒", "鳟"}, {"鯉", "鲤"},
-            {"鱸", "鲈"}, {"鰻", "鳗"}, {"鰍", "鳅"}, {"鮪", "鲔"}, {"鯛", "鲷"},
-            {"鱖", "鳜"}, {"鱈", "鳕"}, {"鯽", "鲫"}, {"鱔", "鳝"}, {"鰉", "鳇"},
-            {"鰭", "鳍"}, {"紅", "红"}, {"藍", "蓝"}, {"黃", "黄"}, {"銀", "银"},
-            {"東", "东"}, {"雲", "云"}, {"紋", "纹"}, {"龍", "龙"}, {"鱷", "鳄"},
-            {"帶", "带"}, {"麗", "丽"}, {"點", "点"}, {"線", "线"}, {"鱗", "鳞"},
-            {"雙", "双"}, {"條", "条"}, {"頭", "头"}, {"體", "体"}, {"烏", "乌"},
-            {"鰣", "鲥"}, {"槍", "枪"}, {"錦", "锦"}, {"鰺", "鲹"}, {"鰱", "鲢"},
-            {"鱅", "鳙"}, {"鯪", "鲮"}, {"鯖", "鲭"}, {"鰈", "蝶"}, {"鯰", "鲶"},
-            {"鮐", "鲐"}, {"鯕", "鲯"}, {"鯿", "鳊"}, {"鰷", "鲦"}, {"鱣", "鳣"},
-        };
-        std::map<std::uint32_t, std::uint32_t> m;
-        for (const auto& [from, to] : kPairs) {
-            const auto fc = utf8_to_codepoints(from);
-            const auto tc = utf8_to_codepoints(to);
-            if (fc.size() == 1 && tc.size() == 1) m.emplace(fc[0], tc[0]);
-        }
-        return m;
-    }();
-    return kTable;
-}
-
 constexpr std::string_view kStingrayStems[] = {
     "赤", "花尾燕", "豹纹", "鞭尾", "黑斑条尾", "蓝斑条尾", "多鳞沙粒", "满天星黑白",
 };
@@ -269,93 +245,6 @@ EatOutcome map_service_eat_outcome(services::EatOutcome out) noexcept {
 }
 
 } // namespace
-
-Result<bool> TemplateHudProbe::load_from_resolver(const ResourceResolver& resolver) {
-    const auto path = resolver.resolve_image("fishing/rod_action_icon.png");
-    if (!path.has_value()) return Result<bool>::success(false);
-    auto img = load_png_file(*path);
-    if (!img.ok()) return Result<bool>::failure("加载 rod_action_icon.png 失败: " + img.error);
-    set_rod_action_template(img.value);
-    rod_tpl_scale_ = resolver.resolve_image_scale_factor("fishing/rod_action_icon.png");
-    return Result<bool>::success(true);
-}
-
-void TemplateHudProbe::set_rod_action_template(const Image& img) {
-    rod_gray_ = to_gray8(img.view());
-    rod_tpl_scale_ = 1.0;
-}
-
-double TemplateHudProbe::rod_match_score(const ImageView& frame, const CoordMapper& mapper) const {
-    if (rod_gray_.empty() || frame.empty()) return 0.0;
-    const Rect roi = mapper.roi("rod_action").clamped(frame.width(), frame.height());
-    if (roi.empty()) return 0.0;
-    const double s = std::max(0.25, mapper.scale() * rod_tpl_scale_);
-    const int base_tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * s)));
-    const int base_th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * s)));
-    const Image crop = to_gray8(frame.subview(roi));
-    if (crop.width() < base_tw || crop.height() < base_th) return 0.0;
-
-    // 过场纯白/纯黑或极低对比度渐变块绝不视为钓竿 HUD 图标。
-    double sum = 0.0, sq = 0.0;
-    const int n_px = crop.width() * crop.height();
-    for (int y = 0; y < crop.height(); ++y) {
-        const std::uint8_t* row = crop.row(y);
-        for (int x = 0; x < crop.width(); ++x) {
-            const double v = static_cast<double>(row[x]);
-            sum += v;
-            sq += v * v;
-        }
-    }
-    const double mean = sum / static_cast<double>(std::max(1, n_px));
-    if (std::max(0.0, sq / static_cast<double>(std::max(1, n_px)) - mean * mean) < 144.0) return 0.0;
-
-    auto match_at = [&](const Image& target, double eff) -> double {
-        const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * eff)));
-        const int th = std::max(6, static_cast<int>(std::lround(rod_gray_.height() * eff)));
-        if (target.width() < tw || target.height() < th) return 0.0;
-        const Image ft = (tw == rod_gray_.width() && th == rod_gray_.height())
-                             ? rod_gray_
-                             : resize(rod_gray_.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-        const MatchResult mr = match_template_best(target.view(), ft.view(), MatchMethod::CCoeffNormed);
-        return mr.valid ? std::max(0.0, mr.score) : 0.0;
-    };
-
-    // 0.5x 降采样粗匹配（~8ms），仅边界带 [0.54, 0.66) 回退全分辨率精校。
-    static constexpr double kMults[4] = {1.15, 1.22, 1.08, 0.90};
-    if (crop.width() >= 80 && crop.height() >= 80 && base_tw >= 36 && base_th >= 36) {
-        const Image crop_h = resize(crop.view(), crop.width() / 2, crop.height() / 2, InterpMode::Area);
-        double best_h = match_at(crop_h, s * 0.5);
-        double best_mult = 1.0;
-        if (best_h >= kRodCcThreshold + 0.04) return best_h;
-        for (double mult : kMults) {
-            const double sc = match_at(crop_h, s * mult * 0.5);
-            if (sc > best_h) { best_h = sc; best_mult = mult; }
-            if (best_h >= kRodCcThreshold + 0.04) return best_h;
-        }
-        if (best_h < kRodCcThreshold - 0.08) return best_h;
-        const double refined = match_at(crop, s * best_mult);
-        return (refined > 0.0) ? refined : best_h;
-    }
-
-    double best = match_at(crop, s);
-    if (best >= kRodCcThreshold) return best;
-    for (double mult : kMults) {
-        const double sc = match_at(crop, s * mult);
-        if (sc > best) {
-            best = sc;
-            if (best >= kRodCcThreshold) return best;
-        }
-    }
-    return best;
-}
-
-bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& mapper) {
-    return rod_match_score(frame, mapper) >= kRodCcThreshold;
-}
-
-bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {
-    return rod_gray_.empty() || rod_match_score(frame, mapper) >= kRodCcThreshold;
-}
 
 bool TaskContext::should_stop() const {
     if (touch != nullptr && touch->is_stopped()) return true;
@@ -452,15 +341,8 @@ std::optional<std::string> extract_catch_name(const std::vector<OcrHit>& hits,
 std::string normalize_fish_name(std::string_view raw) {
     const std::string trimmed = common::trim_ascii(raw);
     if (trimmed.empty()) return {};
-    const auto& table = trad_to_simp_table();
-    const auto cps = utf8_to_codepoints(trimmed);
-    std::vector<std::uint32_t> out;
-    out.reserve(cps.size());
-    for (std::uint32_t cp : cps) {
-        const auto it = table.find(cp);
-        out.push_back(it == table.end() ? cp : it->second);
-    }
-    const std::string simplified = codepoints_to_utf8(out);
+    // 统一复用 zh_text 繁简转换（合并上游 #726 与鱼类高频表），避免按字节替换错位。
+    const std::string simplified = to_simplified(trimmed);
     for (std::string_view stem : kStingrayStems) {
         if (simplified.size() > stem.size() && common::starts_with(simplified, stem)) {
             const std::string_view tail = std::string_view(simplified).substr(stem.size());
@@ -562,6 +444,7 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     gs("radiant_screenshot_dir", cfg.radiant_screenshot.dir);
     gb("radiant_screenshot_mask_uid", cfg.radiant_screenshot.mask_uid);
     gb("gentle_redline", cfg.gentle_redline);
+    gb("use_knock_audio", cfg.use_knock_audio);
     gb("auto_aim", cfg.auto_aim);
     const bool explicit_require_shadow = gb("require_fish_shadow", cfg.require_fish_shadow);
     const bool explicit_recenter_water = gb("recenter_water_after_catch", cfg.recenter_water_after_catch);

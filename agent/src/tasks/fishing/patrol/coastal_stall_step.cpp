@@ -75,7 +75,8 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
             VirtualJoystick::is_hud_joystick_idle(fv, *ctx.mapper, stick.calibrated_center());
         joy_vis_idle = petit::coastal::should_reseat_idle_joystick(hold_age_s, raw_joy_idle, vis_sprinting_now);
         if (joy_vis_idle) {
-            if (++idle_joy_streak >= 2 && now >= idle_joy_cooldown_until) {
+            const int required_idle_ticks = (hold_age_s >= 0.45 && !fast_moving_now) ? 1 : 2;
+            if (++idle_joy_streak >= required_idle_ticks && now >= idle_joy_cooldown_until) {
                 idle_joy_streak = 0;
                 if (idle_joy_reseat_streak < 2) {
                     detail::emit_warn(ctx, "检测到左摇杆视觉呈空圈未推起，立即抬镜指、重校准圆心并重按左摇杆自愈……");
@@ -93,7 +94,7 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                     (void)stick.reseat(walk_angle, walk_mag > 0.0 ? walk_mag : 1.0, 0.08);
                     sync_sprint_rearm_on_stick_drop();
                     ++idle_joy_reseat_streak;
-                    idle_joy_cooldown_until = ctx.clock->now_s() + 1.5;
+                    idle_joy_cooldown_until = ctx.clock->now_s() + 1.0;
                     prev_frame = ts.frame.clone();
                     last_motion_t = ctx.clock->now_s();
                     walk_yaw_accum_dx = 0.0;

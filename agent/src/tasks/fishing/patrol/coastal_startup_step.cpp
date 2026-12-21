@@ -21,7 +21,24 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
 
     if (!startup_coast_checked) {
         startup_coast_checked = true;
-        if (cfg.enable_visit_unstuck && has_top_home_return_visual_cue(fv, *ctx.mapper) &&
+        bool confirmed_friend_home_cue =
+            cfg.enable_visit_unstuck && has_top_home_return_visual_cue(fv, *ctx.mapper);
+        if (confirmed_friend_home_cue && ctx.ocr != nullptr) {
+            const Rect home_lbl_roi = detail::map_720(*ctx.mapper, 660.0, 56.0, 140.0, 46.0);
+            const auto ocr_hits = ctx.ocr->recognize(fv, home_lbl_roi);
+            std::string joined;
+            for (const auto& item : ocr_hits) {
+                joined += item.text;
+            }
+            // 仅当顶部图标下方文字实测含「回家」时才判定为好友星球，避免误点本岛「沐雪季/活动中心」。
+            if (joined.find("回家") == std::string::npos) {
+                confirmed_friend_home_cue = false;
+                detail::emit_info(ctx, "顶部金门色块未通过 OCR「回家」复核（识别=" +
+                                           (joined.empty() ? std::string("<空>") : joined) +
+                                           "），判定为本岛活动图标并跳过误返航");
+            }
+        }
+        if (confirmed_friend_home_cue &&
             !ctx.should_stop() && ctx.clock->now_s() < deadline) {
             const auto vr = try_coastal_visit_reset("开局检测到滞留好友星球，自动返航本岛并固定出港",
                                                     /*reset_no_catch_after=*/false);
@@ -57,18 +74,36 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
             }
         }
         const PierObstacleState startup_pier = analyze_pier_obstacle(scene.pier_mask_small.view());
+        detail::emit_info(
+            ctx, "开局出生点探针: oc=" + std::to_string(static_cast<int>(scene.ocean.ocean_ratio * 100.0)) +
+                     "% deep=" + std::to_string(static_cast<int>(scene.raw_deep_ocean_ratio * 100.0)) +
+                     "% sand=" + std::to_string(static_cast<int>(scene.beach_sand_ratio * 100.0)) +
+                     "% pier=" + std::to_string(static_cast<int>(scene.pier_ratio * 100.0)) +
+                     "% under=" + std::to_string(startup_pier.under_feet_px) +
+                     " near=" + std::to_string(startup_pier.near_feet_px) +
+                     " grass=" + std::to_string(static_cast<int>(scene.inland_grass_ratio * 100.0)) + "%");
+        const bool startup_dock_facing_bridge =
+            scene.ocean.ocean_ratio < 0.14 &&
+            scene.raw_deep_ocean_ratio < 0.11 &&
+            (scene.pier_ratio >= 0.12 || startup_pier.near_feet_px >= 2500 ||
+             startup_pier.under_feet_px >= 1200);
+        const bool startup_dock_facing_sea =
+            (scene.ocean.ocean_ratio >= 0.14 || scene.raw_deep_ocean_ratio >= 0.11) &&
+            (scene.pier_ratio >= 0.16 ||
+             (startup_pier.under_feet_px >= 3500 && startup_pier.near_feet_px >= 7000));
         const bool startup_on_home_dock =
             !startup_on_inland_grass_or_snow &&
-            !has_top_home_return_visual_cue(fv, *ctx.mapper) &&
-            scene.ocean.ocean_ratio < 0.06 &&
-            scene.raw_deep_ocean_ratio < 0.05 &&
-            scene.beach_sand_ratio < 0.22 &&
-            (scene.pier_ratio >= 0.14 || startup_pier.near_feet_px >= 3000 ||
-             startup_pier.under_feet_px >= 1500);
+            !confirmed_friend_home_cue &&
+            (startup_dock_facing_bridge || startup_dock_facing_sea);
         if (startup_on_home_dock && cfg.patrol_minutes >= 0.10 &&
             !ctx.should_stop() && (deadline - ctx.clock->now_s()) >= 12.0) {
-            detail::emit_info(ctx, "开局检测到位于本岛码头出生点，执行固定出港动作直抵黄金海岸线……");
-            const auto dock_res = navigate_out_of_dock_to_coast(ctx, stick);
+            detail::emit_info(ctx, startup_dock_facing_sea && !startup_dock_facing_bridge
+                                       ? "开局检测到位于本岛标准大码头出生点（面向大海），先转镜对准角色背后并执行固定出港动作……"
+                                       : "开局检测到位于本岛标准大码头出生点（已对准码头桥），执行固定出港动作直抵海岸线……");
+            DockExitToCoastConfig dock_cfg{};
+            dock_cfg.align_camera_behind_spawn = true;
+            dock_cfg.force_turn_180_to_bridge = startup_dock_facing_sea && !startup_dock_facing_bridge;
+            const auto dock_res = navigate_out_of_dock_to_coast(ctx, stick, dock_cfg);
             if (ctx.should_stop()) {
                 return TickFlow::BreakLoop;
             }

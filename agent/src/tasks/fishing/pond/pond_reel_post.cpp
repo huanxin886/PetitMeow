@@ -89,7 +89,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 } else {
                     non_idle_confirm_polls = 0;
                 }
-                if (since_cast_s >= 0.70 && non_idle_confirm_polls >= 3) {
+                if (since_cast_s >= 0.42 && non_idle_confirm_polls >= 2) {
                     real_float = aim.final_bobber;
                     detail::emit_info(ctx, "抛竿后非空闲 HUD 快速确认落水（non_idle=" +
                                                std::to_string(non_idle_confirm_polls) +
@@ -101,8 +101,12 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                     const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
                                                       confirmed_route.feet, aim.final_bobber);
                     const double same_radius = 10.0 * ctx.mapper->scale();
-                    const bool unique_new =
+                    const double remote_float_limit = 140.0 * ctx.mapper->scale();
+                    const bool within_drop_guard =
                         observed.size() == 1 &&
+                        distance(observed.front(), aim.final_bobber) <= remote_float_limit;
+                    const bool unique_new =
+                        within_drop_guard &&
                         !hud_idle_now &&
                         std::none_of(old_floats.begin(), old_floats.end(), [&](Point p) {
                             return distance(p, observed.front()) <= same_radius;
@@ -137,9 +141,12 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             // 白线高吞吐模式：实机有效咬钩多在 4.5~7.5s 内触发；默认 20s 等咬超时在鱼影背向游走时白耗 20s，
             // 仅在白线 + v037_fast_precise 且使用默认 20s 配置时收紧至 11.0s（不改写用户自定义超时与 v034_classic）。
             PatrolFishingConfig pond_reel_cfg = cfg.fishing;
-            if (cfg.route_material == "white_line" &&
-                cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise &&
-                pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
+            if (cfg.fishing.cast_strategy == CastStrategy::IndependentReticle) {
+                pond_reel_cfg.bite_timeout_s = resolve_inland_bite_timeout_s(
+                    pond_reel_cfg.bite_timeout_s, cfg.fishing.cast_strategy);
+            } else if (cfg.route_material == "white_line" &&
+                       is_v037_or_newer(cfg.fishing.cast_strategy) &&
+                       pond_reel_cfg.bite_timeout_s >= 19.5 && pond_reel_cfg.bite_timeout_s <= 20.5) {
                 pond_reel_cfg.bite_timeout_s = tuning.wl_fast_bite_timeout_s;
             }
             reel = detail::reel_pond_cast(ctx, pond_reel_cfg, illuminant, out,
@@ -147,9 +154,12 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                           tracked.is_gold, session.session_id(),
                                           start_s, escaped, timeouts, early_bite_hit,
                                           tuning.allow_visual_toast_catch_fallback,
-                                          tuning.post_reel_wait_s);
+                                          tuning.post_reel_wait_s,
+                                          tuning.fast_bite);
             if (reel == detail::PondReelOutcome::Caught) {
                 funnel.record_catch();
+                pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+                pond_no_catch_alert.on_catch(ctx, ctx.clock->now_s());
                 emit_fishing_shot(ctx, "pond_catch", tracked.is_gold ? "gold" : "normal", nullptr, &shot_throttle);
             } else if (reel == detail::PondReelOutcome::Miss) {
                 // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。
@@ -158,6 +168,14 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                                   "escaped", escaped, out.bite_timeouts, out.reel_timeouts);
                     funnel.record_hooked_lost();
                     emit_fishing_shot(ctx, "pond_escaped", "escaped", nullptr, &shot_throttle);
+                    // 脱钩/断线后将当前贴角/受阻点位加入短时跳过区，避免原地反复对同一条卡位鱼连脱 3 竿浪费 50s+。
+                    const double es_now_s = ctx.clock->now_s();
+                    const double es_scale = ctx.mapper->scale();
+                    fail_skip_zone.add(center(tracked), tracked.is_gold, es_now_s, es_scale);
+                    if (aim.final_bobber.x > 0 && aim.final_bobber.y > 0) {
+                        fail_skip_zone.add(aim.final_bobber, tracked.is_gold, es_now_s, es_scale);
+                    }
+                    detail::emit_info(ctx, "[鱼塘脱钩跳过] 当前鱼影脱钩，已加入跳过区继续沿岸找鱼");
                 } else if (out.reel_timeouts > reel_to_before) {
                     detail::emit_fish_cast_result(ctx, "pond_fishing", "pond", session.session_id(),
                                                   "reel_timeout", escaped, out.bite_timeouts, out.reel_timeouts);
@@ -284,31 +302,63 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         // #646 钓鱼停步恢复前清除残留转向/原地锁，防止复用钓前弯向导致原地反转。
         clear_stale_turn_state();
         bool skip_pitch_for_chain = false;
-        // 未进入钓获过场（瞄准取消/等咬超时收竿）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
-        // 但若全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
+        // 未进入钓获过场（瞄准取消/等咬超时收竿/体力补食）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
+        // 但若非体力耗尽且全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
+        const bool stamina_recovered =
+            aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina;
         const bool blind_aim_cancel =
-            !aim.cast_released && !aim.cast_rejected &&
+            !aim.cast_released && !aim.cast_rejected && !stamina_recovered &&
             aim.final_bobber.x == 0 && aim.final_bobber.y == 0;
-        if (cfg.route_material == "white_line" &&
-            (cfg.fishing.cast_strategy == CastStrategy::V037FastPrecise ||
-             tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
-            (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
-            !blind_aim_cancel &&
-            pond_scene_water_valid(confirmed_scene)) {
+        if (cfg.route_material == "white_line" && stamina_recovered) {
+            skip_pitch_for_chain = true;
+            PETIT_DBG_LOG(ctx, "[鱼塘补食连钓] 补食成功跳过重复压视角，原地直连复检眼前鱼影");
+        } else if (cfg.route_material == "white_line" &&
+                   (is_v037_or_newer(cfg.fishing.cast_strategy) ||
+                    tuning.post_fish_pitch_passes < kPondPostFishPitchPasses) &&
+                   (!aim.cast_released || reel != detail::PondReelOutcome::Caught) &&
+                   !blind_aim_cancel &&
+                   pond_scene_water_valid(confirmed_scene)) {
             skip_pitch_for_chain = true;
         } else if (tuning.skip_pitch_after_catch_if_fish &&
-            reel == detail::PondReelOutcome::Caught &&
-            cfg.route_material == "white_line" &&
-            pond_scene_water_valid(confirmed_scene)) {
+                   reel == detail::PondReelOutcome::Caught &&
+                   cfg.route_material == "white_line" &&
+                   pond_scene_water_valid(confirmed_scene)) {
             if (auto post_catch = ctx.frames->capture();
                 post_catch.ok() && !post_catch.value.empty() &&
-                frame_geometry_ok(ctx, post_catch.value.view(), geometry, safe) &&
-                water_watch_sees_fish(post_catch.value.view(), confirmed_scene,
-                                      confirmed_route.mask.view(), confirmed_route.feet,
-                                      /*bypass_enable_and_cooldown=*/true)) {
-                skip_pitch_for_chain = true;
-                chain_fish_ready = true;
-                PETIT_DBG_LOG(ctx, "[鱼塘原地连钓] 钓获后水中已有可达鱼影，跳过重复压视角与回线直连下竿");
+                frame_geometry_ok(ctx, post_catch.value.view(), geometry, safe)) {
+                const double pc_now_s = ctx.clock->now_s();
+                const double pc_scale = ctx.mapper->scale();
+                fail_skip_zone.prune(pc_now_s);
+                const auto pc_scene_fresh = segment_frame(post_catch.value.view());
+                const detail::PondSceneSegment& pc_scene =
+                    pond_scene_water_valid(pc_scene_fresh) ? pc_scene_fresh : confirmed_scene;
+                const ImageView pc_water = pc_scene.water.mask_small.view();
+                const auto pc_cands = pond_fish_fast_water(
+                    ctx, cfg, post_catch.value.view(), pc_scene,
+                    confirmed_route.feet, confirmed_route.mask.view());
+                bool has_reachable_chain_fish = false;
+                for (const auto& f : pc_cands) {
+                    // 刚收竿残余水花易出低分假鱼影（如 score=40），原地连钓普通鱼需 >=52 分才免回线直连
+                    if (!f.is_gold && fish_score_pct(f) < std::max(tuning.water_watch_min_score, 52.0)) continue;
+                    const bool pc_reach =
+                        wl_fish_reachable_720(f, confirmed_route.feet, pc_scale, cfg, tuning) ||
+                        (distance(center(f), confirmed_route.feet) / std::max(0.25, pc_scale) <=
+                         tuning.wl_max_fish_dist_720 + 25.0);
+                    if (!pc_reach) continue;
+                    if (fail_skip_zone.remaining_s(center(f), f.is_gold, pc_now_s, pc_scale) > 0.0) continue;
+                    const auto dec = evaluate_pond_cast_gate(
+                        f, geometry, confirmed_route.feet, pc_water, pc_scale,
+                        locked_water_side, water_edge_enabled);
+                    if (dec.allowed) {
+                        has_reachable_chain_fish = true;
+                        break;
+                    }
+                }
+                if (has_reachable_chain_fish) {
+                    skip_pitch_for_chain = true;
+                    chain_fish_ready = true;
+                    PETIT_DBG_LOG(ctx, "[鱼塘原地连钓] 钓获后水中已有可达鱼影，跳过重复压视角与回线直连下竿");
+                }
             }
         }
         if (!skip_pitch_for_chain) {

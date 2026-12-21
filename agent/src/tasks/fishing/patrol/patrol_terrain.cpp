@@ -227,7 +227,8 @@ double detect_front_star_grass_ratio(const ImageView& frame_bgr,
 InlandEscapeFrameResult detect_inland_escape_vector(const ImageView& frame_bgr,
                                                     const ImageView& pier_mask,
                                                     double fallback_angle_rad,
-                                                    OceanSide last_known_side) {
+                                                    OceanSide last_known_side,
+                                                    bool include_night_teal_turf) {
     InlandEscapeFrameResult out{};
     out.decision.walk_angle_rad = fallback_angle_rad;
     constexpr int kW = 320;
@@ -272,7 +273,10 @@ InlandEscapeFrameResult detect_inland_escape_vector(const ImageView& frame_bgr,
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
             const bool is_cool_shallow = (h >= 62 && b >= r + 6);
+            const bool is_night_teal_turf =
+                (h >= 70 && h <= 98 && s >= 75 && v >= 45 && v <= 150 && (g - r) >= 16 && (b - r) >= 16);
             const bool is_grass =
+                (include_night_teal_turf && is_night_teal_turf) ||
                 (!is_cool_shallow && h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10);
             const bool is_snow =
                 (v >= 198 && s <= 35 && r >= 175 && g >= 180 && b >= 190 && b >= r - 8 && b >= g - 8);

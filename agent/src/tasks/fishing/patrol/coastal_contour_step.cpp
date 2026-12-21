@@ -37,14 +37,16 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
     // 4. 2D 距离场等高线规划（消费 S3 tight_shore 推荐偏移 ~50px，常规巡航直接复用 s3_dec.plan_2d 零重复 EDT）：
     //    ONNX 模式下不再叠加自创 wading_bias，避免把紧贴海边的巡逻轨推向干沙滩。
     const double wading_bias = (!scene.used_coastal_seg_onnx && !scene.on_tidal_flat && coast.feet_water_ratio >= 0.45) ? 20.0 : 0.0;
-    const double s3_base_offset = std::clamp(s3_dec.recommended_offset_px_720, 45.0, 90.0);
+    const double s3_base_offset = std::clamp(s3_dec.recommended_offset_px_720, 38.0, 90.0);
     const double contour_offset =
         std::clamp(s3_base_offset + ((now < contour_bump_boost_until) ? 65.0 : 0.0) + wading_bias,
-                   45.0, 120.0);
+                   38.0, 120.0);
     ts.eff_contour_offset =
-        scene.on_tidal_flat
-            ? std::min(contour_offset, 55.0)
-            : ((scene.tidal_ratio >= 0.05) ? std::min(contour_offset, 50.0) : contour_offset);
+        pier_tuning.pure_yaw_steer_enabled
+            ? 36.0
+            : (scene.on_tidal_flat
+                   ? std::min(contour_offset, 55.0)
+                   : ((scene.tidal_ratio >= 0.05) ? std::min(contour_offset, 50.0) : contour_offset));
     const bool can_reuse_s3_plan =
         s3_dec.plan_2d.has_value() && !pier_state.detected &&
         std::abs(eff_contour_offset - s3_dec.recommended_offset_px_720) <= 3.0;
@@ -53,7 +55,8 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
             ? (can_reuse_s3_plan
                    ? s3_dec.plan_2d
                    : plan_coastal_contour_2d(steer_mask_view, side, pier_mask.view(), eff_contour_offset,
-                                             pier_state.detected ? 135.0 : 165.0, 280.0, 640.0, 420.0,
+                                             (pier_state.detected || pier_tuning.pure_yaw_steer_enabled) ? 135.0 : 165.0,
+                                             280.0, 640.0, 420.0,
                                              kDefaultPierExtraPadPx720, /*allow_pier_only=*/pier_state.detected))
             : std::nullopt;
 
@@ -65,6 +68,25 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
 
     if (glide.abort_water_ahead && !contour_plan.has_value()) {
         glide_until = -1e9;
+        if (pier_tuning.pure_yaw_steer_enabled && stick.is_multitouch() && side != OceanSide::None) {
+            // R139：纯镜头模式下绝不松杆且绝不 185px 猛甩+横移退上干沙滩，仅保持正前微向陆顺转 26px 贴浪滑过。
+            CruiseControlOptions aw_opts{};
+            aw_opts.enforce_outer_ring = true;
+            aw_opts.min_outer_ratio = VirtualJoystick::kMinOuterRingRatio;
+            stick.set_motion_intent("coastal_cruise");
+            (void)observed_cruise([&]() { return stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, aw_opts); });
+            const double gentle_away = (side == OceanSide::Left) ? 26.0 : -26.0;
+            CameraSlewConfig aw_slew{};
+            aw_slew.max_yaw_rate_px720_s = 580.0;
+            aw_slew.max_yaw_accel_px720_s2 = 3200.0;
+            const auto slew = stick.slew_camera(gentle_away, 0.0, /*keep_contact_held=*/true, aw_slew);
+            if (slew.ok && std::abs(slew.applied_dx_720) > 0.5 && nav.active()) {
+                nav_trk.pending_cam_dx += slew.applied_dx_720;
+            }
+            prev_frame = {};
+            ctx.clock->sleep_s(0.02);
+            return TickFlow::ContinueTick;
+        }
         stick.release_camera(TouchReleaseReason::SharpTurn);
         stick.release_move(TouchReleaseReason::SharpTurn);
         const double away = (side == OceanSide::Left) ? 185.0 : -185.0;
@@ -97,7 +119,7 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
              (pier_state.in_no_go_zone ||
               pier_state.ahead_px >= 12000 || feet_on_real_pier)) ||
             scene.inland_grass_ratio >= 0.20 || scene.inland_snow_ratio >= 0.20;
-        const int soft_keep_max_streak = stick.is_multitouch() ? 3 : ((scene.tidal_ratio >= 0.30) ? 3 : 2);
+        const int soft_keep_max_streak = stick.is_multitouch() ? 5 : ((scene.tidal_ratio >= 0.30) ? 3 : 2);
         const bool will_soft_keep_lost_peek =
             stick.is_multitouch() && side != OceanSide::None &&
             !on_true_inland_turf && !true_bridge_jump_glide &&
@@ -236,9 +258,15 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
         if (lost_coast_streak >= 1 && lost_coast_streak <= soft_keep_max_streak && side != OceanSide::None &&
             !on_true_inland_turf && !true_bridge_jump_glide && !ctx.should_stop()) {
             glide_until = -1e9;
-            // 浅滩前方已见高占比纯深水 (>=35%) 时严禁继续向深水侧偏头，改为向内陆侧偏转找回绕弯走廊（L/R 对称）。
+            // 浅滩前方已见高占比纯深水 (>=35%) 或前方木码头明确遮挡海面时严禁继续向海侧偏头（避免直插木码头坡道V形夹角），
+            // 改为向内陆侧偏转找回绕弯走廊（L/R 对称）；严禁用宽松 total_px，避免干沙/泥土误触发把角色拉向草地。
+            const bool pier_blocking_ocean =
+                (pier_state.ahead_px >= 18000 || pier_state.in_no_go_zone ||
+                 pier_state.under_feet_px >= 5000 ||
+                 (pier_state.side_front_px >= 12000 && scene.inland_grass_ratio < 0.08));
             const bool tidal_bay_ahead =
-                scene.on_tidal_flat && (deep_ahead_water_ratio >= 0.35);
+                (scene.on_tidal_flat && (deep_ahead_water_ratio >= 0.35)) ||
+                pier_blocking_ocean;
             // R103 全天候浅滩抗闪烁：早晨/白天/黄昏/夜晚光照变化下，浅滩区域常出现 deep 瞬降为 0% 但 tidal 仍 >=35% 的语义抖动。
             // 此时角色仍在浅滩水域边，严禁大角度 (-32°/-38°) 猛拐把角色按进深海空气墙拐角卡死；
             // 改为轻柔探海 (12px/18px + 10° 轻贴海)，仅在真离海 (tidal<35% 或见草/雪) 时加大向海拉回。
@@ -248,13 +276,21 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
             const bool tidal_single_frame_flicker = (lost_coast_streak == 1) && tidal_shallow_flicker;
             const bool tidal_second_frame_gentle = (lost_coast_streak == 2) && tidal_shallow_flicker;
             const bool soft_keep_move = will_soft_keep_lost_peek;
+            const bool dry_zero_water =
+                !pier_blocking_ocean && (coast.ocean_ratio < 0.02) && (scene.tidal_ratio < 0.15);
+            const double dry_ramp_mag =
+                pier_blocking_ocean
+                    ? ((lost_coast_streak == 1) ? 24.0 : 32.0)
+                    : (dry_zero_water
+                           ? ((lost_coast_streak == 1) ? 48.0 : ((lost_coast_streak == 2) ? 64.0 : 72.0))
+                           : ((lost_coast_streak == 1) ? 36.0 : ((lost_coast_streak == 2) ? 48.0 : 58.0)));
             const double peek_mag =
-                tidal_single_frame_flicker
-                    ? 12.0
-                    : (tidal_second_frame_gentle
+                pier_tuning.pure_yaw_steer_enabled
+                    ? (soft_keep_move ? dry_ramp_mag : 64.0)
+                    : (tidal_single_frame_flicker
                            ? 18.0
-                           : (pier_tuning.pure_yaw_steer_enabled
-                                  ? (soft_keep_move ? (tidal_shallow_flicker ? 22.0 : 38.0) : 52.0)
+                           : (tidal_second_frame_gentle
+                                  ? 28.0
                                   : (soft_keep_move
                                          ? ((!tidal_bay_ahead && coast.ocean_ratio < 0.08)
                                                 ? ((scene.tidal_ratio >= 0.35) ? 65.0 : 75.0)
@@ -274,26 +310,25 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
                          "% grass=" + std::to_string(static_cast<int>(std::lround(scene.inland_grass_ratio * 100.0))) +
                          "% dx=" + std::to_string(static_cast<int>(std::lround(peek_dx))) + "px");
             if (soft_keep_move) {
-                // 浅滩闪烁时保持轻度 10°~14° 贴海推进，避免把角色强按进深海空气墙死角；真离海才给 36°~42° 拉回。
+                // R129：纯镜头模式下丢海探视同样锁死左摇杆正前 0°，仅靠右手平滑小步转镜找回海面。
                 const double sea_nudge_rad =
-                    tidal_single_frame_flicker
-                        ? 0.18
-                        : (tidal_second_frame_gentle
-                               ? 0.24
-                               : (tidal_shallow_flicker
-                                      ? 0.30
-                                      : (pier_tuning.pure_yaw_steer_enabled ? 0.68 : 0.62)));
+                    pier_tuning.pure_yaw_steer_enabled
+                        ? 0.0
+                        : (tidal_single_frame_flicker
+                               ? 0.18
+                               : (tidal_second_frame_gentle
+                                      ? 0.24
+                                      : (tidal_shallow_flicker ? 0.30 : 0.62)));
                 const double sea_nudge = tidal_bay_ahead
                                              ? 0.0
                                              : ((side == OceanSide::Left) ? -sea_nudge_rad : sea_nudge_rad);
                 const double peek_walk_angle = -VirtualJoystick::kPi * 0.5 + sea_nudge;
-                const double peek_walk_mag = pier_tuning.pure_yaw_steer_enabled ? 0.65 : 1.0;
+                const double peek_walk_mag = 1.0;
                 CruiseControlOptions peek_opts{};
-                peek_opts.enforce_outer_ring = !pier_tuning.pure_yaw_steer_enabled;
+                peek_opts.enforce_outer_ring = true;
                 peek_opts.min_outer_ratio =
                     cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
                 peek_opts.sprint_requested =
-                    !pier_tuning.pure_yaw_steer_enabled &&
                     cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting;
                 stick.set_motion_intent("coastal_cruise");
                 if (observed_cruise([&]() {
@@ -312,8 +347,8 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
                                              peek_vis_spr, peek_spr_fired);
                 }
                 CameraSlewConfig peek_slew_cfg{};
-                peek_slew_cfg.max_yaw_rate_px720_s = 1050.0;
-                peek_slew_cfg.max_yaw_accel_px720_s2 = 4800.0;
+                peek_slew_cfg.max_yaw_rate_px720_s = pier_tuning.pure_yaw_steer_enabled ? 720.0 : 1050.0;
+                peek_slew_cfg.max_yaw_accel_px720_s2 = pier_tuning.pure_yaw_steer_enabled ? 3200.0 : 4800.0;
                 const auto slew = stick.slew_camera(peek_dx, 0.0, /*keep_contact_held=*/true, peek_slew_cfg);
                 if (slew.ok && std::abs(slew.applied_dx_720) > 0.5) {
                     if (nav.active()) nav_trk.pending_cam_dx += slew.applied_dx_720;
@@ -402,12 +437,14 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
                 low_raw_ocean_ticks = 0;
                 stick.release_move();
                 nav_trk.flush_yaw();
+                const OceanSide pre_shallow_side = (side != OceanSide::None) ? side : last_known_side;
                 detail::emit_info(ctx, "浅沙滩区域深海占比持续偏低，切平视视角左右扫海寻找真海面并贴岸……");
                 const bool locked = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side, coast_track_offset, seg_ai);
                 last_raised_scan_t = ctx.clock->now_s();
                 last_lost_scan_t = last_raised_scan_t;
                 if (ctx.should_stop()) return TickFlow::BreakLoop;
                 if (locked) {
+                    flip_back_to_side_180(pre_shallow_side, "浅滩平视扫海方向与原巡逻侧相反，经海面回正 180° 保持原方向：海面在");
                     coastal_tracker.reset(side);
                     shallow_patrol_sec = 0.0;
                     stall_ticks = 0;

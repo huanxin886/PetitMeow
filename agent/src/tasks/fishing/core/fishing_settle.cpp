@@ -22,7 +22,8 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
                                      const ImageView& frame,
                                      Rect roi,
                                      bool dialogue,
-                                     bool& out_line_snap) {
+                                     bool& out_line_snap,
+                                     bool* out_friend_toast = nullptr) {
     CatchOcrInfo info{};
     if (frame.empty() || !ctx.ocr || ctx.should_stop()) return info;
     roi = roi.clamped(frame.width(), frame.height());
@@ -33,6 +34,10 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
     for (const auto& hit : hits) {
         if (is_line_snap_texts({hit.text})) {
             out_line_snap = true;
+            return {};
+        }
+        if (!dialogue && is_friend_catch_toast_text(hit.text)) {
+            if (out_friend_toast != nullptr) *out_friend_toast = true;
             return {};
         }
         const double min_score = dialogue ? 0.70 : 0.65;
@@ -73,6 +78,7 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
     const CatchOcrInfo parsed = extract_catch_info(usable_texts, dialogue);
     info.name = parsed.name;
     info.is_radiant = info.name.has_value() && (parsed.is_radiant || is_radiant_catch_text(texts));
+    info.has_new_cue = dialogue && (parsed.has_new_cue || has_new_catch_cue_text(texts));
     return info;
 }
 
@@ -85,13 +91,15 @@ void scan_catch_toast_in_view(TaskContext& ctx,
                               std::optional<std::string>& io_fish_name,
                               bool& io_is_radiant,
                               bool& io_explicit_verb,
-                              bool& io_line_snap) {
+                              bool& io_line_snap,
+                              bool* io_friend_toast = nullptr) {
     if (view.empty() || !ctx.ocr) return;
     auto run_roi = [&](const Rect& roi) {
         const Rect cr = roi.clamped(view.width(), view.height());
         if (cr.empty()) return;
         if (strict_pond) {
-            const CatchOcrInfo sinfo = strict_pond_extract_ocr(ctx, view, cr, /*dialogue=*/false, io_line_snap);
+            const CatchOcrInfo sinfo =
+                strict_pond_extract_ocr(ctx, view, cr, /*dialogue=*/false, io_line_snap, io_friend_toast);
             if (io_line_snap) return;
             io_is_radiant = io_is_radiant || sinfo.is_radiant;
             if (sinfo.name.has_value() && !io_fish_name.has_value()) {
@@ -106,6 +114,10 @@ void scan_catch_toast_in_view(TaskContext& ctx,
         if (texts.empty()) return;
         if (is_line_snap_texts(texts)) {
             io_line_snap = true;
+            return;
+        }
+        if (is_friend_catch_toast_texts(texts)) {
+            if (io_friend_toast != nullptr) *io_friend_toast = true;
             return;
         }
         if (fishing_core::has_explicit_catch_verb_texts(texts)) {
@@ -224,9 +236,10 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
                 return nc;
             }
             nc.outcome = SettledReelOutcome::Caught;
-            nc.is_new_catch = true;
             nc.fish_name = sinfo.name;
             nc.is_radiant = sinfo.is_radiant;
+            const bool has_new_cue = sinfo.has_new_cue || has_new_catch_cue_text(dtexts);
+            nc.is_new_catch = (!nc.is_radiant) || has_new_cue;
             dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
             return nc;
         }
@@ -241,7 +254,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         }
 
         nc.outcome = SettledReelOutcome::Caught;
-        nc.is_new_catch = true;
+        nc.is_new_catch = (!info.is_radiant) || info.has_new_cue;
         dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
 
         if (need_ocr && can_run() && (!nc.fish_name.has_value() || (opts.radiant_screenshot && !nc.is_radiant))) {
@@ -280,12 +293,15 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
     // ---- ReelOutcome::Caught（收线回空闲 HUD）：正向获鱼证据 + 断线硬否决，彻底废除空证默认上鱼 ----
     bool saw_explicit_verb = false;
     bool saw_line_snap = false;
+    bool saw_friend_toast = false;
+    const bool stale_end_frame_blocked = rr.had_stale_baseline_toast && !rr.saw_toast_visual_pop_in;
     auto try_scan_toast = [&](const ImageView& view, const Rect& p_roi, const Rect& w_roi,
                               const Image* live_for_radiant = nullptr) -> bool {
         const bool prev_rad = out.is_radiant;
         scan_catch_toast_in_view(ctx, view, p_roi, w_roi,
                                  opts.strict_pond_result, opts.radiant_screenshot,
-                                 out.fish_name, out.is_radiant, saw_explicit_verb, saw_line_snap);
+                                 out.fish_name, out.is_radiant, saw_explicit_verb, saw_line_snap,
+                                 &saw_friend_toast);
         if (saw_line_snap) {
             out.outcome = SettledReelOutcome::Escaped;
             out.confirmed_by_line_snap_ocr = true;
@@ -310,7 +326,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
                 return out;
             }
         }
-        if (!rr.end_frame.empty() && can_run() &&
+        if (!stale_end_frame_blocked && !rr.end_frame.empty() && can_run() &&
             try_scan_toast(rr.end_frame.view(), primary_roi, wide_roi)) {
             return out;
         }
@@ -401,7 +417,7 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         out.outcome = SettledReelOutcome::Caught;
         return out;
     }
-    if (allow_visual_fallback && visual_pop_in && !rr.ended_near_red_tension) {
+    if (allow_visual_fallback && visual_pop_in && !rr.ended_near_red_tension && !saw_friend_toast) {
         out.outcome = SettledReelOutcome::Caught;
         out.confirmed_by_visual_toast = true;
         return out;

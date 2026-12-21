@@ -228,7 +228,8 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
                         const ImageView esc_fv = has_cur_esc ? cur_esc_frame.view() : fv;
                         const ImageView esc_pm = has_cur_esc ? cur_esc_pier.view() : scene.pier_mask_small.view();
                         const auto esc = detail::detect_inland_escape_vector(
-                            esc_fv, esc_pm, last_valid_escape_angle, esc_side);
+                            esc_fv, esc_pm, last_valid_escape_angle, esc_side,
+                            /*include_night_teal_turf=*/true);
                         if (!esc.decision.valid && seg_i == 0) {
                             break;
                         }
@@ -274,7 +275,8 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
                                 break;
                             }
                             // 已回到低草沙滩或浅滩：立刻停止盲走，交由下方平视扫海就地重锁海面，防止冲过窄滩再次钻进草地。
-                            if (cur_inland < 0.10 || rsc.tidal_ratio >= 0.20) {
+                            // R126: 仅在草/雪占比本身已降到 <22% 时才信任 tidal_ratio>=20%，防止假浅滩在 50% 草地上提前中止逃离。
+                            if (cur_inland < 0.10 || (rsc.tidal_ratio >= 0.20 && cur_inland < 0.22)) {
                                 returned_to_beach = true;
                                 PETIT_DBG_LOG(
                                     ctx, "[PATROL_EVT] inland_escape_beach seg=" + std::to_string(seg_i + 1) +
@@ -462,11 +464,14 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
                 detail::emit_info(ctx, std::string("掉头翻侧后沿新方向探步 1.2s 脱出盲区并信任新海侧锁定：海面在") + coastal_side_cn(side));
             }
             if (!found) {
-                OceanSide scan_side = turn_flipped_side ? expected_new_side : side;
+                const OceanSide pre_beach_rescan_side =
+                    turn_flipped_side ? expected_new_side
+                                      : ((side != OceanSide::None) ? side : last_known_side);
+                OceanSide scan_side = pre_beach_rescan_side;
                 const double scan_dir_hint =
-                    turn_flipped_side
-                        ? ((expected_new_side == OceanSide::Left) ? -1.0 : 1.0)
-                        : 0.0;
+                    (pre_beach_rescan_side == OceanSide::Left)
+                        ? -1.0
+                        : ((pre_beach_rescan_side == OceanSide::Right) ? 1.0 : 0.0);
                 found = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, scan_side,
                                           coast_track_offset, seg_ai, /*require_turn=*/false,
                                           /*deep_confirm_min=*/0.025, nullptr, /*max_sweep_s=*/4.2,
@@ -475,6 +480,14 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
                     if (turn_flipped_side && pre_inland_side != OceanSide::None &&
                         scan_side == pre_inland_side) {
                         side = expected_new_side;
+                    } else if (!turn_flipped_side && pre_beach_rescan_side != OceanSide::None &&
+                               scan_side != OceanSide::None && scan_side != pre_beach_rescan_side &&
+                               !ctx.should_stop()) {
+                        // R128: 未触发 180° 掉头（如 inland_escape_beach 退回滩面就地扫海）时，
+                        // 若扫海锁到相反海侧，立即经海面回正 180° 保持原巡逻方向，杜绝隐蔽反向折返。
+                        side = scan_side;
+                        flip_back_to_side_180(pre_beach_rescan_side,
+                                              "滩面就地扫海方向与原巡逻侧相反，经海面回正 180° 保持原方向：海面在");
                     } else if (scan_side != OceanSide::None) {
                         side = scan_side;
                     }
@@ -512,6 +525,7 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
             (scene.on_tidal_flat || scene.tidal_ratio >= 0.35)
                 ? 0.10
                 : (on_open_dry_sand ? 0.025 : 0.045);
+        const OceanSide pre_scan_side = (side != OceanSide::None) ? side : last_known_side;
         bool locked = false;
         if (repeat_shallow_loss) {
             detail::emit_info(ctx, "短时再次丢海（疑似困在绿色浅沙滩），切平视视角左右扫海寻找真海面……");
@@ -529,10 +543,13 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
         last_lost_scan_t = ctx.clock->now_s();
         if (ctx.should_stop()) return TickFlow::BreakLoop;
         if (locked) {
+            // R127: 丢海平视扫海若把海侧翻成与原巡逻方向相反（等价隐蔽错误掉头），
+            // 立即经海面回正 180° 恢复原巡逻方向，防止在同一段海岸线来回折返。
+            flip_back_to_side_180(pre_scan_side, "平视扫海方向与原巡逻侧相反，经海面回正 180° 保持原方向：海面在");
             coastal_tracker.reset(side);
             if (!scene.on_tidal_flat && side != OceanSide::None && !ctx.should_stop()) {
-                (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 1.8, seg_ai,
-                                                  /*target_max_ocean_dist_px=*/75.0);
+                (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 3.8, seg_ai,
+                                                  /*target_max_ocean_dist_px=*/70.0);
             }
             lost_coast_streak = 0;
             low_raw_ocean_ticks = 0;

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "petit/water_vision.hpp"
+#include "petit/cast_adaptive_v2.hpp"
 #include "petit/cast_calibration.hpp"
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/fish_tracker.hpp"
@@ -85,8 +86,6 @@ void commit_v037_session_gain_hit(int frame_w, int frame_h, int phys_short_side,
 
 struct AimSession {
     static constexpr double kMaxStickRadius720 = kCastStickAntiWindupRadius720;
-    static constexpr double kCancelOffsetX720 = 86.0;
-    static constexpr double kCancelOffsetY720 = -190.0;
     static constexpr double kInFlightMoveExpireS = 0.35;
     static constexpr std::size_t kMaxInFlightMoves = 4;
 
@@ -106,6 +105,7 @@ struct AimSession {
 
     AimCastOutcome res{};
     CastStrategyProfile prof{};
+    bool use_pier_aim_tuning = false;
     PierBypassTuningConfig aim_tuning{};
     double eff_v037_first_jump_frac = 0.85, eff_v037_min_solid_conf = 0.58, eff_v037_occluded_max_dist_720 = 56.0;
     bool eff_v037_require_real_fish = true;
@@ -135,16 +135,22 @@ struct AimSession {
 
     bool has_live_fish_fn = false, direct_pending = false, v034_first_miss_jump_done = false, fast_jump_done = false;
     int motion_clamp_streak = 0, edge_clamp_streak = 0, reachability_clamp_streak = 0, aim_loop_frames = 0;
+    double persistent_clamp_since_s = -1.0, persistent_clamp_best_dist_720 = 1e9;
     int dist_stall_streak = 0, solid_center_nudges = 0, v037_jump_resets = 0, v037_verify_cooldown_frames = 0;
     int v037_occluded_reject_streak = 0, v037_far_release_rejects = 0, direct_settle_samples = 0;
     int hit_confirm_streak = 0, miss_center_streak = 0, static_rock_miss_streak = 0, ai_dashed_center_streak = 0;
+    int v040_dashed_target_streak = 0, v040_dashed_near_total = 0, v040_dir_flips = 0;
+    bool v040_has_prev_angle = false, v040_orbit_hold_used = false, has_prev_aim_err = false;
+    double v040_prev_angle_rad = 0.0, v040_orbit_angle_rad = 0.0, prev_aim_ex = 0.0, prev_aim_ey = 0.0;
     int near_miss_streak = 0, v037_occluded_sweep_steps = 0, hit_refine_ticks = 0, lost_hit_recover_tries = 0;
     int none_streak = 0, dbg_none_frames = 0, dbg_aim_frames = 0, red_streak = 0, fish_miss_ticks = 0, micro_idx = 0;
     double last_bobber_step_720 = 0.0, best_stall_dist_720 = 1e9, last_d_body_720 = 1e9, hit_refine_started_s = -1.0;
     double best_hit_sx = 0.0, best_hit_sy = 0.0, best_hit_d = 1e9, best_hit_t = -1.0, red_started_s = -1.0;
     double last_ai_log_t = 0.0, last_fish_sync_t = 0.0, last_real_fish_obs_t = 0.0;
     bool direct_settling = false, last_step_was_direct = false, last_step_boundary_clipped = false;
-    bool recheck_center_nudged = false, dashed_cancel_abort = false, zero_detect_nudged = false;
+    bool reticle_ever_seen = false;
+    int recheck_center_nudge_count = 0;
+    bool dashed_cancel_abort = false, zero_detect_nudged = false;
     bool zero_detect_repressed = false, last_sync_saw_fish = true, first_live_snap = true;
     bool ever_saw_real_fish = true, capture_aborted = false;
     BobberState last_seen_state = BobberState::None, last_logged_state = BobberState::None;
@@ -177,7 +183,8 @@ struct AimSession {
     std::pair<double, double> compute_lead_offset_720(double lead_t, double cap_720) const;
     VerifyFishScan scan_fishes_for_verify(const std::vector<FishShadow>& list, Point ref_pt, bool split_nearby) const;
     void apply_relocated_fish(AimTickState& ts, const FishShadow& rel, double rnow, bool allow_predictive_lead);
-    bool is_verified_solid_reticle(const BobberHit& h) const noexcept;
+    bool is_verified_solid_reticle(const BobberHit& h, double d_body_720) const noexcept;
+    bool finalize_exit_release_or_cancel();
 
     // 三个主阶段（aim_observe_step.cpp / aim_verify_step.cpp / aim_steer_step.cpp）
     AimFlow run_observe_and_sync_step(AimTickState& ts);

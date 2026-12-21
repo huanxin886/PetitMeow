@@ -83,20 +83,31 @@ bool ensure_island_map_ready(TaskContext& ctx,
 // 配合主世界背包 HUD 与 OCR 双模确认是否身处好友星球及是否已返航本岛。
 bool has_top_home_return_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
 
-// 回家落地本岛码头后的确定性脱困→留足缓冲→自动朝海走配置（默认参数由 RMX3888 3 轮 100% 闭环标定）。
+// 基于带 Alpha 掩膜的顶栏「回家」门体+箭头模板（ui/return_home.png）检测好友星球返回按钮：
+// 采用灰度 TM_CCOEFF_NORMED（score > 0.82）+ 掩膜区均亮 >= 125（防弹窗压暗误触发）。
+std::optional<Point> find_top_home_return_template(const ImageView& frame_bgr,
+                                                   const CoordMapper& mapper,
+                                                   const ImageView& template_bgra,
+                                                   double template_scale_factor = 1.0,
+                                                   double* out_score = nullptr) noexcept;
+
+// 回家落地本岛码头后的确定性脱困→留足缓冲→自动朝海走配置（标准大码头出生点固定出港动作）。
 struct DockExitToCoastConfig {
     int pitch_passes = 5;
-    double exit_dock_forward_s = 1.15;    // 直线离开木码头北端步进时长（外圈满推，拆 2 段）
-    double lateral_buffer_s = 2.60;       // 沿沙滩横向缓冲时长（优先东侧，遇家具卡滞切西侧，拆 4 段）
-    double lateral_stall_mad = 4.5;       // 横向缓冲遇阻判据（连续 2 段帧差 MAD < 阈值即切另一侧）
-    int max_sea_walk_steps = 6;           // 面向大海后的视觉闭环最大步数
-    double sea_walk_step_s = 0.50;        // 远岸朝海步长
-    double sea_walk_fine_step_s = 0.35;   // 近岸（ocean_ratio >= 0.22）微调步长
-    double target_ocean_ratio = 0.30;     // 黄金海岸线停步深海占比阈值
-    double target_ahead_water = 0.28;     // 前方水域停步阈值
-    double target_feet_water = 0.03;      // 脚下浅水防涉水停步阈值
-    double coast_ready_min_ratio = 0.14;  // 侧转 90° 后巡海交棒最低海面占比
-    bool enable_visual_sea_scan = true;   // 先验 180° 未见海时自动 360° 视觉环扫锁海
+    bool align_camera_behind_spawn = true; // 落地/开局面向角色正面与大海时，先转镜 180° 对准角色背后看到码头桥
+    bool force_turn_180_to_bridge = false; // 拜访返航刚落地标准出生点时强制先转 180° 对准角色背后（见绿树则跳过）
+    double align_bridge_step_s = 1.20;     // 从码头台阶微左前(-PI/2 - 0.175 rad)正中切入码头桥入口时长
+    double exit_dock_forward_s = 2.80;     // 沿码头桥直行下桥进入开阔沙滩的固定步进时长
+    double lateral_buffer_s = 2.00;        // 下桥后沿开阔沙滩横向缓冲时长（优先西侧，遇阻切东侧，拆 4 段）
+    double lateral_stall_mad = 4.5;        // 横向缓冲遇阻判据（连续 2 段帧差 MAD < 阈值即切另一侧）
+    int max_sea_walk_steps = 6;            // 面向大海后的视觉闭环最大步数
+    double sea_walk_step_s = 0.50;         // 远岸朝海步长
+    double sea_walk_fine_step_s = 0.35;    // 近岸（ocean_ratio >= 0.22）微调步长
+    double target_ocean_ratio = 0.30;      // 黄金海岸线停步深海占比阈值
+    double target_ahead_water = 0.28;      // 前方水域停步阈值
+    double target_feet_water = 0.03;       // 脚下浅水防涉水停步阈值
+    double coast_ready_min_ratio = 0.14;   // 侧转 90° 后巡海交棒最低海面占比
+    bool enable_visual_sea_scan = true;    // 先验 180° 未见海时自动 360° 视觉环扫锁海
 };
 
 struct DockExitToCoastResult {

@@ -340,9 +340,29 @@ std::optional<BiteHit> BiteDetector::match_in_crop(const ImageView& crop,
     return current_best;
 }
 
+Rect BiteDetector::fast_bite_local_roi(Point bobber,
+                                       const CoordMapper& mapper,
+                                       int frame_w,
+                                       int frame_h) {
+    if (frame_w <= 0 || frame_h <= 0) return {};
+    const Rect base = mapper.roi("bite_search").clamped(frame_w, frame_h);
+    if (base.empty()) return {};
+    const double s = std::max(0.25, mapper.scale());
+    const int half_w = std::max(16, static_cast<int>(std::lround(120.0 * s)));
+    const int up_h = std::max(16, static_cast<int>(std::lround(160.0 * s)));
+    const int down_h = std::max(16, static_cast<int>(std::lround(80.0 * s)));
+    const int x0 = std::max(base.x, bobber.x - half_w);
+    const int y0 = std::max(base.y, bobber.y - up_h);
+    const int x1 = std::min(base.right(), bobber.x + half_w);
+    const int y1 = std::min(base.bottom(), bobber.y + down_h);
+    if ((x1 - x0) < 16 || (y1 - y0) < 16) return {};
+    return Rect{x0, y0, x1 - x0, y1 - y0};
+}
+
 std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
                                             const CoordMapper& mapper,
-                                            BiteDetectStats* out_stats) {
+                                            BiteDetectStats* out_stats,
+                                            const Rect* override_search_roi) {
     BiteDetectStats stats{};
     auto commit_stats = [&]() {
         if (out_stats != nullptr) {
@@ -358,7 +378,20 @@ std::optional<BiteHit> BiteDetector::detect(const ImageView& frame,
     const double ui_scale = std::max(0.25, mapper.scale());
     ensure_ui_scale(ui_scale);
 
-    const Rect search_roi = mapper.roi("bite_search").clamped(frame.width(), frame.height());
+    Rect search_roi = mapper.roi("bite_search").clamped(frame.width(), frame.height());
+    if (override_search_roi != nullptr && !override_search_roi->empty()) {
+        const Rect ov = override_search_roi->clamped(frame.width(), frame.height());
+        const int ix0 = std::max(search_roi.x, ov.x);
+        const int iy0 = std::max(search_roi.y, ov.y);
+        const int ix1 = std::min(search_roi.right(), ov.right());
+        const int iy1 = std::min(search_roi.bottom(), ov.bottom());
+        if (ix1 > ix0 && iy1 > iy0) {
+            search_roi = Rect{ix0, iy0, ix1 - ix0, iy1 - iy0};
+        } else {
+            commit_stats();
+            return std::nullopt;
+        }
+    }
     const ImageView crop = frame.subview(search_roi);
     const int cw = crop.width();
     const int ch = crop.height();

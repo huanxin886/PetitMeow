@@ -20,6 +20,7 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/pitch_control.hpp"
+#include "petit/png_loader.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -1106,82 +1107,6 @@ double compute_center_world_mad_gray(const ImageView& a, const ImageView& b) noe
     return (cnt > 0) ? (sum / static_cast<double>(cnt)) : -1.0;
 }
 
-// 计算二值海面掩膜水平归一化质心 x ∈ [0, 1]（无足够海面像素时返回 std::nullopt）。
-std::optional<double> compute_ocean_centroid_x_norm(const ImageView& mask_small) noexcept {
-    if (mask_small.empty() || mask_small.width() <= 0 || mask_small.height() <= 0) return std::nullopt;
-    const int w = mask_small.width();
-    const int h = mask_small.height();
-    const int ch = mask_small.channels();
-    double sum_x = 0.0;
-    int cnt = 0;
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* row = mask_small.ptr(0, y);
-        for (int x = 0; x < w; ++x) {
-            if (row[static_cast<std::size_t>(x) * static_cast<std::size_t>(ch)] > 0) {
-                sum_x += static_cast<double>(x);
-                ++cnt;
-            }
-        }
-    }
-    if (cnt < 24) return std::nullopt;
-    return (sum_x / static_cast<double>(cnt)) / static_cast<double>(w);
-}
-
-void turn_camera_horizontal_deg(TaskContext& ctx, VirtualJoystick& stick, double degrees) {
-    if (ctx.should_stop() || std::abs(degrees) < 1.0) return;
-    const double deg_per_px = std::max(0.05, stick.effective_deg_per_camera_px720());
-    const double dx_720 = degrees / deg_per_px;
-    (void)stick.drag_camera(dx_720, 0.0, 6, 0.022, /*resume_move=*/false);
-}
-
-struct DockCoastProbe {
-    double ocean_ratio = 0.0;
-    double raw_deep_ratio = 0.0;
-    double ahead_water_ratio = 0.0;
-    double feet_water_ratio = 0.0;
-    double pier_ratio = 0.0;
-    int pier_under_feet_px = 0;
-    int pier_near_feet_px = 0;
-    int pier_ahead_px = 0;
-    double inland_grass_ratio = 0.0;
-    double inland_snow_ratio = 0.0;
-    bool pier_detected = false;
-    OceanSide side = OceanSide::None;
-    std::optional<double> centroid_x_norm;
-};
-
-DockCoastProbe probe_dock_coast_frame(const TaskContext& ctx, const ImageView& fv) {
-    DockCoastProbe out{};
-    if (fv.empty()) return out;
-    const CoastalSegmenterAI* seg_ai =
-        (ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
-    const BeachSegmenterAI* beach_seg =
-        (ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
-    const CoastalSceneSegment sc = segment_coastal_scene(
-        fv, seg_ai, ctx.mapper, /*allow_onnx=*/(seg_ai != nullptr), beach_seg, /*force_beach_seg=*/false);
-    out.ocean_ratio = sc.ocean.ocean_ratio;
-    out.raw_deep_ratio = sc.raw_deep_ocean_ratio;
-    out.pier_ratio = sc.pier_ratio;
-    out.inland_grass_ratio = sc.inland_grass_ratio;
-    out.inland_snow_ratio = sc.inland_snow_ratio;
-    const PierObstacleState pst = analyze_pier_obstacle(sc.pier_mask_small.view());
-    out.pier_under_feet_px = pst.under_feet_px;
-    out.pier_near_feet_px = pst.near_feet_px;
-    out.pier_ahead_px = pst.ahead_px;
-    out.pier_detected = (sc.pier_ratio >= 0.03) || (pst.near_feet_px >= 2000) || (pst.under_feet_px >= 1200);
-    const ImageView mask = sc.raw_deep_mask_small.empty() ? sc.ocean.mask_small.view() : sc.raw_deep_mask_small.view();
-    out.side = detect_ocean_side(mask);
-    if (out.side == OceanSide::None) {
-        out.side = detect_ocean_side(sc.ocean.mask_small.view());
-    }
-    const OceanSide analysis_side = (out.side != OceanSide::None) ? out.side : OceanSide::Right;
-    const CoastlineAnalysis ca = analyze_coastline(sc.ocean.mask_small.view(), analysis_side);
-    out.ahead_water_ratio = ca.ahead_water_ratio;
-    out.feet_water_ratio = ca.feet_water_ratio;
-    out.centroid_x_norm = compute_ocean_centroid_x_norm(sc.ocean.mask_small.view());
-    return out;
-}
-
 } // namespace
 
 MoveReleaseGuard::~MoveReleaseGuard() noexcept {
@@ -1962,225 +1887,6 @@ bool has_top_home_return_visual_cue(const ImageView& frame_bgr, const CoordMappe
     return door_warm >= 0.25 && door_gold >= 0.10 && txt_white >= 0.06;
 }
 
-DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
-                                                    VirtualJoystick& stick,
-                                                    const DockExitToCoastConfig& cfg) {
-    DockExitToCoastResult res{};
-    if (!ctx.frames || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
-        res.message = "缺少依赖或任务已停止";
-        return res;
-    }
-
-    // 1. 先压至全俯视角，消除落地默认低仰角导致的远景蓝雾误判海域。
-    (void)lock_top_down_pitch(ctx, stick, std::clamp(cfg.pitch_passes, 1, 8));
-    if (ctx.should_stop()) return res;
-
-    // 2. 确定性直线走出木码头北端，迈入宽阔开阔沙滩；若仍在长/大码头木栈道上则视觉闭环续走直至彻底离桥。
-    const double fwd_total = std::clamp(cfg.exit_dock_forward_s, 0.3, 4.0);
-    const double fwd_seg = fwd_total * 0.5;
-    for (int i = 0; i < 2 && !ctx.should_stop(); ++i) {
-        (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, fwd_seg, /*release_after=*/true);
-    }
-    if (ctx.should_stop()) return res;
-
-    int extra_dock_steps = 0;
-    {
-        auto is_still_on_dock = [](const DockCoastProbe& p) -> bool {
-            return p.pier_detected || p.pier_near_feet_px >= 1800 || p.pier_under_feet_px >= 1000 ||
-                   p.pier_ahead_px >= 5000;
-        };
-        Image prev_dock_f;
-        int dock_fwd_stalls = 0;
-        constexpr int kMaxExtraDockSteps = 8;
-        for (int ext = 0; ext < kMaxExtraDockSteps && !ctx.should_stop(); ++ext) {
-            auto dc = ctx.frames->capture();
-            if (!dc.ok() || dc.value.empty()) break;
-            const DockCoastProbe dp = probe_dock_coast_frame(ctx, dc.value.view());
-            const double dp_inland_land = std::max(dp.inland_grass_ratio, dp.inland_snow_ratio);
-            if (!is_still_on_dock(dp) || dp_inland_land >= 0.14) {
-                if (extra_dock_steps > 0 && dp_inland_land < 0.10 && !ctx.should_stop()) {
-                    // 刚迈出大码头北端坡道口，再补 0.45s 缓冲步离栈道边缘，防止横移蹭回护栏。
-                    (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.45, /*release_after=*/true);
-                }
-                break;
-            }
-            if (!prev_dock_f.empty()) {
-                const double mad = compute_center_world_mad_gray(prev_dock_f.view(), dc.value.view());
-                if (mad >= 0.0 && mad < 2.5) {
-                    if (++dock_fwd_stalls >= 2) {
-                        detail::emit_info(ctx, "出大码头直行遇前方阻挡，提前转入横向缓冲绕离……");
-                        break;
-                    }
-                } else {
-                    dock_fwd_stalls = 0;
-                }
-            }
-            prev_dock_f = std::move(dc.value);
-            if (extra_dock_steps == 0) {
-                detail::emit_info(ctx, "检测到长/大码头延伸段，视觉闭环继续直行直至彻底走出码头……");
-            }
-            (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.55, /*release_after=*/true);
-            ++extra_dock_steps;
-        }
-    }
-    if (ctx.should_stop()) return res;
-
-    // 3. 留足横向安全缓冲空间（优先向东 E，任一段遇灯塔/玩家家具卡滞则立即自适应切换向西 W）。
-    const double base_buf_total = std::clamp(cfg.lateral_buffer_s, 0.4, 6.0);
-    const double buf_total = (extra_dock_steps > 0) ? std::min(6.0, base_buf_total + 1.0) : base_buf_total;
-    constexpr int kBufferSegs = 4;
-    const double buf_seg = buf_total / static_cast<double>(kBufferSegs);
-    int buffer_dir = 1; // +1=东侧(angle=0), -1=西侧(angle=PI)
-    int east_stalls = 0;
-    Image prev_buf_frame;
-    if (auto c0 = ctx.frames->capture(); c0.ok() && !c0.value.empty()) {
-        prev_buf_frame = std::move(c0.value);
-    }
-    for (int i = 0; i < kBufferSegs && !ctx.should_stop(); ++i) {
-        const double ang = (buffer_dir > 0) ? 0.0 : VirtualJoystick::kPi;
-        (void)stick.step_move(ang, 1.0, buf_seg, /*release_after=*/true);
-        if (ctx.should_stop()) return res;
-        if (buffer_dir > 0 && cfg.lateral_stall_mad > 0.0) {
-            if (auto ci = ctx.frames->capture(); ci.ok() && !ci.value.empty()) {
-                if (!prev_buf_frame.empty()) {
-                    const double mad = compute_center_world_mad_gray(prev_buf_frame.view(), ci.value.view());
-                    if (mad >= 0.0 && mad < cfg.lateral_stall_mad) {
-                        ++east_stalls;
-                    } else {
-                        east_stalls = 0;
-                    }
-                }
-                prev_buf_frame = std::move(ci.value);
-                if (east_stalls >= 2) {
-                    // 东侧遇阻（如大码头灯塔/家具）：切向西侧重新完整走出横向缓冲。
-                    buffer_dir = -1;
-                    detail::emit_info(ctx, "码头东侧缓冲遇阻，自动切换西侧留足缓冲空间……");
-                    for (int w = 0; w < kBufferSegs && !ctx.should_stop(); ++w) {
-                        (void)stick.step_move(VirtualJoystick::kPi, 1.0, buf_seg, /*release_after=*/true);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    res.buffer_direction = buffer_dir;
-    if (ctx.should_stop()) return res;
-
-    // 4. 水平转镜 180° 面向大海。
-    turn_camera_horizontal_deg(ctx, stick, 180.0);
-    ctx.clock->sleep_s(0.20);
-    if (ctx.should_stop()) return res;
-
-    // 5. 视觉闭环自动朝海走到黄金海岸线（未见海时 360° 环扫自动锁海，见海后按质心微调对准海面）。
-    auto check_reached = [&](const DockCoastProbe& p) -> bool {
-        return p.ocean_ratio >= cfg.target_ocean_ratio ||
-               p.raw_deep_ratio >= std::max(0.18, cfg.target_ocean_ratio - 0.02) ||
-               p.ahead_water_ratio >= cfg.target_ahead_water ||
-               p.feet_water_ratio >= cfg.target_feet_water;
-    };
-
-    DockCoastProbe last_probe{};
-    int blind_steps = 0;
-    const int max_steps = std::clamp(cfg.max_sea_walk_steps + (extra_dock_steps > 0 ? 3 : 0), 1, 12);
-    for (int step = 0; step < max_steps && !ctx.should_stop(); ++step) {
-        double move_ang = -VirtualJoystick::kPi * 0.5;
-        if (last_probe.centroid_x_norm.has_value() && last_probe.ocean_ratio >= 0.05) {
-            const double err = std::clamp((*last_probe.centroid_x_norm - 0.5) * 2.0, -1.0, 1.0);
-            move_ang += err * (18.0 * VirtualJoystick::kPi / 180.0);
-        }
-        const double step_s = (last_probe.ocean_ratio >= 0.22)
-                                  ? std::clamp(cfg.sea_walk_fine_step_s, 0.15, 1.2)
-                                  : std::clamp(cfg.sea_walk_step_s, 0.20, 1.5);
-        (void)stick.step_move(move_ang, 1.0, step_s, /*release_after=*/true);
-        ++res.sea_walk_steps;
-        if (ctx.should_stop()) return res;
-        ctx.clock->sleep_s(0.15);
-
-        auto fc = ctx.frames->capture();
-        if (!fc.ok() || fc.value.empty()) continue;
-        last_probe = probe_dock_coast_frame(ctx, fc.value.view());
-        if (check_reached(last_probe)) {
-            res.reached_coast = true;
-            break;
-        }
-        if (last_probe.ocean_ratio < 0.04 && last_probe.raw_deep_ratio < 0.03) {
-            ++blind_steps;
-            if (blind_steps >= 2 && cfg.enable_visual_sea_scan && !res.used_visual_scan) {
-                res.used_visual_scan = true;
-                double best_ratio = last_probe.ocean_ratio;
-                int best_idx = 0;
-                for (int k = 1; k <= 5 && !ctx.should_stop(); ++k) {
-                    turn_camera_horizontal_deg(ctx, stick, 60.0);
-                    ctx.clock->sleep_s(0.15);
-                    if (auto sc = ctx.frames->capture(); sc.ok() && !sc.value.empty()) {
-                        const auto sp = probe_dock_coast_frame(ctx, sc.value.view());
-                        if (sp.ocean_ratio > best_ratio) {
-                            best_ratio = sp.ocean_ratio;
-                            best_idx = k;
-                            last_probe = sp;
-                        }
-                    }
-                }
-                if (!ctx.should_stop()) {
-                    const int back_steps = (best_idx == 0) ? 1 : (best_idx - 5);
-                    if (back_steps != 0) {
-                        turn_camera_horizontal_deg(ctx, stick, static_cast<double>(back_steps) * 60.0);
-                        ctx.clock->sleep_s(0.15);
-                    }
-                    if (check_reached(last_probe)) {
-                        res.reached_coast = true;
-                        break;
-                    }
-                }
-                blind_steps = 0;
-            }
-        } else {
-            blind_steps = 0;
-        }
-    }
-    if (ctx.should_stop()) return res;
-
-    // 6. 背离木码头侧转 90° 进入平行海岸线巡海交棒姿态：
-    // 东侧缓冲(+1) 左转 -90° -> 海在右、码头在后；西侧缓冲(-1) 右转 +90° -> 海在左、码头在后。
-    turn_camera_horizontal_deg(ctx, stick, (buffer_dir > 0) ? -90.0 : 90.0);
-    ctx.clock->sleep_s(0.20);
-    if (ctx.should_stop()) return res;
-
-    if (auto final_cap = ctx.frames->capture(); final_cap.ok() && !final_cap.value.empty()) {
-        auto fp = probe_dock_coast_frame(ctx, final_cap.value.view());
-        if (fp.ahead_water_ratio >= 0.45 && !ctx.should_stop()) {
-            // 岸线呈弧湾时转满 90° 后前方仍正对大片海面（aw>=45%），向背海侧固定微调 18° 对齐切线且不丢海侧。
-            turn_camera_horizontal_deg(ctx, stick, (buffer_dir > 0) ? -18.0 : 18.0);
-            ctx.clock->sleep_s(0.15);
-            if (auto fc_trim = ctx.frames->capture(); fc_trim.ok() && !fc_trim.value.empty()) {
-                fp = probe_dock_coast_frame(ctx, fc_trim.value.view());
-            }
-        }
-        if (fp.ocean_ratio < cfg.coast_ready_min_ratio && fp.side != OceanSide::None &&
-            fp.feet_water_ratio < cfg.target_feet_water && !ctx.should_stop()) {
-            const double sea_ang = (fp.side == OceanSide::Right) ? 0.0 : VirtualJoystick::kPi;
-            (void)stick.step_move(sea_ang, 1.0, 0.30, /*release_after=*/true);
-            ctx.clock->sleep_s(0.15);
-            if (auto fc2 = ctx.frames->capture(); fc2.ok() && !fc2.value.empty()) {
-                fp = probe_dock_coast_frame(ctx, fc2.value.view());
-            }
-        }
-        res.final_ocean_ratio = fp.ocean_ratio;
-        res.final_side = fp.side;
-        res.final_pier_detected = fp.pier_detected;
-        if (fp.ocean_ratio >= 0.08 && fp.side != OceanSide::None) {
-            res.reached_coast = true;
-        }
-    }
-
-    res.completed = !ctx.should_stop();
-    res.message = res.reached_coast
-                      ? "已走出码头留足缓冲并视觉朝海抵达海岸线"
-                      : "已完成出码头与横向缓冲移动（未完全锁定海面，交由巡海状态机兜底扫描）";
-    detail::emit_info(ctx, res.message);
-    return res;
-}
-
 UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                    VirtualJoystick* stick,
                                    nav::NavSession* nav,
@@ -2271,14 +1977,28 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
 
     if (cfg.enable_visit_unstuck && !ctx.should_stop()) {
         detail::emit_info(ctx, "尝试深度脱卡（拜访好友星球返航本岛码头并自动走向海岸线）……");
+        Image return_home_tpl;
+        double return_home_tpl_scale = 1.0;
+        if (ctx.resolver != nullptr) {
+            if (auto p = ctx.resolver->resolve_image("ui/return_home.png"); p.has_value()) {
+                if (auto img = load_png_file(*p); img.ok() && !img.value.empty()) {
+                    return_home_tpl = std::move(img.value);
+                    return_home_tpl_scale = ctx.resolver->resolve_image_scale_factor("ui/return_home.png");
+                }
+            }
+        }
         auto find_top_home_button = [&](const ImageView& fv) -> std::optional<Point> {
+            if (!return_home_tpl.empty()) {
+                if (auto tpl_pt = find_top_home_return_template(
+                        fv, *ctx.mapper, return_home_tpl.view(), return_home_tpl_scale);
+                    tpl_pt.has_value()) {
+                    return tpl_pt;
+                }
+            }
             const Rect top_home_roi = detail::map_720(*ctx.mapper, 650.0, 0.0, 180.0, 115.0);
             if (auto hit = detail::find_ocr_roi(ctx, fv, top_home_roi, {"回家", "返回星球", "离开星球"});
                 hit.has_value()) {
                 return hit->box.center();
-            }
-            if (has_top_home_return_visual_cue(fv, *ctx.mapper)) {
-                return detail::map_pt_720(*ctx.mapper, 728.0, 48.0);
             }
             return std::nullopt;
         };
@@ -2750,7 +2470,10 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
 
             if (verified_back_home && !ctx.should_stop()) {
                 if (stick != nullptr && cfg.exit_dock_to_coast) {
-                    const auto dock_res = navigate_out_of_dock_to_coast(ctx, *stick);
+                    DockExitToCoastConfig dock_cfg{};
+                    dock_cfg.align_camera_behind_spawn = true;
+                    dock_cfg.force_turn_180_to_bridge = true;
+                    const auto dock_res = navigate_out_of_dock_to_coast(ctx, *stick, dock_cfg);
                     res.exited_dock_to_coast = dock_res.reached_coast;
                 }
                 res.recovered = true;

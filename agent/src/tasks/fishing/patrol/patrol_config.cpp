@@ -13,6 +13,7 @@
 #include "petit/common/text/number_parse.hpp"
 #include "petit/common/text/sha256.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/ort_session.hpp"
 
 namespace petit {
 
@@ -301,6 +302,10 @@ bool parse_patrol_config_fields(const JsonValue& obj,
         !rd_bool("auto_radiant_screenshot", cfg.radiant_screenshot.enabled) ||
         !rd_bool("radiant_screenshot_mask_uid", cfg.radiant_screenshot.mask_uid) ||
         !rd_bool("gentle_redline", cfg.gentle_redline) ||
+        !rd_bool("use_knock_audio", cfg.use_knock_audio) ||
+        !rd_bool("motion_lead", cfg.motion_lead) ||
+        !rd_bool("auto_calibrate_reticle", cfg.auto_calibrate_reticle) ||
+        !rd_bool("reticle_motion_lead", cfg.reticle_motion_lead) ||
         !rd_bool("use_onnx", cfg.use_onnx) ||
         !rd_bool("patrol_only", cfg.patrol_only) ||
         !rd_bool("use_map", cfg.use_map) ||
@@ -500,7 +505,7 @@ std::optional<std::string> format_patrol_config_ack_v2_line(const PatrolConfigVa
     ack.set("sequence", validation.stamp.sequence);
     ack.set("appliedConfigHash", validation.stamp.config_hash);
     ack.set("semanticHash", validation.semantic_hash);
-    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("ortAllowSpinningDisabled", petit::ort_allow_spinning_disabled());
     ack.set("accepted", validation.ok);
     ack.set("rejectCode", validation.reject_code);
     ack.set("rejectReason", validation.reject_reason);

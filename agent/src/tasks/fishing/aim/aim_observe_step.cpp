@@ -26,12 +26,20 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     ts.bh = detect_bobber_now(fv, prev_bobber);
     const BobberHit& bh = ts.bh;
     last_seen_state = bh.state;
-
-    // 仅在浮标连续未出现或持续红圈不可抛时才做节流 OCR（同一次 OCR 复用校验零体力 + 离水面近一点/无法钓鱼）。
-    const bool allow_ocr =
-        ((bh.state == BobberState::None && none_streak >= 1) ||
-         (bh.state == BobberState::Red && red_streak >= 4)) &&
-        (now - last_stamina_ocr_t) >= 0.80;
+    if (bh.state == BobberState::Hit || bh.state == BobberState::Miss) {
+        reticle_ever_seen = true;
+    }
+    // #983 直推快瞄引入 reticle_ever_seen + food_vision 门控；无实时体力视觉读数时按 fail-safe 保守放行 OCR。
+    const bool allow_ocr = should_run_aim_stamina_ocr(
+        prof.strategy,
+        reticle_ever_seen,
+        /*food_vision_ready=*/ctx.food != nullptr,
+        /*toast_ready=*/ctx.food != nullptr,
+        /*has_center_toast_pill=*/false,
+        /*stamina_healthy=*/false,
+        (bh.state == BobberState::None) ? none_streak : 0,
+        (bh.state == BobberState::Red) ? red_streak : 0,
+        now - last_stamina_ocr_t);
     if (allow_ocr) {
         last_stamina_ocr_t = now;
     }
@@ -215,7 +223,10 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     }
 
     // 自校准单指摇杆增益 + 在途 FIFO 核销 + 顶边/停滞限位检测。
-    const double inflight_expire_s = prof.fast_damped_first_jump ? 0.38 : kInFlightMoveExpireS;
+    const double inflight_expire_s =
+        (prof.strategy == CastStrategy::V040Adaptive)
+            ? 0.46
+            : (prof.fast_damped_first_jump ? 0.38 : kInFlightMoveExpireS);
     while (!in_flight_moves.empty() && (now - in_flight_moves.front().ts) > inflight_expire_s) {
         in_flight_moves.pop_front();
     }
@@ -334,16 +345,21 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         const bool pending_meaningful_move =
             !in_flight_moves.empty() && (pending_stick_sum >= prof.motion_clamp_min_sent_720);
         const bool pinned_on_edge =
-            (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.96) && (moved < 10.0);
+            (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.90) && (moved < 10.0);
         const auto [c_fx, c_fy] = prof.predictive_lead
             ? tracker.predict_position(now, s)
             : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
         const double approx_d_720 =
             std::hypot(static_cast<double>(bh.center.x) - c_fx, static_cast<double>(bh.center.y) - c_fy) / s;
         const bool allow_clamp_check = (bh.state != BobberState::Hit) || (approx_d_720 > 38.0);
-        if (allow_clamp_check &&
-            (((sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && moved < 6.0) || pinned_on_edge)) {
-            if (++motion_clamp_streak >= 3) {
+        const bool edge_pinned_far = pinned_on_edge && (approx_d_720 > 45.0);
+        const bool mid_stick_stalled =
+            (sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && (moved < 6.0);
+        if (allow_clamp_check && (mid_stick_stalled || edge_pinned_far)) {
+            // 摇杆已顶边 (>=0.90*R_max) 且距鱼影仍远 (>45px) 时 2 帧快撤；
+            // 中段摇杆（非顶边）保留 3 帧门槛，防止 2 帧采集管线延迟或低 Y 增益在途等待误判 clamped。
+            const int clamp_streak_limit = edge_pinned_far ? 2 : 3;
+            if (++motion_clamp_streak >= clamp_streak_limit) {
                 res.clamped = true;
                 return AimFlow::BreakLoop;
             }
@@ -356,7 +372,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                     best_stall_dist_720 = approx_d_720;
                     dist_stall_streak = 0;
                 } else if (sent >= 4.0 || std::hypot(stick_x, stick_y) >= 34.0) {
-                    if (++dist_stall_streak >= 4) {
+                    if (++dist_stall_streak >= 3) {
                         res.clamped = true;
                         return AimFlow::BreakLoop;
                     }
@@ -379,8 +395,11 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         const auto [pred_now_x, pred_now_y] = prof.predictive_lead
             ? tracker.predict_position(now, s)
             : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
+        const bool solid_lock_active =
+            !first_live_snap && (last_seen_state == BobberState::Hit || bh.state == BobberState::Hit);
         const double match_r =
             first_live_snap ? (250.0 * s)
+            : solid_lock_active ? (75.0 * s)
             : (ever_saw_real_fish && fish_miss_ticks < 2) ? (88.0 * s)
                                                            : (165.0 * s);
         const bool allow_local_crop = (prof.fast_damped_first_jump || !first_live_snap) &&
@@ -506,7 +525,15 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         std::clamp(static_cast<int>(std::lround(cur_fy)), safe_y0, safe_y1),
     };
     ts.fish_sp_720 = prof.predictive_lead ? (tracker.speed() / s) : 0.0;
-    const bool outer_valid_lead = prof.predictive_lead && (ts.fish_sp_720 <= 145.0);
+    const double pre_d_body_720 = std::hypot(static_cast<double>(bh.center.x) - cur_fx,
+                                             static_cast<double>(bh.center.y) - cur_fy) / s;
+    // 4.0 反尾追画圈：近距 (<=50px) 白圈遮挡鱼影会导致 YOLO 框中心抖动产生伪速度，
+    // 故 4.0 仅在远距 (>50px) 且连续 >=3 帧平滑游动 (22..120px/s) 时启用提前量，近距严格直指真实鱼心。
+    const bool outer_valid_lead =
+        (prof.strategy == CastStrategy::V040Adaptive)
+            ? (prof.predictive_lead && pre_d_body_720 > 50.0 &&
+               tracker.observation_count() >= 3 && ts.fish_sp_720 >= 22.0 && ts.fish_sp_720 <= 120.0)
+            : (prof.predictive_lead && (ts.fish_sp_720 <= 145.0));
     ts.intercept_reticle_speed_720 = prof.fast_damped_first_jump ? 460.0 : 260.0;
     const auto [raw_aim_x, raw_aim_y] = outer_valid_lead
         ? tracker.predict_intercept(now, bh.center, s, ts.intercept_reticle_speed_720)
@@ -514,14 +541,14 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     ts.aim_tx = std::clamp(raw_aim_x, static_cast<double>(safe_x0), static_cast<double>(safe_x1));
     ts.aim_ty = std::clamp(raw_aim_y, static_cast<double>(safe_y0), static_cast<double>(safe_y1));
     ts.active_bobber_center = bh.center;
-    ts.d_body_720 = std::hypot(static_cast<double>(bh.center.x) - cur_fx,
-                               static_cast<double>(bh.center.y) - cur_fy) / s;
+    ts.d_body_720 = pre_d_body_720;
     auto ellip_dist_720 = [&](double x1, double y1, double x2, double y2) {
         return std::hypot((x1 - x2) / s, ((y1 - y2) / s) * 1.35);
     };
     const double d_body_ellip = ellip_dist_720(bh.center.x, bh.center.y, cur_fx, cur_fy);
     const double d_aim_ellip = ellip_dist_720(bh.center.x, bh.center.y, ts.aim_tx, ts.aim_ty);
-    if (prof.fast_damped_first_jump && outer_valid_lead && ts.fish_sp_720 >= 12.0 && ts.d_body_720 <= 28.0) {
+    if (prof.fast_damped_first_jump && prof.strategy != CastStrategy::V040Adaptive &&
+        outer_valid_lead && ts.fish_sp_720 >= 12.0 && ts.d_body_720 <= 28.0) {
         const auto [ffx, ffy] = compute_lead_offset_720(0.09, 14.0);
         ts.aim_tx = std::clamp(ts.aim_tx + ffx * s, static_cast<double>(safe_x0), static_cast<double>(safe_x1));
         ts.aim_ty = std::clamp(ts.aim_ty + ffy * s, static_cast<double>(safe_y0), static_cast<double>(safe_y1));
@@ -532,7 +559,30 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     const double eff_p_solid_now =
         (bh.ai_label == ReticleClass::Solid) ? std::max(ts.p_solid_now, bh.ai_confidence) : ts.p_solid_now;
     last_d_body_720 = ts.d_body_720;
-    ts.reticle_solid_verified = is_verified_solid_reticle(bh);
+    ts.reticle_solid_verified = is_verified_solid_reticle(bh, ts.d_body_720);
+
+    // 4.0 全时段自适应虚线防死磕门禁：
+    // 当落点圈已逼近目标附近 (<=38px) 但持续显示虚线达连续 4 帧或累计 5 帧，立刻果断撤竿并标记 dashed_aborted。
+    if (prof.strategy == CastStrategy::V040Adaptive) {
+        const bool v040_dashed_near =
+            (bh.state == BobberState::Miss) && !ts.reticle_solid_verified && (ts.d_body_720 <= 38.0) &&
+            (!bh.ai_used || (bh.ai_label == ReticleClass::Miss && eff_p_solid_now < 0.25));
+        v040_dashed_target_streak = v040_dashed_near ? (v040_dashed_target_streak + 1) : 0;
+        if (v040_dashed_near) {
+            ++v040_dashed_near_total;
+        }
+        if (v040_dashed_target_streak >= 4 || v040_dashed_near_total >= 5) {
+            dashed_cancel_abort = true;
+            res.dashed_aborted = true;
+            detail::emit_info(ctx, "4.0 准星持续虚线（dist=" +
+                                       std::to_string(static_cast<int>(std::lround(ts.d_body_720))) +
+                                       "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +
+                                       "% streak=" + std::to_string(v040_dashed_target_streak) +
+                                       " total=" + std::to_string(v040_dashed_near_total) +
+                                       "），立刻撤竿并跳过该点");
+            return AimFlow::BreakLoop;
+        }
+    }
 
     // 静止假鱼影快速甄别。
     if (prof.enable_static_rock_fast_miss) {
@@ -543,6 +593,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         const int static_rock_limit = prof.fast_damped_first_jump ? 8 : 6;
         if (static_rock_miss_streak >= static_rock_limit) {
             dashed_cancel_abort = true;
+            res.dashed_aborted = true;
             detail::emit_info(ctx, "静止阴影中心持续无亮圈（dist=" +
                                        std::to_string(static_cast<int>(std::lround(ts.d_body_720))) +
                                        "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +
@@ -558,6 +609,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         ai_dashed_center_streak = ai_confirmed_dashed_center ? (ai_dashed_center_streak + 1) : 0;
         if (ai_dashed_center_streak >= 10) {
             dashed_cancel_abort = true;
+            res.dashed_aborted = true;
             detail::emit_info(ctx, "准星居中持续为虚线框未转实线（dist=" +
                                        std::to_string(static_cast<int>(std::lround(ts.d_body_720))) +
                                        "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +

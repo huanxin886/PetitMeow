@@ -601,15 +601,15 @@ PETIT_TEST(v10_s3_coastal_seg_tight_patrol_zero_map_and_inland_guard) {
         EXPECT_EQ(touch.active_count(), 0);
 
         bool saw_onnx_seg = false;
-        bool saw_tight_offset_50 = false;
+        bool saw_tight_offset_38 = false;
         for (const auto& l : logs) {
             if (l.find("coastal_seg=onnx") != std::string::npos) saw_onnx_seg = true;
-            if (l.find("贴岸目标偏移=50px") != std::string::npos) saw_tight_offset_50 = true;
+            if (l.find("贴岸目标偏移=38px") != std::string::npos) saw_tight_offset_38 = true;
             EXPECT_EQ(l.find("离线地图自动寻路"), std::string::npos);
             EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
         }
         EXPECT_TRUE(saw_onnx_seg);
-        EXPECT_TRUE(saw_tight_offset_50);
+        EXPECT_TRUE(saw_tight_offset_38);
 
         // 验证左海偏内陆时至少产生向左(海侧)的移动或左偏航收敛动作，且零小地图点击。
         const Point joy_center = mapper.point("joystick_center");
@@ -1158,11 +1158,12 @@ PETIT_TEST(v10_sp01_continuous_sprint_state_machine_full_lifecycle) {
             Result<Image> capture() override {
                 const int idx = static_cast<int>(calls_++);
                 // 第 1 次开启疾跑并稳定保持 >= 4.2s（跨越多次原 2.8s 盲点周期）后，
-                // 喂 2 帧无海画面触发松杆（release_move），随后恢复正常海岸帧检验自动重开。
+                // 喂 7 帧无海画面（超过多指 lost_peek 保活窗口 soft_keep_max_streak=5）触发松杆（release_move），
+                // 随后恢复正常海岸帧检验自动重开。
                 if (!sim_.injected_drop_phase && sim_.sprint_taps == 1 && sim_.first_tap_t > 0.0 &&
                     (clock_.now_s() - sim_.first_tap_t) >= 4.2) {
                     sim_.injected_drop_phase = true;
-                    sim_.drop_frames_left = 2;
+                    sim_.drop_frames_left = 7;
                 }
                 bool has_ocean = true;
                 if (sim_.drop_frames_left > 0) {
@@ -1203,7 +1204,7 @@ PETIT_TEST(v10_sp01_continuous_sprint_state_machine_full_lifecycle) {
 
         const auto res = run_coastal_fishing_from_json(
             ctx,
-            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0,"pier_tuning":{"pure_yaw_steer_enabled":false}})");
         EXPECT_EQ(res.casts_attempted, 0);
         EXPECT_EQ(touch.active_count(), 0);
         // 核心断言：

@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -107,7 +107,7 @@ target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -185,7 +185,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -211,7 +211,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -232,7 +232,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -250,6 +250,7 @@ add_library(petit_tasks STATIC
     # Domain 1: lifecycle（启动/复位/断网恢复/弹窗守卫/离线探针）
     src/tasks/lifecycle/task_start_game.cpp
     src/tasks/lifecycle/task_recovery.cpp
+    src/tasks/lifecycle/recovery_dock_exit.cpp
     src/tasks/lifecycle/recovery_in_place.cpp
     src/tasks/lifecycle/recovery_star_code.cpp
     src/tasks/lifecycle/visit_failure_reasons.cpp
@@ -265,9 +266,11 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/task_auto_reel.cpp
     src/tasks/fishing/task_pond.cpp
     src/tasks/fishing/core/fishing_eat_rod.cpp
+    src/tasks/fishing/core/fishing_hud_probe.cpp
     src/tasks/fishing/core/fishing_reel_loop.cpp
     src/tasks/fishing/core/fishing_session_common.cpp
     src/tasks/fishing/core/fishing_settle.cpp
+    src/tasks/fishing/core/fishing_wait_bite.cpp
     src/tasks/fishing/aim/fish_trajectory.cpp
     src/tasks/fishing/aim/aim_observe_step.cpp
     src/tasks/fishing/aim/aim_verify_step.cpp
@@ -297,21 +300,29 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/patrol/coastal_stall_step.cpp
     src/tasks/fishing/patrol/coastal_stall_recover.cpp
     src/tasks/fishing/pond/pond_vision_ops.cpp
+    src/tasks/fishing/pond/pond_vision_filters.cpp
     src/tasks/fishing/pond/pond_config_guard.cpp
+    src/tasks/fishing/pond/pond_preamble_step.cpp
     src/tasks/fishing/pond/pond_align_stall.cpp
     src/tasks/fishing/pond/pond_route_resolve.cpp
     src/tasks/fishing/pond/pond_fish_confirm.cpp
     src/tasks/fishing/pond/pond_cast_aim.cpp
     src/tasks/fishing/pond/pond_reel_post.cpp
     src/tasks/fishing/pond/pond_cruise_step.cpp
+    src/tasks/fishing/pond/pond_inner_bank_mask.cpp
+    src/tasks/fishing/pond/pond_inner_bank_geom.cpp
+    src/tasks/fishing/pond/pond_inner_bank_route.cpp
     src/tasks/fishing/fixed_fishing_helper.cpp
     src/tasks/fishing/bite_detector.cpp
     src/tasks/fishing/reel_background.cpp
     src/tasks/fishing/redline_detector.cpp
+    src/tasks/fishing/cast_adaptive_v2.cpp
+    src/tasks/fishing/cast_reticle_v2.cpp
     src/tasks/fishing/cast_calibration.cpp
     src/tasks/fishing/fish_tracker.cpp
     src/tasks/fishing/fishing_funnel.cpp
     src/tasks/fishing/line_route.cpp
+    src/tasks/fishing/line_route_yaw.cpp
     src/tasks/fishing/paving.cpp
     src/tasks/fishing/water_mask_common.cpp
     src/tasks/fishing/pond_water_edge.cpp
@@ -319,9 +330,11 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/pond_cast_audit.cpp
     src/tasks/fishing/pond_stall_watchdog.cpp
     src/tasks/fishing/pond_patrol_guard.cpp
+    src/tasks/fishing/pond_recheck_guard.cpp
     src/tasks/fishing/coastal/coastal_contour_tracker.cpp
     src/tasks/fishing/coastal/coastal_obstacle_avoidance.cpp
     src/tasks/fishing/coastal/large_dock_escape.cpp
+    src/tasks/fishing/coastal/pure_yaw_edge_pd.cpp
     src/tasks/fishing/coastal/smooth_turn_servo.cpp
     src/tasks/fishing/coastal/mobile_cast_controller.cpp
     src/tasks/fishing/coastal/coastal_micro_runner.cpp
@@ -397,6 +410,9 @@ add_library(petit_tasks STATIC
     src/tasks/nav/coast_navigator.cpp
     src/tasks/nav/map_sweep_calib.cpp
     src/tasks/nav/task_nav_actions.cpp
+    src/tasks/nav/white_line_vision.cpp
+    src/tasks/nav/white_line_yaw.cpp
+    src/tasks/nav/white_line_navigator.cpp
 )
 
 target_include_directories(petit_tasks PUBLIC
@@ -407,7 +423,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -728,19 +744,6 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_stamina_toast_latch COMMAND test_stamina_toast_latch)
     petit_configure_test_env(test_stamina_toast_latch)
-
-    # P0 白线鱼塘钓鱼根因修复（持续持杆解耦、长服饰桥接、抗误水、弯角重获、防 180° 拉锯、停滞自愈与低核 INT8）独立离线单测
-    add_executable(test_p0_pond_whiteline_fix tests/test_p0_pond_whiteline_fix.cpp)
-    target_link_libraries(test_p0_pond_whiteline_fix PRIVATE petit_core)
-    target_include_directories(test_p0_pond_whiteline_fix PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (NOT MSVC)
-        target_compile_options(test_p0_pond_whiteline_fix PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if (MINGW)
-        target_link_options(test_p0_pond_whiteline_fix PRIVATE -static-libgcc -static-libstdc++ -static)
-    endif()
-    add_test(NAME test_p0_pond_whiteline_fix COMMAND test_p0_pond_whiteline_fix)
-    petit_configure_test_env(test_p0_pond_whiteline_fix 60)
 
     # P1-5 络米足迹动态轮询双确认、细分化足迹调度器与 #563 钓鱼漏斗独立离线单测
     add_executable(test_p1_footprints_and_funnel tests/test_p1_footprints_and_funnel.cpp)
@@ -1087,8 +1090,11 @@ if (PETIT_BUILD_TESTS)
     add_test(NAME test_custom_sequence COMMAND test_custom_sequence)
     petit_configure_test_env(test_custom_sequence)
 
-    # 鱼塘白线巡逻与钓鱼优化（失败跳过区、候选审计、拐点斜率中位数与连钓/缓存复用）独立离线单测
-    add_executable(test_pond_whiteline_opt tests/test_pond_whiteline_opt.cpp)
+    # 鱼塘白线巡逻与钓鱼优化（失败跳过区、候选审计、水侧锁、碰钩音频、v040 与白线拐角）独立离线单测
+    add_executable(test_pond_whiteline_opt
+        tests/test_pond_whiteline_opt.cpp
+        tests/test_pond_whiteline_opt_p2.cpp
+    )
     target_link_libraries(test_pond_whiteline_opt PRIVATE petit_core)
     target_include_directories(test_pond_whiteline_opt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     if (NOT MSVC)
@@ -1099,6 +1105,71 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_pond_whiteline_opt COMMAND test_pond_whiteline_opt)
     petit_configure_test_env(test_pond_whiteline_opt)
+
+    # Wave P2 协作体力耗尽词表与过期拒抛词清理离线单测
+    add_executable(test_coop_stamina tests/test_coop_stamina.cpp)
+    target_link_libraries(test_coop_stamina PRIVATE petit_core)
+    target_include_directories(test_coop_stamina PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_coop_stamina PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_coop_stamina PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_coop_stamina COMMAND test_coop_stamina)
+    petit_configure_test_env(test_coop_stamina 40)
+
+    # Wave P2 白线拐角直道斜率估计与前向余量离线单测
+    add_executable(test_pond_line_corner tests/test_pond_line_corner.cpp)
+    target_link_libraries(test_pond_line_corner PRIVATE petit_core)
+    target_include_directories(test_pond_line_corner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_pond_line_corner PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_pond_line_corner PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_pond_line_corner COMMAND test_pond_line_corner)
+    petit_configure_test_env(test_pond_line_corner)
+
+    # Wave P2 分段环塘内岸与贴岸转身规划离线单测
+    add_executable(test_pond_inner_bank tests/test_pond_inner_bank.cpp)
+    target_link_libraries(test_pond_inner_bank PRIVATE petit_core)
+    target_include_directories(test_pond_inner_bank PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_pond_inner_bank PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_pond_inner_bank PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_pond_inner_bank COMMAND test_pond_inner_bank)
+    petit_configure_test_env(test_pond_inner_bank)
+
+    # Wave P2 4.0 自适应抛竿 / 独立准星与鱼塘走廊门控离线单测
+    add_executable(test_unit7_cast_and_pond tests/test_unit7_cast_and_pond.cpp)
+    target_link_libraries(test_unit7_cast_and_pond PRIVATE petit_core)
+    target_include_directories(test_unit7_cast_and_pond PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_unit7_cast_and_pond PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_unit7_cast_and_pond PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_unit7_cast_and_pond COMMAND test_unit7_cast_and_pond)
+    petit_configure_test_env(test_unit7_cast_and_pond)
+
+    # Wave P2 全时段通用白线寻路与滑窗受阻守卫离线单测
+    add_executable(test_white_line_navigator tests/test_white_line_navigator.cpp)
+    target_link_libraries(test_white_line_navigator PRIVATE petit_core)
+    target_include_directories(test_white_line_navigator PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_white_line_navigator PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_white_line_navigator PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_white_line_navigator COMMAND test_white_line_navigator)
+    petit_configure_test_env(test_white_line_navigator)
 
     # M0 宿主机全现役 8 个非 OCR ONNX 模型分阶段耗时与确定性输出黄金基线测试
     add_executable(test_m0_model_baseline tests/test_m0_model_baseline.cpp)

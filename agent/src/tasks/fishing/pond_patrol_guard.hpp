@@ -160,16 +160,39 @@ private:
     double progress_px_720_ = 0.0;
 };
 
-// 计算将鱼塘镜头水平转向水面质心所需的 720p 右手滑动增量 (dx_720)：
-// 水面位于角色右侧 (water_x > feet_x) 返回正值向右转镜，左侧返回负值向左转镜；
-// 水面已在前方 deadband_deg 扇区内返回 0.0。
+// 鱼塘水体固定侧边（左/右）视角追踪常量：
+// 白线朝正上方（-90°）时，近岸水体自然位于左侧 -72° 或右侧 +72°（宽死区 ±22°，避免与航向跟弯互相拉锯）。
+inline constexpr double kPondWaterSideTargetBearingDeg = 72.0;
+inline constexpr double kPondWaterSideDeadbandDeg = 22.0;
+
+// 计算将鱼塘镜头水平转向目标水面方位角 (target_bearing_deg，默认 0° 居中；固定侧边时为 ±42°) 所需的 720p 右手滑动增量 (dx_720)：
+// 水面位于目标方位右侧返回正值向右转镜，左侧返回负值向左转镜；
+// 水面已在目标方位 deadband_deg 扇区内返回 0.0。
 double compute_pond_water_camera_yaw_dx720(double water_x_720,
                                            double water_y_720,
                                            double feet_x_720,
                                            double feet_y_720,
                                            double deg_per_px_720 = 0.215,
                                            double deadband_deg = 22.0,
-                                           double max_step_dx_720 = 220.0) noexcept;
+                                           double max_step_dx_720 = 220.0,
+                                           double target_bearing_deg = 0.0) noexcept;
+
+// 从初始水面掩膜判定水体位于视角左侧（-1）、右侧（+1）或不可判定（0）：
+// 用于白线钓鱼开局锁定固定保水侧，并以此确定环塘巡逻方向。
+int detect_initial_pond_water_side_720(const ImageView& water_mask,
+                                       const Rect& geometry,
+                                       double scale,
+                                       double feet_x_720,
+                                       double feet_y_720) noexcept;
+
+inline int detect_initial_pond_water_side_720(const ImageView& water_mask,
+                                              Size frame,
+                                              double scale,
+                                              double feet_x_720,
+                                              double feet_y_720) noexcept {
+    return detect_initial_pond_water_side_720(
+        water_mask, Rect{0, 0, frame.width, frame.height}, scale, feet_x_720, feet_y_720);
+}
 
 // 巡逻中连续微调鱼塘镜头朝向水面质心所需的单拍 720p 水平滑镜增量 (dx_720)：
 // 供 VirtualJoystick::slew_camera(..., keep_contact_held=true) 在不松开左摇杆的前提下平滑追水；
@@ -194,10 +217,10 @@ struct PondWaterSlewDecision {
 };
 
 // 持续面向水域视角追踪器：
-// - Ahead (dy_up > 0 && |bearing| <= 10°): 死区不滑镜，连续 >= 2 拍释放 contact 1；
-// - Side  (dy_up > 0 && 10° < |bearing| <= 75°): 无冷却每拍平滑追水 (gain=0.55, max_step=75, min=10)；
-// - Behind (dy_up <= 0 || |bearing| > 75°): 180° 符号迟滞 (|bearing| >= 150° 沿 last_yaw_sign_ 转出)，
-//   gain=0.75, max_step=115，连续 >= 2 拍标记 prefer_stop_realign=true；
+// - 当 locked_water_side == -1/+1 时，优先跟随白线前进航向（route_heading_rad 对齐屏幕上方向 -90°）
+//   并将水体固定在视角左前方（-42°）或右前方（+42°）±14° 扇区，拐弯时主动转镜不卡角；
+// - 当 locked_water_side == 0 时保持向正前方 0°（±10°）对齐的兼容行为；
+// - 画面无水且 locked_water_side != 0 时调用 observe_missing_water()，主动向锁定水体侧回转找水；
 // - 防 VO 饿死：连续追水 6 拍后第 7 拍主动让出 1 拍观测 VO，第 8 拍自动恢复。
 class PondWaterCameraTracker {
 public:
@@ -207,19 +230,35 @@ public:
                                    double water_y_720,
                                    double feet_x_720,
                                    double feet_y_720,
-                                   double deg_per_px_720 = 0.215) noexcept;
+                                   double deg_per_px_720 = 0.215,
+                                   int locked_water_side = 0) noexcept;
 
-    // 绕障、无水掩膜或停滞跳过追水时调用，复位计数并要求释放 contact 1。
+    PondWaterSlewDecision evaluate_with_heading(double water_x_720,
+                                                double water_y_720,
+                                                double feet_x_720,
+                                                double feet_y_720,
+                                                std::optional<double> route_heading_rad,
+                                                double deg_per_px_720 = 0.215,
+                                                int locked_water_side = 0) noexcept;
+
+    // 画面暂未检测到水体但已锁定水体侧（-1 左 / +1 右）时，主动朝锁定侧平滑回转找水，
+    // 连续 >= 2 拍无水时置 prefer_stop_realign=true 触发停步大角度寻水，避免视角一直盯着陆地。
+    PondWaterSlewDecision observe_missing_water(int locked_water_side,
+                                                double deg_per_px_720 = 0.215) noexcept;
+
+    // 绕障、无锁定侧或停滞跳过追水时调用，复位计数并要求释放 contact 1。
     PondWaterSlewDecision observe_skipped() noexcept;
 
     int deadband_streak() const noexcept { return deadband_streak_; }
     int behind_streak() const noexcept { return behind_streak_; }
+    int missing_water_streak() const noexcept { return missing_water_streak_; }
     int slew_since_vo() const noexcept { return slew_since_vo_; }
     int last_yaw_sign() const noexcept { return last_yaw_sign_; }
 
 private:
     int deadband_streak_ = 0;
     int behind_streak_ = 0;
+    int missing_water_streak_ = 0;
     int slew_since_vo_ = 0;
     int last_yaw_sign_ = 0;
 };
@@ -246,6 +285,54 @@ inline std::optional<Vec2d> compute_weighted_water_centroid_720(const ImageView&
                                                                 double feet_y_720) noexcept {
     return compute_weighted_water_centroid_720(
         water_mask, Rect{0, 0, frame.width, frame.height}, scale, feet_x_720, feet_y_720);
+}
+
+// 水体侧几何不变量校验（720p 坐标系）：
+// 检验白线航向 angle_rad 是否保持锁定水体侧（locked_water_side: -1 左侧 / +1 右侧）。
+// 在屏幕坐标系（+X 向右，+Y 向下）下，航向 θ 的右侧法向量为 (-sin θ, cos θ)。
+// 若近岸加权水体明显落在错误一侧（wrong_w >= expected_w * 1.35 且有效总权重达标），
+// 说明路径规划在拐角/转镜后误选了 180° 反向臂，直接翻转 ±π 对齐真正的前进臂。
+double enforce_pond_water_side_angle_720(const ImageView& water_mask,
+                                         const Rect& geometry,
+                                         double scale,
+                                         double feet_x_720,
+                                         double feet_y_720,
+                                         double angle_rad,
+                                         int locked_water_side,
+                                         bool* out_flipped = nullptr) noexcept;
+
+inline double enforce_pond_water_side_angle_720(const ImageView& water_mask,
+                                                Size frame,
+                                                double scale,
+                                                double feet_x_720,
+                                                double feet_y_720,
+                                                double angle_rad,
+                                                int locked_water_side,
+                                                bool* out_flipped = nullptr) noexcept {
+    return enforce_pond_water_side_angle_720(
+        water_mask, Rect{0, 0, frame.width, frame.height}, scale,
+        feet_x_720, feet_y_720, angle_rad, locked_water_side, out_flipped);
+}
+
+// 白线前向拐角预瞄（720p 坐标系）：
+// 沿当前航向 angle_rad 探测远前方（140~196px）是否已无白线延伸，同时左/右正交臂（56~144px 前方、52~140px 侧向）
+// 存在明显白线延伸；用于直道疾跑接近 90° 拐点前提前降速断疾跑，消除冲出白线草坪。
+bool detect_pond_upcoming_corner_720(const ImageView& line_mask,
+                                     const Rect& geometry,
+                                     double scale,
+                                     double feet_x_720,
+                                     double feet_y_720,
+                                     double angle_rad) noexcept;
+
+inline bool detect_pond_upcoming_corner_720(const ImageView& line_mask,
+                                            Size frame,
+                                            double scale,
+                                            double feet_x_720,
+                                            double feet_y_720,
+                                            double angle_rad) noexcept {
+    return detect_pond_upcoming_corner_720(
+        line_mask, Rect{0, 0, frame.width, frame.height}, scale,
+        feet_x_720, feet_y_720, angle_rad);
 }
 
 }  // namespace petit

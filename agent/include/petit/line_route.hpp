@@ -1,7 +1,9 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "petit/tasks.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -36,6 +38,54 @@ struct LineObservation {
     Image mask;             // 全图路面掩膜，不作为追踪器输入
     Point station{};
     double heading = 0.0;   // 路线切向，独立于纠偏摇杆角
+    std::optional<Point> target_xy;   // 近端前瞻点（near arm），供拐点斜率估计使用
+    std::optional<Point> preview_xy;  // 远端前瞻点（far arm），供拐点斜率估计使用
+};
+
+// 对齐上游 #758：计算前方直角弯下一段白线的屏幕斜率（dy/dx）；无有效前方拐点时返回 nullopt。
+std::optional<double> white_line_corner_leg_slope(const LineObservation& obs,
+                                                  std::optional<Point> player_xy = std::nullopt,
+                                                  double min_run_px = 36.0,
+                                                  double max_slope = 0.65);
+
+// 对齐上游 #758：计算角色脚下直行到前方拐点交线的屏幕距离（像素，走过拐点后为负）。
+// 若提供 leg_slope（多帧中值斜率），则用该斜率替代单帧斜率，消除沙地/花丛单帧误读。
+std::optional<double> white_line_corner_ahead_px(const LineObservation& obs,
+                                                 std::optional<Point> player_xy = std::nullopt,
+                                                 std::optional<double> leg_slope = std::nullopt,
+                                                 double min_run_px = 36.0,
+                                                 double max_slope = 0.65);
+
+// 对齐上游 #758：直角弯直行逼近状态机（多帧斜率含 0.0 中值平滑 + 连续 2 次无进展才跳过）。
+struct WhiteLineCornerApproachState {
+    static constexpr double kDefaultTapPxPerS = 120.0;
+    static constexpr double kMinTapPxPerS = 40.0;
+    static constexpr double kMaxTapPxPerS = 320.0;
+    static constexpr double kMaxAheadPx720 = 200.0;
+    static constexpr double kMinProgressPx720 = 8.0;
+    static constexpr double kAtCornerThresholdPx720 = 18.0;
+    static constexpr int kStallTapsLimit = 2;
+    static constexpr int kMaxSteps = 6;
+
+    double tap_px_per_s = kDefaultTapPxPerS;
+    int corner_steps = 0;
+    int corner_stalls = 0;
+    bool corner_skip = false;
+    bool at_corner = false;
+    std::vector<double> corner_slopes;
+    std::optional<double> last_tap_ahead_px;
+    double last_tap_held_s = 0.0;
+
+    void reset_on_lost_or_dead_end() noexcept;
+    void reset_after_pause() noexcept;
+
+    // 返回本帧需要直行逼近拐点的估算剩余像素（> 0）；返回 nullopt 表示交由常规转向/跟线。
+    std::optional<double> evaluate_step(const LineObservation& obs,
+                                        bool align_camera,
+                                        bool pivoting,
+                                        bool after_pause,
+                                        double scale = 1.0,
+                                        double held_s = 0.12);
 };
 
 Point route_feet(const CoordMapper& mapper);
@@ -151,5 +201,79 @@ RouteMotionSample route_motion_detail(const ImageView& prev,
                                       const ImageView& cur,
                                       const ImageView& exclude_mask = {});
 RouteMotionStatus route_motion(const ImageView& prev, const ImageView& cur);
+
+// 对齐上游 #1047/#1061：会话级水平转镜灵敏度估计器（px / deg）与 4 折偏角解缠闭环转向引擎。
+inline constexpr double kYawDefaultPxPerDeg = 17.2;
+inline constexpr double kYawMinPxPerDeg = 1.0;
+inline constexpr double kYawMaxPxPerDeg = 80.0;
+inline constexpr int kYawProbeDx = 80;
+inline constexpr int kYawLowSensProbeMaxDx = 260;
+inline constexpr double kYawUnscaledAlignPxPerDeg = 8.0;
+inline constexpr int kYawSampleMinDx = 32;
+inline constexpr double kYawSampleMinDeg = 3.5;
+inline constexpr double kYawLocalSampleMinDeg = 1.5;
+inline constexpr double kYawTurnStepMaxDeg = 35.0;
+inline constexpr double kYawTurnApproachDeg = 15.0;
+inline constexpr double kYawTurnWrapNegTolDeg = 15.0;
+inline constexpr int kYawTurnMaxSteps = 18;
+inline constexpr double kYawAlignDamping = 0.80;
+inline constexpr double kYawAlignTolDeg = 2.0;
+inline constexpr double kYawCameraSettleS = 0.18;
+inline constexpr std::size_t kYawSensitivityWindow = 8;
+inline constexpr double kYawSensitivityResetRatio = 1.45;
+inline constexpr double kYawLegGoesOnPx = 150.0;
+
+class YawSensitivity {
+public:
+    explicit YawSensitivity(std::optional<double> initial_px_per_deg = std::nullopt);
+
+    std::optional<double> px_per_deg() const noexcept;
+    void reset() noexcept;
+    std::optional<double> record(int dx, double step_deg);
+    std::size_t sample_count() const noexcept { return samples_.size(); }
+
+private:
+    std::vector<double> samples_;
+};
+
+// 将 4 折路网偏角 (-45, 45] 解缠为本次水平拖拽 dx 引起的真实有符号偏航角增量（度）。
+double unwrap_yaw_step_deg(double skew_before, double skew_after, int dx) noexcept;
+
+// 从白线及其近邻路面的 4 折边缘梯度估计任意角度路网偏航角 (-45, 45] 度。
+// clock_free=true 时按白线与近邻对比自动多光照兜底（供侧向平移使用，不依赖日照时间）。
+std::optional<double> estimate_route_yaw_deg(const ImageView& frame,
+                                             const CoordMapper* mapper = nullptr,
+                                             bool clock_free = false);
+
+using SkewMeasureFn = std::function<std::optional<double>(const ImageView&)>;
+using YawDragFn = std::function<bool(int dx)>;
+
+// 灵敏度自适应闭环回正镜头至 4 折路网偏角容差内。
+std::optional<double> align_camera_to_line_closed_loop(TaskContext& ctx,
+                                                       VirtualJoystick& joy,
+                                                       YawSensitivity& cal,
+                                                       const SkewMeasureFn& skew_fn,
+                                                       int max_iters = 7,
+                                                       double tol_deg = kYawAlignTolDeg,
+                                                       const YawDragFn& drag_fn = {},
+                                                       bool pitch_restore = true);
+
+// 分步增量闭环转镜 k * 90°（+1 右转/东朝上，-1 左转/西朝上，±2 掉头 180°），
+// 在线标定 px/deg 并消除高灵敏度过冲成 180° 调头或低灵敏度欠转。
+std::optional<double> turn_quarter_closed_loop(TaskContext& ctx,
+                                               VirtualJoystick& joy,
+                                               int quarter_turns,
+                                               YawSensitivity& cal,
+                                               const SkewMeasureFn& skew_fn,
+                                               const YawDragFn& drag_fn = {},
+                                               bool pitch_restore = true);
+
+// L 形拐角 180° 过冲结构特征判定（上游 #1047 _looks_like_corner_180_overshoot）。
+bool looks_like_corner_180_overshoot(double ahead_px,
+                                     double behind_px,
+                                     bool opposite_branch_at_feet,
+                                     bool expected_back_branch_at_feet,
+                                     int quarter_turn,
+                                     double leg_goes_on_px = kYawLegGoesOnPx) noexcept;
 
 } // namespace petit

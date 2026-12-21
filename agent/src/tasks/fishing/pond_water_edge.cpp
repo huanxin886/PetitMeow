@@ -297,11 +297,17 @@ Point sample_frontier(const std::vector<float>& dist,
 
 std::string normalize_pond_patrol_source(std::string_view raw) {
     const std::string lower = to_lower_ascii(raw);
-    if (lower.empty() || lower == "white_line" || lower == "whiteline") {
+    if (lower.empty() || lower == "white_line" || lower == "whiteline" || lower == "official") {
         return "white_line";
+    }
+    if (lower == "white_line_legacy" || lower == "whitelinelegacy" || lower == "legacy_white_line") {
+        return "white_line_legacy";
     }
     if (lower == "water_edge" || lower == "wateredge") {
         return "water_edge";
+    }
+    if (lower == "inner_bank" || lower == "innerbank") {
+        return "inner_bank";
     }
     return {};
 }

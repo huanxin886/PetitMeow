@@ -7,12 +7,14 @@
 #include <string>
 #include <vector>
 
+#include "petit/bite_detector.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/perception/onnx/fish_fusion.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/pond.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
@@ -808,6 +810,45 @@ PETIT_TEST(CookingDetectorUnpackedSwatchTolerance) {
         build_frame(kCases[1].unpacked_bgr, kCases[3].unpacked_bgr).view(), mapper);
     EXPECT_FALSE(gold_rep.safe_to_cook);
     EXPECT_EQ(gold_rep.blocked_reason, std::string("gold_slot"));
+}
+
+PETIT_TEST(FastBiteLocalRoiAndPondTuningConfig) {
+    petit::CoordMapper mapper(1280, 720, petit::Insets{});
+
+    // 1. PondFishingConfig 默认关闭 fast_bite，支持扁平键与 pond_tuning 嵌套键解析。
+    const auto def_cfg = petit::PondFishingConfig::from_json("{}");
+    EXPECT_FALSE(def_cfg.tuning.fast_bite);
+    const auto flat_cfg = petit::PondFishingConfig::from_json(R"({"fast_bite": true})");
+    EXPECT_TRUE(flat_cfg.tuning.fast_bite);
+    const auto nested_cfg = petit::PondFishingConfig::from_json(R"({"pond_tuning": {"fast_bite": true}})");
+    EXPECT_TRUE(nested_cfg.tuning.fast_bite);
+
+    // 2. fast_bite_local_roi：在浮漂 (640, 360) 处生成 240x240（向上偏移 160、向下 80）且严格落于 bite_search 内。
+    const petit::Rect base = mapper.roi("bite_search").clamped(1280, 720);
+    const petit::Rect local = petit::BiteDetector::fast_bite_local_roi({640, 360}, mapper, 1280, 720);
+    EXPECT_FALSE(local.empty());
+    EXPECT_TRUE(local.x >= base.x && local.y >= base.y);
+    EXPECT_TRUE(local.right() <= base.right() && local.bottom() <= base.bottom());
+    EXPECT_EQ(local.w, 240);
+    EXPECT_EQ(local.h, 240);
+
+    // 3. BiteDetector::detect 支持 override_search_roi：在局部 ROI 内命中，在无关 ROI 内不命中。
+    const auto resolver = repo_resolver();
+    petit::BiteDetector det;
+    EXPECT_TRUE(det.load_from_resolver(resolver, 1.0).ok());
+    const auto tpl_path = resolver.resolve_image("fishing/bite_icon.png");
+    if (tpl_path.has_value()) {
+        auto tpl = petit::load_png_file(*tpl_path);
+        EXPECT_TRUE(tpl.ok());
+        petit::Image frame(1280, 720, 3);
+        frame.fill_bgr(45, 70, 50);
+        blit_image(frame, tpl.value, 630, 290); // 位于 (640,360) 浮漂上方局部 ROI 内
+        const auto hit_local = det.detect(frame.view(), mapper, nullptr, &local);
+        EXPECT_TRUE(hit_local.has_value());
+        const petit::Rect far_roi{base.x, base.y, 120, 120};
+        const auto miss_far = det.detect(frame.view(), mapper, nullptr, &far_roi);
+        EXPECT_FALSE(miss_far.has_value());
+    }
 }
 
 PETIT_TEST(RhythmRetriggerLookaheadAndRound1Calibration) {

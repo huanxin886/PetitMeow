@@ -622,7 +622,7 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
         const bool boulder_sliding_pinned =
             boulder_active_tick && !confirmed_real_coast_cruise &&
             (massive_boulder_face ||
-             front_3d_boulder_press ||
+             (!clean_fwd_flow && front_3d_boulder_press) ||
              (dusk_or_large_boulder &&
               (!last_step_had_fwd_scroll || recent_bg_ping_pong || close_boulder_sec >= 0.40)));
         const bool boulder_pinned =

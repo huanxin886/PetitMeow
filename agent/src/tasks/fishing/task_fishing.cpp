@@ -178,6 +178,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         bool caught_ok = false;
         if (settled.outcome == detail::SettledReelOutcome::Stopped) {
             res.reason = FishingStopReason::Stopped;
+            if (res.message.empty()) res.message = detail::fishing_stop_reason_cn(res.reason);
         } else if (settled.outcome != detail::SettledReelOutcome::Caught) {
             ++res.escaped;
             detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
@@ -687,6 +688,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         wopts.cancel_grace_s = cfg.bite_cancel_grace_s;
         wopts.bobber_hint = bobber_hint;
         wopts.emit_metrics_and_shots = true;
+        wopts.use_knock_audio = cfg.use_knock_audio;
+        wopts.retract_with_wait_on_knock_silence = true;
+        wopts.calm_baseline_delay_s = 0.20;
         wopts.cast_number = res.casts_attempted;
         fishing_core::WaitBiteResult wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call_check_t);
 
@@ -744,7 +748,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         const double reel_t0 = ctx.clock->now_s();
         detail::emit_info(ctx, "第 " + std::to_string(res.casts_attempted) + " 竿检测到咬钩，开始收线控线……");
-        ReelResult rr = run_reel_loop(ctx, cfg, illum_cache);
+        ReelResult rr = run_reel_loop(ctx, cfg, illum_cache, wr.calm_button_baseline.view());
         const double reel_ms = std::max(0.0, (ctx.clock->now_s() - reel_t0) * 1000.0);
         funnel.record_stage_ms(FunnelStage::Reel, reel_ms);
         res.red_events += rr.red_events;

@@ -72,18 +72,16 @@ CatchToastDiffStats compare_catch_toast_crops(const ImageView& cur, const ImageV
     return out;
 }
 
-struct ReelButtonVisual {
-    double bright_yellow_ratio = 0.0;
-    double white_ratio = 0.0;
-    double spool_core_fill = 0.0;
-    bool has_yellow_ripple = false;
-    bool has_reel_spool = false;
-};
+} // namespace
 
-// 零 OCR 极速识别右下角钓鱼主按钮状态（<0.15ms）：
-// 1) 普通钓鱼：咬钩点击后保持俯视角+鱼竿图标，按钮周围持续出现亮黄色波动环 (bright_yellow_ratio >= 0.010, spool_core < 0.34)，需高频连点；
-// 2) 需要拉线的钓鱼：点击起竿后切换为白色圆形渔轮摇柄图标且无黄色波动 (white_ratio >= 0.042, spool_core >= 0.34)，需常按拉线+红线延迟放拉。
-ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapper& mapper) {
+// 零 OCR 极速识别右下角钓鱼主按钮状态（<0.15ms），支持早/白/昏/夜全时段基线差分：
+// 1) 普通钓鱼：咬钩点击后保持俯视角+鱼竿图标，按钮周围持续出现亮黄色波动环 (spool_core < 0.34)，需高频连点；
+//    若提供咬钩前平静帧 calm_baseline，则要求相对背景有真实正向黄度增量，抑制黄昏/暖木静态背景误触发，
+//    同时对暗夜低亮度黄波放宽 V>=175（需强 ΔR>=48, ΔG>=36, Δ(R-B)>=40）保证暗夜不漏检；
+// 2) 需要拉线的钓鱼：点击起竿后切换为白色圆形渔轮摇柄图标且无黄色波动 (white_ratio >= 0.042, spool_core >= 0.34)。
+ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
+                                            const CoordMapper& mapper,
+                                            const ImageView& calm_baseline) {
     ReelButtonVisual out{};
     if (fv.empty() || fv.channels() < 3 || fv.width() < 320 || fv.height() < 240) {
         return out;
@@ -91,6 +89,8 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
     const double s = std::max(0.25, mapper.scale());
     const int fw = fv.width();
     const int fh = fv.height();
+    const bool has_baseline = !calm_baseline.empty() && calm_baseline.channels() >= 3 &&
+                              calm_baseline.width() == fw && calm_baseline.height() == fh;
     const int x0 = std::clamp(static_cast<int>(std::lround(fw - 245.0 * s)), 0, fw - 1);
     const int x1 = std::clamp(static_cast<int>(std::lround(fw - 45.0 * s)), x0 + 1, fw);
     const int y0 = std::clamp(static_cast<int>(std::lround(fh - 275.0 * s)), 0, fh - 1);
@@ -106,6 +106,9 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
 
     int total = 0;
     int yellow_cnt = 0;
+    int yellow_quad_cnt[4] = {0, 0, 0, 0};
+    const int roi_cx = (x0 + x1) / 2;
+    const int roi_cy = (y0 + y1) / 2;
     std::vector<int> wx;
     std::vector<int> wy;
     wx.reserve(256);
@@ -113,19 +116,51 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
 
     for (int y = y0; y < y1; y += step) {
         const std::uint8_t* row = fv.ptr(0, y);
+        const std::uint8_t* brow = has_baseline ? calm_baseline.ptr(0, y) : nullptr;
         for (int x = x0; x < x1; x += step) {
             const int b = row[x * 3 + 0];
             const int g = row[x * 3 + 1];
             const int r = row[x * 3 + 2];
             ++total;
-            if (r >= 195 && g >= 168 && (r - b) >= 80 && (g - b) >= 55) {
+            bool is_yellow_px = false;
+            if (has_baseline) {
+                const int bb = brow[x * 3 + 0];
+                const int bg = brow[x * 3 + 1];
+                const int br = brow[x * 3 + 2];
+                const int dr = r - br;
+                const int dg = g - bg;
+                const int db = b - bb;
+                const int l1_diff = std::abs(dr) + std::abs(dg) + std::abs(db);
+                const bool has_warm_delta = (dr >= 22 && dg >= 16) || (l1_diff >= 45 && dr >= 15);
+                if (has_warm_delta) {
+                    const bool bright_day_cand = (r >= 215 && g >= 185 && (r - b) >= 105 && (g - b) >= 75);
+                    const bool dark_night_cand =
+                        (r >= 180 && g >= 150 && (r - b) >= 85 && (g - b) >= 55 &&
+                         dr >= 48 && dg >= 36 && (dr - db) >= 40);
+                    if (bright_day_cand || dark_night_cand) {
+                        std::uint8_t hh = 0, ss = 0, vv = 0;
+                        bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
+                                         static_cast<std::uint8_t>(g),
+                                         static_cast<std::uint8_t>(r), hh, ss, vv);
+                        if ((bright_day_cand && hh >= 21 && hh <= 34 && ss >= 135 && vv >= 210) ||
+                            (dark_night_cand && hh >= 19 && hh <= 36 && ss >= 115 && vv >= 175)) {
+                            is_yellow_px = true;
+                        }
+                    }
+                }
+            } else if (r >= 215 && g >= 185 && (r - b) >= 105 && (g - b) >= 75) {
                 std::uint8_t hh = 0, ss = 0, vv = 0;
                 bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
                                  static_cast<std::uint8_t>(g),
                                  static_cast<std::uint8_t>(r), hh, ss, vv);
-                if (hh >= 20 && hh <= 35 && ss >= 105 && vv >= 185) {
-                    ++yellow_cnt;
+                if (hh >= 21 && hh <= 34 && ss >= 135 && vv >= 210) {
+                    is_yellow_px = true;
                 }
+            }
+            if (is_yellow_px) {
+                ++yellow_cnt;
+                const int q = (y >= roi_cy ? 2 : 0) + (x >= roi_cx ? 1 : 0);
+                ++yellow_quad_cnt[q];
             }
             if (is_spool_white(b, g, r)) {
                 wx.push_back(x);
@@ -167,12 +202,18 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapp
         }
     }
 
+    int yellow_quads = 0;
+    const int min_quad_px = std::max(3, total / 250);
+    for (int q = 0; q < 4; ++q) {
+        if (yellow_quad_cnt[q] >= min_quad_px) {
+            ++yellow_quads;
+        }
+    }
     out.has_reel_spool = (out.white_ratio >= 0.042 && out.spool_core_fill >= 0.34);
-    out.has_yellow_ripple = !out.has_reel_spool && (out.bright_yellow_ratio >= 0.010);
+    out.has_yellow_ripple =
+        !out.has_reel_spool && (out.bright_yellow_ratio >= 0.025) && (yellow_quads >= 3);
     return out;
 }
-
-} // namespace
 
 namespace fishing_core {
 
@@ -272,7 +313,8 @@ bool has_new_catch_dialogue_evidence(const std::vector<std::string>& texts) {
 
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
-                         IlluminantCache& illum_cache) {
+                         IlluminantCache& illum_cache,
+                         const ImageView& calm_button_baseline) {
     ReelResult res{};
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
         res.outcome = ReelOutcome::CaptureFailed;
@@ -411,7 +453,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
             if ((end_t - tc.t_s) <= kToastFreshCutoffS) has_fresh_toast = true;
             res.catch_toast_frames.push_back(std::move(tc.frame));
         }
-        if ((res.catch_toast_frames.empty() || !has_fresh_toast) && !recent_reel_frames.empty()) {
+        const bool stale_without_pop = (baseline_toast_score > 0.0) && !saw_toast_visual_pop_in;
+        if (!stale_without_pop && (res.catch_toast_frames.empty() || !has_fresh_toast) && !recent_reel_frames.empty()) {
             const double target_t = end_t - 1.4;
             std::size_t best_idx = 0;
             double best_dt = 1e9;
@@ -481,6 +524,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             const bool early_idle = (cfg.idle_confirm_min_s <= 0.01) && fishing_core::is_idle_hud(ctx, fv);
             if (!early_idle) {
                 baseline_toast_score = fishing_core::score_catch_toast_frame(fv, *ctx.mapper);
+                res.had_stale_baseline_toast = (baseline_toast_score > 0.0);
                 const Rect r = toast_primary_roi.clamped(cap.value.width(), cap.value.height());
                 if (!r.empty()) baseline_toast_crop = cap.value.crop(r);
             }
@@ -498,7 +542,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
                         recent_reel_frames.erase(recent_reel_frames.begin());
                     }
                 }
-                if (ts > 0.0) {
+                const bool fresh_toast_allowed = (baseline_toast_score <= 0.0) || saw_toast_visual_pop_in;
+                if (ts > 0.0 && fresh_toast_allowed) {
                     toast_buf.erase(
                         std::remove_if(toast_buf.begin(), toast_buf.end(),
                                        [&](const ToastCand& tc) { return (post_cap_s - tc.t_s) > kToastWindowS; }),
@@ -606,7 +651,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
 
         // 优先级 2.5：区分普通鱼黄色波动连点 vs 拉线鱼渔轮常按+红线放拉。
-        const ReelButtonVisual btn_vis = inspect_reel_button_visual(fv, *ctx.mapper);
+        const ReelButtonVisual btn_vis = inspect_reel_button_visual(fv, *ctx.mapper, calm_button_baseline);
         if (btn_vis.has_reel_spool) {
             line_pull_confirmed = true;
             ordinary_ripple_mode = false;
@@ -626,9 +671,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
 
         if (ordinary_ripple_mode) {
-            if (idle_streak > 0) {
+            if (idle_streak > 0 || saw_toast_visual_pop_in) {
                 ensure_release();
-                ctx.clock->sleep_s(0.045);
+                ctx.clock->sleep_s(0.055);
                 continue;
             }
             pulser.reset();

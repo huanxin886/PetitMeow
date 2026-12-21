@@ -209,10 +209,16 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg);
 struct CatchOcrInfo {
     std::optional<std::string> name;
     bool is_radiant = false;
+    bool has_new_cue = false;
 };
 
 // 解析【焕彩】个体标记（严格区分「焕彩」与鱼种固有词「炫彩」，如薄荷炫彩灯鱼不误判）。
 bool is_radiant_catch_text(const std::vector<std::string>& texts);
+// 检测新图鉴/首次钓获提示词（#1301：已收录鱼种的焕彩个体也会弹出奶油气泡，需显式新图鉴线索才计为新图鉴）。
+bool has_new_catch_cue_text(const std::vector<std::string>& texts);
+// 识别联机好友/友邻渔获提示（#1092：避免他人钓获气泡在跑鱼后被误计为本人钓获）。
+bool is_friend_catch_toast_text(std::string_view text);
+bool is_friend_catch_toast_texts(const std::vector<std::string>& texts);
 CatchOcrInfo extract_catch_info(const std::vector<std::string>& texts, bool dialogue_only = false);
 
 // 进食前零 OCR 空闲守卫（#52）：确认非大地图、无友邻来电、无对话气泡、非活跃抛线/收线。
@@ -299,6 +305,7 @@ struct AimCastOutcome {
     bool cancelled = false;
     bool cast_rejected = false;
     bool invalid_knob_early_abort = false;
+    bool dashed_aborted = false;
     bool competitor_aborted = false;
     bool stamina_exhausted = false;
     Point final_bobber{};
@@ -550,6 +557,9 @@ struct PatrolFishingConfig {
     std::string patrol_mode = "loop";  // "loop" | "one_way"
     std::string shore_mode = "contour_2d"; // "contour_2d" (默认 2D 等高线纯追踪) | "legacy_1d"
     CastStrategy cast_strategy = CastStrategy::V034Classic;
+    bool motion_lead = false;            // #884 甩狙 2.0 鱼影运动预判开关（默认关闭）
+    bool auto_calibrate_reticle = true;  // #887 独立标定瞄准首次自动标定开关（默认开启）
+    bool reticle_motion_lead = true;     // #887 独立标定瞄准移动鱼影提前量开关（默认开启）
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;
@@ -561,6 +571,7 @@ struct PatrolFishingConfig {
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
+    bool use_knock_audio = true;
     bool use_onnx = true;
     bool patrol_only = false;          // 仅执行海岸来回巡逻绕障测试，不掏竿也不钓鱼
     double bite_timeout_s = 20.0;      // [8.0, 40.0] 抛钩等咬超时（黄圈亮起前）

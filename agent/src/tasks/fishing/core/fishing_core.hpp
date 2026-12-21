@@ -127,13 +127,18 @@ struct WaitBiteOptions {
     double timeout_s = 12.0, deadline_s = 1e18, cancel_grace_s = 1.8;
     std::optional<Point> bobber_hint;
     bool strict_pond_result = false, check_stamina_hot = false, emit_metrics_and_shots = false;
+    bool use_knock_audio = false;
+    bool fast_bite = false;
+    bool retract_with_wait_on_knock_silence = false;
+    double calm_baseline_delay_s = 0.20;
     int cast_number = 0;
 };
 struct WaitBiteResult {
     WaitBiteOutcome outcome = WaitBiteOutcome::Timeout;
     double wait_s = 0.0;
     bool bite_by_ring = false;
-    Image early_frame, stamina_frame;
+    Image early_frame, stamina_frame, calm_button_baseline;
+    std::string bite_perf_log;
     std::string error_msg;
 };
 
@@ -158,6 +163,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx, const PatrolFishingConfi
                                       std::optional<Point> bobber_hint = std::nullopt,
                                       PatrolSessionStats* session_stats = nullptr, bool is_gold_shadow = false,
                                       bool strict_pond_result = false, bool already_bitten = false,
-                                      bool allow_visual_toast_fallback = false, double max_post_wait_s = 1.20);
+                                      bool allow_visual_toast_fallback = false, double max_post_wait_s = 1.20,
+                                      bool fast_bite = false);
 
 } // namespace petit::fishing_core

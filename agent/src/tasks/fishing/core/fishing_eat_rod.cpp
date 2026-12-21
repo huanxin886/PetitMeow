@@ -151,9 +151,9 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         ctx.clock->sleep_s(0.08);
         (void)ctx.touch->up(0);
 
-        // 单次收竿动画需 ~1.2-1.5s 才恢复空闲 HUD；保留 0.10s 早退轮询同时将窗口放宽至
-        // 1.55/1.75/1.85s，避免第 1 次收竿尚未结束就被第 2 次点击误复抛入水。
-        const double deadline = ctx.clock->now_s() + (attempt == 0 ? 1.55 : (attempt == 1 ? 1.75 : 1.85));
+        // 实测单次收竿动画需 ~1.70-1.85s 才恢复右侧工具轮空闲徽章；将首拍窗口设为 2.25s
+        // （配合 0.10s 早退轮询），确保一拍收竿稳定命中空闲态，杜绝 1.55s 提前超时触发第 2 次误复抛入水。
+        const double deadline = ctx.clock->now_s() + 2.25;
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 return false;
@@ -192,13 +192,72 @@ bool is_radiant_catch_text(const std::vector<std::string>& texts) {
     // 严格匹配「焕彩」，绝不将鱼种名「薄荷炫彩灯鱼」中的「炫彩」误判为焕彩个体。
     return joined.find("焕彩个体") != std::string::npos ||
            joined.find("焕发了新光彩") != std::string::npos ||
-           joined.find("焕彩") != std::string::npos;
+           joined.find("焕彩") != std::string::npos ||
+           joined.find("煥彩") != std::string::npos;
+}
+
+bool has_new_catch_cue_text(const std::vector<std::string>& texts) {
+    std::string joined;
+    for (const auto& t : texts) {
+        if (!joined.empty() && !t.empty()) joined.push_back(' ');
+        joined += t;
+    }
+    if (joined.empty()) return false;
+    if (joined.find("第一次") != std::string::npos ||
+        joined.find("首次") != std::string::npos ||
+        joined.find("初次") != std::string::npos ||
+        joined.find("新图鉴") != std::string::npos ||
+        joined.find("新圖鑑") != std::string::npos) {
+        return true;
+    }
+    std::string lower;
+    lower.reserve(joined.size());
+    for (unsigned char ch : joined) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    auto has_word_phrase = [&](std::string_view phrase) {
+        std::size_t pos = 0;
+        while ((pos = lower.find(phrase, pos)) != std::string::npos) {
+            const bool left_ok = (pos == 0) || !std::isalnum(static_cast<unsigned char>(lower[pos - 1]));
+            const std::size_t end = pos + phrase.size();
+            const bool right_ok = (end >= lower.size()) || !std::isalnum(static_cast<unsigned char>(lower[end]));
+            if (left_ok && right_ok) return true;
+            pos += phrase.size();
+        }
+        return false;
+    };
+    return has_word_phrase("my first") || has_word_phrase("first time");
+}
+
+bool is_friend_catch_toast_text(std::string_view text) {
+    if (text.empty()) return false;
+    static constexpr std::string_view kFriendMarkers[] = {
+        "好友", "友邻", "队友", "同伴", "玩家", "拜访", "访客", "帮助", "赠送", "送给", "送来", "的渔获",
+    };
+    for (const auto marker : kFriendMarkers) {
+        if (text.find(marker) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_friend_catch_toast_texts(const std::vector<std::string>& texts) {
+    for (const auto& t : texts) {
+        if (is_friend_catch_toast_text(t)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 CatchOcrInfo extract_catch_info(const std::vector<std::string>& texts, bool dialogue_only) {
     CatchOcrInfo info{};
     if (texts.empty()) return info;
     info.is_radiant = is_radiant_catch_text(texts);
+    if (dialogue_only) {
+        info.has_new_cue = has_new_catch_cue_text(texts);
+    }
 
     std::vector<std::string> cleaned_lines;
     cleaned_lines.reserve(texts.size());

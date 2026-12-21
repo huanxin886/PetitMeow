@@ -78,9 +78,9 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
       one_way(cfg_in.patrol_mode == "one_way"),
       use_contour_2d(cfg_in.shore_mode != "legacy_1d"),
       base_contour_offset(
-          (cfg_in.contour_offset_px_720 <= 55.0) ? 50.0 : std::clamp(cfg_in.contour_offset_px_720, 45.0, 220.0)),
+          (cfg_in.contour_offset_px_720 <= 55.0) ? 38.0 : std::clamp(cfg_in.contour_offset_px_720, 38.0, 220.0)),
       coast_track_offset(
-          use_contour_2d ? base_contour_offset : std::min(std::clamp(cfg_in.offset_px_720, 45.0, 220.0), 95.0)),
+          use_contour_2d ? base_contour_offset : std::min(std::clamp(cfg_in.offset_px_720, 38.0, 220.0), 95.0)),
       coastal_tracker(make_coastal_tracker_cfg(use_contour_2d, coast_track_offset)),
       last_hb_t(start_t),
       last_pitch_t(start_t),
@@ -95,6 +95,7 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
       pier_tuning(resolve_effective_pier_tuning(cfg_in.pier_tuning, &pier_tuning_src)),
       session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0, 0},
       eff_no_catch_s(cfg_in.effective_no_catch_stop_seconds()),
+      no_catch_alert("coastal_fishing", "coastal"),
       session_guard(ctx_in, "coastal_fishing", "coastal", start_t,
                     [this]() { return fishing_core::make_patrol_session_end_metric(res, session_stats); }),
       last_fp_poll_t(start_t),
@@ -137,7 +138,16 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
     stall_grace_until = start_t;
     session_stats.session_start_s = start_t;
     session_stats.session_id = session_guard.session_id();
+    {
+        detail::FishSessionStrategyMeta strategy_meta{};
+        strategy_meta.target_quality = cfg.target_quality;
+        strategy_meta.cast_strategy = detail::cast_strategy_wire_name(cfg.cast_strategy);
+        session_guard.set_strategy_meta(std::move(strategy_meta));
+    }
     no_catch_timer.start(start_t, static_cast<double>(eff_no_catch_s));
+    if (!cfg.patrol_only) {
+        no_catch_alert.start(start_t, route_metrics.paused_s());
+    }
     nav_trk.init(nav, start_t);
 
     detail::emit_info(
@@ -212,13 +222,15 @@ TickFlow CoastalPatrolSession::drive_cruise_tick(CoastalTickState& ts,
                                                  bool allow_sprint_now,
                                                  bool pier_blocks_sprint,
                                                  bool reset_false_lost,
-                                                 bool* out_sprint_fired) {
+                                                 bool* out_sprint_fired,
+                                                 bool sprint_disabled_mode) {
     CruiseControlOptions cruise_opts{};
     cruise_opts.enforce_outer_ring = true;
+    const bool eff_sprint = !sprint_disabled_mode && cfg.effective_continuous_sprint();
     cruise_opts.min_outer_ratio =
-        cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
+        eff_sprint ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
     cruise_opts.sprint_requested =
-        cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting && !pier_blocks_sprint;
+        eff_sprint && sprint_state.last_visual_sprinting && !pier_blocks_sprint;
     stick.set_motion_intent(intent);
     if (observed_cruise([&]() { return stick.drive_cruise(walk_angle_cmd, throttle_cmd, cruise_opts); })) {
         (void)cruise_fail_guard.note(true);
@@ -239,6 +251,29 @@ TickFlow CoastalPatrolSession::drive_cruise_tick(CoastalTickState& ts,
         }
     }
     return TickFlow::NextStep;
+}
+
+void CoastalPatrolSession::flip_back_to_side_180(OceanSide target_side, const char* log_prefix) {
+    if (target_side == OceanSide::None || side == OceanSide::None || side == target_side || ctx.should_stop()) {
+        return;
+    }
+    const double eff_dpp = stick.effective_deg_per_camera_px720(nav.calibrated_deg_per_camera_px());
+    const double half_px = std::clamp(180.0 / std::max(0.10, eff_dpp), 620.0, 960.0);
+    const double flip_sign = (side == OceanSide::Left) ? -1.0 : 1.0;
+    constexpr int kFlipSegs = 4;
+    for (int fi = 0; fi < kFlipSegs && !ctx.should_stop(); ++fi) {
+        const double seg_dx = flip_sign * (half_px / static_cast<double>(kFlipSegs));
+        if (stick.drag_camera(seg_dx, 0.0, 4, 0.015, false)) {
+            nav::record_cam_drag_yaw(nav, seg_dx);
+        }
+        ctx.clock->sleep_s(0.05);
+    }
+    if (ctx.should_stop()) {
+        return;
+    }
+    side = target_side;
+    last_known_side = target_side;
+    detail::emit_info(ctx, std::string(log_prefix) + coastal_side_cn(side));
 }
 
 bool CoastalPatrolSession::try_nav_recovery_tick(CoastalTickState& ts,
@@ -343,7 +378,7 @@ void CoastalPatrolSession::update_continuous_sprint(const ImageView& frame,
             // 则高度怀疑游戏侧左摇杆已断触丢失，主动抬起镜头指与左摇杆并校准重按外圈自愈，
             // 而角色正常前进且仅疾跑图标未亮时保持不断触左摇杆。
             const double no_fwd_s = std::max(0.0, sprint_now - last_confirmed_fwd_progress_t);
-            if (no_fwd_s >= 1.2 && sprint_now >= sprint_state.blind_reseat_cooldown_until) {
+            if (no_fwd_s >= 2.0 && sprint_now >= sprint_state.blind_reseat_cooldown_until) {
                 detail::emit_warn(ctx, "同代次连续 " + std::to_string(sprint_state.same_gen_dark_taps) +
                                            " 次点按疾跑仍未亮黄光（gen=" + std::to_string(cur_gen) +
                                            "），停止盲点并主动松杆校准重按左摇杆自愈……");
@@ -426,6 +461,10 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         return TickFlow::BreakLoop;
     }
     const ImageView last_nc_view = last_tick_frame.empty() ? ImageView{} : last_tick_frame.view();
+    if (!cfg.patrol_only) {
+        no_catch_alert.sync_paused_total(route_metrics.paused_s());
+        no_catch_alert.tick(ctx, ctx.clock->now_s());
+    }
     if (const auto nc_rc = check_no_catch_timeout(last_tick_frame.empty() ? nullptr : &last_nc_view);
         nc_rc == NoCatchCheckOutcome::StopGoal || nc_rc == NoCatchCheckOutcome::StopAbort) {
         return TickFlow::BreakLoop;
@@ -668,7 +707,7 @@ void CoastalPatrolSession::run() {
             nav_trk.end_tick(stick, ts.nav_did_discrete_step, ts.commanded_walk, ts.walk_angle, ts.walk_mag,
                              std::move(ts.frame), since, sprinting);
         }
-        ctx.clock->sleep_s(ts.scene.from_onnx ? 0.06 : 0.12);
+        ctx.clock->sleep_s(ts.scene.from_onnx ? (pier_tuning.pure_yaw_steer_enabled ? 0.02 : 0.06) : 0.12);
     }
 
     stop_cruise_timing();

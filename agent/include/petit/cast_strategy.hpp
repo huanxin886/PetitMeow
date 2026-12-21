@@ -11,16 +11,23 @@
 
 namespace petit {
 
-// 统一钓鱼抛竿策略（5 选 1，默认 V034Classic）。
+// 统一钓鱼抛竿策略（8 选 1，默认 V034Classic）。
 enum class CastStrategy {
-    V034Classic = 0,     // 0.3.4 经典算法（默认）：轻转、柔靠、宽容实线确认、保留全部 P0 修复
-    MobileRefined = 1,   // 移动微调：严格鱼心距离护栏、双次偏心收心与停滞重靠岸
-    CenterRecheck = 2,   // 落点复核微调（上游 PR #229/#246）：零提前量 + 松手前无遮罩全帧复核与原地重锚
-    FlickCast = 3,       // 甩枪直达（上游 PR #429 移动映射）：首段跨距射线圆周直达 + 稳态观测 + 复核松手
-    V037FastPrecise = 4, // 0.3.7 极速精准（基于 0.3.4 + 甩枪阻尼首跳 + Astra 10b 在途补偿与可达性预判）
+    V034Classic = 0,        // 0.3.4 经典算法（默认）：轻转、柔靠、宽容实线确认、保留全部 P0 修复
+    MobileRefined = 1,      // 移动微调：严格鱼心距离护栏、双次偏心收心与停滞重靠岸
+    CenterRecheck = 2,      // 落点复核微调（上游 PR #229/#246）：零提前量 + 松手前无遮罩全帧复核与原地重锚
+    FlickCast = 3,          // 直推快瞄（上游 PR #429/#905/#983）：首段跨距射线圆周直达 + 稳态观测 + 复核松手
+    V037FastPrecise = 4,    // 0.3.7 极速精准（基于 0.3.4 + 甩枪阻尼首跳 + Astra 10b 在途补偿与可达性预判）
+    V040Adaptive = 5,       // 4.0 全时段自适应（基于 0.3.7 分支：早/白/昏/夜全时段普适 + 更快收敛与干岸防误抛撤竿）
+    AdaptiveFlick = 6,      // 甩狙 2.0（上游 PR #884/#905）：分轴独立校准 + 镜头补偿 + 近岸微移 + 可选运动预判
+    IndependentReticle = 7, // 独立标定瞄准（上游 PR #887/#905/#937）：自动标定 + 8 方向可达椭圆与速度分档 + 40px 门禁
 };
 
-// 甩枪直达与落点复核的 720p 归一化算法常量（与上游 PR #229/#246/#429 对齐）。
+inline constexpr bool is_v037_or_newer(CastStrategy strategy) noexcept {
+    return strategy == CastStrategy::V037FastPrecise || strategy == CastStrategy::V040Adaptive;
+}
+
+// 甩枪直达与落点复核的 720p 归一化算法常量（与上游 PR #229/#246/#429 对齐，保持旧策略兼容）。
 inline constexpr double kCastDirectMinDist720 = 75.0;
 inline constexpr double kCastDirectUncalibratedScale = 0.78;
 inline constexpr double kCastDirectSettleS = 0.120;
@@ -36,6 +43,16 @@ inline constexpr double kCastCenterMaxStepPx720 = 30.0;
 inline constexpr double kCastCenterMaxFrac = 0.70;
 inline constexpr double kCastCenterNudgeSleepS = 0.065;
 inline constexpr double kCastCenterMinRemainS = 0.18;
+
+// 甩狙 2.0 / 独立标定瞄准（上游 PR #884/#887/#896/#937/#983）720p 归一化算法常量。
+inline constexpr double kAdaptiveDirectSettleS = 0.095;
+inline constexpr double kAdaptiveDirectSampleGapS = 0.015;
+inline constexpr double kAdaptiveDirectSlowGapS = 0.050;
+inline constexpr double kAdaptiveVerifyRadius720 = 85.0;
+inline constexpr double kAdaptiveCenterMinOffset720 = 17.0;
+inline constexpr double kAdaptiveCenterMaxStepPx720 = 52.0;
+inline constexpr double kAdaptiveCenterMaxFrac = 0.80;
+inline constexpr double kAdaptiveCenterNudgeSleepS = 0.050;
 
 // #712 196 点真机黄金标定常量（720P@240dpi & 1080P@280dpi）：
 // - 抛竿单指摇杆真实圆心 (1132, 526)@720P（用户自定义校准配置仍最高优先）；
@@ -294,11 +311,14 @@ inline constexpr const char* cast_strategy_to_string(CastStrategy strategy) noex
     case CastStrategy::CenterRecheck: return "center_recheck";
     case CastStrategy::FlickCast: return "flick_cast";
     case CastStrategy::V037FastPrecise: return "v037_fast_precise";
+    case CastStrategy::V040Adaptive: return "v040_adaptive";
+    case CastStrategy::AdaptiveFlick: return "adaptive_flick";
+    case CastStrategy::IndependentReticle: return "independent_reticle";
     }
     return "v034_classic";
 }
 
-// 解析抛竿策略枚举：默认严格比对 5 个小写标准名（供 S1 配置校验）；allow_normalize=true 时允许去首尾空白与大小写归一化。
+// 解析抛竿策略枚举：默认严格比对 8 个小写标准名（供 S1 配置校验）；allow_normalize=true 时允许去首尾空白与大小写归一化。
 inline bool try_parse_cast_strategy(std::string_view raw,
                                     CastStrategy& out,
                                     bool allow_normalize = false) noexcept {
@@ -321,6 +341,18 @@ inline bool try_parse_cast_strategy(std::string_view raw,
         }
         if (s == "v037_fast_precise") {
             out = CastStrategy::V037FastPrecise;
+            return true;
+        }
+        if (s == "v040_adaptive") {
+            out = CastStrategy::V040Adaptive;
+            return true;
+        }
+        if (s == "adaptive_flick") {
+            out = CastStrategy::AdaptiveFlick;
+            return true;
+        }
+        if (s == "independent_reticle") {
+            out = CastStrategy::IndependentReticle;
             return true;
         }
         return false;
@@ -408,6 +440,8 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
 
     case CastStrategy::CenterRecheck:
     case CastStrategy::FlickCast:
+    case CastStrategy::AdaptiveFlick:
+    case CastStrategy::IndependentReticle:
         p.cam_px_per_deg = 1.0 / 0.215;
         p.cam_deg_per_px = 0.215;
         p.cam_max_step_dx = 220.0;
@@ -439,22 +473,34 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.skip_initial_onnx_vel_probe = true;
         p.cap_coastal_onnx_bite_timeout = false;
 
-        p.predictive_lead = false;
-        p.direct_first_move = (strategy == CastStrategy::FlickCast);
+        p.predictive_lead = (strategy == CastStrategy::IndependentReticle);
+        p.direct_first_move = (strategy == CastStrategy::FlickCast ||
+                               strategy == CastStrategy::AdaptiveFlick ||
+                               strategy == CastStrategy::IndependentReticle);
         p.verify_fish_before_release = true;
-        p.loop_sleep_s = 0.085;
+        if (strategy == CastStrategy::AdaptiveFlick || strategy == CastStrategy::IndependentReticle) {
+            p.loop_sleep_s = (strategy == CastStrategy::AdaptiveFlick) ? 0.050 : 0.065;
+            p.max_solid_center_nudges = (strategy == CastStrategy::IndependentReticle) ? 1 : 2;
+            p.solid_nudge_min_edge_720 = kAdaptiveCenterMinOffset720;
+            p.solid_nudge_max_edge_720 = kAdaptiveVerifyRadius720;
+            p.solid_nudge_cap_px_720 = kAdaptiveCenterMaxStepPx720;
+            p.solid_nudge_frac = kAdaptiveCenterMaxFrac;
+            p.solid_nudge_sleep_s = kAdaptiveCenterNudgeSleepS;
+        } else {
+            p.loop_sleep_s = 0.085;
+            p.max_solid_center_nudges = 1;
+            p.solid_nudge_min_edge_720 = kCastCenterMinOffset720;
+            p.solid_nudge_max_edge_720 = kCastVerifyRadius720;
+            p.solid_nudge_cap_px_720 = kCastCenterMaxStepPx720;
+            p.solid_nudge_frac = kCastCenterMaxFrac;
+            p.solid_nudge_sleep_s = kCastCenterNudgeSleepS;
+        }
         p.enable_dist_stall_clamp = false;
         p.motion_clamp_min_sent_720 = 12.0;
         p.enable_static_rock_fast_miss = false;
         p.require_ai_solid_dist_gate = false;
         p.strict_geometric_candidate = false;
-        p.max_solid_center_nudges = 1;
-        p.solid_nudge_min_edge_720 = kCastCenterMinOffset720;
-        p.solid_nudge_max_edge_720 = kCastVerifyRadius720;
-        p.solid_nudge_cap_px_720 = kCastCenterMaxStepPx720;
-        p.solid_nudge_frac = kCastCenterMaxFrac;
         p.solid_nudge_max_stick_step = 24.0;
-        p.solid_nudge_sleep_s = kCastCenterNudgeSleepS;
 
         p.reel_immediate_hold_on_bite = true;
         p.stow_rod_after_coastal_attempt = false;
@@ -501,6 +547,57 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.fast_fish_miss_abort_ticks = 4;
         p.verify_fish_before_release = false;
         p.loop_sleep_s = 0.022;
+        p.enable_dist_stall_clamp = false;
+        p.motion_clamp_min_sent_720 = 12.0;
+        p.enable_static_rock_fast_miss = true;
+        p.require_ai_solid_dist_gate = false;
+        p.strict_geometric_candidate = false;
+        p.max_solid_center_nudges = 0;
+
+        p.reel_immediate_hold_on_bite = true;
+        p.stow_rod_after_coastal_attempt = false;
+        p.post_cast_pitch_passes = 2;
+        return p;
+
+    case CastStrategy::V040Adaptive:
+        // 4.0 全时段自适应（基于 0.3.7 极速精准独立分支）：
+        // 1) 更低首跳门槛 (32px @ 92%) + 更短微调静置 (36ms) + 18ms 高频在途追踪，缩短 1-2 帧瞄准收敛；
+        // 2) 全时段早/白/昏/夜按钮基线差分 + 暗夜低 V 红线放宽 + 340px 池塘可达包络与 4.0 干岸反向量撤竿。
+        p.high_conf_instant_score = 0.42;
+        p.cam_max_step_dx = 420.0;
+        p.cam_center_tol_px = 95.0;
+        p.cam_min_dy_up = 90.0;
+        p.cam_face_align_dx = 95.0;
+        p.cam_step_sleep_s = 0.085;
+        p.cam_max_iters = 2;
+        p.face_step_mag = 0.85;
+        p.face_step_dur_s = 0.13;
+        p.face_step_big_turn_dur_s = 0.16;
+        p.face_settle_s = 0.11;
+        p.approach_trigger_dist_720 = 335.0;
+        p.approach_ideal_dist_720 = 260.0;
+        p.far_ahead_dist_720 = 360.0;
+        p.far_ahead_cy_720 = 135.0;
+        p.cap_coastal_onnx_bite_timeout = true;
+
+        p.predictive_lead = true;
+        p.direct_first_move = false;
+        p.use_fixed_nominal_gain = true;
+        p.fast_damped_first_jump = true;
+        p.fast_first_jump_min_dist_720 = 32.0;
+        p.fast_first_jump_frac = 0.85;
+        p.min_solid_conf = 0.46;
+        p.occluded_max_dist_720 = 30.0;
+        p.require_real_fish_obs_for_occluded = false;
+        p.release_max_drift_720 = 20.0;
+        p.nudge_settle_s = 0.036;
+        p.release_max_dist_720 = 36.0;
+        p.micro_sweep_step_720 = 10.0;
+        p.enable_reachability_precheck = true;
+        p.disable_near_miss_probing = true;
+        p.fast_fish_miss_abort_ticks = 4;
+        p.verify_fish_before_release = false;
+        p.loop_sleep_s = 0.018;
         p.enable_dist_stall_clamp = false;
         p.motion_clamp_min_sent_720 = 12.0;
         p.enable_static_rock_fast_miss = true;

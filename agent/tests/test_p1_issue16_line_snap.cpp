@@ -1242,6 +1242,70 @@ PETIT_TEST(ChoiceDialogueEmptyNewCatchAndGenericObtainRejectedC1C2) {
         EXPECT_EQ(settled.fish_name.value_or(""), std::string("花尾燕魟"));
     }
 
+    // C1-d (#1301): 已收录鱼种的焕彩奶油气泡（无首次/新图鉴词）必须判 Caught + is_radiant=true，但 is_new_catch=false！
+    {
+        EXPECT_FALSE(petit::has_new_catch_cue_text({"钓到了少见的青鱼的焕彩个体！"}));
+        EXPECT_TRUE(petit::has_new_catch_cue_text({"第一次钓到青鱼的焕彩个体！"}));
+        EXPECT_TRUE(petit::has_new_catch_cue_text({"My first radiant carp!"}));
+        EXPECT_FALSE(petit::has_new_catch_cue_text({"radiant carp caught"}));
+
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"钓到了少见的青鱼的焕彩个体！", {380, 560, 300, 30}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = plain_dlg.clone();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = false;
+        sopts.max_dialogue_dismiss_clicks = 1;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.is_radiant);
+        EXPECT_FALSE(settled.is_new_catch);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("青鱼"));
+    }
+
+    // C1-e (#1301): 焕彩奶油气泡若同时含新图鉴线索（如「第一次」），则 is_radiant=true 且 is_new_catch=true。
+    {
+        Issue16Clock clk;
+        Issue16Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Rect droi = mapper.bottom_anchored_roi("dialogue_text", 4);
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"第一次钓到了青鱼的焕彩个体！", {droi.x + 12, droi.y + 10, 260, 30}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::NewCatch;
+        rr.dialogue_frame = plain_dlg.clone();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = true;
+        sopts.max_dialogue_dismiss_clicks = 1;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_TRUE(settled.is_radiant);
+        EXPECT_TRUE(settled.is_new_catch);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("青鱼"));
+    }
+
     // C2-a: 左栏通用「获得经验 +50」/「获得物品」（无鱼名）绝不单独凭「获得」放行 Caught！
     {
         Issue16Clock clk;
@@ -1298,6 +1362,73 @@ PETIT_TEST(ChoiceDialogueEmptyNewCatchAndGenericObtainRejectedC1C2) {
         EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
         EXPECT_EQ(settled.fish_name.value_or(""), std::string("花尾燕魟"));
         EXPECT_EQ(snap_ocr_calls, 0);
+    }
+}
+
+PETIT_TEST(PondLineSnap1092GuardsStaleAndFriendToast) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1) 好友/友邻渔获提示识别器单测
+    EXPECT_TRUE(petit::is_friend_catch_toast_text("好友热贝尔钓到了虹鳟鱼"));
+    EXPECT_TRUE(petit::is_friend_catch_toast_text("友邻 鹤玉 获得了 蓝鳍金枪鱼"));
+    EXPECT_FALSE(petit::is_friend_catch_toast_text("获得 虹鳟鱼 x1"));
+
+    // 2) #1092-a：鱼塘跑鱼回空闲时左栏仅有好友钓获气泡（含真鱼名且视觉曾弹出），绝不可误计为本人钓获！
+    {
+        Issue16Clock clk;
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.w >= 600) return {};
+            return {{"好友热贝尔钓到了 虹鳟鱼", {roi.x + 20, roi.y + 8, 160, 24}, 0.98}};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.saw_toast_visual_pop_in = true;
+        rr.end_frame = make_base_frame(1280, 720, true);
+        const petit::Rect tcrop = petit::catch_toast_capture_roi(mapper.roi("catch_toast"), 1280, 720);
+        rr.catch_toast_frames.push_back({rr.end_frame.crop(tcrop), tcrop});
+
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = true;
+        sopts.allow_visual_toast_fallback = true;
+        sopts.max_post_wait_s = 0.0;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+        EXPECT_FALSE(settled.fish_name.has_value());
+    }
+
+    // 3) #1092-b：起竿首帧左栏已有上一竿残余气泡（had_stale_baseline_toast=true）且本竿无新弹出，
+    //    即使 end_frame 左栏仍残留上一竿鱼名，也绝不可误计为本竿钓获！
+    {
+        Issue16Clock clk;
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.w >= 600) return {};
+            return {{"获得 虹鳟鱼 x1", {roi.x + 20, roi.y + 8, 140, 24}, 0.98}};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.had_stale_baseline_toast = true;
+        rr.saw_toast_visual_pop_in = false;
+        rr.end_frame = make_base_frame(1280, 720, true);
+
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = true;
+        sopts.allow_visual_toast_fallback = true;
+        sopts.max_post_wait_s = 0.0;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+        EXPECT_FALSE(settled.fish_name.has_value());
     }
 }
 

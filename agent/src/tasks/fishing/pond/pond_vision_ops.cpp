@@ -541,6 +541,14 @@ detail::PondSceneSegment detail::segment_pond_scene(const ImageView& frame,
     out.from_onnx = shared.from_onnx;
     out.water_px = shared.water_px;
     out.soil_px = shared.soil_px;
+    if (!out.water.mask_small.empty() && out.water_px > 0) {
+        const int removed = filter_decorative_tiled_water_mask(frame, out.water.mask_small, out.water_px);
+        if (removed > 0) {
+            const double full_area =
+                std::max(1.0, static_cast<double>(frame.width()) * static_cast<double>(frame.height()));
+            out.water.river_ratio = std::clamp(static_cast<double>(out.water_px) / full_area, 0.0, 1.0);
+        }
+    }
     return out;
 }
 

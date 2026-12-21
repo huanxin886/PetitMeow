@@ -635,16 +635,103 @@ inline void emit_metric_json(TaskContext& ctx, const JsonValue& obj) {
     common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
+struct FishSessionStrategyMeta {
+    std::string target_quality;  // "all" | "gold_priority" | "gold_only"
+    std::string patrol_strategy; // "white_line" | "white_line_legacy" | "water_edge" | "inner_bank"
+    std::string cast_strategy;   // "v034_classic" | "mobile_refined" | "center_recheck" | "flick_cast" | "v037_fast_precise" | "v040_adaptive" | "predictive_flick" | "adaptive_flick" | "independent_reticle"
+    std::string line_model;      // "v4" | "v6" | "v7" | "cv" | "v4_fallback_v7" | "v6_fallback_v7"
+
+    bool empty() const noexcept {
+        return target_quality.empty() && patrol_strategy.empty() &&
+               cast_strategy.empty() && line_model.empty();
+    }
+};
+
+inline std::string cast_strategy_wire_name(CastStrategy strategy) {
+    switch (strategy) {
+    case CastStrategy::V034Classic:
+        return "v034_classic";
+    case CastStrategy::MobileRefined:
+        return "mobile_refined";
+    case CastStrategy::CenterRecheck:
+        return "center_recheck";
+    case CastStrategy::FlickCast:
+        return "flick_cast";
+    case CastStrategy::V037FastPrecise:
+        return "v037_fast_precise";
+    case CastStrategy::V040Adaptive:
+        return "v040_adaptive";
+    case CastStrategy::AdaptiveFlick:
+        return "adaptive_flick";
+    case CastStrategy::IndependentReticle:
+        return "independent_reticle";
+    }
+    return {};
+}
+
+inline std::string format_effective_line_model(std::string_view requested,
+                                               std::string_view active,
+                                               bool has_ai,
+                                               bool fell_back) {
+    if (!has_ai) {
+        return "cv";
+    }
+    if (fell_back && !requested.empty() && !active.empty() && requested != active) {
+        return std::string(requested) + "_fallback_" + std::string(active);
+    }
+    if (!active.empty()) {
+        return std::string(active);
+    }
+    if (!requested.empty()) {
+        return std::string(requested);
+    }
+    return "cv";
+}
+
+inline void attach_strategy_meta(JsonValue& obj, const FishSessionStrategyMeta& meta) {
+    if (!meta.target_quality.empty()) {
+        obj.set("target_quality", meta.target_quality);
+    }
+    if (!meta.patrol_strategy.empty()) {
+        obj.set("patrol_strategy", meta.patrol_strategy);
+    }
+    if (!meta.cast_strategy.empty()) {
+        obj.set("cast_strategy", meta.cast_strategy);
+    }
+    if (!meta.line_model.empty()) {
+        obj.set("line_model", meta.line_model);
+    }
+}
+
 inline void emit_fish_session_start(TaskContext& ctx,
                                     std::string_view task,
                                     std::string_view mode,
-                                    std::string_view session_id) {
+                                    std::string_view session_id,
+                                    const FishSessionStrategyMeta* meta = nullptr) {
     if (!ctx.log) return;
     JsonValue obj = JsonValue::object();
     obj.set("task", std::string(task));
     obj.set("phase", "fish_session_start");
     obj.set("mode", std::string(mode));
     obj.set("session_id", std::string(session_id));
+    if (meta != nullptr) {
+        attach_strategy_meta(obj, *meta);
+    }
+    emit_metric_json(ctx, obj);
+}
+
+inline void emit_fish_session_meta(TaskContext& ctx,
+                                   std::string_view task,
+                                   std::string_view mode,
+                                   std::string_view session_id,
+                                   const FishSessionStrategyMeta& meta) {
+    if (!ctx.log || meta.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(task));
+    obj.set("phase", "fish_session_meta");
+    obj.set("mode", std::string(mode));
+    obj.set("session_id", std::string(session_id));
+    attach_strategy_meta(obj, meta);
     emit_metric_json(ctx, obj);
 }
 
@@ -665,6 +752,7 @@ struct FishCatchMetric {
     int reel_timeouts = 0;
     int timeouts = 0;
     double duration_s = 0.0;
+    FishSessionStrategyMeta strategy_meta{};
 };
 
 inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
@@ -692,6 +780,108 @@ inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
     obj.set("duration_s", round_metric_1dp(m.duration_s));
     emit_metric_json(ctx, obj);
 }
+
+/** #921/#960 确认钓获焕彩鱼时的即时推送指标（任务未中止时发出）。 */
+inline void emit_radiant_catch_alert(TaskContext& ctx,
+                                     std::string_view task,
+                                     std::string_view mode,
+                                     std::string_view fish_name,
+                                     int cast_index) {
+    if (!ctx.log || ctx.should_stop()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(task));
+    obj.set("phase", "fishing_radiant_catch");
+    obj.set("mode", std::string(mode));
+    if (!fish_name.empty()) {
+        obj.set("fish_name", std::string(fish_name));
+    }
+    obj.set("cast_index", std::max(0, cast_index));
+    emit_metric_json(ctx, obj);
+}
+
+/**
+ * #859 每任务 5 分钟（300 秒）连续无鱼获提醒追踪器。
+ *
+ * 独立于海岸无鱼获停止策略：
+ * - 有效持续无鱼获时长达到阈值（默认 300s）时发出一次 `active=true`（携带当前 `cycle`）；
+ * - 确认上鱼后重置计时，若此前处于激活态则递增 `cycle` 并发出 `active=false`；
+ * - 支持同步外部暂停累计秒数（如访问/网络重连），避免暂停期误报。
+ */
+class NoCatchAlertTracker {
+public:
+    static constexpr double kDefaultThresholdS = 300.0;
+
+    NoCatchAlertTracker(std::string task,
+                        std::string mode,
+                        double threshold_s = kDefaultThresholdS)
+        : task_(std::move(task)),
+          mode_(std::move(mode)),
+          threshold_s_(threshold_s > 0.0 ? threshold_s : kDefaultThresholdS) {}
+
+    void start(double now_s, double paused_total_s = 0.0) {
+        started_ = true;
+        active_ = false;
+        cycle_ = 0;
+        paused_total_s_ = std::max(0.0, paused_total_s);
+        last_catch_effective_s_ = effective_time(now_s);
+    }
+
+    void sync_paused_total(double paused_total_s) {
+        if (paused_total_s > paused_total_s_) {
+            paused_total_s_ = paused_total_s;
+        }
+    }
+
+    void tick(TaskContext& ctx, double now_s) {
+        if (!started_ || active_ || ctx.should_stop()) return;
+        const double elapsed_s = std::max(0.0, effective_time(now_s) - last_catch_effective_s_);
+        if (elapsed_s < threshold_s_) return;
+        active_ = true;
+        emit_state(ctx, true, elapsed_s);
+    }
+
+    void on_catch(TaskContext& ctx, double now_s) {
+        if (!started_) {
+            start(now_s, paused_total_s_);
+            return;
+        }
+        last_catch_effective_s_ = effective_time(now_s);
+        if (active_) {
+            active_ = false;
+            ++cycle_;
+            emit_state(ctx, false, 0.0);
+        }
+    }
+
+    bool active() const { return active_; }
+    int cycle() const { return cycle_; }
+
+private:
+    double effective_time(double now_s) const {
+        return now_s - paused_total_s_;
+    }
+
+    void emit_state(TaskContext& ctx, bool active, double elapsed_s) const {
+        if (!ctx.log) return;
+        JsonValue obj = JsonValue::object();
+        obj.set("task", task_);
+        obj.set("phase", "fishing_no_catch_alert");
+        obj.set("mode", mode_);
+        obj.set("active", active);
+        obj.set("cycle", cycle_);
+        obj.set("elapsed_s", round_metric_1dp(elapsed_s));
+        emit_metric_json(ctx, obj);
+    }
+
+    std::string task_;
+    std::string mode_;
+    double threshold_s_ = kDefaultThresholdS;
+    bool started_ = false;
+    bool active_ = false;
+    int cycle_ = 0;
+    double paused_total_s_ = 0.0;
+    double last_catch_effective_s_ = 0.0;
+};
 
 /** 轻量单竿失败事件（脱钩/等咬超时/收线超时），供悬浮窗实时调试面板即时记录，不进入账本入账阶段。 */
 inline void emit_fish_cast_result(TaskContext& ctx,
@@ -735,6 +925,7 @@ struct FishSessionEndMetric {
     int reel_timeouts = 0;
     int timeouts = 0;
     double duration_s = 0.0;
+    FishSessionStrategyMeta strategy_meta{};
 };
 
 inline void emit_fish_session_end(TaskContext& ctx, const FishSessionEndMetric& m) {
@@ -759,6 +950,9 @@ inline void emit_fish_session_end(TaskContext& ctx, const FishSessionEndMetric& 
     obj.set("reel_timeouts", m.reel_timeouts);
     obj.set("timeouts", std::max(m.timeouts, m.bite_timeouts + m.reel_timeouts));
     obj.set("duration_s", round_metric_1dp(m.duration_s));
+    if (!m.strategy_meta.empty()) {
+        attach_strategy_meta(obj, m.strategy_meta);
+    }
     emit_metric_json(ctx, obj);
 }
 
@@ -811,6 +1005,13 @@ public:
         return ctx_.clock ? std::max(0.0, ctx_.clock->now_s() - start_t_) : 0.0;
     }
 
+    void set_strategy_meta(FishSessionStrategyMeta meta) {
+        strategy_meta_ = std::move(meta);
+        if (!emitted_ && !strategy_meta_.empty()) {
+            emit_fish_session_meta(ctx_, task_, mode_, session_id_, strategy_meta_);
+        }
+    }
+
     void finish(std::string_view status, std::string_view interrupt_reason = {}) {
         if (emitted_) return;
         emitted_ = true;
@@ -821,6 +1022,9 @@ public:
         m.status = status;
         if (!interrupt_reason.empty()) {
             m.interrupt_reason = interrupt_reason;
+        }
+        if (m.strategy_meta.empty() && !strategy_meta_.empty()) {
+            m.strategy_meta = strategy_meta_;
         }
         m.duration_s = elapsed_s();
         emit_fish_session_end(ctx_, m);
@@ -833,6 +1037,7 @@ private:
     std::string session_id_;
     double start_t_ = 0.0;
     std::function<FishSessionEndMetric()> snapshot_fn_;
+    FishSessionStrategyMeta strategy_meta_{};
     bool emitted_ = false;
 };
 

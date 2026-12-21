@@ -65,7 +65,7 @@ struct CoastalTickState {
     Close3DBoulderHit b3d{};
 
     // Phase 4 输出（供 Phase 5 / 6 共享）
-    double eff_contour_offset = 50.0;
+    double eff_contour_offset = 38.0;
     std::optional<Contour2DPlan> contour_plan;
     BridgeGlideDecision glide{};
     bool contour_or_1d_lost = false;
@@ -123,7 +123,7 @@ struct CoastalPatrolSession {
     int eff_max_catches = 0;
     double eff_patrol_minutes = 0.0, deadline = 0.0;
     bool one_way = false, use_contour_2d = true;
-    double base_contour_offset = 50.0, coast_track_offset = 50.0;
+    double base_contour_offset = 38.0, coast_track_offset = 38.0;
     petit::coastal::CoastalContourTracker coastal_tracker;
     bool logged_seg_source = false, coast_patrol_use_map_nav = false, auto_map_init_tried = false;
 
@@ -141,9 +141,10 @@ struct CoastalPatrolSession {
     bool session_interrupted = false, network_fatal_triggered = false, visit_reset_used_since_catch = false;
     int eff_no_catch_s = 0;
     CoastalNoCatchTimer no_catch_timer;
+    detail::NoCatchAlertTracker no_catch_alert;
     detail::FishSessionMetricGuard session_guard;
 
-    OceanSide side = OceanSide::None, last_known_side = OceanSide::None, prev_pure_yaw_side = OceanSide::None;
+    OceanSide side = OceanSide::None, last_known_side = OceanSide::None;
     bool startup_joy_calibrated = false, startup_coast_checked = false, startup_rod_checked = false;
     bool startup_memo_checked = false, startup_fp_checked = false, lost_coast_stop_retry_used = false;
     double last_fp_poll_t = 0.0, last_rod_equip_t = -1e9, last_side_scan_t = -1e9, unknown_side_first_lost_t = -1e9;
@@ -157,8 +158,9 @@ struct CoastalPatrolSession {
     petit::coastal::CruiseFailGuard cruise_fail_guard;
     int consecutive_idle_reseat_fails = 0;
     PETIT_IF_DEBUG(double last_patrol_telemetry_log_t = -1e9;)
-    double prev_pure_yaw_dx = 0.0, ema_deep_oc = 0.0, ema_aw = 0.0, last_steer_input = 0.0;
-    bool ema_water_init = false, last_step_had_fwd_scroll = false, progress_since_last_bg = false;
+    petit::coastal::PureYawEdgePDController pure_yaw_pd;
+    double last_pure_yaw_t = -1e9, last_steer_input = 0.0;
+    bool last_step_had_fwd_scroll = false, progress_since_last_bg = false;
     int corner_slide_streak = 0, beach_guard_streak = 0, lost_coast_streak = 0, inland_grass_visit_streak = 0;
     double last_corner_slide_t = -1e9, contour_bump_boost_until = -1e9, glide_until = -1e9, last_real_ocean_t = -1e9;
     int boulder_streak = 0, boulder_miss_grace = 0, tidal_coral_dodge_streak = 0, pier_bypass_fail_streak = 0;
@@ -215,7 +217,10 @@ struct CoastalPatrolSession {
     bool refresh_frame_sprint_state(CoastalTickState& ts, bool allow_tap, bool* out_tapped_sprint = nullptr);
     TickFlow drive_cruise_tick(CoastalTickState& ts, double walk_angle_cmd, double throttle_cmd,
                                const char* intent, bool allow_sprint_now, bool pier_blocks_sprint,
-                               bool reset_false_lost = false, bool* out_sprint_fired = nullptr);
+                               bool reset_false_lost = false, bool* out_sprint_fired = nullptr,
+                               bool sprint_disabled_mode = false);
+    // R127/R128: 平视扫海若锁到相反海侧，立即经海面分段回正 180° 保持原巡逻方向，杜绝隐蔽折返。
+    void flip_back_to_side_180(OceanSide target_side, const char* log_prefix);
     fishing_core::PatrolNetAction apply_network_and_sync_pause(const NetworkRecoveryResult& nr);
     TickFlow apply_network_check_flow(const NetworkRecoveryResult& nr, bool reset_lost_streaks = true);
     bool apply_visit_reset_flow(const char* trigger_label, const char* recovery_failed_msg,

@@ -478,6 +478,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                     // 仅真正成功钓获上鱼才重置有效无鱼获计时器并恢复本段 VisitUnstuck 复位额度。
                     no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
                     no_catch_timer.reset(ctx.clock->now_s());
+                    no_catch_alert.sync_paused_total(route_metrics.paused_s());
+                    no_catch_alert.on_catch(ctx, ctx.clock->now_s());
                     visit_reset_used_since_catch = false;
                     exclude_xy.reset();
                     route_recast.reset();
@@ -571,7 +573,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                 ? 1
                                 : std::clamp(cast_prof.post_cast_pitch_passes, 1, 4));
                     }
-                    prev_pure_yaw_dx = 0.0;
+                    pure_yaw_pd.reset();
+                    last_pure_yaw_t = -1e9;
                     last_pitch_t = ctx.clock->now_s();
                     PETIT_IF_DEBUG(
                         const double dbg_now_end = ctx.clock->now_s();

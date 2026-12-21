@@ -47,6 +47,8 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
                                "分钟，竞争避让=" + std::string(cfg.avoid_competition ? "开" : "关"));
 
     fishing_core::PatrolSessionStats session_stats{"bazaar_bridge_fishing", "bazaar_bridge", {}, start_t, 0, 0, 0};
+    detail::NoCatchAlertTracker bazaar_no_catch_alert("bazaar_bridge_fishing", "bazaar_bridge");
+    bazaar_no_catch_alert.start(start_t, route_metrics.paused_s());
     bool session_interrupted = false;
     bool network_fatal_triggered = false;
     detail::FishSessionMetricGuard session_guard(
@@ -100,6 +102,8 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        bazaar_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+        bazaar_no_catch_alert.tick(ctx, ctx.clock->now_s());
         if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
             res.message = "已达目标上鱼数（" + std::to_string(res.total_catches) + " 条）";
             break;
@@ -235,6 +239,8 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             break;
         }
         if (f_res == FishAttemptResult::Caught) {
+            bazaar_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+            bazaar_no_catch_alert.on_catch(ctx, ctx.clock->now_s());
             ++catches_at_spot;
             misses_at_spot = 0;
             if (nav.active()) nav.notify_event_completed();

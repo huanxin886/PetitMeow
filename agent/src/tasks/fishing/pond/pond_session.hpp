@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -9,10 +11,14 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/cast_adaptive_v2.hpp"
+#include "petit/coastal_ai.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/line_route.hpp"
+#include "petit/nav/white_line_navigator.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/pond.hpp"
+#include "petit/pond_recheck_guard.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
 #include "petit/task_recovery.hpp"
@@ -21,6 +27,7 @@
 #include "../core/fishing_core.hpp"
 #include "../pond_cast_audit.hpp"
 #include "../pond_cast_gate.hpp"
+#include "pond_inner_bank.hpp"
 #include "../pond_patrol_guard.hpp"
 #include "../pond_stall_watchdog.hpp"
 #include "../pond_water_edge.hpp"
@@ -41,9 +48,28 @@ constexpr double kFloatConfirmWindowS = 1.75;
 constexpr int kFloatConfirmPolls = 10;
 constexpr double kFloatConfirmPollIntervalS = 0.14;
 constexpr int kMaxConsecutiveFloatUnverified = 3;
-constexpr double kCastDistance720 = 260.0;
+constexpr double kCastDistance720 = 360.0;
 constexpr double kLockRadius720 = 42.0;
 constexpr double kHeadingForward = -VirtualJoystick::kPi / 2.0;
+constexpr double kPondTopDownDegPerPx720 = 0.48;
+
+inline double pond_corner_yaw_dx(double turn_deg) noexcept {
+    if (std::abs(turn_deg) < 12.0) return 0.0;
+    const double sign = (turn_deg >= 0.0) ? 1.0 : -1.0;
+    const double abs_deg = std::abs(turn_deg);
+    return sign * std::clamp(105.0 + abs_deg * 1.89, 130.0, 275.0);
+}
+
+struct V040FishLutGuard {
+    CoastalAiBundle* ai = nullptr;
+    FishDetLutConfig prev{};
+    bool active = false;
+    ~V040FishLutGuard() {
+        if (active && ai != nullptr) {
+            ai->fish.set_lut_config(prev);
+        }
+    }
+};
 constexpr double kPondSprintFullHoldSettleS = 0.055;
 constexpr double kPondSprintTapDebounceS = 1.5;
 constexpr double kPondSprintStepDurS = 0.18;
@@ -159,18 +185,25 @@ struct PondPatrolSession {
     PatrolFishingResult& out;
 
     double start_s = 0.0, deadline = 0.0;
+    V040FishLutGuard v040_lut_guard{};
     int escaped = 0, timeouts = 0;
     detail::FishSessionMetricGuard session;
     int catch_limit = 0;
     Size geometry{};
     Rect safe{};
     int server_minute = -1, locked_water_side = 0;
-    bool using_v4_line_model = false, line_model_fell_back = false, water_edge_enabled = false;
+    bool using_v4_line_model = false, line_model_fell_back = false, inner_bank_enabled = false, water_edge_enabled = false;
+    int water_edge_miss_streak = 0;
+    bool water_edge_fallback_active = false;
     std::string active_line_model, last_water_edge_fallback_reason;
     const InlandSegmenterAI* inland_ai = nullptr;
+    InnerBankRoute inner_bank_route{};
+    int last_inner_bank_rejoin_dx_720 = 0;
     PondCastGateStats cast_gate_stats{};
     PondFailSkipZone fail_skip_zone{};
     PondSkipAuditTracker skip_audit{};
+    int wl_consec_red_knobs = 0;
+    double wl_last_red_knob_t = -1e9;
     double last_cast_gate_log_s = -1e9;
     PondFastAimWindow fast_aim_window{};
 
@@ -182,10 +215,18 @@ struct PondPatrolSession {
     double last_call_check_s = 0.0, heading = kHeadingForward;
 
     int ui_blocked_frames = 0, non_idle_hud_ticks = 0, route_lost_frames = 0, post_move_lost_recoveries = 0;
+    bool retried_line_loss_popup = false;
     int dead_end_ticks = 0, unchanged_moves = 0, low_texture_steps = 0, reliable_still = 0;
     int consecutive_float_unverified = 0, before_step_ticks = 0;
     double reliable_still_since = 0.0, prev_heading = kHeadingForward, before_step_s = -1e9;
     double before_step_move_angle = kHeadingForward;
+    nav::SlidingWindowStallGuard pond_all_day_stall_guard{};
+    double running_mode_cum_yaw_deg = 0.0, running_mode_lap_yaw_deg = 0.0, running_mode_lap_start_s = 0.0;
+    int running_mode_lap_move_steps = 0, running_mode_laps = 0, running_mode_slew_count = 0;
+    int running_mode_backward_blocks = 0;
+    int last_corner_turn_sign = 0, corner_turn_burst_steps = 0, post_turn_forward_steps = 0;
+    double last_corner_turn_s = -1e9, corner_turn_burst_deg = 0.0, corner_turn_cooldown_until_s = -1e9;
+    detail::NoCatchAlertTracker pond_no_catch_alert{"PetitInlandLakeFishing", "pond"};
     bool moved = false, rod_select_attempted = false, rod_seen_once = false, has_prev_route = false;
     bool fishing_last_tick = false, skip_search_once = false, chain_fish_ready = false;
     Point prev_nearest{};
@@ -249,7 +290,9 @@ struct PondPatrolSession {
     void release_sprint_hold(TouchReleaseReason reason);
     void reset_guide_back_memory();
     void reset_stall_heal();
+    void maybe_count_running_lap();
     void apply_camera_yaw_rotation(double yaw_deg);
+    bool run_white_line_running_mode();
     int handle_net_boundary(const ImageView& frame, bool require_visual_hint);
     void emit_startup_route_diag(const detail::PondSceneSegment& scene, std::string_view status_name);
 

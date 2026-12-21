@@ -422,7 +422,22 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
                             has_center_guide_modal_cue(frame, *ctx.mapper));
 
     if (!idle_now || popup_cue || blurred_modal_hint) {
+        // 非默认钓竿皮肤或未切竿导致 is_idle_hud=false 但主世界右上工具栏（络米足迹/背包）清晰可见时，
+        // 优先核查右上小 ROI 工具栏 OCR 直接放行，避免误松摇杆与 2/3 帧卡顿，且绝不触发全屏弹窗 OCR。
+        if (!idle_now && !popup_cue && !blurred_modal_hint &&
+            has_pond_main_world_toolbar_ocr(ctx, frame, fp)) {
+            state.hidden_hud_miss_streak = 0;
+            state.hidden_hud_diag_logged = false;
+            return PondPopupGuardOutcome::Ok;
+        }
         stick.release_all(TouchReleaseReason::Interact);
+        // 刚钓上鱼或收杆瞬间主世界 HUD 淡入约需 0.2~0.4s，前 2 帧纯非空闲态（无弹窗线索/模糊遮挡）
+        // 直接短等 0.12s 画面淡入复检，避免立刻触发 ~1.9s 全屏 OCR 导致原地发呆 2~4 秒。
+        if (!idle_now && !popup_cue && !blurred_modal_hint && state.hidden_hud_miss_streak < 2) {
+            ++state.hidden_hud_miss_streak;
+            ctx.clock->sleep_s(0.12);
+            return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        }
         if (pond_internal::try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/blurred_modal_hint || !idle_now)) {
             state.reset_after_overlay();
             return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
@@ -437,12 +452,22 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
             return PondPopupGuardOutcome::Ok;
         }
         if (!idle_now) {
-            if (!popup_cue && has_pond_main_world_toolbar_ocr(ctx, frame, fp)) {
-                state.hidden_hud_miss_streak = 0;
-                state.hidden_hud_diag_logged = false;
-                return PondPopupGuardOutcome::Ok;
-            }
             ++state.hidden_hud_miss_streak;
+            // 安全遮罩/手机界面自恢复：连续 4 帧未知遮挡时先轻点左侧空白暗幕退出，
+            // 连续 8 帧仍受阻时补 1 次安全返回键，避免偶发手机界面弹起直接中断长跑任务。
+            if (state.hidden_hud_miss_streak == 4 && ctx.touch && ctx.mapper) {
+                const Rect safe_backdrop_r = detail::map_720(*ctx.mapper, 80.0, 360.0, 4.0, 4.0);
+                emit_info(ctx, "鱼塘主界面连续 4 帧被未知界面遮挡，尝试点击左侧安全空白区关闭");
+                (void)ctx.touch->click(safe_backdrop_r.x, safe_backdrop_r.y);
+                ctx.clock->sleep_s(0.40);
+                return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+            }
+            if (state.hidden_hud_miss_streak == 8 && ctx.touch) {
+                emit_info(ctx, "鱼塘主界面连续 8 帧被未知界面遮挡，尝试单次安全返回键恢复");
+                (void)ctx.touch->click_key(4);
+                ctx.clock->sleep_s(0.45);
+                return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+            }
             if (state.hidden_hud_miss_streak >= 12) {
                 state.hidden_hud_diag_logged = true;
                 emit_warn(ctx, "鱼塘巡逻主界面工具栏连续 12 帧被未知界面遮挡，安全停止触控");
@@ -500,14 +525,19 @@ void apply_pond_tuning_json_obj(const JsonValue& obj, PondTuningConfig& dst, boo
     rd_dbl("wl_min_fish_cy_720", 95.0, 360.0, dst.wl_min_fish_cy_720);
     rd_dbl("wl_max_fish_dist_720", 120.0, 420.0, dst.wl_max_fish_dist_720);
     rd_dbl("confirm_settle_moving_s", 0.04, 0.40, dst.confirm_settle_moving_s);
-    rd_dbl("confirm_settle_still_s", 0.04, 0.40, dst.confirm_settle_still_s);
+    rd_dbl("confirm_settle_still_s", 0.02, 0.40, dst.confirm_settle_still_s);
     rd_int("post_move_lost_recoveries", 1, 15, dst.post_move_lost_recoveries);
     rd_bool("skip_pitch_after_catch_if_fish", dst.skip_pitch_after_catch_if_fish);
     rd_int("post_fish_pitch_passes", 0, 3, dst.post_fish_pitch_passes);
     rd_dbl("cruise_step_s", 0.0, 1.5, dst.cruise_step_s);
     rd_dbl("wl_fast_bite_timeout_s", 5.0, 40.0, dst.wl_fast_bite_timeout_s);
+    rd_bool("fast_bite", dst.fast_bite);
     rd_bool("allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback);
-    rd_dbl("post_reel_wait_s", 0.2, 2.5, dst.post_reel_wait_s);
+    rd_dbl("post_reel_wait_s", 0.15, 2.5, dst.post_reel_wait_s);
+    rd_bool("patrol_only", dst.running_mode);
+    rd_bool("running_mode", dst.running_mode);
+    rd_int("target_laps", 0, 100, dst.running_mode_target_laps);
+    rd_int("running_mode_target_laps", 0, 100, dst.running_mode_target_laps);
 }
 
 } // namespace
@@ -576,6 +606,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
     };
     rd_norm_str("patrol_source", "invalid_patrol_source", normalize_pond_patrol_source, cfg.patrol_source);
     (void)rd_strict_bool("water_edge_fallback", "invalid_water_edge_fallback", cfg.water_edge_fallback);
+    (void)rd_strict_bool("trial_cast_mode", "invalid_trial_cast_mode", cfg.trial_cast_mode);
     rd_norm_str("line_model", "invalid_line_model", normalize_inland_line_model, cfg.line_model);
     if (const auto* custom = root.value.find("custom_hsv")) {
         if (!custom->is_string()) cfg.error = "invalid_custom_hsv"; else cfg.custom_hsv = custom->as_string();
@@ -611,7 +642,7 @@ bool wl_fish_reachable_720(const FishShadow& fish,
                            const PondFishingConfig& cfg,
                            const PondTuningConfig& tuning) {
     if (cfg.route_material != "white_line" ||
-        cfg.fishing.cast_strategy != CastStrategy::V037FastPrecise) {
+        !is_v037_or_newer(cfg.fishing.cast_strategy)) {
         return true;
     }
     const double s = std::max(0.25, scale);

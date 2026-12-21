@@ -2130,12 +2130,17 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
     if (!sleep_guarded(0.020)) {
         return false;
     }
-    // 副触点抬起后向仍在按住的左摇杆补发一次原位保活 MOVE（不抬指、不改代次），稳固左指持续输入焦点。
+    // 副触点抬起后向仍在按住的左摇杆补发一次微幅外圈保活 MOVE（±0.015 rad 真实位移而非 0px 同点），
+    // 确保 Unity/Android 在 ACTION_POINTER_UP 后稳定维持左指焦点、不脱落摇杆且不改代次。
     if (resume_move && moving_ && current_mag_ >= 0.02 && touch_.is_pressed(kMoveContact) &&
         !check_stop_and_cleanup()) {
-        const Point move_pt = stick_target(current_angle_, current_mag_);
         const double target_r = radius_px() * current_mag_;
-        (void)tracked_move(kMoveContact, move_pt.x, move_pt.y, target_r, TouchReleaseReason::NormalHold);
+        const Point nudge_pt = stick_target(current_angle_ + 0.015, current_mag_);
+        const Point move_pt = stick_target(current_angle_, current_mag_);
+        (void)tracked_move(kMoveContact, nudge_pt.x, nudge_pt.y, target_r, TouchReleaseReason::NormalHold);
+        if (sleep_guarded(0.010) && touch_.is_pressed(kMoveContact)) {
+            (void)tracked_move(kMoveContact, move_pt.x, move_pt.y, target_r, TouchReleaseReason::NormalHold);
+        }
     }
     return !check_stop_and_cleanup();
 }

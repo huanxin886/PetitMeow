@@ -189,9 +189,16 @@ public:
     bool ready() const { return !base_template_.empty() && !templates_full_.empty(); }
     int max_template_dim() const { return max_bite_dim_; }
 
+    // #1068：以浮漂坐标为中心生成 240x240*s（向上偏移 40*s 覆盖感叹号）局部检索 ROI，并裁剪至 bite_search 区间内。
+    static Rect fast_bite_local_roi(Point bobber,
+                                    const CoordMapper& mapper,
+                                    int frame_w,
+                                    int frame_h);
+
     std::optional<BiteHit> detect(const ImageView& frame,
                                   const CoordMapper& mapper,
-                                  BiteDetectStats* out_stats = nullptr);
+                                  BiteDetectStats* out_stats = nullptr,
+                                  const Rect* override_search_roi = nullptr);
 
     // WaitBite 超快 HSV 门控：可选采样主动作钮外圈亮金环 + 紧凑浮标邻域（或无 hint 时稀疏网格），总计 < 2,000 px。
     // 已由 CastButtonWatcher 单独监控按钮环的 30Hz 等咬主回路可传 sample_cast_ring=false 省去重复 252px 采样。

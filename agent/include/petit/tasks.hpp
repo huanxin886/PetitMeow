@@ -15,6 +15,7 @@
 #include "petit/common/runtime/clock.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/footprints_scheduler.hpp"
 #include "petit/frame_stamp.hpp"
@@ -165,6 +166,7 @@ struct TaskContext {
     const ResourceResolver* resolver = nullptr;
     VisionBundle* vision = nullptr;
     const CoastalAiBundle* coastal_ai = nullptr;
+    IKnockGate* knock_gate = nullptr;
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;
@@ -284,6 +286,7 @@ struct FixedFishingConfig {
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
+    bool use_knock_audio = true;
     bool auto_aim = false;            // 兼容 v0.1 单测直抛默认；from_json 按 #19 默认 true
     bool require_fish_shadow = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true
     bool recenter_water_after_catch = false; // 结构体默认 false 兼容旧单测；from_json 随 auto_aim 默认 true
@@ -316,6 +319,34 @@ enum class FishingStopReason {
     CaptureFailed,
     NetworkFatal,
 };
+
+// 统一归类钓鱼停止原因的致命性与用户日志级别（OK/WARN/ERR），防止早停或非法配置误报为成功。
+inline bool fishing_stop_reason_is_fatal(FishingStopReason reason) noexcept {
+    return reason == FishingStopReason::CaptureFailed ||
+           reason == FishingStopReason::InvalidCustomStop ||
+           reason == FishingStopReason::NetworkFatal;
+}
+
+inline const char* fishing_stop_reason_log_level(FishingStopReason reason) noexcept {
+    switch (reason) {
+    case FishingStopReason::CompletedMaxCasts:
+    case FishingStopReason::CustomTargetCatchesReached:
+    case FishingStopReason::CustomDurationReached:
+        return "OK";
+    case FishingStopReason::CaptureFailed:
+    case FishingStopReason::InvalidCustomStop:
+    case FishingStopReason::NetworkFatal:
+        return "ERR";
+    case FishingStopReason::Stopped:
+    case FishingStopReason::BagFullOrToolBroken:
+    case FishingStopReason::RejectCastSpot:
+    case FishingStopReason::OutOfStaminaNoFood:
+    case FishingStopReason::EatCircuitBroken:
+    case FishingStopReason::LoopLimitReached:
+    default:
+        return "WARN";
+    }
+}
 
 enum class ReelOutcome {
     Caught,
@@ -366,6 +397,7 @@ struct ReelResult {
     Image end_frame;
     Image best_toast_full_frame; // 仅在开启焕彩鱼获自动截图时记录高分弹窗对应的全帧，默认为空零开销
     std::vector<CatchToastFrame> catch_toast_frames;
+    bool had_stale_baseline_toast = false; // 起竿首帧左栏已存在上一竿残余气泡/常驻白字（#1092 防残余气泡误计钓获）
     bool saw_toast_visual_pop_in = false; // 相对起竿基线新弹出左侧暗底白字战利品横幅（区分 recent_reel_frames 盲兜底）
     bool ended_near_red_tension = false;  // 退出前 1.2s 内存在红线紧绷或高张力脉冲区间
     std::vector<Image> snap_check_crops;  // 最多 3 帧扩展 center_toast 裁剪（idle_streak==1 / end_frame / pre_idle）
@@ -390,9 +422,22 @@ struct FixedFishingResult {
     std::string error_code;
 };
 
+struct ReelButtonVisual {
+    double bright_yellow_ratio = 0.0;
+    double white_ratio = 0.0;
+    double spool_core_fill = 0.0;
+    bool has_yellow_ripple = false;
+    bool has_reel_spool = false;
+};
+
+ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
+                                            const CoordMapper& mapper,
+                                            const ImageView& calm_baseline = {});
+
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
-                         IlluminantCache& illum_cache);
+                         IlluminantCache& illum_cache,
+                         const ImageView& calm_button_baseline = {});
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg);
 

@@ -2156,9 +2156,10 @@ PETIT_TEST(CoastSkyBandRejectAndIdleHudWorldInteractPillsSafe) {
         const std::string iid = "synth_auto_jump_01";
         (void)write_synthetic_island(tmp.path, iid, grid, calib);
 
-        // 在 jump_prompt ROI (924,343,136x136) 内绘制亮黄色跳跃按钮（H≈25, S≈230, V≈245，占比 ~45%）
+        // 在 jump_prompt ROI (924,343,136x136) 内绘制紧凑亮黄色跳跃按钮（64x64 <= max_span=86，含中心白色上行箭头图标）
         petit::Image ledge_frame = make_solid(1280, 720, 90, 120, 95);
-        fill_rect_bgr(ledge_frame, 945, 364, 92, 92, 24, 215, 245);
+        fill_rect_bgr(ledge_frame, 960, 379, 64, 64, 24, 215, 245);
+        fill_rect_bgr(ledge_frame, 984, 403, 16, 16, 245, 245, 245);
 
         V6FakeClock clk;
         JumpTraceTouch tb;

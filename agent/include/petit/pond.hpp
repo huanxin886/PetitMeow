@@ -26,43 +26,49 @@ struct PondTuningConfig {
     // 2. 持续水体算法找鱼与刹停
     bool water_watch_enabled = true;
     int water_watch_slice_ms = 40;         // 巡航切片内水体抓帧间隔（ms）
-    double water_watch_min_score = 58.0;   // 非金鱼影最低水体差分评分（过滤弱水纹，防高频误刹）
+    double water_watch_min_score = 38.0;   // 非金鱼影最低水体差分评分（兼顾游动真鱼与抗弱水纹误刹）
     double water_watch_false_brake_cooldown_s = 2.0;
     double water_watch_confirm_fail_cooldown_s = 1.2;
-    bool water_watch_during_guide_back = false;
+    bool water_watch_during_guide_back = true;
     bool allow_fish_during_turn = true;    // 弯道/回线时是否允许找鱼
 
-    // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 消除远距 req_r 超限撤竿）
+    // 3. 候选鱼影排序与可达包络（白线 V037FastPrecise 对齐真实鱼竿抛距，不再漏掉近中岸与上半池真鱼）
     bool prefer_closest_fish = true;       // 优先锁定距脚底最近的可达鱼影
     bool skip_confirm_when_still = true;   // 静止态且全量检鱼高分命中时复用当前分割直锁（省 ~0.85s + 消 confirm_failed）
     bool direct_turn_to_fish_on_sight = true; // 见鱼直接低幅值转向面水并开钓（消除停下不转身原地 confirm_failed）
-    double confirm_min_score = 50.0;       // 直锁最低鱼影分（覆盖真实鱼影并过滤远岸假影）
+    double confirm_min_score = 30.0;       // 直锁最低鱼影分（衔接 conf_fish=0.24，覆盖亮水/斜角真鱼）
     double confirm_match_radius_720 = 200.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
     double turn_to_fish_mag = 0.42;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
     int corner_red_sidestep_ms = 280;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
-    double wl_min_fish_cy_720 = 190.0;     // 白线高吞吐模式最小 720p Y
-    double wl_max_fish_dist_720 = 245.0;   // 白线高吞吐模式最大 720p 脚距
-    double confirm_settle_moving_s = 0.10;
-    double confirm_settle_still_s = 0.04;
+    double wl_min_fish_cy_720 = 135.0;     // 白线高吞吐模式最小 720p Y（覆盖拐角对角鱼影，防跨岸由 evaluate_pond_cast_gate 单岸校验兜底）
+    double wl_max_fish_dist_720 = 365.0;   // 白线高吞吐模式最大 720p 脚距（覆盖近中池与拐角对角抛距，配合单岸校验防跨塘误抛）
+    double confirm_settle_moving_s = 0.06;
+    double confirm_settle_still_s = 0.02;
 
     // 4. 巡逻步长、尖角恢复与视角链式衔接
     int post_move_lost_recoveries = 6;
     bool skip_pitch_after_catch_if_fish = true;
     int post_fish_pitch_passes = 0;        // 钓获后压俯视角次数（0~3；实机验证 0 提速连钓）
-    double cruise_step_s = 0.80;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认
+    double cruise_step_s = 0.04;           // >0 时覆写直道巡航步长（秒），0 使用自适应默认（0.04s 配合 ~400ms ONNX 形成 ~2.3Hz 闭环，防疾跑冲过 90° 拐角）
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
+    bool fast_bite = false;                // #1068 鱼塘可选快速咬钩识别（浮漂 240x240 局部 ROI + 0.20s 全区保底 + 逐竿性能日志）
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
     double post_reel_wait_s = 0.15;        // 收线后 OCR/视觉补等上限（秒）
+
+    // 6. 跑步模式（只巡逻不钓鱼，专用于纯左/右锁水、强转镜与单向前进多圈验证）
+    bool running_mode = false;
+    int running_mode_target_laps = 0;      // >0 时按累计转角每 360° 计 1 圈，跑满后自动汇总停机
 };
 
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
     PondTuningConfig tuning{};
     std::string route_material = "white_line";
-    std::string patrol_source = "white_line"; // #707/#727 巡逻路线来源："white_line"(默认) / "water_edge"(贴岸水缘)
-    bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志
+    std::string patrol_source = "white_line"; // #707/#727/#885/#890/#905 巡逻路线来源："white_line"(默认) / "white_line_legacy"(旧版白线) / "water_edge"(贴岸水缘) / "inner_bank"(分段环塘内岸)
+    bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志（连续 3 次丢岸自动回退，岸线恢复自动切回）
+    bool trial_cast_mode = false;             // #793 七格鱼塘试投模式（默认关闭）
     std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
     std::string custom_hsv;
     bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
@@ -98,6 +104,12 @@ PondSceneSegment segment_pond_scene(const ImageView& frame,
                                     const InlandSegmenterAI* inland_seg = nullptr,
                                     bool allow_onnx = true);
 
+// 过滤水域掩膜中被误判为水体的亮青色发光圆点瓷砖广场（"蓝灯"地砖），保留真实早/白/昏/夜池塘水体。
+// 返回被剔除的 small-mask 像素数，并同步更新 water_px（原图尺度近似像素数）。
+int filter_decorative_tiled_water_mask(const ImageView& frame,
+                                       Image& water_mask_small,
+                                       int& water_px);
+
 // #578 侧方靠鱼纯横移策略：横向接近即可够到岸边时不提前前移，避免底部/侧方鱼影滑出视野。
 struct PondShoreApproach {
     bool left = false;
@@ -108,6 +120,29 @@ struct PondShoreApproach {
 };
 
 PondShoreApproach choose_pond_shore_approach(Point feet, Point fish, double scale = 1.0) noexcept;
+
+// #900 鱼塘贴岸早退前轻点朝水面转身常数与决策计划：
+// 当角色已贴近水边（init_shore_dist <= 95px）或无水掩膜但已近鱼（<= 260px）触发 0 步靠岸早退，
+// 且目标方位含 left/right/backward 时，轻点 0.10s 朝水面转身再开抛；目标在正前方时 0 按键直接抛竿。
+inline constexpr double kShoreAlreadyAtEdgePx720 = 95.0;
+inline constexpr double kShoreFaceTurnPulseS = 0.10;
+inline constexpr double kShoreApproachCloseFishPx720 = 260.0;
+
+struct PondShoreFaceTurnPlan {
+    PondShoreApproach approach{};
+    std::optional<double> init_shore_dist_px_720;
+    bool already_at_edge = false;
+    bool already_close_no_mask = false;
+    bool needs_face_turn = false;
+    double turn_pulse_s = 0.0;
+    double turn_angle = 0.0;
+};
+
+PondShoreFaceTurnPlan plan_pond_shore_face_turn(Point feet,
+                                                Point fish,
+                                                const ImageView& water_mask,
+                                                Size frame_size,
+                                                double scale = 1.0) noexcept;
 
 // #578 拐弯单调转向锁（带累计偏航预算 _pivot_cum_dx）：
 // 仅在对称 80-90° 水平线且预算未耗尽（cum_dx < 700, ticks <= 5）时防左右震荡；
@@ -123,9 +158,9 @@ struct PondPivotLockState {
         cum_dx = 0.0;
     }
 
-    // 回正阈值放宽至 38°（对齐 #578）。
-    void maybe_unlock_aligned(double bearing_deg) noexcept {
-        if (std::abs(bearing_deg) <= 38.0) {
+    // 回正解锁：默认 38°（兼容旧单测与 white_line_legacy），#896 标准白线传入 20°。
+    void maybe_unlock_aligned(double bearing_deg, double unlock_deg = 38.0) noexcept {
+        if (std::abs(bearing_deg) <= unlock_deg) {
             reset();
         }
     }
@@ -213,7 +248,8 @@ PondReelOutcome reel_pond_cast(TaskContext& ctx,
                                int& timeouts,
                                bool already_bitten = false,
                                bool allow_visual_toast_fallback = false,
-                               double max_post_wait_s = 1.20);
+                               double max_post_wait_s = 1.20,
+                               bool fast_bite = false);
 
 } // namespace detail
 } // namespace petit

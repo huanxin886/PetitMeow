@@ -200,7 +200,7 @@ public:
     static constexpr double kMoveStartDwellMaxS = 0.250;         // 可配置低帧驻留硬上限
     static constexpr double kReseatDwellDecayStableWindowS = 45.0; // 连续稳定满推超过 45s 后自动回落 1 档防整局迟钝
     static constexpr double kCameraDegPerPx720 = kCameraBaseDegPerPx720;
-    static constexpr double kMaxCameraSegDx720 = 220.0;
+    static constexpr double kMaxCameraSegDx720 = 280.0;
     static constexpr double kMaxCameraSegDy720 = 130.0;
 
     using TimelineSink = std::function<void(const TouchTimelineSample&)>;

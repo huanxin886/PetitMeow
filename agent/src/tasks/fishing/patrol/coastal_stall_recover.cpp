@@ -158,41 +158,60 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         (void)stick.tap_slot("jump_button", 0.04, stick.is_multitouch());
     }
     int cleared = 0;
-    // R103 一级脱困（深海转角单向滑出，不改变海侧方向、严禁中途错误掉头）：
-    // 当角色顶在深海空气墙转角停滞时，视野里仍有水域且非巨石死角、非深草坪堵死，
-    // 先保持同向巡海，向陆侧转镜头约 55° 并沿带陆侧偏移的方向滑步 0.75s 脱离拐角；
-    // 仅当 12s 内连续 2 次滑出仍卡死（确认真物理尽头）才降级进入后续绕障/掉头。
-    if ((ctx.clock->now_s() - last_corner_slide_t) > 12.0) {
+    // R119 一级脱困（深海直角单向转角滑出，不改变海侧方向、严禁中途错误掉头）：
+    // 当角色顶在 90° 深海空气墙转角停滞时，分段向陆侧转镜头约 80°（2×175px，而非旧版 47°），
+    // 并关闭 stop_on_front_ocean 避免刚转身即被拐角残余前水秒中断，沿带陆侧偏移方向滑步 0.80s 彻底脱离直角；
+    // 仅当 15s 内连续 3 次滑出仍卡死才降级进入后续绕障/掉头。
+    if ((ctx.clock->now_s() - last_corner_slide_t) > 15.0) {
         corner_slide_streak = 0;
     }
+    // 仅在真正贴近深海/前水转角时才走深海转角一级滑出；
+    // 若在宽浅滩/沙滩中部顶到珊瑚礁石（aw<16% 且 fw<8% 且离海>95px），直接交由下方阶梯内陆绕障绕过礁石，
+    // 避免连触发 3 次无效滑出耗尽 quick_stall_streak 后被迫中途错误掉头。
+    const double deep_ahead_water_ratio = ts.deep_ahead_water_ratio;
+    const bool at_water_corner =
+        (deep_ahead_water_ratio >= 0.16 ||
+         coast.ahead_corridor_water_ratio >= 0.16 ||
+         coast.feet_water_ratio >= 0.08 ||
+         (contour_plan.has_value() && contour_plan->player_ocean_dist_px <= 95.0));
     const bool can_corner_slide_escape =
         !boulder_deadend_stall && side != OceanSide::None &&
-        corner_slide_streak < 2 &&
+        at_water_corner &&
+        corner_slide_streak < 3 &&
         (coast.ocean_ratio >= 0.05 || scene.tidal_ratio >= 0.25) &&
         scene.inland_grass_ratio < 0.35 && !ctx.should_stop();
     if (can_corner_slide_escape) {
         ++corner_slide_streak;
         last_corner_slide_t = ctx.clock->now_s();
-        const double inland_turn_px = (side == OceanSide::Left) ? 210.0 : -210.0;
+        const bool deep_right_angle =
+            (deep_ahead_water_ratio >= 0.28 || coast.feet_water_ratio >= 0.16);
+        const int turn_segs = deep_right_angle ? 2 : 1;
+        const double turn_seg_px =
+            (side == OceanSide::Left)
+                ? (deep_right_angle ? 175.0 : 210.0)
+                : (deep_right_angle ? -175.0 : -210.0);
         stick.release_camera(TouchReleaseReason::SharpTurn);
         stick.release_move(TouchReleaseReason::SharpTurn);
-        if (stick.drag_camera(inland_turn_px, 0.0, 4, 0.016, false)) {
-            if (nav.active()) nav_trk.pending_cam_dx += inland_turn_px;
+        for (int ts_i = 0; ts_i < turn_segs && !ctx.should_stop(); ++ts_i) {
+            if (stick.drag_camera(turn_seg_px, 0.0, 4, 0.015, false)) {
+                if (nav.active()) nav_trk.pending_cam_dx += turn_seg_px;
+            }
+            if (ts_i + 1 < turn_segs) ctx.clock->sleep_s(0.03);
         }
         if (!ctx.should_stop()) {
             const double slide_ang = (side == OceanSide::Left)
-                                         ? (-VirtualJoystick::kPi * 0.5 + 0.32)
-                                         : (-VirtualJoystick::kPi * 0.5 - 0.32);
+                                         ? (-VirtualJoystick::kPi * 0.5 + 0.30)
+                                         : (-VirtualJoystick::kPi * 0.5 - 0.30);
             const auto sr = walk_coastal_guarded(
-                ctx, stick, nav, slide_ang, 0.75, side, coast_track_offset,
-                /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/true,
+                ctx, stick, nav, slide_ang, 0.80, side, coast_track_offset,
+                /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
                 /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
                 0.02, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, true);
-            if (sr != GuardWalkStatus::Stopped) {
+            if (sr != GuardWalkStatus::Stopped && sr != GuardWalkStatus::Stalled) {
                 cleared = 1;
                 detail::emit_info(ctx, "深海转角一级滑出脱困完成（第 " +
                                            std::to_string(corner_slide_streak) +
-                                           "/2 次，保持原方向继续巡海）");
+                                           "/3 次，保持原方向继续巡海）");
             }
         }
     }
