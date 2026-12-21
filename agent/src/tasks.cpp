@@ -664,7 +664,10 @@ bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& ma
     if (has_mobile_rod_hud_fallback(frame, mapper)) {
         return true;
     }
-    return has_main_world_corner_hud_visual(frame, mapper);
+    // 钓鱼抛竿入水/等咬/咬钩期间左上手机与右上背包仍常驻显示，唯有右侧工具轮圆钮会隐藏；
+    // 必须同时确认工具轮圆钮可见，避免钓鱼态被误判为空闲 HUD 锁死浮漂确认与安全收竿。
+    return has_main_world_corner_hud_visual(frame, mapper) &&
+           has_tool_wheel_cream_badge(frame, mapper);
 }
 
 bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {

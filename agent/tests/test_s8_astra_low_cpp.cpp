@@ -287,16 +287,38 @@ void test_vis01_idle_hud_decoupled_from_rod_equipped() {
     check(!probe.is_idle_hud(blank.view(), mapper), "VIS-01 blank frame is not idle HUD");
     check(!probe.is_rod_equipped(blank.view(), mapper), "VIS-01 blank frame has no rod equipped");
 
-    // 场景 B：左上手机 (42,18,44,58) 与右上背包 (1186,22,60,54) 具暖色角标，但右下无钓竿图标。
-    petit::Image hud_no_rod(1280, 720, 3, 0);
+    // 场景 B1：仅左上手机与右上背包常驻、右侧工具轮圆钮隐藏（典型抛竿入水/等咬态）-> 必须判为非空闲 HUD。
+    petit::Image hud_fishing_active(1280, 720, 3, 0);
     // 手机暖色: r > 175 && g > 145 && b < 155
-    hud_no_rod.fill_rect_bgr(petit::Rect{48, 24, 30, 40}, 80, 180, 220);
+    hud_fishing_active.fill_rect_bgr(petit::Rect{48, 24, 30, 40}, 80, 180, 220);
     // 背包暖色: r > 165 && g > 115 && b < 120
-    hud_no_rod.fill_rect_bgr(petit::Rect{1192, 28, 44, 38}, 60, 150, 210);
+    hud_fishing_active.fill_rect_bgr(petit::Rect{1192, 28, 44, 38}, 60, 150, 210);
+    check(!probe.is_idle_hud(hud_fishing_active.view(), mapper),
+          "VIS-01 active fishing (corner icons without tool wheel) is not idle HUD");
+
+    // 场景 B2：主世界空闲无竿（手机+背包+右侧米白工具轮圆钮可见，右下无钓竿图标）-> is_idle_hud && !is_rod_equipped 为真。
+    petit::Image hud_no_rod = hud_fishing_active.clone();
+    const petit::Point wheel = mapper.point("tool_wheel");
+    // 绘制米白圆盘（r<=34）+ 内部深色工具笔画（r<=14）
+    for (int dy = -36; dy <= 36; ++dy) {
+        for (int dx = -36; dx <= 36; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > 34 * 34) continue;
+            const int px = wheel.x + dx;
+            const int py = wheel.y + dy;
+            if (px < 0 || py < 0 || px >= 1280 || py >= 720) continue;
+            std::uint8_t* p = hud_no_rod.row(py) + px * 3;
+            if (d2 <= 12 * 12) {
+                p[0] = 60; p[1] = 70; p[2] = 90; // 深色工具笔画
+            } else {
+                p[0] = 220; p[1] = 235; p[2] = 240; // 米白圆盘底色与亮圈
+            }
+        }
+    }
 
     const bool idle = probe.is_idle_hud(hud_no_rod.view(), mapper);
     const bool rod = probe.is_rod_equipped(hud_no_rod.view(), mapper);
-    check(idle, "VIS-01 main-world corner icons make is_idle_hud true");
+    check(idle, "VIS-01 main-world corner icons + tool wheel make is_idle_hud true");
     check(!rod, "VIS-01 absent rod icon keeps is_rod_equipped false");
     check(idle && !rod, "VIS-01 is_idle_hud && !is_rod_equipped is reachable");
 }
