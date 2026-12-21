@@ -200,7 +200,7 @@ class StarOrderReminderScheduler(
         if (!options.fishingAutoCheckEnabled) return false
         if (quote.remainingQuota <= 0 || quote.orders.isEmpty()) return false
         val ageMs = nowMs - (quote.hourEpoch * HOUR_MS)
-        if (ageMs < -EARLY_SKEW_MS || ageMs >= STALE_CUTOFF_MS) return false
+        if (ageMs < -EARLY_SKEW_MS || ageMs >= PATROL_PUBLISH_CUTOFF_MS) return false
         if (options.isSilentAtEpochMs(quote.hourEpoch * HOUR_MS, zoneId())) return false
 
         val qualified = quote.orders.filter {
@@ -279,6 +279,8 @@ class StarOrderReminderScheduler(
         const val EARLY_SKEW_MS: Long = 5_000L
         /** 超过整点 60 秒后跳过推送，避免休眠/恢复后补发旧提醒（#632）。 */
         const val STALE_CUTOFF_MS: Long = 60_000L
+        /** #1268 巡逻查单结果超过本轮 53 秒时限时跳过推送，防止临近整点窗口尾部误发。 */
+        const val PATROL_PUBLISH_CUTOFF_MS: Long = 53_000L
         private const val MIN_POLL_STEP_MS: Long = 1_000L
 
         /** 纯函数整点判定：覆盖提前 ≤5s 误差、60s 过期丢弃与同整点去重。 */

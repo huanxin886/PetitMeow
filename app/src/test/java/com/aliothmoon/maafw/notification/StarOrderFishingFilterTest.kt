@@ -178,5 +178,52 @@ class StarOrderFishingFilterTest {
                 isNull(),
             )
         }
+
+        // #1268 巡逻结果到达时间 >= 53s 时跳过推送
+        assertFalse(scheduler.deliverFishingPatrolQuote(quote, nowMs = activeTop + 53_000L))
+        assertTrue(scheduler.deliverFishingPatrolQuote(quote, nowMs = activeTop + 52_999L))
+    }
+
+    @Test
+    fun `quiet periods cap at 4, zh-TW markers and localized display mapper work, and placeholder accounts are ignored`() {
+        // 1) 超过 4 段免打扰时截断为前 4 段（1 主段 + 3 附加段）
+        val settings = NotificationSettings(
+            starOrderQuietEnabled = "true",
+            starOrderQuietPeriods = "23-8,10-11,12-13,14-15,16-17,18-19",
+        )
+        val parsed = StarOrderFishingOptions.fromSettings(settings)
+        assertEquals(StarOrderFishingOptions.MAX_QUIET_PERIODS, parsed.allQuietPeriods.size)
+        assertEquals(3, parsed.extraQuietPeriods.size)
+        assertEquals("23-8,10-11,12-13,14-15", parsed.encodeQuietPeriods())
+        assertTrue(parsed.isSilentAtHour(14))
+        assertFalse(parsed.isSilentAtHour(16))
+
+        // 2) 繁体中文未知星球/接單後揭曉与名称本地化映射
+        val quote = StarOrderQuote(
+            hourEpoch = 500_000L,
+            remainingQuota = 1,
+            orders = listOf(
+                StarOrderEntry(baseReward = 800, senderName = "來自未知星球", dishName = "接單後揭曉"),
+                StarOrderEntry(baseReward = 600, senderName = "热贝尔", dishName = "卡拉红汁炖肉", stock = 1),
+            ),
+            partial = false,
+        )
+        val localized = StarOrderFilterEngine.formatQuoteText(quote) { raw ->
+            when (raw) {
+                "热贝尔" -> "熱貝爾"
+                "卡拉红汁炖肉" -> "卡拉紅醬燉肉"
+                else -> raw
+            }
+        }
+        assertTrue(localized.contains("① 未知星球 · 未知料理"))
+        assertTrue(localized.contains("② 熱貝爾 · 卡拉紅醬燉肉"))
+
+        // 3) 忽略空串与 "default" 占位账号
+        val tracker = StarOrderDailyQuotaTracker(ZoneId.of("Asia/Shanghai"))
+        assertEquals("CN:234567", tracker.resolveActiveAccount("", "CN:234567"))
+        assertEquals("CN:234567", tracker.resolveActiveAccount("default", "CN:234567"))
+        assertEquals(null, tracker.resolveActiveAccount("default", "   "))
+        assertFalse(tracker.isKnownAccount("default"))
+        assertFalse(tracker.isKnownAccount(""))
     }
 }

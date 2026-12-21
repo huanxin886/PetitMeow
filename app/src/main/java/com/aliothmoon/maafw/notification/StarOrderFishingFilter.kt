@@ -53,11 +53,11 @@ data class StarOrderFishingOptions(
     val extraQuietPeriods: List<StarOrderQuietPeriod> = emptyList(),
 ) {
     val allQuietPeriods: List<StarOrderQuietPeriod>
-        get() = listOf(primaryQuiet) + extraQuietPeriods
+        get() = (listOf(primaryQuiet) + extraQuietPeriods).take(MAX_QUIET_PERIODS)
 
     fun isSilentAtHour(hour: Int): Boolean {
         if (!quietEnabled) return false
-        return primaryQuiet.contains(hour) || extraQuietPeriods.any { it.contains(hour) }
+        return allQuietPeriods.any { it.contains(hour) }
     }
 
     fun isSilentAtEpochMs(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): Boolean {
@@ -72,6 +72,8 @@ data class StarOrderFishingOptions(
     companion object {
         const val DEFAULT_MIN_BASE_REWARD: Int = 600
         const val MAX_BASE_REWARD: Int = 1000
+        /** #1268 最多支持 4 段免打扰时段（1 主段 + 最多 3 附加段）。 */
+        const val MAX_QUIET_PERIODS: Int = 4
         val VALID_BASE_REWARDS: List<Int> = listOf(150, 200, 300, 400, 450, 600, 750, 800, 1000)
         val DEFAULT_PRIMARY_QUIET: StarOrderQuietPeriod = StarOrderQuietPeriod(23, 8)
 
@@ -81,6 +83,7 @@ data class StarOrderFishingOptions(
         fun parseQuietPeriods(raw: String): List<StarOrderQuietPeriod> {
             val parsed = raw.split(",")
                 .mapNotNull { StarOrderQuietPeriod.parse(it) }
+                .take(MAX_QUIET_PERIODS)
             return if (parsed.isEmpty()) listOf(DEFAULT_PRIMARY_QUIET) else parsed
         }
 
@@ -91,7 +94,7 @@ data class StarOrderFishingOptions(
                 minBaseReward = normalizeMinBaseReward(settings.starOrderMinBaseReward.trim().toIntOrNull()),
                 quietEnabled = settings.starOrderQuietEnabled.toPrefBoolean(default = false),
                 primaryQuiet = periods.first(),
-                extraQuietPeriods = periods.drop(1),
+                extraQuietPeriods = periods.drop(1).take(MAX_QUIET_PERIODS - 1),
             )
         }
     }
@@ -143,6 +146,12 @@ sealed interface StarOrderFilterOutcome {
 object StarOrderFilterEngine {
     const val HIDDEN_DISH_MARKER = "接单后揭晓"
     const val UNKNOWN_PLANET_MARKER = "来自未知星球"
+    private val HIDDEN_DISH_MARKERS = setOf(HIDDEN_DISH_MARKER, "接單後揭曉")
+    private val UNKNOWN_PLANET_MARKERS = setOf(UNKNOWN_PLANET_MARKER, "來自未知星球")
+
+    fun isHiddenDish(raw: String): Boolean = raw.trim() in HIDDEN_DISH_MARKERS
+
+    fun isUnknownPlanet(raw: String): Boolean = raw.trim() in UNKNOWN_PLANET_MARKERS
 
     private fun sanitizeField(raw: String): String =
         raw.filter { it.isLetterOrDigit() || it == '·' }.take(24)
@@ -191,20 +200,25 @@ object StarOrderFilterEngine {
         )
     }
 
-    fun formatQuoteText(quote: StarOrderQuote): String {
+    fun formatQuoteText(
+        quote: StarOrderQuote,
+        displayNameMapper: (String) -> String = { it },
+    ): String {
         val lines = quote.orders
             .sortedByDescending { it.baseReward }
             .mapIndexed { idx, order ->
+                val mappedSender = displayNameMapper(order.senderName).ifBlank { order.senderName }
                 val sender = when {
-                    order.senderName == UNKNOWN_PLANET_MARKER -> "未知星球"
-                    order.senderName.isBlank() -> "未知"
-                    else -> order.senderName
+                    isUnknownPlanet(order.senderName) -> "未知星球"
+                    mappedSender.isBlank() -> "未知"
+                    else -> mappedSender
                 }
-                val hidden = order.dishName == HIDDEN_DISH_MARKER
+                val hidden = isHiddenDish(order.dishName)
+                val mappedDish = displayNameMapper(order.dishName).ifBlank { order.dishName }
                 val dish = when {
                     hidden -> "未知料理"
-                    order.dishName.isBlank() -> "未知"
-                    else -> order.dishName
+                    mappedDish.isBlank() -> "未知"
+                    else -> mappedDish
                 }
                 val stockBadge = when {
                     hidden || order.dishName.isBlank() || order.stock == null -> "❓"
@@ -252,29 +266,51 @@ class StarOrderDailyQuotaTracker(
         return DAY_FMT.format(local.toLocalDate())
     }
 
-    fun isKnownAccount(accountKey: String?): Boolean =
-        !accountKey.isNullOrBlank() && ACCOUNT_REGEX.matches(accountKey)
+    fun isKnownAccount(accountKey: String?): Boolean {
+        val trimmed = accountKey?.trim() ?: return false
+        if (trimmed.isEmpty() || trimmed.equals(PLACEHOLDER_ACCOUNT_ID, ignoreCase = true)) {
+            return false
+        }
+        return ACCOUNT_REGEX.matches(trimmed)
+    }
+
+    /**
+     * #1268 忽略空串与 `"default"` 占位账号，依次从主/备账号标识中解析有效账号。
+     */
+    fun resolveActiveAccount(primary: String?, fallback: String? = null): String? {
+        val candidates = listOf(primary, fallback)
+        for (raw in candidates) {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isNotEmpty() && !trimmed.equals(PLACEHOLDER_ACCOUNT_ID, ignoreCase = true)) {
+                return trimmed
+            }
+        }
+        return null
+    }
 
     fun isExhausted(accountKey: String?, epochMs: Long): Boolean {
         if (!isKnownAccount(accountKey)) return false
+        val normalized = accountKey!!.trim()
         val day = gameDayKey(epochMs)
         synchronized(this) {
-            return exhaustedByDayAndAccount[day]?.contains(accountKey) == true
+            return exhaustedByDayAndAccount[day]?.contains(normalized) == true
         }
     }
 
     fun markExhausted(accountKey: String?, epochMs: Long) {
         if (!isKnownAccount(accountKey)) return
+        val normalized = accountKey!!.trim()
         val day = gameDayKey(epochMs)
         synchronized(this) {
             // 仅保留当日记录，切日自动清理过期状态
             exhaustedByDayAndAccount.keys.retainAll(setOf(day))
-            exhaustedByDayAndAccount.getOrPut(day) { LinkedHashSet() }.add(accountKey!!)
+            exhaustedByDayAndAccount.getOrPut(day) { LinkedHashSet() }.add(normalized)
         }
     }
 
     companion object {
         private const val GAME_DAY_ROLLOVER_HOUR: Long = 6L
+        private const val PLACEHOLDER_ACCOUNT_ID: String = "default"
         private val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
         private val ACCOUNT_REGEX = Regex("^CN:[0-9]{6,32}$")
     }
