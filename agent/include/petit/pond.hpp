@@ -40,8 +40,8 @@ struct PondTuningConfig {
     double confirm_match_radius_720 = 200.0; // 复核跨帧匹配半径（720p px，防游动/刹停偏移误拒）
     double turn_to_fish_mag = 0.42;        // 见鱼原地转向面水左摇杆幅值（只转身少前冲，防脱线回线）
     int corner_red_sidestep_ms = 280;      // 红球卡角时沿白线切线侧移脱角时长（ms，0 禁用）
-    double wl_min_fish_cy_720 = 135.0;     // 白线高吞吐模式最小 720p Y（覆盖拐角对角鱼影，防跨岸由 evaluate_pond_cast_gate 单岸校验兜底）
-    double wl_max_fish_dist_720 = 365.0;   // 白线高吞吐模式最大 720p 脚距（覆盖近中池与拐角对角抛距，配合单岸校验防跨塘误抛）
+    double wl_min_fish_cy_720 = 185.0;     // 白线高吞吐模式最小 720p Y（过滤上半池超抛距红球/clamped 死鱼；实测全部成功钓获 y>=204）
+    double wl_max_fish_dist_720 = 350.0;   // 白线高吞吐模式最大 720p 脚距（实测最大成功抛距 338.6px，避免超距 clamped 撤竿损耗）
     double confirm_settle_moving_s = 0.06;
     double confirm_settle_still_s = 0.02;
 

@@ -3009,7 +3009,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         effective_bite_timeout_s = std::max(
                             effective_bite_timeout_s, std::min(16.0, cfg.bite_timeout_s + 4.0));
                     } else if (k_silent >= kKnockSilenceSeconds) {
-                        detail::emit_info(ctx, "连续 5.5 秒未闻碰钩声，判定未入鱼口提前收竿");
+                        detail::emit_info(ctx, "连续 7.5 秒未闻碰钩声，判定未入鱼口提前收竿");
                         (void)retract_cast_and_wait(ctx);
                         cast_cancelled = true;
                         break;

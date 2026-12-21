@@ -2611,7 +2611,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             rbh.ai_used &&
                             (rbh.ai_label == ReticleClass::Solid) &&
                             (drift_720 <= eff_v037_release_max_drift_720) &&
-                            ((rbh.ai_confidence >= 0.78 && nearby_d_720 <= 85.0) ||
+                            ((rbh.ai_confidence >= 0.88 && nearby_d_720 <= 125.0) ||
+                             (rbh.ai_confidence >= 0.78 && nearby_d_720 <= 85.0) ||
                              (rbh.ai_confidence >= 0.68 && nearby_d_720 <= 62.0));
                         const bool solid_core_ready =
                             high_conf_solid_fast_release ||
