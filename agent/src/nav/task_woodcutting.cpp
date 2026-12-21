@@ -12,6 +12,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/nav/woodcut_orchard.hpp"
 #include "petit/nav/woodcut_side.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/network_recovery.hpp"
@@ -53,6 +54,9 @@ public:
     }
 
     bool run() {
+        if (cfg.route_style == "orchard_select") {
+            return nav::run_woodcut_orchard_route(ctx, cfg);
+        }
         if (cfg.route_style == "low_angle_backward") {
             return run_low_angle_backward();
         }

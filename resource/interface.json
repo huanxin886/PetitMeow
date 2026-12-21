@@ -9187,6 +9187,74 @@
               }
             }
           }
+        },
+        {
+          "name": "orchard_select",
+          "label": "林区地图选树巡收（实验）",
+          "option": [
+            "Wood_OrchardCode",
+            "Wood_OrchardHeading",
+            "Wood_AutoEat"
+          ],
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "route_style": "orchard_select",
+                "species_mode": "all"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_OrchardCode": {
+      "type": "input",
+      "label": "林区选树码（留空仅扫图）",
+      "description": "粘贴选树器导出的选树码（格式：<12位版本>|<树坐标列表>|<禁行点列表>）；留空时将采样当前视野版本指纹。",
+      "inputs": [
+        {
+          "name": "orchard_code",
+          "label": "选树码",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^([0-9a-f]{12}\\|-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,63}\\|(-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,99})?)?$"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "orchard_code": "{orchard_code}"
+          }
+        }
+      }
+    },
+    "Wood_OrchardHeading": {
+      "type": "select",
+      "label": "选树巡收初始朝向",
+      "description": "同列相邻树木优先推进方向（默认向北）。",
+      "default_case": "north",
+      "cases": [
+        {
+          "name": "north",
+          "label": "向北（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_heading": "north"
+              }
+            }
+          }
+        },
+        {
+          "name": "south",
+          "label": "向南",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_heading": "south"
+              }
+            }
+          }
         }
       ]
     },

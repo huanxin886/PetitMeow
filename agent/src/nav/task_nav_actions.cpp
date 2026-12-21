@@ -29,6 +29,7 @@
 #include "petit/nav/route_planner.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "petit/nav/voxel_detector.hpp"
+#include "petit/nav/woodcut_orchard.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
 #include "../chop_viewgen_ai.hpp"
@@ -1192,8 +1193,37 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             std::transform(rs.begin(), rs.end(), rs.begin(), [](unsigned char ch) {
                 return static_cast<char>(std::tolower(ch));
             });
-            if (rs == "white_line" || rs == "low_angle_backward") {
+            if (rs == "white_line" || rs == "low_angle_backward" || rs == "orchard_select") {
                 c.route_style = std::move(rs);
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("orchard_code")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            c.orchard_code = f->as_string();
+            const bool has_non_ws = std::any_of(
+                c.orchard_code.begin(), c.orchard_code.end(), [](unsigned char ch) {
+                    return !std::isspace(ch);
+                });
+            if (has_non_ws && !nav::OrchardSelection::parse(c.orchard_code).has_value()) {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("orchard_heading")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string oh = f->as_string();
+            std::transform(oh.begin(), oh.end(), oh.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (oh == "north" || oh == "south") {
+                c.orchard_heading = std::move(oh);
             } else {
                 c.valid = false;
             }
