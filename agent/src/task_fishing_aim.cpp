@@ -4208,6 +4208,21 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     }
     if (const auto* v = obj.find("avoid_competition"); v && v->is_bool()) cfg.avoid_competition = v->as_bool();
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) cfg.auto_eat = v->as_bool();
+    if (const auto* v = obj.find("auto_resupply_food"); v && v->is_bool()) {
+        cfg.auto_resupply_food = v->as_bool();
+    }
+    if (const auto* v = obj.find("resupply_recipe"); v && v->is_string() && !v->as_string().empty()) {
+        cfg.resupply_recipe = v->as_string();
+    }
+    if (const auto* v = obj.find("resupply_shop_loops"); v && v->is_number()) {
+        cfg.resupply_shop_loops = std::clamp(v->as_int(10), 1, 50);
+    }
+    if (const auto* v = obj.find("resupply_max_quality"); v && v->is_string() && !v->as_string().empty()) {
+        cfg.resupply_max_quality = v->as_string();
+    }
+    if (const auto* v = obj.find("max_resupplies"); v && v->is_number()) {
+        cfg.max_resupplies = std::clamp(v->as_int(3), 1, 10);
+    }
     if (const auto* v = obj.find("auto_claim_footprints"); v && v->is_bool()) cfg.auto_claim_footprints = v->as_bool();
     parse_footprints_schedule_json(obj, cfg.footprints_schedule);
     if (const auto* v = obj.find("custom_stop"); v && v->is_bool()) cfg.custom_stop = v->as_bool();

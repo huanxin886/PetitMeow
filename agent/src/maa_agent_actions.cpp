@@ -9,6 +9,8 @@
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/cooking_task.hpp"
 #include "petit/glen_sell.hpp"
+#include "petit/portable_appliance.hpp"
+#include "petit/stamina_resupply.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/pond.hpp"
 #include "petit/shop_craft.hpp"
@@ -248,6 +250,21 @@ DEFINE_ACTION(act_glen_sell_daily_fish, "PetitGlenSellDailyFish", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_portable_appliance_deploy, "PetitPortableApplianceDeploy", true, {
+    const auto r = petit::deploy_portable_appliance(ctx, petit::PortableApplianceConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_portable_appliance_stow, "PetitPortableApplianceStow", true, {
+    const auto r = petit::stow_portable_appliance(ctx, petit::PortableApplianceConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_stamina_resupply, "PetitStaminaResupply", true, {
+    const auto r = petit::run_stamina_resupply(ctx, petit::StaminaResupplyConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_auto_pickup, "PetitAutoPickup", true, {
     const auto r = petit::run_auto_pickup(ctx, petit::AutoPickupConfig::from_json(p));
     const std::string line = "自动拾取（" + r.message + "）：拾取 " + std::to_string(r.pickups) +
@@ -418,6 +435,9 @@ const ActionReg kActions[] = {
     {"PetitAssistCrafting", act_assist_crafting},
     {"PetitShopBulkBuy", act_shop_bulk_buy},
     {"PetitGlenSellDailyFish", act_glen_sell_daily_fish},
+    {"PetitPortableApplianceDeploy", act_portable_appliance_deploy},
+    {"PetitPortableApplianceStow", act_portable_appliance_stow},
+    {"PetitStaminaResupply", act_stamina_resupply},
     {"PetitAutoPickup", act_auto_pickup},
     {"PetitAutoBugCatch", act_auto_bug_catch},
     {"PetitAutoTongs", act_auto_tongs},

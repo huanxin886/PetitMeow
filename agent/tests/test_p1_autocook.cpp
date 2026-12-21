@@ -1594,6 +1594,140 @@ PETIT_TEST(MiracleFeastAndBackpackFullTextMatching) {
     EXPECT_FALSE(petit::is_cook_backpack_full_text("点击空白处继续"));
 }
 
+// ---- Unit 11 (#933/#812/#822/#968) 回归测试 ----
+PETIT_TEST(Unit11RecipeAliasCustomRoundsAndSelectFailClosed) {
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("鱼汤"), "时鱼汤");
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("fish soup"), "时鱼汤");
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("fish_soup"), "时鱼汤");
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("肉饼蒸蛋"), "肉饼蒸蛋");
+
+    {
+        const auto cfg = petit::AutoCookTaskConfig::from_json(
+            R"({"use_custom_rounds": true, "custom_rounds": 7, "max_rounds": 50, "recipe": "fish soup"})");
+        EXPECT_TRUE(cfg.use_custom_rounds);
+        EXPECT_EQ(cfg.custom_rounds, 7);
+        EXPECT_EQ(cfg.effective_max_rounds(), 7);
+        EXPECT_EQ(cfg.recipe, "时鱼汤");
+        EXPECT_NEAR(cfg.skip_cooldown_s, 1.2, 1e-6);
+        EXPECT_NEAR(cfg.stage2_cooldown_s, 1.2, 1e-6);
+        EXPECT_NEAR(cfg.reward_cooldown_s, 0.8, 1e-6);
+        EXPECT_NEAR(cfg.reward_fade_hold_s, 0.70, 1e-6);
+    }
+    {
+        const auto cfg = petit::AutoCookTaskConfig::from_json(
+            R"({"use_custom_rounds": false, "custom_rounds": 7, "max_rounds": 12})");
+        EXPECT_FALSE(cfg.use_custom_rounds);
+        EXPECT_EQ(cfg.effective_max_rounds(), 12);
+    }
+
+    // select_cooking_recipe：已选中时直接返回 already_selected
+    {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        petit::CoordMapper mapper(1280, 720);
+        LambdaFrameSource frames([]() {
+            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+            img.fill_bgr(40, 44, 48);
+            return img;
+        });
+        LambdaOcrProvider ocr([](const petit::ImageView&, const petit::Rect&) {
+            petit::OcrHit h{};
+            h.text = "肉饼蒸蛋";
+            h.score = 0.96;
+            h.box = {900, 140, 160, 40};
+            return std::vector<petit::OcrHit>{h};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        const auto sel = petit::select_cooking_recipe(ctx, "肉饼蒸蛋", 2);
+        EXPECT_TRUE(sel.ok);
+        EXPECT_EQ(sel.stop_reason, "already_selected");
+        EXPECT_EQ(sel.resolved_name, "肉饼蒸蛋");
+    }
+
+    // select_cooking_recipe：遇「待掌握」必须 fail-closed
+    {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        petit::CoordMapper mapper(1280, 720);
+        LambdaFrameSource frames([]() {
+            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+            img.fill_bgr(40, 44, 48);
+            return img;
+        });
+        LambdaOcrProvider ocr([](const petit::ImageView&, const petit::Rect&) {
+            petit::OcrHit h{};
+            h.text = "肉饼蒸蛋 待掌握";
+            h.score = 0.95;
+            h.box = {880, 140, 220, 40};
+            return std::vector<petit::OcrHit>{h};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        const auto sel = petit::select_cooking_recipe(ctx, "肉饼蒸蛋", 2);
+        EXPECT_FALSE(sel.ok);
+        EXPECT_EQ(sel.stop_reason, "recipe_unmastered");
+    }
+}
+
+PETIT_TEST(Unit11DimmedCatalogCardsPadlocksAndQualitySkipHint) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(20, 24, 28);
+
+    // 1) 在第 1 列 (x=99, y=220) 绘制等级锁金色色块 BGR(66, 105, 136)（宽 18px、高 21px）
+    for (int y = 210; y <= 230; ++y) {
+        for (int x = 90; x <= 107; ++x) {
+            frame.set_bgr(x, y, 66, 105, 136);
+        }
+    }
+    const auto padlocks = petit::MobileCookingVision::detect_locked_padlocks(frame.view(), mapper);
+    EXPECT_TRUE(!padlocks.empty());
+
+    // 2) 绘制一张灰暗已掌握卡片（列 2，x=[170,289], y=[170,311]，宽 120px、高 142px，四边描边 BGR(148,158,161)）
+    for (int y = 170; y <= 311; ++y) {
+        for (int x = 170; x <= 289; ++x) {
+            const bool on_edge = (x < 176 || x > 283 || y < 176 || y > 305);
+            if (on_edge) {
+                frame.set_bgr(x, y, 148, 158, 161);
+            } else {
+                frame.set_bgr(x, y, 132, 142, 145);
+            }
+        }
+    }
+    const auto without_dimmed =
+        petit::MobileCookingVision::detect_catalog_cards(frame.view(), mapper, false);
+    const auto with_dimmed =
+        petit::MobileCookingVision::detect_catalog_cards(frame.view(), mapper, true);
+    EXPECT_TRUE(with_dimmed.size() >= without_dimmed.size());
+    bool found_dimmed = false;
+    for (const auto& c : with_dimmed) {
+        if (c.dimmed) found_dimmed = true;
+    }
+    EXPECT_TRUE(found_dimmed);
+
+    // 3) 品质跳过原因文案细化校验
+    const std::string r_toggle_off = petit::format_recipe_quality_skip_reason(
+        petit::MobileCookSlotRarity::Purple, petit::CookMaxQuality::Blue, false);
+    const std::string r_toggle_on = petit::format_recipe_quality_skip_reason(
+        petit::MobileCookSlotRarity::Purple, petit::CookMaxQuality::Blue, true);
+    const std::string r_radiant = petit::format_recipe_quality_skip_reason(
+        petit::MobileCookSlotRarity::Radiant, petit::CookMaxQuality::Gold, true);
+    EXPECT_TRUE(r_toggle_off.find("开关") != std::string::npos || r_toggle_off.find("未开启") != std::string::npos);
+    EXPECT_TRUE(r_toggle_on.find("上限") != std::string::npos || r_toggle_on.find("品质") != std::string::npos);
+    EXPECT_TRUE(r_radiant.find("炫彩") != std::string::npos || r_radiant.find("焕彩") != std::string::npos);
+}
+
 } // namespace
 
 int main() {

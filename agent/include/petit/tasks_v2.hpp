@@ -561,6 +561,12 @@ struct PatrolFishingConfig {
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;
+    // #933 海岸钓鱼食物耗尽时自动触发格连采购+便携厨具烹饪补给（默认关闭）
+    bool auto_resupply_food = false;
+    std::string resupply_recipe = "肉饼蒸蛋";
+    int resupply_shop_loops = 10;          // [1, 50]
+    std::string resupply_max_quality = "blue";
+    int max_resupplies = 3;                // [1, 10]
     bool auto_claim_footprints = true;
     FootprintsScheduleConfig footprints_schedule{};
     bool custom_stop = false;

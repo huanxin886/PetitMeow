@@ -217,11 +217,23 @@ public:
     MobileCookingSkipController(const MobileCookingVision& vision,
                                 bool require_menu_gate,
                                 bool enable_skip,
-                                bool enable_confirm)
+                                bool enable_confirm,
+                                bool require_full_reward = false,
+                                double post_skip_window_s = kPostSkipWindowS,
+                                double skip_cooldown_s = kSkipCooldownS,
+                                double stage2_cooldown_s = kStage2CooldownS,
+                                double reward_cooldown_s = kRewardCooldownS,
+                                double reward_fade_hold_s = kRewardFadeHoldS)
         : vision_(vision),
           require_menu_gate_(require_menu_gate),
           enable_skip_(enable_skip),
-          enable_confirm_(enable_confirm) {}
+          enable_confirm_(enable_confirm),
+          require_full_reward_(require_full_reward),
+          post_skip_window_s_(std::max(1.0, post_skip_window_s)),
+          skip_cooldown_s_(std::max(0.05, skip_cooldown_s)),
+          stage2_cooldown_s_(std::max(0.05, stage2_cooldown_s)),
+          reward_cooldown_s_(std::max(0.05, reward_cooldown_s)),
+          reward_fade_hold_s_(std::max(0.0, reward_fade_hold_s)) {}
 
     bool in_stage2() const { return phase_ == Phase::Stage2; }
 
@@ -239,6 +251,7 @@ public:
         reward_miss_ = 0;
         reward_presses_ = 0;
         reward_fade_since_ = std::nullopt;
+        reward_ready_since_ = std::nullopt;
     }
 
     Decision step(const ImageView& frame, const CoordMapper& mapper, double now_s, bool allow_standalone_reward) {
@@ -250,28 +263,52 @@ public:
         }
         const Point safe_pt = CookingDetector::safe_continue_point(mapper);
 
+        // #968：当 require_full_reward 开启时，先检查完整奖励结算页，防止残影跳过按钮或未淡入完成的结算页被提前误点。
+        if (require_full_reward_ && enable_confirm_ &&
+            (phase_ != Phase::Idle || (allow_standalone_reward && is_menu_armed(now_s)))) {
+            if (auto rw = vision_.detect_reward(frame, mapper); rw.has_value()) {
+                reward_fade_since_ = std::nullopt;
+                if (phase_ == Phase::RewardClosing && reward_presses_ >= kMaxRewardPresses) {
+                    disarm_sequence();
+                    return {Action::None, Kind::Done, {}, 0.0};
+                }
+                if (phase_ != Phase::RewardClosing) {
+                    if (!reward_ready_since_.has_value()) {
+                        reward_ready_since_ = now_s;
+                    }
+                    if ((now_s - *reward_ready_since_) < reward_fade_hold_s_) {
+                        return {Action::None, Kind::RewardFade, {}, 0.0};
+                    }
+                }
+                return {Action::ClickContinue, Kind::Reward, safe_pt, reward_cooldown_s_};
+            }
+            reward_ready_since_ = std::nullopt;
+        }
+
         // Stage 1: 点击右上角无键帽跳过图标。
         if (enable_skip_ && (phase_ != Phase::Idle || is_menu_armed(now_s))) {
             if (auto sk = vision_.detect_skip(frame, mapper); sk.has_value()) {
-                return {Action::ClickSkip, Kind::Skip, sk->click_pt, kSkipCooldownS};
+                return {Action::ClickSkip, Kind::Skip, sk->click_pt, skip_cooldown_s_};
             }
         }
 
         if (phase_ == Phase::Idle) {
             if (enable_confirm_ && allow_standalone_reward && is_menu_armed(now_s)) {
-                if (auto rw = vision_.detect_reward(frame, mapper); rw.has_value()) {
-                    reward_fade_since_ = std::nullopt;
-                    return {Action::ClickContinue, Kind::Reward, safe_pt, kRewardCooldownS};
+                if (!require_full_reward_) {
+                    if (auto rw = vision_.detect_reward(frame, mapper); rw.has_value()) {
+                        reward_fade_since_ = std::nullopt;
+                        return {Action::ClickContinue, Kind::Reward, safe_pt, reward_cooldown_s_};
+                    }
                 }
-                // #728：若 Stage 1 漏检且结算页「点击屏幕继续」淡入延迟，保留金色「获得物品」标题兜底。
+                // #728/#968：若 Stage 1 漏检且结算页「点击屏幕继续」淡入延迟，保留金色「获得物品」标题兜底。
                 if (vision_.detect_reward_title(frame, mapper).has_value()) {
                     if (!reward_fade_since_.has_value()) {
                         reward_fade_since_ = now_s;
                     }
-                    if ((now_s - *reward_fade_since_) < kRewardFadeHoldS) {
+                    if (require_full_reward_ || (now_s - *reward_fade_since_) < reward_fade_hold_s_) {
                         return {Action::None, Kind::RewardFade, {}, 0.0};
                     }
-                    return {Action::ClickContinue, Kind::Reward, safe_pt, kRewardCooldownS};
+                    return {Action::ClickContinue, Kind::Reward, safe_pt, reward_cooldown_s_};
                 }
                 reward_fade_since_ = std::nullopt;
             } else {
@@ -289,13 +326,15 @@ public:
             return {Action::None, Kind::Idle, {}, 0.0};
         }
 
-        // Stage 3: 完整「获得物品」+「点击屏幕继续」结算界面。
-        if (auto rw = vision_.detect_reward(frame, mapper); rw.has_value()) {
-            if (phase_ == Phase::RewardClosing && reward_presses_ >= kMaxRewardPresses) {
-                disarm_sequence();
-                return {Action::None, Kind::Done, {}, 0.0};
+        // Stage 3: 完整「获得物品」+「点击屏幕继续」结算界面（require_full_reward=false 路径）。
+        if (!require_full_reward_) {
+            if (auto rw = vision_.detect_reward(frame, mapper); rw.has_value()) {
+                if (phase_ == Phase::RewardClosing && reward_presses_ >= kMaxRewardPresses) {
+                    disarm_sequence();
+                    return {Action::None, Kind::Done, {}, 0.0};
+                }
+                return {Action::ClickContinue, Kind::Reward, safe_pt, reward_cooldown_s_};
             }
-            return {Action::ClickContinue, Kind::Reward, safe_pt, kRewardCooldownS};
         }
 
         // 一旦进入 RewardClosing，连续 2 帧不见结算页即收束，严禁退回盲点 Stage 2。
@@ -312,24 +351,25 @@ public:
             if (!reward_fade_since_.has_value()) {
                 reward_fade_since_ = now_s;
             }
-            if ((now_s - *reward_fade_since_) < kRewardFadeHoldS) {
+            if (require_full_reward_ || (now_s - *reward_fade_since_) < reward_fade_hold_s_) {
                 return {Action::None, Kind::RewardFade, {}, 0.0};
             }
-            return {Action::ClickContinue, Kind::Reward, safe_pt, kRewardCooldownS};
+            return {Action::ClickContinue, Kind::Reward, safe_pt, reward_cooldown_s_};
         }
         reward_fade_since_ = std::nullopt;
 
-        return {Action::ClickContinue, Kind::Stage2, safe_pt, kStage2CooldownS};
+        return {Action::ClickContinue, Kind::Stage2, safe_pt, stage2_cooldown_s_};
     }
 
     void on_acted(const Decision& d, double now_s) {
         if (d.action == Action::None) return;
         if (d.kind == Kind::Skip) {
             phase_ = Phase::Stage2;
-            armed_until_ = now_s + kPostSkipWindowS;
+            armed_until_ = now_s + post_skip_window_s_;
             reward_miss_ = 0;
             reward_presses_ = 0;
             reward_fade_since_ = std::nullopt;
+            reward_ready_since_ = std::nullopt;
         } else if (d.kind == Kind::Reward) {
             if (phase_ != Phase::RewardClosing) {
                 phase_ = Phase::RewardClosing;
@@ -340,10 +380,12 @@ public:
             }
             reward_miss_ = 0;
             reward_fade_since_ = std::nullopt;
+            reward_ready_since_ = std::nullopt;
             cook_menu_armed_until_ = std::max(cook_menu_armed_until_, now_s + kCookMenuArmWindowS);
         } else if (d.kind == Kind::Stage2) {
             phase_ = Phase::Stage2;
             reward_fade_since_ = std::nullopt;
+            reward_ready_since_ = std::nullopt;
         }
     }
 
@@ -354,12 +396,19 @@ private:
     bool require_menu_gate_ = true;
     bool enable_skip_ = true;
     bool enable_confirm_ = true;
+    bool require_full_reward_ = false;
+    double post_skip_window_s_ = kPostSkipWindowS;
+    double skip_cooldown_s_ = kSkipCooldownS;
+    double stage2_cooldown_s_ = kStage2CooldownS;
+    double reward_cooldown_s_ = kRewardCooldownS;
+    double reward_fade_hold_s_ = kRewardFadeHoldS;
     Phase phase_ = Phase::Idle;
     double cook_menu_armed_until_ = 0.0;
     double armed_until_ = 0.0;
     int reward_miss_ = 0;
     int reward_presses_ = 0;
     std::optional<double> reward_fade_since_;
+    std::optional<double> reward_ready_since_;
 };
 
 struct MiracleFeastRoundTracker {
@@ -728,6 +777,9 @@ bool is_slot_rarity_allowed(MobileCookSlotRarity rarity, CookMaxQuality max_qual
 }
 
 int AutoCookTaskConfig::effective_max_rounds() const {
+    if (use_custom_rounds) {
+        return std::clamp(custom_rounds, 0, 9999);
+    }
     return std::clamp(max_rounds, 0, 10000);
 }
 
@@ -750,6 +802,22 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = o.find("auto_max_batch"); v && v->is_bool()) {
         cfg.auto_max_batch = v->as_bool();
+    }
+    if (const auto* v = o.find("use_custom_rounds"); v && v->is_bool()) {
+        cfg.use_custom_rounds = v->as_bool();
+    }
+    if (const auto* v = o.find("custom_rounds"); v != nullptr) {
+        if (v->is_number()) {
+            cfg.custom_rounds = std::clamp(v->as_int(0), 0, 9999);
+        } else if (v->is_string()) {
+            int parsed_cr = 0;
+            if (parse_nonneg_int_string(v->as_string(), parsed_cr)) {
+                cfg.custom_rounds = std::clamp(parsed_cr, 0, 9999);
+            }
+        }
+    }
+    if (const auto* v = o.find("recipe"); v && v->is_string()) {
+        cfg.recipe = resolve_cooking_recipe_name(v->as_string());
     }
     if (const auto* v = o.find("max_rounds"); v != nullptr) {
         if (v->is_number()) {
@@ -1805,7 +1873,360 @@ bool is_cook_backpack_full_text(std::string_view text) {
     return false;
 }
 
+std::string resolve_cooking_recipe_name(std::string_view raw) {
+    const std::string t = trim_ascii(raw);
+    if (t.empty()) return {};
+    const std::string low = trim_lower_ascii(t);
+    if (t == "鱼汤" || t == "魚湯" || low == "fish soup" || low == "fish_soup" || low == "fishsoup") {
+        return "时鱼汤";
+    }
+    return t;
+}
+
+std::string format_recipe_quality_skip_reason(MobileCookSlotRarity detected,
+                                              CookMaxQuality max_quality,
+                                              bool hq_toggle_enabled) {
+    if (detected == MobileCookSlotRarity::Radiant) {
+        return "跳过菜谱：检测到炫彩/焕彩食材（严禁自动消耗）";
+    }
+    if (detected == MobileCookSlotRarity::Unknown) {
+        return "跳过菜谱：右侧食材品质未能确认为安全范围";
+    }
+    const std::string det_s = mobile_cook_slot_rarity_to_string(detected);
+    const std::string cap_s = quality_short_label_cn(max_quality);
+    if (!hq_toggle_enabled &&
+        (detected == MobileCookSlotRarity::Purple || detected == MobileCookSlotRarity::Gold)) {
+        return "跳过菜谱：需要高品质（" + det_s + "）食材，当前未开启高品质开关（上限：" + cap_s + "）";
+    }
+    return "跳过菜谱：食材品质（" + det_s + "）超出设定上限（" + cap_s + "）";
+}
+
+// #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测
+std::vector<Point> MobileCookingVision::detect_locked_padlocks(const ImageView& frame_bgr,
+                                                               const CoordMapper& mapper) {
+    std::vector<Point> padlocks;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return padlocks;
+    const Rect area = mapper.map_roi({Anchor::TopLeft, 0.0, 85.0, 430.0, 573.0})
+                          .clamped(frame_bgr.width(), frame_bgr.height());
+    if (area.empty()) return padlocks;
+    const double s = std::max(0.25, mapper.scale());
+    const int min_w = std::max(6, static_cast<int>(std::lround(14.0 * s)));
+    const int max_w = std::max(min_w + 4, static_cast<int>(std::lround(23.0 * s)));
+    const int min_h = std::max(8, static_cast<int>(std::lround(17.0 * s)));
+    const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(26.0 * s)));
+    const int col_tol = std::max(3, static_cast<int>(std::lround(4.0 * s)));
+    const std::array<int, 3> cols = {
+        mapper.map_point({Anchor::TopLeft, 99.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 231.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 362.0, 85.0}).x,
+    };
+
+    Image mask(area.w, area.h, 1, 0);
+    for (int y = 0; y < area.h; ++y) {
+        std::uint8_t* mr = mask.row(y);
+        for (int x = 0; x < area.w; ++x) {
+            const std::uint8_t* p = frame_bgr.ptr(area.x + x, area.y + y);
+            if (p[0] >= 58 && p[0] <= 76 && p[1] >= 98 && p[1] <= 112 && p[2] >= 128 && p[2] <= 146) {
+                mr[x] = 255;
+            }
+        }
+    }
+    for (const auto& c : connected_components(mask.view())) {
+        if (c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) continue;
+        const int cx = area.x + c.x + c.w / 2;
+        const int cy = area.y + c.y + c.h / 2;
+        const int min_dx = std::min({std::abs(cx - cols[0]), std::abs(cx - cols[1]), std::abs(cx - cols[2])});
+        if (min_dx <= col_tol) {
+            padlocks.push_back(Point{cx, cy});
+        }
+    }
+    std::sort(padlocks.begin(), padlocks.end(), [](const Point& a, const Point& b) {
+        return a.y != b.y ? a.y < b.y : a.x < b.x;
+    });
+    return padlocks;
+}
+
+std::vector<RecipeCatalogCard> MobileCookingVision::detect_catalog_cards(const ImageView& frame_bgr,
+                                                                         const CoordMapper& mapper,
+                                                                         bool include_dimmed) {
+    std::vector<RecipeCatalogCard> cards;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return cards;
+    const Rect area = mapper.map_roi({Anchor::TopLeft, 0.0, 85.0, 430.0, 573.0})
+                          .clamped(frame_bgr.width(), frame_bgr.height());
+    if (area.empty()) return cards;
+
+    const double s = std::max(0.25, mapper.scale());
+    const int min_w = std::max(40, static_cast<int>(std::lround(114.0 * s)));
+    const int max_w = std::max(min_w + 8, static_cast<int>(std::lround(127.0 * s)));
+    const int min_h = std::max(50, static_cast<int>(std::lround(136.0 * s)));
+    const int max_h = std::max(min_h + 8, static_cast<int>(std::lround(148.0 * s)));
+    const int col_tol = std::max(5, static_cast<int>(std::lround(8.0 * s)));
+    const int cy_off = static_cast<int>(std::lround(64.0 * s));
+    const std::array<int, 3> cols = {
+        mapper.map_point({Anchor::TopLeft, 97.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 229.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 360.0, 85.0}).x,
+    };
+
+    auto make_mask = [&](std::array<int, 3> lo, std::array<int, 3> hi) -> Image {
+        Image m(area.w, area.h, 1, 0);
+        for (int y = 0; y < area.h; ++y) {
+            std::uint8_t* mr = m.row(y);
+            for (int x = 0; x < area.w; ++x) {
+                const std::uint8_t* p = frame_bgr.ptr(area.x + x, area.y + y);
+                if (p[0] >= lo[0] && p[0] <= hi[0] &&
+                    p[1] >= lo[1] && p[1] <= hi[1] &&
+                    p[2] >= lo[2] && p[2] <= hi[2]) {
+                    mr[x] = 255;
+                }
+            }
+        }
+        return m;
+    };
+
+    // 1. 亮色卡片（BGR [201,232,233]..[245,255,255]）
+    const Image bright_mask = make_mask({201, 232, 233}, {245, 255, 255});
+    const int rib_min_px = std::max(100, static_cast<int>(std::lround(750.0 * s * s)));
+    for (const auto& c : connected_components(bright_mask.view())) {
+        if (c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) continue;
+        const int cx = area.x + c.x + c.w / 2;
+        const int cy = area.y + c.y + cy_off;
+        const int min_dx = std::min({std::abs(cx - cols[0]), std::abs(cx - cols[1]), std::abs(cx - cols[2])});
+        if (min_dx > col_tol) continue;
+
+        const Rect rib = Rect{
+            cx - static_cast<int>(std::lround(52.0 * s)),
+            cy + static_cast<int>(std::lround(45.0 * s)),
+            static_cast<int>(std::lround(94.0 * s)),
+            static_cast<int>(std::lround(24.0 * s)),
+        }.clamped(frame_bgr.width(), frame_bgr.height());
+        int rib_px = 0;
+        for (int y = rib.y; y < rib.y + rib.h; ++y) {
+            for (int x = rib.x; x < rib.x + rib.w; ++x) {
+                const std::uint8_t* p = frame_bgr.ptr(x, y);
+                if (p[0] >= 125 && p[0] <= 204 && p[1] >= 130 && p[1] <= 194 && p[2] >= 45 && p[2] <= 109) {
+                    ++rib_px;
+                }
+            }
+        }
+        cards.push_back(RecipeCatalogCard{
+            Point{cx, cy},
+            Rect{area.x + c.x, area.y + c.y, c.w, c.h},
+            rib_px > rib_min_px,
+            false,
+        });
+    }
+
+    // 2. 可选灰暗已掌握缺料卡片（BGR [124,134,137]..[170,180,183]，四边矩形边框 >=70%，排除亮卡与等级锁）
+    if (include_dimmed) {
+        const Image dimmed_mask = make_mask({124, 134, 137}, {170, 180, 183});
+        std::optional<std::vector<Point>> padlocks;
+        const int bright_dedup = std::max(8, static_cast<int>(std::lround(12.0 * s)));
+
+        auto edge_ratio = [&](int rx, int ry, int rw, int rh) -> double {
+            const Rect r = Rect{rx, ry, rw, rh}.clamped(dimmed_mask.width(), dimmed_mask.height());
+            if (r.empty()) return 0.0;
+            int nz = 0;
+            for (int y = r.y; y < r.y + r.h; ++y) {
+                const std::uint8_t* mr = dimmed_mask.row(y);
+                for (int x = r.x; x < r.x + r.w; ++x) {
+                    if (mr[x] != 0) ++nz;
+                }
+            }
+            return static_cast<double>(nz) / static_cast<double>(r.w * r.h);
+        };
+
+        for (const auto& c : connected_components(dimmed_mask.view())) {
+            if (c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) continue;
+            const int cx = area.x + c.x + c.w / 2;
+            const int cy = area.y + c.y + cy_off;
+            const int min_dx = std::min({std::abs(cx - cols[0]), std::abs(cx - cols[1]), std::abs(cx - cols[2])});
+            if (min_dx > col_tol) continue;
+
+            bool overlaps_bright = false;
+            for (const auto& b : cards) {
+                if (!b.dimmed && std::abs(cx - b.center.x) <= bright_dedup && std::abs(cy - b.center.y) <= bright_dedup) {
+                    overlaps_bright = true;
+                    break;
+                }
+            }
+            if (overlaps_bright) continue;
+
+            const int pad_t = std::max(3, static_cast<int>(std::lround(6.0 * s)));
+            const int m20 = std::max(4, static_cast<int>(std::lround(20.0 * s)));
+            const int m25 = std::max(5, static_cast<int>(std::lround(25.0 * s)));
+            const int m15 = std::max(3, static_cast<int>(std::lround(15.0 * s)));
+            const int m35 = std::max(6, static_cast<int>(std::lround(35.0 * s)));
+            if (c.h <= 2 * m20 + 2 || c.w <= m15 + m35 + 2) continue;
+            const bool edges_ok =
+                edge_ratio(c.x, c.y + m20, pad_t, c.h - 2 * m20) >= 0.70 &&
+                edge_ratio(c.x + c.w - pad_t, c.y + m25, pad_t, c.h - m25 - m20) >= 0.70 &&
+                edge_ratio(c.x + m15, c.y + c.h - pad_t, c.w - 2 * m15, pad_t) >= 0.70 &&
+                edge_ratio(c.x + m15, c.y, c.w - m15 - m35, pad_t) >= 0.70;
+            if (!edges_ok) continue;
+
+            if (!padlocks.has_value()) {
+                padlocks = detect_locked_padlocks(frame_bgr, mapper);
+            }
+            const Rect abs_box{area.x + c.x, area.y + c.y, c.w, c.h};
+            bool has_padlock = false;
+            for (const auto& pl : *padlocks) {
+                if (pl.x >= abs_box.x && pl.x <= abs_box.x + abs_box.w &&
+                    pl.y >= abs_box.y && pl.y <= abs_box.y + abs_box.h) {
+                    has_padlock = true;
+                    break;
+                }
+            }
+            if (has_padlock) continue;
+
+            cards.push_back(RecipeCatalogCard{Point{cx, cy}, abs_box, false, true});
+        }
+    }
+
+    const int row_bin = std::max(8, static_cast<int>(std::lround(15.0 * s)));
+    std::sort(cards.begin(), cards.end(), [row_bin](const RecipeCatalogCard& a, const RecipeCatalogCard& b) {
+        const int ra = a.center.y / row_bin;
+        const int rb = b.center.y / row_bin;
+        return ra != rb ? ra < rb : a.center.x < b.center.x;
+    });
+    return cards;
+}
+
+RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
+                                            std::string_view recipe_name,
+                                            int max_scroll_pages) {
+    RecipeSelectionResult out{};
+    out.resolved_name = resolve_cooking_recipe_name(recipe_name);
+    if (out.resolved_name.empty()) {
+        out.ok = true;
+        return out;
+    }
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || !ctx.ocr) {
+        out.ok = false;
+        out.stop_reason = "missing_context";
+        return out;
+    }
+
+    auto has_unmastered = [&](const ImageView& frame, const Rect& roi) -> bool {
+        const Rect r = roi.clamped(frame.width(), frame.height());
+        if (r.empty()) return false;
+        const auto hits = ctx.ocr->recognize(frame, r);
+        for (const auto& h : hits) {
+            if (h.text.find("待掌握") != std::string::npos ||
+                h.text.find("未掌握") != std::string::npos ||
+                h.text.find("未解锁") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const Rect detail_title_roi = ctx.mapper->map_roi({Anchor::TopLeft, 455.0, 175.0, 225.0, 68.0});
+    const Rect detail_badge_roi = ctx.mapper->map_roi({Anchor::TopLeft, 450.0, 225.0, 235.0, 95.0});
+
+    auto matches_detail = [&](const ImageView& frame) -> bool {
+        const Rect r = detail_title_roi.clamped(frame.width(), frame.height());
+        if (r.empty()) return false;
+        const auto hits = ctx.ocr->recognize(frame, r);
+        std::string merged;
+        for (const auto& h : hits) merged += h.text;
+        return merged.find(out.resolved_name) != std::string::npos;
+    };
+
+    // 1. 检查右侧详情面板是否已选中目标菜谱
+    auto cap0 = ctx.frames->capture();
+    if (!cap0.ok()) {
+        out.ok = false;
+        out.stop_reason = "capture_failed";
+        return out;
+    }
+    if (matches_detail(cap0.value.view())) {
+        if (has_unmastered(cap0.value.view(), detail_badge_roi)) {
+            detail::emit_warn(ctx, "菜谱「" + out.resolved_name + "」尚未掌握（待掌握），不支持自动制作，已停止。");
+            out.ok = false;
+            out.stop_reason = "recipe_unmastered";
+            return out;
+        }
+        out.ok = true;
+        out.stop_reason = "already_selected";
+        return out;
+    }
+
+    // 2. 扫描左侧 3x4 菜谱网格（支持翻页，自动跳过灰暗缺料卡）
+    static constexpr std::array<double, 3> kGridXs720 = {97.0, 229.0, 360.0};
+    static constexpr std::array<double, 4> kGridYs720 = {163.0, 316.0, 470.0, 606.0};
+    const int pages = std::max(0, max_scroll_pages);
+    const double s = std::max(0.25, ctx.mapper->scale());
+    Image cur_frame = std::move(cap0.value);
+
+    for (int page = 0; page <= pages && !ctx.should_stop(); ++page) {
+        const auto dimmed_cards = MobileCookingVision::detect_catalog_cards(cur_frame.view(), *ctx.mapper, true);
+        for (double ry720 : kGridYs720) {
+            for (double rx720 : kGridXs720) {
+                if (ctx.should_stop()) {
+                    out.ok = false;
+                    out.stop_reason = "stopped";
+                    return out;
+                }
+                const Point pt = ctx.mapper->map_point({Anchor::TopLeft, rx720, ry720});
+                // 若当前位置已被识别为灰暗已掌握缺料卡，跳过点击以提速并避免误触。
+                const bool is_dimmed_here = std::any_of(dimmed_cards.begin(), dimmed_cards.end(), [&](const RecipeCatalogCard& c) {
+                    return c.dimmed && std::abs(c.center.x - pt.x) <= static_cast<int>(std::lround(28.0 * s)) &&
+                           std::abs(c.center.y - pt.y) <= static_cast<int>(std::lround(28.0 * s));
+                });
+                if (is_dimmed_here) continue;
+
+                (void)ctx.touch->click(pt.x, pt.y);
+                ctx.clock->sleep_s(0.32);
+                auto cap_c = ctx.frames->capture();
+                if (!cap_c.ok()) {
+                    out.ok = false;
+                    out.stop_reason = "capture_failed";
+                    return out;
+                }
+                cur_frame = std::move(cap_c.value);
+                if (matches_detail(cur_frame.view())) {
+                    const Rect card_badge = Rect{
+                        pt.x - static_cast<int>(std::lround(64.0 * s)),
+                        pt.y + static_cast<int>(std::lround(20.0 * s)),
+                        static_cast<int>(std::lround(128.0 * s)),
+                        static_cast<int>(std::lround(56.0 * s)),
+                    };
+                    if (has_unmastered(cur_frame.view(), card_badge) ||
+                        has_unmastered(cur_frame.view(), detail_badge_roi)) {
+                        detail::emit_warn(ctx, "菜谱「" + out.resolved_name + "」尚未掌握（待掌握），不支持自动制作，已停止。");
+                        out.ok = false;
+                        out.stop_reason = "recipe_unmastered";
+                        return out;
+                    }
+                    detail::emit_info(ctx, "已自动选中菜谱「" + out.resolved_name + "」。");
+                    out.ok = true;
+                    out.stop_reason = "selected";
+                    return out;
+                }
+            }
+        }
+        if (page < pages) {
+            const Point p1 = ctx.mapper->map_point({Anchor::TopLeft, 229.0, 560.0});
+            const Point p2 = ctx.mapper->map_point({Anchor::TopLeft, 229.0, 170.0});
+            (void)ctx.touch->swipe(p1.x, p1.y, p2.x, p2.y, 350);
+            ctx.clock->sleep_s(0.45);
+            if (auto cap_n = ctx.frames->capture(); cap_n.ok()) {
+                cur_frame = std::move(cap_n.value);
+            } else {
+                break;
+            }
+        }
+    }
+
+    detail::emit_warn(ctx, "未在菜谱列表中找到「" + out.resolved_name + "」（可能未解锁或不在当前页签），自动做菜已停止。");
+    out.ok = false;
+    out.stop_reason = "recipe_not_found";
+    return out;
+}
+
 namespace {
+
 constexpr double kBackpackPollS = 0.25;
 constexpr double kBackpackWatchS = 2.0;
 
@@ -1860,11 +2281,23 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     const int max_rounds = cfg.effective_max_rounds();
     const bool allow_hq_modal =
         (cfg.max_quality == CookMaxQuality::Purple || cfg.max_quality == CookMaxQuality::Gold);
+    const std::string resolved_recipe = resolve_cooking_recipe_name(cfg.recipe);
+    const std::string recipe_desc = resolved_recipe.empty() ? std::string() : ("菜谱：" + resolved_recipe + "；");
     const std::string limit_desc =
         (max_rounds > 0) ? ("上限 " + std::to_string(max_rounds) + " 轮") : std::string("不限轮数");
     const std::string batch_desc = cfg.auto_max_batch ? "每轮自动拉满 5 份" : "保持当前份数";
-    detail::emit_info(ctx, "自动烹饪已启动（" + limit_desc + "；" + batch_desc + "；品质上限：" +
+    detail::emit_info(ctx, "自动烹饪已启动（" + recipe_desc + limit_desc + "；" + batch_desc + "；品质上限：" +
                                quality_short_label_cn(cfg.max_quality) + "，严禁消耗炫彩/焕彩食材）。");
+
+    if (!resolved_recipe.empty()) {
+        const auto sel = select_cooking_recipe(ctx, resolved_recipe);
+        if (!sel.ok) {
+            res.ok = false;
+            res.stop_reason = sel.stop_reason;
+            res.message = "自动选中菜谱「" + resolved_recipe + "」失败：" + sel.stop_reason;
+            return res;
+        }
+    }
 
     // ---- Preflight：等待进入烹饪主界面（若中途启动在过场/结算则先安全清理） ----
     NetworkReconnectGuard net_guard{};
@@ -1893,7 +2326,10 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
 
     double start_deadline = ctx.clock->now_s() + std::max(0.2, cfg.start_wait_s);
     double hard_start_deadline = start_deadline + 12.0;
-    MobileCookingSkipController preflight_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
+    MobileCookingSkipController preflight_ctrl(
+        vision, false, cfg.skip_animation, cfg.auto_confirm,
+        /*require_full_reward=*/true, kPostSkipWindowS,
+        cfg.skip_cooldown_s, cfg.stage2_cooldown_s, cfg.reward_cooldown_s, cfg.reward_fade_hold_s);
     double next_skip_at = 0.0;
     MiracleFeastRoundTracker preflight_miracle{
         cfg.auto_miracle_feast_screenshot,
@@ -1962,6 +2398,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             step_sleep = preflight_ctrl.in_stage2() ? std::min(cfg.poll_s, cfg.stage2_poll_s) : cfg.poll_s;
         } else if (d.kind == MobileCookingSkipController::Kind::RewardFade ||
                    d.kind == MobileCookingSkipController::Kind::RewardClosing) {
+            if (d.kind == MobileCookingSkipController::Kind::RewardFade) {
+                start_deadline = std::min(hard_start_deadline, std::max(start_deadline, now + 4.0));
+            }
             step_sleep = (d.kind == MobileCookingSkipController::Kind::RewardFade)
                              ? std::min(cfg.poll_s, cfg.stage2_poll_s)
                              : cfg.poll_s;
@@ -2200,9 +2639,11 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         int return_menu_streak = 0;
         bool reward_seen = false;
         double next_backpack_check = click_started;
-        // #728：主动烹饪已由本状态机在校验后的烹饪界面点击「开始烹饪」并受 round_deadline 约束，
-        // 取消 8 秒菜单门控，避免 Stage 1 漏检后超过 8 秒彻底不再识别跳过与「获得物品」结算页。
-        MobileCookingSkipController skip_ctrl(vision, false, cfg.skip_animation, cfg.auto_confirm);
+        // #728/#968：主动烹饪启用 require_full_reward 与 round_budget_s 窗口，等待完整获得物品渲染后再关闭。
+        MobileCookingSkipController skip_ctrl(
+            vision, false, cfg.skip_animation, cfg.auto_confirm,
+            /*require_full_reward=*/true, round_budget_s,
+            cfg.skip_cooldown_s, cfg.stage2_cooldown_s, cfg.reward_cooldown_s, cfg.reward_fade_hold_s);
         double next_act_at = 0.0;
         MiracleFeastRoundTracker round_miracle{
             cfg.auto_miracle_feast_screenshot,
@@ -2329,8 +2770,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 disabled_since = std::nullopt;
                 left_main_screen = true;
                 const auto d = skip_ctrl.step(fv, *ctx.mapper, now, true);
-                if (d.kind == MobileCookingSkipController::Kind::Reward ||
-                    d.kind == MobileCookingSkipController::Kind::RewardFade) {
+                if (d.kind == MobileCookingSkipController::Kind::Reward) {
                     reward_seen = true;
                 }
                 if (d.action != MobileCookingSkipController::Action::None) {

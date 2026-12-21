@@ -51,8 +51,11 @@ struct AutoCookTaskConfig {
     CookMode mode = CookMode::AutoCook;
     CookMaxQuality max_quality = CookMaxQuality::Blue;
     bool auto_max_batch = true; // 每轮自动点「+」拉满至最大数量（最多 5 份）
-    int max_rounds = 0;         // [0, 500]，0 表示不限轮数
+    int max_rounds = 0;         // [0, 9999]，0 表示不限轮数
     bool has_explicit_max_rounds = false;
+    bool use_custom_rounds = false;
+    int custom_rounds = 0;      // [0, 9999]（#933 自定义烹饪轮数）
+    std::string recipe;         // #933 可选目标菜谱名或别名（留空则沿用当前已选菜谱）
 
     // 兼容旧配置字段（assist_only 或旧版仅传 max_dishes 的配置）。
     int max_dishes = 20; // [0, 500]
@@ -65,12 +68,16 @@ struct AutoCookTaskConfig {
     std::string miracle_feast_screenshot_dir;
     bool miracle_feast_screenshot_mask_uid = true;
 
-    // 状态机节拍与超时参数（默认值对齐实机标定，单测可按需缩短）。
+    // 状态机节拍与超时参数（#968 放慢展示/结算节拍，确保完整获得物品渲染后再关闭；单测可按需缩短）。
     double start_wait_s = 3.0;
     double settle_s = 0.35;
     double double_check_s = 0.14;
     double poll_s = 0.10;
     double stage2_poll_s = 0.05;
+    double skip_cooldown_s = 1.2;
+    double stage2_cooldown_s = 1.2;
+    double reward_cooldown_s = 0.8;
+    double reward_fade_hold_s = 0.70;
     double post_click_timeout_s = 4.5;
     double retry_after_s = 1.8;
     double disabled_confirm_s = 0.80;
@@ -173,6 +180,20 @@ enum class CookResultTitleKind {
     None,
     MiracleFeast,
     Perfect,
+};
+
+// #812/#822 菜谱目录卡片检测结果（支持亮卡、待掌握飘带、已掌握缺料灰暗卡与等级锁排除）。
+struct RecipeCatalogCard {
+    Point center{};
+    Rect box{};
+    bool pending = false;
+    bool dimmed = false;
+};
+
+struct RecipeSelectionResult {
+    bool ok = true;
+    std::string resolved_name;
+    std::string stop_reason; // "", "already_selected", "selected", "recipe_unmastered", "recipe_not_found", "stopped"
 };
 
 class MobileCookingVision {
@@ -283,6 +304,13 @@ public:
                                                 CookMaxQuality max_quality = CookMaxQuality::Blue);
     static bool match_hq_modal_structure(const ImageView& frame_bgr, const CoordMapper& mapper);
 
+    // #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测（排除等级锁与背景杂色）。
+    static std::vector<Point> detect_locked_padlocks(const ImageView& frame_bgr,
+                                                     const CoordMapper& mapper);
+    static std::vector<RecipeCatalogCard> detect_catalog_cards(const ImageView& frame_bgr,
+                                                               const CoordMapper& mapper,
+                                                               bool include_dimmed = false);
+
 private:
     struct TplVariant {
         Image gray;
@@ -317,6 +345,19 @@ bool is_miracle_feast_text(std::string_view text);
 
 // 匹配顶部背包已满提示（中/繁/英，#837 防背包满后重复烹饪与误计轮数）。
 bool is_cook_backpack_full_text(std::string_view text);
+
+// #933 规范化菜谱名称或常见别名（如「鱼汤」「fish soup」→「时鱼汤」）。
+std::string resolve_cooking_recipe_name(std::string_view raw);
+
+// #812/#822 细化菜谱因品质上限或高品质开关未开启而被跳过时的提示语。
+std::string format_recipe_quality_skip_reason(MobileCookSlotRarity detected,
+                                              CookMaxQuality max_quality,
+                                              bool hq_toggle_enabled);
+
+// #933 在已打开的烹饪界面自动选中指定已掌握菜谱（遇「待掌握/未掌握/未解锁」立即 fail-closed）。
+RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
+                                            std::string_view recipe_name,
+                                            int max_scroll_pages = 3);
 
 // 执行 PetitAutoCooking（支持 auto_cook 主动 5 连做菜与 assist_only 兼容模式）。
 // vision_override 仅供离线单测直接注入自定义模板；生产路径传 nullptr 自动从 ctx.resolver 加载。

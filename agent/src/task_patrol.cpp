@@ -25,6 +25,7 @@
 #include "petit/pond.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
+#include "petit/stamina_resupply.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -5473,6 +5474,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         no_catch_alert.start(start_t, route_metrics.paused_s());
     }
     bool visit_reset_used_since_catch = false;
+    int resupplies_done = 0;
     detail::FishSessionMetricGuard session_guard(
         ctx, "coastal_fishing", "coastal", start_t, [&]() {
             detail::FishSessionEndMetric m{};
@@ -9296,8 +9298,46 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         nav::record_cam_drag_yaw(nav, pre_aim_cam_dx - cam_before_attempt);
                     }
                     if (f_res == FishAttemptResult::StaminaStop) {
+                        if (cfg.auto_resupply_food && resupplies_done < cfg.max_resupplies &&
+                            !ctx.should_stop()) {
+                            stick.release_all();
+                            detail::emit_info(
+                                ctx, "抛竿中体力耗尽，触发自动体力食物补给（第 " +
+                                         std::to_string(resupplies_done + 1) + "/" +
+                                         std::to_string(cfg.max_resupplies) + " 次）");
+                            StaminaResupplyConfig rcfg{};
+                            rcfg.recipe = cfg.resupply_recipe;
+                            rcfg.shop_loops = cfg.resupply_shop_loops;
+                            rcfg.max_quality = cfg.resupply_max_quality;
+                            rcfg.quick_eat_after = true;
+                            rcfg.return_to_coast = true;
+                            auto pause = route_metrics.pause_scope();
+                            const auto resupply_res = run_stamina_resupply(ctx, rcfg);
+                            pause.resume();
+                            no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
+                            if (resupply_res.ok && resupply_res.ate_food &&
+                                resupply_res.returned_to_coast && !ctx.should_stop()) {
+                                ++resupplies_done;
+                                detail::emit_info(
+                                    ctx, "自动体力食物补给完成（烹饪 " +
+                                             std::to_string(resupply_res.cooked_rounds) +
+                                             " 轮），恢复海岸巡海");
+                                hud_missing_since = -1.0;
+                                hud_no_ocean_since = -1.0;
+                                prev_frame = {};
+                                if (nav.active()) nav_trk.reset(ctx.clock->now_s());
+                                continue;
+                            }
+                            detail::emit_warn(
+                                ctx, "自动体力食物补给未完成（" + resupply_res.stop_reason +
+                                         "）：" + resupply_res.message);
+                        }
                         res.interrupt_reason = "stamina_empty";
-                        res.message = "抛竿中体力耗尽且无法自动补食，停止海岸巡海";
+                        res.message = (cfg.auto_resupply_food && resupplies_done >= cfg.max_resupplies)
+                                          ? ("抛竿中体力耗尽且自动补给已达上限（" +
+                                             std::to_string(cfg.max_resupplies) +
+                                             " 次），停止海岸巡海")
+                                          : "抛竿中体力耗尽且无法自动补食，停止海岸巡海";
                         session_interrupted = true;
                         detail::emit_warn(ctx, res.message);
                         break;

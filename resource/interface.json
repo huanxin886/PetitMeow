@@ -629,6 +629,19 @@
       ]
     },
     {
+      "name": "PetitStaminaResupply",
+      "entry": "PetitStaminaResupply",
+      "label": "体力食物自动补给",
+      "description": "自动前往格连商店批量采购肉类与鸡蛋，在室外空地放置便携厨具烹饪体力菜谱（默认肉饼蒸蛋），结束后自动收回便携厨具。",
+      "group": [
+        "routine"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
+    },
+    {
       "name": "PetitAutoPickup",
       "entry": "PetitAutoPickup",
       "label": "自动拾取/采集",

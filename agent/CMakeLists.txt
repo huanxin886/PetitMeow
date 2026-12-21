@@ -198,6 +198,8 @@ add_library(petit_core STATIC
     src/task_craft.cpp
     src/task_shop.cpp
     src/glen_sell.cpp
+    src/portable_appliance.cpp
+    src/stamina_resupply.cpp
     src/task_recovery.cpp
     src/recovery_friend_paging.cpp
     src/recovery_in_place.cpp
@@ -560,6 +562,18 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_p1_autocook COMMAND test_p1_autocook)
     petit_configure_test_env(test_p1_autocook)
+
+    add_executable(test_portable_stamina_resupply tests/test_portable_stamina_resupply.cpp)
+    target_link_libraries(test_portable_stamina_resupply PRIVATE petit_core)
+    target_include_directories(test_portable_stamina_resupply PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test_portable_stamina_resupply PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(MINGW)
+        target_link_options(test_portable_stamina_resupply PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_portable_stamina_resupply COMMAND test_portable_stamina_resupply)
+    petit_configure_test_env(test_portable_stamina_resupply)
 
     # P1-2 FoodBag 防误开熔断与常驻探索防呆独立离线单测
     add_executable(test_p1_food_explore tests/test_p1_food_explore.cpp)
