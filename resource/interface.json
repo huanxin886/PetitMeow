@@ -297,6 +297,23 @@
       ]
     },
     {
+      "name": "PetitOpenMeteors",
+      "entry": "PetitOpenMeteors",
+      "label": "自动打开流星",
+      "description": "自动打开背包「消耗品」页签，识别并逐个打开飞流星与漂流星，领取明信片奖励，支持按流星类型筛选与单次数量上限。",
+      "group": [
+        "routine"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Meteor_Types",
+        "Meteor_MaxOpen"
+      ]
+    },
+    {
       "name": "PetitNpcChat",
       "entry": "PetitNpcChat",
       "label": "友邻 NPC 对话",
@@ -2407,6 +2424,110 @@
           }
         }
       }
+    },
+    "Meteor_Types": {
+      "type": "select",
+      "label": "流星类型",
+      "description": "选择要自动打开的流星类型：默认同时打开背包消耗品中的飞流星与漂流星。",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "全部（飞流星 + 漂流星）",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "meteor_types": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "flying",
+          "label": "仅飞流星",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "meteor_types": "flying"
+              }
+            }
+          }
+        },
+        {
+          "name": "drifting",
+          "label": "仅漂流星",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "meteor_types": "drifting"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Meteor_MaxOpen": {
+      "type": "select",
+      "label": "单次打开上限",
+      "description": "设置单次任务最多打开的流星数量；默认全部打开（内置 500 个安全硬上限）。",
+      "default_case": "0",
+      "cases": [
+        {
+          "name": "0",
+          "label": "全部打开（不限）",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "10",
+          "label": "10 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "20 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "50 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "100",
+          "label": "100 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 100
+              }
+            }
+          }
+        }
+      ]
     },
     "NpcChat_Target": {
       "type": "select",

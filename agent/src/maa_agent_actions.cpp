@@ -18,6 +18,7 @@
 #include "petit/task_album_sync.hpp"
 #include "petit/task_custom_sequence.hpp"
 #include "petit/tasks.hpp"
+#include "petit/task_open_meteors.hpp"
 #include "petit/task_routine_ext.hpp"
 #include "petit/task_star_visit.hpp"
 #include "petit/tasks_v2.hpp"
@@ -416,6 +417,12 @@ DEFINE_ACTION(act_flower_placement, "maapetit.flower_placement", false, {
     rt->log_user(lvl, r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_open_meteors, "PetitOpenMeteors", false, {
+    const auto r = petit::run_open_meteors(ctx, petit::OpenMeteorsConfig::from_json(p));
+    const char* lvl = r.succeeded ? "OK" : (ctx.should_stop() ? "WARN" : "ERR");
+    rt->log_user(lvl, r.message);
+    return r.succeeded;
+})
 
 #undef DEFINE_ACTION
 
@@ -430,6 +437,8 @@ const ActionReg kActions[] = {
     {"PetitExtendedDaily", act_extended_daily},
     {"PetitVisitStarCode", act_visit_star_code},
     {"PetitRedeemCodes", act_redeem_codes},
+    {"PetitOpenMeteors", act_open_meteors},
+    {"maapetit.open_meteors", act_open_meteors},
     {"PetitNpcChat", act_npc_chat},
     {"PetitFixedFishing", act_fixed_fishing},
     {"PetitCoastalFishing", act_coastal_fishing},

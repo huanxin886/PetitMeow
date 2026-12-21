@@ -192,6 +192,7 @@ add_library(petit_core STATIC
     src/task_routine.cpp
     src/task_routine_extra.cpp
     src/task_routine_ext.cpp
+    src/task_open_meteors.cpp
     src/task_star_visit.cpp
     src/intl_lexicon.cpp
     src/task_patrol.cpp
@@ -1183,4 +1184,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_flower_placement COMMAND test_flower_placement)
     petit_configure_test_env(test_flower_placement)
+
+    # Unit A6 #1195/#1266 自动打开流星（双模板 WTA+NMS / OCR 复核 / 背包满阻断 / 全流程单测）
+    add_executable(test_open_meteors tests/test_open_meteors.cpp)
+    target_link_libraries(test_open_meteors PRIVATE petit_core)
+    target_include_directories(test_open_meteors PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_open_meteors PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_open_meteors PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_open_meteors COMMAND test_open_meteors)
+    petit_configure_test_env(test_open_meteors)
 endif()

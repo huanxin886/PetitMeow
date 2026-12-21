@@ -40,6 +40,7 @@ object PetitTaskDependencyRegistry {
         "PetitClaimEncyclopedia",
         "PetitClaimBazaarDaily",
         "PetitRedeemCodes",
+        "PetitOpenMeteors",
         "PetitNpcChat",
         "PetitFixedFishing",
         "PetitCoastalFishing",

@@ -86,6 +86,16 @@
     },
     "timeout": 900000
   },
+  "PetitOpenMeteors": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitOpenMeteors",
+    "custom_action_param": {
+      "meteor_types": "all",
+      "max_open": 0
+    },
+    "timeout": 1800000
+  },
   "PetitNpcChat": {
     "recognition": "DirectHit",
     "action": "Custom",
