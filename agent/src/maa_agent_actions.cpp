@@ -8,6 +8,7 @@
 #include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/cooking_task.hpp"
+#include "petit/flower_placement.hpp"
 #include "petit/glen_sell.hpp"
 #include "petit/portable_appliance.hpp"
 #include "petit/stamina_resupply.hpp"
@@ -409,6 +410,12 @@ DEFINE_ACTION(act_custom_sequence, "PetitCustomSequence", true, {
     rt->log_user(lvl, line);
     return r.ok;
 })
+DEFINE_ACTION(act_flower_placement, "maapetit.flower_placement", false, {
+    const auto r = petit::run_flower_placement(ctx, p);
+    const char* lvl = r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR");
+    rt->log_user(lvl, r.message);
+    return r.ok;
+})
 
 #undef DEFINE_ACTION
 
@@ -454,6 +461,8 @@ const ActionReg kActions[] = {
     {"PetitCoastalMicroStep", act_coastal_micro_step},
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
     {"PetitCustomSequence", act_custom_sequence},
+    {"maapetit.flower_placement", act_flower_placement},
+    {"PetitFlowerPlacement", act_flower_placement},
 };
 
 } // namespace

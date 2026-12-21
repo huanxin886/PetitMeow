@@ -173,6 +173,8 @@ add_library(petit_core STATIC
     src/rhythm_audio_dsp.cpp
     src/rhythm_chart_tracker.cpp
     src/rhythm_audio_runtime.cpp
+    src/flower_vision.cpp
+    src/task_flower_placement.cpp
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
     src/route_metrics.cpp
@@ -1168,4 +1170,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_rhythm_audio COMMAND test_rhythm_audio)
     petit_configure_test_env(test_rhythm_audio)
+
+    # Unit 13A 自动花朵摆阵（.npy 资源加载 / 网格与预览识别 / 几何与断点恢复 / 动作护栏）单测
+    add_executable(test_flower_placement tests/test_flower_placement.cpp)
+    target_link_libraries(test_flower_placement PRIVATE petit_core)
+    target_include_directories(test_flower_placement PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_flower_placement PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_flower_placement PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_flower_placement COMMAND test_flower_placement)
+    petit_configure_test_env(test_flower_placement)
 endif()
