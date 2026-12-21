@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.flower
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -403,6 +404,8 @@ object FlowerCatalog {
         return out
     }
 
+    const val GLENN_SHOP_NAME = "格连商店"
+
     /** 解析 `assets/data/flower_details.json` 中的 variants 映射表。 */
     fun parseFlowerDetails(rawJson: String): Map<String, FlowerDetailEntry> {
         val root = runCatching { lenientJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
@@ -413,6 +416,11 @@ object FlowerCatalog {
             val obj = el as? JsonObject ?: continue
             val familyId = (obj["family"] as? JsonPrimitive)?.contentOrNull?.let { FlowerFamilyId.fromId(it) }
                 ?: continue
+            val seedShops = ((obj["seed"] as? JsonObject)?.get("shops") as? JsonArray)
+                ?.mapNotNull { shopEl ->
+                    ((shopEl as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
+                }
+                .orEmpty()
             result[name] = FlowerDetailEntry(
                 name = name,
                 family = familyId,
@@ -421,9 +429,16 @@ object FlowerCatalog {
                 itemId = (obj["itemId"] as? JsonPrimitive)?.intOrNull ?: 0,
                 price = (obj["price"] as? JsonPrimitive)?.intOrNull ?: 0,
                 description = (obj["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                seedShopNames = seedShops,
             )
         }
         return result
+    }
+
+    /** `flower_details.json` 键名（大花马齿苋在详情表里省略“大花”前缀）。 */
+    fun flowerDetailsName(family: FlowerFamilyId, color: FlowerColorId): String {
+        val name = getFlowerIconName(family, color)
+        return if (family == FlowerFamilyId.PORTULACA) name.replace("大花马齿苋", "马齿苋") else name
     }
 
     /** 根据花系与花色查询详情条目（兼容马齿苋键名规则）。 */
@@ -433,7 +448,38 @@ object FlowerCatalog {
         color: FlowerColorId,
     ): FlowerDetailEntry? {
         val name = getFlowerIconName(family, color)
-        val lookupKey = if (family == FlowerFamilyId.PORTULACA) name.replace("大花马齿苋", "马齿苋") else name
+        val lookupKey = flowerDetailsName(family, color)
         return details[lookupKey] ?: details[name]
     }
+
+    /** 格连商店可直接购买种子的花朵键集合（21 种基础花，对应上游 #1211）。 */
+    fun shopFlowerKeys(details: Map<String, FlowerDetailEntry>): Set<String> = buildSet {
+        for (family in FAMILIES) {
+            for ((color, _) in getFamilyColorTiers(family)) {
+                val detail = lookupDetail(details, family, color)
+                if (detail != null && GLENN_SHOP_NAME in detail.seedShopNames) {
+                    add(flowerKey(family, color))
+                }
+            }
+        }
+    }
+
+    fun isShopFlower(
+        family: FlowerFamilyId,
+        color: FlowerColorId,
+        details: Map<String, FlowerDetailEntry>,
+    ): Boolean {
+        val detail = lookupDetail(details, family, color) ?: return false
+        return GLENN_SHOP_NAME in detail.seedShopNames
+    }
+
+    fun shopSeedName(
+        family: FlowerFamilyId,
+        color: FlowerColorId,
+        details: Map<String, FlowerDetailEntry>,
+    ): String? = if (isShopFlower(family, color, details)) "${flowerDetailsName(family, color)}种子" else null
+
+    /** 按常驻 / 星海 / 赛季 3 组返回花系（对应上游 #1211 花朵图鉴三行分组）。 */
+    fun familiesByCategory(): List<Pair<FlowerCategoryId, List<FlowerFamilyId>>> =
+        FlowerCategoryId.entries.map { cat -> cat to FAMILIES.filter { it.category == cat } }
 }

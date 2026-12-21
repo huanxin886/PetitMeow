@@ -16,6 +16,7 @@ class FlowerWorkbenchStore(private val context: Context) {
         val inventory: Map<String, Int> = emptyMap(),
         val ledger: Map<String, StockNote> = emptyMap(),
         val journal: List<FlowerObservation> = emptyList(),
+        val collected: Set<String> = emptySet(),
     )
 
     private val json = Json {
@@ -50,12 +51,44 @@ class FlowerWorkbenchStore(private val context: Context) {
                 .mapValues { (_, v) -> FlowerBoardAndJournal.clampQty(v) }
                 .filterValues { it > 0 }
             val sanitizedJournal = raw.journal.filter { FlowerBoardAndJournal.validSnapshot(it.garden) }
+            val sanitizedCollected = raw.collected.filterTo(LinkedHashSet()) { it in FlowerCatalog.KNOWN_FLOWER_KEYS }
             PersistedState(
                 inventory = sanitizedInv,
                 ledger = raw.ledger.filterKeys { it in FlowerCatalog.KNOWN_FLOWER_KEYS },
                 journal = sanitizedJournal,
+                collected = sanitizedCollected,
             )
         }.getOrDefault(PersistedState())
+    }
+
+    companion object {
+        /** 填写手头数量时若 > 0 自动点亮图鉴收集状态（对应上游 #1211 花朵图鉴卡片交互）。 */
+        fun updateStockWithAutoCollect(
+            state: PersistedState,
+            family: FlowerFamilyId,
+            color: FlowerColorId,
+            qty: Int,
+        ): PersistedState {
+            val nextInv = FlowerBoardAndJournal.updateFlowerStock(state.inventory, family, color, qty)
+            val key = FlowerCatalog.flowerKey(family, color)
+            val nextCollected = if (FlowerBoardAndJournal.clampQty(qty) > 0 && key !in state.collected) {
+                state.collected + key
+            } else {
+                state.collected
+            }
+            return state.copy(inventory = nextInv, collected = nextCollected)
+        }
+
+        /** 点击花朵图标切换已收集/未收集状态。 */
+        fun toggleCollected(
+            state: PersistedState,
+            family: FlowerFamilyId,
+            color: FlowerColorId,
+        ): PersistedState {
+            val key = FlowerCatalog.flowerKey(family, color)
+            val nextCollected = if (key in state.collected) state.collected - key else state.collected + key
+            return state.copy(collected = nextCollected)
+        }
     }
 
     private val ioLock = Any()

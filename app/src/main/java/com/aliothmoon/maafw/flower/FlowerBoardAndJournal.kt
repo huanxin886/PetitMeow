@@ -20,6 +20,55 @@ object FlowerBoardAndJournal {
     const val PLACEMENT_LOG_PREFIX = "【自动摆阵】"
     const val PLACEMENT_TASK_ENTRY = "MaaPetit_FlowerPlacement"
 
+    /**
+     * 格连商店花朵默认试算株数（对应上游 #1211 `SHOP_FLOWER_TRIAL`）：
+     * 两种商店花各 40 株的阵型约 11×11，可完整放进自动摆阵的 15×15 上限。
+     */
+    const val SHOP_FLOWER_TRIAL = 40
+
+    /** 无限库存哨兵值（仅用于动态派生视图，永不写入用户持久化库存）。 */
+    const val UNLIMITED_FLOWER_STOCK = Int.MAX_VALUE
+
+    fun isUnlimitedStock(qty: Int): Boolean = qty == UNLIMITED_FLOWER_STOCK
+
+    /** 动态派生包含格连商店无限库存的视图，不覆写原始持久化库存。 */
+    fun withShopFlowers(stock: FlowerInventory, shopKeys: Set<String>): FlowerInventory {
+        if (shopKeys.isEmpty()) return stock
+        val result = LinkedHashMap<String, Int>(stock.size + shopKeys.size)
+        result.putAll(stock)
+        for (key in shopKeys) {
+            result[key] = UNLIMITED_FLOWER_STOCK
+        }
+        return result
+    }
+
+    data class SyncParentDraftResult(
+        val affectsPlan: Boolean,
+        val remaining: Map<FlowerColorId, Int>,
+    )
+
+    /** 扫描刷新库存后，同步试算草稿：仅移除底层有效库存确实发生变化的亲本草稿，商店花始终为无限因此保留手填试算数。 */
+    fun syncParentDraft(
+        family: FlowerFamilyId,
+        colors: Collection<FlowerColorId>,
+        draft: Map<FlowerColorId, Int>,
+        previousStock: FlowerInventory,
+        nextStock: FlowerInventory,
+    ): SyncParentDraftResult {
+        var affectsPlan = false
+        val remaining = LinkedHashMap<FlowerColorId, Int>(draft)
+        for (color in colors) {
+            val key = FlowerCatalog.flowerKey(family, color)
+            val prevVal = previousStock[key] ?: 0
+            val nextVal = nextStock[key] ?: 0
+            if (prevVal != nextVal) {
+                affectsPlan = true
+                remaining.remove(color)
+            }
+        }
+        return SyncParentDraftResult(affectsPlan = affectsPlan, remaining = remaining)
+    }
+
     private val QUALITY_ORDER = listOf("common", "blue", "purple", "gold")
 
     fun clampQty(value: Int): Int = value.coerceIn(0, MAX_FLOWER_STOCK)
@@ -89,9 +138,10 @@ object FlowerBoardAndJournal {
 
         fun count(family: FlowerFamilyId, color: FlowerColorId): Int {
             val stock = inventory[FlowerCatalog.flowerKey(family, color)] ?: 0
+            val unlimited = isUnlimitedStock(stock)
             val draftVal = draft[color]
-            val value = min(limit, draftVal ?: stock)
-            if (draftVal == null && stock > limit) cappedStock[color] = stock
+            val value = min(limit, draftVal ?: if (unlimited) SHOP_FLOWER_TRIAL else stock)
+            if (draftVal == null && !unlimited && stock > limit) cappedStock[color] = stock
             if (draftVal != null && draftVal != stock) editedCounts[color] = value
             return value
         }
@@ -184,7 +234,12 @@ object FlowerBoardAndJournal {
             val key = FlowerCatalog.flowerKey(recipe.family, color)
             val need = needs[key] ?: 1
             val have = stock[key]
-            ParentNeed(color, need, if (have == null) null else max(0, need - have))
+            val missing = when {
+                have == null -> null
+                isUnlimitedStock(have) -> 0
+                else -> max(0, need - have)
+            }
+            ParentNeed(color, need, missing)
         }
     }
 

@@ -295,6 +295,7 @@ data class FlowerDetailEntry(
     val itemId: Int,
     val price: Int,
     val description: String,
+    val seedShopNames: List<String> = emptyList(),
 )
 
 @Serializable
