@@ -78,7 +78,11 @@ class NotificationPolicyRevisionStore {
             bumpBazaar()
         }
         if (previous.starOrderReminderEnabled != next.starOrderReminderEnabled ||
-            previous.starOrderExternalNotifyEnabled != next.starOrderExternalNotifyEnabled
+            previous.starOrderExternalNotifyEnabled != next.starOrderExternalNotifyEnabled ||
+            previous.starOrderFishingAutoCheckEnabled != next.starOrderFishingAutoCheckEnabled ||
+            previous.starOrderMinBaseReward != next.starOrderMinBaseReward ||
+            previous.starOrderQuietEnabled != next.starOrderQuietEnabled ||
+            previous.starOrderQuietPeriods != next.starOrderQuietPeriods
         ) {
             bumpStarOrder()
         }

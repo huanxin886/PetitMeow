@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.time.ZoneId
 
 /** #632 星订单整点提醒只读运行状态。 */
 @Immutable
@@ -60,6 +61,7 @@ class StarOrderReminderScheduler(
     private val appScope: CoroutineScope,
     private val policyRevisions: NotificationPolicyRevisionStore? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val zoneId: () -> ZoneId = ZoneId::systemDefault,
     private val playLocalChime: suspend () -> Unit = ::playDefaultDualChime,
 ) {
     private val _state = MutableStateFlow(StarOrderReminderState())
@@ -132,6 +134,17 @@ class StarOrderReminderScheduler(
         val elapsedAfterTopOfHour = nowMs - (hourEpoch * HOUR_MS)
         if (elapsedAfterTopOfHour >= STALE_CUTOFF_MS) return false
 
+        // #1268 多段跨午夜免打扰判定：命中静默时段时抑制本机与外部推送
+        val options = StarOrderFishingOptions.fromSettings(latest)
+        if (options.isSilentAtEpochMs(hourEpoch * HOUR_MS, zoneId())) {
+            lastFiredHourEpoch = hourEpoch
+            _state.value = _state.value.copy(
+                nextTriggerEpochMs = (hourEpoch + 1L) * HOUR_MS,
+                lastFiredHourEpoch = hourEpoch,
+            )
+            return false
+        }
+
         lastFiredHourEpoch = hourEpoch
         val muted = latest.starOrderReminderMuted.toPrefBoolean()
         val externalEnabled = latest.starOrderExternalNotifyEnabled.toPrefBoolean(default = true)
@@ -169,6 +182,62 @@ class StarOrderReminderScheduler(
             nextTriggerEpochMs = (hourEpoch + 1L) * HOUR_MS,
             lastFiredHourEpoch = hourEpoch,
         )
+        return true
+    }
+
+    /**
+     * #1268 钓鱼巡逻空档查单命中后的纯文本报价推送：
+     * - 校验总开关、钓鱼查单开关、免打扰时段、60s 过期窗口、剩余额度与非空过滤结果；
+     * - 复用现有 `STAR_ORDER` 通知渠道与本机提醒，不推送截图。
+     */
+    suspend fun deliverFishingPatrolQuote(
+        quote: StarOrderQuote,
+        nowMs: Long = clock(),
+    ): Boolean {
+        val current = settingsManager.current()
+        if (!current.starOrderReminderEnabled.toPrefBoolean()) return false
+        val options = StarOrderFishingOptions.fromSettings(current)
+        if (!options.fishingAutoCheckEnabled) return false
+        if (quote.remainingQuota <= 0 || quote.orders.isEmpty()) return false
+        val ageMs = nowMs - (quote.hourEpoch * HOUR_MS)
+        if (ageMs < -EARLY_SKEW_MS || ageMs >= STALE_CUTOFF_MS) return false
+        if (options.isSilentAtEpochMs(quote.hourEpoch * HOUR_MS, zoneId())) return false
+
+        val qualified = quote.orders.filter {
+            it.hasAcceptButton && it.baseReward in options.minBaseReward..StarOrderFishingOptions.MAX_BASE_REWARD
+        }
+        if (qualified.isEmpty()) return false
+
+        val filteredQuote = quote.copy(orders = qualified)
+        val revBefore = policyRevisions?.current?.starOrderRev
+        val title = renderText(uiTextOf(R.string.star_order_reminder_notify_title))
+        val body = StarOrderFilterEngine.formatQuoteText(filteredQuote)
+        val muted = current.starOrderReminderMuted.toPrefBoolean()
+        val externalEnabled = current.starOrderExternalNotifyEnabled.toPrefBoolean(default = true)
+
+        eventNotifier.notifyStarOrder(title = title, text = body, muted = muted)
+        if (!muted) {
+            runCatching { playLocalChime() }
+                .onFailure { Timber.w("StarOrderReminderScheduler: local chime skipped (%s)", it.javaClass.simpleName) }
+        }
+
+        val afterChime = settingsManager.current()
+        val canPushExternal = externalEnabled &&
+            afterChime.starOrderReminderEnabled.toPrefBoolean() &&
+            afterChime.starOrderFishingAutoCheckEnabled.toPrefBoolean(default = false) &&
+            afterChime.starOrderExternalNotifyEnabled.toPrefBoolean(default = true) &&
+            (revBefore == null || policyRevisions.current.starOrderRev == revBefore)
+        if (canPushExternal) {
+            val report = NotificationReport(
+                status = NotificationReportStatus.STAR_ORDER,
+                statusLabel = ReportLabels.statusLabel(NotificationReportStatus.STAR_ORDER, renderText),
+                datePrefix = NotificationReport.datePrefixOf(nowMs),
+                title = title,
+                summary = body,
+                labels = ReportLabels.resolve(renderText),
+            )
+            externalService.sendReport(report)
+        }
         return true
     }
 

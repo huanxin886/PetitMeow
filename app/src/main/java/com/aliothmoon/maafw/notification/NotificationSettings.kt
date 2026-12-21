@@ -112,4 +112,12 @@ data class NotificationSettings(
     @PrefKey(default = "false") val starOrderReminderMuted: String = "false",
     /** 星订单整点提醒同步外部通知开关（#632）：复用已启用自动推送渠道 */
     @PrefKey(default = "true") val starOrderExternalNotifyEnabled: String = "true",
+    /** 星订单钓鱼巡逻间隙自动查单开关（#1268）：默认关闭，仅在鱼塘/海岸钓鱼巡逻空档查单 */
+    @PrefKey(default = "false") val starOrderFishingAutoCheckEnabled: String = "false",
+    /** 星订单最低基础报酬筛选门槛（#1268）：仅按基础报酬过滤（默认 600） */
+    @PrefKey(default = "600") val starOrderMinBaseReward: String = "600",
+    /** 星订单免打扰开关（#1268）：启用后在指定小时段静默 */
+    @PrefKey(default = "false") val starOrderQuietEnabled: String = "false",
+    /** 星订单多段免打扰时段（#1268）：逗号分隔的 `from-until` 小时段（支持跨午夜，如 `23-8,12-14`） */
+    @PrefKey(default = "23-8") val starOrderQuietPeriods: String = "23-8",
 )
