@@ -1296,7 +1296,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                             effective_bite_timeout_s, std::min(16.0, cfg.bite_timeout_s + 4.5));
                     }
                 } else if (k_silent >= kKnockSilenceSeconds) {
-                    detail::emit_info(ctx, "连续 8.0 秒未闻碰钩声，判定未入鱼口提前收竿");
+                    detail::emit_info(ctx, "连续 5.5 秒未闻碰钩声，判定未入鱼口提前收竿");
                     const Point cp = ctx.mapper->point("cast_button");
                     (void)ctx.touch->click(cp.x, cp.y);
                     ctx.clock->sleep_s(0.45);

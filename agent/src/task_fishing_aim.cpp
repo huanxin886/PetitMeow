@@ -1055,6 +1055,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     int motion_clamp_streak = 0;
     int edge_clamp_streak = 0;
     int reachability_clamp_streak = 0;
+    double persistent_clamp_since_s = -1.0;
+    double persistent_clamp_best_dist_720 = 1e9;
     int aim_loop_frames = 0;
     double last_bobber_step_720 = 0.0;
     int dist_stall_streak = 0;
@@ -2373,6 +2375,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 bool stale_v037_abort = false;
                 int v037_nudges = 0;
                 int v037_nudge_waits = 0;
+                int v037_solid_confirm_streak = 0;
                 Image verified_frame;
                 Point verified_bobber = bh.center;
                 Point anchor_bobber = bh.center;
@@ -2724,6 +2727,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             (v037_nudges > 0) && !in_flight_moves.empty() &&
                             ((post_det_now - in_flight_moves.back().ts) < eff_v037_nudge_settle_s);
                         if ((pending_nudge_inflight || drift_720 > eff_v037_release_max_drift_720) &&
+                            verify_pass < 3 && remain_s > 0.20) {
+                            v037_solid_confirm_streak = 0;
+                            ctx.clock->sleep_s(0.035);
+                            continue;
+                        }
+                        // 实心亮圈松手稳定门：高速游动鱼 (|v|>80px/s) 或直达首跳后的首帧实线必须连续 2 帧确认实心亮圈未掉线再松手，
+                        // 期间冻结微调，确保抬指瞬间实心圈稳亮，杜绝擦边甩脱造成的 0 碰钩空竿。
+                        ++v037_solid_confirm_streak;
+                        const bool need_two_frame_solid_confirm =
+                            (v_sp_720 > 80.0) || (fast_jump_done && verify_pass == 0);
+                        if (need_two_frame_solid_confirm && v037_solid_confirm_streak < 2 &&
                             verify_pass < 3 && remain_s > 0.20) {
                             ctx.clock->sleep_s(0.035);
                             continue;
@@ -3332,11 +3346,34 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         // Astra 10b §5.3 可达性预判：仅在首跳落地稳定（frames>=3、无在途指令、浮标已停稳 <=16px/帧）
         // 且连续 2 帧摇杆顶边 (>=0.90*R_max) 仍显著超出可达扇区 (>1.18*R_max) 时才判 clamped 退出，
         // 避免在首跳刚发出的第 2 帧（浮标仍在飞行中）误杀可达鱼影。
-        if (prof.enable_reachability_precheck && bh.state == BobberState::Miss && std::hypot(ex, ey) > 45.0 &&
+        const double cur_stick_r_now = std::hypot(stick_x, stick_y);
+        const double cur_err_dist_now = std::hypot(ex, ey);
+        if (prof.enable_reachability_precheck && bh.state == BobberState::Miss &&
+            aim_loop_frames >= 4 && in_flight_moves.empty() && last_bobber_step_720 <= 12.0 &&
+            cur_stick_r_now >= kMaxStickRadius720 * 0.95 && cur_err_dist_now > 55.0) {
+            if (persistent_clamp_since_s < 0.0) {
+                persistent_clamp_since_s = now;
+                persistent_clamp_best_dist_720 = cur_err_dist_now;
+            } else if (cur_err_dist_now < persistent_clamp_best_dist_720 - 10.0) {
+                persistent_clamp_since_s = now;
+                persistent_clamp_best_dist_720 = cur_err_dist_now;
+            } else if ((now - persistent_clamp_since_s) >= 1.6) {
+                ++edge_clamp_streak;
+                res.clamped = true;
+                detail::emit_info(ctx, "0.3.7摇杆持续顶边 1.6s 无收敛 [dist=" +
+                                           std::to_string(static_cast<int>(std::lround(cur_err_dist_now))) +
+                                           "px]，快速放弃远鱼");
+                break;
+            }
+        } else {
+            persistent_clamp_since_s = -1.0;
+            persistent_clamp_best_dist_720 = 1e9;
+        }
+        if (prof.enable_reachability_precheck && bh.state == BobberState::Miss && cur_err_dist_now > 45.0 &&
             aim_loop_frames >= 3 && in_flight_moves.empty() && last_bobber_step_720 <= 16.0) {
             const double safe_kx = std::max(1.0, active_kx());
             const double safe_ky = std::max(1.0, active_ky());
-            const double cur_stick_r = std::hypot(stick_x, stick_y);
+            const double cur_stick_r = cur_stick_r_now;
             const double req_stick_r = std::hypot(stick_x + ex / safe_kx, stick_y + ey / safe_ky);
             if (cur_stick_r >= kMaxStickRadius720 * 0.90 && req_stick_r > kMaxStickRadius720 * 1.18) {
                 ++reachability_clamp_streak;
