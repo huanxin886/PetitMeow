@@ -17,6 +17,7 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/pitch_control.hpp"
+#include "petit/png_loader.hpp"
 #include "petit/recovery_friend_paging.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -1975,6 +1976,104 @@ bool has_top_home_return_visual_cue(const ImageView& frame_bgr, const CoordMappe
     return door_warm >= 0.25 && door_gold >= 0.10 && txt_white >= 0.06;
 }
 
+std::optional<Point> find_top_home_return_template(const ImageView& frame_bgr,
+                                                   const CoordMapper& mapper,
+                                                   const ImageView& template_bgra,
+                                                   double template_scale_factor,
+                                                   double* out_score) noexcept {
+    if (out_score != nullptr) *out_score = 0.0;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || template_bgra.empty() ||
+        template_bgra.channels() < 3 || template_scale_factor <= 0.05) {
+        return std::nullopt;
+    }
+
+    // 覆盖移动端 (650..830, 0..115) 与上游右锚定顶栏 (710..930, 0..88) 并集 ROI
+    const Rect roi = detail::map_720(mapper, 650.0, 0.0, 280.0, 115.0)
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.empty()) return std::nullopt;
+
+    const Image roi_gray = to_gray8(frame_bgr.subview(roi));
+    const Image tpl_gray = to_gray8(template_bgra);
+    Image tpl_mask;
+    if (template_bgra.channels() >= 4) {
+        tpl_mask = extract_alpha_channel(template_bgra);
+        for (int y = 0; y < tpl_mask.height(); ++y) {
+            std::uint8_t* row = tpl_mask.row(y);
+            for (int x = 0; x < tpl_mask.width(); ++x) {
+                row[x] = row[x] > 0 ? 255 : 0;
+            }
+        }
+    } else {
+        tpl_mask = Image(template_bgra.width(), template_bgra.height(), 1, 255);
+    }
+
+    const double base_sx = mapper.scale() * template_scale_factor;
+    const std::array<double, 2> sy_factors = {1.0, 1.0 / 0.9};
+    double best_score = 0.0;
+    std::optional<Point> best_center;
+
+    for (double sy_mul : sy_factors) {
+        const int tw = std::max(4, static_cast<int>(std::lround(tpl_gray.width() * base_sx)));
+        const int th = std::max(4, static_cast<int>(std::lround(tpl_gray.height() * base_sx * sy_mul)));
+        if (tw > roi_gray.width() || th > roi_gray.height()) continue;
+
+        const InterpMode interp = (tw < tpl_gray.width() || th < tpl_gray.height())
+                                      ? InterpMode::Area
+                                      : InterpMode::Bilinear;
+        const Image scaled_tpl =
+            (tw == tpl_gray.width() && th == tpl_gray.height())
+                ? tpl_gray.clone()
+                : resize(tpl_gray.view(), tw, th, interp);
+        Image scaled_mask =
+            (tw == tpl_mask.width() && th == tpl_mask.height())
+                ? tpl_mask.clone()
+                : resize(tpl_mask.view(), tw, th, InterpMode::Nearest);
+        int mask_count = 0;
+        for (int y = 0; y < scaled_mask.height(); ++y) {
+            std::uint8_t* row = scaled_mask.row(y);
+            for (int x = 0; x < scaled_mask.width(); ++x) {
+                if (row[x] > 127) {
+                    row[x] = 255;
+                    ++mask_count;
+                } else {
+                    row[x] = 0;
+                }
+            }
+        }
+        if (mask_count == 0) continue;
+
+        const MatchResult mr = match_template_best(
+            roi_gray.view(), scaled_tpl.view(), MatchMethod::CCoeffNormed, scaled_mask.view());
+        if (!mr.valid || !std::isfinite(mr.score) || mr.score > 1.001 || mr.score <= 0.82) {
+            continue;
+        }
+        if (mr.location.x < 0 || mr.location.y < 0 ||
+            mr.location.x + tw > roi_gray.width() || mr.location.y + th > roi_gray.height()) {
+            continue;
+        }
+
+        // 弹窗压暗时顶栏图标仍会保留高相关性，用掩膜区均亮 >= 125 过滤压暗态
+        double lum_sum = 0.0;
+        for (int y = 0; y < th; ++y) {
+            const std::uint8_t* mrow = scaled_mask.row(y);
+            const std::uint8_t* grow = roi_gray.row(mr.location.y + y) + mr.location.x;
+            for (int x = 0; x < tw; ++x) {
+                if (mrow[x] != 0) lum_sum += static_cast<double>(grow[x]);
+            }
+        }
+        const double mean_lum = lum_sum / static_cast<double>(mask_count);
+        if (mean_lum < 125.0) continue;
+
+        if (mr.score > best_score) {
+            best_score = mr.score;
+            best_center = Point{roi.x + mr.location.x + tw / 2, roi.y + mr.location.y + th / 2};
+        }
+    }
+
+    if (out_score != nullptr) *out_score = best_score;
+    return best_center;
+}
+
 DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
                                                     VirtualJoystick& stick,
                                                     const DockExitToCoastConfig& cfg) {
@@ -2367,7 +2466,24 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
 
     if (cfg.enable_visit_unstuck && !ctx.should_stop()) {
         detail::emit_info(ctx, "尝试深度脱卡（拜访好友星球返航本岛码头并自动走向海岸线）……");
+        Image return_home_tpl;
+        double return_home_tpl_scale = 1.0;
+        if (ctx.resolver != nullptr) {
+            if (auto p = ctx.resolver->resolve_image("ui/return_home.png"); p.has_value()) {
+                if (auto img = load_png_file(*p); img.ok() && !img.value.empty()) {
+                    return_home_tpl = std::move(img.value);
+                    return_home_tpl_scale = ctx.resolver->resolve_image_scale_factor("ui/return_home.png");
+                }
+            }
+        }
         auto find_top_home_button = [&](const ImageView& fv) -> std::optional<Point> {
+            if (!return_home_tpl.empty()) {
+                if (auto tpl_pt = find_top_home_return_template(
+                        fv, *ctx.mapper, return_home_tpl.view(), return_home_tpl_scale);
+                    tpl_pt.has_value()) {
+                    return tpl_pt;
+                }
+            }
             const Rect top_home_roi = detail::map_720(*ctx.mapper, 650.0, 0.0, 180.0, 115.0);
             if (auto hit = detail::find_ocr_roi(ctx, fv, top_home_roi, {"回家", "返回星球", "离开星球"});
                 hit.has_value()) {

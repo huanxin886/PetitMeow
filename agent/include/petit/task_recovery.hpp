@@ -83,6 +83,14 @@ bool ensure_island_map_ready(TaskContext& ctx,
 // 配合主世界背包 HUD 与 OCR 双模确认是否身处好友星球及是否已返航本岛。
 bool has_top_home_return_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
 
+// 基于带 Alpha 掩膜的顶栏「回家」门体+箭头模板（ui/return_home.png）检测好友星球返回按钮：
+// 采用灰度 TM_CCOEFF_NORMED（score > 0.82）+ 掩膜区均亮 >= 125（防弹窗压暗误触发）。
+std::optional<Point> find_top_home_return_template(const ImageView& frame_bgr,
+                                                   const CoordMapper& mapper,
+                                                   const ImageView& template_bgra,
+                                                   double template_scale_factor = 1.0,
+                                                   double* out_score = nullptr) noexcept;
+
 // 回家落地本岛码头后的确定性脱困→留足缓冲→自动朝海走配置（标准大码头出生点固定出港动作）。
 struct DockExitToCoastConfig {
     int pitch_passes = 5;

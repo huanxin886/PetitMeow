@@ -8,6 +8,8 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
+#include "petit/png_loader.hpp"
+#include "petit/resource_resolver.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
@@ -798,4 +800,62 @@ PETIT_TEST(DockUnstuckClosesResidualYouhuPageOnAbort) {
     EXPECT_EQ(res.message, std::string("深度脱卡未能生效"));
     EXPECT_EQ(close_x_clicks, 1);
     EXPECT_TRUE(page == Page::MainWorld);
+}
+
+PETIT_TEST(DockTopHomeReturnTemplateDetectsBrightAndRejectsDimmed) {
+    std::filesystem::path res_root;
+    for (const auto& cand : {std::filesystem::path("resource/resource"),
+                             std::filesystem::path("../resource/resource"),
+                             std::filesystem::path("../../resource/resource")}) {
+        if (std::filesystem::exists(cand / "image/ui/return_home.png")) {
+            res_root = cand;
+            break;
+        }
+    }
+    EXPECT_FALSE(res_root.empty());
+    petit::ResourceResolver rr(res_root, {});
+    const auto p = rr.resolve_image("ui/return_home.png");
+    EXPECT_TRUE(p.has_value());
+    const auto tpl_res = petit::load_png_file(*p);
+    EXPECT_TRUE(tpl_res.ok());
+    const petit::Image& tpl = tpl_res.value;
+    EXPECT_EQ(tpl.channels(), 4);
+
+    auto composite_onto = [&](double brightness_scale) -> petit::Image {
+        petit::Image frame(1280, 720, 3);
+        frame.fill_bgr(215, 175, 120); // 天空浅蓝背景
+        const int ox = 720;
+        const int oy = 18;
+        for (int y = 0; y < tpl.height(); ++y) {
+            for (int x = 0; x < tpl.width(); ++x) {
+                const std::uint8_t* sp = tpl.ptr(x, y);
+                if (sp[3] > 0) {
+                    const auto b = static_cast<std::uint8_t>(std::min(255.0, sp[0] * brightness_scale));
+                    const auto g = static_cast<std::uint8_t>(std::min(255.0, sp[1] * brightness_scale));
+                    const auto r = static_cast<std::uint8_t>(std::min(255.0, sp[2] * brightness_scale));
+                    frame.set_bgr(ox + x, oy + y, b, g, r);
+                }
+            }
+        }
+        return frame;
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    double score = 0.0;
+    const petit::Image bright = composite_onto(1.0);
+    const auto hit = petit::find_top_home_return_template(bright.view(), mapper, tpl.view(), 1.0, &score);
+    EXPECT_TRUE(hit.has_value());
+    EXPECT_TRUE(score > 0.90);
+    EXPECT_NEAR(hit->x, 720 + tpl.width() / 2, 2);
+    EXPECT_NEAR(hit->y, 18 + tpl.height() / 2, 2);
+
+    // 确认弹窗压暗态（0.35x 亮度）：即使相关性高也必须被均值亮度门限 (>=125) 拒绝
+    const petit::Image dimmed = composite_onto(0.35);
+    const auto dim_hit = petit::find_top_home_return_template(dimmed.view(), mapper, tpl.view(), 1.0, &score);
+    EXPECT_FALSE(dim_hit.has_value());
+
+    // 无图标的本岛画面返回空
+    petit::Image empty_sky(1280, 720, 3);
+    empty_sky.fill_bgr(215, 175, 120);
+    EXPECT_FALSE(petit::find_top_home_return_template(empty_sky.view(), mapper, tpl.view(), 1.0).has_value());
 }
