@@ -198,9 +198,9 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         ctx.clock->sleep_s(0.08);
         (void)ctx.touch->up(0);
 
-        // 单次收竿动画需 ~1.2-1.5s 才恢复空闲 HUD；保留 0.10s 早退轮询同时将窗口放宽至
-        // 1.55/1.75/1.85s，避免第 1 次收竿尚未结束就被第 2 次点击误复抛入水。
-        const double deadline = ctx.clock->now_s() + (attempt == 0 ? 1.55 : (attempt == 1 ? 1.75 : 1.85));
+        // 实测单次收竿动画需 ~1.70-1.85s 才恢复右侧工具轮空闲徽章；将首拍窗口设为 2.25s
+        // （配合 0.10s 早退轮询），确保一拍收竿稳定命中空闲态，杜绝 1.55s 提前超时触发第 2 次误复抛入水（6.3s -> ~2.5s）。
+        const double deadline = ctx.clock->now_s() + 2.25;
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 return false;
@@ -455,6 +455,7 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
         const bool has_pills = !DialogueDetector::find_choice_pills(frame, *ctx.mapper).empty();
         const bool main_world_hud_visible =
             idle_hud ||
+            (has_hud_probe && ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper)) ||
             (ctx.food != nullptr &&
              ctx.food->match_hunger_zero(frame, *ctx.mapper) >= FoodVision::kZeroMaskCcThreshold);
         if (!main_world_hud_visible || has_pills) {

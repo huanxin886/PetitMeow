@@ -974,11 +974,43 @@ PETIT_TEST(AllDay_RedLineDarkNightLowVAndSunsetGuard) {
 
 PETIT_TEST(PondFishReachEnvelope_CapturesUpperAndMidRangeShadows) {
     const auto cfg = PondFishingConfig::from_json("{}");
-    EXPECT_NEAR(cfg.tuning.wl_min_fish_cy_720, 170.0, 1e-6);
-    EXPECT_NEAR(cfg.tuning.wl_max_fish_dist_720, 340.0, 1e-6);
-    EXPECT_NEAR(cfg.tuning.confirm_min_score, 34.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.wl_min_fish_cy_720, 135.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.wl_max_fish_dist_720, 365.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.confirm_min_score, 30.0, 1e-6);
     EXPECT_TRUE(cfg.tuning.water_watch_during_guide_back);
-    EXPECT_NEAR(cfg.tuning.water_watch_min_score, 46.0, 1e-6);
+    EXPECT_NEAR(cfg.tuning.water_watch_min_score, 38.0, 1e-6);
+
+    // 回归 bench21 拐角对角鱼：t=24.5s..37.0s 位于 (510,141)/(734,155)，距脚 303~330px，
+    // 在方案 B 包络（cy>=135, d<=365）内且单岸直达，必须放行；跨陆桥目标必须继续被单岸校验拦截。
+    const Size frame{1280, 720};
+    const Point feet{640, 445};
+    Image single_shore_water(320, 180, 1);
+    std::fill(single_shore_water.data(), single_shore_water.data() + 320 * 180, 0);
+    for (int y = 25; y < 110; ++y) {
+        std::uint8_t* row = single_shore_water.ptr(0, y);
+        for (int x = 100; x < 260; ++x) {
+            row[x] = 255;
+        }
+    }
+    EXPECT_TRUE(detail::pond_has_single_shore(
+        single_shore_water.view(), frame, feet, Point{510, 141}, 1.0));
+    EXPECT_TRUE(detail::pond_has_single_shore(
+        single_shore_water.view(), frame, feet, Point{734, 155}, 1.0));
+    EXPECT_TRUE(141.0 >= cfg.tuning.wl_min_fish_cy_720);
+    EXPECT_TRUE(std::hypot(510.0 - 640.0, 141.0 - 445.0) <= cfg.tuning.wl_max_fish_dist_720);
+    EXPECT_TRUE(155.0 >= cfg.tuning.wl_min_fish_cy_720);
+    EXPECT_TRUE(std::hypot(734.0 - 640.0, 155.0 - 445.0) <= cfg.tuning.wl_max_fish_dist_720);
+
+    // 中间插入陆桥（y in [60, 72] 置 0）时，单岸校验必须拦截跨塘目标
+    Image split_water = single_shore_water.clone();
+    for (int y = 60; y < 72; ++y) {
+        std::uint8_t* row = split_water.ptr(0, y);
+        for (int x = 100; x < 260; ++x) {
+            row[x] = 0;
+        }
+    }
+    EXPECT_TRUE(!detail::pond_has_single_shore(
+        split_water.view(), frame, feet, Point{510, 141}, 1.0));
 }
 
 PETIT_TEST(CastStrategy_V040AdaptiveProfileAndParse) {

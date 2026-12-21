@@ -733,20 +733,21 @@ void drag_camera_yaw_calibrated(VirtualJoystick& joy,
     if (!std::isfinite(yaw_deg) || std::abs(yaw_deg) < 12.0) return;
     const double sign = (yaw_deg >= 0.0) ? 1.0 : -1.0;
     const double abs_deg = std::abs(yaw_deg);
-    const double dz = std::clamp(deadzone_px, 125.0, 230.0);
-    const double k = std::clamp(px_per_deg, 0.45, 2.20);
-    // 自适应镜头水平转镜曲线：dx = eff_dz + |deg| * k（小角 <45° 平滑收紧死区防止微调过冲；>105° 拆为 2 拍）。
-    const int chunks = (abs_deg > 105.0)
+    const double dz = std::clamp(deadzone_px, 80.0, 230.0);
+    const double k = std::clamp(px_per_deg, 0.45, 2.50);
+    // 自适应镜头水平转镜曲线：dx = eff_dz + |deg| * k（小角 <45° 平滑收紧死区防止微调过冲；>120° 才拆多拍，
+    // 单拍 dx 严格 <= 275px < kMaxCameraSegDx720(280)，避免 drag_camera 内部静默拆成 2 段导致过转与双倍耗时）。
+    const int chunks = (abs_deg > 120.0)
                            ? std::clamp(static_cast<int>(std::ceil(abs_deg / 95.0)), 2, 4)
                            : 1;
     const double per_chunk_deg = abs_deg / static_cast<double>(chunks);
     const double eff_dz = (per_chunk_deg < 45.0)
                               ? (dz * (0.82 + 0.18 * (per_chunk_deg / 45.0)))
                               : dz;
-    const double chunk_dx = sign * std::clamp(eff_dz + per_chunk_deg * k, 130.0, 340.0);
+    const double chunk_dx = sign * std::clamp(eff_dz + per_chunk_deg * k, 130.0, 275.0);
     joy.release_all(TouchReleaseReason::SharpTurn);
     for (int ci = 0; ci < chunks && (!stop_probe || !stop_probe()); ++ci) {
-        (void)joy.drag_camera(chunk_dx, 0.0, 6, 0.010, /*resume_move=*/false);
+        (void)joy.drag_camera(chunk_dx, 0.0, 8, 0.012, /*resume_move=*/false);
         if (wait_fn) wait_fn(0.08);
     }
 }

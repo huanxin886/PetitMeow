@@ -1132,135 +1132,53 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     auto cancel_cast = [&](bool already_invalid = false) {
         const double cancel_t0 = ctx.clock->now_s();
-        // 若摇杆刚发生移动后检到瞬时红球，先复核一帧确认松手前仍为红球无效态；
-        // 避免落点圈在移动惯性中已滑入水面时直接松手导致误抛空水（耗时 6.3s 收竿兜底）。
-        if (already_invalid && (cur_ax != cast_pt.x || cur_ay != cast_pt.y) &&
-            !ctx.should_stop() && ctx.frames != nullptr) {
-            ctx.clock->sleep_s(0.05);
-            if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
-                const auto knob_chk = BobberDetector::detect_cast_knob_red_invalid(
-                    chk.value.view(), *ctx.mapper, cast_pt);
-                if (!knob_chk.is_red_invalid) {
-                    already_invalid = false;
-                }
-            }
-        }
-        // 红球/红圈无效态下直接松手即可取消抛竿；若先盲滑其他方向，反而可能把红圈拖过水面触发误抛空水再耗时 5s+ 收竿。
-        bool confirmed_red_before_up = already_invalid;
-        if (!already_invalid && !ctx.should_stop()) {
-            const int orig_ax = cur_ax;
-            const int orig_ay = cur_ay;
-            const int cancel_x_max = std::max(safe_x1, std::max(0, frame_w - 20));
-            const int cancel_y_max = std::max(safe_y1, std::max(0, frame_h - 20));
-
-            // 物理几何定位干地方向：角色脚底 feet 始终站在干地，目标鱼影 res.final_fish 始终在水中，
-            // 因此 (feet - final_fish) 方向严格指向角色身后干岸；绝不向水体半球试探或松手！
-            const Point feet_pt{frame_w / 2, static_cast<int>(std::lround(frame_h * 0.56))};
-            double dry_ux = 0.0;
-            double dry_uy = 1.0;
-            const double dfx = static_cast<double>(feet_pt.x - res.final_fish.x);
-            const double dfy = static_cast<double>(feet_pt.y - res.final_fish.y);
-            const double dflen = std::hypot(dfx, dfy);
-            if (dflen >= 24.0 * std::max(0.25, s)) {
-                dry_ux = dfx / dflen;
-                dry_uy = dfy / dflen;
-            } else {
-                const double aim_dx = static_cast<double>(orig_ax - cast_pt.x) / std::max(0.25, s);
-                const double aim_dy = static_cast<double>(orig_ay - cast_pt.y) / std::max(0.25, s);
-                const double aim_len = std::hypot(aim_dx, aim_dy);
-                if (aim_len >= 18.0) {
-                    dry_ux = -aim_dx / aim_len;
-                    dry_uy = -aim_dy / aim_len;
-                }
-            }
-
-            // 直接向干岸单线撤竿（沿同一干岸射线两段加深推至红球区，绝不向水体方向横摆），
-            // 彻底根除原先 5 点扇形扫水画圈以及垂直下摆拖回水面导致的误抛空水。
-            constexpr double kDryProbeRadius720 = 185.0;
-            constexpr double kDryProbeDeepRadius720 = 240.0;
-            std::vector<Point> dry_targets;
-            dry_targets.reserve(2);
-            const Point dry_primary{
-                std::clamp(static_cast<int>(std::lround(cast_pt.x + dry_ux * kDryProbeRadius720 * s)),
-                           safe_x0, cancel_x_max),
-                std::clamp(static_cast<int>(std::lround(cast_pt.y + dry_uy * kDryProbeRadius720 * s)),
-                           safe_y0, cancel_y_max)};
-            dry_targets.push_back(dry_primary);
-            const Point dry_deep{
-                std::clamp(static_cast<int>(std::lround(cast_pt.x + dry_ux * kDryProbeDeepRadius720 * s)),
-                           safe_x0, cancel_x_max),
-                std::clamp(static_cast<int>(std::lround(cast_pt.y + dry_uy * kDryProbeDeepRadius720 * s)),
-                           safe_y0, cancel_y_max)};
-            if (std::hypot(static_cast<double>(dry_deep.x - dry_primary.x),
-                           static_cast<double>(dry_deep.y - dry_primary.y)) >= 16.0 * s) {
-                dry_targets.push_back(dry_deep);
-            }
-
-            auto slide_to = [&](Point dst, int steps, double settle_s) -> bool {
-                const int d_sx = cur_ax;
-                const int d_sy = cur_ay;
-                for (int step = 1; step <= steps && !ctx.should_stop(); ++step) {
-                    const int sx = d_sx + (dst.x - d_sx) * step / steps;
-                    const int sy = d_sy + (dst.y - d_sy) * step / steps;
-                    if (!ctx.touch->move(0, sx, sy)) return false;
-                    cur_ax = sx;
-                    cur_ay = sy;
-                    ctx.clock->sleep_s(step < steps ? 0.018 : settle_s);
-                }
-                return true;
-            };
-            auto is_knob_red_now = [&]() -> bool {
-                if (ctx.frames == nullptr || ctx.mapper == nullptr) return false;
-                if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
-                    return BobberDetector::detect_cast_knob_red_invalid(
-                               chk.value.view(), *ctx.mapper, cast_pt)
-                        .is_red_invalid;
-                }
-                return false;
-            };
-
-            for (std::size_t i = 0; i < dry_targets.size() && !ctx.should_stop(); ++i) {
-                const int steps = (i == 0) ? 5 : 3;
-                const double settle_s = (i == 0) ? 0.14 : 0.09;
-                if (!slide_to(dry_targets[i], steps, settle_s)) break;
-                if (is_knob_red_now()) {
-                    confirmed_red_before_up = true;
-                    break;
-                }
-            }
-            // 兜底安全锁：即便红球检测未触发，松手前也强制回到正干岸方向 dry_targets[0]，严禁在水面方向抬指！
-            if (!confirmed_red_before_up && !dry_targets.empty() && !ctx.should_stop()) {
-                (void)slide_to(dry_targets.front(), 3, 0.10);
-            }
-        }
+        // 严禁往干地大幅甩杆画圈探红：无论当前红球还是水面，直接原地抬指松手；
+        // 若为红球无效态，等待空闲 HUD 恢复即可；若落水，短等落水后直接单点收杆拉回，全程零甩杆。
         if (!ctx.touch->up(0)) {
             ctx.touch->release_all();
         }
         if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.15);
             if (authorize_release && ctx.should_stop()) {
                 res.cancelled = true;
                 res.cast_released = false;
                 return;
             }
-            // 实机防护：已确认红球时最多轮询 8 次等取消动画恢复空闲 HUD；若探干未变红（松手大概率已落水），仅短查 3 次即快速收竿。
             if (ctx.frames && ctx.hud_probe) {
                 bool idle_restored = false;
                 int polls_used = 0;
-                Image last_after_cap;
-                const int max_polls = confirmed_red_before_up ? 8 : 3;
-                for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
-                    ++polls_used;
-                    if (auto after_cap = ctx.frames->capture();
-                        after_cap.ok() && !after_cap.value.empty()) {
-                        if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
-                            idle_restored = true;
-                            break;
+                if (already_invalid) {
+                    ctx.clock->sleep_s(0.14);
+                    Image last_after_cap;
+                    for (int poll = 0; poll < 6 && !ctx.should_stop(); ++poll) {
+                        ++polls_used;
+                        if (auto after_cap = ctx.frames->capture();
+                            after_cap.ok() && !after_cap.value.empty()) {
+                            if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
+                                idle_restored = true;
+                                break;
+                            }
+                            last_after_cap = std::move(after_cap.value);
                         }
-                        last_after_cap = std::move(after_cap.value);
+                        if (poll + 1 < 6) {
+                            ctx.clock->sleep_s(0.10);
+                        }
                     }
-                    if (poll + 1 < max_polls) {
-                        ctx.clock->sleep_s(0.11);
+                    if (!idle_restored && !ctx.should_stop() && !last_after_cap.empty()) {
+                        idle_restored = retract_if_line_still_active(ctx, last_after_cap.view(), 0.0);
+                    }
+                } else {
+                    // 非红球态松手会直接原地落水：等待 0.88s 落水动画完全结束进入可收杆态后再点收杆，
+                    // 避免 0.58s 抢点被落水动画吞掉而干等 1.55s 触发二次重拍（4.1s -> ~1.9s）。
+                    ctx.clock->sleep_s(0.88);
+                    if (!ctx.should_stop()) {
+                        if (auto after_cap = ctx.frames->capture();
+                            after_cap.ok() && !after_cap.value.empty()) {
+                            if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
+                                idle_restored = true;
+                            } else if (!ctx.should_stop()) {
+                                idle_restored = retract_if_line_still_active(ctx, after_cap.value.view(), 0.0);
+                            }
+                        }
                     }
                 }
                 (void)polls_used;
@@ -1268,10 +1186,6 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                        " polls=" + std::to_string(polls_used) +
                                        " idle=" + std::to_string(idle_restored ? 1 : 0) +
                                        " dt_ms=" + std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - cancel_t0) * 1000.0))));
-                if (!idle_restored && !ctx.should_stop() && !last_after_cap.empty()) {
-                    detail::emit_info(ctx, "取消抛竿后仍未恢复空闲HUD，执行收竿兜底");
-                    (void)retract_if_line_still_active(ctx, last_after_cap.view(), 0.0);
-                }
             }
         }
         res.cancelled = true;
@@ -1759,7 +1673,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const bool pending_meaningful_move =
                 !in_flight_moves.empty() && (pending_stick_sum >= prof.motion_clamp_min_sent_720);
             const bool pinned_on_edge =
-                (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.96) && (moved < 10.0);
+                (std::hypot(stick_x, stick_y) >= kMaxStickRadius720 * 0.90) && (moved < 10.0);
             const auto [c_fx, c_fy] = prof.predictive_lead
                 ? tracker.predict_position(now, s)
                 : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
@@ -1768,8 +1682,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             // 仅当圈已贴近鱼身 (<=38px) 亮圈精调时豁免限位中止；远距亮圈或 3D 躯干扇区限位须触发 clamped 重靠岸。
             const bool allow_clamp_check = (bh.state != BobberState::Hit) || (approx_d_720 > 38.0);
             if (allow_clamp_check &&
-                (((sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && moved < 6.0) || pinned_on_edge)) {
-                if (++motion_clamp_streak >= 3) {
+                (((sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && moved < 6.0) ||
+                 (pinned_on_edge && approx_d_720 > 45.0))) {
+                if (++motion_clamp_streak >= 2) {
                     res.clamped = true;
                     break;
                 }
@@ -1782,7 +1697,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         best_stall_dist_720 = approx_d_720;
                         dist_stall_streak = 0;
                     } else if (sent >= 4.0 || std::hypot(stick_x, stick_y) >= 34.0) {
-                        if (++dist_stall_streak >= 4) {
+                        if (++dist_stall_streak >= 3) {
                             res.clamped = true;
                             break;
                         }
@@ -1806,8 +1721,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const auto [pred_now_x, pred_now_y] = prof.predictive_lead
                 ? tracker.predict_position(now, s)
                 : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
+            const bool solid_lock_active =
+                !first_live_snap && (last_seen_state == BobberState::Hit || bh.state == BobberState::Hit);
             const double match_r =
                 first_live_snap ? (250.0 * s)
+                : solid_lock_active ? (75.0 * s)
                 : (ever_saw_real_fish && fish_miss_ticks < 2) ? (88.0 * s)
                                                                : (165.0 * s);
             // v037 进瞄前刚完成鱼影锁定，首帧同样优先走局部裁窗（未命中/近边自动回退全海面），直省首跳前 40~70ms。
@@ -2021,6 +1939,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const double p_ms = h.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
                 const double eff_sol =
                     (h.ai_label == ReticleClass::Solid) ? std::max(p_sol, h.ai_confidence) : p_sol;
+                // 当白实圈紧贴角色帽子/遮挡物导致 AI 判 None（非 Miss）时，若传统环几何高度确信实线且已精准套鱼，允许放行。
+                if (h.ai_label == ReticleClass::None && p_ms < 0.25 && d_body_720 <= 26.0 &&
+                    h.ring_cov >= 0.55 && h.ring_transitions <= 8) {
+                    return true;
+                }
                 if (h.ai_label != ReticleClass::Solid && p_sol < 0.72) return false;
                 // v037 实线框最小置信门槛（热更新可调，默认 0.58 拦截水波反光假实线）。
                 const double min_solid_conf =
@@ -2631,15 +2554,16 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             (!rbh.ai_used || rbh.ai_confidence >= 0.84) &&
                             (nearby_d_720 <= 46.0) &&
                             (drift_720 <= eff_v037_release_max_drift_720);
-                        // 4.0 全时段自适应：reticle_cls_int8 已确认实心命中时（>=85% 且 <=85px，或 >=80% 且 <=62px，或近距 <=46px 且 >=68%），
-                        // 直接稳停锁死松手，禁止继续前瞻/收心微调把已命中的实心圈拖飞或超时误撤。
+                        // 4.0 全时段自适应：reticle_cls_int8 已确认实心命中且浮标已停稳（drift <= max_drift）时
+                        // （>=78% 且 <=82px，或 >=68% 且 <=54px），直接锁死松手，既杜绝飞行中抢放空竿，
+                        // 又禁止停稳后继续向鱼心微调把实心圈顶出抛竿半径触发 clamped 误撤。
                         const bool v040_ai_solid_lock =
                             (prof.strategy == CastStrategy::V040Adaptive) &&
                             rbh.ai_used &&
                             (rbh.ai_label == ReticleClass::Solid) &&
-                            ((rbh.ai_confidence >= 0.85 && nearby_d_720 <= 85.0) ||
-                             (rbh.ai_confidence >= 0.80 && nearby_d_720 <= 62.0) ||
-                             (rbh.ai_confidence >= 0.68 && nearby_d_720 <= 46.0));
+                            (drift_720 <= eff_v037_release_max_drift_720) &&
+                            ((rbh.ai_confidence >= 0.82 && nearby_d_720 <= 80.0) ||
+                             (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 58.0));
                         const bool solid_core_ready =
                             high_conf_solid_fast_release ||
                             v040_ai_solid_lock ||
@@ -3022,17 +2946,17 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 // v034_classic 恢复 bde0de4 宽容实线确抛（不设 d_body_720 门槛）；mobile_refined 保持鱼心距离护栏。
                 // 高置信度实线亮圈（solid>=92% 或 p_solid>=90%）时放宽鱼心距离至 82px，避免大鱼/游动鱼在已触发实线判定时仍微调错失良机。
                 const bool high_conf_solid =
-                    (p_solid_now >= 0.90) ||
-                    (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.92);
+                    (p_solid_now >= 0.80) ||
+                    (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.82);
                 const bool close_enough_for_ai_solid =
                     !prof.require_ai_solid_dist_gate ||
-                    (d_body_720 <= (high_conf_solid ? 82.0 : 56.0)) || solid_occluding_fish ||
-                    (hit_refine_ticks >= 4 && d_body_720 <= 86.0);
+                    (d_body_720 <= (high_conf_solid ? 96.0 : 64.0)) || solid_occluding_fish ||
+                    (hit_refine_ticks >= 4 && d_body_720 <= 96.0);
                 const bool ai_solid_confirmed =
                     bh.ai_used && reticle_solid_verified && close_enough_for_ai_solid &&
                     (!has_live_fish_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
-                    (p_solid_now >= 0.85 ||
-                     (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.90));
+                    (p_solid_now >= 0.78 ||
+                     (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.80));
 
                 if (!mirage_far_empty && reticle_solid_verified &&
                     (ai_solid_confirmed || centered_now || refined_close_enough)) {
@@ -3551,23 +3475,40 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.cast_released = false;
         res.status = AimCastStatus::CaptureFailed;
     } else if (res.clamped) {
-        // 仅在 strict_hit 模式下，若摇杆触边受限时落点圈已稳定实心白圈锁中目标鱼影附近（<=65px@720P），直接校验放行抛竿；
+        // 仅在 strict_hit 模式下，若摇杆触边受限时落点圈已稳定实心白圈锁中目标鱼影附近（<=105px@720P，
+        // 或刚通过二次实心复核仅末帧瞬时闪烁且 <=85px@720P），直接校验放行抛竿；
         // 非 strict_hit 模式或落点圈仍远离目标（如超出射程/被遮挡）必须取消并返回 Clamped，绝不盲放。
         bool release_solid_clamped = false;
+        const Point clamp_fish_ref =
+            (res.final_fish.x > 0 && res.final_fish.y > 0) ? res.final_fish : target_xy;
         const double clamp_dist_720 =
             (res.final_bobber.x > 0 && res.final_bobber.y > 0)
-                ? (std::hypot(static_cast<double>(res.final_bobber.x - target_xy.x),
-                              static_cast<double>(res.final_bobber.y - target_xy.y)) /
+                ? (std::hypot(static_cast<double>(res.final_bobber.x - clamp_fish_ref.x),
+                              static_cast<double>(res.final_bobber.y - clamp_fish_ref.y)) /
                    std::max(0.5, s))
                 : 1e9;
-        if (strict_hit && last_seen_state == BobberState::Hit && !dashed_cancel_abort &&
-            clamp_dist_720 <= 65.0) {
-            release_solid_clamped = true;
-            if (authorize_release) {
-                auto fin_cap = ctx.frames->capture();
-                if (!fin_cap.ok() || fin_cap.value.empty() ||
-                    !authorize_release(fin_cap.value.view(), res.final_bobber)) {
-                    release_solid_clamped = false;
+        const bool solid_hit_clamped_near =
+            (last_seen_state == BobberState::Hit && clamp_dist_720 <= 105.0) ||
+            (telem.verify2_passes > 0 && last_seen_state == BobberState::None && clamp_dist_720 <= 85.0);
+        // 策略 B：取消前实心最后复核闸门。即使鱼影追踪框发生跳变导致 clamp_dist_720 > 105px，
+        // 只要末帧处于 Hit 态且复采确认高置信 AI Solid (>=0.80) 并通过水域授权，直接放行抛竿，
+        // 杜绝 cancel_cast() 抬手落水命中后 0.88s 误点收杆。
+        const bool solid_hit_clamped_precancel =
+            (last_seen_state == BobberState::Hit && !solid_hit_clamped_near);
+        if (strict_hit && (solid_hit_clamped_near || solid_hit_clamped_precancel) && !dashed_cancel_abort) {
+            auto fin_cap = ctx.frames->capture();
+            if (fin_cap.ok() && !fin_cap.value.empty()) {
+                const BobberHit cbh = detect_bobber_now(fin_cap.value.view(), res.final_bobber);
+                const bool fresh_solid_ok =
+                    solid_hit_clamped_near
+                        ? ((cbh.state == BobberState::Hit) &&
+                           (!cbh.ai_used || (cbh.ai_label == ReticleClass::Solid && cbh.ai_confidence >= 0.72)))
+                        : ((cbh.state == BobberState::Hit) &&
+                           cbh.ai_used && cbh.ai_label == ReticleClass::Solid && cbh.ai_confidence >= 0.80);
+                if (fresh_solid_ok) {
+                    res.final_bobber = cbh.center;
+                    release_solid_clamped = !authorize_release ||
+                                            authorize_release(fin_cap.value.view(), res.final_bobber);
                 }
             }
         }
@@ -3577,7 +3518,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             res.hit_fish = true;
             res.status = AimCastStatus::Released;
             PETIT_DBG_LOG(ctx, "[AIM] ClampedSolidRelease bob=(" + std::to_string(res.final_bobber.x) + "," +
-                                   std::to_string(res.final_bobber.y) + ")");
+                                   std::to_string(res.final_bobber.y) + ") precancel=" +
+                                   std::to_string(solid_hit_clamped_precancel ? 1 : 0));
         } else {
             cancel_cast();
             res.status = AimCastStatus::Clamped;
@@ -3605,8 +3547,30 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         const bool never_saw_reticle =
             (dbg_none_frames > 0 && last_seen_state == BobberState::None &&
              res.final_bobber.x == 0 && res.final_bobber.y == 0);
-        cancel_cast(/*already_invalid=*/never_saw_reticle);
-        res.status = AimCastStatus::Cancelled;
+        bool precancel_solid_release = false;
+        if (!never_saw_reticle && !dashed_cancel_abort && last_seen_state == BobberState::Hit &&
+            res.final_bobber.x > 0 && res.final_bobber.y > 0) {
+            auto fin_cap = ctx.frames->capture();
+            if (fin_cap.ok() && !fin_cap.value.empty()) {
+                const BobberHit cbh = detect_bobber_now(fin_cap.value.view(), res.final_bobber);
+                if (cbh.state == BobberState::Hit &&
+                    cbh.ai_used && cbh.ai_label == ReticleClass::Solid && cbh.ai_confidence >= 0.80) {
+                    res.final_bobber = cbh.center;
+                    precancel_solid_release = !authorize_release ||
+                                              authorize_release(fin_cap.value.view(), res.final_bobber);
+                }
+            }
+        }
+        if (precancel_solid_release && ctx.touch->up(0)) {
+            res.cast_released = true;
+            res.hit_fish = true;
+            res.status = AimCastStatus::Released;
+            PETIT_DBG_LOG(ctx, "[AIM] PreCancelSolidRelease bob=(" + std::to_string(res.final_bobber.x) + "," +
+                                   std::to_string(res.final_bobber.y) + ")");
+        } else {
+            cancel_cast(/*already_invalid=*/never_saw_reticle);
+            res.status = AimCastStatus::Cancelled;
+        }
     } else {
         if (!ctx.touch->up(0)) {
             ctx.touch->release_all();
