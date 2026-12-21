@@ -313,6 +313,46 @@ PETIT_TEST(FreeCookMixedDishesAndAutoExplore) {
     EXPECT_EQ(parsed.value.entries[0].appliance, std::string("pot"));
 }
 
+PETIT_TEST(FreeCookUnlockDeductsInventory) {
+    // PR #1303：自由烹饪解锁后扣减库存（含重复食材聚合、未确认解锁但已开锅扣减、未开锅跳过不扣减）
+    petit::CookingInventorySnapshot unlock_inv{};
+    unlock_inv.ingredient_counts = {{"番茄", 3}, {"鸡蛋", 1}};
+
+    petit::FreeCookUnlockOutcome unlocked{};
+    unlocked.status = "unlocked";
+    unlocked.used = {
+        {"番茄", 0, 1, 1},
+        {"番茄", 1, 2, 1},
+        {"鸡蛋", 0, 1, 1},
+    };
+    std::string summary;
+    const auto deducted = petit::consume_unlock_ingredients(unlock_inv, unlocked, &summary);
+    EXPECT_EQ(deducted.at("番茄"), 2);
+    EXPECT_EQ(deducted.at("鸡蛋"), 1);
+    EXPECT_EQ(unlock_inv.ingredient_counts.at("番茄"), 1);
+    EXPECT_EQ(unlock_inv.ingredient_counts.at("鸡蛋"), 0);
+    EXPECT_TRUE(summary.find("番茄 2 个") != std::string::npos);
+    EXPECT_TRUE(summary.find("鸡蛋 1 个") != std::string::npos);
+
+    // 已开锅但未确认解锁（status=skipped, used 非空）仍须扣减，且不出现负库存
+    petit::FreeCookUnlockOutcome unconfirmed{};
+    unconfirmed.status = "skipped";
+    unconfirmed.used = {{"番茄", 0, 1, 2}};
+    const auto d2 = petit::consume_unlock_ingredients(unlock_inv, unconfirmed, &summary);
+    EXPECT_EQ(d2.at("番茄"), 2);
+    EXPECT_EQ(unlock_inv.ingredient_counts.at("番茄"), 0);
+
+    // 未开锅即跳过（used 为空）不扣减库存
+    petit::CookingInventorySnapshot untouched{};
+    untouched.ingredient_counts = {{"苹果", 4}};
+    petit::FreeCookUnlockOutcome skipped_no_cook{};
+    skipped_no_cook.status = "skipped";
+    const auto d3 = petit::consume_unlock_ingredients(untouched, skipped_no_cook, &summary);
+    EXPECT_TRUE(d3.empty());
+    EXPECT_TRUE(summary.empty());
+    EXPECT_EQ(untouched.ingredient_counts.at("苹果"), 4);
+}
+
 } // namespace
 
 int main() {

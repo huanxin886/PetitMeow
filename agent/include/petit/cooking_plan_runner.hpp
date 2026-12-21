@@ -206,6 +206,29 @@ struct ExploreCandidateCheck {
     std::string skip_reason; // "", "already_learned", "quality_above_cap", "insufficient_ingredients"
 };
 
+// ---- #1303 自由烹饪解锁消耗扣减库存 ----
+
+struct UnlockIngredientUse {
+    std::string name;
+    int rank = 0;  // 0=普通, 1=绿/良, 2=蓝/珍稀, 3=紫/梦幻, 4=金
+    int stars = 0;
+    int units = 1;
+};
+
+struct FreeCookUnlockOutcome {
+    std::string status; // "unlocked", "already", "skipped", "stop"
+    std::string text;
+    std::string stop_reason;
+    std::vector<UnlockIngredientUse> used; // 实际已投入自由烹饪的食材（未开锅时为空）
+};
+
+// 按自由烹饪解锁结果扣减库存快照（无论确认解锁还是已开锅但未确认解锁，只要 used 非空即扣减；
+// 返回本次按食材名聚合的扣减数量，并可选输出日志摘要）。
+std::map<std::string, int> consume_unlock_ingredients(
+    CookingInventorySnapshot& inventory,
+    const FreeCookUnlockOutcome& outcome,
+    std::string* log_summary_out = nullptr);
+
 FreeCookPlanDecision evaluate_free_cook_entry(const CookingPlanEntry& entry,
                                               bool in_handbook_collection,
                                               bool handbook_collection_synced);

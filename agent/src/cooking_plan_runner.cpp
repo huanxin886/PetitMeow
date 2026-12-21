@@ -611,6 +611,45 @@ ExploreCandidateCheck evaluate_explore_candidate(const CookingPlanEntry& entry,
     return out;
 }
 
+std::map<std::string, int> consume_unlock_ingredients(
+    CookingInventorySnapshot& inventory,
+    const FreeCookUnlockOutcome& outcome,
+    std::string* log_summary_out) {
+    std::map<std::string, int> totals;
+    if (outcome.used.empty()) {
+        if (log_summary_out) log_summary_out->clear();
+        return totals;
+    }
+
+    std::vector<std::string> order;
+    for (const auto& u : outcome.used) {
+        if (u.name.empty() || u.units <= 0) continue;
+        if (totals.find(u.name) == totals.end()) {
+            order.push_back(u.name);
+        }
+        totals[u.name] += u.units;
+        auto it = inventory.ingredient_counts.find(u.name);
+        if (it != inventory.ingredient_counts.end()) {
+            it->second = std::max(0, it->second - u.units);
+        }
+    }
+
+    if (log_summary_out) {
+        if (order.empty()) {
+            log_summary_out->clear();
+        } else {
+            std::string summary = "库存记录已扣掉解锁用掉的：";
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                if (i > 0) summary += "、";
+                summary += order[i] + " " + std::to_string(totals[order[i]]) + " 个";
+            }
+            summary += "。";
+            *log_summary_out = std::move(summary);
+        }
+    }
+    return totals;
+}
+
 Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
     CookingPlanSpec spec{};
     const std::string trimmed = trim_copy(json_text);
