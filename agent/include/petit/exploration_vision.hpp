@@ -476,6 +476,7 @@ public:
     static constexpr double kMinBarSwitchS = 0.85;
     static constexpr double kNoBannerExitS = 4.2;
     static constexpr double kDefaultReplayBiasS = -0.015;
+    static constexpr double kVisionCaptureLagS = 0.07; // #1237 实机截屏管线滞后补偿
     static constexpr double kPlayCaptureLockoutS = 0.095;
     static constexpr double kKeyHoldS = 0.035;
     static constexpr double kLowFpsMedDtS = 0.034; // 适配 30 FPS (dt≈33.3ms) 及轻微抖动
@@ -505,6 +506,9 @@ public:
         const ImageView& cur_gray,
         const std::vector<std::pair<double, Image>>& history,
         double now_s);
+
+    // 返回 LISTEN 小节内 parse_listen_notes 实际读取的有效时间窗（跳过首帧抖动与尾缘切换）。
+    static std::pair<double, double> listen_parse_window(double t_listen, double t_play);
 
     // 从听音采样序列解析音符（支持 30FPS 单帧切姿确认与同键连击 RETRIG）。
     static std::vector<RhythmNote> parse_listen_notes(const std::vector<RhythmSample>& samples,

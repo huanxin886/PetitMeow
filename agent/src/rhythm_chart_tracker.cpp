@@ -345,11 +345,63 @@ std::string RoundPlan::label() const {
 }
 
 // ============================================================================
+// VisionEvidence (#1237)
+// ============================================================================
+
+void VisionEvidence::reset() {
+    detections_.clear();
+    for (auto& t : times_) t.clear();
+    seen_.clear();
+    until_ = -1e18;
+}
+
+void VisionEvidence::add_round(const std::vector<RhythmAudioNote>& detections,
+                               std::pair<double, double> seen_span,
+                               double until_s) {
+    for (const auto& d : detections) {
+        const int kidx = KeyEvidence::pose_to_key_idx(d.key);
+        if (kidx >= 0 && kidx < 3) {
+            auto& vec = times_[static_cast<std::size_t>(kidx)];
+            vec.insert(std::lower_bound(vec.begin(), vec.end(), d.t_s), d.t_s);
+        }
+        detections_.push_back(d);
+    }
+    std::sort(detections_.begin(), detections_.end(),
+              [](const RhythmAudioNote& a, const RhythmAudioNote& b) { return a.t_s < b.t_s; });
+    if (seen_span.second > seen_span.first) {
+        seen_.push_back(seen_span);
+    }
+    until_ = std::max(until_, until_s);
+}
+
+double VisionEvidence::final_until(int /*key_idx*/) const {
+    return until_;
+}
+
+double VisionEvidence::score(int key_idx, double t_s, double tol_s) const {
+    if (key_idx < 0 || key_idx >= 3) return kRhythmVisionUnseenScore;
+    const auto& vec = times_[static_cast<std::size_t>(key_idx)];
+    const double eff_tol = std::max(tol_s, kRhythmVisionScoreTolS);
+    auto it = std::lower_bound(vec.begin(), vec.end(), t_s - eff_tol);
+    if (it != vec.end() && *it <= t_s + eff_tol) {
+        return kRhythmVisionNoteScore;
+    }
+    for (const auto& [lo, hi] : seen_) {
+        if (t_s >= lo && t_s <= hi) return 0.0;
+    }
+    return kRhythmVisionUnseenScore;
+}
+
+// ============================================================================
 // RhythmChartTracker
 // ============================================================================
 
-RhythmChartTracker::RhythmChartTracker(RhythmChartLibrary library)
-    : library_(std::move(library)) {
+RhythmChartTracker::RhythmChartTracker(RhythmChartLibrary library,
+                                       RhythmChartTrackerConfig config)
+    : library_(std::move(library)), config_(config) {
+    if (config_.whoosh_bars != 1 && config_.whoosh_bars != 2) {
+        config_.whoosh_bars = 2;
+    }
     presence_.resize(library_.charts.size());
     for (std::size_t ci = 0; ci < library_.charts.size(); ++ci) {
         const auto& chart = library_.charts[ci];
@@ -403,6 +455,7 @@ void RhythmChartTracker::reset() {
     anchor_s_.reset();
     anchor_bars_ = 0.0;
     approx_ = false;
+    scored_on_.clear();
     prior_.resize(library_.charts.size());
     alive_.resize(library_.charts.size());
     round_scores_.assign(library_.charts.size(), {});
@@ -421,12 +474,15 @@ void RhythmChartTracker::reset() {
     rejection_.reset();
 }
 
-void RhythmChartTracker::begin(double listen_s, bool started_in_play, bool approximate) {
+void RhythmChartTracker::begin(double listen_s,
+                               bool started_in_play,
+                               bool approximate,
+                               bool listened) {
     if (anchor_s_.has_value()) return;
     anchor_s_ = listen_s;
-    anchor_bars_ = started_in_play ? 1.0 : 0.0;
+    anchor_bars_ = started_in_play ? (listened ? -1.0 : 1.0) : 0.0;
     approx_ = approximate;
-    if (started_in_play) {
+    if (started_in_play && !listened) {
         for (auto& pr : prior_) {
             if (pr.size() > 1) {
                 std::rotate(pr.rbegin(), pr.rbegin() + 1, pr.rend());
@@ -504,7 +560,7 @@ std::optional<std::pair<double, double>> RhythmChartTracker::clock(
     return std::make_pair(tg.anchor_s, tg.bar_s);
 }
 
-RoundPlan RhythmChartTracker::keys(const RoundPlan& plan, const KeyEvidence& evidence) const {
+RoundPlan RhythmChartTracker::keys(const RoundPlan& plan, const IRhythmEvidence& evidence) const {
     if (plan.notes.empty() || plan.bar_s <= 0.0) return plan;
     RoundPlan updated = plan;
     const double tol = kKeyWindowSlots * (plan.bar_s / 16.0);
@@ -512,9 +568,9 @@ RoundPlan RhythmChartTracker::keys(const RoundPlan& plan, const KeyEvidence& evi
     note_scores.reserve(updated.notes.size());
     for (auto& pn : updated.notes) {
         std::array<double, 3> sc{
-            evidence.score(0, pn.t_s, tol),
-            evidence.score(1, pn.t_s, tol),
-            evidence.score(2, pn.t_s, tol),
+            evidence.score(0, pn.t_s + config_.delta[0], tol),
+            evidence.score(1, pn.t_s + config_.delta[1], tol),
+            evidence.score(2, pn.t_s + config_.delta[2], tol),
         };
         pn.scores = sc;
         note_scores.push_back(sc);
@@ -624,6 +680,121 @@ int RhythmChartTracker::unheard_rounds() const {
     return count;
 }
 
+std::map<int, double> RhythmChartTracker::compute_whoosh_timing(
+    const std::vector<double>& whooshes) const {
+    std::map<int, double> timing;
+    if (!anchor_s_.has_value() ||
+        static_cast<int>(whooshes.size()) < kRhythmWhooshTimingMin) {
+        return timing;
+    }
+    const double early = approx_ ? kRhythmStartEarlyS : (kRhythmStartEarlyS + kRhythmStartLateS);
+    const double late = approx_ ? kRhythmStartLateS : (kRhythmStartEarlyS + kRhythmStartLateS);
+
+    struct BestGroup {
+        int size = 0;
+        double offset = 0.0;
+    };
+    std::map<int, BestGroup> found;
+    int max_size = 0;
+
+    for (std::size_t g = 0; g < group_bar_.size(); ++g) {
+        const double bar = group_bar_[g];
+        const double period = static_cast<double>(config_.whoosh_bars) * bar;
+        const double base = *anchor_s_ + anchor_bars_ * bar;
+        std::vector<double> r;
+        r.reserve(whooshes.size());
+        for (double w : whooshes) {
+            const double diff = w - base;
+            const double rem = diff - period * std::round(diff / period);
+            if (rem >= -early && rem <= late) {
+                r.push_back(rem);
+            }
+        }
+        if (static_cast<int>(r.size()) < kRhythmWhooshTimingMin) continue;
+        std::sort(r.begin(), r.end());
+
+        int best_cnt = 0;
+        double best_off = 0.0;
+        for (std::size_t i = 0; i < r.size(); ++i) {
+            auto end_it = std::upper_bound(r.begin() + static_cast<std::ptrdiff_t>(i),
+                                           r.end(), r[i] + kWhooshFitTolS);
+            const int cnt = static_cast<int>(end_it - (r.begin() + static_cast<std::ptrdiff_t>(i)));
+            if (cnt < kRhythmWhooshTimingMin) continue;
+            std::vector<double> cluster(r.begin() + static_cast<std::ptrdiff_t>(i), end_it);
+            const double med = median_vec(std::move(cluster));
+            if (cnt > best_cnt || (cnt == best_cnt && std::abs(med) < std::abs(best_off))) {
+                best_cnt = cnt;
+                best_off = med;
+            }
+        }
+        if (best_cnt >= kRhythmWhooshTimingMin) {
+            found[static_cast<int>(g)] = BestGroup{best_cnt, best_off};
+            if (best_cnt > max_size) max_size = best_cnt;
+        }
+    }
+
+    for (const auto& [g, bg] : found) {
+        if (!approx_ || bg.size == max_size) {
+            timing[g] = bg.offset;
+        }
+    }
+    return timing;
+}
+
+void RhythmChartTracker::regrid_group(int group_idx, double anchor_s, double bar_s, bool whole) {
+    auto it = scored_on_.find(group_idx);
+    const bool had_old = (it != scored_on_.end());
+    const double old = had_old ? it->second : 0.0;
+    scored_on_[group_idx] = anchor_s;
+    if (!had_old || std::abs(anchor_s - old) < 0.5 * bar_s / 16.0) {
+        return;
+    }
+    if (fit_.has_value() && locked_.has_value() &&
+        group_of_[static_cast<std::size_t>(locked_->first)] == group_idx) {
+        return;
+    }
+    if (approx_ && !whole) {
+        return;
+    }
+    for (std::size_t ci = 0; ci < library_.charts.size(); ++ci) {
+        if (group_of_[ci] != group_idx) continue;
+        round_scores_[ci].clear();
+        const bool is_known = known_indices_.empty() ||
+                              (std::find(known_indices_.begin(), known_indices_.end(),
+                                         static_cast<int>(ci)) != known_indices_.end());
+        std::fill(alive_[ci].begin(), alive_[ci].end(), is_known);
+    }
+    if (locked_.has_value() &&
+        group_of_[static_cast<std::size_t>(locked_->first)] == group_idx) {
+        fit_points_.clear();
+        fit_.reset();
+        locked_.reset();
+        heard_rounds_.clear();
+    }
+}
+
+void RhythmChartTracker::place_timed(const std::vector<double>& whooshes,
+                                     const std::vector<RhythmAudioNote>& detections) {
+    const auto timing = compute_whoosh_timing(whooshes);
+    if (timing.empty()) return;
+    if (fit_.has_value() && locked_.has_value() && anchor_s_.has_value()) {
+        const int g = group_of_[static_cast<std::size_t>(locked_->first)];
+        if (auto it = timing.find(g); it != timing.end()) {
+            const double start = *anchor_s_ + anchor_bars_ * group_bar_[static_cast<std::size_t>(g)] + it->second;
+            if (std::abs(fit_->first - start) >= 0.5 * fit_->second / 16.0) {
+                fit_points_.clear();
+                fit_.reset();
+                locked_.reset();
+                heard_rounds_.clear();
+            }
+        }
+    }
+    for (const auto& [g, _off] : timing) {
+        const auto tg = compute_grid(g, whooshes, detections);
+        regrid_group(g, tg.anchor_s, tg.bar_s, tg.whole);
+    }
+}
+
 RhythmChartTracker::TempoGrid RhythmChartTracker::compute_grid(
     int group_idx,
     const std::vector<double>& whooshes,
@@ -634,30 +805,49 @@ RhythmChartTracker::TempoGrid RhythmChartTracker::compute_grid(
     }
     const double bar = group_bar_[static_cast<std::size_t>(group_idx)];
     double anchor = *anchor_s_ + anchor_bars_ * bar;
-    bool placed = !approx_;
+    const auto timing = compute_whoosh_timing(whooshes);
+    auto tit = timing.find(group_idx);
+    if (approx_ && !timing.empty() && tit == timing.end()) {
+        grid.anchor_s = anchor;
+        grid.bar_s = bar;
+        grid.placed = false;
+        grid.whole = false;
+        return grid;
+    }
+
+    bool shifted = false;
+    bool whole = true;
+    if (tit != timing.end()) {
+        anchor += tit->second;
+        shifted = true;
+    }
 
     // 1) 利用落在网格容差内的 whoosh 中位偏移校准网格起点
+    const double period = static_cast<double>(config_.whoosh_bars) * bar;
     std::vector<double> w_offsets;
     for (double w : whooshes) {
-        const double k = std::round((w - anchor) / (2.0 * bar));
+        const double k = std::round((w - anchor) / period);
         if (k < -1.0) continue;
-        const double off = w - (anchor + 2.0 * k * bar);
+        const double off = w - (anchor + k * period);
         if (std::abs(off) <= kWhooshFitTolS) {
             w_offsets.push_back(off);
         }
     }
+    bool placed = !approx_ || shifted;
     if (!w_offsets.empty()) {
         anchor += median_vec(std::move(w_offsets));
         placed = true;
-    } else if (approx_) {
+    } else if (approx_ && !shifted) {
         // 2) 近似起点（视觉横幅启动）：用检测音符的十六分圆均值相位收敛网格
+        whole = false;
         const double step = bar / 16.0;
         double sum_c = 0.0;
         double sum_s = 0.0;
         int n_notes = 0;
         for (const auto& det : detections) {
             const int kidx = KeyEvidence::pose_to_key_idx(det.key);
-            const double t_grid = det.t_s - KeyEvidence::key_delta(kidx);
+            const double delta = (kidx >= 0 && kidx < 3) ? config_.delta[static_cast<std::size_t>(kidx)] : 0.0;
+            const double t_grid = det.t_s - delta;
             const double rel = t_grid - anchor;
             const double rnd_idx = std::floor(rel / (2.0 * bar));
             const double in_round = rel - rnd_idx * 2.0 * bar;
@@ -680,6 +870,7 @@ RhythmChartTracker::TempoGrid RhythmChartTracker::compute_grid(
     grid.anchor_s = anchor;
     grid.bar_s = bar;
     grid.placed = placed;
+    grid.whole = whole;
     return grid;
 }
 
@@ -695,12 +886,13 @@ void RhythmChartTracker::refit_locked_grid(const std::vector<double>& whooshes) 
     }
     const double cur_anchor = fit_.has_value() ? fit_->first : (*anchor_s_ + anchor_bars_ * prior_bar);
     const double cur_bar = fit_.has_value() ? fit_->second : prior_bar;
+    const double period = static_cast<double>(config_.whoosh_bars) * cur_bar;
     for (double w : whooshes) {
-        const double k = std::round((w - cur_anchor) / (2.0 * cur_bar));
+        const double k = std::round((w - cur_anchor) / period);
         if (k < 0.0) continue;
-        const double pred = cur_anchor + 2.0 * k * cur_bar;
+        const double pred = cur_anchor + k * period;
         if (std::abs(w - pred) <= kWhooshFitTolS) {
-            pts.emplace_back(2.0 * k, w);
+            pts.emplace_back(k * static_cast<double>(config_.whoosh_bars), w);
         }
     }
     if (pts.size() < kFitMinPoints) return;
@@ -746,7 +938,7 @@ void RhythmChartTracker::refit_locked_grid(const std::vector<double>& whooshes) 
 std::optional<RoundPlan> RhythmChartTracker::evaluate(
     double listen_s,
     double bar_hint_s,
-    const KeyEvidence& evidence,
+    const IRhythmEvidence& evidence,
     const std::vector<RhythmAudioNote>& detections,
     const std::vector<double>& whooshes) {
     rejection_.reset();
@@ -754,6 +946,7 @@ std::optional<RoundPlan> RhythmChartTracker::evaluate(
     if (!anchor_s_.has_value()) {
         begin(listen_s, false, false);
     }
+    place_timed(whooshes, detections);
 
     // 1. 计算每个速度组的网格并提取 24 列（半十六分）支持度
     struct GroupCols {
@@ -770,13 +963,14 @@ std::optional<RoundPlan> RhythmChartTracker::evaluate(
     for (std::size_t g = 0; g < group_bar_.size(); ++g) {
         TempoGrid grid;
         if (fit_.has_value() && locked_.has_value() && group_of_[static_cast<std::size_t>(locked_->first)] == static_cast<int>(g)) {
-            grid = {fit_->first, fit_->second, true};
+            grid = {fit_->first, fit_->second, true, true};
         } else {
             grid = compute_grid(static_cast<int>(g), whooshes, detections);
         }
         gcols[g].placed = grid.placed;
         gcols[g].bar_s = grid.bar_s;
         if (!grid.placed || grid.bar_s <= 0.0) continue;
+        regrid_group(static_cast<int>(g), grid.anchor_s, grid.bar_s, grid.whole);
 
         const int tr = std::max(0, static_cast<int>(std::lround((listen_s - grid.anchor_s) / (2.0 * grid.bar_s))));
         gcols[g].tr_round = tr;
@@ -790,7 +984,7 @@ std::optional<RoundPlan> RhythmChartTracker::evaluate(
             double best_k = 0.0;
             bool all_fin = true;
             for (int k = 0; k < 3; ++k) {
-                const double t_det = t_grid + KeyEvidence::key_delta(k);
+                const double t_det = t_grid + config_.delta[static_cast<std::size_t>(k)];
                 const double sc = evidence.score(k, t_det, tol);
                 gcols[g].key_scores[static_cast<std::size_t>(col)][static_cast<std::size_t>(k)] = sc;
                 if (sc > best_k) best_k = sc;
@@ -1001,7 +1195,8 @@ std::optional<RoundPlan> RhythmChartTracker::evaluate(
         const double t_grid = gc.start_s + (slot + static_cast<double>(kRhythmSlotOffset)) * step16;
         std::array<double, 3> sc{0.0, 0.0, 0.0};
         for (int k = 0; k < 3; ++k) {
-            sc[static_cast<std::size_t>(k)] = evidence.score(k, t_grid + KeyEvidence::key_delta(k), tol);
+            sc[static_cast<std::size_t>(k)] = evidence.score(
+                k, t_grid + config_.delta[static_cast<std::size_t>(k)], tol);
         }
         note_scores.push_back(sc);
     }
@@ -1064,10 +1259,13 @@ std::optional<RoundPlan> RhythmChartTracker::evaluate(
         const double match_tol = kRhythmMatchTolSlots * step16;
         for (const auto& det : detections) {
             const int dk = KeyEvidence::pose_to_key_idx(det.key);
-            const double det_grid = det.t_s - KeyEvidence::key_delta(dk);
+            const double delta = (dk >= 0 && dk < 3) ? config_.delta[static_cast<std::size_t>(dk)] : 0.0;
+            const double det_grid = det.t_s - delta;
             if (std::abs(det_grid - t_grid) <= match_tol) {
                 pn.heard = true;
-                new_fit_pts.emplace_back(x_bars, det_grid);
+                if (config_.fit_notes) {
+                    new_fit_pts.emplace_back(x_bars, det_grid);
+                }
                 break;
             }
         }
@@ -1076,12 +1274,122 @@ std::optional<RoundPlan> RhythmChartTracker::evaluate(
 
     if (!new_fit_pts.empty()) {
         fit_points_[gc.tr_round] = std::move(new_fit_pts);
-        if (locked_.has_value()) {
-            refit_locked_grid(whooshes);
-        }
+    }
+    if (locked_.has_value()) {
+        refit_locked_grid(whooshes);
     }
 
     return plan;
+}
+
+// ============================================================================
+// RhythmVisionChart (#1237)
+// ============================================================================
+
+RhythmVisionChart::RhythmVisionChart(RhythmChartLibrary charts,
+                                     std::optional<SongCard> song,
+                                     double entry_ts_s,
+                                     RhythmBanner initial_phase)
+    : tracker_(std::move(charts),
+               RhythmChartTrackerConfig{{0.0, 0.0, 0.0}, /*whoosh_bars=*/1, /*fit_notes=*/false}),
+      song_(std::move(song)),
+      entry_ts_s_(entry_ts_s),
+      initial_phase_(initial_phase) {}
+
+void RhythmVisionChart::on_banner(double t_s, RhythmBanner phase, int round_index) {
+    if (!started_) {
+        start_at(t_s, phase, round_index);
+    }
+    banners_.push_back(t_s);
+}
+
+void RhythmVisionChart::start_at(double t_s, RhythmBanner phase, int round_index) {
+    started_ = true;
+    if (song_.has_value()) {
+        const bool from_start = song_->opening && round_index == 0 &&
+                                initial_phase_ == RhythmBanner::Listen &&
+                                (entry_ts_s_ - song_->seen_at_s) >= 0.0 &&
+                                (entry_ts_s_ - song_->seen_at_s) <= kSongStartS;
+        song_charts_trusted_ = tracker_.know(song_->numbers, from_start);
+    }
+    if (phase == RhythmBanner::Play) {
+        tracker_.begin(t_s, /*started_in_play=*/true, /*approximate=*/false, /*listened=*/true);
+    } else {
+        tracker_.begin(t_s, /*started_in_play=*/false, /*approximate=*/false, /*listened=*/false);
+    }
+}
+
+std::optional<std::vector<RhythmNote>> RhythmVisionChart::plan_round(
+    int /*round_no*/,
+    double t_listen,
+    double t_play,
+    double bar_dur,
+    const std::vector<RhythmNote>& parsed) {
+    last_plan_.reset();
+    last_rejection_.reset();
+    if (!started_) return std::nullopt;
+
+    std::vector<RhythmAudioNote> detections;
+    detections.reserve(parsed.size());
+    for (const auto& n : parsed) {
+        const int kidx = KeyEvidence::pose_to_key_idx(n.key);
+        if (kidx < 0 || kidx >= 3) continue;
+        const double lag = n.is_retrig
+                               ? kRhythmVisionOnsetLagRetrig[static_cast<std::size_t>(kidx)]
+                               : kRhythmVisionOnsetLagPose[static_cast<std::size_t>(kidx)];
+        RhythmAudioNote det;
+        det.t_s = t_listen + n.offset_s - lag;
+        det.key = n.key;
+        det.score = kRhythmVisionNoteScore;
+        detections.push_back(det);
+    }
+
+    const auto [win_start, win_end] = RhythmDetector::listen_parse_window(t_listen, t_play);
+    double longest = 0.0;
+    for (double v : kRhythmVisionOnsetLagPose) longest = std::max(longest, v);
+    for (double v : kRhythmVisionOnsetLagRetrig) longest = std::max(longest, v);
+    evidence_.add_round(detections, {win_start, win_end - longest}, t_play + 0.5 * bar_dur);
+
+    auto plan = tracker_.evaluate(t_listen, bar_dur, evidence_, evidence_.detections(), banners_);
+    if (song_charts_trusted_ && tracker_.known_charts().empty()) {
+        song_charts_trusted_ = false;
+        card_dropped_ = true;
+    }
+
+    if (plan.has_value() &&
+        static_cast<int>(detections.size()) >= kRhythmVisionUnmatchedMin) {
+        bool any_heard = false;
+        for (const auto& pn : plan->notes) {
+            if (pn.heard) {
+                any_heard = true;
+                break;
+            }
+        }
+        if (!any_heard) {
+            last_rejection_ = ChartRejection{
+                plan->label(), "unmatched", plan->lead, 0, static_cast<int>(detections.size())};
+            return std::nullopt;
+        }
+    }
+
+    if (!plan.has_value()) {
+        last_rejection_ = tracker_.last_rejection();
+        return std::nullopt;
+    }
+
+    last_plan_ = std::move(*plan);
+    std::vector<RhythmNote> out;
+    out.reserve(last_plan_->notes.size());
+    for (const auto& pn : last_plan_->notes) {
+        if (pn.key == RhythmPose::Idle) continue;
+        RhythmNote rn;
+        rn.offset_s = pn.t_s + last_plan_->bar_s + kRhythmVisionGridLagS - t_play;
+        rn.key = pn.key;
+        rn.is_retrig = false;
+        rn.confidence = kRhythmVisionNoteScore;
+        out.push_back(rn);
+    }
+    return out;
 }
 
 // ============================================================================

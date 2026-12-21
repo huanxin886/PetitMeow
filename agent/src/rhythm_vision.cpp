@@ -525,6 +525,11 @@ std::optional<RetrigOutcome> evaluate_retrigger(
 
 } // namespace
 
+std::pair<double, double> RhythmDetector::listen_parse_window(double t_listen, double t_play) {
+    const double bar = std::max(0.8, t_play - t_listen);
+    return {t_listen + std::min(0.11, bar * 0.050), t_play - std::min(0.05, bar * 0.025)};
+}
+
 std::vector<RhythmNote> RhythmDetector::parse_listen_notes(const std::vector<RhythmSample>& samples,
                                                            double t_listen,
                                                            double t_play) {
@@ -532,21 +537,20 @@ std::vector<RhythmNote> RhythmDetector::parse_listen_notes(const std::vector<Rhy
     const double bar = t_play - t_listen;
     if (samples.empty() || bar <= 0.20) return notes;
 
-    const double start_skip = std::min(0.11, bar * 0.05);
-    const double end_margin = std::min(0.05, bar * 0.025);
+    const auto [win_start, win_end] = listen_parse_window(t_listen, t_play);
     const double pose_gap = std::clamp(bar * 0.065, 0.085, 0.140);
     const double min_retrig_gap = std::clamp(bar * 0.070, 0.100, 0.155);
     const double confirm_win = std::clamp(bar * 0.052, 0.068, 0.115);
     const double rebound_win = std::max(confirm_win, std::min(0.30, bar * 0.14));
     const double idle_guard_win = std::min(confirm_win, 0.078);
 
-    // #776：tail_samples 保留至 t_play 供小节尾部同键连击回弹前瞻，window 截断至 t_play - end_margin。
+    // #776：tail_samples 保留至 t_play 供小节尾部同键连击回弹前瞻，window 截断至 win_end。
     std::vector<RhythmSample> tail_samples;
     std::size_t window_len = 0;
     for (const auto& s : samples) {
-        if (s.t_s < t_listen + start_skip || s.t_s > t_play) continue;
+        if (s.t_s < win_start || s.t_s > t_play) continue;
         tail_samples.push_back(s);
-        if (s.t_s <= t_play - end_margin) {
+        if (s.t_s <= win_end) {
             window_len = tail_samples.size();
         }
     }

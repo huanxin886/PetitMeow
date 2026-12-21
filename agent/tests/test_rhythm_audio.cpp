@@ -325,6 +325,78 @@ void test_countdown_and_bar_sanitize_and_config() {
     CHECK(!rcfg.enable_rhythm_audio);
 }
 
+void test_pr1237_vision_chart_and_whoosh_timing(const std::filesystem::path& res_root) {
+    auto lib_res = petit::RhythmChartLibrary::load_file(res_root / "audio" / "rhythm" / "charts.json");
+    CHECK(lib_res.ok());
+    if (!lib_res.ok() || lib_res.value.charts.empty()) return;
+    const auto& lib = lib_res.value;
+
+    // 1. 截屏延迟补偿常量与 listen_parse_window
+    CHECK(std::abs(petit::RhythmDetector::kVisionCaptureLagS - 0.07) < 1e-9);
+    const auto [ws, we] = petit::RhythmDetector::listen_parse_window(10.0, 12.0);
+    CHECK(std::abs(ws - 10.10) < 1e-6);
+    CHECK(std::abs(we - 11.95) < 1e-6);
+
+    // 2. 视觉谱面对齐（#1237）：给定曲目卡，输入第 1 轮解析姿态，输出对齐网格的音符
+    const auto& chart = lib.charts[0];
+    petit::SongCard card;
+    card.numbers = {chart.number};
+    card.song = chart.song;
+    card.level = chart.level;
+    card.seen_at_s = 95.0;
+    card.opening = true;
+
+    const double bar = chart.bar_s;
+    const double step16 = bar / 16.0;
+    const double t_listen0 = 100.0;
+    const double t_play0 = t_listen0 + bar;
+
+    petit::RhythmVisionChart vc(lib, card, t_listen0, petit::RhythmBanner::Listen);
+    vc.on_banner(t_play0, petit::RhythmBanner::Play, 0);
+    CHECK(vc.started());
+
+    // 构造第 1 轮匹配谱面槽位的视觉解析姿态（附带 POSE 滞后）
+    std::vector<petit::RhythmNote> parsed;
+    for (const auto& cn : chart.rounds[0].notes) {
+        const int kidx = (cn.cls == 'X') ? 0 : (cn.cls == 'Y' ? 1 : 2);
+        const double lag = petit::kRhythmVisionOnsetLagPose[static_cast<std::size_t>(kidx)];
+        petit::RhythmNote rn;
+        rn.offset_s = (cn.slot + static_cast<double>(petit::kRhythmSlotOffset)) * step16 + lag;
+        rn.key = petit::KeyEvidence::key_idx_to_pose(kidx);
+        rn.is_retrig = false;
+        rn.confidence = 0.80;
+        parsed.push_back(rn);
+    }
+    auto planned = vc.plan_round(1, t_listen0, t_play0, bar, parsed);
+    CHECK(planned.has_value());
+    if (planned.has_value()) {
+        CHECK(planned->size() == chart.rounds[0].notes.size());
+        const double expected_off0 =
+            (chart.rounds[0].notes[0].slot + static_cast<double>(petit::kRhythmSlotOffset)) * step16 +
+            petit::kRhythmVisionGridLagS;
+        CHECK(std::abs((*planned)[0].offset_s - expected_off0) < 0.015);
+    }
+
+    // 3. 音频晚起 whoosh 校时（#1237）：横幅晚到 +0.27s，2 个真实 whoosh 一致后校正网格
+    const auto& c6 = lib.charts[std::min<std::size_t>(5, lib.charts.size() - 1)];
+    petit::RhythmChartTracker tracker(lib);
+    const double true_listen0 = 200.0;
+    const double late_err = 0.27;
+    tracker.begin(true_listen0 + late_err, /*started_in_play=*/false, /*approximate=*/true);
+    tracker.know({c6.number}, /*from_start=*/true);
+
+    std::vector<double> whooshes = {
+        true_listen0 + 2.0 * c6.bar_s,
+        true_listen0 + 4.0 * c6.bar_s,
+    };
+    const auto clk = tracker.clock(whooshes, {});
+    CHECK(clk.has_value());
+    if (clk.has_value()) {
+        CHECK(std::abs(clk->first - true_listen0) < 0.02);
+        CHECK(std::abs(clk->second - c6.bar_s) < 0.01);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -336,6 +408,7 @@ int main() {
         test_key_assignment_and_chart_tracker(res_root);
         test_song_card_matching(res_root);
         test_hub_runtime_and_silent_fallback(res_root);
+        test_pr1237_vision_chart_and_whoosh_timing(res_root);
     }
     test_block_correlator_matches_direct();
     test_countdown_and_bar_sanitize_and_config();

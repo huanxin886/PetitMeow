@@ -78,6 +78,20 @@ inline constexpr double kRhythmKeyScoreSlots = 0.35;
 inline constexpr double kRhythmWeakScore = 0.40;
 inline constexpr double kRhythmNoEvidence = 0.30;
 
+// #1237 视觉对齐内置谱面 + whoosh 晚起校时 + 70ms 截屏延迟补偿常量
+inline constexpr double kRhythmStartEarlyS = 0.5;
+inline constexpr double kRhythmStartLateS = 0.15;
+inline constexpr int kRhythmWhooshTimingMin = 2;
+inline constexpr double kRhythmVisionCaptureLagS = 0.07;
+inline constexpr double kRhythmVisionGridLagS = 0.027;
+inline constexpr double kRhythmVisionNoteScore = 0.52;
+inline constexpr double kRhythmVisionUnseenScore = 0.35;
+inline constexpr double kRhythmVisionScoreTolS = 0.05;
+inline constexpr int kRhythmVisionUnmatchedMin = 2;
+// 视觉姿态识别滞后（A/W/D，分别对应常规姿态 POSE 与同键连击 RETRIG）
+inline constexpr std::array<double, 3> kRhythmVisionOnsetLagPose{0.035, 0.022, 0.019};
+inline constexpr std::array<double, 3> kRhythmVisionOnsetLagRetrig{0.033, 0.050, 0.026};
+
 // 曲目卡声纹检测常量
 inline constexpr int kSongCardCueNfft = 2048;
 inline constexpr double kSongCardCueFmin = 200.0;
@@ -154,8 +168,16 @@ struct RhythmAudioNote {
     bool from_hpss = false;
 };
 
+// 谱面追踪器共用按键证据接口（音频 KeyEvidence 与视觉 VisionEvidence 共用）。
+class IRhythmEvidence {
+public:
+    virtual ~IRhythmEvidence() = default;
+    virtual double final_until(int key_idx) const = 0;
+    virtual double score(int key_idx, double t_s, double tol_s) const = 0;
+};
+
 // 将 A/W/D 三键的实时 NCC 分数按 5 ms 分箱最大值池化（保留最近 8 秒）。
-class KeyEvidence {
+class KeyEvidence : public IRhythmEvidence {
 public:
     explicit KeyEvidence(double seconds = kRhythmEvidenceSec,
                          double bin_s = kRhythmEvidenceBinS,
@@ -163,8 +185,8 @@ public:
 
     void reset();
     void add(int key_idx, double t0_s, const double* values, std::size_t count);
-    double final_until(int key_idx) const;
-    double score(int key_idx, double t_s, double tol_s) const;
+    double final_until(int key_idx) const override;
+    double score(int key_idx, double t_s, double tol_s) const override;
 
     static int pose_to_key_idx(RhythmPose pose) noexcept;
     static RhythmPose key_idx_to_pose(int idx) noexcept;
@@ -178,6 +200,25 @@ private:
     std::array<std::vector<float>, 3> bins_;
     std::array<std::optional<std::int64_t>, 3> newest_;
     std::array<double, 3> final_until_{{-1e18, -1e18, -1e18}};
+};
+
+// #1237 视觉解析音符证据（用于 Vision 模式下对齐 24 张内置谱面）。
+class VisionEvidence : public IRhythmEvidence {
+public:
+    void reset();
+    void add_round(const std::vector<RhythmAudioNote>& detections,
+                   std::pair<double, double> seen_span,
+                   double until_s);
+
+    double final_until(int key_idx) const override;
+    double score(int key_idx, double t_s, double tol_s) const override;
+    const std::vector<RhythmAudioNote>& detections() const noexcept { return detections_; }
+
+private:
+    std::vector<RhythmAudioNote> detections_;
+    std::array<std::vector<double>, 3> times_;
+    std::vector<std::pair<double, double>> seen_;
+    double until_ = -1e18;
 };
 
 class RhythmAudioDetector {
@@ -343,18 +384,28 @@ struct ChartRejection {
     int extras = 0;
 };
 
+struct RhythmChartTrackerConfig {
+    std::array<double, 3> delta{kRhythmDeltaA, kRhythmDeltaW, kRhythmDeltaD};
+    int whoosh_bars = 2;   // 2: 音频每 LISTEN 一次 whoosh；1: 视觉 LISTEN+PLAY 均作参考
+    bool fit_notes = true; // 视觉模式下仅用横幅拟合，防止姿态抖动拉偏小节时长
+};
+
 class RhythmChartTracker {
 public:
-    explicit RhythmChartTracker(RhythmChartLibrary library);
+    explicit RhythmChartTracker(RhythmChartLibrary library,
+                                RhythmChartTrackerConfig config = {});
 
     void reset();
-    void begin(double listen_s, bool started_in_play = false, bool approximate = false);
+    void begin(double listen_s,
+               bool started_in_play = false,
+               bool approximate = false,
+               bool listened = false);
     void note_countdown(std::optional<double> period_s);
     bool know(const std::vector<int>& chart_numbers, bool from_start = false);
 
     std::optional<RoundPlan> evaluate(double listen_s,
                                       double bar_hint_s,
-                                      const KeyEvidence& evidence,
+                                      const IRhythmEvidence& evidence,
                                       const std::vector<RhythmAudioNote>& detections,
                                       const std::vector<double>& whooshes);
 
@@ -363,7 +414,7 @@ public:
     std::optional<std::pair<double, double>> fitted_grid() const noexcept { return fit_; }
     std::optional<std::pair<double, double>> clock(const std::vector<double>& whooshes,
                                                    const std::vector<RhythmAudioNote>& detections) const;
-    RoundPlan keys(const RoundPlan& plan, const KeyEvidence& evidence) const;
+    RoundPlan keys(const RoundPlan& plan, const IRhythmEvidence& evidence) const;
     std::optional<int> countdown_counts(double period_s) const;
     std::vector<const RhythmChart*> known_charts() const;
     std::optional<double> tempo() const;
@@ -378,14 +429,20 @@ private:
         double anchor_s = 0.0;
         double bar_s = 0.0;
         bool placed = false;
+        bool whole = true;
     };
 
+    std::map<int, double> compute_whoosh_timing(const std::vector<double>& whooshes) const;
+    void regrid_group(int group_idx, double anchor_s, double bar_s, bool whole);
+    void place_timed(const std::vector<double>& whooshes,
+                     const std::vector<RhythmAudioNote>& detections);
     TempoGrid compute_grid(int group_idx,
                            const std::vector<double>& whooshes,
                            const std::vector<RhythmAudioNote>& detections) const;
     void refit_locked_grid(const std::vector<double>& whooshes);
 
     RhythmChartLibrary library_;
+    RhythmChartTrackerConfig config_;
     std::vector<std::vector<std::array<bool, kRhythmColumns>>> presence_;
     std::vector<double> group_bar_;
     std::vector<int> group_of_;
@@ -393,6 +450,7 @@ private:
     std::optional<double> anchor_s_;
     double anchor_bars_ = 0.0;
     bool approx_ = false;
+    std::map<int, double> scored_on_;
     std::vector<std::vector<double>> prior_;
     std::vector<std::vector<bool>> alive_;
     std::vector<std::map<int, std::vector<double>>> round_scores_;
@@ -421,6 +479,42 @@ struct SongCard {
     bool opening = true;
 
     std::string label() const;
+};
+
+// #1237 视觉模式谱面对齐器（封装零偏移 ChartTracker + VisionEvidence + 横幅时间轴）。
+class RhythmVisionChart {
+public:
+    RhythmVisionChart(RhythmChartLibrary charts,
+                      std::optional<SongCard> song,
+                      double entry_ts_s,
+                      RhythmBanner initial_phase);
+
+    void on_banner(double t_s, RhythmBanner phase, int round_index);
+    std::optional<std::vector<RhythmNote>> plan_round(int round_no,
+                                                      double t_listen,
+                                                      double t_play,
+                                                      double bar_dur,
+                                                      const std::vector<RhythmNote>& parsed);
+
+    bool started() const noexcept { return started_; }
+    bool card_dropped() const noexcept { return card_dropped_; }
+    const std::optional<RoundPlan>& last_plan() const noexcept { return last_plan_; }
+    const std::optional<ChartRejection>& last_rejection() const noexcept { return last_rejection_; }
+
+private:
+    void start_at(double t_s, RhythmBanner phase, int round_index);
+
+    RhythmChartTracker tracker_;
+    VisionEvidence evidence_;
+    std::vector<double> banners_;
+    std::optional<SongCard> song_;
+    double entry_ts_s_ = 0.0;
+    RhythmBanner initial_phase_ = RhythmBanner::Listen;
+    bool started_ = false;
+    bool song_charts_trusted_ = false;
+    bool card_dropped_ = false;
+    std::optional<RoundPlan> last_plan_;
+    std::optional<ChartRejection> last_rejection_;
 };
 
 struct MatchedCard {

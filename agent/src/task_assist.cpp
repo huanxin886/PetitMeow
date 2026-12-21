@@ -49,7 +49,9 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                                            Image* out_last_frame,
                                            RhythmAudioRuntime* audio_rt,
                                            const SongCard* song_card,
-                                           double audio_replay_bias_s) {
+                                           double audio_replay_bias_s,
+                                           const RhythmChartLibrary* charts,
+                                           double capture_lag_s) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || !ctx.vision) {
         return RhythmSessionEnd::NotEntered;
     }
@@ -62,6 +64,7 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
 
     bool audio_active = false;
     bool phase_seen = false;
+    std::unique_ptr<RhythmVisionChart> vision_chart;
     struct AudioSessionGuard {
         RhythmAudioRuntime* rt = nullptr;
         bool* active = nullptr;
@@ -210,9 +213,11 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
         }
 
         // 演奏回放阶段：音符前 PLAY_CAPTURE_LOCKOUT_SEC(95ms) 禁阻塞截屏，最后 4ms 紧对齐。
+        // #1237：视觉模式按键额外提前 capture_lag_s（实测约 70 ms）补偿截屏管线滞后。
         if (phase == RhythmBanner::Play && next_note_idx < pending_notes.size()) {
             const auto nt = pending_notes[next_note_idx];
-            const double fire_t = phase_t + nt.offset_s + replay_bias_s;
+            const double vis_lead = (nt.source == PendingSource::Visual) ? capture_lag_s : 0.0;
+            const double fire_t = phase_t + nt.offset_s + replay_bias_s - vis_lead;
             const double dt = fire_t - now;
             if ((nt.source == PendingSource::Chart || nt.source == PendingSource::Audio) &&
                 dt < -kRhythmChartLateSkipS) {
@@ -311,9 +316,17 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                         emit_info(ctx, "节拍演奏：音频识别暂不可用（" + audio_rt->error() + "），回退视觉识别");
                     }
                 }
+                if (!audio_active && charts != nullptr && !charts->charts.empty()) {
+                    std::optional<SongCard> sc_opt;
+                    if (song_card != nullptr) sc_opt = *song_card;
+                    vision_chart = std::make_unique<RhythmVisionChart>(*charts, sc_opt, t, b);
+                }
             } else {
                 phase_seen = true;
                 if (b != phase && (t - phase_t) >= RhythmDetector::kMinBarSwitchS) {
+                    if (!audio_active && vision_chart != nullptr) {
+                        vision_chart->on_banner(t, b, bars_replayed);
+                    }
                     if (phase == RhythmBanner::Listen && b == RhythmBanner::Play) {
                         const double raw_bar_dur = t - phase_t;
                         const auto [bar_dur, _sanitized] = sanitize_rhythm_bar_duration(
@@ -347,6 +360,14 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                                 auto [calibrated, _est_bar] =
                                     RhythmDetector::calibrate_initial_listen_notes(vis_notes, raw_bar_dur);
                                 vis_notes = std::move(calibrated);
+                            }
+                            // #1237：视觉识别对齐 24 首内置预编码谱面（对不上时回退视觉解析音符）。
+                            if (vision_chart != nullptr) {
+                                if (auto planned = vision_chart->plan_round(
+                                        bars_replayed + 1, phase_t, t, bar_dur, vis_notes);
+                                    planned.has_value()) {
+                                    vis_notes = std::move(*planned);
+                                }
                             }
                             pending_notes.reserve(vis_notes.size());
                             for (const auto& vn : vis_notes) {
@@ -619,12 +640,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     const bool rhythm_audio_enabled = cfg.enable_rhythm && cfg.enable_rhythm_audio;
     RhythmAudioScope rhythm_audio_scope(rhythm_audio_enabled);
     RhythmAudioRuntime rhythm_audio;
+    RhythmChartLibrary rhythm_charts;
     RhythmSongCardReader rhythm_song_card;
-    if (rhythm_audio_enabled && ctx.resolver != nullptr) {
-        if (auto ar = rhythm_audio.init_from_resolver(*ctx.resolver); ar.ok()) {
-            if (!rhythm_audio.library().charts.empty()) {
-                rhythm_song_card.init(rhythm_audio.library(), *ctx.resolver);
+    if (cfg.enable_rhythm && ctx.resolver != nullptr) {
+        if (auto lib = RhythmChartLibrary::load_from_resolver(*ctx.resolver); lib.ok()) {
+            rhythm_charts = std::move(lib.value);
+            if (!rhythm_charts.charts.empty()) {
+                rhythm_song_card.init(rhythm_charts, *ctx.resolver);
             }
+        }
+        if (rhythm_audio_enabled) {
+            (void)rhythm_audio.init_from_resolver(*ctx.resolver);
         }
     }
     detail::emit_info(ctx, "开始探索辅助监听（" +
@@ -669,9 +695,11 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
 
         // 优先级 1：节拍演奏（最高优，命中即独占阻塞至本场结束，冷却 2.0s）。
         if (cfg.enable_rhythm && ctx.vision && (now - last_rhythm_t) >= 2.0) {
-            if (rhythm_audio.available() && rhythm_song_card.ready()) {
-                if (auto cue = rhythm_audio.song_card_cue()) {
-                    rhythm_song_card.note_cue(*cue);
+            if (rhythm_song_card.ready()) {
+                if (rhythm_audio.available()) {
+                    if (auto cue = rhythm_audio.song_card_cue()) {
+                        rhythm_song_card.note_cue(*cue);
+                    }
                 }
                 if (auto card = rhythm_song_card.poll(fv, now, *ctx.mapper, ctx.ocr)) {
                     detail::emit_info(ctx, "节拍演奏：读到本场曲目「" + card->label() + "」");
@@ -680,7 +708,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             if (ctx.vision->rhythm.detect_banner_confirmed(fv, *ctx.mapper) != RhythmBanner::None) {
                 int bars = 0, notes = 0;
                 std::optional<SongCard> taken_card;
-                if (rhythm_audio.available() && rhythm_song_card.ready()) {
+                if (rhythm_song_card.ready()) {
                     taken_card = rhythm_song_card.take(now);
                 }
                 const auto rhythm_end = detail::run_single_rhythm_session(
@@ -690,7 +718,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     notes,
                     nullptr,
                     rhythm_audio.available() ? &rhythm_audio : nullptr,
-                    taken_card.has_value() ? &*taken_card : nullptr);
+                    taken_card.has_value() ? &*taken_card : nullptr,
+                    kRhythmAudioReplayBiasS,
+                    !rhythm_charts.charts.empty() ? &rhythm_charts : nullptr);
                 if (rhythm_end == detail::RhythmSessionEnd::Completed) {
                     ++res.rhythm_songs;
                 } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {

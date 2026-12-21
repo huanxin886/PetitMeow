@@ -24,6 +24,7 @@ namespace petit {
 struct PierObstacleState;
 struct CoastalSceneSegment;
 class RhythmAudioRuntime;
+struct RhythmChartLibrary;
 struct SongCard;
 } // namespace petit
 
@@ -1394,6 +1395,8 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                                            Image* out_last_frame = nullptr,
                                            RhythmAudioRuntime* audio_rt = nullptr,
                                            const SongCard* song_card = nullptr,
-                                           double audio_replay_bias_s = -0.130);
+                                           double audio_replay_bias_s = -0.130,
+                                           const RhythmChartLibrary* charts = nullptr,
+                                           double capture_lag_s = RhythmDetector::kVisionCaptureLagS);
 
 } // namespace petit::detail
