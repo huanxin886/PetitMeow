@@ -197,6 +197,7 @@ struct CoastalPatrolSession {
     double last_map_nav_coast_t = -1e9, hud_missing_since = -1.0, hud_no_ocean_since = -1.0;
     double last_hud_net_check_t = -1e9, last_visit_reset_t = -1e9, dbg_total_fish_s = 0.0;
     int map_nav_fail_streak = 0, dbg_fish_skipped_sector = 0, dbg_fish_skipped_lost = 0;
+    int resupplies_done = 0;
     bool map_nav_disabled = false, map_nav_fatal = false, cruise_active = false;
     RouteMetrics::Span cruise_time;
 

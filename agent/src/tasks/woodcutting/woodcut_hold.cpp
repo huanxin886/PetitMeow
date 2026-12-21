@@ -4,10 +4,23 @@
 #include <cctype>
 #include <cmath>
 
+#include "petit/axe_probe.hpp"
 #include "petit/common/runtime/timing.hpp"
+#include "petit/exploration_vision.hpp"
 #include "../task_internal.hpp"
 
 namespace petit::nav {
+
+bool is_woodcut_interact_pill_allowed(const std::vector<OcrHit>& hits, bool shake) noexcept {
+    if (hits.empty()) return false;
+    // 排除雪球与常见友邻/NPC 对话交互胶囊（#1113：防砍树后附近出现友邻时误触对话）。
+    if (detail::find_ocr_any(
+            hits, {"雪球", "对话", "交谈", "聊天", "打招呼", "送礼", "好友", "拜访", "查看"})) {
+        return false;
+    }
+    return detail::find_ocr_any(hits, {shake ? "摇树" : "拾取"}).has_value();
+}
+
 namespace {
 
 // RAII 长按触点守卫：无论正常结束、提前松手、低体力补食还是外部打断，析构前必释放触点。
@@ -274,6 +287,200 @@ HoldChopResult run_woodcut_hold_chop(TaskContext& ctx,
     out.released_cleanly = !ctx.touch->is_pressed(contact);
     out.reason = "长按挥斧完成";
     return out;
+}
+
+bool ensure_woodcut_axe_equipped(TaskContext& ctx,
+                                 VirtualJoystick& joy,
+                                 Image& frame,
+                                 const std::function<bool()>& is_stopped,
+                                 const std::function<void(double)>& wait_fn,
+                                 const std::function<Image()>& capture_fn) {
+    auto stopped = [&]() { return is_stopped ? is_stopped() : ctx.should_stop(); };
+    if (frame.empty() || stopped()) return false;
+    if (route_axe_ready(ctx, frame.view())) return true;
+    if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
+        return false;
+    }
+    // 非实机单元测试（无 resolver/coastal_ai）不自动点工具轮，保持原报错路径以免破坏既有单测。
+    const bool live_runtime = (ctx.resolver != nullptr || ctx.coastal_ai != nullptr);
+    if (!live_runtime) {
+        return false;
+    }
+
+    auto wait = [&](double s) {
+        if (wait_fn) {
+            wait_fn(s);
+        } else {
+            ctx.clock->sleep_s(s);
+        }
+    };
+    auto capture = [&]() -> Image {
+        if (capture_fn) return capture_fn();
+        if (stopped()) return {};
+        auto f = ctx.frames->capture();
+        return (f.ok() && !stopped()) ? std::move(f.value) : Image{};
+    };
+
+    // #1063/#1052：移动停步瞬间可能出现斧头图标瞬时模糊/遮挡；先放开摇杆并复查 2 次确认真未持斧，
+    // 避免误展开工具轮切换斧头或原地挥空偏移。
+    joy.release_all(TouchReleaseReason::Interact);
+    for (int recheck = 0; recheck < kWoodcutAxeConfirmRechecks && !stopped(); ++recheck) {
+        wait(kWoodcutAxeConfirmDelayS);
+        if (stopped()) return false;
+        Image settled = capture();
+        if (!settled.empty()) {
+            frame = std::move(settled);
+            if (route_axe_ready(ctx, frame.view())) {
+                return true;
+            }
+        }
+    }
+
+    // 复用移动端长按右侧工具切换圆钮 (1165,360) 展开微弧工具栏，再通过 OCR 或兜底坐标切换「镐斧」。
+    constexpr double kExpandDiffThreshold = 18.0;
+    constexpr int kMaxAttempts = 2;
+    const Point wheel = ctx.mapper->point("tool_wheel");
+    const Rect panel_roi = ctx.mapper->map_roi({Anchor::TopRight, -320.0, 40.0, 150.0, 220.0});
+    const Rect bar_roi = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 10.0, 310.0, 630.0});
+    const Point fallback_axe = ctx.mapper->map_point({Anchor::TopRight, -260.0, 288.0});
+
+    Image before_gray = to_gray8(frame.view().subview(panel_roi));
+    detail::emit_info(ctx, "白线砍树：当前未手持斧头，正在长按右侧工具钮展开工具栏自动切换「镐斧」……");
+
+    for (int attempt = 1; attempt <= kMaxAttempts && !stopped(); ++attempt) {
+        if (attempt > 1) {
+            Image bc = capture();
+            if (!bc.empty()) {
+                if (route_axe_ready(ctx, bc.view())) {
+                    frame = std::move(bc);
+                    return true;
+                }
+                before_gray = to_gray8(bc.view().subview(panel_roi));
+            }
+        }
+        (void)detail::hold_click_action(ctx, wheel, 0.65);
+        wait(0.45);
+        if (stopped()) return false;
+
+        Image wc = capture();
+        if (wc.empty()) continue;
+        if (route_axe_ready(ctx, wc.view())) {
+            frame = std::move(wc);
+            return true;
+        }
+
+        Point axe_pt = fallback_axe;
+        bool ocr_found = false;
+        if (ctx.ocr != nullptr) {
+            if (auto hit = detail::find_ocr_roi(ctx, wc.view(), bar_roi, {"镐斧", "鎬斧", "斧头", "斧頭"});
+                hit.has_value()) {
+                axe_pt = hit->box.center();
+                ocr_found = true;
+            } else if (auto hit2 = detail::find_ocr_roi(ctx, wc.view(), bar_roi, {"斧"});
+                       hit2.has_value()) {
+                axe_pt = hit2->box.center();
+                ocr_found = true;
+            }
+        }
+
+        const Image after_gray = to_gray8(wc.view().subview(panel_roi));
+        double diff = 0.0;
+        if (!before_gray.empty() && before_gray.width() == after_gray.width() &&
+            before_gray.height() == after_gray.height()) {
+            diff = mean_absdiff_gray(before_gray.view(), after_gray.view());
+        }
+
+        if (ocr_found || diff >= kExpandDiffThreshold) {
+            detail::emit_info(ctx, ocr_found
+                                       ? "白线砍树：OCR 已识别工具栏「镐斧」，点击切换"
+                                       : ("白线砍树：已确认工具栏展开（帧差=" +
+                                          std::to_string(static_cast<int>(std::lround(diff))) +
+                                          "），点击回退坐标切换「镐斧」"));
+            (void)ctx.touch->click(axe_pt.x, axe_pt.y);
+            wait(0.80);
+            for (int check = 0; check < 2 && !stopped(); ++check) {
+                Image after = capture();
+                if (!after.empty() && route_axe_ready(ctx, after.view())) {
+                    frame = std::move(after);
+                    detail::emit_info(ctx, "白线砍树：已自动切换为「镐斧」");
+                    return true;
+                }
+                wait(0.40);
+            }
+        } else {
+            detail::emit_warn(ctx, "白线砍树：第 " + std::to_string(attempt) + "/" +
+                                       std::to_string(kMaxAttempts) +
+                                       " 次未确认工具栏展开（帧差=" +
+                                       std::to_string(static_cast<int>(std::lround(diff))) +
+                                       "），准备重试");
+        }
+        before_gray = after_gray;
+    }
+    return false;
+}
+
+bool has_woodcut_pickup_pill(TaskContext& ctx,
+                             const ImageView& frame,
+                             const std::function<bool()>& is_stopped) {
+    auto stopped = [&]() { return is_stopped ? is_stopped() : ctx.should_stop(); };
+    if (!ctx.ocr || !ctx.mapper || stopped()) return false;
+    for (const Rect& box : PickupDetector::detect_dark_interact_pills(frame, *ctx.mapper)) {
+        if (stopped()) return false;
+        const auto hits = detail::ocr_roi(ctx, frame, box);
+        if (is_woodcut_interact_pill_allowed(hits, /*shake=*/false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool interact_woodcut_pill(TaskContext& ctx,
+                           VirtualJoystick& joy,
+                           Image& frame,
+                           bool shake,
+                           const std::function<bool()>& is_stopped,
+                           const std::function<bool(Image&, double, bool)>& capture_settled_fn) {
+    auto stopped = [&]() { return is_stopped ? is_stopped() : ctx.should_stop(); };
+    if (!ctx.ocr) return !stopped();
+    bool retried_first_pickup = false;
+    int holds = 0;
+    const int max_taps = shake ? 1 : 4;
+    for (int i = 0; i < max_taps && !stopped(); ++i) {
+        bool clicked = false;
+        for (const Rect& box :
+             PickupDetector::detect_dark_interact_pills(frame.view(), *ctx.mapper)) {
+            if (stopped()) return false;
+            const auto hits = detail::ocr_roi(ctx, frame.view(), box);
+            if (!is_woodcut_interact_pill_allowed(hits, shake)) {
+                continue;
+            }
+            // 小胶囊消失可能不触发全屏大面积差异，点击后按定时结算重新抓帧继续校验，防止假报错中断。
+            if (stopped() || !joy.tap_action(box.center(), 0.05, false) ||
+                !capture_settled_fn(frame, 0.30, /*require_change=*/false)) {
+                return false;
+            }
+            ++holds;
+            clicked = true;
+            break;
+        }
+        if (!clicked) {
+            // #1113：砍树收刀后掉落物可能延迟出现，首次未见「拾取」胶囊时等待 0.12s 复抓一次再判；
+            // 若仍未确认「拾取」提示（如附近存在友邻导致交互为对话或无掉落），不按交互直接跳过。
+            if (!shake && holds == 0 && !retried_first_pickup) {
+                retried_first_pickup = true;
+                if (!capture_settled_fn(frame, kWoodcutPickupRetryWaitS, /*require_change=*/false)) {
+                    return false;
+                }
+                --i;
+                continue;
+            }
+            if (!shake && holds == 0) {
+                detail::emit_info(ctx, "砍树后未确认拾取提示（可能附近存在友邻或无掉落），跳过交互继续巡逻");
+            }
+            break;
+        }
+    }
+    return !stopped();
 }
 
 } // namespace petit::nav

@@ -17,6 +17,7 @@
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/fishing_audio.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/maa_agent_adapters.hpp"
@@ -24,6 +25,7 @@
 #include "petit/ort_session.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/probe_runner.hpp"
+#include "petit/rhythm_audio.hpp"
 #include "petit/task_metric_stream.hpp"
 #include "petit/user_log.hpp"
 
@@ -95,28 +97,25 @@ void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTas
     }
     const std::int32_t ep_val = petit::inference_ep_to_maa_value(ep);
     std::lock_guard<std::mutex> lk(rt.ep_apply_mutex);
-    if (rt.ep_applied && rt.last_applied_ep_val == ep_val) {
-        return;
-    }
-    if (!rt.ep_applied && ep == petit::InferenceEp::Auto) {
-        rt.ep_applied = true;
-        rt.last_applied_ep_val = ep_val;
-        return;
-    }
-    MaaInferenceExecutionProvider opt_val = ep_val;
-    const MaaBool ok = api.ResourceSetOption(
-        res,
-        MaaResOption_InferenceExecutionProvider,
-        &opt_val,
-        static_cast<MaaOptionValueSize>(sizeof(opt_val)));
-    rt.ep_applied = true;
-    rt.last_applied_ep_val = ep_val;
-    if (ok == 0) {
+    const auto outcome = petit::apply_inference_ep_option_state(
+        rt.ep_applied,
+        rt.last_applied_ep_val,
+        ep_val,
+        ep == petit::InferenceEp::Auto,
+        [&](std::int32_t val) {
+            MaaInferenceExecutionProvider opt_val = val;
+            return api.ResourceSetOption(
+                       res,
+                       MaaResOption_InferenceExecutionProvider,
+                       &opt_val,
+                       static_cast<MaaOptionValueSize>(sizeof(opt_val))) != 0;
+        });
+    if (outcome == petit::EpApplyOutcome::Failed) {
         rt.log_diag("提示: MaaResourceSetOption(InferenceExecutionProvider=" +
                     std::string(petit::inference_ep_to_string(ep)) +
                     ", val=" + std::to_string(ep_val) +
                     ") 返回 false（资源可能已加载或当前构建不支持该 EP），保持现有后端");
-    } else {
+    } else if (outcome == petit::EpApplyOutcome::Applied) {
         rt.log_diag("已应用 InferenceExecutionProvider=" +
                     std::string(petit::inference_ep_to_string(ep)) +
                     " (val=" + std::to_string(ep_val) + ")");
@@ -246,6 +245,7 @@ struct ActionSession {
         task_ctx.resolver = &rt.resolver;
         task_ctx.vision = &vision;
         task_ctx.coastal_ai = &rt.coastal_ai;
+        task_ctx.knock_gate = &petit::global_knock_audio_gate();
         task_ctx.request_task_stop = [this]() {
             if (tasker != nullptr) {
                 (void)api.TaskerPostStop(tasker);
@@ -844,6 +844,33 @@ PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void) {
     std::size_t count = 0;
     (void)petit::agent_rt::get_registered_actions(count);
     return static_cast<int32_t>(count);
+}
+
+PETIT_INPROC_API void petit_agent_inproc_set_audio_active(int32_t active) {
+    try {
+        using namespace std::chrono;
+        const double now_s =
+            duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
+        petit::global_knock_audio_gate().set_stream_active(active != 0, now_s);
+        petit::global_rhythm_audio_hub().set_stream_active(active != 0, now_s);
+    } catch (...) {
+    }
+}
+
+PETIT_INPROC_API void petit_agent_inproc_feed_audio_pcm16(const int16_t* samples,
+                                                          int32_t sample_count,
+                                                          int32_t sample_rate_hz) {
+    if (!samples || sample_count <= 0 || sample_rate_hz < 8000 || sample_rate_hz > 192000) return;
+    try {
+        using namespace std::chrono;
+        const double now_s =
+            duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
+        petit::global_knock_audio_gate().feed_pcm16(
+            samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
+        petit::global_rhythm_audio_hub().feed_pcm16(
+            samples, static_cast<std::size_t>(sample_count), sample_rate_hz, now_s);
+    } catch (...) {
+    }
 }
 
 PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {

@@ -3,6 +3,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "petit/image.hpp"
 #include "petit/tasks.hpp"
@@ -14,6 +15,15 @@ inline constexpr double kMinHoldChopSeconds = 1.0;
 inline constexpr double kMaxHoldChopSeconds = 15.0;
 inline constexpr double kDefaultHoldChopSeconds = 3.5;
 inline constexpr double kDefaultHoldChopPollIntervalS = 0.25;
+// #1113：砍树收刀后掉落物可能延迟出现，首次未见「拾取」胶囊时最多复查一次的等待时长（秒）。
+inline constexpr double kWoodcutPickupRetryWaitS = 0.12;
+// #1063/#1052：移动停步瞬间可能出现工具图标瞬时未稳定，切换斧头前最多复查次数与间隔（秒）。
+inline constexpr int kWoodcutAxeConfirmRechecks = 2;
+inline constexpr double kWoodcutAxeConfirmDelayS = 0.15;
+
+// #1113：校验暗色交互胶囊 OCR 文本是否为允许的砍树交互（拾取/摇树），
+// 显式排除「雪球」与友邻对话/社交胶囊（避免附近存在友邻时误触对话）。
+bool is_woodcut_interact_pill_allowed(const std::vector<OcrHit>& hits, bool shake) noexcept;
 
 enum class HoldChopStatus {
     CompletedDuration,
@@ -78,5 +88,26 @@ HoldChopResult run_woodcut_hold_chop(TaskContext& ctx,
                                      Image& frame,
                                      const HoldChopOptions& opts,
                                      const HoldChopCallbacks& cb);
+
+// #1063/#1052：校验当前是否已持斧；若移动端实机未持斧，先停步复查两次再长按工具轮盘切换「镐斧」。
+bool ensure_woodcut_axe_equipped(TaskContext& ctx,
+                                 VirtualJoystick& joy,
+                                 Image& frame,
+                                 const std::function<bool()>& is_stopped,
+                                 const std::function<void(double)>& wait_fn,
+                                 const std::function<Image()>& capture_fn);
+
+// #1113：检测当前画面是否存在允许的「拾取」胶囊（自动排除雪球与友邻对话）。
+bool has_woodcut_pickup_pill(TaskContext& ctx,
+                             const ImageView& frame,
+                             const std::function<bool()>& is_stopped);
+
+// #1113：执行砍树后的「拾取」或「摇树」胶囊交互（含首次 0.12s 延迟掉落复查与友邻对话排除）。
+bool interact_woodcut_pill(TaskContext& ctx,
+                           VirtualJoystick& joy,
+                           Image& frame,
+                           bool shake,
+                           const std::function<bool()>& is_stopped,
+                           const std::function<bool(Image&, double, bool)>& capture_settled_fn);
 
 } // namespace petit::nav

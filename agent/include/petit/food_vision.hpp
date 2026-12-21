@@ -40,6 +40,10 @@ bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords);
 // PR #1062：判定 OCR 文本是否命中月卡/季卡每日福利弹窗（支持并排合并、拆行标题及英文季卡，拒绝裸推广页）。
 bool is_daily_card_overlay_texts(const std::vector<std::string>& texts);
+// PR #1062：判定单行 OCR 文本是否严格匹配月卡/季卡低天数续期提示行：(有效期|当前)?剩余<数字>天可?(前往)?续费。
+bool is_daily_card_low_days_renewal_line(std::string_view raw);
+// 仅在命中每日福利卡弹窗时过滤严格匹配的低天数续期提示行，保留其余全部文本用于完整付费护栏复核。
+std::vector<std::string> filter_daily_card_low_days_renewal_lines(const std::vector<std::string>& texts);
 // PR #1062：安全禁词守卫（始终拦截付费/退出硬禁词；仅在明确每日福利卡存在时豁免低天数「续费/前往」提醒）。
 bool has_blocking_overlay_forbid_texts(const std::vector<std::string>& texts);
 // PR #1062：启动期登录/协议/更新/重启安全禁词守卫。

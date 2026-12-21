@@ -96,12 +96,15 @@ class SeqOcr final : public petit::IOcrProvider {
 public:
     std::vector<std::vector<petit::OcrHit>> pages;
     bool on_creature_header = true;
+    std::string sub_header = "水生生物";
     std::size_t idx = 0;
     std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
-        // 顶栏标题/分类 ROI（y < 100）：模拟「生物」图鉴页入口校验
-        if (roi.y < 100) {
+        if (roi.y < 50 && roi.h < 120) {
             if (!on_creature_header) return {};
-            return {petit::OcrHit{"生物", petit::Rect{90, 25, 60, 30}, 0.96}};
+            return {
+                petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.96},
+                petit::OcrHit{sub_header, petit::Rect{90, 48, 120, 24}, 0.96},
+            };
         }
         if (pages.empty()) return {};
         const auto& out = pages[std::min(idx, pages.size() - 1)];
@@ -129,25 +132,79 @@ int main() {
                     "categories should parse fish,shore");
         expect_true(cfg.overwrite, "overwrite should be true");
         expect_true(cfg.resume_category == "shore" && cfg.resume_page == 3, "resume checkpoint parsed");
+
+        const auto cfg_all = petit::AlbumSyncConfig::from_json(R"({"categories":"all"})");
+        expect_true(cfg_all.categories.size() == 8 &&
+                        cfg_all.categories[0] == "fish" &&
+                        cfg_all.categories[2] == "shore" &&
+                        cfg_all.categories[3] == "plant" &&
+                        cfg_all.categories[4] == "furniture" &&
+                        cfg_all.categories[7] == "misc",
+                    "categories=all should expand to all 8 major/creature tokens");
+
+        const auto cfg_creature = petit::AlbumSyncConfig::from_json(R"({"categories":"creature"})");
+        expect_true(cfg_creature.categories.size() == 3 &&
+                        cfg_creature.categories[0] == "fish" &&
+                        cfg_creature.categories[1] == "insect" &&
+                        cfg_creature.categories[2] == "shore",
+                    "categories=creature should expand to 3 creature tokens");
     }
 
-    // 2. CoordMapper 锚点坐标验证（1280x720 像素级对齐）
+    // 2. CoordMapper 锚点坐标验证（1280x720 移动端左侧竖排胶囊 + 六大类主桌）
     {
         petit::CoordMapper mapper(1280, 720);
         const auto fish_pt = petit::album_category_tab_point(mapper, "fish");
         const auto insect_pt = petit::album_category_tab_point(mapper, "insect");
         const auto shore_pt = petit::album_category_tab_point(mapper, "shore");
         const auto card_pt = petit::album_creature_card_point(mapper);
+        const auto furn_pt = petit::album_major_card_point(mapper, "furniture");
+        const auto back_pt = petit::album_back_button_point(mapper);
         const auto [down_from, down_to] = petit::album_swipe_down_points(mapper, 176.0);
         const auto [top_from, top_to] = petit::album_scroll_top_points(mapper);
-        expect_true(fish_pt.x == 582 && fish_pt.y == 44, "fish tab @ 1280x720");
-        expect_true(insect_pt.x == 640 && insect_pt.y == 44, "insect tab @ 1280x720");
-        expect_true(shore_pt.x == 696 && shore_pt.y == 44, "shore tab @ 1280x720");
-        expect_true(card_pt.x == 602 && card_pt.y == 522, "creature card @ 1280x720");
+        expect_true(fish_pt.x == 76 && fish_pt.y == 144, "fish left-sidebar tab @ 1280x720");
+        expect_true(insect_pt.x == 76 && insect_pt.y == 218, "insect left-sidebar tab @ 1280x720");
+        expect_true(shore_pt.x == 76 && shore_pt.y == 292, "shore left-sidebar tab @ 1280x720");
+        expect_true(card_pt.x == 590 && card_pt.y == 545, "creature card @ 1280x720");
+        expect_true(furn_pt.x == 175 && furn_pt.y == 495, "furniture card @ 1280x720");
+        expect_true(back_pt.x == 1224 && back_pt.y == 46, "back button @ 1280x720");
         expect_true(down_from.x == 810 && down_from.y == 450 && down_to.x == 810 && down_to.y == 274,
                     "right-panel downward swipe @ 1280x720");
-        expect_true(top_from.x == 810 && top_from.y == 200 && top_to.x == 810 && top_to.y == 515,
+        expect_true(top_from.x == 810 && top_from.y == 150 && top_to.x == 810 && top_to.y == 600,
                     "right-panel scroll-to-top swipe @ 1280x720");
+    }
+
+    // 2b. 黑白 vs 彩色解锁判定验证（is_album_card_unlocked_color）
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image frame(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            for (int x = 0; x < 1280; ++x) {
+                auto* p = frame.ptr(x, y);
+                p[0] = 210;
+                p[1] = 215;
+                p[2] = 220;
+            }
+        }
+        for (int y = 240; y < 330; ++y) {
+            for (int x = 250; x < 350; ++x) {
+                auto* p = frame.ptr(x, y);
+                p[0] = 45;
+                p[1] = 115;
+                p[2] = 195;
+            }
+        }
+        for (int y = 240; y < 330; ++y) {
+            for (int x = 530; x < 630; ++x) {
+                auto* p = frame.ptr(x, y);
+                p[0] = 132;
+                p[1] = 135;
+                p[2] = 138;
+            }
+        }
+        expect_true(petit::is_album_card_unlocked_color(frame.view(), petit::Rect{240, 360, 120, 24}, mapper),
+                    "color thumbnail should be detected as unlocked");
+        expect_true(!petit::is_album_card_unlocked_color(frame.view(), petit::Rect{520, 360, 120, 24}, mapper),
+                    "grayscale B&W thumbnail should be detected as locked");
     }
 
     // 3. 端到端扫描：回顶、右侧面板翻页、静止轮询、触底停止与 progress/done(含 categories) 上报
@@ -156,10 +213,7 @@ int main() {
         MockTouch touch;
         petit::TouchGuard guard(touch, petit::BackendCapability{});
         SeqFrames frames;
-        // 0: 入口检测; 1-2: 回顶 init+curr(相同立刻停); 3: 第0页(g=40); 4-5: settle(120,120 稳定);
-        // 6: 第1页(g=120); 7-8: settle(120,120 稳定); 9: 第2页(g=120, streak=1);
-        // 10-11: settle(120,120 稳定); 12: 第3页(g=120, streak=2 触底停止)
-        frames.greens = {40, 40, 40, 40, 120, 120, 120, 120, 120, 120, 120, 120, 120};
+        frames.greens = {40, 40, 40, 40, 40, 120, 120, 120, 120, 120, 120, 120, 120, 120};
         std::string fish1, fish2;
         for (const auto& sp : cat.all()) {
             if (sp.kind == "fish") {
@@ -221,6 +275,7 @@ int main() {
         SeqFrames frames;
         frames.greens = {80, 80, 80, 80, 80, 80, 80};
         SeqOcr ocr;
+        ocr.sub_header = "海岸生物";
         ocr.pages = {{petit::OcrHit{"盘鲍", petit::Rect{150, 200, 100, 24}, 0.95}}};
         petit::CoordMapper mapper(1280, 720);
 
@@ -238,8 +293,9 @@ int main() {
         const auto res = petit::run_album_sync(ctx, cfg, &cat);
         expect_true(res.ok, "resumed sync should succeed");
         expect_true(res.categories_scanned == 1, "only shore scanned on resume");
-        expect_true(touch.click_points.size() == 1 && touch.click_points[0].x == 696,
-                    "should click shore tab directly without re-scanning fish/insect");
+        expect_true(touch.click_points.size() == 1 &&
+                        touch.click_points[0].x == 76 && touch.click_points[0].y == 292,
+                    "should click shore left-sidebar tab directly without re-scanning fish/insect");
     }
 
     // 4b. 中途断点续扫（resume_page > 0）：仍须先回顶以保证快进页数确定性，跳过前置页并仅上报后续页
@@ -248,9 +304,7 @@ int main() {
         MockTouch touch;
         petit::TouchGuard guard(touch, petit::BackendCapability{});
         SeqFrames frames;
-        // 0: 入口检测; 1-2: 回顶 init+curr(相同停); 3: 第0页(g=40); 4-5: settle(120,120);
-        // 6: 第1页(g=120); 7-8: settle(120,120); 9: 第2页(g=120, streak=1 触底)
-        frames.greens = {40, 40, 40, 40, 120, 120, 120, 120, 120, 120};
+        frames.greens = {40, 40, 40, 40, 40, 120, 120, 120, 120, 120, 120};
         std::string fish1, fish2;
         for (const auto& sp : cat.all()) {
             if (sp.kind == "fish") {
@@ -322,6 +376,222 @@ int main() {
             if (l.find("album_sync_done") != std::string::npos) saw_done = true;
         }
         expect_true(!saw_done, "must not emit album_sync_done on entry failure");
+    }
+
+    // 6. 非生物大类（家具）：左侧胶囊遍历、跳过「套组」总览、黑白过滤未解锁家具并上报 album_sync_category_done
+    {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+
+        class FurnFrames final : public petit::IFrameSource {
+        public:
+            petit::Result<petit::Image> capture() override {
+                petit::Image img(1280, 720, 3);
+                for (int y = 0; y < 720; ++y) {
+                    for (int x = 0; x < 1280; ++x) {
+                        auto* p = img.ptr(x, y);
+                        p[0] = 205;
+                        p[1] = 212;
+                        p[2] = 218;
+                    }
+                }
+                for (int y = 100; y <= 320; ++y) {
+                    for (int x = 42; x <= 106; ++x) {
+                        auto* p = img.ptr(x, y);
+                        p[0] = 45;
+                        p[1] = 48;
+                        p[2] = 52;
+                    }
+                }
+                for (int y = 240; y < 330; ++y) {
+                    for (int x = 250; x < 350; ++x) {
+                        auto* p = img.ptr(x, y);
+                        p[0] = 40;
+                        p[1] = 120;
+                        p[2] = 210;
+                    }
+                }
+                for (int y = 240; y < 330; ++y) {
+                    for (int x = 530; x < 630; ++x) {
+                        auto* p = img.ptr(x, y);
+                        p[0] = 130;
+                        p[1] = 132;
+                        p[2] = 135;
+                    }
+                }
+                return petit::Result<petit::Image>::success(std::move(img));
+            }
+        } frames;
+
+        class FurnOcr final : public petit::IOcrProvider {
+        public:
+            MockTouch* touch_ptr = nullptr;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                const bool on_qiju = touch_ptr && !touch_ptr->click_points.empty() &&
+                                     touch_ptr->click_points.back().y >= 190;
+                if (roi.y < 50 && roi.h < 120) {
+                    if (!on_qiju) {
+                        return {petit::OcrHit{"家具/套组", petit::Rect{80, 18, 120, 24}, 0.96},
+                                petit::OcrHit{"222/965", petit::Rect{80, 48, 100, 22}, 0.96}};
+                    }
+                    return {petit::OcrHit{"家具/起居", petit::Rect{80, 18, 120, 24}, 0.96},
+                            petit::OcrHit{"66/229", petit::Rect{80, 48, 100, 22}, 0.96}};
+                }
+                if (!on_qiju) {
+                    return {petit::OcrHit{"自然木艺", petit::Rect{240, 360, 120, 24}, 0.95}};
+                }
+                return {
+                    petit::OcrHit{"田园木制书桌", petit::Rect{240, 360, 120, 24}, 0.96},
+                    petit::OcrHit{"黑白未解锁茶几", petit::Rect{520, 360, 120, 24}, 0.96},
+                };
+            }
+        } ocr;
+        ocr.touch_ptr = &touch;
+
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        petit::AlbumSyncConfig cfg{};
+        cfg.categories = {"furniture"};
+        cfg.boundary_repeats = 1;
+
+        const auto res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(res.ok, "furniture extended scan should succeed");
+        expect_true(res.categories_scanned == 1, "furniture should count as 1 scanned major category");
+        bool saw_taozu_summary = false;
+        bool saw_qiju_color_only = false;
+        for (const auto& l : logs) {
+            if (l.find("album_sync_category_done") != std::string::npos &&
+                l.find("\"major\":\"furniture\"") != std::string::npos) {
+                if (l.find("\"sub\":\"套组\"") != std::string::npos &&
+                    l.find("\"collected\":222") != std::string::npos) {
+                    saw_taozu_summary = true;
+                }
+                if (l.find("\"sub\":\"起居\"") != std::string::npos &&
+                    l.find("田园木制书桌") != std::string::npos &&
+                    l.find("黑白未解锁茶几") == std::string::npos) {
+                    saw_qiju_color_only = true;
+                }
+            }
+        }
+        expect_true(saw_taozu_summary, "should emit furniture 套组 summary metric");
+        expect_true(saw_qiju_color_only, "should emit 起居 with color unlocked item only (B&W filtered out)");
+    }
+
+    // 7. 顶栏防串色保护
+    {
+        petit::Image img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            for (int x = 0; x < 1280; ++x) {
+                auto* p = img.ptr(x, y);
+                if (y < 100) {
+                    p[0] = 100;
+                    p[1] = 150;
+                    p[2] = 220;
+                } else {
+                    p[0] = 205;
+                    p[1] = 212;
+                    p[2] = 218;
+                }
+            }
+        }
+        petit::CoordMapper mapper(1280, 720);
+        const petit::Rect clipped_top_card{141, 124, 147, 25};
+        const petit::Rect near_top_bw_card{141, 210, 147, 25};
+        expect_true(!petit::is_album_card_unlocked_color(img.view(), clipped_top_card, mapper),
+                    "clipped top-row B&W card under orange header must not be treated as unlocked");
+        expect_true(!petit::is_album_card_unlocked_color(img.view(), near_top_bw_card, mapper),
+                    "near-top B&W card whose raw box reaches header must clamp to header_floor_y");
+    }
+
+    // 8. #751 鱼类 OCR 繁简与形近错字归一化
+    {
+        expect_true(petit::normalize_album_ocr_name("銀鰱", "fish") == "银鲢",
+                    "traditional fish name should normalize to simplified");
+        expect_true(petit::normalize_album_ocr_name("银鮸", "fish") == "银鲢",
+                    "fish OCR alias 银鮸 should recover 银鲢");
+        expect_true(petit::normalize_album_ocr_name("赤礅", "fish") == "赤鱄",
+                    "fish OCR alias 赤礅 should recover 赤鱄");
+        expect_true(petit::normalize_album_ocr_name("彩虹鮸", "fish") == "彩虹鱼",
+                    "fish OCR alias 彩虹鮸 should recover 彩虹鱼");
+        expect_true(petit::normalize_album_ocr_name("未知短名", "fish") == "未知短名",
+                    "unknown short name must not be guessed");
+    }
+
+    // 9. #752 顶栏本地进度校验与 creature_tabs / creature_counts 解析
+    {
+        expect_true(petit::album_header_matches_local_count("水生 12 / 40", {12, 40}),
+                    "exact unique owned/total should match");
+        expect_true(!petit::album_header_matches_local_count("水生 12/41", {12, 40}),
+                    "changed catalog total must not suppress scan");
+        expect_true(!petit::album_header_matches_local_count("生物 12/40 活动 1/5", {12, 40}),
+                    "ambiguous header with multiple fractions must not suppress scan");
+        expect_true(!petit::album_header_matches_local_count("水生 12/40", {12, 0}),
+                    "invalid total=0 must not match");
+
+        const auto cfg = petit::AlbumSyncConfig::from_json(
+            R"({"creature_tabs":["fish","land","star"],"creature_counts":{"fish":{"owned":10,"total":40},"star":{"owned":5,"total":20}}})");
+        expect_true(cfg.categories.size() == 3 && cfg.categories[0] == "fish" &&
+                        cfg.categories[1] == "insect" && cfg.categories[2] == "shore",
+                    "creature_tabs should map land->insect and star->shore");
+        expect_true(cfg.local_counts.size() == 2 && cfg.local_counts.at("fish").owned == 10 &&
+                        cfg.local_counts.at("shore").total == 20,
+                    "creature_counts should parse owned/total");
+    }
+
+    // 10. #752 本地计数匹配时非覆盖模式跳过扫描，覆盖模式强制重扫
+    {
+        struct HeaderCountOcr final : public petit::IOcrProvider {
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (roi.y < 100) {
+                    return {petit::OcrHit{"生物 水生 12/40", petit::Rect{90, 25, 220, 30}, 0.98}};
+                }
+                return {petit::OcrHit{"银鮸", petit::Rect{150, 200, 80, 30}, 0.92}};
+            }
+        };
+
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        SeqFrames frames;
+        frames.greens = {50, 50, 50, 50, 50, 50, 50, 50};
+        HeaderCountOcr ocr;
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        petit::AlbumSyncConfig cfg{};
+        cfg.categories = {"fish"};
+        cfg.overwrite = false;
+        cfg.verify_entry = false;
+        cfg.local_counts["fish"] = {12, 40};
+        const auto skipped_res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(skipped_res.ok, "skip-unchanged album sync should succeed");
+        expect_true(skipped_res.categories_scanned == 0, "unchanged category should not be scanned");
+        expect_true(skipped_res.skipped_categories.size() == 1 && skipped_res.skipped_categories[0] == "fish",
+                    "fish should be recorded in skipped_categories");
+
+        cfg.overwrite = true;
+        cfg.max_pages_per_category = 1;
+        const auto overwrite_res = petit::run_album_sync(ctx, cfg, &cat);
+        expect_true(overwrite_res.ok, "overwrite album sync should succeed");
+        expect_true(overwrite_res.categories_scanned == 1, "overwrite mode must not skip matching category");
+        expect_true(overwrite_res.skipped_categories.empty(), "overwrite mode must have empty skipped_categories");
     }
 
     if (g_failures == 0) {

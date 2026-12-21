@@ -4937,6 +4937,13 @@ Result<bool> save_terrain_only_island(const fs::path& island_dir,
     } else {
         stale.emplace_back("elevation.bin");
     }
+    if (terrain_grid.has_soft_cost()) {
+        auto soft_bytes = encode_grid_soft_cost_bin(terrain_grid, true);
+        if (!soft_bytes.ok()) return Result<bool>::failure(soft_bytes.error);
+        batch.push_back({"soft_cost.bin", std::move(soft_bytes.value), false});
+    } else {
+        stale.emplace_back("soft_cost.bin");
+    }
     batch.push_back({"pano_meta.json", text_to_bytes(encode_island_meta_json(meta)), true});
     PanoGridMapping sidecar_map{};
     sidecar_map.tile_size_px = meta.tile_size_px;

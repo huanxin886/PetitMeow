@@ -248,6 +248,11 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
         elev_res.ok()) {
         grid_res.value.elevation = std::move(elev_res.value);
     }
+    if (auto soft_res = load_grid_soft_cost_bin(
+            island_dir / "soft_cost.bin", grid_res.value.width, grid_res.value.height);
+        soft_res.ok()) {
+        grid_res.value.soft_cost = std::move(soft_res.value);
+    }
 
     // 若本地无 calibration.json 且已知画幅高度，优先使用全域在线标定或 DPI 补偿默认斜率；
     // 若已加载 calibration.json 或无 mapper（离线单测），保留原样清洗逻辑确保完全向后兼容。
@@ -382,6 +387,11 @@ bool NavSession::poll_overrides() {
                     island_dir_ / "elevation.bin", reloaded.value.width, reloaded.value.height);
                 elev_res.ok()) {
                 reloaded.value.elevation = std::move(elev_res.value);
+            }
+            if (auto soft_res = load_grid_soft_cost_bin(
+                    island_dir_ / "soft_cost.bin", reloaded.value.width, reloaded.value.height);
+                soft_res.ok()) {
+                reloaded.value.soft_cost = std::move(soft_res.value);
             }
             base_grid_ = std::move(reloaded.value);
         }

@@ -382,6 +382,48 @@ void test_hold_hit_feedback_distinguishes_air_swing_from_real_hit() {
     EXPECT_EQ(guard.active_count(), 0);
 }
 
+void test_pickup_pill_guard_excludes_neighbor_dialogue() {
+    auto mk = [](const char* text) {
+        return std::vector<petit::OcrHit>{{text, {100, 100, 80, 28}, 0.95}};
+    };
+    // 正常拾取 / 摇树胶囊放行
+    EXPECT_TRUE(petit::nav::is_woodcut_interact_pill_allowed(mk("拾取"), false));
+    EXPECT_TRUE(petit::nav::is_woodcut_interact_pill_allowed(mk("拾取 木材"), false));
+    EXPECT_TRUE(petit::nav::is_woodcut_interact_pill_allowed(mk("摇树"), true));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("拾取"), true));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("摇树"), false));
+
+    // #1113：友邻对话、雪球及空文本必须拒绝，即使误拼了「拾取」也不允许触发交互
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed({}, false));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("雪球"), false));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("对话"), false));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("与鹤玉交谈"), false));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("聊天"), false));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("好友 拾取"), false));
+    EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("对话 拾取"), false));
+    EXPECT_TRUE(std::abs(petit::nav::kWoodcutPickupRetryWaitS - 0.12) < 1e-6);
+}
+
+void test_low_angle_woodcutting_config_parsing() {
+    // Wave P1 交接：原 test_chop_viewgen_ai 中依赖 L3 AutoWoodcuttingConfig 的配置断言
+    const auto def_cfg = petit::nav::AutoWoodcuttingConfig::from_json(R"({})");
+    EXPECT_TRUE(def_cfg.valid);
+    EXPECT_EQ(def_cfg.route_style, std::string("white_line"));
+    EXPECT_TRUE(std::abs(def_cfg.low_angle_pitch_u - 0.55) < 1e-6);
+
+    const auto low_cfg = petit::nav::AutoWoodcuttingConfig::from_json(
+        R"({"route_style":"low_angle_backward","low_angle_pitch_u":"0.60"})");
+    EXPECT_TRUE(low_cfg.valid);
+    EXPECT_EQ(low_cfg.route_style, std::string("low_angle_backward"));
+    EXPECT_TRUE(std::abs(low_cfg.low_angle_pitch_u - 0.60) < 1e-6);
+
+    const auto bad_style = petit::nav::AutoWoodcuttingConfig::from_json(R"({"route_style":"zigzag"})");
+    EXPECT_TRUE(!bad_style.valid);
+
+    const auto bad_pitch = petit::nav::AutoWoodcuttingConfig::from_json(R"({"low_angle_pitch_u":0.05})");
+    EXPECT_TRUE(!bad_pitch.valid);
+}
+
 } // namespace
 
 int main() {
@@ -393,6 +435,8 @@ int main() {
     test_hold_releases_before_auto_eat_and_on_low_stamina();
     test_hold_releases_safely_on_bag_full();
     test_hold_hit_feedback_distinguishes_air_swing_from_real_hit();
+    test_pickup_pill_guard_excludes_neighbor_dialogue();
+    test_low_angle_woodcutting_config_parsing();
     if (g_failed == 0) {
         std::printf("[PASS] test_woodcut_hold: all tests passed.\n");
         return 0;

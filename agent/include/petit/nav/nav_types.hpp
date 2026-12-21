@@ -207,6 +207,11 @@ struct GridData {
                   static_cast<std::size_t>(gx)] = level;
     }
 
+    bool has_soft_cost() const {
+        return !empty() &&
+               soft_cost.size() == static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    }
+
     double soft_cost_at(int gx, int gy) const {
         if (!in_bounds(gx, gy) ||
             soft_cost.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height)) {

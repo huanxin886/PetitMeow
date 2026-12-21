@@ -1445,6 +1445,12 @@ BlueprintBuildResult run_planet_blueprint_build(const BlueprintBuildContext& ctx
                         push_unique_str(res.pause_reasons, "BPP 快照准入守卫拒绝（身份/网格/跨层校验未通过）");
                         return fail_with("island_mismatch", res.pause_reasons.back());
                     }
+                    // 仅尾部 16B 校验变动而无实质几何变更时，禁止误报施工已完成。
+                    if (!gate.confirm_construction_completed) {
+                        res.execution_paused = true;
+                        push_unique_str(res.pause_reasons, "BPP 快照未确认实质几何变更（疑似仅尾部变动），暂停确认完工");
+                        return fail_with("construction_unconfirmed", res.pause_reasons.back());
+                    }
                 }
             }
 

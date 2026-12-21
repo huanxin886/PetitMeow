@@ -296,6 +296,9 @@ bool parse_patrol_config_fields(const JsonValue& obj,
         !rd_dbl("contour_offset_px", 45.0, 220.0, cfg.contour_offset_px_720) ||
         !rd_bool("avoid_competition", cfg.avoid_competition) ||
         !rd_bool("auto_eat", cfg.auto_eat) ||
+        !rd_bool("auto_resupply_food", cfg.auto_resupply_food) ||
+        !rd_int("resupply_shop_loops", 1, 50, cfg.resupply_shop_loops) ||
+        !rd_int("max_resupplies", 1, 10, cfg.max_resupplies) ||
         !rd_bool("auto_claim_footprints", cfg.auto_claim_footprints) ||
         !rd_bool("custom_stop", cfg.custom_stop) ||
         !rd_bool("ocr_catch_name", cfg.ocr_catch_name) ||
@@ -321,6 +324,20 @@ bool parse_patrol_config_fields(const JsonValue& obj,
         return false;
     }
     parse_footprints_schedule_json(obj, cfg.footprints_schedule);
+    if (const JsonValue* v = obj.find("resupply_recipe"); v != nullptr) {
+        if (!v->is_string()) {
+            if (strict) return fail("CONFIG_TYPE_MISMATCH", "字段 resupply_recipe 必须为字符串");
+        } else if (!v->as_string().empty()) {
+            cfg.resupply_recipe = v->as_string();
+        }
+    }
+    if (const JsonValue* v = obj.find("resupply_max_quality"); v != nullptr) {
+        if (!v->is_string()) {
+            if (strict) return fail("CONFIG_TYPE_MISMATCH", "字段 resupply_max_quality 必须为字符串");
+        } else if (!v->as_string().empty()) {
+            cfg.resupply_max_quality = v->as_string();
+        }
+    }
 
     if (const JsonValue* cs = obj.find("continuous_sprint");
         strict || (cs != nullptr && cs->is_bool())) {

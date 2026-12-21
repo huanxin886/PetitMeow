@@ -243,6 +243,17 @@ bool is_shop_sold_out_text(std::string_view raw);
 bool is_shop_insufficient_text(std::string_view raw);
 bool is_shop_forbidden_modal_text(std::string_view raw);
 
+// #932 格连商店自动寻路对话选项分类（严禁误触出售/送礼/聊天/离开等非买东西分支）
+enum class ShopDialogueChoiceKind {
+    Other,
+    Shop,
+    Submenu,
+    Forbidden,
+};
+
+ShopDialogueChoiceKind classify_shop_dialogue_choice(std::string_view raw);
+bool is_shop_overworld_hud_text(std::string_view raw);
+
 struct ShopBuyItemTarget {
     std::string name;
     ShopTab tab = ShopTab::All;
@@ -297,6 +308,7 @@ struct ShopModalValidation {
     std::string reason;
     std::optional<int> total_cost;
     std::optional<int> buy_qty;
+    std::optional<int> owned_stock;
     Point resolved_cancel_xy{};
     Point resolved_buy_xy{};
 };
@@ -376,6 +388,13 @@ public:
                                                   const std::vector<OcrHit>& modal_ocr_hits,
                                                   std::string_view target_name,
                                                   std::optional<int> coin_balance = std::nullopt);
+    // #1095 从购买确认弹窗持有量区域精确提取唯一持有数量（score>=0.90，[0-9]{1,7}，多重命中 fail-closed）
+    static std::optional<int> extract_modal_owned_stock(const std::vector<OcrHit>& modal_ocr_hits,
+                                                        const ShopPurchaseModal& modal);
+    // #1095 计算两帧在指定卡片局部区域的平均绝对像素差（用于单次卡片位置缓存有效性核验）
+    static double compute_card_crop_mean_abs_diff(const ImageView& frame_a,
+                                                  const ImageView& frame_b,
+                                                  const Rect& roi);
     static bool is_plus_button_disabled(const ImageView& frame_bgr, const ShopPurchaseModal& modal);
     static bool is_slider_at_max(const ImageView& frame_bgr, const ShopPurchaseModal& modal);
     static bool is_reward_overlay(const ImageView& frame_bgr,
@@ -392,6 +411,8 @@ struct ShopBulkBuyConfig {
     bool use_custom_loops = false;
     int custom_loops = 15;
     bool auto_close = true;
+    bool auto_navigate = false;
+    std::string shop_npc_name = "格连";
 
     int effective_loops() const;
 
@@ -404,6 +425,8 @@ struct ShopBulkBuyResult {
     bool ok = true;
     int loops = 0;
     int total_deals = 0;
+    int inventory_verified_deals = 0;
+    bool auto_navigated = false;
     std::map<std::string, int> item_deals;
     std::vector<std::string> skipped_sold_out;
     std::vector<std::string> skipped_insufficient;

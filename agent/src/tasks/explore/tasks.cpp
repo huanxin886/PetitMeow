@@ -466,6 +466,54 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     return cfg;
 }
 
+bool confirm_miracle_food_modal(TaskContext& ctx, const ImageView& initial_frame) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr || ctx.clock == nullptr) {
+        return false;
+    }
+    Image owned;
+    ImageView view = initial_frame;
+    if (view.empty()) {
+        if (ctx.frames == nullptr) return false;
+        auto cap = ctx.frames->capture();
+        if (!cap.ok()) return false;
+        owned = std::move(cap.value);
+        view = owned.view();
+    }
+    const Rect miracle_modal =
+        ctx.mapper->map_roi(RoiSpec{Anchor::Center, -380.0, -160.0, 760.0, 380.0})
+            .clamped(view.width(), view.height());
+    const auto modal_hits = ctx.ocr->recognize(view, miracle_modal);
+    const auto choice_hits = ctx.ocr->recognize(view, ctx.mapper->roi("overeat_choice"));
+    std::vector<std::string> all_texts;
+    all_texts.reserve(modal_hits.size() + choice_hits.size());
+    std::optional<Point> confirm_pt;
+    auto collect = [&](const std::vector<OcrHit>& hits) {
+        for (const auto& h : hits) {
+            all_texts.push_back(h.text);
+            if (!confirm_pt.has_value() && is_miracle_confirm_button_text(h.text) && !h.box.empty()) {
+                confirm_pt = h.box.center();
+            }
+        }
+    };
+    collect(choice_hits);
+    collect(modal_hits);
+    if (!is_miracle_food_confirm_texts(all_texts)) {
+        return false;
+    }
+    const Point target =
+        confirm_pt.value_or(ctx.mapper->map_point(PointSpec{Anchor::Center, 128.0, 96.0}));
+    if (!ctx.touch->click(target.x, target.y)) {
+        ctx.touch->release_all();
+        ctx.clock->sleep_s(0.10);
+        if (!ctx.should_stop()) {
+            (void)ctx.touch->click(target.x, target.y);
+        }
+    }
+    detail::emit_info(ctx, "检测到奇迹料理确认弹窗，已自动确认食用");
+    ctx.clock->sleep_s(0.45);
+    return true;
+}
+
 bool dismiss_overeat_confirm(TaskContext& ctx, const ImageView& initial_frame) {
     if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock) return false;
     Image owned;
@@ -507,7 +555,15 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     services::AutoEatService eat_svc(ecfg);
     eat_svc.bag_backoff() = backoff;
 
+    Image last_eat_frame;
     services::ServiceContext sctx = detail::make_service_context(ctx);
+    sctx.capture_frame = [&ctx, &last_eat_frame]() -> Result<Image> {
+        auto cap = ctx.frames->capture();
+        if (cap.ok() && !cap.value.empty()) {
+            last_eat_frame = Image::from_view(cap.value.view());
+        }
+        return cap;
+    };
     sctx.dialogue = nullptr;
     sctx.is_idle_hud = {};
     sctx.is_rod_equipped = {};
@@ -527,6 +583,41 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     res.slot_hidden_deferred = er.slot_hidden_deferred;
     res.stop_reason_code = std::string(er.diagnostics.code());
     res.message = er.message;
+    if (res.outcome == EatOutcome::CircuitBroken && !res.food_bag_circuit_broken &&
+        er.diagnostics.reason != services::EatStopReason::BagCloseUnconfirmed) {
+        detail::EatFailureDiagContext diag{};
+        FoodStatus last_st{};
+        if (!last_eat_frame.empty()) {
+            const ImageView fv = last_eat_frame.view();
+            last_st = ctx.food->inspect(fv, *ctx.mapper);
+            if (const auto cue = blocking_popup_cue(fv, *ctx.mapper); cue.has_value()) {
+                diag.popup_cue = std::string(*cue);
+            }
+            diag.map_overlay = is_map_overlay_frame(fv);
+            diag.dialogue_active =
+                (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+                DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+            diag.cast_active =
+                BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) ||
+                (ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value());
+            diag.has_hud_probe = (ctx.hud_probe != nullptr);
+            diag.hud_idle = diag.has_hud_probe && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+        }
+        diag.trigger_source = last_st.hunger_zero
+                                  ? "体力归零"
+                                  : (last_st.low_stamina_toast
+                                         ? "力气不足提示"
+                                         : (force_attempt ? "强制补食" : "体力归零/力气不足"));
+        diag.eat_clicks_sent = res.attempts;
+        diag.active_contacts = ctx.touch->active_count();
+        diag.retry_count = res.attempts;
+        diag.max_retries = ecfg.max_eat_attempts;
+        diag.slot_visible = last_st.food_slot_visible;
+        diag.food_configured = last_st.food_configured;
+        diag.hunger_zero = last_st.hunger_zero;
+        diag.food_bag_open = last_st.food_bag_open || res.food_bag_misopened;
+        res.message += "（" + detail::format_eat_failure_summary(diag, "安全停止") + "）";
+    }
     if (res.outcome == EatOutcome::AteRestored) detail::emit_ok(ctx, res.message);
     else if (res.outcome == EatOutcome::CircuitBroken || res.outcome == EatOutcome::NoFoodConfigured) detail::emit_warn(ctx, res.message);
     else if (res.outcome == EatOutcome::OvereatDismissed || res.slot_hidden_deferred) detail::emit_info(ctx, res.message);

@@ -29,6 +29,8 @@
 #include "petit/nav/route_planner.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "petit/nav/voxel_detector.hpp"
+#include "petit/nav/woodcut_orchard.hpp"
+#include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
 #include "../task_internal.hpp"
@@ -790,6 +792,13 @@ Result<bool> commit_visual_island_generation(const std::filesystem::path& island
     } else {
         stale.emplace_back("elevation.bin");
     }
+    if (grid.has_soft_cost()) {
+        auto soft_bytes = encode_grid_soft_cost_bin(grid, true);
+        if (!soft_bytes.ok()) return Result<bool>::failure("编码 soft_cost.bin 失败: " + soft_bytes.error);
+        batch.push_back({"soft_cost.bin", std::move(soft_bytes.value), false});
+    } else {
+        stale.emplace_back("soft_cost.bin");
+    }
     batch.push_back({"objects.json", str_bytes(encode_map_objects_json(objects)), true});
     append_bpp_sidecar_staged(bpp_probe, meta, batch, stale, ctx);
 
@@ -1157,6 +1166,100 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("pi_root"); f && f->is_string()) c.pi_root = f->as_string();
     if (const auto* f = o.find("island_id"); f && f->is_string()) c.island_id = f->as_string();
     if (const auto* f = o.find("species_mode")) c.species_mode = f->as_string_or("");
+    if (const auto* f = o.find("route_style")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string rs = f->as_string();
+            std::transform(rs.begin(), rs.end(), rs.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (rs == "white_line" || rs == "low_angle_backward" || rs == "orchard_select") {
+                c.route_style = std::move(rs);
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("orchard_code")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            c.orchard_code = f->as_string();
+            const bool has_non_ws = std::any_of(
+                c.orchard_code.begin(), c.orchard_code.end(), [](unsigned char ch) {
+                    return !std::isspace(ch);
+                });
+            if (has_non_ws && !nav::OrchardSelection::parse(c.orchard_code).has_value()) {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("orchard_heading")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string oh = f->as_string();
+            std::transform(oh.begin(), oh.end(), oh.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (oh == "north" || oh == "south") {
+                c.orchard_heading = std::move(oh);
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("orchard_fast")) {
+        if (f->is_bool()) {
+            c.orchard_fast = f->as_bool();
+        } else {
+            c.valid = false;
+        }
+    }
+    if (const auto* f = o.find("line_walk")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string lw = f->as_string();
+            std::transform(lw.begin(), lw.end(), lw.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (lw == "forward" || lw == "side") {
+                c.line_walk = std::move(lw);
+            } else {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("tree_side")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string ts = f->as_string();
+            std::transform(ts.begin(), ts.end(), ts.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (ts == "left" || ts == "right") {
+                c.tree_side = std::move(ts);
+            } else if (!(ts.empty() && c.line_walk != "side")) {
+                c.valid = false;
+            }
+        }
+    }
+    if (const auto* f = o.find("low_angle_pitch_u")) {
+        std::optional<double> parsed_u;
+        if (f->is_number()) {
+            parsed_u = normalize_low_angle_pitch_u(f->as_double(-1.0));
+        } else if (f->is_string()) {
+            parsed_u = parse_low_angle_pitch_u(f->as_string());
+        }
+        if (parsed_u.has_value()) {
+            c.low_angle_pitch_u = *parsed_u;
+        } else {
+            c.valid = false;
+        }
+    }
     if (const auto* f = o.find("line_detector")) {
         if (!f->is_string()) {
             c.valid = false;
@@ -1172,7 +1275,31 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             }
         }
     }
-    if (const auto* f = o.find("sun_hours")) {
+    auto parse_hhmm = [](const std::string& s) -> int {
+        std::size_t a = 0;
+        while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+        std::size_t b = s.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+        const std::string t = s.substr(a, b - a);
+        const std::size_t colon = t.find(':');
+        if (colon == std::string::npos || colon == 0 || colon > 2 || t.size() - colon - 1 != 2) {
+            return -1;
+        }
+        auto all_digits = [](std::string_view sv) {
+            for (char ch : sv) {
+                if (ch < '0' || ch > '9') return false;
+            }
+            return !sv.empty();
+        };
+        const std::string_view hs(t.data(), colon);
+        const std::string_view ms(t.data() + colon + 1, 2);
+        if (!all_digits(hs) || !all_digits(ms)) return -1;
+        const int h = std::stoi(std::string(hs));
+        const int m = std::stoi(std::string(ms));
+        return (h >= 0 && h < 24 && m >= 0 && m < 60) ? (60 * h + m) : -1;
+    };
+    const bool sun_hours_applicable = !(c.route_style == "white_line" && c.line_walk == "side");
+    if (const auto* f = o.find("sun_hours"); f && sun_hours_applicable) {
         const auto text = f->as_string_or("");
         auto minutes = [&](std::size_t i) -> int {
             auto digit = [&](std::size_t k) {
@@ -1189,6 +1316,25 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
         c.valid = c.valid && text.size() == 11 && text[5] == '-' &&
                   (c.sunrise = minutes(0)) >= 0 && (c.sunset = minutes(6)) >= 0 &&
                   c.sunrise != c.sunset;
+    }
+    if (const auto* f = o.find("sunrise"); f && f->is_string() && sun_hours_applicable) {
+        const int sr = parse_hhmm(f->as_string());
+        if (sr >= 0) {
+            c.sunrise = sr;
+        } else {
+            c.valid = false;
+        }
+    }
+    if (const auto* f = o.find("sunset"); f && f->is_string() && sun_hours_applicable) {
+        const int ss = parse_hhmm(f->as_string());
+        if (ss >= 0) {
+            c.sunset = ss;
+        } else {
+            c.valid = false;
+        }
+    }
+    if (sun_hours_applicable && c.sunrise == c.sunset) {
+        c.valid = false;
     }
     if (const auto* f = o.find("max_trees")) c.max_trees = std::clamp(f->as_int(c.max_trees), 0, 500);
     if (const auto* f = o.find("hits_per_tree")) {
@@ -1224,6 +1370,7 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             c.hold_chop_seconds = sec;
         }
     }
+    if (const auto* f = o.find("auto_pickup")) c.auto_pickup = f->as_bool(c.auto_pickup);
     if (const auto* f = o.find("auto_eat")) c.auto_eat = f->as_bool(c.auto_eat);
     if (const auto* f = o.find("nav_timeout_per_tree_s")) {
         c.nav_timeout_per_tree_s = std::clamp(f->as_double(c.nav_timeout_per_tree_s), 5.0, 180.0);
@@ -1250,6 +1397,12 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     }
     if (const auto* f = o.find("max_steps")) {
         c.max_steps = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(f))), 0, 9999);
+    }
+    if (const auto* f = o.find("max_steps_without_tree")) {
+        c.max_steps_without_tree = std::clamp(
+            static_cast<int>(std::lround(parse_non_neg_double(f))),
+            AutoWoodcuttingConfig::kMinStepsWithoutTree,
+            9999);
     }
     if (const auto* f = o.find("custom_max_steps")) {
         c.custom_max_steps = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(f))), 0, 9999);

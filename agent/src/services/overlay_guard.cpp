@@ -320,9 +320,12 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
     // 注意：网络断线双按钮弹窗左侧按钮为「退出游戏」、右侧为「重新连接」，故不能用裸「退出游戏」先于断线判定拦截。
     if (!combined_texts.empty()) {
         const perception::BattlePassVerdict bp = lexicon.evaluate_battle_pass(combined_texts);
+        // 仅在非通行证每日福利卡弹窗上过滤严格匹配的低天数续期提醒行，其余全部文本照常执行完整 BattlePassPayForbid 硬阻断。
+        const std::vector<std::string> pay_check_texts =
+            bp.is_battle_pass ? combined_texts : filter_daily_card_low_days_renewal_lines(combined_texts);
         const bool has_pure_exit = has_pure_exit_confirm(combined_texts);
         const bool has_strict_pay =
-            lexicon.contains_any(combined_texts, perception::LexiconCategory::BattlePassPayForbid);
+            lexicon.contains_any(pay_check_texts, perception::LexiconCategory::BattlePassPayForbid);
         if (has_pure_exit || has_strict_pay || (bp.is_battle_pass && bp.blocked_by_pay_forbid)) {
             verdict.kind = OverlayKind::PaymentRiskBlocked;
             verdict.error_code = ErrorCode::GuardPaymentRiskBlocked;
@@ -348,9 +351,11 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
             }
         }
 
-        // 非网络断线弹窗：补齐常规遮罩完整禁词拦截（含「退出游戏」「消耗」「前往」等）。
+        // 非网络断线弹窗：补齐常规遮罩完整禁词拦截（含「退出游戏」「消耗」「前往」及 PR #1062 EN/VI 购买词，仅过滤真实每日福利卡低天数续期行）。
         const bool has_exit = lexicon.has_exit_forbid(combined_texts);
-        const bool has_overlay_forbid = lexicon.has_payment_or_forbid_risk(combined_texts);
+        const bool has_overlay_forbid =
+            has_blocking_overlay_forbid_texts(combined_texts) ||
+            lexicon.has_payment_or_forbid_risk(pay_check_texts);
         if (has_exit || has_overlay_forbid) {
             verdict.kind = OverlayKind::PaymentRiskBlocked;
             verdict.error_code = ErrorCode::GuardPaymentRiskBlocked;
@@ -377,8 +382,10 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
             return store_and_return(std::move(verdict));
         }
 
-        // 优先级 5：月卡 / 季卡每日福利安全领奖。
-        if (opts.check_blocking_overlays && lexicon.is_safe_monthly_card_overlay(combined_texts)) {
+        // 优先级 5：月卡 / 季卡每日福利安全领奖（已通过上方完整付费/退出硬阻断，支持 PR #1062 并排拆行与英文季卡）。
+        if (opts.check_blocking_overlays &&
+            (lexicon.is_safe_monthly_card_overlay(combined_texts) ||
+             is_daily_card_overlay_texts(combined_texts))) {
             verdict.kind = OverlayKind::MonthlyCardReward;
             verdict.safe_to_act = true;
             verdict.action_pt = reward_safe_blank_point(mapper);
@@ -573,7 +580,8 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
         const bool has_reward_text =
             lexicon.contains_any(all_texts, perception::LexiconCategory::BlockingOverlayPrompt) ||
             lexicon.contains_any(all_texts, perception::LexiconCategory::BlockingOverlayTitle) ||
-            lexicon.is_monthly_card_overlay(all_texts);
+            lexicon.is_monthly_card_overlay(all_texts) ||
+            is_daily_card_overlay_texts(all_texts);
         const bool has_reward_visual =
             ctx.is_reward_visual_overlay && ctx.is_reward_visual_overlay(fp.frame(), *ctx.mapper);
         if (ocr_failed) {
@@ -587,9 +595,14 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
             return res;
         }
 
-        if (lexicon.has_payment_or_forbid_risk(all_texts) ||
-            lexicon.has_exit_forbid(all_texts) ||
-            lexicon.contains_any(all_texts, perception::LexiconCategory::BattlePassPayForbid)) {
+        const bool is_battle_pass_title =
+            lexicon.contains_any(all_texts, perception::LexiconCategory::BattlePassTitle);
+        const std::vector<std::string> pay_check_texts =
+            is_battle_pass_title ? all_texts : filter_daily_card_low_days_renewal_lines(all_texts);
+        if (lexicon.has_exit_forbid(all_texts) ||
+            has_blocking_overlay_forbid_texts(all_texts) ||
+            lexicon.has_payment_or_forbid_risk(pay_check_texts) ||
+            lexicon.contains_any(pay_check_texts, perception::LexiconCategory::BattlePassPayForbid)) {
             res.blocked_unsafe = true;
             res.cleared = false;
             res.error_code = ErrorCode::GuardPaymentRiskBlocked;
@@ -730,17 +743,11 @@ OverlayHandleResult OverlayGuard::handle_overlay(
     }
     if (!verdict.safe_to_act) {
         res.blocked_unsafe = true;
-        res.error_code = (verdict.error_code != ErrorCode::None)
-                             ? verdict.error_code
-                             : ErrorCode::GuardPaymentRiskBlocked;
+        res.error_code = (verdict.error_code != ErrorCode::None) ? verdict.error_code : ErrorCode::GuardPaymentRiskBlocked;
         res.message = "overlay_guard: verdict not marked safe_to_act";
         return res;
     }
-    if (ctx.touch == nullptr) {
-        res.error_code = ErrorCode::EnvRuntimeUnavailable;
-        res.message = "overlay_guard: touch unavailable";
-        return res;
-    }
+    if (ctx.touch == nullptr) { res.error_code = ErrorCode::EnvRuntimeUnavailable; res.message = "overlay_guard: touch unavailable"; return res; }
 
     policy.prepare_touch_safely(ctx.touch);
     if (!ctx.touch->click(verdict.action_pt.x, verdict.action_pt.y)) {

@@ -35,6 +35,9 @@
 namespace petit {
 struct PierObstacleState;
 struct CoastalSceneSegment;
+class RhythmAudioRuntime;
+struct RhythmChartLibrary;
+struct SongCard;
 } // namespace petit
 
 namespace petit::detail {
@@ -799,6 +802,19 @@ inline void emit_radiant_catch_alert(TaskContext& ctx,
     emit_metric_json(ctx, obj);
 }
 
+/** #950 砍树累计进度快照（任务内单调最新值，宿主绝不二次累加）。 */
+inline void emit_woodcutting_progress(TaskContext& ctx,
+                                      int count,
+                                      std::string_view unit = "confirmed") {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", "PetitAutoWoodcutting");
+    obj.set("phase", "woodcutting_progress");
+    obj.set("count", std::max(0, count));
+    obj.set("unit", unit.empty() ? std::string("confirmed") : std::string(unit));
+    emit_metric_json(ctx, obj);
+}
+
 /**
  * #859 每任务 5 分钟（300 秒）连续无鱼获提醒追踪器。
  *
@@ -1053,6 +1069,11 @@ RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
                                            double replay_bias_s,
                                            int& bars_replayed,
                                            int& notes_played,
-                                           Image* out_last_frame = nullptr);
+                                           Image* out_last_frame = nullptr,
+                                           RhythmAudioRuntime* audio_rt = nullptr,
+                                           const SongCard* song_card = nullptr,
+                                           double audio_replay_bias_s = -0.130,
+                                           const RhythmChartLibrary* charts = nullptr,
+                                           double capture_lag_s = RhythmDetector::kVisionCaptureLagS);
 
 } // namespace petit::detail

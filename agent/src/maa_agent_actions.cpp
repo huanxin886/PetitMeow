@@ -1,5 +1,6 @@
 #include "petit/maa_agent_runtime.hpp"
 
+#include <cmath>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -7,11 +8,16 @@
 #include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/cooking_task.hpp"
+#include "petit/flower_placement.hpp"
+#include "petit/glen_sell.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/pond.hpp"
+#include "petit/portable_appliance.hpp"
 #include "petit/shop_craft.hpp"
+#include "petit/stamina_resupply.hpp"
 #include "petit/task_album_sync.hpp"
 #include "petit/task_custom_sequence.hpp"
+#include "petit/task_open_meteors.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_routine_ext.hpp"
 #include "petit/task_star_visit.hpp"
@@ -85,10 +91,14 @@ MaaBool MAA_CALL act_start_game(MaaContext* context,
 }
 
 #define DEFINE_ACTION(fn_name, action_label, need_v2, body)                                            \
-    MaaBool MAA_CALL fn_name(MaaContext* context, MaaTaskId, const char*, const char*,                 \
+    MaaBool MAA_CALL fn_name(MaaContext* context, MaaTaskId, const char*,                              \
+                             const char* custom_action_name,                                           \
                              const char* param, MaaRecoId, const MaaRect*, void* trans_arg) {          \
         const auto* rt = static_cast<const AgentRuntime*>(trans_arg);                                  \
-        return run_guarded_action(context, param, trans_arg, action_label, need_v2,                    \
+        const char* effective_label =                                                                  \
+            (custom_action_name != nullptr && custom_action_name[0] != '\0') ? custom_action_name      \
+                                                                             : action_label;           \
+        return run_guarded_action(context, param, trans_arg, effective_label, need_v2,                 \
                                   [rt](petit::TaskContext& ctx, std::string_view p) -> bool {          \
                                       (void)rt;                                                        \
                                       body                                                             \
@@ -151,11 +161,9 @@ DEFINE_ACTION(act_npc_chat, "PetitNpcChat", true, {
 })
 DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
     const auto r = petit::run_fixed_fishing(ctx, petit::FixedFishingConfig::from_json(p));
-    const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
-    const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed ||
-                         r.reason == petit::FishingStopReason::InvalidCustomStop ||
-                         r.reason == petit::FishingStopReason::NetworkFatal);
-    rt->log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("定点钓鱼", r));
+    const bool failed = petit::fishing_stop_reason_is_fatal(r.reason);
+    const char* lvl = (!failed && ctx.should_stop()) ? "WARN" : petit::fishing_stop_reason_log_level(r.reason);
+    rt->log_user(lvl, format_fishing_summary_cn("定点钓鱼", r));
     return !failed && !ctx.should_stop();
 })
 
@@ -171,9 +179,14 @@ MaaBool MAA_CALL act_coastal_fishing(MaaContext* context,
     return run_guarded_action(
         context, param, trans_arg, "PetitCoastalFishing", true,
         [rt](petit::TaskContext& ctx, std::string_view p) -> bool {
+            const auto parsed_cfg = petit::PatrolFishingConfig::from_json(p, 165.0);
             petit::PatrolConfigRuntimeMeta meta{};
             meta.coastal_seg_ready = (rt != nullptr && rt->coastal_ai.segmenter.ready());
-            meta.contour_offset_px_720 = 50;
+            // 按解析后的 shore_mode 回填实际离岸偏移，不再硬编码 50。
+            const double eff_offset = (parsed_cfg.shore_mode == "legacy_1d")
+                                          ? parsed_cfg.offset_px_720
+                                          : parsed_cfg.contour_offset_px_720;
+            meta.contour_offset_px_720 = static_cast<int>(std::lround(eff_offset));
             meta.touch_backend =
                 (rt != nullptr) ? petit::backend_mode_to_string(rt->capability.mode) : std::string("unknown");
             const auto r = petit::run_coastal_fishing_from_json(ctx, p, 165.0, "PetitCoastalFishing", &meta);
@@ -238,6 +251,26 @@ DEFINE_ACTION(act_shop_bulk_buy, "PetitShopBulkBuy", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_glen_sell_daily_fish, "PetitGlenSellDailyFish", true, {
+    const auto r = petit::run_glen_sell_daily_fish(ctx, petit::GlenSellConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_portable_appliance_deploy, "PetitPortableApplianceDeploy", true, {
+    const auto r = petit::deploy_portable_appliance(ctx, petit::PortableApplianceConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_portable_appliance_stow, "PetitPortableApplianceStow", true, {
+    const auto r = petit::stow_portable_appliance(ctx, petit::PortableApplianceConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_stamina_resupply, "PetitStaminaResupply", true, {
+    const auto r = petit::run_stamina_resupply(ctx, petit::StaminaResupplyConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_auto_pickup, "PetitAutoPickup", true, {
     const auto r = petit::run_auto_pickup(ctx, petit::AutoPickupConfig::from_json(p));
     const std::string line = "自动拾取（" + r.message + "）：拾取 " + std::to_string(r.pickups) +
@@ -261,6 +294,17 @@ DEFINE_ACTION(act_auto_tongs, "PetitAutoTongs", true, {
 })
 DEFINE_ACTION(act_auto_rhythm, "PetitAutoRhythm", true, {
     const auto r = petit::run_auto_rhythm(ctx, petit::AutoRhythmConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_rhythm_challenge, "PetitRhythmChallenge", true, {
+    std::string err;
+    const auto cfg = petit::RhythmChallengeConfig::from_json(p, &err);
+    if (!err.empty()) {
+        rt->log_user("ERR", "循环节奏挑战参数错误：" + err);
+        return false;
+    }
+    const auto r = petit::run_rhythm_challenge(ctx, cfg);
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
@@ -337,6 +381,9 @@ DEFINE_ACTION(act_island_map_update, "PetitIslandMapUpdate", true, {
 DEFINE_ACTION(act_auto_woodcutting, "PetitAutoWoodcutting", true, {
     return petit::run_auto_woodcutting(ctx, petit::nav::AutoWoodcuttingConfig::from_json(p));
 })
+DEFINE_ACTION(act_auto_flower_picking, "PetitAutoFlowerPicking", true, {
+    return petit::run_auto_flower_picking(ctx, petit::nav::AutoFlowerPickingConfig::from_json(p));
+})
 DEFINE_ACTION(act_coastal_micro_step, "PetitCoastalMicroStep", true, {
     const auto r = petit::coastal::run_coastal_micro_slice(
         ctx, petit::coastal::CoastalMicroConfig::from_json(p));
@@ -382,6 +429,21 @@ DEFINE_ACTION(act_custom_sequence, "PetitCustomSequence", true, {
     rt->log_user(lvl, line);
     return r.ok;
 })
+DEFINE_ACTION(act_flower_placement, "maapetit.flower_placement", false, {
+    const auto r = petit::run_flower_placement(ctx, p);
+    const char* lvl = r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR");
+    rt->log_user(lvl, r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_open_meteors, "PetitOpenMeteors", false, {
+    const auto parsed = petit::parse_json(p);
+    const auto cfg = parsed.ok() ? petit::OpenMeteorsConfig::from_json(parsed.value)
+                                 : petit::OpenMeteorsConfig{};
+    const auto r = petit::run_open_meteors(ctx, cfg);
+    const char* lvl = r.succeeded ? "OK" : (ctx.should_stop() ? "WARN" : "ERR");
+    rt->log_user(lvl, r.message);
+    return r.succeeded;
+})
 
 #undef DEFINE_ACTION
 
@@ -396,6 +458,8 @@ const ActionReg kActions[] = {
     {"PetitExtendedDaily", act_extended_daily},
     {"PetitVisitStarCode", act_visit_star_code},
     {"PetitRedeemCodes", act_redeem_codes},
+    {"PetitOpenMeteors", act_open_meteors},
+    {"maapetit.open_meteors", act_open_meteors},
     {"PetitNpcChat", act_npc_chat},
     {"PetitFixedFishing", act_fixed_fishing},
     {"PetitCoastalFishing", act_coastal_fishing},
@@ -407,10 +471,15 @@ const ActionReg kActions[] = {
     {"PetitAutoCooking", act_auto_cooking},
     {"PetitAssistCrafting", act_assist_crafting},
     {"PetitShopBulkBuy", act_shop_bulk_buy},
+    {"PetitGlenSellDailyFish", act_glen_sell_daily_fish},
+    {"PetitPortableApplianceDeploy", act_portable_appliance_deploy},
+    {"PetitPortableApplianceStow", act_portable_appliance_stow},
+    {"PetitStaminaResupply", act_stamina_resupply},
     {"PetitAutoPickup", act_auto_pickup},
     {"PetitAutoBugCatch", act_auto_bug_catch},
     {"PetitAutoTongs", act_auto_tongs},
     {"PetitAutoRhythm", act_auto_rhythm},
+    {"PetitRhythmChallenge", act_rhythm_challenge},
     {"PetitAutoReel", act_auto_reel},
     {"PetitAutoEat", act_auto_eat},
     {"PetitAutoDialogue", act_auto_dialogue},
@@ -420,9 +489,12 @@ const ActionReg kActions[] = {
     {"PetitIslandMapInit", act_island_map_init},
     {"PetitIslandMapUpdate", act_island_map_update},
     {"PetitAutoWoodcutting", act_auto_woodcutting},
+    {"PetitAutoFlowerPicking", act_auto_flower_picking},
     {"PetitCoastalMicroStep", act_coastal_micro_step},
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
     {"PetitCustomSequence", act_custom_sequence},
+    {"maapetit.flower_placement", act_flower_placement},
+    {"PetitFlowerPlacement", act_flower_placement},
 };
 
 } // namespace

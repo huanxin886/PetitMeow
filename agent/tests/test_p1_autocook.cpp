@@ -55,6 +55,8 @@ void blit_image(petit::Image& dst, const petit::Image& src, int dst_x, int dst_y
                 dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
             } else if (src.channels() >= 3) {
                 dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            } else if (src.channels() == 1) {
+                dst.set_bgr(dx, dy, sp[0], sp[0], sp[0]);
             }
         }
     }
@@ -1493,6 +1495,284 @@ PETIT_TEST(AutoCookRealMobileCaptureReplayOptional) {
         const auto f_rew = load_frame("cook_1F_reward.png");
         EXPECT_TRUE(assets.vision.detect_reward(f_rew.view(), mapper).has_value());
     }
+}
+
+PETIT_TEST(EnglishTemplatesAndForkResultTitle) {
+    const auto resolver = make_repo_resolver(false);
+    auto must_load = [&](std::string_view rel) {
+        const auto p = resolver.resolve_image(rel);
+        EXPECT_TRUE(p.has_value());
+        auto img = petit::load_png_file(*p);
+        EXPECT_TRUE(img.ok());
+        return std::move(img.value);
+    };
+
+    petit::MobileCookingVision vision;
+    EXPECT_TRUE(vision.load_from_resolver(resolver).ok());
+    petit::CoordMapper mapper(1280, 720);
+
+    // 英文开始烹饪 / 食材不足 / 探索菜肴按钮
+    {
+        const auto start_en = must_load("exploration/cook_start_btn_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(46, 52, 58);
+        blit_image(frame, start_en, 1052, 632);
+        const auto btn = vision.detect_cook_button(frame.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_EQ(btn->kind, petit::CookButtonKind::Start);
+        EXPECT_TRUE(btn->enabled);
+    }
+    {
+        const auto ins_en = must_load("exploration/cook_insufficient_btn_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(46, 52, 58);
+        blit_image(frame, ins_en, 1052, 632);
+        const auto btn = vision.detect_cook_button(frame.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_EQ(btn->kind, petit::CookButtonKind::Insufficient);
+        EXPECT_FALSE(btn->enabled);
+    }
+    {
+        const auto exp_en = must_load("exploration/cook_explore_btn_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(46, 52, 58);
+        blit_image(frame, exp_en, 1052, 632);
+        EXPECT_TRUE(vision.detect_explore_button(frame.view(), mapper).has_value());
+    }
+
+    // 英文奖励标题与点击继续
+    {
+        const auto rw_title_en = must_load("exploration/cook_reward_title_en.png");
+        const auto rw_cont_en = must_load("exploration/cook_reward_continue_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(36, 40, 46);
+        blit_image(frame, rw_title_en, 540, 145);
+        blit_image(frame, rw_cont_en, 550, 645);
+        EXPECT_TRUE(vision.detect_reward_title(frame.view(), mapper).has_value());
+        EXPECT_TRUE(vision.detect_reward(frame.view(), mapper).has_value());
+    }
+
+    // 奇迹盛宴叉勺图标 / 英文标题 / 完美烹饪标题判定（位于左上角 kResultTitleRoi720）
+    {
+        const auto fork = must_load("exploration/cook_miracle_fork.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(30, 34, 42);
+        blit_image(frame, fork, 40, 24);
+        EXPECT_EQ(vision.detect_result_title(frame.view(), mapper),
+                  petit::CookResultTitleKind::MiracleFeast);
+    }
+    {
+        const auto miracle_en = must_load("exploration/cook_miracle_feast_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(30, 34, 42);
+        blit_image(frame, miracle_en, 40, 24);
+        EXPECT_EQ(vision.detect_result_title(frame.view(), mapper),
+                  petit::CookResultTitleKind::MiracleFeast);
+    }
+    {
+        const auto perfect_en = must_load("exploration/cook_perfect_en.png");
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(30, 34, 42);
+        blit_image(frame, perfect_en, 40, 24);
+        EXPECT_EQ(vision.detect_result_title(frame.view(), mapper),
+                  petit::CookResultTitleKind::Perfect);
+    }
+}
+
+PETIT_TEST(MiracleFeastAndBackpackFullTextMatching) {
+    EXPECT_TRUE(petit::is_miracle_feast_text("奇迹的盛宴"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("奇蹟的盛宴"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("Miracle Feast!"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("miraclefeast"));
+    EXPECT_FALSE(petit::is_miracle_feast_text("Perfect Cooking"));
+
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("背包已满，无法继续烹饪"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("请先清理背包"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("Backpack is full"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("Inventory full!"));
+    EXPECT_TRUE(petit::is_cook_backpack_full_text("Inventory is full"));
+    EXPECT_FALSE(petit::is_cook_backpack_full_text("点击空白处继续"));
+}
+
+// ---- Unit 11 (#933/#812/#822/#968) 回归测试 ----
+PETIT_TEST(Unit11RecipeAliasCustomRoundsAndSelectFailClosed) {
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("鱼汤"), "时鱼汤");
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("fish soup"), "时鱼汤");
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("fish_soup"), "时鱼汤");
+    EXPECT_EQ(petit::resolve_cooking_recipe_name("肉饼蒸蛋"), "肉饼蒸蛋");
+
+    {
+        const auto cfg = petit::AutoCookTaskConfig::from_json(
+            R"({"use_custom_rounds": true, "custom_rounds": 7, "max_rounds": 50, "recipe": "fish soup"})");
+        EXPECT_TRUE(cfg.use_custom_rounds);
+        EXPECT_EQ(cfg.custom_rounds, 7);
+        EXPECT_EQ(cfg.effective_max_rounds(), 7);
+        EXPECT_EQ(cfg.recipe, "时鱼汤");
+        EXPECT_NEAR(cfg.skip_cooldown_s, 1.2, 1e-6);
+        EXPECT_NEAR(cfg.stage2_cooldown_s, 1.2, 1e-6);
+        EXPECT_NEAR(cfg.reward_cooldown_s, 0.8, 1e-6);
+        EXPECT_NEAR(cfg.reward_fade_hold_s, 0.70, 1e-6);
+    }
+    {
+        const auto cfg = petit::AutoCookTaskConfig::from_json(
+            R"({"use_custom_rounds": false, "custom_rounds": 7, "max_rounds": 12})");
+        EXPECT_FALSE(cfg.use_custom_rounds);
+        EXPECT_EQ(cfg.effective_max_rounds(), 12);
+    }
+
+    // select_cooking_recipe：已选中时直接返回 already_selected
+    {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        petit::CoordMapper mapper(1280, 720);
+        LambdaFrameSource frames([]() {
+            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+            img.fill_bgr(40, 44, 48);
+            return img;
+        });
+        LambdaOcrProvider ocr([](const petit::ImageView&, const petit::Rect&) {
+            petit::OcrHit h{};
+            h.text = "肉饼蒸蛋";
+            h.score = 0.96;
+            h.box = {900, 140, 160, 40};
+            return std::vector<petit::OcrHit>{h};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        const auto sel = petit::select_cooking_recipe(ctx, "肉饼蒸蛋", 2);
+        EXPECT_TRUE(sel.ok);
+        EXPECT_EQ(sel.stop_reason, "already_selected");
+        EXPECT_EQ(sel.resolved_name, "肉饼蒸蛋");
+    }
+
+    // select_cooking_recipe：遇「待掌握」必须 fail-closed
+    {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        petit::CoordMapper mapper(1280, 720);
+        LambdaFrameSource frames([]() {
+            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+            img.fill_bgr(40, 44, 48);
+            return img;
+        });
+        LambdaOcrProvider ocr([](const petit::ImageView&, const petit::Rect&) {
+            petit::OcrHit h{};
+            h.text = "肉饼蒸蛋 待掌握";
+            h.score = 0.95;
+            h.box = {880, 140, 220, 40};
+            return std::vector<petit::OcrHit>{h};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        const auto sel = petit::select_cooking_recipe(ctx, "肉饼蒸蛋", 2);
+        EXPECT_FALSE(sel.ok);
+        EXPECT_EQ(sel.stop_reason, "recipe_unmastered");
+    }
+}
+
+PETIT_TEST(Unit11DimmedCatalogCardsPadlocksAndQualitySkipHint) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(20, 24, 28);
+
+    // 1) 在第 1 列 (x=99, y=220) 绘制等级锁金色色块 BGR(66, 105, 136)（宽 18px、高 21px）
+    for (int y = 210; y <= 230; ++y) {
+        for (int x = 90; x <= 107; ++x) {
+            frame.set_bgr(x, y, 66, 105, 136);
+        }
+    }
+    const auto padlocks = petit::MobileCookingVision::detect_locked_padlocks(frame.view(), mapper);
+    EXPECT_TRUE(!padlocks.empty());
+
+    // 2) 绘制一张灰暗已掌握卡片（列 2，x=[170,289], y=[170,311]，宽 120px、高 142px，四边描边 BGR(148,158,161)）
+    for (int y = 170; y <= 311; ++y) {
+        for (int x = 170; x <= 289; ++x) {
+            const bool on_edge = (x < 176 || x > 283 || y < 176 || y > 305);
+            if (on_edge) {
+                frame.set_bgr(x, y, 148, 158, 161);
+            } else {
+                frame.set_bgr(x, y, 132, 142, 145);
+            }
+        }
+    }
+    const auto without_dimmed =
+        petit::MobileCookingVision::detect_catalog_cards(frame.view(), mapper, false);
+    const auto with_dimmed =
+        petit::MobileCookingVision::detect_catalog_cards(frame.view(), mapper, true);
+    EXPECT_TRUE(with_dimmed.size() >= without_dimmed.size());
+    bool found_dimmed = false;
+    for (const auto& c : with_dimmed) {
+        if (c.dimmed) found_dimmed = true;
+    }
+    EXPECT_TRUE(found_dimmed);
+
+    // 3) 品质跳过原因文案细化校验
+    const std::string r_toggle_off = petit::format_recipe_quality_skip_reason(
+        petit::MobileCookSlotRarity::Purple, petit::CookMaxQuality::Blue, false);
+    const std::string r_toggle_on = petit::format_recipe_quality_skip_reason(
+        petit::MobileCookSlotRarity::Purple, petit::CookMaxQuality::Blue, true);
+    const std::string r_radiant = petit::format_recipe_quality_skip_reason(
+        petit::MobileCookSlotRarity::Radiant, petit::CookMaxQuality::Gold, true);
+    EXPECT_TRUE(r_toggle_off.find("开关") != std::string::npos || r_toggle_off.find("未开启") != std::string::npos);
+    EXPECT_TRUE(r_toggle_on.find("上限") != std::string::npos || r_toggle_on.find("品质") != std::string::npos);
+    EXPECT_TRUE(r_radiant.find("炫彩") != std::string::npos || r_radiant.find("焕彩") != std::string::npos);
+}
+
+PETIT_TEST(UltrawideQuantityPlusDesquashDetection1311) {
+    // 1) 超宽屏横向压缩帧（h_scale = 0.55）：白色圆盘与「+」十字在横向压缩为椭圆，
+    //    默认 horizontal_scale=1.0 会因 aspect < 0.65 漏检，传入 horizontal_scale=0.55 反拉伸后精确还原坐标。
+    const double h_scale = 0.55;
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(45, 55, 60);
+
+    petit::CookStartButtonHit btn{};
+    btn.box = {1052, 624, 160, 58};
+    btn.click_pt = {1132, 653};
+    btn.enabled = true;
+
+    const int expected_cx = static_cast<int>(std::lround(btn.box.x - petit::MobileCookingVision::kQuantityPlusRelDx720 * h_scale));
+    const int expected_cy = static_cast<int>(std::lround(btn.click_pt.y + petit::MobileCookingVision::kQuantityPlusRelDy720));
+
+    // 在压缩后的原始帧上绘制被横向压缩 0.55x 的白色圆盘 + 深色「+」十字。
+    for (int dy = -16; dy <= 16; ++dy) {
+        for (int dx = -16; dx <= 16; ++dx) {
+            const double ux = static_cast<double>(dx) / h_scale;
+            const double uy = static_cast<double>(dy);
+            if (std::hypot(ux, uy) <= 15.0) {
+                const bool is_cross = (std::abs(ux) <= 2.2 && std::abs(uy) <= 6.5) ||
+                                      (std::abs(uy) <= 2.2 && std::abs(ux) <= 6.5);
+                const int px = expected_cx + dx;
+                const int py = expected_cy + dy;
+                if (px >= 0 && px < frame.width() && py >= 0 && py < frame.height()) {
+                    std::uint8_t* p = frame.ptr(px, py);
+                    if (is_cross) {
+                        p[0] = 60; p[1] = 65; p[2] = 75;
+                    } else {
+                        p[0] = 242; p[1] = 244; p[2] = 248;
+                    }
+                }
+            }
+        }
+    }
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::MobileCookingVision vision;
+    // 未传 horizontal_scale 时，椭圆宽高比 ~0.55 < 0.65，应漏检。
+    EXPECT_FALSE(vision.detect_quantity_plus_button(frame.view(), mapper, btn, 1.0).has_value());
+    // 传入 horizontal_scale=0.55 反拉伸后，应准确检出并映射回压缩帧质心。
+    const auto hit = vision.detect_quantity_plus_button(frame.view(), mapper, btn, h_scale);
+    EXPECT_TRUE(hit.has_value());
+    EXPECT_TRUE(near_pt(hit->click_pt, expected_cx, expected_cy, 3));
 }
 
 } // namespace

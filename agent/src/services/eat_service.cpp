@@ -1,4 +1,5 @@
 #include "petit/services/eat_service.hpp"
+#include "eat_service_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -336,52 +337,6 @@ bool AutoEatService::check_slot_visible(const ServiceContext& ctx, const ImageVi
     return (ctx.food != nullptr) ? ctx.food->is_quick_food_slot_visible(frame, *ctx.mapper) : true;
 }
 
-bool AutoEatService::dismiss_overeat_confirm(ServiceContext& ctx, perception::FramePerception& fp) const {
-    if (!ctx.ocr.valid() || ctx.mapper == nullptr || ctx.touch == nullptr || !fp.has_frame()) return false;
-    const perception::UiLexicon& lex = ctx.active_lexicon();
-    std::vector<std::string> texts;
-    std::optional<Point> cancel_pt;
-    auto scan = [&](const Rect& roi) {
-        const auto res = fp.get_ocr_roi(ctx.ocr, roi);
-        if (!res.ok()) return;
-        for (const auto& h : res.value) {
-            if (h.text.empty()) continue;
-            texts.push_back(h.text);
-            if (!cancel_pt.has_value() && lex.is_overeat_cancel(h.text) && !h.box.empty()) {
-                cancel_pt = h.box.center();
-            }
-        }
-    };
-    scan(ctx.mapper->roi("overeat_choice"));
-    bool confirmed = lex.is_overeat_continue(texts);
-    if (!confirmed) {
-        scan(ctx.mapper->bottom_anchored_roi("bubble_interior", 0));
-        confirmed = lex.is_overeat_confirm(texts);
-    }
-    if (!confirmed) {
-        const double sx = static_cast<double>(fp.frame().width()) / 1280.0;
-        const double sy = static_cast<double>(fp.frame().height()) / 720.0;
-        scan({static_cast<int>(std::lround(220.0 * sx)), static_cast<int>(std::lround(140.0 * sy)),
-              static_cast<int>(std::lround(840.0 * sx)), static_cast<int>(std::lround(440.0 * sy))});
-        confirmed = lex.is_overeat_confirm(texts);
-    }
-    if (!confirmed) return false;
-
-    const Point target = cancel_pt.value_or(ctx.mapper->point("overeat_cancel"));
-    bool clicked = ctx.touch->click(target.x, target.y);
-    if (!clicked && ctx.clock.valid()) {
-        ctx.touch->release_all();
-        (void)common::sleep_interruptible(&ctx.clock, 0.10, [&ctx]() { return ctx.should_stop(); });
-        if (!ctx.should_stop()) clicked = ctx.touch->click(target.x, target.y);
-    }
-    if (!clicked) ctx.emit_warn("点击过饱确认弹窗取消按钮失败");
-    if (ctx.clock.valid()) {
-        (void)common::sleep_interruptible(&ctx.clock, config_.overeat_cooldown_s,
-                                          [&ctx]() { return ctx.should_stop(); });
-    }
-    return true;
-}
-
 bool AutoEatService::close_misopened_bag(ServiceContext& ctx,
                                          const GuardPolicy& policy,
                                          const FoodBagHit& initial_hit,
@@ -578,7 +533,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
     }
 
     FoodBagGuard bag_guard{};
-    bool prev_unverified = false, any_progress = false, last_click_failed = false;
+    bool prev_unverified = false, any_progress = false, last_click_failed = false, had_confirmed_zero = false;
 
     for (int attempt = 0; attempt < config_.max_eat_attempts; ++attempt) {
         if (ctx.should_stop()) return stopped(true);
@@ -611,6 +566,16 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
         }
 
         perception::FoodPerception st = perceive_food(ctx, *cur_fp);
+        if (!st.hunger_zero && !any_progress && had_confirmed_zero && !hooks_.inspect_food && ctx.food != nullptr) {
+            bool recheck_geom = false;
+            const double recheck_score = ctx.food->recheck_hunger_zero(cur_fp->frame(), *ctx.mapper, &recheck_geom);
+            if (recheck_score >= FoodVision::kZeroMaskCcThreshold) {
+                st.zero_score = recheck_score; st.hunger_zero = true; st.food_slot_visible = true; st.hud_visible = true;
+                st.food_configured = !ctx.food->has_empty_template() ||
+                    (ctx.food->match_empty_slot(cur_fp->frame(), *ctx.mapper) < FoodVision::kEmptySlotGrayCcThreshold);
+            }
+        }
+        if (st.hunger_zero) had_confirmed_zero = true;
         const bool slot_hidden =
             (st.low_stamina_toast && !st.food_slot_visible) ||
             ((force_attempt || prev_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
@@ -736,6 +701,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 }
                 break;
             }
+            if (detail::try_confirm_miracle_modal(ctx, after_fp)) { hud_fb = true; any_progress = true; continue; }
             if (dismiss_overeat_confirm(ctx, after_fp)) return overeat_ok();
             const perception::FoodPerception after_st = perceive_food(ctx, after_fp);
             if (st.hunger_zero && !after_st.hunger_zero) { hunger_cleared = true; any_progress = true; }

@@ -33,7 +33,10 @@ struct HarvestObservation {
     std::string source = "toast"; // "toast" | "dialogue" | "pickup_tag"
 };
 
-// 被动采集 Toast / 拾取标签 OCR 解析与去重上报器（对齐上游 #450）
+// 联机好友获得提示哨兵前缀（对齐上游 #811：标识被过滤的好友 Toast，禁止计入房主收获）
+inline constexpr std::string_view kFriendToastSentinel = "__friend__:";
+
+// 被动采集 Toast / 拾取标签 OCR 解析与去重上报器（对齐上游 #450 / #811）
 class HarvestToastOcr {
 public:
     explicit HarvestToastOcr(HarvestToastOcrConfig cfg = {});
@@ -47,11 +50,26 @@ public:
 
     static bool is_radiant_text(std::string_view text);
     static bool is_new_catch_text(std::string_view text);
+    static bool is_trailing_qty_text(std::string_view text);
 
-    // 解析一组 OCR 命中为生物采集记录；按行聚类优先匹配 317 物种目录
+    // 联机好友 Toast 像素级判定（对齐上游 #811：主行白字上移且下方存在暗灰好友昵称副行）
+    static bool is_friend_catch_toast(const ImageView& frame,
+                                      const CoordMapper& mapper,
+                                      double center_y_720 = 411.0);
+
+    // 联机好友 Toast OCR 副行判定（对齐上游 #811：同一槽位主行正下方 12..28px 出现非数量/非焕彩副行）
+    static bool has_friend_subline_in_slot(const std::vector<OcrHit>& hits,
+                                           int main_bx,
+                                           int main_cy,
+                                           int main_bh,
+                                           double scale = 1.0,
+                                           double min_sub_score = 0.35);
+
+    // 解析一组 OCR 命中为生物采集记录；按行聚类（10px 容差）并过滤联机好友副行，优先匹配 317 物种目录
     std::optional<HarvestObservation> parse_ocr_hits(const std::vector<OcrHit>& hits,
                                                      std::string_view kind_hint = {},
-                                                     std::string_view source = "toast") const;
+                                                     std::string_view source = "toast",
+                                                     double scale = 1.0) const;
 
     // 仅在拾取/捕获动作发生后调用：先复用拾取标签文本，必要时对左侧 Toast ROI 做一次按需 OCR 并去重上报
     std::optional<HarvestObservation> observe_pickup_result(TaskContext& ctx,
@@ -73,9 +91,20 @@ public:
                                      std::string_view session_id = {});
 
     // 输出与 Kotlin HarvestStatsStore.onMetric 对齐的 @@PETIT:METRIC@@ JSON 行
+    // mode: "record"（正常新增）或 "upgrade"（迟到图鉴/焕彩补录，不新建空场次）
     static void emit_harvest_metric(TaskContext& ctx,
                                     const HarvestObservation& obs,
-                                    std::string_view session_id = {});
+                                    std::string_view session_id = {},
+                                    std::string_view mode = "record");
+
+    // #1099 显式发送空场次快照（session_id="empty", caught=false），用于切号/跨日时清理同场景旧统计
+    static void emit_harvest_empty_session(TaskContext& ctx, std::string_view kind);
+
+    // #421 输出与 Kotlin PickupStatsStore.onMetric 对齐的拾取/获得物品统计指标
+    static void emit_pickup_metric(TaskContext& ctx,
+                                   std::string_view raw_text,
+                                   std::string_view source = "pickup",
+                                   int quantity = 1);
 
     void reset_dedup() { recent_seen_s_.clear(); }
 

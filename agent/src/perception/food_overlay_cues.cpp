@@ -103,8 +103,6 @@ bool is_daily_card_overlay_texts(const std::vector<std::string>& texts) {
     return false;
 }
 
-namespace {
-
 // 仅豁免月卡/季卡低天数提示行：(有效期|当前)?剩余<数字>天可?(前往)?续费。
 bool is_daily_card_low_days_renewal_line(std::string_view raw) {
     const std::string norm = normalize_zh_ocr(raw);
@@ -138,6 +136,22 @@ bool is_daily_card_low_days_renewal_line(std::string_view raw) {
     return sv == "续费";
 }
 
+std::vector<std::string> filter_daily_card_low_days_renewal_lines(const std::vector<std::string>& texts) {
+    if (!is_daily_card_overlay_texts(texts)) {
+        return texts;
+    }
+    std::vector<std::string> checked;
+    checked.reserve(texts.size());
+    for (const auto& t : texts) {
+        if (!is_daily_card_low_days_renewal_line(t)) {
+            checked.push_back(t);
+        }
+    }
+    return checked;
+}
+
+namespace {
+
 bool contains_ascii_word(std::string_view lower, std::string_view word) {
     auto is_alnum = [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
@@ -159,15 +173,7 @@ bool has_blocking_overlay_forbid_texts(const std::vector<std::string>& texts) {
     if (contains_any_keyword(texts, blocking_purchase_forbid_keywords())) {
         return true;
     }
-    const bool is_daily_card = is_daily_card_overlay_texts(texts);
-    std::vector<std::string> checked;
-    checked.reserve(texts.size());
-    for (const auto& t : texts) {
-        if (is_daily_card && is_daily_card_low_days_renewal_line(t)) {
-            continue;
-        }
-        checked.push_back(t);
-    }
+    const std::vector<std::string> checked = filter_daily_card_low_days_renewal_lines(texts);
     if (contains_any_keyword(checked, blocking_overlay_forbid_keywords())) {
         return true;
     }

@@ -2637,3 +2637,54 @@ PETIT_TEST(WoodcuttingCustomStopStepsAndAutoJump) {
     run_cfg.auto_eat = false;
     EXPECT_TRUE(petit::run_auto_woodcutting(ctx, run_cfg));
 }
+
+PETIT_TEST(WoodcuttingNoTreeStepBudgetPr829) {
+    // 1. 默认值与 JSON 兼容解析：默认 100 步；传入过小值时按上游规则夹紧至 >= 10 步。
+    const auto def = nav::AutoWoodcuttingConfig::from_json("{}");
+    EXPECT_EQ(def.max_steps_without_tree, 100);
+    const auto custom = nav::AutoWoodcuttingConfig::from_json(R"({"max_steps_without_tree":25})");
+    EXPECT_EQ(custom.max_steps_without_tree, 25);
+    const auto clamped = nav::AutoWoodcuttingConfig::from_json(R"({"max_steps_without_tree":3})");
+    EXPECT_EQ(clamped.max_steps_without_tree, 10);
+
+    // 2. 连续 N 步无树触发保护停止（返回 false，且日志包含「连续 N 步没有砍到树」）。
+    NavFakeClock clk;
+    NavMockTouch touch_be;
+    petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    std::vector<std::string> logs;
+    // 构造带垂直白线、单宽土路与逐帧平移草地纹理的直路画面，使每步都产生有效 VO 位移但不出现砍树点。
+    NavScriptFrames frames([&](int idx) {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(55, 168, 72);
+        for (int k = 0; k < 5; ++k) {
+            const int gy = (80 + k * 130 + idx * 28) % 660;
+            img.fill_rect_bgr({220, gy, 36, 26}, 38, 128, 52);
+            img.fill_rect_bgr({1020, gy, 36, 26}, 38, 128, 52);
+        }
+        img.fill_rect_bgr({600, 0, 80, 720}, 43, 85, 132);
+        img.fill_rect_bgr({636, 0, 8, 720}, 232, 232, 232);
+        return img;
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &tg;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view msg) { logs.emplace_back(msg); };
+
+    nav::AutoWoodcuttingConfig run_cfg{};
+    run_cfg.line_detector = "cv";
+    run_cfg.auto_eat = false;
+    run_cfg.max_steps = 0;
+    run_cfg.max_steps_without_tree = 4;
+    EXPECT_FALSE(petit::run_auto_woodcutting(ctx, run_cfg));
+    bool saw_no_tree_stop = false;
+    for (const auto& line : logs) {
+        if (line.find("连续 4 步没有砍到树") != std::string::npos) {
+            saw_no_tree_stop = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_no_tree_stop);
+}

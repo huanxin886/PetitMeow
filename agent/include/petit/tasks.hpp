@@ -234,6 +234,7 @@ struct AutoEatResult {
     std::string message;
 };
 
+bool confirm_miracle_food_modal(TaskContext& ctx, const ImageView& initial_frame = {});
 bool dismiss_overeat_confirm(TaskContext& ctx, const ImageView& initial_frame = {});
 AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool force_attempt = false);
 

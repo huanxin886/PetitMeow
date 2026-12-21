@@ -51,8 +51,11 @@ struct AutoCookTaskConfig {
     CookMode mode = CookMode::AutoCook;
     CookMaxQuality max_quality = CookMaxQuality::Blue;
     bool auto_max_batch = true; // 每轮自动点「+」拉满至最大数量（最多 5 份）
-    int max_rounds = 0;         // [0, 500]，0 表示不限轮数
+    int max_rounds = 0;         // [0, 9999]，0 表示不限轮数
     bool has_explicit_max_rounds = false;
+    bool use_custom_rounds = false;
+    int custom_rounds = 0;      // [0, 9999]（#933 自定义烹饪轮数）
+    std::string recipe;         // #933 可选目标菜谱名或别名（留空则沿用当前已选菜谱）
 
     // 兼容旧配置字段（assist_only 或旧版仅传 max_dishes 的配置）。
     int max_dishes = 20; // [0, 500]
@@ -65,12 +68,16 @@ struct AutoCookTaskConfig {
     std::string miracle_feast_screenshot_dir;
     bool miracle_feast_screenshot_mask_uid = true;
 
-    // 状态机节拍与超时参数（默认值对齐实机标定，单测可按需缩短）。
+    // 状态机节拍与超时参数（#968 放慢展示/结算节拍，确保完整获得物品渲染后再关闭；单测可按需缩短）。
     double start_wait_s = 3.0;
     double settle_s = 0.35;
     double double_check_s = 0.14;
     double poll_s = 0.10;
     double stage2_poll_s = 0.05;
+    double skip_cooldown_s = 1.2;
+    double stage2_cooldown_s = 1.2;
+    double reward_cooldown_s = 0.8;
+    double reward_fade_hold_s = 0.70;
     double post_click_timeout_s = 4.5;
     double retry_after_s = 1.8;
     double disabled_confirm_s = 0.80;
@@ -168,10 +175,34 @@ struct CookExploreButtonHit {
     double teal_ratio = 0.0;
 };
 
+// 烹饪结算页左上角结果标题视觉分类（#759 叉子图标与英文标题模板）。
+enum class CookResultTitleKind {
+    None,
+    MiracleFeast,
+    Perfect,
+};
+
+// #812/#822 菜谱目录卡片检测结果（支持亮卡、待掌握飘带、已掌握缺料灰暗卡与等级锁排除）。
+struct RecipeCatalogCard {
+    Point center{};
+    Rect box{};
+    bool pending = false;
+    bool dimmed = false;
+};
+
+struct RecipeSelectionResult {
+    bool ok = true;
+    std::string resolved_name;
+    std::string stop_reason; // "", "already_selected", "selected", "recipe_unmastered", "recipe_not_found", "stopped"
+};
+
 class MobileCookingVision {
 public:
     // 全部几何常量均依据移动端 1280x720 实机标定清单校准，按 CoordMapper 等比映射至 1080P/异形屏。
     static constexpr RoiSpec kStartBtnRoi720{Anchor::BottomRight, -264.0, -104.0, 256.0, 88.0};
+    static constexpr RoiSpec kResultTitleRoi720{Anchor::TopLeft, 20.0, 12.0, 330.0, 80.0};
+    static constexpr RoiSpec kBackpackToastRoi720{Anchor::TopCenter, -275.0, 115.0, 550.0, 135.0};
+    static constexpr double kResultTitleCcThreshold = 0.80;
     static constexpr RoiSpec kHqTitleRoi720{Anchor::TopCenter, -240.0, 82.0, 480.0, 64.0};
     static constexpr RoiSpec kHqCancelRoi720{Anchor::BottomCenter, -270.0, -140.0, 285.0, 84.0};
     static constexpr RoiSpec kHqConfirmRoi720{Anchor::BottomCenter, -10.0, -140.0, 285.0, 84.0};
@@ -231,8 +262,22 @@ public:
     void set_reward_continue(const Image& img, double tpl_scale = 1.0);
     void set_showcase_leaves(const Image& img, double tpl_scale = 1.0);
 
+    // 多语言变体与结果标题图标追加接口（#759 英文模板与叉子图标支持）。
+    void add_start_btn_variant(const Image& img, double tpl_scale = 1.0);
+    void add_insufficient_btn_variant(const Image& img, double tpl_scale = 1.0);
+    void add_explore_btn_variant(const Image& img, double tpl_scale = 1.0);
+    void add_hq_title_variant(const Image& img, double tpl_scale = 1.0);
+    void add_hq_cancel_variant(const Image& img, double tpl_scale = 1.0);
+    void add_reward_title_variant(const Image& img, double tpl_scale = 1.0);
+    void add_reward_continue_variant(const Image& img, double tpl_scale = 1.0);
+    void add_miracle_marker(const Image& img, double tpl_scale = 1.0);
+    void set_perfect_marker(const Image& img, double tpl_scale = 1.0);
+
     bool auto_cook_ready() const;
     bool assist_ready() const;
+
+    CookResultTitleKind detect_result_title(const ImageView& frame,
+                                            const CoordMapper& mapper) const;
 
     std::optional<CookStartButtonHit> detect_cook_button(const ImageView& frame,
                                                          const CoordMapper& mapper) const;
@@ -241,7 +286,8 @@ public:
     std::optional<QuantityPlusButtonHit> detect_quantity_plus_button(
         const ImageView& frame,
         const CoordMapper& mapper,
-        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt) const;
+        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt,
+        double horizontal_scale = 1.0) const;
     std::optional<HighQualityWarningHit> detect_high_quality_warning(
         const ImageView& frame,
         const CoordMapper& mapper,
@@ -259,41 +305,60 @@ public:
                                                 CookMaxQuality max_quality = CookMaxQuality::Blue);
     static bool match_hq_modal_structure(const ImageView& frame_bgr, const CoordMapper& mapper);
 
+    // #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测（排除等级锁与背景杂色）。
+    static std::vector<Point> detect_locked_padlocks(const ImageView& frame_bgr,
+                                                     const CoordMapper& mapper);
+    static std::vector<RecipeCatalogCard> detect_catalog_cards(const ImageView& frame_bgr,
+                                                               const CoordMapper& mapper,
+                                                               bool include_dimmed = false);
+
 private:
-    Image start_btn_gray_;
-    double start_btn_scale_ = 1.0;
+    struct TplVariant {
+        Image gray;
+        double scale = 1.0;
+    };
 
-    Image insufficient_btn_gray_;
-    double insufficient_btn_scale_ = 1.0;
-
-    Image explore_btn_gray_;
-    double explore_btn_scale_ = 1.0;
-
-    Image hq_title_gray_;
-    double hq_title_scale_ = 1.0;
-
-    Image hq_cancel_gray_;
-    double hq_cancel_scale_ = 1.0;
+    std::vector<TplVariant> start_btn_variants_;
+    std::vector<TplVariant> insufficient_btn_variants_;
+    std::vector<TplVariant> explore_btn_variants_;
+    std::vector<TplVariant> hq_title_variants_;
+    std::vector<TplVariant> hq_cancel_variants_;
 
     Image hq_confirm_gray_;
     double hq_confirm_scale_ = 1.0;
 
     // 复用 CookingDetector 处理 skip_icon / reward_title / reward_continue / showcase_leaves。
     CookingDetector stage_detector_;
-    Image reward_title_gray_;
-    double reward_title_scale_ = 1.0;
-    Image reward_cont_gray_;
-    double reward_cont_scale_ = 1.0;
+    std::vector<TplVariant> reward_title_variants_;
+    std::vector<TplVariant> reward_cont_variants_;
+    std::vector<TplVariant> miracle_marker_variants_;
+    std::vector<TplVariant> perfect_marker_variants_;
     bool has_skip_tpl_ = false;
     bool has_reward_title_tpl_ = false;
     bool has_reward_cont_tpl_ = false;
     bool has_showcase_tpl_ = false;
 };
 
-// ---- 3. 奇迹盛宴 OCR 识别与任务入口 ----
+// ---- 3. 奇迹盛宴与背包满 OCR 识别及任务入口 ----
 
-// 严格匹配简体/繁体「奇迹的盛宴」「奇跡的盛宴」「奇蹟的盛宴」（忽略空白字符）。
+// 严格匹配简体/繁体「奇迹的盛宴」「奇跡的盛宴」「奇蹟的盛宴」与英文「Miracle Feast」（忽略空白字符）。
 bool is_miracle_feast_text(std::string_view text);
+
+// 匹配顶部背包已满提示（中/繁/英，#837 防背包满后重复烹饪与误计轮数）。
+bool is_cook_backpack_full_text(std::string_view text);
+
+// #933 规范化菜谱名称或常见别名（如「鱼汤」「fish soup」→「时鱼汤」）。
+std::string resolve_cooking_recipe_name(std::string_view raw);
+
+// #812/#822 细化菜谱因品质上限或高品质开关未开启而被跳过时的提示语。
+std::string format_recipe_quality_skip_reason(MobileCookSlotRarity detected,
+                                              CookMaxQuality max_quality,
+                                              bool hq_toggle_enabled);
+
+// #933 在已打开的烹饪界面自动选中指定已掌握菜谱（遇「待掌握/未掌握/未解锁」立即 fail-closed）。
+RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
+                                            std::string_view recipe_name,
+                                            int max_scroll_pages = 3);
 
 // 执行 PetitAutoCooking（支持 auto_cook 主动 5 连做菜与 assist_only 兼容模式）。
 // vision_override 仅供离线单测直接注入自定义模板；生产路径传 nullptr 自动从 ctx.resolver 加载。

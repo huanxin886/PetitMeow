@@ -14,6 +14,7 @@ enum class FootprintsTriggerMode {
     Scheduled,  // 每日定点集中领取（如 05:50，按 06:00 游戏日防重）
     Hybrid,     // 间隔领取 + 每日刷新前定点兜底
     Realtime,   // 出现角标即时触发（带防抖最短冷却）
+    Periodic,   // 按自然时钟整点/半点定时批量领取（并附每日 05:50 重置前补领）
 };
 
 // 钓鱼任务中的检查时机避让策略（绝不在咬钩/拉线/抛竿瞬间打断）。
@@ -40,6 +41,7 @@ struct FootprintsScheduleConfig {
     bool use_unified_time = false;        // true=优先采用全局统一时间/策略，false=使用本任务独立设置
     FootprintsTriggerMode trigger_mode = FootprintsTriggerMode::Interval;
     int interval_minutes = 30;            // [5, 360]，默认 30 分钟
+    int periodic_interval_minutes = 60;   // Periodic 模式自然时钟粒度：60=每小时整点（默认），30=每半小时
     std::string schedule_time = "05:50";  // 本地 HH:MM，默认 05:50
     int schedule_hour = 5;
     int schedule_minute = 50;
@@ -61,6 +63,9 @@ struct FootprintsScheduleConfig {
     bool uses_interval() const noexcept {
         return trigger_mode == FootprintsTriggerMode::Interval ||
                trigger_mode == FootprintsTriggerMode::Hybrid;
+    }
+    bool uses_periodic() const noexcept {
+        return trigger_mode == FootprintsTriggerMode::Periodic;
     }
 };
 
@@ -116,6 +121,9 @@ std::string compute_game_day_key(const WallLocalTime& local, int daily_reset_hou
 // 计算当前时刻在游戏日内的已过分钟数 [0, 1439]（06:00 -> 0，次日 05:50 -> 1430）。
 int minutes_since_game_day_reset(int hour, int minute, int daily_reset_hour = 6) noexcept;
 
+// 按自然本地时钟粒度（30 或 60 分钟）计算单调槽位序号，用于整点/半点定时批量领取与跨时段合并。
+std::int64_t compute_periodic_slot_index(const WallLocalTime& local, int period_minutes = 60) noexcept;
+
 // 纯 C++ 钓鱼足迹调度状态机：
 // - 跨 06:00 游戏日自动重置定点完成态与重试计数；
 // - 间隔模式避免频繁打断钓鱼，到点后结合零 OCR 预检触发；
@@ -148,12 +156,17 @@ public:
 private:
     void sync_game_day(const WallLocalTime& local);
     bool is_scheduled_due_now(const WallLocalTime& local) const noexcept;
+    bool is_periodic_prereset_due_now(const WallLocalTime& local) const noexcept;
 
     FootprintsScheduleConfig cfg_{};
     bool session_started_ = false;
     double next_interval_due_s_ = -1e9;
     double interval_no_badge_retry_until_s_ = -1e9;
     double realtime_cooldown_until_s_ = -1e9;
+
+    bool periodic_anchor_initialized_ = false;
+    std::int64_t periodic_last_handled_slot_ = -1;
+    double periodic_retry_until_s_ = -1e9;
 
     std::string active_game_day_;
     bool scheduled_done_today_ = false;

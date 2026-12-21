@@ -13,6 +13,7 @@
 #include "petit/coastal/smooth_turn_servo.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/services/tool_service.hpp"
@@ -162,26 +163,30 @@ bool execute_smooth_turn(TaskContext& ctx,
 
 std::optional<std::string> format_pi_config_ack_line(std::string_view action_name,
                                                      std::string_view custom_action_param_json) {
-    return petit::common::format_pi_config_ack_line(action_name, custom_action_param_json);
+    return petit::common::format_pi_config_ack_line(
+        action_name, custom_action_param_json, petit::ort_allow_spinning_disabled());
 }
 
 bool emit_pi_config_ack_if_present(const TaskContext& ctx,
                                    std::string_view action_name,
                                    std::string_view custom_action_param_json) {
     const petit::common::ProtocolEmitter emitter([&ctx](std::string_view line) { ctx.emit_log(line); });
-    return petit::common::emit_pi_config_ack_if_present(emitter, action_name, custom_action_param_json);
+    return petit::common::emit_pi_config_ack_if_present(
+        emitter, action_name, custom_action_param_json, petit::ort_allow_spinning_disabled());
 }
 
 GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_name,
                                                         std::string_view custom_action_param_json) {
-    return petit::common::evaluate_generic_config_ack_v2(action_name, custom_action_param_json);
+    return petit::common::evaluate_generic_config_ack_v2(
+        action_name, custom_action_param_json, petit::ort_allow_spinning_disabled());
 }
 
 bool emit_generic_config_ack_v2_if_present(const TaskContext& ctx,
                                            std::string_view action_name,
                                            std::string_view custom_action_param_json) {
     const petit::common::ProtocolEmitter emitter([&ctx](std::string_view line) { ctx.emit_log(line); });
-    return petit::common::emit_generic_config_ack_v2_if_present(emitter, action_name, custom_action_param_json);
+    return petit::common::emit_generic_config_ack_v2_if_present(
+        emitter, action_name, custom_action_param_json, petit::ort_allow_spinning_disabled());
 }
 
 void emit_risk_circuit_breaker(const TaskContext& ctx,

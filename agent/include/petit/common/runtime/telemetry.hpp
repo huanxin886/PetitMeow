@@ -102,17 +102,21 @@ struct GenericConfigAckV2Result {
 };
 
 std::optional<std::string> format_pi_config_ack_line(std::string_view action_name,
-                                                     std::string_view custom_action_param_json);
+                                                     std::string_view custom_action_param_json,
+                                                     bool ort_allow_spinning_disabled = true);
 
 bool emit_pi_config_ack_if_present(const ProtocolEmitter& emitter,
                                    std::string_view action_name,
-                                   std::string_view custom_action_param_json);
+                                   std::string_view custom_action_param_json,
+                                   bool ort_allow_spinning_disabled = true);
 
 GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_name,
-                                                        std::string_view custom_action_param_json);
+                                                        std::string_view custom_action_param_json,
+                                                        bool ort_allow_spinning_disabled = true);
 
 bool emit_generic_config_ack_v2_if_present(const ProtocolEmitter& emitter,
                                            std::string_view action_name,
-                                           std::string_view custom_action_param_json);
+                                           std::string_view custom_action_param_json,
+                                           bool ort_allow_spinning_disabled = true);
 
 } // namespace petit::common

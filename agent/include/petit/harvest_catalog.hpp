@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "petit/types.hpp"
@@ -45,11 +46,15 @@ public:
     Result<bool> load_from_json(std::string_view json_text);
     Result<bool> load_from_file(const std::filesystem::path& path);
     Result<bool> load_default(const ResourceResolver& resolver);
+    void load_non_creature_recipes_json(std::string_view recipes_json);
 
     // 对 OCR 原文做去噪、去 Toast 前后缀、全角转半角与小写归一
     static std::string normalize_lookup_text(std::string_view raw);
 
-    // 按精准归一 -> 最长包含 -> 唯一截断回退三级匹配；失败返回 matched=false 并保留原文
+    // #1275 判断归一化文本是否属于已知非生物作物/料理/材料，防止被子串或截断回退误判为赶海/昆虫生物
+    bool is_known_non_creature(std::string_view normalized_text) const;
+
+    // 按精准归一 -> 非生物防护 -> 最长包含 -> 唯一截断回退匹配；失败返回 matched=false 并保留原文
     HarvestMatchResult match(std::string_view raw_ocr, std::string_view kind_hint = {}) const;
 
     bool empty() const { return species_.empty(); }
@@ -70,6 +75,8 @@ private:
     std::unordered_map<std::string, std::size_t> by_norm_key_;
     // 按字节长度降序排列的 (normalized_key, species_index)，用于最长包含匹配
     std::vector<std::pair<std::string, std::size_t>> keys_by_length_desc_;
+    // #1275 已知非生物名称表（作物/水果/食材/料理，排除所有真实生物规范名与别名）
+    std::unordered_set<std::string> non_creature_names_;
 };
 
 } // namespace petit

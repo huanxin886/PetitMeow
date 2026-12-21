@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -107,7 +107,7 @@ target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -185,7 +185,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -206,12 +206,13 @@ add_library(petit_services STATIC
     src/services/guard_arbiter.cpp
     src/services/tool_service.cpp
     src/services/eat_service.cpp
+    src/services/eat_miracle_modal.cpp
 )
 target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -232,7 +233,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -251,6 +252,7 @@ add_library(petit_tasks STATIC
     src/tasks/lifecycle/task_start_game.cpp
     src/tasks/lifecycle/task_recovery.cpp
     src/tasks/lifecycle/recovery_dock_exit.cpp
+    src/tasks/lifecycle/recovery_friend_paging.cpp
     src/tasks/lifecycle/recovery_in_place.cpp
     src/tasks/lifecycle/recovery_star_code.cpp
     src/tasks/lifecycle/visit_failure_reasons.cpp
@@ -349,6 +351,9 @@ add_library(petit_tasks STATIC
     src/tasks/routine/npc_chat_dialogue.cpp
     src/tasks/routine/task_npc_chat.cpp
     src/tasks/routine/task_routine_ext.cpp
+    src/tasks/routine/open_meteors_vision.cpp
+    src/tasks/routine/task_open_meteors.cpp
+    src/tasks/routine/album_sync_catalog.cpp
     src/tasks/routine/task_album_sync.cpp
     src/tasks/routine/task_star_visit.cpp
     src/tasks/routine/footprints_scheduler.cpp
@@ -356,18 +361,27 @@ add_library(petit_tasks STATIC
     src/tasks/routine/harvest_toast_ocr.cpp
     src/tasks/routine/account_uid_reader.cpp
 
-    # Domain 4: craft_shop（做菜/手工制作/商店批量采购/奇迹盛宴截图）
+    # Domain 4: craft_shop（做菜/烹饪计划/手工制作/商店采购/格连卖鱼/便携厨具/体力补给）
     src/tasks/craft_shop/task_cook.cpp
+    src/tasks/craft_shop/cooking_plan_inventory.cpp
+    src/tasks/craft_shop/cooking_plan_runner.cpp
+    src/tasks/craft_shop/cooking_recipe_selector.cpp
     src/tasks/craft_shop/task_craft.cpp
     src/tasks/craft_shop/task_shop.cpp
+    src/tasks/craft_shop/shop_nav_helpers.cpp
+    src/tasks/craft_shop/glen_sell_planner.cpp
+    src/tasks/craft_shop/glen_sell.cpp
+    src/tasks/craft_shop/portable_appliance.cpp
+    src/tasks/craft_shop/stamina_resupply.cpp
     src/tasks/craft_shop/crafting_vision.cpp
     src/tasks/craft_shop/shop_vision.cpp
     src/tasks/craft_shop/radiant_screenshot.cpp
 
-    # Domain 5: explore（常驻探索辅助/拾取/自定义序列/移动控制与运行期诊断）
+    # Domain 5: explore（常驻探索辅助/节奏挑战/拾取/自定义序列/移动控制与运行期诊断）
     src/tasks/explore/tasks.cpp
     src/tasks/explore/task_assist.cpp
     src/tasks/explore/task_assist_single.cpp
+    src/tasks/explore/task_rhythm_challenge.cpp
     src/tasks/explore/resident_tracking.cpp
     src/tasks/explore/task_auto_navigate.cpp
     src/tasks/explore/task_patrol_pickup.cpp
@@ -381,12 +395,21 @@ add_library(petit_tasks STATIC
     src/tasks/explore/runtime_shot.cpp
     src/tasks/explore/virtual_joystick.cpp
 
-    # Domain 6: woodcutting（白线砍树/长按挥斧/树冠遮挡追踪/斧头探针）
+    # Domain 6: woodcutting（白线砍树/低视角倒走/侧向平移/果园选树/长按挥斧/斧头探针）
     src/tasks/woodcutting/task_woodcutting.cpp
+    src/tasks/woodcutting/woodcut_low_angle.cpp
     src/tasks/woodcutting/woodcut_hold.cpp
     src/tasks/woodcutting/woodcutting_vision.cpp
     src/tasks/woodcutting/chop_tile_ai_logic.cpp
     src/tasks/woodcutting/axe_probe.cpp
+    src/tasks/woodcutting/side/side_vision.cpp
+    src/tasks/woodcutting/side/side_tiles_motion.cpp
+    src/tasks/woodcutting/side/side_track_actions.cpp
+    src/tasks/woodcutting/side/side_runner.cpp
+    src/tasks/woodcutting/orchard/orchard_selection_terrain.cpp
+    src/tasks/woodcutting/orchard/orchard_route.cpp
+    src/tasks/woodcutting/orchard/orchard_receipts_ledger.cpp
+    src/tasks/woodcutting/orchard/orchard_runtime.cpp
 
     # Domain 7: nav（岛屿地图建图/拼接/定位/路径规划与导航会话）
     src/tasks/nav/homography_stitch.cpp
@@ -413,6 +436,12 @@ add_library(petit_tasks STATIC
     src/tasks/nav/white_line_vision.cpp
     src/tasks/nav/white_line_yaw.cpp
     src/tasks/nav/white_line_navigator.cpp
+
+    # Domain 8: flower（白线自动采花/自动花朵摆阵）
+    src/tasks/flower/task_flower_picking.cpp
+    src/tasks/flower/flower_placement_geometry.cpp
+    src/tasks/flower/flower_placement_inventory.cpp
+    src/tasks/flower/flower_placement_runner.cpp
 )
 
 target_include_directories(petit_tasks PUBLIC
@@ -423,7 +452,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122102)
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122103)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -583,6 +612,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_network_recovery.cpp
         tests/test_coastal_nocatch_and_attribution.cpp
         tests/test_dock_unstuck_recovery.cpp
+        tests/test_notification_metrics.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -1333,4 +1363,174 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_rhythm_audio COMMAND test_rhythm_audio)
     petit_configure_test_env(test_rhythm_audio 40)
+
+    # ---- Wave P3 新增离线单测目标 ----
+    # #789 格连每日渔获自动勾选（硬禁区、零PII账号、单格保留、物种/堆叠核对）
+    add_executable(test_glen_sell tests/test_glen_sell.cpp)
+    target_link_libraries(test_glen_sell PRIVATE petit_core)
+    target_include_directories(test_glen_sell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_glen_sell PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_glen_sell PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_glen_sell COMMAND test_glen_sell)
+    petit_configure_test_env(test_glen_sell)
+
+    # S7 烹饪计划执行器与非 16:9 缩放单测
+    add_executable(test_cooking_plan_runner tests/test_cooking_plan_runner.cpp)
+    target_link_libraries(test_cooking_plan_runner PRIVATE petit_core)
+    target_include_directories(test_cooking_plan_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_cooking_plan_runner PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_cooking_plan_runner PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_cooking_plan_runner COMMAND test_cooking_plan_runner)
+    petit_configure_test_env(test_cooking_plan_runner 40)
+
+    # 便携厨具放置/收起与自动体力食物补给单测
+    add_executable(test_portable_stamina_resupply tests/test_portable_stamina_resupply.cpp)
+    target_link_libraries(test_portable_stamina_resupply PRIVATE petit_core)
+    target_include_directories(test_portable_stamina_resupply PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_portable_stamina_resupply PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_portable_stamina_resupply PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_portable_stamina_resupply COMMAND test_portable_stamina_resupply)
+    petit_configure_test_env(test_portable_stamina_resupply)
+
+    # S8 Astra Low 批处理 C++ 专项（NAV-13/02-10/02-11/02-14/02-25/02-33/VIS-01/#836）
+    add_executable(test_s8_astra_low_cpp tests/test_s8_astra_low_cpp.cpp)
+    target_link_libraries(test_s8_astra_low_cpp PRIVATE petit_core)
+    target_include_directories(test_s8_astra_low_cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_s8_astra_low_cpp PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_s8_astra_low_cpp PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_s8_astra_low_cpp COMMAND test_s8_astra_low_cpp)
+    petit_configure_test_env(test_s8_astra_low_cpp)
+
+    # S8 自动复位友呼好友列表分页、切页重试与挚友置顶偏移
+    add_executable(test_recovery_friend_paging tests/test_recovery_friend_paging.cpp)
+    target_link_libraries(test_recovery_friend_paging PRIVATE petit_core)
+    target_include_directories(test_recovery_friend_paging PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_recovery_friend_paging PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_recovery_friend_paging PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_recovery_friend_paging COMMAND test_recovery_friend_paging)
+    petit_configure_test_env(test_recovery_friend_paging)
+
+    # S8 自动进食奇迹料理自动确认与瀑布岸壁好友弹窗防误判
+    add_executable(test_eat_popup_timeout tests/test_eat_popup_timeout.cpp)
+    target_link_libraries(test_eat_popup_timeout PRIVATE petit_core)
+    target_include_directories(test_eat_popup_timeout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_eat_popup_timeout PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_eat_popup_timeout PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_eat_popup_timeout COMMAND test_eat_popup_timeout)
+    petit_configure_test_env(test_eat_popup_timeout)
+
+    # Unit 4 #1031/#1099/#421 策略元数据、收获单调时间戳、空会话复位与拾取统计指标
+    add_executable(test_unit4_stats_metrics tests/test_unit4_stats_metrics.cpp)
+    target_link_libraries(test_unit4_stats_metrics PRIVATE petit_core)
+    target_include_directories(test_unit4_stats_metrics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_unit4_stats_metrics PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_unit4_stats_metrics PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_unit4_stats_metrics COMMAND test_unit4_stats_metrics)
+    petit_configure_test_env(test_unit4_stats_metrics)
+
+    # Unit 8 白线侧向平移、闭环转向、重连状态清理与路尽头亚像素边界
+    add_executable(test_woodcut_side_and_yaw tests/test_woodcut_side_and_yaw.cpp)
+    target_link_libraries(test_woodcut_side_and_yaw PRIVATE petit_core)
+    target_include_directories(test_woodcut_side_and_yaw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_woodcut_side_and_yaw PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_woodcut_side_and_yaw PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_woodcut_side_and_yaw COMMAND test_woodcut_side_and_yaw)
+    petit_configure_test_env(test_woodcut_side_and_yaw)
+
+    # Unit 9 林区地图选树、禁行标注、分段导航、逐棵核对木材到账与按账号日账本
+    add_executable(test_woodcut_orchard tests/test_woodcut_orchard.cpp)
+    target_link_libraries(test_woodcut_orchard PRIVATE petit_core)
+    target_include_directories(test_woodcut_orchard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_woodcut_orchard PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_woodcut_orchard PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_woodcut_orchard COMMAND test_woodcut_orchard)
+    petit_configure_test_env(test_woodcut_orchard)
+
+    # Unit 13A 自动花朵摆阵（.npy 资源加载 / 网格与预览识别 / 几何与断点恢复 / 动作护栏）
+    add_executable(test_flower_placement tests/test_flower_placement.cpp)
+    target_link_libraries(test_flower_placement PRIVATE petit_core)
+    target_include_directories(test_flower_placement PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_flower_placement PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_flower_placement PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_flower_placement COMMAND test_flower_placement)
+    petit_configure_test_env(test_flower_placement)
+
+    # 白线自动采花（配置解析、原地侧向角度与拐角转镜几何）
+    add_executable(test_flower_picking tests/test_flower_picking.cpp)
+    target_link_libraries(test_flower_picking PRIVATE petit_core)
+    target_include_directories(test_flower_picking PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_flower_picking PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_flower_picking PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_flower_picking COMMAND test_flower_picking)
+    petit_configure_test_env(test_flower_picking)
+
+    # Unit A6 #1195/#1266 自动打开流星（双模板 WTA+NMS / OCR 复核 / 背包满阻断 / 全流程）
+    add_executable(test_open_meteors tests/test_open_meteors.cpp)
+    target_link_libraries(test_open_meteors PRIVATE petit_core)
+    target_include_directories(test_open_meteors PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_open_meteors PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_open_meteors PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_open_meteors COMMAND test_open_meteors)
+    petit_configure_test_env(test_open_meteors)
+
+    # Unit C4 #992 星空街市循环节奏挑战（参数校验 / 展牌视觉搜索与回扫 / OCR 状态机 / 结算闭环）
+    add_executable(test_rhythm_challenge tests/test_rhythm_challenge.cpp)
+    target_link_libraries(test_rhythm_challenge PRIVATE petit_core)
+    target_include_directories(test_rhythm_challenge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_rhythm_challenge PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_rhythm_challenge PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_rhythm_challenge COMMAND test_rhythm_challenge)
+    petit_configure_test_env(test_rhythm_challenge)
 endif()

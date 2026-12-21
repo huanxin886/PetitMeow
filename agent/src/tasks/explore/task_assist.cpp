@@ -12,6 +12,7 @@
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/frame_perception.hpp"
+#include "petit/rhythm_audio.hpp"
 #include "petit/services/dialogue_service.hpp"
 #include "petit/services/eat_service.hpp"
 #include "petit/services/tool_service.hpp"
@@ -55,6 +56,7 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
         if (const auto* v = o.find(k); v && v->is_bool()) dst = v->as_bool();
     };
     gb("enable_rhythm", cfg.enable_rhythm);
+    gb("enable_rhythm_audio", cfg.enable_rhythm_audio);
     gb("enable_dialogue", cfg.enable_dialogue);
     gb("enable_auto_eat", cfg.enable_auto_eat);
     gb("enable_auto_reel", cfg.enable_auto_reel);
@@ -133,6 +135,13 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     hb_timer.mark_fired(start_t);
 
     double last_fish_t = -1e9, last_pickup_t = -1e9, last_jump_t = -1e9;
+    constexpr int kAutoJumpPromptMissingStreakRequired = 2;
+    bool jump_prompt_consumed = false;
+    int jump_prompt_missing_streak = 0;
+    auto reset_jump_prompt_missing_streak = [&]() {
+        // PR #816：中断帧清零连续消失计数但保留已触发锁存，防止跨中断拼凑 2 次消失误解锁。
+        jump_prompt_missing_streak = 0;
+    };
     double last_tongs_t = -1e9, last_bug_t = -1e9, last_cook_t = -1e9;
     double cook_armed_until = -1e9, craft_cooldown_until = -1e9;
     double last_fp_t = -1e9, last_enc_t = -1e9;
@@ -155,6 +164,22 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     CastButtonWatcher fish_btn_watcher;
     bool assist_fish_active = false;
     bool assist_last_hud_idle = true;
+    const bool rhythm_audio_enabled = cfg.enable_rhythm && cfg.enable_rhythm_audio;
+    RhythmAudioScope rhythm_audio_scope(rhythm_audio_enabled);
+    RhythmAudioRuntime rhythm_audio;
+    RhythmChartLibrary rhythm_charts;
+    RhythmSongCardReader rhythm_song_card;
+    if (cfg.enable_rhythm && ctx.resolver != nullptr) {
+        if (auto lib = RhythmChartLibrary::load_from_resolver(*ctx.resolver); lib.ok()) {
+            rhythm_charts = std::move(lib.value);
+            if (!rhythm_charts.charts.empty()) {
+                rhythm_song_card.init(rhythm_charts, *ctx.resolver);
+            }
+        }
+        if (rhythm_audio_enabled) {
+            (void)rhythm_audio.init_from_resolver(*ctx.resolver);
+        }
+    }
 
     detail::emit_info(ctx, "开始探索辅助监听（" +
                                (cfg.max_minutes > 0.0
@@ -182,8 +207,12 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         ImageView fv = cap.value.view();
         double now = ctx.clock->now_s();
 
-        if (const int net_rc = explore::check_network_result(ctx, net_guard, fv, res); net_rc < 0) break;
-        else if (net_rc > 0) continue;
+        if (const int net_rc = explore::check_network_result(ctx, net_guard, fv, res); net_rc < 0) {
+            break;
+        } else if (net_rc > 0) {
+            reset_jump_prompt_missing_streak();
+            continue;
+        }
 
         if (hb_timer.try_acquire(now)) {
             detail::emit_info(ctx, "探索辅助运行中（" + std::to_string(static_cast<int>(std::lround(now - start_t))) +
@@ -198,10 +227,32 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
 
         // 优先级 1：节拍演奏（命中即独占阻塞至本场结束，冷却 2.0s）。
         if (cfg.enable_rhythm && ctx.vision && (now - last_rhythm_t) >= 2.0) {
+            if (rhythm_song_card.ready()) {
+                if (rhythm_audio.available()) {
+                    if (auto cue = rhythm_audio.song_card_cue()) {
+                        rhythm_song_card.note_cue(*cue);
+                    }
+                }
+                if (auto card = rhythm_song_card.poll(fv, now, *ctx.mapper, ctx.ocr)) {
+                    detail::emit_info(ctx, "节拍演奏：读到本场曲目「" + card->label() + "」");
+                }
+            }
             if (ctx.vision->rhythm.detect_banner_confirmed(fv, *ctx.mapper) != RhythmBanner::None) {
                 int bars = 0, notes = 0;
-                const auto rhythm_end =
-                    detail::run_single_rhythm_session(ctx, RhythmDetector::kDefaultReplayBiasS, bars, notes);
+                std::optional<SongCard> taken_card;
+                if (rhythm_song_card.ready()) {
+                    taken_card = rhythm_song_card.take(now);
+                }
+                const auto rhythm_end = detail::run_single_rhythm_session(
+                    ctx,
+                    RhythmDetector::kDefaultReplayBiasS,
+                    bars,
+                    notes,
+                    nullptr,
+                    rhythm_audio.available() ? &rhythm_audio : nullptr,
+                    taken_card.has_value() ? &*taken_card : nullptr,
+                    kRhythmAudioReplayBiasS,
+                    !rhythm_charts.charts.empty() ? &rhythm_charts : nullptr);
                 if (rhythm_end == detail::RhythmSessionEnd::Completed) {
                     ++res.rhythm_songs;
                 } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {
@@ -212,6 +263,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     break;
                 }
                 last_rhythm_t = ctx.clock->now_s();
+                reset_jump_prompt_missing_streak();
                 continue;
             }
         }
@@ -257,6 +309,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         last_choice_blocked_kw.clear();
                     }
                 }
+                reset_jump_prompt_missing_streak();
                 ctx.clock->sleep_s(0.10);
                 continue;
             }
@@ -353,6 +406,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     }
                 }
                 last_fish_t = ctx.clock->now_s();
+                reset_jump_prompt_missing_streak();
                 continue;
             }
             if (safety_refine && ctx.hud_probe != nullptr) (void)get_hud_idle();
@@ -423,13 +477,46 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        // 优先级 6 & 6b：自动跳跃 & 自动疾跑。
-        if (cfg.enable_auto_jump && !in_dlg_action_guard && (now - last_jump_t) >= 0.55) {
-            if (JumpPromptDetector::is_visible(fv, *ctx.mapper)) {
-                const Point jp = ctx.mapper->point("jump_button");
-                (void)ctx.touch->click(jp.x, jp.y);
-                ++res.jumps;
-                last_jump_t = now;
+        // 优先级 6 & 6b：自动跳跃（PR #816 聊天框防连按锁存 + #871 对话气泡独立守卫）& 自动疾跑。
+        if (cfg.enable_auto_jump) {
+            if (in_dlg_action_guard || ctx.should_stop()) {
+                reset_jump_prompt_missing_streak();
+            } else if ((now - last_jump_t) >= 0.55) {
+                const bool jump_dlg_guard =
+                    (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+                    DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+                if (jump_dlg_guard) {
+                    dlg_exit_t = now;
+                    reset_jump_prompt_missing_streak();
+                } else {
+                    const bool prompt_now = JumpPromptDetector::is_visible(fv, *ctx.mapper);
+                    if (!prompt_now) {
+                        if (jump_prompt_consumed) {
+                            ++jump_prompt_missing_streak;
+                            if (jump_prompt_missing_streak >= kAutoJumpPromptMissingStreakRequired) {
+                                jump_prompt_consumed = false;
+                                jump_prompt_missing_streak = 0;
+                            }
+                        } else {
+                            jump_prompt_missing_streak = 0;
+                        }
+                    } else {
+                        jump_prompt_missing_streak = 0;
+                        if (!jump_prompt_consumed) {
+                            const Point jp = ctx.mapper->point("jump_button");
+                            if (ctx.touch->click(jp.x, jp.y)) {
+                                jump_prompt_consumed = true;
+                                ++res.jumps;
+                                last_jump_t = now;
+                                if (res.jumps == 1 || res.jumps % 20 == 0) {
+                                    detail::emit_info(
+                                        ctx, "自动跳跃已触发 " + std::to_string(res.jumps) +
+                                                 " 次（检测到右侧黄色跳跃提示）。");
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         if (cfg.enable_auto_sprint) {
@@ -512,6 +599,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         ++res.footprints_claimed;
                         fp_acted = true;
                         fp_stalled_sig = {};
+                        reset_jump_prompt_missing_streak();
                     } else {
                         fp_stalled_sig = sig.clone();
                     }

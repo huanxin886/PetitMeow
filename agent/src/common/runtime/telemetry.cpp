@@ -23,9 +23,10 @@ std::string read_stamp_str(const JsonValue& stamp,
     return {};
 }
 
-// 敏感字段在 CONFIG_ACK 中统一脱敏，杜绝明文星码进入 stdout 或 SQLite。
+// 敏感字段在 CONFIG_ACK 中统一脱敏，杜绝明文星码/兑换码进入 stdout 或 SQLite。
 bool is_sensitive_generic_semantic_key(std::string_view key) noexcept {
-    return key == "star_code" || key == "visit_star_code";
+    return key == "star_code" || key == "visit_star_code" ||
+           key == "custom_codes" || key == "online_codes" || key == "skip_codes";
 }
 
 JsonValue sanitize_generic_semantic_value(std::string_view key, JsonValue value) {
@@ -282,7 +283,8 @@ std::string format_task_result_json(const TaskResultPayload& p) {
 }
 
 std::optional<std::string> format_pi_config_ack_line(std::string_view action_name,
-                                                     std::string_view custom_action_param_json) {
+                                                     std::string_view custom_action_param_json,
+                                                     bool ort_allow_spinning_disabled) {
     if (custom_action_param_json.empty()) {
         return std::nullopt;
     }
@@ -306,15 +308,16 @@ std::optional<std::string> format_pi_config_ack_line(std::string_view action_nam
     ack.set("sessionId", session_id);
     ack.set("taskName", task_name);
     ack.set("appliedConfigHash", config_hash);
-    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("ortAllowSpinningDisabled", ort_allow_spinning_disabled);
     ack.set("appliedSummary", summarize_applied_params(action_name, parsed.value));
     return std::string(kPrefixConfigAck) + ack.dump();
 }
 
 bool emit_pi_config_ack_if_present(const ProtocolEmitter& emitter,
                                    std::string_view action_name,
-                                   std::string_view custom_action_param_json) {
-    const auto line = format_pi_config_ack_line(action_name, custom_action_param_json);
+                                   std::string_view custom_action_param_json,
+                                   bool ort_allow_spinning_disabled) {
+    const auto line = format_pi_config_ack_line(action_name, custom_action_param_json, ort_allow_spinning_disabled);
     if (!line.has_value()) {
         return false;
     }
@@ -323,7 +326,8 @@ bool emit_pi_config_ack_if_present(const ProtocolEmitter& emitter,
 }
 
 GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_name,
-                                                        std::string_view custom_action_param_json) {
+                                                        std::string_view custom_action_param_json,
+                                                        bool ort_allow_spinning_disabled) {
     GenericConfigAckV2Result result{};
     if (custom_action_param_json.empty()) {
         return result;
@@ -389,7 +393,7 @@ GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_
     ack.set("sequence", sequence);
     ack.set("appliedConfigHash", config_hash);
     ack.set("semanticHash", result.semantic_hash);
-    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("ortAllowSpinningDisabled", ort_allow_spinning_disabled);
     ack.set("accepted", result.accepted);
     ack.set("rejectCode", result.reject_code);
     ack.set("rejectReason", result.reject_reason);
@@ -401,8 +405,10 @@ GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_
 
 bool emit_generic_config_ack_v2_if_present(const ProtocolEmitter& emitter,
                                            std::string_view action_name,
-                                           std::string_view custom_action_param_json) {
-    const GenericConfigAckV2Result res = evaluate_generic_config_ack_v2(action_name, custom_action_param_json);
+                                           std::string_view custom_action_param_json,
+                                           bool ort_allow_spinning_disabled) {
+    const GenericConfigAckV2Result res =
+        evaluate_generic_config_ack_v2(action_name, custom_action_param_json, ort_allow_spinning_disabled);
     if (res.has_stamp && !res.ack_line.empty()) {
         emitter.emit_raw_line(res.ack_line);
     }

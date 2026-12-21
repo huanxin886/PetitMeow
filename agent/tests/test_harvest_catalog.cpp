@@ -1,4 +1,5 @@
 #include "petit/harvest_catalog.hpp"
+#include "petit/tasks.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -95,6 +96,28 @@ int main() {
         auto m2 = catalog.match("未知幻影新物种");
         expect_true(!m2.matched, "unknown species should not match");
         expect_eq_str(m2.raw_text, "未知幻影新物种", "unknown keeps raw text");
+    }
+
+    // 6. #1275 作物/水果/料理防误判为赶海/昆虫生物，且不影响真实生物匹配
+    {
+        for (const char* non_creature : {
+                 "草莓", "菠萝", "凤梨", "仙人掌", "瘦小草莓", "奇异草莓",
+                 "丰硕草莓", "梦幻果王草莓", "草莓奶油蛋糕", "海胆龙虾汤",
+                 "独角仙米面包", "碎贝壳", "获得 草莓 ×2",
+             }) {
+            auto m = catalog.match(non_creature);
+            expect_true(!m.matched, (std::string("non-creature must not match: ") + non_creature).c_str());
+        }
+        for (const char* real_creature : {"草莓蟹", "海菠萝", "海仙人掌", "海胆", "独角仙"}) {
+            auto m = catalog.match(real_creature);
+            expect_true(m.matched, (std::string("real creature must still match: ") + real_creature).c_str());
+        }
+    }
+
+    // 7. Wave P1 交接：L3 繁体鱼名与图鉴查表归一验证
+    {
+        expect_eq_str(petit::normalize_fish_name("藍點銀鯧"), "蓝点银鲳", "normalize_fish_name_tw");
+        expect_eq_str(petit::HarvestCatalog::normalize_lookup_text("銀鯧 ×2"), "银鲳", "harvest_catalog_tw");
     }
 
     if (g_failures == 0) {

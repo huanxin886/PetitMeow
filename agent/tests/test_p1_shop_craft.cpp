@@ -749,6 +749,7 @@ PETIT_TEST(shop_bulk_buy_multi_item_tab_switch_skip_and_4step_exit) {
         R"({"items_list":"groceries:色彩罐头,groceries:灌木围栏,garden:水稻种子,fashion:盗火恐龙睡衣","max_batch":true,"loops":1,"auto_close":true})");
     const auto res = petit::run_shop_bulk_buy(ctx, cfg);
 
+    EXPECT_EQ(res.stop_reason, std::string(""));
     EXPECT_TRUE(res.ok);
     EXPECT_EQ(res.total_deals, 2);
     EXPECT_EQ(res.item_deals.at("色彩罐头"), 1);
@@ -1115,6 +1116,71 @@ PETIT_TEST(N68ShopPurchaseModalRequiresExactCatalogItemMatch) {
     const auto substr_hits = make_modal_ocr_hits("特级色彩罐头", "100");
     const auto v_substr = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, substr_hits, "色彩罐头", 999);
     EXPECT_TRUE(v_substr.status == petit::ShopModalCheckStatus::ItemNameMismatch);
+}
+
+// #932：商店自动寻路对话分类、3D大世界HUD优先拦截与配置解析
+PETIT_TEST(PR932ShopAutoNavigateDialogueChoiceAndHudGuard) {
+    // Forbidden 优先级高于 Shop / Submenu
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("我想卖东西") == petit::ShopDialogueChoiceKind::Forbidden);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("下次再来……") == petit::ShopDialogueChoiceKind::Forbidden);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("今天菜价怎么样") == petit::ShopDialogueChoiceKind::Forbidden);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("购买礼包") == petit::ShopDialogueChoiceKind::Forbidden);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("服装商城") == petit::ShopDialogueChoiceKind::Forbidden);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("我想买东西") == petit::ShopDialogueChoiceKind::Shop);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("逛逛商店") == petit::ShopDialogueChoiceKind::Shop);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("找你有点事") == petit::ShopDialogueChoiceKind::Submenu);
+    EXPECT_TRUE(petit::classify_shop_dialogue_choice("随便看看") == petit::ShopDialogueChoiceKind::Other);
+
+    EXPECT_TRUE(petit::is_shop_overworld_hud_text("活动中心"));
+    EXPECT_TRUE(petit::is_shop_overworld_hud_text("络米足迹"));
+    EXPECT_TRUE(petit::is_shop_overworld_hud_text("背包"));
+    EXPECT_FALSE(petit::is_shop_overworld_hud_text("杂货小物"));
+
+    const auto cfg = petit::ShopBulkBuyConfig::from_json(R"({"auto_navigate":true,"shop_npc_name":"格连"})");
+    EXPECT_TRUE(cfg.auto_navigate);
+    EXPECT_EQ(cfg.shop_npc_name, std::string("格连"));
+}
+
+// #1095：弹窗持有量严格提取、局部卡片像素差与静默漏结算只读核对
+PETIT_TEST(PR1095OwnedStockExtractAndCardCropMad) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image modal_max = make_mobile_shop_modal_frame(/*slider_max=*/true);
+    const auto modal = petit::ShopVision::detect_purchase_modal(modal_max.view(), mapper);
+    EXPECT_TRUE(modal.has_value());
+
+    // 1. 合法单一命中：相对位置 rx∈[0.43,0.61], ry∈[0.145,0.228], score>=0.90, [0-9]{1,7}
+    const int cx = modal->full_bbox.x + static_cast<int>(std::lround(modal->full_bbox.w * 0.52));
+    const int cy = modal->full_bbox.y + static_cast<int>(std::lround(modal->full_bbox.h * 0.185));
+    std::vector<petit::OcrHit> hits = {
+        {"128", {cx - 20, cy - 10, 40, 20}, 0.96},
+    };
+    const auto s_ok = petit::ShopVision::extract_modal_owned_stock(hits, *modal);
+    EXPECT_TRUE(s_ok.has_value());
+    EXPECT_EQ(*s_ok, 128);
+
+    // 2. 低置信度 (<0.90) 拒收
+    hits[0].score = 0.85;
+    EXPECT_FALSE(petit::ShopVision::extract_modal_owned_stock(hits, *modal).has_value());
+
+    // 3. 多重命中 fail-closed
+    hits[0].score = 0.98;
+    hits.push_back({"256", {cx - 10, cy - 10, 40, 20}, 0.97});
+    EXPECT_FALSE(petit::ShopVision::extract_modal_owned_stock(hits, *modal).has_value());
+
+    // 4. 局部卡片像素差：同帧 <2.0，改色帧 >=2.0
+    petit::Image altered = modal_max.clone();
+    const petit::Rect card_roi{500, 200, 80, 80};
+    EXPECT_TRUE(petit::ShopVision::compute_card_crop_mean_abs_diff(modal_max.view(), altered.view(), card_roi) < 0.01);
+    altered.fill_rect_bgr(card_roi, 10, 20, 30);
+    EXPECT_TRUE(petit::ShopVision::compute_card_crop_mean_abs_diff(modal_max.view(), altered.view(), card_roi) >= 2.0);
+}
+
+// Wave P1 交接项：验证 L3 normalize_shop_text 复用 L1 zh_text 繁简与繁中作物别名归一
+PETIT_TEST(WaveP1ZhTextNormalizeShopTextHandoff) {
+    EXPECT_EQ(petit::normalize_shop_text("馬鈴薯種子"), std::string("土豆种子"));
+    EXPECT_EQ(petit::normalize_shop_text("鳳梨種子"), std::string("菠萝种子"));
+    EXPECT_EQ(petit::normalize_shop_text("高麗菜種子"), std::string("卷心菜种子"));
+    EXPECT_EQ(petit::normalize_shop_text("繽紛園藝"), std::string("缤纷园艺"));
 }
 
 int main() {

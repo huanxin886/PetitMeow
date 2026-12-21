@@ -173,6 +173,8 @@ struct RedeemCodesResult {
 
 // 将 6..18 位数字 UID 单向哈希为 "acct_<16位小写hex>"；非法输入返回空串（严禁明文 UID 落盘或写日志）。
 std::string hash_account_uid_for_storage(std::string_view raw_text);
+// 对兑换码日志脱敏（长度 <= 4 输出 "***"，否则保留首 2 位 + "***" + 尾 2 位），严禁明文兑换码写入日志。
+std::string mask_redeem_code_for_log(std::string_view code);
 std::vector<std::string> load_builtin_redeem_codes(const ResourceResolver* resolver);
 std::vector<std::string> merge_redeem_codes(const RedeemCodesConfig& cfg, const ResourceResolver* resolver);
 RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cfg);
@@ -563,6 +565,12 @@ struct PatrolFishingConfig {
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;
+    // #933 海岸钓鱼食物耗尽时自动触发格连采购+便携厨具烹饪补给（默认关闭）
+    bool auto_resupply_food = false;
+    std::string resupply_recipe = "肉饼蒸蛋";
+    int resupply_shop_loops = 10;          // [1, 50]
+    std::string resupply_max_quality = "blue";
+    int max_resupplies = 3;                // [1, 10]
     bool auto_claim_footprints = true;
     FootprintsScheduleConfig footprints_schedule{};
     bool custom_stop = false;
@@ -963,6 +971,7 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
 // ---- 5. 常驻探索辅助 / 烹饪 / 拾取 / 捕虫 / 钳子 / 节拍演奏 / UI 诊断 ----
 struct ExplorationAssistConfig {
     bool enable_rhythm = true;
+    bool enable_rhythm_audio = true; // PR #145：音频识别节奏挑战（不可用或静音时自动回退视觉）
     bool enable_dialogue = true;
     bool enable_auto_eat = true;
     bool enable_auto_reel = true;
@@ -1075,6 +1084,7 @@ ExplorationAssistResult run_auto_tongs(TaskContext& ctx, const YellowCatchTaskCo
 struct AutoRhythmConfig {
     int max_songs = 0;          // [0, 50]
     int replay_bias_ms = -15;   // [-100, 100]
+    bool enable_rhythm_audio = true; // PR #145：音频识别节奏挑战（不可用或静音时自动回退视觉）
     double max_wait_s = 0.0;    // 单测可选
 
     static AutoRhythmConfig from_json(std::string_view json_text);
@@ -1091,6 +1101,68 @@ struct AutoRhythmResult {
 };
 
 AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg);
+
+// 星空街市循环节奏挑战（对标上游 PR #992）：自动报名、俯仰标定、展牌视觉寻路、匹配/提前开始、演奏与结算确认闭环。
+struct RhythmChallengeConfig {
+    int rounds = 2;                      // [1, 9999]
+    int interval_s = 60;                 // [1, 9999] 未满员时尝试“提前开始”的间隔（秒）
+    int replay_bias_ms = -15;            // [-100, 100]
+    bool enable_rhythm_audio = true;     // 音频优先 + 视觉 24 谱面对齐回退
+    double pitch_target_u = 0.60;        // 首次报名前固定的镜头归一化俯仰位置
+    double pitch_tolerance_u = 0.025;    // 俯仰标定允许误差
+    bool skip_pitch_init = false;        // 离线单测可选
+    double first_signup_timeout_s = 45.0;
+    double next_signup_timeout_s = 100.0;
+    double queue_lost_timeout_s = 120.0;
+    double settle_timeout_s = 100.0;
+
+    static std::optional<int> parse_positive_1_9999(std::string_view text);
+    static RhythmChallengeConfig from_json(std::string_view json_text, std::string* error_out = nullptr);
+};
+
+struct RhythmChallengeResult {
+    bool ok = true;
+    int rounds_completed = 0;
+    int rounds_target = 0;
+    int bars_replayed = 0;
+    int notes_played = 0;
+    std::string message;
+};
+
+// 从单次全屏 OCR 结果中识别节奏挑战界面状态（对标上游 PR #992 Screen）。
+class RhythmChallengeScreen {
+public:
+    RhythmChallengeScreen(const CoordMapper& mapper, const std::vector<OcrHit>& hits);
+
+    const OcrHit* find_exact_or_sub(std::string_view pattern, const Rect& ref_roi_720) const;
+    const OcrHit* find_any(const std::vector<std::string_view>& keywords,
+                           const Rect& ref_roi_720,
+                           bool exact_match = false) const;
+
+    std::optional<int> seats() const;
+    const OcrHit* queue_badge() const;
+    bool queued() const;
+    const OcrHit* early_vote() const;
+    bool result() const;
+    bool stage_intro() const;
+    bool stage_busy() const;
+
+private:
+    struct NormHit {
+        std::string text;
+        OcrHit box;
+    };
+    Rect map_ref_roi(const Rect& ref_roi_720) const;
+
+    int frame_w_ = 1280;
+    int frame_h_ = 720;
+    std::vector<NormHit> hits_;
+};
+
+// 检测选中曲目/难度按钮是否呈黄色高亮底色（HSV 黄色占比 > 38%）。
+bool is_rhythm_yellow_selected(const ImageView& frame_bgr, const Rect& box);
+
+RhythmChallengeResult run_rhythm_challenge(TaskContext& ctx, const RhythmChallengeConfig& cfg);
 
 struct InspectUiConfig {
     std::string tag = "manual";
