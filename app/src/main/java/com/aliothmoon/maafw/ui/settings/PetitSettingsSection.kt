@@ -376,9 +376,9 @@ internal fun DataAndBackupSection(
             onClick = onOpenFishingStats,
         )
         MaaSettingNavRow(
-            title = "杂交种花工作台",
+            title = stringResource(R.string.flower_workbench_title),
             icon = Icons.Outlined.LocalFlorist,
-            info = "多目标花圃排布求解、精确产出分布预测、母本库存推荐与自动摆阵参数导出",
+            info = stringResource(R.string.flower_workbench_summary),
             onClick = onOpenFlowerWorkbench,
         )
         MaaSettingSwitchRow(

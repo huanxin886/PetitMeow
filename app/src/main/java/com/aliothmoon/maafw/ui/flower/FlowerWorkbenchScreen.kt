@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,10 +64,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.flower.BoundaryMode
 import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
 import com.aliothmoon.maafw.flower.FlowerCatalog
@@ -91,10 +94,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-private enum class FlowerTab(val label: String) {
-    PLANNER("杂交求解"),
-    STOCK("库存与推荐"),
-    HANDBOOK("图鉴与解锁"),
+private enum class FlowerTab(@param:StringRes val labelRes: Int) {
+    PLANNER(R.string.flower_workbench_tab_planner),
+    STOCK(R.string.flower_workbench_tab_stock),
+    HANDBOOK(R.string.flower_workbench_tab_handbook),
 }
 
 private data class SolvedUiBundle(
@@ -236,16 +239,22 @@ fun FlowerWorkbenchScreen(
         modifier = modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
-                title = { Text("杂交种花工作台") },
+                title = { Text(stringResource(R.string.flower_workbench_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.flower_workbench_back),
+                        )
                     }
                 },
                 actions = {
                     if (activeTab == FlowerTab.PLANNER) {
                         IconButton(onClick = { solveTrigger++ }) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "重新求解")
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.flower_workbench_re_solve),
+                            )
                         }
                     }
                 },
@@ -262,7 +271,7 @@ fun FlowerWorkbenchScreen(
                     Tab(
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
-                        text = { Text(tab.label) },
+                        text = { Text(stringResource(tab.labelRes)) },
                     )
                 }
             }
@@ -332,7 +341,11 @@ fun FlowerWorkbenchScreen(
                         )
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("flower_placement", payload))
-                        Toast.makeText(context, "已复制自动摆阵参数 JSON", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.flower_workbench_copied_placement_json),
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     },
                 )
 
@@ -395,7 +408,7 @@ private fun PlannerTabContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = "1. 选择花种") {
+            SectionCard(title = stringResource(R.string.flower_workbench_step_family)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -412,7 +425,7 @@ private fun PlannerTabContent(
         }
 
         item {
-            SectionCard(title = "2. 选择目标配方（支持共亲本多目标）") {
+            SectionCard(title = stringResource(R.string.flower_workbench_step_recipe)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -435,14 +448,14 @@ private fun PlannerTabContent(
         }
 
         item {
-            SectionCard(title = "3. 场地与浇水参数") {
+            SectionCard(title = stringResource(R.string.flower_workbench_step_params)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StepperControl("行数", rows, 3, 9, onRowsChange)
-                    StepperControl("列数", cols, 3, 9, onColsChange)
+                    StepperControl(stringResource(R.string.flower_workbench_rows), rows, 3, 9, onRowsChange)
+                    StepperControl(stringResource(R.string.flower_workbench_cols), cols, 3, 9, onColsChange)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -450,40 +463,40 @@ private fun PlannerTabContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StepperControl("好友浇水", guestWaterCount, 0, 4, onGuestWaterChange)
-                    StepperControl("NPC浇水", npcWaterCount, 0, 4, onNpcWaterChange)
+                    StepperControl(stringResource(R.string.flower_workbench_guest_water), guestWaterCount, 0, 4, onGuestWaterChange)
+                    StepperControl(stringResource(R.string.flower_workbench_npc_water), npcWaterCount, 0, 4, onNpcWaterChange)
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = spaceMode == SpaceMode.CUSTOM,
                         onClick = { onSpaceModeChange(SpaceMode.CUSTOM) },
-                        label = { Text("自定义场地") },
+                        label = { Text(stringResource(R.string.flower_workbench_space_custom)) },
                     )
                     FilterChip(
                         selected = spaceMode == SpaceMode.UNBOUNDED,
                         onClick = { onSpaceModeChange(SpaceMode.UNBOUNDED) },
-                        label = { Text("无界外扩") },
+                        label = { Text(stringResource(R.string.flower_workbench_space_unbounded)) },
                     )
                     FilterChip(
                         selected = boundaryMode == BoundaryMode.OPEN_GRASS,
                         onClick = { onBoundaryModeChange(BoundaryMode.OPEN_GRASS) },
-                        label = { Text("四周草地") },
+                        label = { Text(stringResource(R.string.flower_workbench_boundary_open_grass)) },
                     )
                     FilterChip(
                         selected = boundaryMode == BoundaryMode.WALLED,
                         onClick = { onBoundaryModeChange(BoundaryMode.WALLED) },
-                        label = { Text("四周封边") },
+                        label = { Text(stringResource(R.string.flower_workbench_boundary_walled)) },
                     )
                     FilterChip(
                         selected = objective == SolveObjective.MAX_EXPECTED,
                         onClick = { onObjectiveChange(SolveObjective.MAX_EXPECTED) },
-                        label = { Text("最高期望") },
+                        label = { Text(stringResource(R.string.flower_workbench_obj_max_expected)) },
                     )
                     FilterChip(
                         selected = objective == SolveObjective.MAX_JUDGMENTS,
                         onClick = { onObjectiveChange(SolveObjective.MAX_JUDGMENTS) },
-                        label = { Text("最多判定") },
+                        label = { Text(stringResource(R.string.flower_workbench_obj_max_judgments)) },
                     )
                 }
                 Spacer(Modifier.height(4.dp))
@@ -492,7 +505,7 @@ private fun PlannerTabContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("严格零副产物（避免混色串花）", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.flower_workbench_strict_no_byproduct), style = MaterialTheme.typography.bodyMedium)
                     Switch(
                         checked = strictNoByproduct,
                         onCheckedChange = onStrictNoByproductChange,
@@ -502,7 +515,7 @@ private fun PlannerTabContent(
         }
 
         item {
-            SectionCard(title = "4. 推荐阵型与产出预测（自定义场地点击格子切换障碍）") {
+            SectionCard(title = stringResource(R.string.flower_workbench_step_result)) {
                 if (solving) {
                     Row(
                         modifier = Modifier
@@ -513,11 +526,11 @@ private fun PlannerTabContent(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(12.dp))
-                        Text("正在计算最优杂交阵型与精确分布…")
+                        Text(stringResource(R.string.flower_workbench_solving))
                     }
                 } else if (solvedBundle == null) {
                     Text(
-                        "请至少选择一个目标配方。",
+                        stringResource(R.string.flower_workbench_select_recipe_hint),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -526,16 +539,15 @@ private fun PlannerTabContent(
                     val eval = solvedBundle.evaluation
                     val y = solvedBundle.yieldEstimate
                     val methodTag = when (y.estimationMethod) {
-                        YieldEstimationMethod.EXACT -> "精确 DP"
-                        YieldEstimationMethod.MONTE_CARLO -> "确定性 MC"
+                        YieldEstimationMethod.EXACT -> stringResource(R.string.flower_workbench_method_exact_dp)
+                        YieldEstimationMethod.MONTE_CARLO -> stringResource(R.string.flower_workbench_method_deterministic_mc)
                     }
                     val atLeastTwo = y.pmf.drop(2).sum().coerceIn(0.0, 1.0)
                     val atLeastThree = y.pmf.drop(3).sum().coerceIn(0.0, 1.0)
 
                     Text(
-                        text = String.format(
-                            Locale.US,
-                            "预计日产 %.2f 株 · 母本 %d 株 · 出苗位 %d 个 · %s",
+                        text = stringResource(
+                            R.string.flower_workbench_yield_summary_fmt,
                             y.expectedTargetYield,
                             eval.plantedCount,
                             eval.activeSpawnSlots,
@@ -546,9 +558,8 @@ private fun PlannerTabContent(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = String.format(
-                            Locale.US,
-                            "单日 ≥1株: %.1f%%  |  ≥2株: %.1f%%  |  ≥3株: %.1f%%",
+                        text = stringResource(
+                            R.string.flower_workbench_yield_prob_fmt,
                             y.atLeastOneProb * 100.0,
                             atLeastTwo * 100.0,
                             atLeastThree * 100.0,
@@ -559,7 +570,7 @@ private fun PlannerTabContent(
                     if (eval.byproductJudgments > 0) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "注意：含 ${eval.byproductJudgments} 次副产物串色判定",
+                            text = stringResource(R.string.flower_workbench_byproduct_warning_fmt, eval.byproductJudgments),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -630,7 +641,7 @@ private fun PlannerTabContent(
                     // PMF bars
                     if (y.pmf.size > 1) {
                         Spacer(Modifier.height(12.dp))
-                        Text("单日目标产出概率分布", style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.flower_workbench_pmf_title), style = MaterialTheme.typography.labelMedium)
                         Spacer(Modifier.height(4.dp))
                         val maxK = minOf(y.pmf.size - 1, 6)
                         for (k in 0..maxK) {
@@ -641,7 +652,7 @@ private fun PlannerTabContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "${k}株",
+                                    text = stringResource(R.string.flower_workbench_pmf_count_fmt, k),
                                     modifier = Modifier.width(34.dp),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -668,7 +679,7 @@ private fun PlannerTabContent(
                     ) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("复制自动摆阵参数 JSON")
+                        Text(stringResource(R.string.flower_workbench_copy_placement_json))
                     }
                 }
             }
@@ -700,10 +711,10 @@ private fun StockTabContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = "智能杂交推荐（基于当前库存）") {
+            SectionCard(title = stringResource(R.string.flower_workbench_recommend_title)) {
                 if (recommendations.isEmpty()) {
                     Text(
-                        "录入任意 2 株可杂交母本库存后，将自动推荐下一步可解锁配方。",
+                        stringResource(R.string.flower_workbench_recommend_empty),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -714,6 +725,11 @@ private fun StockTabContent(
                         val targetName = FlowerCatalog.getFlowerZhColorName(rec.family, rec.result)
                         val p1 = FlowerCatalog.getFlowerZhColorName(rec.family, rec.parentA)
                         val p2 = FlowerCatalog.getFlowerZhColorName(rec.family, rec.parentB)
+                        val selfCrossSuffix = if (rec.selfCross) {
+                            stringResource(R.string.flower_workbench_self_cross_suffix)
+                        } else {
+                            ""
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -726,13 +742,13 @@ private fun StockTabContent(
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    "配方: $p1 + $p2" + if (rec.selfCross) "（自交）" else "",
+                                    stringResource(R.string.flower_workbench_recipe_fmt, p1, p2) + selfCrossSuffix,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             MaaOutlinedButton(onClick = { onOpenRecipeInPlanner(rec.recipe) }) {
-                                Text("去求解")
+                                Text(stringResource(R.string.flower_workbench_go_solve))
                             }
                         }
                     }
@@ -741,7 +757,7 @@ private fun StockTabContent(
         }
 
         item {
-            SectionCard(title = "库存录入（按花种）") {
+            SectionCard(title = stringResource(R.string.flower_workbench_stock_input_title)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -757,7 +773,11 @@ private fun StockTabContent(
                 Spacer(Modifier.height(8.dp))
                 groupedTiers.forEach { (gen, pairs) ->
                     Text(
-                        text = if (gen == 0) "基础花色" else "第 ${gen} 代杂交花色",
+                        text = if (gen == 0) {
+                            stringResource(R.string.flower_workbench_base_colors)
+                        } else {
+                            stringResource(R.string.flower_workbench_gen_colors_fmt, gen)
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
@@ -821,7 +841,7 @@ private fun HandbookTabContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = "选择花种") {
+            SectionCard(title = stringResource(R.string.flower_workbench_select_family)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -839,13 +859,18 @@ private fun HandbookTabContent(
 
         if (stages.isNotEmpty()) {
             item {
-                SectionCard(title = "当前解锁路径（${stages.size} 个阶段）") {
+                val listSep = stringResource(R.string.flower_workbench_list_sep)
+                SectionCard(title = stringResource(R.string.flower_workbench_unlock_path_title_fmt, stages.size)) {
                     stages.forEachIndexed { idx, stageRecipes ->
                         val targetNames = stageRecipes.map { r ->
                             FlowerCatalog.getFlowerZhColorName(r.family, r.result)
                         }.distinct()
                         Text(
-                            text = "第 ${idx + 1} 阶段：${targetNames.joinToString("、")}",
+                            text = stringResource(
+                                R.string.flower_workbench_unlock_stage_fmt,
+                                idx + 1,
+                                targetNames.joinToString(listSep),
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -854,7 +879,13 @@ private fun HandbookTabContent(
         }
 
         items(groupedTiers.entries.toList()) { (gen, pairs) ->
-            SectionCard(title = if (gen == 0) "基础花色图鉴" else "第 ${gen} 代杂交图鉴") {
+            SectionCard(
+                title = if (gen == 0) {
+                    stringResource(R.string.flower_workbench_base_handbook)
+                } else {
+                    stringResource(R.string.flower_workbench_gen_handbook_fmt, gen)
+                },
+            ) {
                 pairs.forEachIndexed { idx, (colorId, _) ->
                     if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                     val swatch = FlowerCatalog.getSwatch(colorId)
@@ -872,10 +903,16 @@ private fun HandbookTabContent(
                                 fontWeight = FontWeight.Medium,
                             )
                             if (detail != null) {
+                                val qualityText = stringResource(R.string.flower_workbench_quality_fmt, detail.quality)
+                                val priceSuffix = if (detail.price > 0) {
+                                    stringResource(R.string.flower_workbench_price_suffix_fmt, detail.price)
+                                } else {
+                                    ""
+                                }
                                 Text(
                                     text = buildString {
-                                        append("品质 ${detail.quality}")
-                                        if (detail.price > 0) append(" · 售价 ${detail.price}")
+                                        append(qualityText)
+                                        append(priceSuffix)
                                         if (detail.description.isNotBlank()) {
                                             append(" · ")
                                             append(detail.description.take(36))

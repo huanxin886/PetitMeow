@@ -115,10 +115,10 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 6404626,
-      "sha256": "85ebe6ce98bc816fc1726cbffe5b9ed93871a769824d96d6cb011ab1a931c417",
+      "size": 6427764,
+      "sha256": "5e11d4245fb4bee2f507aa5fd2cfa7443f6ba63bc40c79bc1beb8b3ea4466880",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@263e0298 resource/model/fish/fish_det.onnx (v9 clean COCO retrain, Opset 13 + FP16-B)"
+      "source": "architect9331/MaaPetit@c10cfce PR #1339 resource/model/fish/fish_det.onnx (v8 multi-lighting + hot-spring water fish_hs_v3_last, Opset 13 + FP16-B)"
     },
     {
       "path": "resource/model/detect/fishing/fish_det_int8.onnx",
@@ -170,9 +170,9 @@
       "role": "inland_water_line_segmenter_v7",
       "required": false,
       "size": 3829480,
-      "sha256": "10fbd30187d98fa6cc72435fb829b189ebcd0b176f72fe2d54d857a095e53f04",
+      "sha256": "ea15a4acfde20050cbb49e736059c69b9bb3a937053ce3409657a81968b55670",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@dae0e55 resource/model/inland/inland_seg.onnx (v7 clean retrain 4-class 480x288 multi-lighting FP16-B ONNX, PR #1199)"
+      "source": "architect9331/MaaPetit@c10cfce PR #1339 resource/model/inland/inland_seg.onnx (inland_seg_v8_hotspring_v2 4-class 480x288 multi-lighting + hot-spring FP16-B ONNX)"
     },
     {
       "path": "resource/model/inland/inland_seg_v7_int8.onnx",

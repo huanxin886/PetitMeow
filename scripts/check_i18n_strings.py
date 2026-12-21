@@ -45,7 +45,12 @@ ALLOWLIST = PROJECT_ROOT / "scripts" / "chinese_literal_allowlist.tsv"
 SOURCE_EXTENSIONS = {".kt", ".java"}
 # 纯游戏内 OCR 鱼种/词典静态数据表（非界面文案，不纳入 UI 中文字面量扫描）
 DATA_CATALOG_FILES = {
+    "com/aliothmoon/maafw/flower/FlowerCatalog.kt",
+    "com/aliothmoon/maafw/flower/FlowerModels.kt",
     "com/aliothmoon/maafw/stats/FishRarityCatalog.kt",
+    "com/aliothmoon/maafw/stats/FishingSpeciesHabitat.kt",
+    "com/aliothmoon/maafw/stats/HarvestCatalog.kt",
+    "com/aliothmoon/maafw/stats/NeighborHandbookStore.kt",
     "com/aliothmoon/maafw/stats/ZhTextNormalizer.kt",
     "com/aliothmoon/maafw/ui/options/ShopBuyCatalog.kt",
 }
