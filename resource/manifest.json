@@ -10,10 +10,10 @@
     "overrides_dir": "overrides"
   },
   "tasks": {
-    "count": 38,
+    "count": 41,
     "groups": 6,
     "presets": 8,
-    "options": 304
+    "options": 314
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
