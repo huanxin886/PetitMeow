@@ -215,7 +215,67 @@ Result<bool> HarvestCatalog::load_default(const ResourceResolver& resolver) {
     if (!path.has_value()) {
         return Result<bool>::failure("harvest_catalog: data/harvest_catalog.json not found");
     }
-    return load_from_file(*path);
+    auto res = load_from_file(*path);
+    if (!res.ok()) return res;
+    if (const auto recipes_path = resolver.resolve_data("cuisine_recipes.json"); recipes_path.has_value()) {
+        std::ifstream ifs(*recipes_path, std::ios::binary);
+        if (ifs.is_open()) {
+            std::ostringstream oss;
+            oss << ifs.rdbuf();
+            load_non_creature_recipes_json(oss.str());
+        }
+    }
+    return res;
+}
+
+void HarvestCatalog::load_non_creature_recipes_json(std::string_view recipes_json) {
+    auto parsed = parse_json(recipes_json);
+    if (!parsed.ok() || !parsed.value.is_array()) return;
+    for (const JsonValue& item : parsed.value.as_array()) {
+        if (!item.is_object()) continue;
+        for (const char* field : {"name", "id"}) {
+            if (const auto* v = item.find(field); v && v->is_string()) {
+                const std::string norm = normalize_lookup_text(v->as_string());
+                if (!norm.empty() && by_norm_key_.find(norm) == by_norm_key_.end()) {
+                    non_creature_names_.insert(norm);
+                }
+            }
+        }
+    }
+}
+
+bool HarvestCatalog::is_known_non_creature(std::string_view normalized_text) const {
+    if (normalized_text.empty()) return false;
+    const std::string key(normalized_text);
+    // 真实生物规范名与别名永远优先，绝不被误杀
+    if (by_norm_key_.find(key) != by_norm_key_.end()) return false;
+    if (non_creature_names_.find(key) != non_creature_names_.end()) return true;
+
+    // 作物品质/大小前缀剥离（如 瘦小草莓 / 奇异草莓 / 丰硕草莓 / 梦幻果王草莓）
+    static constexpr std::string_view kCropGradePrefixes[] = {
+        "梦幻果王", "果王", "瘦小", "奇异", "丰硕", "特大", "巨型", "精品", "新鲜",
+    };
+    for (std::string_view p : kCropGradePrefixes) {
+        if (starts_with(key, p) && key.size() > p.size()) {
+            const std::string rest(key.substr(p.size()));
+            if (non_creature_names_.find(rest) != non_creature_names_.end()) {
+                return true;
+            }
+        }
+    }
+
+    // 常见料理成品后缀（防止含生物食材名的料理如 海胆龙虾汤 / 独角仙米面包 / 草莓奶油蛋糕 命中子串匹配）
+    static constexpr std::string_view kDishSuffixes[] = {
+        "蛋糕", "面包", "披萨", "汉堡", "三明治", "沙拉", "果汁", "果茶", "花茶",
+        "奶茶", "奶昔", "布丁", "饼干", "冰淇淋", "炒饭", "烩饭", "拉面", "寿司",
+        "烤串", "果酱", "汽水", "苏打", "浓汤", "龙虾汤", "鲜汤", "米饭", "意面",
+    };
+    for (std::string_view suf : kDishSuffixes) {
+        if (ends_with(key, suf) && key.size() > suf.size()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void HarvestCatalog::rebuild_index() {
@@ -223,6 +283,7 @@ void HarvestCatalog::rebuild_index() {
     by_name_.clear();
     by_norm_key_.clear();
     keys_by_length_desc_.clear();
+    non_creature_names_.clear();
 
     auto register_key = [&](std::string_view raw_key, std::size_t idx) {
         const std::string norm = normalize_lookup_text(raw_key);
@@ -243,6 +304,23 @@ void HarvestCatalog::rebuild_index() {
         if (!sp.name_en.empty()) register_key(sp.name_en, i);
         for (const auto& alias : sp.aliases) {
             register_key(alias, i);
+        }
+    }
+
+    // #1275 内置已知非生物作物/水果/材料表（自动剔除与真实生物冲突项）
+    static constexpr std::string_view kBuiltinNonCreatures[] = {
+        "草莓", "菠萝", "凤梨", "仙人掌", "苹果", "橘子", "橙子", "柠檬", "桃子",
+        "西瓜", "葡萄", "蓝莓", "香蕉", "樱桃", "椰子", "芒果", "梨", "石榴",
+        "番茄", "土豆", "胡萝卜", "南瓜", "小麦", "玉米", "洋葱", "辣椒", "茄子",
+        "蘑菇", "香菇", "松茸", "碎贝壳", "贝壳", "海草", "海带", "木材", "木头",
+        "石头", "矿石", "泥土", "杂草", "树枝", "野花", "花瓣", "牛奶", "鸡蛋",
+        "黄油", "面粉", "砂糖", "蜂蜜", "咖啡豆", "茶叶", "奶油", "芝士",
+        "草莓奶油蛋糕", "海胆龙虾汤", "独角仙米面包",
+    };
+    for (std::string_view item : kBuiltinNonCreatures) {
+        const std::string norm = normalize_lookup_text(item);
+        if (!norm.empty() && by_norm_key_.find(norm) == by_norm_key_.end()) {
+            non_creature_names_.insert(norm);
         }
     }
 
@@ -282,6 +360,11 @@ HarvestMatchResult HarvestCatalog::match(std::string_view raw_ocr, std::string_v
         }
         // 即使 kind_hint 不同，精确命中已知生物名仍优于误判为未识别
         return fill_match(it->second);
+    }
+
+    // #1275 已知非生物作物/料理/材料防护：禁止在子串或截断回退阶段误判为赶海/昆虫生物
+    if (is_known_non_creature(res.normalized_text)) {
+        return res;
     }
 
     // 2. 最长包含匹配（用于整行 Toast 包含前缀/杂字时，要求候选名足够长以防误匹配）
