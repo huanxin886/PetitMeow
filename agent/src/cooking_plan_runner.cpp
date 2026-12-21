@@ -466,6 +466,63 @@ bool is_quality_cap_stop(std::string_view stop_reason) {
            stop_reason == "radiant_slot";
 }
 
+bool is_ingredient_allowed_for_appliance(std::string_view tag_or_category,
+                                         std::string_view appliance) {
+    if (appliance == "juicer") {
+        if (tag_or_category == "aquatic" ||
+            tag_or_category == "any_fish" ||
+            tag_or_category == "freshwater_fish" ||
+            tag_or_category == "sea_fish") {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<int> inventory_tabs_for_slot(const std::vector<std::string>& accepts,
+                                         std::string_view appliance) {
+    bool is_mixed = false;
+    for (const auto& tag : accepts) {
+        if (tag == "veg_dish" || tag == "meat_dish") {
+            is_mixed = true;
+            break;
+        }
+    }
+    if (is_mixed) {
+        if (appliance == "juicer") {
+            return {1, 5, 6, 2, 7, 4};
+        }
+        return {1, 5, 6, 2, 7, 4, 3};
+    }
+
+    // 与上游 INVENTORY_TABS 保持一致：1=果蔬/水果, 2=肉蛋奶, 3=鱼类, 4=贝类海产, 5=蘑菇, 6=花卉, 7=谷物/调料
+    std::vector<int> tabs;
+    auto push_unique = [&](int idx) {
+        if (appliance == "juicer" && idx == 3) return;
+        if (std::find(tabs.begin(), tabs.end(), idx) == tabs.end()) {
+            tabs.push_back(idx);
+        }
+    };
+    for (const auto& tag : accepts) {
+        if (tag == "any_fish" || tag == "freshwater_fish" || tag == "sea_fish" || tag == "aquatic") {
+            push_unique(3);
+        } else if (tag == "shellfish" || tag == "coastal") {
+            push_unique(4);
+        } else if (tag == "mushroom") {
+            push_unique(5);
+        } else if (tag == "flower") {
+            push_unique(6);
+        } else if (tag == "any_fruit" || tag == "apple" || tag == "vegetable") {
+            push_unique(1);
+        } else if (tag == "meat" || tag == "egg" || tag == "milk") {
+            push_unique(2);
+        } else if (!tag.empty()) {
+            push_unique(7);
+        }
+    }
+    return tabs;
+}
+
 Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
     CookingPlanSpec spec{};
     const std::string trimmed = trim_copy(json_text);
@@ -537,6 +594,7 @@ Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
                 CookingPlanEntry e{};
                 if (const auto* id = item.find("recipe_id"); id) e.recipe_id = id->as_string();
                 if (const auto* nm = item.find("recipe_name"); nm) e.recipe_name = nm->as_string();
+                if (const auto* ap = item.find("appliance"); ap) e.appliance = ap->as_string();
                 if (e.recipe_name.empty()) {
                     if (const auto* nm2 = item.find("name"); nm2) e.recipe_name = nm2->as_string();
                 }

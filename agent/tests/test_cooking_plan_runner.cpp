@@ -201,6 +201,27 @@ PETIT_TEST(RecipeScanCompletenessAndIngredientBudget) {
     EXPECT_FALSE(bad.ok());
 }
 
+PETIT_TEST(JuicerMixedDrinkExcludesFishIngredients) {
+    // PR #1277：榨汁机排除鱼类/水产，但保留贝类与其他厨具
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("any_fish", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("freshwater_fish", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("sea_fish", "juicer"));
+    EXPECT_FALSE(petit::is_ingredient_allowed_for_appliance("aquatic", "juicer"));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("shellfish", "juicer"));
+    EXPECT_TRUE(petit::is_ingredient_allowed_for_appliance("any_fish", "pot"));
+
+    const auto juicer_tabs = petit::inventory_tabs_for_slot({"veg_dish", "meat_dish"}, "juicer");
+    EXPECT_EQ(juicer_tabs.size(), std::size_t{6});
+    EXPECT_TRUE(std::find(juicer_tabs.begin(), juicer_tabs.end(), 3) == juicer_tabs.end());
+
+    const auto pot_tabs = petit::inventory_tabs_for_slot({"veg_dish", "meat_dish"}, "pot");
+    EXPECT_EQ(pot_tabs.size(), std::size_t{7});
+    EXPECT_TRUE(std::find(pot_tabs.begin(), pot_tabs.end(), 3) != pot_tabs.end());
+
+    const auto juicer_fish_only = petit::inventory_tabs_for_slot({"any_fish"}, "juicer");
+    EXPECT_TRUE(juicer_fish_only.empty());
+}
+
 } // namespace
 
 int main() {

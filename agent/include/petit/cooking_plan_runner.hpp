@@ -150,6 +150,16 @@ enum class CookPlanOutcome {
 CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason);
 bool is_quality_cap_stop(std::string_view stop_reason);
 
+// ---- #1277 榨汁机混合饮品排除鱼类食材 ----
+
+// 判断某食材标签/分类是否允许放入指定厨具（juicer 排除 aquatic/any_fish/freshwater_fish/sea_fish，贝类及其他厨具不受限）。
+bool is_ingredient_allowed_for_appliance(std::string_view tag_or_category,
+                                         std::string_view appliance);
+
+// 返回自由烹饪食材栏需要检索的分类页签索引（1..7，其中 3=水产鱼类；juicer 混合饮品自动剔除页签 3）。
+std::vector<int> inventory_tabs_for_slot(const std::vector<std::string>& accepts,
+                                         std::string_view appliance = "");
+
 struct PlanIngredientReq {
     std::string name;
     int count = 1;
@@ -158,6 +168,7 @@ struct PlanIngredientReq {
 struct CookingPlanEntry {
     std::string recipe_id;
     std::string recipe_name;
+    std::string appliance;
     int target_count = 0; // 0 表示不限/跳过
     bool mastered = false;
     bool unlock_first = false;

@@ -25,6 +25,23 @@ object CookingPlanner {
 
     private val lenientJson = Json { ignoreUnknownKeys = true }
 
+    /** PR #1277：榨汁机不可放入的鱼类食材标签（贝类/海鲜及其他厨具不受限）。 */
+    val FISH_INGREDIENT_TAGS: Set<String> = setOf("any_fish", "freshwater_fish", "sea_fish")
+
+    /** PR #1277：判断指定食材标签或大类是否允许放入给定厨具。 */
+    fun isIngredientAllowedForAppliance(
+        ingredientToken: String,
+        appliance: CookingAppliance,
+        materialCategory: String? = null,
+    ): Boolean {
+        if (appliance == CookingAppliance.JUICER) {
+            if (materialCategory.equals("aquatic", ignoreCase = true)) return false
+            val norm = ingredientToken.trim().lowercase(Locale.ROOT)
+            if (norm in FISH_INGREDIENT_TAGS || norm == "aquatic") return false
+        }
+        return true
+    }
+
     /** 解析 `cuisine_recipes.json` 与可选 `cuisine_unlocks.json`。 */
     fun parseCatalog(recipesJson: String, unlocksJson: String? = null): List<CookingRecipe> {
         val unlocksMap: Map<String, String> = if (!unlocksJson.isNullOrBlank()) {
@@ -224,7 +241,7 @@ object CookingPlanner {
         val probe = stock.toMutableMap()
         var canMakeFirst = true
         for (slot in recipe.ingredients) {
-            val chosen = pickBestIngredientKey(slot, probe)
+            val chosen = pickBestIngredientKey(slot, probe, recipe.appliance)
             if (chosen == null) {
                 canMakeFirst = false
                 firstMissing.add(slot.label)
@@ -240,7 +257,7 @@ object CookingPlanner {
             var ok = true
             val snapshot = stock.toMutableMap()
             for (slot in recipe.ingredients) {
-                val chosen = pickBestIngredientKey(slot, snapshot)
+                val chosen = pickBestIngredientKey(slot, snapshot, recipe.appliance)
                 if (chosen == null) {
                     ok = false
                     break
@@ -335,7 +352,7 @@ object CookingPlanner {
             // 模拟扣减库存
             repeat(dishesToMake) {
                 for (slot in next.recipe.ingredients) {
-                    val key = pickBestIngredientKey(slot, remainingStock) ?: break
+                    val key = pickBestIngredientKey(slot, remainingStock, next.recipe.appliance) ?: break
                     remainingStock[key] = max(0, (remainingStock[key] ?: 0) - 1)
                 }
             }
@@ -383,18 +400,25 @@ object CookingPlanner {
         )
     }
 
-    /** 在可用库存中为食材槽挑选存量最充足的匹配键。 */
-    private fun pickBestIngredientKey(slot: IngredientSlot, stock: Map<String, Int>): String? {
+    /** 在可用库存中为食材槽挑选存量最充足的匹配键（PR #1277：榨汁机自动排除鱼类食材）。 */
+    private fun pickBestIngredientKey(
+        slot: IngredientSlot,
+        stock: Map<String, Int>,
+        appliance: CookingAppliance = CookingAppliance.ANY,
+    ): String? {
         var bestKey: String? = null
         var bestQty = 0
         for (token in slot.accepts) {
+            if (!isIngredientAllowedForAppliance(token, appliance)) continue
             val qty = stock[token] ?: 0
             if (qty > bestQty) {
                 bestQty = qty
                 bestKey = token
             }
         }
-        if (bestKey == null && slot.label.isNotBlank()) {
+        if (bestKey == null && slot.label.isNotBlank() &&
+            isIngredientAllowedForAppliance(slot.label, appliance)
+        ) {
             val labelQty = stock[slot.label] ?: 0
             if (labelQty > 0) bestKey = slot.label
         }

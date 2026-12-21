@@ -108,4 +108,60 @@ class CookingPlannerTest {
         assertEquals(1, parsed[2].rounds)
         assertEquals(CookingAppliance.OVEN, parsed[2].appliance)
     }
+
+    @Test
+    fun `juicer excludes fish ingredients while allowing shellfish and other appliances`() {
+        assertFalse(CookingPlanner.isIngredientAllowedForAppliance("any_fish", CookingAppliance.JUICER))
+        assertFalse(CookingPlanner.isIngredientAllowedForAppliance("freshwater_fish", CookingAppliance.JUICER))
+        assertFalse(CookingPlanner.isIngredientAllowedForAppliance("sea_fish", CookingAppliance.JUICER))
+        assertFalse(
+            CookingPlanner.isIngredientAllowedForAppliance(
+                "红鲑",
+                CookingAppliance.JUICER,
+                materialCategory = "aquatic",
+            ),
+        )
+        assertTrue(
+            CookingPlanner.isIngredientAllowedForAppliance(
+                "shellfish",
+                CookingAppliance.JUICER,
+                materialCategory = "coastal",
+            ),
+        )
+        assertTrue(CookingPlanner.isIngredientAllowedForAppliance("any_fish", CookingAppliance.POT))
+
+        val juicerDrink = CookingRecipe(
+            id = "梦幻什锦饮",
+            name = "梦幻什锦饮",
+            category = CookingCategory.FREE,
+            appliance = CookingAppliance.JUICER,
+            quality = CookingQuality.GOLD,
+            stamina = 10,
+            ingredients = listOf(
+                IngredientSlot(listOf("any_fish", "shellfish", "any_fruit"), "混合食材", isCategory = true),
+            ),
+        )
+        val potDish = juicerDrink.copy(id = "梦幻什锦砂锅", name = "梦幻什锦砂锅", appliance = CookingAppliance.POT)
+
+        // 仅有鱼类时，榨汁机不可做，煮锅可做
+        val (juicerFishOnly, juicerMissing) = CookingPlanner.evaluateRecipeAgainstInventory(
+            juicerDrink,
+            mapOf("any_fish" to 5),
+        )
+        assertEquals(0, juicerFishOnly)
+        assertEquals(listOf("混合食材"), juicerMissing)
+
+        val (potFishOnly, _) = CookingPlanner.evaluateRecipeAgainstInventory(
+            potDish,
+            mapOf("any_fish" to 5),
+        )
+        assertEquals(5, potFishOnly)
+
+        // 有贝类时，榨汁机可做
+        val (juicerShellfish, _) = CookingPlanner.evaluateRecipeAgainstInventory(
+            juicerDrink,
+            mapOf("any_fish" to 5, "shellfish" to 3),
+        )
+        assertEquals(3, juicerShellfish)
+    }
 }
