@@ -17,6 +17,7 @@
 #include "petit/image.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
+#include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/types.hpp"
@@ -381,7 +382,8 @@ public:
     std::vector<FishDetBox> detect(const ImageView& bgr_frame,
                                    double conf_fish = 0.20,
                                    double conf_gold = 0.26,
-                                   double nms_iou = 0.45) const;
+                                   double nms_iou = 0.45,
+                                   bool* infer_ok = nullptr) const;
 
     [[nodiscard]] Result<std::vector<FishDetBox>> detect_in_roi_result(
         const ImageView& bgr_frame,
@@ -400,7 +402,8 @@ public:
                                           double nms_iou = 0.45,
                                           const ImageView& water_mask_small = {},
                                           const ImageView& pier_mask_small = {},
-                                          const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{}) const;
+                                          const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{},
+                                          bool* infer_ok = nullptr) const;
 
     std::vector<FishDetBox> detect_with_ocean_mask(
         const ImageView& bgr_frame,
@@ -411,7 +414,8 @@ public:
         double nms_iou = 0.45,
         bool fallback_full_frame = true,
         const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{},
-        Rect* out_used_roi = nullptr) const;
+        Rect* out_used_roi = nullptr,
+        bool* infer_ok = nullptr) const;
 
     static std::optional<Rect> compute_ocean_search_roi(
         const ImageView& ocean_mask_small,
@@ -611,6 +615,7 @@ struct CoastalAiLoadOptions {
     std::string beachcombing_det_precision = "auto";
     std::string beachcombing_det_crop_precision = "auto";
     std::string chop_tile_seg_precision = "auto";
+    std::string chop_viewgen_seg_precision = "auto";
     bool enable_beach_seg = true;
     bool load_beachcombing_detectors = true;
     bool lazy_load = false;
@@ -650,6 +655,7 @@ struct CoastalAiLoadReport {
     CoastalAiModelLoadStatus beachcombing_det{};
     CoastalAiModelLoadStatus beachcombing_det_crop{};
     CoastalAiModelLoadStatus chop_tile_seg{};
+    CoastalAiModelLoadStatus chop_viewgen_seg{};
 
     std::string format_diag_summary() const;
 };
@@ -688,6 +694,7 @@ struct CoastalAiBundle {
     mutable BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
     mutable BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
     mutable ChopTileSegmenterAI chop_tile;
+    mutable ChopViewGenSegmenterAI chop_viewgen;
 
     CoastalAiBundle();
     ~CoastalAiBundle();
@@ -719,6 +726,11 @@ struct CoastalAiBundle {
     const ChopTileSegmenterAI* resolve_chop_tile_segmenter(const ResourceResolver* resolver = nullptr,
                                                            std::vector<std::string>* diag_warnings = nullptr,
                                                            std::string* resolved_filename_out = nullptr) const;
+
+    // 低视角后退砍树 5 类分割模型统一收编至 ModelRegistry 按需懒加载。
+    const ChopViewGenSegmenterAI* resolve_chop_viewgen_segmenter(const ResourceResolver* resolver = nullptr,
+                                                                 std::vector<std::string>* diag_warnings = nullptr,
+                                                                 std::string* resolved_filename_out = nullptr) const;
 
     void prepare_for_action(std::string_view action_name,
                             double now_s,

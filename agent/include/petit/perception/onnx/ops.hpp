@@ -159,6 +159,19 @@ void softmax_threshold_chop_grid(const float* logits,
                                  Image& out_tile_state,
                                  Image& out_soil_grid);
 
+// 5 类视角泛化砍树分割高速解码（0=bg, 1=white_line, 2=water, 3=soil, 4=chop_tile，边界按类序互斥优先）。
+void softmax_threshold_viewgen_5c(const float* logits,
+                                  int grid_w,
+                                  int grid_h,
+                                  double white_line_thr,
+                                  double water_thr,
+                                  double soil_thr,
+                                  double tile_thr,
+                                  Image& out_wl,
+                                  Image& out_water,
+                                  Image& out_soil,
+                                  Image& out_tile);
+
 // 4 类直接 argmax 分割解码（用于 beach_seg）。
 void argmax_4c_grid(const float* logits,
                     int grid_w,

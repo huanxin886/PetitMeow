@@ -7,21 +7,11 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
+#include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
 
 namespace petit::perception::onnx {
 namespace {
-
-constexpr std::array<ModelDescriptor, kActiveModelCount> kModelDescriptors = {{
-    {ModelId::ReticleCls, "reticle_cls", "coastal", "", "reticle_cls", false, 4},
-    {ModelId::CoastalSeg, "coastal_seg", "coastal", "", "coastal_seg", false, 3},
-    {ModelId::FishDet, "fish_det", "detect/fishing", "fishing", "fish_det", false, 0},
-    {ModelId::InlandSeg, "inland_seg_v7", "inland", "", "inland_seg_v7", true, 4},
-    {ModelId::BeachSeg, "beach_seg", "coastal", "beachcombing", "beach_seg", false, 4},
-    {ModelId::BeachcombingDet, "beachcombing_det", "detect/beachcombing", "beachcombing", "beachcombing_det", false, 0},
-    {ModelId::BeachcombingDetCrop, "beachcombing_det_crop", "detect/beachcombing", "beachcombing", "beachcombing_det_crop", false, 0},
-    {ModelId::ChopTileSeg, "chop_tile_seg", "tree", "", "chop_tile_seg", true, 3},
-}};
 
 std::vector<std::string_view> make_fallback_dirs(const ModelDescriptor& desc) {
     std::vector<std::string_view> out;
@@ -58,6 +48,7 @@ const char* output_tensor_name_for_model(ModelId id) noexcept {
     case ModelId::InlandSeg:
     case ModelId::BeachSeg:
     case ModelId::ChopTileSeg:
+    case ModelId::ChopViewgenSeg:
     default:
         return "logits";
     }
@@ -68,6 +59,7 @@ const char* default_input_name_for_model(ModelId id) noexcept {
     case ModelId::ReticleCls:
     case ModelId::InlandSeg:
     case ModelId::ChopTileSeg:
+    case ModelId::ChopViewgenSeg:
         return "input";
     case ModelId::CoastalSeg:
     case ModelId::BeachSeg:
@@ -88,16 +80,6 @@ void dispatch_session_outcome(void* ctx, bool ok, double elapsed_ms) {
 
 } // namespace
 
-const char* model_id_to_string(ModelId id) noexcept {
-    const std::size_t idx = model_id_index(id);
-    return (idx < kActiveModelCount) ? kModelDescriptors[idx].name : "unknown";
-}
-
-const ModelDescriptor& model_descriptor(ModelId id) noexcept {
-    const std::size_t idx = model_id_index(id);
-    return kModelDescriptors[(idx < kActiveModelCount) ? idx : 0u];
-}
-
 struct ModelRegistry::OwnedModels {
     ReticleClassifierAI reticle;
     CoastalSegmenterAI coastal_seg;
@@ -107,6 +89,7 @@ struct ModelRegistry::OwnedModels {
     BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
     BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
     ChopTileSegmenterAI chop_tile_seg;
+    ChopViewGenSegmenterAI chop_viewgen_seg;
 };
 
 ModelRegistry::ModelRegistry() : owned_(std::make_unique<OwnedModels>()) {
@@ -118,17 +101,20 @@ ModelRegistry::ModelRegistry() : owned_(std::make_unique<OwnedModels>()) {
     slots_.beach_det = &owned_->beach_det;
     slots_.beach_crop_det = &owned_->beach_crop_det;
     slots_.chop_tile_seg = &owned_->chop_tile_seg;
+    slots_.chop_viewgen_seg = &owned_->chop_viewgen_seg;
     for (std::size_t i = 0; i < kActiveModelCount; ++i) {
-        statuses_[i].id = static_cast<ModelId>(i);
-        statuses_[i].model_id = kModelDescriptors[i].name;
+        const auto id = static_cast<ModelId>(i);
+        statuses_[i].id = id;
+        statuses_[i].model_id = model_descriptor(id).name;
     }
     bind_outcome_hooks();
 }
 
 ModelRegistry::ModelRegistry(BoundModels bound) : slots_(bound) {
     for (std::size_t i = 0; i < kActiveModelCount; ++i) {
-        statuses_[i].id = static_cast<ModelId>(i);
-        statuses_[i].model_id = kModelDescriptors[i].name;
+        const auto id = static_cast<ModelId>(i);
+        statuses_[i].id = id;
+        statuses_[i].model_id = model_descriptor(id).name;
     }
     bind_outcome_hooks();
 }
@@ -151,6 +137,9 @@ void ModelRegistry::bind_outcome_hooks() noexcept {
     if (slots_.chop_tile_seg) {
         slots_.chop_tile_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::ChopTileSeg>, this);
     }
+    if (slots_.chop_viewgen_seg) {
+        slots_.chop_viewgen_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::ChopViewgenSeg>, this);
+    }
 }
 
 void ModelRegistry::unbind_outcome_hooks() noexcept {
@@ -162,6 +151,7 @@ void ModelRegistry::unbind_outcome_hooks() noexcept {
     if (slots_.beach_det) slots_.beach_det->set_outcome_hook(nullptr, nullptr);
     if (slots_.beach_crop_det) slots_.beach_crop_det->set_outcome_hook(nullptr, nullptr);
     if (slots_.chop_tile_seg) slots_.chop_tile_seg->set_outcome_hook(nullptr, nullptr);
+    if (slots_.chop_viewgen_seg) slots_.chop_viewgen_seg->set_outcome_hook(nullptr, nullptr);
 }
 
 void ModelRegistry::configure(const ResourceResolver& resolver, const ModelRegistryConfig& cfg) {
@@ -174,8 +164,9 @@ void ModelRegistry::configure(const ResourceResolver& resolver, const ModelRegis
         configured_ = true;
         cache_path = cfg_.nnapi_cache_path;
         for (std::size_t i = 0; i < kActiveModelCount; ++i) {
-            statuses_[i].id = static_cast<ModelId>(i);
-            statuses_[i].model_id = kModelDescriptors[i].name;
+            const auto id = static_cast<ModelId>(i);
+            statuses_[i].id = id;
+            statuses_[i].model_id = model_descriptor(id).name;
             statuses_[i].requested = parse_model_precision(cfg_.precision_prefs[i]);
             statuses_[i].load_attempted = false;
             breakers_[i].configure(cfg_.nnapi_probe.circuit_failure_threshold,
@@ -188,6 +179,15 @@ void ModelRegistry::configure(const ResourceResolver& resolver, const ModelRegis
     if (!cache_path.empty()) {
         nnapi_cache_.set_cache_path(cache_path);
         (void)nnapi_cache_.load_from_disk();
+    }
+}
+
+void ModelRegistry::set_precision_pref(ModelId id, std::string_view precision_pref) {
+    const std::size_t idx = model_id_index(id);
+    std::lock_guard<std::mutex> lock(mutex_);
+    cfg_.precision_prefs[idx] = std::string(precision_pref);
+    if (!statuses_[idx].ready) {
+        statuses_[idx].requested = parse_model_precision(cfg_.precision_prefs[idx]);
     }
 }
 
@@ -211,6 +211,7 @@ void ModelRegistry::reset_model_slot(ModelId id) noexcept {
     case ModelId::BeachcombingDet: if (slots_.beach_det) slots_.beach_det->reset(); break;
     case ModelId::BeachcombingDetCrop: if (slots_.beach_crop_det) slots_.beach_crop_det->reset(); break;
     case ModelId::ChopTileSeg: if (slots_.chop_tile_seg) slots_.chop_tile_seg->reset(); break;
+    case ModelId::ChopViewgenSeg: if (slots_.chop_viewgen_seg) slots_.chop_viewgen_seg->reset(); break;
     }
 }
 
@@ -234,6 +235,7 @@ bool ModelRegistry::is_model_ready_slot(ModelId id) const noexcept {
     case ModelId::BeachcombingDet: return slots_.beach_det && slots_.beach_det->ready();
     case ModelId::BeachcombingDetCrop: return slots_.beach_crop_det && slots_.beach_crop_det->ready();
     case ModelId::ChopTileSeg: return slots_.chop_tile_seg && slots_.chop_tile_seg->ready();
+    case ModelId::ChopViewgenSeg: return slots_.chop_viewgen_seg && slots_.chop_viewgen_seg->ready();
     }
     return false;
 }
@@ -248,6 +250,7 @@ int ModelRegistry::model_threads_slot(ModelId id) const noexcept {
     case ModelId::BeachcombingDet: return slots_.beach_det ? slots_.beach_det->intra_threads() : 0;
     case ModelId::BeachcombingDetCrop: return slots_.beach_crop_det ? slots_.beach_crop_det->intra_threads() : 0;
     case ModelId::ChopTileSeg: return slots_.chop_tile_seg ? slots_.chop_tile_seg->intra_threads() : 0;
+    case ModelId::ChopViewgenSeg: return slots_.chop_viewgen_seg ? slots_.chop_viewgen_seg->intra_threads() : 0;
     }
     return 0;
 }
@@ -287,6 +290,9 @@ bool ModelRegistry::load_model_path_unlocked(ModelId id,
     case ModelId::ChopTileSeg:
         if (!slots_.chop_tile_seg) return false;
         return finish(slots_.chop_tile_seg->load(path, threads, err_out, ep), slots_.chop_tile_seg->active_ep());
+    case ModelId::ChopViewgenSeg:
+        if (!slots_.chop_viewgen_seg) return false;
+        return finish(slots_.chop_viewgen_seg->load(path, threads, err_out, ep), slots_.chop_viewgen_seg->active_ep());
     }
     return false;
 }
@@ -318,7 +324,10 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         }
         const int budget = cfg_snap.inference.effective_budget();
         target_threads = (thread_override > 0) ? std::clamp(thread_override, 1, budget) : budget;
-        if (is_model_ready_slot(id) && model_threads_slot(id) == target_threads) {
+        const ModelPrecision desired_prec = parse_model_precision(cfg_snap.precision_prefs[idx]);
+        if (is_model_ready_slot(id) &&
+            model_threads_slot(id) == target_threads &&
+            statuses_[idx].requested == desired_prec) {
             statuses_[idx].last_used_s = now_s;
             return Result<void>::success();
         }
@@ -603,36 +612,6 @@ void ModelRegistry::release_all() noexcept {
     }
 }
 
-std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view action_name,
-                                                               bool* out_dual_parallel) {
-    if (out_dual_parallel != nullptr) *out_dual_parallel = false;
-    if (action_name == "PetitAutoWoodcutting") {
-        return {ModelId::InlandSeg, ModelId::ChopTileSeg};
-    }
-    if (action_name == "PetitCoastalFishing") {
-        if (out_dual_parallel != nullptr) *out_dual_parallel = true;
-        return {ModelId::CoastalSeg, ModelId::FishDet, ModelId::ReticleCls, ModelId::BeachSeg};
-    }
-    if (action_name == "PetitCoastalPickup") {
-        return {ModelId::CoastalSeg, ModelId::BeachSeg, ModelId::BeachcombingDet, ModelId::BeachcombingDetCrop};
-    }
-    if (action_name == "PetitFixedFishing") {
-        return {ModelId::CoastalSeg, ModelId::FishDet, ModelId::ReticleCls, ModelId::BeachSeg};
-    }
-    if (action_name == "PetitInlandLakeFishing" || action_name == "PetitRiverFishing" ||
-        action_name == "PetitBazaarBridgeFishing") {
-        return {ModelId::InlandSeg, ModelId::FishDet, ModelId::ReticleCls};
-    }
-    if (action_name == "PetitAutoReel") {
-        return {ModelId::ReticleCls};
-    }
-    if (action_name == "PetitExplorationAssist" || action_name == "PetitAutoRecovery" ||
-        action_name == "PetitInspectUI") {
-        return {ModelId::CoastalSeg, ModelId::BeachSeg};
-    }
-    return {};
-}
-
 void ModelRegistry::prepare_for_action(std::string_view action_name,
                                        double now_s,
                                        std::vector<std::string>* diag_warnings) {
@@ -795,6 +774,9 @@ BeachDetectorAI* ModelRegistry::get_beach_crop_det(double now_s) {
 }
 ChopTileSegmenterAI* ModelRegistry::get_chop_tile_seg(double now_s) {
     return ensure_loaded(ModelId::ChopTileSeg, now_s).ok() ? slots_.chop_tile_seg : nullptr;
+}
+ChopViewGenSegmenterAI* ModelRegistry::get_chop_viewgen_seg(double now_s) {
+    return ensure_loaded(ModelId::ChopViewgenSeg, now_s).ok() ? slots_.chop_viewgen_seg : nullptr;
 }
 
 } // namespace petit::perception::onnx

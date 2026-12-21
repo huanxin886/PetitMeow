@@ -975,7 +975,9 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
     std::vector<std::uint8_t> star_mask(static_cast<std::size_t>(kWorkW * kWorkH), 0);
     int valid_cnt = 0;
     int deep_blue_cnt = 0;
+    int true_blue_sea_cnt = 0;
     int night_teal_cnt = 0;
+    int pure_grass_cnt = 0;
     int star_cnt = 0;
     for (int y = 24; y < kWorkH; ++y) {
         const std::uint8_t* br = small.row(y);
@@ -995,8 +997,14 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
             if (h >= 94 && h <= 116 && s >= 215 && v >= 115 && (b - g) >= 10 && (b - r) >= 40) {
                 ++deep_blue_cnt;
             }
+            if (h >= 92 && h <= 135 && s >= 20 && v >= 40 && (b - r) >= 10) {
+                ++true_blue_sea_cnt;
+            }
             if (h >= 72 && h <= 95 && s >= 78 && v >= 45 && v <= 155 && (g - r) >= 18 && (b - r) >= 18) {
                 ++night_teal_cnt;
+            }
+            if (h >= 34 && h <= 82 && s >= 65 && v >= 45 && (g - r) >= 8 && (g - b) >= 10) {
+                ++pure_grass_cnt;
             }
             const int dx = x - kAvatarCx;
             if (dx * dx + dy * dy <= kAvatarR2) continue;
@@ -1014,6 +1022,14 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
     const double deep_blue_ratio = static_cast<double>(deep_blue_cnt) / static_cast<double>(valid_cnt);
     if (deep_blue_ratio >= 0.03) {
         return false;
+    }
+    const double pure_grass_ratio = static_cast<double>(pure_grass_cnt) / static_cast<double>(valid_cnt);
+    const double true_blue_sea_ratio = static_cast<double>(true_blue_sea_cnt) / static_cast<double>(valid_cnt);
+    // R126: 无真实蓝海锚点且大片纯绿草地（G 显著高于 R/B，无需依赖暖黄星斑），
+    // 直接确认误入内陆草地并清零 ONNX 误分割的假海面/浅滩掩膜（实测纯草地 pure_grass=88%、true_blue_sea=6.7%，
+    // 真海/浅滩帧 true_blue_sea=51%~62%）。
+    if (pure_grass_ratio >= 0.45 && true_blue_sea_ratio < 0.12) {
+        return true;
     }
     const double night_teal_ratio = static_cast<double>(night_teal_cnt) / static_cast<double>(valid_cnt);
     if (night_teal_ratio < 0.22) {
@@ -2682,6 +2698,40 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
             out.tidal_mask_small = Image(kWorkW, kWorkH, 1, 0);
             out.tidal_ratio = 0.0;
             out.on_tidal_flat = false;
+        } else if (out.raw_deep_ocean_ratio > 0.0) {
+            // R126: 即使画面仍包含真海，也逐像素剔除被 ONNX 误分割进海面掩膜的纯绿草像素
+            // （H∈[36,78], S>=80, V>=45, G-R>=12, G-B>=14），防止岸边草坪拉偏海岸线引导角色钻进草地。
+            int kept_ocean_px = 0;
+            for (int y = 0; y < kWorkH; ++y) {
+                const std::uint8_t* br = small.row(y);
+                const std::uint8_t* hr = hsv.row(y);
+                std::uint8_t* orow = out.ocean.mask_small.row(y);
+                std::uint8_t* drow = out.raw_deep_mask_small.row(y);
+                for (int x = 0; x < kWorkW; ++x) {
+                    if (orow[x] == 0) continue;
+                    const int b = br[x * 3 + 0];
+                    const int g = br[x * 3 + 1];
+                    const int r = br[x * 3 + 2];
+                    const int h = hr[x * 3 + 0];
+                    const int s = hr[x * 3 + 1];
+                    const int v = hr[x * 3 + 2];
+                    if (h >= 36 && h <= 78 && s >= 80 && v >= 45 && (g - r) >= 12 && (g - b) >= 14) {
+                        orow[x] = 0;
+                        drow[x] = 0;
+                    } else {
+                        ++kept_ocean_px;
+                    }
+                }
+            }
+            if (kept_ocean_px < ocean_px) {
+                out.ocean.ocean_area_720 = static_cast<int>(std::lround(kept_ocean_px * kAreaTo720));
+                out.ocean.strict_area_720 = out.ocean.ocean_area_720;
+                out.ocean.ocean_ratio = static_cast<double>(kept_ocean_px) / static_cast<double>(total_valid);
+                out.raw_deep_ocean_ratio = out.ocean.ocean_ratio;
+                out.ocean.mode = (out.ocean.ocean_area_720 >= 8000)
+                                     ? OceanLightingMode::DeepOcean
+                                     : OceanLightingMode::None;
+            }
         }
         int grass_cnt = 0;
         int snow_cnt = 0;

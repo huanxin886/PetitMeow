@@ -341,6 +341,7 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
     ScopedEnvVar e5("PETIT_MODEL_PRECISION_BEACH_SEG", "fp16");
     ScopedEnvVar e6("PETIT_MODEL_PRECISION_BEACHCOMBING_DET", "int8");
     ScopedEnvVar e7("PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP", "fp32");
+    ScopedEnvVar e8("PETIT_MODEL_PRECISION_CHOP_VIEWGEN_SEG", "int8");
 
     const auto opts = petit::CoastalAiLoadOptions::from_env(/*real_cores_override=*/8);
     EXPECT_EQ(opts.coastal_seg_precision, std::string("int8"));
@@ -350,10 +351,11 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
     EXPECT_EQ(opts.beach_seg_precision, std::string("fp16"));
     EXPECT_EQ(opts.beachcombing_det_precision, std::string("int8"));
     EXPECT_EQ(opts.beachcombing_det_crop_precision, std::string("fp32"));
+    EXPECT_EQ(opts.chop_viewgen_seg_precision, std::string("int8"));
     EXPECT_TRUE(opts.enable_beach_seg);
     EXPECT_TRUE(opts.load_beachcombing_detectors);
 
-    // 验证仓库内置的全部 7 组 FP32 + INT8 变体都能正确解析（含 beachcombing 兼容目录回退）
+    // 验证仓库内置的全部 9 组 FP32 + INT8 变体都能正确解析（含 beachcombing 兼容目录回退）
     const fs::path repo_res = resolve_repo_resource_dir_ai_cfg();
     if (fs::is_directory(repo_res / "model")) {
         petit::ResourceResolver resolver(repo_res, fs::path{});
@@ -370,6 +372,7 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
             {"detect/beachcombing", "beachcombing_det"},
             {"detect/beachcombing", "beachcombing_det_crop"},
             {"tree", "chop_tile_seg"},
+            {"tree", "chop_viewgen_seg"},
         };
         for (const auto& e : kEntries) {
             const auto v_fp32 = petit::resolve_model_variant(resolver, e.dir, e.stem, "fp32");
@@ -403,7 +406,7 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         petit::ResourceResolver resolver(repo_res, fs::path{});
         petit::CoastalAiLoadOptions opts{};
         opts.inference = petit::InferenceConfig::from_cores(2, 1);
-        opts.inland_seg_precision = "fp32";
+        opts.inland_seg_precision = "int8";
         opts.enable_beach_seg = false;
         opts.load_beachcombing_detectors = false;
 
@@ -412,7 +415,9 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         EXPECT_TRUE(bundle.inland_seg.ready());
         EXPECT_EQ(bundle.active_inland_version(), std::string("v7"));
         EXPECT_EQ(bundle.load_report().active_inland_version, std::string("v7"));
-        EXPECT_EQ(bundle.load_report().inland_seg.filename, std::string("inland_seg_v7.onnx"));
+        // 宿主机 ORT 1.17.1 若不支持 int8 模型的 opset 5，则自动回退到同版本 fp32 模型。
+        EXPECT_TRUE(bundle.load_report().inland_seg.filename == "inland_seg_v7_int8.onnx" ||
+                    bundle.load_report().inland_seg.filename == "inland_seg_v7.onnx");
         EXPECT_EQ(bundle.inland_seg.input_width(), petit::InlandSegmenterAI::kInputW);
         EXPECT_EQ(bundle.inland_seg.input_height(), petit::InlandSegmenterAI::kInputH);
 

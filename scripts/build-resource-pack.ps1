@@ -45,8 +45,8 @@ if ($ModelsFp32.IsPresent -and $NoModels.IsPresent) {
     throw "参数冲突：不能同时指定 -NoModels 与 -ModelsFp32。"
 }
 
-# 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 8 份现役 INT8 视觉（内陆分割已收口为 v7 + 砍树点分割）+ 2 份 FP16-B OCR，
-# 下列 8 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
+# 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 9 份现役 INT8 视觉（内陆分割已收口为 v7 + 砍树点分割 + 低视角五类分割）+ 2 份 FP16-B OCR，
+# 下列 9 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
 $fp32VisualModels = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($m in @(
     "resource/model/coastal/coastal_seg.onnx",
@@ -54,6 +54,7 @@ foreach ($m in @(
     "resource/model/coastal/reticle_cls.onnx",
     "resource/model/inland/inland_seg_v7.onnx",
     "resource/model/tree/chop_tile_seg.onnx",
+    "resource/model/tree/chop_viewgen_seg.onnx",
     "resource/model/detect/fishing/fish_det.onnx",
     "resource/model/detect/beachcombing/beachcombing_det.onnx",
     "resource/model/detect/beachcombing/beachcombing_det_crop.onnx"
@@ -245,14 +246,24 @@ try {
     $interfaceDoc.Dispose()
 }
 
-# 3. 校验 manifest.json 中记录的模型 SHA-256（含标准版/FP32扩展包必检与精简版字典校验）
+# 3. 校验 manifest.json 中记录的模型 SHA-256，并记录当前变体实际包含与排除的 ONNX 清单
+$includedManifestModels = [System.Collections.Generic.List[object]]::new()
+$excludedOnnxModels = [System.Collections.Generic.List[string]]::new()
 foreach ($model in $manifest.models) {
     $rel = [string]$model.path
     $isOnnx = $rel.EndsWith(".onnx", [StringComparison]::OrdinalIgnoreCase)
     if ((-not $withModels) -and (-not $ModelsFp32.IsPresent) -and $isOnnx) {
+        $excludedOnnxModels.Add($rel)
+        continue
+    }
+    if ($withModels -and (-not $ModelsFp32.IsPresent) -and $fp32VisualModels.Contains($rel)) {
+        $excludedOnnxModels.Add($rel)
         continue
     }
     if ($ModelsFp32.IsPresent -and (-not $fp32VisualModels.Contains($rel))) {
+        if ($isOnnx) {
+            $excludedOnnxModels.Add($rel)
+        }
         continue
     }
     $full = Join-Path $piRoot ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
@@ -264,6 +275,7 @@ foreach ($model in $manifest.models) {
     if ($actualHash -ne $expectedHash) {
         throw "模型 SHA-256 校验失败 [$rel]：期望 $expectedHash，实测 $actualHash"
     }
+    $includedManifestModels.Add($model)
 }
 
 # 4. 收集待写入 zip 的 (条目名, 源文件路径) 列表，统一使用正斜杠 '/' 并排序保证可复现
@@ -313,7 +325,7 @@ if ($ModelsFp32.IsPresent) {
             continue
         }
 
-        # 标准主力包排除重复的 7 份 FP32/FP16 视觉大模型（与 petitmeow.pi-profile.yaml 保持同构）
+        # 标准主力包排除重复的 9 份 FP32/FP16 视觉大模型（与 petitmeow.pi-profile.yaml 保持同构）
         if ($withModels -and $fp32VisualModels.Contains($relPath)) {
             continue
         }
@@ -391,9 +403,46 @@ if ($sortedEntries.Count -eq 0) {
     throw "未收集到任何可打包的文件。"
 }
 
+# 校验打包条目与变体排除清单严格对齐，并按变体生成精确反映实际内容与排除 ONNX 的 pack manifest.json
+$packManifestBytes = $null
+if (-not $ModelsFp32.IsPresent) {
+    $excludedOnnxSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($ex in $excludedOnnxModels) {
+        [void]$excludedOnnxSet.Add($ex)
+    }
+    foreach ($item in $sortedEntries) {
+        if ($excludedOnnxSet.Contains($item.EntryName)) {
+            throw "变体排除的 ONNX 模型意外混入打包条目：$($item.EntryName)"
+        }
+    }
+    $filteredModels = @($includedManifestModels | Where-Object { $seenEntries.Contains([string]$_.path) })
+    foreach ($fm in $filteredModels) {
+        if (-not $seenEntries.Contains([string]$fm.path)) {
+            throw "pack manifest 声明的模型缺失于打包条目：$($fm.path)"
+        }
+    }
+
+    $packVariant = if ($Baseline -eq "all") {
+        if ($withModels) { "standard" } else { "lite" }
+    } else {
+        if ($withModels) { $Baseline } else { "$Baseline-lite" }
+    }
+
+    # 深拷贝原始 manifest.json 节点并仅更新变体相关字段，绝不篡改 version
+    $packManifestObj = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+    $packManifestObj["pack_variant"] = $packVariant
+    $packManifestObj["models"] = $filteredModels
+    $packManifestObj["excluded_models"] = @($excludedOnnxModels | Sort-Object)
+    if ($Baseline -eq "720p" -and $packManifestObj.ContainsKey("pi_root_layout") -and $packManifestObj["pi_root_layout"] -is [System.Collections.IDictionary]) {
+        $packManifestObj["pi_root_layout"].Remove("bundle_1080p")
+    }
+    $packManifestJson = (($packManifestObj | ConvertTo-Json -Depth 12) -replace "`r`n", "`n") + "`n"
+    $packManifestBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($packManifestJson)
+}
+
 $modeLabel = if ($ModelsFp32.IsPresent) { 'FP32高精度扩展包' } elseif ($withModels) { '标准主力版(INT8视觉+FP16-B OCR)' } else { '精简无模型版' }
 if ($VerifyOnly.IsPresent) {
-    Write-Host "[OK] 校验通过（模式：$modeLabel，共 $($sortedEntries.Count) 个条目）。"
+    Write-Host "[OK] 校验通过（模式：$modeLabel，共 $($sortedEntries.Count) 个条目，排除 ONNX：$($excludedOnnxModels.Count) 个）。"
     exit 0
 }
 
@@ -430,12 +479,23 @@ try {
         } else {
             [System.IO.Compression.CompressionLevel]::Optimal
         }
-        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $zipArchive,
-            $item.SourcePath,
-            $entryName,
-            $compression
-        )
+        if ($null -ne $packManifestBytes -and $entryName -eq "manifest.json") {
+            # 按当前打包变体写出对齐后的 manifest.json，准确反映包含与排除的 ONNX 清单
+            $manifestEntry = $zipArchive.CreateEntry($entryName, $compression)
+            $entryStream = $manifestEntry.Open()
+            try {
+                $entryStream.Write($packManifestBytes, 0, $packManifestBytes.Length)
+            } finally {
+                $entryStream.Dispose()
+            }
+        } else {
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zipArchive,
+                $item.SourcePath,
+                $entryName,
+                $compression
+            )
+        }
     }
 }
 finally {

@@ -1,0 +1,576 @@
+#include "petit/flower_vision.hpp"
+#include "flower_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "petit/json_lite.hpp"
+
+namespace petit {
+
+namespace {
+
+using flower_detail::in_range_bgr;
+using flower_detail::load_npy_bgr24;
+using flower_detail::load_npy_file;
+using flower_detail::load_npy_gray8;
+using flower_detail::mask_mean_u8;
+using flower_detail::sorted_component_rects;
+
+void compute_tile_feature(const ImageView& tile32, float* out_feat, float& out_energy) {
+    // [3:26, 4:28] -> 23 rows x 24 cols x 3 channels = 1656 floats
+    float energy = 0.0f;
+    std::size_t idx = 0;
+    const int ch = tile32.channels();
+    for (int y = 3; y < 26; ++y) {
+        const std::uint8_t* row = tile32.row(y);
+        for (int x = 4; x < 28; ++x) {
+            const float b = static_cast<float>(row[x * ch + 0]) - 75.0f;
+            const float g = static_cast<float>(row[x * ch + 1]) - 83.0f;
+            const float r = static_cast<float>(row[x * ch + 2]) - 90.0f;
+            const float mean = (b + g + r) / 3.0f;
+            const float fb = b + 1.2f * (b - mean);
+            const float fg = g + 1.2f * (g - mean);
+            const float fr = r + 1.2f * (r - mean);
+            out_feat[idx++] = fb;
+            out_feat[idx++] = fg;
+            out_feat[idx++] = fr;
+            energy += fb * fb + fg * fg + fr * fr;
+        }
+    }
+    out_energy = energy;
+}
+
+} // namespace
+
+FlowerVision::FlowerVision(double vertical_scale, double horizontal_scale)
+    : sy_(vertical_scale), sx_(horizontal_scale) {}
+
+bool FlowerVision::load_from_resolver(const ResourceResolver& resolver) {
+    const auto names_path = resolver.resolve_data("flower_inventory/names.json");
+    const auto plant_path = resolver.resolve_data("flower_ui/plant.npy");
+    if (!names_path || !plant_path) return false;
+    return load_from_dirs(names_path->parent_path(), plant_path->parent_path());
+}
+
+bool FlowerVision::load_from_dirs(const std::filesystem::path& inventory_dir,
+                                  const std::filesystem::path& ui_dir) {
+    loaded_ = false;
+    names_.clear();
+    icon_features_.clear();
+    icon_energy_.clear();
+    icon_count_ = 0;
+
+    // 1. 读取花名清单 names.json
+    {
+        std::ifstream ifs(inventory_dir / "names.json", std::ios::binary);
+        if (!ifs) return false;
+        std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        const auto parsed = parse_json(text);
+        if (!parsed.ok() || !parsed.value.is_array() || parsed.value.as_array().empty()) {
+            return false;
+        }
+        names_.reserve(parsed.value.as_array().size());
+        for (const auto& item : parsed.value.as_array()) {
+            if (!item.is_string()) return false;
+            names_.push_back(item.as_string());
+        }
+    }
+
+    // 2. 读取花卡图标特征 icons.npy: (2*num_names, 32, 32, 3) uint8
+    {
+        const auto arr = load_npy_file(inventory_dir / "icons.npy");
+        if (!arr || (arr->descr != "|u1" && arr->descr != "<u1") ||
+            arr->shape.size() != 4 || arr->shape[1] != 32 || arr->shape[2] != 32 || arr->shape[3] != 3) {
+            return false;
+        }
+        if (arr->shape[0] != names_.size() * 2) return false;
+        icon_count_ = static_cast<int>(arr->shape[0]);
+        icon_features_.assign(static_cast<std::size_t>(icon_count_) * kFeatureDim, 0.0f);
+        icon_energy_.assign(static_cast<std::size_t>(icon_count_), 0.0f);
+        const std::size_t tile_bytes = 32 * 32 * 3;
+        for (int i = 0; i < icon_count_; ++i) {
+            ImageView tile(arr->raw.data() + static_cast<std::size_t>(i) * tile_bytes, 32, 32, 3, 32 * 3);
+            compute_tile_feature(tile,
+                                 icon_features_.data() + static_cast<std::size_t>(i) * kFeatureDim,
+                                 icon_energy_[static_cast<std::size_t>(i)]);
+        }
+    }
+
+    // 3. 读取 UI 按钮模板与数字图集
+    auto load_g = [&](const char* fname, Image& dst) -> bool {
+        auto img = load_npy_gray8(ui_dir / fname);
+        if (!img) return false;
+        dst = std::move(*img);
+        return true;
+    };
+    auto load_c = [&](const char* fname, Image& dst) -> bool {
+        auto img = load_npy_bgr24(ui_dir / fname);
+        if (!img) return false;
+        dst = std::move(*img);
+        return true;
+    };
+    if (!load_g("plant.npy", ui_.plant) ||
+        !load_g("flower.npy", ui_.flower) ||
+        !load_g("ten.npy", ui_.ten) ||
+        !load_g("selector.npy", ui_.selector) ||
+        !load_c("brush.npy", ui_.brush) ||
+        !load_c("moon.npy", ui_.moon) ||
+        !load_c("items.npy", ui_.items)) {
+        return false;
+    }
+
+    const auto digits_arr = load_npy_file(ui_dir / "digits.npy");
+    const auto labels_arr = load_npy_file(ui_dir / "labels.npy");
+    if (!digits_arr || !labels_arr) return false;
+    if ((digits_arr->descr != "|u1" && digits_arr->descr != "<u1") ||
+        digits_arr->shape.size() != 3 || digits_arr->shape[1] != 12 || digits_arr->shape[2] != 8) {
+        return false;
+    }
+    if ((labels_arr->descr != "<i4" && labels_arr->descr != "i4") ||
+        labels_arr->shape.size() != 1 || labels_arr->shape[0] != digits_arr->shape[0]) {
+        return false;
+    }
+    ui_.digit_count = static_cast<int>(digits_arr->shape[0]);
+    ui_.digits = digits_arr->raw;
+    ui_.labels.resize(static_cast<std::size_t>(ui_.digit_count));
+    std::memcpy(ui_.labels.data(), labels_arr->raw.data(), labels_arr->raw.size());
+
+    loaded_ = true;
+    return true;
+}
+
+std::optional<Point> FlowerVision::match_ui(const ImageView& image, std::string_view name) const {
+    if (!loaded_ || image.empty()) return std::nullopt;
+    const Image* src_tpl = nullptr;
+    if (name == "plant") src_tpl = &ui_.plant;
+    else if (name == "flower") src_tpl = &ui_.flower;
+    else if (name == "ten") src_tpl = &ui_.ten;
+    else if (name == "selector") src_tpl = &ui_.selector;
+    else if (name == "brush") src_tpl = &ui_.brush;
+    else if (name == "moon") src_tpl = &ui_.moon;
+    else if (name == "items") src_tpl = &ui_.items;
+    else return std::nullopt;
+
+    const int tw = std::max(1, static_cast<int>(std::lround(static_cast<double>(src_tpl->width()) * sx_)));
+    const int th = std::max(1, static_cast<int>(std::lround(static_cast<double>(src_tpl->height()) * sy_)));
+    if (image.width() < tw || image.height() < th) return std::nullopt;
+
+    Image target = (tw == src_tpl->width() && th == src_tpl->height())
+                       ? src_tpl->clone()
+                       : resize(src_tpl->view(), tw, th, InterpMode::Area);
+    Image search_img;
+    ImageView search_view = image;
+    if (target.channels() == 3 && image.channels() == 4) {
+        search_img = to_bgr24(image);
+        search_view = search_img.view();
+    } else if (target.channels() != image.channels()) {
+        return std::nullopt;
+    }
+
+    const MatchResult m = match_template_best(search_view, target.view(), MatchMethod::CCoeffNormed);
+    if (m.valid && m.score >= 0.74) {
+        return Point{m.location.x + tw / 2, m.location.y + th / 2};
+    }
+    return std::nullopt;
+}
+
+std::optional<Point> FlowerVision::button(const ImageView& frame, std::string_view name) const {
+    if (!loaded_ || frame.empty() || frame.channels() < 3) return std::nullopt;
+    if (name == "brush" || name == "moon" || name == "items") {
+        const ImageView roi = frame.subview(Rect{0, 0, 275, 110});
+        return match_ui(roi, name);
+    }
+
+    Rect r{};
+    if (name == "plant") r = Rect{410, 472, 1100 - 410, 590 - 472};
+    else if (name == "flower") r = Rect{25, 536, 495 - 25, 610 - 536};
+    else if (name == "ten") r = Rect{1070, 75, 1210 - 1070, 200 - 75};
+    else if (name == "selector") r = Rect{1160, 75, 1275 - 1160, 200 - 75};
+    else return std::nullopt;
+
+    const ImageView roi = frame.subview(r);
+    if (roi.empty()) return std::nullopt;
+
+    if (name == "flower") {
+        const Image dark = in_range_bgr(roi, {30, 50, 67}, {75, 92, 112});
+        const Image yellow = in_range_bgr(roi, {50, 190, 215}, {150, 255, 255});
+        for (const auto& box : sorted_component_rects(yellow.view())) {
+            if (static_cast<double>(box.w) >= 39.0 * sx_ && static_cast<double>(box.w) <= 56.0 * sx_ &&
+                static_cast<double>(box.h) >= 39.0 * sy_ && static_cast<double>(box.h) <= 56.0 * sy_) {
+                const ImageView dark_roi = dark.subview(box);
+                if (auto p = match_ui(dark_roi, name)) {
+                    return Point{r.x + box.x + p->x, r.y + box.y + p->y};
+                }
+            }
+        }
+    }
+
+    const Image mask = in_range_bgr(roi, {160, 200, 210}, {255, 255, 255});
+    if (auto p = match_ui(mask.view(), name)) {
+        return Point{r.x + p->x, r.y + p->y};
+    }
+    return std::nullopt;
+}
+
+bool FlowerVision::flowers_open(const ImageView& frame) const {
+    const auto pos = button(frame, "flower");
+    if (!pos) return false;
+    const ImageView area = frame.subview(Rect{pos->x - 18, pos->y - 18, 36, 36});
+    if (area.empty()) return false;
+    const Image yellow = in_range_bgr(area, {50, 190, 215}, {150, 255, 255});
+    return mask_mean_u8(yellow.view()) > 95.0;
+}
+
+std::optional<std::string> FlowerVision::menu_stage(const ImageView& frame) const {
+    const auto plant = button(frame, "plant");
+    if (!plant || !button(frame, "selector")) return std::nullopt;
+    const int y1 = plant->y + static_cast<int>(std::lround(14.0 * sy_));
+    const int y2 = plant->y + static_cast<int>(std::lround(23.0 * sy_));
+    if (y2 <= y1) return std::nullopt;
+    const ImageView underline = frame.subview(Rect{plant->x - 13, y1, 26, y2 - y1});
+    if (underline.empty()) return std::nullopt;
+    const Image yellow = in_range_bgr(underline, {50, 190, 215}, {150, 255, 255});
+    if (mask_mean_u8(yellow.view()) < 65.0) {
+        return std::string("items");
+    }
+    if (!button(frame, "flower")) return std::nullopt;
+    return flowers_open(frame) ? std::string("flowers") : std::string("plants");
+}
+
+bool FlowerVision::selector_open(const ImageView& frame, Point pt) const {
+    const ImageView area = frame.subview(Rect{pt.x - 90, pt.y - 10, 80, 20});
+    if (area.empty()) return false;
+    const Image yellow = in_range_bgr(area, {50, 185, 212}, {158, 255, 255});
+    return mask_mean_u8(yellow.view()) > 95.0;
+}
+
+std::optional<std::pair<int, int>> FlowerVision::page_progress(const ImageView& frame) const {
+    if (frame.empty() || frame.height() < 715 || frame.channels() < 3) return std::nullopt;
+    const ImageView area = frame.subview(Rect{0, 692, frame.width(), 715 - 692});
+    Image mask = in_range_bgr(area, {110, 122, 125}, {135, 148, 153});
+    const Image horiz = make_rect_kernel(35, 1);
+    mask = dilate_binary(erode_binary(mask.view(), horiz.view(), 1).view(), horiz.view(), 1);
+    std::optional<std::pair<int, int>> best;
+    int best_w = -1;
+    for (const auto& box : sorted_component_rects(mask.view())) {
+        if (box.w > 60 && box.h >= 5 && box.h <= 15 && box.w > best_w) {
+            best_w = box.w;
+            best = std::make_pair(box.x, box.x + box.w);
+        }
+    }
+    return best;
+}
+
+std::optional<int> FlowerVision::card_shift(const ImageView& before,
+                                            const ImageView& after,
+                                            int direction,
+                                            int advance,
+                                            int thumb_width) const {
+    if (thumb_width <= 0 || (direction != 1 && direction != -1)) return std::nullopt;
+    const double expected = static_cast<double>(advance) * (1280.0 - 70.0 * sx_) /
+                            static_cast<double>(thumb_width);
+    auto edge = card_boxes(before, false);
+    if (direction > 0) {
+        std::reverse(edge.begin(), edge.end());
+    }
+    const auto current = card_boxes(after, false);
+    const std::size_t limit = std::min<std::size_t>(3, edge.size());
+    for (std::size_t i = 0; i < limit; ++i) {
+        const Rect& source = edge[i];
+        const int src_center = source.x + source.w / 2;
+        std::optional<int> src_icon;
+        for (const auto& target : current) {
+            const int shift = (src_center - (target.x + target.w / 2)) * direction;
+            if (std::abs(static_cast<double>(shift) - expected) >= static_cast<double>(source.w) / 2.0) {
+                continue;
+            }
+            if (!src_icon) {
+                src_icon = identify_tile(card_tile(before, source));
+            }
+            if (!src_icon) break;
+            const auto dst_icon = identify_tile(card_tile(after, target));
+            if (dst_icon && *dst_icon == *src_icon) {
+                return shift;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<Rect> FlowerVision::split_card_blob(const Image& mask,
+                                                int x,
+                                                int y,
+                                                int w,
+                                                int h) const {
+    const double min_w = 75.0 * sx_;
+    const double max_w = 83.0 * sx_;
+    const double min_h = 76.0 * sy_;
+    const double max_h = 84.0 * sy_;
+    const int expected_h = static_cast<int>(std::lround(80.0 * sy_));
+    const int strip = static_cast<int>(std::lround(28.0 * sy_));
+    const int dock_card_bot = static_cast<int>(std::lround(720.0 - 30.0 * sy_)) - 594;
+    const int top_band = std::max(1, static_cast<int>(std::lround(6.0 * sy_)));
+    const int lower_top = std::max(y, y + h - strip);
+    const int lower_h = (y + h) - lower_top;
+    if (lower_h <= 0 || w <= 0) return {};
+
+    const ImageView lower_roi = mask.subview(Rect{x, lower_top, w, lower_h});
+    std::vector<Rect> recovered;
+    for (const auto& sub : sorted_component_rects(lower_roi)) {
+        if (static_cast<double>(sub.w) < min_w || static_cast<double>(sub.w) > max_w ||
+            sub.h < static_cast<int>(std::lround(20.0 * sy_))) {
+            continue;
+        }
+        const int card_x = x + sub.x;
+        const int card_bot = lower_top + sub.y + sub.h;
+        int first_any = -1;
+        int first_dense = -1;
+        for (int ry = y; ry < card_bot; ++ry) {
+            const std::uint8_t* row = mask.row(ry);
+            int cnt = 0;
+            for (int rx = card_x; rx < card_x + sub.w; ++rx) {
+                if (row[rx] != 0) ++cnt;
+            }
+            if (cnt > 0 && first_any < 0) first_any = ry;
+            if (static_cast<double>(cnt) >= 0.45 * static_cast<double>(sub.w) && first_dense < 0) {
+                first_dense = ry;
+            }
+        }
+        if (first_any < 0) continue;
+        int card_top = first_any;
+        int card_h = card_bot - card_top;
+        if (static_cast<double>(card_h) > max_h && first_dense >= 0) {
+            card_top = first_dense;
+            card_h = card_bot - card_top;
+        }
+        if (static_cast<double>(card_h) > max_h && static_cast<double>(w) > max_w &&
+            std::abs(card_bot - dock_card_bot) <= static_cast<int>(std::lround(10.0 * sy_))) {
+            card_top = card_bot - expected_h;
+            card_h = expected_h;
+        }
+        if (static_cast<double>(card_h) < min_h || static_cast<double>(card_h) > max_h || card_top < 0) {
+            continue;
+        }
+
+        int total_on = 0;
+        int max_top_row = 0;
+        for (int ry = card_top; ry < card_bot; ++ry) {
+            const std::uint8_t* row = mask.row(ry);
+            int rsum = 0;
+            for (int rx = card_x; rx < card_x + sub.w; ++rx) {
+                if (row[rx] != 0) ++rsum;
+            }
+            total_on += rsum;
+            if (ry - card_top < top_band) {
+                max_top_row = std::max(max_top_row, rsum);
+            }
+        }
+        const double mean_on = static_cast<double>(total_on) / static_cast<double>(card_h * sub.w);
+        if (mean_on >= 0.35 && static_cast<double>(max_top_row) >= 0.45 * static_cast<double>(sub.w)) {
+            recovered.push_back(Rect{card_x, card_top + 594, sub.w, card_h});
+        }
+    }
+    return recovered;
+}
+
+std::vector<Rect> FlowerVision::card_boxes(const ImageView& frame, bool highlighted) const {
+    if (frame.empty() || frame.height() <= 594 || frame.channels() < 3) return {};
+    const ImageView area = frame.subview(Rect{0, 594, frame.width(), frame.height() - 594});
+    const std::array<std::uint8_t, 3> low =
+        highlighted ? std::array<std::uint8_t, 3>{84, 95, 99}
+                    : std::array<std::uint8_t, 3>{64, 73, 80};
+    const std::array<std::uint8_t, 3> high =
+        highlighted ? std::array<std::uint8_t, 3>{105, 118, 129}
+                    : std::array<std::uint8_t, 3>{86, 94, 102};
+
+    Image mask = in_range_bgr(area, low, high);
+    const int ch = area.channels();
+    for (int y = 0; y < area.height(); ++y) {
+        const std::uint8_t* arow = area.row(y);
+        std::uint8_t* mrow = mask.row(y);
+        for (int x = 0; x < area.width(); ++x) {
+            if (mrow[x] == 0) continue;
+            const int b = arow[x * ch + 0];
+            const int g = arow[x * ch + 1];
+            const int r = arow[x * ch + 2];
+            if ((r - g) < 3 || (g - b) < 3) {
+                mrow[x] = 0;
+            }
+        }
+    }
+
+    const Image vert = make_rect_kernel(1, 3);
+    mask = dilate_binary(erode_binary(mask.view(), vert.view(), 1).view(), vert.view(), 1);
+    mask = erode_binary(dilate_binary(mask.view(), vert.view(), 1).view(), vert.view(), 1);
+
+    const double min_w = 75.0 * sx_;
+    const double max_w = 83.0 * sx_;
+    const double min_h = 76.0 * sy_;
+    const double max_h = 84.0 * sy_;
+
+    std::vector<Rect> boxes;
+    for (const auto& box : sorted_component_rects(mask.view())) {
+        if (static_cast<double>(box.w) < min_w || static_cast<double>(box.h) < min_h) {
+            continue;
+        }
+        if (static_cast<double>(box.w) <= max_w && static_cast<double>(box.h) <= max_h) {
+            boxes.push_back(Rect{box.x, box.y + 594, box.w, box.h});
+        } else {
+            auto split = split_card_blob(mask, box.x, box.y, box.w, box.h);
+            boxes.insert(boxes.end(), split.begin(), split.end());
+        }
+    }
+    std::sort(boxes.begin(), boxes.end(), [](const Rect& a, const Rect& b) {
+        if (a.x != b.x) return a.x < b.x;
+        if (a.y != b.y) return a.y < b.y;
+        if (a.w != b.w) return a.w < b.w;
+        return a.h < b.h;
+    });
+    return boxes;
+}
+
+Image FlowerVision::card_tile(const ImageView& frame, const Rect& box) {
+    const ImageView sub = frame.subview(box);
+    if (sub.empty()) return {};
+    Image bgr = (sub.channels() == 3) ? Image::from_view(sub) : to_bgr24(sub);
+    return resize(bgr.view(), 80, 80, InterpMode::Bilinear);
+}
+
+std::vector<FlowerStack> FlowerVision::stacks(const ImageView& frame) {
+    std::vector<FlowerStack> result;
+    unidentified_cards_ = 0;
+    if (!loaded_) return result;
+    for (const auto& box : card_boxes(frame, false)) {
+        const Image tile = card_tile(frame, box);
+        const auto match = identify_tile(tile);
+        if (!match) {
+            ++unidentified_cards_;
+            continue;
+        }
+        FlowerStack st;
+        st.name = names_[static_cast<std::size_t>(*match / 2)];
+        st.bud = (*match % 2 == 0);
+        st.count = read_count(tile);
+        st.center = Point{box.x + box.w / 2, box.y + box.h / 2};
+        st.card_size = {box.w, box.h};
+        result.push_back(std::move(st));
+    }
+    return result;
+}
+
+std::optional<int> FlowerVision::identify_tile(const Image& tile) const {
+    if (!loaded_ || icon_count_ < 2 || tile.width() != 80 || tile.height() != 80 || tile.channels() < 3) {
+        return std::nullopt;
+    }
+    std::vector<float> best_scores(static_cast<std::size_t>(icon_count_), -std::numeric_limits<float>::infinity());
+    std::array<float, kFeatureDim> cand{};
+
+    for (int y = 2; y < 10; ++y) {
+        for (int x = 1; x < 11; ++x) {
+            const Image crop32 = resize(tile.subview(Rect{x, y, 69, 69}), 32, 32, InterpMode::Area);
+            float cand_energy = 0.0f;
+            compute_tile_feature(crop32.view(), cand.data(), cand_energy);
+            for (int k = 0; k < icon_count_; ++k) {
+                const float* icon = icon_features_.data() + static_cast<std::size_t>(k) * kFeatureDim;
+                float dot = 0.0f;
+                for (int d = 0; d < kFeatureDim; ++d) {
+                    dot += cand[static_cast<std::size_t>(d)] * icon[d];
+                }
+                const float denom = cand_energy + icon_energy_[static_cast<std::size_t>(k)];
+                const float score = (denom > 1e-6f) ? (2.0f * dot / denom) : 0.0f;
+                if (score > best_scores[static_cast<std::size_t>(k)]) {
+                    best_scores[static_cast<std::size_t>(k)] = score;
+                }
+            }
+        }
+    }
+
+    int best_idx = -1;
+    float best_val = -std::numeric_limits<float>::infinity();
+    float second_val = -std::numeric_limits<float>::infinity();
+    for (int k = 0; k < icon_count_; ++k) {
+        const float v = best_scores[static_cast<std::size_t>(k)];
+        if (v > best_val) {
+            second_val = best_val;
+            best_val = v;
+            best_idx = k;
+        } else if (v > second_val) {
+            second_val = v;
+        }
+    }
+    if (best_idx >= 0 && best_val >= 0.90f && (best_val - second_val) >= 0.012f) {
+        return best_idx;
+    }
+    return std::nullopt;
+}
+
+std::optional<int> FlowerVision::read_count(const Image& tile) const {
+    if (!loaded_ || ui_.digit_count <= 0 || tile.width() != 80 || tile.height() != 80 || tile.channels() < 3) {
+        return std::nullopt;
+    }
+    const ImageView roi = tile.subview(Rect{34, 55, 73 - 34, 73 - 55});
+    const Image mask = in_range_bgr(roi, {126, 143, 149}, {186, 206, 215});
+    std::vector<Rect> boxes;
+    for (const auto& box : sorted_component_rects(mask.view())) {
+        if (box.h >= 9 && box.h <= 15) {
+            boxes.push_back(box);
+        }
+    }
+    if (boxes.empty()) return std::nullopt;
+    const double last_cx = static_cast<double>(boxes.back().x) + static_cast<double>(boxes.back().w) / 2.0;
+    if (last_cx < 26.0 || last_cx > 32.0) return std::nullopt;
+
+    int number = 0;
+    for (const auto& box : boxes) {
+        // 提取绿色通道并缩放到 (8, 12) 后与数字图集做 L1 距离匹配。
+        Image green_patch(box.w, box.h, PixelFormat::Gray8);
+        for (int y = 0; y < box.h; ++y) {
+            const std::uint8_t* srow = roi.row(box.y + y);
+            std::uint8_t* drow = green_patch.row(y);
+            for (int x = 0; x < box.w; ++x) {
+                drow[x] = srow[(box.x + x) * roi.channels() + 1];
+            }
+        }
+        const Image digit = resize(green_patch.view(), 8, 12, InterpMode::Area);
+        double best_err = std::numeric_limits<double>::infinity();
+        int best_idx = -1;
+        std::vector<double> errors(static_cast<std::size_t>(ui_.digit_count), 0.0);
+        for (int k = 0; k < ui_.digit_count; ++k) {
+            const std::uint8_t* tpl = ui_.digits.data() + static_cast<std::size_t>(k) * 96;
+            int sum_abs = 0;
+            for (int p = 0; p < 96; ++p) {
+                sum_abs += std::abs(static_cast<int>(tpl[p]) - static_cast<int>(digit.data()[p]));
+            }
+            const double err = static_cast<double>(sum_abs) / 96.0;
+            errors[static_cast<std::size_t>(k)] = err;
+            if (err < best_err) {
+                best_err = err;
+                best_idx = k;
+            }
+        }
+        if (best_idx < 0 || best_err > 22.0) return std::nullopt;
+        const std::int32_t best_label = ui_.labels[static_cast<std::size_t>(best_idx)];
+        double other_min = std::numeric_limits<double>::infinity();
+        for (int k = 0; k < ui_.digit_count; ++k) {
+            if (ui_.labels[static_cast<std::size_t>(k)] != best_label) {
+                other_min = std::min(other_min, errors[static_cast<std::size_t>(k)]);
+            }
+        }
+        if ((other_min - best_err) < 2.0) return std::nullopt;
+        number = number * 10 + static_cast<int>(best_label);
+    }
+    return (number > 0) ? std::optional<int>(number) : std::nullopt;
+}
+
+} // namespace petit

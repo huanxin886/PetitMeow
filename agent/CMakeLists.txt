@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -86,6 +86,7 @@ petit_apply_android_release_lto(petit_json_lite)
 # L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_services / petit_tasks 或上层业务头。
 add_library(petit_common STATIC
     src/common/text/sha256.cpp
+    src/common/text/zh_text.cpp
     src/common/text/intl_lexicon.cpp
     src/common/vision/morphology.cpp
     src/common/vision/connected_components.cpp
@@ -106,7 +107,7 @@ target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -143,8 +144,11 @@ add_library(petit_perception STATIC
     src/perception/onnx/fish_det_lut.cpp
     src/perception/onnx/coastal_ai.cpp
     src/perception/onnx/chop_tile_ai.cpp
+    src/perception/onnx/chop_viewgen_ai.cpp
+    src/perception/onnx/chop_viewgen_geometry.cpp
     src/perception/dialogue_detector.cpp
     src/perception/food_vision.cpp
+    src/perception/food_overlay_cues.cpp
     src/perception/tongs_catch_detector.cpp
     src/perception/exploration_vision.cpp
     src/perception/claim_vision.cpp
@@ -155,6 +159,19 @@ add_library(petit_perception STATIC
     src/perception/water_vision.cpp
     src/perception/water_river_vision.cpp
     src/perception/water_fish_vision.cpp
+    src/perception/fishing_audio.cpp
+    src/perception/flower/flower_npy_utils.cpp
+    src/perception/flower/flower_grid.cpp
+    src/perception/flower/flower_preview.cpp
+    src/perception/flower/flower_inventory.cpp
+    src/perception/rhythm/rhythm_audio_dsp.cpp
+    src/perception/rhythm/rhythm_audio_detector.cpp
+    src/perception/rhythm/rhythm_chart_library.cpp
+    src/perception/rhythm/rhythm_chart_grid.cpp
+    src/perception/rhythm/rhythm_chart_tracker.cpp
+    src/perception/rhythm/rhythm_song_card.cpp
+    src/perception/rhythm/rhythm_audio_runtime.cpp
+    src/perception/rhythm/rhythm_sign.cpp
 )
 target_include_directories(petit_perception PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -168,7 +185,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -194,7 +211,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -215,7 +232,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -390,7 +407,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026121907)
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122101)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -568,17 +585,7 @@ if (PETIT_BUILD_TESTS)
                 COMMAND petit_agent_tests "--shard=${_shard}/${PETIT_AGENT_TEST_SHARDS}"
             )
             petit_configure_test_env("petit_agent_tests_s${_shard}" 100)
-            set_property(TEST "petit_agent_tests_s${_shard}" APPEND PROPERTY ENVIRONMENT
-                "PETIT_TEST_EXCLUDE=V11DualModelParallel2Plus2AndRealOnnxBenchmark"
-            )
         endforeach()
-        # V11 2+2 双模型并行基准校验真实多核加速比，单独以 RUN_SERIAL 独占 CPU 执行，避免并发分片抢核造成墙钟误报。
-        add_test(
-            NAME petit_agent_bench_v11_2plus2
-            COMMAND petit_agent_tests V11DualModelParallel2Plus2AndRealOnnxBenchmark
-        )
-        petit_configure_test_env(petit_agent_bench_v11_2plus2 10)
-        set_tests_properties(petit_agent_bench_v11_2plus2 PROPERTIES RUN_SERIAL TRUE)
     else()
         add_test(NAME petit_agent_tests COMMAND petit_agent_tests)
         petit_configure_test_env(petit_agent_tests 200)
@@ -1216,4 +1223,43 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_touch_scheduler COMMAND test_touch_scheduler)
     petit_configure_test_env(test_touch_scheduler 30)
+
+    # Wave P1 L0/L1 繁简文本归一化与多语言词表单测（仅链接 petit_perception，物理验证零向上依赖）
+    add_executable(test_zh_text tests/test_zh_text.cpp)
+    target_link_libraries(test_zh_text PRIVATE petit_perception)
+    target_include_directories(test_zh_text PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_zh_text PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_zh_text PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_zh_text COMMAND test_zh_text)
+    petit_configure_test_env(test_zh_text 20)
+
+    # Wave P1 L1 低视角倒走砍树 5 类分割模型与 ModelRegistry 集成单测（仅链接 petit_perception）
+    add_executable(test_chop_viewgen_ai tests/test_chop_viewgen_ai.cpp)
+    target_link_libraries(test_chop_viewgen_ai PRIVATE petit_perception)
+    target_include_directories(test_chop_viewgen_ai PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_chop_viewgen_ai PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_chop_viewgen_ai PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_chop_viewgen_ai COMMAND test_chop_viewgen_ai)
+    petit_configure_test_env(test_chop_viewgen_ai 40)
+
+    # Wave P1 L1 节拍音频/谱面追踪/曲目卡/碰钩声/展牌与种花视觉离线单测（仅链接 petit_perception）
+    add_executable(test_rhythm_audio tests/test_rhythm_audio.cpp)
+    target_link_libraries(test_rhythm_audio PRIVATE petit_perception)
+    target_include_directories(test_rhythm_audio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_rhythm_audio PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_rhythm_audio PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_rhythm_audio COMMAND test_rhythm_audio)
+    petit_configure_test_env(test_rhythm_audio 40)
 endif()

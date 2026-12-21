@@ -46,11 +46,14 @@
     "custom_action": "PetitAutoWoodcutting",
     "custom_action_param": {
       "species_mode": "all",
+      "route_style": "white_line",
+      "low_angle_pitch_u": 0.55,
       "line_detector": "ai",
       "max_trees": 0,
-      "chop_mode": "tap",
+      "chop_mode": "hold",
       "hits_per_tree": 3,
       "hold_chop_seconds": 3.5,
+      "auto_pickup": true,
       "auto_eat": true,
       "nav_timeout_per_tree_s": 45,
       "max_total_minutes": 60,
@@ -62,5 +65,24 @@
       "sun_hours": "07:00-16:00"
     },
     "timeout": 21600000
+  },
+  "PetitAutoFlowerPicking": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitAutoFlowerPicking",
+    "custom_action_param": {
+      "line_detector": "ai",
+      "harvest_sides": "both",
+      "patrol_only": false,
+      "steps_per_stop": 2,
+      "hold_pickup_seconds": 0.85,
+      "max_total_minutes": 30,
+      "max_steps": 0,
+      "max_harvests": 0,
+      "dead_end_mode": "stop",
+      "auto_jump": false,
+      "sun_hours": "07:00-16:00"
+    },
+    "timeout": 14400000
   }
 }

@@ -314,6 +314,10 @@ std::optional<std::filesystem::path> ResourceResolver::resolve_data(std::string_
     return resolve_first("data", "data", rel_path);
 }
 
+std::optional<std::filesystem::path> ResourceResolver::resolve_audio(std::string_view rel_path) const {
+    return resolve_first("audio", "audio", rel_path);
+}
+
 std::vector<std::filesystem::path> ResourceResolver::profile_layer_paths(int width, int height) const {
     std::vector<std::filesystem::path> layers;
     const std::string res_name = std::to_string(width) + "x" + std::to_string(height) + ".json";

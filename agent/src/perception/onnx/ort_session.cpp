@@ -433,6 +433,7 @@ struct OrtSession::Impl {
     const ::OrtApi* api = nullptr;
     ::OrtSession* session = nullptr;
     ActiveExecutionProvider active_ep = ActiveExecutionProvider::Cpu;
+    bool allow_spinning_disabled = false;
     int intra_threads = 0;
     std::string model_name;
     // 缓存首轮确认的静态输出张量形状与元素数，供后续同形状调用预分配 OrtValue 零拷贝写入。
@@ -446,6 +447,7 @@ struct OrtSession::Impl {
         session = nullptr;
         api = nullptr;
         active_ep = ActiveExecutionProvider::Cpu;
+        allow_spinning_disabled = false;
         intra_threads = 0;
         model_name.clear();
         cached_out_shape.clear();
@@ -504,9 +506,26 @@ bool OrtSession::using_xnnpack() const noexcept {
     return impl_ && impl_->session != nullptr && impl_->active_ep == ActiveExecutionProvider::Xnnpack;
 }
 
+namespace {
+std::atomic<bool> g_ort_allow_spinning_disabled{false};
+} // namespace
+
+bool ort_allow_spinning_disabled() noexcept {
+    return g_ort_allow_spinning_disabled.load(std::memory_order_acquire);
+}
+
+void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept {
+    g_ort_allow_spinning_disabled.store(disabled, std::memory_order_release);
+}
+
 bool OrtSession::using_nnapi() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return impl_ && impl_->session != nullptr && impl_->active_ep == ActiveExecutionProvider::Nnapi;
+}
+
+bool OrtSession::allow_spinning_disabled() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return impl_ && impl_->session != nullptr && impl_->allow_spinning_disabled;
 }
 
 ActiveExecutionProvider OrtSession::active_ep() const noexcept {
@@ -606,17 +625,24 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         if (!consume_status(api, api->CreateSessionOptions(opts.out_ptr()), &err)) {
             return nullptr;
         }
-        // 关闭 ORT 忙等自旋，避免移动端大小核无谓升温。
+        // 关闭 ORT 忙等自旋并记录真实生效状态（intra/inter 两项均成功才记为 true）。
+        bool intra_spin_disabled = false;
+        bool inter_spin_disabled = false;
         if (api->AddSessionConfigEntry != nullptr) {
             if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.intra_op.allow_spinning", "0");
                 st != nullptr) {
                 api->ReleaseStatus(st);
+            } else {
+                intra_spin_disabled = true;
             }
             if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.inter_op.allow_spinning", "0");
                 st != nullptr) {
                 api->ReleaseStatus(st);
+            } else {
+                inter_spin_disabled = true;
             }
         }
+        const bool spin_disabled = intra_spin_disabled && inter_spin_disabled;
 
         ActiveExecutionProvider attached_ep = ActiveExecutionProvider::Cpu;
         if (target_ep == ActiveExecutionProvider::Nnapi) {
@@ -669,6 +695,7 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         next->api = api;
         next->session = new_session.release();
         next->active_ep = attached_ep;
+        next->allow_spinning_disabled = spin_disabled;
         next->intra_threads = threads;
         return next;
     };
@@ -742,8 +769,10 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (impl_) impl_->release();
+    const bool spin_ok = created_impl->allow_spinning_disabled;
     impl_ = std::move(created_impl);
     loaded_flag_.store(impl_ && impl_->session != nullptr, std::memory_order_release);
+    g_ort_allow_spinning_disabled.store(spin_ok, std::memory_order_release);
     return Result<void>::success();
 }
 

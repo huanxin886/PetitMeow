@@ -6,12 +6,12 @@
     "custom_action_param": {
       "categories": "all",
       "speed": 1,
-      "max_pages_per_category": 24,
+      "max_pages_per_category": 36,
       "boundary_repeats": 2,
       "overwrite": false,
       "resume_category": "",
       "resume_page": 0
     },
-    "timeout": 900000
+    "timeout": 1800000
   }
 }

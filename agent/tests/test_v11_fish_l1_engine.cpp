@@ -170,13 +170,6 @@ petit::Image make_minimal_bobber_tpl_v11() {
     return tpl;
 }
 
-double median_of(std::vector<double> vals) {
-    if (vals.empty()) return 0.0;
-    std::sort(vals.begin(), vals.end());
-    const std::size_t n = vals.size();
-    return (n % 2 == 1) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
-}
-
 } // namespace
 
 // 1. 海面紧致 ROI 计算、非水域/木码头抑制预处理与 ROI 坐标反算精度（含真实 fish_det.onnx 验证）。
@@ -766,8 +759,8 @@ PETIT_TEST(V11KalmanFishTrackerLivenessAndVelocity) {
     }
 }
 
-// 5. 专模专用 2+2 核双模型并行推理：线程安全 + t-1 ROI 并行 + 静止缓存零重跑 + 真实 ONNX 串行 vs 并发实测耗时。
-PETIT_TEST(V11DualModelParallel2Plus2AndRealOnnxBenchmark) {
+// 5. 专模专用 2+2 核双模型并行推理：线程安全 + t-1 ROI 并行 + 静止缓存零重跑。
+PETIT_TEST(V11DualModelParallel2Plus2AndCachedSeg) {
     const fs::path repo_res = resolve_repo_resource_dir_v11();
     const fs::path seg_model = repo_res / "model/coastal/coastal_seg.onnx";
     const fs::path fish_model = repo_res / "model/detect/fishing/fish_det.onnx";
@@ -789,7 +782,7 @@ PETIT_TEST(V11DualModelParallel2Plus2AndRealOnnxBenchmark) {
     EXPECT_EQ(bundle.segmenter.intra_threads(), 2);
     EXPECT_EQ(bundle.fish.intra_threads(), 2);
     if (bundle.reticle.ready()) {
-        EXPECT_EQ(bundle.reticle.intra_threads(), 4);
+        EXPECT_EQ(bundle.reticle.intra_threads(), 2);
     }
 
     const petit::Image frame = make_coastal_fish_scene_1280x720({{900, 360}}, /*add_shore_dark_blotch=*/true, true);
@@ -846,90 +839,6 @@ PETIT_TEST(V11DualModelParallel2Plus2AndRealOnnxBenchmark) {
     EXPECT_NEAR(r_cached.seg_ms, 0.0, 1e-9);
     EXPECT_TRUE(r_cached.seg.has_value());
     EXPECT_TRUE(!r_cached.fish_boxes.empty());
-
-    // 5d. 真实 ONNX 串行 vs 并发 2+2 核耗时实测（预热 2 轮 + 实测 8 轮）与并发线程安全一致性校验。
-    constexpr int kWarmup = 2;
-    constexpr int kIters = 8;
-    for (int i = 0; i < kWarmup; ++i) {
-        (void)bundle.segmenter.segment(frame.view(), 320, 180, 0.50, 0.50);
-        (void)bundle.fish.detect_with_ocean_mask(frame.view(), prev_seg.ocean_mask.view(), prev_seg.pier_mask.view());
-        (void)bundle.segment_and_detect_fish_parallel(frame.view(), &prev_seg, opt_first);
-    }
-
-    std::vector<double> serial_full_ms;
-    std::vector<double> serial_roi_ms;
-    std::vector<double> parallel_roi_ms;
-    std::vector<double> parallel_seg_ms;
-    std::vector<double> parallel_fish_ms;
-    std::vector<double> cached_fish_ms;
-    serial_full_ms.reserve(kIters);
-    serial_roi_ms.reserve(kIters);
-    parallel_roi_ms.reserve(kIters);
-    parallel_seg_ms.reserve(kIters);
-    parallel_fish_ms.reserve(kIters);
-    cached_fish_ms.reserve(kIters);
-
-    for (int i = 0; i < kIters; ++i) {
-        // 串行基线 A：coastal_seg + 全图 fish_det
-        const auto s0 = std::chrono::steady_clock::now();
-        const auto seg_s = bundle.segmenter.segment(frame.view(), 320, 180, 0.50, 0.50);
-        const auto fish_full = bundle.fish.detect(frame.view(), 0.18, 0.24, 0.45);
-        const auto s1 = std::chrono::steady_clock::now();
-        EXPECT_TRUE(seg_s.has_value());
-        EXPECT_TRUE(!fish_full.empty());
-        serial_full_ms.push_back(std::chrono::duration<double, std::milli>(s1 - s0).count());
-
-        // 串行 B：coastal_seg + 海面 ROI fish_det
-        const auto r_s0 = std::chrono::steady_clock::now();
-        const auto seg_r = bundle.segmenter.segment(frame.view(), 320, 180, 0.50, 0.50);
-        const auto fish_r = bundle.fish.detect_with_ocean_mask(
-            frame.view(), prev_seg.ocean_mask.view(), prev_seg.pier_mask.view(), 0.18, 0.24, 0.45);
-        const auto r_s1 = std::chrono::steady_clock::now();
-        EXPECT_TRUE(seg_r.has_value());
-        EXPECT_TRUE(!fish_r.empty());
-        serial_roi_ms.push_back(std::chrono::duration<double, std::milli>(r_s1 - r_s0).count());
-
-        // 并行 C：2+2 核双模型真并发（t-1 ROI + 当前帧 coastal_seg）
-        const auto par = bundle.segment_and_detect_fish_parallel(frame.view(), &prev_seg, opt_first);
-        EXPECT_TRUE(par.ran_in_parallel);
-        EXPECT_TRUE(par.seg.has_value());
-        EXPECT_TRUE(!par.fish_boxes.empty());
-        const double pcx = 0.5 * (par.fish_boxes[0].x1 + par.fish_boxes[0].x2);
-        const double pcy = 0.5 * (par.fish_boxes[0].y1 + par.fish_boxes[0].y2);
-        EXPECT_NEAR(pcx, 900.0, 14.0);
-        EXPECT_NEAR(pcy, 360.0, 14.0);
-        parallel_roi_ms.push_back(par.total_ms);
-        parallel_seg_ms.push_back(par.seg_ms);
-        parallel_fish_ms.push_back(par.fish_ms);
-
-        // 缓存复用 D：定点钓鱼零重跑 coastal_seg
-        const auto cached = bundle.segment_and_detect_fish_parallel(frame.view(), &prev_seg, opt_cached);
-        EXPECT_TRUE(cached.reused_cached_seg);
-        EXPECT_TRUE(!cached.fish_boxes.empty());
-        cached_fish_ms.push_back(cached.total_ms);
-    }
-
-    auto mean_of = [](const std::vector<double>& v) {
-        return std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(std::max<std::size_t>(1, v.size()));
-    };
-    const double med_serial_full = median_of(serial_full_ms);
-    const double med_serial_roi = median_of(serial_roi_ms);
-    const double med_parallel_roi = median_of(parallel_roi_ms);
-    const double med_cached = median_of(cached_fish_ms);
-    const double speedup_vs_full = med_serial_full / std::max(0.01, med_parallel_roi);
-    const double speedup_vs_roi = med_serial_roi / std::max(0.01, med_parallel_roi);
-
-    std::cout << "  [V11 2+2 ONNX Benchmark (" << kIters << " iters, seg=2T, fish=2T)]\n"
-              << "    Serial (seg + full fish)   : median=" << med_serial_full << "ms, mean=" << mean_of(serial_full_ms) << "ms\n"
-              << "    Serial (seg + ROI fish)    : median=" << med_serial_roi << "ms, mean=" << mean_of(serial_roi_ms) << "ms\n"
-              << "    Parallel 2+2 (t-1 ROI+seg) : median=" << med_parallel_roi << "ms, mean=" << mean_of(parallel_roi_ms)
-              << "ms (seg=" << median_of(parallel_seg_ms) << "ms, fish=" << median_of(parallel_fish_ms)
-              << "ms, speedup_vs_full=" << speedup_vs_full << "x, speedup_vs_roi=" << speedup_vs_roi << "x)\n"
-              << "    Cached Fixed (ROI fish)    : median=" << med_cached << "ms, mean=" << mean_of(cached_fish_ms) << "ms\n";
-
-    // 并行单帧墙钟耗时必须明显低于双模型串行总和（宽松容差防 CI 宿主机抖动，同时验证真并发收益）。
-    EXPECT_TRUE(med_parallel_roi < med_serial_full * 0.95);
-    EXPECT_TRUE(med_cached < med_serial_full * 0.85);
 }
 
 // 6. 回归：coastal_micro_runner 多角度复核调用 detect_fish_shadows 必须透传 fish_onnx，

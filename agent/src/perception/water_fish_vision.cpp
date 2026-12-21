@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 #include "petit/coastal_contour.hpp"
@@ -115,6 +116,7 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
     roi_opts.min_ocean_ratio = bazaar_layout ? 0.005 : 0.015;
     roi_opts.max_scale_720 = 0.72;
 
+    bool infer_ok = false;
     const auto boxes = fish_onnx.detect_with_ocean_mask(
         frame_bgr,
         water_mask_small,
@@ -123,7 +125,14 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
         conf_gold,
         /*nms_iou=*/0.45,
         /*fallback_full_frame=*/true,
-        roi_opts);
+        roi_opts,
+        /*out_used_roi=*/nullptr,
+        &infer_ok);
+    if (!infer_ok) {
+        // 仅记录真实 ORT 推理异常；严禁在正常 0 鱼帧回退 CV，避免浅滩/岸边噪声误报。
+        std::fprintf(stderr, "[WARN] FishDetectorOnnx::detect_with_ocean_mask ORT 推理失败，返回空结果不回退 CV\n");
+        return {};
+    }
     if (boxes.empty()) {
         return {};
     }
@@ -1146,12 +1155,10 @@ std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_b
 
     out = run_once(frame_bgr);
 
-    // 夕阳暖色与暗夜低照双色归一化二次检测 + 38px 去重合并（budget==1 仅首检 0 鱼或 confirming 补跑；fast_water_only 跳过）。
-    if (!opts.fast_water_only) {
+    // 夕阳暖色与暗夜低照双色归一化二次检测：巡逻/瞄准仅在首检 0 鱼时补跑，确认帧可补跑复核，避免每帧重复双跑 ONNX 拖慢识鱼效率。
+    if (!opts.fast_water_only && (out.empty() || opts.confirming)) {
         const InlandWaterLightingInfo light_info = classify_inland_water_lighting(frame_bgr, rv.mask_small.view());
-        const bool allow_second_pass =
-            (light_info.lighting != InlandWaterLighting::Normal) &&
-            (!opts.budget_is_single_core || out.empty() || opts.confirming);
+        const bool allow_second_pass = (light_info.lighting != InlandWaterLighting::Normal);
         if (allow_second_pass) {
             const Image norm = normalize_inland_water_for_fish_det(frame_bgr, light_info.lighting);
             if (!norm.empty()) {

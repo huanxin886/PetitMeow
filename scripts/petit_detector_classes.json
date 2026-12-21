@@ -9,8 +9,8 @@
   "baseline": {
     "apk_bytes": 70791959,
     "model_path": "resource/model/detect/fishing/fish_det.onnx",
-    "model_raw_bytes": 9795159,
-    "model_zip_bytes": 8517513
+    "model_raw_bytes": 6427764,
+    "model_zip_bytes": 5842036
   },
   "hud_mask_boxes_720": [
     [0, 405, 391, 315],

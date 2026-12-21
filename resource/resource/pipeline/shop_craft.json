@@ -23,8 +23,22 @@
       "loops": 10,
       "use_custom_loops": false,
       "custom_loops": 15,
-      "auto_close": true
+      "auto_close": true,
+      "auto_navigate": false
     },
     "timeout": 3600000
+  },
+  "PetitGlenSellDailyFish": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitGlenSellDailyFish",
+    "custom_action_param": {
+      "quota_mode": "today_quota",
+      "exclude_undonated": true,
+      "exclude_radiant": true,
+      "reserve_count": 1,
+      "auto_confirm_sell": false
+    },
+    "timeout": 1800000
   }
 }

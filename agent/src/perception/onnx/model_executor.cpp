@@ -7,6 +7,18 @@
 namespace petit::perception::onnx {
 namespace {
 
+constexpr std::array<ModelDescriptor, kActiveModelCount> kModelDescriptors = {{
+    {ModelId::ReticleCls, "reticle_cls", "coastal", "", "reticle_cls", false, 4},
+    {ModelId::CoastalSeg, "coastal_seg", "coastal", "", "coastal_seg", false, 3},
+    {ModelId::FishDet, "fish_det", "detect/fishing", "fishing", "fish_det", false, 0},
+    {ModelId::InlandSeg, "inland_seg_v7", "inland", "", "inland_seg_v7", true, 4},
+    {ModelId::BeachSeg, "beach_seg", "coastal", "beachcombing", "beach_seg", false, 4},
+    {ModelId::BeachcombingDet, "beachcombing_det", "detect/beachcombing", "beachcombing", "beachcombing_det", false, 0},
+    {ModelId::BeachcombingDetCrop, "beachcombing_det_crop", "detect/beachcombing", "beachcombing", "beachcombing_det_crop", false, 0},
+    {ModelId::ChopTileSeg, "chop_tile_seg", "tree", "", "chop_tile_seg", true, 3},
+    {ModelId::ChopViewgenSeg, "chop_viewgen_seg", "tree", "", "chop_viewgen_seg", true, 5},
+}};
+
 thread_local FramePerception* tls_active_frame_perception = nullptr;
 
 std::string read_env_str_or_default(const char* key, const char* fallback) noexcept {
@@ -205,11 +217,54 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
         read_env_str_or_default("PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP", "auto");
     cfg.precision_prefs[model_id_index(ModelId::ChopTileSeg)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_CHOP_TILE_SEG", "auto");
+    cfg.precision_prefs[model_id_index(ModelId::ChopViewgenSeg)] =
+        read_env_str_or_default("PETIT_MODEL_PRECISION_CHOP_VIEWGEN_SEG", "auto");
     if (const char* cache_env = std::getenv("PETIT_NNAPI_PROBE_CACHE");
         cache_env != nullptr && cache_env[0] != '\0') {
         cfg.nnapi_cache_path = std::filesystem::path(cache_env);
     }
     return cfg;
+}
+
+const char* model_id_to_string(ModelId id) noexcept {
+    const std::size_t idx = model_id_index(id);
+    return (idx < kActiveModelCount) ? kModelDescriptors[idx].name : "unknown";
+}
+
+const ModelDescriptor& model_descriptor(ModelId id) noexcept {
+    const std::size_t idx = model_id_index(id);
+    return kModelDescriptors[(idx < kActiveModelCount) ? idx : 0u];
+}
+
+std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view action_name,
+                                                               bool* out_dual_parallel) {
+    if (out_dual_parallel != nullptr) *out_dual_parallel = false;
+    if (action_name == "PetitAutoWoodcutting") {
+        // chop_viewgen_seg 仅在 low_angle_backward 模式下按需懒加载，常规白线砍树仅预热主双模。
+        return {ModelId::InlandSeg, ModelId::ChopTileSeg};
+    }
+    if (action_name == "PetitCoastalFishing") {
+        if (out_dual_parallel != nullptr) *out_dual_parallel = true;
+        return {ModelId::CoastalSeg, ModelId::FishDet, ModelId::ReticleCls, ModelId::BeachSeg};
+    }
+    if (action_name == "PetitCoastalPickup") {
+        return {ModelId::CoastalSeg, ModelId::BeachSeg, ModelId::BeachcombingDet, ModelId::BeachcombingDetCrop};
+    }
+    if (action_name == "PetitFixedFishing") {
+        return {ModelId::CoastalSeg, ModelId::FishDet, ModelId::ReticleCls, ModelId::BeachSeg};
+    }
+    if (action_name == "PetitInlandLakeFishing" || action_name == "PetitRiverFishing" ||
+        action_name == "PetitBazaarBridgeFishing") {
+        return {ModelId::InlandSeg, ModelId::FishDet, ModelId::ReticleCls};
+    }
+    if (action_name == "PetitAutoReel") {
+        return {ModelId::ReticleCls};
+    }
+    if (action_name == "PetitExplorationAssist" || action_name == "PetitAutoRecovery" ||
+        action_name == "PetitInspectUI") {
+        return {ModelId::CoastalSeg, ModelId::BeachSeg};
+    }
+    return {};
 }
 
 } // namespace petit::perception::onnx

@@ -19,27 +19,49 @@ inline constexpr double kOvereatToastCooldownS = 1.2;
 
 // 关键词表。
 const std::vector<std::string_view>& no_stamina_keywords();
+const std::vector<std::string_view>& coop_stamina_depleted_keywords();
 const std::vector<std::string_view>& bag_full_keywords();
 const std::vector<std::string_view>& reject_cast_keywords();
 const std::vector<std::string_view>& line_snap_keywords();
 const std::vector<std::string_view>& overeat_confirm_keywords();
 const std::vector<std::string_view>& overeat_continue_keywords();
 const std::vector<std::string_view>& overeat_cancel_keywords();
+const std::vector<std::string_view>& miracle_food_confirm_keywords();
+const std::vector<std::string_view>& miracle_confirm_button_labels();
 const std::vector<std::string_view>& blocking_overlay_prompt_keywords();
 const std::vector<std::string_view>& blocking_overlay_title_keywords();
 const std::vector<std::string_view>& blocking_overlay_forbid_keywords();
+const std::vector<std::string_view>& blocking_purchase_forbid_keywords();
 const std::vector<std::string_view>& blocking_exit_forbid_keywords();
+const std::vector<std::string_view>& startup_overlay_forbid_keywords();
 const std::vector<std::string_view>& friend_summary_keywords();
 
 bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords);
+// PR #1062：判定 OCR 文本是否命中月卡/季卡每日福利弹窗（支持并排合并、拆行标题及英文季卡，拒绝裸推广页）。
+bool is_daily_card_overlay_texts(const std::vector<std::string>& texts);
+// PR #1062：安全禁词守卫（始终拦截付费/退出硬禁词；仅在明确每日福利卡存在时豁免低天数「续费/前往」提醒）。
+bool has_blocking_overlay_forbid_texts(const std::vector<std::string>& texts);
+// PR #1062：启动期登录/协议/更新/重启安全禁词守卫。
+bool has_startup_unsafe_overlay_texts(const std::vector<std::string>& texts);
 bool is_no_stamina_texts(const std::vector<std::string>& texts);
+bool is_coop_stamina_depleted_texts(const std::vector<std::string>& texts);
 bool is_bag_full_texts(const std::vector<std::string>& texts);
 bool is_reject_cast_texts(const std::vector<std::string>& texts);
 bool is_line_snap_texts(const std::vector<std::string>& texts);
 bool is_overeat_confirm_texts(const std::vector<std::string>& texts);
 bool is_overeat_continue_texts(const std::vector<std::string>& texts);
 bool is_overeat_cancel_text(std::string_view text);
+bool is_miracle_food_confirm_texts(const std::vector<std::string>& texts);
+bool is_miracle_confirm_button_text(std::string_view text);
+
+// PR #806 / #847 / #1025：「成为好友」全屏遮罩金色双星视觉预检（排除瀑布旁平顶金黄鱼塘岸壁及贴边裁切岸壁误判）。
+bool has_friendship_completion_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
+
+// PR #1026：返回当前帧命中的阻塞弹窗视觉线索类型（"友邻摘要" / "好友完成星标" / "友邻来电"），无则返回 nullopt。
+std::optional<std::string_view> blocking_popup_cue(const ImageView& frame_bgr,
+                                                   const CoordMapper& mapper) noexcept;
+bool has_blocking_popup_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
 
 struct IncomingCallHit {
     Point hangup{};      // 映射回原图物理像素的红色挂断钮中心
@@ -70,7 +92,8 @@ struct FriendSummaryHit {
 
 // 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720）。
 inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -450.0, -280.0, 450.0, 155.0};
-inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 384.0, -282.0, 72.0, 130.0};
+// 对齐 PR #828：放宽好友互动总结关闭按钮 ROI 至 (1010, 78, 114, 130)，适配宽屏/裁剪偏移。
+inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 370.0, -282.0, 114.0, 130.0};
 inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 422.0, -237.0};
 
 // 动态定位「好友互动总结」弹窗右上角深圆底白 X 关闭按钮（物理像素坐标）。
@@ -203,10 +226,17 @@ public:
         return !bag_tab_gray_.empty() && !portable_entry_gray_.empty();
     }
 
-    // 单独检测橙色空心 "0"：返回 geometry 是否通过及模板相关分数（无模板时几何通过返回 1.0）。
+    // 单独检测橙色空心 "0"：返回 geometry 是否通过及模板相关分数（无模板时几何通过返回 0.85）。
+    // pre_eat=true（PR #1025）仅用于已确认归零后的进食前复核，放宽暗色鱼塘水面阴影下的橙色核心阈值。
     double match_hunger_zero(const ImageView& frame,
                              const CoordMapper& mapper,
-                             bool* out_geometry_ok = nullptr) const;
+                             bool* out_geometry_ok = nullptr,
+                             bool pre_eat = false) const;
+    double recheck_hunger_zero(const ImageView& frame,
+                               const CoordMapper& mapper,
+                               bool* out_geometry_ok = nullptr) const {
+        return match_hunger_zero(frame, mapper, out_geometry_ok, /*pre_eat=*/true);
+    }
     double match_low_stamina_toast(const ImageView& frame, const CoordMapper& mapper) const;
     double match_empty_slot(const ImageView& frame, const CoordMapper& mapper) const;
 

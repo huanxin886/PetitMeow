@@ -8,5 +8,42 @@
       "food_bag_circuit_limit": 3
     },
     "timeout": 120000
+  },
+  "PetitPortableApplianceDeploy": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitPortableApplianceDeploy",
+    "custom_action_param": {
+      "target": "any",
+      "max_scroll_pages": 3,
+      "allow_already_placed": true
+    },
+    "timeout": 120000
+  },
+  "PetitPortableApplianceStow": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitPortableApplianceStow",
+    "custom_action_param": {
+      "target": "any"
+    },
+    "timeout": 60000
+  },
+  "PetitStaminaResupply": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitStaminaResupply",
+    "custom_action_param": {
+      "recipe": "肉饼蒸蛋",
+      "shop_loops": 10,
+      "max_quality": "blue",
+      "cook_max_rounds": 20,
+      "buy_ingredients": true,
+      "deploy_appliance": true,
+      "quick_eat_after": false,
+      "return_to_coast": false,
+      "appliance_kind": "any"
+    },
+    "timeout": 900000
   }
 }

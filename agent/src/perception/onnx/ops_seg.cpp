@@ -45,6 +45,22 @@ inline bool test_softmax_4c(float lc, float lo1, float lo2, float lo3, const Sof
     return (std::exp(lo1 - lc) + std::exp(lo2 - lc) + std::exp(lo3 - lc)) <= p.ratio_r;
 }
 
+inline bool test_softmax_5c(float lc,
+                            float lo1,
+                            float lo2,
+                            float lo3,
+                            float lo4,
+                            const SoftmaxThresholdParam& p) noexcept {
+    if (p.always_true) return true;
+    if (p.always_false) return false;
+    const float m12 = (lo1 > lo2) ? lo1 : lo2;
+    const float m34 = (lo3 > lo4) ? lo3 : lo4;
+    const float m_other = (m12 > m34) ? m12 : m34;
+    if (lc < m_other - p.reject_gap) return false;
+    if (lc > m_other + p.accept_gap) return true;
+    return (std::exp(lo1 - lc) + std::exp(lo2 - lc) + std::exp(lo3 - lc) + std::exp(lo4 - lc)) <= p.ratio_r;
+}
+
 void zero_rect_u8(Image& mask, int x0, int y0, int x1, int y1) noexcept {
     if (mask.empty() || mask.channels() != 1) {
         return;
@@ -229,6 +245,73 @@ void softmax_threshold_chop_grid(const float* logits,
             }
             if (test_softmax_3c(l2, l0, l1, p_soil)) {
                 so_row[x] = 255u;
+            }
+        }
+    }
+}
+
+void softmax_threshold_viewgen_5c(const float* logits,
+                                  int grid_w,
+                                  int grid_h,
+                                  double white_line_thr,
+                                  double water_thr,
+                                  double soil_thr,
+                                  double tile_thr,
+                                  Image& out_wl,
+                                  Image& out_water,
+                                  Image& out_soil,
+                                  Image& out_tile) {
+    out_wl = Image(grid_w, grid_h, 1, 0);
+    out_water = Image(grid_w, grid_h, 1, 0);
+    out_soil = Image(grid_w, grid_h, 1, 0);
+    out_tile = Image(grid_w, grid_h, 1, 0);
+
+    const std::size_t plane = static_cast<std::size_t>(grid_w) * static_cast<std::size_t>(grid_h);
+    const float* c0 = logits;
+    const float* c1 = logits + plane;
+    const float* c2 = logits + 2u * plane;
+    const float* c3 = logits + 3u * plane;
+    const float* c4 = logits + 4u * plane;
+
+    const SoftmaxThresholdParam p1 = SoftmaxThresholdParam::make(white_line_thr, 5);
+    const SoftmaxThresholdParam p2 = SoftmaxThresholdParam::make(water_thr, 5);
+    const SoftmaxThresholdParam p3 = SoftmaxThresholdParam::make(soil_thr, 5);
+    const SoftmaxThresholdParam p4 = SoftmaxThresholdParam::make(tile_thr, 5);
+
+    for (int y = 0; y < grid_h; ++y) {
+        std::uint8_t* wl_row = out_wl.row(y);
+        std::uint8_t* wa_row = out_water.row(y);
+        std::uint8_t* so_row = out_soil.row(y);
+        std::uint8_t* ti_row = out_tile.row(y);
+        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(grid_w);
+        for (int x = 0; x < grid_w; ++x) {
+            const std::size_t idx = off + static_cast<std::size_t>(x);
+            const float l0 = c0[idx];
+            const float l1 = c1[idx];
+            const float l2 = c2[idx];
+            const float l3 = c3[idx];
+            const float l4 = c4[idx];
+            if (!std::isfinite(l0) || !std::isfinite(l1) || !std::isfinite(l2) ||
+                !std::isfinite(l3) || !std::isfinite(l4)) {
+                continue;
+            }
+            // 快速跳过纯背景占优像素（约 >90% 像素零 exp 调用），前景边界按 white_line > water > soil > chop_tile 互斥优先。
+            if (l1 >= l0 && l1 >= l2 && l1 >= l3 && l1 >= l4) {
+                if (test_softmax_5c(l1, l0, l2, l3, l4, p1)) {
+                    wl_row[x] = 255u;
+                }
+            } else if (l2 >= l0 && l2 >= l1 && l2 >= l3 && l2 >= l4) {
+                if (test_softmax_5c(l2, l0, l1, l3, l4, p2)) {
+                    wa_row[x] = 255u;
+                }
+            } else if (l3 >= l0 && l3 >= l1 && l3 >= l2 && l3 >= l4) {
+                if (test_softmax_5c(l3, l0, l1, l2, l4, p3)) {
+                    so_row[x] = 255u;
+                }
+            } else if (l4 >= l0 && l4 >= l1 && l4 >= l2 && l4 >= l3) {
+                if (test_softmax_5c(l4, l0, l1, l2, l3, p4)) {
+                    ti_row[x] = 255u;
+                }
             }
         }
     }

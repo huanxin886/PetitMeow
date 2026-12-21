@@ -4,6 +4,7 @@
 #include <string>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit {
 
@@ -37,15 +38,39 @@ void append_zh_keywords(LexiconDomain domain, std::vector<std::string_view>& out
     }
 }
 
-void append_en_keywords(LexiconDomain /*domain*/, std::vector<std::string_view>& /*out*/) {
-    // 英文客户端全量 OCR 词库在实机分支（feat/parity-life-extras-device）补充挂载。
+void append_en_keywords(LexiconDomain domain, std::vector<std::string_view>& out) {
+    switch (domain) {
+        case LexiconDomain::MapHeader:
+            out.insert(out.end(), {"Display Area Load", "Area Load", "Planet Map"});
+            break;
+        case LexiconDomain::MapTabs:
+            out.insert(out.end(), {"Neighbors", "Facilities", "Houses"});
+            break;
+        case LexiconDomain::WorldLandmarks:
+            out.insert(out.end(), {"Starry Market", "Starsea Market", "Dock", "Plaza", "Lighthouse"});
+            break;
+        case LexiconDomain::DailyUi:
+            out.insert(out.end(), {"Claim", "Claim All", "Daily", "Market Guide", "Collect"});
+            break;
+        case LexiconDomain::StarVisit:
+            out.insert(out.end(), {"Star Code", "Visit", "Skip", "Welcome to", "Already on"});
+            break;
+        case LexiconDomain::CoopStatus:
+            out.insert(out.end(), {
+                "Co-op Vitality Depleted",
+                "Vitality Depleted",
+                "Co-op Stamina Depleted",
+            });
+            break;
+    }
 }
 
 } // namespace
 
 ClientLocale parse_client_locale(std::string_view raw) noexcept {
     const std::string lc = common::to_lower_ascii(raw);
-    if (lc == "zh" || lc == "zh-cn" || lc == "zh_cn" || lc == "zh-hans" || lc == "cn") {
+    if (lc == "zh" || lc == "zh-cn" || lc == "zh_cn" || lc == "zh-hans" || lc == "cn" ||
+        lc == "zh-tw" || lc == "zh_tw" || lc == "zh-hant" || lc == "zh-hk" || lc == "tw") {
         return ClientLocale::ZhHans;
     }
     if (lc == "en" || lc == "en-us" || lc == "en_us" || lc == "intl" || lc == "global") {
@@ -69,7 +94,8 @@ bool lexicon_matches_any(std::string_view ocr_text, LexiconDomain domain, Client
     if (ocr_text.empty()) return false;
     const auto kws = lexicon_keywords(domain, locale);
     return std::any_of(kws.begin(), kws.end(), [&](std::string_view kw) {
-        return contains_ci(ocr_text, kw);
+        return zh_text_matches(ocr_text, kw, /*exact=*/false, /*ignore_case=*/true) ||
+               contains_ci(ocr_text, kw);
     });
 }
 

@@ -9,6 +9,7 @@
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit::perception {
 
@@ -21,7 +22,7 @@ std::size_t to_index(LexiconCategory cat) noexcept {
     return (idx < kCategoryCount) ? idx : 0u;
 }
 
-// 去除每段首尾 ASCII 空白并拼接为连续串，保持与既有 food_vision::join_trimmed 跨行匹配一致。
+// 去除每段首尾 ASCII 空白、做繁简与地区别名归一并转小写，保持与既有跨行匹配一致。
 std::string join_trimmed_lower(const std::vector<std::string>& texts) {
     std::string out;
     std::size_t total = 0;
@@ -32,7 +33,7 @@ std::string join_trimmed_lower(const std::vector<std::string>& texts) {
     for (const auto& t : texts) {
         const std::string_view trimmed = common::trim_ascii_view(t);
         if (!trimmed.empty()) {
-            out.append(common::to_lower_ascii(trimmed));
+            out.append(common::to_lower_ascii(normalize_zh_ocr(trimmed)));
         }
     }
     return out;
@@ -91,8 +92,9 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
     static constexpr std::array<std::string_view, 5> kNoStamina = {
         "没有力气", "无法使用工具", "食用食物", "体力不足", "饱食度不足",
     };
-    static constexpr std::array<std::string_view, 5> kRejectCast = {
-        "离水面近一点", "无法钓鱼", "不可钓鱼", "不能钓鱼", "太远",
+    // #265: 移除过宽/过时误判词（"太远"/"不可钓鱼"/"不能钓鱼"）。
+    static constexpr std::array<std::string_view, 2> kRejectCast = {
+        "离水面近一点", "无法钓鱼",
     };
     static constexpr std::array<std::string_view, 15> kLineSnap = {
         "鱼线断了", "鱼线崩断", "断线", "鱼跑了", "逃走了", "脱钩",
@@ -108,8 +110,8 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
     static constexpr std::array<std::string_view, 3> kOvereatContinue = {
         "继续食用", "确定食用", "确认食用",
     };
-    static constexpr std::array<std::string_view, 1> kOvereatCancel = {
-        "取消",
+    static constexpr std::array<std::string_view, 2> kOvereatCancel = {
+        "取消", "cancel",
     };
 
     static constexpr std::array<std::string_view, 4> kGuideModalButton = {
@@ -125,14 +127,18 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
         "跳过", "知道了", "不再提示",
     };
     // 「点击空白处关闭」必须走唯一候选护栏（#321），严禁混入本表。
-    static constexpr std::array<std::string_view, 11> kBlockingOverlayPrompt = {
-        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
-        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
-        "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续", "点击继续",
+    static constexpr std::array<std::string_view, 17> kBlockingOverlayPrompt = {
+        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励", "点击屏幕领取奖励",
+        "点击任意处领取", "点击任意位置领取", "点击任意区域领取",
+        "点击空白处领取", "点击屏幕领取", "点击领取奖励", "领取今日奖励",
+        "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续",
+        "点击任意区域继续", "点击继续",
     };
     // 严禁放入裸「种星月卡」/「季卡」，避免推广或续费页触发误点。
-    static constexpr std::array<std::string_view, 8> kBlockingOverlayTitle = {
-        "种星月卡每日福利", "季卡每日赠礼", "每日福利", "获得物品", "恭喜获得",
+    static constexpr std::array<std::string_view, 14> kBlockingOverlayTitle = {
+        "种星月卡每日福利", "月卡每日福利", "每日月卡福利",
+        "季卡每日赠礼", "季卡每日福利", "每日季卡赠礼", "每日季卡福利",
+        "每日福利领取", "每日福利", "获得物品", "恭喜获得",
         "每日星光播报", "星光播报", "嗒啦",
     };
     static constexpr std::array<std::string_view, 1> kBlankClosePrompt = {
@@ -237,7 +243,7 @@ bool UiLexicon::append_unique(LexiconCategory category, std::string_view word) {
     if (trimmed.empty()) {
         return false;
     }
-    std::string lower = common::to_lower_ascii(trimmed);
+    std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
     CategoryTable& tbl = tables_[to_index(category)];
     if (std::find(tbl.lower.begin(), tbl.lower.end(), lower) != tbl.lower.end()) {
         return false;
@@ -414,7 +420,7 @@ bool UiLexicon::contains_any(std::string_view text, LexiconCategory category) co
     if (trimmed.empty()) {
         return false;
     }
-    const std::string lower = common::to_lower_ascii(trimmed);
+    const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
     return common::contains_any(lower, tables_[to_index(category)].lower);
 }
 
@@ -432,7 +438,7 @@ std::optional<std::string_view> UiLexicon::find_first_match(std::string_view tex
     if (trimmed.empty()) {
         return std::nullopt;
     }
-    const std::string lower = common::to_lower_ascii(trimmed);
+    const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
     const CategoryTable& tbl = tables_[to_index(category)];
     for (std::size_t i = 0; i < tbl.lower.size(); ++i) {
         if (!tbl.lower[i].empty() && lower.find(tbl.lower[i]) != std::string::npos) {
@@ -574,7 +580,7 @@ bool UiLexicon::is_guide_modal_button(std::string_view raw_text, bool has_guide_
     if (trimmed.empty()) {
         return false;
     }
-    const std::string lower = common::to_lower_ascii(trimmed);
+    const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
     const auto& strict_btns = tables_[to_index(LexiconCategory::GuideModalButton)].lower;
     if (std::find(strict_btns.begin(), strict_btns.end(), lower) != strict_btns.end()) {
         return true;

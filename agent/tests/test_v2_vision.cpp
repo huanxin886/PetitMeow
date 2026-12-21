@@ -548,16 +548,34 @@ PETIT_TEST(ExplorationVisionCookingPickupYellowJumpClaimBeaconAndRhythm30Fps) {
         EXPECT_FALSE(yd.detect_tongs(frame.view(), mapper).has_value());
     }
 
-    // 4. JumpPromptDetector：[0.15, 0.72] 区间（对齐实测 jump_prompt 924,343,136,136）。
+    // 4. JumpPromptDetector：[0.15, 0.72] 区间（对齐实测 jump_prompt 924,343,136,136）+ #871/#1079 触边黄景拒绝与草地/中心图标校验。
     {
         petit::Image low(1280, 720, 3, 20);
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(low.view(), mapper));
         petit::Image mid(1280, 720, 3, 20);
-        mid.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240); // ~34.6% 黄色
+        mid.fill_rect_bgr({952, 371, 80, 80}, 20, 215, 240); // ~34.6% 黄色紧凑内嵌块
         EXPECT_TRUE(petit::JumpPromptDetector::is_visible(mid.view(), mapper));
         petit::Image full(1280, 720, 3, 20);
         full.fill_rect_bgr({924, 343, 136, 136}, 20, 215, 240); // 100% 过饱和
         EXPECT_FALSE(petit::JumpPromptDetector::is_visible(full.view(), mapper));
+
+        // #871：触及 ROI 边界的黄色背景/花海（即便面积比落入 [0.15, 0.72]）必须拒绝。
+        petit::Image edge_yellow(1280, 720, 3, 20);
+        edge_yellow.fill_rect_bgr({924, 343, 72, 90}, 20, 215, 240); // 约 35% 但触碰左上边界
+        EXPECT_FALSE(petit::JumpPromptDetector::is_visible(edge_yellow.view(), mapper));
+
+        // #1079：向阳草地（H≈31）铺满 ROI + 暖黄跳跃按钮（H≈24）含中心白色上行图标 -> 应分离草地并命中。
+        petit::Image grass_with_btn(1280, 720, 3, 20);
+        grass_with_btn.fill_rect_bgr({924, 343, 136, 136}, 25, 215, 208); // H≈31 向阳草地
+        grass_with_btn.fill_rect_bgr({954, 373, 76, 76}, 20, 195, 245);   // H≈24 暖黄按钮
+        grass_with_btn.fill_rect_bgr({982, 401, 20, 20}, 245, 245, 245);  // 中心白色图标
+        EXPECT_TRUE(petit::JumpPromptDetector::is_visible(grass_with_btn.view(), mapper));
+
+        // #1079：向阳草地 + 无中心白色图标的纯暖黄景物块 -> 必须拒绝。
+        petit::Image grass_no_glyph(1280, 720, 3, 20);
+        grass_no_glyph.fill_rect_bgr({924, 343, 136, 136}, 25, 215, 208);
+        grass_no_glyph.fill_rect_bgr({954, 373, 76, 76}, 20, 195, 245);
+        EXPECT_FALSE(petit::JumpPromptDetector::is_visible(grass_no_glyph.view(), mapper));
     }
 
     // 5. ClaimVision：红点 + 安全词排斥 + header_signature + 兑换码分类。
@@ -790,4 +808,67 @@ PETIT_TEST(CookingDetectorUnpackedSwatchTolerance) {
         build_frame(kCases[1].unpacked_bgr, kCases[3].unpacked_bgr).view(), mapper);
     EXPECT_FALSE(gold_rep.safe_to_cook);
     EXPECT_EQ(gold_rep.blocked_reason, std::string("gold_slot"));
+}
+
+PETIT_TEST(RhythmRetriggerLookaheadAndRound1Calibration) {
+    // 1. #776 快歌小节尾部同键连击回弹前瞻（在 t_play - end_margin 到 t_play 区间完成回升）。
+    {
+        std::vector<petit::RhythmSample> seq;
+        const double t0 = 20.0;
+        const double t1 = 21.60; // bar = 1.60s, end_margin = 0.04s -> window 截断于 21.56s
+        seq.push_back({20.20, petit::RhythmPose::A, 0.92, 0.30, 14.0, 0.92, 45.0, false, true});
+        seq.push_back({20.24, petit::RhythmPose::A, 0.93, 0.30, 8.0, 0.93, 20.0, false, true});
+        seq.push_back({20.60, petit::RhythmPose::A, 0.94, 0.32, 4.0, 0.94, 12.0, false, true});
+        seq.push_back({20.64, petit::RhythmPose::A, 0.94, 0.32, 0.1, 0.94, 0.2, true, true});
+        seq.push_back({21.44, petit::RhythmPose::A, 0.78, 0.22, 12.0, 0.78, 38.0, false, true});
+        seq.push_back({21.50, petit::RhythmPose::A, 0.80, 0.24, 11.0, 0.80, 35.0, false, true});
+        seq.push_back({21.58, petit::RhythmPose::A, 0.83, 0.26, 9.0, 0.83, 26.0, false, true});
+
+        const auto notes = petit::RhythmDetector::parse_listen_notes(seq, t0, t1);
+        EXPECT_EQ(notes.size(), std::size_t{2});
+        EXPECT_EQ(notes[0].key, petit::RhythmPose::A);
+        EXPECT_FALSE(notes[0].is_retrig);
+        EXPECT_EQ(notes[1].key, petit::RhythmPose::A);
+        EXPECT_TRUE(notes[1].is_retrig);
+    }
+
+    // 2. #776 深谷 3 帧连续回升（dip >= 0.105 && gain >= 0.042 && rising >= 3）。
+    {
+        std::vector<petit::RhythmSample> seq;
+        const double t0 = 30.0;
+        const double t1 = 32.0;
+        seq.push_back({30.20, petit::RhythmPose::D, 0.92, 0.30, 14.0, 0.92, 42.0, false, true});
+        seq.push_back({30.24, petit::RhythmPose::D, 0.93, 0.30, 8.0, 0.93, 18.0, false, true});
+        seq.push_back({30.50, petit::RhythmPose::D, 0.94, 0.32, 4.0, 0.94, 10.0, false, true});
+        seq.push_back({30.80, petit::RhythmPose::D, 0.82, 0.20, 11.0, 0.82, 28.0, false, true});
+        seq.push_back({30.84, petit::RhythmPose::D, 0.835, 0.21, 9.0, 0.835, 22.0, false, true});
+        seq.push_back({30.88, petit::RhythmPose::D, 0.852, 0.22, 8.0, 0.852, 18.0, false, true});
+        seq.push_back({30.92, petit::RhythmPose::D, 0.868, 0.24, 6.0, 0.868, 15.0, false, true});
+
+        const auto notes = petit::RhythmDetector::parse_listen_notes(seq, t0, t1);
+        EXPECT_EQ(notes.size(), std::size_t{2});
+        EXPECT_TRUE(notes[1].is_retrig);
+    }
+
+    // 3. #776 慢速曲目首轮 7/8 小节校准（true_bar = 2.80s，observed = 2.45s，倒计时占位 0.35s）。
+    {
+        const double true_bar = 2.80;
+        const double step = true_bar / 8.0;
+        const double obs_bar = 2.45;
+        const double delta = true_bar - obs_bar;
+        const double lag = petit::RhythmDetector::kInitialBarCalibOnsetLagS;
+        std::vector<petit::RhythmNote> raw = {
+            {2.0 * step - delta + lag, petit::RhythmPose::A, false, 0.90},
+            {4.0 * step - delta + lag, petit::RhythmPose::W, false, 0.90},
+            {6.0 * step - delta + lag, petit::RhythmPose::D, false, 0.90},
+        };
+        const auto [cal, est_bar] = petit::RhythmDetector::calibrate_initial_listen_notes(raw, obs_bar);
+        EXPECT_EQ(cal.size(), raw.size());
+        EXPECT_TRUE(std::abs(est_bar - true_bar) < 0.02);
+        EXPECT_TRUE(std::abs(cal[0].offset_s - (2.0 * step + lag)) < 0.02);
+
+        const auto [fast_cal, fast_bar] = petit::RhythmDetector::calibrate_initial_listen_notes(raw, 1.80);
+        EXPECT_TRUE(std::abs(fast_bar - 1.80) < 1e-6);
+        EXPECT_TRUE(std::abs(fast_cal[0].offset_s - raw[0].offset_s) < 1e-6);
+    }
 }

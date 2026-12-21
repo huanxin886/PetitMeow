@@ -439,6 +439,7 @@ struct RhythmPoseResult {
     RhythmPose pose = RhythmPose::Idle;
     double score = 0.0;
     double second_score = 0.0;
+    double primary_score = 0.0;
     double margin() const { return score - second_score; }
 };
 
@@ -447,7 +448,18 @@ struct RhythmSample {
     RhythmPose pose = RhythmPose::Idle;
     double score = 0.0;
     double margin = 0.0;
-    double motion = 0.0; // 与 ~33.3ms 参考帧的 absdiff 均值
+    double motion = 0.0;         // 与 ~33.3ms 参考帧的 absdiff 均值
+    double primary_score = -1.0; // 主模板得分（<0 时回退至 score）
+    double local_motion = -1.0;  // 局部 p90 运动量（<0 时回退至 motion）
+    bool is_duplicate = false;   // 与上一帧近乎完全重复（画面卡顿帧）
+    bool motion_valid = true;    // 是否存在有效 33ms 回溯参考帧
+};
+
+struct RhythmMotionMetrics {
+    double mean = 0.0;
+    double local_p90 = 0.0;
+    bool valid = false;
+    bool is_duplicate = false;
 };
 
 struct RhythmNote {
@@ -464,9 +476,14 @@ public:
     static constexpr double kMinBarSwitchS = 0.85;
     static constexpr double kNoBannerExitS = 4.2;
     static constexpr double kDefaultReplayBiasS = -0.015;
+    static constexpr double kVisionCaptureLagS = 0.07; // #1237 实机截屏管线滞后补偿
     static constexpr double kPlayCaptureLockoutS = 0.095;
     static constexpr double kKeyHoldS = 0.035;
     static constexpr double kLowFpsMedDtS = 0.034; // 适配 30 FPS (dt≈33.3ms) 及轻微抖动
+    static constexpr double kDuplicateFrameDiffMax = 0.5;
+    static constexpr double kInitialBarCalibMinS = 2.20;
+    static constexpr double kInitialBarCalibMaxEstS = 3.55;
+    static constexpr double kInitialBarCalibOnsetLagS = 0.030;
 
     Result<bool> load_from_resolver(const ResourceResolver& resolver);
     void set_banner_templates(const Image& listen_bgra, const Image& play_bgra);
@@ -484,17 +501,31 @@ public:
     static double compute_pose_motion(const ImageView& cur_gray,
                                       const std::vector<std::pair<double, Image>>& history,
                                       double now_s);
+    // 计算均值与局部 p90 运动量及重复帧标记（#776）。
+    static RhythmMotionMetrics compute_pose_motion_metrics(
+        const ImageView& cur_gray,
+        const std::vector<std::pair<double, Image>>& history,
+        double now_s);
+
+    // 返回 LISTEN 小节内 parse_listen_notes 实际读取的有效时间窗（跳过首帧抖动与尾缘切换）。
+    static std::pair<double, double> listen_parse_window(double t_listen, double t_play);
 
     // 从听音采样序列解析音符（支持 30FPS 单帧切姿确认与同键连击 RETRIG）。
     static std::vector<RhythmNote> parse_listen_notes(const std::vector<RhythmSample>& samples,
                                                       double t_listen,
                                                       double t_play);
 
+    // 慢速曲目首轮开场 3-2-1 倒计时占位校准（bar >= 2.20s 且满足 7/8 小节节拍网格时补偿偏移）。
+    static std::pair<std::vector<RhythmNote>, double> calibrate_initial_listen_notes(
+        const std::vector<RhythmNote>& notes,
+        double bar_dur);
+
 private:
     struct HostTpl {
         RhythmPose pose = RhythmPose::Idle;
         Image bgr;
         double scale_factor = 1.0;
+        bool is_primary = false;
     };
 
     Image listen_bgr_;

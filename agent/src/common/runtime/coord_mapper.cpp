@@ -80,7 +80,8 @@ void CoordMapper::reset_defaults() {
     rois_["phone_dock"] = {Anchor::BottomLeft, 100.0, -155.0, 470.0, 140.0};         // (100, 565, 470, 140) 兼容 PC 与手机底部 Dock
     rois_["phone_apps"] = {Anchor::TopLeft, 90.0, 140.0, 505.0, 450.0};              // (90, 140, 505, 450) 含手机端第 4 列 App (x≈518)
     rois_["center_dialog"] = {Anchor::Center, -320.0, -180.0, 640.0, 380.0};         // (320, 180, 640, 380)
-    rois_["reward_prompt"] = {Anchor::BottomCenter, -220.0, -160.0, 440.0, 150.0};   // (420, 560, 440, 150)
+    // PR #1062：覆盖底部至 y=720 的合并月卡/季卡领取提示（如 y=682..719），避免底部截断。
+    rois_["reward_prompt"] = {Anchor::BottomCenter, -340.0, -200.0, 680.0, 200.0};   // (300, 520, 680, 200)
     rois_["reward_title"] = {Anchor::TopCenter, -160.0, 110.0, 320.0, 95.0};         // (480, 110, 320, 95)
     rois_["close_x"] = {Anchor::TopRight, -130.0, 0.0, 130.0, 100.0};                // (1150, 0, 130, 100)
     rois_["catch_search"] = {Anchor::Center, -400.0, -260.0, 800.0, 460.0};          // (240, 100, 800, 460)
@@ -93,8 +94,9 @@ void CoordMapper::reset_defaults() {
     rois_["beacon_search"] = {Anchor::Center, -620.0, -320.0, 1240.0, 610.0};        // (20, 40, 1240, 610)
     // 内部辅助 ROI。
     rois_["dialogue_dots_geom"] = {Anchor::BottomCenter, -30.0, -54.0, 62.0, 22.0};  // (610, 666, 62, 22)
-    rois_["blocking_prompt"] = {Anchor::BottomCenter, -280.0, -100.0, 560.0, 95.0};  // (360, 620, 560, 95)
-    rois_["blocking_modal"] = {Anchor::Center, -360.0, -220.0, 720.0, 420.0};        // (280, 140, 720, 420)
+    // PR #1062：扩展阻塞弹窗底部提示区至 y=720、中央模态框至 x=120..1160（覆盖并排月卡+季卡双卡区域）。
+    rois_["blocking_prompt"] = {Anchor::BottomCenter, -340.0, -180.0, 680.0, 180.0}; // (300, 540, 680, 180)
+    rois_["blocking_modal"] = {Anchor::Center, -520.0, -270.0, 1040.0, 480.0};       // (120, 90, 1040, 480)
     // 领奖流程内误触物品详情「持有」限定 ROI（720P 基准 (740,210,220,150)，以屏幕中心为锚点适配宽屏）。
     rois_["reward_item_owned"] = {Anchor::Center, 100.0, -150.0, 220.0, 150.0};      // (740, 210, 220, 150)
 }

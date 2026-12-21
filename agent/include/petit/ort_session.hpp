@@ -134,6 +134,7 @@ public:
     [[nodiscard]] bool loaded() const noexcept;
     [[nodiscard]] bool using_xnnpack() const noexcept;
     [[nodiscard]] bool using_nnapi() const noexcept;
+    [[nodiscard]] bool allow_spinning_disabled() const noexcept;
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept;
     [[nodiscard]] int intra_threads() const noexcept;
     [[nodiscard]] const std::string& model_name() const noexcept;
@@ -175,5 +176,39 @@ private:
     void* outcome_ctx_ = nullptr;
     mutable std::mutex mutex_;
 };
+
+// 记录/查询最近一次 ORT 会话创建时禁用线程自旋（session.*_op.allow_spinning=0）的真实生效状态。
+bool ort_allow_spinning_disabled() noexcept;
+void set_ort_allow_spinning_disabled_for_test(bool disabled) noexcept;
+
+// MaaResource InferenceExecutionProvider 状态机转换结果（仅在设置成功时锁定 ep_applied）。
+enum class EpApplyOutcome {
+    AlreadyApplied,
+    AutoSkipped,
+    Applied,
+    Failed,
+};
+
+template <typename SetOptionFn>
+inline EpApplyOutcome apply_inference_ep_option_state(bool& ep_applied,
+                                                      std::int32_t& last_applied_ep_val,
+                                                      std::int32_t ep_val,
+                                                      bool is_auto,
+                                                      SetOptionFn&& set_option_fn) {
+    if (ep_applied && last_applied_ep_val == ep_val) {
+        return EpApplyOutcome::AlreadyApplied;
+    }
+    if (!ep_applied && is_auto) {
+        ep_applied = true;
+        last_applied_ep_val = ep_val;
+        return EpApplyOutcome::AutoSkipped;
+    }
+    if (!set_option_fn(ep_val)) {
+        return EpApplyOutcome::Failed;
+    }
+    ep_applied = true;
+    last_applied_ep_val = ep_val;
+    return EpApplyOutcome::Applied;
+}
 
 } // namespace petit

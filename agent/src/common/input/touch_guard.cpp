@@ -404,13 +404,15 @@ bool TouchGuard::click(int x, int y, int contact, int pressure) {
     if (!prepare_before_new_contact(contact)) {
         return false;
     }
+    // 先置位再点击：若底层点击抬起失败或中途异常，保留 active_ 供 emergency_stop()/release_all() 补发 touch_up。
+    active_[static_cast<std::size_t>(contact)] = true;
     const bool ok = backend_.click(x, y, contact, pressure);
-    if (!ok) {
-        // click 内部若在 touch_up 阶段失败，兜底补一次抬起；若抬起仍失败则标记活跃以便 release_all 继续清理。
-        if (!backend_.touch_up(contact)) {
-            active_[static_cast<std::size_t>(contact)] = true;
-            return false;
-        }
+    if (ok) {
+        active_[static_cast<std::size_t>(contact)] = false;
+    } else if (backend_.touch_up(contact)) {
+        active_[static_cast<std::size_t>(contact)] = false;
+    } else {
+        return false;
     }
     record_complete_gesture_now(contact, was_idle);
     return ok;
@@ -429,12 +431,15 @@ bool TouchGuard::click_short(int x, int y, int hold_ms, int contact, int pressur
     if (!prepare_before_new_contact(contact)) {
         return false;
     }
+    // 先置位再短按：保护异常/抬起失败场景下的急停兜底清理，同时保持 0ms 流重置节拍不变。
+    active_[static_cast<std::size_t>(contact)] = true;
     const bool ok = backend_.click_short(x, y, hold_ms, contact, pressure);
-    if (!ok) {
-        if (!backend_.touch_up(contact)) {
-            active_[static_cast<std::size_t>(contact)] = true;
-            return false;
-        }
+    if (ok) {
+        active_[static_cast<std::size_t>(contact)] = false;
+    } else if (backend_.touch_up(contact)) {
+        active_[static_cast<std::size_t>(contact)] = false;
+    } else {
+        return false;
     }
     record_complete_gesture_now(contact, was_idle);
     return ok;

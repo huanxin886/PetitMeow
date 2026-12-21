@@ -684,27 +684,30 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
         mask_hud_in_crop(crop_hp, search);
 
         BobberHit cand{};
-        const bool coarse = allow_coarse && crop_hp.width() > 480 && crop_hp.height() >= 60;
+        const bool coarse = allow_coarse && crop_hp.width() > 160 && crop_hp.height() >= 60;
         if (coarse) {
-            const Image work_hp = resize(crop_hp.view(), std::max(16, crop_hp.width() / 2),
-                                         std::max(16, crop_hp.height() / 2), InterpMode::Area);
+            const double coarse_div = (crop_hp.width() > 500) ? 3.0 : 2.0;
+            const int work_w = std::max(16, static_cast<int>(std::lround(crop_hp.width() / coarse_div)));
+            const int work_h = std::max(16, static_cast<int>(std::lround(crop_hp.height() / coarse_div)));
+            const Image work_hp = resize(crop_hp.view(), work_w, work_h, InterpMode::Area);
             struct Peak { double score; int lx; int ly; };
             std::vector<Peak> peaks;
-            constexpr double kCoarseFloor = kMatchThreshold - 0.16;
+            constexpr double kCoarseFloor = kMatchThreshold - 0.18;
+            constexpr double kCoarseScales[3] = {0.88, 1.00, 1.12};
             for (const auto& [tpl, tpl_sc] : tpl_entries) {
                 if (tpl->empty()) continue;
                 const double eff_ui = ui_s * tpl_sc;
-                for (double sc : kScales) {
-                    const double ratio_half = sc * eff_ui * 0.5;
-                    const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * ratio_half)));
-                    const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * ratio_half * v_scale)));
+                for (double sc : kCoarseScales) {
+                    const double ratio_c = sc * eff_ui / coarse_div;
+                    const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * ratio_c)));
+                    const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * ratio_c * v_scale)));
                     if (tw > work_hp.width() || th > work_hp.height()) continue;
                     const Image stpl = resize(tpl->view(), tw, th,
-                                              ratio_half < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+                                              ratio_c < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
                     const MatchResult mr = match_template_best(work_hp.view(), stpl.view(), MatchMethod::CCoeffNormed);
                     if (mr.valid && mr.score >= kCoarseFloor) {
-                        const int lx = static_cast<int>(std::lround((mr.location.x + tw * 0.5) * 2.0));
-                        const int ly = static_cast<int>(std::lround((mr.location.y + th * 0.5) * 2.0));
+                        const int lx = static_cast<int>(std::lround((mr.location.x + tw * 0.5) * coarse_div));
+                        const int ly = static_cast<int>(std::lround((mr.location.y + th * 0.5) * coarse_div));
                         peaks.push_back({mr.score, lx, ly});
                     }
                 }
@@ -722,15 +725,17 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                 }
                 if (!dup) {
                     chosen.push_back({pk.lx, pk.ly});
-                    if (chosen.size() >= 4u) break;
+                    const std::size_t max_peaks = (crop_hp.width() <= 480) ? 2u : 3u;
+                    if (chosen.size() >= max_peaks) break;
                 }
             }
-            const int refine_r = std::max(28, static_cast<int>(std::lround(52.0 * ui_s)));
+            const int refine_r = std::max(30, static_cast<int>(std::lround(38.0 * ui_s)));
             for (const auto& c : chosen) {
                 const Rect sub = Rect{c.x - refine_r, c.y - refine_r, refine_r * 2, refine_r * 2}
                                      .clamped(crop_hp.width(), crop_hp.height());
                 if (sub.empty()) continue;
                 match_fullres_in_crop(crop_hp.subview(sub), search.x + sub.x, search.y + sub.y, cand);
+                if (cand.score >= 0.72) break;
             }
         } else {
             match_fullres_in_crop(crop_hp.view(), search.x, search.y, cand);
@@ -811,7 +816,7 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
             const int rx = static_cast<int>(std::lround(190.0 * ui_s));
             const int ry = static_cast<int>(std::lround(150.0 * ui_s));
             const Rect local = Rect{predicted_xy->x - rx, predicted_xy->y - ry, rx * 2, ry * 2}.clamped(fw, fh);
-            if (auto hit = try_white_search(local, /*allow_coarse=*/false); hit.has_value()) {
+            if (auto hit = try_white_search(local, /*allow_coarse=*/true); hit.has_value()) {
                 return *hit;
             }
         }

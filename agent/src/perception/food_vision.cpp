@@ -7,6 +7,7 @@
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit {
 
@@ -93,7 +94,7 @@ const std::vector<std::string_view>& friend_summary_keywords() {
 
 bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords) {
-    const std::string joined = common::to_lower_ascii(join_trimmed(texts));
+    const std::string joined = common::to_lower_ascii(normalize_zh_ocr(join_trimmed(texts)));
     if (joined.empty()) {
         return false;
     }
@@ -101,7 +102,7 @@ bool contains_any_keyword(const std::vector<std::string>& texts,
         if (kw.empty()) {
             continue;
         }
-        const std::string kw_lower = common::to_lower_ascii(kw);
+        const std::string kw_lower = common::to_lower_ascii(normalize_zh_ocr(kw));
         if (joined.find(kw_lower) != std::string::npos) {
             return true;
         }
@@ -322,7 +323,8 @@ Image FoodVision::scaled_template(const Image& base_gray, double ui_scale) {
 
 double FoodVision::match_hunger_zero(const ImageView& frame,
                                      const CoordMapper& mapper,
-                                     bool* out_geometry_ok) const {
+                                     bool* out_geometry_ok,
+                                     bool pre_eat) const {
     if (out_geometry_ok != nullptr) {
         *out_geometry_ok = false;
     }
@@ -339,75 +341,104 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
     const int h = crop.height();
     const int sc = crop.channels();
 
-    Image mask(w, h, 1, 0);
-    int px_count = 0;
-    int min_x = w;
-    int max_x = -1;
-    int min_y = h;
-    int max_y = -1;
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* row = crop.row(y);
-        std::uint8_t* mrow = mask.row(y);
-        for (int x = 0; x < w; ++x) {
-            const std::uint8_t* p = row + x * sc;
-            std::uint8_t hv = 0, sv = 0, vv = 0;
-            bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
-            if (hv >= 4 && hv <= 22 && sv >= 135 && vv >= 135) {
-                mrow[x] = 255;
-                ++px_count;
-                min_x = std::min(min_x, x);
-                max_x = std::max(max_x, x);
-                min_y = std::min(min_y, y);
-                max_y = std::max(max_y, y);
-            }
-        }
-    }
-
     // 1280x720 下移动端实测单个橙色空心 "0" 约 137..153 像素（桌面端约 85 像素），范围放宽至 45..190。
     const int min_px = std::max(12, static_cast<int>(std::lround(45.0 * s * s)));
     const int max_px = std::max(min_px + 1, static_cast<int>(std::lround(190.0 * s * s)));
-    if (px_count < min_px || px_count > max_px || max_x < min_x || max_y < min_y) {
-        return 0.0;
-    }
-
-    const int bw = max_x - min_x + 1;
-    const int bh = max_y - min_y + 1;
     const int min_bw = std::max(4, static_cast<int>(std::lround(7.0 * s)));
     const int max_bw = std::max(min_bw, static_cast<int>(std::lround(16.0 * s)));
     const int min_bh = std::max(6, static_cast<int>(std::lround(11.0 * s)));
     const int max_bh = std::max(min_bh, static_cast<int>(std::lround(21.0 * s)));
-    // 拒绝两位数（如 "10" / "20" 宽 >= 18px）或扁长噪点。
-    if (bw < min_bw || bw > max_bw || bh < min_bh || bh > max_bh) {
-        return 0.0;
-    }
 
-    // 校验 "0" 中心空心，拒绝实心橙色色块或非零数字。
-    const int cx0 = min_x + std::max(1, bw / 3);
-    const int cx1 = max_x - std::max(1, bw / 3) + 1;
-    const int cy0 = min_y + std::max(2, bh / 3);
-    const int cy1 = max_y - std::max(2, bh / 3) + 1;
-    if (cx1 > cx0 && cy1 > cy0) {
-        const int inner_area = (cx1 - cx0) * (cy1 - cy0);
-        const int inner_orange = count_nonzero(mask.view(), {cx0, cy0, cx1 - cx0, cy1 - cy0});
-        if (static_cast<double>(inner_orange) / static_cast<double>(inner_area) > 0.35) {
+    auto eval_pass = [&](int max_hue, int min_sat, int min_val, int min_rg_diff, bool& geom_ok) -> double {
+        geom_ok = false;
+        Image mask(w, h, 1, 0);
+        int px_count = 0;
+        int min_x = w;
+        int max_x = -1;
+        int min_y = h;
+        int max_y = -1;
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* row = crop.row(y);
+            std::uint8_t* mrow = mask.row(y);
+            for (int x = 0; x < w; ++x) {
+                const std::uint8_t* p = row + x * sc;
+                const int g = static_cast<int>(p[1]);
+                const int r = static_cast<int>(p[2]);
+                if (min_rg_diff > 0 && (r - g) < min_rg_diff) {
+                    continue;
+                }
+                std::uint8_t hv = 0, sv = 0, vv = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
+                if (hv >= 4 && hv <= max_hue && sv >= min_sat && vv >= min_val) {
+                    mrow[x] = 255;
+                    ++px_count;
+                    min_x = std::min(min_x, x);
+                    max_x = std::max(max_x, x);
+                    min_y = std::min(min_y, y);
+                    max_y = std::max(max_y, y);
+                }
+            }
+        }
+        if (px_count < min_px || px_count > max_px || max_x < min_x || max_y < min_y) {
             return 0.0;
         }
-    }
+        const int bw = max_x - min_x + 1;
+        const int bh = max_y - min_y + 1;
+        // 拒绝两位数（如 "10" / "20" 宽 >= 18px）或扁长噪点。
+        if (bw < min_bw || bw > max_bw || bh < min_bh || bh > max_bh) {
+            return 0.0;
+        }
+        // 校验 "0" 中心空心，拒绝实心橙色色块或非零数字。
+        const int cx0 = min_x + std::max(1, bw / 3);
+        const int cx1 = max_x - std::max(1, bw / 3) + 1;
+        const int cy0 = min_y + std::max(2, bh / 3);
+        const int cy1 = max_y - std::max(2, bh / 3) + 1;
+        if (cx1 > cx0 && cy1 > cy0) {
+            const int inner_area = (cx1 - cx0) * (cy1 - cy0);
+            const int inner_orange = count_nonzero(mask.view(), {cx0, cy0, cx1 - cx0, cy1 - cy0});
+            if (static_cast<double>(inner_orange) / static_cast<double>(inner_area) > 0.35) {
+                return 0.0;
+            }
+        }
+        geom_ok = true;
+        if (zero_mask_.empty()) {
+            // 未提供模板文件时，仅凭橙色空心几何通过给出 0.85 兜底分（高于 0.76）。
+            return 0.85;
+        }
+        const Image tpl = scaled_template(zero_mask_, s * zero_tpl_scale_);
+        if (mask.width() < tpl.width() || mask.height() < tpl.height()) {
+            return 0.0;
+        }
+        const MatchResult res = match_template_best(mask.view(), tpl.view(), MatchMethod::CCoeffNormed);
+        return (res.valid && std::isfinite(res.score) && res.score <= 1.01) ? std::max(0.0, res.score) : 0.0;
+    };
 
+    bool best_geom_ok = false;
+    double best_score = eval_pass(/*max_hue=*/22, /*min_sat=*/135, /*min_val=*/135, /*min_rg_diff=*/0, best_geom_ok);
+    // PR #1025：已确认归零后的进食前复核（pre_eat=true）在默认阈值未命中时，
+    // 依次以 R-G >= 58 / 50 的暗色阴影橙核阈值复核，避免鱼塘暗水面下发暗的 "0" 被误判为已恢复。
+    if (pre_eat && best_score < kZeroMaskCcThreshold) {
+        struct DimPass { int min_sat; int min_val; int min_rg; };
+        constexpr DimPass kDimPasses[] = {
+            {105, 105, 58},
+            {90, 90, 50},
+        };
+        for (const auto& dp : kDimPasses) {
+            bool gok = false;
+            const double sc_val = eval_pass(/*max_hue=*/24, dp.min_sat, dp.min_val, dp.min_rg, gok);
+            if (sc_val > best_score) {
+                best_score = sc_val;
+                best_geom_ok = gok;
+            }
+            if (best_score >= kZeroMaskCcThreshold) {
+                break;
+            }
+        }
+    }
     if (out_geometry_ok != nullptr) {
-        *out_geometry_ok = true;
+        *out_geometry_ok = best_geom_ok;
     }
-    if (zero_mask_.empty()) {
-        // 未提供模板文件时，仅凭橙色空心几何通过给出 0.85 兜底分（高于 0.76）。
-        return 0.85;
-    }
-
-    const Image tpl = scaled_template(zero_mask_, s * zero_tpl_scale_);
-    if (mask.width() < tpl.width() || mask.height() < tpl.height()) {
-        return 0.0;
-    }
-    const MatchResult res = match_template_best(mask.view(), tpl.view(), MatchMethod::CCoeffNormed);
-    return (res.valid && std::isfinite(res.score) && res.score <= 1.01) ? std::max(0.0, res.score) : 0.0;
+    return best_score;
 }
 
 double FoodVision::match_low_stamina_toast(const ImageView& frame, const CoordMapper& mapper) const {
@@ -983,7 +1014,7 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
         frame_bgr.width() < 160 || frame_bgr.height() < 120) {
         return std::nullopt;
     }
-    constexpr int kNormW = 72;
+    constexpr int kNormW = 114;
     constexpr int kNormH = 130;
     const Rect roi = mapper.map_roi(kFriendSummaryCloseRoiSpec).clamped(frame_bgr.width(), frame_bgr.height());
     if (roi.w < 12 || roi.h < 20) {
@@ -1066,6 +1097,34 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
             const double aspect = static_cast<double>(bw) / static_cast<double>(std::max(1, bh));
             if (aspect < 0.58 || aspect > 1.72) continue;
 
+            // 对齐 PR #828：5x5 X 字形几何校验（四对角白臂 + 四轴向凹口，过滤实心白圆/高亮图标误报）。
+            double grid[5][5] = {};
+            int gcnt[5][5] = {};
+            for (int gy = 0; gy < bh; ++gy) {
+                const int cy5 = std::min(4, (gy * 5) / bh);
+                for (int gx = 0; gx < bw; ++gx) {
+                    const int cx5 = std::min(4, (gx * 5) / bw);
+                    ++gcnt[cy5][cx5];
+                    const std::size_t gidx = static_cast<std::size_t>((min_y + gy) * kNormW + (min_x + gx));
+                    if (labels[gidx] == cur_label) {
+                        grid[cy5][cx5] += 1.0;
+                    }
+                }
+            }
+            for (int r5 = 0; r5 < 5; ++r5) {
+                for (int c5 = 0; c5 < 5; ++c5) {
+                    if (gcnt[r5][c5] > 0) {
+                        grid[r5][c5] /= static_cast<double>(gcnt[r5][c5]);
+                    }
+                }
+            }
+            const double c_min = std::min({grid[0][0], grid[0][4], grid[4][0], grid[4][4]});
+            const double c_mean = 0.25 * (grid[0][0] + grid[0][4] + grid[4][0] + grid[4][4]);
+            const double n_mean = 0.25 * (grid[0][2] + grid[4][2] + grid[2][0] + grid[2][4]);
+            if (grid[2][2] < 0.60 || c_min < 0.22 || (c_mean - n_mean) < 0.15) {
+                continue;
+            }
+
             const double cx = sum_x / static_cast<double>(area);
             const double cy = sum_y / static_cast<double>(area);
             const double span = static_cast<double>(std::max(bw, bh));
@@ -1107,7 +1166,7 @@ std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView
                                0, frame_bgr.height() - 1),
                 };
                 hit.close_pt_720 = {
-                    static_cast<int>(std::lround(1024.0 + cx)),
+                    static_cast<int>(std::lround(1010.0 + cx)),
                     static_cast<int>(std::lround(78.0 + cy)),
                 };
                 best = hit;
@@ -1187,9 +1246,14 @@ std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& fra
         }
     }
 
-    // 3. 卡片右侧深海蓝书边 (1056, 245, 38, 250)：B-R>=10 & 18<=V<=190 占比 >= 0.55（拦截沙滩误报）。
+    // 3. 卡片右侧深海蓝书边：对齐 PR #828 以检测到的 X 按钮中心锚定 (close_x - 6)，兼容裁剪/宽屏偏移。
+    const auto close_hit = locate_friend_summary_close_impl(frame_bgr, mapper);
+    if (!close_hit.has_value()) {
+        return std::nullopt;
+    }
     {
-        const Rect rb = map_center_roi(1056.0, 245.0, 38.0, 250.0);
+        const double border_x = static_cast<double>(close_hit->close_pt_720.x) - 6.0;
+        const Rect rb = map_center_roi(border_x, 245.0, 38.0, 250.0);
         if (rb.empty()) return std::nullopt;
         const int step = std::max(1, static_cast<int>(std::lround(3.0 * ui_s)));
         int tot = 0, hit = 0;
@@ -1208,7 +1272,7 @@ std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& fra
         }
     }
 
-    return locate_friend_summary_close_impl(frame_bgr, mapper);
+    return close_hit;
 }
 
 std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& frame_bgr) {

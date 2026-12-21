@@ -30,12 +30,13 @@ class InlandSegmenterAI;
 class BeachSegmenterAI;
 class BeachDetectorAI;
 class ChopTileSegmenterAI;
+class ChopViewGenSegmenterAI;
 struct CoastalAiModelLoadStatus;
 } // namespace petit
 
 namespace petit::perception::onnx {
 
-// 全部 8 个现役非 OCR 逻辑模型唯一枚举标识（inland_seg 已彻底收口为 v7）。
+// 全部 9 个现役非 OCR 逻辑模型唯一枚举标识（inland_seg 已彻底收口为 v7，新增 chop_viewgen_seg）。
 enum class ModelId : std::uint8_t {
     ReticleCls = 0,
     CoastalSeg = 1,
@@ -45,9 +46,10 @@ enum class ModelId : std::uint8_t {
     BeachcombingDet = 5,
     BeachcombingDetCrop = 6,
     ChopTileSeg = 7,
+    ChopViewgenSeg = 8,
 };
 
-inline constexpr std::size_t kActiveModelCount = 8u;
+inline constexpr std::size_t kActiveModelCount = 9u;
 
 [[nodiscard]] constexpr std::size_t model_id_index(ModelId id) noexcept {
     return static_cast<std::size_t>(id);
@@ -119,7 +121,7 @@ private:
     FramePerception* prev_ = nullptr;
 };
 
-// 统一模型注册表配置：集中管理 8 个现役模型的精度偏好、线程预算、EP 策略与空闲卸载 TTL。
+// 统一模型注册表配置：集中管理 9 个现役模型的精度偏好、线程预算、EP 策略与空闲卸载 TTL。
 struct ModelRegistryConfig {
     InferenceConfig inference = InferenceConfig::from_cores(1, 0);
     InferenceEp inference_ep = InferenceEp::Auto;
@@ -127,7 +129,7 @@ struct ModelRegistryConfig {
     std::filesystem::path nnapi_cache_path;
     NnapiProbeConfig nnapi_probe{};
     std::array<std::string, kActiveModelCount> precision_prefs = {
-        "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
+        "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
     };
 
     [[nodiscard]] static ModelRegistryConfig from_env(int real_cores_override = 0) noexcept;
@@ -150,12 +152,12 @@ struct ModelSlotStatus {
     bool load_attempted = false;
 };
 
-// 统一模型注册表（支持独立持有 8 个现役模型，或通过绑定适配器服务 CoastalAiBundle，实现单一真源）：
+// 统一模型注册表（支持独立持有 9 个现役模型，或通过绑定适配器服务 CoastalAiBundle，实现单一真源）：
 // - 全模型按需懒加载（零启动常驻浪费）；
 // - 支持 release(ModelId)、release_idle(now_s, idle_ttl_s)、release_except(...) 与任务切换按需准备；
 // - 单跑模型独享满 effective_budget()，仅双模型显式并行对（coastal_seg + fish_det）拆分核数；
 // - 细粒度按模型加载锁（load_mutexes_）隔离冷加载/NNAPI 探针/写盘 I/O，不阻塞并发只读状态查询；
-// - 自动绑定全部 8 模型 OrtSession 运行期结果钩子，驱动 EpCircuitBreaker 熔断并切回 XNNPACK。
+// - 自动绑定全部 9 模型 OrtSession 运行期结果钩子，驱动 EpCircuitBreaker 熔断并切回 XNNPACK。
 class ModelRegistry {
 public:
     struct BoundModels {
@@ -167,6 +169,7 @@ public:
         BeachDetectorAI* beach_det = nullptr;
         BeachDetectorAI* beach_crop_det = nullptr;
         ChopTileSegmenterAI* chop_tile_seg = nullptr;
+        ChopViewGenSegmenterAI* chop_viewgen_seg = nullptr;
     };
 
     ModelRegistry();
@@ -178,6 +181,8 @@ public:
 
     // 仅配置 resolver 与策略，不立即加载任何模型（全懒加载入口）。
     void configure(const ResourceResolver& resolver, const ModelRegistryConfig& cfg);
+    // 仅更新单个模型槽位的精度偏好，不覆盖全局 EP/线程预算，也不重置其余槽位的加载与熔断状态。
+    void set_precision_pref(ModelId id, std::string_view precision_pref);
     [[nodiscard]] bool configured() const noexcept;
     [[nodiscard]] ModelRegistryConfig config() const;
 
@@ -237,6 +242,7 @@ public:
     BeachDetectorAI* get_beach_det(double now_s = 0.0);
     BeachDetectorAI* get_beach_crop_det(double now_s = 0.0);
     ChopTileSegmenterAI* get_chop_tile_seg(double now_s = 0.0);
+    ChopViewGenSegmenterAI* get_chop_viewgen_seg(double now_s = 0.0);
 
     // 非懒加载只读裸指针访问（不触发加载）。
     ReticleClassifierAI* raw_reticle() const noexcept { return slots_.reticle; }
@@ -247,6 +253,7 @@ public:
     BeachDetectorAI* raw_beach_det() const noexcept { return slots_.beach_det; }
     BeachDetectorAI* raw_beach_crop_det() const noexcept { return slots_.beach_crop_det; }
     ChopTileSegmenterAI* raw_chop_tile_seg() const noexcept { return slots_.chop_tile_seg; }
+    ChopViewGenSegmenterAI* raw_chop_viewgen_seg() const noexcept { return slots_.chop_viewgen_seg; }
 
 private:
     struct OwnedModels;

@@ -243,6 +243,7 @@ ModelRegistryConfig to_registry_config(const CoastalAiLoadOptions& opts) {
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::BeachcombingDet)] = opts.beachcombing_det_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::BeachcombingDetCrop)] = opts.beachcombing_det_crop_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopTileSeg)] = opts.chop_tile_seg_precision;
+    cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopViewgenSeg)] = opts.chop_viewgen_seg_precision;
     return cfg;
 }
 
@@ -1079,9 +1080,13 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_result(const ImageView&
 std::vector<FishDetBox> FishDetectorOnnx::detect(const ImageView& bgr_frame,
                                                  double conf_fish,
                                                  double conf_gold,
-                                                 double nms_iou) const {
+                                                 double nms_iou,
+                                                 bool* infer_ok) const {
+    if (infer_ok != nullptr) *infer_ok = false;
     auto res = detect_result(bgr_frame, conf_fish, conf_gold, nms_iou);
-    return res.ok() ? std::move(res.value) : std::vector<FishDetBox>{};
+    if (!res.ok()) return {};
+    if (infer_ok != nullptr) *infer_ok = true;
+    return std::move(res.value);
 }
 
 Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
@@ -1148,10 +1153,14 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_in_roi(const ImageView& bgr_fra
                                                         double nms_iou,
                                                         const ImageView& water_mask_small,
                                                         const ImageView& pier_mask_small,
-                                                        const FishRoiPreprocessOptions& opts) const {
+                                                        const FishRoiPreprocessOptions& opts,
+                                                        bool* infer_ok) const {
+    if (infer_ok != nullptr) *infer_ok = false;
     auto res = detect_in_roi_result(
         bgr_frame, roi_rect, conf_fish, conf_gold, nms_iou, water_mask_small, pier_mask_small, opts);
-    return res.ok() ? std::move(res.value) : std::vector<FishDetBox>{};
+    if (!res.ok()) return {};
+    if (infer_ok != nullptr) *infer_ok = true;
+    return std::move(res.value);
 }
 
 std::vector<FishDetBox> FishDetectorOnnx::detect_with_ocean_mask(const ImageView& bgr_frame,
@@ -1162,16 +1171,22 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_with_ocean_mask(const ImageView
                                                                  double nms_iou,
                                                                  bool fallback_full_frame,
                                                                  const FishRoiPreprocessOptions& opts,
-                                                                 Rect* out_used_roi) const {
+                                                                 Rect* out_used_roi,
+                                                                 bool* infer_ok) const {
+    if (infer_ok != nullptr) *infer_ok = false;
     if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) return {};
     if (const auto roi = compute_ocean_search_roi(ocean_mask_small, bgr_frame.width(), bgr_frame.height(), opts);
         roi.has_value()) {
         if (out_used_roi != nullptr) *out_used_roi = *roi;
-        return detect_in_roi(bgr_frame, *roi, conf_fish, conf_gold, nms_iou, ocean_mask_small, pier_mask_small, opts);
+        return detect_in_roi(
+            bgr_frame, *roi, conf_fish, conf_gold, nms_iou, ocean_mask_small, pier_mask_small, opts, infer_ok);
     }
-    if (!fallback_full_frame) return {};
+    if (!fallback_full_frame) {
+        if (infer_ok != nullptr) *infer_ok = true;
+        return {};
+    }
     if (out_used_roi != nullptr) *out_used_roi = Rect{0, 0, bgr_frame.width(), bgr_frame.height()};
-    return detect(bgr_frame, conf_fish, conf_gold, nms_iou);
+    return detect(bgr_frame, conf_fish, conf_gold, nms_iou, infer_ok);
 }
 
 // ============================================================================
@@ -1452,6 +1467,8 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.beachcombing_det_crop_precision =
         reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::BeachcombingDetCrop)];
     opts.chop_tile_seg_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopTileSeg)];
+    opts.chop_viewgen_seg_precision =
+        reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopViewgenSeg)];
     opts.nnapi_cache_path = reg_cfg.nnapi_cache_path;
     opts.fish_det_lut = fish_det_lut_config_from_env();
     opts.fish_det_lut_enabled = opts.fish_det_lut.enabled;
@@ -1472,12 +1489,13 @@ std::string CoastalAiLoadReport::format_diag_summary() const {
            " beach_seg=" + format_model_status_tag(beach_seg) +
            " beachcombing_det=" + format_model_status_tag(beachcombing_det) +
            " beachcombing_det_crop=" + format_model_status_tag(beachcombing_det_crop) +
-           " chop_tile_seg=" + format_model_status_tag(chop_tile_seg);
+           " chop_tile_seg=" + format_model_status_tag(chop_tile_seg) +
+           " chop_viewgen_seg=" + format_model_status_tag(chop_viewgen_seg);
 }
 
 CoastalAiBundle::CoastalAiBundle() {
     ModelRegistry::BoundModels bound{
-        &reticle, &segmenter, &fish, &inland_seg, &beach_seg, &beach_det, &beach_crop_det, &chop_tile};
+        &reticle, &segmenter, &fish, &inland_seg, &beach_seg, &beach_det, &beach_crop_det, &chop_tile, &chop_viewgen};
     registry_ = std::make_unique<ModelRegistry>(bound);
 }
 
@@ -1495,6 +1513,7 @@ void CoastalAiBundle::sync_load_report_from_registry() const {
     load_report_.beachcombing_det = to_legacy_status(registry_->status(ModelId::BeachcombingDet));
     load_report_.beachcombing_det_crop = to_legacy_status(registry_->status(ModelId::BeachcombingDetCrop));
     load_report_.chop_tile_seg = to_legacy_status(registry_->status(ModelId::ChopTileSeg));
+    load_report_.chop_viewgen_seg = to_legacy_status(registry_->status(ModelId::ChopViewgenSeg));
 }
 
 void CoastalAiBundle::configure_lazy(const ResourceResolver& resolver, const CoastalAiLoadOptions& opts) {
@@ -1530,7 +1549,8 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
         if (registry_->ensure_loaded(id, 0.0, threads, diag_warnings).ok()) any_loaded = true;
     };
 
-    load_one(ModelId::ReticleCls, safe_cfg.single_model_threads());
+    // #836: reticle_cls 为极小分类网络，多核设备上封顶 2 线程以降低线程池同步开销（同时保持 allow_spinning=0）。
+    load_one(ModelId::ReticleCls, std::min(2, safe_cfg.single_model_threads()));
     load_one(ModelId::CoastalSeg, safe_cfg.parallel_seg_threads());
     load_one(ModelId::FishDet, safe_cfg.parallel_fish_threads());
     load_one(ModelId::InlandSeg, safe_cfg.single_model_threads());
@@ -1618,6 +1638,29 @@ const ChopTileSegmenterAI* CoastalAiBundle::resolve_chop_tile_segmenter(
         *resolved_filename_out = load_report_.chop_tile_seg.filename;
     }
     return &chop_tile;
+}
+
+const ChopViewGenSegmenterAI* CoastalAiBundle::resolve_chop_viewgen_segmenter(
+    const ResourceResolver* resolver,
+    std::vector<std::string>* diag_warnings,
+    std::string* resolved_filename_out) const {
+    if (resolved_filename_out != nullptr) resolved_filename_out->clear();
+    if (!chop_viewgen.ready() && (resolver != nullptr || registry_->configured())) {
+        if (!registry_->configured() && resolver != nullptr) {
+            CoastalAiLoadOptions opts{};
+            opts.inference = InferenceConfig::from_cores(probe_real_cpu_cores(), 0);
+            registry_->configure(*resolver, to_registry_config(opts));
+        }
+        (void)registry_->ensure_loaded(ModelId::ChopViewgenSeg, 0.0, 0, diag_warnings, resolver);
+        sync_load_report_from_registry();
+    }
+    if (!chop_viewgen.ready()) {
+        return nullptr;
+    }
+    if (resolved_filename_out != nullptr) {
+        *resolved_filename_out = load_report_.chop_viewgen_seg.filename;
+    }
+    return &chop_viewgen;
 }
 
 void CoastalAiBundle::prepare_for_action(std::string_view action_name,
