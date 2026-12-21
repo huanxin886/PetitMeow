@@ -175,6 +175,57 @@ void test_rail_fit_corner_deadend_and_tiles() {
     EXPECT_TRUE(obs_end.dead_end);
 }
 
+void test_classify_low_angle_route_end() {
+    using namespace petit;
+    auto fill_bgr = [](Image& img, int x0, int y0, int x1, int y1, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+        const int cx0 = std::clamp(x0, 0, img.width());
+        const int cy0 = std::clamp(y0, 0, img.height());
+        const int cx1 = std::clamp(x1, cx0, img.width());
+        const int cy1 = std::clamp(y1, cy0, img.height());
+        for (int y = cy0; y < cy1; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = cx0; x < cx1; ++x) {
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+    };
+
+    LowAngleObs obs{};
+    obs.valid_rail = true;
+    obs.rail_x_at_feet = 640.0;
+    obs.rail_angle_deg = 0.0;
+    obs.wl_y_max = 650;
+    obs.dead_end = true;
+
+    // 1. Continuation: pale white stripe at x=[628..652) flanked by darker brown soil shoulders.
+    Image frame_cont(1280, 720, PixelFormat::BGR24, 0);
+    fill_bgr(frame_cont, 0, 0, 1280, 720, 40, 80, 120); // warm brown soil
+    fill_bgr(frame_cont, 628, 678, 652, 720, 225, 225, 225); // pale white stripe
+    EXPECT_TRUE(classify_low_angle_route_end(frame_cont.view(), obs) == LowAngleRouteEndKind::Continuation);
+
+    // 2. ClearEnd on uniform green grass.
+    Image frame_grass(1280, 720, PixelFormat::BGR24, 0);
+    fill_bgr(frame_grass, 0, 0, 1280, 720, 40, 145, 55); // H~56, S~185, V~145
+    EXPECT_TRUE(classify_low_angle_route_end(frame_grass.view(), obs) == LowAngleRouteEndKind::ClearEnd);
+
+    // 3. ClearEnd on uniform snow.
+    Image frame_snow(1280, 720, PixelFormat::BGR24, 0);
+    fill_bgr(frame_snow, 0, 0, 1280, 720, 220, 225, 220); // S~6, V~225
+    EXPECT_TRUE(classify_low_angle_route_end(frame_snow.view(), obs) == LowAngleRouteEndKind::ClearEnd);
+
+    // 4. Uncertain when dropped fruits occlude the middle ground band.
+    Image frame_occluded(1280, 720, PixelFormat::BGR24, 0);
+    fill_bgr(frame_occluded, 0, 0, 1280, 720, 40, 145, 55); // grass
+    fill_bgr(frame_occluded, 615, 678, 665, 720, 25, 55, 215); // bright orange/red dropped fruit clutter
+    EXPECT_TRUE(classify_low_angle_route_end(frame_occluded.view(), obs) == LowAngleRouteEndKind::Uncertain);
+
+    // 5. Uncertain when rail is missing.
+    LowAngleObs no_rail{};
+    EXPECT_TRUE(classify_low_angle_route_end(frame_grass.view(), no_rail) == LowAngleRouteEndKind::Uncertain);
+}
+
 void test_real_onnx_model_load_if_present() {
     using namespace petit;
     const char* filenames[] = {
@@ -225,6 +276,7 @@ int main() {
     test_pitch_u_and_config_parsing();
     test_postprocess_5class_and_masks();
     test_rail_fit_corner_deadend_and_tiles();
+    test_classify_low_angle_route_end();
     test_real_onnx_model_load_if_present();
     if (g_failures > 0) {
         std::cerr << "test_chop_viewgen_ai FAILED with " << g_failures << " failure(s)\n";

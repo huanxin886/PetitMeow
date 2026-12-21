@@ -904,4 +904,159 @@ LowAngleObs analyze_low_angle_masks(const ImageView& white_line_mask,
     return obs;
 }
 
+LowAngleRouteEndKind classify_low_angle_route_end(const ImageView& bgr_frame,
+                                                  const LowAngleObs& obs) {
+    if (bgr_frame.empty() || (!obs.valid_rail && !obs.has_stub) || obs.wl_y_max <= 0) {
+        return LowAngleRouteEndKind::Uncertain;
+    }
+
+    Image owned_bgr;
+    ImageView bgr = bgr_frame;
+    if (bgr.channels() != 3) {
+        owned_bgr = to_bgr24(bgr);
+        bgr = owned_bgr.view();
+    }
+    Image resized;
+    if (bgr.width() != 1280 || bgr.height() != 720) {
+        resized = resize(bgr, 1280, 720, InterpMode::Bilinear);
+        bgr = resized.view();
+    }
+
+    const double slope = std::tan(obs.rail_angle_deg * (kPi / 180.0));
+    constexpr int kHalfStripeWin = 70;
+    constexpr int kShoulderW = 10;
+    constexpr int kHalfGroundWin = 80; // 161 px: [0,42), [59,102), [119,161)
+    constexpr int kSliceLen = 2 * kHalfStripeWin + 1; // 141
+    constexpr int kMinConsecStripeRows = 8;
+    constexpr int kMinGroundRows = 18;
+
+    auto median_u8_slice = [](std::vector<std::uint8_t>& vals) -> double {
+        if (vals.empty()) return 0.0;
+        const std::size_t mid = vals.size() / 2u;
+        std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid), vals.end());
+        if (vals.size() % 2u == 1u) {
+            return static_cast<double>(vals[mid]);
+        }
+        const std::uint8_t hi = vals[mid];
+        const std::uint8_t lo = *std::max_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid));
+        return 0.5 * (static_cast<double>(lo) + static_cast<double>(hi));
+    };
+
+    int consec_stripe_rows = 0;
+    const int ground_y_start = std::max(kBottomContinueY, obs.wl_y_max + 8);
+    int ground_rows = 0;
+    int grass_cnt[3] = {0, 0, 0};
+    int snow_cnt[3] = {0, 0, 0};
+    constexpr int kBandStart[3] = {0, 59, 119};
+    constexpr int kBandEnd[3] = {42, 102, 161};
+
+    std::uint8_t row_h[2 * kHalfGroundWin + 1];
+    std::uint8_t row_s[2 * kHalfGroundWin + 1];
+    std::uint8_t row_v[2 * kHalfGroundWin + 1];
+    std::vector<std::uint8_t> buf;
+    buf.reserve(80);
+
+    for (int y = kBottomContinueY; y < 720; ++y) {
+        const int center = static_cast<int>(std::lround(
+            obs.rail_x_at_feet + slope * (static_cast<double>(y) - kFeetY)));
+        if (center - 85 < 0 || center + 85 >= 1280) {
+            return LowAngleRouteEndKind::Uncertain;
+        }
+
+        const std::uint8_t* px = bgr.row(y);
+        const int gx0 = center - kHalfGroundWin;
+        for (int i = 0; i < 2 * kHalfGroundWin + 1; ++i) {
+            const std::uint8_t* p = px + static_cast<std::size_t>(gx0 + i) * 3u;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], row_h[i], row_s[i], row_v[i]);
+        }
+
+        // Stripe slice corresponds to offset +10 inside row_s/row_v (since 80 - 70 = 10).
+        constexpr int kStripeOff = kHalfGroundWin - kHalfStripeWin; // 10
+        bool row_has_stripe = false;
+        int x = 0;
+        while (x < kSliceLen) {
+            const std::uint8_t s0 = row_s[kStripeOff + x];
+            const std::uint8_t v0 = row_v[kStripeOff + x];
+            if (!(s0 <= 95 && v0 >= 75)) {
+                ++x;
+                continue;
+            }
+            const int left = x;
+            while (x < kSliceLen &&
+                   row_s[kStripeOff + x] <= 95 &&
+                   row_v[kStripeOff + x] >= 75) {
+                ++x;
+            }
+            const int right = x;
+            const int run_w = right - left;
+            const double run_center = 0.5 * static_cast<double>(left + right);
+            if (run_w < 10 || run_w > 76 || std::abs(run_center - static_cast<double>(kHalfStripeWin)) > 34.0) {
+                continue;
+            }
+
+            // Compute median S and V of stripe, left shoulder, and right shoulder.
+            auto med_range = [&](const std::uint8_t* arr, int a, int b) -> double {
+                buf.assign(arr + a, arr + b);
+                return median_u8_slice(buf);
+            };
+            const int gl = kStripeOff + left;
+            const int gr = kStripeOff + right;
+            const double s_stripe = med_range(row_s, gl, gr);
+            const double v_stripe = med_range(row_v, gl, gr);
+            const double s_lsh = med_range(row_s, gl - kShoulderW, gl);
+            const double v_lsh = med_range(row_v, gl - kShoulderW, gl);
+            const double s_rsh = med_range(row_s, gr, gr + kShoulderW);
+            const double v_rsh = med_range(row_v, gr, gr + kShoulderW);
+
+            const bool left_ok = (s_lsh - s_stripe >= 30.0) || (v_stripe - v_lsh >= 30.0);
+            const bool right_ok = (s_rsh - s_stripe >= 30.0) || (v_stripe - v_rsh >= 30.0);
+            if (left_ok && right_ok) {
+                row_has_stripe = true;
+                break;
+            }
+        }
+
+        if (row_has_stripe) {
+            if (++consec_stripe_rows >= kMinConsecStripeRows) {
+                return LowAngleRouteEndKind::Continuation;
+            }
+        } else {
+            consec_stripe_rows = 0;
+        }
+
+        if (y >= ground_y_start) {
+            ++ground_rows;
+            for (int b = 0; b < 3; ++b) {
+                for (int i = kBandStart[b]; i < kBandEnd[b]; ++i) {
+                    const std::uint8_t hv = row_h[i];
+                    const std::uint8_t sv = row_s[i];
+                    const std::uint8_t vv = row_v[i];
+                    if (hv >= 26 && hv <= 90 && sv >= 65 && vv >= 45) {
+                        ++grass_cnt[b];
+                    }
+                    if (sv <= 55 && vv >= 95) {
+                        ++snow_cnt[b];
+                    }
+                }
+            }
+        }
+    }
+
+    if (!obs.dead_end || ground_rows < kMinGroundRows) {
+        return LowAngleRouteEndKind::Uncertain;
+    }
+
+    bool all_grass = true;
+    bool all_snow = true;
+    for (int b = 0; b < 3; ++b) {
+        const double denom = static_cast<double>(ground_rows * (kBandEnd[b] - kBandStart[b]));
+        if (static_cast<double>(grass_cnt[b]) / denom < 0.82) all_grass = false;
+        if (static_cast<double>(snow_cnt[b]) / denom < 0.82) all_snow = false;
+    }
+    if (all_grass || all_snow) {
+        return LowAngleRouteEndKind::ClearEnd;
+    }
+    return LowAngleRouteEndKind::Uncertain;
+}
+
 } // namespace petit

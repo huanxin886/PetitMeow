@@ -174,4 +174,15 @@ LowAngleObs analyze_low_angle_masks(const ImageView& white_line_mask,
                                     const ImageView& chop_tile_mask,
                                     const BackwardChopMemory* memory = nullptr);
 
+// Route-end occlusion classification for low-angle backward woodcutting (upstream MaaPetit PR #1253).
+// Distinguishes a real open-terrain route end from dropped fruits occluding the white line at bottom.
+enum class LowAngleRouteEndKind {
+    Continuation,
+    ClearEnd,
+    Uncertain,
+};
+
+LowAngleRouteEndKind classify_low_angle_route_end(const ImageView& bgr_frame,
+                                                  const LowAngleObs& obs);
+
 } // namespace petit

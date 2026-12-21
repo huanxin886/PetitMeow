@@ -1463,11 +1463,15 @@ private:
         BackwardChopMemory mem{};
         int lost_frames = 0;
         int dead_end_hits = 0;
+        int end_probe_count = 0;
         int consec_recenters = 0;
         int consec_yaw_trims = 0;
         int consec_recoveries = 0;
         int trip_steps = 0;
         double last_auto_jump_s = -1e9;
+        constexpr int kMaxEndProbes = 3;
+        constexpr double kEndProbeStepS = 0.16;
+        constexpr double kEndProbeMaxYawDeg = 15.0;
         const int eff_max_trees = cfg.effective_max_trees();
         const int eff_max_steps = cfg.effective_max_steps();
         auto hit_step_limit = [&]() -> bool {
@@ -1638,6 +1642,7 @@ private:
             if (obs.ready_tile.has_value()) {
                 lost_frames = 0;
                 dead_end_hits = 0;
+                end_probe_count = 0;
                 consec_recenters = 0;
                 consec_yaw_trims = 0;
                 consec_recoveries = 0;
@@ -1657,20 +1662,51 @@ private:
                 continue;
             }
 
-            // 2. 终点检测（连续 2 帧确认）。
+            // 2. 终点检测（PR #1253：区分真终点与底部掉落物遮挡，仅明确空地连续 2 帧才判终点，否则最多短步复核 3 次）。
             if (obs.dead_end) {
-                if (++dead_end_hits >= 2) {
-                    joy.release_all();
-                    return complete("已到达白线终点（低俯角倒走）");
+                const LowAngleRouteEndKind end_kind = classify_low_angle_route_end(frame.view(), obs);
+                if (end_kind == LowAngleRouteEndKind::ClearEnd) {
+                    if (++dead_end_hits >= 2) {
+                        joy.release_all();
+                        return complete("已到达白线终点（低俯角倒走）");
+                    }
+                    wait(0.14);
+                    continue;
                 }
-                wait(0.14);
-                continue;
+                dead_end_hits = 0;
+                const bool yaw_trusted = (!obs.valid_rail || std::abs(obs.rail_angle_deg) <= kEndProbeMaxYawDeg);
+                if (end_probe_count < kMaxEndProbes && yaw_trusted) {
+                    ++end_probe_count;
+                    if (end_probe_count == 1) {
+                        detail::emit_info(
+                            ctx, "白线砍树（低俯角倒走）：白线底部疑似被掉落物遮挡，短步倒退复核延续……");
+                    }
+                    if (stopped() || !joy.step_move(kPi * 0.5, 0.85, kEndProbeStepS, true)) {
+                        if (custom_deadline_reached()) {
+                            joy.release_all();
+                            return complete("已达自定义最长时长");
+                        }
+                        return fail("低俯角倒走终点复核触控未完成");
+                    }
+                    mem.advance_backward(42.0);
+                    consec_recenters = 0;
+                    consec_yaw_trims = 0;
+                    if (hit_step_limit()) {
+                        joy.release_all();
+                        return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+                    }
+                    wait(0.10);
+                    continue;
+                }
+                joy.release_all();
+                return complete("白线底部复核后未见延续，已到达终点（低俯角倒走）");
             }
             dead_end_hits = 0;
 
             // 3. 90° 拐角分支检测 -> 平滑转动视角约 90°。
             if (obs.branch_side != 0 && !obs.bottom_continues) {
                 lost_frames = 0;
+                end_probe_count = 0;
                 consec_recenters = 0;
                 consec_yaw_trims = 0;
                 joy.release_all(TouchReleaseReason::SharpTurn);
@@ -1689,6 +1725,9 @@ private:
             // 4. 沿白线倒走（横向居中 -> 航向微调 -> 倒退步进）。
             if (obs.valid_rail || obs.has_stub) {
                 lost_frames = 0;
+                if (obs.bottom_continues) {
+                    end_probe_count = 0;
+                }
                 consec_recoveries = 0;
                 const double lat_err = obs.rail_x_at_feet - 640.0;
                 if (std::abs(lat_err) > 56.0 && consec_recenters < 1) {
@@ -1734,12 +1773,31 @@ private:
                 continue;
             }
 
-            // 5. 连续丢失白线保护：先尝试横移回线 + 左右扩角转镜扫描 + 俯仰复位找回白线，再判定失败。
+            // 5. 连续丢失白线保护：若正处于掉落物遮挡短步复核中，允许在限额内继续短步探查；
+            // 否则先尝试横移回线 + 左右扩角转镜扫描 + 俯仰复位找回白线，再判定失败。
+            if (end_probe_count > 0 && end_probe_count < kMaxEndProbes) {
+                ++end_probe_count;
+                if (stopped() || !joy.step_move(kPi * 0.5, 0.85, kEndProbeStepS, true)) {
+                    if (custom_deadline_reached()) {
+                        joy.release_all();
+                        return complete("已达自定义最长时长");
+                    }
+                    return fail("低俯角倒走终点复核触控未完成");
+                }
+                mem.advance_backward(42.0);
+                if (hit_step_limit()) {
+                    joy.release_all();
+                    return complete("已达单趟最大步数保护上限（" + std::to_string(trip_steps) + " 步）");
+                }
+                wait(0.10);
+                continue;
+            }
             if (++lost_frames >= 2) {
                 if (consec_recoveries < 3 && recover_low_angle_rail(*seg)) {
                     ++consec_recoveries;
                     lost_frames = 0;
                     dead_end_hits = 0;
+                    end_probe_count = 0;
                     consec_recenters = 0;
                     consec_yaw_trims = 0;
                     continue;
@@ -1752,7 +1810,11 @@ private:
                     } else if (nr.recovered()) {
                         lost_frames = 0;
                         consec_recoveries = 0;
+                        end_probe_count = 0;
                         continue;
+                    }
+                    if (end_probe_count > 0) {
+                        return fail("低俯角倒走终点复核期间丢失白线，终点未确认，已停止移动");
                     }
                     return fail("低俯角倒走连续丢失白线，已停止移动");
                 }
