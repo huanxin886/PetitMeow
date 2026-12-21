@@ -418,7 +418,10 @@ DEFINE_ACTION(act_flower_placement, "maapetit.flower_placement", false, {
     return r.ok;
 })
 DEFINE_ACTION(act_open_meteors, "PetitOpenMeteors", false, {
-    const auto r = petit::run_open_meteors(ctx, petit::OpenMeteorsConfig::from_json(p));
+    const auto parsed = petit::parse_json(p);
+    const auto cfg = parsed.ok() ? petit::OpenMeteorsConfig::from_json(parsed.value)
+                                 : petit::OpenMeteorsConfig{};
+    const auto r = petit::run_open_meteors(ctx, cfg);
     const char* lvl = r.succeeded ? "OK" : (ctx.should_stop() ? "WARN" : "ERR");
     rt->log_user(lvl, r.message);
     return r.succeeded;
