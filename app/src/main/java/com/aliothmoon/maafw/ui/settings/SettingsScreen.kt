@@ -150,6 +150,7 @@ fun SettingsScreen(
     onOpenMcpSettings: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onOpenFishingStats: () -> Unit = {},
+    onOpenFlowerWorkbench: () -> Unit = {},
     onStartGuidedTour: () -> Unit = {},
     onExportLogs: () -> Unit,
     onConfigBackup: (ConfigBackupAction) -> Unit,
@@ -274,6 +275,7 @@ fun SettingsScreen(
                     onIntent = onIntent,
                     onSettingsIntent = onSettingsIntent,
                     onOpenFishingStats = onOpenFishingStats,
+                    onOpenFlowerWorkbench = onOpenFlowerWorkbench,
                     onConfigBackup = onConfigBackup,
                 )
 

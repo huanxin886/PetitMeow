@@ -1,0 +1,389 @@
+package com.aliothmoon.maafw.flower
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+typealias FlowerInventory = Map<String, Int>
+typealias FlowerLedger = Map<String, StockNote>
+
+/**
+ * 种花看板库存、账本、观察日志、排阵规划与自动摆阵载荷工具
+ * （对应上游 `flowerBoard.ts` + `flowerJournal.ts` + `flowerPlan.ts` + `flowerPlacementProgress.ts`）。
+ */
+object FlowerBoardAndJournal {
+
+    const val PLACEMENT_LOG_PREFIX = "【自动摆阵】"
+    const val PLACEMENT_TASK_ENTRY = "MaaPetit_FlowerPlacement"
+
+    private val QUALITY_ORDER = listOf("common", "blue", "purple", "gold")
+
+    fun clampQty(value: Int): Int = value.coerceIn(0, MAX_FLOWER_STOCK)
+
+    fun updateFlowerStock(
+        inventory: FlowerInventory,
+        family: FlowerFamilyId,
+        color: FlowerColorId,
+        value: Int,
+    ): FlowerInventory {
+        val key = FlowerCatalog.flowerKey(family, color)
+        val qty = clampQty(value)
+        if ((inventory[key] ?: 0) == qty) return inventory
+        val next = LinkedHashMap(inventory)
+        if (qty == 0) next.remove(key) else next[key] = qty
+        return next
+    }
+
+    data class MergeScanResult(
+        val next: FlowerInventory,
+        val matched: Int,
+        val capped: List<String>,
+    )
+
+    /** 合并 C++ Agent 背包扫描结果（键为语言无关的标准中文图标名） */
+    fun mergeFlowerScan(inventory: FlowerInventory, counts: Map<String, Int>): MergeScanResult {
+        val next = LinkedHashMap(inventory)
+        val capped = ArrayList<String>()
+        var matched = 0
+        for (family in FlowerCatalog.FAMILIES) {
+            for ((color, _) in FlowerCatalog.getFamilyColorTiers(family)) {
+                val name = FlowerCatalog.getFlowerIconName(family, color)
+                val qty = counts[name] ?: continue
+                if (qty <= 0) continue
+                next[FlowerCatalog.flowerKey(family, color)] = clampQty(qty)
+                if (qty > MAX_FLOWER_STOCK) capped.add("$name ×$qty")
+                matched++
+            }
+        }
+        return MergeScanResult(next, matched, capped)
+    }
+
+    private fun hasParents(recipe: FlowerRecipe, a: Int, b: Int): Boolean =
+        if (recipe.parentA == recipe.parentB) a >= 2 else (a >= 1 && b >= 1)
+
+    data class InventoryLayoutInputs(
+        val displayCounts: Map<FlowerColorId, Int>,
+        val editedCounts: Map<FlowerColorId, Int>,
+        val cappedStock: Map<FlowerColorId, Int>,
+        val colorCounts: Map<FlowerColorId, Int>,
+        val recipes: List<FlowerRecipe>,
+        val missing: List<FlowerRecipe>,
+    )
+
+    fun getInventoryLayoutInputs(
+        recipes: List<FlowerRecipe>,
+        inventory: FlowerInventory,
+        draft: Map<FlowerColorId, Int> = emptyMap(),
+        limit: Int = Int.MAX_VALUE,
+    ): InventoryLayoutInputs {
+        val displayCounts = LinkedHashMap<FlowerColorId, Int>()
+        val editedCounts = LinkedHashMap<FlowerColorId, Int>()
+        val cappedStock = LinkedHashMap<FlowerColorId, Int>()
+        val colorCounts = LinkedHashMap<FlowerColorId, Int>()
+        val available = ArrayList<FlowerRecipe>()
+        val missing = ArrayList<FlowerRecipe>()
+
+        fun count(family: FlowerFamilyId, color: FlowerColorId): Int {
+            val stock = inventory[FlowerCatalog.flowerKey(family, color)] ?: 0
+            val draftVal = draft[color]
+            val value = min(limit, draftVal ?: stock)
+            if (draftVal == null && stock > limit) cappedStock[color] = stock
+            if (draftVal != null && draftVal != stock) editedCounts[color] = value
+            return value
+        }
+
+        for (recipe in recipes) {
+            val a = count(recipe.family, recipe.parentA)
+            val b = count(recipe.family, recipe.parentB)
+            displayCounts[recipe.parentA] = a
+            displayCounts[recipe.parentB] = b
+            if (!hasParents(recipe, a, b)) {
+                missing.add(recipe)
+                continue
+            }
+            available.add(recipe)
+            colorCounts[recipe.parentA] = a
+            colorCounts[recipe.parentB] = b
+        }
+        return InventoryLayoutInputs(displayCounts, editedCounts, cappedStock, colorCounts, available, missing)
+    }
+
+    /** 按库存算出可执行的杂交组合（异色各 ≥1，自交 ≥2） */
+    fun buildBreedRecommendations(inventory: FlowerInventory): List<BreedRecommendation> {
+        val seen = HashSet<String>()
+        val list = ArrayList<BreedRecommendation>()
+        for (recipe in FlowerCatalog.RECIPES) {
+            val a = inventory[FlowerCatalog.flowerKey(recipe.family, recipe.parentA)] ?: 0
+            val b = inventory[FlowerCatalog.flowerKey(recipe.family, recipe.parentB)] ?: 0
+            if (!hasParents(recipe, a, b)) continue
+            val selfCross = recipe.parentA == recipe.parentB
+            val id = "${recipe.family.id}:${recipe.parentA.id}+${recipe.parentB.id}->${recipe.result.id}"
+            if (!seen.add(id)) continue
+            list.add(
+                BreedRecommendation(
+                    id = id,
+                    family = recipe.family,
+                    parentA = recipe.parentA,
+                    parentB = recipe.parentB,
+                    result = recipe.result,
+                    selfCross = selfCross,
+                    recipe = recipe,
+                ),
+            )
+        }
+        return list
+    }
+
+    fun reconcileStockNotes(
+        notes: FlowerLedger,
+        previous: FlowerInventory,
+        next: FlowerInventory,
+        clearAll: Boolean,
+    ): FlowerLedger {
+        var result: MutableMap<String, StockNote>? = null
+        for ((key, note) in notes) {
+            if (!note.zero || (!clearAll && previous[key] == next[key])) continue
+            if (result == null) result = LinkedHashMap(notes)
+            result[key] = note.copy(zero = false)
+        }
+        return result ?: notes
+    }
+
+    fun availableStock(stock: FlowerInventory, notes: FlowerLedger): FlowerInventory {
+        val result = LinkedHashMap(stock)
+        for ((key, note) in notes) {
+            if (key in stock || note.zero) {
+                result[key] = max(0, (stock[key] ?: 0) - note.reserve)
+            }
+        }
+        return result
+    }
+
+    fun requirements(cells: List<FlowerPlantCell?>, obstacles: BooleanArray? = null): FlowerInventory {
+        val result = LinkedHashMap<String, Int>()
+        for (i in cells.indices) {
+            val cell = cells[i] ?: continue
+            if (obstacles != null && i < obstacles.size && obstacles[i]) continue
+            val key = FlowerCatalog.flowerKey(cell.family, cell.color)
+            result[key] = (result[key] ?: 0) + 1
+        }
+        return result
+    }
+
+    data class ParentNeed(val color: FlowerColorId, val need: Int, val missing: Int?)
+
+    fun parentNeeds(recipe: FlowerRecipe, stock: FlowerInventory): List<ParentNeed> {
+        val needs = requirements(
+            listOf(FlowerPlantCell(recipe.family, recipe.parentA), FlowerPlantCell(recipe.family, recipe.parentB)),
+        )
+        return listOf(recipe.parentA, recipe.parentB).distinct().map { color ->
+            val key = FlowerCatalog.flowerKey(recipe.family, color)
+            val need = needs[key] ?: 1
+            val have = stock[key]
+            ParentNeed(color, need, if (have == null) null else max(0, need - have))
+        }
+    }
+
+    data class CappedYieldResult(val remaining: Int, val expected: Double, val hit: Double)
+
+    fun cappedYield(pmf: DoubleArray, limit: Int, used: Int): CappedYieldResult {
+        val remaining = max(0, limit - used)
+        var expected = 0.0
+        var hit = 0.0
+        for (k in pmf.indices) {
+            val prob = pmf[k]
+            expected += prob * min(k, remaining)
+            if (k >= remaining) hit += prob
+        }
+        return CappedYieldResult(remaining, expected, hit)
+    }
+
+    fun validSnapshot(value: GardenSnapshot): Boolean {
+        val family = FlowerFamilyId.fromId(value.family) ?: return false
+        if (value.rows !in 1..128 || value.cols !in 1..128) return false
+        val total = value.rows * value.cols
+        if (value.cells.size != total || value.obstacles.size != total) return false
+        if (value.boundaryMode != BoundaryMode.OPEN_GRASS.id && value.boundaryMode != BoundaryMode.WALLED.id) return false
+        if (value.targets.isEmpty() || value.targets.size > 32) return false
+        fun validColor(cid: String): Boolean {
+            val color = FlowerColorId.fromId(cid) ?: return false
+            return FlowerCatalog.flowerKey(family, color) in FlowerCatalog.KNOWN_FLOWER_KEYS
+        }
+        return value.cells.all { it == null || validColor(it) } && value.targets.all(::validColor)
+    }
+
+    fun padSnapshotForManualLayout(g: GardenSnapshot): GardenSnapshot {
+        val rows = max(3, g.rows)
+        val cols = max(3, g.cols)
+        if (rows == g.rows && cols == g.cols) return g
+        val top = (rows - g.rows) / 2
+        val left = (cols - g.cols) / 2
+        val cells = MutableList<String?>(rows * cols) { null }
+        val obstacles = MutableList(rows * cols) { false }
+        for (r in 0 until g.rows) {
+            for (c in 0 until g.cols) {
+                val from = r * g.cols + c
+                val to = (r + top) * cols + c + left
+                cells[to] = g.cells[from]
+                obstacles[to] = g.obstacles[from]
+            }
+        }
+        return g.copy(rows = rows, cols = cols, cells = cells, obstacles = obstacles)
+    }
+
+    fun compactGarden(g: GardenSnapshot): GardenSnapshot {
+        val occupied = g.cells.indices.filter { g.cells[it] != null || g.obstacles.getOrElse(it) { false } }
+        if (occupied.isEmpty() || min(g.rows, g.cols) < 3) return g
+        fun bounds(coords: List<Int>, size: Int): Pair<Int, Int> {
+            val start = max(0, coords.min() - 1)
+            val end = min(size, max(3, coords.max() + 2))
+            return min(start, end - 3) to end
+        }
+        val (top, bottom) = bounds(occupied.map { it / g.cols }, g.rows)
+        val (left, right) = bounds(occupied.map { it % g.cols }, g.cols)
+        val rows = bottom - top
+        val cols = right - left
+        val cells = ArrayList<String?>(rows * cols)
+        val obstacles = ArrayList<Boolean>(rows * cols)
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val idx = (top + r) * g.cols + left + c
+                cells.add(g.cells[idx])
+                obstacles.add(g.obstacles[idx])
+            }
+        }
+        return g.copy(rows = rows, cols = cols, cells = cells, obstacles = obstacles)
+    }
+
+    data class JournalSummaryGroup(val garden: GardenSnapshot, val n: Int, val delta: Double)
+    data class JournalSummary(
+        val totals: IntArray,
+        val days: List<Pair<String, Int>>,
+        val groups: List<JournalSummaryGroup>,
+    )
+
+    fun summarizeJournal(rows: List<FlowerObservation>): JournalSummary {
+        val totals = IntArray(4)
+        val days = HashMap<String, Int>()
+        val groups = LinkedHashMap<GardenSnapshot, Pair<Int, Double>>()
+        for (row in rows) {
+            val actual = row.actual ?: continue
+            if (row.interference || actual.size != 4) continue
+            val count = actual.sum()
+            for (i in 0 until 4) totals[i] += actual[i]
+            days[row.day] = (days[row.day] ?: 0) + count
+            val prev = groups[row.garden] ?: (0 to 0.0)
+            groups[row.garden] = (prev.first + 1) to (prev.second + (count - row.predicted))
+        }
+        return JournalSummary(
+            totals = totals,
+            days = days.entries.sortedBy { it.key }.map { it.key to it.value },
+            groups = groups.entries.map { (g, v) -> JournalSummaryGroup(g, v.first, v.second) },
+        )
+    }
+
+    fun unlockStages(recipes: List<FlowerRecipe>, stock: FlowerInventory): List<List<FlowerRecipe>> {
+        val known = LinkedHashMap(stock)
+        val stages = ArrayList<List<FlowerRecipe>>()
+        while (true) {
+            fun needsSecondForSelfCross(r: FlowerRecipe): Boolean =
+                (known[FlowerCatalog.flowerKey(r.family, r.result)] ?: 0) < 2 &&
+                    recipes.any { c -> c.family == r.family && c.parentA == r.result && c.parentB == r.result }
+
+            val next = recipes.filter { r ->
+                val cur = known[FlowerCatalog.flowerKey(r.family, r.result)] ?: 0
+                (cur == 0 || needsSecondForSelfCross(r)) && parentNeeds(r, known).all { it.missing == 0 }
+            }
+            if (next.isEmpty()) return stages
+            stages.add(next)
+            for (r in next) {
+                val key = FlowerCatalog.flowerKey(r.family, r.result)
+                known[key] = (known[key] ?: 0) + 2
+            }
+        }
+    }
+
+    fun exceedsPlacementLimit(rows: Int, cols: Int): Boolean =
+        rows > MAX_PLACEMENT_SIDE || cols > MAX_PLACEMENT_SIDE
+
+    fun placementCells(cells: List<FlowerPlantCell?>, obstacles: BooleanArray): List<String?> =
+        cells.mapIndexed { idx, cell ->
+            if (cell != null && !obstacles.getOrElse(idx) { false }) {
+                FlowerCatalog.getFlowerIconName(cell.family, cell.color)
+            } else {
+                null
+            }
+        }
+
+    fun getTargetPriority(
+        family: FlowerFamilyId,
+        targets: List<FlowerColorId>,
+        mode: TargetPriority,
+        customOrder: List<FlowerColorId>,
+        details: Map<String, FlowerDetailEntry> = emptyMap(),
+    ): Pair<List<FlowerColorId>, Map<FlowerColorId, Int>> {
+        val ranks = LinkedHashMap<FlowerColorId, Int>()
+        val ordered = ArrayList(targets)
+        if (mode != TargetPriority.BALANCED) {
+            for (color in targets) {
+                val quality = FlowerCatalog.lookupDetail(details, family, color)?.quality ?: "common"
+                ranks[color] = max(0, QUALITY_ORDER.indexOf(quality))
+            }
+            ordered.sortByDescending { ranks[it] ?: 0 }
+            if (mode == TargetPriority.CUSTOM) {
+                ordered.sortBy { c ->
+                    val i = customOrder.indexOf(c)
+                    if (i < 0) customOrder.size else i
+                }
+                ordered.forEachIndexed { i, c -> ranks[c] = ordered.size - i }
+            }
+        }
+        return ordered to ranks
+    }
+
+    /** 构造发送给 C++ Agent `maapetit.flower_placement` 的 JSON 参数载荷 */
+    fun buildPlacementActionJson(
+        action: String,
+        rows: Int = 0,
+        cols: Int = 0,
+        cells: List<String?> = emptyList(),
+        reserve: Int = 0,
+        restart: Boolean = false,
+        resume: Boolean = false,
+    ): String {
+        val map = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        map["action"] = JsonPrimitive(action)
+        if (action == "place") {
+            require(rows > 0 && cols > 0 && cells.size == rows * cols) {
+                "Invalid placement grid: rows=$rows, cols=$cols, cells=${cells.size}"
+            }
+            require(!(restart && resume)) { "restart and resume are mutually exclusive" }
+            map["rows"] = JsonPrimitive(rows)
+            map["cols"] = JsonPrimitive(cols)
+            map["cells"] = JsonArray(cells.map { if (it == null) JsonNull else JsonPrimitive(it) })
+            if (reserve > 0) map["reserve"] = JsonPrimitive(reserve.coerceIn(0, MAX_FLOWER_STOCK))
+            if (restart) map["restart"] = JsonPrimitive(true)
+            if (resume) map["resume"] = JsonPrimitive(true)
+        }
+        return JsonObject(map).toString()
+    }
+
+    data class PlacementProgressUpdate(
+        val message: String,
+        val isStopped: Boolean,
+    )
+
+    /** 解析运行日志中的 `【自动摆阵】` 进度消息（对应 `flowerPlacementProgress.ts`） */
+    fun parsePlacementLogLine(line: String): PlacementProgressUpdate? {
+        if (!line.startsWith(PLACEMENT_LOG_PREFIX)) return null
+        val message = line.removePrefix(PLACEMENT_LOG_PREFIX)
+        return PlacementProgressUpdate(
+            message = message,
+            isStopped = message.startsWith("已停止"),
+        )
+    }
+}

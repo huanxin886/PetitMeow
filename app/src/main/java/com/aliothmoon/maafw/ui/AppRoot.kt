@@ -175,6 +175,7 @@ import com.aliothmoon.maafw.ui.logs.AppLogScreen
 import com.aliothmoon.maafw.ui.logs.LogExportController
 import com.aliothmoon.maafw.ui.logs.RunLogArchiveScreen
 import com.aliothmoon.maafw.ui.logs.RunLogDetailScreen
+import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
 import com.aliothmoon.maafw.ui.navigation.Routes
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
 import com.aliothmoon.maafw.ui.notification.LiveStyleScreen
@@ -866,6 +867,7 @@ fun AppRoot(
                         onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
                         onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
                         onOpenFishingStats = openFishingStats,
+                        onOpenFlowerWorkbench = { navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true } },
                         onStartGuidedTour = {
                             guidedTourStep = 0
                             guidedTourVisible = true
@@ -1051,6 +1053,9 @@ fun AppRoot(
                 }
                 subPage(Routes.FISHING_STATS) {
                     FishingStatsScreen(onBack = { navController.popBackStack() })
+                }
+                subPage(Routes.FLOWER_WORKBENCH) {
+                    FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
                 }
                 subPage(Routes.ISLAND_MAP_EDITOR) {
                     // 快照发起 SAF 导出时的目标 islandId，防选择器期间异步换岛或重建后写错岛

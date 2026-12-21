@@ -69,4 +69,7 @@ object Routes {
 
     /** 鱼获统计与效率报表（日历热力图、趋势图、品质占比、模式对比与鱼种榜单） */
     const val FISHING_STATS = "fishing_stats"
+
+    /** 杂交种花工作台（多目标求解器、精确产出分布、库存推荐与自动摆阵参数） */
+    const val FLOWER_WORKBENCH = "flower_workbench"
 }
