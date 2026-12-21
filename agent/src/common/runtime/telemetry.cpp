@@ -4,6 +4,7 @@
 #include <string>
 #include <utility>
 
+#include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/sha256.hpp"
 
@@ -184,49 +185,10 @@ void ProtocolEmitter::emit_risk(std::string_view category, std::string_view deta
 }
 
 TaskMaturity action_maturity(std::string_view action_name) noexcept {
-    // 明确声明全部 37 个已注册 Action 的成熟度（对齐 REFACTOR_BLUEPRINT.md §5）。
-    if (action_name == "PetitAlbumSync" ||
-        action_name == "PetitInlandLakeFishing" ||
-        action_name == "PetitCoastalPickup" ||
-        action_name == "PetitIslandMapInit" ||
-        action_name == "PetitIslandMapUpdate" ||
-        action_name == "PetitAutoWoodcutting" ||
-        action_name == "PetitCustomSequence") {
-        return TaskMaturity::New;
-    }
-    if (action_name == "PetitExtendedDaily" ||
-        action_name == "PetitInspectUI" ||
-        action_name == "PetitCoastalMicroStep" ||
-        action_name == "PetitPlanetBlueprintBuild") {
-        return TaskMaturity::Experimental;
-    }
-    if (action_name == "PetitStartGame" ||
-        action_name == "PetitClaimMail" ||
-        action_name == "PetitClaimEvents" ||
-        action_name == "PetitClaimFootprints" ||
-        action_name == "PetitClaimEncyclopedia" ||
-        action_name == "PetitClaimBazaarDaily" ||
-        action_name == "PetitVisitStarCode" ||
-        action_name == "PetitRedeemCodes" ||
-        action_name == "PetitNpcChat" ||
-        action_name == "PetitFixedFishing" ||
-        action_name == "PetitCoastalFishing" ||
-        action_name == "PetitRiverFishing" ||
-        action_name == "PetitBazaarBridgeFishing" ||
-        action_name == "PetitExplorationAssist" ||
-        action_name == "PetitAutoCooking" ||
-        action_name == "PetitAssistCrafting" ||
-        action_name == "PetitShopBulkBuy" ||
-        action_name == "PetitAutoPickup" ||
-        action_name == "PetitAutoBugCatch" ||
-        action_name == "PetitAutoTongs" ||
-        action_name == "PetitAutoRhythm" ||
-        action_name == "PetitAutoReel" ||
-        action_name == "PetitAutoEat" ||
-        action_name == "PetitAutoDialogue" ||
-        action_name == "PetitAutoNavigate" ||
-        action_name == "PetitAutoRecovery") {
-        return TaskMaturity::Stable;
+    // 单一权威源：直接复用 L0 kTaskDescriptors（含 PetitStartGame / maapetit.open_meteors 等别名），
+    // 消除双表漂移；未入表的内部微动作默认保守回落 Experimental。
+    if (const TaskDescriptor* desc = find_task_descriptor_for_action(action_name); desc != nullptr) {
+        return desc->maturity;
     }
     return TaskMaturity::Experimental;
 }

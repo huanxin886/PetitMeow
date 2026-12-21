@@ -26,7 +26,8 @@
       "Fishing_AutoClaimFootprints",
       "Fishing_OcrCatchName",
       "Fishing_RadiantScreenshot",
-      "Fishing_GentleRedline"
+      "Fishing_GentleRedline",
+      "Fishing_UseKnockAudio"
     ]
   },
   {
@@ -64,6 +65,7 @@
       "CoastalFish_OcrCatchName",
       "CoastalFish_RadiantScreenshot",
       "CoastalFish_GentleRedline",
+      "CoastalFish_UseKnockAudio",
       "CoastalFish_UseOnnx",
       "CoastalFish_VisitUnstuck",
       "CoastalFish_VisitStarCode"
@@ -97,6 +99,7 @@
       "RiverFish_OcrCatchName",
       "RiverFish_RadiantScreenshot",
       "RiverFish_GentleRedline",
+      "RiverFish_UseKnockAudio",
       "RiverFish_UseOnnx"
     ]
   },
@@ -132,6 +135,8 @@
       "PondFish_OcrCatchName",
       "PondFish_RadiantScreenshot",
       "PondFish_GentleRedline",
+      "PondFish_UseKnockAudio",
+      "PondFish_FastBite",
       "PondFish_UseOnnx"
     ]
   },
@@ -159,6 +164,7 @@
       "BazaarFish_AutoEat",
       "BazaarFish_OcrCatchName",
       "BazaarFish_GentleRedline",
+      "BazaarFish_UseKnockAudio",
       "BazaarFish_UseOnnx"
     ]
   },

@@ -64,6 +64,9 @@
         "node": "PetitCoastalFishing"
       },
       "overrides": {
+        "CastStrategy": {
+          "$use": "fishing_cast_strategy_extended"
+        },
         "UseOnnx": {
           "description": "融合 ONNX 鱼影检测与多光照水域分割（晴天、翡翠晨光、黄昏晚霞、强日落与热带浅海）；缺失模型自动降级。"
         },
@@ -172,6 +175,9 @@
         "node": "PetitInlandLakeFishing"
       },
       "overrides": {
+        "CastStrategy": {
+          "$use": "fishing_cast_strategy_extended"
+        },
         "UseOnnx": {
           "description": "融合 ONNX 鱼影检测与内陆水域/白线/耕土 4 类分割；缺失模型自动降级为纯视觉。"
         },
@@ -633,19 +639,46 @@
   "PondFish_PatrolSource": {
     "$kind": "select",
     "label": "巡逻路线来源",
-    "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」，按分割水面陆地侧等距带贴岸巡逻（丢失时按配置回退白线并写日志）。",
+    "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」（连续 3 次丢岸自动回退白线，岸线恢复自动切回）；多段鱼塘围中央草地且有塘间岔路可选「分段环塘内岸」（无需白线，自动凸包修整凹岸与岔路恢复）。",
     "node": "PetitInlandLakeFishing",
     "param": "patrol_source",
     "default_case": "white_line",
     "cases": [
       {
         "name": "white_line",
-        "label": "沿白线（默认）"
+        "label": "白线寻路（默认）"
+      },
+      {
+        "name": "white_line_legacy",
+        "label": "白线寻路（旧版）"
       },
       {
         "name": "water_edge",
-        "label": "沿塘水岸（雪天/白线被遮挡时可选，仅环塘）"
+        "label": "沿塘水岸（雪天/白线被遮挡时可选，回退白线保底）"
+      },
+      {
+        "name": "inner_bank",
+        "label": "分段环塘内岸（无需白线，自动处理塘间岔路）"
       }
+    ]
+  },
+  "PondFish_FastBite": {
+    "$kind": "switch",
+    "label": "鱼塘快速咬钩识别",
+    "description": "开启后优先在浮漂周边 240×240 局部区域检索咬钩感叹号（每 0.20 秒回退一次全区扫描保底），并在调试日志中记录逐竿耗时，降低等咬延迟（默认关闭）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "fast_bite",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（默认）",
+      "开启（局部快检 + 逐竿耗时日志）"
     ]
   },
   "PondFish_LineModel": {

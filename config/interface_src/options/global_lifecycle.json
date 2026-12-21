@@ -147,6 +147,13 @@
         ]
       },
       {
+        "name": "periodic",
+        "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+        "option": [
+          "Global_FootprintsUnifiedPeriodicInterval"
+        ]
+      },
+      {
         "name": "interval",
         "label": "按统一长间隔顺便领取",
         "option": [
@@ -184,6 +191,31 @@
     "default": "05:50",
     "verify": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
     "pattern_msg": "请输入有效的 24 小时制时间，例如 05:50 或 23:30"
+  },
+  "Global_FootprintsUnifiedPeriodicInterval": {
+    "$kind": "select",
+    "label": "统一周期领取粒度",
+    "description": "在自然整点或半点边界集中检查并批量领取络米足迹，启动后等待下一个自然边界触发，并于每日 05:50 重置前补领一次。",
+    "nodes": [
+      "PetitFixedFishing",
+      "PetitCoastalFishing",
+      "PetitRiverFishing",
+      "PetitInlandLakeFishing"
+    ],
+    "param": "unified_footprints_periodic_interval_min",
+    "default_case": "hourly",
+    "cases": [
+      {
+        "name": "hourly",
+        "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+        "value": 60
+      },
+      {
+        "name": "half_hourly",
+        "label": "每半小时（00:00 / 00:30 ...）",
+        "value": 30
+      }
+    ]
   },
   "Global_FootprintsUnifiedIntervalMin": {
     "$kind": "select",

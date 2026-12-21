@@ -104,7 +104,7 @@ import java.io.FileNotFoundException
 import java.io.InputStream
 
 /**
- * M5 全链路单测：任务成熟度解析（含真实 37 任务 D9 校验）、筛选统计、实验性护栏、
+ * M5/P5 全链路单测：任务成熟度解析（含真实 42 任务 D9 校验）、筛选统计、实验性护栏、
  * `ReadOnlyTools` 透出与 `TASK_RESULT` `domain` + `maturity` 结构化落库闭环。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -153,7 +153,7 @@ class TaskMaturityAndGuardrailTest {
     }
 
     @Test
-    fun `real repo interface json satisfies D9 37-task maturity distribution and de-bracketed labels`() {
+    fun `real repo interface json satisfies D9 42-task maturity distribution and de-bracketed labels`() {
         val piRoot = repoPiRoot()
         assertTrue("Expected repo resource/interface.json", File(piRoot, "interface.json").isFile)
         val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()
@@ -165,26 +165,31 @@ class TaskMaturityAndGuardrailTest {
         )
 
         val def = ready.definition
-        assertEquals(37, def.tasks.size)
+        assertEquals(42, def.tasks.size)
         assertTrue(
-            "Expected top-level description to mention 37 tasks, got: ${def.metadata.description}",
-            def.metadata.description.orEmpty().contains("37"),
+            "Expected top-level description to mention 42 tasks, got: ${def.metadata.description}",
+            def.metadata.description.orEmpty().contains("42"),
         )
 
         val counts = countTaskMaturities(def.tasks.map { it.maturity })
-        assertEquals(37, counts.total)
+        assertEquals(42, counts.total)
         assertEquals(27, counts.stable)
-        assertEquals(7, counts.newCount)
+        assertEquals(12, counts.newCount)
         assertEquals(3, counts.experimental)
 
         val expectedNew = setOf(
             "PetitInlandLakeFishing",
             "PetitAlbumSync",
+            "PetitOpenMeteors",
+            "PetitGlenSellDailyFish",
+            "PetitStaminaResupply",
             "PetitCoastalPickup",
             "PetitCustomSequence",
+            "PetitRhythmChallenge",
             "PetitAutoWoodcutting",
             "PetitIslandMapInit",
             "PetitIslandMapUpdate",
+            "PetitAutoFlowerPicking",
         )
         val expectedExperimental = setOf(
             "PetitExtendedDaily",
@@ -469,6 +474,11 @@ class TaskMaturityAndGuardrailTest {
         assertFalse("PetitExtendedDaily remains hidden in developer group", "PetitExtendedDaily" in byName)
         assertEquals("stable", byName.getValue("PetitFixedFishing").getValue("maturity").jsonPrimitive.content)
         assertEquals("new", byName.getValue("PetitInlandLakeFishing").getValue("maturity").jsonPrimitive.content)
+        assertEquals("new", byName.getValue("PetitAutoFlowerPicking").getValue("maturity").jsonPrimitive.content)
+        assertEquals("new", byName.getValue("PetitOpenMeteors").getValue("maturity").jsonPrimitive.content)
+        assertEquals("new", byName.getValue("PetitGlenSellDailyFish").getValue("maturity").jsonPrimitive.content)
+        assertEquals("new", byName.getValue("PetitStaminaResupply").getValue("maturity").jsonPrimitive.content)
+        assertEquals("new", byName.getValue("PetitRhythmChallenge").getValue("maturity").jsonPrimitive.content)
         assertEquals("experimental", byName.getValue("PetitPlanetBlueprintBuild").getValue("maturity").jsonPrimitive.content)
 
         val optResult = registry.invokeTool(

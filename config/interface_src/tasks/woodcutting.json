@@ -2,8 +2,8 @@
   {
     "name": "PetitAutoWoodcutting",
     "entry": "PetitAutoWoodcutting",
-    "label": "白线砍树",
-    "description": "沿单宽耕种土路上的白线巡走，按路旁原始沙土砖站点停步砍树（可按需先摇树再砍，自动拾取掉落物）。不打开大地图、不依赖旧岛屿缓存；支持无文字纯图标主动作钮识别，也支持在 overrides 目录放置自定义斧头校准图覆盖。",
+    "label": "自动砍树",
+    "description": "路线铺法：路面铺「耕种土路」，路中间印上「印花 → 绿茵场」白线，砍树点铺「原始沙土路」。默认启用 AI 增强识别（自动俯视 + 沿白线巡走 + 停步长按挥斧 + 自动拾取）。",
     "group": [
       "assist"
     ],
@@ -13,18 +13,7 @@
     ],
     "default_check": false,
     "option": [
-      "Wood_SpeciesMode",
-      "TreeChopping_LineDetector",
-      "Wood_SunHours",
-      "Wood_MaxTrees",
-      "Wood_ChopMode",
-      "Wood_HitsPerTree",
-      "Wood_HoldChopSeconds",
-      "Wood_AutoEat",
-      "Wood_AutoJump",
-      "Wood_NavTimeoutPerTreeS",
-      "Wood_MaxTotalMinutes",
-      "Wood_CustomStop"
+      "Wood_RouteStyle"
     ]
   }
 ]

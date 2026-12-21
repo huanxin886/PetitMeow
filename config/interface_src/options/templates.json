@@ -3,7 +3,7 @@
     "fishing_cast_strategy": {
       "$kind": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "node": "${node}",
       "param": "cast_strategy",
       "default_case": "v034_classic",
@@ -22,11 +22,55 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达"
+          "label": "直推快瞄"
         },
         {
           "name": "v037_fast_precise",
           "label": "0.3.7 极速精准"
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应"
+        }
+      ]
+    },
+    "fishing_cast_strategy_extended": {
+      "$use": "fishing_cast_strategy",
+      "$vars": {
+        "node": "${node}"
+      },
+      "cases": [
+        {
+          "name": "v034_classic",
+          "label": "0.3.4 经典算法（默认）"
+        },
+        {
+          "name": "mobile_refined",
+          "label": "移动精准微调"
+        },
+        {
+          "name": "center_recheck",
+          "label": "落点复核微调"
+        },
+        {
+          "name": "flick_cast",
+          "label": "直推快瞄"
+        },
+        {
+          "name": "adaptive_flick",
+          "label": "甩狙 2.0"
+        },
+        {
+          "name": "independent_reticle",
+          "label": "独立标定瞄准"
+        },
+        {
+          "name": "v037_fast_precise",
+          "label": "0.3.7 极速精准"
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应"
         }
       ]
     },
@@ -448,6 +492,13 @@
             ]
           },
           {
+            "name": "periodic",
+            "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+            "option": [
+              "${prefix}_FootprintsPeriodicInterval"
+            ]
+          },
+          {
             "name": "scheduled",
             "label": "每日定点集中领取",
             "option": [
@@ -554,6 +605,26 @@
           {
             "name": "all",
             "label": "常驻 + 每日全部领取"
+          }
+        ]
+      },
+      "FootprintsPeriodicInterval": {
+        "$kind": "select",
+        "label": "定时周期领取粒度",
+        "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+        "node": "${node}",
+        "param": "footprints_periodic_interval_min",
+        "default_case": "hourly",
+        "cases": [
+          {
+            "name": "hourly",
+            "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+            "value": 60
+          },
+          {
+            "name": "half_hourly",
+            "label": "每半小时（00:00 / 00:30 ...）",
+            "value": 30
           }
         ]
       }
@@ -680,6 +751,17 @@
         "$vars": {
           "node": "${node}"
         }
+      },
+      "UseKnockAudio": {
+        "$kind": "switch",
+        "label": "碰钩声辅助判咬（防误收）",
+        "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+        "node": "${node}",
+        "param": "use_knock_audio",
+        "labels": [
+          "开启（推荐）",
+          "关闭（纯视觉等咬）"
+        ]
       }
     }
   }

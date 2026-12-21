@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""M5 模块化 interface.json 编译器的 100% 语义等价性与守门回归测试。
+"""M5/P5 模块化 interface.json 编译器的 100% 语义等价性与守门回归测试。
 
 验证要点：
-1. 对比 `git show eabb5a54:resource/interface.json` 与新生成 `resource/interface.json`，
-   除刻意白名单变更（37 条任务按 D9 表新增 `maturity`、2 条任务 `label` 去括号、
-   顶层 `description` 32→37 与去括号）外，其余全部字段与 292 个选项 100% 深度相等。
-2. 校验 `config/interface_src/` 源码文件编码、单文件 <=800 行纪律与净瘦身 >=40%。
-3. 校验 `--check` 零漂移模式（正常返回 0，漂移返回 1）及非法配置报错守门。
+1. 对比磁盘 `resource/interface.json` 与 `config/interface_src/` 内存编译结果逐字节一致（零漂移、无 BOM）。
+2. 校验相对基线 `eabb5a54` 的不可变元数据与未变更任务/选项 100% 深度相等，同时锁定 Wave P5 新增的
+   5 项任务（共 42 任务：27 stable / 12 new / 3 experimental）、322 选项、预设与 `manifest.json` 计数一致。
+3. 校验 `config/interface_src/` 源码文件编码、单文件 <=800 行纪律与净瘦身 >=40%。
+4. 校验 `--check` 零漂移模式（正常返回 0，漂移返回 1）及非法配置报错守门。
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import build_interface_json as compiler  # noqa: E402
 BASELINE_REV = "eabb5a54"
 SRC_DIR = REPO_ROOT / "config" / "interface_src"
 OUT_PATH = REPO_ROOT / "resource" / "interface.json"
+MANIFEST_PATH = REPO_ROOT / "resource" / "manifest.json"
 
 EXPECTED_EXPERIMENTAL = {
     "PetitExtendedDaily",
@@ -38,15 +39,104 @@ EXPECTED_EXPERIMENTAL = {
 EXPECTED_NEW = {
     "PetitInlandLakeFishing",
     "PetitAlbumSync",
+    "PetitOpenMeteors",
+    "PetitGlenSellDailyFish",
+    "PetitStaminaResupply",
     "PetitCoastalPickup",
     "PetitCustomSequence",
+    "PetitRhythmChallenge",
     "PetitAutoWoodcutting",
     "PetitIslandMapInit",
     "PetitIslandMapUpdate",
+    "PetitAutoFlowerPicking",
+}
+EXPECTED_ADDED_TASKS = {
+    "PetitOpenMeteors",
+    "PetitGlenSellDailyFish",
+    "PetitStaminaResupply",
+    "PetitRhythmChallenge",
+    "PetitAutoFlowerPicking",
 }
 EXPECTED_LABEL_CHANGES = {
     "PetitExtendedDaily": ("扩展日常子任务（试验）", "扩展日常子任务"),
     "PetitPlanetBlueprintBuild": ("星球蓝图自动建设（实验性）", "星球蓝图自动建设"),
+}
+EXPECTED_MIGRATED_BASELINE_TASKS = {
+    "PetitAlbumSync",
+    "PetitFixedFishing",
+    "PetitCoastalFishing",
+    "PetitRiverFishing",
+    "PetitInlandLakeFishing",
+    "PetitBazaarBridgeFishing",
+    "PetitExplorationAssist",
+    "PetitShopBulkBuy",
+    "PetitAutoRhythm",
+    "PetitAutoWoodcutting",
+}
+EXPECTED_REMOVED_OPTIONS = {
+    "Wood_SpeciesMode",
+    "Wood_MaxTrees",
+    "Wood_ChopMode",
+    "Wood_HitsPerTree",
+    "Wood_NavTimeoutPerTreeS",
+    "Wood_MaxTotalMinutes",
+    "TreeChopping_LineDetector",
+}
+EXPECTED_MODIFIED_OPTIONS = {
+    "Global_FootprintsUnifiedPolicy",
+    "AlbumSync_Categories",
+    "Fishing_CastStrategy",
+    "Fishing_FootprintsTriggerMode",
+    "CoastalFish_CastStrategy",
+    "CoastalFish_FootprintsTriggerMode",
+    "RiverFish_CastStrategy",
+    "RiverFish_FootprintsTriggerMode",
+    "BazaarFish_CastStrategy",
+    "Wood_SunHours",
+    "Wood_HoldChopSeconds",
+    "Wood_AutoEat",
+    "PondFish_CastStrategy",
+    "PondFish_FootprintsTriggerMode",
+    "PondFish_PatrolSource",
+}
+EXPECTED_ADDED_OPTIONS = {
+    "Global_FootprintsUnifiedPeriodicInterval",
+    "Meteor_Types",
+    "Meteor_MaxOpen",
+    "Fishing_FootprintsPeriodicInterval",
+    "Fishing_UseKnockAudio",
+    "CoastalFish_FootprintsPeriodicInterval",
+    "CoastalFish_UseKnockAudio",
+    "RiverFish_FootprintsPeriodicInterval",
+    "RiverFish_UseKnockAudio",
+    "BazaarFish_UseKnockAudio",
+    "Explore_EnableRhythmAudio",
+    "RhythmChallenge_Rounds",
+    "RhythmChallenge_Interval",
+    "Rhythm_EnableAudio",
+    "Wood_AutoPickup",
+    "Wood_RouteStyle",
+    "Wood_OrchardCode",
+    "Wood_OrchardHeading",
+    "Wood_OrchardFast",
+    "Wood_LineWalk",
+    "Wood_LowAnglePitchU",
+    "PondFish_FootprintsPeriodicInterval",
+    "PondFish_UseKnockAudio",
+    "PondFish_FastBite",
+    "ShopBuy_AutoNavigate",
+    "GlenSell_QuotaMode",
+    "GlenSell_ExcludeUndonated",
+    "GlenSell_ExcludeRadiant",
+    "GlenSell_ReserveCount",
+    "Flower_PatrolOnly",
+    "Flower_LineDetector",
+    "Flower_HarvestSides",
+    "Flower_StepsPerStop",
+    "Flower_HoldPickupSeconds",
+    "Flower_DeadEndMode",
+    "Flower_MaxTotalMinutes",
+    "Flower_AutoJump",
 }
 
 
@@ -67,6 +157,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         cls.rendered = compiler.render_interface_json(cls.compiled)
         cls.disk_bytes = OUT_PATH.read_bytes()
         cls.disk_data = json.loads(cls.disk_bytes.decode("utf-8"))
+        cls.manifest_data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
     def test_disk_file_matches_compiler_byte_for_byte(self) -> None:
         self.assertFalse(self.disk_bytes.startswith(b"\xef\xbb\xbf"), "resource/interface.json 严禁含 UTF-8 BOM")
@@ -74,8 +165,9 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(self.disk_bytes, self.rendered.encode("utf-8"))
         self.assertEqual(compiler.main(["--check"]), 0)
 
-    def test_immutable_metadata_and_sections_100_percent_equal(self) -> None:
+    def test_immutable_metadata_manifest_and_presets_alignment(self) -> None:
         self.assertEqual(self.disk_data["version"], "0.3.11-beta.1")
+        self.assertEqual(self.manifest_data["version"], "0.3.11-beta.1")
         self.assertEqual(self.disk_data["interface_version"], 2)
 
         immutable_keys = [
@@ -92,11 +184,9 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "telemetry",
             "icon",
             "controller",
-            "resource",
             "agent",
             "global_option",
             "group",
-            "preset",
         ]
         self.assertEqual(list(self.disk_data.keys()), list(self.baseline.keys()))
         for key in immutable_keys:
@@ -106,41 +196,286 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 f"顶层字段 {key} 发生意外变更",
             )
 
+        # 资源说明与 manifest 计数精确一致（50 模板、42 任务、322 选项）
+        res_by_name = {r["name"]: r for r in self.disk_data["resource"]}
+        self.assertIn("50 张 720P", res_by_name["default"]["description"])
+        self.assertIn("ONNX v8", res_by_name["default"]["description"])
+        self.assertIn("50 张 1080P", res_by_name["hd_1080p"]["description"])
+        self.assertEqual(
+            self.manifest_data["tasks"],
+            {
+                "count": len(self.disk_data["task"]),
+                "groups": len(self.disk_data["group"]),
+                "presets": len(self.disk_data["preset"]),
+                "options": len(self.disk_data["option"]),
+            },
+        )
+        self.assertEqual(self.manifest_data["tasks"], {"count": 42, "groups": 6, "presets": 8, "options": 322})
+
+        # 8 套预设：未变更 5 套与基线完全相等，3 套已升级至碰钩声 / 白线砍树新配置
+        base_presets = {p["name"]: p for p in self.baseline["preset"]}
+        disk_presets = {p["name"]: p for p in self.disk_data["preset"]}
+        self.assertEqual(list(disk_presets.keys()), list(base_presets.keys()))
+        for pname in ("DailyClaims", "CoastalPatrolAcceptance", "CoastalPickup", "ExplorationFull", "InlandLakeFishing"):
+            self.assertEqual(disk_presets[pname], base_presets[pname], f"预设 {pname} 发生意外变更")
+        self.assertEqual(disk_presets["FixedFishing"]["task"][0]["option"]["Fishing_UseKnockAudio"], "on")
+        self.assertEqual(disk_presets["CoastalFishing"]["task"][1]["option"]["CoastalFish_UseKnockAudio"], "on")
+        wood_preset_opt = disk_presets["AutoWoodcutting"]["task"][0]["option"]
+        self.assertEqual(wood_preset_opt["Wood_RouteStyle"], "white_line")
+        self.assertEqual(wood_preset_opt["Wood_SunHours"], {"sunrise": "07:00", "sunset": "16:00"})
+
     def test_top_level_description_whitelisted_update(self) -> None:
         old_desc = self.baseline["description"]
         new_desc = self.disk_data["description"]
         expected_desc = old_desc.replace("星球蓝图自动建设（实验性）", "星球蓝图自动建设").replace(
-            "共 32 项任务", "共 37 项任务"
+            "共 32 项任务", "共 42 项任务"
         )
-        self.assertIn("共 37 项任务", new_desc)
+        self.assertIn("共 42 项任务", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("（实验性）", new_desc)
         self.assertEqual(new_desc, expected_desc)
 
-    def test_all_292_options_100_percent_deep_equal(self) -> None:
-        self.assertEqual(len(self.baseline["option"]), 292)
-        self.assertEqual(len(self.disk_data["option"]), 292)
-        self.assertEqual(set(self.disk_data["option"].keys()), set(self.baseline["option"].keys()))
-        for opt_key, base_opt in self.baseline["option"].items():
+    def test_all_322_options_integrity_and_baseline_preservation(self) -> None:
+        base_opts = self.baseline["option"]
+        disk_opts = self.disk_data["option"]
+        self.assertEqual(len(base_opts), 292)
+        self.assertEqual(len(disk_opts), 322)
+        self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
+        self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
+
+        # 未变更的 270 个基线选项必须 100% 深度相等
+        unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
+        self.assertEqual(len(unchanged_keys), 270)
+        for opt_key in sorted(unchanged_keys):
+            self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
+
+        # 关键升级/新增选项契约核验（default_case、分支结构与 pipeline_override）
+        self.assertEqual(
+            [c["name"] for c in disk_opts["Fishing_CastStrategy"]["cases"]],
+            ["v034_classic", "mobile_refined", "center_recheck", "flick_cast", "v037_fast_precise", "v040_adaptive"],
+        )
+        self.assertEqual(disk_opts["Fishing_CastStrategy"]["default_case"], "v034_classic")
+        self.assertEqual(
+            disk_opts["Fishing_CastStrategy"]["cases"][-1]["pipeline_override"],
+            {"PetitFixedFishing": {"custom_action_param": {"cast_strategy": "v040_adaptive"}}},
+        )
+        self.assertEqual(
+            [c["name"] for c in disk_opts["CoastalFish_CastStrategy"]["cases"]],
+            [
+                "v034_classic",
+                "mobile_refined",
+                "center_recheck",
+                "flick_cast",
+                "adaptive_flick",
+                "independent_reticle",
+                "v037_fast_precise",
+                "v040_adaptive",
+            ],
+        )
+        self.assertEqual(
+            [c["name"] for c in disk_opts["PondFish_CastStrategy"]["cases"]],
+            [c["name"] for c in disk_opts["CoastalFish_CastStrategy"]["cases"]],
+        )
+        self.assertEqual(
+            [c["name"] for c in disk_opts["RiverFish_CastStrategy"]["cases"]],
+            [c["name"] for c in disk_opts["Fishing_CastStrategy"]["cases"]],
+        )
+        self.assertEqual(
+            [c["name"] for c in disk_opts["BazaarFish_CastStrategy"]["cases"]],
+            [c["name"] for c in disk_opts["Fishing_CastStrategy"]["cases"]],
+        )
+
+        # 全局与四钓鱼足迹周期领取策略
+        unified_policy = disk_opts["Global_FootprintsUnifiedPolicy"]
+        self.assertEqual(unified_policy["default_case"], "scheduled")
+        unified_by_name = {c["name"]: c for c in unified_policy["cases"]}
+        self.assertEqual(
+            unified_by_name["periodic"]["option"],
+            ["Global_FootprintsUnifiedPeriodicInterval"],
+        )
+        self.assertEqual(
+            set(unified_by_name["periodic"]["pipeline_override"].keys()),
+            {"PetitFixedFishing", "PetitCoastalFishing", "PetitRiverFishing", "PetitInlandLakeFishing"},
+        )
+        unified_periodic = disk_opts["Global_FootprintsUnifiedPeriodicInterval"]
+        self.assertEqual(unified_periodic["default_case"], "hourly")
+        self.assertEqual(
+            {
+                c["name"]: c["pipeline_override"]["PetitFixedFishing"]["custom_action_param"][
+                    "unified_footprints_periodic_interval_min"
+                ]
+                for c in unified_periodic["cases"]
+            },
+            {"hourly": 60, "half_hourly": 30},
+        )
+        for prefix, node in (
+            ("Fishing", "PetitFixedFishing"),
+            ("CoastalFish", "PetitCoastalFishing"),
+            ("RiverFish", "PetitRiverFishing"),
+            ("PondFish", "PetitInlandLakeFishing"),
+        ):
+            trig = disk_opts[f"{prefix}_FootprintsTriggerMode"]
+            self.assertEqual(trig["default_case"], "interval")
+            trig_cases = {c["name"]: c for c in trig["cases"]}
+            self.assertEqual(trig_cases["periodic"]["option"], [f"{prefix}_FootprintsPeriodicInterval"])
             self.assertEqual(
-                self.disk_data["option"][opt_key],
-                base_opt,
-                f"选项 {opt_key} 编译结果与基线不一致",
+                trig_cases["periodic"]["pipeline_override"],
+                {node: {"custom_action_param": {"footprints_trigger_mode": "periodic"}}},
+            )
+            per = disk_opts[f"{prefix}_FootprintsPeriodicInterval"]
+            self.assertEqual(per["default_case"], "hourly")
+            self.assertEqual(
+                {
+                    c["name"]: c["pipeline_override"][node]["custom_action_param"]["footprints_periodic_interval_min"]
+                    for c in per["cases"]
+                },
+                {"hourly": 60, "half_hourly": 30},
             )
 
-    def test_all_37_tasks_maturity_labels_and_semantic_equivalence(self) -> None:
+        # 五钓鱼碰钩声开关 + 鱼塘快咬/四模式巡逻来源
+        for prefix, node in (
+            ("Fishing", "PetitFixedFishing"),
+            ("CoastalFish", "PetitCoastalFishing"),
+            ("RiverFish", "PetitRiverFishing"),
+            ("PondFish", "PetitInlandLakeFishing"),
+            ("BazaarFish", "PetitBazaarBridgeFishing"),
+        ):
+            knock = disk_opts[f"{prefix}_UseKnockAudio"]
+            self.assertEqual(knock["default_case"], "on")
+            self.assertEqual(
+                {c["name"]: c["pipeline_override"][node]["custom_action_param"]["use_knock_audio"] for c in knock["cases"]},
+                {"on": True, "off": False},
+            )
+        fast_bite = disk_opts["PondFish_FastBite"]
+        self.assertEqual(fast_bite["default_case"], "off")
+        self.assertEqual(
+            {c["name"]: c["pipeline_override"]["PetitInlandLakeFishing"]["custom_action_param"]["fast_bite"] for c in fast_bite["cases"]},
+            {"off": False, "on": True},
+        )
+        self.assertEqual(disk_opts["PondFish_PatrolSource"]["default_case"], "white_line")
+        self.assertEqual(
+            [c["name"] for c in disk_opts["PondFish_PatrolSource"]["cases"]],
+            ["white_line", "white_line_legacy", "water_edge", "inner_bank"],
+        )
+
+        # 白线砍树新配置树（路线方案、行走方式、日照时段、长按挥斧、自动拾取/果园/低俯角）
+        wood_route = disk_opts["Wood_RouteStyle"]
+        self.assertEqual(wood_route["default_case"], "white_line")
+        self.assertEqual([c["name"] for c in wood_route["cases"]], ["white_line", "low_angle_backward", "orchard_select"])
+        wood_cases = {c["name"]: c for c in wood_route["cases"]}
+        self.assertEqual(
+            wood_cases["white_line"]["option"],
+            ["Wood_LineWalk", "Wood_HoldChopSeconds", "Wood_AutoPickup", "Wood_AutoEat"],
+        )
+        self.assertEqual(
+            wood_cases["white_line"]["pipeline_override"],
+            {
+                "PetitAutoWoodcutting": {
+                    "custom_action_param": {
+                        "route_style": "white_line",
+                        "line_detector": "ai",
+                        "species_mode": "all",
+                        "chop_mode": "hold",
+                    }
+                }
+            },
+        )
+        self.assertEqual(
+            wood_cases["low_angle_backward"]["option"],
+            ["Wood_LowAnglePitchU", "Wood_HoldChopSeconds", "Wood_AutoPickup", "Wood_AutoEat"],
+        )
+        self.assertEqual(
+            wood_cases["orchard_select"]["option"],
+            ["Wood_OrchardCode", "Wood_OrchardHeading", "Wood_OrchardFast", "Wood_AutoEat"],
+        )
+        wood_walk = disk_opts["Wood_LineWalk"]
+        self.assertEqual(wood_walk["default_case"], "forward")
+        walk_cases = {c["name"]: c for c in wood_walk["cases"]}
+        self.assertEqual(walk_cases["forward"]["option"], ["Wood_SunHours"])
+        self.assertEqual(
+            walk_cases["side_left"]["pipeline_override"],
+            {"PetitAutoWoodcutting": {"custom_action_param": {"line_walk": "side", "tree_side": "left"}}},
+        )
+        self.assertEqual(
+            [i["name"] for i in disk_opts["Wood_SunHours"]["inputs"]],
+            ["sunrise", "sunset"],
+        )
+        self.assertEqual(
+            disk_opts["Wood_SunHours"]["pipeline_override"],
+            {"PetitAutoWoodcutting": {"custom_action_param": {"sunrise": "{sunrise}", "sunset": "{sunset}"}}},
+        )
+        self.assertEqual(
+            disk_opts["Wood_HoldChopSeconds"]["pipeline_override"],
+            {
+                "PetitAutoWoodcutting": {
+                    "custom_action_param": {"chop_mode": "hold", "hold_chop_seconds": "{hold_chop_seconds}"}
+                }
+            },
+        )
+        self.assertEqual(disk_opts["Wood_AutoPickup"]["default_case"], "on")
+        self.assertEqual(disk_opts["Wood_OrchardHeading"]["default_case"], "north")
+        self.assertEqual(disk_opts["Wood_OrchardFast"]["default_case"], "off")
+        self.assertEqual(disk_opts["Wood_LowAnglePitchU"]["inputs"][0]["pipeline_type"], "string")
+
+        # 图鉴、流星、商店/格连售鱼、节拍音频/挑战与白线采花选项契约
+        self.assertEqual(len(disk_opts["AlbumSync_Categories"]["cases"]), 10)
+        self.assertEqual(disk_opts["Meteor_Types"]["default_case"], "all")
+        self.assertEqual(disk_opts["Meteor_MaxOpen"]["default_case"], "0")
+        self.assertEqual(disk_opts["ShopBuy_AutoNavigate"]["default_case"], "No")
+        self.assertEqual(
+            disk_opts["ShopBuy_AutoNavigate"]["cases"][1]["pipeline_override"],
+            {"PetitShopBulkBuy": {"custom_action_param": {"auto_navigate": True}}},
+        )
+        self.assertEqual(disk_opts["GlenSell_QuotaMode"]["default_case"], "TodayQuota")
+        self.assertEqual(
+            {
+                c["name"]: c["pipeline_override"]["PetitGlenSellDailyFish"]["custom_action_param"]["quota_mode"]
+                for c in disk_opts["GlenSell_QuotaMode"]["cases"]
+            },
+            {"TodayQuota": "today_quota", "Unlimited": "unlimited", "AllSpecies": "all_species"},
+        )
+        self.assertEqual(disk_opts["GlenSell_ExcludeUndonated"]["default_case"], "Yes")
+        self.assertEqual(disk_opts["GlenSell_ExcludeRadiant"]["default_case"], "Yes")
+        self.assertEqual(disk_opts["GlenSell_ReserveCount"]["default_case"], "Keep1")
+        self.assertEqual(disk_opts["Explore_EnableRhythmAudio"]["default_case"], "on")
+        self.assertEqual(disk_opts["Rhythm_EnableAudio"]["default_case"], "on")
+        self.assertEqual(disk_opts["RhythmChallenge_Rounds"]["inputs"][0]["default"], "2")
+        self.assertEqual(disk_opts["RhythmChallenge_Interval"]["inputs"][0]["default"], "60")
+        expected_flower_defaults = {
+            "Flower_PatrolOnly": ("off", "patrol_only", False),
+            "Flower_LineDetector": ("ai", "line_detector", "ai"),
+            "Flower_HarvestSides": ("both", "harvest_sides", "both"),
+            "Flower_StepsPerStop": ("2", "steps_per_stop", 2),
+            "Flower_HoldPickupSeconds": ("0.85", "hold_pickup_seconds", 0.85),
+            "Flower_DeadEndMode": ("stop", "dead_end_mode", "stop"),
+            "Flower_MaxTotalMinutes": ("30", "max_total_minutes", 30),
+            "Flower_AutoJump": ("no", "auto_jump", False),
+        }
+        for fopt, (def_case, param_key, def_val) in expected_flower_defaults.items():
+            opt_obj = disk_opts[fopt]
+            self.assertEqual(opt_obj["default_case"], def_case, f"{fopt} default_case 漂移")
+            case_obj = next(c for c in opt_obj["cases"] if c["name"] == def_case)
+            self.assertEqual(
+                case_obj["pipeline_override"],
+                {"PetitAutoFlowerPicking": {"custom_action_param": {param_key: def_val}}},
+                f"{fopt} 默认 pipeline_override 漂移",
+            )
+
+    def test_all_42_tasks_maturity_labels_and_semantic_equivalence(self) -> None:
         base_tasks = self.baseline["task"]
+        base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 37)
+        self.assertEqual(len(new_tasks), 42)
+        self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
+
+        # 原 37 任务相对顺序保持不变
+        preserved_order = [t["name"] for t in new_tasks if t["name"] in base_by_name]
+        self.assertEqual(preserved_order, [t["name"] for t in base_tasks])
 
         maturity_counts = {"stable": 0, "new": 0, "experimental": 0}
-        normalized_new_tasks = []
-
-        for base_t, new_t in zip(base_tasks, new_tasks):
-            name = base_t["name"]
-            self.assertEqual(new_t["name"], name, "任务顺序不得漂移")
-
+        for new_t in new_tasks:
+            name = new_t["name"]
             if name in EXPECTED_EXPERIMENTAL:
                 expected_mat = "experimental"
             elif name in EXPECTED_NEW:
@@ -148,35 +483,91 @@ class TestBuildInterfaceJson(unittest.TestCase):
             else:
                 expected_mat = "stable"
 
-            self.assertEqual(
-                new_t.get("maturity"),
-                expected_mat,
-                f"任务 {name} 的 maturity 与 D9 分级表不符",
-            )
+            self.assertEqual(new_t.get("maturity"), expected_mat, f"任务 {name} 的 maturity 与 D9 分级表不符")
             maturity_counts[expected_mat] += 1
 
             if name in ("PetitExtendedDaily", "PetitInspectUI"):
                 self.assertEqual(new_t.get("group"), ["developer"], f"{name} 必须保留 developer 分组")
 
-            # 构造剥离白名单变更后的副本，断言其余所有字段 100% 深度相等
-            reverted = copy.deepcopy(new_t)
-            del reverted["maturity"]
-            if name in EXPECTED_LABEL_CHANGES:
-                old_lbl, new_lbl = EXPECTED_LABEL_CHANGES[name]
-                self.assertEqual(base_t["label"], old_lbl)
-                self.assertEqual(new_t["label"], new_lbl)
-                reverted["label"] = old_lbl
+            if name in base_by_name and name not in EXPECTED_MIGRATED_BASELINE_TASKS:
+                base_t = base_by_name[name]
+                reverted = copy.deepcopy(new_t)
+                del reverted["maturity"]
+                if name in EXPECTED_LABEL_CHANGES:
+                    old_lbl, new_lbl = EXPECTED_LABEL_CHANGES[name]
+                    self.assertEqual(base_t["label"], old_lbl)
+                    self.assertEqual(new_t["label"], new_lbl)
+                    reverted["label"] = old_lbl
+                self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
+
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 12, "experimental": 3})
+
+        # 校验全部 5 项新增任务的核心结构与选项列表
+        tasks_by_name = {t["name"]: t for t in new_tasks}
+        expected_added_contracts = {
+            "PetitOpenMeteors": ("routine", ["Meteor_Types", "Meteor_MaxOpen"]),
+            "PetitGlenSellDailyFish": (
+                "routine",
+                ["GlenSell_QuotaMode", "GlenSell_ExcludeUndonated", "GlenSell_ExcludeRadiant", "GlenSell_ReserveCount"],
+            ),
+            "PetitStaminaResupply": ("routine", []),
+            "PetitRhythmChallenge": ("assist", ["RhythmChallenge_Rounds", "RhythmChallenge_Interval"]),
+            "PetitAutoFlowerPicking": (
+                "assist",
+                [
+                    "Flower_PatrolOnly",
+                    "Flower_LineDetector",
+                    "Flower_HarvestSides",
+                    "Flower_StepsPerStop",
+                    "Flower_HoldPickupSeconds",
+                    "Flower_DeadEndMode",
+                    "Flower_MaxTotalMinutes",
+                    "Flower_AutoJump",
+                ],
+            ),
+        }
+        for tname, (grp, opts) in expected_added_contracts.items():
+            t = tasks_by_name[tname]
+            self.assertEqual(t["entry"], tname)
+            self.assertEqual(t["group"], [grp])
+            self.assertEqual(t["maturity"], "new")
+            self.assertFalse(t["default_check"])
+            self.assertEqual(t.get("option", []), opts, f"新增任务 {tname} 选项列表不匹配")
+
+        # 校验全部 10 项迁移基线任务的选项升级（除白名单变更外其余字段与基线一致）
+        expected_migrated_deltas = {
+            "PetitAlbumSync": ([], None),
+            "PetitFixedFishing": (["Fishing_UseKnockAudio"], None),
+            "PetitCoastalFishing": (["CoastalFish_UseKnockAudio"], None),
+            "PetitRiverFishing": (["RiverFish_UseKnockAudio"], None),
+            "PetitInlandLakeFishing": (["PondFish_UseKnockAudio", "PondFish_FastBite"], None),
+            "PetitBazaarBridgeFishing": (["BazaarFish_UseKnockAudio"], None),
+            "PetitExplorationAssist": (["Explore_EnableRhythmAudio"], None),
+            "PetitShopBulkBuy": (["ShopBuy_AutoNavigate"], None),
+            "PetitAutoRhythm": (["Rhythm_EnableAudio"], None),
+            "PetitAutoWoodcutting": (None, ["Wood_RouteStyle"]),
+        }
+        for tname, (added_opts, exact_opts) in expected_migrated_deltas.items():
+            cur = tasks_by_name[tname]
+            base_t = base_by_name[tname]
+            self.assertEqual(cur["entry"], base_t["entry"])
+            self.assertEqual(cur["group"], base_t["group"])
+            if exact_opts is not None:
+                self.assertEqual(cur["option"], exact_opts)
+                self.assertEqual(cur["label"], "自动砍树")
             else:
-                self.assertEqual(new_t["label"], base_t["label"])
-
-            normalized_new_tasks.append(reverted)
-
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 7, "experimental": 3})
-        self.assertEqual(normalized_new_tasks, base_tasks)
+                for opt_name in added_opts:
+                    self.assertIn(opt_name, cur["option"], f"迁移任务 {tname} 缺少 {opt_name}")
+                self.assertEqual(
+                    [o for o in cur["option"] if o not in set(added_opts)],
+                    base_t["option"],
+                    f"迁移任务 {tname} 原有选项顺序漂移",
+                )
+        self.assertIn("全六大类", tasks_by_name["PetitAlbumSync"]["description"])
 
     def test_source_tree_line_budget_and_net_reduction(self) -> None:
         src_files = sorted(SRC_DIR.rglob("*.json"))
-        self.assertGreaterEqual(len(src_files), 10)
+        self.assertGreaterEqual(len(src_files), 12)
         total_src_lines = 0
         for path in src_files:
             raw = path.read_bytes()
@@ -185,12 +576,12 @@ class TestBuildInterfaceJson(unittest.TestCase):
             self.assertLessEqual(line_count, 800, f"源码文件 {path} 超过 800 行上限（实测 {line_count}）")
             total_src_lines += line_count
 
-        baseline_lines = len(self.baseline_text.splitlines())
-        reduction_ratio = 1.0 - (total_src_lines / baseline_lines)
+        compiled_lines = len(self.rendered.splitlines())
+        reduction_ratio = 1.0 - (total_src_lines / compiled_lines)
         self.assertGreaterEqual(
             reduction_ratio,
             0.40,
-            f"源码总行数净瘦身不足 40%（源码 {total_src_lines} vs 基线 {baseline_lines}，净减 {reduction_ratio:.1%}）",
+            f"源码总行数净瘦身不足 40%（源码 {total_src_lines} vs 编译产物 {compiled_lines}，净减 {reduction_ratio:.1%}）",
         )
 
     def test_check_mode_detects_drift_and_rejects_invalid_maturity(self) -> None:

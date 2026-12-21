@@ -10,7 +10,7 @@
     "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 37 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，与 Aliothmoon（MaaFwApp）及 architect9331（MaaPetit）无隶属关系。本项目默认关闭遥测且默认绝不上传截图；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
     "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
-  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，覆盖进服启动、日常领奖、定点、鱼塘与巡逻钓鱼、定时赶海、主动做菜、手工制作、商店自定义多商品批量采购、岛屿建图与白线砍树、星球蓝图自动建设、节拍演奏、信标寻路及综合常驻探索辅助共 37 项任务。",
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，覆盖进服启动、日常领奖、定点、鱼塘与巡逻钓鱼、定时赶海、主动做菜、手工制作、商店自定义多商品批量采购、岛屿建图与白线砍树、星球蓝图自动建设、节拍演奏、信标寻路及综合常驻探索辅助共 42 项任务。",
   "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
   "license": "LICENSE",
   "github": "https://github.com/huanxin886/PetitMeow",
@@ -37,7 +37,7 @@
     {
       "name": "default",
       "label": "默认资源（简体中文 · 720P 基准）",
-      "description": "包含 37 张 720P 触屏视觉模板、18 点位与 33 识别框默认安全区锚点（1280×720）、内置公测兑换码清单、PP-OCRv6 small 模型与鱼影检测 ONNX v4 模型。",
+      "description": "包含 50 张 720P 触屏视觉模板、18 点位与 33 识别框默认安全区锚点（1280×720）、内置公测兑换码清单、PP-OCRv6 small 模型与鱼影检测 ONNX v8 模型。",
       "path": [
         "./resource"
       ],
@@ -48,7 +48,7 @@
     {
       "name": "hd_1080p",
       "label": "高清资源（简体中文 · 1080P 基准）",
-      "description": "面向 1920×1080 后台虚拟屏与高分前台实机优化：叠加 37 张 1080P 高清触屏视觉模板与 1920×1080 原生安全区锚点预设，实现 1:1 无损视觉匹配，并自动联动虚拟屏 1080P 分辨率档位。",
+      "description": "面向 1920×1080 后台虚拟屏与高分前台实机优化：叠加 50 张 1080P 高清触屏视觉模板与 1920×1080 原生安全区锚点预设，实现 1:1 无损视觉匹配，并自动联动虚拟屏 1080P 分辨率档位。",
       "path": [
         "./resource",
         "./resource_1080p"
@@ -216,7 +216,7 @@
       "name": "PetitAlbumSync",
       "entry": "PetitAlbumSync",
       "label": "同步图鉴进度",
-      "description": "自动翻页扫描万象收藏图鉴（水生/陆地/海岸），识别已收集物种并同步到本地游戏图鉴与断点续扫进度。",
+      "description": "自动翻页扫描万象收藏全六大类图鉴（生物[水生/陆地/海岸]、植物、家具、服饰、菜肴、杂物），支持左侧可滚动子分类栏切换与黑白/彩色解锁判别，同步到本地游戏图鉴与断点续扫进度。",
       "group": [
         "routine"
       ],
@@ -308,6 +308,24 @@
       ]
     },
     {
+      "name": "PetitOpenMeteors",
+      "entry": "PetitOpenMeteors",
+      "label": "自动打开流星",
+      "description": "自动打开背包「消耗品」页签，识别并逐个打开飞流星与漂流星，领取明信片奖励，支持按流星类型筛选与单次数量上限。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Meteor_Types",
+        "Meteor_MaxOpen"
+      ]
+    },
+    {
       "name": "PetitNpcChat",
       "entry": "PetitNpcChat",
       "label": "友邻 NPC 对话",
@@ -355,7 +373,8 @@
         "Fishing_AutoClaimFootprints",
         "Fishing_OcrCatchName",
         "Fishing_RadiantScreenshot",
-        "Fishing_GentleRedline"
+        "Fishing_GentleRedline",
+        "Fishing_UseKnockAudio"
       ]
     },
     {
@@ -393,6 +412,7 @@
         "CoastalFish_OcrCatchName",
         "CoastalFish_RadiantScreenshot",
         "CoastalFish_GentleRedline",
+        "CoastalFish_UseKnockAudio",
         "CoastalFish_UseOnnx",
         "CoastalFish_VisitUnstuck",
         "CoastalFish_VisitStarCode"
@@ -426,6 +446,7 @@
         "RiverFish_OcrCatchName",
         "RiverFish_RadiantScreenshot",
         "RiverFish_GentleRedline",
+        "RiverFish_UseKnockAudio",
         "RiverFish_UseOnnx"
       ]
     },
@@ -461,6 +482,8 @@
         "PondFish_OcrCatchName",
         "PondFish_RadiantScreenshot",
         "PondFish_GentleRedline",
+        "PondFish_UseKnockAudio",
+        "PondFish_FastBite",
         "PondFish_UseOnnx"
       ]
     },
@@ -488,6 +511,7 @@
         "BazaarFish_AutoEat",
         "BazaarFish_OcrCatchName",
         "BazaarFish_GentleRedline",
+        "BazaarFish_UseKnockAudio",
         "BazaarFish_UseOnnx"
       ]
     },
@@ -534,6 +558,7 @@
       "default_check": false,
       "option": [
         "Explore_EnableRhythm",
+        "Explore_EnableRhythmAudio",
         "Explore_EnableDialogue",
         "Explore_EnableAutoEat",
         "Explore_EnableAutoReel",
@@ -621,8 +646,43 @@
         "ShopBuy_ItemsList",
         "ShopBuy_MaxBatch",
         "ShopBuy_Loops",
-        "ShopBuy_AutoClose"
+        "ShopBuy_AutoClose",
+        "ShopBuy_AutoNavigate"
       ]
+    },
+    {
+      "name": "PetitGlenSellDailyFish",
+      "entry": "PetitGlenSellDailyFish",
+      "label": "格连每日渔获自动勾选",
+      "description": "在格连出售界面按今日渔获记录自动勾选待售鱼类，支持单格独立保留件数、跳过未捐赠与焕彩鱼；硬锁不点击「出售」按钮，勾选后由玩家人工确认出售。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "GlenSell_QuotaMode",
+        "GlenSell_ExcludeUndonated",
+        "GlenSell_ExcludeRadiant",
+        "GlenSell_ReserveCount"
+      ]
+    },
+    {
+      "name": "PetitStaminaResupply",
+      "entry": "PetitStaminaResupply",
+      "label": "体力食物自动补给",
+      "description": "自动前往格连商店批量采购肉类与鸡蛋，在室外空地放置便携厨具烹饪体力菜谱（默认肉饼蒸蛋），结束后自动收回便携厨具。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
     },
     {
       "name": "PetitAutoPickup",
@@ -703,7 +763,26 @@
       "default_check": false,
       "option": [
         "Rhythm_MaxSongs",
-        "Rhythm_ReplayBiasMs"
+        "Rhythm_ReplayBiasMs",
+        "Rhythm_EnableAudio"
+      ]
+    },
+    {
+      "name": "PetitRhythmChallenge",
+      "entry": "PetitRhythmChallenge",
+      "label": "循环节奏挑战（星空街市）",
+      "description": "在星空街市循环执行报名、匹配、未满员定时提前开始、演奏与结算确认；首次报名前自动标定镜头俯仰，后续轮次通过展牌视觉模板寻路回到报名点。",
+      "group": [
+        "assist"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "RhythmChallenge_Rounds",
+        "RhythmChallenge_Interval"
       ]
     },
     {
@@ -851,8 +930,8 @@
     {
       "name": "PetitAutoWoodcutting",
       "entry": "PetitAutoWoodcutting",
-      "label": "白线砍树",
-      "description": "沿单宽耕种土路上的白线巡走，按路旁原始沙土砖站点停步砍树（可按需先摇树再砍，自动拾取掉落物）。不打开大地图、不依赖旧岛屿缓存；支持无文字纯图标主动作钮识别，也支持在 overrides 目录放置自定义斧头校准图覆盖。",
+      "label": "自动砍树",
+      "description": "路线铺法：路面铺「耕种土路」，路中间印上「印花 → 绿茵场」白线，砍树点铺「原始沙土路」。默认启用 AI 增强识别（自动俯视 + 沿白线巡走 + 停步长按挥斧 + 自动拾取）。",
       "group": [
         "assist"
       ],
@@ -862,18 +941,7 @@
       ],
       "default_check": false,
       "option": [
-        "Wood_SpeciesMode",
-        "TreeChopping_LineDetector",
-        "Wood_SunHours",
-        "Wood_MaxTrees",
-        "Wood_ChopMode",
-        "Wood_HitsPerTree",
-        "Wood_HoldChopSeconds",
-        "Wood_AutoEat",
-        "Wood_AutoJump",
-        "Wood_NavTimeoutPerTreeS",
-        "Wood_MaxTotalMinutes",
-        "Wood_CustomStop"
+        "Wood_RouteStyle"
       ]
     },
     {
@@ -929,6 +997,27 @@
       "default_check": false,
       "option": [
         "Inspect_Tag"
+      ]
+    },
+    {
+      "name": "PetitAutoFlowerPicking",
+      "label": "白线自动采花",
+      "description": "沿地面白线自动巡走采花：直段不转镜头，每前进若干步停下原地轻转角色面向左右两排花田，检测右侧「拾取」胶囊并长按范围采摘（3x3/3x2，跳过已采花苞）；遇到白线拐弯自动在拐角补采并水平转镜对齐新直段。",
+      "entry": "PetitAutoFlowerPicking",
+      "group": [
+        "assist"
+      ],
+      "maturity": "new",
+      "default_check": false,
+      "option": [
+        "Flower_PatrolOnly",
+        "Flower_LineDetector",
+        "Flower_HarvestSides",
+        "Flower_StepsPerStop",
+        "Flower_HoldPickupSeconds",
+        "Flower_DeadEndMode",
+        "Flower_MaxTotalMinutes",
+        "Flower_AutoJump"
       ]
     }
   ],
@@ -1096,6 +1185,35 @@
           }
         },
         {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "Global_FootprintsUnifiedPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            },
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            },
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            },
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "unified_footprints_trigger_mode": "periodic"
+              }
+            }
+          }
+        },
+        {
           "name": "interval",
           "label": "按统一长间隔顺便领取",
           "option": [
@@ -1218,6 +1336,66 @@
           }
         }
       }
+    },
+    "Global_FootprintsUnifiedPeriodicInterval": {
+      "type": "select",
+      "label": "统一周期领取粒度",
+      "description": "在自然整点或半点边界集中检查并批量领取络米足迹，启动后等待下一个自然边界触发，并于每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            },
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            },
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            },
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
+              }
+            },
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
+              }
+            },
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
+              }
+            },
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "unified_footprints_periodic_interval_min": 30
+              }
+            }
+          }
+        }
+      ]
     },
     "Global_FootprintsUnifiedIntervalMin": {
       "type": "select",
@@ -1771,7 +1949,7 @@
     "Fishing_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -1809,7 +1987,7 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
@@ -1825,6 +2003,17 @@
             "PetitFixedFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }
@@ -1995,6 +2184,36 @@
         }
       ]
     },
+    "Fishing_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Fishing_CustomStop": {
       "type": "switch",
       "label": "自定义停止条件",
@@ -2143,6 +2362,20 @@
             "PetitFixedFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "Fishing_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
               }
             }
           }
@@ -2345,6 +2578,36 @@
         }
       ]
     },
+    "Fishing_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
+              }
+            }
+          }
+        }
+      ]
+    },
     "Fishing_RadiantScreenshot": {
       "type": "switch",
       "label": "焕彩鱼获自动截图",
@@ -2432,7 +2695,7 @@
     "CoastalFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -2470,11 +2733,33 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "adaptive_flick",
+          "label": "甩狙 2.0",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "adaptive_flick"
+              }
+            }
+          }
+        },
+        {
+          "name": "independent_reticle",
+          "label": "独立标定瞄准",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "independent_reticle"
               }
             }
           }
@@ -2486,6 +2771,17 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }
@@ -2656,6 +2952,36 @@
         }
       ]
     },
+    "CoastalFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFish_CustomStop": {
       "type": "switch",
       "label": "自定义停止条件",
@@ -2804,6 +3130,20 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "CoastalFish_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
               }
             }
           }
@@ -3006,6 +3346,36 @@
         }
       ]
     },
+    "CoastalFish_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFish_RadiantScreenshot": {
       "type": "switch",
       "label": "焕彩鱼获自动截图",
@@ -3093,7 +3463,7 @@
     "RiverFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -3131,7 +3501,7 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitRiverFishing": {
               "custom_action_param": {
@@ -3147,6 +3517,17 @@
             "PetitRiverFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }
@@ -3317,6 +3698,36 @@
         }
       ]
     },
+    "RiverFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "RiverFish_CustomStop": {
       "type": "switch",
       "label": "自定义停止条件",
@@ -3465,6 +3876,20 @@
             "PetitRiverFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "RiverFish_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
               }
             }
           }
@@ -3667,6 +4092,36 @@
         }
       ]
     },
+    "RiverFish_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
+              }
+            }
+          }
+        }
+      ]
+    },
     "RiverFish_RadiantScreenshot": {
       "type": "switch",
       "label": "焕彩鱼获自动截图",
@@ -3754,7 +4209,7 @@
     "PondFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -3792,11 +4247,33 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        },
+        {
+          "name": "adaptive_flick",
+          "label": "甩狙 2.0",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "adaptive_flick"
+              }
+            }
+          }
+        },
+        {
+          "name": "independent_reticle",
+          "label": "独立标定瞄准",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "independent_reticle"
               }
             }
           }
@@ -3808,6 +4285,17 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }
@@ -3978,6 +4466,36 @@
         }
       ]
     },
+    "PondFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "PondFish_CustomStop": {
       "type": "switch",
       "label": "自定义停止条件",
@@ -4126,6 +4644,20 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "periodic",
+          "label": "按自然整点 / 半小时定时批量领取（+05:50 补领）",
+          "option": [
+            "PondFish_FootprintsPeriodicInterval"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "periodic"
               }
             }
           }
@@ -4328,6 +4860,36 @@
         }
       ]
     },
+    "PondFish_FootprintsPeriodicInterval": {
+      "type": "select",
+      "label": "定时周期领取粒度",
+      "description": "按自然时钟整点或半点边界检查角标并批量领取，无角标跳过不开菜单，每日 05:50 重置前补领一次。",
+      "default_case": "hourly",
+      "cases": [
+        {
+          "name": "hourly",
+          "label": "每小时整点（00:00 / 01:00 ...，推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "half_hourly",
+          "label": "每半小时（00:00 / 00:30 ...）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_periodic_interval_min": 30
+              }
+            }
+          }
+        }
+      ]
+    },
     "PondFish_RadiantScreenshot": {
       "type": "switch",
       "label": "焕彩鱼获自动截图",
@@ -4415,7 +4977,7 @@
     "BazaarFish_CastStrategy": {
       "type": "select",
       "label": "抛竿策略",
-      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「直推快瞄」。",
       "default_case": "v034_classic",
       "cases": [
         {
@@ -4453,7 +5015,7 @@
         },
         {
           "name": "flick_cast",
-          "label": "甩枪直达",
+          "label": "直推快瞄",
           "pipeline_override": {
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
@@ -4469,6 +5031,17 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "cast_strategy": "v037_fast_precise"
+              }
+            }
+          }
+        },
+        {
+          "name": "v040_adaptive",
+          "label": "4.0 全时段自适应",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v040_adaptive"
               }
             }
           }
@@ -4633,6 +5206,36 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BazaarFish_UseKnockAudio": {
+      "type": "switch",
+      "label": "碰钩声辅助判咬（防误收）",
+      "description": "监听游戏内鱼儿碰钩声：已闻碰钩声时屏蔽鱼影游走误收，连续 8 秒无碰钩声则提前收竿重抛；无音频采集权限或静音时自动静默降级为纯视觉。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯视觉等咬）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "use_knock_audio": false
               }
             }
           }
@@ -5900,12 +6503,12 @@
     "PondFish_PatrolSource": {
       "type": "select",
       "label": "巡逻路线来源",
-      "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」，按分割水面陆地侧等距带贴岸巡逻（丢失时按配置回退白线并写日志）。",
+      "description": "默认沿白线巡逻；雪天或白线被遮挡的闭合鱼塘可切换「沿塘水岸」（连续 3 次丢岸自动回退白线，岸线恢复自动切回）；多段鱼塘围中央草地且有塘间岔路可选「分段环塘内岸」（无需白线，自动凸包修整凹岸与岔路恢复）。",
       "default_case": "white_line",
       "cases": [
         {
           "name": "white_line",
-          "label": "沿白线（默认）",
+          "label": "白线寻路（默认）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
@@ -5915,12 +6518,64 @@
           }
         },
         {
+          "name": "white_line_legacy",
+          "label": "白线寻路（旧版）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "white_line_legacy"
+              }
+            }
+          }
+        },
+        {
           "name": "water_edge",
-          "label": "沿塘水岸（雪天/白线被遮挡时可选，仅环塘）",
+          "label": "沿塘水岸（雪天/白线被遮挡时可选，回退白线保底）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "patrol_source": "water_edge"
+              }
+            }
+          }
+        },
+        {
+          "name": "inner_bank",
+          "label": "分段环塘内岸（无需白线，自动处理塘间岔路）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_source": "inner_bank"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_FastBite": {
+      "type": "switch",
+      "label": "鱼塘快速咬钩识别",
+      "description": "开启后优先在浮漂周边 240×240 局部区域检索咬钩感叹号（每 0.20 秒回退一次全区扫描保底），并在调试日志中记录逐竿耗时，降低等咬延迟（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "fast_bite": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（局部快检 + 逐竿耗时日志）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "fast_bite": true
               }
             }
           }
@@ -6229,12 +6884,12 @@
     "AlbumSync_Categories": {
       "type": "select",
       "label": "同步图鉴分类",
-      "description": "选择要扫描同步的万象收藏分类，默认依次同步全部三个分类（水生/陆地/海岸）。",
+      "description": "选择要扫描同步的万象收藏分类，默认依次同步全部六大类（生物/植物/家具/服饰/菜肴/杂物）及其所有子分类。",
       "default_case": "all",
       "cases": [
         {
           "name": "all",
-          "label": "全部（水生 / 陆地 / 海岸）",
+          "label": "全部六大类（生物 / 植物 / 家具 / 服饰 / 菜肴 / 杂物）",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
@@ -6244,8 +6899,19 @@
           }
         },
         {
+          "name": "creature",
+          "label": "仅生物（水生 / 陆地 / 海岸）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "creature"
+              }
+            }
+          }
+        },
+        {
           "name": "fish",
-          "label": "仅水生图鉴",
+          "label": "仅水生生物",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
@@ -6256,7 +6922,7 @@
         },
         {
           "name": "insect",
-          "label": "仅陆地图鉴",
+          "label": "仅陆地生物",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
@@ -6267,11 +6933,66 @@
         },
         {
           "name": "shore",
-          "label": "仅海岸图鉴",
+          "label": "仅海岸生物",
           "pipeline_override": {
             "PetitAlbumSync": {
               "custom_action_param": {
                 "categories": "shore"
+              }
+            }
+          }
+        },
+        {
+          "name": "plant",
+          "label": "仅植物",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "plant"
+              }
+            }
+          }
+        },
+        {
+          "name": "furniture",
+          "label": "仅家具（含全部子分类与黑白解锁识别）",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "furniture"
+              }
+            }
+          }
+        },
+        {
+          "name": "clothing",
+          "label": "仅服饰",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "clothing"
+              }
+            }
+          }
+        },
+        {
+          "name": "dish",
+          "label": "仅菜肴",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "dish"
+              }
+            }
+          }
+        },
+        {
+          "name": "misc",
+          "label": "仅杂物",
+          "pipeline_override": {
+            "PetitAlbumSync": {
+              "custom_action_param": {
+                "categories": "misc"
               }
             }
           }
@@ -7101,6 +7822,110 @@
         }
       ]
     },
+    "Meteor_Types": {
+      "type": "select",
+      "label": "流星类型",
+      "description": "选择要自动打开的流星类型：默认同时打开背包消耗品中的飞流星与漂流星。",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "全部（飞流星 + 漂流星）",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "meteor_types": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "flying",
+          "label": "仅飞流星",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "meteor_types": "flying"
+              }
+            }
+          }
+        },
+        {
+          "name": "drifting",
+          "label": "仅漂流星",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "meteor_types": "drifting"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Meteor_MaxOpen": {
+      "type": "select",
+      "label": "单次打开上限",
+      "description": "设置单次任务最多打开的流星数量；默认全部打开（内置 500 个安全硬上限）。",
+      "default_case": "0",
+      "cases": [
+        {
+          "name": "0",
+          "label": "全部打开（不限）",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "10",
+          "label": "10 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "20 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "50 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "100",
+          "label": "100 个",
+          "pipeline_override": {
+            "PetitOpenMeteors": {
+              "custom_action_param": {
+                "max_open": 100
+              }
+            }
+          }
+        }
+      ]
+    },
     "Cooking_Mode": {
       "type": "select",
       "label": "烹饪运行模式",
@@ -7922,6 +8747,189 @@
         }
       ]
     },
+    "ShopBuy_AutoNavigate": {
+      "type": "switch",
+      "label": "未进店时自动寻路找格连",
+      "description": "当前处于大世界而非商店界面时，自动寻路前往格连并选择买东西选项打开商店。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "auto_navigate": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "auto_navigate": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_QuotaMode": {
+      "type": "select",
+      "label": "勾选配额模式",
+      "description": "控制按今日渔获配额、今日物种不限量，或背包全鱼种自动勾选（全鱼种模式强制每格至少保留 1 条）。",
+      "default_case": "TodayQuota",
+      "cases": [
+        {
+          "name": "TodayQuota",
+          "label": "按今日钓获数量限额（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "today_quota"
+              }
+            }
+          }
+        },
+        {
+          "name": "Unlimited",
+          "label": "今日钓获物种不限数量",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "unlimited"
+              }
+            }
+          }
+        },
+        {
+          "name": "AllSpecies",
+          "label": "全部鱼种（每格至少保留 1）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "all_species"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ExcludeUndonated": {
+      "type": "switch",
+      "label": "跳过未捐赠鱼类",
+      "description": "检测到「未捐赠」绿色徽章或文案时跳过该格，避免误卖图鉴未捐生物。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_undonated": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_undonated": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ExcludeRadiant": {
+      "type": "switch",
+      "label": "跳过焕彩鱼类",
+      "description": "检测到焕彩/稀有变异词条时跳过该格，避免误卖高价值焕彩鱼。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_radiant": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "exclude_radiant": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ReserveCount": {
+      "type": "select",
+      "label": "每格保留条数",
+      "description": "按每个背包格独立保留的鱼类数量（绝不跨格合并计算）；全鱼种模式下强制 >= 1。",
+      "default_case": "Keep1",
+      "cases": [
+        {
+          "name": "Keep0",
+          "label": "保留 0 条",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "Keep1",
+          "label": "保留 1 条（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "Keep2",
+          "label": "保留 2 条",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "Keep5",
+          "label": "保留 5 条",
+          "pipeline_override": {
+            "PetitGlenSellDailyFish": {
+              "custom_action_param": {
+                "reserve_count": 5
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalPickup_FilterMode": {
       "type": "select",
       "label": "拾取目标过滤",
@@ -8244,6 +9252,36 @@
             "PetitExplorationAssist": {
               "custom_action_param": {
                 "enable_rhythm": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_EnableRhythmAudio": {
+      "type": "switch",
+      "label": "节拍演奏音频识别",
+      "description": "通过采集游戏内音频识别阿莱演示动作并结合预编码谱面回放；音频不可用或静音时自动回退至视觉识别。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_rhythm_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（仅视觉）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_rhythm_audio": false
               }
             }
           }
@@ -9456,6 +10494,78 @@
         }
       }
     },
+    "Rhythm_EnableAudio": {
+      "type": "switch",
+      "label": "节拍演奏音频识别",
+      "description": "通过采集游戏内音频识别阿莱演示动作并结合预编码谱面回放；音频不可用或静音时自动回退至视觉识别。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoRhythm": {
+              "custom_action_param": {
+                "enable_rhythm_audio": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（仅视觉）",
+          "pipeline_override": {
+            "PetitAutoRhythm": {
+              "custom_action_param": {
+                "enable_rhythm_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RhythmChallenge_Rounds": {
+      "type": "input",
+      "label": "循环挑战场数",
+      "description": "计划连续完成的节奏挑战场数（1–9999，默认 2）。",
+      "inputs": [
+        {
+          "name": "rounds",
+          "label": "挑战场数",
+          "default": "2",
+          "verify": "^[1-9][0-9]{0,3}$",
+          "pattern_msg": "请输入 1 到 9999 之间的正整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRhythmChallenge": {
+          "custom_action_param": {
+            "rounds": "{rounds}"
+          }
+        }
+      }
+    },
+    "RhythmChallenge_Interval": {
+      "type": "input",
+      "label": "提前开始重试间隔（秒）",
+      "description": "匹配未满 4 人时每隔多少秒点击一次“提前开始”（1–9999，默认 60）。",
+      "inputs": [
+        {
+          "name": "interval",
+          "label": "重试间隔（秒）",
+          "default": "60",
+          "verify": "^[1-9][0-9]{0,3}$",
+          "pattern_msg": "请输入 1 到 9999 之间的正整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRhythmChallenge": {
+          "custom_action_param": {
+            "interval": "{interval}"
+          }
+        }
+      }
+    },
     "Food_MaxEatAttempts": {
       "type": "input",
       "label": "单轮最大吃食尝试次数",
@@ -9927,173 +11037,257 @@
         }
       ]
     },
-    "Wood_SpeciesMode": {
+    "Wood_RouteStyle": {
       "type": "select",
-      "label": "砍树方式",
-      "description": "在沙土站点砍树；先摇果只在识别到明确摇树提示时尝试。三种旧计划专用模式会停止并提示修改，不会改成砍树。",
-      "default_case": "all",
+      "label": "路线方案",
+      "description": "默认沿「耕种土路 + 绿茵场白线」俯视正向巡走（内置 AI 增强识别，缺失模型自动回退传统 CV）；也可切换「低俯角倒走白线（实验）」解决高树冠遮挡。",
+      "default_case": "white_line",
       "cases": [
         {
-          "name": "all",
-          "label": "砍标记站点的树（默认）",
+          "name": "white_line",
+          "label": "耕种土路 + 绿茵场白线（推荐）",
+          "option": [
+            "Wood_LineWalk",
+            "Wood_HoldChopSeconds",
+            "Wood_AutoPickup",
+            "Wood_AutoEat"
+          ],
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "species_mode": "all"
-              }
-            }
-          }
-        },
-        {
-          "name": "shake_then_chop",
-          "label": "有摇树提示时先摇果，再砍树",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "shake_then_chop"
-              }
-            }
-          }
-        },
-        {
-          "name": "shake_only",
-          "label": "旧计划：仅摇果（不兼容，会停止）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "shake_only"
-              }
-            }
-          }
-        },
-        {
-          "name": "fruit_only",
-          "label": "旧计划：仅果树（不兼容，会停止）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "fruit_only"
-              }
-            }
-          }
-        },
-        {
-          "name": "plain_only",
-          "label": "旧计划：仅普通树（不兼容，会停止）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "species_mode": "plain_only"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "Wood_SunHours": {
-      "type": "input",
-      "label": "游戏服务器日照时段（UTC+8）",
-      "description": "日出–日落，用于补偿白线在夜间和清晨或黄昏的颜色变化；与手机时区无关。",
-      "inputs": [
-        {
-          "name": "sun_hours",
-          "label": "日出–日落（HH:mm-HH:mm）",
-          "pipeline_type": "string",
-          "default": "07:00-16:00",
-          "verify": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$",
-          "pattern_msg": "请输入 UTC+8 24 小时时段，例如 07:00-16:00"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "sun_hours": "{sun_hours}"
-          }
-        }
-      }
-    },
-    "Wood_MaxTrees": {
-      "type": "input",
-      "label": "单次最大采集棵数",
-      "description": "最多处理的标记站点数，0 表示不限，仍受线路结束和总时长限制。",
-      "inputs": [
-        {
-          "name": "max_trees",
-          "label": "最大棵数（0=不限，0–500）",
-          "pipeline_type": "int",
-          "default": "0",
-          "verify": "^([0-9]|[1-9][0-9]|[1-4][0-9][0-9]|500)$",
-          "pattern_msg": "请输入 0 到 500 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "max_trees": "{max_trees}"
-          }
-        }
-      }
-    },
-    "Wood_ChopMode": {
-      "type": "select",
-      "label": "挥斧方式",
-      "description": "默认使用计次点击（逐斧确认命中）；长按模式将持续按住挥斧键并在树倒或出现掉落物时提前松手。",
-      "default_case": "tap",
-      "cases": [
-        {
-          "name": "tap",
-          "label": "计次点击（默认）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "chop_mode": "tap"
-              }
-            }
-          }
-        },
-        {
-          "name": "hold",
-          "label": "长按连续挥斧",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
+                "route_style": "white_line",
+                "line_detector": "ai",
+                "species_mode": "all",
                 "chop_mode": "hold"
               }
             }
           }
+        },
+        {
+          "name": "low_angle_backward",
+          "label": "低俯角倒走白线（实验）",
+          "option": [
+            "Wood_LowAnglePitchU",
+            "Wood_HoldChopSeconds",
+            "Wood_AutoPickup",
+            "Wood_AutoEat"
+          ],
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "route_style": "low_angle_backward",
+                "species_mode": "all",
+                "chop_mode": "hold"
+              }
+            }
+          }
+        },
+        {
+          "name": "orchard_select",
+          "label": "林区地图选树巡收（实验）",
+          "option": [
+            "Wood_OrchardCode",
+            "Wood_OrchardHeading",
+            "Wood_OrchardFast",
+            "Wood_AutoEat"
+          ],
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "route_style": "orchard_select",
+                "species_mode": "all"
+              }
+            }
+          }
         }
       ]
     },
-    "Wood_HitsPerTree": {
+    "Wood_OrchardCode": {
       "type": "input",
-      "label": "每棵树挥斧次数",
-      "description": "每个有站点的树最多挥斧 1–8 次，默认 3。",
+      "label": "林区选树码（留空仅扫图）",
+      "description": "粘贴选树器导出的选树码（格式：<12位版本>|<树坐标列表>|<禁行点列表>）；留空时将采样当前视野版本指纹。",
       "inputs": [
         {
-          "name": "hits_per_tree",
-          "label": "挥斧次数（1–8）",
-          "pipeline_type": "int",
-          "default": "3",
-          "verify": "^[1-8]$",
-          "pattern_msg": "请输入 1 到 8 之间的整数"
+          "name": "orchard_code",
+          "label": "选树码",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^([0-9a-f]{12}\\|-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,63}\\|(-?[0-9]{1,4},-?[0-9]{1,4}(;-?[0-9]{1,4},-?[0-9]{1,4}){0,99})?)?$"
         }
       ],
       "pipeline_override": {
         "PetitAutoWoodcutting": {
           "custom_action_param": {
-            "hits_per_tree": "{hits_per_tree}"
+            "orchard_code": "{orchard_code}"
+          }
+        }
+      }
+    },
+    "Wood_OrchardHeading": {
+      "type": "select",
+      "label": "选树巡收初始朝向",
+      "description": "同列相邻树木优先推进方向（默认向北）。",
+      "default_case": "north",
+      "cases": [
+        {
+          "name": "north",
+          "label": "向北（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_heading": "north"
+              }
+            }
+          }
+        },
+        {
+          "name": "south",
+          "label": "向南",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_heading": "south"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_OrchardFast": {
+      "type": "switch",
+      "label": "同列快速走位（实验）",
+      "description": "仅限平坦且间距规则的林区。确认木材到账后沿同一列定时走到相邻树位再核对落点；换列或通道不明时自动恢复地图寻路。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_fast": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（实验）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "orchard_fast": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_LineWalk": {
+      "type": "select",
+      "label": "行走方式",
+      "description": "默认正向沿线走（支持双侧树木）；若所有树都在白线同一侧，可切换「侧向平移」让镜头面向树侧平移，避免南侧高树冠遮挡。",
+      "default_case": "forward",
+      "cases": [
+        {
+          "name": "forward",
+          "label": "正向沿线（默认）",
+          "option": [
+            "Wood_SunHours"
+          ],
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_walk": "forward"
+              }
+            }
+          }
+        },
+        {
+          "name": "side_left",
+          "label": "侧向平移（树在前进方向左侧）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_walk": "side",
+                "tree_side": "left"
+              }
+            }
+          }
+        },
+        {
+          "name": "side_right",
+          "label": "侧向平移（树在前进方向右侧）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_walk": "side",
+                "tree_side": "right"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wood_LowAnglePitchU": {
+      "type": "input",
+      "label": "低俯角视角俯仰（0=保持手动）",
+      "description": "归一化俯仰角 u（0.15~0.95，默认 0.55，数值越大视角越平）；填 0 表示保留当前手动视角不自动俯仰。",
+      "inputs": [
+        {
+          "name": "low_angle_pitch_u",
+          "label": "俯仰参数 u",
+          "default": "0.55",
+          "pipeline_type": "string"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "low_angle_pitch_u": "{low_angle_pitch_u}"
+          }
+        }
+      }
+    },
+    "Wood_SunHours": {
+      "type": "input",
+      "label": "游戏日照设置（日出 / 日落）",
+      "description": "按游戏内气象钟设置的日出与日落时间（UTC+8），用于补偿白线在清晨、黄昏与夜间的颜色变化。",
+      "inputs": [
+        {
+          "name": "sunrise",
+          "label": "日出时间",
+          "pipeline_type": "string",
+          "default": "07:00",
+          "verify": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$",
+          "pattern_msg": "请输入 24 小时时间，例如 07:00"
+        },
+        {
+          "name": "sunset",
+          "label": "日落时间",
+          "pipeline_type": "string",
+          "default": "16:00",
+          "verify": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$",
+          "pattern_msg": "请输入 24 小时时间，例如 16:00"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "sunrise": "{sunrise}",
+            "sunset": "{sunset}"
           }
         }
       }
     },
     "Wood_HoldChopSeconds": {
       "type": "input",
-      "label": "长按连续挥斧时长（秒）",
-      "description": "仅「挥斧方式」选择长按连续挥斧时生效，支持 1–15 秒（可含小数，默认 3.5）；树倒或出现掉落物时将提前松手。",
+      "label": "挥斧长按总时长（秒）",
+      "description": "到站后持续按住挥斧键的最长时长（1–15 秒，默认 3.5）；检测到树倒或掉落物时会提前松手。",
       "inputs": [
         {
           "name": "hold_chop_seconds",
-          "label": "长按秒数（1–15）",
+          "label": "挥斧长按总时长（秒）",
           "pipeline_type": "string",
           "default": "3.5",
           "verify": "^([1-9](\\.[0-9]{1,2})?|1[0-4](\\.[0-9]{1,2})?|15(\\.0{1,2})?)$",
@@ -10103,14 +11297,45 @@
       "pipeline_override": {
         "PetitAutoWoodcutting": {
           "custom_action_param": {
+            "chop_mode": "hold",
             "hold_chop_seconds": "{hold_chop_seconds}"
           }
         }
       }
     },
+    "Wood_AutoPickup": {
+      "type": "switch",
+      "label": "自动拾取",
+      "description": "砍倒树木后自动拾取地面木头与果实掉落物。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "auto_pickup": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "auto_pickup": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Wood_AutoEat": {
       "type": "switch",
-      "label": "零饥饿自动补食",
+      "label": "饥饿值为 0 时自动吃食物",
       "description": "检测到饥饿归零或低体力提示时自动进食；无可用食物时安全停机。",
       "default_case": "on",
       "cases": [
@@ -10132,80 +11357,6 @@
             "PetitAutoWoodcutting": {
               "custom_action_param": {
                 "auto_eat": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "Wood_NavTimeoutPerTreeS": {
-      "type": "input",
-      "label": "两站之间最多寻路（秒）",
-      "description": "未找到下一站或寻路超时时停止，范围 5–180，默认 45。",
-      "inputs": [
-        {
-          "name": "nav_timeout_per_tree_s",
-          "label": "超时秒数（5–180）",
-          "pipeline_type": "int",
-          "default": "45",
-          "verify": "^([5-9]|[1-9][0-9]|1[0-7][0-9]|180)$",
-          "pattern_msg": "请输入 5 到 180 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "nav_timeout_per_tree_s": "{nav_timeout_per_tree_s}"
-          }
-        }
-      }
-    },
-    "Wood_MaxTotalMinutes": {
-      "type": "input",
-      "label": "总运行时间上限（分钟）",
-      "description": "本次自动砍树任务的最长运行分钟数，范围 1–360，默认 60。",
-      "inputs": [
-        {
-          "name": "max_total_minutes",
-          "label": "最长分钟数（1–360）",
-          "pipeline_type": "int",
-          "default": "60",
-          "verify": "^([1-9]|[1-9][0-9]|[12][0-9][0-9]|3[0-5][0-9]|360)$",
-          "pattern_msg": "请输入 1 到 360 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitAutoWoodcutting": {
-          "custom_action_param": {
-            "max_total_minutes": "{max_total_minutes}"
-          }
-        }
-      }
-    },
-    "TreeChopping_LineDetector": {
-      "type": "select",
-      "label": "白线检测方式",
-      "description": "默认使用 AI 增强：复用多光照 4 类 inland_seg（默认 v7）提取白线，并结合专用 3 类 chop_tile_seg 识别沙土砍树点（含树冠遮挡半块砖两帧复核，不依赖日照设置；缺失模型自动回退传统 CV）；也可切回传统视觉 CV。",
-      "default_case": "ai",
-      "cases": [
-        {
-          "name": "ai",
-          "label": "AI 增强（默认）",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "line_detector": "ai"
-              }
-            }
-          }
-        },
-        {
-          "name": "cv",
-          "label": "传统视觉 CV",
-          "pipeline_override": {
-            "PetitAutoWoodcutting": {
-              "custom_action_param": {
-                "line_detector": "cv"
               }
             }
           }
@@ -10826,6 +11977,323 @@
           }
         }
       ]
+    },
+    "Flower_PatrolOnly": {
+      "type": "switch",
+      "label": "仅白线寻路（不采摘）",
+      "description": "开启后仅沿地面白线直走、拐角主动转镜与到头掉头/停止，不原地转角色朝向也不触发「拾取」，适合测试白线铺设与拐弯路线。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（正常巡线采花）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "patrol_only": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅沿白线寻路）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "patrol_only": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_LineDetector": {
+      "type": "select",
+      "label": "白线检测后端",
+      "description": "推荐使用 AI 语义分割，可准确区分地面白线与路旁白百合等浅色花朵；模型未就绪时自动回退传统视觉。",
+      "default_case": "ai",
+      "cases": [
+        {
+          "name": "ai",
+          "label": "AI 语义分割（推荐，防白花干扰）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "line_detector": "ai"
+              }
+            }
+          }
+        },
+        {
+          "name": "cv",
+          "label": "传统视觉（CV）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "line_detector": "cv"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_HarvestSides": {
+      "type": "select",
+      "label": "采摘侧向",
+      "description": "站在白线上时原地轻转角色面向哪些侧向触发长按「拾取」（左右各覆盖两排花田）。",
+      "default_case": "both",
+      "cases": [
+        {
+          "name": "both",
+          "label": "左右双侧（默认，各两排）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "harvest_sides": "both"
+              }
+            }
+          }
+        },
+        {
+          "name": "left",
+          "label": "仅左侧花田",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "harvest_sides": "left"
+              }
+            }
+          }
+        },
+        {
+          "name": "right",
+          "label": "仅右侧花田",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "harvest_sides": "right"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_StepsPerStop": {
+      "type": "select",
+      "label": "采花停步间隔",
+      "description": "每沿白线前进多少步停下采一次花。默认 2 步可与 3x3 范围拾取形成重叠，避免漏采。",
+      "default_case": "2",
+      "cases": [
+        {
+          "name": "1",
+          "label": "每 1 步停采（最密集，不漏花）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "每 2 步停采（推荐，3x3 重叠）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "每 3 步停采（高效推进）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "4",
+          "label": "每 4 步停采（快速稀疏花田）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "steps_per_stop": 4
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_HoldPickupSeconds": {
+      "type": "select",
+      "label": "长按拾取时长",
+      "description": "长按右侧「拾取」胶囊以触发 3x3 范围采花的按住时长。",
+      "default_case": "0.85",
+      "cases": [
+        {
+          "name": "0.65",
+          "label": "0.65 秒（较快）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "hold_pickup_seconds": 0.65
+              }
+            }
+          }
+        },
+        {
+          "name": "0.85",
+          "label": "0.85 秒（推荐）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "hold_pickup_seconds": 0.85
+              }
+            }
+          }
+        },
+        {
+          "name": "1.10",
+          "label": "1.10 秒（稳妥蓄满）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "hold_pickup_seconds": 1.1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_DeadEndMode": {
+      "type": "select",
+      "label": "白线到头处理",
+      "description": "巡走到白线尽头且左右无拐弯白线臂时的行为。",
+      "default_case": "stop",
+      "cases": [
+        {
+          "name": "stop",
+          "label": "到头结束任务（默认）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "dead_end_mode": "stop"
+              }
+            }
+          }
+        },
+        {
+          "name": "uturn",
+          "label": "到头 180° 掉头往返一次",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "dead_end_mode": "uturn"
+              }
+            }
+          }
+        },
+        {
+          "name": "loop",
+          "label": "到头掉头持续循环",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "dead_end_mode": "loop"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_MaxTotalMinutes": {
+      "type": "select",
+      "label": "最长运行时长",
+      "description": "单趟白线自动采花的安全超时上限。",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "15",
+          "label": "15 分钟",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 分钟（默认）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "60 分钟",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "120 分钟",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "max_total_minutes": 120
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Flower_AutoJump": {
+      "type": "switch",
+      "label": "遇跳跃图标自动跳跃",
+      "description": "巡走过程中右下角出现跳跃提示时是否自动点击跳跃（默认关闭）。",
+      "default_case": "no",
+      "cases": [
+        {
+          "name": "no",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "auto_jump": false
+              }
+            }
+          }
+        },
+        {
+          "name": "yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitAutoFlowerPicking": {
+              "custom_action_param": {
+                "auto_jump": true
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "preset": [
@@ -10946,7 +12414,8 @@
             "Fishing_UseOnnx": "on",
             "Fishing_AutoEat": "on",
             "Fishing_OcrCatchName": "on",
-            "Fishing_GentleRedline": "on"
+            "Fishing_GentleRedline": "on",
+            "Fishing_UseKnockAudio": "on"
           }
         },
         {
@@ -10997,7 +12466,8 @@
             "CoastalFish_AutoEat": "on",
             "CoastalFish_OcrCatchName": "on",
             "CoastalFish_GentleRedline": "on",
-            "CoastalFish_UseOnnx": "on"
+            "CoastalFish_UseOnnx": "on",
+            "CoastalFish_UseKnockAudio": "on"
           }
         },
         {
@@ -11148,8 +12618,8 @@
     },
     {
       "name": "AutoWoodcutting",
-      "label": "白线砍树",
-      "description": "沿铺好的白线依次到站砍树；有明确摇树提示时先摇果。无需建图。请先装备斧头。",
+      "label": "自动砍树",
+      "description": "沿铺好的白线依次到站长按挥斧砍树并自动拾取。无需建图。请先装备斧头。",
       "controller": [
         "petit_android"
       ],
@@ -11158,23 +12628,17 @@
           "name": "PetitAutoWoodcutting",
           "enabled": true,
           "option": {
-            "Wood_SpeciesMode": "shake_then_chop",
-            "Wood_MaxTrees": {
-              "max_trees": "0"
-            },
-            "Wood_HitsPerTree": {
-              "hits_per_tree": "3"
-            },
-            "Wood_AutoEat": "on",
-            "Wood_NavTimeoutPerTreeS": {
-              "nav_timeout_per_tree_s": "45"
-            },
-            "Wood_MaxTotalMinutes": {
-              "max_total_minutes": "60"
-            },
+            "Wood_RouteStyle": "white_line",
+            "Wood_LineWalk": "forward",
             "Wood_SunHours": {
-              "sun_hours": "07:00-16:00"
-            }
+              "sunrise": "07:00",
+              "sunset": "16:00"
+            },
+            "Wood_HoldChopSeconds": {
+              "hold_chop_seconds": "3.5"
+            },
+            "Wood_AutoPickup": "on",
+            "Wood_AutoEat": "on"
           }
         },
         {

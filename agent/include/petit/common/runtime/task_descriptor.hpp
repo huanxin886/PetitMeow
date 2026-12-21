@@ -16,14 +16,14 @@ constexpr std::string_view to_string(TaskMaturity maturity) noexcept {
     return task_maturity_to_string(maturity);
 }
 
-// 37 项对外任务的静态只读元数据（对齐 docs/arch/REFACTOR_BLUEPRINT.md §5 D9 分级表与 8 业务域）。
+// 42 项对外任务的静态只读元数据（对齐 docs/arch/REFACTOR_BLUEPRINT.md §5 D9 分级表与 9 业务域）。
 struct TaskDescriptor {
     std::string_view name;
     std::string_view domain;
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 37;
+inline constexpr std::size_t kTaskDescriptorCount = 42;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -40,7 +40,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitAutoReel", "fishing", TaskMaturity::Stable},
     {"PetitInlandLakeFishing", "fishing", TaskMaturity::New},
 
-    // routine (10): 8 stable, 1 new, 1 experimental
+    // routine (11): 8 stable, 2 new, 1 experimental
     {"PetitClaimMail", "routine", TaskMaturity::Stable},
     {"PetitClaimEvents", "routine", TaskMaturity::Stable},
     {"PetitClaimFootprints", "routine", TaskMaturity::Stable},
@@ -50,14 +50,17 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitRedeemCodes", "routine", TaskMaturity::Stable},
     {"PetitNpcChat", "routine", TaskMaturity::Stable},
     {"PetitAlbumSync", "routine", TaskMaturity::New},
+    {"PetitOpenMeteors", "routine", TaskMaturity::New},
     {"PetitExtendedDaily", "routine", TaskMaturity::Experimental},
 
-    // craft_shop (3): 3 stable
+    // craft_shop (5): 3 stable, 2 new
     {"PetitAutoCooking", "craft_shop", TaskMaturity::Stable},
     {"PetitAssistCrafting", "craft_shop", TaskMaturity::Stable},
     {"PetitShopBulkBuy", "craft_shop", TaskMaturity::Stable},
+    {"PetitGlenSellDailyFish", "craft_shop", TaskMaturity::New},
+    {"PetitStaminaResupply", "craft_shop", TaskMaturity::New},
 
-    // explore (10): 8 stable, 2 new
+    // explore (11): 8 stable, 3 new
     {"PetitExplorationAssist", "explore", TaskMaturity::Stable},
     {"PetitAutoPickup", "explore", TaskMaturity::Stable},
     {"PetitAutoBugCatch", "explore", TaskMaturity::Stable},
@@ -68,6 +71,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitAutoNavigate", "explore", TaskMaturity::Stable},
     {"PetitCoastalPickup", "explore", TaskMaturity::New},
     {"PetitCustomSequence", "explore", TaskMaturity::New},
+    {"PetitRhythmChallenge", "explore", TaskMaturity::New},
 
     // woodcutting (1): 1 new
     {"PetitAutoWoodcutting", "woodcutting", TaskMaturity::New},
@@ -78,6 +82,9 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
 
     // blueprint (1): 1 experimental
     {"PetitPlanetBlueprintBuild", "blueprint", TaskMaturity::Experimental},
+
+    // flower (1): 1 new
+    {"PetitAutoFlowerPicking", "flower", TaskMaturity::New},
 }};
 
 // 按 PI 任务名严格查找静态只读描述符；未命中返回 nullptr。
@@ -90,14 +97,17 @@ constexpr const TaskDescriptor* find_task_descriptor(std::string_view name) noex
     return nullptr;
 }
 
-// 按自定义动作名解析任务描述符：优先直接匹配 37 任务主表，
-// 仅对入口名与动作名不同的 PetitStartGame 映射至 PetitStartApp。
+// 按自定义动作名解析任务描述符：优先直接匹配 42 任务主表，
+// 仅对入口名与动作名不同的别名（PetitStartGame / maapetit.open_meteors）做映射。
 constexpr const TaskDescriptor* find_task_descriptor_for_action(std::string_view action_name) noexcept {
     if (const auto* direct = find_task_descriptor(action_name); direct != nullptr) {
         return direct;
     }
     if (action_name == "PetitStartGame") {
         return find_task_descriptor("PetitStartApp");
+    }
+    if (action_name == "maapetit.open_meteors") {
+        return find_task_descriptor("PetitOpenMeteors");
     }
     return nullptr;
 }
@@ -112,7 +122,7 @@ inline bool attach_task_descriptor_fields(JsonValue& obj, const TaskDescriptor& 
     return true;
 }
 
-// 若 action_name（或回落 task_name）命中 37 任务元数据表，则为 TASK_RESULT JSON 附加 "domain" 与 "maturity"。
+// 若 action_name（或回落 task_name）命中 42 任务元数据表，则为 TASK_RESULT JSON 附加 "domain" 与 "maturity"。
 // 任何未命中或非 JSON 对象输入均原样透传，保证严格向后兼容。
 inline std::string enrich_task_result_json_with_descriptor(
     std::string_view json_payload,

@@ -116,7 +116,8 @@
           "Fishing_UseOnnx": "on",
           "Fishing_AutoEat": "on",
           "Fishing_OcrCatchName": "on",
-          "Fishing_GentleRedline": "on"
+          "Fishing_GentleRedline": "on",
+          "Fishing_UseKnockAudio": "on"
         }
       },
       {
@@ -167,7 +168,8 @@
           "CoastalFish_AutoEat": "on",
           "CoastalFish_OcrCatchName": "on",
           "CoastalFish_GentleRedline": "on",
-          "CoastalFish_UseOnnx": "on"
+          "CoastalFish_UseOnnx": "on",
+          "CoastalFish_UseKnockAudio": "on"
         }
       },
       {
@@ -318,8 +320,8 @@
   },
   {
     "name": "AutoWoodcutting",
-    "label": "白线砍树",
-    "description": "沿铺好的白线依次到站砍树；有明确摇树提示时先摇果。无需建图。请先装备斧头。",
+    "label": "自动砍树",
+    "description": "沿铺好的白线依次到站长按挥斧砍树并自动拾取。无需建图。请先装备斧头。",
     "controller": [
       "petit_android"
     ],
@@ -328,23 +330,17 @@
         "name": "PetitAutoWoodcutting",
         "enabled": true,
         "option": {
-          "Wood_SpeciesMode": "shake_then_chop",
-          "Wood_MaxTrees": {
-            "max_trees": "0"
-          },
-          "Wood_HitsPerTree": {
-            "hits_per_tree": "3"
-          },
-          "Wood_AutoEat": "on",
-          "Wood_NavTimeoutPerTreeS": {
-            "nav_timeout_per_tree_s": "45"
-          },
-          "Wood_MaxTotalMinutes": {
-            "max_total_minutes": "60"
-          },
+          "Wood_RouteStyle": "white_line",
+          "Wood_LineWalk": "forward",
           "Wood_SunHours": {
-            "sun_hours": "07:00-16:00"
-          }
+            "sunrise": "07:00",
+            "sunset": "16:00"
+          },
+          "Wood_HoldChopSeconds": {
+            "hold_chop_seconds": "3.5"
+          },
+          "Wood_AutoPickup": "on",
+          "Wood_AutoEat": "on"
         }
       },
       {

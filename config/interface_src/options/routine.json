@@ -67,26 +67,50 @@
   "AlbumSync_Categories": {
     "$kind": "select",
     "label": "同步图鉴分类",
-    "description": "选择要扫描同步的万象收藏分类，默认依次同步全部三个分类（水生/陆地/海岸）。",
+    "description": "选择要扫描同步的万象收藏分类，默认依次同步全部六大类（生物/植物/家具/服饰/菜肴/杂物）及其所有子分类。",
     "node": "PetitAlbumSync",
     "param": "categories",
     "default_case": "all",
     "cases": [
       {
         "name": "all",
-        "label": "全部（水生 / 陆地 / 海岸）"
+        "label": "全部六大类（生物 / 植物 / 家具 / 服饰 / 菜肴 / 杂物）"
+      },
+      {
+        "name": "creature",
+        "label": "仅生物（水生 / 陆地 / 海岸）"
       },
       {
         "name": "fish",
-        "label": "仅水生图鉴"
+        "label": "仅水生生物"
       },
       {
         "name": "insect",
-        "label": "仅陆地图鉴"
+        "label": "仅陆地生物"
       },
       {
         "name": "shore",
-        "label": "仅海岸图鉴"
+        "label": "仅海岸生物"
+      },
+      {
+        "name": "plant",
+        "label": "仅植物"
+      },
+      {
+        "name": "furniture",
+        "label": "仅家具（含全部子分类与黑白解锁识别）"
+      },
+      {
+        "name": "clothing",
+        "label": "仅服饰"
+      },
+      {
+        "name": "dish",
+        "label": "仅菜肴"
+      },
+      {
+        "name": "misc",
+        "label": "仅杂物"
       }
     ]
   },
@@ -526,5 +550,62 @@
       "node": "PetitNpcChat"
     },
     "description": "寻找友邻时优先复用当前岛屿离线导航图与通行栅格规划路径；无缓存时自动静默降级为纯视觉寻路。"
+  },
+  "Meteor_Types": {
+    "$kind": "select",
+    "label": "流星类型",
+    "description": "选择要自动打开的流星类型：默认同时打开背包消耗品中的飞流星与漂流星。",
+    "node": "PetitOpenMeteors",
+    "param": "meteor_types",
+    "default_case": "all",
+    "cases": [
+      {
+        "name": "all",
+        "label": "全部（飞流星 + 漂流星）"
+      },
+      {
+        "name": "flying",
+        "label": "仅飞流星"
+      },
+      {
+        "name": "drifting",
+        "label": "仅漂流星"
+      }
+    ]
+  },
+  "Meteor_MaxOpen": {
+    "$kind": "select",
+    "label": "单次打开上限",
+    "description": "设置单次任务最多打开的流星数量；默认全部打开（内置 500 个安全硬上限）。",
+    "node": "PetitOpenMeteors",
+    "param": "max_open",
+    "default_case": "0",
+    "cases": [
+      {
+        "name": "0",
+        "label": "全部打开（不限）",
+        "value": 0
+      },
+      {
+        "name": "10",
+        "label": "10 个",
+        "value": 10
+      },
+      {
+        "name": "20",
+        "label": "20 个",
+        "value": 20
+      },
+      {
+        "name": "50",
+        "label": "50 个",
+        "value": 50
+      },
+      {
+        "name": "100",
+        "label": "100 个",
+        "value": 100
+      }
+    ]
   }
 }

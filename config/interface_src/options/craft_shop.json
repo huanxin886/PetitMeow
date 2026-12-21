@@ -402,5 +402,101 @@
       "Yes",
       "No"
     ]
+  },
+  "ShopBuy_AutoNavigate": {
+    "$kind": "switch",
+    "label": "未进店时自动寻路找格连",
+    "description": "当前处于大世界而非商店界面时，自动寻路前往格连并选择买东西选项打开商店。",
+    "node": "PetitShopBulkBuy",
+    "param": "auto_navigate",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "No",
+      "Yes"
+    ],
+    "labels": [
+      "关闭（默认）",
+      "开启"
+    ]
+  },
+  "GlenSell_QuotaMode": {
+    "$kind": "select",
+    "label": "勾选配额模式",
+    "description": "控制按今日渔获配额、今日物种不限量，或背包全鱼种自动勾选（全鱼种模式强制每格至少保留 1 条）。",
+    "node": "PetitGlenSellDailyFish",
+    "param": "quota_mode",
+    "default_case": "TodayQuota",
+    "cases": [
+      {
+        "name": "TodayQuota",
+        "label": "按今日钓获数量限额（推荐）",
+        "value": "today_quota"
+      },
+      {
+        "name": "Unlimited",
+        "label": "今日钓获物种不限数量",
+        "value": "unlimited"
+      },
+      {
+        "name": "AllSpecies",
+        "label": "全部鱼种（每格至少保留 1）",
+        "value": "all_species"
+      }
+    ]
+  },
+  "GlenSell_ExcludeUndonated": {
+    "$kind": "switch",
+    "label": "跳过未捐赠鱼类",
+    "description": "检测到「未捐赠」绿色徽章或文案时跳过该格，避免误卖图鉴未捐生物。",
+    "node": "PetitGlenSellDailyFish",
+    "param": "exclude_undonated",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  },
+  "GlenSell_ExcludeRadiant": {
+    "$kind": "switch",
+    "label": "跳过焕彩鱼类",
+    "description": "检测到焕彩/稀有变异词条时跳过该格，避免误卖高价值焕彩鱼。",
+    "node": "PetitGlenSellDailyFish",
+    "param": "exclude_radiant",
+    "names": [
+      "Yes",
+      "No"
+    ]
+  },
+  "GlenSell_ReserveCount": {
+    "$kind": "select",
+    "label": "每格保留条数",
+    "description": "按每个背包格独立保留的鱼类数量（绝不跨格合并计算）；全鱼种模式下强制 >= 1。",
+    "node": "PetitGlenSellDailyFish",
+    "param": "reserve_count",
+    "default_case": "Keep1",
+    "cases": [
+      {
+        "name": "Keep0",
+        "label": "保留 0 条",
+        "value": 0
+      },
+      {
+        "name": "Keep1",
+        "label": "保留 1 条（推荐）",
+        "value": 1
+      },
+      {
+        "name": "Keep2",
+        "label": "保留 2 条",
+        "value": 2
+      },
+      {
+        "name": "Keep5",
+        "label": "保留 5 条",
+        "value": 5
+      }
+    ]
   }
 }

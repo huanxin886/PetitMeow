@@ -581,7 +581,7 @@ private:
     int input_h_ = kDefaultFullH;
 };
 
-// ---- 4. 模型精度变体解析与 CoastalAiBundle（底层统一委托 ModelRegistry 管理 8 模型） ----
+// ---- 4. 模型精度变体解析与 CoastalAiBundle（底层统一委托 ModelRegistry 管理 9 模型） ----
 
 struct ResolvedModelVariant {
     std::filesystem::path path;

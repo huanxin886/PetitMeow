@@ -63,7 +63,42 @@
       "ShopBuy_ItemsList",
       "ShopBuy_MaxBatch",
       "ShopBuy_Loops",
-      "ShopBuy_AutoClose"
+      "ShopBuy_AutoClose",
+      "ShopBuy_AutoNavigate"
     ]
+  },
+  {
+    "name": "PetitGlenSellDailyFish",
+    "entry": "PetitGlenSellDailyFish",
+    "label": "格连每日渔获自动勾选",
+    "description": "在格连出售界面按今日渔获记录自动勾选待售鱼类，支持单格独立保留件数、跳过未捐赠与焕彩鱼；硬锁不点击「出售」按钮，勾选后由玩家人工确认出售。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "GlenSell_QuotaMode",
+      "GlenSell_ExcludeUndonated",
+      "GlenSell_ExcludeRadiant",
+      "GlenSell_ReserveCount"
+    ]
+  },
+  {
+    "name": "PetitStaminaResupply",
+    "entry": "PetitStaminaResupply",
+    "label": "体力食物自动补给",
+    "description": "自动前往格连商店批量采购肉类与鸡蛋，在室外空地放置便携厨具烹饪体力菜谱（默认肉饼蒸蛋），结束后自动收回便携厨具。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
   }
 ]

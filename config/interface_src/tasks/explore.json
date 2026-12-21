@@ -42,6 +42,7 @@
     "default_check": false,
     "option": [
       "Explore_EnableRhythm",
+      "Explore_EnableRhythmAudio",
       "Explore_EnableDialogue",
       "Explore_EnableAutoEat",
       "Explore_EnableAutoReel",
@@ -144,7 +145,26 @@
     "default_check": false,
     "option": [
       "Rhythm_MaxSongs",
-      "Rhythm_ReplayBiasMs"
+      "Rhythm_ReplayBiasMs",
+      "Rhythm_EnableAudio"
+    ]
+  },
+  {
+    "name": "PetitRhythmChallenge",
+    "entry": "PetitRhythmChallenge",
+    "label": "循环节奏挑战（星空街市）",
+    "description": "在星空街市循环执行报名、匹配、未满员定时提前开始、演奏与结算确认；首次报名前自动标定镜头俯仰，后续轮次通过展牌视觉模板寻路回到报名点。",
+    "group": [
+      "assist"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "RhythmChallenge_Rounds",
+      "RhythmChallenge_Interval"
     ]
   },
   {

@@ -110,6 +110,17 @@
     "node": "PetitExplorationAssist",
     "param": "enable_rhythm"
   },
+  "Explore_EnableRhythmAudio": {
+    "$kind": "switch",
+    "label": "节拍演奏音频识别",
+    "description": "通过采集游戏内音频识别阿莱演示动作并结合预编码谱面回放；音频不可用或静音时自动回退至视觉识别。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_rhythm_audio",
+    "labels": [
+      "开启（推荐）",
+      "关闭（仅视觉）"
+    ]
+  },
   "Explore_EnableDialogue": {
     "$kind": "switch",
     "label": "自动对话推进",
@@ -541,6 +552,47 @@
     "default": "-15",
     "verify": "^(-?(100|[1-9][0-9]|[1-9])|0)$",
     "pattern_msg": "请输入 -100 到 100 之间的整数"
+  },
+  "Rhythm_EnableAudio": {
+    "$kind": "switch",
+    "label": "节拍演奏音频识别",
+    "description": "通过采集游戏内音频识别阿莱演示动作并结合预编码谱面回放；音频不可用或静音时自动回退至视觉识别。",
+    "node": "PetitAutoRhythm",
+    "param": "enable_rhythm_audio",
+    "labels": [
+      "开启（推荐）",
+      "关闭（仅视觉）"
+    ]
+  },
+  "RhythmChallenge_Rounds": {
+    "$kind": "input",
+    "label": "循环挑战场数",
+    "description": "计划连续完成的节奏挑战场数（1–9999，默认 2）。",
+    "node": "PetitRhythmChallenge",
+    "inputs": [
+      {
+        "name": "rounds",
+        "label": "挑战场数",
+        "default": "2",
+        "verify": "^[1-9][0-9]{0,3}$",
+        "pattern_msg": "请输入 1 到 9999 之间的正整数"
+      }
+    ]
+  },
+  "RhythmChallenge_Interval": {
+    "$kind": "input",
+    "label": "提前开始重试间隔（秒）",
+    "description": "匹配未满 4 人时每隔多少秒点击一次“提前开始”（1–9999，默认 60）。",
+    "node": "PetitRhythmChallenge",
+    "inputs": [
+      {
+        "name": "interval",
+        "label": "重试间隔（秒）",
+        "default": "60",
+        "verify": "^[1-9][0-9]{0,3}$",
+        "pattern_msg": "请输入 1 到 9999 之间的正整数"
+      }
+    ]
   },
   "Food_MaxEatAttempts": {
     "$kind": "input",

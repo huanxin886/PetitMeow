@@ -72,7 +72,7 @@
     "name": "PetitAlbumSync",
     "entry": "PetitAlbumSync",
     "label": "同步图鉴进度",
-    "description": "自动翻页扫描万象收藏图鉴（水生/陆地/海岸），识别已收集物种并同步到本地游戏图鉴与断点续扫进度。",
+    "description": "自动翻页扫描万象收藏全六大类图鉴（生物[水生/陆地/海岸]、植物、家具、服饰、菜肴、杂物），支持左侧可滚动子分类栏切换与黑白/彩色解锁判别，同步到本地游戏图鉴与断点续扫进度。",
     "group": [
       "routine"
     ],
@@ -161,6 +161,24 @@
     "option": [
       "Redeem_UseBuiltin",
       "Redeem_CustomCodes"
+    ]
+  },
+  {
+    "name": "PetitOpenMeteors",
+    "entry": "PetitOpenMeteors",
+    "label": "自动打开流星",
+    "description": "自动打开背包「消耗品」页签，识别并逐个打开飞流星与漂流星，领取明信片奖励，支持按流星类型筛选与单次数量上限。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "Meteor_Types",
+      "Meteor_MaxOpen"
     ]
   },
   {
