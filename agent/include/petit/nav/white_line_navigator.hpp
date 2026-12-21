@@ -269,6 +269,10 @@ private:
     int corner_turns_ = 0;
     int uturns_ = 0;
     int pause_actions_ = 0;
+    // 在线自适应镜头水平灵敏度参数（720P 逻辑坐标：dx = deadzone + |deg| * px_per_deg）
+    double adaptive_yaw_deadzone_px_ = 182.0;
+    double adaptive_yaw_px_per_deg_ = 1.05;
+    int adaptive_yaw_samples_ = 0;
     WhiteLineNavState state_ = WhiteLineNavState::AlignStart;
     SlidingWindowStallGuard stall_guard_;
     const InlandSegmenterAI* inland_ai_ = nullptr;
