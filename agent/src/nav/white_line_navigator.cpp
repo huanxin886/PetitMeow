@@ -300,10 +300,22 @@ Image extract_adaptive_white_line_ridge(const ImageView& bgr_frame,
     const int left_hud = small_safe.x + static_cast<int>(small_safe.w * 0.04);
     const int right_hud = small_safe.x + static_cast<int>(small_safe.w * 0.94);
 
+    // 屏蔽角色身体/白色帽子/手持钓竿区域，避免白帽或白竿与脚下白线粘连产生多分支歧义
+    const Point feet_src = mapper ? route_feet(*mapper) : Point{src_w / 2, static_cast<int>(std::lround(src_h * 0.635))};
+    const double sx_w = static_cast<double>(kWorkW) / static_cast<double>(src_w);
+    const double sy_w = static_cast<double>(kWorkH) / static_cast<double>(src_h);
+    const double scale_src = mapper ? std::max(0.25, mapper->safe_rect().h / 720.0) : (static_cast<double>(src_h) / 720.0);
+    const int char_x0 = std::clamp(static_cast<int>(std::floor((feet_src.x - 58.0 * scale_src) * sx_w)), 0, kWorkW - 1);
+    const int char_x1 = std::clamp(static_cast<int>(std::ceil((feet_src.x + 58.0 * scale_src) * sx_w)), char_x0, kWorkW - 1);
+    const int char_y0 = std::clamp(static_cast<int>(std::floor((feet_src.y - 168.0 * scale_src) * sy_w)), 0, kWorkH - 1);
+    const int char_y1 = std::clamp(static_cast<int>(std::ceil((feet_src.y + 14.0 * scale_src) * sy_w)), char_y0, kWorkH - 1);
+
     for (int y = top_hud; y < bot_hud; ++y) {
         const int y0 = std::max(0, y - kRad);
         const int y1 = std::min(kWorkH - 1, y + kRad);
+        const bool in_char_y = (y >= char_y0 && y <= char_y1);
         for (int x = left_hud; x < right_hud; ++x) {
+            if (in_char_y && x >= char_x0 && x <= char_x1) continue;
             const std::size_t idx = static_cast<std::size_t>(y * kWorkW + x);
             const std::uint8_t c = chroma[idx];
             if (c > 42) continue;
@@ -396,12 +408,43 @@ Image fuse_all_day_white_line_mask(const ImageView& bgr_frame,
         /*include_soil_sandwich=*/true,
         neural_soil_mask);
 
-    Image ridge = extract_adaptive_white_line_ridge(bgr_frame, water_mask, mapper);
-    if (ridge.empty()) return base;
-
     const int base_px = count_mask_nonzero(base.view());
     const double area_scale =
         static_cast<double>(bgr_frame.width() * bgr_frame.height()) / (1280.0 * 720.0);
+    const int rich_base_px = std::max(1500, static_cast<int>(std::lround(6000.0 * area_scale)));
+    if (base_px >= rich_base_px) {
+        // 神经+耕土白线已完整覆盖时直接返回，兼顾零延迟与零装扮/装饰地砖误吸纳
+        erase_water_inplace(base, water_mask);
+        return base;
+    }
+
+    Image ridge = extract_adaptive_white_line_ridge(bgr_frame, water_mask, mapper);
+    if (ridge.empty()) return base;
+
+    // 存在耕土语义掩膜时，仅允许在耕土走廊附近吸纳 CV 亮脊，彻底隔离路外浅色方砖与花丛
+    if (!neural_soil_mask.empty() && neural_soil_mask.channels() == 1) {
+        const int soil_nz = count_mask_nonzero(neural_soil_mask);
+        const double soil_scale =
+            static_cast<double>(neural_soil_mask.width() * neural_soil_mask.height()) / (1280.0 * 720.0);
+        if (soil_nz >= std::max(150, static_cast<int>(std::lround(1200.0 * soil_scale)))) {
+            Image soil_full = (neural_soil_mask.width() == ridge.width() &&
+                               neural_soil_mask.height() == ridge.height())
+                                  ? Image::from_view(neural_soil_mask)
+                                  : resize(neural_soil_mask, ridge.width(), ridge.height(), InterpMode::Nearest);
+            const int rw = ridge.width();
+            const int rh = ridge.height();
+            for (int y = 0; y < rh; ++y) {
+                std::uint8_t* rrow = ridge.row(y);
+                const std::uint8_t* srow = soil_full.row(y);
+                for (int x = 0; x < rw; ++x) {
+                    if (rrow[x] != 0 && srow[x] == 0) {
+                        rrow[x] = 0;
+                    }
+                }
+            }
+        }
+    }
+
     const int min_seed_px = std::max(80, static_cast<int>(std::lround(200.0 * area_scale)));
 
     if (base_px >= min_seed_px) {

@@ -4188,7 +4188,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     // 修复 [M-07]：瞄准回调全程透传 confirmed_route.mask.view()，屏蔽路面暗斑；
                     // 改用 match_pond_fish_for_confirm（允许 all/gold_priority 跨尺寸抖动）并放宽首帧重锁半径
                     // 至 165px/跟踪 95px，避免预对准转身或鱼影游动导致 live 恒空触发“瞄准起始未检出真实鱼影”。
+                    // 识鱼效率优化：长按抛竿期间镜头仅在首帧平移缩放，随后静止，缓存 live_aim_scene 避免每帧重复跑全图水面 ONNX 分割。
                     bool live_miss_logged = false;
+                    detail::PondSceneSegment live_aim_scene{};
+                    bool has_live_aim_scene = false;
                     auto live = [&](const ImageView& fv) -> std::vector<FishShadow> {
                         if (ctx.should_stop() || elapsed(ctx, deadline) ||
                             !frame_geometry_ok(ctx, fv, geometry, safe) ||
@@ -4196,7 +4199,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             return {};
                         }
                         last_live_frame = Image::from_view(fv);
-                        const auto fresh_scene = segment_frame(fv);
+                        if (!has_live_aim_scene || !pond_scene_water_valid(live_aim_scene)) {
+                            live_aim_scene = segment_frame(fv);
+                            has_live_aim_scene = pond_scene_water_valid(live_aim_scene);
+                        }
+                        const detail::PondSceneSegment& fresh_scene =
+                            has_live_aim_scene ? live_aim_scene : confirmed_scene;
                         const ImageView live_route_mask = fresh_scene.white_line_mask.empty()
                                                               ? ImageView{}
                                                               : fresh_scene.white_line_mask.view();
@@ -4300,14 +4308,18 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             return false;
                         };
                         detail::PondSceneSegment owned_auth_scene{};
+                        const detail::PondSceneSegment& base_auth_scene =
+                            (has_live_aim_scene && pond_scene_water_valid(live_aim_scene))
+                                ? live_aim_scene
+                                : confirmed_scene;
                         bool bobber_on_live_water =
-                            pond_scene_water_valid(confirmed_scene) && bobber_in_water_nbhd(confirmed_scene);
+                            pond_scene_water_valid(base_auth_scene) && bobber_in_water_nbhd(base_auth_scene);
                         if (!bobber_on_live_water) {
                             owned_auth_scene = segment_frame(fv);
                             bobber_on_live_water = bobber_in_water_nbhd(owned_auth_scene);
                         }
                         const detail::PondSceneSegment& fresh_scene =
-                            !owned_auth_scene.water.mask_small.empty() ? owned_auth_scene : confirmed_scene;
+                            !owned_auth_scene.water.mask_small.empty() ? owned_auth_scene : base_auth_scene;
                         const ImageView auth_route_mask = fresh_scene.white_line_mask.empty()
                                                               ? ImageView{}
                                                               : fresh_scene.white_line_mask.view();
@@ -4506,7 +4518,29 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         last_move_angle = fish_turn_ang;
                         reacquire_after_align();
                     }
-                    // 对齐统一签名 ([H-02])：第 13 参 local_fish_detect_fn 传空，第 14 参传 authorize；
+                    // 识鱼效率优化：瞄准期间绑定 300x300 局部裁窗跟踪回调（零重跑分割），失锁/触边自动回退 live 全图检测。
+                    auto make_pond_local_fish_fn = [&]() -> LocalFishDetectFn {
+                        const FishDetectorOnnx* fish_ai =
+                            cfg.fishing.use_onnx && ctx.coastal_ai && ctx.coastal_ai->fish.ready()
+                                ? &ctx.coastal_ai->fish
+                                : nullptr;
+                        if (fish_ai == nullptr) return {};
+                        const detail::PondSceneSegment& sc =
+                            (has_live_aim_scene && pond_scene_water_valid(live_aim_scene))
+                                ? live_aim_scene
+                                : confirmed_scene;
+                        if (!pond_scene_water_valid(sc)) return {};
+                        LocalFishCropFilterOptions fopts{};
+                        fopts.min_y_720 = (cfg.route_material == "white_line" && tuning.wl_min_fish_cy_720 > 0.0)
+                                              ? std::max(0.0, tuning.wl_min_fish_cy_720 - 15.0)
+                                              : 0.0;
+                        fopts.max_y_720 = 720.0;
+                        fopts.conf_fish = 0.20;
+                        fopts.conf_gold = 0.22;
+                        return make_water_mask_local_fish_detect_fn(
+                            *ctx.mapper, sc.water.mask_small.view(), fish_ai,
+                            cfg.fishing.target_quality, {}, 28.0, fopts);
+                    };
                     // 使用 PondFastAimWindow 自适应收缩普通鱼影瞄准超时，超时自动重置回退。
                     const double aim_t0 = ctx.clock->now_s();
                     const double aim_budget_s =
@@ -4514,17 +4548,18 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     auto aim = aim_and_cast_reticle_guarded(
                         ctx, center(tracked), 0.2, aim_budget_s,
                         true, true, OceanSide::None, false, {}, live, std::nullopt,
-                        cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                        cfg.fishing.cast_strategy, make_pond_local_fish_fn(), authorize, cfg.fishing.use_onnx);
                     // 若首轮仍触发红球无效态/拒抛（如站在 90° 砖角或背水转身未到位），
                     // 白线模式结合水面掩膜与鱼影投影择优沿白线顺/逆切向侧移脱角，再强扭矩面向鱼影重检并重试；
-                    // 若为远鱼物理限幅（浮漂距鱼心仍 >60px），再贴岸也够不到，跳过重复试抛直切同屏次优鱼影。
+                    // 若为远鱼物理限幅（浮漂距鱼心仍 >60px）或 4.0 已确认准星持续虚线（木桥/浅滩/不可抛点），
+                    // 严禁重复向同一位置死磕抛竿，直接加入跳过区并切换次优鱼影或继续巡逻。
                     const bool far_unreach_clamp =
                         aim.clamped &&
                         aim.final_bobber.x > 0 && aim.final_fish.x > 0 &&
                         distance(aim.final_bobber, aim.final_fish) > 60.0 * ctx.mapper->scale();
                     if (!aim.cast_released &&
                         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
-                        !far_unreach_clamp &&
+                        !far_unreach_clamp && !aim.dashed_aborted &&
                         (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected ||
                          (cfg.route_material == "white_line" && aim.clamped)) &&
                         deadline - ctx.clock->now_s() >= 1.5) {
@@ -4575,6 +4610,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             reacquire_after_align(/*force_resegment=*/true);
                             release_verified = false;
                             saw_live_fish = false;
+                            has_live_aim_scene = false;
                             last_live_fish_t = -1e9;
                             confirmed_fish_t = ctx.clock->now_s();
                             const double retry_t0 = ctx.clock->now_s();
@@ -4583,7 +4619,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             aim = aim_and_cast_reticle_guarded(
                                 ctx, center(tracked), 0.2, retry_budget_s,
                                 true, true, OceanSide::None, false, {}, live, std::nullopt,
-                                cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                                cfg.fishing.cast_strategy, make_pond_local_fish_fn(), authorize, cfg.fishing.use_onnx);
                         }
                     }
                     const double aim_elapsed_s = ctx.clock->now_s() - aim_t0;
@@ -4598,13 +4634,16 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             ctx, "[鱼塘瞄准诊断] status=" + std::to_string(static_cast<int>(aim.status)) +
                                      " ms=" + std::to_string(static_cast<int>(std::lround(aim_elapsed_s * 1000.0))) +
                                      " knob_red=" + std::to_string(aim.invalid_knob_early_abort ? 1 : 0) +
+                                     " dashed=" + std::to_string(aim.dashed_aborted ? 1 : 0) +
                                      " clamped=" + std::to_string(aim.clamped ? 1 : 0) +
                                      " saw_live=" + std::to_string(saw_live_fish ? 1 : 0) +
                                      " bob=(" + std::to_string(aim.final_bobber.x) + "," +
                                      std::to_string(aim.final_bobber.y) + ") fish=(" +
                                      std::to_string(aim.final_fish.x) + "," +
                                      std::to_string(aim.final_fish.y) + ")");
-                        detail::emit_warn(ctx, "[鱼塘瞄准取消] 首次瞄准未抛竿，已加入跳过区");
+                        detail::emit_warn(ctx, aim.dashed_aborted
+                                                   ? "[鱼塘瞄准取消] 准星持续虚线已跳过该点，禁止重复抛竿"
+                                                   : "[鱼塘瞄准取消] 首次瞄准未抛竿，已加入跳过区");
                         emit_cast_shot(ctx, "pond_aim_cancelled", "primary", nullptr, &shot_throttle);
                         const double cancel_now_s = ctx.clock->now_s();
                         const Point cancelled_pt = center(tracked);
@@ -4612,6 +4651,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         if (aim.final_fish.x > 0 && aim.final_fish.y > 0 &&
                             distance(aim.final_fish, cancelled_pt) > 20.0 * ctx.mapper->scale()) {
                             fail_skip_zone.add(aim.final_fish, tracked.is_gold, cancel_now_s, ctx.mapper->scale());
+                        }
+                        if (aim.final_bobber.x > 0 && aim.final_bobber.y > 0 &&
+                            distance(aim.final_bobber, cancelled_pt) > 20.0 * ctx.mapper->scale()) {
+                            fail_skip_zone.add(aim.final_bobber, tracked.is_gold, cancel_now_s, ctx.mapper->scale());
                         }
                         if (const auto line = skip_audit.observe(
                                 PondSkipAuditReason::AimCancelled, cancelled_pt, tracked.is_gold,
@@ -4662,6 +4705,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             tracked = *alt_fish;
                             release_verified = false;
                             saw_live_fish = false;
+                            has_live_aim_scene = false;
                             last_live_fish_t = -1e9;
                             confirmed_fish_t = ctx.clock->now_s();
                             detail::emit_info(ctx, "鱼塘首条鱼瞄准取消，原地切换同屏次优鱼影重试一次");
@@ -4682,7 +4726,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             aim = aim_and_cast_reticle_guarded(
                                 ctx, center(tracked), 0.2, alt_budget_s,
                                 true, true, OceanSide::None, false, {}, live, std::nullopt,
-                                cfg.fishing.cast_strategy, {}, authorize, cfg.fishing.use_onnx);
+                                cfg.fishing.cast_strategy, make_pond_local_fish_fn(), authorize, cfg.fishing.use_onnx);
                             const double alt_elapsed_s = ctx.clock->now_s() - alt_t0;
                             const bool alt_timed_out = !aim.cast_released && alt_elapsed_s >= alt_budget_s * 0.90;
                             fast_aim_window.observe(

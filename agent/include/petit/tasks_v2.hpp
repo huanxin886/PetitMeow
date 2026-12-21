@@ -299,6 +299,7 @@ struct AimCastOutcome {
     bool cancelled = false;
     bool cast_rejected = false;
     bool invalid_knob_early_abort = false;
+    bool dashed_aborted = false;
     bool competitor_aborted = false;
     bool stamina_exhausted = false;
     Point final_bobber{};

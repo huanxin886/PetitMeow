@@ -961,10 +961,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     // #712 手机端长按抛竿单指摇杆真实中心 (1132,526)@720P（用户校准优先），静止等待 >=260ms 越过 Unity 250ms 长按门槛；
     // 在 Anti-Windup 安全半径 <= 0.95*R_max (114*s) 内 move(0, ax, ay) 增量闭环微调，绝不超拉撞墙；
-    // 真机实测取消按钮「✕」位于抛竿键正右上方 (1218,336)@720P（+86,-190），滑入红亮区松手即可零兜底秒取消。
+    // 取消抛竿改由 cancel_cast() 沿干岸反方向两段加深拉回，避免垂直转向水面空抛。
     constexpr double kMaxStickRadius720 = kReticleMaxStickRadius720;
-    constexpr double kCancelOffsetX720 = 86.0;
-    constexpr double kCancelOffsetY720 = -190.0;
 
     if (authorize_release && ctx.should_stop()) {
         res.cancelled = true;
@@ -1045,7 +1043,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     int miss_center_streak = 0;
     int static_rock_miss_streak = 0;
     int ai_dashed_center_streak = 0;
+    int v040_dashed_target_streak = 0;
     bool dashed_cancel_abort = false;
+    bool has_prev_aim_err = false;
+    double prev_aim_ex = 0.0;
+    double prev_aim_ey = 0.0;
     int near_miss_streak = 0;
     int v037_occluded_sweep_steps = 0;
     [[maybe_unused]] double last_d_body_720 = 1e9;
@@ -1126,34 +1128,26 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 }
             }
 
-            // 仅在干地半球 (±70°) 内生成 5 个向岸拉红探测点，严禁滑入水体半球
-            constexpr double kDryFanDeg[5] = {0.0, 35.0, -35.0, 70.0, -70.0};
-            constexpr double kDryProbeRadius720 = 142.0;
+            // 直接向干岸单线撤竿（沿同一干岸射线两段加深推至红球区，绝不向水体方向横摆），
+            // 彻底根除原先 5 点扇形扫水画圈以及垂直下摆拖回水面导致的误抛空水。
+            constexpr double kDryProbeRadius720 = 185.0;
+            constexpr double kDryProbeDeepRadius720 = 240.0;
             std::vector<Point> dry_targets;
-            dry_targets.reserve(6);
-            for (double deg : kDryFanDeg) {
-                const double rad = deg * (3.14159265358979323846 / 180.0);
-                const double c = std::cos(rad);
-                const double sn = std::sin(rad);
-                const double rx = dry_ux * c - dry_uy * sn;
-                const double ry = dry_ux * sn + dry_uy * c;
-                const int tx = std::clamp(
-                    static_cast<int>(std::lround(cast_pt.x + rx * kDryProbeRadius720 * s)),
-                    safe_x0, cancel_x_max);
-                const int ty = std::clamp(
-                    static_cast<int>(std::lround(cast_pt.y + ry * kDryProbeRadius720 * s)),
-                    safe_y0, cancel_y_max);
-                dry_targets.push_back(Point{tx, ty});
-            }
-            // 若右上 UI 取消区 (kCancelOffsetX720, kCancelOffsetY720) 恰好也在干地半球内，追加为备选
-            if ((kCancelOffsetX720 * dry_ux + kCancelOffsetY720 * dry_uy) >= 0.0) {
-                const int ux = std::clamp(
-                    static_cast<int>(std::lround(cast_pt.x + kCancelOffsetX720 * s)),
-                    safe_x0, cancel_x_max);
-                const int uy = std::clamp(
-                    static_cast<int>(std::lround(cast_pt.y + kCancelOffsetY720 * s)),
-                    safe_y0, cancel_y_max);
-                dry_targets.push_back(Point{ux, uy});
+            dry_targets.reserve(2);
+            const Point dry_primary{
+                std::clamp(static_cast<int>(std::lround(cast_pt.x + dry_ux * kDryProbeRadius720 * s)),
+                           safe_x0, cancel_x_max),
+                std::clamp(static_cast<int>(std::lround(cast_pt.y + dry_uy * kDryProbeRadius720 * s)),
+                           safe_y0, cancel_y_max)};
+            dry_targets.push_back(dry_primary);
+            const Point dry_deep{
+                std::clamp(static_cast<int>(std::lround(cast_pt.x + dry_ux * kDryProbeDeepRadius720 * s)),
+                           safe_x0, cancel_x_max),
+                std::clamp(static_cast<int>(std::lround(cast_pt.y + dry_uy * kDryProbeDeepRadius720 * s)),
+                           safe_y0, cancel_y_max)};
+            if (std::hypot(static_cast<double>(dry_deep.x - dry_primary.x),
+                           static_cast<double>(dry_deep.y - dry_primary.y)) >= 16.0 * s) {
+                dry_targets.push_back(dry_deep);
             }
 
             auto slide_to = [&](Point dst, int steps, double settle_s) -> bool {
@@ -1588,7 +1582,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         // 实机 Shizuku 虚拟屏 + ONNX 单帧耗时约 220~300ms，2 帧管线延迟可达 0.50~0.55s；
         // v037 在途过期窗口需 >= 0.62s，避免首跳刚发出 2 帧后过早过期导致后续小步错配全部位移拉爆 kx=300%。
         // 3 段微斜坡已消除 Unity OnBeginDrag 500~620ms 首跳冻结，在途窗口收紧至 0.38s 以加速残差核销与追击。
-        const double inflight_expire_s = prof.fast_damped_first_jump ? 0.38 : kInFlightMoveExpireS;
+        const double inflight_expire_s =
+            (prof.strategy == CastStrategy::V040Adaptive)
+                ? 0.46
+                : (prof.fast_damped_first_jump ? 0.38 : kInFlightMoveExpireS);
         while (!in_flight_moves.empty() && (now - in_flight_moves.front().ts) > inflight_expire_s) {
             in_flight_moves.pop_front();
         }
@@ -1984,6 +1981,26 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         };
         const bool reticle_solid_verified = is_verified_solid_reticle(bh);
 
+        // 4.0 全时段自适应虚线防死磕门禁：
+        // 当落点圈已逼近目标附近 (<=32px) 但持续显示虚线（木桥/石块/浅滩/非真鱼）达 4 帧（且未被温和微扫重置），
+        // 立刻果断撤竿并标记 dashed_aborted，杜绝原地画圈与死磕同一不可抛点。
+        if (prof.strategy == CastStrategy::V040Adaptive) {
+            const bool v040_dashed_near =
+                (bh.state == BobberState::Miss) && !reticle_solid_verified && (d_body_720 <= 32.0) &&
+                (!bh.ai_used || (bh.ai_label == ReticleClass::Miss && eff_p_solid_now < 0.15));
+            v040_dashed_target_streak = v040_dashed_near ? (v040_dashed_target_streak + 1) : 0;
+            if (v040_dashed_target_streak >= 4) {
+                dashed_cancel_abort = true;
+                res.dashed_aborted = true;
+                detail::emit_info(ctx, "4.0 准星持续虚线（dist=" +
+                                           std::to_string(static_cast<int>(std::lround(d_body_720))) +
+                                           "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +
+                                           "% streak=" + std::to_string(v040_dashed_target_streak) +
+                                           "），立刻撤竿并跳过该点");
+                break;
+            }
+        }
+
         // 静止假鱼影（海底礁石/珊瑚/水草/空水误报）快速甄别：
         // - MobileRefined 保持 6 帧快取消；
         // - v034_classic 在 AI 明确连续 10 帧居中判虚线（p_solid<15%）时同样安全取消，杜绝空水误报盲抛或死等。
@@ -1995,6 +2012,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const int static_rock_limit = prof.fast_damped_first_jump ? 8 : 6;
             if (static_rock_miss_streak >= static_rock_limit) {
                 dashed_cancel_abort = true;
+                res.dashed_aborted = true;
                 detail::emit_info(ctx, "静止阴影中心持续无亮圈（dist=" +
                                            std::to_string(static_cast<int>(std::lround(d_body_720))) +
                                            "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +
@@ -2010,6 +2028,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             ai_dashed_center_streak = ai_confirmed_dashed_center ? (ai_dashed_center_streak + 1) : 0;
             if (ai_dashed_center_streak >= 10) {
                 dashed_cancel_abort = true;
+                res.dashed_aborted = true;
                 detail::emit_info(ctx, "准星居中持续为虚线框未转实线（dist=" +
                                            std::to_string(static_cast<int>(std::lround(d_body_720))) +
                                            "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +
@@ -2554,13 +2573,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             (!rbh.ai_used || rbh.ai_confidence >= 0.84) &&
                             (nearby_d_720 <= 46.0) &&
                             (drift_720 <= eff_v037_release_max_drift_720);
-                        // 4.0 全时段自适应：reticle_cls_int8 已确认实心命中时（>=80% 且 <=62px，或近距 <=46px 且 >=68%），
-                        // 直接稳停锁死松手，禁止继续前瞻/收心微调把已命中的实心圈拖飞漂移。
+                        // 4.0 全时段自适应：reticle_cls_int8 已确认实心命中时（>=85% 且 <=85px，或 >=80% 且 <=62px，或近距 <=46px 且 >=68%），
+                        // 直接稳停锁死松手，禁止继续前瞻/收心微调把已命中的实心圈拖飞或超时误撤。
                         const bool v040_ai_solid_lock =
                             (prof.strategy == CastStrategy::V040Adaptive) &&
                             rbh.ai_used &&
                             (rbh.ai_label == ReticleClass::Solid) &&
-                            ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= 62.0) ||
+                            ((rbh.ai_confidence >= 0.85 && nearby_d_720 <= 85.0) ||
+                             (rbh.ai_confidence >= 0.80 && nearby_d_720 <= 62.0) ||
                              (rbh.ai_confidence >= 0.68 && nearby_d_720 <= 46.0));
                         const bool solid_core_ready =
                             high_conf_solid_fast_release ||
@@ -2731,9 +2751,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         in_flight_moves.empty() || ((rnow - in_flight_moves.back().ts) >= eff_v037_nudge_settle_s);
                     const bool stable_occluded =
                         inflight_done && obs_fresh && (drift_720 <= eff_v037_release_max_drift_720);
+                    const double strong_ai_solid_conf =
+                        (prof.strategy == CastStrategy::V040Adaptive) ? 0.72 : 0.80;
                     const bool strong_ai_solid =
                         rbh.ai_used && is_verified_solid_reticle(rbh) &&
-                        (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.80);
+                        (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= strong_ai_solid_conf);
                     const bool allow_occluded_release =
                         (relocated == nullptr)
                             ? stable_occluded
@@ -3194,9 +3216,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             };
             ex = deduct_pending(ex, pend_x);
             ey = deduct_pending(ey, pend_y);
-            // 仅对 0.3.7 极速精准且最新在途指令处于 1-2 帧采集延迟窗口内 (<=0.13s) 时跳过本拍推杆：
+            // 仅对 0.3.7/4.0 且最新在途指令处于 1-2 帧采集延迟窗口内时跳过本拍推杆：
             // 首跳尚在途且尚未标定本竿增益时，将跳过门槛放宽至 20px，避免在首跳未落地前盲目叠加第二杆造成过冲。
-            const bool fresh_in_flight = (now - in_flight_moves.back().ts) <= 0.13;
+            const double fresh_window_s = (prof.strategy == CastStrategy::V040Adaptive) ? 0.16 : 0.13;
+            const bool fresh_in_flight = (now - in_flight_moves.back().ts) <= fresh_window_s;
             const double inflight_skip_px = cast_gain_calibrated ? 9.0 : (fast_jump_done ? 20.0 : 12.0);
             if (prof.fast_damped_first_jump && fresh_in_flight && std::hypot(ex, ey) <= inflight_skip_px) {
                 last_sent_dx = 0.0;
@@ -3204,6 +3227,24 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 ctx.clock->sleep_s(eff_loop_sleep_s);
                 continue;
             }
+        }
+
+        // 4.0 反过冲振荡阻尼：当某轴误差较上一拍发生符号翻转（说明刚越过鱼心），对该轴施加 0.60× 阻尼，
+        // 彻底消除“来回过冲 -> 原地画圈/绕鱼转圈”的极限环。
+        if (prof.strategy == CastStrategy::V040Adaptive) {
+            const double raw_ex_for_osc = ex;
+            const double raw_ey_for_osc = ey;
+            if (has_prev_aim_err) {
+                if (prev_aim_ex * ex < 0.0 && std::abs(ex) > 6.0 && std::abs(prev_aim_ex) > 6.0) {
+                    ex *= 0.60;
+                }
+                if (prev_aim_ey * ey < 0.0 && std::abs(ey) > 6.0 && std::abs(prev_aim_ey) > 6.0) {
+                    ey *= 0.60;
+                }
+            }
+            prev_aim_ex = raw_ex_for_osc;
+            prev_aim_ey = raw_ey_for_osc;
+            has_prev_aim_err = true;
         }
 
         // Astra 10b §5.3 可达性预判：仅在首跳落地稳定（frames>=3、无在途指令、浮标已停稳 <=16px/帧）
@@ -3237,10 +3278,13 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         const bool near_miss = (bh.state == BobberState::Miss) && (dist <= near_miss_max_dist);
         near_miss_streak = near_miss ? (near_miss_streak + 1) : 0;
         // r88 近距柔和十字微扫：
-        // dist <= 14px 先稳杆 >= 4 拍等分类器复检，其余 >= 3 拍再柔和微扫（默认 ±14px），严禁 ±24px 一脚把准星踹飞。
-        const int v037_sweep_min_streak = (dist <= 14.0) ? 3 : 2;
+        // dist <= 14px 先稳杆 >= 4 拍等分类器复检，其余 >= 3 拍再柔和微扫；
+        // 4.0 模式严格限制至多 4 步轻幅微扫（10px），严禁大步甩出或绕鱼画圈。
+        const int v037_sweep_min_streak =
+            (prof.strategy == CastStrategy::V040Adaptive) ? 3 : ((dist <= 14.0) ? 3 : 2);
         const bool v037_occluded_sweep_ready =
-            prof.fast_damped_first_jump && near_miss && (near_miss_streak >= v037_sweep_min_streak);
+            prof.fast_damped_first_jump && near_miss && (near_miss_streak >= v037_sweep_min_streak) &&
+            (prof.strategy != CastStrategy::V040Adaptive || v037_occluded_sweep_steps < 4);
         if (near_miss && dist <= 12.0 && !v037_occluded_sweep_ready &&
             (!prof.verify_fish_before_release || near_miss_streak < 3)) {
             // 圈已经压住鱼身时任何偏移都只会制造 2->10->11->10 的极限环；保持不动等分类器自己复检。
@@ -3251,10 +3295,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
         bool used_probing_sweep = false;
         if (v037_occluded_sweep_ready) {
-            // v037 遮挡近距 4 点微扫：
+            // v037/4.0 遮挡近距 4 点微扫：
             // 若已知鱼影游动速度 (>=15px/s)，优先沿游动方向前探再切向补扫；静止/慢鱼用柔和 ±step 十字微扫。
             const double v_sp_720 = prof.predictive_lead ? (tracker.speed() / s) : 0.0;
-            const double sw = eff_v037_micro_sweep_step_720;
+            const double sw = (prof.strategy == CastStrategy::V040Adaptive)
+                                  ? std::min(eff_v037_micro_sweep_step_720, 12.0)
+                                  : eff_v037_micro_sweep_step_720;
             double ox = 0.0;
             double oy = 0.0;
             if (v_sp_720 >= 15.0) {
@@ -3262,11 +3308,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const double uy = (tracker.vy() / s) / v_sp_720;
                 const double px = -uy;
                 const double py = ux;
+                const double fwd1 = (prof.strategy == CastStrategy::V040Adaptive) ? 0.8 : 1.4;
+                const double fwd2 = (prof.strategy == CastStrategy::V040Adaptive) ? 1.3 : 2.4;
+                const double lat1 = (prof.strategy == CastStrategy::V040Adaptive) ? 0.8 : 1.1;
                 const std::array<std::pair<double, double>, 4> kV037VelSweep = {{
-                    {(sw * 1.4) * ux, (sw * 1.4) * uy},
-                    {(sw * 2.4) * ux, (sw * 2.4) * uy},
-                    {(sw * 1.1) * px, (sw * 1.1) * py},
-                    {(-sw * 1.1) * px, (-sw * 1.1) * py},
+                    {(sw * fwd1) * ux, (sw * fwd1) * uy},
+                    {(sw * fwd2) * ux, (sw * fwd2) * uy},
+                    {(sw * lat1) * px, (sw * lat1) * py},
+                    {(-sw * lat1) * px, (-sw * lat1) * py},
                 }};
                 std::tie(ox, oy) = kV037VelSweep[
                     static_cast<std::size_t>(v037_occluded_sweep_steps) % kV037VelSweep.size()];
