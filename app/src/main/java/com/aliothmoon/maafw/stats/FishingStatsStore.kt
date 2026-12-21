@@ -9,8 +9,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 
@@ -70,6 +73,10 @@ class FishingStatsStore(
 
     private val _state = MutableStateFlow(FishingLedgerSnapshot.EMPTY)
     val state: StateFlow<FishingLedgerSnapshot> = _state.asStateFlow()
+
+    private val _commitEvents = MutableSharedFlow<HarvestSessionCommitEvent>(extraBufferCapacity = 64)
+    val commitEvents: SharedFlow<HarvestSessionCommitEvent> = _commitEvents.asSharedFlow()
+    private val revisionFloorBySession = LinkedHashMap<String, Long>()
 
     init {
         reload()
@@ -332,6 +339,7 @@ class FishingStatsStore(
         if (phase !in FISHING_METRIC_PHASES) return
         synchronized(lock) {
             val nowMs = clock()
+            val prevRevisions = HashMap<String, FishingSessionRecord>(sessionsById)
             val mutated = when (phase) {
                 PHASE_SESSION_START -> {
                     handleSessionStartLocked(payload, nowMs)
@@ -343,6 +351,41 @@ class FishingStatsStore(
                 else -> false
             }
             if (!mutated) return
+            val runIdHint = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() }
+            val commitEventsToEmit = ArrayList<HarvestSessionCommitEvent>(2)
+            for ((sid, rec) in sessionsById.entries.toList()) {
+                val before = prevRevisions[sid]
+                if (before != rec) {
+                    val floor = revisionFloorBySession[sid] ?: 0L
+                    val nextRev = maxOf(rec.revision, floor) + 1L
+                    val stamped = rec.copy(
+                        revision = nextRev,
+                        runId = runIdHint ?: rec.runId,
+                    )
+                    sessionsById[sid] = stamped
+                    val reason = when {
+                        stamped.status != FishingSessionRecord.STATUS_RUNNING && stamped.rolloverSplit -> "rollover"
+                        stamped.status != FishingSessionRecord.STATUS_RUNNING -> "finish"
+                        stamped.catches > (before?.catches ?: 0) -> "catch"
+                        stamped.radiantCatches > (before?.radiantCatches ?: 0) ||
+                            stamped.newCatches > (before?.newCatches ?: 0) -> "upgrade"
+                        else -> "progress"
+                    }
+                    commitEventsToEmit.add(
+                        HarvestSessionCommitEvent(
+                            runId = stamped.runId,
+                            dayKey = stamped.dayKey,
+                            sessionId = stamped.sessionId,
+                            revision = stamped.revision,
+                            scene = "fish",
+                            reason = reason,
+                            status = stamped.status,
+                            catches = stamped.catches,
+                            occurredAtMs = nowMs,
+                        ),
+                    )
+                }
+            }
             pruneRetentionLocked()
             publishLocked()
             if (!persistLocked(nowMs)) {
@@ -353,6 +396,11 @@ class FishingStatsStore(
                     payload.extras["session_id"].orEmpty(),
                     _persistFailureCount,
                 )
+            } else {
+                for (ev in commitEventsToEmit) {
+                    revisionFloorBySession[ev.sessionId] = ev.revision
+                    _commitEvents.tryEmit(ev)
+                }
             }
         }
     }

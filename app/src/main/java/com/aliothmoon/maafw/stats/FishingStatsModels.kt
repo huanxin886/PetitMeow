@@ -148,6 +148,10 @@ data class FishingSessionRecord(
     val patrolStrategy: String? = null,
     /** #1031 本场实际生效抛竿策略（predictive_flick / flick_cast / adaptive_flick / center_recheck 等）。 */
     val castStrategy: String? = null,
+    /** #1114/#1140 单调递增场次修订号，原子落盘成功前绝不对外发布。 */
+    val revision: Long = 0L,
+    /** #1114 宿主单轮运行 ID（隔离并发或跨轮次场次）。 */
+    val runId: String? = null,
     /** #1031 本场实际生效鱼塘分割模型（v7 / v6 / v4 / cv / v4_fallback_v7 / v6_fallback_v7）。 */
     val lineModel: String? = null,
 ) {

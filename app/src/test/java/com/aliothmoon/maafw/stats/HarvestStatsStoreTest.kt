@@ -102,4 +102,58 @@ class HarvestStatsStoreTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun monotonicRevisionRolloverSplitAndRollbackOnPersistFailure() {
+        val catalog = loadRepoCatalog()
+        val tempDir = Files.createTempDirectory("harvest_b1_test").toFile()
+        try {
+            val zone = ZoneId.of("UTC")
+            // 2026-12-20 05:50 UTC -> belongs to game day 2026-12-19 (before 06:00 reset)
+            val beforeResetMs = java.time.ZonedDateTime.of(2026, 12, 20, 5, 50, 0, 0, zone).toInstant().toEpochMilli()
+            // 2026-12-20 06:10 UTC -> belongs to game day 2026-12-20 (after 06:00 reset)
+            val afterResetMs = java.time.ZonedDateTime.of(2026, 12, 20, 6, 10, 0, 0, zone).toInstant().toEpochMilli()
+
+            val store = HarvestStatsStore(
+                storageDir = tempDir,
+                catalogProvider = { catalog },
+                clock = { beforeResetMs },
+                zoneId = zone,
+            )
+
+            assertTrue(store.recordHarvestItem("九孔", sessionId = "shore-abc", timestampMs = beforeResetMs, runId = "run-1"))
+            val s1 = store.snapshot().sessions.single { it.sessionId == "shore-abc" }
+            assertEquals(1L, s1.revision)
+            assertEquals("2026-12-19", s1.dayKey)
+            assertEquals("run-1", s1.runId)
+
+            // Upgrade bumps revision to 2
+            assertTrue(store.upgradeHarvestItem("九孔", isRadiant = true, sessionId = "shore-abc", timestampMs = beforeResetMs + 1000L))
+            val s1Up = store.snapshot().sessions.single { it.sessionId == "shore-abc" }
+            assertEquals(2L, s1Up.revision)
+            assertEquals(1, s1Up.radiantCount)
+
+            // Cross 06:00 game day with same sessionId -> closes old slice (rev=3, rolloverSplit=true) and opens new day slice (rev=1)
+            assertTrue(store.recordHarvestItem("九孔", sessionId = "shore-abc", timestampMs = afterResetMs, runId = "run-1"))
+            val closedOld = store.snapshot().sessions.single { it.sessionId == "shore-abc" }
+            val newSlice = store.snapshot().sessions.single { it.sessionId == "shore-abc__d2026-12-20" }
+            assertEquals(3L, closedOld.revision)
+            assertTrue(closedOld.rolloverSplit)
+            assertEquals(FishingSessionRecord.STATUS_COMPLETED, closedOld.status)
+            assertEquals(1L, newSlice.revision)
+            assertEquals("2026-12-20", newSlice.dayKey)
+            assertEquals("shore-abc", newSlice.parentSessionId)
+
+            // Simulate persist failure: replace storageDir/harvest_ledger.json with a directory so atomic write fails
+            val ledgerPath = File(tempDir, HarvestStatsStore.LEDGER_FILE_NAME)
+            assertTrue(ledgerPath.delete())
+            assertTrue(ledgerPath.mkdir())
+            val beforeFailTotal = store.snapshot().summarize(HarvestKind.SHORE).totalCount
+            assertFalse(store.recordHarvestItem("九孔", sessionId = "shore-abc__d2026-12-20", timestampMs = afterResetMs + 5000L))
+            assertEquals(1, store.persistFailureCount)
+            assertEquals(beforeFailTotal, store.snapshot().summarize(HarvestKind.SHORE).totalCount)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
