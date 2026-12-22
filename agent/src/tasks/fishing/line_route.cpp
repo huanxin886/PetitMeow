@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "petit/coastal_contour.hpp"
+#include "petit/common/runtime/timing.hpp"
 #include "petit/common/vision/connected_components.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/common/vision/morphology.hpp"
@@ -135,8 +136,8 @@ constexpr std::array<DuskSandWindow, 3> kSandDusk{{
 
 int current_minute_utc8() {
     using namespace std::chrono;
-    const auto mins = duration_cast<minutes>(system_clock::now().time_since_epoch()).count();
-    return static_cast<int>(((mins + 480) % 1440 + 1440) % 1440);
+    const auto secs = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+    return common::utc8_minute_of_day(secs);
 }
 
 int px(double v) { return static_cast<int>(std::lround(v)); }

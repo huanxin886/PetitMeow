@@ -28,7 +28,7 @@
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
-#include "../src/tasks/task_internal.hpp"
+#include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 namespace petit::detail {
 double reticle_deadbeat_axis(double stick_720, double err_720, double gain);

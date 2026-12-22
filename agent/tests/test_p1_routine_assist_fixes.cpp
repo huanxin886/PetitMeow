@@ -16,7 +16,7 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
-#include "../src/tasks/task_internal.hpp"
+#include "../src/tasks/explore/rhythm_session.hpp"
 
 namespace petit::detail {
 RedeemStatus classify_redeem_inline_error_status(std::string_view err_text);

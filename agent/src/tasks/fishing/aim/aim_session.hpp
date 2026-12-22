@@ -17,6 +17,7 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../../../tasks/task_internal.hpp"
+#include "../core/fishing_metrics.hpp"
 
 namespace petit::aim_internal {
 

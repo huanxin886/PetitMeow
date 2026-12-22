@@ -1,5 +1,6 @@
 #include "petit/tasks.hpp"
 #include "../task_internal.hpp"
+#include "../task_service_bundle.hpp"
 
 #include <algorithm>
 #include <array>
@@ -468,38 +469,32 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
 
 bool confirm_miracle_food_modal(TaskContext& ctx, const ImageView& initial_frame) {
     if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock) return false;
+    detail::TaskServiceBundle bundle(ctx);
     Image owned;
     ImageView view = initial_frame;
     if (view.empty()) {
-        if (!ctx.frames) return false;
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) return false;
-        owned = std::move(cap.value);
+        auto cap = bundle.capture_checked();
+        if (!cap.has_value()) return false;
+        owned = std::move(*cap);
         view = owned.view();
     }
-    services::ServiceContext sctx = detail::make_service_context(ctx);
-    perception::FramePerception fp;
-    fp.reset_for_frame(view, 1);
-    services::AutoEatService eat_svc;
-    return eat_svc.try_confirm_miracle_modal(sctx, fp);
+    bundle.reset_frame(view);
+    return bundle.eat().try_confirm_miracle_modal(bundle.sctx(), bundle.fp());
 }
 
 bool dismiss_overeat_confirm(TaskContext& ctx, const ImageView& initial_frame) {
     if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock) return false;
+    detail::TaskServiceBundle bundle(ctx);
     Image owned;
     ImageView view = initial_frame;
     if (view.empty()) {
-        if (!ctx.frames) return false;
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) return false;
-        owned = std::move(cap.value);
+        auto cap = bundle.capture_checked();
+        if (!cap.has_value()) return false;
+        owned = std::move(*cap);
         view = owned.view();
     }
-    services::ServiceContext sctx = detail::make_service_context(ctx);
-    perception::FramePerception fp;
-    fp.reset_for_frame(view, 1);
-    services::AutoEatService eat_svc;
-    return eat_svc.dismiss_overeat_confirm(sctx, fp);
+    bundle.reset_frame(view);
+    return bundle.eat().dismiss_overeat_confirm(bundle.sctx(), bundle.fp());
 }
 
 AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool force_attempt) {
@@ -520,30 +515,27 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     ecfg.require_idle_hud = false;
     ecfg.respect_cooldown = false;
 
-    auto& backoff = ctx.food->bag_backoff();
-    backoff.set_limit(ecfg.food_bag_circuit_limit);
-    services::AutoEatService eat_svc(ecfg);
-    eat_svc.bag_backoff() = backoff;
+    ctx.food->bag_backoff().set_limit(ecfg.food_bag_circuit_limit);
+    detail::TaskServiceBundle bundle(ctx);
+    bundle.init_eat(ecfg);
 
     Image last_eat_frame;
-    services::ServiceContext sctx = detail::make_service_context(ctx);
-    sctx.capture_frame = [&ctx, &last_eat_frame]() -> Result<Image> {
+    bundle.set_capture_override([&ctx, &last_eat_frame]() -> Result<Image> {
         auto cap = ctx.frames->capture();
         if (cap.ok() && !cap.value.empty()) {
             last_eat_frame = Image::from_view(cap.value.view());
         }
         return cap;
-    };
-    sctx.dialogue = nullptr;
-    sctx.is_idle_hud = {};
-    sctx.is_rod_equipped = {};
+    });
+    bundle.sctx().dialogue = nullptr;
+    bundle.sctx().is_idle_hud = {};
+    bundle.sctx().is_rod_equipped = {};
     services::GuardPolicy policy = services::GuardPolicy::standard();
     policy.exclude_beach_cream = true;
     policy.allow_back_key = true;
 
-    perception::FramePerception fp;
-    const auto er = eat_svc.execute_eat(sctx, fp, policy, ctx.clock->now_s(), force_attempt);
-    backoff = eat_svc.bag_backoff();
+    const auto er = bundle.execute_eat_synced(policy, bundle.now_s(), force_attempt);
+    const auto& fp = bundle.fp();
 
     res.outcome = map_service_eat_outcome(er.outcome);
     res.attempts = er.attempts;

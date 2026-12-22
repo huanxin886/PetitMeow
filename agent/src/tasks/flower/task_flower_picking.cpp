@@ -9,8 +9,9 @@
 #include <vector>
 
 #include "../task_internal.hpp"
+#include "petit/common/json/json_extract.hpp"
 #include "petit/common/math/angle.hpp"
-#include "petit/common/text/number_parse.hpp"
+#include "petit/common/runtime/timing.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -18,29 +19,6 @@
 
 namespace petit {
 namespace nav {
-
-namespace {
-
-bool parse_sun_hours_pair(std::string_view raw, int& out_sunrise, int& out_sunset) {
-    const std::size_t dash = raw.find('-');
-    if (dash == std::string_view::npos) return false;
-    auto parse_hm = [](std::string_view part) -> std::optional<int> {
-        const std::size_t colon = part.find(':');
-        if (colon == std::string_view::npos) return std::nullopt;
-        const auto h = common::parse_int(part.substr(0, colon));
-        const auto m = common::parse_int(part.substr(colon + 1));
-        if (!h || !m || *h < 0 || *h > 23 || *m < 0 || *m > 59) return std::nullopt;
-        return *h * 60 + *m;
-    };
-    const auto s = parse_hm(raw.substr(0, dash));
-    const auto e = parse_hm(raw.substr(dash + 1));
-    if (!s || !e) return false;
-    out_sunrise = *s;
-    out_sunset = *e;
-    return true;
-}
-
-} // namespace
 
 double flower_side_facing_angle(double heading_rad, int side_sign) noexcept {
     if (side_sign == 0) return petit::common::wrap_rad_pi(heading_rad);
@@ -59,7 +37,7 @@ WhiteLineNavConfig build_flower_picking_nav_config(const AutoFlowerPickingConfig
     nav_cfg.wood_stations = false;
     nav_cfg.continuous_cruise = true;
     nav_cfg.server_minute = cfg.now_epoch_sec_override > 0
-                                ? static_cast<int>(((cfg.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
+                                ? common::utc8_minute_of_day(cfg.now_epoch_sec_override)
                                 : -1;
     nav_cfg.sunrise = cfg.sunrise;
     nav_cfg.sunset = cfg.sunset;
@@ -78,43 +56,21 @@ AutoFlowerPickingConfig AutoFlowerPickingConfig::from_json(std::string_view json
         return cfg;
     }
     const JsonValue& o = parsed.value;
-    if (const auto* v = o.find("line_detector")) {
-        cfg.line_detector = v->as_string_or(cfg.line_detector);
-    }
-    if (const auto* v = o.find("harvest_sides")) {
-        cfg.harvest_sides = v->as_string_or(cfg.harvest_sides);
-    }
-    if (const auto* v = o.find("patrol_only")) {
-        cfg.patrol_only = v->as_bool(cfg.patrol_only);
-    }
-    if (const auto* v = o.find("steps_per_stop")) {
-        cfg.steps_per_stop = v->as_int(cfg.steps_per_stop);
-    }
-    if (const auto* v = o.find("hold_pickup_seconds")) {
-        cfg.hold_pickup_seconds = v->as_double(cfg.hold_pickup_seconds);
-    }
-    if (const auto* v = o.find("max_total_minutes")) {
-        cfg.max_total_minutes = v->as_double(cfg.max_total_minutes);
-    }
-    if (const auto* v = o.find("max_steps")) {
-        cfg.max_steps = v->as_int(cfg.max_steps);
-    }
-    if (const auto* v = o.find("max_harvests")) {
-        cfg.max_harvests = v->as_int(cfg.max_harvests);
-    }
-    if (const auto* v = o.find("dead_end_mode")) {
-        cfg.dead_end_mode = v->as_string_or(cfg.dead_end_mode);
-    }
-    if (const auto* v = o.find("auto_jump")) {
-        cfg.auto_jump = v->as_bool(cfg.auto_jump);
-    }
-    if (const auto* v = o.find("now_epoch_sec_override")) {
-        cfg.now_epoch_sec_override = v->as_int64(0);
-    }
+    cfg.line_detector = common::json_string(o, "line_detector", cfg.line_detector);
+    cfg.harvest_sides = common::json_string(o, "harvest_sides", cfg.harvest_sides);
+    cfg.patrol_only = common::json_bool(o, "patrol_only", cfg.patrol_only);
+    cfg.steps_per_stop = common::json_int(o, "steps_per_stop", cfg.steps_per_stop);
+    cfg.hold_pickup_seconds = common::json_double(o, "hold_pickup_seconds", cfg.hold_pickup_seconds);
+    cfg.max_total_minutes = common::json_double(o, "max_total_minutes", cfg.max_total_minutes);
+    cfg.max_steps = common::json_int(o, "max_steps", cfg.max_steps);
+    cfg.max_harvests = common::json_int(o, "max_harvests", cfg.max_harvests);
+    cfg.dead_end_mode = common::json_string(o, "dead_end_mode", cfg.dead_end_mode);
+    cfg.auto_jump = common::json_bool(o, "auto_jump", cfg.auto_jump);
+    cfg.now_epoch_sec_override = common::json_int64(o, "now_epoch_sec_override", 0);
     if (const auto* v = o.find("sun_hours")) {
         int sr = cfg.sunrise;
         int ss = cfg.sunset;
-        if (parse_sun_hours_pair(v->as_string_or(""), sr, ss)) {
+        if (v->is_string() && common::parse_sun_hours_hhmm(v->as_string(), sr, ss)) {
             cfg.sunrise = sr;
             cfg.sunset = ss;
         } else {
@@ -147,23 +103,17 @@ public:
     int harvests() const noexcept { return total_harvests; }
 
     void apply_tuning_json(const JsonValue& o) {
-        if (const auto* v = o.find("patrol_only")) cfg.patrol_only = v->as_bool(cfg.patrol_only);
-        if (const auto* v = o.find("harvest_sides")) cfg.harvest_sides = v->as_string_or(cfg.harvest_sides);
-        if (const auto* v = o.find("steps_per_stop")) {
-            cfg.steps_per_stop = std::clamp(v->as_int(cfg.steps_per_stop), 1, 6);
-        }
-        if (const auto* v = o.find("hold_pickup_seconds")) {
-            cfg.hold_pickup_seconds = std::clamp(v->as_double(cfg.hold_pickup_seconds), 0.35, 1.50);
-        }
-        if (const auto* v = o.find("max_steps")) cfg.max_steps = std::max(0, v->as_int(cfg.max_steps));
-        if (const auto* v = o.find("max_harvests")) cfg.max_harvests = std::max(0, v->as_int(cfg.max_harvests));
-        if (const auto* v = o.find("dead_end_mode")) cfg.dead_end_mode = v->as_string_or(cfg.dead_end_mode);
-        if (const auto* v = o.find("side_turn_radius")) {
-            side_turn_radius = std::clamp(v->as_double(side_turn_radius), 0.15, 0.85);
-        }
-        if (const auto* v = o.find("side_turn_duration_s")) {
-            side_turn_duration_s = std::clamp(v->as_double(side_turn_duration_s), 0.03, 0.25);
-        }
+        cfg.patrol_only = common::json_bool(o, "patrol_only", cfg.patrol_only);
+        cfg.harvest_sides = common::json_string(o, "harvest_sides", cfg.harvest_sides);
+        cfg.steps_per_stop = std::clamp(common::json_int(o, "steps_per_stop", cfg.steps_per_stop), 1, 6);
+        cfg.hold_pickup_seconds =
+            std::clamp(common::json_double(o, "hold_pickup_seconds", cfg.hold_pickup_seconds), 0.35, 1.50);
+        cfg.max_steps = std::max(0, common::json_int(o, "max_steps", cfg.max_steps));
+        cfg.max_harvests = std::max(0, common::json_int(o, "max_harvests", cfg.max_harvests));
+        cfg.dead_end_mode = common::json_string(o, "dead_end_mode", cfg.dead_end_mode);
+        side_turn_radius = std::clamp(common::json_double(o, "side_turn_radius", side_turn_radius), 0.15, 0.85);
+        side_turn_duration_s =
+            std::clamp(common::json_double(o, "side_turn_duration_s", side_turn_duration_s), 0.03, 0.25);
     }
 
     nav::WhiteLineHookResult on_start_ready(Image& frame,

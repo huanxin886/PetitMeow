@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../task_internal.hpp"
+#include "../task_service_bundle.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -39,7 +40,21 @@ public:
           width_(ctx.mapper->frame_width()),
           height_(ctx.mapper->frame_height()),
           scale_(safe_.h / 720.0),
-          deadline_(ctx.clock->now_s() + 60.0 * cfg.effective_max_total_minutes()) {}
+          bundle_(ctx, ctx.clock->now_s() + 60.0 * cfg.effective_max_total_minutes()) {
+        bundle_.init_eat(make_woodcut_eat_config());
+        bundle_.set_extra_stop([this]() {
+            return ctx_.mapper->safe_rect() != safe_ ||
+                   ctx_.mapper->frame_width() != width_ ||
+                   ctx_.mapper->frame_height() != height_;
+        });
+        bundle_.set_capture_override([this]() -> Result<Image> {
+            Image f = capture();
+            if (f.empty()) {
+                return Result<Image>::failure(ErrorCode::PerceptionEmptyFrame, log_prefix_ + "抓帧失败");
+            }
+            return Result<Image>::success(std::move(f));
+        });
+    }
 
     [[nodiscard]] static services::AutoEatServiceConfig make_woodcut_eat_config() noexcept {
         services::AutoEatServiceConfig ecfg{};
@@ -52,25 +67,22 @@ public:
     [[nodiscard]] int width() const noexcept { return width_; }
     [[nodiscard]] int height() const noexcept { return height_; }
     [[nodiscard]] double scale() const noexcept { return scale_; }
-    [[nodiscard]] double deadline() const noexcept { return deadline_; }
+    [[nodiscard]] double deadline() const noexcept { return bundle_.deadline(); }
 
-    [[nodiscard]] double now() const { return ctx_.clock->now_s(); }
+    [[nodiscard]] double now() const { return bundle_.now_s(); }
 
     [[nodiscard]] int server_minute() const noexcept {
         return cfg_.now_epoch_sec_override > 0
-                   ? static_cast<int>(((cfg_.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
+                   ? common::utc8_minute_of_day(cfg_.now_epoch_sec_override)
                    : -1;
     }
 
     [[nodiscard]] bool stopped() const {
-        return ctx_.should_stop() || now() >= deadline_ ||
-               ctx_.mapper->safe_rect() != safe_ ||
-               ctx_.mapper->frame_width() != width_ ||
-               ctx_.mapper->frame_height() != height_;
+        return bundle_.stopped();
     }
 
     [[nodiscard]] bool custom_deadline_reached() const {
-        return cfg_.custom_stop && !ctx_.should_stop() && now() >= deadline_ &&
+        return cfg_.custom_stop && !ctx_.should_stop() && now() >= bundle_.deadline() &&
                ctx_.mapper->safe_rect() == safe_ &&
                ctx_.mapper->frame_width() == width_ &&
                ctx_.mapper->frame_height() == height_;
@@ -121,17 +133,8 @@ public:
         return perception::default_ui_lexicon().is_bag_or_tool_stop(perception::extract_ocr_texts(hits));
     }
 
-    [[nodiscard]] services::ServiceContext make_service_context() {
-        services::ServiceContext sctx = petit::detail::make_service_context(ctx_);
-        sctx.capture_frame = [this]() -> Result<Image> {
-            Image f = capture();
-            if (f.empty()) {
-                return Result<Image>::failure(ErrorCode::PerceptionEmptyFrame, log_prefix_ + "抓帧失败");
-            }
-            return Result<Image>::success(std::move(f));
-        };
-        sctx.is_stopping = [this]() { return stopped(); };
-        return sctx;
+    [[nodiscard]] services::ServiceContext& make_service_context() noexcept {
+        return bundle_.sctx();
     }
 
     [[nodiscard]] services::GuardPolicy make_eat_policy(bool allow_eat_flag, VirtualJoystick& joy) const {
@@ -144,12 +147,9 @@ public:
 
     [[nodiscard]] bool is_low_stamina_now(const ImageView& view, VirtualJoystick& joy) {
         if (!ctx_.food || view.empty()) return false;
-        eat_service_.bag_backoff() = ctx_.food->bag_backoff();
-        services::ServiceContext sctx = make_service_context();
-        perception::FramePerception fp;
-        fp.reset_for_frame(view, next_frame_seq());
-        const auto v = eat_service_.evaluate_stamina(
-            sctx, fp, make_eat_policy(/*allow_eat_flag=*/true, joy), now());
+        bundle_.reset_frame(view);
+        const auto v = bundle_.evaluate_stamina_synced(
+            make_eat_policy(/*allow_eat_flag=*/true, joy), now());
         if (v.decision == services::StaminaDecision::LatchSuppressed ||
             v.decision == services::StaminaDecision::CooldownActive) {
             return false;
@@ -159,14 +159,8 @@ public:
 
     [[nodiscard]] bool try_safe_eat(Image& cur, VirtualJoystick& joy, bool log_unconfirmed = true) {
         if (!ctx_.food || cur.empty()) return false;
-        auto& backoff = ctx_.food->bag_backoff();
-        eat_service_.bag_backoff() = backoff;
-        services::ServiceContext sctx = make_service_context();
-        perception::FramePerception fp;
-        fp.reset_for_frame(cur.view(), next_frame_seq());
         const services::GuardPolicy policy = make_eat_policy(cfg_.auto_eat, joy);
-        const auto er = eat_service_.execute_eat(sctx, fp, policy, now(), /*force_attempt=*/false);
-        backoff = eat_service_.bag_backoff();
+        const auto er = bundle_.execute_eat_synced(cur.view(), policy, now(), /*force_attempt=*/false);
         if (er.outcome == services::EatOutcome::AteRestored || er.outcome == services::EatOutcome::NotNeeded) {
             return capture_settled(cur, 0.10, /*require_change=*/false);
         }
@@ -191,10 +185,8 @@ public:
 
     [[nodiscard]] bool probe_axe_ready(const ImageView& view) {
         if (view.empty() || stopped()) return false;
-        services::ServiceContext sctx = make_service_context();
-        perception::FramePerception fp;
-        fp.reset_for_frame(view, next_frame_seq());
-        return tool_service_.probe_axe_ready(sctx, fp);
+        bundle_.reset_frame(view);
+        return bundle_.tool().probe_axe_ready(bundle_.sctx(), bundle_.fp());
     }
 
     [[nodiscard]] bool ensure_axe_equipped(Image& frame, VirtualJoystick& joy) {
@@ -260,9 +252,7 @@ public:
     }
 
     [[nodiscard]] std::uint64_t next_frame_seq() noexcept {
-        ++frame_seq_;
-        if (frame_seq_ == 0u) frame_seq_ = 1u;
-        return frame_seq_;
+        return bundle_.next_frame_seq();
     }
 
 private:
@@ -273,10 +263,7 @@ private:
     int width_ = 0;
     int height_ = 0;
     double scale_ = 1.0;
-    double deadline_ = 0.0;
-    std::uint64_t frame_seq_ = 0;
-    services::AutoEatService eat_service_{make_woodcut_eat_config()};
-    services::ToolService tool_service_{};
+    petit::detail::TaskServiceBundle bundle_;
 };
 
 } // namespace petit::nav

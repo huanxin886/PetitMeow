@@ -4,6 +4,10 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <string_view>
+
+#include "petit/common/text/number_parse.hpp"
 
 namespace petit::common {
 
@@ -118,5 +122,46 @@ private:
     double last_fire_s_ = 0.0;
     bool has_fired_ = false;
 };
+
+// 将 Unix 秒级时间戳换算为 UTC+8 当日分钟数 [0, 1439]（全 int64 范围无溢出、负数时间戳正确向下取整）。
+[[nodiscard]] inline int utc8_minute_of_day(std::int64_t epoch_sec) noexcept {
+    constexpr std::int64_t kSecondsPerDay = 86400;
+    constexpr std::int64_t kUtc8OffsetSec = 8 * 3600;
+    const std::int64_t sec_mod = ((epoch_sec % kSecondsPerDay) + kSecondsPerDay) % kSecondsPerDay;
+    const std::int64_t utc8_sec = (sec_mod + kUtc8OffsetSec) % kSecondsPerDay;
+    return static_cast<int>(utc8_sec / 60);
+}
+
+// 严格解析 "HH:MM-HH:MM" 日出日落时间区间（分钟数 [0, 1439] 且日出 != 日落；失败时不修改输出参数）。
+[[nodiscard]] inline bool parse_sun_hours_hhmm(std::string_view raw,
+                                               int& out_sunrise,
+                                               int& out_sunset) noexcept {
+    if (raw.size() != 11u || raw[5] != '-') {
+        return false;
+    }
+    auto parse_hm = [](std::string_view part) noexcept -> std::optional<int> {
+        if (part.size() != 5u || part[2] != ':') {
+            return std::nullopt;
+        }
+        auto is_digit = [](char c) noexcept { return c >= '0' && c <= '9'; };
+        if (!is_digit(part[0]) || !is_digit(part[1]) || !is_digit(part[3]) || !is_digit(part[4])) {
+            return std::nullopt;
+        }
+        const auto h = parse_int(part.substr(0, 2));
+        const auto m = parse_int(part.substr(3, 2));
+        if (!h.has_value() || !m.has_value() || *h < 0 || *h > 23 || *m < 0 || *m > 59) {
+            return std::nullopt;
+        }
+        return *h * 60 + *m;
+    };
+    const auto rise = parse_hm(raw.substr(0, 5));
+    const auto set = parse_hm(raw.substr(6, 5));
+    if (!rise.has_value() || !set.has_value() || *rise == *set) {
+        return false;
+    }
+    out_sunrise = *rise;
+    out_sunset = *set;
+    return true;
+}
 
 } // namespace petit::common

@@ -17,7 +17,9 @@
 #include <system_error>
 #include <utility>
 
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/common/io/binary_le.hpp"
+#include "petit/common/math/checked.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/json_lite.hpp"
@@ -32,41 +34,13 @@ constexpr std::uint32_t kMaxBtidRegions = 1u << 20;
 constexpr std::int32_t kMaxNvdbPolysPerTile = 1 << 20;
 constexpr std::int32_t kMaxNvdbVertsPerTile = 1 << 22;
 
+using petit::common::checked_add;
+using petit::common::checked_mul;
 using petit::common::read_le16;
 using petit::common::read_le32;
-
-std::int32_t read_i32(const std::uint8_t* p) {
-    const std::uint32_t u = read_le32(p);
-    std::int32_t v = 0;
-    std::memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
-std::int16_t read_i16(const std::uint8_t* p) {
-    const std::uint16_t u = read_le16(p);
-    std::int16_t v = 0;
-    std::memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
-float read_f32(const std::uint8_t* p) {
-    const std::uint32_t u = read_le32(p);
-    float v = 0.0f;
-    std::memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
-bool checked_add(std::size_t a, std::size_t b, std::size_t& out) {
-    if (a > std::numeric_limits<std::size_t>::max() - b) return false;
-    out = a + b;
-    return true;
-}
-
-bool checked_mul(std::size_t a, std::size_t b, std::size_t& out) {
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) return false;
-    out = a * b;
-    return true;
-}
+using petit::common::read_le_f32;
+using petit::common::read_le_i16;
+using petit::common::read_le_i32;
 
 int round_csharp(double v) {
     return static_cast<int>(std::nearbyint(v));
@@ -510,22 +484,25 @@ Result<std::vector<BtidCell>> parse_btid(std::span<const std::uint8_t> data, con
     std::size_t offset = 24;
     std::vector<BtidCell> cells;
     for (std::uint32_t region = 0; region < regions; ++region) {
-        if (offset + 24 > data.size()) {
+        std::size_t hdr_end = 0;
+        if (!checked_add(offset, 24u, hdr_end) || hdr_end > data.size()) {
             return Result<std::vector<BtidCell>>::failure("BTID region 头部截断");
         }
         const std::uint32_t count = read_le32(data.data() + offset + 20);
-        offset += 24;
+        offset = hdr_end;
         std::size_t byte_len = 0;
+        std::size_t end_off = 0;
         if (!checked_mul(static_cast<std::size_t>(count), 4u, byte_len) ||
-            offset + byte_len > data.size()) {
+            !checked_add(offset, byte_len, end_off) ||
+            end_off > data.size()) {
             return Result<std::vector<BtidCell>>::failure("BTID region 单元截断");
         }
         cells.reserve(cells.size() + count);
         for (std::uint32_t i = 0; i < count; ++i) {
             const std::uint8_t* p = data.data() + offset + static_cast<std::size_t>(i) * 4u;
             BtidCell cell{};
-            cell.gx = read_i16(p);
-            cell.gz = read_i16(p + 2);
+            cell.gx = read_le_i16(p);
+            cell.gz = read_le_i16(p + 2);
             cells.push_back(cell);
         }
         offset += byte_len;
@@ -595,13 +572,13 @@ Result<std::vector<NavPolygon>> parse_nvdb(std::span<const std::uint8_t> data,
                 data[start + 3] != 'D') {
                 return Result<std::vector<NavPolygon>>::failure("不支持的 navmesh tile magic");
             }
-            const std::int32_t tile_version = read_i32(data.data() + start + 4);
+            const std::int32_t tile_version = read_le_i32(data.data() + start + 4);
             if (tile_version != kNvdbTileVersion) {
                 return Result<std::vector<NavPolygon>>::failure(
                     "不支持的 navmesh tile version: " + std::to_string(tile_version));
             }
-            const std::int32_t n_poly = read_i32(data.data() + start + 20);
-            const std::int32_t n_vert = read_i32(data.data() + start + 24);
+            const std::int32_t n_poly = read_le_i32(data.data() + start + 20);
+            const std::int32_t n_vert = read_le_i32(data.data() + start + 24);
             if (n_poly < 0 || n_vert < 0 || n_poly > kMaxNvdbPolysPerTile ||
                 n_vert > kMaxNvdbVertsPerTile) {
                 return Result<std::vector<NavPolygon>>::failure("NVDB 顶点/多边形数量非法");
@@ -621,8 +598,8 @@ Result<std::vector<NavPolygon>> parse_nvdb(std::span<const std::uint8_t> data,
             for (std::int32_t v = 0; v < n_vert; ++v) {
                 const std::uint8_t* p = data.data() + verts_start +
                                         static_cast<std::size_t>(v) * 12u;
-                verts[static_cast<std::size_t>(v)] = {read_f32(p), read_f32(p + 4),
-                                                      read_f32(p + 8)};
+                verts[static_cast<std::size_t>(v)] = {read_le_f32(p), read_le_f32(p + 4),
+                                                      read_le_f32(p + 8)};
             }
             for (std::int32_t p = 0; p < n_poly; ++p) {
                 const std::uint8_t* po = data.data() + poly_start +
@@ -1211,7 +1188,12 @@ Result<bool> write_manifest(const fs::path& path,
         }
         out << "\n";
     }
-    return atomic_write_text(path, out.str());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, out.str(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 } // namespace
@@ -1249,7 +1231,15 @@ Result<bool> save_active_account_uid(const fs::path& snapshot_root, std::string_
     }
     std::error_code ec;
     fs::create_directories(snapshot_root, ec);
-    return atomic_write_text(snapshot_root / "active_uid.txt", clean + "\n");
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            snapshot_root / "active_uid.txt",
+            clean + "\n",
+            petit::common::AtomicWriteMode::Fast,
+            &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 std::string resolve_active_account_uid(const fs::path& snapshot_root,
@@ -4671,7 +4661,12 @@ Result<bool> save_terrain_model_sidecar(const fs::path& island_dir,
                                         bool terrain_only) {
     const std::string json =
         terrain_stats_json(model, fusion, &mapping, rebuild_tier, terrain_only);
-    return atomic_write_text(island_dir / "bpp_terrain.json", json);
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            island_dir / "bpp_terrain.json", json, petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<bool> save_terrain_model_sidecar(const fs::path& island_dir,

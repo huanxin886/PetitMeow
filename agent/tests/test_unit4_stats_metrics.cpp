@@ -7,7 +7,7 @@
 
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
-#include "../src/tasks/task_internal.hpp"
+#include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 using namespace petit;
 

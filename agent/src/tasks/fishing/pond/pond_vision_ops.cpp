@@ -239,28 +239,6 @@ bool has_forward_route_continuation(const ImageView& line_mask,
 
 bool elapsed(TaskContext& ctx, double deadline) { return ctx.clock->now_s() >= deadline; }
 
-bool parse_sun_hours_hhmm(std::string_view text, int& out_sunrise, int& out_sunset) {
-    auto minutes = [&](std::size_t i) -> int {
-        auto digit = [&](std::size_t k) {
-            return i + k < text.size() && text[i + k] >= '0' && text[i + k] <= '9';
-        };
-        if (!digit(0) || !digit(1) || i + 2 >= text.size() || text[i + 2] != ':' ||
-            !digit(3) || !digit(4)) {
-            return -1;
-        }
-        const int h = 10 * (text[i] - '0') + (text[i + 1] - '0');
-        const int m = 10 * (text[i + 3] - '0') + (text[i + 4] - '0');
-        return (h < 24 && m < 60) ? (60 * h + m) : -1;
-    };
-    if (text.size() != 11 || text[5] != '-') return false;
-    const int rise = minutes(0);
-    const int set = minutes(6);
-    if (rise < 0 || set < 0 || rise == set) return false;
-    out_sunrise = rise;
-    out_sunset = set;
-    return true;
-}
-
 bool water_valid(const RiverSegmentResult& river) {
     return !river.rejected_map_overlay && !river.rejected_coastal_beach &&
            river.river_ratio >= 0.025 && !river.mask_small.empty();

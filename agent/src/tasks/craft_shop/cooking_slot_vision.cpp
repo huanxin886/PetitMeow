@@ -1,0 +1,473 @@
+#include "petit/cooking_task.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace petit {
+
+namespace {
+
+double dist3_bgr(const std::array<double, 3>& a, const std::array<double, 3>& b) {
+    const double d0 = a[0] - b[0];
+    const double d1 = a[1] - b[1];
+    const double d2 = a[2] - b[2];
+    return std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+}
+
+// 将 OpenCV 8-bit H ∈ [0,179] 划分到 5 个宽容扇区，使蓝(93)/紫(144)/金(22) 稳居各自扇区中心。
+int hue_sector_5(int h) {
+    if (h <= 9 || h >= 161) return 0;   // 红/粉/玫红
+    if (h <= 38) return 1;              // 橙/金黄
+    if (h <= 75) return 2;              // 黄绿/翠绿
+    if (h <= 114) return 3;             // 青/蓝
+    return 4;                           // 靛/紫
+}
+
+} // namespace
+
+// ---- MobileCookingVision 份数「+」几何检测与右侧食材槽品质安全检测 ----
+
+std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_button(
+    const ImageView& frame,
+    const CoordMapper& mapper,
+    const std::optional<CookStartButtonHit>& cook_btn,
+    double horizontal_scale) const {
+    if (frame.empty() || frame.channels() < 3) return std::nullopt;
+    const auto btn = cook_btn.has_value() ? cook_btn : detect_cook_button(frame, mapper);
+    if (!btn.has_value() || !btn->enabled) return std::nullopt;
+
+    const double s = std::max(0.25, mapper.scale());
+    const double h_scale = (std::isfinite(horizontal_scale) && horizontal_scale > 0.0)
+                               ? std::clamp(horizontal_scale, 0.35, 1.0)
+                               : 1.0;
+    const bool need_desquash = (h_scale < 0.999);
+    const int bx = btn->box.x;
+    const int bcy = btn->click_pt.y;
+    // #759/#1311：不同语言开始烹饪按钮模板裁切宽度不同，x 范围同时覆盖按钮左偏与 HUD 固定锚点；
+    // 超宽屏横向压缩帧（h_scale < 1.0）按 h_scale 收缩横向 ROI 并在反拉伸（desquash）后保持圆形与十字对比度校验。
+    const Point hud_plus = mapper.map_point(kQuantityPlusPoint720);
+    const int rel_x0 = static_cast<int>(std::lround(bx - 148.0 * s * h_scale));
+    const int rel_x1 = static_cast<int>(std::lround(bx - 74.0 * s * h_scale));
+    const int hud_x0 = static_cast<int>(std::lround(hud_plus.x - 32.0 * s * h_scale));
+    const int hud_x1 = static_cast<int>(std::lround(hud_plus.x + 32.0 * s * h_scale));
+    const int x0 = std::clamp(std::min(rel_x0, hud_x0), 0, frame.width());
+    const int x1 = std::clamp(std::max(rel_x1, hud_x1), 0, frame.width());
+    const int y0 = std::clamp(static_cast<int>(std::lround(bcy - 26.0 * s)), 0, frame.height());
+    const int y1 = std::clamp(static_cast<int>(std::lround(bcy + 42.0 * s)), 0, frame.height());
+    const int raw_w = x1 - x0;
+    const int raw_h = y1 - y0;
+    const int min_w = std::max(10, static_cast<int>(std::lround(22.0 * s)));
+    const int max_w = std::max(min_w + 4, static_cast<int>(std::lround(48.0 * s)));
+    const int min_h = std::max(10, static_cast<int>(std::lround(20.0 * s)));
+    const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(48.0 * s)));
+    const int min_area = std::max(60, static_cast<int>(std::lround(240.0 * s * s)));
+    if (raw_w < std::max(6, static_cast<int>(std::lround(min_w * h_scale))) || raw_h < min_h) {
+        return std::nullopt;
+    }
+
+    Image desquashed_roi;
+    ImageView roi_view = frame.subview({x0, y0, raw_w, raw_h});
+    if (need_desquash) {
+        const int target_w = std::max(raw_w, static_cast<int>(std::lround(static_cast<double>(raw_w) / h_scale)));
+        desquashed_roi = resize(roi_view, target_w, raw_h, InterpMode::Bilinear);
+        if (desquashed_roi.empty()) return std::nullopt;
+        roi_view = desquashed_roi.view();
+    }
+    const int roi_w = roi_view.width();
+    const int roi_h = roi_view.height();
+    if (roi_w < min_w || roi_h < min_h) return std::nullopt;
+    const double x_ratio = static_cast<double>(raw_w) / static_cast<double>(std::max(1, roi_w));
+
+    Image white_mask(roi_w, roi_h, 1, 0);
+    for (int y = 0; y < roi_h; ++y) {
+        std::uint8_t* mr = white_mask.row(y);
+        for (int x = 0; x < roi_w; ++x) {
+            const std::uint8_t* p = roi_view.ptr(x, y);
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+            if (sat <= kQuantityPlusWhiteMaxSat && v >= kQuantityPlusWhiteMinVal) {
+                mr[x] = 255;
+            }
+        }
+    }
+
+    const auto comps = connected_components(white_mask.view());
+    if (comps.empty()) return std::nullopt;
+
+    const int rad = std::max(6, static_cast<int>(std::lround(12.0 * s)));
+    const double expected_cx = static_cast<double>(bx) - kQuantityPlusRelDx720 * s * h_scale;
+    const double expected_cy = static_cast<double>(bcy) + kQuantityPlusRelDy720 * s;
+
+    bool has_best = false;
+    double best_dist = 1e9;
+    QuantityPlusButtonHit best_hit{};
+
+    for (const auto& c : comps) {
+        if (c.area < min_area || c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) {
+            continue;
+        }
+        const double aspect = static_cast<double>(c.w) / static_cast<double>(std::max(1, c.h));
+        const double fill = static_cast<double>(c.area) / static_cast<double>(std::max(1, c.w * c.h));
+        if (aspect < 0.65 || aspect > 1.45 || fill < 0.40 || fill > 0.88) {
+            continue;
+        }
+
+        // 计算白色圆盘像素质心，保证与实机标定圆心一致。
+        double sum_x = 0.0;
+        double sum_y = 0.0;
+        int cnt = 0;
+        for (int yy = c.y; yy < c.y + c.h; ++yy) {
+            const std::uint8_t* mr = white_mask.row(yy);
+            for (int xx = c.x; xx < c.x + c.w; ++xx) {
+                if (mr[xx] != 0) {
+                    sum_x += static_cast<double>(xx);
+                    sum_y += static_cast<double>(yy);
+                    ++cnt;
+                }
+            }
+        }
+        if (cnt <= 0) continue;
+        const double cx_roi = sum_x / static_cast<double>(cnt);
+        const double cy_roi = sum_y / static_cast<double>(cnt);
+        const int icx_roi = static_cast<int>(std::lround(cx_roi));
+        const int icy_roi = static_cast<int>(std::lround(cy_roi));
+        if (icx_roi - rad < 0 || icx_roi + rad >= roi_w ||
+            icy_roi - rad < 0 || icy_roi + rad >= roi_h) {
+            continue;
+        }
+
+        double diag_sum = 0.0;
+        double cross_sum = 0.0;
+        int diag_cnt = 0;
+        int cross_cnt = 0;
+        for (int dy = -rad; dy <= rad; ++dy) {
+            for (int dx = -rad; dx <= rad; ++dx) {
+                const double rx = static_cast<double>(dx) / s;
+                const double ry = static_cast<double>(dy) / s;
+                const double adx = std::abs(rx);
+                const double ady = std::abs(ry);
+                const double d = std::hypot(rx, ry);
+                const bool is_cross = (adx <= 2.0 && ady <= 6.0) || (ady <= 2.0 && adx <= 6.0);
+                const bool is_diag = (d >= 6.0 && d <= 11.0 && adx >= 4.0 && ady >= 4.0);
+                if (!is_cross && !is_diag) continue;
+                const std::uint8_t* p = roi_view.ptr(icx_roi + dx, icy_roi + dy);
+                const double v = static_cast<double>(std::max({p[0], p[1], p[2]}));
+                if (is_cross) {
+                    cross_sum += v;
+                    ++cross_cnt;
+                } else {
+                    diag_sum += v;
+                    ++diag_cnt;
+                }
+            }
+        }
+        if (diag_cnt <= 0 || cross_cnt <= 0) continue;
+        const double diag_v = diag_sum / static_cast<double>(diag_cnt);
+        const double cross_v = cross_sum / static_cast<double>(cross_cnt);
+        const double contrast = diag_v - cross_v;
+        if (diag_v < kQuantityPlusDiagMinVal || cross_v > kQuantityPlusCrossMaxVal ||
+            contrast < kQuantityPlusContrastMin) {
+            continue;
+        }
+
+        const int abs_cx = x0 + static_cast<int>(std::lround(cx_roi * x_ratio));
+        const int abs_cy = y0 + icy_roi;
+        const double dist = std::hypot(static_cast<double>(abs_cx) - expected_cx,
+                                       static_cast<double>(abs_cy) - expected_cy);
+        QuantityPlusButtonHit cand{
+            {abs_cx, abs_cy},
+            {
+                x0 + static_cast<int>(std::lround(static_cast<double>(c.x) * x_ratio)),
+                y0 + c.y,
+                std::max(1, static_cast<int>(std::lround(static_cast<double>(c.w) * x_ratio))),
+                c.h,
+            },
+            contrast,
+            diag_v,
+            cross_v,
+        };
+        if (!has_best || dist < best_dist || (std::abs(dist - best_dist) < 1.0 && contrast > best_hit.contrast)) {
+            has_best = true;
+            best_dist = dist;
+            best_hit = cand;
+        }
+    }
+    return has_best ? std::optional<QuantityPlusButtonHit>(best_hit) : std::nullopt;
+}
+
+MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(
+    const std::vector<std::array<double, 3>>& bgr_pixels) {
+    MobileIngredientSlot out{};
+    if (bgr_pixels.empty()) return out;
+
+    int n_purple = 0;
+    int n_gold = 0;
+    int n_blue = 0;
+    int n_normal = 0;
+    int n_chromatic_other = 0;
+    std::array<int, 5> hue_counts{};
+
+    for (const auto& px : bgr_pixels) {
+        const double b = px[0], g = px[1], r = px[2];
+        const double max_c = std::max({b, g, r});
+        const double min_c = std::min({b, g, r});
+
+        const bool is_purple =
+            (dist3_bgr(px, CookingDetector::kSlotSwatchPurpleBgr) <= 24.0) ||
+            ((b - g) >= 16.0 && (r - g) >= 14.0 && max_c >= 100.0 && max_c <= 215.0);
+        const bool is_gold =
+            (dist3_bgr(px, CookingDetector::kSlotSwatchGoldBgr) <= 28.0) ||
+            ((r - b) >= 90.0 && (g - b) >= 65.0 && r >= 155.0 && g >= 120.0 && b <= 115.0);
+        const bool is_blue =
+            !is_purple && !is_gold &&
+            ((dist3_bgr(px, CookingDetector::kSlotSwatchBlueBgr) <= 24.0) ||
+             ((b - r) >= 35.0 && (g - r) >= 30.0 && std::abs(b - g) <= 22.0 && b >= 145.0 && b <= 220.0));
+        const bool is_normal =
+            !is_purple && !is_gold && !is_blue &&
+            ((dist3_bgr(px, CookingDetector::kSlotSwatchNormalBgr) <= 22.0) ||
+             ((max_c - min_c) <= 18.0 && max_c >= 172.0 && max_c <= 228.0));
+
+        if (is_purple) ++n_purple;
+        if (is_gold) ++n_gold;
+        if (is_blue) ++n_blue;
+        if (is_normal) ++n_normal;
+
+        const auto cb = static_cast<std::uint8_t>(std::clamp(std::lround(b), 0L, 255L));
+        const auto cg = static_cast<std::uint8_t>(std::clamp(std::lround(g), 0L, 255L));
+        const auto cr = static_cast<std::uint8_t>(std::clamp(std::lround(r), 0L, 255L));
+        std::uint8_t h = 0, sat = 0, v = 0;
+        bgr_to_hsv_pixel(cb, cg, cr, h, sat, v);
+        if (sat >= 42 && v >= 90) {
+            ++hue_counts[static_cast<std::size_t>(hue_sector_5(h))];
+        }
+        if (!is_purple && !is_gold && !is_blue && !is_normal && sat >= 55 && v >= 85) {
+            ++n_chromatic_other;
+        }
+    }
+
+    const double inv = 1.0 / static_cast<double>(bgr_pixels.size());
+    out.purple_ratio = static_cast<double>(n_purple) * inv;
+    out.gold_ratio = static_cast<double>(n_gold) * inv;
+    out.blue_ratio = static_cast<double>(n_blue) * inv;
+    out.normal_ratio = static_cast<double>(n_normal) * inv;
+    out.chromatic_other_ratio = static_cast<double>(n_chromatic_other) * inv;
+
+    int distinct_buckets = 0;
+    for (int cnt : hue_counts) {
+        if (static_cast<double>(cnt) * inv >= 0.12) {
+            ++distinct_buckets;
+        }
+    }
+    out.distinct_hue_buckets = distinct_buckets;
+
+    // 炫彩/焕彩食材判定：多色相虹彩渐变或高彩非四档标准色，在任何品质上限下绝对阻断。
+    const bool multi_hue_radiant =
+        (distinct_buckets >= 2) ||
+        (out.gold_ratio >= 0.12 && out.purple_ratio >= 0.12) ||
+        ((out.gold_ratio >= 0.15 || out.purple_ratio >= 0.15) &&
+         (out.blue_ratio >= 0.15 || out.chromatic_other_ratio >= 0.15)) ||
+        (out.chromatic_other_ratio >= 0.45);
+    if (multi_hue_radiant) {
+        out.rarity = MobileCookSlotRarity::Radiant;
+        return out;
+    }
+
+    if (out.gold_ratio >= CookingDetector::kSlotNormalMinRatio &&
+        out.purple_ratio < CookingDetector::kSlotRareContaminationMax &&
+        out.blue_ratio < 0.12 && out.chromatic_other_ratio < 0.15) {
+        out.rarity = MobileCookSlotRarity::Gold;
+    } else if (out.purple_ratio >= CookingDetector::kSlotNormalMinRatio &&
+               out.gold_ratio < CookingDetector::kSlotRareContaminationMax &&
+               out.blue_ratio < 0.12 && out.chromatic_other_ratio < 0.15) {
+        out.rarity = MobileCookSlotRarity::Purple;
+    } else if (out.blue_ratio >= CookingDetector::kSlotNormalMinRatio &&
+               out.purple_ratio < CookingDetector::kSlotRareContaminationMax &&
+               out.gold_ratio < CookingDetector::kSlotRareContaminationMax &&
+               out.chromatic_other_ratio < 0.15) {
+        out.rarity = MobileCookSlotRarity::Blue;
+    } else if (out.normal_ratio >= CookingDetector::kSlotNormalMinRatio &&
+               out.purple_ratio < CookingDetector::kSlotRareContaminationMax &&
+               out.gold_ratio < CookingDetector::kSlotRareContaminationMax &&
+               out.blue_ratio < CookingDetector::kSlotRareContaminationMax &&
+               out.chromatic_other_ratio < 0.15) {
+        out.rarity = MobileCookSlotRarity::Normal;
+    } else {
+        out.rarity = MobileCookSlotRarity::Unknown;
+    }
+    return out;
+}
+
+MobileSlotSafetyReport MobileCookingVision::inspect_slots(const ImageView& frame_bgr,
+                                                          const CoordMapper& mapper,
+                                                          CookMaxQuality max_quality) {
+    MobileSlotSafetyReport rep{};
+    rep.max_quality = max_quality;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        rep.blocked_reason = "no_slots";
+        return rep;
+    }
+
+    const double s = std::max(0.25, mapper.scale());
+    const double vs = std::max(0.50, mapper.vertical_scale());
+    const int rad = std::max(10, static_cast<int>(std::lround(kSlotPatchRadius720 * s)));
+    const int nms_dy = std::max(14, static_cast<int>(std::lround(kSlotNmsMinDy720 * s * vs)));
+    const int probe_dx = std::max(6, static_cast<int>(std::lround(kSlotProbeDx720 * s)));
+    constexpr double kRimMinRatio = 0.62;
+    constexpr double kRimMinContrast = 24.0;
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+
+    // 移动端实机标定左弧采样环：r_rim = 38..41, r_bg = 31..35（非 16:9 窄屏按 vs 适配椭圆纵轴）。
+    std::vector<std::pair<int, int>> rim_offs;
+    std::vector<std::pair<int, int>> bg_offs;
+    const double r_rim_lo = kSlotRimRadiusLo720 * s;
+    const double r_rim_hi = kSlotRimRadiusHi720 * s;
+    const double r_bg_lo = kSlotBgRadiusLo720 * s;
+    const double r_bg_hi = kSlotBgRadiusHi720 * s;
+    for (int dy = -rad; dy <= rad; ++dy) {
+        for (int dx = -rad; dx <= rad; ++dx) {
+            const double ang = std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * kRadToDeg;
+            if (ang < 100.0 && ang > -90.0) continue;
+            const double d = std::hypot(static_cast<double>(dx), static_cast<double>(dy) / vs);
+            if (d >= r_rim_lo && d <= r_rim_hi) rim_offs.emplace_back(dx, dy);
+            if (d >= r_bg_lo && d <= r_bg_hi) bg_offs.emplace_back(dx, dy);
+        }
+    }
+    if (rim_offs.empty() || bg_offs.empty()) {
+        rep.blocked_reason = "no_slots";
+        return rep;
+    }
+
+    struct SlotCand { double score; int cx; int cy; };
+    std::vector<SlotCand> cands;
+    for (int y720 = kSlotScanYMin720; y720 <= kSlotScanYMax720; y720 += 2) {
+        double best_sc = 0.0;
+        int best_cx = 0;
+        int best_cy = 0;
+        for (double rdx : kSlotRightDxCandidates720) {
+            const Point c = mapper.map_point({Anchor::TopRight, rdx, static_cast<double>(y720)});
+            if (c.x - rad < 0 || c.x + rad >= frame_bgr.width() ||
+                c.y - rad < 0 || c.y + rad >= frame_bgr.height()) {
+                continue;
+            }
+            const std::uint8_t* p0 = frame_bgr.ptr(c.x - probe_dx, c.y);
+            if (!(p0[0] > 195 && p0[1] > 215 && p0[2] > 220)) continue;
+
+            int rim_ok = 0;
+            double rim_mean[3] = {0.0, 0.0, 0.0};
+            for (const auto& [ox, oy] : rim_offs) {
+                const std::uint8_t* p = frame_bgr.ptr(c.x + ox, c.y + oy);
+                if (p[0] > 200 && p[1] > 220 && p[2] > 225) ++rim_ok;
+                rim_mean[0] += p[0];
+                rim_mean[1] += p[1];
+                rim_mean[2] += p[2];
+            }
+            const double rim_ratio = static_cast<double>(rim_ok) / static_cast<double>(rim_offs.size());
+            if (rim_ratio < kRimMinRatio) continue;
+
+            double bg_mean[3] = {0.0, 0.0, 0.0};
+            for (const auto& [ox, oy] : bg_offs) {
+                const std::uint8_t* p = frame_bgr.ptr(c.x + ox, c.y + oy);
+                bg_mean[0] += p[0];
+                bg_mean[1] += p[1];
+                bg_mean[2] += p[2];
+            }
+            const double inv_rim = 1.0 / static_cast<double>(rim_offs.size());
+            const double inv_bg = 1.0 / static_cast<double>(bg_offs.size());
+            const double d0 = rim_mean[0] * inv_rim - bg_mean[0] * inv_bg;
+            const double d1 = rim_mean[1] * inv_rim - bg_mean[1] * inv_bg;
+            const double d2 = rim_mean[2] * inv_rim - bg_mean[2] * inv_bg;
+            if (std::sqrt(d0 * d0 + d1 * d1 + d2 * d2) < kRimMinContrast) continue;
+
+            if (rim_ratio > best_sc) {
+                best_sc = rim_ratio;
+                best_cx = c.x;
+                best_cy = c.y;
+            }
+        }
+        if (best_sc >= kRimMinRatio) {
+            cands.push_back({best_sc, best_cx, best_cy});
+        }
+    }
+
+    std::sort(cands.begin(), cands.end(), [](const SlotCand& a, const SlotCand& b) {
+        return a.score > b.score;
+    });
+    std::vector<SlotCand> picked;
+    for (const auto& c : cands) {
+        bool clash = false;
+        for (const auto& p : picked) {
+            if (std::abs(c.cy - p.cy) < nms_dy) {
+                clash = true;
+                break;
+            }
+        }
+        if (!clash) picked.push_back(c);
+    }
+    std::sort(picked.begin(), picked.end(), [](const SlotCand& a, const SlotCand& b) {
+        return a.cy < b.cy;
+    });
+
+    std::vector<std::array<double, 3>> bg_px;
+    bg_px.reserve(bg_offs.size());
+    for (const auto& c : picked) {
+        bg_px.clear();
+        for (const auto& [ox, oy] : bg_offs) {
+            const std::uint8_t* p = frame_bgr.ptr(c.cx + ox, c.cy + oy);
+            bg_px.push_back({static_cast<double>(p[0]), static_cast<double>(p[1]), static_cast<double>(p[2])});
+        }
+        MobileIngredientSlot ins = classify_slot_bg_pixels(bg_px);
+        ins.center = {c.cx, c.cy};
+        ins.rim_score = c.score;
+        rep.slots.push_back(ins);
+    }
+
+    if (rep.slots.empty()) {
+        rep.blocked_reason = "no_slots";
+        return rep;
+    }
+    for (const auto& sl : rep.slots) {
+        if (sl.rarity == MobileCookSlotRarity::Radiant) {
+            rep.blocked_reason = "radiant_slot";
+            return rep;
+        }
+    }
+    if (!is_slot_rarity_allowed(MobileCookSlotRarity::Gold, max_quality)) {
+        for (const auto& sl : rep.slots) {
+            if (sl.rarity == MobileCookSlotRarity::Gold || sl.gold_ratio >= CookingDetector::kSlotRareBlockRatio) {
+                rep.blocked_reason = "gold_slot";
+                return rep;
+            }
+        }
+    }
+    if (!is_slot_rarity_allowed(MobileCookSlotRarity::Purple, max_quality)) {
+        for (const auto& sl : rep.slots) {
+            if (sl.rarity == MobileCookSlotRarity::Purple || sl.purple_ratio >= CookingDetector::kSlotRareBlockRatio) {
+                rep.blocked_reason = "purple_slot";
+                return rep;
+            }
+        }
+    }
+    if (!is_slot_rarity_allowed(MobileCookSlotRarity::Blue, max_quality)) {
+        for (const auto& sl : rep.slots) {
+            if (sl.rarity == MobileCookSlotRarity::Blue || sl.blue_ratio >= CookingDetector::kSlotRareBlockRatio) {
+                rep.blocked_reason = "blue_slot";
+                return rep;
+            }
+        }
+    }
+    for (const auto& sl : rep.slots) {
+        if (!is_slot_rarity_allowed(sl.rarity, max_quality)) {
+            rep.blocked_reason = "unknown_slot";
+            return rep;
+        }
+    }
+    rep.allowed = true;
+    return rep;
+}
+
+} // namespace petit

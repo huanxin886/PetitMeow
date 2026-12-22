@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 
@@ -134,8 +135,8 @@ int parse_max_rounds(std::string_view json_text, int def_val, int max_val) {
     if (json_text.empty()) return def_val;
     auto parsed = parse_json(json_text);
     if (!parsed.ok() || !parsed.value.is_object()) return def_val;
-    if (const auto* v = parsed.value.find("max_rounds"); v && v->is_number()) {
-        return std::clamp(v->as_int(def_val), 1, max_val);
+    if (parsed.value.find("max_rounds") != nullptr) {
+        return std::clamp(common::json_int(parsed.value, "max_rounds", def_val), 1, max_val);
     }
     return def_val;
 }

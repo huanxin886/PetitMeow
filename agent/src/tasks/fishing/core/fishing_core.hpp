@@ -14,6 +14,7 @@
 #include "petit/tasks_v2.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "../../task_internal.hpp"
+#include "fishing_metrics.hpp"
 
 namespace petit::fishing_core {
 

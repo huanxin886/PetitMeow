@@ -18,6 +18,7 @@
 #include "petit/services/guard_policy.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../task_internal.hpp"
+#include "../task_service_bundle.hpp"
 
 namespace petit {
 
@@ -272,99 +273,117 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
         detail::emit_warn(ctx, "自动寻路前往「" + npc_name + "」未成功：" + nav_res.message);
     }
 
-    std::uint64_t dlg_seq = 0;
-    perception::FramePerception dlg_fp;
-    services::DialogueService dlg_svc{};
-    services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    detail::TaskServiceBundle bundle(ctx);
     services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
     dlg_policy.release_joystick_before_act = false;
 
-    const double dlg_deadline = ctx.clock->now_s() + kAutoNavDialogueTimeoutS;
-    while (!ctx.should_stop() && ctx.clock->now_s() < dlg_deadline) {
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) return false;
-        cur_frame = std::move(cap.value);
+    detail::FramePollOptions poll_opts{};
+    poll_opts.timeout_s = kAutoNavDialogueTimeoutS;
+    poll_opts.poll_interval_s = 0.40;
+    poll_opts.check_network = true;
+    poll_opts.network_interval_s = 2.0;
+    poll_opts.network_require_visual_hint = true;
+    poll_opts.network_unconditional_ocr_s = 8.0;
+    poll_opts.net_guard_override = &net_guard;
 
-        const auto nr = net_guard.check_throttled(ctx, cur_frame.view(), nullptr, 2.0, true, 8.0);
-        if (nr.outcome != NetworkRecoveryOutcome::Ok) {
-            if (nr.recovered()) {
-                continue;
+    bool shop_opened = false;
+    bool forbid_aborted = false;
+    auto poll_res = detail::poll_frame_with_guards(
+        bundle,
+        poll_opts,
+        [&](const Image& frame, perception::FramePerception& fp) -> detail::FramePollStep {
+            const ImageView fv = frame.view();
+            if (has_shop_ui_visible(ctx, fv, &visible_tabs)) {
+                detail::emit_ok(ctx, "已通过自动寻路成功打开「" + npc_name + "」商店");
+                shop_opened = true;
+                return detail::FramePollStep::Done;
             }
-            res.ok = false;
-            res.error_code = nr.error_code;
-            fatal_abort = nr.is_fatal() ? "network_fatal" : "manual_stop";
-            res.stop_reason = fatal_abort;
-            if (nr.is_fatal()) res.interrupt_reason = "network_fatal";
-            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
-            return false;
-        }
 
-        if (has_shop_ui_visible(ctx, cur_frame.view(), &visible_tabs)) {
-            detail::emit_ok(ctx, "已通过自动寻路成功打开「" + npc_name + "」商店");
-            return true;
-        }
-
-        // 检查右侧对话选项（优先 Shop，其次 Submenu，严格跳过 Forbidden）
-        const auto choices = detail::ocr_roi(ctx, cur_frame.view(), ShopVision::goodbye_choices_roi(*ctx.mapper));
-        std::optional<Point> shop_pt;
-        std::optional<Point> submenu_pt;
-        for (const auto& h : choices) {
-            const auto kind = classify_shop_dialogue_choice(h.text);
-            if (kind == ShopDialogueChoiceKind::Shop && !shop_pt.has_value()) {
-                shop_pt = h.box.center();
-            } else if (kind == ShopDialogueChoiceKind::Submenu && !submenu_pt.has_value()) {
-                submenu_pt = h.box.center();
-            }
-        }
-        if (shop_pt.has_value()) {
-            (void)ctx.touch->click(shop_pt->x, shop_pt->y);
-            ctx.clock->sleep_s(0.60);
-            continue;
-        }
-        if (submenu_pt.has_value()) {
-            (void)ctx.touch->click(submenu_pt->x, submenu_pt->y);
-            ctx.clock->sleep_s(0.55);
-            continue;
-        }
-
-        // 若处于对白气泡中，委托 L2 DialogueService 推进对白（带禁词与防回弹守卫）
-        dlg_fp.reset_for_frame(cur_frame.view(), ++dlg_seq);
-        const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
-        if (dp.has_cream_bubble || dp.has_dialogue_hit) {
-            const auto adv = dlg_svc.advance(dlg_sctx, dlg_fp, dlg_policy);
-            if (adv.verdict.is_blocked_forbid()) {
-                res.ok = false;
-                fatal_abort = "forbid_blocked";
-                res.stop_reason = fatal_abort;
-                res.message = "商店引导对话命中付费或退出高风险禁词，已安全中止";
-                return false;
-            }
-            ctx.clock->sleep_s(adv.acted ? 0.45 : 0.25);
-            continue;
-        }
-
-        // 若在大世界且附近出现交互胶囊（如“交谈”/NPC名），点击交互按钮
-        const Rect interact_roi = ctx.mapper->roi("interact_prompt");
-        if (!interact_roi.empty()) {
-            const auto ihits = detail::ocr_roi(ctx, cur_frame.view(), interact_roi);
-            std::optional<Point> talk_pt;
-            for (const auto& h : ihits) {
-                if (h.text.find(npc_name) != std::string::npos ||
-                    h.text.find("交谈") != std::string::npos ||
-                    h.text.find("对话") != std::string::npos ||
-                    h.text.find("商店") != std::string::npos) {
-                    talk_pt = h.box.center();
-                    break;
+            // 检查右侧对话选项（优先 Shop，其次 Submenu，严格跳过 Forbidden）
+            const auto choices = detail::ocr_roi(ctx, fv, ShopVision::goodbye_choices_roi(*ctx.mapper));
+            std::optional<Point> shop_pt;
+            std::optional<Point> submenu_pt;
+            for (const auto& h : choices) {
+                const auto kind = classify_shop_dialogue_choice(h.text);
+                if (kind == ShopDialogueChoiceKind::Shop && !shop_pt.has_value()) {
+                    shop_pt = h.box.center();
+                } else if (kind == ShopDialogueChoiceKind::Submenu && !submenu_pt.has_value()) {
+                    submenu_pt = h.box.center();
                 }
             }
-            if (talk_pt.has_value()) {
-                (void)ctx.touch->click(talk_pt->x, talk_pt->y);
-                ctx.clock->sleep_s(0.55);
-                continue;
+            if (shop_pt.has_value()) {
+                (void)ctx.touch->click(shop_pt->x, shop_pt->y);
+                ctx.clock->sleep_s(0.60);
+                return detail::FramePollStep::ContinueImmediate;
             }
-        }
+            if (submenu_pt.has_value()) {
+                (void)ctx.touch->click(submenu_pt->x, submenu_pt->y);
+                ctx.clock->sleep_s(0.55);
+                return detail::FramePollStep::ContinueImmediate;
+            }
 
-        ctx.clock->sleep_s(0.40);
+            // 若处于对白气泡中，委托 L2 DialogueService 推进对白（带禁词与防回弹守卫）
+            const auto& dp = bundle.dialogue().perceive(fp, bundle.sctx());
+            if (dp.has_cream_bubble || dp.has_dialogue_hit) {
+                const auto adv = bundle.dialogue().advance(bundle.sctx(), fp, dlg_policy);
+                if (adv.verdict.is_blocked_forbid()) {
+                    res.ok = false;
+                    fatal_abort = "forbid_blocked";
+                    res.stop_reason = fatal_abort;
+                    res.message = "商店引导对话命中付费或退出高风险禁词，已安全中止";
+                    forbid_aborted = true;
+                    return detail::FramePollStep::Abort;
+                }
+                ctx.clock->sleep_s(adv.acted ? 0.45 : 0.25);
+                return detail::FramePollStep::ContinueImmediate;
+            }
+
+            // 若在大世界且附近出现交互胶囊（如“交谈”/NPC名），点击交互按钮
+            const Rect interact_roi = ctx.mapper->roi("interact_prompt");
+            if (!interact_roi.empty()) {
+                const auto ihits = detail::ocr_roi(ctx, fv, interact_roi);
+                std::optional<Point> talk_pt;
+                for (const auto& h : ihits) {
+                    if (h.text.find(npc_name) != std::string::npos ||
+                        h.text.find("交谈") != std::string::npos ||
+                        h.text.find("对话") != std::string::npos ||
+                        h.text.find("商店") != std::string::npos) {
+                        talk_pt = h.box.center();
+                        break;
+                    }
+                }
+                if (talk_pt.has_value()) {
+                    (void)ctx.touch->click(talk_pt->x, talk_pt->y);
+                    ctx.clock->sleep_s(0.55);
+                    return detail::FramePollStep::ContinueImmediate;
+                }
+            }
+            return detail::FramePollStep::Continue;
+        });
+
+    if (!poll_res.last_frame.empty()) {
+        cur_frame = std::move(poll_res.last_frame);
+    }
+    if (shop_opened) {
+        return true;
+    }
+    if (forbid_aborted || poll_res.status == detail::FramePollStatus::CaptureFailed) {
+        return false;
+    }
+    if (poll_res.status == detail::FramePollStatus::NetworkFatal ||
+        (poll_res.status == detail::FramePollStatus::Stopped &&
+         poll_res.network_result.outcome != NetworkRecoveryOutcome::Ok)) {
+        const auto& nr = poll_res.network_result;
+        res.ok = false;
+        res.error_code = nr.error_code;
+        fatal_abort = nr.is_fatal() ? "network_fatal" : "manual_stop";
+        res.stop_reason = fatal_abort;
+        if (nr.is_fatal()) res.interrupt_reason = "network_fatal";
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+        return false;
+    }
+    if (poll_res.status == detail::FramePollStatus::Stopped) {
+        return false;
     }
 
     if (auto cap = ctx.frames->capture(); cap.ok()) {
@@ -417,31 +436,37 @@ bool verify_missing_reward_by_inventory(TaskContext& ctx,
     (void)ctx.touch->click(card.click_pt.x, card.click_pt.y);
     ctx.clock->sleep_s(0.35);
 
-    const double deadline = ctx.clock->now_s() + kModalOpenTimeoutS;
     std::optional<ShopPurchaseModal> modal;
     Image modal_frame;
     bool delayed_reward = false;
 
-    while (!ctx.should_stop()) {
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) {
-            fatal_abort = "capture_failed";
-            res.message = "截屏失败: " + cap.error;
+    detail::TaskServiceBundle poll_bundle(ctx);
+    detail::FramePollOptions modal_opts{};
+    modal_opts.timeout_s = kModalOpenTimeoutS;
+    modal_opts.poll_interval_s = 0.20;
+    auto m_poll = detail::poll_frame_with_guards(
+        poll_bundle,
+        modal_opts,
+        [&](const Image& chk, perception::FramePerception&) -> bool {
+            if (is_reward_visible(ctx, chk.view())) {
+                delayed_reward = true;
+                return true;
+            }
+            if (auto m = ShopVision::detect_purchase_modal(chk.view(), *ctx.mapper); m.has_value()) {
+                modal = m;
+                return true;
+            }
             return false;
-        }
-        Image chk = std::move(cap.value);
-        if (is_reward_visible(ctx, chk.view())) {
-            delayed_reward = true;
-            cur_frame = std::move(chk);
-            break;
-        }
-        if (auto m = ShopVision::detect_purchase_modal(chk.view(), *ctx.mapper); m.has_value()) {
-            modal = m;
-            modal_frame = std::move(chk);
-            break;
-        }
-        if (ctx.clock->now_s() >= deadline) break;
-        ctx.clock->sleep_s(0.20);
+        });
+    if (m_poll.status == detail::FramePollStatus::CaptureFailed) {
+        fatal_abort = "capture_failed";
+        res.message = "截屏失败: " + m_poll.error;
+        return false;
+    }
+    if (delayed_reward) {
+        cur_frame = std::move(m_poll.last_frame);
+    } else if (modal.has_value()) {
+        modal_frame = std::move(m_poll.last_frame);
     }
 
     if (delayed_reward) {

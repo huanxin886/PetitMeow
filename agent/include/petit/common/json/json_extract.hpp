@@ -29,6 +29,26 @@ inline int json_int(const JsonValue& obj, std::string_view key, int fallback = 0
     return fallback;
 }
 
+// 安全提取 64 位整型字段：兼容数字与字符串编码数字。
+// 注意：JsonValue 数值底层为 IEEE-754 double，绝对值 > 2^53 的大整数（如雪花 ID / 纳秒时间戳）须以字符串传入以防精度丢失。
+inline std::int64_t json_int64(const JsonValue& obj,
+                               std::string_view key,
+                               std::int64_t fallback = 0) noexcept {
+    const JsonValue* v = obj.find(key);
+    if (!v) {
+        return fallback;
+    }
+    if (v->is_number()) {
+        return v->as_int64(fallback);
+    }
+    if (v->is_string()) {
+        if (const auto parsed = parse_int64(v->as_string()); parsed.has_value()) {
+            return *parsed;
+        }
+    }
+    return fallback;
+}
+
 // 安全提取有限浮点字段：自动拒绝 NaN / Inf，兼容字符串编码数值。
 inline double json_double(const JsonValue& obj, std::string_view key, double fallback = 0.0) noexcept {
     const JsonValue* v = obj.find(key);

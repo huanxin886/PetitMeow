@@ -104,7 +104,6 @@ std::optional<double> pick_dry_bypass_angle(const ImageView& water, Size frame, 
 std::optional<CornerPoint> water_mask_centroid_720(const ImageView& water_mask, Size frame, double scale) noexcept;
 std::optional<double> pick_tangent_water_avoid_angle(const ImageView& water, Size frame, Point origin, double orig_angle_rad, double heading_rad, double scale);
 bool has_forward_route_continuation(const ImageView& line_mask, Point origin, double dir_rad, double scale);
-bool parse_sun_hours_hhmm(std::string_view text, int& out_sunrise, int& out_sunset);
 bool elapsed(TaskContext& ctx, double deadline);
 bool water_valid(const RiverSegmentResult& river);
 int min_inland_water_px(Size frame);

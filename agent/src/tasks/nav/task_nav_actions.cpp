@@ -19,6 +19,8 @@
 #include <system_error>
 #include <vector>
 
+#include "petit/common/io/atomic_file.hpp"
+#include "petit/common/runtime/timing.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
@@ -168,7 +170,7 @@ void save_scanned_debug_tiles(TaskContext& ctx,
             arr.push_back(std::move(item));
         }
         manifest.set("tiles", std::move(arr));
-        (void)atomic_write_text(dbg_dir / "tiles_manifest.json", manifest.dump());
+        (void)petit::common::write_file_atomic(dbg_dir / "tiles_manifest.json", manifest.dump());
         petit::detail::emit_info(ctx, "Debug 已保存原始扫描分段图 " + std::to_string(saved_cnt) +
                                           " 张至 debug_tiles/");
     } catch (const std::exception& e) {
@@ -1253,22 +1255,8 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     };
     const bool sun_hours_applicable = !(c.route_style == "white_line" && c.line_walk == "side");
     if (const auto* f = o.find("sun_hours"); f && sun_hours_applicable) {
-        const auto text = f->as_string_or("");
-        auto minutes = [&](std::size_t i) -> int {
-            auto digit = [&](std::size_t k) {
-                return i + k < text.size() && text[i + k] >= '0' && text[i + k] <= '9';
-            };
-            if (!digit(0) || !digit(1) || i + 2 >= text.size() || text[i + 2] != ':' ||
-                !digit(3) || !digit(4)) {
-                return -1;
-            }
-            const int h = 10 * (text[i] - '0') + (text[i + 1] - '0');
-            const int m = 10 * (text[i + 3] - '0') + (text[i + 4] - '0');
-            return (h < 24 && m < 60) ? (60 * h + m) : -1;
-        };
-        c.valid = c.valid && text.size() == 11 && text[5] == '-' &&
-                  (c.sunrise = minutes(0)) >= 0 && (c.sunset = minutes(6)) >= 0 &&
-                  c.sunrise != c.sunset;
+        c.valid = c.valid && f->is_string() &&
+                  petit::common::parse_sun_hours_hhmm(f->as_string(), c.sunrise, c.sunset);
     }
     if (const auto* f = o.find("sunrise"); f && f->is_string() && sun_hours_applicable) {
         const int sr = parse_hhmm(f->as_string());

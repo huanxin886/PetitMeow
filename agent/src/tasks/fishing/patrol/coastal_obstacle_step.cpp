@@ -36,10 +36,8 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
     ts.frame_sprint_ring_lit =
         cfg.effective_continuous_sprint() && stick.is_multitouch() &&
         ctx.mapper != nullptr && detect_is_sprinting(fv, *ctx.mapper);
-    const bool move_outer_held_for_pier =
-        stick.is_move_outer_ring_held(kSprintMinOuterRatio);
-    const bool vis_sprinting_now_pier =
-        frame_sprint_ring_lit && move_outer_held_for_pier;
+    const bool move_outer_held_for_pier = stick.is_move_outer_ring_held(kSprintMinOuterRatio);
+    const bool vis_sprinting_now_pier = frame_sprint_ring_lit && move_outer_held_for_pier;
     const bool recent_sprint_tap_for_pier =
         (sprint_state.fired_in_current_hold && move_outer_held_for_pier) ||
         (sprint_state.last_sprint_tap_s > -1e8 && (now - sprint_state.last_sprint_tap_s) <= 2.0);
@@ -84,11 +82,8 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                (pier_state.detected || pier_state.ahead_px >= 11000 ||
                 (pier_state.side_front_px >= 7000 && pier_state.ahead_px >= 3000) ||
                 feet_on_real_pier));
-    if (pier_state.under_feet_px > 0) {
-        ++pier_under_feet_streak;
-    } else {
-        pier_under_feet_streak = 0;
-    }
+    if (pier_state.under_feet_px > 0) ++pier_under_feet_streak;
+    else pier_under_feet_streak = 0;
     // R31/R38：绕桥失败或贴海掉头后的脱离保护期内，严禁因脚下仍沾原码头边缘 (ahead_px 仅 3k~7k、已背对码头)
     // 立即二次穿透冷却导致原地往返掉头重新扎回码头；仅当正前方也确实被木板重度阻挡 (ahead_px>=24k) 且脚底连续踩板 (>=6k)
     // 时才允许在保护期内穿透；常规冷却期保持原有保护策略。
@@ -128,17 +123,13 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
         pier_state.ahead_px < 38000) {
         // R72：传入真实 pier_mask_small，避免夜晚冷蓝灰小码头木板被 b3d 误判成 171k 巨石反杀木桥绕行；
         // 真巨石外围未被 pier_mask 覆盖的岩体及 has_ahead_boulder_wall 仍可正常否决假木桥。
-        const Close3DBoulderHit b3d_veto =
-            detect_close_3d_boulder_block(fv, steer_mask_view, scene.pier_mask_small.view());
+        const Close3DBoulderHit b3d_veto = detect_close_3d_boulder_block(fv, steer_mask_view, scene.pier_mask_small.view());
         const bool wall_veto = has_ahead_boulder_wall(fv, steer_mask_view);
         if (b3d_veto.detected || wall_veto) {
             pier_vetoed_by_boulder = true;
             pier_seen_ticks = 0;
             if (now >= stall_grace_until && (now - last_turn_t) >= 3.5) {
-                if (one_way) {
-                    res.message = "单程到达巨石崖壁尽头";
-                    return TickFlow::BreakLoop;
-                }
+                if (one_way) { res.message = "单程到达巨石崖壁尽头"; return TickFlow::BreakLoop; }
                 stick.release_camera(TouchReleaseReason::SharpTurn);
                 stick.release_move(TouchReleaseReason::SharpTurn);
                 sync_sprint_rearm_on_stick_drop();
@@ -751,13 +742,9 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                 detail::emit_info(ctx, "浅滩遇到独立珊瑚礁石（面积 " +
                                            std::to_string(b3d.area_px_720 / 1000) +
                                            "k），向深海边侧移绕开并贴回深海线（不触发 180° 掉头）……");
-                const double coral_back_sea = (side == OceanSide::Left)
-                                                  ? (VirtualJoystick::kPi * 0.75)
-                                                  : (VirtualJoystick::kPi * 0.25);
+                const double coral_back_sea = (side == OceanSide::Left) ? (VirtualJoystick::kPi * 0.75) : (VirtualJoystick::kPi * 0.25);
                 const double coral_seaward = (side == OceanSide::Left) ? VirtualJoystick::kPi : 0.0;
-                const double coral_fwd_sea = (side == OceanSide::Left)
-                                                 ? (-VirtualJoystick::kPi * 0.65)
-                                                 : (-VirtualJoystick::kPi * 0.35);
+                const double coral_fwd_sea = (side == OceanSide::Left) ? (-VirtualJoystick::kPi * 0.65) : (-VirtualJoystick::kPi * 0.35);
                 auto coral_step = [&](double ang, double dur, bool stop_lane, bool stop_pier, double mag) {
                     (void)walk_coastal_guarded(ctx, stick, nav, ang, dur, side, 50.0,
                                                false, true, stop_lane, false, 0.0, 0.10, 3, nullptr,
@@ -770,13 +757,11 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                 return TickFlow::ContinueTick;
             }
             if (one_way) { res.message = "单程到达巨石崖壁尽头"; return TickFlow::BreakLoop; }
-            {
-                JsonValue shot_meta = JsonValue::object();
-                shot_meta.set("area_px_720", b3d.area_px_720);
-                shot_meta.set("center_rock", b3d.center_rock);
-                shot_meta.set("scene_motion", last_scene_motion);
-                detail::emit_shot(ctx, "stuck", "boulder_3d", "boulder_3d", &shot_meta);
-            }
+            JsonValue shot_meta = JsonValue::object();
+            shot_meta.set("area_px_720", b3d.area_px_720);
+            shot_meta.set("center_rock", b3d.center_rock);
+            shot_meta.set("scene_motion", last_scene_motion);
+            detail::emit_shot(ctx, "stuck", "boulder_3d", "boulder_3d", &shot_meta);
             detail::emit_info(ctx, "前方持续受阻于近距离大面积立体巨石/岩崖（面积 " +
                                        std::to_string(b3d.area_px_720 / 1000) + "k，居中遮挡 " +
                                        std::to_string(static_cast<int>(std::lround(b3d.center_rock * 100.0))) +
@@ -802,7 +787,6 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
     } else {
         boulder_streak = 0;
     }
-
     return TickFlow::NextStep;
 }
 

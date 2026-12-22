@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 
+#include "petit/common/json/json_extract.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/services/eat_service.hpp"
@@ -10,6 +11,7 @@
 #include "petit/shop_craft.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../task_internal.hpp"
+#include "../task_service_bundle.hpp"
 
 namespace petit {
 
@@ -41,16 +43,14 @@ Result<bool> default_quick_eat(TaskContext& ctx) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         return Result<bool>::failure("快捷进食缺少必要运行依赖。");
     }
-    auto cap = ctx.frames->capture();
-    if (!cap.ok() || cap.value.empty()) {
+    detail::TaskServiceBundle bundle(ctx);
+    auto cap = bundle.capture_checked();
+    if (!cap.has_value()) {
         return Result<bool>::failure("快捷进食截屏失败。");
     }
-    services::ServiceContext sctx = detail::make_service_context(ctx);
-    perception::FramePerception fp;
-    fp.reset_for_frame(cap.value.view(), 1);
-    services::AutoEatService eat_svc{};
     const services::GuardPolicy policy = services::GuardPolicy::standard();
-    const auto eat_res = eat_svc.execute_eat(sctx, fp, policy, ctx.clock->now_s(), /*force_attempt=*/true);
+    const auto eat_res =
+        bundle.execute_eat_synced(cap->view(), policy, bundle.now_s(), /*force_attempt=*/true);
     if (eat_res.outcome == services::EatOutcome::AteRestored ||
         eat_res.outcome == services::EatOutcome::OvereatDismissed) {
         return Result<bool>::success(true);
@@ -80,43 +80,33 @@ StaminaResupplyConfig StaminaResupplyConfig::from_json(std::string_view json_tex
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
     const auto& o = parsed.value;
 
-    if (const auto* v = o.find("recipe"); v && v->is_string() && !v->as_string().empty()) {
-        cfg.recipe = resolve_cooking_recipe_name(v->as_string());
-    } else if (const auto* v2 = o.find("resupply_recipe"); v2 && v2->is_string() && !v2->as_string().empty()) {
-        cfg.recipe = resolve_cooking_recipe_name(v2->as_string());
+    if (const std::string rec = common::json_string(o, "recipe"); !rec.empty()) {
+        cfg.recipe = resolve_cooking_recipe_name(rec);
+    } else if (const std::string rec2 = common::json_string(o, "resupply_recipe"); !rec2.empty()) {
+        cfg.recipe = resolve_cooking_recipe_name(rec2);
     }
-    if (const auto* v = o.find("shop_items"); v && v->is_string() && !v->as_string().empty()) {
-        cfg.shop_items = v->as_string();
+    if (const std::string items = common::json_string(o, "shop_items"); !items.empty()) {
+        cfg.shop_items = items;
     }
-    if (const auto* v = o.find("shop_loops"); v && v->is_number()) {
-        cfg.shop_loops = std::clamp(v->as_int(10), 1, 50);
-    } else if (const auto* v2 = o.find("resupply_shop_loops"); v2 && v2->is_number()) {
-        cfg.shop_loops = std::clamp(v2->as_int(10), 1, 50);
+    if (o.find("shop_loops") != nullptr) {
+        cfg.shop_loops = std::clamp(common::json_int(o, "shop_loops", cfg.shop_loops), 1, 50);
+    } else if (o.find("resupply_shop_loops") != nullptr) {
+        cfg.shop_loops = std::clamp(common::json_int(o, "resupply_shop_loops", cfg.shop_loops), 1, 50);
     }
-    if (const auto* v = o.find("max_quality"); v && v->is_string() && !v->as_string().empty()) {
-        cfg.max_quality = v->as_string();
-    } else if (const auto* v2 = o.find("resupply_max_quality"); v2 && v2->is_string() && !v2->as_string().empty()) {
-        cfg.max_quality = v2->as_string();
+    if (const std::string mq = common::json_string(o, "max_quality"); !mq.empty()) {
+        cfg.max_quality = mq;
+    } else if (const std::string mq2 = common::json_string(o, "resupply_max_quality"); !mq2.empty()) {
+        cfg.max_quality = mq2;
     }
-    if (const auto* v = o.find("cook_max_rounds"); v && v->is_number()) {
-        cfg.cook_max_rounds = std::clamp(v->as_int(20), 1, 200);
+    if (o.find("cook_max_rounds") != nullptr) {
+        cfg.cook_max_rounds = std::clamp(common::json_int(o, "cook_max_rounds", cfg.cook_max_rounds), 1, 200);
     }
-    if (const auto* v = o.find("buy_ingredients"); v && v->is_bool()) {
-        cfg.buy_ingredients = v->as_bool();
-    }
-    if (const auto* v = o.find("deploy_appliance"); v && v->is_bool()) {
-        cfg.deploy_appliance = v->as_bool();
-    }
-    if (const auto* v = o.find("quick_eat_after"); v && v->is_bool()) {
-        cfg.quick_eat_after = v->as_bool();
-    }
-    if (const auto* v = o.find("return_to_coast"); v && v->is_bool()) {
-        cfg.return_to_coast = v->as_bool();
-    }
-    if (const auto* v = o.find("appliance_kind"); v && v->is_string()) {
-        cfg.appliance_kind = parse_appliance_kind(v->as_string());
-    } else if (const auto* v2 = o.find("target"); v2 && v2->is_string()) {
-        cfg.appliance_kind = parse_appliance_kind(v2->as_string());
+    cfg.buy_ingredients = common::json_bool(o, "buy_ingredients", cfg.buy_ingredients);
+    cfg.deploy_appliance = common::json_bool(o, "deploy_appliance", cfg.deploy_appliance);
+    cfg.quick_eat_after = common::json_bool(o, "quick_eat_after", cfg.quick_eat_after);
+    cfg.return_to_coast = common::json_bool(o, "return_to_coast", cfg.return_to_coast);
+    if (const std::string ak = common::json_string_any(o, {"appliance_kind", "target"}); !ak.empty()) {
+        cfg.appliance_kind = parse_appliance_kind(ak);
     }
     return cfg;
 }

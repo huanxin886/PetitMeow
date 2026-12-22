@@ -679,7 +679,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         return cfg;
     }
     if (const auto* sun = root.value.find("sun_hours")) {
-        if (!sun->is_string() || !pond_internal::parse_sun_hours_hhmm(sun->as_string(), cfg.sunrise, cfg.sunset)) {
+        if (!sun->is_string() || !common::parse_sun_hours_hhmm(sun->as_string(), cfg.sunrise, cfg.sunset)) {
             cfg.error = "invalid_sun_hours";
             return cfg;
         }

@@ -1,5 +1,6 @@
 #include "petit/tasks_v2.hpp"
 #include "../task_internal.hpp"
+#include "rhythm_session.hpp"
 
 #include <algorithm>
 #include <cmath>

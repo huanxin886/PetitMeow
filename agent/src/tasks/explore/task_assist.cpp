@@ -1,4 +1,7 @@
 #include "explore_common.hpp"
+#include "rhythm_session.hpp"
+#include "../fishing/core/fishing_metrics.hpp"
+#include "../task_service_bundle.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -113,19 +116,13 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     const double deadline = (cfg.max_minutes > 0.0) ? (start_t + cfg.max_minutes * 60.0) : 1e18;
     IlluminantCache illum(IlluminantCache::kDefaultRefreshIntervalS);
 
-    services::ServiceContext assist_sctx = detail::make_service_context(ctx);
-    services::DialogueService dlg_svc{};
+    detail::TaskServiceBundle bundle(ctx, deadline);
     services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
     dlg_policy.release_joystick_before_act = false;
     dlg_policy.pause_on_dialogue_choice = cfg.pause_on_choice;
     dlg_policy.skip_sensitive_dialogue_choices = cfg.dialogue_skip_npc_menu;
     dlg_policy.tap_while_typing = true;
     dlg_policy.custom_dialogue_blacklist = cfg.dialogue_choice_blacklist;
-
-    services::AutoEatService eat_service{};
-    if (ctx.food != nullptr) eat_service.bag_backoff() = ctx.food->bag_backoff();
-    services::ToolService tool_service{};
-    std::uint64_t frame_seq = 0;
 
     double last_rhythm_t = -1e9, last_dlg_t = -1e9, dlg_exit_t = -1e9;
     bool dlg_was_active = false;
@@ -160,7 +157,6 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     CraftingSkipController craft_ctrl(craft_vision);
 
     int ticks = 0;
-    NetworkReconnectGuard net_guard{};
     CastButtonWatcher fish_btn_watcher;
     bool assist_fish_active = false;
     bool assist_last_hud_idle = true;
@@ -209,7 +205,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         ImageView fv = cap.value.view();
         double now = ctx.clock->now_s();
 
-        if (const int net_rc = explore::check_network_result(ctx, net_guard, fv, res); net_rc < 0) {
+        if (const int net_rc = explore::check_network_result(ctx, bundle.network(), fv, res); net_rc < 0) {
             break;
         } else if (net_rc > 0) {
             reset_jump_prompt_missing_streak();
@@ -270,12 +266,11 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        perception::FramePerception tick_fp;
-        tick_fp.reset_for_frame(fv, ++frame_seq);
+        auto& tick_fp = bundle.reset_frame(fv);
 
         // 优先级 2：自动对话（统一委托 L2 DialogueService：含 150ms 关窗防回弹、两帧选项稳定与敏感黑名单）。
         if (cfg.enable_dialogue && ctx.dialogue) {
-            const auto dv = dlg_svc.evaluate(tick_fp, assist_sctx, dlg_policy, now);
+            const auto dv = bundle.dialogue().evaluate(tick_fp, bundle.sctx(), dlg_policy, now);
             const bool bubble_open =
                 dv.bubble_active &&
                 dv.source != services::DialogueAdvanceSource::BroadcastOcr &&
@@ -304,7 +299,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                            (dv.source == services::DialogueAdvanceSource::TemplateHit ||
                             dv.source == services::DialogueAdvanceSource::ChoicePill) &&
                            (now - last_dlg_t) >= cd) {
-                    const auto ar = dlg_svc.advance(assist_sctx, tick_fp, dlg_policy);
+                    const auto ar = bundle.dialogue().advance(bundle.sctx(), tick_fp, dlg_policy);
                     if (ar.acted) {
                         ++res.dialogue_actions;
                         last_dlg_t = ctx.clock->now_s();
@@ -325,32 +320,30 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         const bool in_dlg_action_guard = (now - dlg_exit_t) < 0.55;
         const bool in_dlg_eat_guard = (now - dlg_exit_t) < 0.60;
 
-        // 优先级 3：自动吃食（统一委托 L2 AutoEatService，同帧复用 tick_fp）。
+        // 优先级 3：自动吃食（统一委托 TaskServiceBundle 双向同步 bag_backoff，同帧复用 tick_fp）。
         bool eat_ran_this_tick = false;
         if (cfg.enable_auto_eat && ctx.food && !in_dlg_eat_guard) {
-            auto& backoff = ctx.food->bag_backoff();
-            eat_service.bag_backoff() = backoff;
-            if (eat_service.bag_backoff().paused()) {
+            auto& eat_svc = bundle.eat();
+            if (ctx.food->bag_backoff().paused()) {
                 res.food_bag_circuit_broken = true;
-            } else if ((eat_service.toast_latch().consumed() || now >= eat_service.cooldown_until_s()) &&
+            } else if ((eat_svc.toast_latch().consumed() || now >= eat_svc.cooldown_until_s()) &&
                        !is_map_overlay_frame(fv) && !BiteDetector::detect_cast_button_gold_ring(fv, *ctx.mapper) &&
                        !(ctx.bite != nullptr && ctx.bite->detect(fv, *ctx.mapper).has_value())) {
                 const services::GuardPolicy eat_policy = services::GuardPolicy::standard();
-                const auto verdict = eat_service.evaluate_stamina(assist_sctx, tick_fp, eat_policy, now);
+                const auto verdict = bundle.evaluate_stamina_synced(eat_policy, now);
                 if (verdict.should_execute()) {
-                    const int prev_openings = backoff.openings();
-                    const auto er = eat_service.execute_eat(assist_sctx, tick_fp, eat_policy, now, false);
-                    backoff = eat_service.bag_backoff();
+                    const int prev_openings = ctx.food->bag_backoff().openings();
+                    const auto er = bundle.execute_eat_synced(eat_policy, now, false);
                     if (!er.hud_pre_blocked && !er.slot_hidden_deferred &&
                         er.outcome != services::EatOutcome::Deferred &&
                         er.outcome != services::EatOutcome::PolicyDisabled) {
                         eat_ran_this_tick = true;
                         if (er.food_bag_misopened) ++res.food_bag_misopens;
-                        if (er.food_bag_circuit_broken || backoff.paused()) {
+                        if (er.food_bag_circuit_broken || ctx.food->bag_backoff().paused()) {
                             res.food_bag_circuit_broken = true;
                         } else if (er.outcome == services::EatOutcome::AteRestored) {
                             ++res.eat_actions;
-                            if (prev_openings > 0 && backoff.openings() == 0) {
+                            if (prev_openings > 0 && ctx.food->bag_backoff().openings() == 0) {
                                 detail::emit_info(ctx, "探索伴随连续 2 次成功恢复体力，已重置便携餐食包误开计数");
                             }
                         }
@@ -366,9 +359,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
             fv = cap.value.view();
             now = ctx.clock->now_s();
-            tick_fp.reset_for_frame(fv, ++frame_seq);
+            bundle.reset_frame(fv);
         }
-        const bool in_eat_guard = eat_service.in_eat_guard(ctx.clock->now_s());
+        const bool in_eat_guard = (cfg.enable_auto_eat && ctx.food != nullptr) &&
+                                  bundle.eat().in_eat_guard(ctx.clock->now_s());
 
         bool hud_idle_checked = false;
         bool hud_idle_val = false;
@@ -534,15 +528,15 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             const bool need_bug =
                 cfg.enable_bug_catch && ctx.vision->yellow_catch.has_bug_template() && (now - last_bug_t) >= 0.75;
             if (need_tongs || need_bug) {
-                const auto yr = tool_service.detect_tongs_and_bug_net(assist_sctx, tick_fp, need_tongs, need_bug);
+                const auto yr = bundle.tool().detect_tongs_and_bug_net(bundle.sctx(), tick_fp, need_tongs, need_bug);
                 if (yr.tongs.has_value()) {
                     const auto eo = explore::execute_yellow_catch_hold(
-                        ctx, tool_service, assist_sctx, frame_seq, false, yr.tongs->center,
+                        ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), false, yr.tongs->center,
                         "赶海钳", "exploration_assist", res.tongs_caught, last_tongs_t);
                     if (eo.capture_failed) { res.ok = false; res.message = "赶海钳捕获确认截屏失败"; break; }
                 } else if (yr.bug_net.has_value()) {
                     const auto eo = explore::execute_yellow_catch_hold(
-                        ctx, tool_service, assist_sctx, frame_seq, true, yr.bug_net->center,
+                        ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), true, yr.bug_net->center,
                         "捕虫网", "exploration_assist", res.bugs_caught, last_bug_t);
                     if (eo.capture_failed) { res.ok = false; res.message = "捕虫网捕获确认截屏失败"; break; }
                 }

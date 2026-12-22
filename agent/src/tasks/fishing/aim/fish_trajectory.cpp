@@ -1,5 +1,6 @@
 #include "petit/tasks_v2.hpp"
 #include "../../task_internal.hpp"
+#include "../core/fishing_metrics.hpp"
 
 #include <algorithm>
 #include <cmath>

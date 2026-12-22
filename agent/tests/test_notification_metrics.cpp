@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "../src/tasks/task_internal.hpp"
+#include "../src/tasks/fishing/core/fishing_metrics.hpp"
 
 PETIT_TEST(Unit3NoCatchAlertTrackerLifecycleAndPausedDeduction) {
     std::vector<std::string> lines;

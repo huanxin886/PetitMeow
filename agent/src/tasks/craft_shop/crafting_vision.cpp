@@ -6,14 +6,9 @@
 
 #include "petit/png_loader.hpp"
 #include "craft_shop_internal.hpp"
+#include "../task_service_bundle.hpp"
 
 namespace petit {
-
-namespace {
-
-using detail::craft_shop::scale_tpl;
-
-} // namespace
 
 // ============================================================================
 // CraftingVision
@@ -242,31 +237,22 @@ std::optional<CraftingHit> CraftingVision::detect_confirm_button(const ImageView
     const Rect roi = confirm_btn_roi(mapper).clamped(frame_bgr.width(), frame_bgr.height());
     if (roi.empty()) return std::nullopt;
 
-    const ImageView crop_bgr = frame_bgr.subview(roi);
-    const Image crop_gray = to_gray8(crop_bgr);
     const double s = std::max(0.25, mapper.scale() * confirm_tpl_scale_);
-    const Image tpl = scale_tpl(confirm_gray_, s, s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) {
+    const auto m = detail::match_template_in_roi(frame_bgr, roi, confirm_gray_, s, kConfirmCcThreshold);
+    if (!m.has_value()) {
         return std::nullopt;
     }
 
-    const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-    if (!mr.valid || mr.score < kConfirmCcThreshold) {
-        return std::nullopt;
-    }
-
-    const Rect local_box{mr.location.x, mr.location.y, tpl.width(), tpl.height()};
     double dark_ratio = 0.0;
-    if (!verify_dark_pill_patch(crop_bgr.subview(local_box), &dark_ratio)) {
+    if (!verify_dark_pill_patch(frame_bgr.subview(m->abs_box), &dark_ratio)) {
         return std::nullopt;
     }
 
-    const Rect abs_box{roi.x + local_box.x, roi.y + local_box.y, local_box.w, local_box.h};
     CraftingHit hit{};
     hit.kind = CraftingHitKind::Confirm;
-    hit.box = abs_box;
-    hit.click_point = abs_box.center();
-    hit.primary_score = mr.score;
+    hit.box = m->abs_box;
+    hit.click_point = m->center;
+    hit.primary_score = m->score;
     hit.secondary_score = dark_ratio;
     return hit;
 }
@@ -304,47 +290,26 @@ std::optional<CraftingHit> CraftingVision::detect_complete(const ImageView& fram
     if (t_roi.empty() || c_roi.empty()) return std::nullopt;
 
     // 1. 左上角金色「制作完成」横幅
-    const ImageView title_bgr = frame_bgr.subview(t_roi);
-    const Image title_gray = to_gray8(title_bgr);
     const double ts = std::max(0.25, mapper.scale() * done_title_tpl_scale_);
-    const Image title_tpl = scale_tpl(done_title_gray_, ts, ts < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    if (title_tpl.width() > title_gray.width() || title_tpl.height() > title_gray.height()) {
-        return std::nullopt;
-    }
-    const MatchResult t_mr = match_template_best(title_gray.view(), title_tpl.view(), MatchMethod::CCoeffNormed);
-    if (!t_mr.valid || t_mr.score < kDoneTitleCcThreshold) {
-        return std::nullopt;
-    }
-    const Rect t_local{t_mr.location.x, t_mr.location.y, title_tpl.width(), title_tpl.height()};
-    if (!verify_gold_banner_patch(title_bgr.subview(t_local))) {
+    const auto t_m = detail::match_template_in_roi(frame_bgr, t_roi, done_title_gray_, ts, kDoneTitleCcThreshold);
+    if (!t_m.has_value() || !verify_gold_banner_patch(frame_bgr.subview(t_m->abs_box))) {
         return std::nullopt;
     }
 
     // 2. 右下深色「继续制作」胶囊按钮
-    const ImageView cont_bgr = frame_bgr.subview(c_roi);
-    const Image cont_gray = to_gray8(cont_bgr);
     const double cs = std::max(0.25, mapper.scale() * continue_tpl_scale_);
-    const Image cont_tpl = scale_tpl(continue_gray_, cs, cs < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    if (cont_tpl.width() > cont_gray.width() || cont_tpl.height() > cont_gray.height()) {
-        return std::nullopt;
-    }
-    const MatchResult c_mr = match_template_best(cont_gray.view(), cont_tpl.view(), MatchMethod::CCoeffNormed);
-    if (!c_mr.valid || c_mr.score < kContinueCcThreshold) {
-        return std::nullopt;
-    }
-    const Rect c_local{c_mr.location.x, c_mr.location.y, cont_tpl.width(), cont_tpl.height()};
-    if (!verify_dark_pill_patch(cont_bgr.subview(c_local))) {
+    const auto c_m = detail::match_template_in_roi(frame_bgr, c_roi, continue_gray_, cs, kContinueCcThreshold);
+    if (!c_m.has_value() || !verify_dark_pill_patch(frame_bgr.subview(c_m->abs_box))) {
         return std::nullopt;
     }
 
-    const Rect abs_cont{c_roi.x + c_local.x, c_roi.y + c_local.y, c_local.w, c_local.h};
     CraftingHit hit{};
     hit.kind = CraftingHitKind::Complete;
-    hit.box = abs_cont;
-    hit.click_point = abs_cont.center();
+    hit.box = c_m->abs_box;
+    hit.click_point = c_m->center;
     hit.accept_point = accept_button_point(mapper);
-    hit.primary_score = t_mr.score;
-    hit.secondary_score = c_mr.score;
+    hit.primary_score = t_m->score;
+    hit.secondary_score = c_m->score;
     return hit;
 }
 
@@ -357,19 +322,9 @@ std::optional<CraftingHit> CraftingVision::detect_done_accept_only(const ImageVi
     const Rect a_roi = accept_btn_roi(mapper).clamped(frame_bgr.width(), frame_bgr.height());
     if (t_roi.empty() || a_roi.empty()) return std::nullopt;
 
-    const ImageView title_bgr = frame_bgr.subview(t_roi);
-    const Image title_gray = to_gray8(title_bgr);
     const double ts = std::max(0.25, mapper.scale() * done_title_tpl_scale_);
-    const Image title_tpl = scale_tpl(done_title_gray_, ts, ts < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-    if (title_tpl.width() > title_gray.width() || title_tpl.height() > title_gray.height()) {
-        return std::nullopt;
-    }
-    const MatchResult t_mr = match_template_best(title_gray.view(), title_tpl.view(), MatchMethod::CCoeffNormed);
-    if (!t_mr.valid || t_mr.score < kDoneTitleCcThreshold) {
-        return std::nullopt;
-    }
-    const Rect t_local{t_mr.location.x, t_mr.location.y, title_tpl.width(), title_tpl.height()};
-    if (!verify_gold_banner_patch(title_bgr.subview(t_local))) {
+    const auto t_m = detail::match_template_in_roi(frame_bgr, t_roi, done_title_gray_, ts, kDoneTitleCcThreshold);
+    if (!t_m.has_value() || !verify_gold_banner_patch(frame_bgr.subview(t_m->abs_box))) {
         return std::nullopt;
     }
 
@@ -383,7 +338,7 @@ std::optional<CraftingHit> CraftingVision::detect_done_accept_only(const ImageVi
     hit.box = a_roi;
     hit.click_point = accept_button_point(mapper);
     hit.accept_point = hit.click_point;
-    hit.primary_score = t_mr.score;
+    hit.primary_score = t_m->score;
     hit.secondary_score = accept_dark;
     return hit;
 }

@@ -1,5 +1,6 @@
 #include "petit/shop_craft.hpp"
 #include "../task_internal.hpp"
+#include "../task_service_bundle.hpp"
 
 #include <algorithm>
 #include <array>
@@ -476,10 +477,7 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
         return false;
     };
 
-    std::uint64_t dlg_seq = 0;
-    perception::FramePerception dlg_fp;
-    services::DialogueService dlg_svc{};
-    services::ServiceContext dlg_sctx = detail::make_service_context(ctx);
+    detail::TaskServiceBundle exit_bundle(ctx);
     services::GuardPolicy dlg_policy = services::GuardPolicy::standard();
     dlg_policy.release_joystick_before_act = false;
 
@@ -493,8 +491,8 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
         if (has_shop_ui_visible(ctx, fv)) {
             return false;
         }
-        dlg_fp.reset_for_frame(fv, ++dlg_seq);
-        const auto& dp = dlg_svc.perceive(dlg_fp, dlg_sctx);
+        exit_bundle.reset_frame(fv);
+        const auto& dp = exit_bundle.dialogue().perceive(exit_bundle.fp(), exit_bundle.sctx());
         if (dp.has_cream_bubble || dp.has_dialogue_hit) {
             return false;
         }
@@ -518,11 +516,10 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
     };
 
     // 若弹窗残留，先非节流核验顶号/断线后再取消回到商店主界面。
-    if (auto cap = ctx.frames->capture(); cap.ok()) {
-        NetworkReconnectGuard exit_guard{};
+    if (auto cap = exit_bundle.capture_checked(); cap.has_value()) {
         bool net_aborted = false;
         NetworkRecoveryResult net_res{};
-        (void)cancel_modal_if_safe(ctx, cap.value.view(), &exit_guard, &net_aborted, &net_res);
+        (void)cancel_modal_if_safe(ctx, cap->view(), &exit_bundle.network(), &net_aborted, &net_res);
         if (net_aborted) {
             out.stop_reason = net_res.is_fatal() ? "network_fatal" : "stopped";
             return out;
@@ -548,8 +545,8 @@ ShopExitResult exit_shop_safely(TaskContext& ctx) {
         }
         bool clicked = false;
         if (!fv.empty()) {
-            dlg_fp.reset_for_frame(fv, ++dlg_seq);
-            const auto adv = dlg_svc.advance(dlg_sctx, dlg_fp, dlg_policy);
+            exit_bundle.reset_frame(fv);
+            const auto adv = exit_bundle.dialogue().advance(exit_bundle.sctx(), exit_bundle.fp(), dlg_policy);
             if (ctx.should_stop() || adv.error_code == ErrorCode::TaskCancelled) {
                 out.stop_reason = "stopped";
                 return false;
@@ -702,7 +699,8 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
         return res;
     }
     Image cur_frame = std::move(cap0.value);
-    NetworkReconnectGuard net_guard{};
+    detail::TaskServiceBundle shop_bundle(ctx);
+    NetworkReconnectGuard& net_guard = shop_bundle.network();
     std::string fatal_abort;
     auto check_shop_net = [&](const ImageView& fv, bool require_visual_hint) -> int {
         const auto nr = require_visual_hint

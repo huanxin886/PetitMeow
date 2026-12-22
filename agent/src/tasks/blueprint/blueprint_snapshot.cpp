@@ -15,6 +15,7 @@
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/io/binary_le.hpp"
 #include "petit/common/json/json_extract.hpp"
+#include "petit/common/math/checked.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/sha256.hpp"
 #include "petit/json_lite.hpp"
@@ -34,41 +35,13 @@ constexpr std::int32_t kMaxNvdbVertsPerTile = 1 << 22;
 constexpr double kBtidCentroidTolerance = 1e-3;
 constexpr float kTransformTolerance = 1e-4f;
 
+using petit::common::checked_add;
+using petit::common::checked_mul;
 using petit::common::read_le16;
 using petit::common::read_le32;
-
-std::int16_t read_i16(const std::uint8_t* p) {
-    const std::uint16_t u = read_le16(p);
-    std::int16_t v = 0;
-    std::memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
-std::int32_t read_i32(const std::uint8_t* p) {
-    const std::uint32_t u = read_le32(p);
-    std::int32_t v = 0;
-    std::memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
-float read_f32(const std::uint8_t* p) {
-    const std::uint32_t u = read_le32(p);
-    float v = 0.0f;
-    std::memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
-bool checked_add(std::size_t a, std::size_t b, std::size_t& out) {
-    if (a > std::numeric_limits<std::size_t>::max() - b) return false;
-    out = a + b;
-    return true;
-}
-
-bool checked_mul(std::size_t a, std::size_t b, std::size_t& out) {
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) return false;
-    out = a * b;
-    return true;
-}
+using petit::common::read_le_f32;
+using petit::common::read_le_i16;
+using petit::common::read_le_i32;
 
 // --------------------------- 文件与路径工具 ---------------------------
 
@@ -122,15 +95,6 @@ std::string unique_nonce() {
     static std::atomic<std::uint64_t> counter{1};
     const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
     return std::to_string(ticks) + "_" + std::to_string(counter.fetch_add(1));
-}
-
-Result<bool> atomic_write_text_file(const fs::path& target_path, std::string_view content) {
-    std::string err;
-    if (!petit::common::write_file_atomic(
-            target_path, content, petit::common::AtomicWriteMode::Fast, &err)) {
-        return Result<bool>::failure(err);
-    }
-    return Result<bool>::success(true);
 }
 
 void push_unique_reason(std::vector<AcceptanceRejectReason>& reasons, AcceptanceRejectReason r) {
@@ -625,12 +589,12 @@ Result<ParsedBtid> parse_btid_strict(std::span<const std::uint8_t> data,
         BtidRegionInfo reg{};
         reg.sub_id = read_le16(data.data() + off);
         reg.layer_type_id = read_le16(data.data() + off + 2);
-        reg.bbox_gx = read_i16(data.data() + off + 4);
-        reg.bbox_gz = read_i16(data.data() + off + 6);
-        reg.bbox_w = read_i16(data.data() + off + 8);
-        reg.bbox_h = read_i16(data.data() + off + 10);
-        reg.centroid_x = read_f32(data.data() + off + 12);
-        reg.centroid_z = read_f32(data.data() + off + 16);
+        reg.bbox_gx = read_le_i16(data.data() + off + 4);
+        reg.bbox_gz = read_le_i16(data.data() + off + 6);
+        reg.bbox_w = read_le_i16(data.data() + off + 8);
+        reg.bbox_h = read_le_i16(data.data() + off + 10);
+        reg.centroid_x = read_le_f32(data.data() + off + 12);
+        reg.centroid_z = read_le_f32(data.data() + off + 16);
         reg.cell_count = read_le32(data.data() + off + 20);
         off += kBtidRegionHeaderBytes;
 
@@ -638,8 +602,10 @@ Result<ParsedBtid> parse_btid_strict(std::span<const std::uint8_t> data,
             return Result<ParsedBtid>::failure("BTID non-finite centroid at region " + std::to_string(r));
         }
         std::size_t cell_bytes = 0;
+        std::size_t end_off = 0;
         if (!checked_mul(static_cast<std::size_t>(reg.cell_count), 4u, cell_bytes) ||
-            off + cell_bytes > data.size()) {
+            !checked_add(off, cell_bytes, end_off) ||
+            end_off > data.size()) {
             return Result<ParsedBtid>::failure("BTID cell payload truncated at region " + std::to_string(r));
         }
 
@@ -657,7 +623,7 @@ Result<ParsedBtid> parse_btid_strict(std::span<const std::uint8_t> data,
 
             for (std::uint32_t i = 0; i < reg.cell_count; ++i) {
                 const std::uint8_t* cp = data.data() + off + static_cast<std::size_t>(i) * 4u;
-                const BtidCellCoord c{read_i16(cp), read_i16(cp + 2)};
+                const BtidCellCoord c{read_le_i16(cp), read_le_i16(cp + 2)};
                 gx_min = std::min(gx_min, static_cast<int>(c.gx));
                 gx_max = std::max(gx_max, static_cast<int>(c.gx));
                 gz_min = std::min(gz_min, static_cast<int>(c.gz));
@@ -708,8 +674,8 @@ Result<ParsedNvdb> parse_nvdb_strict(std::span<const std::uint8_t> data,
 
     ParsedNvdb out{};
     out.map_id = read_le32(data.data() + 4);
-    out.state_hash = read_i32(data.data() + 8);
-    out.bake_hash = read_i32(data.data() + 12);
+    out.state_hash = read_le_i32(data.data() + 8);
+    out.bake_hash = read_le_i32(data.data() + 12);
     out.surface_count = read_le32(data.data() + 16);
     out.file_size = data.size();
 
@@ -773,29 +739,29 @@ Result<ParsedNvdb> parse_nvdb_strict(std::span<const std::uint8_t> data,
             }
 
             ParsedNavTile tile{};
-            tile.version = read_i32(tp + 4);
+            tile.version = read_le_i32(tp + 4);
             if (tile.version != kVandSupportedVersion) {
                 return Result<ParsedNvdb>::failure("unsupported VAND tile version: " +
                                                    std::to_string(tile.version));
             }
-            tile.coord.tx = read_i32(tp + 8);
-            tile.coord.tz = read_i32(tp + 12);
-            tile.agent_id = read_i32(tp + 16);
-            tile.poly_count = read_i32(tp + 20);
-            tile.vert_count = read_i32(tp + 24);
-            tile.dmesh_count = read_i32(tp + 28);
-            tile.dvert_count = read_i32(tp + 32);
-            tile.dtri_count = read_i32(tp + 36);
-            tile.bv_count = read_i32(tp + 40);
+            tile.coord.tx = read_le_i32(tp + 8);
+            tile.coord.tz = read_le_i32(tp + 12);
+            tile.agent_id = read_le_i32(tp + 16);
+            tile.poly_count = read_le_i32(tp + 20);
+            tile.vert_count = read_le_i32(tp + 24);
+            tile.dmesh_count = read_le_i32(tp + 28);
+            tile.dvert_count = read_le_i32(tp + 32);
+            tile.dtri_count = read_le_i32(tp + 36);
+            tile.bv_count = read_le_i32(tp + 40);
             for (int k = 0; k < 3; ++k) {
-                tile.bmin[static_cast<std::size_t>(k)] = read_f32(tp + 44 + k * 4);
-                tile.bmax[static_cast<std::size_t>(k)] = read_f32(tp + 56 + k * 4);
+                tile.bmin[static_cast<std::size_t>(k)] = read_le_f32(tp + 44 + k * 4);
+                tile.bmax[static_cast<std::size_t>(k)] = read_le_f32(tp + 56 + k * 4);
                 if (!std::isfinite(tile.bmin[static_cast<std::size_t>(k)]) ||
                     !std::isfinite(tile.bmax[static_cast<std::size_t>(k)])) {
                     return Result<ParsedNvdb>::failure("VAND non-finite tile bounds");
                 }
             }
-            tile.bv_quant = read_f32(tp + 68);
+            tile.bv_quant = read_le_f32(tp + 68);
             if (!std::isfinite(tile.bv_quant) || tile.bv_quant < 0.0f) {
                 return Result<ParsedNvdb>::failure("VAND invalid bv_quant");
             }
@@ -829,7 +795,7 @@ Result<ParsedNvdb> parse_nvdb_strict(std::span<const std::uint8_t> data,
             std::vector<std::array<float, 3>> verts(static_cast<std::size_t>(tile.vert_count));
             for (std::int32_t v = 0; v < tile.vert_count; ++v) {
                 const std::uint8_t* vp = tp + v_off + static_cast<std::size_t>(v) * 12u;
-                verts[static_cast<std::size_t>(v)] = {read_f32(vp), read_f32(vp + 4), read_f32(vp + 8)};
+                verts[static_cast<std::size_t>(v)] = {read_le_f32(vp), read_le_f32(vp + 4), read_le_f32(vp + 8)};
                 for (float f : verts[static_cast<std::size_t>(v)]) {
                     if (!std::isfinite(f)) return Result<ParsedNvdb>::failure("VAND non-finite vertex");
                 }
@@ -911,7 +877,7 @@ Result<ParsedNvdb> parse_nvdb_strict(std::span<const std::uint8_t> data,
                     const std::uint16_t qmax0 = read_le16(bn + 6);
                     const std::uint16_t qmax1 = read_le16(bn + 8);
                     const std::uint16_t qmax2 = read_le16(bn + 10);
-                    const std::int32_t node_i = read_i32(bn + 12);
+                    const std::int32_t node_i = read_le_i32(bn + 12);
                     if (qmin0 > qmax0 || qmin1 > qmax1 || qmin2 > qmax2) {
                         return Result<ParsedNvdb>::failure("VAND BVTree quantized AABB inverted");
                     }
@@ -966,29 +932,29 @@ Result<ParsedNvdb> parse_nvdb_strict(std::span<const std::uint8_t> data,
             }
         }
         for (std::size_t i = 0; i < 4; ++i) {
-            st.agent_params[i] = read_f32(tailp + 0x04 + i * 4);
+            st.agent_params[i] = read_le_f32(tailp + 0x04 + i * 4);
             if (!std::isfinite(st.agent_params[i])) {
                 return Result<ParsedNvdb>::failure("NVDB non-finite surface agent_params");
             }
         }
-        for (std::size_t i = 0; i < 3; ++i) st.extra_params[i] = read_f32(tailp + 0x14 + i * 4);
+        for (std::size_t i = 0; i < 3; ++i) st.extra_params[i] = read_le_f32(tailp + 0x14 + i * 4);
         for (std::size_t i = 0; i < 4; ++i) st.grid_params[i] = read_le32(tailp + 0x20 + i * 4);
         for (std::size_t i = 0; i < 8; ++i) st.reserved_slots[i] = read_le32(tailp + 0x30 + i * 4);
         for (std::size_t i = 0; i < 3; ++i) {
-            st.bounds_center[i] = read_f32(tailp + 0x50 + i * 4);
-            st.bounds_extents[i] = read_f32(tailp + 0x5C + i * 4);
+            st.bounds_center[i] = read_le_f32(tailp + 0x50 + i * 4);
+            st.bounds_extents[i] = read_le_f32(tailp + 0x5C + i * 4);
             if (!std::isfinite(st.bounds_center[i]) || !std::isfinite(st.bounds_extents[i])) {
                 return Result<ParsedNvdb>::failure("NVDB non-finite surface bounds");
             }
         }
         for (std::size_t i = 0; i < 4; ++i) {
-            st.rotation_quat[i] = read_f32(tailp + 0x68 + i * 4);
+            st.rotation_quat[i] = read_le_f32(tailp + 0x68 + i * 4);
             if (!std::isfinite(st.rotation_quat[i])) {
                 return Result<ParsedNvdb>::failure("NVDB non-finite surface rotation quaternion");
             }
         }
         for (std::size_t i = 0; i < 3; ++i) {
-            st.translation[i] = read_f32(tailp + 0x78 + i * 4);
+            st.translation[i] = read_le_f32(tailp + 0x78 + i * 4);
             if (!std::isfinite(st.translation[i])) {
                 return Result<ParsedNvdb>::failure("NVDB non-finite surface translation");
             }
@@ -1644,10 +1610,16 @@ Result<AtomicCommitReceipt> StrictSnapshotLoader::commit_readonly_snapshot_atomi
     }
     manifest.set("layers", std::move(layers_obj));
 
-    auto mf_write = atomic_write_text_file(staging_dir / "blueprint_manifest.json", manifest.dump() + "\n");
-    if (!mf_write.ok()) {
-        cleanup_staging();
-        return Result<AtomicCommitReceipt>::failure(mf_write.error);
+    {
+        std::string write_err;
+        if (!petit::common::write_file_atomic(
+                staging_dir / "blueprint_manifest.json",
+                manifest.dump() + "\n",
+                petit::common::AtomicWriteMode::Fast,
+                &write_err)) {
+            cleanup_staging();
+            return Result<AtomicCommitReceipt>::failure(write_err);
+        }
     }
 
     fs::rename(staging_dir, final_dir, ec);
@@ -1675,8 +1647,14 @@ Result<AtomicCommitReceipt> StrictSnapshotLoader::commit_readonly_snapshot_atomi
             JsonValue prev_obj = JsonValue::object();
             prev_obj.set("snapshot_id", previous_id);
             prev_obj.set("relative_dir", "snapshots/" + previous_id);
-            auto pw = atomic_write_text_file(prev_ptr, prev_obj.dump() + "\n");
-            if (!pw.ok()) return Result<AtomicCommitReceipt>::failure(pw.error);
+            std::string write_err;
+            if (!petit::common::write_file_atomic(
+                    prev_ptr,
+                    prev_obj.dump() + "\n",
+                    petit::common::AtomicWriteMode::Fast,
+                    &write_err)) {
+                return Result<AtomicCommitReceipt>::failure(write_err);
+            }
         }
     }
 
@@ -1686,8 +1664,16 @@ Result<AtomicCommitReceipt> StrictSnapshotLoader::commit_readonly_snapshot_atomi
     cur_obj.set("account_key", request.account_key);
     cur_obj.set("island_instance_id", request.island_instance_id);
     cur_obj.set("template_map_key", request.template_map_key);
-    auto cw = atomic_write_text_file(current_ptr, cur_obj.dump() + "\n");
-    if (!cw.ok()) return Result<AtomicCommitReceipt>::failure(cw.error);
+    {
+        std::string write_err;
+        if (!petit::common::write_file_atomic(
+                current_ptr,
+                cur_obj.dump() + "\n",
+                petit::common::AtomicWriteMode::Fast,
+                &write_err)) {
+            return Result<AtomicCommitReceipt>::failure(write_err);
+        }
+    }
 
     AtomicCommitReceipt receipt{};
     receipt.snapshot_id = request.snapshot_id;

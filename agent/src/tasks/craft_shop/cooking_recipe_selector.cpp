@@ -13,12 +13,11 @@
 #include "petit/zh_text.hpp"
 #include "craft_shop_internal.hpp"
 #include "../task_internal.hpp"
+#include "../task_service_bundle.hpp"
 
 namespace petit {
 
 namespace {
-
-using detail::craft_shop::scale_tpl;
 
 std::string quality_short_label_cn(CookMaxQuality q) {
     switch (q) {
@@ -107,29 +106,25 @@ CookResultTitleKind MobileCookingVision::detect_result_title(const ImageView& fr
     if (miracle_marker_variants_.empty() && perfect_marker_variants_.empty()) {
         return CookResultTitleKind::None;
     }
-    const Rect roi = mapper.map_roi(kResultTitleRoi720);
+    const Rect roi = mapper.map_roi(kResultTitleRoi720).clamped(frame.width(), frame.height());
     if (roi.empty()) return CookResultTitleKind::None;
     const Image crop_gray = to_gray8(frame.subview(roi));
     const double s = std::max(0.25, mapper.scale());
 
     for (const auto& v : miracle_marker_variants_) {
-        const double eff_s = s * v.scale;
-        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-        if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
-            const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-            if (mr.valid && mr.score >= kResultTitleCcThreshold) {
-                return CookResultTitleKind::MiracleFeast;
-            }
+        if (detail::match_template_in_roi(
+                frame, roi, v.gray, s * v.scale, kResultTitleCcThreshold,
+                MatchMethod::CCoeffNormed, &crop_gray)
+                .has_value()) {
+            return CookResultTitleKind::MiracleFeast;
         }
     }
     for (const auto& v : perfect_marker_variants_) {
-        const double eff_s = s * v.scale;
-        const Image tpl = scale_tpl(v.gray, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
-        if (tpl.width() <= crop_gray.width() && tpl.height() <= crop_gray.height()) {
-            const MatchResult mr = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-            if (mr.valid && mr.score >= kResultTitleCcThreshold) {
-                return CookResultTitleKind::Perfect;
-            }
+        if (detail::match_template_in_roi(
+                frame, roi, v.gray, s * v.scale, kResultTitleCcThreshold,
+                MatchMethod::CCoeffNormed, &crop_gray)
+                .has_value()) {
+            return CookResultTitleKind::Perfect;
         }
     }
     return CookResultTitleKind::None;

@@ -1,4 +1,6 @@
 #include "explore_common.hpp"
+#include "rhythm_session.hpp"
+#include "../task_service_bundle.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -471,11 +473,8 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
     int wp_stall_steps = 0;
     std::int64_t last_override_rev = 0;
 
-    services::AutoEatService eat_service{};
-    if (ctx.food != nullptr) eat_service.bag_backoff() = ctx.food->bag_backoff();
-    services::ToolService tool_service{};
-    services::ServiceContext yellow_sctx = detail::make_service_context(ctx);
-    std::uint64_t frame_seq = 0;
+    const double deadline = (cfg.max_minutes > 0.0) ? (ctx.clock->now_s() + cfg.max_minutes * 60.0) : 1e18;
+    detail::TaskServiceBundle bundle(ctx, deadline);
     {
         nav::NavSessionOptions opt{};
         opt.use_cached_map = cfg.use_cached_map;
@@ -488,11 +487,9 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
     }
     explore::NavSessionExitGuard nav_exit_guard{ctx, nav, joy, task_tag};
 
-    const double deadline = (cfg.max_minutes > 0.0) ? (ctx.clock->now_s() + cfg.max_minutes * 60.0) : 1e18;
     double last_hit = -1e9;
     int ticks = 0;
-    NetworkReconnectGuard net_guard{};
-    while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+    while (!bundle.stopped()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
         const int caught = is_bug ? res.bugs_caught : res.tongs_caught;
@@ -511,24 +508,20 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
         if (const int net_rc = explore::check_network_result(
-                ctx, net_guard, cap.value.view(), res, joy.has_value() ? &(*joy) : nullptr);
+                ctx, bundle.network(), cap.value.view(), res, joy.has_value() ? &(*joy) : nullptr);
             net_rc < 0) {
             break;
         } else if (net_rc > 0) {
             continue;
         }
 
-        perception::FramePerception fp;
-        fp.reset_for_frame(cap.value.view(), ++frame_seq);
+        auto& fp = bundle.reset_frame(cap.value.view());
         if (cfg.auto_eat && ctx.food && !is_map_overlay_frame(cap.value.view())) {
-            auto& backoff = ctx.food->bag_backoff();
-            eat_service.bag_backoff() = backoff;
             services::GuardPolicy eat_policy = services::GuardPolicy::standard();
             eat_policy.release_joystick = [&]() { if (joy.has_value()) joy->release_move(); };
             const double eat_now = ctx.clock->now_s();
-            if (eat_service.evaluate_stamina(yellow_sctx, fp, eat_policy, eat_now).should_execute()) {
-                const auto er = eat_service.execute_eat(yellow_sctx, fp, eat_policy, eat_now, false);
-                backoff = eat_service.bag_backoff();
+            if (bundle.evaluate_stamina_synced(eat_policy, eat_now).should_execute()) {
+                const auto er = bundle.execute_eat_synced(eat_policy, eat_now, false);
                 if (er.outcome == services::EatOutcome::AteRestored) ++res.eat_actions;
                 else if (er.outcome == services::EatOutcome::CaptureFailed) {
                     res.ok = false;
@@ -542,7 +535,7 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
                     !er.hud_pre_blocked && !er.slot_hidden_deferred) {
                     cap = ctx.frames->capture();
                     if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
-                    fp.reset_for_frame(cap.value.view(), ++frame_seq);
+                    bundle.reset_frame(cap.value.view());
                 }
             }
         }
@@ -550,12 +543,12 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
         const double now = ctx.clock->now_s();
         bool caught_this_tick = false;
         if ((now - last_hit) >= 0.75) {
-            if (const auto hit = tool_service.detect_yellow_catch(yellow_sctx, fp, tool_kind); hit.has_value()) {
+            if (const auto hit = bundle.tool().detect_yellow_catch(bundle.sctx(), fp, tool_kind); hit.has_value()) {
                 if (joy.has_value()) joy->release_move();
                 caught_this_tick = true;
                 int& cnt_ref = is_bug ? res.bugs_caught : res.tongs_caught;
                 const auto eo = explore::execute_yellow_catch_hold(
-                    ctx, tool_service, yellow_sctx, frame_seq, is_bug, hit->center, label,
+                    ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), is_bug, hit->center, label,
                     is_bug ? "auto_bug_catch" : "auto_tongs", cnt_ref, last_hit, /*warn_on_unconfirmed=*/true);
                 if (eo.capture_failed) { res.ok = false; res.message = label + "捕获确认截屏失败"; break; }
                 if (eo.confirmed && !ctx.should_stop() && nav.active()) {

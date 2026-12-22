@@ -40,7 +40,7 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
       geometry{ctx_in.mapper->frame_width(), ctx_in.mapper->frame_height()},
       safe(ctx_in.mapper->safe_rect()),
       server_minute(cfg_in.now_epoch_sec_override > 0
-                        ? static_cast<int>(((cfg_in.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
+                        ? common::utc8_minute_of_day(cfg_in.now_epoch_sec_override)
                         : -1),
       frames(ctx_in, geometry, safe, deadline),
       touch_gate(*ctx_in.touch, [this] { return !ctx.should_stop(); }),

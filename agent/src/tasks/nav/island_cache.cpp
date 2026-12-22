@@ -380,26 +380,6 @@ std::vector<std::string> list_cached_island_ids(const fs::path& pi_root) {
     return ids;
 }
 
-Result<bool> atomic_write_bytes(const fs::path& path,
-                                const std::uint8_t* data,
-                                std::size_t size) {
-    if (path.empty()) {
-        return Result<bool>::failure("atomic_write_bytes: 目标路径为空");
-    }
-    std::string err;
-    if (!petit::common::write_file_atomic(
-            path, data, size, petit::common::AtomicWriteMode::Fast, &err)) {
-        return Result<bool>::failure(err);
-    }
-    return Result<bool>::success(true);
-}
-
-Result<bool> atomic_write_text(const fs::path& path, std::string_view text) {
-    return atomic_write_bytes(path,
-                              reinterpret_cast<const std::uint8_t*>(text.data()),
-                              text.size());
-}
-
 Result<std::vector<std::uint8_t>> encode_png_bytes(const ImageView& img) {
     if (img.empty()) {
         return Result<std::vector<std::uint8_t>>::failure("encode_png_bytes: 图像为空");
@@ -477,7 +457,12 @@ Result<bool> save_png_file(const fs::path& path, const ImageView& img) {
     if (!bytes.ok()) {
         return Result<bool>::failure(bytes.error);
     }
-    return atomic_write_bytes(path, bytes.value.data(), bytes.value.size());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, bytes.value.data(), bytes.value.size(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<std::vector<std::uint8_t>> encode_grid_bin(const GridData& grid, bool compress) {
@@ -577,7 +562,12 @@ Result<bool> save_grid_bin(const fs::path& path, const GridData& grid, bool comp
     if (!encoded.ok()) {
         return Result<bool>::failure(encoded.error);
     }
-    return atomic_write_bytes(path, encoded.value.data(), encoded.value.size());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, encoded.value.data(), encoded.value.size(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<GridData> load_grid_bin(const fs::path& path) {
@@ -672,7 +662,12 @@ Result<bool> save_grid_elevation_bin(const fs::path& path, const GridData& grid,
     if (!encoded.ok()) {
         return Result<bool>::failure(encoded.error);
     }
-    return atomic_write_bytes(path, encoded.value.data(), encoded.value.size());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, encoded.value.data(), encoded.value.size(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<std::vector<std::uint8_t>> load_grid_elevation_bin(const fs::path& path,
@@ -795,7 +790,12 @@ Result<bool> save_grid_soft_cost_bin(const fs::path& path, const GridData& grid,
     if (!encoded.ok()) {
         return Result<bool>::failure(encoded.error);
     }
-    return atomic_write_bytes(path, encoded.value.data(), encoded.value.size());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, encoded.value.data(), encoded.value.size(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<std::vector<float>> load_grid_soft_cost_bin(const fs::path& path,
@@ -881,7 +881,12 @@ std::string encode_island_meta_json(const IslandMeta& meta) {
 }
 
 Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
-    return atomic_write_text(path, encode_island_meta_json(meta));
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, encode_island_meta_json(meta), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<IslandMeta> load_island_meta(const fs::path& path) {
@@ -992,7 +997,12 @@ std::string encode_map_objects_json(const std::vector<MapObject>& objects) {
 }
 
 Result<bool> save_map_objects(const fs::path& path, const std::vector<MapObject>& objects) {
-    return atomic_write_text(path, encode_map_objects_json(objects));
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, encode_map_objects_json(objects), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<std::vector<MapObject>> load_map_objects(const fs::path& path) {
@@ -1094,7 +1104,12 @@ Result<bool> save_user_overrides(const fs::path& path, const UserMapOverrides& o
     root.set("cell_overrides", std::move(cov));
 
     root.set("runtime_false_positives", to_json_string_array(ov.runtime_false_positives));
-    return atomic_write_text(path, root.dump());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, root.dump(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<UserMapOverrides> load_user_overrides(const fs::path& path) {
@@ -1230,7 +1245,12 @@ Result<bool> save_calibration(const fs::path& path, const CalibrationData& calib
     o.set("yaw_calibrated", calib.yaw_calibrated);
     o.set("speed_calibrated", calib.speed_calibrated);
     o.set("self_player_name", calib.self_player_name);
-    return atomic_write_text(path, o.dump());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, o.dump(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<CalibrationData> load_calibration(const fs::path& path) {
@@ -1294,7 +1314,12 @@ Result<bool> save_daily_progress(const fs::path& path, const DailyProgress& prog
     o.set("game_day", progress.game_day);
     o.set("completed_ids", to_json_string_array(progress.completed_ids));
     o.set("shaken_ids", to_json_string_array(progress.shaken_ids));
-    return atomic_write_text(path, o.dump());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, o.dump(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<DailyProgress> load_daily_progress(const fs::path& path,
@@ -1355,7 +1380,12 @@ Result<bool> save_minimap_state(const fs::path& path, const MinimapStateSnapshot
     o.set("targets_done", snap.targets_done);
     o.set("status", snap.status);
     o.set("updated_at_ms", snap.updated_at_ms);
-    return atomic_write_text(path, o.dump());
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, o.dump(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
 }
 
 Result<MinimapStateSnapshot> load_minimap_state(const fs::path& path) {
@@ -1863,11 +1893,12 @@ Result<IslandGenerationManifest> commit_island_generation(
     }
     root.set("files", std::move(farr));
 
-    auto gen_saved = atomic_write_text(island_dir / "generation.json", root.dump());
-    if (!gen_saved.ok()) {
+    std::string gen_err;
+    if (!petit::common::write_file_atomic(
+            island_dir / "generation.json", root.dump(), petit::common::AtomicWriteMode::Fast, &gen_err)) {
         rollback_all();
         return Result<IslandGenerationManifest>::failure(
-            "提交 generation.json 失败（已回滚上一代缓存）: " + gen_saved.error);
+            "提交 generation.json 失败（已回滚上一代缓存）: " + gen_err);
     }
 
     // 清理临时备份文件。
