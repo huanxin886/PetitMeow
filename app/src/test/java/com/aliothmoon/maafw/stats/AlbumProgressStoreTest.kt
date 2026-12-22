@@ -194,17 +194,19 @@ class AlbumProgressStoreTest {
 
     @Test
     fun buildResumePatchInjectsCheckpointUnlessOverwriteTrue() {
+        assertEquals("PetitAlbumSync", AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY)
+        assertEquals("PetitAlbumSync_ScanLoop", AlbumProgressStore.ALBUM_SYNC_SCAN_NODE)
         val cp = AlbumSyncCheckpoint(category = "insect", pageIndex = 3)
         val mergedPatch = AlbumProgressStore.buildResumePatch(emptyList(), cp)
         assertNotNull(mergedPatch)
-        val cap = (mergedPatch!![AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY] as kotlinx.serialization.json.JsonObject)["custom_action_param"]
+        val cap = (mergedPatch!![AlbumProgressStore.ALBUM_SYNC_SCAN_NODE] as kotlinx.serialization.json.JsonObject)["custom_action_param"]
             as kotlinx.serialization.json.JsonObject
         assertEquals("insect", (cap["resume_category"] as kotlinx.serialization.json.JsonPrimitive).content)
         assertEquals("3", (cap["resume_page"] as kotlinx.serialization.json.JsonPrimitive).content)
 
         val overwritePatch = kotlinx.serialization.json.JsonObject(
             mapOf(
-                AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY to kotlinx.serialization.json.JsonObject(
+                AlbumProgressStore.ALBUM_SYNC_SCAN_NODE to kotlinx.serialization.json.JsonObject(
                     mapOf(
                         "custom_action_param" to kotlinx.serialization.json.JsonObject(
                             mapOf("overwrite" to kotlinx.serialization.json.JsonPrimitive(true)),

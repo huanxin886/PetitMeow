@@ -421,10 +421,11 @@ class RunLauncher(
             val dispatchPlan = plan.copy(
                 tasks = plan.tasks.mapIndexed { index, task ->
                     val stamp = stamps[index]
+                    val paramNode = RunPlanBuilder.actionParamNodeForEntry(task.entry)
                     task.copy(
                         pipelineOverrides = PiPipelineDeepMerger.injectStampIntoOverrides(
                             baseNodes = basePipelineNodes,
-                            entryNode = task.entry,
+                            entryNode = paramNode,
                             mergedOverrides = task.pipelineOverrides,
                             stamp = stamp,
                         ),
@@ -515,13 +516,14 @@ class RunLauncher(
                     detail = "Duplicate or blank taskInstanceId '${task.taskInstanceId}' on ${task.taskName}",
                 )
             }
+            val paramNode = RunPlanBuilder.actionParamNodeForEntry(task.entry)
             val effectiveParam = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
                 baseNodes = basePipelineNodes,
-                entryNode = task.entry,
+                entryNode = paramNode,
                 mergedOverrides = task.pipelineOverrides,
             ) ?: return PreflightFailure(
                 errorCode = PiConfigErrorCode.CONFIG_INVALID_JSON,
-                detail = "custom_action_param for ${task.entry} (${task.taskInstanceId}) is not a valid JSON object",
+                detail = "custom_action_param for $paramNode (${task.taskInstanceId}) is not a valid JSON object",
             )
             if (task.entry != PiPipelineDeepMerger.ACTION_COASTAL_FISHING) continue
 

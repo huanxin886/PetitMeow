@@ -229,6 +229,11 @@ std::vector<std::string> merge_redeem_codes(const RedeemCodesConfig& cfg, const 
 // ---- PetitRedeemCodes ----
 RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cfg) {
     RedeemCodesResult res{};
+    if (ctx.should_stop()) {
+        res.ok = false;
+        res.message = "批量兑换已停止";
+        return res;
+    }
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.ok = false;
         res.message = "缺少必要依赖";
@@ -239,6 +244,29 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         res.message = "未挂载文本输入接口 (IInputTextProvider)";
         return res;
     }
+
+    const Rect modal_title_roi = detail::map_720(*ctx.mapper, 440, 140, 400, 105);
+    const Rect modal_title_wide_roi = detail::map_720(*ctx.mapper, 340, 100, 600, 200);
+    auto is_modal_open = [&](const ImageView& fv) {
+        return detail::find_ocr_roi(ctx, fv, modal_title_roi,
+                                    {"请输入兑换码", "输入兑换码", "請輸入兌換碼", "輸入兌換碼"})
+                   .has_value() ||
+               detail::find_ocr_roi(ctx, fv, modal_title_wide_roi,
+                                    {"请输入兑换码", "输入兑换码", "請輸入兌換碼", "輸入兌換碼"})
+                   .has_value();
+    };
+    auto close_modal_if_open = [&]() {
+        if (auto ec = ctx.frames->capture(); ec.ok() && !ec.value.empty() && is_modal_open(ec.value.view())) {
+            const Point close_modal = detail::map_pt_720(*ctx.mapper, 900, 177);
+            (void)ctx.touch->click(close_modal.x, close_modal.y);
+            ctx.clock->sleep_s(0.45);
+            if (auto ec2 = ctx.frames->capture(); ec2.ok() && !ec2.value.empty() && is_modal_open(ec2.value.view())) {
+                const Point close_modal_pc = detail::map_pt_720(*ctx.mapper, 859, 212);
+                (void)ctx.touch->click(close_modal_pc.x, close_modal_pc.y);
+                ctx.clock->sleep_s(0.45);
+            }
+        }
+    };
 
     const auto online_list = split_keyword_list(cfg.online_codes);
     const bool using_online = cfg.use_builtin && !online_list.empty();
@@ -254,6 +282,8 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     res.skipped_already_done = skipped_cnt;
 
     if (codes.empty()) {
+        // 声明式入口可能已打开兑换码弹窗：待兑为空时先关弹窗，便于后续 PetitUi_ReturnWorldHud 干净退回主世界。
+        close_modal_if_open();
         res.ok = true;
         res.message = (skipped_cnt > 0)
                           ? ("共 " + std::to_string(skipped_cnt) + " 个兑换码均已记录兑换过，无需重复兑换")
@@ -271,7 +301,6 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     const auto prof = routine::load_routine_profile(ctx);
     const auto sec = prof.root().section("redeem_codes");
     const double s = std::max(0.25, ctx.mapper->scale());
-    const Rect modal_title_roi = detail::map_720(*ctx.mapper, 440, 140, 400, 105);
     const Rect settings_hdr_roi = sec.read_mapped_rect720(*ctx.mapper, "settings_hdr_roi", 40, 15, 220, 85);
     const Rect settings_left_rail_roi = detail::map_720(*ctx.mapper, 20, 95, 100, 420);
     const Rect settings_top_pill_roi = detail::map_720(*ctx.mapper, 485, 10, 315, 75);
@@ -291,15 +320,15 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     const double submit_wait_s = sec.read_double("submit_wait_s", 10.5, 1.0, 60.0);
     const double result_wait_s = sec.read_double("result_wait_s", 4.5, 0.5, 30.0);
 
-    auto is_modal_open = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, modal_title_roi, {"请输入兑换码", "输入兑换码"}).has_value();
-    };
     auto is_in_settings = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, settings_hdr_roi, {"设置", "账号", "控制", "画面", "声音", "语言"}).has_value();
+        return detail::find_ocr_roi(
+                   ctx, fv, settings_hdr_roi,
+                   {"设置", "账号", "控制", "画面", "声音", "语言", "設定", "帳號", "畫面", "聲音", "語言"})
+            .has_value();
     };
     auto is_in_account = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, settings_hdr_roi, {"账号"}).has_value() ||
-               detail::find_ocr_roi(ctx, fv, go_roi, {"前往兑换"}).has_value();
+        return detail::find_ocr_roi(ctx, fv, settings_hdr_roi, {"账号", "帳號"}).has_value() ||
+               detail::find_ocr_roi(ctx, fv, go_roi, {"前往兑换", "前往兌換"}).has_value();
     };
 
     bool opened_from_phone = false;
@@ -652,16 +681,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     }
 
     if (!stopped_by_user && !capture_failed_in_loop) {
-        if (auto ec = ctx.frames->capture(); ec.ok() && is_modal_open(ec.value.view())) {
-            const Point close_modal = detail::map_pt_720(*ctx.mapper, 900, 177);
-            (void)ctx.touch->click(close_modal.x, close_modal.y);
-            ctx.clock->sleep_s(0.45);
-            if (auto ec2 = ctx.frames->capture(); ec2.ok() && is_modal_open(ec2.value.view())) {
-                const Point close_modal_pc = detail::map_pt_720(*ctx.mapper, 859, 212);
-                (void)ctx.touch->click(close_modal_pc.x, close_modal_pc.y);
-                ctx.clock->sleep_s(0.45);
-            }
-        }
+        close_modal_if_open();
         if (opened_from_settings && !ctx.should_stop()) {
             (void)detail::close_subapp_and_phone_to_world(ctx, is_in_settings, opened_from_phone, 0.74);
         } else if (opened_from_phone && !ctx.should_stop()) {

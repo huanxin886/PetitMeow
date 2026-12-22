@@ -1,6 +1,95 @@
 {
   "PetitAlbumSync": {
     "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 15000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "[JumpBack]PetitClaimEncyclopedia_SkipIntro",
+      "PetitAlbumSync_InAlbumHub",
+      "PetitAlbumSync_InMajorPage",
+      "PetitAlbumSync_TapPhoneEntry",
+      "[JumpBack]PetitUi_OpenPhoneMenu"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitAlbumSync_TapPhoneEntry": {
+    "recognition": "OCR",
+    "expected": [
+      "万象收藏",
+      "萬象收藏"
+    ],
+    "roi": [70, 130, 560, 480],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 800,
+    "timeout": 8000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "[JumpBack]PetitClaimEncyclopedia_SkipIntro",
+      "PetitAlbumSync_InAlbumHub",
+      "PetitAlbumSync_InMajorPage"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitAlbumSync_InAlbumHub": {
+    "recognition": "OCR",
+    "expected": [
+      "万象收藏",
+      "萬象收藏"
+    ],
+    "roi": [0, 0, 420, 120],
+    "action": "DoNothing",
+    "max_hit": 2,
+    "post_delay": 400,
+    "timeout": 6000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "[JumpBack]PetitClaimEncyclopedia_SkipIntro",
+      "PetitAlbumSync_ScanLoop"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitAlbumSync_InMajorPage": {
+    "recognition": "OCR",
+    "expected": [
+      "生物",
+      "水生生物",
+      "陆地生物",
+      "海岸生物",
+      "植物",
+      "家具",
+      "服饰",
+      "服飾",
+      "菜肴",
+      "杂物",
+      "雜物"
+    ],
+    "roi": [70, 10, 320, 82],
+    "action": "DoNothing",
+    "max_hit": 2,
+    "post_delay": 300,
+    "timeout": 6000,
+    "next": [
+      "[JumpBack]PetitUi_DismissRewardPopup",
+      "[JumpBack]PetitUi_GuardOverlay",
+      "PetitAlbumSync_ScanLoop"
+    ],
+    "on_error": [
+      "PetitUi_AbortAfterGuard"
+    ]
+  },
+  "PetitAlbumSync_ScanLoop": {
+    "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "PetitAlbumSync",
     "custom_action_param": {
@@ -12,6 +101,7 @@
       "resume_category": "",
       "resume_page": 0
     },
+    "max_hit": 1,
     "timeout": 1800000
   }
 }

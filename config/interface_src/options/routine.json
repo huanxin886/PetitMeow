@@ -127,7 +127,7 @@
     "$kind": "select",
     "label": "同步图鉴分类",
     "description": "选择要扫描同步的万象收藏分类，默认依次同步全部六大类（生物/植物/家具/服饰/菜肴/杂物）及其所有子分类。",
-    "node": "PetitAlbumSync",
+    "node": "PetitAlbumSync_ScanLoop",
     "param": "categories",
     "default_case": "all",
     "cases": [
@@ -177,7 +177,7 @@
     "$kind": "select",
     "label": "翻页速度档位",
     "description": "控制图鉴翻页与 OCR 采样等待节奏；若设备较慢或出现漏识别，可下调为慢速或稳健。",
-    "node": "PetitAlbumSync",
+    "node": "PetitAlbumSync_ScanLoop",
     "param": "speed",
     "default_case": "1",
     "cases": [
@@ -207,7 +207,7 @@
     "$kind": "switch",
     "label": "覆盖已有手动标记",
     "description": "默认采用增量并集合并（不丢失已同步与手动标记）；开启后本次全量同步将覆盖所选分类的旧记录。",
-    "node": "PetitAlbumSync",
+    "node": "PetitAlbumSync_ScanLoop",
     "param": "overwrite",
     "values": [
       false,
@@ -441,7 +441,7 @@
     "$kind": "switch",
     "label": "使用内置公测兑换码",
     "description": "自动读取随包附带的 11 个公测兑换码逐一尝试兑换；关闭后仅兑换下方填写的自定义码。",
-    "node": "PetitRedeemCodes",
+    "node": "PetitRedeemCodes_RunLoop",
     "param": "use_builtin",
     "labels": [
       "开启（推荐）",
@@ -452,7 +452,7 @@
     "$kind": "input",
     "label": "自定义补充兑换码",
     "description": "可选；支持一次填入多个兑换码，使用英文逗号、中文逗号或空格分隔，留空则不追加。",
-    "node": "PetitRedeemCodes",
+    "node": "PetitRedeemCodes_RunLoop",
     "param": "custom_codes",
     "input_label": "兑换码列表（可选）",
     "pipeline_type": "string",

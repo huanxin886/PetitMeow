@@ -6908,7 +6908,7 @@
           "name": "all",
           "label": "全部六大类（生物 / 植物 / 家具 / 服饰 / 菜肴 / 杂物）",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "all"
               }
@@ -6919,7 +6919,7 @@
           "name": "creature",
           "label": "仅生物（水生 / 陆地 / 海岸）",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "creature"
               }
@@ -6930,7 +6930,7 @@
           "name": "fish",
           "label": "仅水生生物",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "fish"
               }
@@ -6941,7 +6941,7 @@
           "name": "insect",
           "label": "仅陆地生物",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "insect"
               }
@@ -6952,7 +6952,7 @@
           "name": "shore",
           "label": "仅海岸生物",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "shore"
               }
@@ -6963,7 +6963,7 @@
           "name": "plant",
           "label": "仅植物",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "plant"
               }
@@ -6974,7 +6974,7 @@
           "name": "furniture",
           "label": "仅家具（含全部子分类与黑白解锁识别）",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "furniture"
               }
@@ -6985,7 +6985,7 @@
           "name": "clothing",
           "label": "仅服饰",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "clothing"
               }
@@ -6996,7 +6996,7 @@
           "name": "dish",
           "label": "仅菜肴",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "dish"
               }
@@ -7007,7 +7007,7 @@
           "name": "misc",
           "label": "仅杂物",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "categories": "misc"
               }
@@ -7026,7 +7026,7 @@
           "name": "0",
           "label": "0 - 慢速（最稳）",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "speed": 0
               }
@@ -7037,7 +7037,7 @@
           "name": "1",
           "label": "1 - 标准（推荐）",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "speed": 1
               }
@@ -7048,7 +7048,7 @@
           "name": "2",
           "label": "2 - 较快",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "speed": 2
               }
@@ -7059,7 +7059,7 @@
           "name": "3",
           "label": "3 - 极速",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "speed": 3
               }
@@ -7078,7 +7078,7 @@
           "name": "off",
           "label": "增量合并（推荐）",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "overwrite": false
               }
@@ -7089,7 +7089,7 @@
           "name": "on",
           "label": "覆盖所选分类",
           "pipeline_override": {
-            "PetitAlbumSync": {
+            "PetitAlbumSync_ScanLoop": {
               "custom_action_param": {
                 "overwrite": true
               }
@@ -7424,7 +7424,7 @@
           "name": "on",
           "label": "开启（推荐）",
           "pipeline_override": {
-            "PetitRedeemCodes": {
+            "PetitRedeemCodes_RunLoop": {
               "custom_action_param": {
                 "use_builtin": true
               }
@@ -7435,7 +7435,7 @@
           "name": "off",
           "label": "关闭（仅兑换自定义码）",
           "pipeline_override": {
-            "PetitRedeemCodes": {
+            "PetitRedeemCodes_RunLoop": {
               "custom_action_param": {
                 "use_builtin": false
               }
@@ -7457,7 +7457,7 @@
         }
       ],
       "pipeline_override": {
-        "PetitRedeemCodes": {
+        "PetitRedeemCodes_RunLoop": {
           "custom_action_param": {
             "custom_codes": "{custom_codes}"
           }

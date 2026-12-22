@@ -466,6 +466,7 @@ class AlbumProgressStore(
     companion object {
         const val PROGRESS_FILE_NAME = "album_progress.json"
         const val ALBUM_SYNC_TASK_ENTRY = "PetitAlbumSync"
+        const val ALBUM_SYNC_SCAN_NODE = "PetitAlbumSync_ScanLoop"
         const val PHASE_ALBUM_SYNC_PROGRESS = "album_sync_progress"
         const val PHASE_ALBUM_SYNC_CATEGORY_DONE = "album_sync_category_done"
         const val PHASE_ALBUM_SYNC_DONE = "album_sync_done"
@@ -488,7 +489,7 @@ class AlbumProgressStore(
             val cat = cp.category.trim()
             if (cat.isEmpty()) return null
             val overwrite = existingPatches.asReversed().firstNotNullOfOrNull { patch ->
-                val node = patch[ALBUM_SYNC_TASK_ENTRY] as? JsonObject ?: return@firstNotNullOfOrNull null
+                val node = patch[ALBUM_SYNC_SCAN_NODE] as? JsonObject ?: return@firstNotNullOfOrNull null
                 val cap = node["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
                 val prim = cap["overwrite"] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
                 prim.booleanOrNull ?: prim.content.equals("true", ignoreCase = true)
@@ -496,7 +497,7 @@ class AlbumProgressStore(
             if (overwrite) return null
             return JsonObject(
                 mapOf(
-                    ALBUM_SYNC_TASK_ENTRY to JsonObject(
+                    ALBUM_SYNC_SCAN_NODE to JsonObject(
                         mapOf(
                             "custom_action_param" to JsonObject(
                                 mapOf(

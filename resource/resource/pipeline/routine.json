@@ -538,10 +538,98 @@
 
   "PetitRedeemCodes": {
     "recognition": "DirectHit",
+    "action": "DoNothing",
+    "timeout": 15000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitRedeemCodes_InModal", "PetitRedeemCodes_TapGoRedeem", "PetitRedeemCodes_InSettings", "PetitRedeemCodes_TapSettingsIcon", "PetitRedeemCodes_TapSettingsText", "[JumpBack]PetitUi_OpenPhoneMenu"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_TapSettingsIcon": {
+    "recognition": "TemplateMatch",
+    "template": "ui/phone_settings.png",
+    "threshold": 0.74,
+    "roi": [60, 500, 620, 220],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 650,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitRedeemCodes_InModal", "PetitRedeemCodes_TapGoRedeem", "PetitRedeemCodes_InSettings"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_TapSettingsText": {
+    "recognition": "OCR",
+    "expected": ["设置", "設置", "Settings"],
+    "roi": [0, 420, 1280, 300],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 650,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitRedeemCodes_InModal", "PetitRedeemCodes_TapGoRedeem", "PetitRedeemCodes_InSettings"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_InSettings": {
+    "recognition": "OCR",
+    "expected": ["设置", "账号", "控制", "画面", "声音", "语言", "設定", "帳號", "畫面", "聲音", "語言"],
+    "roi": [30, 10, 250, 95],
+    "action": "DoNothing",
+    "max_hit": 2,
+    "post_delay": 300,
+    "timeout": 6000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitRedeemCodes_InModal", "PetitRedeemCodes_TapGoRedeem", "PetitRedeemCodes_TapAccountIcon", "PetitRedeemCodes_TapAccountText"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_TapAccountIcon": {
+    "recognition": "TemplateMatch",
+    "template": "ui/settings_account.png",
+    "threshold": 0.72,
+    "roi": [0, 60, 420, 520],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 600,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitRedeemCodes_InModal", "PetitRedeemCodes_TapGoRedeem"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_TapAccountText": {
+    "recognition": "OCR",
+    "expected": ["账号", "帳號", "Account"],
+    "roi": [0, 95, 240, 430],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 600,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitRedeemCodes_InModal", "PetitRedeemCodes_TapGoRedeem"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_TapGoRedeem": {
+    "recognition": "OCR",
+    "expected": ["前往兑换", "前往兌換"],
+    "roi": [820, 120, 460, 260],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 600,
+    "timeout": 8000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitRedeemCodes_InModal"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_InModal": {
+    "recognition": "OCR",
+    "expected": ["请输入兑换码", "输入兑换码", "請輸入兌換碼", "輸入兌換碼"],
+    "roi": [340, 100, 600, 200],
+    "action": "DoNothing",
+    "max_hit": 2,
+    "post_delay": 250,
+    "timeout": 5000,
+    "next": ["PetitRedeemCodes_RunLoop"],
+    "on_error": ["PetitUi_AbortAfterGuard"]
+  },
+  "PetitRedeemCodes_RunLoop": {
+    "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "PetitRedeemCodes",
     "custom_action_param": {"use_builtin": true, "custom_codes": ""},
-    "timeout": 900000
+    "max_hit": 1,
+    "timeout": 900000,
+    "next": ["PetitUi_ReturnWorldHud"]
   },
 
   "PetitOpenMeteors": {
@@ -664,55 +752,5 @@
     "custom_action": "PetitNpcChat",
     "custom_action_param": {"target_name": "", "rounds": 5},
     "timeout": 28800000
-  },
-
-  "PetitLegacyClaimMail": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimMail",
-    "custom_action_param": {"delete_read_mail": false},
-    "timeout": 300000
-  },
-  "PetitLegacyClaimEvents": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimEvents",
-    "custom_action_param": {"max_rounds": 6},
-    "timeout": 600000
-  },
-  "PetitLegacyClaimFootprints": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimFootprints",
-    "custom_action_param": {"max_rounds": 40, "daily_only": false},
-    "timeout": 900000
-  },
-  "PetitLegacyClaimEncyclopedia": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimEncyclopedia",
-    "custom_action_param": {"max_rounds": 30},
-    "timeout": 900000
-  },
-  "PetitLegacyClaimBazaarDaily": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitClaimBazaarDaily",
-    "custom_action_param": {"max_rounds": 12},
-    "timeout": 600000
-  },
-  "PetitLegacyVisitStarCode": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitVisitStarCode",
-    "custom_action_param": {"star_code": "", "skip_animation": true, "max_wait_s": 30},
-    "timeout": 180000
-  },
-  "PetitLegacyOpenMeteors": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitOpenMeteors",
-    "custom_action_param": {"meteor_types": "all", "max_open": 0},
-    "timeout": 1800000
   }
 }

@@ -38,6 +38,12 @@ bool is_backpack_open_frame(TaskContext& ctx, const ImageView& frame) {
     return common::contains_any(norm, {"背包", "家具", "储物", "bag", "backpack", "furniture"});
 }
 
+bool is_furniture_tab_header(TaskContext& ctx, const ImageView& frame) {
+    const std::string header = ocr_roi_merged(ctx, frame, portable_appliance_rois::kBackpackHeaderRoi720);
+    const std::string norm = strip_ws_lower_zh(header);
+    return common::contains_any(norm, {"家具", "furniture"});
+}
+
 bool is_cook_interact_prompt(TaskContext& ctx, const ImageView& frame) {
     const std::string txt = ocr_roi_merged(ctx, frame, portable_appliance_rois::kInteractPromptRoi720);
     const std::string norm = strip_ws_lower_zh(txt);
@@ -262,8 +268,11 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
         return res;
     }
 
-    // 1. 若当前身旁已有可交互烹饪台且允许复用，直接返回成功（不标记 placed_from_backpack）。
-    if (cfg.allow_already_placed && is_cook_interact_prompt(ctx, cap0.value.view())) {
+    const bool backpack_open_init = is_backpack_open_frame(ctx, cap0.value.view());
+
+    // 1. 若当前未打开背包且身旁已有可交互烹饪台（允许复用），直接返回成功（不标记 placed_from_backpack）。
+    //    背包已展开时详情提示可能含「煮/烤」等词，必须先排除背包态避免误判 already_present。
+    if (cfg.allow_already_placed && !backpack_open_init && is_cook_interact_prompt(ctx, cap0.value.view())) {
         res.ok = true;
         res.already_present = true;
         res.placed_from_backpack = false;
@@ -272,8 +281,8 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
         return res;
     }
 
-    // 2. 打开背包并切至家具页签。
-    if (!is_backpack_open_frame(ctx, cap0.value.view())) {
+    // 2. 打开背包并切至家具页签（若已在家具页签则跳过冗余切换点击）。
+    if (!backpack_open_init) {
         const Point bag_pt = detail::map_pt_720(*ctx.mapper,
                                                 portable_appliance_rois::kBackpackOpenBtn720.x,
                                                 portable_appliance_rois::kBackpackOpenBtn720.y);
@@ -283,12 +292,14 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
 
     const double open_deadline = ctx.clock->now_s() + cfg.ui_timeout_s;
     bool bag_ready = false;
+    bool already_on_furniture = false;
     while (!ctx.should_stop() && ctx.clock->now_s() < open_deadline) {
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) break;
         if (net_guard.check_and_recover(ctx, cap.value.view()).recovered()) continue;
         if (is_backpack_open_frame(ctx, cap.value.view())) {
             bag_ready = true;
+            already_on_furniture = is_furniture_tab_header(ctx, cap.value.view());
             break;
         }
         ctx.clock->sleep_s(0.25);
@@ -299,11 +310,13 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
         return res;
     }
 
-    const Point furn_tab = detail::map_pt_720(*ctx.mapper,
-                                              portable_appliance_rois::kBackpackFurnitureTab720.x,
-                                              portable_appliance_rois::kBackpackFurnitureTab720.y);
-    (void)ctx.touch->click(furn_tab.x, furn_tab.y);
-    ctx.clock->sleep_s(0.45);
+    if (!already_on_furniture) {
+        const Point furn_tab = detail::map_pt_720(*ctx.mapper,
+                                                  portable_appliance_rois::kBackpackFurnitureTab720.x,
+                                                  portable_appliance_rois::kBackpackFurnitureTab720.y);
+        (void)ctx.touch->click(furn_tab.x, furn_tab.y);
+        ctx.clock->sleep_s(0.45);
+    }
 
     // 3. 扫描 4x8 家具网格，逐格校验详情标题与放置按钮（严格执行 y <= 502 + 禁点丢弃护栏）。
     bool found_and_clicked_place = false;

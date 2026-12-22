@@ -113,6 +113,11 @@ EXPECTED_MODIFIED_OPTIONS = {
     "BazaarDaily_MaxRounds",
     "StarVisit_Code",
     "StarVisit_SkipAnimation",
+    # Phase H4：兑换码与图鉴同步切为混合声明式入口后，对应选项的 pipeline_override 目标迁至执行子节点
+    "AlbumSync_Speed",
+    "AlbumSync_Overwrite",
+    "Redeem_UseBuiltin",
+    "Redeem_CustomCodes",
 }
 EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
@@ -258,16 +263,53 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更的 256 个基线选项必须 100% 深度相等（其余 8 个日常基线选项已按 Phase H3 迁入声明式 pipeline_override）
+        # 未变更的 252 个基线选项必须 100% 深度相等（其余日常基线选项已按 Phase H3/H4 迁入声明式 pipeline_override）
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
-        self.assertEqual(len(unchanged_keys), 256)
+        self.assertEqual(len(unchanged_keys), 252)
         for opt_key in sorted(unchanged_keys):
             self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
 
-        # Phase H3 声明式日常选项契约核验：不得退回旧单体自定义壳
+        # Phase H3/H4 声明式日常选项契约核验：不得退回旧单体自定义壳
         self.assertIn("PetitClaimEvents_ClaimLoop", disk_opts["Events_MaxRounds"]["pipeline_override"])
         self.assertIn("PetitClaimBazaarDaily_ClaimLoop", disk_opts["BazaarDaily_MaxRounds"]["pipeline_override"])
         self.assertIn("PetitVisitStarCode_Input", disk_opts["StarVisit_Code"]["pipeline_override"])
+        for case in disk_opts["Redeem_UseBuiltin"]["cases"]:
+            self.assertEqual(
+                set(case["pipeline_override"].keys()),
+                {"PetitRedeemCodes_RunLoop"},
+                f"Redeem_UseBuiltin/{case['name']} 必须覆写 PetitRedeemCodes_RunLoop",
+            )
+        self.assertEqual(
+            set(disk_opts["Redeem_CustomCodes"]["pipeline_override"].keys()),
+            {"PetitRedeemCodes_RunLoop"},
+        )
+        for opt_name in ("AlbumSync_Categories", "AlbumSync_Speed", "AlbumSync_Overwrite"):
+            for case in disk_opts[opt_name]["cases"]:
+                self.assertEqual(
+                    set(case["pipeline_override"].keys()),
+                    {"PetitAlbumSync_ScanLoop"},
+                    f"{opt_name}/{case['name']} 必须覆写 PetitAlbumSync_ScanLoop",
+                )
+        # 严禁 interface.json 中任何 task/option/case 的 pipeline_override 指向已切为 DoNothing 的入口节点
+        forbidden_override_entries = {"PetitRedeemCodes", "PetitAlbumSync"}
+        for t in self.disk_data.get("task", []):
+            po = t.get("pipeline_override") or {}
+            self.assertTrue(
+                forbidden_override_entries.isdisjoint(po.keys()),
+                f"task[{t.get('name')}] pipeline_override 误指向 DoNothing 入口: {set(po.keys()) & forbidden_override_entries}",
+            )
+        for opt_name, opt_def in disk_opts.items():
+            po = opt_def.get("pipeline_override") or {}
+            self.assertTrue(
+                forbidden_override_entries.isdisjoint(po.keys()),
+                f"option[{opt_name}] pipeline_override 误指向 DoNothing 入口: {set(po.keys()) & forbidden_override_entries}",
+            )
+            for case in opt_def.get("cases", []):
+                cpo = case.get("pipeline_override") or {}
+                self.assertTrue(
+                    forbidden_override_entries.isdisjoint(cpo.keys()),
+                    f"option[{opt_name}].case[{case.get('name')}] pipeline_override 误指向 DoNothing 入口: {set(cpo.keys()) & forbidden_override_entries}",
+                )
 
         # 关键升级/新增选项契约核验（default_case、分支结构与 pipeline_override）
         self.assertEqual(
