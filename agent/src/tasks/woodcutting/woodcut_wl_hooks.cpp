@@ -53,6 +53,9 @@ WoodcutHooks::WoodcutHooks(TaskContext& ctx,
       eff_max_steps_(cfg.effective_max_steps()),
       step_budget_no_tree_(cfg.max_steps_without_tree > 0 ? std::max(1, cfg.max_steps_without_tree) : 0) {
     tile_tracker_.reset();
+    if (!has_active_woodcutting_profile() && ctx_.resolver != nullptr) {
+        fallback_profile_ = load_woodcutting_tuning_profile(ctx_.resolver);
+    }
 }
 
 WoodcutHooks::StepStopKind WoodcutHooks::advance_and_check_steps() noexcept {
@@ -231,10 +234,17 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
 
     if (use_ai_tiles && include_tiles && !returning &&
         (obs.status == RouteStatus::Follow || obs.status == RouteStatus::End)) {
+        // 若外层未挂任务级 ScopedWoodcuttingProfile（如直接单测 WoodcutHooks），在局部函数栈上临时挂载兜底快照，
+        // 严格保持纯栈 LIFO 作用域并供下方 chop_tile 纯函数读取一致阈值。
+        std::optional<ScopedWoodcuttingProfile> local_wc_scope;
+        if (!has_active_woodcutting_profile() && fallback_profile_ != nullptr) {
+            local_wc_scope.emplace(fallback_profile_.get());
+        }
+        const auto& chop_cfg = chop_tile_profile();
         const auto fresh = extract_chop_tile_candidates(
             tile_seg->tile_mask.view(), obs.feet, obs.heading, scale_, /*using_ai=*/true);
         auto trusted = tile_tracker_.update_and_filter(
-            fresh, 0.0, 0.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+            fresh, 0.0, 0.0, chop_cfg.task_ai_trust_area_px_720);
         if (chopped_row_side_mask_ != 0) {
             if (out_has_unmasked_row_cand != nullptr) {
                 for (const auto& t : fresh) {
@@ -256,9 +266,9 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
                                          }),
                           trusted.end());
         }
-        constexpr double kReadyAlongTol720 = 54.0;
+        const double ready_along_tol_720 = chop_cfg.ready_along_tol_720;
         const auto pick = pick_trusted_chop_station(
-            trusted, kReadyAlongTol720, /*allow_opposite_pair=*/true);
+            trusted, ready_along_tol_720, /*allow_opposite_pair=*/true);
         if (pick.ambiguous) {
             obs.status = RouteStatus::Ambiguous;
             obs.station_side = 0;
@@ -272,7 +282,7 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
         } else {
             if (out_tile_ahead != nullptr) {
                 for (const auto& t : trusted) {
-                    if (t.along_720 > kReadyAlongTol720 && t.along_720 <= 135.0) {
+                    if (t.along_720 > ready_along_tol_720 && t.along_720 <= 135.0) {
                         *out_tile_ahead = true;
                         break;
                     }
@@ -493,8 +503,9 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& /*frame*/,
         !backtrack_used_ && steps_since_last_harvest_ >= 6) {
         backtrack_used_ = true;
         const double back_angle = common::wrap_rad_pi(observed_heading_ + common::kPi);
+        const double max_back_s = std::max(0.22, chop_tile_profile().behind_reveal_max_back_s);
         const double back_s = std::clamp(
-            behind_reveal_.back_dist_720 / 220.0, 0.22, ChopTileThresholds::kBehindRevealMaxBackS);
+            behind_reveal_.back_dist_720 / 220.0, 0.22, max_back_s);
         if (!stopped() && joy.step_move(back_angle, 0.72, back_s, /*release_after=*/true)) {
             joy.release_all();
             wait(0.12);

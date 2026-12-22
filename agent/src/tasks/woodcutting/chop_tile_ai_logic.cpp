@@ -4,6 +4,8 @@
 #include <cmath>
 #include <limits>
 
+#include "petit/woodcutting_tuning_profile.hpp"
+
 namespace petit {
 namespace {
 
@@ -103,6 +105,7 @@ Image split_oversized_ai_blobs(const ImageView& tile_mask, double scale) {
     if (!std::isfinite(scale) || scale <= 0.1) {
         return out;
     }
+    const auto& cfg = active_chop_tile_profile();
     const int w = out.width();
     const int h = out.height();
     const double inv_scale = 1.0 / scale;
@@ -147,9 +150,9 @@ Image split_oversized_ai_blobs(const ImageView& tile_mask, double scale) {
             const double bw_720 = static_cast<double>(bw) * inv_scale;
             const double bh_720 = static_cast<double>(bh) * inv_scale;
             const bool oversized =
-                (bw_720 > ChopTileThresholds::kTaskMaxBoxW720 || bh_720 > ChopTileThresholds::kTaskMaxBoxH720) &&
-                bw_720 <= 2.0 * ChopTileThresholds::kTaskMaxBoxW720 &&
-                bh_720 <= 2.0 * ChopTileThresholds::kTaskMaxBoxH720;
+                (bw_720 > cfg.task_max_box_w_720 || bh_720 > cfg.task_max_box_h_720) &&
+                bw_720 <= 2.0 * cfg.task_max_box_w_720 &&
+                bh_720 <= 2.0 * cfg.task_max_box_h_720;
             if (!oversized) continue;
 
             std::vector<std::uint8_t> cur(static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh), 0);
@@ -167,9 +170,9 @@ Image split_oversized_ai_blobs(const ImageView& tile_mask, double scale) {
                     const double sa = static_cast<double>(sc.area) * inv_area;
                     const double sbw = static_cast<double>(sc.bw) * inv_scale;
                     const double sbh = static_cast<double>(sc.bh) * inv_scale;
-                    if (sa >= static_cast<double>(ChopTileThresholds::kTaskAiPartialMinAreaPx720) &&
-                        sbw <= ChopTileThresholds::kTaskMaxBoxW720 &&
-                        sbh <= ChopTileThresholds::kTaskMaxBoxH720) {
+                    if (sa >= static_cast<double>(cfg.task_ai_partial_min_area_px_720) &&
+                        sbw <= cfg.task_max_box_w_720 &&
+                        sbh <= cfg.task_max_box_h_720) {
                         ++valid_subs;
                     }
                 }
@@ -214,6 +217,7 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
         }
     }
 
+    const auto& cfg = active_chop_tile_profile();
     const int w = scan_view.width();
     const int h = scan_view.height();
     const double inv_scale = 1.0 / scale;
@@ -222,7 +226,7 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
     const double uy = std::sin(heading);
 
     // 扫描窗口覆盖前方路侧及身后 260px（#762 晚露点位回退窗口）。
-    const int win_r = static_cast<int>(std::ceil(280.0 * scale));
+    const int win_r = static_cast<int>(std::ceil(cfg.scan_win_radius_720 * scale));
     const int x0 = std::max(0, feet.x - win_r);
     const int y0 = std::max(0, feet.y - win_r);
     const int x1 = std::min(w, feet.x + win_r);
@@ -234,13 +238,13 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
     }
 
     const double min_partial_area = static_cast<double>(
-        using_ai ? ChopTileThresholds::kTaskAiPartialMinAreaPx720 : ChopTileThresholds::kTaskPartialMinAreaPx720);
+        using_ai ? cfg.task_ai_partial_min_area_px_720 : cfg.task_partial_min_area_px_720);
     const double min_partial_side = static_cast<double>(
-        using_ai ? ChopTileThresholds::kTaskAiPartialMinSidePx720 : ChopTileThresholds::kTaskPartialMinSidePx720);
+        using_ai ? cfg.task_ai_partial_min_side_px_720 : cfg.task_partial_min_side_px_720);
     const double min_partial_fill =
-        using_ai ? ChopTileThresholds::kTaskAiPartialMinFill : ChopTileThresholds::kTaskPartialMinFill;
+        using_ai ? cfg.task_ai_partial_min_fill : cfg.task_partial_min_fill;
     const double trust_area = static_cast<double>(
-        using_ai ? ChopTileThresholds::kTaskAiTrustAreaPx720 : ChopTileThresholds::kTaskMinAreaPx720);
+        using_ai ? cfg.task_ai_trust_area_px_720 : cfg.task_min_area_px_720);
 
     std::vector<std::uint8_t> visited(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh), 0);
     std::vector<Point> comp;
@@ -286,19 +290,19 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
             const double bw_720 = static_cast<double>(bx1 - bx0 + 1) * inv_scale;
             const double bh_720 = static_cast<double>(by1 - by0 + 1) * inv_scale;
             const double fill = area_720 / std::max(1.0, bw_720 * bh_720);
-            if (bw_720 > ChopTileThresholds::kTaskMaxBoxW720 ||
-                bh_720 > ChopTileThresholds::kTaskMaxBoxH720) {
+            if (bw_720 > cfg.task_max_box_w_720 ||
+                bh_720 > cfg.task_max_box_h_720) {
                 continue;
             }
 
-            const bool is_whole = (area_720 >= static_cast<double>(ChopTileThresholds::kTaskMinAreaPx720));
+            const bool is_whole = (area_720 >= static_cast<double>(cfg.task_min_area_px_720));
             const bool is_small_valid =
                 !is_whole &&
                 area_720 >= min_partial_area &&
                 std::min(bw_720, bh_720) >= min_partial_side &&
                 fill >= min_partial_fill;
             if (!is_whole && !is_small_valid) continue;
-            if (is_whole && fill < 0.30) continue;
+            if (is_whole && fill < cfg.whole_min_fill) continue;
 
             const double cx = sum_x / static_cast<double>(comp.size());
             const double cy = sum_y / static_cast<double>(comp.size());
@@ -308,12 +312,12 @@ std::vector<ChopTileCandidate> extract_chop_tile_candidates(const ImageView& til
             const double across_720 = -uy * dx_720 + ux * dy_720;
 
             const double abs_across = std::abs(across_720);
-            if (abs_across < ChopTileThresholds::kTaskSideDxMin720 ||
-                abs_across > ChopTileThresholds::kTaskSideDxMax720) {
+            if (abs_across < cfg.task_side_dx_min_720 ||
+                abs_across > cfg.task_side_dx_max_720) {
                 continue;
             }
             const bool is_partial = (area_720 < trust_area);
-            if (is_partial && std::abs(along_720) > ChopTileThresholds::kTaskPartialMaxDy720) {
+            if (is_partial && std::abs(along_720) > cfg.task_partial_max_dy_720) {
                 continue;
             }
 
@@ -338,8 +342,11 @@ std::vector<ChopTileCandidate> ChopTileTrustTracker::update_and_filter(
     double step_along_720,
     double step_across_720,
     int trust_min_area_px_720) {
-    constexpr double kMatchTol720 = 48.0;
-    constexpr int kMaxMisses = 3;
+    const auto& cfg = active_chop_tile_profile();
+    const double match_tol_720 = cfg.track_match_tol_720;
+    const int max_misses = cfg.track_max_misses;
+    const int eff_trust_min_area =
+        (trust_min_area_px_720 > 0) ? trust_min_area_px_720 : cfg.task_min_area_px_720;
 
     for (auto& s : seen_) {
         s.pred_along_720 -= step_along_720;
@@ -353,7 +360,7 @@ std::vector<ChopTileCandidate> ChopTileTrustTracker::update_and_filter(
 
     for (const auto& t : fresh) {
         int best_idx = -1;
-        double best_dist = kMatchTol720;
+        double best_dist = match_tol_720;
         for (std::size_t i = 0; i < seen_.size(); ++i) {
             if (track_matched[i] || seen_[i].side != t.side) continue;
             const double d = std::hypot(seen_[i].pred_along_720 - t.along_720,
@@ -379,14 +386,14 @@ std::vector<ChopTileCandidate> ChopTileTrustTracker::update_and_filter(
         }
 
         const bool single_frame_ok =
-            (!t.is_partial) || (t.area_px_720 >= static_cast<double>(trust_min_area_px_720));
-        if (single_frame_ok || hits >= ChopTileThresholds::kSeenTileMinHits) {
+            (!t.is_partial) || (t.area_px_720 >= static_cast<double>(eff_trust_min_area));
+        if (single_frame_ok || hits >= cfg.seen_tile_min_hits) {
             trusted.push_back(t);
         }
     }
 
     seen_.erase(std::remove_if(seen_.begin(), seen_.end(),
-                               [](const SeenTile& s) { return s.misses > kMaxMisses; }),
+                               [max_misses](const SeenTile& s) { return s.misses > max_misses; }),
                 seen_.end());
     return trusted;
 }
@@ -445,10 +452,11 @@ ChopStationPick pick_trusted_chop_station(const std::vector<ChopTileCandidate>& 
         }
     }
 
+    const auto& cfg = active_chop_tile_profile();
     ChopStationPick pick{};
     if (has_left && has_right) {
         if (allow_opposite_pair &&
-            std::abs(best_left_along - best_right_along) <= ChopTileThresholds::kOppositePairTol720) {
+            std::abs(best_left_along - best_right_along) <= cfg.opposite_pair_tol_720) {
             pick.found = true;
             pick.has_opposite_pair = true;
             if (best_left_abs <= best_right_abs) {
@@ -477,17 +485,18 @@ ChopStationPick pick_trusted_chop_station(const std::vector<ChopTileCandidate>& 
 
 BehindRevealPick pick_behind_reveal_station(const std::vector<ChopTileCandidate>& trusted,
                                             bool recently_chopped_behind) {
+    const auto& cfg = active_chop_tile_profile();
     BehindRevealPick pick{};
     double best_back = std::numeric_limits<double>::infinity();
     for (const auto& t : trusted) {
-        if (t.area_px_720 < static_cast<double>(ChopTileThresholds::kTaskMinAreaPx720)) continue;
+        if (t.area_px_720 < static_cast<double>(cfg.task_min_area_px_720)) continue;
         // along_720 < 0 表示在角色脚下后方。
         const double back_dist = -t.along_720;
-        if (back_dist < ChopTileThresholds::kBehindRevealMinDy720 ||
-            back_dist > ChopTileThresholds::kBehindRevealMaxDy720) {
+        if (back_dist < cfg.behind_reveal_min_dy_720 ||
+            back_dist > cfg.behind_reveal_max_dy_720) {
             continue;
         }
-        if (recently_chopped_behind && back_dist <= ChopTileThresholds::kBehindRevealMemoryGuardDy720) {
+        if (recently_chopped_behind && back_dist <= cfg.behind_reveal_memory_guard_dy_720) {
             continue;
         }
         if (back_dist < best_back) {
@@ -505,13 +514,14 @@ std::optional<CornerLegFit> fit_corner_anchored_leg(const std::vector<std::pair<
                                                     double ox,
                                                     double oy,
                                                     double scale) {
-    if (static_cast<int>(row_points.size()) < ChopTileThresholds::kLegMinInlierRows ||
+    const auto& cfg = active_chop_tile_profile();
+    if (static_cast<int>(row_points.size()) < cfg.leg_min_inlier_rows ||
         !std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(scale) || scale <= 0.1) {
         return std::nullopt;
     }
 
-    const double inlier_tol = ChopTileThresholds::kLegInlierPx720 * scale;
-    const double near_px = ChopTileThresholds::kLegNearPx720 * scale;
+    const double inlier_tol = cfg.leg_inlier_px_720 * scale;
+    const double near_px = cfg.leg_near_px_720 * scale;
     const double dist_div = 20.0 * scale;
 
     const std::size_t n = row_points.size();
@@ -534,7 +544,7 @@ std::optional<CornerLegFit> fit_corner_anchored_leg(const std::vector<std::pair<
                 const double pred_x = a + b * (static_cast<double>(pt.first) - oy);
                 if (std::abs(pt.second - pred_x) <= inlier_tol) ++cnt;
             }
-            if (cnt < ChopTileThresholds::kLegMinInlierRows) continue;
+            if (cnt < cfg.leg_min_inlier_rows) continue;
             const double foot_dist = std::abs(a - ox);
             const bool is_near = (foot_dist <= near_px);
             const double score = static_cast<double>(cnt) - (foot_dist / dist_div) + (is_near ? 1000.0 : 0.0);

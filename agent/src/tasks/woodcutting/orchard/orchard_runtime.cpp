@@ -20,6 +20,7 @@
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "petit/woodcutting_tuning_profile.hpp"
 
 namespace petit::nav {
 namespace {
@@ -53,6 +54,7 @@ std::string format_utc8_day_key(std::int64_t epoch_sec) {
 
 double orchard_visible_score(const ImageView& frame_bgr) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return 0.0;
+    const auto& ocfg = active_orchard_profile();
     const double sx = static_cast<double>(frame_bgr.width()) / static_cast<double>(kOrchardNormW);
     const double sy = static_cast<double>(frame_bgr.height()) / static_cast<double>(kOrchardNormH);
     const int x0 = std::clamp(static_cast<int>(std::lround(585.0 * sx)), 0, frame_bgr.width() - 1);
@@ -80,7 +82,8 @@ double orchard_visible_score(const ImageView& frame_bgr) {
                 else h_deg = 60.0 * (((r - g) / delta) + 4.0);
                 if (h_deg < 0.0) h_deg += 360.0;
             }
-            if (h_deg >= 30.0 && h_deg <= 155.0 && s >= 0.20 && cmax >= 0.15) {
+            if (h_deg >= ocfg.visible_hsv_hue_min && h_deg <= ocfg.visible_hsv_hue_max &&
+                s >= ocfg.visible_hsv_sat_min && cmax >= ocfg.visible_hsv_val_min) {
                 ++foliage;
             }
             ++total;
@@ -97,18 +100,20 @@ bool orchard_map_notice_visible(const ImageView& frame_bgr) {
         resized = resize(view, kOrchardNormW, kOrchardNormH, InterpMode::Bilinear);
         view = resized.view();
     }
-    // PR #1131：ROI [840..1172) x [108..280)，检测浅色通知横幅连通域。
-    constexpr int kX0 = 840;
-    constexpr int kY0 = 108;
-    constexpr int kW = 1172 - kX0; // 332
-    constexpr int kH = 280 - kY0;  // 172
-    std::vector<std::uint8_t> mask(static_cast<std::size_t>(kW) * static_cast<std::size_t>(kH), 0);
-    for (int y = 0; y < kH; ++y) {
-        const std::uint8_t* row = view.row(kY0 + y);
-        for (int x = 0; x < kW; ++x) {
-            const std::uint8_t* px = row + static_cast<std::size_t>(kX0 + x) * 3u;
+    const auto& ocfg = active_orchard_profile();
+    // PR #1131：默认 ROI [840, 108, 332, 172]，检测浅色通知横幅连通域；热更 ROI 仍二次夹紧防越界。
+    const int rx0 = std::clamp(ocfg.map_notice_roi_720.x, 0, kOrchardNormW - 1);
+    const int ry0 = std::clamp(ocfg.map_notice_roi_720.y, 0, kOrchardNormH - 1);
+    const int rw = std::clamp(ocfg.map_notice_roi_720.w, 1, kOrchardNormW - rx0);
+    const int rh = std::clamp(ocfg.map_notice_roi_720.h, 1, kOrchardNormH - ry0);
+    const int right_reach_min = std::max(1, rw - 24);
+    std::vector<std::uint8_t> mask(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh), 0);
+    for (int y = 0; y < rh; ++y) {
+        const std::uint8_t* row = view.row(ry0 + y);
+        for (int x = 0; x < rw; ++x) {
+            const std::uint8_t* px = row + static_cast<std::size_t>(rx0 + x) * 3u;
             if (px[0] >= 185 && px[1] >= 190 && px[2] >= 190) {
-                mask[static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(x)] = 1;
+                mask[static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) + static_cast<std::size_t>(x)] = 1;
             }
         }
     }
@@ -117,9 +122,9 @@ bool orchard_map_notice_visible(const ImageView& frame_bgr) {
     std::vector<int> qy;
     qx.reserve(4096);
     qy.reserve(4096);
-    for (int y = 0; y < kH; ++y) {
-        for (int x = 0; x < kW; ++x) {
-            const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(x);
+    for (int y = 0; y < rh; ++y) {
+        for (int x = 0; x < rw; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) + static_cast<std::size_t>(x);
             if (!mask[idx] || vis[idx]) continue;
             vis[idx] = 1;
             qx.clear();
@@ -138,12 +143,12 @@ bool orchard_map_notice_visible(const ImageView& frame_bgr) {
                 if (cy > max_y) max_y = cy;
                 for (int dy = -1; dy <= 1; ++dy) {
                     const int ny = cy + dy;
-                    if (ny < 0 || ny >= kH) continue;
+                    if (ny < 0 || ny >= rh) continue;
                     for (int dx = -1; dx <= 1; ++dx) {
                         if (dx == 0 && dy == 0) continue;
                         const int nx = cx + dx;
-                        if (nx < 0 || nx >= kW) continue;
-                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(nx);
+                        if (nx < 0 || nx >= rw) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(rw) + static_cast<std::size_t>(nx);
                         if (mask[nidx] && !vis[nidx]) {
                             vis[nidx] = 1;
                             qx.push_back(nx);
@@ -155,7 +160,8 @@ bool orchard_map_notice_visible(const ImageView& frame_bgr) {
             const int bw = max_x - min_x + 1;
             const int bh = max_y - min_y + 1;
             if (min_x >= 12 && min_x <= 78 && min_y >= 12 && min_y <= 68 &&
-                min_x + bw >= 308 && bh >= 48 && bh <= 122 && area >= 8000) {
+                min_x + bw >= right_reach_min && bh >= 48 && bh <= 122 &&
+                area >= ocfg.map_notice_min_area) {
                 return true;
             }
         }
@@ -210,10 +216,11 @@ bool orchard_has_orange_center(const ImageView& frame_bgr, int cx, int cy) noexc
         }
     }
     if (cnt <= 0) return false;
+    const auto& ocfg = active_orchard_profile();
     const double mb = sum_b / cnt;
     const double mg = sum_g / cnt;
     const double mr = sum_r / cnt;
-    return (mr - mb >= 26.0) && (mr >= 1.24 * mg);
+    return (mr - mb >= ocfg.orange_r_minus_b_min) && (mr >= ocfg.orange_r_over_g_min * mg);
 }
 
 std::vector<Rect> orchard_outlined_nameplates(const ImageView& frame_bgr) {
@@ -231,7 +238,8 @@ std::vector<Rect> orchard_outlined_nameplates(const ImageView& frame_bgr) {
     std::vector<std::uint8_t> gray(n, 0);
     std::vector<std::uint8_t> strokes(n, 0);
 
-    // 1x15 horizontal opening (erode then dilate with radius 7) for top-hat contrast >= 55.
+    const int tophat_min = active_orchard_profile().nameplate_tophat_min;
+    // 1x15 horizontal opening (erode then dilate with radius 7) for top-hat contrast >= tophat_min.
     std::vector<std::uint8_t> row_min(kW, 0);
     for (int y = 72; y < 560; ++y) {
         const std::uint8_t* row = view.row(y);
@@ -263,7 +271,7 @@ std::vector<Rect> orchard_outlined_nameplates(const ImageView& frame_bgr) {
                 if (v > op) op = v;
             }
             const int tophat = static_cast<int>(gray[roff + static_cast<std::size_t>(x)]) - static_cast<int>(op);
-            if (tophat < 55) continue;
+            if (tophat < tophat_min) continue;
             const std::uint8_t* px = row + static_cast<std::size_t>(x) * 3u;
             if (px[0] >= 136 && px[1] >= 154 && px[2] >= 158) {
                 strokes[roff + static_cast<std::size_t>(x)] = 1;
@@ -381,10 +389,11 @@ OrchardSceneDelta OrchardSceneTrack::update(const ImageView& cur_bgr) {
         mad_prev += std::abs(static_cast<int>(cur[i]) - static_cast<int>(prev_gray_[i]));
         mad_ref += std::abs(static_cast<int>(cur[i]) - static_cast<int>(ref_gray_[i]));
     }
+    const auto& ocfg = active_orchard_profile();
     mad_prev /= static_cast<double>(cur.size());
     mad_ref /= static_cast<double>(cur.size());
-    out.unchanged = (mad_prev < 1.5);
-    out.restored = (mad_ref < 4.0);
+    out.unchanged = (mad_prev < ocfg.scene_unchanged_mad);
+    out.restored = (mad_ref < ocfg.scene_restored_mad);
 
     // 中心区域网格块匹配估算稀疏平移 (dx, dy)
     constexpr int kPatch = 6;
@@ -442,6 +451,7 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
         ::petit::detail::emit_warn(ctx, "林区选树巡收：运行时上下文未就绪");
         return false;
     }
+    ScopedWoodcuttingProfile woodcut_profile_scope(ctx.resolver);
     auto stopped = [&]() -> bool {
         return ctx.should_stop();
     };
@@ -578,13 +588,14 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
             }
 
             // 视野偏离时有界微调水平朝向并复核可见度
-            bool visible = (orchard_visible_score(pre.view()) >= 0.02);
+            const auto& ocfg = active_orchard_profile();
+            bool visible = (orchard_visible_score(pre.view()) >= ocfg.visible_foliage_min_score);
             for (int vis_try = 0; !visible && vis_try < 2 && !stopped(); ++vis_try) {
                 (void)joy.slew_camera(tree.side > 0 ? 45.0 : -45.0, 0.0, /*keep_contact_held=*/true);
                 ops.wait(0.15);
                 const Image recheck = capture_frame();
                 if (recheck.empty()) break;
-                visible = (orchard_visible_score(recheck.view()) >= 0.02);
+                visible = (orchard_visible_score(recheck.view()) >= ocfg.visible_foliage_min_score);
             }
             if (!visible) break;
 
@@ -595,9 +606,10 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
             observe_wood_toast(attempt.direct_wood);
         }
 
-        // 等待结算帧（最多 5s）
+        // 等待结算帧（上限由 orchard.chop_settle_max_s 控制，默认 5.0s）
+        const double settle_max_s = active_orchard_profile().chop_settle_max_s;
         while (!stopped() && !receipts.settled(ctx.clock->now_s() - chop_start) &&
-               (ctx.clock->now_s() - chop_start) < 5.0) {
+               (ctx.clock->now_s() - chop_start) < settle_max_s) {
             ops.wait(0.25);
             observe_wood_toast(attempt.recovered_wood);
         }

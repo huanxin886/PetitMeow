@@ -7,6 +7,7 @@
 #include <system_error>
 #include <vector>
 
+#include "petit/nav/bpp_map_tuning_profile.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -32,6 +33,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         petit::detail::emit_err(ctx, "岛屿地图初始化失败：TaskContext 缺少时钟依赖");
         return false;
     }
+    bpp::ScopedBppMapTuningProfile bpp_tuning_scope(ctx.resolver);
     const double t0 = ctx.clock->now_s();
     if (cfg.terrain_source == "b_only") {
         if (ctx.should_stop()) return false;

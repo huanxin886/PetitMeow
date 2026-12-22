@@ -430,6 +430,7 @@ add_library(petit_tasks STATIC
     src/tasks/woodcutting/woodcut_low_angle.cpp
     src/tasks/woodcutting/woodcut_hold.cpp
     src/tasks/woodcutting/woodcutting_vision.cpp
+    src/tasks/woodcutting/woodcutting_tuning_profile.cpp
     src/tasks/woodcutting/chop_tile_ai_logic.cpp
     src/tasks/woodcutting/side/side_vision.cpp
     src/tasks/woodcutting/side/side_tiles_motion.cpp
@@ -449,6 +450,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/spherical_grid.cpp
     src/tasks/nav/flat_grid_stitch.cpp
     src/tasks/nav/island_cache.cpp
+    src/tasks/nav/bpp_map_tuning_profile.cpp
     src/tasks/nav/bpp_map_rebuild.cpp
     src/tasks/nav/voxel_detector.cpp
     src/tasks/nav/pose_estimator.cpp
@@ -938,7 +940,10 @@ if (PETIT_BUILD_TESTS)
     # Phase H2 + R2 TaskProfileLoader 深度合并、指纹缓存失效、UiLexicon 并发安全及钓鱼/采花热更新剖面单测
     # （纯 L0/L1 隔离继续由 test_h1_hotfix_resolver / test_m1_common_l0 / test_m2_perception_cache 及 Gate 3.1 物理锁定）
     petit_add_host_test(test_h2_task_profiles
-        SOURCES tests/test_h2_task_profiles.cpp
+        SOURCES
+            tests/test_h2_task_profiles.cpp
+            tests/test_h2_task_profiles_p3a.cpp
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
         COST 20
     )
     # Phase H3 声明式 Pipeline 3 个薄 CustomRecognition 与 2 个薄 CustomAction 叶子回归单测

@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "bpp_map_rebuild": {
+    "deep_ocean": {
+      "h_min": 95,
+      "h_max": 134,
+      "s_min": 45,
+      "v_min": 22,
+      "b_minus_g_min": -4,
+      "b_minus_r_gt": 18
+    },
+    "shallow_water": {
+      "h_min": 72,
+      "h_max": 97,
+      "s_min": 45,
+      "v_min": 22,
+      "b_minus_r_min": 14
+    },
+    "edge_sea_sample": {
+      "h_min": 72,
+      "h_max": 134,
+      "s_min": 40
+    },
+    "adaptive_sea_fallback": {
+      "h_min": 74,
+      "h_max": 136,
+      "s_min_strict": 44,
+      "s_min_relaxed": 40,
+      "v_min": 22,
+      "b_minus_r_min": 14
+    },
+    "black_bg_max_channel": 10,
+    "fusion_costs": {
+      "bridge_cov_min": 0.15,
+      "walkable_cov_min": 0.19,
+      "walkable_hv_min": -2.0,
+      "cliff_cov_min": 0.45,
+      "cliff_soft_cost": 0.8,
+      "shallow_soft_cost": 0.25,
+      "low_cov_soft_cost": 0.40,
+      "low_cov_thr": 0.50
+    },
+    "inland_hole_fill": {
+      "hole_cov_thr": 0.25,
+      "inland_cnt_min": 6,
+      "inland_ratio_min": 0.40,
+      "dry_ring_ratio_min": 0.25,
+      "inland_holes_min": 5,
+      "inland_hole_ratio_min": 0.26
+    },
+    "chunk_lattice": {
+      "peak_min_strength": 0.035,
+      "peak_rel_thr": 0.24,
+      "lattice_phase_tol_ratio": 0.12,
+      "period_max": 750.0,
+      "rim_q65_min": 0.18,
+      "sea_thr_min": 14.0,
+      "sea_thr_max": 30.0,
+      "dry_iou_weight": 0.88,
+      "nondeep_iou_weight": 0.12
+    }
+  }
+}

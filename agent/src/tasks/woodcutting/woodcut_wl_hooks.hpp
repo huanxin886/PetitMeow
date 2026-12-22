@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
 #include "petit/perception/frame_perception.hpp"
+#include "petit/woodcutting_tuning_profile.hpp"
 #include "woodcut_session_ops.hpp"
 
 namespace petit::nav {
@@ -105,6 +107,13 @@ private:
                            VirtualJoystick& joy,
                            double cur_heading);
 
+    const ChopTileTuningProfile& chop_tile_profile() const noexcept {
+        if (has_active_woodcutting_profile()) {
+            return active_chop_tile_profile();
+        }
+        return (fallback_profile_ != nullptr) ? fallback_profile_->chop_tile : active_chop_tile_profile();
+    }
+
     StepStopKind advance_and_check_steps() noexcept;
     WhiteLineHookResult make_step_stop_result(StepStopKind kind) const;
 
@@ -152,6 +161,8 @@ private:
     LineObservation pending_harvest_route_{};
     std::string last_fatal_reason_;
 
+    // 纯只读兜底配置快照（严禁把 RAII TLS 作用域作为类成员，避免与对象生命周期/移动析构耦合）。
+    std::shared_ptr<const WoodcuttingTuningProfile> fallback_profile_;
     perception::FramePerception frame_perception_{};
     ChopTileTrustTracker tile_tracker_{};
 };

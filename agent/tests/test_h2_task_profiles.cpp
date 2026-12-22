@@ -145,7 +145,9 @@ PETIT_TEST(H2RepoTaskProfilesParseCleanly) {
                              "task_profiles/routine.json",
                              "task_profiles/craft_shop.json",
                              "task_profiles/fishing.json",
-                             "task_profiles/flower.json"}) {
+                             "task_profiles/flower.json",
+                             "task_profiles/woodcutting.json",
+                             "task_profiles/nav.json"}) {
         const TaskProfile prof = TaskProfile::load(&rr, name);
         EXPECT_EQ(prof.loaded_layer_count(), std::size_t{1});
         EXPECT_TRUE(prof.has_data());

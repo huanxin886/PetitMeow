@@ -66,7 +66,7 @@ public:
         const std::vector<ChopTileCandidate>& fresh,
         double step_along_720 = 0.0,
         double step_across_720 = 0.0,
-        int trust_min_area_px_720 = ChopTileThresholds::kTaskMinAreaPx720);
+        int trust_min_area_px_720 = 0);
 
     void rotate_quarter_turns(int quarter_turns);
     std::size_t tracked_count() const noexcept { return seen_.size(); }

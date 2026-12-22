@@ -36,42 +36,73 @@ void sleep_ctx(TaskContext& ctx, double seconds) {
         0.10);
 }
 
-bool is_bag_open(TaskContext& ctx, const OpenMeteorsProfile& mp, const ImageView& frame, double sx, double sy) {
-    if (!ctx.ocr || frame.empty()) return false;
+std::vector<OcrHit> recognize_cached_roi(TaskContext& ctx,
+                                         perception::FramePerception& fp,
+                                         const Rect& roi) {
+    if (!ctx.ocr || !fp.has_frame() || roi.empty()) return {};
+    const auto res = fp.get_ocr_roi(*ctx.ocr, roi);
+    return res.ok() ? res.value : std::vector<OcrHit>{};
+}
+
+bool is_bag_open(TaskContext& ctx,
+                 const OpenMeteorsProfile& mp,
+                 perception::FramePerception& fp,
+                 double sx,
+                 double sy) {
+    if (!ctx.ocr || !fp.has_frame()) return false;
+    const ImageView& frame = fp.frame();
     const Rect header_roi = scale_rect_ref(mp.bag_header_roi, sx, sy, frame.width(), frame.height());
-    const auto header_hits = ctx.ocr->recognize(frame, header_roi);
+    const auto header_hits = recognize_cached_roi(ctx, fp, header_roi);
     if (contains_any_keyword_vec(header_hits, mp.bag_tab_keywords)) {
         return true;
     }
     const Rect footer_roi = scale_rect_ref(mp.bag_footer_roi, sx, sy, frame.width(), frame.height());
-    const auto footer_hits = ctx.ocr->recognize(frame, footer_roi);
+    const auto footer_hits = recognize_cached_roi(ctx, fp, footer_roi);
     if (contains_any_keyword(footer_hits, {"默认顺序", "按品质", "按数量", "按获取", "排序"})) {
         return true;
     }
     const Rect meal_roi = scale_rect_ref(kBagMealPackRoi, sx, sy, frame.width(), frame.height());
-    const auto meal_hits = ctx.ocr->recognize(frame, meal_roi);
+    const auto meal_hits = recognize_cached_roi(ctx, fp, meal_roi);
     return contains_any_keyword(meal_hits, {"便携餐食包", "餐食包"});
 }
 
-bool is_consumables_tab_active(TaskContext& ctx, const OpenMeteorsProfile& mp, const ImageView& frame, double sx, double sy) {
+bool is_bag_open(TaskContext& ctx, const OpenMeteorsProfile& mp, const ImageView& frame, double sx, double sy) {
     if (!ctx.ocr || frame.empty()) return false;
+    perception::FramePerception fp;
+    fp.reset_for_frame(frame, 1);
+    return is_bag_open(ctx, mp, fp, sx, sy);
+}
+
+bool is_consumables_tab_active(TaskContext& ctx,
+                               const OpenMeteorsProfile& mp,
+                               perception::FramePerception& fp,
+                               double sx,
+                               double sy) {
+    if (!ctx.ocr || !fp.has_frame()) return false;
+    const ImageView& frame = fp.frame();
     const Rect header_roi = scale_rect_ref(mp.bag_header_roi, sx, sy, frame.width(), frame.height());
-    const auto header_hits = ctx.ocr->recognize(frame, header_roi);
+    const auto header_hits = recognize_cached_roi(ctx, fp, header_roi);
     return contains_any_keyword(header_hits, {"消耗品"});
 }
 
 bool ensure_bag_consumables_open(TaskContext& ctx, const OpenMeteorsProfile& mp) {
     if (!ctx.frames || !ctx.touch || !ctx.ocr) return false;
+    // 同帧共享 FramePerception 缓存：is_consumables_tab_active 与 is_bag_open 复用同一 header_roi OCR 结果，
+    // 消除每轮切页/开包探测对同一 header_roi 的重复 PP-OCRv6 推理。
+    perception::FramePerception fp;
+    std::uint64_t frame_seq = 0;
     for (int attempt = 0; attempt < 4 && !ctx.should_stop(); ++attempt) {
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) return false;
         double sx = 1.0, sy = 1.0;
         compute_frame_scales(cap.value.view(), sx, sy);
+        fp.reset_for_frame(cap.value.view(), ++frame_seq);
 
-        if (is_consumables_tab_active(ctx, mp, cap.value.view(), sx, sy)) {
+        if (is_consumables_tab_active(ctx, mp, fp, sx, sy)) {
             return true;
         }
-        if (is_bag_open(ctx, mp, cap.value.view(), sx, sy)) {
+        if (is_bag_open(ctx, mp, fp, sx, sy)) {
+            fp.detach_frame();
             const Point tab_pt = scale_point_ref(mp.consumables_tab_pt, sx, sy, cap.value.width(), cap.value.height());
             ctx.touch->click(tab_pt.x, tab_pt.y);
             sleep_ctx(ctx, 0.45);
@@ -80,7 +111,8 @@ bool ensure_bag_consumables_open(TaskContext& ctx, const OpenMeteorsProfile& mp)
 
         // 从主 HUD 打开背包。
         const Rect hud_roi = scale_rect_ref(mp.hud_entry_roi, sx, sy, cap.value.width(), cap.value.height());
-        const auto hud_hits = ctx.ocr->recognize(cap.value.view(), hud_roi);
+        const auto hud_hits = recognize_cached_roi(ctx, fp, hud_roi);
+        fp.detach_frame();
         const auto bag_btn = find_action_button(hud_hits, "背包");
         const Point bag_pt = (bag_btn.has_value() && !bag_btn->box.empty())
                                  ? bag_btn->box.center()
@@ -94,7 +126,8 @@ bool ensure_bag_consumables_open(TaskContext& ctx, const OpenMeteorsProfile& mp)
     if (!cap.ok() || cap.value.empty()) return false;
     double sx = 1.0, sy = 1.0;
     compute_frame_scales(cap.value.view(), sx, sy);
-    return is_consumables_tab_active(ctx, mp, cap.value.view(), sx, sy);
+    fp.reset_for_frame(cap.value.view(), ++frame_seq);
+    return is_consumables_tab_active(ctx, mp, fp, sx, sy);
 }
 
 void scroll_bag_grid(TaskContext& ctx, const ImageView& frame, bool down) {

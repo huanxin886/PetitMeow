@@ -23,6 +23,7 @@
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/bpp_map_tuning_profile.hpp"
 
 namespace petit::nav::bpp {
 
@@ -2915,7 +2916,11 @@ void apply_exact_cache_nav_fusion(GridData& base,
     const bool has_vis = (visual != nullptr && !visual->empty() &&
                           visual->width == gw && visual->height == gh);
 
-    // 3. 逐格应用 NVDB (coverage >= 0.19) + BTID 硬可行域与浅滩涉水放行，并同步传递 BPP 高程层。
+    const BppMapTuningProfile tuning = active_bpp_map_tuning_profile();
+    const auto& fc = tuning.fusion_costs;
+    const auto& ih = tuning.inland_hole_fill;
+
+    // 3. 逐格应用 NVDB + BTID 硬可行域与浅滩涉水放行，并同步传递 BPP 高程层。
     if (fusion.model.elevation.size() == total) {
         base.elevation.resize(total);
         for (std::size_t i = 0; i < total; ++i) {
@@ -2933,21 +2938,21 @@ void apply_exact_cache_nav_fusion(GridData& base,
             const bool is_fish = fish_m.at(c, r);
             const bool is_cliff = cliff_m.at(c, r);
 
-            if (is_vis_bridge && cov >= 0.15f && std::isfinite(hv)) {
+            if (is_vis_bridge && cov >= fc.bridge_cov_min && std::isfinite(hv)) {
                 base.set(c, r, GridCellKind::Bridge);
                 continue;
             }
-            if (cov >= 0.19f && std::isfinite(hv) && hv >= -2.0f && !is_fish) {
+            if (cov >= fc.walkable_cov_min && std::isfinite(hv) && hv >= fc.walkable_hv_min && !is_fish) {
                 if (is_cliff) {
-                    base.set(c, r, (cov >= 0.45f) ? GridCellKind::Cliff1 : GridCellKind::Walkable);
-                    if (cov < 0.45f) base.soft_cost[idx] = 0.8f;
+                    base.set(c, r, (cov >= fc.cliff_cov_min) ? GridCellKind::Cliff1 : GridCellKind::Walkable);
+                    if (cov < fc.cliff_cov_min) base.soft_cost[idx] = fc.cliff_soft_cost;
                 } else {
                     base.set(c, r, GridCellKind::Walkable);
-                    // 赶海涉水浅滩赋予 0.25 温和附加代价（与 PC cost=1.25 对齐）：砍树微倾向干地，巡海/定点直达浅滩最外沿。
+                    // 赶海涉水浅滩赋予温和附加代价（默认 0.25，与 PC cost=1.25 对齐）：砍树微倾向干地，巡海/定点直达浅滩最外沿。
                     if ((sea_m.at(c, r) && !dry_land[idx]) || (!dry_land[idx] && hv < -0.05f)) {
-                        base.soft_cost[idx] = 0.25f;
-                    } else if (cov < 0.50f) {
-                        base.soft_cost[idx] = 0.40f;
+                        base.soft_cost[idx] = fc.shallow_soft_cost;
+                    } else if (cov < fc.low_cov_thr) {
+                        base.soft_cost[idx] = fc.low_cov_soft_cost;
                     }
                 }
             } else {
@@ -3000,7 +3005,7 @@ void apply_exact_cache_nav_fusion(GridData& base,
                 const auto uidx = static_cast<std::size_t>(cur);
                 if (inland_mask[uidx] && !water_body[uidx]) {
                     ++inland_cnt;
-                    if (fusion.nav.coverage_at(cc, cr) < 0.25f) ++inland_holes;
+                    if (fusion.nav.coverage_at(cc, cr) < ih.hole_cov_thr) ++inland_holes;
                 }
                 for (int dr = -1; dr <= 1; ++dr) {
                     const int nr = cr + dr;
@@ -3018,7 +3023,8 @@ void apply_exact_cache_nav_fusion(GridData& base,
                 }
             }
             const int tot_fg = std::max(1, static_cast<int>(comp.size()));
-            if (inland_cnt < 6 || static_cast<double>(inland_cnt) / static_cast<double>(tot_fg) < 0.40) {
+            if (inland_cnt < ih.inland_cnt_min ||
+                static_cast<double>(inland_cnt) / static_cast<double>(tot_fg) < ih.inland_ratio_min) {
                 continue;
             }
             int dry_ring = 0, ring_tot = 0;
@@ -3031,11 +3037,12 @@ void apply_exact_cache_nav_fusion(GridData& base,
                     }
                 }
             }
-            if (ring_tot > 0 && static_cast<double>(dry_ring) / static_cast<double>(ring_tot) < 0.25) {
+            if (ring_tot > 0 &&
+                static_cast<double>(dry_ring) / static_cast<double>(ring_tot) < ih.dry_ring_ratio_min) {
                 continue;
             }
-            if (inland_holes >= 5 &&
-                static_cast<double>(inland_holes) / static_cast<double>(inland_cnt) >= 0.26) {
+            if (inland_holes >= ih.inland_holes_min &&
+                static_cast<double>(inland_holes) / static_cast<double>(inland_cnt) >= ih.inland_hole_ratio_min) {
                 for (const int idx : comp) {
                     const int cr = idx / gw;
                     const int cc = idx % gw;
@@ -3118,15 +3125,27 @@ void bgr_to_hsv_u8(std::uint8_t b, std::uint8_t g, std::uint8_t r,
 // - DeepOcean (外海深水): H∈[95,134], S>=45, V>=22 且 B>=G-2, B>R+18
 // - ShallowWater / SeaCatchingArea (赶海翡翠青绿浅滩水): H∈[72,97], S>=52, V>=95 且 B>=R+16（干草坪 R>B, 沙滩 H<45）
 // - DryLand (沙滩/草坪/广场/山崖): 其余非纯黑像素 (max>10)
-bool is_deep_ocean_bgr_hsv(std::uint8_t b, std::uint8_t g, std::uint8_t r, int h, int s, int v) {
-    return h >= 95 && h <= 134 && s >= 45 && v >= 22 &&
-           static_cast<int>(b) >= static_cast<int>(g) - 4 &&
-           static_cast<int>(b) > static_cast<int>(r) + 18;
+bool is_deep_ocean_bgr_hsv(std::uint8_t b,
+                           std::uint8_t g,
+                           std::uint8_t r,
+                           int h,
+                           int s,
+                           int v,
+                           const BppDeepOceanProfile& cfg) noexcept {
+    return h >= cfg.h_min && h <= cfg.h_max && s >= cfg.s_min && v >= cfg.v_min &&
+           static_cast<int>(b) >= static_cast<int>(g) + cfg.b_minus_g_min &&
+           static_cast<int>(b) > static_cast<int>(r) + cfg.b_minus_r_gt;
 }
 
-bool is_shallow_water_bgr_hsv(std::uint8_t b, std::uint8_t /*g*/, std::uint8_t r, int h, int s, int v) {
-    return h >= 72 && h <= 97 && s >= 45 && v >= 22 &&
-           static_cast<int>(b) >= static_cast<int>(r) + 14;
+bool is_shallow_water_bgr_hsv(std::uint8_t b,
+                              std::uint8_t /*g*/,
+                              std::uint8_t r,
+                              int h,
+                              int s,
+                              int v,
+                              const BppShallowWaterProfile& cfg) noexcept {
+    return h >= cfg.h_min && h <= cfg.h_max && s >= cfg.s_min && v >= cfg.v_min &&
+           static_cast<int>(b) >= static_cast<int>(r) + cfg.b_minus_r_min;
 }
 
 // OpenCV 8-bit CIE-Lab 转换（D65 sRGB -> L∈[0,255], a∈[0,255], b∈[0,255]）。
@@ -3220,7 +3239,8 @@ struct AxisLatticeFit {
 
 std::vector<std::pair<double, double>> detect_prominent_peaks(const std::vector<float>& profile,
                                                               int min_dist,
-                                                              float min_strength = 0.035f) {
+                                                              float min_strength = 0.035f,
+                                                              float rel_thr = 0.24f) {
     const int n = static_cast<int>(profile.size());
     if (n < 3) return {};
     std::vector<float> smooth(static_cast<std::size_t>(n), 0.0f);
@@ -3237,7 +3257,7 @@ std::vector<std::pair<double, double>> detect_prominent_peaks(const std::vector<
 
     const float max_val = *std::max_element(smooth.begin(), smooth.end());
     if (max_val < min_strength) return {};
-    const float thr = std::max(min_strength, max_val * 0.24f);
+    const float thr = std::max(min_strength, max_val * rel_thr);
     std::vector<float> work = smooth;
     std::vector<std::pair<double, double>> peaks;
     const int sup = std::max(2, min_dist);
@@ -3268,10 +3288,14 @@ std::vector<std::pair<double, double>> detect_prominent_peaks(const std::vector<
 
 AxisLatticeFit fit_axis_lattice(const std::vector<float>& profile,
                                 double period_min,
-                                double period_max) {
+                                double period_max,
+                                const BppChunkLatticeProfile& cl) {
     AxisLatticeFit out{};
     const auto peaks = detect_prominent_peaks(
-        profile, std::max(2, static_cast<int>(std::lround(period_min * 0.72))));
+        profile,
+        std::max(2, static_cast<int>(std::lround(period_min * 0.72))),
+        cl.peak_min_strength,
+        cl.peak_rel_thr);
     if (peaks.size() < 3u) return out;
     std::vector<float> valid_diffs;
     for (std::size_t i = 1; i < peaks.size(); ++i) {
@@ -3290,7 +3314,7 @@ AxisLatticeFit fit_axis_lattice(const std::vector<float>& profile,
     }
     for (const auto& [pos, val] : peaks) {
         const int k = static_cast<int>(std::lround((pos - anchor) / period));
-        if (std::abs((pos - anchor) - static_cast<double>(k) * period) <= period * 0.12) {
+        if (std::abs((pos - anchor) - static_cast<double>(k) * period) <= period * cl.lattice_phase_tol_ratio) {
             const auto it = out.indexed.find(k);
             if (it == out.indexed.end() || val > it->second.second) {
                 out.indexed[k] = {pos, val};
@@ -3405,6 +3429,7 @@ void rectify_to_square_chunks_impl(const ImageView& src_bgr,
                                    const std::vector<double>& y_lines,
                                    int cell_px,
                                    bool use_cubic,
+                                   const BppEdgeSeaSampleProfile& edge_sea_cfg,
                                    Image& out_bgr,
                                    Image& out_valid) {
     const int chunk_px = 16 * std::max(1, cell_px);
@@ -3549,7 +3574,7 @@ void rectify_to_square_chunks_impl(const ImageView& src_bgr,
                 all_r.push_back(pr);
                 int hh = 0, ss = 0, vv = 0;
                 bgr_to_hsv_u8(pb, pg, pr, hh, ss, vv);
-                if (hh >= 72 && hh <= 134 && ss >= 40) {
+                if (hh >= edge_sea_cfg.h_min && hh <= edge_sea_cfg.h_max && ss >= edge_sea_cfg.s_min) {
                     sea_b.push_back(pb);
                     sea_g.push_back(pg);
                     sea_r.push_back(pr);
@@ -3637,12 +3662,15 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
         fusion.nav.empty()) {
         return Result<AlignedChunkRectifyResult>::failure("WorldGrid 非 16x16 整数区块尺寸");
     }
+    const BppMapTuningProfile tuning = active_bpp_map_tuning_profile();
+    const auto& cl = tuning.chunk_lattice;
+    const auto& asf = tuning.adaptive_sea_fallback;
     const int target_cx = gw / kChunkSize;
     const int target_cy = gh / kChunkSize;
     const int w = unrectified_pano_bgr.width();
     const int h = unrectified_pano_bgr.height();
     const double period_min = std::min(220.0, std::max(110.0, static_cast<double>(std::min(h, w)) / 14.0));
-    constexpr double kPeriodMax = 750.0;
+    const double period_max = cl.period_max;
     if (h < period_min * 2.0 || w < period_min * 2.0) {
         return Result<AlignedChunkRectifyResult>::failure("全景图尺寸小于最小区块双周期");
     }
@@ -3697,8 +3725,8 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
             (cx >= 32) ? (prof_x[static_cast<std::size_t>(x)] / static_cast<float>(cx)) : 0.0f;
     }
 
-    const AxisLatticeFit fit_x = fit_axis_lattice(prof_x, period_min, kPeriodMax);
-    const AxisLatticeFit fit_y = fit_axis_lattice(prof_y, period_min, kPeriodMax);
+    const AxisLatticeFit fit_x = fit_axis_lattice(prof_x, period_min, period_max, cl);
+    const AxisLatticeFit fit_y = fit_axis_lattice(prof_y, period_min, period_max, cl);
     if (!fit_x.ok || !fit_y.ok) {
         return Result<AlignedChunkRectifyResult>::failure("未检出有效 16x16 绿色区块网格晶格");
     }
@@ -3774,7 +3802,7 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
 
     Image rect4, val4;
     rectify_to_square_chunks_impl(bgr_clean.view(), unrectified_valid_mask, wide_xs, wide_ys,
-                                  /*cell_px=*/4, /*use_cubic=*/false, rect4, val4);
+                                  /*cell_px=*/4, /*use_cubic=*/false, tuning.edge_sea_sample, rect4, val4);
     const int r4w = rect4.width();
     const int r4h = rect4.height();
     std::vector<float> gray4(static_cast<std::size_t>(r4w * r4h), 0.0f);
@@ -3873,7 +3901,7 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
         std::vector<float> rim_grads;
         rim_grads.reserve(rim_indices.size());
         for (const auto idx : rim_indices) rim_grads.push_back(grad_norm[idx]);
-        const float rim_q65 = std::max(0.18f, percentile_vec(rim_grads, 65.0));
+        const float rim_q65 = std::max(cl.rim_q65_min, percentile_vec(rim_grads, 65.0));
         std::vector<float> rl, ra, rb;
         std::vector<std::size_t> flat_rim;
         for (const auto idx : rim_indices) {
@@ -3903,7 +3931,8 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
             const float db = cell_lab[idx][2] - sea_b;
             flat_dists.push_back(std::sqrt(dl * dl + da * da + db * db));
         }
-        const float sea_thr = std::clamp(percentile_vec(flat_dists, 75.0) * 1.45f + 6.0f, 14.0f, 30.0f);
+        const float sea_thr =
+            std::clamp(percentile_vec(flat_dists, 75.0) * 1.45f + 6.0f, cl.sea_thr_min, cl.sea_thr_max);
         for (std::size_t i = 0; i < wtotal; ++i) {
             if (!cell_val[i]) continue;
             const float dl = cell_lab[i][0] - sea_l;
@@ -3914,8 +3943,8 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
             bgr_to_hsv_u8(cell_bgr[i][0], cell_bgr[i][1], cell_bgr[i][2], hh, ss, vv);
             const bool is_water =
                 ((dist <= sea_thr) && (grad_norm[i] <= 0.35f)) ||
-                (hh >= 74 && hh <= 136 && ss >= 44 && vv >= 22 &&
-                 static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + 14);
+                (hh >= asf.h_min && hh <= asf.h_max && ss >= asf.s_min_strict && vv >= asf.v_min &&
+                 static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + asf.b_minus_r_min);
             vis_land[i] = !is_water ? 1u : 0u;
         }
     } else {
@@ -3923,8 +3952,8 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
             if (!cell_val[i]) continue;
             int hh = 0, ss = 0, vv = 0;
             bgr_to_hsv_u8(cell_bgr[i][0], cell_bgr[i][1], cell_bgr[i][2], hh, ss, vv);
-            const bool is_water = (hh >= 74 && hh <= 136 && ss >= 40 &&
-                                   static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + 14);
+            const bool is_water = (hh >= asf.h_min && hh <= asf.h_max && ss >= asf.s_min_relaxed &&
+                                   static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + asf.b_minus_r_min);
             vis_land[i] = !is_water ? 1u : 0u;
         }
     }
@@ -4215,7 +4244,7 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
     out.tile_size_px = static_cast<double>(out_cell_px);
     rectify_to_square_chunks_impl(unrectified_pano_bgr, unrectified_valid_mask,
                                   out.x_lines, out.y_lines, out_cell_px,
-                                  /*use_cubic=*/true, out.rectified_bgr, out.valid_mask);
+                                  /*use_cubic=*/true, tuning.edge_sea_sample, out.rectified_bgr, out.valid_mask);
     return Result<AlignedChunkRectifyResult>::success(std::move(out));
 }
 
@@ -4231,6 +4260,8 @@ Result<PanoGridMapping> estimate_pano_grid_mapping(const ImageView& pano_bgr,
         return Result<PanoGridMapping>::failure("地形模型无陆地包围盒");
     }
 
+    const BppMapTuningProfile tuning = active_bpp_map_tuning_profile();
+    const auto black_bg_max = static_cast<std::uint8_t>(tuning.black_bg_max_channel);
     const int w = pano_bgr.width();
     const int h = pano_bgr.height();
     const int block = std::clamp(std::min(w, h) / 240, 2, 6);
@@ -4252,13 +4283,13 @@ Result<PanoGridMapping> estimate_pano_grid_mapping(const ImageView& pano_bgr,
                 for (int x = bx * block; x < std::min(w, (bx + 1) * block); ++x) {
                     const std::uint8_t* p = row + static_cast<std::size_t>(x) *
                                                       static_cast<std::size_t>(pano_bgr.channels());
-                    // 剔除未扫到的外部纯黑画布底色 (max<=10)，防止黑底 V=0 被误判为非水体陆地撑爆包围盒。
-                    if (std::max({p[0], p[1], p[2]}) <= 10u) continue;
+                    // 剔除未扫到的外部纯黑画布底色 (默认 max<=10)，防止黑底 V=0 被误判为非水体陆地撑爆包围盒。
+                    if (std::max({p[0], p[1], p[2]}) <= black_bg_max) continue;
                     int hh = 0, ss = 0, vv = 0;
                     bgr_to_hsv_u8(p[0], p[1], p[2], hh, ss, vv);
-                    if (is_deep_ocean_bgr_hsv(p[0], p[1], p[2], hh, ss, vv)) {
+                    if (is_deep_ocean_bgr_hsv(p[0], p[1], p[2], hh, ss, vv, tuning.deep_ocean)) {
                         ++deep_cnt;
-                    } else if (is_shallow_water_bgr_hsv(p[0], p[1], p[2], hh, ss, vv)) {
+                    } else if (is_shallow_water_bgr_hsv(p[0], p[1], p[2], hh, ss, vv, tuning.shallow_water)) {
                         ++shallow_cnt;
                     }
                     ++valid;
@@ -4370,9 +4401,12 @@ Result<PanoGridMapping> estimate_pano_grid_mapping(const ImageView& pano_bgr,
             res.dry = (uni_dr > 0) ? (static_cast<double>(inter_dr) / static_cast<double>(uni_dr)) : 0.0;
             // 真机 M 大地图中，南侧外延 SeaCatchingArea 涉水暗礁区 (row 118..139) 与外海同样渲染为深蓝色，
             // 仅干陆地（草坪+沙滩+广场+崖壁+码头，cls>=2）在 M 图四边具有 1:1 清晰色彩边界；
-            // 因此以 DryLand 剪影 IoU 为主准则（0.88*dry + 0.12*non_deep），彻底杜绝外海同色浅滩把网格向北/向南拉偏。
+            // 因此以 DryLand 剪影 IoU 为主准则（默认 0.88*dry + 0.12*non_deep），彻底杜绝外海同色浅滩把网格向北/向南拉偏。
             res.joint = (!world_dry_bbox.empty() && !pano_dry_bbox.empty())
-                            ? (has_shallow_ring ? (0.88 * res.dry + 0.12 * res.non_deep) : res.dry)
+                            ? (has_shallow_ring
+                                   ? (tuning.chunk_lattice.dry_iou_weight * res.dry +
+                                      tuning.chunk_lattice.nondeep_iou_weight * res.non_deep)
+                                   : res.dry)
                             : res.non_deep;
             return res;
         };

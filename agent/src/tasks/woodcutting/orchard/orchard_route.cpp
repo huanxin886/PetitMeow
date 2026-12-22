@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "petit/common/math/stats.hpp"
+#include "petit/woodcutting_tuning_profile.hpp"
 
 namespace petit::nav {
 
@@ -30,7 +31,8 @@ double OrchardRoute::estimate_spacing(const std::vector<OrchardPoint>& pts) {
         }
     }
     if (nearest.empty()) return kOrchardDefaultSpacing;
-    return std::clamp(common::median_small(nearest), 24.0, 80.0);
+    const auto& ocfg = active_orchard_profile();
+    return std::clamp(common::median_small(nearest), ocfg.spacing_clamp_min, ocfg.spacing_clamp_max);
 }
 
 OrchardRoute OrchardRoute::from_selection(const OrchardSelection& sel,
@@ -65,16 +67,18 @@ std::vector<OrchardTree> OrchardRoute::all_trees_with_obstacles() const {
 }
 
 bool OrchardRoute::near_target(const OrchardPoint& pos, const OrchardTree& target) const noexcept {
+    const auto& ocfg = active_orchard_profile();
     const auto all = all_trees_with_obstacles();
-    return pos.dist(target.stand(spacing)) <= 8.0 &&
+    return pos.dist(target.stand(spacing)) <= ocfg.near_target_dist &&
            OrchardTerrain::aligned_to_tree(pos, target, spacing, all);
 }
 
 bool OrchardRoute::correctable(const OrchardPoint& pos,
                                const OrchardTree& target,
                                const OrchardTerrain& terrain) const noexcept {
+    const auto& ocfg = active_orchard_profile();
     const OrchardPoint stand = target.stand(spacing);
-    return pos.dist(stand) <= 32.0 && terrain.clear_segment(pos, stand, false);
+    return pos.dist(stand) <= ocfg.correctable_dist && terrain.clear_segment(pos, stand, false);
 }
 
 bool OrchardRoute::correctable_landing(const OrchardPoint& start,
@@ -123,9 +127,12 @@ std::optional<OrchardLaneStep> OrchardRoute::plan_fast_lane_step(int current_idx
     const OrchardTree& nxt = trees[static_cast<std::size_t>(next_idx)];
     if (cur.side != nxt.side) return std::nullopt;
 
+    const auto& ocfg = active_orchard_profile();
     const double dx = nxt.center.x - cur.center.x;
     const double dy = nxt.center.y - cur.center.y;
-    if (std::abs(dx) > 9.0 || std::abs(dy) < 24.0 || std::abs(dy) > 46.0) {
+    if (std::abs(dx) > ocfg.same_col_dx_max ||
+        std::abs(dy) < ocfg.same_col_dy_min ||
+        std::abs(dy) > ocfg.same_col_dy_max) {
         return std::nullopt;
     }
     const OrchardPoint goal = nxt.stand(std::max(spacing, kOrchardDefaultSpacing));
@@ -136,13 +143,13 @@ std::optional<OrchardLaneStep> OrchardRoute::plan_fast_lane_step(int current_idx
     if (!OrchardTerrain::clear_of_neighbours(goal, nxt, all)) {
         return std::nullopt;
     }
-    // 单段快速直走上限 1100ms（PR #957），随后必须开地图核对实测落点。
+    // 单段快速直走上限默认 1100ms（PR #957），随后必须开地图核对实测落点。
     const double dist_px = std::abs(goal.y - at.y);
-    constexpr double kSpeedPxPerS = 55.0;
+    const double speed_px_per_s = ocfg.fast_lane_speed_px_per_s;
     const int dur_ms = std::clamp(
-        static_cast<int>(std::lround((dist_px / kSpeedPxPerS) * 1000.0)),
-        180,
-        1100);
+        static_cast<int>(std::lround((dist_px / speed_px_per_s) * 1000.0)),
+        ocfg.fast_lane_min_ms,
+        ocfg.fast_lane_max_ms);
     OrchardLaneStep step;
     step.target_index = next_idx;
     step.goal = goal;
@@ -170,6 +177,7 @@ std::optional<int> OrchardRoute::select_successor(int current_idx,
     int best_global = -1;
     double best_global_cost = 1e9;
 
+    const auto& ocfg = active_orchard_profile();
     const auto all_trees = all_trees_with_obstacles();
     for (std::size_t i = 0; i < trees.size(); ++i) {
         if (i == static_cast<std::size_t>(current_idx)) continue;
@@ -184,7 +192,8 @@ std::optional<int> OrchardRoute::select_successor(int current_idx,
         const double ady = std::abs(dy);
         const bool short_path = (plan.path.size() <= 15);
 
-        if (short_path && adx <= 9.0 && ady >= 24.0 && ady <= 46.0) {
+        if (short_path && adx <= ocfg.same_col_dx_max &&
+            ady >= ocfg.same_col_dy_min && ady <= ocfg.same_col_dy_max) {
             // heading == +1 (north -> 地图 y 减小)，heading == -1 (south -> 地图 y 增大)
             const bool along_heading = (heading > 0) ? (dy < 0.0) : (dy > 0.0);
             const double score = plan.cost + (along_heading ? 0.0 : 20.0);
@@ -192,7 +201,8 @@ std::optional<int> OrchardRoute::select_successor(int current_idx,
                 best_same_score = score;
                 best_same_col = static_cast<int>(i);
             }
-        } else if (short_path && ady <= 13.0 && adx >= 28.0 && adx <= 50.0) {
+        } else if (short_path && ady <= ocfg.across_dy_max &&
+                   adx >= ocfg.across_dx_min && adx <= ocfg.across_dx_max) {
             if (plan.cost < best_across_score) {
                 best_across_score = plan.cost;
                 best_across = static_cast<int>(i);
@@ -255,12 +265,13 @@ OrchardStepDirective OrchardRoute::plan_step(const OrchardPoint& pos,
     }
 
     // 近距离微调与刹车
+    const auto& ocfg = active_orchard_profile();
     const OrchardPoint stand = target.stand(spacing);
     const double d_stand = pos.dist(stand);
-    if (d_stand <= 14.0 && terrain.clear_segment(pos, stand, false)) {
-        dir.kind = (d_stand <= 5.0) ? OrchardStepDirective::Kind::Brake
-                                    : OrchardStepDirective::Kind::Realign;
-        const double scale = (dir.kind == OrchardStepDirective::Kind::Brake) ? 0.65 : 1.0;
+    if (d_stand <= ocfg.realign_dist && terrain.clear_segment(pos, stand, false)) {
+        dir.kind = (d_stand <= ocfg.brake_dist) ? OrchardStepDirective::Kind::Brake
+                                                : OrchardStepDirective::Kind::Realign;
+        const double scale = (dir.kind == OrchardStepDirective::Kind::Brake) ? ocfg.brake_scale : 1.0;
         dir.delta = {(stand.x - pos.x) * scale, (stand.y - pos.y) * scale};
         dir.facing_steps = (target.side > 0) ? 1 : -1;
         return dir;
@@ -273,19 +284,20 @@ OrchardStepDirective OrchardRoute::plan_step(const OrchardPoint& pos,
         return dir;
     }
 
-    // 从当前点沿 Dijkstra 路径取最远直线无阻航点（单段上限 48px）
+    // 从当前点沿 Dijkstra 路径取最远直线无阻航点（单段上限默认 48px）
+    const double max_wp = ocfg.max_waypoint_px;
     OrchardPoint waypoint = plan.goal;
     for (std::size_t i = plan.path.size(); i > 1; --i) {
         const OrchardPoint& cand = plan.path[i - 1];
-        if (pos.dist(cand) <= 48.0 && terrain.clear_segment(pos, cand, false)) {
+        if (pos.dist(cand) <= max_wp && terrain.clear_segment(pos, cand, false)) {
             waypoint = cand;
             break;
         }
     }
-    if (pos.dist(waypoint) > 48.0) {
+    if (pos.dist(waypoint) > max_wp) {
         const double d = pos.dist(waypoint);
-        waypoint = {pos.x + (waypoint.x - pos.x) * (48.0 / d),
-                    pos.y + (waypoint.y - pos.y) * (48.0 / d)};
+        waypoint = {pos.x + (waypoint.x - pos.x) * (max_wp / d),
+                    pos.y + (waypoint.y - pos.y) * (max_wp / d)};
     }
     dir.kind = OrchardStepDirective::Kind::Approach;
     dir.delta = {waypoint.x - pos.x, waypoint.y - pos.y};

@@ -11,6 +11,7 @@
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/nav/woodcut_orchard.hpp"
 #include "petit/nav/woodcut_side.hpp"
+#include "petit/woodcutting_tuning_profile.hpp"
 #include "woodcut_hold.hpp"
 #include "woodcut_low_angle.hpp"
 #include "woodcut_wl_hooks.hpp"
@@ -244,6 +245,9 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
         detail::emit_err(ctx, "白线砍树挥斧模式或长按时长无效（时长需在 1.0~15.0 秒）");
         return false;
     }
+
+    // 在伐木任务入口一次加载 woodcutting.json 并绑定线程局部热更快照，全子路线与帧热路径零重复 JSON 解析。
+    ScopedWoodcuttingProfile woodcut_profile_scope(ctx.resolver);
 
     PETIT_DBG_LOG(ctx, "[WOODCUT] dispatch route=" + cfg.route_style + " walk=" + cfg.line_walk +
                            " detector=" + cfg.line_detector + " chop=" + cfg.chop_mode);

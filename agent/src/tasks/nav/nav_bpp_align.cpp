@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -14,6 +15,7 @@
 
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/bpp_map_tuning_profile.hpp"
 #include "petit/png_loader.hpp"
 #include "../task_internal.hpp"
 
@@ -217,6 +219,10 @@ bool apply_bpp_pano_mapping(TaskContext& ctx,
                             IslandMeta& meta,
                             const ChunkGridRectifyResult* chunk_rect) {
     if (!probe.available) return false;
+    std::optional<bpp::ScopedBppMapTuningProfile> local_bpp_scope;
+    if (!bpp::has_active_bpp_map_tuning_profile() && ctx.resolver != nullptr) {
+        local_bpp_scope.emplace(ctx.resolver);
+    }
     if (probe.only_unbaked_templates || bpp::is_unbaked_template_fusion(probe.fusion)) {
         petit::detail::emit_warn(
             ctx, "视觉重建失败，且游戏地形缓存仅命中未烘焙矩形模板，拒绝降级写盘为正式 terrain_only 岛屿");
@@ -473,6 +479,10 @@ bool try_align_and_rectify_flat_pano_to_bpp(TaskContext& ctx,
                                             ChunkGridRectifyResult& io_chunk_rect,
                                             int target_cell_px) {
     if (!probe.available || unrect_pano.empty()) return false;
+    std::optional<bpp::ScopedBppMapTuningProfile> local_bpp_scope;
+    if (!bpp::has_active_bpp_map_tuning_profile() && ctx.resolver != nullptr) {
+        local_bpp_scope.emplace(ctx.resolver);
+    }
 
     bpp::AlignedChunkRectifyResult best_aligned{};
     std::size_t best_idx = 0;

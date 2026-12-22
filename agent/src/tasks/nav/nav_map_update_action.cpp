@@ -9,6 +9,7 @@
 #include <system_error>
 #include <vector>
 
+#include "petit/nav/bpp_map_tuning_profile.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/pose_estimator.hpp"
@@ -32,6 +33,7 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
         petit::detail::emit_err(ctx, "岛屿地图更新失败：TaskContext 缺少时钟依赖");
         return false;
     }
+    bpp::ScopedBppMapTuningProfile bpp_tuning_scope(ctx.resolver);
     const double t0 = ctx.clock->now_s();
     const std::filesystem::path pi_root = resolve_pi_root(ctx, cfg.pi_root);
 
