@@ -1146,6 +1146,7 @@ double VirtualJoystick::angle_diff_abs(double a, double b) {
 }
 
 bool VirtualJoystick::push(double angle_rad, double magnitude) {
+    PETIT_OP_SPAN(common::OpCategory::JoystickMove, "joystick_push");
     if (check_stop_and_cleanup()) {
         return false;
     }
@@ -1274,6 +1275,7 @@ bool VirtualJoystick::push_direction(double dx_norm, double dy_norm) {
 }
 
 bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const CruiseControlOptions& opts) {
+    PETIT_OP_SPAN(common::OpCategory::JoystickMove, "joystick_cruise");
     if (check_stop_and_cleanup()) {
         return false;
     }
@@ -1392,6 +1394,7 @@ bool VirtualJoystick::step_cruise(double angle_rad,
                                   double duration_s,
                                   const CruiseControlOptions& opts,
                                   bool release_after) {
+    PETIT_OP_SPAN(common::OpCategory::JoystickMove, "joystick_step_cruise");
     if (check_stop_and_cleanup()) {
         return false;
     }
@@ -1527,6 +1530,7 @@ void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
 }
 
 bool VirtualJoystick::step_move(double angle_rad, double magnitude, double duration_s, bool release_after) {
+    PETIT_OP_SPAN(common::OpCategory::JoystickMove, "joystick_step");
     if (check_stop_and_cleanup()) {
         return false;
     }
@@ -1693,6 +1697,7 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
                                               double dy_720,
                                               bool keep_contact_held,
                                               const CameraSlewConfig& cfg) {
+    PETIT_OP_SPAN(common::OpCategory::CameraTurn, "camera_slew");
     CameraSlewResult res{};
     if (check_stop_and_cleanup()) {
         return res;
@@ -1904,6 +1909,7 @@ bool VirtualJoystick::drag_camera(double dx_720,
                                   int steps,
                                   double step_delay_s,
                                   bool resume_move) {
+    PETIT_OP_SPAN(common::OpCategory::CameraTurn, "camera_drag");
     if (check_stop_and_cleanup()) {
         return false;
     }

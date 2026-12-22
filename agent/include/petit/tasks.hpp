@@ -13,6 +13,7 @@
 #include "petit/cast_strategy.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/common/runtime/clock.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
@@ -168,6 +169,7 @@ struct TaskContext {
     VisionBundle* vision = nullptr;
     const CoastalAiBundle* coastal_ai = nullptr;
     IKnockGate* knock_gate = nullptr;
+    common::OperationTracer* tracer = nullptr;
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;

@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026122205)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -106,13 +106,14 @@ add_library(petit_common STATIC
     src/common/runtime/resource_resolver.cpp
     src/common/runtime/frame_stamp.cpp
     src/common/runtime/model_metrics.cpp
+    src/common/runtime/op_tracer.cpp
     src/common/input/touch_guard.cpp
 )
 target_include_directories(petit_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_common PUBLIC petit_json_lite)
-target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
+target_compile_definitions(petit_common PUBLIC PETIT_ABI_LAYOUT_REV=2026122205)
 # Android NDK 原生自带 libz；宿主机若检测到 zlib 则优先使用，否则启用 png_loader 内置 DEFLATE 解压。
 if (ANDROID)
     target_compile_definitions(petit_common PRIVATE PETIT_HAS_ZLIB=1)
@@ -190,7 +191,7 @@ if (ANDROID)
 elseif (UNIX)
     target_link_libraries(petit_perception PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
+target_compile_definitions(petit_perception PUBLIC PETIT_ABI_LAYOUT_REV=2026122205)
 if (MSVC)
     target_compile_options(petit_perception PRIVATE /W4 /utf-8)
 else()
@@ -218,7 +219,7 @@ target_include_directories(petit_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_services PUBLIC petit_perception petit_common)
-target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
+target_compile_definitions(petit_services PUBLIC PETIT_ABI_LAYOUT_REV=2026122205)
 if (MSVC)
     target_compile_options(petit_services PRIVATE /W4 /utf-8)
 else()
@@ -239,7 +240,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite petit_common)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026122205)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -458,7 +459,7 @@ target_include_directories(petit_tasks SYSTEM PRIVATE
 )
 target_link_libraries(petit_tasks PUBLIC petit_services petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局或四层目标拓扑时递增该宏，强制 Ninja 全量重编。
-target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122204)
+target_compile_definitions(petit_tasks PUBLIC PETIT_ABI_LAYOUT_REV=2026122205)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_tasks PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -843,6 +844,24 @@ if (PETIT_BUILD_TESTS)
             src/maa_agent_runtime.cpp
             src/maa_agent_actions.cpp
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 40
+    )
+    # Phase U2 L0 零堆分配每轮每项操作耗时追踪引擎纯 L0 链接隔离单测（仅链接 petit_common）
+    petit_add_host_test(test_u2_op_tracer_l0
+        SOURCES tests/test_u2_op_tracer.cpp
+        LIBS petit_common
+        COST 20
+    )
+    # Phase U2 操作耗时追踪引擎全量回归单测（含 FishingFunnel、bind_task_metrics 与 run_guarded_action 异常/早退顺序集成）
+    petit_add_host_test(test_u2_op_tracer
+        SOURCES
+            tests/test_u2_op_tracer.cpp
+            tests/test_u2_op_tracer_integration.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
         DEFINES PETIT_INPROC_AGENT_STATIC=1
         COST 40
     )

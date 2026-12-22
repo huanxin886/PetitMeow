@@ -722,6 +722,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
 
     double last_pre_enter_popup_check_at = started;
     while (ctx.clock->now_s() < deadline) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "start_game_poll");
         if (abort_if_stopped()) {
             return res;
         }

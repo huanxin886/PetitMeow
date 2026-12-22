@@ -189,6 +189,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                "，屏蔽雪球=" + std::string(pfilter.block_snowball ? "开" : "关") + "）");
 
     auto commit_pickup = [&](const Point& pt, const std::string& label) {
+        PETIT_OP_SPAN(common::OpCategory::Action, "assist_pickup");
         (void)execute_pickup_trigger(ctx, pt, pickup_mode);
         ++res.pickups;
         last_pickup_t = ctx.clock->now_s();
@@ -199,6 +200,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
 

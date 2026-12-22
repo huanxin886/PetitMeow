@@ -467,6 +467,8 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     constexpr double kRedeemSubmitCooldownS = 5.2;
 
     for (std::size_t idx = 0; idx < codes.size(); ++idx) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "redeem_code");
         if (ctx.should_stop()) { stopped_by_user = true; break; }
         const std::string& code = codes[idx];
         const std::string masked_code = mask_redeem_code_for_log(code);

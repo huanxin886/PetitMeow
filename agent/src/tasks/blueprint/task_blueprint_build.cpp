@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "petit/common/json/json_extract.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/json_lite.hpp"
@@ -1075,6 +1076,8 @@ void BlueprintBuildContext::emit_log(std::string_view msg) const {
 
 BlueprintBuildResult run_planet_blueprint_build(const BlueprintBuildContext& ctx,
                                                 const BlueprintBuildConfig& cfg) {
+    PETIT_OP_ROUND(::petit::common::current_op_tracer());
+    PETIT_OP_SPAN(::petit::common::OpCategory::Action, "blueprint_build");
     BlueprintBuildResult res{};
     res.zero_touch_guaranteed = true;
     res.calibration_gate = evaluate_b1_b3_calibration_gate();
@@ -1544,6 +1547,7 @@ BlueprintBuildResult run_planet_blueprint_build(const BlueprintBuildContext& ctx
 
     // 5. 拓扑分批预演：未暂停时按 batch_limit（1..10）切分安全待建批次；未知格绝不编入批次。
     if (!res.execution_paused) {
+        PETIT_OP_SPAN(::petit::common::OpCategory::Action, "blueprint_plan");
         std::set<std::string> blocked_or_unknown_targets;
         for (const auto& tid : res.topological_order) {
             const auto* t = targets_by_id[tid];

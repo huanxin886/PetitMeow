@@ -99,6 +99,8 @@ StarVisitResult run_star_code_visit(TaskContext& ctx, const StarVisitConfig& cfg
     }
 
     // 独立入口基础检查：探测当前画面是否已在拜访提示或目标星球。
+    PETIT_OP_ROUND(ctx);
+    PETIT_OP_SPAN(common::OpCategory::Action, "star_visit");
     auto cap = ctx.frames->capture();
     if (!cap.ok() || cap.value.empty()) {
         res.ok = false;

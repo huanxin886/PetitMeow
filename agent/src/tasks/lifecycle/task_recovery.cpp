@@ -1379,6 +1379,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                                                         double max_wait_s,
                                                         bool relock_pitch_after,
                                                         const ImageView* initial_frame) {
+    PETIT_OP_SPAN(common::OpCategory::Dialogue, "dialogue_recovery");
     DialogueRecoveryResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
         res.recovered = !ctx.should_stop();
@@ -1906,6 +1907,8 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
     state.attempts += 1;
     state.last_attempt_s = now_s;
     res.attempted = true;
+    PETIT_OP_ROUND(ctx);
+    PETIT_OP_SPAN(common::OpCategory::Action, "unstuck_recovery");
     // 脱卡过程计入活跃时钟暂停，自动从 RouteMetrics 与海岸无鱼获计时器中剔除。
     auto route_pause = RouteMetrics::pause_active(ctx);
 
@@ -2783,6 +2786,7 @@ PostHomeMovementResult execute_post_home_movements(TaskContext& ctx,
                                                    VirtualJoystick& stick,
                                                    const std::vector<PostHomeMovementStep>& steps,
                                                    double max_step_duration_s) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "post_home_move");
     PostHomeMovementResult res{};
     const double cap = std::clamp(max_step_duration_s, 0.01, 30.0);
 

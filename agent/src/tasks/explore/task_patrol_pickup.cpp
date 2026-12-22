@@ -225,6 +225,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         };
 
         while (ctx.clock->now_s() < cycle_end && !ctx.should_stop()) {
+            PETIT_OP_ROUND(ctx);
+            PETIT_OP_SPAN(common::OpCategory::Action, "patrol_pickup");
             auto cap = ctx.frames->capture();
             if (!cap.ok()) {
                 res.ok = false;

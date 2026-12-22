@@ -294,6 +294,8 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Navigation, "auto_nav_step");
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             res.ok = false;

@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
@@ -176,6 +177,7 @@ DialogueVerdict DialogueService::evaluate(
     const ServiceContext& ctx,
     const GuardPolicy& policy,
     double now_s) {
+    PETIT_OP_SPAN(common::OpCategory::Dialogue, "dialogue_eval");
     DialogueVerdict verdict{};
     verdict.dark_broadcast_clicks = dark_broadcast_clicks_;
     if (!fp.has_frame() || ctx.mapper == nullptr) {
@@ -528,6 +530,7 @@ DialogueAdvanceResult DialogueService::advance(
     ServiceContext& ctx,
     perception::FramePerception& fp,
     const GuardPolicy& policy) {
+    PETIT_OP_SPAN(common::OpCategory::Dialogue, "dialogue_advance");
     DialogueAdvanceResult res{};
     if (ctx.should_stop()) {
         res.error_code = ErrorCode::TaskCancelled;

@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstdio>
 
+#include "petit/json_lite.hpp"
+#include "petit/tasks.hpp"
+
 namespace petit {
 
 namespace {
@@ -196,6 +199,25 @@ std::string FishingFunnel::format_periodic_cn(double session_elapsed_s) const {
         line += "｜耗时(p50/p95)：" + lat;
     }
     return line;
+}
+
+std::string FishingFunnel::format_summary_metric_json(std::string_view task_name) const {
+    JsonValue obj = JsonValue::object();
+    obj.set("event", "fishing_funnel_summary");
+    obj.set("schema_version", 2);
+    obj.set("task", std::string(task_name.empty() ? std::string_view("unknown") : task_name));
+    obj.set("casts", casts_);
+    obj.set("catches", catches_);
+    obj.set("pre_bite_escape", pre_bite_escape_);
+    obj.set("hooked_lost", hooked_lost_);
+    obj.set("empty_casts", empty_casts_);
+    obj.set("verify_rejects", verify_rejects_);
+    obj.set("aim_cancels", aim_cancels_);
+    return obj.dump();
+}
+
+void FishingFunnel::emit_summary_metric(const TaskContext& ctx, std::string_view task_name) const {
+    ctx.emit_metric(format_summary_metric_json(task_name));
 }
 
 } // namespace petit

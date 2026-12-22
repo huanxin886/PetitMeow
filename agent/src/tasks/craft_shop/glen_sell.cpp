@@ -481,6 +481,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
 
     const auto slot_rects = GlenSellVision::compute_grid_slot_rects(*ctx.mapper);
     for (int page = 0; page < cfg.max_scroll_pages && !ctx.should_stop(); ++page) {
+        PETIT_OP_ROUND(ctx);
         if (!check_glen_net(cur_frame, false)) {
             res.summary = planner.summary();
             return res;
@@ -510,6 +511,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
             }
 
             // 读取格子右下角堆叠数字
+            PETIT_OP_SPAN(common::OpCategory::Action, "sell");
             const Rect tile_num_roi = Rect{tile.x + tile.w / 2, tile.y + tile.h * 60 / 100,
                                            tile.w / 2, tile.h * 40 / 100}
                                           .clamped(cur_frame.width(), cur_frame.height());

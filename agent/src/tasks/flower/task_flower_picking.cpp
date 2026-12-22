@@ -268,6 +268,7 @@ private:
 
     // 原地采花：不转镜头，仅微推摇杆转动角色朝向左右两排花田并长按「拾取」
     bool harvest_current_stop(Image& frame, double line_heading, VirtualJoystick& joy) {
+        PETIT_OP_SPAN(common::OpCategory::Action, "pick_flower");
         if (stopped()) return false;
         int stop_picks = long_press_pickup_if_visible(frame);
         if (stopped() || (cfg.max_harvests > 0 && total_harvests >= cfg.max_harvests)) {

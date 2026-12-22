@@ -109,6 +109,8 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
     constexpr TabSpec kTabs[2] = {{"日常飞件", 122, 98}, {"系统飞件", 350, 98}};
 
     for (const auto& tab : kTabs) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "claim_mail");
         if (ctx.should_stop() || !res.ok) break;
         auto fc = routine::capture_frame_checked(ctx, res, "飞件箱切页");
         if (!fc.has_value() || !in_mail(fc->view())) break;
@@ -315,6 +317,8 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
 
             // 通用安全领奖循环（严排 购买/充值/前往/去完成/解锁/兑换/抽取/祈愿）。
             for (int round = 0; round < max_rounds; ++round) {
+                PETIT_OP_ROUND(ctx);
+                PETIT_OP_SPAN(common::OpCategory::Action, "claim_event");
                 if (ctx.should_stop() || !res.ok) break;
                 auto cc = routine::capture_frame_checked(ctx, res, "活动中心领奖扫描");
                 if (!cc.has_value() || !in_events(cc->view())) break;
@@ -624,6 +628,8 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
     const double s = std::max(0.25, ctx.mapper->scale());
     const int max_rounds = std::clamp(cfg.max_rounds, 1, 40);
     for (int i = 0; i < max_rounds && !ctx.should_stop() && res.ok; ++i) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "claim_bazaar");
         auto fc = routine::capture_frame_checked(ctx, res, "星空街市每日交游");
         if (!fc.has_value() || !is_in_guide(fc->view())) break;
         const ImageView fv = fc->view();

@@ -556,6 +556,7 @@ RhythmChallengeResult run_rhythm_challenge(TaskContext& ctx, const RhythmChallen
                 banner = ctx.vision->rhythm.detect_banner_fast(bright.view(), *ctx.mapper);
             }
             if (banner != RhythmBanner::None) {
+                PETIT_OP_SPAN(common::OpCategory::Action, "rhythm_play");
                 const int wait_seconds = static_cast<int>(ctx.clock->now_s() - wait_start);
                 std::optional<SongCard> taken_card;
                 if (rhythm_song_card.ready()) {
@@ -667,6 +668,8 @@ RhythmChallengeResult run_rhythm_challenge(TaskContext& ctx, const RhythmChallen
     };
 
     for (int i = 0; i < cfg.rounds && !ctx.should_stop(); ++i) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "rhythm_round");
         const double round_start = ctx.clock->now_s();
         detail::emit_info(ctx, "节奏挑战 " + std::to_string(i + 1) + "/" + std::to_string(cfg.rounds) + "：正在报名。");
         if (!signup(i == 0)) {

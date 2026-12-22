@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
@@ -353,6 +354,7 @@ ToolSwitchResult ToolService::set_tool_equipped(ServiceContext& ctx,
                                                 bool want_equipped,
                                                 const GuardPolicy& policy,
                                                 Image* out_final_frame) {
+    PETIT_OP_SPAN(common::OpCategory::ToolSwitch, "tool_switch");
     ToolSwitchResult res{};
     res.kind = spec.kind; res.spec_id = spec.id; res.want_equipped = want_equipped;
     auto finish = [&](ToolSwitchStatus st, ErrorCode ec, std::string msg, bool inv = false) {

@@ -710,6 +710,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     (void)cancel_down;
     (void)coast_side;
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return AimCastOutcome{};
+    PETIT_OP_SPAN(common::OpCategory::Action, "cast");
     aim_internal::AimSession session(
         ctx, target_xy, fallback_hold_s, timeout_s, strict_hit, guard_competitor, canal_mask_small,
         live_fish_detect_fn, std::move(initial_fish_velocity), cast_strategy, local_fish_detect_fn,

@@ -350,6 +350,7 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
                            double max_s,
                            bool& out_stalled,
                            Image& io_last_frame) {
+    PETIT_OP_SPAN(common::OpCategory::Navigation, "walk_to_ocean");
     out_stalled = false;
     auto move_guard = ::petit::common::make_scope_guard([&joy]() { joy.release_move(); });
 
@@ -461,6 +462,7 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
     float ty,
     std::string_view task_tag,
     const std::set<std::pair<int, int>>* excluded_shores) const {
+    PETIT_OP_SPAN(common::OpCategory::Navigation, "find_shore_tile");
     if (!active_ || grid_.empty() || !std::isfinite(tx) || !std::isfinite(ty)) return std::nullopt;
     const int w = grid_.width();
     const int h = grid_.height();
@@ -793,6 +795,7 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                                              VirtualJoystick& joy,
                                              double timeout_s,
                                              bool allow_uncached_map_fallback) {
+    PETIT_OP_SPAN(common::OpCategory::Navigation, "navigate_to_coast");
     CoastNavResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.ok = false;

@@ -10,6 +10,8 @@
 
 namespace petit {
 
+struct TaskContext;
+
 // #563 钓鱼诊断漏斗的阶段耗时枚举（追加阶段放在 Count 之前，保持既有枚举值不变）。
 enum class FunnelStage : std::size_t {
     Capture = 0,
@@ -95,6 +97,10 @@ public:
     // 输出干净中文漏斗统计行（含阶段 p50/p95 耗时）。
     std::string format_summary_cn(double session_elapsed_s) const;
     std::string format_periodic_cn(double session_elapsed_s) const;
+
+    // 输出结构化 fishing_funnel_summary 指标 JSON 并经 TaskContext::emit_metric_json 发射。
+    std::string format_summary_metric_json(std::string_view task_name) const;
+    void emit_summary_metric(const TaskContext& ctx, std::string_view task_name) const;
 
 private:
     static std::string_view stage_label_cn(FunnelStage stage) noexcept;

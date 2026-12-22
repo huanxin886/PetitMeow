@@ -504,6 +504,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& /*frame*/,
 WhiteLineHookResult WoodcutHooks::on_pause_act(Image& frame,
                                                double heading,
                                                VirtualJoystick& joy) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "chop");
     const LineObservation route = pending_harvest_route_;
     const int side_bit = (route.station_side < 0) ? 1 : 2;
     last_fatal_reason_.clear();

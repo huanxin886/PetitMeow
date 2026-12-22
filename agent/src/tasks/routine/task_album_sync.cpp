@@ -328,6 +328,8 @@ bool scan_extended_sub_grid(TaskContext& ctx,
     int stable_streak = 0;
 
     for (int page = 0; page < cfg.max_pages_per_category; ++page) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "album_scan_page");
         if (ctx.should_stop()) {
             res.stopped = true;
             break;
@@ -604,6 +606,8 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         int stable_streak = 0;
 
         for (int page = 0; page < cfg.max_pages_per_category; ++page) {
+            PETIT_OP_ROUND(ctx);
+            PETIT_OP_SPAN(common::OpCategory::Action, "album_scan_page");
             if (ctx.should_stop()) {
                 res.stopped = true;
                 break;

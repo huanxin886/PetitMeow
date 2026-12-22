@@ -372,6 +372,8 @@ OpenMeteorsResult run_open_meteors(
     NetworkReconnectGuard net_guard{};
 
     while (!ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "open_meteor");
         if (res.total_opened() >= effective_limit) {
             stop_reason = (limit > 0) ? "max_open_reached" : "hard_limit_reached";
             break;

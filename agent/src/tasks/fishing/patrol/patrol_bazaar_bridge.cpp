@@ -102,6 +102,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
         bazaar_no_catch_alert.sync_paused_total(route_metrics.paused_s());
         bazaar_no_catch_alert.tick(ctx, ctx.clock->now_s());
         if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
@@ -206,12 +207,15 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
                               /*max_total_cam_dx=*/280.0, /*max_iters=*/2, cfg.cast_strategy);
         const double bazaar_cycle_t0 = ctx.clock->now_s();
         const int b_casts_before = res.casts_attempted;
-        const auto f_res = attempt_fish_with_stamina_retry(
-            ctx, stick, cfg, illum, res, guard_state.last_call_check_t, bazaar_target,
-            /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
-            /*cancel_down=*/true, OceanSide::None, reacquire_fn,
-            cfg.avoid_competition, canal.view(), 1e18, &bazaar_aim_cam_dx,
-            {}, {}, {}, &session_stats);
+        const auto f_res = [&]() {
+            PETIT_OP_SPAN(common::OpCategory::Action, "fish_attempt");
+            return attempt_fish_with_stamina_retry(
+                ctx, stick, cfg, illum, res, guard_state.last_call_check_t, bazaar_target,
+                /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
+                /*cancel_down=*/true, OceanSide::None, reacquire_fn,
+                cfg.avoid_competition, canal.view(), 1e18, &bazaar_aim_cam_dx,
+                {}, {}, {}, &session_stats);
+        }();
         record_patrol_fish_cycle_metrics(
             ctx, funnel, "bazaar", f_res, std::max(0, res.casts_attempted - b_casts_before),
             0, 0, /*detail_miss_funnel=*/false, bazaar_cycle_t0, start_t, /*emit_periodic=*/false);
@@ -256,10 +260,12 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
         }
     }
 
+    const bool emit_funnel = (res.casts_attempted > 0 || res.total_catches > 0);
     const std::string funnel_summary =
-        (res.casts_attempted > 0 || res.total_catches > 0)
-            ? funnel.format_summary_cn(ctx.clock->now_s() - start_t)
-            : std::string{};
+        emit_funnel ? funnel.format_summary_cn(ctx.clock->now_s() - start_t) : std::string{};
+    if (emit_funnel) {
+        funnel.emit_summary_metric(ctx, "PetitBazaarBridgeFishing");
+    }
     fishing_core::finalize_patrol_session(
         ctx, stick, res, session_guard, session_interrupted, network_fatal_triggered,
         "街市绕桥钓鱼时长到期", funnel_summary);

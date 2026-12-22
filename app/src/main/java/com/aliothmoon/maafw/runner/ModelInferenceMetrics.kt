@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.logging.ModelTimingSummary
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import java.util.Locale
 import kotlin.math.max
@@ -41,7 +42,42 @@ data class ModelTimingEntry(
         )
         return if (!ep.isNullOrBlank()) "$base ep=$ep" else base
     }
+
+    fun toSummary(): ModelTimingSummary = ModelTimingSummary(
+        task = task,
+        action = action,
+        model = model,
+        calls = calls,
+        errors = errors,
+        coldCalls = coldCalls,
+        avgMs = avgMs,
+        p50Ms = p50Ms,
+        p95Ms = p95Ms,
+        minMs = minMs,
+        maxMs = maxMs,
+        totalMs = totalMs,
+        ep = ep,
+        fallbackReason = fallbackReason,
+    )
 }
+
+/** 将 `:core` 持久化模型 [ModelTimingSummary] 还原为实时指标总线使用的 [ModelTimingEntry]。 */
+fun ModelTimingSummary.toModelTimingEntry(): ModelTimingEntry = ModelTimingEntry(
+    task = task,
+    action = action,
+    model = model,
+    calls = calls,
+    errors = errors,
+    coldCalls = coldCalls,
+    avgMs = avgMs,
+    p50Ms = p50Ms,
+    p95Ms = p95Ms,
+    minMs = minMs,
+    maxMs = maxMs,
+    totalMs = totalMs,
+    ep = ep,
+    fallbackReason = fallbackReason,
+)
 
 /** Parses a `model_inference_summary` `@@PETIT:METRIC@@` payload into [ModelTimingEntry]. */
 fun ParsedMetricPayload.toModelTimingEntry(): ModelTimingEntry? {

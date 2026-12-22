@@ -695,6 +695,7 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
 
 void CoastalPatrolSession::run() {
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
         CoastalTickState ts{};
         auto step_or_finish = [&](TickFlow f) -> int {
             if (f == TickFlow::BreakLoop) return 2;
@@ -728,10 +729,12 @@ void CoastalPatrolSession::run() {
         nav_trk.flush_final(ctx.clock->now_s());
     }
     res.footprints_claimed = fp_state.total_claimed;
+    const bool emit_funnel = (!cfg.patrol_only && (funnel.casts() > 0 || funnel.verify_rejects() > 0));
     const std::string funnel_summary =
-        (!cfg.patrol_only && (funnel.casts() > 0 || funnel.verify_rejects() > 0))
-            ? funnel.format_summary_cn(ctx.clock->now_s() - start_t)
-            : std::string{};
+        emit_funnel ? funnel.format_summary_cn(ctx.clock->now_s() - start_t) : std::string{};
+    if (emit_funnel) {
+        funnel.emit_summary_metric(ctx, "PetitCoastalFishing");
+    }
     fishing_core::finalize_patrol_session(
         ctx, stick, res, session_guard, session_interrupted, network_fatal_triggered,
         use_custom_stop ? "已达自定义最长时长" : "巡海时长到期", funnel_summary);

@@ -312,9 +312,11 @@ fun RunDiagnosticsSheet(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
+                            val isLiveSelected = activeReport === liveFallbackReport
                             SummaryMetricsTab(
                                 report = activeReport,
-                                isLive = running && activeReport.runId == liveFallbackReport.runId,
+                                isLive = running && isLiveSelected,
+                                liveMetrics = if (isLiveSelected) liveMetrics else null,
                                 timeFormatter = timeFormatter,
                                 onInspectError = { selectedTab = DIAG_TAB_ERRORS },
                             )
@@ -415,6 +417,11 @@ private fun rememberLiveFallbackReport(
             matchScores = if (isLast) liveMetrics.matchScores else emptyMap(),
             errorCode = if (st == RunLogTaskStatus.Failed && isLast) liveMetrics.errorCode else null,
             errorMessage = errLine?.let { TelemetryScrubber.scrubText(it) },
+            opTimings = if (isLast) liveMetrics.taskOpTimings else emptyList(),
+            modelTimings = if (isLast) liveMetrics.modelTimings.map { it.toSummary() } else emptyList(),
+            slowRounds = if (isLast) liveMetrics.slowRounds else emptyList(),
+            fishingFunnel = if (isLast) liveMetrics.fishingFunnel else null,
+            totalRounds = if (isLast) liveMetrics.totalRounds else 0,
         )
     }
 
@@ -446,6 +453,7 @@ private fun rememberLiveFallbackReport(
 private fun SummaryMetricsTab(
     report: RunDiagnosticReport,
     isLive: Boolean,
+    liveMetrics: LiveRunMetricsSnapshot?,
     timeFormatter: SimpleDateFormat,
     onInspectError: () -> Unit,
 ) {
@@ -539,6 +547,37 @@ private fun SummaryMetricsTab(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+        }
+
+        val hasOpProfile = report.tasks.any {
+            it.opTimings.isNotEmpty() || it.slowRounds.isNotEmpty() || it.fishingFunnel?.hasAnyEvent == true
+        } || liveMetrics?.let {
+            it.taskOpTimings.isNotEmpty() || it.slowRounds.isNotEmpty() ||
+                it.fishingFunnel?.hasAnyEvent == true ||
+                it.lastRoundTiming?.ops?.isNotEmpty() == true
+        } == true
+        if (hasOpProfile) {
+            item(key = "op_timing_profile") {
+                OperationTimingProfileCard(
+                    tasks = report.tasks,
+                    liveLastRound = liveMetrics?.lastRoundTiming,
+                    liveTaskOpTimings = liveMetrics?.taskOpTimings.orEmpty(),
+                    liveSlowRounds = liveMetrics?.slowRounds.orEmpty(),
+                    liveFishingFunnel = liveMetrics?.fishingFunnel,
+                    liveTotalRounds = liveMetrics?.totalRounds ?: 0,
+                )
+            }
+        }
+
+        val hasModelTimings = report.tasks.any { it.modelTimings.isNotEmpty() } ||
+            liveMetrics?.modelTimings?.isNotEmpty() == true
+        if (hasModelTimings) {
+            item(key = "model_timing_buckets") {
+                ModelTimingBucketsCard(
+                    tasks = report.tasks,
+                    liveModelTimings = liveMetrics?.modelTimings.orEmpty(),
+                )
             }
         }
 

@@ -3353,4 +3353,39 @@
     <string name="a11y_canvas_zoom_in">放大</string>
     <string name="a11y_canvas_zoom_out">缩小</string>
     <string name="a11y_canvas_reset_view">重置视图</string>
+
+    <!-- 操作耗时剖析与模型推理分桶诊断 -->
+    <string name="diag_op_timing_title">操作耗时剖析</string>
+    <string name="diag_op_timing_summary_fmt">瓶颈 %1$s (%2$s) · %3$d 轮</string>
+    <string name="diag_op_timing_summary_no_rounds_fmt">瓶颈 %1$s (%2$s)</string>
+    <string name="diag_op_timing_rounds_badge_fmt">总计 %1$d 轮 · 慢轮 %2$d</string>
+    <string name="diag_op_timing_row_metrics_fmt">次数 %1$d · 均 %2$s · P50 %3$s · P95 %4$s · 峰值 %5$s</string>
+    <string name="diag_op_timing_err_badge_fmt">错 %1$d</string>
+    <string name="diag_op_timing_slow_rounds_title_fmt">慢轮明细（%1$d）</string>
+    <string name="diag_op_timing_slow_round_item_fmt">第 #%1$d 轮 · %2$s</string>
+    <string name="diag_op_timing_funnel_title">钓鱼漏斗</string>
+    <string name="diag_op_timing_funnel_line_fmt">抛竿 %1$d · 上钩 %2$d · 咬前逃脱 %3$d · 脱钩 %4$d · 空竿 %5$d · 校验拒收 %6$d · 瞄准取消 %7$d</string>
+    <string name="diag_op_cat_round">单轮</string>
+    <string name="diag_op_cat_capture">截帧</string>
+    <string name="diag_op_cat_inference">推理</string>
+    <string name="diag_op_cat_ocr">文字识别</string>
+    <string name="diag_op_cat_navigation">寻路</string>
+    <string name="diag_op_cat_camera_turn">转镜</string>
+    <string name="diag_op_cat_joystick_move">摇杆</string>
+    <string name="diag_op_cat_touch">触控</string>
+    <string name="diag_op_cat_guard_overlay">弹窗守卫</string>
+    <string name="diag_op_cat_guard_network">断网守卫</string>
+    <string name="diag_op_cat_dialogue">对话</string>
+    <string name="diag_op_cat_auto_eat">补食</string>
+    <string name="diag_op_cat_tool_switch">切工具</string>
+    <string name="diag_op_cat_phone_menu">菜单</string>
+    <string name="diag_op_cat_sleep_wait">等待</string>
+    <string name="diag_op_cat_action">业务动作</string>
+    <string name="diag_op_cat_other">其他</string>
+    <string name="diag_model_timing_title">模型推理分桶耗时</string>
+    <string name="diag_model_timing_summary_fmt">%1$d 个模型 · 最重 %2$s</string>
+    <string name="diag_model_timing_metrics_fmt">调用 %1$d · 均 %2$s · P50 %3$s · P95 %4$s · 峰值 %5$s</string>
+    <string name="diag_model_timing_cold_badge_fmt">冷启 %1$d</string>
+    <string name="live_debug_round_header_fmt">第 #%1$d 轮 · %2$s</string>
+    <string name="live_debug_round_slow_badge">慢轮</string>
 </resources>

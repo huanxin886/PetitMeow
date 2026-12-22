@@ -249,6 +249,7 @@ public:
         };
 
         while (!stopped()) {
+            PETIT_OP_ROUND(ctx);
             if (now() >= station_deadline) {
                 return fail("低俯角倒走寻找下一站超时，已停止移动");
             }
@@ -525,6 +526,7 @@ private:
     bool interact(Image& frame, bool shake) { return ops_.interact_pill(frame, joy, shake); }
 
     LowAngleHarvestOutcome harvest_tile(const LowAngleTile& tile, Image& frame) {
+        PETIT_OP_SPAN(common::OpCategory::Action, "chop");
         joy.release_all(TouchReleaseReason::Interact);
         if (!ensure_axe(frame)) {
             fail("请预先装备斧头并校准操作图标，未确认工具时不会挥斧");

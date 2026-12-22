@@ -239,6 +239,8 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
             std::vector<Point> visited_sidebar;
             const int max_rounds = std::clamp(cfg.max_rounds, 1, 40);
             for (int round = 0; round < max_rounds && !ctx.should_stop() && res.ok; ++round) {
+                PETIT_OP_ROUND(ctx);
+                PETIT_OP_SPAN(common::OpCategory::Action, "claim_footprints");
                 auto fc = routine::capture_frame_checked(ctx, res, "络米足迹常驻页");
                 if (!fc.has_value() || !in_fp(fc->view())) break;
                 const ImageView fv = fc->view();

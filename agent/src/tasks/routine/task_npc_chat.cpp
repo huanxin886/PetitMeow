@@ -288,7 +288,6 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         }
         return false;
     };
-
     NetworkReconnectGuard net_guard{};
     bool network_fatal_triggered = false;
     auto check_npc_net = [&](const ImageView& fv) -> int {
@@ -298,6 +297,8 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     };
 
     while (!ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "npc_chat");
         if (cfg.rounds > 0 && res.rounds_completed >= cfg.rounds) break;
         const double now_tick = ctx.clock->now_s();
         if (now_tick >= round_deadline || now_tick >= hard_round_deadline) {
@@ -796,5 +797,4 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     }
     return res;
 }
-
 } // namespace petit

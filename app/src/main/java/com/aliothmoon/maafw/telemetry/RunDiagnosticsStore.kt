@@ -7,8 +7,12 @@ import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.log.LogExportCollector
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
+import io.github.huanxin886.petitmeow.core.logging.FishingFunnelSummary
+import io.github.huanxin886.petitmeow.core.logging.ModelTimingSummary
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
+import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
@@ -54,6 +58,16 @@ data class RunTaskDiagnostic(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("repeat_count") val repeatCount: Int? = null,
     @SerialName("route_timing_counters") val routeTimingCounters: Map<String, Double> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("op_timings") val opTimings: List<OpTimingEntry> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("model_timings") val modelTimings: List<ModelTimingSummary> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("slow_rounds") val slowRounds: List<RoundTimingSnapshot> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("fishing_funnel") val fishingFunnel: FishingFunnelSummary? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("total_rounds") val totalRounds: Int = 0,
 ) {
     companion object {
         const val STATUS_OK = "ok"
@@ -296,6 +310,11 @@ data class RunDiagnosticReport(
                         failureNode = local.failureNode,
                         failureStage = local.failureStage ?: authTask.failureStage,
                         repeatCount = authTask.repeatCount ?: local.repeatCount,
+                        opTimings = local.opTimings,
+                        modelTimings = local.modelTimings,
+                        slowRounds = local.slowRounds,
+                        fishingFunnel = local.fishingFunnel,
+                        totalRounds = local.totalRounds,
                     )
                 }
             }
@@ -944,6 +963,7 @@ class RunDiagnosticsStore(
                             .append(t.matchScores.entries.joinToString(", ") { (k, v) -> "$k=${String.format(Locale.ROOT, "%.3f", v)}" })
                             .append('\n')
                     }
+                    OpTimingTelemetrySupport.appendTaskTimingTables(sb, t)
                 }
             }
             if (scrubbed.modelEpNotes.isNotEmpty()) {
@@ -975,14 +995,17 @@ class RunDiagnosticsStore(
             resolution = TelemetryScrubber.scrubText(resolution, dynamicSecrets),
             safeInsets = TelemetryScrubber.scrubText(safeInsets, dynamicSecrets),
             tasks = tasks.map { t ->
-                t.copy(
-                    taskId = TelemetryScrubber.scrubText(t.taskId, dynamicSecrets),
-                    label = TelemetryScrubber.scrubText(t.label, dynamicSecrets),
-                    group = TelemetryScrubber.scrubText(t.group, dynamicSecrets),
-                    errorCode = t.errorCode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
-                    errorMessage = t.errorMessage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
-                    failureNode = t.failureNode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
-                    failureStage = t.failureStage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                OpTimingTelemetrySupport.scrubTaskTimingFields(
+                    task = t.copy(
+                        taskId = TelemetryScrubber.scrubText(t.taskId, dynamicSecrets),
+                        label = TelemetryScrubber.scrubText(t.label, dynamicSecrets),
+                        group = TelemetryScrubber.scrubText(t.group, dynamicSecrets),
+                        errorCode = t.errorCode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                        errorMessage = t.errorMessage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                        failureNode = t.failureNode?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                        failureStage = t.failureStage?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
+                    ),
+                    dynamicSecrets = dynamicSecrets,
                 )
             },
             recentLogs = recentLogs

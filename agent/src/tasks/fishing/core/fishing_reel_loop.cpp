@@ -315,6 +315,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
                          IlluminantCache& illum_cache,
                          const ImageView& calm_button_baseline) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "reel");
     ReelResult res{};
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
         res.outcome = ReelOutcome::CaptureFailed;

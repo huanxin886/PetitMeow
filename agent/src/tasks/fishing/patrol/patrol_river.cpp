@@ -101,6 +101,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
         if (eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
             res.message = (use_custom_stop ? "已达自定义目标上鱼数（" : "已达目标上鱼数（") +
                           std::to_string(res.total_catches) + " 条）";
@@ -301,12 +302,15 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                 const int r_esc_before = session_stats.escaped;
                 const int r_bite_to_before = session_stats.bite_timeouts;
                 const int r_reel_to_before = session_stats.reel_timeouts;
-                const auto f_res = attempt_fish_with_stamina_retry(
-                    ctx, stick, cfg, illum, res, guard_state.last_call_check_t, river_target,
-                    /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
-                    /*cancel_down=*/false, side, reacquire_fn,
-                    /*guard_competitor=*/false, {}, 1e18, &river_aim_cam_dx,
-                    {}, {}, river_water_mask_fn, &session_stats, river_body_heading);
+                const auto f_res = [&]() {
+                    PETIT_OP_SPAN(common::OpCategory::Action, "fish_attempt");
+                    return attempt_fish_with_stamina_retry(
+                        ctx, stick, cfg, illum, res, guard_state.last_call_check_t, river_target,
+                        /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
+                        /*cancel_down=*/false, side, reacquire_fn,
+                        /*guard_competitor=*/false, {}, 1e18, &river_aim_cam_dx,
+                        {}, {}, river_water_mask_fn, &session_stats, river_body_heading);
+                }();
                 record_patrol_fish_cycle_metrics(
                     ctx, funnel, "river", f_res, std::max(0, res.casts_attempted - r_casts_before),
                     std::max(0, session_stats.escaped - r_esc_before) +
@@ -498,10 +502,12 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
 
     nav_trk.flush_final(ctx.clock->now_s());
     res.footprints_claimed = fp_state.total_claimed;
+    const bool emit_funnel = (funnel.casts() > 0 || funnel.verify_rejects() > 0);
     const std::string funnel_summary =
-        (funnel.casts() > 0 || funnel.verify_rejects() > 0)
-            ? funnel.format_summary_cn(ctx.clock->now_s() - start_t)
-            : std::string{};
+        emit_funnel ? funnel.format_summary_cn(ctx.clock->now_s() - start_t) : std::string{};
+    if (emit_funnel) {
+        funnel.emit_summary_metric(ctx, "PetitRiverFishing");
+    }
     fishing_core::finalize_patrol_session(
         ctx, stick, res, session_guard, session_interrupted, network_fatal_triggered,
         use_custom_stop ? "已达自定义最长时长" : "河流巡逻时长到期", funnel_summary);

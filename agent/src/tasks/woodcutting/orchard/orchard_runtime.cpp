@@ -542,6 +542,7 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
 
     std::vector<bool> done(route.trees.size(), false);
     for (const std::size_t i : order) {
+        PETIT_OP_ROUND(ctx);
         if (ops.stopped()) break;
         if (max_trees > 0 && visited >= max_trees) break;
 
@@ -553,6 +554,7 @@ bool run_woodcut_orchard_route(TaskContext& ctx, const AutoWoodcuttingConfig& cf
         }
 
         // 执行挥斧并核对木材到账
+        PETIT_OP_SPAN(common::OpCategory::Action, "chop");
         receipts.reset();
         OrchardAttempt attempt;
         attempt.reserved = reserved;

@@ -48,6 +48,7 @@ BiteFrameEval evaluate_bite_frame(TaskContext& ctx,
 WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                                   const WaitBiteOptions& opts,
                                   double& last_call_check_t) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "wait_bite");
     WaitBiteResult out{};
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         out.outcome = WaitBiteOutcome::CaptureFailed;

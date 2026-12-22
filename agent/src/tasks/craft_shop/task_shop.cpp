@@ -884,6 +884,7 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
         card_cache.clear();
 
         for (int round_idx = 1; round_idx <= res.loops && !ctx.should_stop() && fatal_abort.empty(); ++round_idx) {
+            PETIT_OP_ROUND(ctx);
             std::optional<ShopCardHit> card;
             if (round_idx == 1) {
                 card = first_card;
@@ -922,6 +923,7 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
             const ShopCardHit active_card = *card;
 
             // 读取当前金币余额，供弹窗总价安全比对。
+            PETIT_OP_SPAN(common::OpCategory::Action, "buy");
             const auto coin_hits = detail::ocr_roi(ctx, cur_frame.view(), ShopVision::coin_balance_roi(*ctx.mapper));
             const auto coin_balance = ShopVision::extract_coin_balance(coin_hits);
 

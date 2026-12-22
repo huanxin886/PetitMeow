@@ -66,6 +66,10 @@ public:
     ModelMetricsScope(const ModelMetricsScope&) = delete;
     ModelMetricsScope& operator=(const ModelMetricsScope&) = delete;
 
+    void set_emitter(EmitFn emitter);
+    // 幂等刷新当前作用域的 model_inference_summary（析构仅在未 flush 时兜底调用）。
+    void flush();
+
     static std::pair<std::string_view, std::string_view> current_scope() noexcept;
 
 private:
@@ -75,6 +79,7 @@ private:
     std::string prev_action_;
     EmitFn emitter_;
     bool active_ = false;
+    bool flushed_ = false;
 };
 
 } // namespace petit

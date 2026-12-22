@@ -3367,4 +3367,39 @@
     <string name="a11y_canvas_zoom_in">Zoom in</string>
     <string name="a11y_canvas_zoom_out">Zoom out</string>
     <string name="a11y_canvas_reset_view">Reset view</string>
+
+    <!-- Operation timing profiling & model inference bucket diagnostics -->
+    <string name="diag_op_timing_title">Operation Timing Profile</string>
+    <string name="diag_op_timing_summary_fmt">Top %1$s (%2$s) · %3$d rounds</string>
+    <string name="diag_op_timing_summary_no_rounds_fmt">Top %1$s (%2$s)</string>
+    <string name="diag_op_timing_rounds_badge_fmt">%1$d rounds · %2$d slow</string>
+    <string name="diag_op_timing_row_metrics_fmt">n=%1$d · avg %2$s · P50 %3$s · P95 %4$s · max %5$s</string>
+    <string name="diag_op_timing_err_badge_fmt">err %1$d</string>
+    <string name="diag_op_timing_slow_rounds_title_fmt">Slow Rounds (%1$d)</string>
+    <string name="diag_op_timing_slow_round_item_fmt">Round #%1$d · %2$s</string>
+    <string name="diag_op_timing_funnel_title">Fishing Funnel</string>
+    <string name="diag_op_timing_funnel_line_fmt">casts %1$d · catches %2$d · pre-bite %3$d · lost %4$d · empty %5$d · reject %6$d · cancel %7$d</string>
+    <string name="diag_op_cat_round">Round</string>
+    <string name="diag_op_cat_capture">Capture</string>
+    <string name="diag_op_cat_inference">Inference</string>
+    <string name="diag_op_cat_ocr">OCR</string>
+    <string name="diag_op_cat_navigation">Navigation</string>
+    <string name="diag_op_cat_camera_turn">Camera</string>
+    <string name="diag_op_cat_joystick_move">Joystick</string>
+    <string name="diag_op_cat_touch">Touch</string>
+    <string name="diag_op_cat_guard_overlay">Overlay Guard</string>
+    <string name="diag_op_cat_guard_network">Network Guard</string>
+    <string name="diag_op_cat_dialogue">Dialogue</string>
+    <string name="diag_op_cat_auto_eat">Auto Eat</string>
+    <string name="diag_op_cat_tool_switch">Tool Switch</string>
+    <string name="diag_op_cat_phone_menu">Menu</string>
+    <string name="diag_op_cat_sleep_wait">Wait</string>
+    <string name="diag_op_cat_action">Action</string>
+    <string name="diag_op_cat_other">Other</string>
+    <string name="diag_model_timing_title">Model Inference Buckets</string>
+    <string name="diag_model_timing_summary_fmt">%1$d models · top %2$s</string>
+    <string name="diag_model_timing_metrics_fmt">calls %1$d · avg %2$s · P50 %3$s · P95 %4$s · max %5$s</string>
+    <string name="diag_model_timing_cold_badge_fmt">cold %1$d</string>
+    <string name="live_debug_round_header_fmt">Round #%1$d · %2$s</string>
+    <string name="live_debug_round_slow_badge">SLOW</string>
 </resources>

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "petit/common/runtime/op_tracer.hpp"
+
 namespace petit::nav {
 
 namespace {
@@ -20,6 +22,7 @@ SegmentedYawResult drag_yaw_segmented(
     const std::function<bool()>& stop_probe,
     const std::function<void(double)>& wait_fn,
     const std::function<void(double, bool)>& on_segment) {
+    PETIT_OP_SPAN(common::OpCategory::CameraTurn, "yaw_segmented");
     SegmentedYawResult res{};
     if (!std::isfinite(total_dx_720)) {
         return res;
@@ -118,6 +121,7 @@ SegmentedYawResult drag_yaw_calibrated_ex(
     const std::function<bool()>& stop_probe,
     const std::function<void(double)>& wait_fn,
     const std::function<void(double, bool)>& on_segment) {
+    PETIT_OP_SPAN(common::OpCategory::CameraTurn, "yaw_segmented");
     SegmentedYawResult res{};
     if (!std::isfinite(yaw_deg) || std::abs(yaw_deg) < cfg.min_yaw_deg) {
         res.completed = !is_stopped(stop_probe);

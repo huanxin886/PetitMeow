@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 
 namespace petit::services {
@@ -171,6 +172,7 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
     ServiceContext& ctx,
     perception::FramePerception& fp,
     const GuardPolicy& policy) {
+    PETIT_OP_SPAN(common::OpCategory::PhoneMenu, "phone_open");
     PhoneMenuResult res{};
     if (ctx.should_stop()) {
         res.error_code = ErrorCode::TaskCancelled;
@@ -248,6 +250,7 @@ PhoneMenuResult PhoneMenuService::close_phone_menu(
     ServiceContext& ctx,
     perception::FramePerception& fp,
     const GuardPolicy& policy) {
+    PETIT_OP_SPAN(common::OpCategory::PhoneMenu, "phone_close");
     PhoneMenuResult res{};
     if (ctx.should_stop()) {
         res.error_code = ErrorCode::TaskCancelled;
@@ -352,6 +355,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
     const StillInSubappFn& still_in_subapp,
     const GuardPolicy& policy,
     const PhoneExitOptions& opts) {
+    PETIT_OP_SPAN(common::OpCategory::PhoneMenu, "phone_exit_subapp");
     PhoneMenuResult res{};
     if (ctx.should_stop()) {
         res.error_code = ErrorCode::TaskCancelled;

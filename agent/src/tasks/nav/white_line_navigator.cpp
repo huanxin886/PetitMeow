@@ -25,6 +25,7 @@ std::optional<WhiteLineRunStats> WhiteLineNavigator::execute_corner_turn(
     std::string_view log_msg,
     bool invoke_before_turn_hook,
     bool moved) {
+    PETIT_OP_SPAN(common::OpCategory::CameraTurn, "corner_turn");
     state_ = WhiteLineNavState::CornerTurn;
     joy_.release_all();
     if (invoke_before_turn_hook && hooks_ != nullptr && moved) {
@@ -130,6 +131,8 @@ WhiteLineRunStats WhiteLineNavigator::run() {
     const int max_unchanged = std::max(1, cfg_.max_unchanged_frames);
 
     while (!stopped()) {
+        PETIT_OP_ROUND(ctx_);
+        PETIT_OP_SPAN(common::OpCategory::Navigation, "white_line_step");
         if (now() >= deadline_) {
             return cfg_.complete_on_timeout ? finish_ok("已达最长运行时长")
                                             : finish_err("运行时间已到");

@@ -296,6 +296,7 @@ void FlowerPlacementRunner::skip_target(const FlowerTarget& target) {
 }
 
 bool FlowerPlacementRunner::place_one(const FlowerTarget& target, Point pos, FlowerStack source) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "place_flower");
     if (!source.count || *source.count <= 0) {
         throw PlacementFailure(target.label() + "的" + target.name + "花卡数量无效，已停止操作。");
     }
@@ -588,6 +589,7 @@ void FlowerPlacementRunner::run_impl(const JsonValue& params, FlowerPlacementRes
     }
 
     while (!pending.empty()) {
+        PETIT_OP_ROUND(ctx_);
         Image base = park();
         check_camera(base);
         map_frame_ = base;

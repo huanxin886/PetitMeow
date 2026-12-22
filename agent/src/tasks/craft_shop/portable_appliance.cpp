@@ -246,6 +246,7 @@ bool is_backpack_slot_occupied(const ImageView& frame_bgr,
 
 PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
                                                   const PortableApplianceConfig& cfg) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "deploy_appliance");
     PortableApplianceResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.reason = "invalid_context";
@@ -310,6 +311,7 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
     int page_reconnects = 0;
     constexpr int kMaxPageReconnects = 3;
     for (int page = 0; page < cfg.max_scroll_pages && !ctx.should_stop() && !found_and_clicked_place; ++page) {
+        PETIT_OP_ROUND(ctx);
         auto cap_page = ctx.frames->capture();
         if (!cap_page.ok() || cap_page.value.empty()) break;
         if (net_guard.check_and_recover(ctx, cap_page.value.view()).recovered()) {
@@ -471,6 +473,7 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
 
 PortableApplianceResult stow_portable_appliance(TaskContext& ctx,
                                                 const PortableApplianceConfig& cfg) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "stow_appliance");
     PortableApplianceResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.reason = "invalid_context";

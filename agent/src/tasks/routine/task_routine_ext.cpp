@@ -284,6 +284,8 @@ ExtendedDailyResult run_extended_daily(TaskContext& ctx, const ExtendedDailyConf
     NetworkReconnectGuard net_guard{};
     bool network_aborted = false;
     for (const auto& id : planned) {
+        PETIT_OP_ROUND(ctx);
+        PETIT_OP_SPAN(common::OpCategory::Action, "routine_ext");
         if (ctx.should_stop()) {
             res.ok = false;
             res.message = "已手动停止";

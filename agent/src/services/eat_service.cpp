@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 
@@ -307,6 +308,7 @@ StaminaVerdict AutoEatService::evaluate_stamina(const ServiceContext& ctx,
                                                 perception::FramePerception& fp,
                                                 const GuardPolicy& policy,
                                                 double now_s) {
+    PETIT_OP_SPAN(common::OpCategory::AutoEat, "eat_eval");
     if (!policy.allow_eat || bag_backoff_.paused()) {
         return evaluate_from_snapshot(perception::FoodPerception{}, true, policy, now_s);
     }
@@ -438,6 +440,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                                                    const GuardPolicy& policy,
                                                    double now_s,
                                                    bool force_attempt) {
+    PETIT_OP_SPAN(common::OpCategory::AutoEat, "eat_execute");
     AutoEatExecutionResult res{};
     bool triggered_by_toast = false;
     auto finalize = [&](EatOutcome out, ErrorCode ec, EatStopReason sr, std::string msg,

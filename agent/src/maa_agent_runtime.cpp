@@ -15,6 +15,7 @@
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/common/runtime/log.hpp"
 #include "petit/common/runtime/log_context.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
@@ -300,16 +301,6 @@ struct InProcSession {
     std::vector<const char*> registered_names;
 };
 
-std::string resolve_metrics_task_name(const AgentRuntime& rt, const char* fallback_action) {
-    if (const auto active = petit::read_active_task_context(rt.result_dir);
-        active.has_value() && !active->task_name.empty()) {
-        return active->task_name;
-    }
-    return (fallback_action != nullptr && fallback_action[0] != '\0')
-        ? std::string(fallback_action)
-        : std::string("unknown");
-}
-
 } // namespace
 
 void AgentLogSink::emit_line(std::string_view line, bool from_stderr) const {
@@ -446,6 +437,7 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
     if (has_env_object) {
         apply_managed_env_vars(env_map);
     }
+    petit::common::OperationTracer::refresh_enabled_from_env();
 
     auto read_cfg = [&](const char* key, const char* fallback) -> std::string {
         if (auto it = env_map.find(key); it != env_map.end()) {
@@ -605,6 +597,14 @@ MaaBool run_guarded_action(MaaContext* context,
         rt->emit_generic_task_result(res, &entry_active);
     };
     std::atomic<bool> inner_task_result_emitted{false};
+    auto op_tracer = std::make_unique<petit::common::OperationTracer>(
+        ctx_task_name, action_name, std::string{}, petit::common::ProtocolEmitter{});
+    const petit::common::ScopedOpTracerBinding op_tracer_binding(op_tracer.get());
+    petit::ModelMetricsScope model_metrics_scope(ctx_task_name, action_name);
+    auto flush_all_metrics = [&]() {
+        (void)op_tracer->flush_task_timing();
+        model_metrics_scope.flush();
+    };
     try {
         ActionSession session(context, *rt, load_v2_vision);
         if (!session.ctrl) {
@@ -614,15 +614,18 @@ MaaBool run_guarded_action(MaaContext* context,
                         "init_controller", msg, false, false);
             return 0;
         }
-        petit::ModelMetricsScope model_metrics_scope(
-            resolve_metrics_task_name(*rt, action_name.c_str()),
-            action_name,
-            [rt](const std::string& line) {
-                if (!line.empty()) rt->log_sink.emit_line(line, false);
-            });
+        // 统一绑定经 bind_task_metrics 包装的 task_ctx.log（按值拷贝，零悬空引用），
+        // 确保 round_metrics / task_timing / model_inference_summary 自动携带四元归属字段。
+        auto metric_log = session.task_ctx.log;
+        op_tracer->set_emitter(petit::common::ProtocolEmitter(metric_log));
+        model_metrics_scope.set_emitter([metric_log](const std::string& line) {
+            if (!line.empty() && metric_log) metric_log(line);
+        });
+        session.task_ctx.tracer = op_tracer.get();
         const std::string_view param_sv = safe_sv(custom_action_param);
         if (emit_generic_ack &&
             !petit::coastal::emit_generic_config_ack_v2_if_present(session.task_ctx, action_name, param_sv)) {
+            flush_all_metrics();
             emit_result(false, "FAILED", petit::ErrorCode::TaskInvalidConfig, {},
                         "config_ack", "配置语义校验未通过", false, false);
             return 0;
@@ -632,9 +635,11 @@ MaaBool run_guarded_action(MaaContext* context,
         const std::string entry_task_name = entry_active.has_value() ? entry_active->task_name : std::string{};
         session.task_ctx.log = [base_log = std::move(base_log),
                                 &inner_task_result_emitted,
+                                &flush_all_metrics,
                                 action_name,
                                 entry_task_name](std::string_view msg) {
             if (petit::common::starts_with(msg, petit::common::kPrefixTaskResult)) {
+                flush_all_metrics();
                 inner_task_result_emitted.store(true, std::memory_order_relaxed);
                 if (base_log) {
                     const std::string_view body = msg.substr(petit::common::kPrefixTaskResult.size());
@@ -659,6 +664,8 @@ MaaBool run_guarded_action(MaaContext* context,
         }
         const bool ok = fn(session.task_ctx, param_sv);
         (void)rt->coastal_ai.release_idle(steady_now_s());
+        // 在 TASK_RESULT 发射前显式刷出 task_timing 与 model_inference_summary，保证 Kotlin 归档前已收齐全部指标。
+        flush_all_metrics();
         if (inner_task_result_emitted.load(std::memory_order_relaxed)) {
             return ok ? 1 : 0;
         }
@@ -698,6 +705,7 @@ MaaBool run_guarded_action(MaaContext* context,
     } catch (const std::exception& e) {
         const std::string msg = action_name + " 异常: " + e.what();
         rt->log_stderr(msg);
+        flush_all_metrics();
         if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
             emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
         }
@@ -705,6 +713,7 @@ MaaBool run_guarded_action(MaaContext* context,
     } catch (...) {
         const std::string msg = action_name + " 未知异常";
         rt->log_stderr(msg);
+        flush_all_metrics();
         if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
             emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
         }
@@ -727,6 +736,14 @@ MaaBool run_start_game_action(MaaContext* context,
     const int ctx_task_attempt = entry_active.has_value() ? entry_active->task_attempt : 0;
     const petit::common::ScopedLogContext log_ctx_guard(
         ctx_execution_id, ctx_task_name, ctx_task_instance_id, ctx_task_attempt);
+    auto op_tracer = std::make_unique<petit::common::OperationTracer>(
+        ctx_task_name, "PetitStartGame", "lifecycle", petit::common::ProtocolEmitter{});
+    const petit::common::ScopedOpTracerBinding op_tracer_binding(op_tracer.get());
+    petit::ModelMetricsScope model_metrics_scope(ctx_task_name, "PetitStartGame");
+    auto flush_all_metrics = [&]() {
+        (void)op_tracer->flush_task_timing();
+        model_metrics_scope.flush();
+    };
     try {
         ActionSession session(context, *rt, true);
         if (!session.ctrl) {
@@ -741,19 +758,20 @@ MaaBool run_start_game_action(MaaContext* context,
             rt->log_stderr(fail.message);
             return 0;
         }
+        auto metric_log = session.task_ctx.log;
+        op_tracer->set_emitter(petit::common::ProtocolEmitter(metric_log));
+        model_metrics_scope.set_emitter([metric_log](const std::string& line) {
+            if (!line.empty() && metric_log) metric_log(line);
+        });
+        session.task_ctx.tracer = op_tracer.get();
         const std::string_view param_sv = safe_sv(custom_action_param);
-        petit::ModelMetricsScope model_metrics_scope(
-            resolve_metrics_task_name(*rt, "PetitStartGame"),
-            "PetitStartGame",
-            [rt](const std::string& line) {
-                if (!line.empty()) rt->log_sink.emit_line(line, false);
-            });
         (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, "PetitStartGame", param_sv);
         const auto cfg = petit::StartGameConfig::from_json(param_sv);
         const auto r = petit::run_start_game(session.task_ctx, cfg);
         if (r.world_ready) {
             petit::AccountUidReader::maybe_detect_for_execution(session.task_ctx, rt->result_dir);
         }
+        flush_all_metrics();
         rt->emit_structured_task_result(r, "PetitStartGame", &entry_active);
         if (!cfg.probe_only) {
             const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +
@@ -777,6 +795,7 @@ MaaBool run_start_game_action(MaaContext* context,
         fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
         fail.error_code = "AGENT_EXCEPTION";
         fail.message = std::string("PetitStartGame 异常: ") + e.what();
+        flush_all_metrics();
         rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
         rt->log_stderr(fail.message);
         return 0;
@@ -788,6 +807,7 @@ MaaBool run_start_game_action(MaaContext* context,
         fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
         fail.error_code = "AGENT_EXCEPTION";
         fail.message = "PetitStartGame 未知异常";
+        flush_all_metrics();
         rt->emit_structured_task_result(fail, "PetitStartGame", &entry_active);
         rt->log_stderr(fail.message);
         return 0;

@@ -1390,6 +1390,8 @@ bool run_island_map_init(TaskContext& ctx) {
 
 bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) {
     using namespace nav;
+    PETIT_OP_ROUND(ctx);
+    PETIT_OP_SPAN(common::OpCategory::Navigation, "island_map_init");
     if (!ctx.clock) {
         petit::detail::emit_err(ctx, "岛屿地图初始化失败：TaskContext 缺少时钟依赖");
         return false;
@@ -1804,6 +1806,8 @@ bool run_island_map_update(TaskContext& ctx) {
 
 bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& cfg) {
     using namespace nav;
+    PETIT_OP_ROUND(ctx);
+    PETIT_OP_SPAN(common::OpCategory::Navigation, "island_map_update");
     if (!ctx.clock) {
         petit::detail::emit_err(ctx, "岛屿地图更新失败：TaskContext 缺少时钟依赖");
         return false;

@@ -12,6 +12,7 @@
 #include <thread>
 #include <utility>
 
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/model_metrics.hpp"
 
@@ -434,8 +435,10 @@ struct OrtSession::Impl {
     ::OrtSession* session = nullptr;
     ActiveExecutionProvider active_ep = ActiveExecutionProvider::Cpu;
     bool allow_spinning_disabled = false;
+    bool has_run_once = false;
     int intra_threads = 0;
     std::string model_name;
+    std::string op_tracer_model_tag;
     // 缓存首轮确认的静态输出张量形状与元素数，供后续同形状调用预分配 OrtValue 零拷贝写入。
     std::vector<int64_t> cached_out_shape;
     std::size_t cached_out_elems = 0;
@@ -448,8 +451,10 @@ struct OrtSession::Impl {
         api = nullptr;
         active_ep = ActiveExecutionProvider::Cpu;
         allow_spinning_disabled = false;
+        has_run_once = false;
         intra_threads = 0;
         model_name.clear();
+        op_tracer_model_tag.clear();
         cached_out_shape.clear();
         cached_out_elems = 0;
     }
@@ -765,6 +770,9 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
         } else {
             created_impl->model_name = stem.empty() ? "ort_model" : stem;
         }
+        // 为 OperationTracer 预计算归一化白名单 tag（如 detect/fishing/fish_det -> detect_fishing_fish_det），
+        // 保持 model_name 原样供 ModelMetricsRegistry 使用不破坏兼容。
+        created_impl->op_tracer_model_tag = common::normalize_op_tag(created_impl->model_name, "ort_model");
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -841,6 +849,11 @@ Result<void> OrtSession::run_float_into_result(const char* input_name,
         }
         const ::OrtApi* api = impl_->api;
         metric_model_name = impl_->model_name;
+        const std::string op_tracer_model_tag =
+            impl_->op_tracer_model_tag.empty()
+                ? common::normalize_op_tag(metric_model_name, "ort_model")
+                : impl_->op_tracer_model_tag;
+        const ActiveExecutionProvider run_ep = impl_->active_ep;
         hook = outcome_hook_;
         hook_ctx = outcome_ctx_;
 
@@ -892,29 +905,42 @@ Result<void> OrtSession::run_float_into_result(const char* input_name,
             }
         }
 
-        const auto t0 = std::chrono::steady_clock::now();
-        run_ok = consume_status(
-            api,
-            api->Run(impl_->session, nullptr, input_names, input_values, 1u, output_names, 1u, raw_outputs),
-            &run_err);
-        const auto t1 = std::chrono::steady_clock::now();
-        elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-
-        if (!run_ok && used_prealloc) {
-            // 若模型输出动态变化导致预分配形状不匹配，清空缓存并自动以 ORT 托管输出重试一次。
-            impl_->cached_out_shape.clear();
-            impl_->cached_out_elems = 0;
-            prealloc_out.reset();
-            raw_outputs[0] = nullptr;
-            run_err.clear();
-            used_prealloc = false;
-            const auto rt0 = std::chrono::steady_clock::now();
+        const char* ep_tag = (run_ep == ActiveExecutionProvider::Nnapi)
+                                 ? "NNAPI"
+                                 : ((run_ep == ActiveExecutionProvider::Xnnpack) ? "XNNPACK" : "CPU");
+        // 仅在输入张量构造成功、即将调用 api->Run 时才标记 has_run_once，避免前置校验失败丢弃首推 cold=true。
+        const bool is_cold_run = !impl_->has_run_once;
+        impl_->has_run_once = true;
+        {
+            common::ScopedOpSpan op_span(common::OpCategory::Inference, op_tracer_model_tag);
+            op_span.set_inference_meta(ep_tag, is_cold_run);
+            const auto t0 = std::chrono::steady_clock::now();
             run_ok = consume_status(
                 api,
                 api->Run(impl_->session, nullptr, input_names, input_values, 1u, output_names, 1u, raw_outputs),
                 &run_err);
-            const auto rt1 = std::chrono::steady_clock::now();
-            elapsed_ms = std::chrono::duration<double, std::milli>(rt1 - rt0).count();
+            const auto t1 = std::chrono::steady_clock::now();
+            elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+            if (!run_ok && used_prealloc) {
+                // 若模型输出动态变化导致预分配形状不匹配，清空缓存并自动以 ORT 托管输出重试一次。
+                impl_->cached_out_shape.clear();
+                impl_->cached_out_elems = 0;
+                prealloc_out.reset();
+                raw_outputs[0] = nullptr;
+                run_err.clear();
+                used_prealloc = false;
+                const auto rt0 = std::chrono::steady_clock::now();
+                run_ok = consume_status(
+                    api,
+                    api->Run(impl_->session, nullptr, input_names, input_values, 1u, output_names, 1u, raw_outputs),
+                    &run_err);
+                const auto rt1 = std::chrono::steady_clock::now();
+                elapsed_ms = std::chrono::duration<double, std::milli>(rt1 - rt0).count();
+            }
+            if (!run_ok) {
+                op_span.mark_error();
+            }
         }
 
         ValueGuard owned_output(api, used_prealloc ? nullptr : raw_outputs[0]);

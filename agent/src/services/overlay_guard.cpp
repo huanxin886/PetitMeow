@@ -9,6 +9,7 @@
 
 #include "overlay_network_internal.hpp"
 #include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 
@@ -136,6 +137,7 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
     const GuardPolicy& /*policy*/,
     double now_s,
     const OverlayEvalOptions& opts) {
+    PETIT_OP_SPAN(common::OpCategory::GuardOverlay, "overlay_eval");
     if (!fp.has_frame() || ctx.mapper == nullptr) {
         return {};
     }
@@ -489,6 +491,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
     const GuardPolicy& policy,
     int max_taps,
     bool assume_already_clicked) {
+    PETIT_OP_SPAN(common::OpCategory::GuardOverlay, "dismiss_reward");
     OverlayHandleResult res{};
     res.kind = OverlayKind::RewardPopup;
     if (!policy.can_act_overlay()) {
@@ -651,6 +654,7 @@ OverlayHandleResult OverlayGuard::handle_overlay(
     perception::FramePerception& fp,
     const OverlayVerdict& verdict,
     const GuardPolicy& policy) {
+    PETIT_OP_SPAN(common::OpCategory::GuardOverlay, "overlay_handle");
     OverlayHandleResult res{};
     res.kind = verdict.kind;
     res.error_code = verdict.error_code;

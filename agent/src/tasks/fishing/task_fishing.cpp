@@ -1,13 +1,11 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "core/fishing_core.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <optional>
 #include <string>
 #include <vector>
-
 #include "petit/fish_tracker.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/fixed_fishing_helper.hpp"
@@ -320,6 +318,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     };
 
     for (int step = 0; step < max_loop_steps && (use_custom_stop || res.casts_attempted < max_casts); ++step) {
+        PETIT_OP_ROUND(ctx);
         if (ctx.should_stop()) {
             res.reason = FishingStopReason::Stopped;
             break;
@@ -610,6 +609,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                 }
                 if (!aimed_released && !attempted_aim) {
+                    PETIT_OP_SPAN(common::OpCategory::Action, "cast");
                     if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
                         ctx.clock->sleep_s(cfg.cast_hold_s);
                         if (!ctx.touch->up(0)) ctx.touch->release_all();
@@ -791,10 +791,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     if (res.message.empty()) res.message = detail::fishing_stop_reason_cn(res.reason);
     if (funnel.casts() > 0 || funnel.verify_rejects() > 0) {
         detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_t));
+        funnel.emit_summary_metric(ctx, "PetitFixedFishing");
     }
     session_guard.finish(detail::fishing_stop_reason_to_metric_status(res.reason),
                          detail::resolve_fishing_interrupt_reason(res.reason, eat_diag.reason));
     return res;
 }
-
 } // namespace petit

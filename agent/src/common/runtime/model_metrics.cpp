@@ -219,18 +219,30 @@ ModelMetricsScope::ModelMetricsScope(std::string task, std::string action, EmitF
       prev_task_(tls_task),
       prev_action_(tls_action),
       emitter_(std::move(emitter)),
-      active_(true) {
+      active_(true),
+      flushed_(false) {
     tls_task = task_;
     tls_action = action_;
 }
 
+void ModelMetricsScope::set_emitter(EmitFn emitter) {
+    emitter_ = std::move(emitter);
+}
+
+void ModelMetricsScope::flush() {
+    if (!active_ || flushed_) return;
+    if (!emitter_) return;
+    flushed_ = true;
+    const auto summaries = ModelMetricsRegistry::instance().flush_action(task_, action_);
+    for (const auto& s : summaries) {
+        emitter_(ModelMetricsRegistry::format_metric_line(s));
+    }
+}
+
 ModelMetricsScope::~ModelMetricsScope() {
     if (!active_) return;
-    if (emitter_) {
-        const auto summaries = ModelMetricsRegistry::instance().flush_action(task_, action_);
-        for (const auto& s : summaries) {
-            emitter_(ModelMetricsRegistry::format_metric_line(s));
-        }
+    if (!flushed_) {
+        flush();
     }
     tls_task = std::move(prev_task_);
     tls_action = std::move(prev_action_);

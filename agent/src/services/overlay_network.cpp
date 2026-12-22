@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "overlay_network_internal.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/services/phone_menu.hpp"
@@ -411,6 +412,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
     perception::FramePerception& fp,
     const OverlayVerdict& verdict,
     const GuardPolicy& policy) {
+    PETIT_OP_SPAN(common::OpCategory::GuardNetwork, "network_reconnect");
     OverlayHandleResult res{};
     res.kind = OverlayKind::NetworkDisconnect;
 
@@ -451,6 +453,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
     if (policy.on_pause_metrics) {
         policy.on_pause_metrics();
     }
+    PETIT_OP_PAUSE();
     struct MetricsResumeGuard {
         const std::function<void()>& fn;
         ~MetricsResumeGuard() noexcept {

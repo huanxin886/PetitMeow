@@ -39,6 +39,7 @@ bool SideWoodRun::return_to_road() {
 }
 
 SideWoodRun::StepOutcome SideWoodRun::chop_tile(SideTileRec* tile) {
+    PETIT_OP_SPAN(common::OpCategory::Action, "chop");
     state.stuck = 0;
     // 向前靠向砍树砖（屏幕上方 = -kPi/2）
     (void)joy.step_move(-kPi * 0.5, 0.80, kSideStepFirstS, true);
@@ -133,6 +134,7 @@ bool SideWoodRun::run() {
         cfg.max_steps_without_tree > 0 ? std::max(1, cfg.max_steps_without_tree) : 0;
 
     while (!stopped()) {
+        PETIT_OP_ROUND(ctx);
         const StepOutcome st = step();
         if (st == StepOutcome::Completed) {
             joy.release_all();

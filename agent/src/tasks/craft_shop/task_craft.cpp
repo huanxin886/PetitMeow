@@ -119,6 +119,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
     NetworkReconnectGuard net_guard{};
 
     while (!ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
         if (cfg.max_rounds > 0 && res.rounds_completed >= cfg.max_rounds) {
             res.stop_reason = "max_rounds_reached";
             break;
@@ -183,6 +184,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
             }
             if (dec.action != CraftingActionKind::None) {
                 if (t >= action_cooldown_until) {
+                    PETIT_OP_SPAN(common::OpCategory::Action, "craft");
                     (void)ctx.touch->click(dec.click_point.x, dec.click_point.y);
                     controller.on_acted(dec, t);
                     action_cooldown_until = t + dec.cooldown_s;
@@ -248,6 +250,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
                 }
 
                 last_activity_t = t;
+                PETIT_OP_SPAN(common::OpCategory::Action, "craft");
                 // 可选每轮自动点「+」拉满至最大 5 次制作（材料不足时在禁用态即时停手）。
                 if (cfg.auto_max_batch) {
                     for (int k = 0; k < kMaxPlusClicksPerRound && !ctx.should_stop(); ++k) {

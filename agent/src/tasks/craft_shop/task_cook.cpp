@@ -1920,6 +1920,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     // ---- 主循环：逐轮 2 帧品质复核 -> 自动拉满 5 份 -> 再 2 帧复核 -> 开火 -> 弹窗/动画/结算 ----
     int residual_reward_dismisses = 0;
     while (!ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
         if (max_rounds > 0 && res.rounds_completed >= max_rounds) {
             res.stop_reason = "max_rounds_reached";
             res.message = "已完成设定的 " + std::to_string(res.rounds_completed) + " 轮自动做菜，任务安全结束。";
@@ -2124,6 +2125,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         }
 
         // ---- 点击「开始烹饪」 ----
+        PETIT_OP_SPAN(common::OpCategory::Action, "cook");
         (void)ctx.touch->click(btn1->click_pt.x, btn1->click_pt.y);
         ctx.clock->sleep_s(0.18);
 
@@ -2424,6 +2426,7 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
     NetworkReconnectGuard net_guard{};
 
     while (!ctx.should_stop()) {
+        PETIT_OP_ROUND(ctx);
         if (cfg.max_dishes > 0 && res.dishes_completed >= cfg.max_dishes) break;
         const double now = ctx.clock->now_s();
         if (cfg.idle_timeout_s > 0.0 && (now - last_seen) >= cfg.idle_timeout_s) break;

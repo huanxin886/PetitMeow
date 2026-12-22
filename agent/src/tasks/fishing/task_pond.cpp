@@ -473,6 +473,7 @@ void PondPatrolSession::run() {
     }
 
     while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+        PETIT_OP_ROUND(ctx);
         PondTickState ts{};
         auto step_or_finish = [](PondFlow f) -> int {
             if (f == PondFlow::BreakLoop) return 2;
@@ -503,6 +504,7 @@ void PondPatrolSession::run() {
     fishing_core::append_patrol_result_summary(out, "焕彩 ×");
     if (funnel.casts() > 0 || funnel.verify_rejects() > 0) {
         detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_s));
+        funnel.emit_summary_metric(ctx, "PetitInlandLakeFishing");
     }
     if (const std::string wd_summary = stall_watchdog.stats().format_summary_cn(); !wd_summary.empty()) {
         detail::emit_info(ctx, wd_summary);

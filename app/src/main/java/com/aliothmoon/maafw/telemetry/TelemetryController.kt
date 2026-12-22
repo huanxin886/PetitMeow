@@ -29,10 +29,12 @@ import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.SlidingFpsTracker
 import com.aliothmoon.maafw.runner.StopOrigin
+import com.aliothmoon.maafw.runner.consumeOpTimingPayload
 import com.aliothmoon.maafw.runner.isModelEpMetricEvent
 import com.aliothmoon.maafw.runner.isPetitMetricLine
 import com.aliothmoon.maafw.runner.parsePetitMetricLine
 import com.aliothmoon.maafw.runner.parseStructuredAgentLine
+import com.aliothmoon.maafw.runner.toModelTimingEntry
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.stats.FishingSessionRecord
@@ -41,7 +43,10 @@ import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.parseJsonObject
 import com.aliothmoon.maafw.util.string
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_NAMES
+import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SafeTelemetryTimingSummary
 import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
@@ -253,6 +258,17 @@ class TelemetryController internal constructor(
             return true
         }
 
+        fun acceptsOpTiming(runId: String, payload: ParsedMetricPayload): Boolean =
+            OpTimingTelemetrySupport.acceptsOpTimingMetric(
+                runId = runId,
+                taskId = taskId,
+                instanceId = instanceId,
+                attempt = attempt,
+                payload = payload,
+                lastSequence = lastSequence,
+                onAcceptedSequence = { lastSequence = it },
+            )
+
         var stepCount: Int = 0
         var failureNode: String? = null
         var failureStage: String? = null
@@ -260,6 +276,7 @@ class TelemetryController internal constructor(
         var errorMessage: String? = null
         var repeatCount: Int? = null
         val fpsTracker = SlidingFpsTracker()
+        val opTimingAggregator = OpTimingAggregator()
     }
 
     private class LocalRunState(
@@ -299,6 +316,7 @@ class TelemetryController internal constructor(
         val displayMode: String,
         val resolution: String,
         val fps: FpsStats,
+        val timingSummary: SafeTelemetryTimingSummary? = null,
     )
 
     private data class DiagnosticsOutcome(
@@ -583,12 +601,38 @@ class TelemetryController internal constructor(
                     if (!event.fromStderr) {
                         if (isPetitMetricLine(line)) {
                             val payload = parsePetitMetricLine(line) ?: return@forEach
-                            if (payload.extras["event"] == MODEL_INFERENCE_SUMMARY_EVENT || isModelEpMetricEvent(payload)) {
+                            val eventName = payload.extras["event"]
+                            if (eventName != null && eventName in OP_TIMING_EVENT_NAMES) {
+                                val owner = run.activeTask ?: return@forEach
+                                if (!owner.acceptsOpTiming(run.runId, payload)) return@forEach
+                                if (consumeOpTimingPayload(owner.opTimingAggregator, eventName, payload)) {
+                                    metricsAccumulator.mergeMetric(payload)
+                                }
+                                return@forEach
+                            }
+                            if (eventName == MODEL_INFERENCE_SUMMARY_EVENT || isModelEpMetricEvent(payload)) {
                                 val explicitRunId = payload.extras["executionId"]
                                     ?: payload.extras["execution_id"]
                                     ?: payload.extras["metric_run"]
                                 if (!explicitRunId.isNullOrBlank() && explicitRunId != run.runId) {
                                     return@forEach
+                                }
+                                if (eventName == MODEL_INFERENCE_SUMMARY_EVENT) {
+                                    val owner = run.activeTask
+                                    if (owner != null) {
+                                        if (!OpTimingTelemetrySupport.acceptsModelInferenceSummaryForTask(
+                                                runId = run.runId,
+                                                taskId = owner.taskId,
+                                                instanceId = owner.instanceId,
+                                                attempt = owner.attempt,
+                                                payload = payload,
+                                            )
+                                        ) {
+                                            return@forEach
+                                        }
+                                        payload.toModelTimingEntry()?.toSummary()
+                                            ?.let(owner.opTimingAggregator::recordModelInferenceSummary)
+                                    }
                                 }
                                 metricsAccumulator.mergeMetric(payload)
                                 return@forEach
@@ -784,6 +828,7 @@ class TelemetryController internal constructor(
             displayMode = run.displayMode,
             resolution = resolvedResolution,
             fps = task.fpsTracker.snapshot(),
+            timingSummary = task.opTimingAggregator.toSafeTelemetrySummary(dynamicSecrets = cachedSecrets),
         )
     }
 
@@ -863,6 +908,9 @@ class TelemetryController internal constructor(
                 fpsP95 = task.fps.p95.takeIf { task.fps.hasSamples },
                 fpsSamples = task.fps.sampleCount.coerceAtLeast(0),
                 fishing = fishing,
+                timingSummary = task.timingSummary?.let {
+                    RunsTelemetryReporter.sanitizeTimingSummary(it, secretsSnapshot)
+                },
             )
             reporter.enqueue(item)
         }
@@ -895,6 +943,7 @@ class TelemetryController internal constructor(
 
     private fun finalizeLocalTask(task: LocalTaskState, status: String): RunTaskDiagnostic {
         val snap = metricsAccumulator.snapshot()
+        val timingSnap = task.opTimingAggregator.snapshot()
         return RunTaskDiagnostic(
             taskId = task.taskId,
             taskInstanceId = task.instanceId.ifBlank { null },
@@ -912,6 +961,11 @@ class TelemetryController internal constructor(
             failureNode = task.failureNode,
             failureStage = task.failureStage,
             repeatCount = task.repeatCount,
+            opTimings = timingSnap.opTimings,
+            modelTimings = timingSnap.modelTimings,
+            slowRounds = timingSnap.slowRounds,
+            fishingFunnel = timingSnap.fishingFunnel,
+            totalRounds = timingSnap.totalRounds,
         )
     }
 

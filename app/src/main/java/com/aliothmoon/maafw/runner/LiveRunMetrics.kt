@@ -7,6 +7,14 @@ import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestStatsBus
+import io.github.huanxin886.petitmeow.core.logging.FishingFunnelSummary
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_FISHING_FUNNEL
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_NAMES
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_ROUND_METRICS
+import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_TASK_TIMING
+import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
+import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
+import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -135,6 +143,7 @@ data class ParsedMetricPayload(
     val counters: Map<String, Double> = emptyMap(),
     val matchScores: Map<String, Double> = emptyMap(),
     val extras: Map<String, String> = emptyMap(),
+    val rawJson: String? = null,
 )
 
 /**
@@ -175,6 +184,9 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
         }
     }
 
+    val eventName = obj.nonBlankString("event")
+    val isOpTimingEvent = eventName in OP_TIMING_EVENT_NAMES
+
     val extras = LinkedHashMap<String, String>()
     obj.forEach { (k, v) ->
         if (k in KNOWN_METRIC_KEYS || k.isBlank()) return@forEach
@@ -188,7 +200,14 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
             }
             val num = prim.doubleOrNull
             if (num != null && num.isFinite()) {
-                counters[k] = num
+                // 操作耗时与漏斗事件的顶层数值字段走强类型 JSON 解码，绝不落入通用 counters 污染业务计数
+                if (isOpTimingEvent) {
+                    if (k.startsWith("metric_") || k == "task_attempt" || k == "taskAttempt") {
+                        prim.contentOrNull?.takeIf(String::isNotBlank)?.let { extras[k] = it }
+                    }
+                } else {
+                    counters[k] = num
+                }
                 return@forEach
             }
         }
@@ -218,6 +237,7 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
         counters = counters,
         matchScores = matchScores,
         extras = extras,
+        rawJson = rawJson,
     )
 }
 
@@ -257,6 +277,11 @@ data class LiveRunMetricsSnapshot(
     val modelTimings: List<ModelTimingEntry> = emptyList(),
     val modelEpNotes: List<String> = emptyList(),
     val recentCastResults: List<RecentCastResult> = emptyList(),
+    val lastRoundTiming: RoundTimingSnapshot? = null,
+    val slowRounds: List<RoundTimingSnapshot> = emptyList(),
+    val taskOpTimings: List<OpTimingEntry> = emptyList(),
+    val fishingFunnel: FishingFunnelSummary? = null,
+    val totalRounds: Int = 0,
 ) {
     val hasMetrics: Boolean
         get() = fps.hasSamples ||
@@ -266,6 +291,9 @@ data class LiveRunMetricsSnapshot(
             counters.isNotEmpty() ||
             routeTimingCounters.isNotEmpty() ||
             modelTimings.isNotEmpty() ||
+            lastRoundTiming != null ||
+            taskOpTimings.isNotEmpty() ||
+            fishingFunnel != null ||
             matchScores.isNotEmpty() ||
             errorCode != null
 
@@ -294,7 +322,7 @@ class LiveRunMetricsAccumulator(
     private val fpsTracker = SlidingFpsTracker(windowSize)
     private val counters = LinkedHashMap<String, Double>()
     private val matchScores = LinkedHashMap<String, Double>()
-    private val modelMetrics = ModelInferenceMetricsStore()
+    private val opTimingAggregator = OpTimingAggregator()
     private val modelEpNotes = LinkedHashSet<String>()
     private val recentCasts = ArrayDeque<RecentCastResult>(MAX_RECENT_CASTS)
     private var current = LiveRunMetricsSnapshot.EMPTY
@@ -307,7 +335,7 @@ class LiveRunMetricsAccumulator(
             fpsTracker.reset()
             counters.clear()
             matchScores.clear()
-            modelMetrics.reset()
+            opTimingAggregator.reset()
             modelEpNotes.clear()
             recentCasts.clear()
             current = LiveRunMetricsSnapshot(
@@ -324,6 +352,7 @@ class LiveRunMetricsAccumulator(
             val now = clock()
             counters.clear()
             matchScores.clear()
+            opTimingAggregator.resetForTask()
             recentCasts.clear()
             current = current.copy(
                 activeTaskName = taskName,
@@ -344,7 +373,13 @@ class LiveRunMetricsAccumulator(
                 counters = emptyMap(),
                 matchScores = emptyMap(),
                 routeTimingCounters = emptyMap(),
+                modelTimings = emptyList(),
                 recentCastResults = emptyList(),
+                lastRoundTiming = null,
+                slowRounds = emptyList(),
+                taskOpTimings = emptyList(),
+                fishingFunnel = null,
+                totalRounds = 0,
             )
             _state.value = current
         }
@@ -371,7 +406,26 @@ class LiveRunMetricsAccumulator(
     fun mergeMetric(payload: ParsedMetricPayload) {
         synchronized(lock) {
             val now = clock()
-            when (payload.extras["event"]) {
+            when (val eventName = payload.extras["event"]) {
+                OP_TIMING_EVENT_ROUND_METRICS,
+                OP_TIMING_EVENT_TASK_TIMING,
+                OP_TIMING_EVENT_FISHING_FUNNEL,
+                -> {
+                    if (!consumeOpTimingPayload(opTimingAggregator, eventName, payload)) return
+                    val timingSnap = opTimingAggregator.snapshot()
+                    current = current.copy(
+                        lastRoundTiming = timingSnap.lastRound,
+                        slowRounds = timingSnap.slowRounds,
+                        taskOpTimings = timingSnap.opTimings,
+                        modelTimings = timingSnap.modelTimings.map { it.toModelTimingEntry() },
+                        fishingFunnel = timingSnap.fishingFunnel,
+                        totalRounds = timingSnap.totalRounds,
+                        startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+                        updatedAtMs = now,
+                    )
+                    _state.value = current
+                    return
+                }
                 "route_phase_snapshot", "route_stall_end" -> {
                     if (current.runId == null) return
                     val fullSnapshot = payload.toRouteTimingSnapshot()
@@ -383,7 +437,7 @@ class LiveRunMetricsAccumulator(
                 "route_stall_begin" -> return
                 MODEL_INFERENCE_SUMMARY_EVENT -> {
                     val entry = payload.toModelTimingEntry() ?: return
-                    modelMetrics.record(entry)
+                    opTimingAggregator.recordModelInferenceSummary(entry.toSummary())
                     val epNote = if (isModelEpMetricEvent(payload)) {
                         formatModelEpMetricNote(payload) ?: entry.toModelEpNoteOrNull()
                     } else {
@@ -391,7 +445,7 @@ class LiveRunMetricsAccumulator(
                     }
                     epNote?.let(::recordModelEpNoteLocked)
                     current = current.copy(
-                        modelTimings = modelMetrics.snapshot(),
+                        modelTimings = opTimingAggregator.snapshot().modelTimings.map { it.toModelTimingEntry() },
                         modelEpNotes = modelEpNotes.toList(),
                         startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                         updatedAtMs = now,
@@ -537,7 +591,7 @@ class LiveRunMetricsAccumulator(
             fpsTracker.reset()
             counters.clear()
             matchScores.clear()
-            modelMetrics.reset()
+            opTimingAggregator.reset()
             modelEpNotes.clear()
             recentCasts.clear()
             current = LiveRunMetricsSnapshot.EMPTY
@@ -563,6 +617,7 @@ object LiveRunMetricsBus {
     val state: StateFlow<LiveRunMetricsSnapshot> get() = default.state
 
     fun recordMetric(payload: ParsedMetricPayload) {
+        if (payload.extras["event"] in OP_TIMING_EVENT_NAMES) return
         // 由有序 runner 事件收集器（TelemetryController）按实例/尝试归并实时指标，避免迟到批次污染状态。
         AccountScopedStatsBus.onMetric(payload)
         FishingStatsBus.onMetric(payload)
@@ -642,3 +697,36 @@ private fun JsonObject.intValue(key: String): Int? =
 
 private fun JsonObject.longValue(key: String): Long? =
     (this[key] as? JsonPrimitive)?.longOrNull
+
+/**
+ * 将 `round_metrics` / `task_timing` / `fishing_funnel_summary` 载荷交给 [OpTimingAggregator] 消费；
+ * 优先解码完整 `rawJson`，并兼容无 `rawJson` 的纯单测构造载荷。
+ */
+internal fun consumeOpTimingPayload(
+    aggregator: OpTimingAggregator,
+    eventName: String,
+    payload: ParsedMetricPayload,
+): Boolean {
+    val raw = payload.rawJson
+    if (!raw.isNullOrBlank()) {
+        return aggregator.consumeEventJson(eventName, raw)
+    }
+    if (eventName == OP_TIMING_EVENT_FISHING_FUNNEL) {
+        fun intField(key: String): Int =
+            payload.counters[key]?.toInt() ?: payload.extras[key]?.toIntOrNull() ?: 0
+        aggregator.recordFishingFunnel(
+            FishingFunnelSummary(
+                task = payload.task.orEmpty(),
+                casts = intField("casts"),
+                catches = intField("catches"),
+                preBiteEscape = intField("pre_bite_escape"),
+                hookedLost = intField("hooked_lost"),
+                emptyCasts = intField("empty_casts"),
+                verifyRejects = intField("verify_rejects"),
+                aimCancels = intField("aim_cancels"),
+            ),
+        )
+        return true
+    }
+    return false
+}
