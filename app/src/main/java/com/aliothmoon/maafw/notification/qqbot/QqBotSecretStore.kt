@@ -3,10 +3,10 @@ package com.aliothmoon.maafw.notification.qqbot
 import android.content.Context
 import com.aliothmoon.maafw.ai.AndroidKeystoreSecretCipher
 import com.aliothmoon.maafw.ai.SecretCipher
-import com.aliothmoon.maafw.notification.remote.InMemoryKeyValueStore
-import com.aliothmoon.maafw.notification.remote.KeyValueStore
-import com.aliothmoon.maafw.notification.remote.NotificationSecretStore
-import com.aliothmoon.maafw.notification.remote.SharedPrefsKeyValueStore
+import com.aliothmoon.maafw.bot.InMemoryKeyValueStore
+import com.aliothmoon.maafw.bot.KeyValueStore
+import com.aliothmoon.maafw.bot.NotificationSecretStore
+import com.aliothmoon.maafw.bot.SharedPrefsKeyValueStore
 import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex as coreSha256ShortHex
 import kotlinx.coroutines.flow.StateFlow
 
@@ -37,9 +37,15 @@ class QqBotSecretStore(
     val hasAppSecret: StateFlow<Boolean> = delegate.hasSecret
     val secretFingerprintFlow: StateFlow<String> = delegate.secretFingerprintFlow
 
-    fun setAppSecret(rawSecret: String) = delegate.setSecret(rawSecret)
+    fun setAppSecret(rawSecret: String) {
+        if (!delegate.setSecret(rawSecret)) {
+            throw IllegalStateException("Failed to persist QQ Bot AppSecret")
+        }
+    }
 
-    fun clearAppSecret() = delegate.clearSecret()
+    fun clearAppSecret() {
+        delegate.clearSecret()
+    }
 
     fun readAppSecretOrNull(): String? = delegate.readSecretOrNull()
 

@@ -1,18 +1,32 @@
 package com.aliothmoon.maafw.notification.remote
 
+import com.aliothmoon.maafw.bot.BotBridge
+import com.aliothmoon.maafw.bot.BotCapabilities
+import com.aliothmoon.maafw.bot.BotPlatformIds
+import com.aliothmoon.maafw.bot.BotSessionSnapshot
+import com.aliothmoon.maafw.bot.BotSessionState
+import com.aliothmoon.maafw.bot.BotTransportMode
+import com.aliothmoon.maafw.bot.BotWebSocketConnector
+import com.aliothmoon.maafw.bot.BotWebSocketSession
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketSession
+import com.aliothmoon.maafw.notification.pausedAutoProviderIds
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.util.HttpClientHelper
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -33,70 +47,215 @@ import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
 
 /**
- * Discord Bot Gateway v10 双向指令与 ActionRow 交互按钮监听器。
+ * Discord Bot Gateway v10 双向指令与 ActionRow 交互按钮监听器（实现统一 [BotBridge]）。
  *
  * - 严守零静默联网红线：仅在 `discordCommandListenerEnabled == true` 且 Bot Token 非空时连接；
- * - 复用 [QqBotWebSocketConnector]，零额外网络依赖；
+ * - 复用 `bot/` 通用 [BotWebSocketConnector]，彻底消除对 `notification/qqbot/` 的反向依赖；
+ * - 优先从 Keystore [NotificationSecretStore] 读取令牌，老用户未迁移前自动无损回落旧 DataStore 字段；
  * - 支持 `MESSAGE_CREATE` 文本指令与 `INTERACTION_CREATE`（`type = 3` 按钮点击）；
- * - 全部回复采用 Discord Rich Embed（语义色条 + `allowed_mentions.parse = []`）+ 原生 ActionRow 按钮（每行最多 5 钮）。
+ * - 全部回复采用 Discord Rich Embed（语义色条 + `allowed_mentions.parse = []`）+ 原生 ActionRow 按钮。
  */
 class DiscordCommandListener(
     private val httpClient: HttpClientHelper,
-    private val wsConnector: QqBotWebSocketConnector,
+    private val wsConnector: BotWebSocketConnector,
     private val settingsManager: NotificationSettingsManager,
     private val engine: RemoteCommandEngine,
     private val appScope: CoroutineScope,
-) {
+    private val tokenStore: NotificationSecretStore? = null,
+) : BotBridge {
+    override val platformId: String = BotPlatformIds.DISCORD
+
+    override val capabilities: BotCapabilities = BotCapabilities(
+        transportMode = BotTransportMode.WEBSOCKET,
+        supportsButtons = true,
+        supportsProactivePush = true,
+        supportsPassiveReply = true,
+    )
+
     private data class Config(
         val botToken: String,
         val ownerUserId: String,
+        val generation: Long,
     )
 
-    private val activeSessionRef = AtomicReference<QqBotWebSocketSession?>(null)
+    private val stateLock = Any()
+
+    @Volatile
+    private var lastLoopGeneration: Long = 0L
+
+    private val activeSessionRef = AtomicReference<BotWebSocketSession?>(null)
+    private val commandCounter = AtomicLong(0L)
+    private val _statusFlow = MutableStateFlow(BotSessionSnapshot(platformId = platformId))
+    override val statusFlow: StateFlow<BotSessionSnapshot> = _statusFlow.asStateFlow()
+
+    private val combinedSettingsFlow = combine(
+        settingsManager.settings,
+        tokenStore?.secretFingerprintFlow ?: flowOf(""),
+    ) { settings, _ -> settings }
 
     private val runner: ReconnectingCommandListenerRunner<NotificationSettings, Config> =
         ReconnectingCommandListenerRunner(
             tag = "DiscordCommandListener",
-            settingsFlow = settingsManager.settings,
+            settingsFlow = combinedSettingsFlow,
             appScope = appScope,
             extractConfig = { settings ->
-                if (shouldListen(settings)) {
-                    Config(
-                        botToken = settings.discordBotToken.trim(),
-                        ownerUserId = settings.discordUserId.trim(),
-                    )
-                } else {
-                    null
+                val gen = runner.stopGeneration
+                val enabled = settings.discordCommandListenerEnabled.toPrefBoolean()
+                val token = resolveEffectiveToken(settings)
+                when {
+                    !enabled -> {
+                        val idleState = if (platformId in settings.pausedAutoProviderIds() && token.isNotEmpty()) {
+                            BotSessionState.PAUSED
+                        } else {
+                            BotSessionState.DISABLED
+                        }
+                        publishStateForGen(gen, idleState)
+                        null
+                    }
+                    token.isEmpty() -> {
+                        publishStateForGen(gen, BotSessionState.MISSING_CONFIG, errorCode = "token_empty")
+                        null
+                    }
+                    else -> {
+                        lastLoopGeneration = gen
+                        Config(
+                            botToken = token,
+                            ownerUserId = settings.discordUserId.trim(),
+                            generation = gen,
+                        )
+                    }
                 }
             },
+            onLoopStart = { config ->
+                lastLoopGeneration = config.generation
+                publishStateForGen(config.generation, BotSessionState.CONNECTING)
+            },
             onForceClose = { activeSessionRef.getAndSet(null)?.close(1000, "stopped") },
+            onCleanup = {
+                val cleanupGen = lastLoopGeneration
+                val cur = _statusFlow.value.state
+                if (cur != BotSessionState.REVOKED &&
+                    cur != BotSessionState.ERROR &&
+                    cur != BotSessionState.MISSING_CONFIG &&
+                    cur != BotSessionState.PAUSED
+                ) {
+                    publishStateForGen(cleanupGen, BotSessionState.DISABLED)
+                }
+            },
+            onStepStateChanged = { nextState ->
+                val stepGen = lastLoopGeneration
+                if (nextState == BotSessionState.CONNECTING || _statusFlow.value.state != BotSessionState.REVOKED) {
+                    publishStateForGen(stepGen, nextState)
+                }
+            },
             runStep = ::runGatewayAttempt,
         )
 
     val running: StateFlow<Boolean> = runner.running
 
+    override fun start() = startWatching()
+
     fun startWatching() = runner.startWatching()
 
-    fun stop() = runner.stop()
+    override fun disableByUser() {
+        runner.disconnectActive()
+        synchronized(stateLock) {
+            publishStateLocked(BotSessionState.DISABLED)
+        }
+    }
+
+    override fun stop() {
+        runner.stop()
+        synchronized(stateLock) {
+            publishStateLocked(BotSessionState.DISABLED)
+        }
+    }
+
+    override fun reconnect() = runner.reconnect()
+
+    private fun resolveEffectiveToken(settings: NotificationSettings): String =
+        tokenStore?.readSecretOrNull()?.trim()?.takeIf(String::isNotEmpty)
+            ?: settings.discordBotToken.trim()
+
+    private fun publishStateForGen(
+        expectedGeneration: Long,
+        state: BotSessionState,
+        errorCode: String? = null,
+        closeCode: Int? = null,
+    ) {
+        synchronized(stateLock) {
+            if (expectedGeneration != runner.stopGeneration) return
+            publishStateLocked(state, errorCode, closeCode)
+        }
+    }
+
+    private fun publishStateLocked(
+        state: BotSessionState,
+        errorCode: String? = null,
+        closeCode: Int? = null,
+    ) {
+        val clearOldDiagnostics = state == BotSessionState.ONLINE ||
+            state == BotSessionState.DISABLED ||
+            state == BotSessionState.PAUSED ||
+            state == BotSessionState.MISSING_CONFIG ||
+            state == BotSessionState.CONNECTING
+        _statusFlow.update {
+            it.copy(
+                state = state,
+                errorCode = if (clearOldDiagnostics) errorCode else (errorCode ?: it.errorCode),
+                closeCode = if (clearOldDiagnostics) closeCode else (closeCode ?: it.closeCode),
+                receivedCommands = commandCounter.get(),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private sealed interface GatewayFetchResult {
+        data class Ready(val url: String) : GatewayFetchResult
+        data class Revoked(val httpCode: Int) : GatewayFetchResult
+        data class Transient(val httpCode: Int? = null) : GatewayFetchResult
+    }
 
     private suspend fun runGatewayAttempt(config: Config): ListenerStepOutcome {
-        val gatewayUrl = fetchGatewayUrl(config.botToken)
-            ?: return ListenerStepOutcome.RETRY_WITH_BACKOFF
+        val gatewayUrl = when (val fetched = fetchGatewayUrl(config.botToken)) {
+            is GatewayFetchResult.Ready -> fetched.url
+            is GatewayFetchResult.Revoked -> {
+                publishStateForGen(
+                    config.generation,
+                    BotSessionState.REVOKED,
+                    errorCode = "http_${fetched.httpCode}",
+                    closeCode = fetched.httpCode,
+                )
+                return ListenerStepOutcome.STOP
+            }
+            is GatewayFetchResult.Transient -> {
+                publishStateForGen(
+                    config.generation,
+                    BotSessionState.RECONNECTING,
+                    errorCode = fetched.httpCode?.let { "http_$it" } ?: "gateway_fetch_failed",
+                    closeCode = fetched.httpCode,
+                )
+                return ListenerStepOutcome.RETRY_WITH_BACKOFF
+            }
+        }
         val wsUrl = if ('?' in gatewayUrl) "$gatewayUrl&v=10&encoding=json" else "$gatewayUrl?v=10&encoding=json"
         var heartbeatJob: Job? = null
         var lastSeq: Long? = null
-        runner.awaitWebSocketSession(
+        val end = runner.awaitWebSocketSession(
             wsConnector = wsConnector,
             wsUrl = wsUrl,
             activeSessionRef = activeSessionRef,
+            onOpen = { publishStateForGen(config.generation, BotSessionState.ONLINE) },
         ) { text, send, sessionScope ->
             val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@awaitWebSocketSession
             root["s"]?.jsonPrimitive?.longOrNull?.let { lastSeq = it }
             val op = root["op"]?.jsonPrimitive?.intOrNull ?: return@awaitWebSocketSession
             when (op) {
                 OP_HELLO -> {
-                    val interval = root["d"]?.jsonObject?.get("heartbeat_interval")
-                        ?.jsonPrimitive?.longOrNull ?: 41_250L
+                    val interval = (
+                        root["d"]?.jsonObject?.get("heartbeat_interval")
+                            ?.jsonPrimitive?.longOrNull ?: 41_250L
+                        ).coerceIn(MIN_HEARTBEAT_INTERVAL_MS, MAX_HEARTBEAT_INTERVAL_MS)
                     heartbeatJob?.cancel()
                     heartbeatJob = sessionScope.launch {
                         while (isActive) {
@@ -121,7 +280,29 @@ class DiscordCommandListener(
                 }
             }
         }
-        return ListenerStepOutcome.RESET_AND_DELAY
+        val isFatalClose = end.closeCode in FATAL_WS_CLOSE_CODES || end.httpCode == 401 || end.httpCode == 403
+        if (isFatalClose) {
+            val code = end.closeCode ?: end.httpCode
+            val errTag = end.closeCode?.let { "ws_$it" } ?: "http_${end.httpCode}"
+            publishStateForGen(config.generation, BotSessionState.REVOKED, errorCode = errTag, closeCode = code)
+            return ListenerStepOutcome.STOP
+        }
+        val isCleanClose = end.opened && end.closeCode == 1000 && end.error == null
+        if (isCleanClose) {
+            publishStateForGen(config.generation, BotSessionState.RECONNECTING)
+            return ListenerStepOutcome.RESET_AND_DELAY
+        }
+        val errTag = end.closeCode?.let { "ws_$it" }
+            ?: end.httpCode?.let { "http_$it" }
+            ?: end.error?.javaClass?.simpleName
+            ?: "ws_disconnected"
+        publishStateForGen(
+            config.generation,
+            BotSessionState.RECONNECTING,
+            errorCode = errTag,
+            closeCode = end.closeCode ?: end.httpCode,
+        )
+        return ListenerStepOutcome.RETRY_WITH_BACKOFF
     }
 
     /** 网关事件分发入口（`MESSAGE_CREATE` / `INTERACTION_CREATE`，纯协程可离线单测）。 */
@@ -149,8 +330,13 @@ class DiscordCommandListener(
                         rawContent = content,
                         isBotSender = isBot,
                         channelOnline = true,
+                        platformId = BotPlatformIds.DISCORD,
                     ),
                 ) ?: return null
+                if (reply.outcome.countsAsHandledCommand) {
+                    val total = commandCounter.incrementAndGet()
+                    _statusFlow.update { it.copy(receivedCommands = total) }
+                }
                 sendChannelReply(botToken, channelId, reply)
                 reply
             }
@@ -175,8 +361,13 @@ class DiscordCommandListener(
                         rawContent = customId,
                         isBotSender = isBot,
                         channelOnline = true,
+                        platformId = BotPlatformIds.DISCORD,
                     ),
                 ) ?: return null
+                if (reply.outcome.countsAsHandledCommand) {
+                    val total = commandCounter.incrementAndGet()
+                    _statusFlow.update { it.copy(receivedCommands = total) }
+                }
                 sendInteractionCallback(botToken, interactionId, interactionToken, reply)
                 reply
             }
@@ -185,20 +376,22 @@ class DiscordCommandListener(
         }
     }
 
-    private suspend fun fetchGatewayUrl(botToken: String): String? = try {
+    private suspend fun fetchGatewayUrl(botToken: String): GatewayFetchResult = try {
         httpClient.get(
             url = "$API_BASE/gateway/bot",
             headers = authHeaders(botToken),
         ).use { resp ->
-            if (!resp.isSuccessful) return@use null
+            if (resp.code == 401 || resp.code == 403) return@use GatewayFetchResult.Revoked(resp.code)
+            if (!resp.isSuccessful) return@use GatewayFetchResult.Transient(resp.code)
             val obj = json.parseToJsonElement(resp.body.string()).jsonObject
-            obj["url"]?.jsonPrimitive?.contentOrNull
+            val url = obj["url"]?.jsonPrimitive?.contentOrNull
+            if (url.isNullOrBlank()) GatewayFetchResult.Transient(resp.code) else GatewayFetchResult.Ready(url)
         }
     } catch (ce: CancellationException) {
         throw ce
     } catch (t: Throwable) {
         Timber.w("DiscordCommandListener: gateway fetch failed %s", t.javaClass.simpleName)
-        null
+        GatewayFetchResult.Transient()
     }
 
     private suspend fun sendChannelReply(
@@ -259,11 +452,14 @@ class DiscordCommandListener(
         private const val INTENTS_DM_AND_CONTENT = (1 shl 12) or (1 shl 15)
         private const val DISCORD_TITLE_MAX = 256
         private const val DISCORD_DESC_MAX = 3_900
+        private const val MIN_HEARTBEAT_INTERVAL_MS = 50L
+        private const val MAX_HEARTBEAT_INTERVAL_MS = 120_000L
+        private val FATAL_WS_CLOSE_CODES = setOf(4004, 4010, 4011, 4012, 4013, 4014)
         private val json = Json { ignoreUnknownKeys = true }
 
-        fun shouldListen(settings: NotificationSettings): Boolean =
+        fun shouldListen(settings: NotificationSettings, hasStoredToken: Boolean = false): Boolean =
             settings.discordCommandListenerEnabled.toPrefBoolean() &&
-                settings.discordBotToken.isNotBlank()
+                (hasStoredToken || settings.discordBotToken.isNotBlank())
 
         private fun authHeaders(botToken: String): Map<String, String> = mapOf(
             "Authorization" to "Bot $botToken",

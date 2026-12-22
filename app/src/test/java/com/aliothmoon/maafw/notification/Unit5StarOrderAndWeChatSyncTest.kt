@@ -42,11 +42,13 @@ class Unit5StarOrderAndWeChatSyncTest {
     private class InMemoryKvStore : QqBotKeyValueStore {
         private val map = LinkedHashMap<String, String>()
         override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String) {
+        override fun putString(key: String, value: String): Boolean {
             map[key] = value
+            return true
         }
-        override fun remove(key: String) {
+        override fun remove(key: String): Boolean {
             map.remove(key)
+            return true
         }
     }
 

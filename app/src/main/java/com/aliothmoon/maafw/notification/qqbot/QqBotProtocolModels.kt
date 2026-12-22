@@ -1,12 +1,28 @@
 package com.aliothmoon.maafw.notification.qqbot
 
+import androidx.compose.runtime.Immutable
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.BotForegroundBridge
+import com.aliothmoon.maafw.bot.BotPlatformIds
+import com.aliothmoon.maafw.bot.BotSessionSnapshot
+import com.aliothmoon.maafw.bot.BotSessionState
+import com.aliothmoon.maafw.bot.BotWebSocketConnector
+import com.aliothmoon.maafw.bot.BotWebSocketListener
+import com.aliothmoon.maafw.bot.BotWebSocketSession
+import com.aliothmoon.maafw.bot.OkHttpBotWebSocketConnector
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextOf
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * QQ 机器人开放平台 API v2 端点与常量（对齐 2026-08-10 统一域名规范 `api.bot.qq.com`）。
@@ -269,3 +285,116 @@ data class QqBotInteractionEvent(
     @SerialName("user_openid") val userOpenId: String = "",
     val data: QqBotInteractionData? = null,
 )
+
+/** QQ WebSocket Gateway 协议控制帧与致命关闭码文案映射（拆出以保持 GatewayManager 体积精简）。 */
+internal object QqBotWsFrames {
+    fun buildIdentifyPayload(accessToken: String): String = buildJsonObject {
+        put("op", QqBotWsOpcode.IDENTIFY)
+        put(
+            "d",
+            buildJsonObject {
+                put("token", "QQBot $accessToken")
+                put("intents", QqBotApiEndpoints.INTENT_GROUP_AND_C2C)
+                put(
+                    "shard",
+                    buildJsonArray {
+                        add(JsonPrimitive(0))
+                        add(JsonPrimitive(1))
+                    },
+                )
+                put(
+                    "properties",
+                    buildJsonObject {
+                        put("\$os", "android")
+                        put("\$browser", "PetitMeow")
+                        put("\$device", "PetitMeow")
+                    },
+                )
+            },
+        )
+    }.toString()
+
+    fun buildResumePayload(accessToken: String, sessionId: String, seq: Long): String = buildJsonObject {
+        put("op", QqBotWsOpcode.RESUME)
+        put(
+            "d",
+            buildJsonObject {
+                put("token", "QQBot $accessToken")
+                put("session_id", sessionId)
+                put("seq", seq)
+            },
+        )
+    }.toString()
+
+    fun buildHeartbeatPayload(lastSeq: Long?): String = buildJsonObject {
+        put("op", QqBotWsOpcode.HEARTBEAT)
+        if (lastSeq != null) {
+            put("d", lastSeq)
+        } else {
+            put("d", JsonNull)
+        }
+    }.toString()
+
+    fun mapFatalCloseCode(code: Int): UiText = when (code) {
+        QqBotWsCloseCode.DISALLOWED_INTENTS -> uiTextOf(R.string.qqbot_gateway_err_disallowed_intent)
+        QqBotWsCloseCode.BOT_OFFLINE_SANDBOX_ONLY -> uiTextOf(R.string.qqbot_gateway_err_sandbox_only)
+        QqBotWsCloseCode.BOT_BANNED -> uiTextOf(R.string.qqbot_gateway_err_bot_banned)
+        else -> uiTextOf(R.string.qqbot_gateway_err_protocol_fmt, code)
+    }
+}
+
+/** QQ Bot WebSocket Gateway 生命周期阶段。 */
+enum class QqBotGatewayPhase {
+    DISABLED,
+    MISSING_CONFIG,
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    ERROR_STOPPED,
+    ;
+
+    fun toBotSessionState(): BotSessionState = when (this) {
+        DISABLED -> BotSessionState.DISABLED
+        MISSING_CONFIG -> BotSessionState.MISSING_CONFIG
+        CONNECTING -> BotSessionState.CONNECTING
+        CONNECTED -> BotSessionState.ONLINE
+        RECONNECTING -> BotSessionState.RECONNECTING
+        ERROR_STOPPED -> BotSessionState.ERROR
+    }
+}
+
+/** 对外暴露给设置页与前台服务通知栏的不可变运行态快照（绝不含任何密钥或 Token）。 */
+@Immutable
+data class QqBotGatewayState(
+    val phase: QqBotGatewayPhase = QqBotGatewayPhase.DISABLED,
+    val fgsActive: Boolean = false,
+    val fgsDegraded: Boolean = false,
+    val lastError: UiText? = null,
+    val closeCode: Int? = null,
+    val receivedCommands: Long = 0L,
+) {
+    val isOnline: Boolean get() = phase == QqBotGatewayPhase.CONNECTED
+    val isActiveOrConnecting: Boolean
+        get() = phase == QqBotGatewayPhase.CONNECTING ||
+            phase == QqBotGatewayPhase.CONNECTED ||
+            phase == QqBotGatewayPhase.RECONNECTING
+
+    fun toBotSessionSnapshot(updatedAtMs: Long = System.currentTimeMillis()): BotSessionSnapshot =
+        BotSessionSnapshot(
+            platformId = BotPlatformIds.QQ,
+            state = phase.toBotSessionState(),
+            lastError = lastError,
+            closeCode = closeCode,
+            receivedCommands = receivedCommands,
+            fgsActive = fgsActive,
+            fgsDegraded = fgsDegraded,
+            updatedAtMs = updatedAtMs,
+        )
+}
+
+/** Phase U4 兼容别名：通用 WS 与前台服务抽象已抽离至 `com.aliothmoon.maafw.bot`。 */
+typealias QqBotGatewayForegroundBridge = BotForegroundBridge
+typealias QqBotWebSocketSession = BotWebSocketSession
+typealias QqBotWebSocketListener = BotWebSocketListener
+typealias QqBotWebSocketConnector = BotWebSocketConnector
+typealias OkHttpQqBotWebSocketConnector = OkHttpBotWebSocketConnector

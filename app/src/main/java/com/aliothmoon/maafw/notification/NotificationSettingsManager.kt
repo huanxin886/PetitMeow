@@ -6,6 +6,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
+import com.aliothmoon.maafw.bot.BotTokenVault
 import com.aliothmoon.maafw.security.CredentialCipher
 import io.github.huanxin886.petitmeow.core.notification.NotificationTemplateConfig
 import io.github.huanxin886.petitmeow.core.notification.NotificationTemplatePreset
@@ -31,6 +32,7 @@ import timber.log.Timber
 class NotificationSettingsManager(
     private val context: Context,
     private val cipher: CredentialCipher = CredentialCipher.default(),
+    private val botTokenVault: BotTokenVault? = null,
 ) {
 
     companion object {
@@ -191,7 +193,33 @@ class NotificationSettingsManager(
                     Timber.e(e, "Failed to migrate legacy plaintext notification secrets")
                 }
             }
-            outcome.settings
+            var resolved = outcome.settings
+            val vault = botTokenVault
+            if (vault != null && vault.hasPendingLegacyTokens(resolved)) {
+                try {
+                    val report = vault.migrateLegacyTokensIfNeeded(resolved) { transform ->
+                        with(NotificationSettingsSchema) {
+                            context.notificationDataStore.update { stored ->
+                                val latest = decryptSecretsWithAudit(stored, cipher)
+                                val encryptedNext = encryptSecrets(transform(latest.settings), cipher)
+                                preserveUndecryptedFields(encryptedNext, stored, latest.failedFields)
+                            }
+                        }
+                    }
+                    if (report.clearedLegacyPlatforms.isNotEmpty()) {
+                        resolved = resolved.copy(
+                            telegramBotToken = if (com.aliothmoon.maafw.bot.BotPlatformIds.TELEGRAM in report.clearedLegacyPlatforms) "" else resolved.telegramBotToken,
+                            discordBotToken = if (com.aliothmoon.maafw.bot.BotPlatformIds.DISCORD in report.clearedLegacyPlatforms) "" else resolved.discordBotToken,
+                            kookBotToken = if (com.aliothmoon.maafw.bot.BotPlatformIds.KOOK in report.clearedLegacyPlatforms) "" else resolved.kookBotToken,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "Failed to migrate legacy bot tokens to BotTokenVault; keeping fallback")
+                }
+            }
+            resolved
         }
 
     suspend fun current(): NotificationSettings = settings.first()

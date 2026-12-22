@@ -2881,7 +2881,7 @@
     <string name="qqbot_fgs_channel_desc">開啟 QQ 官方 Bot 私聊指令監聽時用于維持 WebSocket 長連線保活</string>
     <string name="qqbot_fgs_title">QQ 官方 Bot 指令監聽運行中</string>
     <string name="qqbot_fgs_body_connecting">正在連線 QQ Bot WebSocket 網關…</string>
-    <string name="qqbot_fgs_body_connected">已在线，可私聊发送 /選單、/狀態、/開始自動流 等指令</string>
+    <string name="qqbot_fgs_body_connected">已上線，可私訊傳送 /選單、/狀態、/開始自動流 等指令</string>
     <string name="qqbot_fgs_body_reconnecting">網路波動，正在嘗試重新連線…</string>
     <string name="qqbot_fgs_action_stop">停止監聽</string>
     <string name="qqbot_label_appid">機器人 AppID</string>
@@ -3480,4 +3480,32 @@
     <string name="notification_template_preview_sample_summary">共 3 個任務全部完成，已附帶效能瓶頸摘要</string>
     <string name="notification_template_preview_sample_profile">日常掛機</string>
     <string name="notification_template_preview_sample_task">海岸巡邏海釣</string>
+
+    <!-- Phase U4: 統一 Bot 橋接、多 Bot 前景保活、耗時瓶頸與加密憑證 -->
+    <string name="bot_fgs_channel_name">遠端 Bot 指令監聽</string>
+    <string name="bot_fgs_channel_desc">開啟任一遠端 Bot 指令監聽時用於維持長連線保活並動態顯示上線管道</string>
+    <string name="bot_fgs_title">遠端 Bot 指令監聽運作中</string>
+    <string name="bot_fgs_body_online_fmt">已上線：%1$s</string>
+    <string name="bot_fgs_body_reconnecting_fmt">正在重新連線：%1$s</string>
+    <string name="bot_fgs_body_connecting_fmt">正在連線：%1$s</string>
+    <string name="bot_fgs_body_mixed_fmt">已上線：%1$s · 同步中：%2$s</string>
+    <string name="bot_fgs_action_stop">全部停止</string>
+    <string name="bot_platform_qq">QQ Bot</string>
+    <string name="bot_platform_wechat">微信</string>
+    <string name="bot_platform_telegram">Telegram</string>
+    <string name="bot_platform_discord">Discord</string>
+    <string name="bot_platform_kook">KOOK</string>
+    <string name="bot_status_section_bottlenecks">關鍵耗時瓶頸</string>
+    <string name="bot_status_bottleneck_live_tag">本輪即時</string>
+    <string name="bot_status_bottleneck_last_run_tag">最近一輪</string>
+    <string name="bot_status_bottleneck_item_fmt">%1$s：獨佔 %2$sms（%3$d 次，均 %4$sms，P95 %5$sms）</string>
+    <string name="bot_secret_status_saved">已加密儲存</string>
+    <string name="bot_secret_status_empty">未設定</string>
+    <string name="bot_secret_input_hint">輸入 Bot Token（經 Keystore 加密儲存，不明文落盤）</string>
+    <string name="bot_secret_replace_hint">輸入新 Bot Token 以替換已存金鑰</string>
+    <string name="bot_secret_action_save">儲存權杖</string>
+    <string name="bot_secret_action_clear">清除權杖</string>
+    <string name="bot_token_saved_toast">Bot Token 已加密儲存</string>
+    <string name="bot_token_save_failed_toast">Bot Token 加密儲存失敗</string>
+    <string name="bot_token_cleared_toast">已清除 Bot Token</string>
 </resources>

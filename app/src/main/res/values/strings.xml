@@ -3482,4 +3482,32 @@
     <string name="notification_template_preview_sample_summary">共 3 个任务全部完成，已附带性能瓶颈摘要</string>
     <string name="notification_template_preview_sample_profile">日常挂机</string>
     <string name="notification_template_preview_sample_task">海岸巡逻海钓</string>
+
+    <!-- Phase U4: 统一 Bot 桥接、多 Bot 前台保活、耗时瓶颈与加密凭据 -->
+    <string name="bot_fgs_channel_name">远程 Bot 指令监听</string>
+    <string name="bot_fgs_channel_desc">开启任一远程 Bot 指令监听时用于维持长连接保活并动态展示在线渠道</string>
+    <string name="bot_fgs_title">远程 Bot 指令监听运行中</string>
+    <string name="bot_fgs_body_online_fmt">已在线：%1$s</string>
+    <string name="bot_fgs_body_reconnecting_fmt">正在重连：%1$s</string>
+    <string name="bot_fgs_body_connecting_fmt">正在连接：%1$s</string>
+    <string name="bot_fgs_body_mixed_fmt">已在线：%1$s · 同步中：%2$s</string>
+    <string name="bot_fgs_action_stop">全部停止</string>
+    <string name="bot_platform_qq">QQ Bot</string>
+    <string name="bot_platform_wechat">微信</string>
+    <string name="bot_platform_telegram">Telegram</string>
+    <string name="bot_platform_discord">Discord</string>
+    <string name="bot_platform_kook">KOOK</string>
+    <string name="bot_status_section_bottlenecks">关键耗时瓶颈</string>
+    <string name="bot_status_bottleneck_live_tag">当前轮</string>
+    <string name="bot_status_bottleneck_last_run_tag">最近一轮</string>
+    <string name="bot_status_bottleneck_item_fmt">%1$s：独占 %2$sms（%3$d 次，均 %4$sms，P95 %5$sms）</string>
+    <string name="bot_secret_status_saved">已加密保存</string>
+    <string name="bot_secret_status_empty">未配置</string>
+    <string name="bot_secret_input_hint">输入 Bot Token（经 Keystore 加密存储，不明文落盘）</string>
+    <string name="bot_secret_replace_hint">输入新 Bot Token 以替换已存密钥</string>
+    <string name="bot_secret_action_save">保存令牌</string>
+    <string name="bot_secret_action_clear">清除令牌</string>
+    <string name="bot_token_saved_toast">Bot Token 已加密保存</string>
+    <string name="bot_token_save_failed_toast">Bot Token 加密保存失败</string>
+    <string name="bot_token_cleared_toast">已清除 Bot Token</string>
 </resources>

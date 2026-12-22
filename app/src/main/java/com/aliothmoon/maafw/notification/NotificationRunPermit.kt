@@ -133,13 +133,15 @@ data class NotificationRunPermit(
                 "ServerChan" -> listOf(providerId, settings.serverChanSendKey.trim())
                 "Telegram" -> listOf(
                     providerId,
-                    settings.telegramBotToken.trim(),
+                    secretFingerprintProvider?.invoke(providerId)?.takeIf(String::isNotEmpty)
+                        ?: settings.telegramBotToken.trim(),
                     settings.telegramChatId.trim(),
                     settings.telegramTopicId.trim(),
                 )
                 "Discord" -> listOf(
                     providerId,
-                    settings.discordBotToken.trim(),
+                    secretFingerprintProvider?.invoke(providerId)?.takeIf(String::isNotEmpty)
+                        ?: settings.discordBotToken.trim(),
                     settings.discordUserId.trim(),
                 )
                 "Discord Webhook" -> listOf(providerId, settings.discordWebhookUrl.trim())
@@ -150,7 +152,8 @@ data class NotificationRunPermit(
                 )
                 "KOOK" -> listOf(
                     providerId,
-                    settings.kookBotToken.trim(),
+                    secretFingerprintProvider?.invoke(providerId)?.takeIf(String::isNotEmpty)
+                        ?: settings.kookBotToken.trim(),
                     settings.kookTargetId.trim(),
                     settings.kookDirectMessage.toPrefBoolean().toString(),
                 )

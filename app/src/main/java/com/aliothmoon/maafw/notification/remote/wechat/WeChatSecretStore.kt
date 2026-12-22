@@ -3,9 +3,9 @@ package com.aliothmoon.maafw.notification.remote.wechat
 import android.content.Context
 import com.aliothmoon.maafw.ai.AndroidKeystoreSecretCipher
 import com.aliothmoon.maafw.ai.SecretCipher
-import com.aliothmoon.maafw.notification.remote.KeyValueStore
-import com.aliothmoon.maafw.notification.remote.NotificationSecretStore
-import com.aliothmoon.maafw.notification.remote.SharedPrefsKeyValueStore
+import com.aliothmoon.maafw.bot.KeyValueStore
+import com.aliothmoon.maafw.bot.NotificationSecretStore
+import com.aliothmoon.maafw.bot.SharedPrefsKeyValueStore
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -32,11 +32,17 @@ class WeChatSecretStore(
     val hasToken: StateFlow<Boolean> = delegate.hasSecret
     val tokenFingerprintFlow: StateFlow<String> = delegate.secretFingerprintFlow
 
-    fun setBotToken(rawToken: String) = delegate.setSecret(rawToken)
+    fun setBotToken(rawToken: String) {
+        if (!delegate.setSecret(rawToken)) {
+            throw IllegalStateException("Failed to persist WeChat bot token")
+        }
+    }
 
     fun readBotToken(): String? = delegate.readSecretOrNull()
 
-    fun clearBotToken() = delegate.clearSecret()
+    fun clearBotToken() {
+        delegate.clearSecret()
+    }
 
     override fun toString(): String = delegate.toString()
 

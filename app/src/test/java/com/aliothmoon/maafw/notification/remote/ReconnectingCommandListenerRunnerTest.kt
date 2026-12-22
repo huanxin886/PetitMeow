@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.notification.remote
 
 import com.aliothmoon.maafw.ai.SecretCipher
+import com.aliothmoon.maafw.bot.BotWebSocketConnector
+import com.aliothmoon.maafw.bot.BotWebSocketListener
+import com.aliothmoon.maafw.bot.BotWebSocketSession
 import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketListener
-import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketSession
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSecretStore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -147,12 +147,12 @@ class ReconnectingCommandListenerRunnerTest {
             extractConfig = { null },
             runStep = { ListenerStepOutcome.CONTINUE_IMMEDIATELY },
         )
-        val failingConnector = object : QqBotWebSocketConnector {
-            override fun connect(url: String, listener: QqBotWebSocketListener): QqBotWebSocketSession {
+        val failingConnector = object : BotWebSocketConnector {
+            override fun connect(url: String, listener: BotWebSocketListener): BotWebSocketSession {
                 throw IllegalStateException("simulated connect failure")
             }
         }
-        val activeRef = AtomicReference<QqBotWebSocketSession?>(null)
+        val activeRef = AtomicReference<BotWebSocketSession?>(null)
         val parentJob = Job()
 
         val result = withContext(parentJob) {

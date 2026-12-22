@@ -3,13 +3,13 @@ package com.aliothmoon.maafw.notification.remote.wechat
 import com.aliothmoon.maafw.ai.SecretCipher
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.bot.BotControlPort
+import com.aliothmoon.maafw.bot.BotControlResult
+import com.aliothmoon.maafw.bot.BotFlowSnapshot
+import com.aliothmoon.maafw.bot.BotProfileItem
+import com.aliothmoon.maafw.bot.BotStatusProvider
+import com.aliothmoon.maafw.bot.InMemoryKeyValueStore
 import com.aliothmoon.maafw.notification.NotificationSettings
-import com.aliothmoon.maafw.notification.qqbot.InMemoryQqBotKeyValueStore
-import com.aliothmoon.maafw.notification.qqbot.QqBotControlResult
-import com.aliothmoon.maafw.notification.qqbot.QqBotFlowSnapshot
-import com.aliothmoon.maafw.notification.qqbot.QqBotProfileItem
-import com.aliothmoon.maafw.notification.qqbot.QqBotRemoteControlPort
-import com.aliothmoon.maafw.notification.qqbot.QqBotStatusSnapshotProvider
 import com.aliothmoon.maafw.notification.remote.RemoteCommandEngine
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.runner.RunnerPhase
@@ -39,25 +39,25 @@ class WeChatCommandChannelTest {
         override fun decrypt(ciphertext: String): String = ciphertext.removePrefix("ENC:")
     }
 
-    private class StubControlPort : QqBotRemoteControlPort {
-        override suspend fun listProfiles(): List<QqBotProfileItem> = listOf(
-            QqBotProfileItem(1, "p1", "Daily", isSelected = true, isRunning = false, enabledTaskCount = 1, totalTaskCount = 1),
+    private class StubControlPort : BotControlPort {
+        override suspend fun listProfiles(): List<BotProfileItem> = listOf(
+            BotProfileItem(1, "p1", "Daily", isSelected = true, isRunning = false, enabledTaskCount = 1, totalTaskCount = 1),
         )
-        override suspend fun startProfile(oneBasedIndex: Int?): QqBotControlResult =
-            QqBotControlResult.Started("Daily", oneBasedIndex ?: 1)
-        override suspend fun stopCurrentRun(): QqBotControlResult = QqBotControlResult.NotRunning
-        override suspend fun inspectProfileTasks(oneBasedProfileIndex: Int?): QqBotFlowSnapshot? = null
-        override suspend fun switchActiveProfile(oneBasedProfileIndex: Int): QqBotControlResult =
-            QqBotControlResult.ProfileSwitched("Daily", oneBasedProfileIndex)
-        override suspend fun setTaskEnabled(oneBasedTaskIndex: Int, enabled: Boolean, oneBasedProfileIndex: Int?): QqBotControlResult =
-            QqBotControlResult.TaskToggled("Daily", "Task", oneBasedTaskIndex, enabled)
-        override suspend fun moveTask(fromOneBasedIndex: Int, toOneBasedIndex: Int, oneBasedProfileIndex: Int?): QqBotControlResult =
-            QqBotControlResult.TaskMoved("Daily", "Task", fromOneBasedIndex, toOneBasedIndex)
-        override suspend fun runSingleTask(oneBasedTaskIndex: Int, oneBasedProfileIndex: Int?): QqBotControlResult =
-            QqBotControlResult.SingleTaskStarted("Daily", "Task", oneBasedTaskIndex)
+        override suspend fun startProfile(oneBasedIndex: Int?): BotControlResult =
+            BotControlResult.Started("Daily", oneBasedIndex ?: 1)
+        override suspend fun stopCurrentRun(): BotControlResult = BotControlResult.NotRunning
+        override suspend fun inspectProfileTasks(oneBasedProfileIndex: Int?): BotFlowSnapshot? = null
+        override suspend fun switchActiveProfile(oneBasedProfileIndex: Int): BotControlResult =
+            BotControlResult.ProfileSwitched("Daily", oneBasedProfileIndex)
+        override suspend fun setTaskEnabled(oneBasedTaskIndex: Int, enabled: Boolean, oneBasedProfileIndex: Int?): BotControlResult =
+            BotControlResult.TaskToggled("Daily", "Task", oneBasedTaskIndex, enabled)
+        override suspend fun moveTask(fromOneBasedIndex: Int, toOneBasedIndex: Int, oneBasedProfileIndex: Int?): BotControlResult =
+            BotControlResult.TaskMoved("Daily", "Task", fromOneBasedIndex, toOneBasedIndex)
+        override suspend fun runSingleTask(oneBasedTaskIndex: Int, oneBasedProfileIndex: Int?): BotControlResult =
+            BotControlResult.SingleTaskStarted("Daily", "Task", oneBasedTaskIndex)
     }
 
-    private fun newStatusProvider(): QqBotStatusSnapshotProvider = QqBotStatusSnapshotProvider(
+    private fun newStatusProvider(): BotStatusProvider = BotStatusProvider(
         progressSnapshotProvider = {
             AuthoritativeRunSnapshot(
                 appSessionId = "s-wechat-test",
@@ -74,7 +74,7 @@ class WeChatCommandChannelTest {
 
     @Test
     fun `secret store encrypts token and exposes only fingerprint`() {
-        val kv = InMemoryQqBotKeyValueStore()
+        val kv = InMemoryKeyValueStore()
         val store = WeChatSecretStore(kv, FakeCipher())
         assertFalse(store.hasToken.value)
 

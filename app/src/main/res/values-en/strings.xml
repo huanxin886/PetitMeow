@@ -3496,4 +3496,32 @@
     <string name="notification_template_preview_sample_summary">3 tasks finished with top timing bottlenecks included</string>
     <string name="notification_template_preview_sample_profile">Daily AFK</string>
     <string name="notification_template_preview_sample_task">Coastal Patrol Fishing</string>
+
+    <!-- Phase U4: Unified Bot Bridge, Multi-Bot Foreground Host, Bottlenecks & Secret Store -->
+    <string name="bot_fgs_channel_name">Remote Bot Command Listeners</string>
+    <string name="bot_fgs_channel_desc">Keeps enabled remote bot command listeners alive and displays online platforms</string>
+    <string name="bot_fgs_title">Remote Bot Listeners Active</string>
+    <string name="bot_fgs_body_online_fmt">Online: %1$s</string>
+    <string name="bot_fgs_body_reconnecting_fmt">Reconnecting: %1$s</string>
+    <string name="bot_fgs_body_connecting_fmt">Connecting: %1$s</string>
+    <string name="bot_fgs_body_mixed_fmt">Online: %1$s · Syncing: %2$s</string>
+    <string name="bot_fgs_action_stop">Stop All</string>
+    <string name="bot_platform_qq">QQ Bot</string>
+    <string name="bot_platform_wechat">WeChat</string>
+    <string name="bot_platform_telegram">Telegram</string>
+    <string name="bot_platform_discord">Discord</string>
+    <string name="bot_platform_kook">KOOK</string>
+    <string name="bot_status_section_bottlenecks">Top Timing Bottlenecks</string>
+    <string name="bot_status_bottleneck_live_tag">Live</string>
+    <string name="bot_status_bottleneck_last_run_tag">Last Run</string>
+    <string name="bot_status_bottleneck_item_fmt">%1$s: excl %2$sms (x%3$d, avg %4$sms, P95 %5$sms)</string>
+    <string name="bot_secret_status_saved">Encrypted &amp; Saved</string>
+    <string name="bot_secret_status_empty">Not Set</string>
+    <string name="bot_secret_input_hint">Enter Bot Token (stored via Android Keystore)</string>
+    <string name="bot_secret_replace_hint">Enter a new Bot Token to replace the saved one</string>
+    <string name="bot_secret_action_save">Save Token</string>
+    <string name="bot_secret_action_clear">Clear Token</string>
+    <string name="bot_token_saved_toast">Bot Token saved securely</string>
+    <string name="bot_token_save_failed_toast">Failed to encrypt and save Bot Token</string>
+    <string name="bot_token_cleared_toast">Bot Token cleared</string>
 </resources>

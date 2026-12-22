@@ -19,6 +19,9 @@
         <exclude domain="sharedpref" path="petit_ai_settings.xml" />
         <exclude domain="sharedpref" path="petit_qqbot_secrets.xml" />
         <exclude domain="sharedpref" path="petit_wechat_secrets.xml" />
+        <exclude domain="sharedpref" path="petit_telegram_secrets.xml" />
+        <exclude domain="sharedpref" path="petit_discord_secrets.xml" />
+        <exclude domain="sharedpref" path="petit_kook_secrets.xml" />
         <exclude domain="sharedpref" path="petit_telemetry_opts.xml" />
     </cloud-backup>
     <device-transfer>
@@ -32,6 +35,9 @@
         <exclude domain="sharedpref" path="petit_ai_settings.xml" />
         <exclude domain="sharedpref" path="petit_qqbot_secrets.xml" />
         <exclude domain="sharedpref" path="petit_wechat_secrets.xml" />
+        <exclude domain="sharedpref" path="petit_telegram_secrets.xml" />
+        <exclude domain="sharedpref" path="petit_discord_secrets.xml" />
+        <exclude domain="sharedpref" path="petit_kook_secrets.xml" />
         <exclude domain="sharedpref" path="petit_telemetry_opts.xml" />
     </device-transfer>
 </data-extraction-rules>

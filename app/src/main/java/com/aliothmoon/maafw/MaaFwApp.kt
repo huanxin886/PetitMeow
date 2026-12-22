@@ -26,6 +26,8 @@ import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
+import com.aliothmoon.maafw.bot.BotForegroundCoordinator
+import com.aliothmoon.maafw.bot.BotForegroundHost
 import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
 import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
@@ -284,11 +286,13 @@ class MaaFwApp : Application() {
         val discordCommandListener = koin.get<DiscordCommandListener>()
         val kookCommandListener = koin.get<KookCommandListener>()
         val weChatCommandListener = koin.get<WeChatCommandListener>()
+        val botForegroundCoordinator = koin.get<BotForegroundCoordinator>()
         val starOrderReminderScheduler = koin.get<StarOrderReminderScheduler>()
         telegramCommandListener.startWatching()
         discordCommandListener.startWatching()
         kookCommandListener.startWatching()
         weChatCommandListener.startWatching()
+        botForegroundCoordinator.start()
         starOrderReminderScheduler.startWatching()
         registerShutdownHooks(
             koin,
@@ -298,6 +302,7 @@ class MaaFwApp : Application() {
             discordCommandListener,
             kookCommandListener,
             weChatCommandListener,
+            botForegroundCoordinator,
             starOrderReminderScheduler,
         )
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
@@ -312,6 +317,7 @@ class MaaFwApp : Application() {
         discordCommandListener: DiscordCommandListener,
         kookCommandListener: KookCommandListener,
         weChatCommandListener: WeChatCommandListener,
+        botForegroundCoordinator: BotForegroundCoordinator,
         starOrderReminderScheduler: StarOrderReminderScheduler,
     ) {
         val runnerPort = koin.get<RunnerPort>()
@@ -326,6 +332,7 @@ class MaaFwApp : Application() {
                 },
                 stopMcpRuntime = {
                     mcpServerManager.shutdownRuntime()
+                    botForegroundCoordinator.shutdownRuntime()
                     qqBotGatewayManager.shutdownRuntime()
                     telegramCommandListener.stop()
                     discordCommandListener.stop()
@@ -346,6 +353,7 @@ class MaaFwApp : Application() {
                 },
                 stopForegroundServices = {
                     McpControlBridgeService.stop(this)
+                    BotForegroundHost.stop(this)
                     QqBotGatewayService.stop(this)
                     RunForegroundService.stop(this)
                 },

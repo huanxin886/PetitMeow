@@ -34,7 +34,7 @@ data class BridgeForegroundConfig(
 )
 
 /**
- * 轻量 `specialUse` 前台保活服务生命周期托管器（供 `McpControlBridgeService` 与 `QqBotGatewayService` 复用）。
+ * 轻量 `specialUse` 前台保活服务生命周期托管器（供 `McpControlBridgeService` 与统一多 Bot `BotForegroundHost` 复用）。
  * 文案均以已渲染 [String] 回调注入，自身不调用 `getString(R.string.*)`，遵守 `UiTextBoundaryTest`。
  */
 class BridgeForegroundServiceDelegate<S>(

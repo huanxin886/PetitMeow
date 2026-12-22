@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
@@ -18,6 +19,7 @@ import timber.log.Timber
 class TelegramProvider(
     private val httpClient: HttpClientHelper,
     private val settingsManager: NotificationSettingsManager,
+    private val tokenStore: NotificationSecretStore? = null,
 ) : NotificationProvider {
 
     override val id = "Telegram"
@@ -80,8 +82,12 @@ class TelegramProvider(
         )
     }
 
+    private fun resolveBotToken(settings: NotificationSettings): String? =
+        tokenStore?.readSecretOrNull()?.takeIf(String::isNotBlank)
+            ?: settings.telegramBotToken.trim().takeIf(String::isNotEmpty)
+
     private suspend fun sendPhoto(image: NotificationImage, settings: NotificationSettings) {
-        val botToken = settings.telegramBotToken.takeIf { it.isNotEmpty() } ?: return
+        val botToken = resolveBotToken(settings) ?: return
         val chatId = settings.telegramChatId.takeIf { it.isNotEmpty() } ?: return
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
@@ -113,7 +119,7 @@ class TelegramProvider(
         parseMode: String?,
         settings: NotificationSettings,
     ): NotificationSendResult {
-        val botToken = settings.telegramBotToken.takeIf { it.isNotEmpty() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_telegram_token_empty),
                 evidenceOverride = DeliveryEvidence.Failed("config_missing"),

@@ -1,13 +1,26 @@
 package com.aliothmoon.maafw.notification.remote
 
+import com.aliothmoon.maafw.bot.BotBridge
+import com.aliothmoon.maafw.bot.BotCapabilities
+import com.aliothmoon.maafw.bot.BotPlatformIds
+import com.aliothmoon.maafw.bot.BotSessionSnapshot
+import com.aliothmoon.maafw.bot.BotSessionState
+import com.aliothmoon.maafw.bot.BotTransportMode
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.NotificationTextSanitizer
+import com.aliothmoon.maafw.notification.pausedAutoProviderIds
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
@@ -15,6 +28,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,14 +37,15 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Telegram Bot 双向指令与 Inline Keyboard 按钮监听器（`getUpdates` 长轮询）。
+ * Telegram Bot 双向指令与 Inline Keyboard 按钮监听器（`getUpdates` 长轮询，实现 [BotBridge]）。
  *
  * - 严守零静默联网红线：仅在 `telegramCommandListenerEnabled == true` 且凭据非空时启动，
  *   配置关闭或 App 退出时立即取消协程；
+ * - 优先从 Keystore [NotificationSecretStore] 读取令牌，老用户未迁移前自动无损回落旧 DataStore 字段；
  * - 支持文本消息与 `callback_query` 按钮回调（自动 `answerCallbackQuery` 消除转圈）；
- * - 首次启动时调用 `setMyCommands` 注册斜杠菜单；
  * - 全部回复采用 `parse_mode = "HTML"`（长列表自动折叠为 `<blockquote expandable>`）并附带 `inline_keyboard`。
  */
 class TelegramCommandListener(
@@ -38,46 +53,157 @@ class TelegramCommandListener(
     private val settingsManager: NotificationSettingsManager,
     private val engine: RemoteCommandEngine,
     private val appScope: CoroutineScope,
-) {
+    private val tokenStore: NotificationSecretStore? = null,
+) : BotBridge {
+    override val platformId: String = BotPlatformIds.TELEGRAM
+
+    override val capabilities: BotCapabilities = BotCapabilities(
+        transportMode = BotTransportMode.LONG_POLLING,
+        supportsButtons = true,
+        supportsProactivePush = true,
+        supportsPassiveReply = true,
+    )
+
     private class Config(
         val botToken: String,
         val ownerChatId: String,
         val topicId: String?,
+        val generation: Long,
         var nextOffset: Long = 0L,
     )
+
+    private val stateLock = Any()
+
+    @Volatile
+    private var lastLoopGeneration: Long = 0L
+
+    private val commandCounter = AtomicLong(0L)
+    private val _statusFlow = MutableStateFlow(BotSessionSnapshot(platformId = platformId))
+    override val statusFlow: StateFlow<BotSessionSnapshot> = _statusFlow.asStateFlow()
+
+    private val combinedSettingsFlow = combine(
+        settingsManager.settings,
+        tokenStore?.secretFingerprintFlow ?: flowOf(""),
+    ) { settings, _ -> settings }
 
     private val runner: ReconnectingCommandListenerRunner<NotificationSettings, Config> =
         ReconnectingCommandListenerRunner(
             tag = "TelegramCommandListener",
-            settingsFlow = settingsManager.settings,
+            settingsFlow = combinedSettingsFlow,
             appScope = appScope,
             extractConfig = { settings ->
-                if (shouldListen(settings)) {
-                    Config(
-                        botToken = settings.telegramBotToken.trim(),
-                        ownerChatId = settings.telegramChatId.trim(),
-                        topicId = settings.telegramTopicId.trim().takeIf(String::isNotEmpty),
-                    )
-                } else {
-                    null
+                val gen = runner.stopGeneration
+                val enabled = settings.telegramCommandListenerEnabled.toPrefBoolean()
+                val token = resolveEffectiveToken(settings)
+                when {
+                    !enabled -> {
+                        val idleState = if (platformId in settings.pausedAutoProviderIds() && token.isNotEmpty()) {
+                            BotSessionState.PAUSED
+                        } else {
+                            BotSessionState.DISABLED
+                        }
+                        publishStateForGen(gen, idleState)
+                        null
+                    }
+                    token.isEmpty() -> {
+                        publishStateForGen(gen, BotSessionState.MISSING_CONFIG, errorCode = "token_empty")
+                        null
+                    }
+                    else -> {
+                        lastLoopGeneration = gen
+                        Config(
+                            botToken = token,
+                            ownerChatId = settings.telegramChatId.trim(),
+                            topicId = settings.telegramTopicId.trim().takeIf(String::isNotEmpty),
+                            generation = gen,
+                        )
+                    }
                 }
             },
             onLoopStart = { config ->
-                setRunnerActive()
+                lastLoopGeneration = config.generation
+                publishStateForGen(config.generation, BotSessionState.CONNECTING)
+                runner.setRunning(true)
                 registerSlashCommands(config.botToken)
+            },
+            onCleanup = {
+                val cleanupGen = lastLoopGeneration
+                val cur = _statusFlow.value.state
+                if (cur != BotSessionState.REVOKED &&
+                    cur != BotSessionState.ERROR &&
+                    cur != BotSessionState.MISSING_CONFIG &&
+                    cur != BotSessionState.PAUSED
+                ) {
+                    publishStateForGen(cleanupGen, BotSessionState.DISABLED)
+                }
+            },
+            onStepStateChanged = { nextState ->
+                val stepGen = lastLoopGeneration
+                if (nextState == BotSessionState.CONNECTING || _statusFlow.value.state != BotSessionState.REVOKED) {
+                    publishStateForGen(stepGen, nextState)
+                }
             },
             runStep = ::pollUpdatesOnce,
         )
 
     val running: StateFlow<Boolean> = runner.running
 
-    private fun setRunnerActive() {
-        runner.setRunning(true)
-    }
+    override fun start() = startWatching()
 
     fun startWatching() = runner.startWatching()
 
-    fun stop() = runner.stop()
+    override fun disableByUser() {
+        runner.disconnectActive()
+        synchronized(stateLock) {
+            publishStateLocked(BotSessionState.DISABLED)
+        }
+    }
+
+    override fun stop() {
+        runner.stop()
+        synchronized(stateLock) {
+            publishStateLocked(BotSessionState.DISABLED)
+        }
+    }
+
+    override fun reconnect() = runner.reconnect()
+
+    private fun resolveEffectiveToken(settings: NotificationSettings): String =
+        tokenStore?.readSecretOrNull()?.trim()?.takeIf(String::isNotEmpty)
+            ?: settings.telegramBotToken.trim()
+
+    private fun publishStateForGen(
+        expectedGeneration: Long,
+        state: BotSessionState,
+        errorCode: String? = null,
+        closeCode: Int? = null,
+    ) {
+        synchronized(stateLock) {
+            if (expectedGeneration != runner.stopGeneration) return
+            publishStateLocked(state, errorCode, closeCode)
+        }
+    }
+
+    private fun publishStateLocked(
+        state: BotSessionState,
+        errorCode: String? = null,
+        closeCode: Int? = null,
+    ) {
+        val clearOldDiagnostics = state == BotSessionState.ONLINE ||
+            state == BotSessionState.DISABLED ||
+            state == BotSessionState.PAUSED ||
+            state == BotSessionState.MISSING_CONFIG ||
+            state == BotSessionState.CONNECTING
+        _statusFlow.update {
+            it.copy(
+                state = state,
+                errorCode = if (clearOldDiagnostics) errorCode else (errorCode ?: it.errorCode),
+                closeCode = if (clearOldDiagnostics) closeCode else (closeCode ?: it.closeCode),
+                receivedCommands = commandCounter.get(),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
 
     private suspend fun pollUpdatesOnce(config: Config): ListenerStepOutcome {
         val url = buildString {
@@ -86,9 +212,11 @@ class TelegramCommandListener(
                 .append("&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D")
             if (config.nextOffset > 0L) append("&offset=").append(config.nextOffset)
         }
+        var httpFailureCode: Int? = null
         val body = try {
             httpClient.get(url).use { resp ->
                 if (!resp.isSuccessful) {
+                    httpFailureCode = resp.code
                     Timber.w("TelegramCommandListener: getUpdates HTTP %d", resp.code)
                     null
                 } else {
@@ -100,13 +228,52 @@ class TelegramCommandListener(
         } catch (e: Exception) {
             Timber.w("TelegramCommandListener: poll error %s", e.javaClass.simpleName)
             null
-        } ?: return ListenerStepOutcome.RETRY_WITH_BACKOFF
+        }
+
+        if (body == null) {
+            if (httpFailureCode == 401 || httpFailureCode == 403) {
+                publishStateForGen(
+                    config.generation,
+                    BotSessionState.REVOKED,
+                    errorCode = "http_$httpFailureCode",
+                    closeCode = httpFailureCode,
+                )
+                return ListenerStepOutcome.STOP
+            }
+            publishStateForGen(
+                config.generation,
+                BotSessionState.RECONNECTING,
+                errorCode = httpFailureCode?.let { "http_$it" } ?: "network_error",
+                closeCode = httpFailureCode,
+            )
+            return ListenerStepOutcome.RETRY_WITH_BACKOFF
+        }
 
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: return ListenerStepOutcome.CONTINUE_IMMEDIATELY
-        if (root["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-            return ListenerStepOutcome.CONTINUE_IMMEDIATELY
+        if (root == null) {
+            publishStateForGen(config.generation, BotSessionState.RECONNECTING, errorCode = "invalid_json")
+            return ListenerStepOutcome.RETRY_WITH_BACKOFF
         }
+        if (root["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            val apiErrorCode = root["error_code"]?.jsonPrimitive?.intOrNull
+            if (apiErrorCode == 401 || apiErrorCode == 403) {
+                publishStateForGen(
+                    config.generation,
+                    BotSessionState.REVOKED,
+                    errorCode = "http_$apiErrorCode",
+                    closeCode = apiErrorCode,
+                )
+                return ListenerStepOutcome.STOP
+            }
+            publishStateForGen(
+                config.generation,
+                BotSessionState.RECONNECTING,
+                errorCode = apiErrorCode?.let { "api_$it" } ?: "api_not_ok",
+                closeCode = apiErrorCode,
+            )
+            return ListenerStepOutcome.RETRY_WITH_BACKOFF
+        }
+        publishStateForGen(config.generation, BotSessionState.ONLINE)
         val updates = root["result"]?.jsonArray
             ?: return ListenerStepOutcome.CONTINUE_IMMEDIATELY
         for (elem in updates) {
@@ -150,8 +317,13 @@ class TelegramCommandListener(
                     rawContent = data,
                     isBotSender = isBot,
                     channelOnline = true,
+                    platformId = BotPlatformIds.TELEGRAM,
                 ),
             ) ?: return null
+            if (reply.outcome.countsAsHandledCommand) {
+                val total = commandCounter.incrementAndGet()
+                _statusFlow.update { it.copy(receivedCommands = total) }
+            }
             sendHtmlReply(botToken, chatId, topicId, reply)
             return reply
         }
@@ -173,8 +345,13 @@ class TelegramCommandListener(
                 rawContent = normalizedText,
                 isBotSender = isBot,
                 channelOnline = true,
+                platformId = BotPlatformIds.TELEGRAM,
             ),
         ) ?: return null
+        if (reply.outcome.countsAsHandledCommand) {
+            val total = commandCounter.incrementAndGet()
+            _statusFlow.update { it.copy(receivedCommands = total) }
+        }
         sendHtmlReply(botToken, chatId, topicId, reply)
         return reply
     }
@@ -234,9 +411,9 @@ class TelegramCommandListener(
         private val BOT_MENTION_RE = Regex("""^(/[a-zA-Z0-9_\u4E00-\u9FFF]+)@[a-zA-Z0-9_]+""")
         private val json = Json { ignoreUnknownKeys = true }
 
-        fun shouldListen(settings: NotificationSettings): Boolean =
+        fun shouldListen(settings: NotificationSettings, hasStoredToken: Boolean = false): Boolean =
             settings.telegramCommandListenerEnabled.toPrefBoolean() &&
-                settings.telegramBotToken.isNotBlank()
+                (hasStoredToken || settings.telegramBotToken.isNotBlank())
 
         internal fun stripBotMention(raw: String): String =
             raw.trim().replace(BOT_MENTION_RE, "$1")

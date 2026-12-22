@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.BotPlatformIds
+import com.aliothmoon.maafw.bot.BotTokenVault
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.live.LiveCapabilityProbe
 import com.aliothmoon.maafw.notification.live.RunNotificationTester
@@ -13,6 +15,7 @@ import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
 import com.aliothmoon.maafw.notification.remote.DiscordCommandListener
 import com.aliothmoon.maafw.notification.remote.KookCommandListener
 import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatCommandListener
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionController
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 /**
  * 通知设置页的 ViewModel
@@ -46,7 +50,9 @@ class NotificationSettingsViewModel(
     private val telegramCommandListener: TelegramCommandListener,
     private val discordCommandListener: DiscordCommandListener,
     private val kookCommandListener: KookCommandListener,
+    private val weChatCommandListener: WeChatCommandListener,
     private val weChatSessionController: WeChatSessionController,
+    private val botTokenVault: BotTokenVault,
     private val starOrderReminderScheduler: StarOrderReminderScheduler,
     private val projectRepository: ProjectRepository,
 ) : ViewModel() {
@@ -106,18 +112,58 @@ class NotificationSettingsViewModel(
             }
         }
         viewModelScope.launch {
-            telegramCommandListener.running.collect { running ->
-                _uiState.update { it.copy(telegramListenerRunning = running) }
+            botTokenVault.telegramStore.hasSecret.collect { hasSecret ->
+                _uiState.update { it.copy(telegramHasSecret = hasSecret) }
             }
         }
         viewModelScope.launch {
-            discordCommandListener.running.collect { running ->
-                _uiState.update { it.copy(discordListenerRunning = running) }
+            botTokenVault.discordStore.hasSecret.collect { hasSecret ->
+                _uiState.update { it.copy(discordHasSecret = hasSecret) }
             }
         }
         viewModelScope.launch {
-            kookCommandListener.running.collect { running ->
-                _uiState.update { it.copy(kookListenerRunning = running) }
+            botTokenVault.kookStore.hasSecret.collect { hasSecret ->
+                _uiState.update { it.copy(kookHasSecret = hasSecret) }
+            }
+        }
+        viewModelScope.launch {
+            qqBotGatewayManager.statusFlow.collect { snap ->
+                _uiState.update { it.copy(botSessions = it.botSessions + (snap.platformId to snap)) }
+            }
+        }
+        viewModelScope.launch {
+            telegramCommandListener.statusFlow.collect { snap ->
+                _uiState.update {
+                    it.copy(
+                        telegramListenerRunning = snap.isOnline,
+                        botSessions = it.botSessions + (snap.platformId to snap),
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            discordCommandListener.statusFlow.collect { snap ->
+                _uiState.update {
+                    it.copy(
+                        discordListenerRunning = snap.isOnline,
+                        botSessions = it.botSessions + (snap.platformId to snap),
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            kookCommandListener.statusFlow.collect { snap ->
+                _uiState.update {
+                    it.copy(
+                        kookListenerRunning = snap.isOnline,
+                        botSessions = it.botSessions + (snap.platformId to snap),
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            weChatCommandListener.statusFlow.collect { snap ->
+                _uiState.update { it.copy(botSessions = it.botSessions + (snap.platformId to snap)) }
             }
         }
         viewModelScope.launch {
@@ -261,6 +307,74 @@ class NotificationSettingsViewModel(
 
             NotificationIntent.CancelWeChatRebind -> {
                 weChatSessionController.cancelRebind()
+            }
+
+            is NotificationIntent.SaveBotToken -> viewModelScope.launch {
+                val saved = withContext(MaaDispatchers.IO) {
+                    runCatching {
+                        botTokenVault.setToken(intent.platformId, intent.token)
+                    }.getOrDefault(false)
+                }
+                if (saved) {
+                    externalService.receiptTracker.revoke(intent.platformId)
+                    withContext(MaaDispatchers.IO) {
+                        runCatching { clearLegacyBotTokenMirror(intent.platformId) }
+                            .onFailure {
+                                Timber.w(
+                                    it,
+                                    "NotificationSettingsViewModel: failed to clear legacy mirror for %s after secure save",
+                                    intent.platformId,
+                                )
+                            }
+                    }
+                }
+                _effects.tryEmit(
+                    NotificationEffect.ShowMessage(
+                        uiTextOf(
+                            if (saved) R.string.bot_token_saved_toast
+                            else R.string.bot_token_save_failed_toast,
+                        ),
+                    ),
+                )
+            }
+
+            is NotificationIntent.ClearBotToken -> viewModelScope.launch {
+                withContext(MaaDispatchers.IO) {
+                    runCatching {
+                        botTokenVault.clearToken(intent.platformId)
+                    }.onFailure {
+                        Timber.w(it, "NotificationSettingsViewModel: failed to clear secure token for %s", intent.platformId)
+                    }
+                    runCatching {
+                        clearLegacyBotTokenMirror(intent.platformId)
+                    }.onFailure {
+                        Timber.w(it, "NotificationSettingsViewModel: failed to clear legacy mirror for %s", intent.platformId)
+                    }
+                }
+                externalService.receiptTracker.revoke(intent.platformId)
+                _effects.tryEmit(
+                    NotificationEffect.ShowMessage(uiTextOf(R.string.bot_token_cleared_toast)),
+                )
+            }
+
+            is NotificationIntent.ReconnectBot -> when (intent.platformId) {
+                BotPlatformIds.QQ -> qqBotGatewayManager.reconnect()
+                BotPlatformIds.WECHAT -> weChatCommandListener.reconnect()
+                BotPlatformIds.TELEGRAM -> telegramCommandListener.reconnect()
+                BotPlatformIds.DISCORD -> discordCommandListener.reconnect()
+                BotPlatformIds.KOOK -> kookCommandListener.reconnect()
+                else -> Unit
+            }
+        }
+    }
+
+    private suspend fun clearLegacyBotTokenMirror(platformId: String) {
+        settingsManager.update { current ->
+            when (platformId) {
+                BotPlatformIds.TELEGRAM -> if (current.telegramBotToken.isNotEmpty()) current.copy(telegramBotToken = "") else current
+                BotPlatformIds.DISCORD -> if (current.discordBotToken.isNotEmpty()) current.copy(discordBotToken = "") else current
+                BotPlatformIds.KOOK -> if (current.kookBotToken.isNotEmpty()) current.copy(kookBotToken = "") else current
+                else -> current
             }
         }
     }

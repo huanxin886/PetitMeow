@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.BotPlatformIds
 import com.aliothmoon.maafw.domain.EventNotificationLevel
 import com.aliothmoon.maafw.i18n.resolve
 import com.aliothmoon.maafw.notification.NOTIFICATION_PROVIDER_ORDER
@@ -420,10 +421,11 @@ private fun ProviderConfig(
         )
 
         "Telegram" -> {
-            Field(
-                value = settings.telegramBotToken,
+            BotTokenSecretField(
+                platformId = BotPlatformIds.TELEGRAM,
                 label = stringResource(R.string.notification_label_bot_token),
-                onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(telegramBotToken = v) }) },
+                hasSavedSecret = state.telegramHasSecret || settings.telegramBotToken.isNotBlank(),
+                onIntent = onIntent,
             )
             Field(
                 value = settings.telegramChatId,
@@ -447,10 +449,11 @@ private fun ProviderConfig(
         }
 
         "Discord" -> {
-            Field(
-                value = settings.discordBotToken,
+            BotTokenSecretField(
+                platformId = BotPlatformIds.DISCORD,
                 label = stringResource(R.string.notification_label_bot_token),
-                onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(discordBotToken = v) }) },
+                hasSavedSecret = state.discordHasSecret || settings.discordBotToken.isNotBlank(),
+                onIntent = onIntent,
             )
             Field(
                 value = settings.discordUserId,
@@ -482,10 +485,11 @@ private fun ProviderConfig(
         }
 
         "KOOK" -> {
-            Field(
-                value = settings.kookBotToken,
+            BotTokenSecretField(
+                platformId = BotPlatformIds.KOOK,
                 label = stringResource(R.string.notification_label_bot_token),
-                onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(kookBotToken = v) }) },
+                hasSavedSecret = state.kookHasSecret || settings.kookBotToken.isNotBlank(),
+                onIntent = onIntent,
             )
             Field(
                 value = settings.kookTargetId,

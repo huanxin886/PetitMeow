@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
@@ -25,6 +26,7 @@ import timber.log.Timber
 class KookProvider(
     private val httpClient: HttpClientHelper,
     private val settingsManager: NotificationSettingsManager,
+    private val tokenStore: NotificationSecretStore? = null,
 ) : NotificationProvider {
 
     override val id = "KOOK"
@@ -83,12 +85,16 @@ class KookProvider(
         )
     }
 
+    private fun resolveBotToken(settings: NotificationSettings): String? =
+        tokenStore?.readSecretOrNull()?.takeIf(String::isNotBlank)
+            ?: settings.kookBotToken.trim().takeIf(String::isNotEmpty)
+
     private suspend fun sendImage(
         image: NotificationImage,
         settings: NotificationSettings,
         deliveryGuard: NotificationDeliveryGuard? = null,
     ) {
-        val botToken = settings.kookBotToken.takeIf { it.isNotEmpty() } ?: return
+        val botToken = resolveBotToken(settings) ?: return
         val targetId = settings.kookTargetId.takeIf { it.isNotEmpty() } ?: return
         val headers = mapOf("Authorization" to "Bot $botToken")
         val url = uploadAsset(image, headers) ?: return
@@ -129,7 +135,7 @@ class KookProvider(
         content: String,
         settings: NotificationSettings,
     ): NotificationSendResult {
-        val botToken = settings.kookBotToken.takeIf { it.isNotEmpty() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_kook_token_empty),
             )

@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.NotificationSecretStore
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.DeliveryEvidence
 import com.aliothmoon.maafw.notification.NotificationDeliveryGuard
@@ -24,6 +25,7 @@ import timber.log.Timber
 class DiscordProvider(
     private val httpClient: HttpClientHelper,
     private val settingsManager: NotificationSettingsManager,
+    private val tokenStore: NotificationSecretStore? = null,
 ) : NotificationProvider {
 
     override val id = "Discord"
@@ -98,13 +100,17 @@ class DiscordProvider(
         )
     }
 
+    private fun resolveBotToken(settings: NotificationSettings): String? =
+        tokenStore?.readSecretOrNull()?.takeIf(String::isNotBlank)
+            ?: settings.discordBotToken.trim().takeIf(String::isNotEmpty)
+
     private suspend fun sendEmbedInternal(
         payloadJson: String,
         image: NotificationImage?,
         settings: NotificationSettings,
         deliveryGuard: NotificationDeliveryGuard? = null,
     ): NotificationSendResult {
-        val botToken = settings.discordBotToken.takeIf { it.isNotBlank() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_token_empty),
                 evidenceOverride = DeliveryEvidence.Failed("config_missing"),
@@ -173,7 +179,7 @@ class DiscordProvider(
         image: NotificationImage?,
         settings: NotificationSettings,
     ): NotificationSendResult {
-        val botToken = settings.discordBotToken.takeIf { it.isNotBlank() }
+        val botToken = resolveBotToken(settings)
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_token_empty),
             )

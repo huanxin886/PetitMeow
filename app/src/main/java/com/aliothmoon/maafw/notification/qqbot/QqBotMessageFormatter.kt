@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.notification.qqbot
 
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.bot.BotMarkdownEscaper
+import com.aliothmoon.maafw.bot.BotRenderedMessage
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationReport
@@ -13,10 +15,7 @@ import java.time.ZoneId
  * 同时产出 QQ 原生 Markdown (`msg_type = 2`) 与精排纯文本降级卡片 (`msg_type = 0`)，
  * 保证自动降级无需重新采集快照。
  */
-data class QqBotRenderedMessage(
-    val markdown: String,
-    val plainText: String,
-)
+typealias QqBotRenderedMessage = BotRenderedMessage
 
 /**
  * QQ 官方 Bot 报告与交互卡片的本地化文案包（纯 Kotlin，无 Context 依赖，满足源码零中文硬编码规范）。
@@ -104,16 +103,8 @@ object QqBotMessageFormatter {
         )
     }
 
-    /** 转义 QQ 原生 Markdown 敏感符号（保留普通括号以免英文/数值备注出现多余反斜杠）。 */
-    fun escapeQqMarkdown(text: String): String {
-        if (text.isEmpty()) return ""
-        return buildString(text.length + 8) {
-            for (ch in text) {
-                if (ch in "\\*_`[]<>#~") append('\\')
-                append(ch)
-            }
-        }
-    }
+    /** 转义 QQ 原生 Markdown 敏感符号（委托 [BotMarkdownEscaper.escapeMarkdown]）。 */
+    fun escapeQqMarkdown(text: String): String = BotMarkdownEscaper.escapeMarkdown(text)
 
     private fun formatReportMarkdown(
         report: NotificationReport,
