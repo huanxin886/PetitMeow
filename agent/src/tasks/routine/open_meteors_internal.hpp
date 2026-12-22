@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/task_open_meteors.hpp"
 
 namespace petit::open_meteors_detail {
@@ -38,6 +39,39 @@ inline constexpr Point kBagCloseXPt{1222, 30};
 inline constexpr Point kBagSwipeDownStart{1030, 540};
 inline constexpr Point kBagSwipeDownEnd{1030, 220};
 inline constexpr Point kSafeEmptyPt{640, 120};
+
+struct OpenMeteorsProfile {
+    Rect hud_entry_roi = kBagHudEntryRoi;
+    Rect bag_header_roi = kBagHeaderRoi;
+    Rect bag_footer_roi = kBagFooterRoi;
+    Rect bag_grid_roi = kBagGridRoi;
+    Rect detail_open_roi = kDetailOpenBtnRoi;
+    Rect postcard_claim_roi = kPostcardClaimBtnRoi;
+    Rect blocking_prompt_roi = kBlockingPromptRoi;
+    Point hud_fallback_pt = kBagHudFallbackPt;
+    Point consumables_tab_pt = kBagConsumablesTabPt;
+    Point close_x_pt = kBagCloseXPt;
+    double match_thr = kDefaultMatchThreshold;
+    int max_scroll_pages = kMaxScrollPages;
+    int max_open_failures = kMaxConsecutiveOpenFailures;
+    double postcard_timeout_s = kPostcardTimeoutS;
+    std::vector<std::string> bag_tab_keywords = {"消耗品", "工具", "材料", "家具", "服饰", "图鉴"};
+    std::vector<std::string> blocking_keywords = {
+        "背包已满", "背包空间不足", "栏位不足", "容量已满", "空间不足", "无法打开", "已达上限",
+    };
+};
+
+OpenMeteorsProfile load_open_meteors_profile(const ResourceResolver* resolver);
+bool contains_any_keyword_vec(const std::vector<OcrHit>& hits, const std::vector<std::string>& kws);
+std::vector<MeteorCandidate> detect_meteors_in_grid(
+    const ImageView& frame_bgr,
+    const ImageView* flying_tpl,
+    const ImageView* drifting_tpl,
+    MeteorFilter filter,
+    double scale_x,
+    double scale_y,
+    double threshold,
+    const Rect& grid_roi_ref);
 
 const char* meteor_kind_cn(MeteorKind k) noexcept;
 bool kind_allowed(MeteorKind k, MeteorFilter filter) noexcept;

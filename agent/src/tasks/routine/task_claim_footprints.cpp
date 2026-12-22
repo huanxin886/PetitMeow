@@ -91,28 +91,45 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         return res;
     }
 
+    routine::sync_claim_vision_from_resolver(ctx.resolver);
+    const auto prof = routine::load_routine_profile(ctx);
+    const auto sec = prof.root().section("claim_footprints");
     const double s = std::max(0.25, ctx.mapper->scale());
     const double poll_s = std::clamp(cfg.poll_interval_s, 0.2, 2.0);
     const int max_polls = std::clamp(cfg.max_page_polls, 2, 20);
-    const Rect header_roi = detail::map_720(*ctx.mapper, 30, 15, 260, 75);
-    const Rect top_tabs_roi = detail::map_720(*ctx.mapper, 25, 10, 495, 76);
+    const Rect header_roi = sec.read_mapped_rect720(*ctx.mapper, "header_roi", 30, 15, 260, 75);
+    const Rect top_tabs_roi = sec.read_mapped_rect720(*ctx.mapper, "top_tabs_roi", 25, 10, 495, 76);
     // 实机标定独立双页签紧缩 ROI：常驻 [242,6,38,38]、每日 [467,6,38,38]，避开选中态黄色胶囊底色串色。
     const Rect perm_tab_badge_roi = detail::map_720(*ctx.mapper, 242, 6, 38, 38);
     const Rect daily_tab_badge_roi = detail::map_720(*ctx.mapper, 467, 6, 38, 38);
-    const Rect daily_banner_roi = detail::map_720(*ctx.mapper, 20, 92, 960, 198);
+    const Rect daily_banner_roi = sec.read_mapped_rect720(*ctx.mapper, "daily_banner_roi", 20, 92, 960, 198);
     const Rect left_behavior_roi = detail::map_720(*ctx.mapper, 130, 145, 235, 300);
     const Rect left_toast_roi = detail::map_720(*ctx.mapper, 0, 340, 320, 210);
-    const Rect cards_roi = detail::map_720(*ctx.mapper, 140, 100, 1030, 610);
-    const Rect jump_up_roi = detail::map_720(*ctx.mapper, 1130, 140, 125, 110);
-    const Rect jump_down_roi = detail::map_720(*ctx.mapper, 1130, 585, 125, 120);
-    const Rect sidebar_roi = detail::map_720(*ctx.mapper, 20, 68, 135, 640);
+    const Rect cards_roi = sec.read_mapped_rect720(*ctx.mapper, "cards_roi", 140, 100, 1030, 610);
+    const Rect jump_up_roi = sec.read_mapped_rect720(*ctx.mapper, "jump_up_roi", 1130, 140, 125, 110);
+    const Rect jump_down_roi = sec.read_mapped_rect720(*ctx.mapper, "jump_down_roi", 1130, 585, 125, 120);
+    const Rect sidebar_roi = sec.read_mapped_rect720(*ctx.mapper, "sidebar_roi", 20, 68, 135, 640);
+    const Point perm_tab_pt = sec.read_mapped_point720(*ctx.mapper, "perm_tab_pt", 155.0, 50.0);
+    const Point daily_tab_pt = sec.read_mapped_point720(*ctx.mapper, "daily_tab_pt", 384.0, 50.0);
+    const Point jump_down_pt = sec.read_mapped_point720(*ctx.mapper, "jump_down_pt", 1176.0, 638.0);
+    const Point jump_up_pt = sec.read_mapped_point720(*ctx.mapper, "jump_up_pt", 1176.0, 185.0);
+    const double badge_thr = sec.read_double("badge_thr", 0.56, 0.25, 0.99);
+    const double sidebar_badge_thr = sec.read_double("sidebar_badge_thr", 0.62, 0.25, 0.99);
+    const int max_jump_clicks = sec.read_int("max_jump_clicks", 6, 1, 30);
+    const int daily_max_rounds = sec.read_int("daily_max_rounds", 8, 1, 30);
+    const auto header_kws = sec.read_string_list("header_keywords", {"足迹手册", "络米足迹", "常驻"}, true);
+    const auto daily_banner_kws = sec.read_string_list("daily_banner_keywords", {"每日足迹行为", "今日已走过星球"}, true);
 
     auto has_orange_gift_cue = [&](const ImageView& fv, const Rect& roi) -> bool {
         const ClaimVision* cv = ctx.vision ? &ctx.vision->claim : nullptr;
-        return ClaimVision::has_footprints_tab_gift_badge(cv, fv, roi, s, 0.56);
+        return ClaimVision::has_footprints_tab_gift_badge(cv, fv, roi, s, badge_thr);
     };
-    auto in_fp_header = [&](const ImageView& fv) { return routine::is_fp_header_frame(ctx, fv, header_roi); };
-    auto on_daily_page = [&](const ImageView& fv) { return routine::is_fp_daily_frame(ctx, fv, daily_banner_roi); };
+    auto in_fp_header = [&](const ImageView& fv) {
+        return routine::find_ocr_roi_vec(ctx, fv, header_roi, header_kws).has_value();
+    };
+    auto on_daily_page = [&](const ImageView& fv) {
+        return routine::find_ocr_roi_vec(ctx, fv, daily_banner_roi, daily_banner_kws).has_value();
+    };
     auto in_fp = [&](const ImageView& fv) { return in_fp_header(fv) || on_daily_page(fv); };
     auto has_left_reward_toast = [&](const ImageView& fv) -> bool {
         return ctx.ocr != nullptr && ClaimVision::is_footprints_reward_toast_texts(detail::ocr_roi(ctx, fv, left_toast_roi));
@@ -219,7 +236,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         bool perm_page_ready = !on_daily_page(cur_frame.view());
         if (!perm_page_ready) {
             auto perm = detail::find_ocr_roi(ctx, cur_frame.view(), top_tabs_roi, {"常驻"});
-            detail::click_hit_or(ctx, perm, detail::map_pt_720(*ctx.mapper, 155, 50));
+            detail::click_hit_or(ctx, perm, perm_tab_pt);
             for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
                 ctx.clock->sleep_s(poll_s);
                 auto pc = routine::capture_frame_checked(ctx, res, "络米足迹切换常驻页");
@@ -251,7 +268,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                                     has_orange_gift_cue(fv, jump_up_roi);
                 const bool perm_badge_present =
                     has_orange_gift_cue(fv, perm_tab_badge_roi) || has_down || has_up ||
-                    (ctx.vision != nullptr && !ctx.vision->claim.find_gift_badges(fv, sidebar_roi, s, 0.62).empty());
+                    (ctx.vision != nullptr && !ctx.vision->claim.find_gift_badges(fv, sidebar_roi, s, sidebar_badge_thr).empty());
 
                 std::optional<Point> claim_pt;
                 std::optional<Rect> matched_card_rect;
@@ -382,9 +399,8 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 const Image cur_cards_sig = ClaimVision::header_signature(fv, cards_roi);
                 const bool jump_stalled =
                     !last_jump_sig.empty() && ClaimVision::is_same_header(last_jump_sig.view(), cur_cards_sig.view());
-                if ((has_down || has_up) && jump_clicks < 6 && !jump_stalled) {
-                    const Point p = has_down ? detail::map_pt_720(*ctx.mapper, 1176, 638)
-                                             : detail::map_pt_720(*ctx.mapper, 1176, 185);
+                if ((has_down || has_up) && jump_clicks < max_jump_clicks && !jump_stalled) {
+                    const Point p = has_down ? jump_down_pt : jump_up_pt;
                     last_jump_sig = cur_cards_sig.clone();
                     (void)ctx.touch->click(p.x, p.y);
                     ++jump_clicks;
@@ -396,7 +412,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 // ④ 切往未访问过的侧栏角标。
                 bool clicked_tab = false;
                 if (ctx.vision) {
-                    auto badges = ctx.vision->claim.find_gift_badges(fv, sidebar_roi, s, 0.62);
+                    auto badges = ctx.vision->claim.find_gift_badges(fv, sidebar_roi, s, sidebar_badge_thr);
                     const int sub_x = static_cast<int>(std::lround(ctx.mapper->safe_rect().x + 112.0 * s));
                     std::sort(badges.begin(), badges.end(), [&](const BadgeHit& a, const BadgeHit& b) {
                         const bool asub = a.center.x < sub_x;
@@ -442,7 +458,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 Image prev_daily_frame = already_on_daily ? fc->clone() : Image{};
                 if (!already_on_daily) {
                     auto daily_tab = detail::find_ocr_roi(ctx, fc->view(), top_tabs_roi, {"每日"});
-                    detail::click_hit_or(ctx, daily_tab, detail::map_pt_720(*ctx.mapper, 384, 50));
+                    detail::click_hit_or(ctx, daily_tab, daily_tab_pt);
                     for (int w = 0; w < max_polls && !ctx.should_stop(); ++w) {
                         ctx.clock->sleep_s(poll_s);
                         auto dchk = routine::capture_frame_checked(ctx, res, "络米足迹切换每日页");
@@ -482,7 +498,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                                 ClaimVision::is_daily_footprints_settled(prev_ref.view(), fv, *ctx.mapper) &&
                                 !has_daily_pending_infusion_plus(fv);
                             const DailyRewardReadyStatus ready =
-                                ctx.vision->claim.inspect_daily_reward_ready(fv, reward_roi, s, 0.56);
+                                ctx.vision->claim.inspect_daily_reward_ready(fv, reward_roi, s, badge_thr);
                             if (settled && ready.is_ready()) {
                                 out_ready = ready;
                                 out_frame = std::move(cf.value);
@@ -503,7 +519,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                     };
 
                     int stall_count = 0;
-                    for (int r = 0; r < 8 && !ctx.should_stop() && res.ok; ++r) {
+                    for (int r = 0; r < daily_max_rounds && !ctx.should_stop() && res.ok; ++r) {
                         Image settled_frame;
                         DailyRewardReadyStatus ready_before{};
                         if (!wait_daily_double_confirmed(prev_daily_frame, settled_frame, ready_before)) {
@@ -532,7 +548,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                                 break;
                             }
                             const DailyRewardReadyStatus after_st =
-                                ctx.vision->claim.inspect_daily_reward_ready(afv, reward_roi, s, 0.56);
+                                ctx.vision->claim.inspect_daily_reward_ready(afv, reward_roi, s, badge_thr);
                             const bool cleared = !after_st.has_gift_badge && !after_st.has_yellow_bubble;
                             const bool tab_cleared =
                                 had_daily_tab_badge && !has_orange_gift_cue(afv, daily_tab_badge_roi);

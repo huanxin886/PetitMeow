@@ -299,11 +299,9 @@ std::optional<int> parse_shop_price_or_coin(std::string_view raw) {
     return common::parse_int(digits);
 }
 
-bool is_shop_sold_out_text(std::string_view raw) {
-    static constexpr std::array<std::string_view, 10> kSoldOut = {
-        "售罄", "已售罄", "售完", "已售完", "已购完", "缺货", "库存不足", "已达上限", "sold out", "soldout",
-    };
-    for (auto kw : kSoldOut) {
+bool is_shop_sold_out_text(std::string_view raw, const ShopProfile* profile) {
+    const ShopProfile& p = (profile != nullptr) ? *profile : ShopProfile::defaults();
+    for (const auto& kw : p.sold_out_keywords) {
         if (contains_casefold(raw, kw)) return true;
     }
     const std::string n = normalize_shop_text(raw);
@@ -311,17 +309,15 @@ bool is_shop_sold_out_text(std::string_view raw) {
     return false;
 }
 
-bool is_shop_insufficient_text(std::string_view raw) {
-    static constexpr std::array<std::string_view, 7> kInsuff = {
-        "金币不足", "货币不足", "余额不足", "不足", "insufficient", "not enough", "cannot afford",
-    };
-    for (auto kw : kInsuff) {
+bool is_shop_insufficient_text(std::string_view raw, const ShopProfile* profile) {
+    const ShopProfile& p = (profile != nullptr) ? *profile : ShopProfile::defaults();
+    for (const auto& kw : p.insufficient_keywords) {
         if (contains_casefold(raw, kw)) return true;
     }
     return false;
 }
 
-bool is_shop_forbidden_modal_text(std::string_view raw) {
+bool is_shop_forbidden_modal_text(std::string_view raw, const ShopProfile* profile) {
     // 复用 L1 ui_lexicon 通用付费/充值/退出禁词单一真源，同时排除格连金币采购弹窗合法词「购买」「消耗」。
     const std::string lower = common::to_lower_ascii(raw);
     for (const auto& kw : perception::default_ui_lexicon().keywords(
@@ -329,41 +325,47 @@ bool is_shop_forbidden_modal_text(std::string_view raw) {
         if (kw == "购买" || kw == "消耗") continue;
         if (!kw.empty() && lower.find(kw) != std::string::npos) return true;
     }
-    // 商店场景专属付费货币/祈愿/英文充值词补充（与上方联合保持 23 项原始禁词零遗漏）。
-    static constexpr std::array<std::string_view, 16> kShopPaySupplement = {
-        "兑换", "星钻", "星石", "点券", "结晶", "祈愿", "抽取", "解锁", "补足",
-        "top up", "top-up", "recharge", "exchange", "convert", "payment", "subscribe",
-    };
-    return common::contains_any(lower, kShopPaySupplement);
+    // 商店场景专属付费货币/祈愿/英文充值词补充（支持热更 JSON 自由覆写，默认 16 项）。
+    const ShopProfile& p = (profile != nullptr) ? *profile : ShopProfile::defaults();
+    for (const auto& kw : p.shop_pay_supplement) {
+        const std::string nk = common::to_lower_ascii(kw);
+        if (!nk.empty() && lower.find(nk) != std::string::npos) return true;
+    }
+    return false;
 }
 
 // ============================================================================
 // ShopVision
 // ============================================================================
 
-Rect ShopVision::tabs_bar_roi(const CoordMapper& mapper) {
-    // 实机 720P 顶栏页签区 [470,84,760,66]，严格封顶 y<=152 避开 y=161 卡片顶边。
-    return detail::map_720(mapper, 450.0, 76.0, 800.0, 76.0);
+Rect ShopVision::tabs_bar_roi(const CoordMapper& mapper, const ShopProfile* profile) {
+    const auto& r = (profile != nullptr ? *profile : ShopProfile::defaults()).tabs_bar_roi;
+    return detail::map_720(mapper, static_cast<double>(r.x), static_cast<double>(r.y),
+                           static_cast<double>(r.w), static_cast<double>(r.h));
 }
 
-Rect ShopVision::header_roi(const CoordMapper& mapper) {
-    // 实机 720P「格连商店」[66,29,109,40]。
-    return detail::map_720(mapper, 20.0, 15.0, 260.0, 68.0);
+Rect ShopVision::header_roi(const CoordMapper& mapper, const ShopProfile* profile) {
+    const auto& r = (profile != nullptr ? *profile : ShopProfile::defaults()).header_roi;
+    return detail::map_720(mapper, static_cast<double>(r.x), static_cast<double>(r.y),
+                           static_cast<double>(r.w), static_cast<double>(r.h));
 }
 
-Rect ShopVision::coin_balance_roi(const CoordMapper& mapper) {
-    // 实机 720P 金币数字 [1059,30,61,35]。
-    return detail::map_720(mapper, 980.0, 16.0, 200.0, 62.0);
+Rect ShopVision::coin_balance_roi(const CoordMapper& mapper, const ShopProfile* profile) {
+    const auto& r = (profile != nullptr ? *profile : ShopProfile::defaults()).coin_balance_roi;
+    return detail::map_720(mapper, static_cast<double>(r.x), static_cast<double>(r.y),
+                           static_cast<double>(r.w), static_cast<double>(r.h));
 }
 
-Rect ShopVision::grid_roi(const CoordMapper& mapper) {
-    // 实机 720P 4 列货架视口 [485,138,735,580]。
-    return detail::map_720(mapper, 485.0, 138.0, 735.0, 580.0);
+Rect ShopVision::grid_roi(const CoordMapper& mapper, const ShopProfile* profile) {
+    const auto& r = (profile != nullptr ? *profile : ShopProfile::defaults()).grid_roi;
+    return detail::map_720(mapper, static_cast<double>(r.x), static_cast<double>(r.y),
+                           static_cast<double>(r.w), static_cast<double>(r.h));
 }
 
-Rect ShopVision::goodbye_choices_roi(const CoordMapper& mapper) {
-    // 实机 720P 格连 5 选项菜单（含「下次再来……」[898,359,182,55]）。
-    return detail::map_720(mapper, 820.0, 95.0, 420.0, 425.0);
+Rect ShopVision::goodbye_choices_roi(const CoordMapper& mapper, const ShopProfile* profile) {
+    const auto& r = (profile != nullptr ? *profile : ShopProfile::defaults()).goodbye_choices_roi;
+    return detail::map_720(mapper, static_cast<double>(r.x), static_cast<double>(r.y),
+                           static_cast<double>(r.w), static_cast<double>(r.h));
 }
 
 Point ShopVision::shop_close_x_point(const CoordMapper& mapper) {
@@ -376,9 +378,9 @@ Point ShopVision::dialogue_advance_point(const CoordMapper& mapper) {
     return mapper.map_point({Anchor::BottomCenter, 0.0, -140.0});
 }
 
-Point ShopVision::goodbye_option_point(const CoordMapper& mapper) {
-    // 实机 720P「下次再来……」中心 (985, 386)。
-    return detail::map_pt_720(mapper, 985.0, 386.0);
+Point ShopVision::goodbye_option_point(const CoordMapper& mapper, const ShopProfile* profile) {
+    const auto& pt = (profile != nullptr ? *profile : ShopProfile::defaults()).goodbye_option_pt;
+    return detail::map_pt_720(mapper, pt.x, pt.y);
 }
 
 Point ShopVision::reward_dismiss_point(const CoordMapper& mapper) {
@@ -540,12 +542,13 @@ std::optional<ShopCardHit> ShopVision::find_item_card_in_ocr(
     const ImageView& frame_bgr,
     const std::vector<OcrHit>& grid_ocr_hits,
     std::string_view target_name,
-    const CoordMapper& mapper) {
+    const CoordMapper& mapper,
+    const ShopProfile* profile) {
     if (target_name.empty() || grid_ocr_hits.empty()) {
         return std::nullopt;
     }
     const double s = std::max(0.25, mapper.scale());
-    const Rect groi = grid_roi(mapper).clamped(
+    const Rect groi = grid_roi(mapper, profile).clamped(
         frame_bgr.empty() ? mapper.frame_width() : frame_bgr.width(),
         frame_bgr.empty() ? mapper.frame_height() : frame_bgr.height());
 
@@ -569,7 +572,7 @@ std::optional<ShopCardHit> ShopVision::find_item_card_in_ocr(
         const int pad = static_cast<int>(std::lround(12.0 * s));
         const Rect check_box{est_card.x - pad, est_card.y - pad, est_card.w + 2 * pad, est_card.h + 2 * pad};
         for (const auto& oh : grid_ocr_hits) {
-            if (!oh.box.empty() && rect_contains(check_box, oh.box.center()) && is_shop_sold_out_text(oh.text)) {
+            if (!oh.box.empty() && rect_contains(check_box, oh.box.center()) && is_shop_sold_out_text(oh.text, profile)) {
                 sold_out = true;
                 break;
             }
@@ -593,9 +596,11 @@ std::optional<ShopCardHit> ShopVision::find_item_card_in_ocr(
     return best;
 }
 
-Image ShopVision::compute_grid_signature(const ImageView& frame_bgr, const CoordMapper& mapper) {
+Image ShopVision::compute_grid_signature(const ImageView& frame_bgr,
+                                         const CoordMapper& mapper,
+                                         const ShopProfile* profile) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return {};
-    const Rect groi = grid_roi(mapper).clamped(frame_bgr.width(), frame_bgr.height());
+    const Rect groi = grid_roi(mapper, profile).clamped(frame_bgr.width(), frame_bgr.height());
     if (groi.empty()) return {};
     const Image gray = to_gray8(frame_bgr.subview(groi));
     return resize(gray.view(), 48, 36, InterpMode::Area);
@@ -873,7 +878,8 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
                                                    const ShopPurchaseModal& modal,
                                                    const std::vector<OcrHit>& modal_ocr_hits,
                                                    std::string_view target_name,
-                                                   std::optional<int> coin_balance) {
+                                                   std::optional<int> coin_balance,
+                                                   const ShopProfile* profile) {
     ShopModalValidation out{};
     out.resolved_cancel_xy = modal.cancel_xy;
     out.resolved_buy_xy = modal.buy_xy;
@@ -885,12 +891,12 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
     }
 
     for (const auto& h : modal_ocr_hits) {
-        if (is_shop_insufficient_text(h.text)) {
+        if (is_shop_insufficient_text(h.text, profile)) {
             out.status = ShopModalCheckStatus::InsufficientCoins;
             out.reason = "insufficient_coins_text";
             return out;
         }
-        if (is_shop_forbidden_modal_text(h.text)) {
+        if (is_shop_forbidden_modal_text(h.text, profile)) {
             out.status = ShopModalCheckStatus::ForbiddenPopup;
             out.reason = "forbidden_modal_keyword";
             return out;
@@ -1074,7 +1080,8 @@ bool ShopVision::is_slider_at_max(const ImageView& frame_bgr, const ShopPurchase
 bool ShopVision::is_reward_overlay(const ImageView& frame_bgr,
                                    const CoordMapper& mapper,
                                    const CookingDetector* cooking,
-                                   const std::vector<OcrHit>* ocr_hits) {
+                                   const std::vector<OcrHit>* ocr_hits,
+                                   const ShopProfile* profile) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
 
     if (cooking != nullptr && cooking->has_any_template()) {
@@ -1084,12 +1091,9 @@ bool ShopVision::is_reward_overlay(const ImageView& frame_bgr,
     }
 
     if (ocr_hits != nullptr) {
-        static constexpr std::array<std::string_view, 7> kRewardKw = {
-            "获得物品", "点击屏幕继续", "点击继续", "item obtained", "items obtained",
-            "tap to continue", "click to continue",
-        };
+        const ShopProfile& p = (profile != nullptr) ? *profile : ShopProfile::defaults();
         for (const auto& h : *ocr_hits) {
-            for (auto kw : kRewardKw) {
+            for (const auto& kw : p.reward_overlay_keywords) {
                 if (contains_casefold(h.text, kw)) return true;
             }
         }

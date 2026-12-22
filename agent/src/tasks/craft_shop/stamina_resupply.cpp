@@ -4,6 +4,7 @@
 #include <string>
 
 #include "petit/common/json/json_extract.hpp"
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/services/eat_service.hpp"
@@ -17,15 +18,36 @@ namespace petit {
 
 namespace {
 
-Result<int> default_buy_ingredients(TaskContext& ctx, const StaminaResupplyConfig& cfg) {
+struct StaminaResupplyProfile {
+    std::string default_shop_items = "肉类,鸡蛋";
+    std::string shop_npc_name = "格连";
+    std::string default_recipe = "肉饼蒸蛋";
+    std::string return_target_name = "海岸";
+
+    static StaminaResupplyProfile load(const ResourceResolver* resolver) {
+        const auto prof = common::TaskProfile::load(resolver, "task_profiles/craft_shop.json");
+        const auto s = prof.root().section("stamina_resupply");
+        StaminaResupplyProfile p{};
+        p.default_shop_items = s.read_string("default_shop_items", p.default_shop_items);
+        p.shop_npc_name = s.read_string("shop_npc_name", p.shop_npc_name);
+        p.default_recipe = s.read_string("default_recipe", p.default_recipe);
+        p.return_target_name = s.read_string("return_target_name", p.return_target_name);
+        return p;
+    }
+};
+
+Result<int> default_buy_ingredients(TaskContext& ctx,
+                                    const StaminaResupplyConfig& cfg,
+                                    const StaminaResupplyProfile& profile) {
     ShopBulkBuyConfig shop_cfg{};
-    const std::string& items_spec = cfg.shop_items.empty() ? std::string("肉类,鸡蛋") : cfg.shop_items;
+    const std::string& items_spec =
+        cfg.shop_items.empty() ? profile.default_shop_items : cfg.shop_items;
     shop_cfg.items = ShopBulkBuyConfig::parse_items_spec(items_spec);
     shop_cfg.max_batch = true;
     shop_cfg.loops = std::clamp(cfg.shop_loops, 1, 50);
     shop_cfg.auto_close = true;
     shop_cfg.auto_navigate = true;
-    shop_cfg.shop_npc_name = "格连";
+    shop_cfg.shop_npc_name = profile.shop_npc_name;
 
     const ShopBulkBuyResult shop_res = run_shop_bulk_buy(ctx, shop_cfg);
     if (!shop_res.ok) {
@@ -61,9 +83,9 @@ Result<bool> default_quick_eat(TaskContext& ctx) {
     return Result<bool>::failure(eat_res.message.empty() ? "快捷进食失败。" : eat_res.message);
 }
 
-Result<bool> default_return_to_coast(TaskContext& ctx) {
+Result<bool> default_return_to_coast(TaskContext& ctx, const StaminaResupplyProfile& profile) {
     AutoNavigateConfig nav_cfg{};
-    nav_cfg.target_name = "海岸";
+    nav_cfg.target_name = profile.return_target_name;
     const AutoNavigateResult nav_res = run_auto_navigate(ctx, nav_cfg);
     if (!nav_res.arrived) {
         return Result<bool>::failure(nav_res.message.empty() ? "自动返回海边未到达目标点。" : nav_res.message);
@@ -82,11 +104,14 @@ StaminaResupplyConfig StaminaResupplyConfig::from_json(std::string_view json_tex
 
     if (const std::string rec = common::json_string(o, "recipe"); !rec.empty()) {
         cfg.recipe = resolve_cooking_recipe_name(rec);
+        cfg.has_explicit_recipe = true;
     } else if (const std::string rec2 = common::json_string(o, "resupply_recipe"); !rec2.empty()) {
         cfg.recipe = resolve_cooking_recipe_name(rec2);
+        cfg.has_explicit_recipe = true;
     }
     if (const std::string items = common::json_string(o, "shop_items"); !items.empty()) {
         cfg.shop_items = items;
+        cfg.has_explicit_shop_items = true;
     }
     if (o.find("shop_loops") != nullptr) {
         cfg.shop_loops = std::clamp(common::json_int(o, "shop_loops", cfg.shop_loops), 1, 50);
@@ -121,11 +146,23 @@ StaminaResupplyResult run_stamina_resupply(TaskContext& ctx,
         return res;
     }
 
-    // 1. 格连商店采购食材（肉类 + 鸡蛋）
-    if (cfg.buy_ingredients) {
+    const StaminaResupplyProfile profile = StaminaResupplyProfile::load(ctx.resolver);
+    const StaminaResupplyConfig compiled_default{};
+    StaminaResupplyConfig eff_cfg = cfg;
+    if (!eff_cfg.has_explicit_shop_items &&
+        (eff_cfg.shop_items.empty() || eff_cfg.shop_items == compiled_default.shop_items)) {
+        eff_cfg.shop_items = profile.default_shop_items;
+    }
+    if (!eff_cfg.has_explicit_recipe &&
+        (eff_cfg.recipe.empty() || eff_cfg.recipe == compiled_default.recipe)) {
+        eff_cfg.recipe = profile.default_recipe;
+    }
+
+    // 1. 格连商店采购食材（默认肉类 + 鸡蛋，支持热更 profile 覆写未显式指定项）
+    if (eff_cfg.buy_ingredients) {
         auto buy_r = (hooks && hooks->buy_ingredients_fn)
-                         ? hooks->buy_ingredients_fn(ctx, cfg)
-                         : default_buy_ingredients(ctx, cfg);
+                         ? hooks->buy_ingredients_fn(ctx, eff_cfg)
+                         : default_buy_ingredients(ctx, eff_cfg, profile);
         if (!buy_r.ok()) {
             res.stop_reason = "buy_failed";
             res.message = buy_r.error.empty() ? "采购食材失败。" : buy_r.error;
@@ -194,11 +231,12 @@ StaminaResupplyResult run_stamina_resupply(TaskContext& ctx,
     // 4. 自动选中目标菜谱并烹饪
     AutoCookTaskConfig cook_cfg{};
     cook_cfg.mode = CookMode::AutoCook;
-    cook_cfg.recipe = resolve_cooking_recipe_name(cfg.recipe.empty() ? "肉饼蒸蛋" : cfg.recipe);
-    cook_cfg.max_quality = parse_cook_max_quality(cfg.max_quality);
+    cook_cfg.recipe = resolve_cooking_recipe_name(
+        eff_cfg.recipe.empty() ? profile.default_recipe : eff_cfg.recipe);
+    cook_cfg.max_quality = parse_cook_max_quality(eff_cfg.max_quality);
     cook_cfg.auto_max_batch = true;
     cook_cfg.use_custom_rounds = true;
-    cook_cfg.custom_rounds = std::clamp(cfg.cook_max_rounds, 1, 200);
+    cook_cfg.custom_rounds = std::clamp(eff_cfg.cook_max_rounds, 1, 200);
     cook_cfg.skip_animation = true;
     cook_cfg.auto_confirm = true;
 
@@ -253,7 +291,7 @@ StaminaResupplyResult run_stamina_resupply(TaskContext& ctx,
     if (cfg.return_to_coast) {
         auto nav_r = (hooks && hooks->return_to_coast_fn)
                          ? hooks->return_to_coast_fn(ctx)
-                         : default_return_to_coast(ctx);
+                         : default_return_to_coast(ctx, profile);
         res.returned_to_coast = nav_r.ok() && nav_r.value;
         if (!res.returned_to_coast) {
             res.stop_reason = ctx.should_stop() ? "stopped" : "return_to_coast_failed";

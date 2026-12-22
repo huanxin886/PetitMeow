@@ -108,9 +108,10 @@ Point resolve_settings_account_point(TaskContext& ctx,
                                      const ImageView& fv,
                                      const Rect& left_rail_roi,
                                      const Rect& top_pill_roi,
+                                     const Point& fallback_pt,
                                      double s,
                                      bool* out_matched_tpl = nullptr) {
-    Point pt = detail::map_pt_720(*ctx.mapper, 70, 436);
+    Point pt = fallback_pt;
     if (out_matched_tpl) *out_matched_tpl = false;
     if (ctx.vision) {
         if (auto found = ctx.vision->claim.find_settings_account(fv, left_rail_roi, s, 0.72); found) {
@@ -268,17 +269,29 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                                (skipped_cnt > 0 ? ("，已跳过 " + std::to_string(skipped_cnt) + " 个已记录码") : "") +
                                "）");
 
+    routine::sync_claim_vision_from_resolver(ctx.resolver);
+    const auto prof = routine::load_routine_profile(ctx);
+    const auto sec = prof.root().section("redeem_codes");
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect modal_title_roi = detail::map_720(*ctx.mapper, 440, 140, 400, 105);
-    const Rect settings_hdr_roi = detail::map_720(*ctx.mapper, 40, 15, 220, 85);
+    const Rect settings_hdr_roi = sec.read_mapped_rect720(*ctx.mapper, "settings_hdr_roi", 40, 15, 220, 85);
     const Rect settings_left_rail_roi = detail::map_720(*ctx.mapper, 20, 95, 100, 420);
     const Rect settings_top_pill_roi = detail::map_720(*ctx.mapper, 485, 10, 315, 75);
-    const Rect go_roi = detail::map_720(*ctx.mapper, 900, 165, 300, 145);
-    const Rect submit_roi = detail::map_720(*ctx.mapper, 490, 405, 300, 95);
+    const Rect go_roi = sec.read_mapped_rect720(*ctx.mapper, "go_roi", 900, 165, 300, 145);
+    const Rect submit_roi = sec.read_mapped_rect720(*ctx.mapper, "submit_roi", 490, 405, 300, 95);
     const Rect result_dlg_roi = detail::map_720(*ctx.mapper, 340, 140, 600, 380);
-    const Rect result_txt_roi = detail::map_720(*ctx.mapper, 380, 210, 520, 200);
-    const Rect confirm_roi = detail::map_720(*ctx.mapper, 490, 405, 300, 105);
+    const Rect result_txt_roi = sec.read_mapped_rect720(*ctx.mapper, "result_txt_roi", 380, 210, 520, 200);
+    const Rect confirm_roi = sec.read_mapped_rect720(*ctx.mapper, "confirm_roi", 490, 405, 300, 105);
     const Rect inline_err_roi = detail::map_720(*ctx.mapper, 420, 225, 440, 68);
+    const Point account_fb = sec.read_mapped_point720(*ctx.mapper, "account_fallback_pt", 70.0, 436.0);
+    const Point settings_fb = sec.read_mapped_point720(*ctx.mapper, "settings_fallback_pt", 200.0, 653.0);
+    const Point go_fb = sec.read_mapped_point720(*ctx.mapper, "go_fallback_pt", 1054.0, 253.0);
+    const Point clear_pt = sec.read_mapped_point720(*ctx.mapper, "clear_pt", 750.0, 313.0);
+    const Point input_pt = sec.read_mapped_point720(*ctx.mapper, "input_pt", 580.0, 313.0);
+    const Point confirm_fb = sec.read_mapped_point720(*ctx.mapper, "confirm_fallback_pt", 640.0, 458.0);
+    const double submit_cooldown_s = sec.read_double("submit_cooldown_s", 5.2, 0.5, 30.0);
+    const double submit_wait_s = sec.read_double("submit_wait_s", 10.5, 1.0, 60.0);
+    const double result_wait_s = sec.read_double("result_wait_s", 4.5, 0.5, 30.0);
 
     auto is_modal_open = [&](const ImageView& fv) {
         return detail::find_ocr_roi(ctx, fv, modal_title_roi, {"请输入兑换码", "输入兑换码"}).has_value();
@@ -341,7 +354,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                 ctx.clock->sleep_s(0.25);
             }
             if (ctx.should_stop()) { res.ok = false; res.message = "已手动停止（等待手机界面加载中断）"; return res; }
-            Point set_pt = detail::map_pt_720(*ctx.mapper, 200, 653);
+            Point set_pt = settings_fb;
             if (gear_pt.has_value()) {
                 set_pt = *gear_pt;
             } else {
@@ -367,7 +380,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             detail::emit_info(ctx, "已进入设置，正在切换到「账号」页……");
             bool matched_tpl = false;
             const Point acct_pt = resolve_settings_account_point(
-                ctx, sc.value.view(), settings_left_rail_roi, settings_top_pill_roi, s, &matched_tpl);
+                ctx, sc.value.view(), settings_left_rail_roi, settings_top_pill_roi, account_fb, s, &matched_tpl);
             (void)ctx.touch->click(acct_pt.x, acct_pt.y);
             bool acct_ok = false;
             for (int poll = 0; poll < 4; ++poll) {
@@ -395,7 +408,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         }
         detail::emit_info(ctx, "正在点击「前往兑换」打开输入弹窗……");
         auto go = detail::find_ocr_roi(ctx, gc.value.view(), go_roi, {"前往兑换"});
-        detail::click_hit_or(ctx, go, detail::map_pt_720(*ctx.mapper, 1054, 253));
+        detail::click_hit_or(ctx, go, go_fb);
 
         bool modal_ok = false;
         for (int poll = 0; poll < 5; ++poll) {
@@ -408,10 +421,6 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         detail::emit_info(ctx, "已打开兑换码输入弹窗，开始逐个兑换");
     }
 
-    const Point clear_pt = detail::map_pt_720(*ctx.mapper, 750, 313);
-    const Point input_pt = detail::map_pt_720(*ctx.mapper, 580, 313);
-    const Point confirm_fb = detail::map_pt_720(*ctx.mapper, 640, 458);
-
     auto ensure_modal_open_for_next = [&](bool& reopened_out) -> bool {
         reopened_out = false;
         auto mc = ctx.frames->capture();
@@ -422,7 +431,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         Image cur_img = std::move(mc.value);
         if (!is_in_account(cur_img.view()) && is_in_settings(cur_img.view())) {
             const Point acct_pt = resolve_settings_account_point(
-                ctx, cur_img.view(), settings_left_rail_roi, settings_top_pill_roi, s);
+                ctx, cur_img.view(), settings_left_rail_roi, settings_top_pill_roi, account_fb, s);
             (void)ctx.touch->click(acct_pt.x, acct_pt.y);
             for (int poll = 0; poll < 4 && !ctx.should_stop(); ++poll) {
                 ctx.clock->sleep_s(0.30);
@@ -436,7 +445,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         if (ctx.should_stop() || !is_in_account(cur_img.view())) return false;
         detail::emit_info(ctx, "兑换弹窗已关闭，正在重新点击「前往兑换」打开输入弹窗……");
         auto go_btn = detail::find_ocr_roi(ctx, cur_img.view(), go_roi, {"前往兑换"});
-        detail::click_hit_or(ctx, go_btn, detail::map_pt_720(*ctx.mapper, 1054, 253));
+        detail::click_hit_or(ctx, go_btn, go_fb);
         for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
             ctx.clock->sleep_s(0.30);
             if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty() && is_modal_open(rc.value.view())) {
@@ -464,7 +473,6 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     bool stopped_by_user = false;
     bool capture_failed_in_loop = false;
     double last_submit_at = -1e9;
-    constexpr double kRedeemSubmitCooldownS = 5.2;
 
     for (std::size_t idx = 0; idx < codes.size(); ++idx) {
         PETIT_OP_ROUND(ctx);
@@ -511,7 +519,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         bool submit_capture_failed = false, modal_seen = false, logged_cd = false, tried_blank_dismiss = false;
         int submit_absent_polls = 0;
         const double wait_start = ctx.clock->now_s();
-        const double wait_deadline = wait_start + 10.5;
+        const double wait_deadline = wait_start + submit_wait_s;
         while (ctx.clock->now_s() <= wait_deadline && !ctx.should_stop()) {
             auto sc = ctx.frames->capture();
             if (!sc.ok() || sc.value.empty()) { submit_capture_failed = true; break; }
@@ -520,7 +528,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             if (is_modal_open(sfv)) {
                 modal_seen = true;
                 const double now_poll = ctx.clock->now_s();
-                const bool in_cd = (last_submit_at > -1e8) && ((now_poll - last_submit_at) < kRedeemSubmitCooldownS);
+                const bool in_cd = (last_submit_at > -1e8) && ((now_poll - last_submit_at) < submit_cooldown_s);
                 bool any_submit_text = false;
                 for (const auto& h : detail::ocr_roi(ctx, sfv, submit_roi)) {
                     if (h.text.find("兑换") != std::string::npos) any_submit_text = true;
@@ -528,7 +536,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                         if (!in_cd) { submit_hit = h; break; }
                         if (!logged_cd) {
                             logged_cd = true;
-                            const double rem_cd = std::max(0.1, kRedeemSubmitCooldownS - (now_poll - last_submit_at));
+                            const double rem_cd = std::max(0.1, submit_cooldown_s - (now_poll - last_submit_at));
                             detail::emit_info(ctx, tag + masked_code + " 等待 5s 兑换冷却（剩余约 " +
                                                        std::to_string(static_cast<int>(std::ceil(rem_cd))) + "s）");
                         }
@@ -582,7 +590,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         std::string detail_text;
         bool result_capture_failed = false;
         bool saw_unclassified_inline_red = false;
-        const double res_deadline = ctx.clock->now_s() + 4.5;
+        const double res_deadline = ctx.clock->now_s() + result_wait_s;
         while (ctx.clock->now_s() <= res_deadline && !ctx.should_stop()) {
             ctx.clock->sleep_s(0.35);
             auto rc = ctx.frames->capture();

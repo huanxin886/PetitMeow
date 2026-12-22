@@ -65,11 +65,9 @@ NpcChatConfig NpcChatConfig::from_json(std::string_view json_text) {
 NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     NpcChatResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
-        res.ok = false;
-        res.message = "缺少必要依赖";
-        return res;
+        res.ok = false; res.message = "缺少必要依赖"; return res;
     }
-
+    const auto npc_prof = routine::load_npc_chat_profile(ctx);
     const std::string custom_trimmed = common::trim_ascii(cfg.target_name);
     const std::string preset_trimmed = common::trim_ascii(cfg.target_preset);
     const std::string effective_target = !custom_trimmed.empty() ? custom_trimmed : preset_trimmed;
@@ -135,7 +133,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 if (ck == ChatPillKind::ChatEntry || ck == ChatPillKind::Submenu || ck == ChatPillKind::Exit) continue;
                 if (detail::matches_resident_name_fuzzy(h.text, effective_target)) return h;
             }
-        } else if (auto generic_hit = detail::find_ocr_any(near_hits, {"交谈", "对话", "聊天"}); generic_hit.has_value()) {
+        } else if (auto generic_hit = perception::find_ocr_any(near_hits, npc_prof.talk_keywords); generic_hit.has_value()) {
             return generic_hit;
         }
         const double s = std::max(0.25, ctx.mapper->scale());
@@ -156,7 +154,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             if (ck == ChatPillKind::ChatEntry || ck == ChatPillKind::Submenu || ck == ChatPillKind::Exit) continue;
             if (!effective_target.empty()) {
                 if (detail::matches_resident_name_fuzzy(compact, effective_target)) return OcrHit{combined, pill, 1.0};
-            } else if (common::contains_any(compact, {"交谈", "对话", "聊天"})) {
+            } else if (common::contains_any(compact, npc_prof.talk_keywords)) {
                 return OcrHit{combined, pill, 1.0};
             }
         }
@@ -168,7 +166,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     const Rect modal_btns_roi = ctx.mapper->map_roi({Anchor::Center, -260.0, 90.0, 520.0, 85.0});
     const Rect modal_title_roi = ctx.mapper->map_roi({Anchor::Center, -110.0, -215.0, 220.0, 95.0});
     const Point interact_fb = ctx.mapper->bottom_anchored_point("interact_button");
-    constexpr double kMenuReclickCooldownS = 1.6;
+    const double menu_reclick_cd_s = npc_prof.menu_reclick_cooldown_s;
 
     int nav_failures = 0, empty_choice_streak = 0, no_chat_entry_streak = 0;
     int cancel_unresponsive_streak = 0, wrong_speaker_exits = 0, no_dialogue_frames = 0;
@@ -330,11 +328,11 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     const std::string rkey = normalize_reply_key(last_reply_text);
                     if (!rkey.empty()) avoided_replies.insert(rkey);
                 }
-                if (cancel_unresponsive_streak >= 3) {
+                if (cancel_unresponsive_streak >= npc_prof.max_cancel_streak) {
                     res.ok = false;
-                    res.message = "连续 3 次点击自由输入弹窗「取消」未关闭，已安全停止";
-                    detail::emit_warn(ctx, res.message);
-                    break;
+                    res.message = "连续 " + std::to_string(npc_prof.max_cancel_streak) +
+                                  " 次点击自由输入弹窗「取消」未关闭，已安全停止";
+                    detail::emit_warn(ctx, res.message); break;
                 }
                 ++cancel_unresponsive_streak;
                 detail::click_hit_or(ctx, cancel, cancel->box.center());
@@ -416,14 +414,13 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             (!pills.empty() || !choice_ocr.empty() || (dhit.has_value() && dhit->kind == DialogueKind::Choice))) {
             no_dialogue_frames = 0;
             if (choice_ocr.empty()) {
-                if (++empty_choice_streak >= 3) {
+                if (++empty_choice_streak >= npc_prof.max_empty_choice_streak) {
                     res.ok = false;
-                    res.message = "连续 3 次选项胶囊 OCR 为空，已安全停止";
-                    detail::emit_warn(ctx, res.message);
-                    break;
+                    res.message = "连续 " + std::to_string(npc_prof.max_empty_choice_streak) +
+                                  " 次选项胶囊 OCR 为空，已安全停止";
+                    detail::emit_warn(ctx, res.message); break;
                 }
-                ctx.clock->sleep_s(0.35);
-                continue;
+                ctx.clock->sleep_s(0.35); continue;
             }
             empty_choice_streak = 0;
 
@@ -457,7 +454,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     no_chat_entry_streak = 0;
                     ctx.clock->sleep_s(0.48);
                 } else if (chat_opt) {
-                    if ((now - last_chat_click_t) >= kMenuReclickCooldownS) {
+                    if ((now - last_chat_click_t) >= menu_reclick_cd_s) {
                         detail::click_hit_or(ctx, chat_opt, chat_opt->box.center());
                         last_chat_click_t = now;
                         round_deadline = std::min(hard_round_deadline, now + cfg.round_timeout_s);
@@ -525,7 +522,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             if (chat_opt) {
                 click_chat_entry(*chat_opt, now);
             } else if (sub_opt) {
-                if (submenu_clicked && (now - last_sub_click_t) < kMenuReclickCooldownS) {
+                if (submenu_clicked && (now - last_sub_click_t) < menu_reclick_cd_s) {
                     ctx.clock->sleep_s(0.25);
                     continue;
                 }
@@ -627,13 +624,12 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         }
 
         if (just_arrived_from_nav) {
-            just_arrived_from_nav = false;
-            skip_next_reacquire_wait = true;
-            ++nav_failures;
-            detail::emit_warn(ctx, "寻路到达后未能点开目标友邻对话（连续失败 " + std::to_string(nav_failures) + "/2）");
-            if (nav_failures >= 2) {
+            just_arrived_from_nav = false; skip_next_reacquire_wait = true; ++nav_failures;
+            detail::emit_warn(ctx, "寻路到达后未能点开目标友邻对话（连续失败 " + std::to_string(nav_failures) + "/" +
+                                       std::to_string(npc_prof.max_nav_failures) + "）");
+            if (nav_failures >= npc_prof.max_nav_failures) {
                 res.ok = false;
-                res.message = "连续 2 次寻路到达后未发现可交互目标友邻，已安全停止";
+                res.message = "连续 " + std::to_string(npc_prof.max_nav_failures) + " 次寻路到达后未发现可交互目标友邻，已安全停止";
                 break;
             }
         }
@@ -738,17 +734,16 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                         continue;
                     }
                 }
-                ++nav_failures;
-                skip_next_reacquire_wait = true;
+                ++nav_failures; skip_next_reacquire_wait = true;
                 detail::emit_warn(ctx, "地图追踪未能定位目标友邻，已短路跳过空跑寻路（连续失败 " +
-                                           std::to_string(nav_failures) + "/2）");
-                if (nav_failures >= 2) {
+                                           std::to_string(nav_failures) + "/" + std::to_string(npc_prof.max_nav_failures) + "）");
+                if (nav_failures >= npc_prof.max_nav_failures) {
                     res.ok = false;
-                    res.message = "连续 2 次地图追踪定位失败（友邻可能在室内、不在本星或超出首屏 9 槽），已安全停止";
+                    res.message = "连续 " + std::to_string(npc_prof.max_nav_failures) +
+                                  " 次地图追踪定位失败（友邻可能在室内、不在本星或超出首屏 9 槽），已安全停止";
                     break;
                 }
-                ctx.clock->sleep_s(0.4);
-                continue;
+                ctx.clock->sleep_s(0.4); continue;
             }
             ncfg.auto_open_map_track = false;
         }
@@ -770,20 +765,18 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 }
             }
             ++nav_failures;
-            const bool msg_has_target = !effective_target.empty() &&
-                                        nres.message.find(effective_target) != std::string::npos;
-            detail::emit_warn(ctx, "信标寻路未到达（连续失败 " + std::to_string(nav_failures) + "/2）" +
+            const bool msg_has_target = !effective_target.empty() && nres.message.find(effective_target) != std::string::npos;
+            detail::emit_warn(ctx, "信标寻路未到达（连续失败 " + std::to_string(nav_failures) + "/" +
+                                       std::to_string(npc_prof.max_nav_failures) + "）" +
                                        (msg_has_target ? std::string{} : ("：" + nres.message)));
-            if (nav_failures >= 2) {
+            if (nav_failures >= npc_prof.max_nav_failures) {
                 res.ok = false;
-                res.message = "连续 2 次信标寻路未到达友邻附近（友邻可能在室内、不在本星或超出首屏 9 槽），已安全停止";
+                res.message = "连续 " + std::to_string(npc_prof.max_nav_failures) +
+                              " 次信标寻路未到达友邻附近（友邻可能在室内、不在本星或超出首屏 9 槽），已安全停止";
                 break;
             }
         } else {
-            nav_failures = 0;
-            pre_approached_session_anchor = false;
-            tried_building_tiles.clear();
-            just_arrived_from_nav = true;
+            nav_failures = 0; pre_approached_session_anchor = false; tried_building_tiles.clear(); just_arrived_from_nav = true;
         }
         ctx.clock->sleep_s(0.5);
     }

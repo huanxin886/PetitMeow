@@ -4,11 +4,15 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
@@ -17,16 +21,58 @@ namespace petit::services {
 
 namespace {
 
-constexpr std::array<std::string_view, 4> kBroadcastKeywords = {
-    "每日星光播报",
-    "星光播报",
-    "每日播报",
-    "嗒啦",
+struct DialogueServiceProfile {
+    std::vector<std::string> broadcast_keywords = {
+        "每日星光播报", "星光播报", "每日播报", "嗒啦",
+    };
+    int max_dark_broadcast_clicks = DialogueService::kMaxDarkBroadcastClicks;
+    int max_cream_fallback_clicks = DialogueService::kMaxCreamFallbackClicks;
+    double dark_broadcast_min_diff = DialogueService::kDarkBroadcastMinDiff;
+    double min_fallback_tap_gap_s = DialogueService::kMinFallbackTapGapS;
+    int cream_miss_grace_frames = 2;
 };
 
-bool has_broadcast_keyword(const std::vector<std::string>& texts) noexcept {
+std::shared_ptr<const DialogueServiceProfile> load_dialogue_profile(const ResourceResolver* resolver) {
+    static const auto kDef = std::make_shared<const DialogueServiceProfile>();
+    if (resolver == nullptr) {
+        return kDef;
+    }
+    struct CacheEntry {
+        std::string fingerprint;
+        std::shared_ptr<const DialogueServiceProfile> prof;
+    };
+    static std::mutex g_mtx;
+    static CacheEntry g_cache;
+    const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/l2_guards.json");
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        if (g_cache.fingerprint == fp && g_cache.prof != nullptr) {
+            return g_cache.prof;
+        }
+    }
+    const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
+    const auto sec = prof.root().section("dialogue_service");
+    auto cfg = std::make_shared<DialogueServiceProfile>();
+    const DialogueServiceProfile def{};
+    cfg->broadcast_keywords = sec.read_string_list("broadcast_keywords", def.broadcast_keywords, true);
+    cfg->max_dark_broadcast_clicks = sec.read_int("max_dark_broadcast_clicks", def.max_dark_broadcast_clicks, 1, 20);
+    cfg->max_cream_fallback_clicks = sec.read_int("max_cream_fallback_clicks", def.max_cream_fallback_clicks, 1, 20);
+    cfg->dark_broadcast_min_diff = sec.read_double("dark_broadcast_min_diff", def.dark_broadcast_min_diff, 0.1, 50.0);
+    cfg->min_fallback_tap_gap_s = sec.read_double("min_fallback_tap_gap_s", def.min_fallback_tap_gap_s, 0.05, 5.0);
+    cfg->cream_miss_grace_frames = sec.read_int("cream_miss_grace_frames", def.cream_miss_grace_frames, 0, 10);
+    std::shared_ptr<const DialogueServiceProfile> out = std::move(cfg);
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_cache.fingerprint = fp;
+        g_cache.prof = out;
+    }
+    return out;
+}
+
+bool has_broadcast_keyword(const std::vector<std::string>& texts,
+                           const std::vector<std::string>& kws) noexcept {
     for (const auto& t : texts) {
-        if (common::contains_any(t, kBroadcastKeywords)) {
+        if (common::contains_any(t, kws)) {
             return true;
         }
     }
@@ -193,6 +239,7 @@ DialogueVerdict DialogueService::evaluate(
         last_state_frame_key_ = key;
     }
 
+    const auto dlg_cfg = load_dialogue_profile(ctx.resolver);
     const perception::DialoguePerception& dp = *fp.cached_dialogue();
     const ImageView& frame = fp.frame();
     const CoordMapper& mapper = *ctx.mapper;
@@ -398,18 +445,18 @@ DialogueVerdict DialogueService::evaluate(
             ++cream_miss_streak_;
         }
 
-        if (cream_miss_streak_ <= 2) {
+        if (cream_miss_streak_ <= dlg_cfg->cream_miss_grace_frames) {
             verdict.status = DialogueStatus::WaitingDots;
             verdict.detail = "cream_miss_grace";
             return commit_verdict(verdict);
         }
-        if (cream_fallback_clicks_ >= kMaxCreamFallbackClicks) {
+        if (cream_fallback_clicks_ >= dlg_cfg->max_cream_fallback_clicks) {
             verdict.status = DialogueStatus::ReboundBlocked;
             verdict.detail = "cream_fallback_limit";
             return commit_verdict(verdict);
         }
         if (rebound_guard_.in_close_rebound_window(now_s) ||
-            (now_s - last_advance_s_) < kMinFallbackTapGapS) {
+            (now_s - last_advance_s_) < dlg_cfg->min_fallback_tap_gap_s) {
             verdict.status = DialogueStatus::ReboundBlocked;
             verdict.detail = "cream_fallback_cooldown";
             return commit_verdict(verdict);
@@ -443,7 +490,7 @@ DialogueVerdict DialogueService::evaluate(
                 verdict.detail = "broadcast_forbid_blocked";
                 return commit_verdict(verdict);
             }
-            ocr_broadcast_kw = has_broadcast_keyword(texts);
+            ocr_broadcast_kw = has_broadcast_keyword(texts, dlg_cfg->broadcast_keywords);
         }
 
         if (ocr_broadcast_kw) {
@@ -468,7 +515,7 @@ DialogueVerdict DialogueService::evaluate(
         }
 
         if (!idle_hud) {
-            if (dark_broadcast_tripped_ || dark_broadcast_clicks_ >= kMaxDarkBroadcastClicks) {
+            if (dark_broadcast_tripped_ || dark_broadcast_clicks_ >= dlg_cfg->max_dark_broadcast_clicks) {
                 dark_broadcast_tripped_ = true;
                 verdict.status = DialogueStatus::DarkBroadcastTripped;
                 verdict.dark_broadcast_clicks = dark_broadcast_clicks_;
@@ -484,7 +531,7 @@ DialogueVerdict DialogueService::evaluate(
                                               frame_cache_.dark_broadcast_gray.view(),
                                               {},
                                               1,
-                                              255.0) < kDarkBroadcastMinDiff) {
+                                              255.0) < dlg_cfg->dark_broadcast_min_diff) {
                 dark_broadcast_tripped_ = true;
                 verdict.status = DialogueStatus::DarkBroadcastTripped;
                 verdict.dark_broadcast_clicks = dark_broadcast_clicks_;
@@ -583,7 +630,8 @@ DialogueAdvanceResult DialogueService::advance(
         last_dark_broadcast_gray_ = Image::from_view(frame_cache_.dark_broadcast_gray.view());
         ++dark_broadcast_clicks_;
         res.verdict.dark_broadcast_clicks = dark_broadcast_clicks_;
-        if (dark_broadcast_clicks_ >= kMaxDarkBroadcastClicks) {
+        const auto dlg_cfg = load_dialogue_profile(ctx.resolver);
+        if (dark_broadcast_clicks_ >= dlg_cfg->max_dark_broadcast_clicks) {
             dark_broadcast_tripped_ = true;
         }
     }

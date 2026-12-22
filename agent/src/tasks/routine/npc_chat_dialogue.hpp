@@ -12,6 +12,16 @@ namespace petit::routine {
 
 enum class ChatPillKind { NormalReply, ChatEntry, Submenu, Exit, Skip };
 
+struct NpcChatProfile {
+    std::vector<std::string> talk_keywords = {"交谈", "对话", "聊天"};
+    double menu_reclick_cooldown_s = 1.6;
+    int max_cancel_streak = 3;
+    int max_empty_choice_streak = 3;
+    int max_nav_failures = 2;
+};
+
+NpcChatProfile load_npc_chat_profile(const TaskContext& ctx);
+
 std::string normalize_reply_key(std::string_view text);
 
 ChatPillKind classify_npc_choice(std::string_view text, std::string_view target_name);

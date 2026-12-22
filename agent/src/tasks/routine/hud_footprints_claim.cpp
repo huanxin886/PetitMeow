@@ -134,11 +134,15 @@ HudFootprintsClaimResult execute_hud_footprints_claim(TaskContext& ctx,
         }
     }
 
-    const Rect header_roi = map_720(*ctx.mapper, 30, 15, 260, 75);
-    const Rect daily_hint_roi = map_720(*ctx.mapper, 20, 92, 960, 198);
+    const auto fp_prof = routine::load_routine_profile(ctx);
+    const auto fp_sec = fp_prof.root().section("claim_footprints");
+    const Rect header_roi = fp_sec.read_mapped_rect720(*ctx.mapper, "header_roi", 30, 15, 260, 75);
+    const Rect daily_hint_roi = fp_sec.read_mapped_rect720(*ctx.mapper, "daily_banner_roi", 20, 92, 960, 198);
+    const auto header_kws = fp_sec.read_string_list("header_keywords", {"足迹手册", "络米足迹", "常驻"}, true);
+    const auto daily_kws = fp_sec.read_string_list("daily_banner_keywords", {"每日足迹行为", "今日已走过星球"}, true);
     auto is_still_in_fp = [&](const ImageView& fv) {
-        return routine::is_fp_header_frame(ctx, fv, header_roi) ||
-               routine::is_fp_daily_frame(ctx, fv, daily_hint_roi);
+        return routine::find_ocr_roi_vec(ctx, fv, header_roi, header_kws).has_value() ||
+               routine::find_ocr_roi_vec(ctx, fv, daily_hint_roi, daily_kws).has_value();
     };
 
     (void)ctx.touch->click(entry_pt->x, entry_pt->y);

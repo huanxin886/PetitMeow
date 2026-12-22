@@ -10,16 +10,6 @@
 
 namespace petit {
 
-namespace {
-
-constexpr int kMaxPlusClicksPerRound = 5;
-constexpr double kPlusClickSettleS = 0.12;
-constexpr double kPostConfirmSettleS = 0.35;
-constexpr double kAutoCraftWaitConfirmTimeoutS = 8.0;
-constexpr double kAutoCraftRoundTimeoutS = 24.0;
-
-} // namespace
-
 AssistCraftingConfig AssistCraftingConfig::from_json(std::string_view json_text) {
     AssistCraftingConfig cfg{};
     if (json_text.empty()) return cfg;
@@ -76,14 +66,19 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
         return res;
     }
 
+    const CraftProfile profile = CraftProfile::load(ctx.resolver);
+
     CraftingVision owned_vision;
     const CraftingVision* vision = injected_vision;
     if (vision == nullptr) {
         const CookingDetector* shared_cook = (ctx.vision != nullptr) ? &ctx.vision->cooking : nullptr;
         if (ctx.resolver != nullptr) {
-            (void)owned_vision.load_from_resolver(*ctx.resolver, shared_cook);
-        } else if (shared_cook != nullptr) {
-            owned_vision.set_shared_cooking(shared_cook);
+            (void)owned_vision.load_from_resolver(*ctx.resolver, shared_cook, &profile);
+        } else {
+            owned_vision.apply_profile(profile);
+            if (shared_cook != nullptr) {
+                owned_vision.set_shared_cooking(shared_cook);
+            }
         }
         vision = &owned_vision;
     }
@@ -243,7 +238,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
                 auto confirm_hit = vision->detect_confirm_button(fv, *ctx.mapper);
                 if (!confirm_hit.has_value()) {
                     const double wait_limit =
-                        (cfg.idle_timeout_s > 0.0) ? cfg.idle_timeout_s : kAutoCraftWaitConfirmTimeoutS;
+                        (cfg.idle_timeout_s > 0.0) ? cfg.idle_timeout_s : profile.wait_confirm_timeout_s;
                     if ((t - last_activity_t) >= wait_limit) {
                         res.stop_reason = (res.craft_starts > 0) ? "craft_menu_gone" : "confirm_not_found";
                         detail::emit_warn(ctx, res.craft_starts > 0
@@ -257,9 +252,9 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
 
                 last_activity_t = t;
                 PETIT_OP_SPAN(common::OpCategory::Action, "craft");
-                // 可选每轮自动点「+」拉满至最大 5 次制作（材料不足时在禁用态即时停手）。
+                // 可选每轮自动点「+」拉满至最大制作次数（材料不足时在禁用态即时停手）。
                 if (cfg.auto_max_batch) {
-                    for (int k = 0; k < kMaxPlusClicksPerRound && !ctx.should_stop(); ++k) {
+                    for (int k = 0; k < profile.max_plus_clicks && !ctx.should_stop(); ++k) {
                         const auto plus_pt =
                             vision->detect_quantity_plus_enabled(cur_frame.view(), *ctx.mapper, &(*confirm_hit));
                         if (!plus_pt.has_value()) {
@@ -267,7 +262,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
                         }
                         (void)ctx.touch->click(plus_pt->x, plus_pt->y);
                         ++res.plus_clicks;
-                        ctx.clock->sleep_s(kPlusClickSettleS);
+                        ctx.clock->sleep_s(profile.plus_settle_s);
                         if (ctx.should_stop()) break;
                         auto next_cap = ctx.frames->capture();
                         if (!next_cap.ok()) {
@@ -305,7 +300,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
                 round_started_t = start_t;
                 action_cooldown_until = start_t;
                 last_activity_t = start_t;
-                ctx.clock->sleep_s(kPostConfirmSettleS);
+                ctx.clock->sleep_s(profile.post_confirm_settle_s);
                 continue;
             }
         }
@@ -362,7 +357,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
             continue;
         }
 
-        if ((t - round_started_t) >= kAutoCraftRoundTimeoutS) {
+        if ((t - round_started_t) >= profile.round_timeout_s) {
             res.stop_reason = "round_timeout";
             break;
         }

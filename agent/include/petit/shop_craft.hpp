@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
@@ -61,6 +62,20 @@ struct CraftingStepDecision {
     double secondary_score = 0.0;
 };
 
+struct CraftProfile {
+    int max_plus_clicks = 5;
+    double plus_settle_s = 0.12;
+    double post_confirm_settle_s = 0.35;
+    double wait_confirm_timeout_s = 8.0;
+    double round_timeout_s = 24.0;
+    double confirm_cc = 0.76;
+    double done_title_cc = 0.76;
+    double continue_cc = 0.76;
+
+    [[nodiscard]] static CraftProfile from_view(common::TaskProfileView view);
+    [[nodiscard]] static CraftProfile load(const ResourceResolver* resolver);
+};
+
 class CraftingVision {
 public:
     static constexpr double kConfirmCcThreshold = 0.76;
@@ -80,7 +95,13 @@ public:
     static constexpr double kPlusEnabledGreyMaxRatio = 0.25;
 
     Result<bool> load_from_resolver(const ResourceResolver& resolver,
-                                    const CookingDetector* shared_cooking = nullptr);
+                                    const CookingDetector* shared_cooking = nullptr,
+                                    const CraftProfile* profile = nullptr);
+
+    void apply_profile(const CraftProfile& profile);
+    [[nodiscard]] double confirm_cc_threshold() const noexcept { return confirm_cc_threshold_; }
+    [[nodiscard]] double done_title_cc_threshold() const noexcept { return done_title_cc_threshold_; }
+    [[nodiscard]] double continue_cc_threshold() const noexcept { return continue_cc_threshold_; }
 
     void set_confirm_template(const Image& img, double scale_factor = 1.0);
     void set_done_title_template(const Image& img, double scale_factor = 1.0);
@@ -129,6 +150,9 @@ private:
     double confirm_tpl_scale_ = 1.0;
     double done_title_tpl_scale_ = 1.0;
     double continue_tpl_scale_ = 1.0;
+    double confirm_cc_threshold_ = kConfirmCcThreshold;
+    double done_title_cc_threshold_ = kDoneTitleCcThreshold;
+    double continue_cc_threshold_ = kContinueCcThreshold;
 
     const CookingDetector* shared_cooking_ = nullptr;
     CookingDetector own_cooking_;
@@ -238,10 +262,46 @@ bool shop_item_name_matches(std::string_view ocr_text, std::string_view target_n
 // 商店购买确认弹窗专用严格匹配：规范化与繁简/食材别名折叠后必须完全一致，禁止近似编辑距离或子串误买。
 bool shop_item_name_exact_matches(std::string_view ocr_text, std::string_view target_name);
 
+struct ShopProfile {
+    common::Rect720 tabs_bar_roi{450, 76, 800, 76};
+    common::Rect720 header_roi{20, 15, 260, 68};
+    common::Rect720 coin_balance_roi{980, 16, 200, 62};
+    common::Rect720 grid_roi{485, 138, 735, 580};
+    common::Rect720 goodbye_choices_roi{820, 95, 420, 425};
+    common::Point720 goodbye_option_pt{985.0, 386.0};
+    int max_scroll_steps_per_tab = 6;
+    double modal_open_timeout_s = 2.8;
+    double buy_settle_timeout_s = 5.0;
+    double reward_grace_after_close_s = 2.2;
+    std::vector<std::string> sold_out_keywords = {
+        "售罄", "已售罄", "售完", "已售完", "已购完",
+        "缺货", "库存不足", "已达上限", "sold out", "soldout",
+    };
+    std::vector<std::string> insufficient_keywords = {
+        "金币不足", "货币不足", "余额不足", "不足",
+        "insufficient", "not enough", "cannot afford",
+    };
+    std::vector<std::string> shop_pay_supplement = {
+        "兑换", "星钻", "星石", "点券", "结晶", "祈愿", "抽取", "解锁", "补足",
+        "top up", "top-up", "recharge", "exchange", "convert", "payment", "subscribe",
+    };
+    std::vector<std::string> reward_overlay_keywords = {
+        "获得物品", "点击屏幕继续", "点击继续",
+        "item obtained", "items obtained", "tap to continue", "click to continue",
+    };
+    std::vector<std::string> exit_overworld_keywords = {"活动中心", "足迹"};
+    std::vector<std::string> exit_menu_keywords = {"下次再来", "我想买", "我要卖"};
+    std::vector<std::string> exit_dialogue_keywords = {"格连", "再想想", "随时再来"};
+
+    [[nodiscard]] static const ShopProfile& defaults();
+    [[nodiscard]] static ShopProfile from_view(common::TaskProfileView view);
+    [[nodiscard]] static ShopProfile load(const ResourceResolver* resolver);
+};
+
 std::optional<int> parse_shop_price_or_coin(std::string_view raw);
-bool is_shop_sold_out_text(std::string_view raw);
-bool is_shop_insufficient_text(std::string_view raw);
-bool is_shop_forbidden_modal_text(std::string_view raw);
+bool is_shop_sold_out_text(std::string_view raw, const ShopProfile* profile = nullptr);
+bool is_shop_insufficient_text(std::string_view raw, const ShopProfile* profile = nullptr);
+bool is_shop_forbidden_modal_text(std::string_view raw, const ShopProfile* profile = nullptr);
 
 // #932 格连商店自动寻路对话选项分类（严禁误触出售/送礼/聊天/离开等非买东西分支）
 enum class ShopDialogueChoiceKind {
@@ -333,15 +393,15 @@ public:
     static constexpr double kNameOcrToCardCenterDx720 = 0.0;
     static constexpr double kNameOcrToCardCenterDy720 = -50.0;
 
-    static Rect tabs_bar_roi(const CoordMapper& mapper);
-    static Rect header_roi(const CoordMapper& mapper);
-    static Rect coin_balance_roi(const CoordMapper& mapper);
-    static Rect grid_roi(const CoordMapper& mapper);
-    static Rect goodbye_choices_roi(const CoordMapper& mapper);
+    static Rect tabs_bar_roi(const CoordMapper& mapper, const ShopProfile* profile = nullptr);
+    static Rect header_roi(const CoordMapper& mapper, const ShopProfile* profile = nullptr);
+    static Rect coin_balance_roi(const CoordMapper& mapper, const ShopProfile* profile = nullptr);
+    static Rect grid_roi(const CoordMapper& mapper, const ShopProfile* profile = nullptr);
+    static Rect goodbye_choices_roi(const CoordMapper& mapper, const ShopProfile* profile = nullptr);
 
     static Point shop_close_x_point(const CoordMapper& mapper);
     static Point dialogue_advance_point(const CoordMapper& mapper);
-    static Point goodbye_option_point(const CoordMapper& mapper);
+    static Point goodbye_option_point(const CoordMapper& mapper, const ShopProfile* profile = nullptr);
     static Point reward_dismiss_point(const CoordMapper& mapper);
 
     static std::optional<ShopTab> match_tab_label(std::string_view ocr_text);
@@ -361,9 +421,12 @@ public:
         const ImageView& frame_bgr,
         const std::vector<OcrHit>& grid_ocr_hits,
         std::string_view target_name,
-        const CoordMapper& mapper);
+        const CoordMapper& mapper,
+        const ShopProfile* profile = nullptr);
 
-    static Image compute_grid_signature(const ImageView& frame_bgr, const CoordMapper& mapper);
+    static Image compute_grid_signature(const ImageView& frame_bgr,
+                                        const CoordMapper& mapper,
+                                        const ShopProfile* profile = nullptr);
     static bool is_same_grid_signature(const ImageView& a, const ImageView& b);
 
     static std::optional<Rect> find_cream_dialog_bbox(const ImageView& frame_bgr,
@@ -387,7 +450,8 @@ public:
                                                   const ShopPurchaseModal& modal,
                                                   const std::vector<OcrHit>& modal_ocr_hits,
                                                   std::string_view target_name,
-                                                  std::optional<int> coin_balance = std::nullopt);
+                                                  std::optional<int> coin_balance = std::nullopt,
+                                                  const ShopProfile* profile = nullptr);
     // #1095 从购买确认弹窗持有量区域精确提取唯一持有数量（score>=0.90，[0-9]{1,7}，多重命中 fail-closed）
     static std::optional<int> extract_modal_owned_stock(const std::vector<OcrHit>& modal_ocr_hits,
                                                         const ShopPurchaseModal& modal);
@@ -400,7 +464,8 @@ public:
     static bool is_reward_overlay(const ImageView& frame_bgr,
                                   const CoordMapper& mapper,
                                   const CookingDetector* cooking = nullptr,
-                                  const std::vector<OcrHit>* ocr_hits = nullptr);
+                                  const std::vector<OcrHit>* ocr_hits = nullptr,
+                                  const ShopProfile* profile = nullptr);
     static std::optional<int> extract_coin_balance(const std::vector<OcrHit>& header_hits);
 };
 
@@ -439,7 +504,7 @@ struct ShopBulkBuyResult {
     std::string message;
 };
 
-ShopExitResult exit_shop_safely(TaskContext& ctx);
+ShopExitResult exit_shop_safely(TaskContext& ctx, const ShopProfile* profile = nullptr);
 ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& cfg);
 
 } // namespace petit

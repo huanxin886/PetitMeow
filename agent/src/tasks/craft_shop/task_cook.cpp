@@ -183,7 +183,7 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
 // ---- 主动连续做菜状态机入口 ----
 
 AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
-                                      const AutoCookTaskConfig& cfg,
+                                      const AutoCookTaskConfig& cfg_in,
                                       const MobileCookingVision* vision_override) {
     AutoCookTaskResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
@@ -193,11 +193,17 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         return res;
     }
 
+    const CookProfile profile = CookProfile::load(ctx.resolver);
+    AutoCookTaskConfig cfg = cfg_in;
+    profile.apply_defaults_to(cfg);
+
     MobileCookingVision owned_vision;
     const MobileCookingVision* vision_ptr = vision_override;
     if (vision_ptr == nullptr) {
         if (ctx.resolver != nullptr) {
-            (void)owned_vision.load_from_resolver(*ctx.resolver);
+            (void)owned_vision.load_from_resolver(*ctx.resolver, &profile);
+        } else {
+            owned_vision.apply_profile(profile);
         }
         vision_ptr = &owned_vision;
     }

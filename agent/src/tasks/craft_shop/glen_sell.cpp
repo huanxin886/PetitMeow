@@ -70,51 +70,99 @@ bool rect_contains_pt(const Rect& r, Point pt) noexcept {
     return pt.x >= r.x && pt.x < r.right() && pt.y >= r.y && pt.y < r.bottom();
 }
 
+Rect map_rect720(const CoordMapper& mapper, const common::Rect720& r) {
+    return detail::map_720(mapper, static_cast<double>(r.x), static_cast<double>(r.y),
+                           static_cast<double>(r.w), static_cast<double>(r.h));
+}
+
 } // namespace
 
 // ============================================================================
-// GlenSellVision
+// GlenSellProfile & GlenSellVision
 // ============================================================================
 
-Rect GlenSellVision::forbidden_sell_button_roi(const CoordMapper& mapper) {
-    return detail::map_720(mapper, kForbiddenSellX720, kForbiddenSellY720,
-                           kForbiddenSellW720, kForbiddenSellH720);
+const GlenSellProfile& GlenSellProfile::defaults() {
+    static const GlenSellProfile kDefaults{};
+    return kDefaults;
 }
 
-Rect GlenSellVision::bag_grid_roi(const CoordMapper& mapper) {
-    return detail::map_720(mapper, 880.0, 35.0, 315.0, 610.0);
+GlenSellProfile GlenSellProfile::from_view(common::TaskProfileView view) {
+    GlenSellProfile p{};
+    p.forbidden_sell_rect_hardguard = view.read_rect720("forbidden_sell_rect_hardguard", 620, 625, 250, 90);
+    p.grid_roi = view.read_rect720("grid_roi", 880, 35, 315, 610);
+    p.undonated_badge_roi = view.read_rect720("undonated_badge_roi", 545, 80, 105, 45);
+    p.stars_roi = view.read_rect720("stars_roi", 555, 115, 60, 75);
+    p.slider_qty_roi = view.read_rect720("slider_qty_roi", 625, 424, 220, 48);
+    p.bubble_name_roi = view.read_rect720("bubble_name_roi", 540, 120, 310, 120);
+    p.overworld_hud_roi = view.read_rect720("overworld_hud_roi", 820, 0, 460, 140);
+    p.slider_minus_pt = view.read_point720("slider_minus_pt", 623.0, 455.0);
+    p.slider_plus_pt = view.read_point720("slider_plus_pt", 845.0, 455.0);
+    p.slider_min_pt = view.read_point720("slider_min_pt", 658.0, 480.0);
+    p.undonated_keyword = view.read_string("undonated_keyword", p.undonated_keyword, /*allow_empty=*/true);
+    p.radiant_keyword = view.read_string("radiant_keyword", p.radiant_keyword, /*allow_empty=*/true);
+    p.click_sleep_s = view.read_double("click_sleep_s", p.click_sleep_s, 0.0, 5.0);
+    p.adj_sleep_s = view.read_double("adj_sleep_s", p.adj_sleep_s, 0.0, 5.0);
+    p.deselect_sleep_s = view.read_double("deselect_sleep_s", p.deselect_sleep_s, 0.0, 5.0);
+    return p;
 }
 
-Rect GlenSellVision::undonated_badge_roi(const CoordMapper& mapper) {
-    return detail::map_720(mapper, 545.0, 80.0, 105.0, 45.0);
+GlenSellProfile GlenSellProfile::load(const ResourceResolver* resolver) {
+    const auto profile = common::TaskProfile::load(resolver, "task_profiles/craft_shop.json");
+    return from_view(profile.root().section("glen_sell"));
 }
 
-Rect GlenSellVision::stars_roi(const CoordMapper& mapper) {
-    return detail::map_720(mapper, 555.0, 115.0, 60.0, 75.0);
+Rect GlenSellVision::forbidden_sell_button_roi(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    return map_rect720(mapper, p.forbidden_sell_rect_hardguard);
 }
 
-Rect GlenSellVision::slider_qty_roi(const CoordMapper& mapper) {
-    return detail::map_720(mapper, 625.0, 424.0, 220.0, 48.0);
+Rect GlenSellVision::bag_grid_roi(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    return map_rect720(mapper, p.grid_roi);
 }
 
-Rect GlenSellVision::bubble_name_roi(const CoordMapper& mapper) {
-    return detail::map_720(mapper, 540.0, 120.0, 310.0, 120.0);
+Rect GlenSellVision::undonated_badge_roi(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    return map_rect720(mapper, p.undonated_badge_roi);
 }
 
-Point GlenSellVision::slider_minus_point(const CoordMapper& mapper) {
-    return detail::map_pt_720(mapper, 623.0, 455.0);
+Rect GlenSellVision::stars_roi(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    return map_rect720(mapper, p.stars_roi);
 }
 
-Point GlenSellVision::slider_plus_point(const CoordMapper& mapper) {
-    return detail::map_pt_720(mapper, 845.0, 455.0);
+Rect GlenSellVision::slider_qty_roi(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    return map_rect720(mapper, p.slider_qty_roi);
 }
 
-Point GlenSellVision::slider_min_point(const CoordMapper& mapper) {
-    return detail::map_pt_720(mapper, 658.0, 480.0);
+Rect GlenSellVision::bubble_name_roi(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    return map_rect720(mapper, p.bubble_name_roi);
 }
 
-std::vector<Rect> GlenSellVision::compute_grid_slot_rects(const CoordMapper& mapper) {
-    const Rect g = bag_grid_roi(mapper);
+Rect GlenSellVision::overworld_hud_roi(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    return map_rect720(mapper, p.overworld_hud_roi);
+}
+
+Point GlenSellVision::slider_minus_point(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& pt = (profile != nullptr ? *profile : GlenSellProfile::defaults()).slider_minus_pt;
+    return detail::map_pt_720(mapper, pt.x, pt.y);
+}
+
+Point GlenSellVision::slider_plus_point(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& pt = (profile != nullptr ? *profile : GlenSellProfile::defaults()).slider_plus_pt;
+    return detail::map_pt_720(mapper, pt.x, pt.y);
+}
+
+Point GlenSellVision::slider_min_point(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const auto& pt = (profile != nullptr ? *profile : GlenSellProfile::defaults()).slider_min_pt;
+    return detail::map_pt_720(mapper, pt.x, pt.y);
+}
+
+std::vector<Rect> GlenSellVision::compute_grid_slot_rects(const CoordMapper& mapper, const GlenSellProfile* profile) {
+    const Rect g = bag_grid_roi(mapper, profile);
     std::vector<Rect> rects;
     rects.reserve(kGridCols * kGridVisibleRows);
     const double cell_w = static_cast<double>(g.w) / static_cast<double>(kGridCols);
@@ -132,22 +180,28 @@ std::vector<Rect> GlenSellVision::compute_grid_slot_rects(const CoordMapper& map
     return rects;
 }
 
-bool GlenSellVision::is_point_in_forbidden_sell_zone(Point pt, const CoordMapper& mapper) {
-    return rect_contains_pt(forbidden_sell_button_roi(mapper), pt);
+bool GlenSellVision::is_point_in_forbidden_sell_zone(Point pt,
+                                                     const CoordMapper& mapper,
+                                                     const GlenSellProfile* profile) {
+    return rect_contains_pt(forbidden_sell_button_roi(mapper, profile), pt);
 }
 
-bool GlenSellVision::safe_glen_click(TaskContext& ctx, Point pt) {
+bool GlenSellVision::safe_glen_click(TaskContext& ctx, Point pt, const GlenSellProfile* profile) {
     if (!ctx.touch || !ctx.mapper) return false;
-    if (is_point_in_forbidden_sell_zone(pt, *ctx.mapper)) {
+    if (is_point_in_forbidden_sell_zone(pt, *ctx.mapper, profile)) {
         detail::emit_err(ctx, "安全拦截：禁止点击格连「出售」确认按钮禁区");
         return false;
     }
     return ctx.touch->click(pt.x, pt.y);
 }
 
-bool GlenSellVision::safe_glen_swipe(TaskContext& ctx, Point from, Point to, int duration_ms) {
+bool GlenSellVision::safe_glen_swipe(TaskContext& ctx,
+                                     Point from,
+                                     Point to,
+                                     int duration_ms,
+                                     const GlenSellProfile* profile) {
     if (!ctx.touch || !ctx.mapper) return false;
-    const Rect f = forbidden_sell_button_roi(*ctx.mapper);
+    const Rect f = forbidden_sell_button_roi(*ctx.mapper, profile);
     const Rect padded{f.x - 8, f.y - 8, f.w + 16, f.h + 16};
     for (int i = 0; i <= 16; ++i) {
         const double t = static_cast<double>(i) / 16.0;
@@ -163,9 +217,11 @@ bool GlenSellVision::safe_glen_swipe(TaskContext& ctx, Point from, Point to, int
     return ctx.touch->swipe(from.x, from.y, to.x, to.y, duration_ms);
 }
 
-Image GlenSellVision::compute_bag_grid_signature(const ImageView& frame_bgr, const CoordMapper& mapper) {
+Image GlenSellVision::compute_bag_grid_signature(const ImageView& frame_bgr,
+                                                 const CoordMapper& mapper,
+                                                 const GlenSellProfile* profile) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return Image{};
-    const Rect r = bag_grid_roi(mapper).clamped(frame_bgr.width(), frame_bgr.height());
+    const Rect r = bag_grid_roi(mapper, profile).clamped(frame_bgr.width(), frame_bgr.height());
     if (r.w < 8 || r.h < 8) return Image{};
     constexpr int kSigW = 32;
     constexpr int kSigH = 32;
@@ -253,22 +309,26 @@ bool GlenSellVision::is_tile_occupied(const ImageView& frame_bgr, const Rect& ti
 
 bool GlenSellVision::detect_undonated_badge(const ImageView& frame_bgr,
                                             const std::vector<OcrHit>& bubble_ocr_hits,
-                                            const CoordMapper& mapper) {
-    for (const auto& h : bubble_ocr_hits) {
-        if (zh_text_matches(h.text, "未捐赠")) {
-            return true;
+                                            const CoordMapper& mapper,
+                                            const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    if (!p.undonated_keyword.empty()) {
+        for (const auto& h : bubble_ocr_hits) {
+            if (zh_text_matches(h.text, p.undonated_keyword)) {
+                return true;
+            }
         }
     }
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
-    const Rect r = undonated_badge_roi(mapper).clamped(frame_bgr.width(), frame_bgr.height());
+    const Rect r = undonated_badge_roi(mapper, profile).clamped(frame_bgr.width(), frame_bgr.height());
     if (r.empty()) return false;
 
     int green_px = 0;
     for (int y = r.y; y < r.bottom(); ++y) {
         const std::uint8_t* row = frame_bgr.row(y);
         for (int x = r.x; x < r.right(); ++x) {
-            const std::uint8_t* p = row + x * frame_bgr.channels();
-            const int b = p[0], g = p[1], red = p[2];
+            const std::uint8_t* px = row + x * frame_bgr.channels();
+            const int b = px[0], g = px[1], red = px[2];
             if (g >= 145 && (g - red) >= 35 && (g - b) >= 25) {
                 ++green_px;
             }
@@ -277,9 +337,11 @@ bool GlenSellVision::detect_undonated_badge(const ImageView& frame_bgr,
     return static_cast<double>(green_px) / static_cast<double>(r.w * r.h) >= 0.10;
 }
 
-int GlenSellVision::detect_golden_stars(const ImageView& frame_bgr, const CoordMapper& mapper) {
+int GlenSellVision::detect_golden_stars(const ImageView& frame_bgr,
+                                        const CoordMapper& mapper,
+                                        const GlenSellProfile* profile) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return 0;
-    const Rect r = stars_roi(mapper).clamped(frame_bgr.width(), frame_bgr.height());
+    const Rect r = stars_roi(mapper, profile).clamped(frame_bgr.width(), frame_bgr.height());
     if (r.w < 6 || r.h < 9) return 0;
 
     // 纵切 3 等分带，统计各带金色星标像素占比（支持 1~3 星垂直/斜向排列）
@@ -308,8 +370,9 @@ int GlenSellVision::detect_golden_stars(const ImageView& frame_bgr, const CoordM
 }
 
 std::optional<GlenSliderQty> GlenSellVision::parse_slider_qty_pair(const std::vector<OcrHit>& ocr_hits,
-                                                                   const CoordMapper& mapper) {
-    const Rect roi = slider_qty_roi(mapper);
+                                                                   const CoordMapper& mapper,
+                                                                   const GlenSellProfile* profile) {
+    const Rect roi = slider_qty_roi(mapper, profile);
     std::optional<GlenSliderQty> best;
     double best_score = -1.0;
     for (const auto& h : ocr_hits) {
@@ -325,14 +388,18 @@ std::optional<GlenSliderQty> GlenSellVision::parse_slider_qty_pair(const std::ve
 }
 
 std::optional<int> GlenSellVision::parse_slider_qty(const std::vector<OcrHit>& ocr_hits,
-                                                    const CoordMapper& mapper) {
-    const auto pair = parse_slider_qty_pair(ocr_hits, mapper);
+                                                    const CoordMapper& mapper,
+                                                    const GlenSellProfile* profile) {
+    const auto pair = parse_slider_qty_pair(ocr_hits, mapper, profile);
     return pair.has_value() ? std::optional<int>(pair->selected) : std::nullopt;
 }
 
-bool GlenSellVision::detect_radiant_text(const std::vector<OcrHit>& ocr_hits) {
+bool GlenSellVision::detect_radiant_text(const std::vector<OcrHit>& ocr_hits,
+                                         const GlenSellProfile* profile) {
+    const auto& p = (profile != nullptr) ? *profile : GlenSellProfile::defaults();
+    if (p.radiant_keyword.empty()) return false;
     for (const auto& h : ocr_hits) {
-        if (zh_text_matches(h.text, "焕彩")) {
+        if (zh_text_matches(h.text, p.radiant_keyword)) {
             return true;
         }
     }
@@ -372,6 +439,8 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
         res.message = "格连每日渔获自动勾选依赖 PP-OCR，当前未初始化 OCR 引擎";
         return res;
     }
+
+    const GlenSellProfile profile = GlenSellProfile::load(ctx.resolver);
 
     HarvestCatalog owned_catalog;
     const HarvestCatalog* catalog = injected_catalog;
@@ -456,7 +525,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
     };
 
     auto is_on_overworld_hud = [&](const ImageView& frame) -> bool {
-        const Rect hud_roi = detail::map_720(*ctx.mapper, 820.0, 0.0, 460.0, 140.0)
+        const Rect hud_roi = GlenSellVision::overworld_hud_roi(*ctx.mapper, &profile)
                                  .clamped(frame.width(), frame.height());
         const auto hud_hits = detail::ocr_roi(ctx, frame, hud_roi);
         for (const auto& h : hud_hits) {
@@ -479,7 +548,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
         return res;
     }
 
-    const auto slot_rects = GlenSellVision::compute_grid_slot_rects(*ctx.mapper);
+    const auto slot_rects = GlenSellVision::compute_grid_slot_rects(*ctx.mapper, &profile);
     for (int page = 0; page < cfg.max_scroll_pages && !ctx.should_stop(); ++page) {
         PETIT_OP_ROUND(ctx);
         if (!check_glen_net(cur_frame, false)) {
@@ -494,7 +563,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
             return res;
         }
 
-        const Image prev_sig = GlenSellVision::compute_bag_grid_signature(cur_frame.view(), *ctx.mapper);
+        const Image prev_sig = GlenSellVision::compute_bag_grid_signature(cur_frame.view(), *ctx.mapper, &profile);
 
         for (const Rect& tile : slot_rects) {
             if (ctx.should_stop()) break;
@@ -525,14 +594,14 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
             }
 
             // 点击格子弹出详情与滑块（走安全禁区拦截）
-            if (!GlenSellVision::safe_glen_click(ctx, tile.center())) {
+            if (!GlenSellVision::safe_glen_click(ctx, tile.center(), &profile)) {
                 res.ok = false;
                 res.stop_reason = "forbidden_sell_zone_blocked";
                 res.message = "触控落点命中出售按钮禁区，已中止";
                 res.summary = planner.summary();
                 return res;
             }
-            ctx.clock->sleep_s(0.32);
+            ctx.clock->sleep_s(profile.click_sleep_s);
 
             auto cap_b = ctx.frames->capture();
             if (!cap_b.ok()) {
@@ -544,15 +613,15 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
             }
             cur_frame = std::move(cap_b.value);
 
-            const auto name_hits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::bubble_name_roi(*ctx.mapper));
-            const auto qty_hits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::slider_qty_roi(*ctx.mapper));
-            const auto slider_pair = GlenSellVision::parse_slider_qty_pair(qty_hits, *ctx.mapper);
+            const auto name_hits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::bubble_name_roi(*ctx.mapper, &profile));
+            const auto qty_hits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::slider_qty_roi(*ctx.mapper, &profile));
+            const auto slider_pair = GlenSellVision::parse_slider_qty_pair(qty_hits, *ctx.mapper, &profile);
 
             GlenSlotObservation obs{};
             obs.already_selected = false;
-            obs.is_undonated = GlenSellVision::detect_undonated_badge(cur_frame.view(), name_hits, *ctx.mapper);
-            obs.is_radiant = GlenSellVision::detect_radiant_text(name_hits);
-            obs.star_count = GlenSellVision::detect_golden_stars(cur_frame.view(), *ctx.mapper);
+            obs.is_undonated = GlenSellVision::detect_undonated_badge(cur_frame.view(), name_hits, *ctx.mapper, &profile);
+            obs.is_radiant = GlenSellVision::detect_radiant_text(name_hits, &profile);
+            obs.star_count = GlenSellVision::detect_golden_stars(cur_frame.view(), *ctx.mapper, &profile);
             obs.tile_stock = tile_stock;
             if (slider_pair.has_value()) {
                 obs.bubble_stock = slider_pair->total.value_or(slider_pair->selected);
@@ -560,7 +629,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
 
             for (const auto& h : name_hits) {
                 const std::string t = common::trim_ascii(h.text);
-                if (t.empty() || zh_text_matches(t, "未捐赠")) continue;
+                if (t.empty() || (!profile.undonated_keyword.empty() && zh_text_matches(t, profile.undonated_keyword))) continue;
                 if (obs.raw_name.empty() || h.score > obs.ocr_score) {
                     obs.raw_name = t;
                     obs.ocr_score = h.score;
@@ -575,8 +644,8 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
                 // 反选回退：点击右上角橙色 '-' 取消选中
                 const Point deselect_pt{tile.x + tile.w * 84 / 100, tile.y + tile.h * 16 / 100};
                 if (GlenSellVision::is_tile_selected(cur_frame.view(), tile, *ctx.mapper)) {
-                    (void)GlenSellVision::safe_glen_click(ctx, deselect_pt);
-                    ctx.clock->sleep_s(0.25);
+                    (void)GlenSellVision::safe_glen_click(ctx, deselect_pt, &profile);
+                    ctx.clock->sleep_s(profile.deselect_sleep_s);
                     if (auto cap_d = ctx.frames->capture(); cap_d.ok()) {
                         cur_frame = std::move(cap_d.value);
                     }
@@ -599,22 +668,22 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
                     : kMinSliderAdjustSteps;
             for (int step = 0; step < max_steps && cur_qty.has_value() && *cur_qty != dec.target_qty && !ctx.should_stop(); ++step) {
                 const Point adj_pt = (*cur_qty > dec.target_qty)
-                                         ? GlenSellVision::slider_minus_point(*ctx.mapper)
-                                         : GlenSellVision::slider_plus_point(*ctx.mapper);
-                (void)GlenSellVision::safe_glen_click(ctx, adj_pt);
-                ctx.clock->sleep_s(0.16);
+                                         ? GlenSellVision::slider_minus_point(*ctx.mapper, &profile)
+                                         : GlenSellVision::slider_plus_point(*ctx.mapper, &profile);
+                (void)GlenSellVision::safe_glen_click(ctx, adj_pt, &profile);
+                ctx.clock->sleep_s(profile.adj_sleep_s);
                 auto cap_q = ctx.frames->capture();
                 if (!cap_q.ok()) break;
                 cur_frame = std::move(cap_q.value);
-                const auto qhits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::slider_qty_roi(*ctx.mapper));
-                const auto qpair = GlenSellVision::parse_slider_qty_pair(qhits, *ctx.mapper);
+                const auto qhits = detail::ocr_roi(ctx, cur_frame.view(), GlenSellVision::slider_qty_roi(*ctx.mapper, &profile));
+                const auto qpair = GlenSellVision::parse_slider_qty_pair(qhits, *ctx.mapper, &profile);
                 cur_qty = qpair.has_value() ? std::optional<int>(qpair->selected) : std::nullopt;
             }
 
             if (!cur_qty.has_value() || *cur_qty != dec.target_qty) {
                 const Point deselect_pt{tile.x + tile.w * 84 / 100, tile.y + tile.h * 16 / 100};
-                (void)GlenSellVision::safe_glen_click(ctx, deselect_pt);
-                ctx.clock->sleep_s(0.25);
+                (void)GlenSellVision::safe_glen_click(ctx, deselect_pt, &profile);
+                ctx.clock->sleep_s(profile.deselect_sleep_s);
                 if (auto cap_d = ctx.frames->capture(); cap_d.ok()) {
                     cur_frame = std::move(cap_d.value);
                 }
@@ -630,11 +699,11 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
         }
 
         if (ctx.should_stop() || page + 1 >= cfg.max_scroll_pages) break;
-        const Rect groi = GlenSellVision::bag_grid_roi(*ctx.mapper);
+        const Rect groi = GlenSellVision::bag_grid_roi(*ctx.mapper, &profile);
         const int sx = groi.x + groi.w / 2;
         const int y_low = groi.y + static_cast<int>(std::lround(groi.h * 0.78));
         const int y_high = groi.y + static_cast<int>(std::lround(groi.h * 0.24));
-        if (!GlenSellVision::safe_glen_swipe(ctx, Point{sx, y_low}, Point{sx, y_high}, 320)) {
+        if (!GlenSellVision::safe_glen_swipe(ctx, Point{sx, y_low}, Point{sx, y_high}, 320, &profile)) {
             res.ok = false;
             res.stop_reason = "forbidden_sell_zone_blocked";
             res.message = "翻页滑动轨迹穿过出售按钮禁区，已中止";
@@ -645,7 +714,7 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
         auto next_cap = ctx.frames->capture();
         if (!next_cap.ok()) break;
         cur_frame = std::move(next_cap.value);
-        const Image next_sig = GlenSellVision::compute_bag_grid_signature(cur_frame.view(), *ctx.mapper);
+        const Image next_sig = GlenSellVision::compute_bag_grid_signature(cur_frame.view(), *ctx.mapper, &profile);
         if (ShopVision::is_same_grid_signature(prev_sig.view(), next_sig.view())) {
             break;
         }

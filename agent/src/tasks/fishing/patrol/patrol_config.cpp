@@ -329,6 +329,7 @@ bool parse_patrol_config_fields(const JsonValue& obj,
             if (strict) return fail("CONFIG_TYPE_MISMATCH", "字段 resupply_recipe 必须为字符串");
         } else if (!v->as_string().empty()) {
             cfg.resupply_recipe = v->as_string();
+            cfg.has_explicit_resupply_recipe = true;
         }
     }
     if (const JsonValue* v = obj.find("resupply_max_quality"); v != nullptr) {

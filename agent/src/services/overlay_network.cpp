@@ -4,12 +4,16 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "overlay_network_internal.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/services/phone_menu.hpp"
@@ -20,59 +24,96 @@ namespace {
 
 constexpr double kModalCenterX720 = 640.0;
 constexpr double kModalCenterY720 = 360.0;
-constexpr double kRightReconnectFallbackX720 = 752.0;
-constexpr double kRightReconnectFallbackY720 = 454.0;
 
-constexpr std::array<std::string_view, 22> kDisconnectKeywords = {
-    "网络异常", "网络波动", "网络连接异常", "网络连接失败", "网络连接中断",
-    "网络连接已断开", "网络断开", "网络中断", "网络错误", "连接异常",
-    "连接已断开", "连接断开", "连接中断", "连接超时", "连接失败",
-    "与服务器断开", "服务器连接失败", "服务器断开", "请重新登录", "重新登录(",
-    "请检查网络", "断线重连",
+std::vector<std::string> to_lower_list(std::vector<std::string> items) {
+    for (auto& s : items) {
+        s = common::to_lower_ascii(s);
+    }
+    return items;
+}
+
+struct L2OverlayProfilePair {
+    std::shared_ptr<const detail::OverlayGuardProfile> guard;
+    std::shared_ptr<const detail::OverlayNetworkProfile> net;
 };
 
-constexpr std::array<std::string_view, 2> kExplicitReconnectButtons = {
-    "重新连接", "重连",
-};
+const L2OverlayProfilePair& default_overlay_profiles() {
+    static const L2OverlayProfilePair kDef{
+        std::make_shared<const detail::OverlayGuardProfile>(),
+        std::make_shared<const detail::OverlayNetworkProfile>(),
+    };
+    return kDef;
+}
 
-constexpr std::array<std::string_view, 2> kGenericReconnectButtons = {
-    "重新登录", "重试",
-};
+L2OverlayProfilePair load_overlay_profiles_cached(const ResourceResolver* resolver) {
+    if (resolver == nullptr) {
+        return default_overlay_profiles();
+    }
+    struct CacheEntry {
+        std::string fingerprint;
+        L2OverlayProfilePair pair;
+    };
+    static std::mutex g_mtx;
+    static CacheEntry g_cache;
+    const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/l2_guards.json");
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        if (g_cache.fingerprint == fp &&
+            g_cache.pair.guard != nullptr && g_cache.pair.net != nullptr) {
+            return g_cache.pair;
+        }
+    }
 
-constexpr std::array<std::string_view, 2> kConfirmButtons = {
-    "确定", "确认",
-};
+    const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
+    const auto gsec = prof.root().section("overlay_guard");
+    const auto nsec = prof.root().section("overlay_network");
 
-constexpr std::array<std::string_view, 5> kExitButtonForbid = {
-    "退出游戏", "退出", "离开", "关闭游戏", "取消",
-};
+    auto g = std::make_shared<detail::OverlayGuardProfile>();
+    const detail::OverlayGuardProfile gdef{};
+    g->pure_exit_confirm_keywords =
+        gsec.read_string_list("pure_exit_confirm_keywords", gdef.pure_exit_confirm_keywords, true);
+    g->reward_owned_prefix = gsec.read_string("reward_owned_prefix", gdef.reward_owned_prefix, /*allow_empty=*/true);
+    g->reward_owned_min_score = gsec.read_double("reward_owned_min_score", gdef.reward_owned_min_score, 0.0, 1.0);
+    g->max_reward_detail_recoveries =
+        gsec.read_int("max_reward_detail_recoveries", gdef.max_reward_detail_recoveries, 0, 10);
+    g->dismiss_sleep_s = gsec.read_double("dismiss_sleep_s", gdef.dismiss_sleep_s, 0.05, 5.0);
+    g->friend_summary_sleep_s = gsec.read_double("friend_summary_sleep_s", gdef.friend_summary_sleep_s, 0.05, 5.0);
+    g->call_hangup_sleep_s = gsec.read_double("call_hangup_sleep_s", gdef.call_hangup_sleep_s, 0.05, 5.0);
 
-constexpr std::array<std::string_view, 3> kLeftExitButtons = {
-    "退出游戏", "退出", "离开",
-};
+    auto n = std::make_shared<detail::OverlayNetworkProfile>();
+    const detail::OverlayNetworkProfile ndef{};
+    const auto center_pt = nsec.read_point720("modal_center_720", ndef.modal_center_x_720, ndef.modal_center_y_720);
+    n->modal_center_x_720 = center_pt.x;
+    n->modal_center_y_720 = center_pt.y;
+    const auto fb_pt = nsec.read_point720(
+        "right_reconnect_fallback_720", ndef.right_reconnect_fallback_x_720, ndef.right_reconnect_fallback_y_720);
+    n->right_reconnect_fallback_x_720 = fb_pt.x;
+    n->right_reconnect_fallback_y_720 = fb_pt.y;
+    n->button_min_y_720 = nsec.read_double("button_min_y_720", ndef.button_min_y_720, 0.0, 720.0);
+    n->retry_click_cooldown_s = nsec.read_double("retry_click_cooldown_s", ndef.retry_click_cooldown_s, 0.2, 30.0);
+    n->ready_streak_need = nsec.read_int("ready_streak_need", ndef.ready_streak_need, 1, 10);
+    n->disconnect_keywords = nsec.read_string_list("disconnect_keywords", ndef.disconnect_keywords, true);
+    n->explicit_reconnect_btns = nsec.read_string_list("explicit_reconnect_btns", ndef.explicit_reconnect_btns, true);
+    n->generic_reconnect_btns = nsec.read_string_list("generic_reconnect_btns", ndef.generic_reconnect_btns, true);
+    n->confirm_btns = nsec.read_string_list("confirm_btns", ndef.confirm_btns, true);
+    n->exit_button_forbid = nsec.read_string_list("exit_button_forbid", ndef.exit_button_forbid, true);
+    n->left_exit_btns = nsec.read_string_list("left_exit_btns", ndef.left_exit_btns, true);
+    n->remote_login_risk = to_lower_list(nsec.read_string_list("remote_login_risk", ndef.remote_login_risk, true));
+    n->captcha_risk = to_lower_list(nsec.read_string_list("captcha_risk", ndef.captcha_risk, true));
+    n->account_restrict_risk =
+        to_lower_list(nsec.read_string_list("account_restrict_risk", ndef.account_restrict_risk, true));
+    n->soft_manual_login_risk =
+        to_lower_list(nsec.read_string_list("soft_manual_login_risk", ndef.soft_manual_login_risk, true));
+    n->title_reentry_keywords = nsec.read_string_list("title_reentry_keywords", ndef.title_reentry_keywords, true);
 
-constexpr std::array<std::string_view, 15> kRemoteLoginRisk = {
-    "异地登录", "顶号", "其他设备登录", "已在其他设备", "登录状态已失效",
-    "被迫下线", "别处登录", "在别处登录", "强制下线", "被踢下线",
-    "账号已下线", "登录已失效", "登录失效", "登录已过期", "session expired",
-};
-
-constexpr std::array<std::string_view, 6> kCaptchaRisk = {
-    "图形验证码", "滑动验证", "行为验证", "安全验证", "人机验证", "请完成验证",
-};
-
-constexpr std::array<std::string_view, 5> kAccountRestrictRisk = {
-    "账号异常", "账号封禁", "封停", "风险提示", "环境异常",
-};
-
-constexpr std::array<std::string_view, 7> kSoftManualLoginRisk = {
-    "验证码", "密码登录", "扫码登录", "账号登录", "手机登录", "请输入密码", "切换账号",
-};
-
-constexpr std::array<std::string_view, 8> kTitleReentryKeywords = {
-    "开始游戏", "開始遊戲", "点击开始", "Start Game",
-    "进入游戏", "進入遊戲", "点击进入", "Tap to Enter",
-};
+    L2OverlayProfilePair out{std::move(g), std::move(n)};
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_cache.fingerprint = fp;
+        g_cache.pair = out;
+    }
+    return out;
+}
 
 double clamp_vscale(double vscale) noexcept {
     if (!std::isfinite(vscale) || vscale <= 0.0) {
@@ -99,9 +140,14 @@ Rect map_centered_modal_rect(const CoordMapper& mapper,
     });
 }
 
-Point map_centered_modal_point(const CoordMapper& mapper, double x_720, double y_720, double vscale) {
+Point map_centered_modal_point(const CoordMapper& mapper,
+                               double x_720,
+                               double y_720,
+                               double vscale,
+                               double cx_720 = kModalCenterX720,
+                               double cy_720 = kModalCenterY720) {
     const double vs = clamp_vscale(vscale);
-    return mapper.map_point({Anchor::Center, x_720 - kModalCenterX720, (y_720 - kModalCenterY720) * vs});
+    return mapper.map_point({Anchor::Center, x_720 - cx_720, (y_720 - cy_720) * vs});
 }
 
 std::string extract_cjk_only(std::string_view text) {
@@ -132,8 +178,10 @@ std::string extract_cjk_only(std::string_view text) {
     return out;
 }
 
-bool is_network_forbidden_button(std::string_view text, const perception::UiLexicon& lexicon) {
-    return common::contains_any(text, kExitButtonForbid) ||
+bool is_network_forbidden_button(std::string_view text,
+                                 const perception::UiLexicon& lexicon,
+                                 const detail::OverlayNetworkProfile& cfg) {
+    return common::contains_any(text, cfg.exit_button_forbid) ||
            lexicon.contains_any(text, perception::LexiconCategory::BattlePassPayForbid);
 }
 
@@ -151,17 +199,26 @@ bool is_main_world_after_reconnect(ServiceContext& ctx, perception::FramePercept
 
 namespace detail {
 
-std::string detect_manual_login_risk(std::string_view joined_lower) {
-    if (common::contains_any(joined_lower, kRemoteLoginRisk)) {
+std::shared_ptr<const OverlayGuardProfile> load_overlay_guard_profile(const ResourceResolver* resolver) {
+    return load_overlay_profiles_cached(resolver).guard;
+}
+
+std::shared_ptr<const OverlayNetworkProfile> load_overlay_network_profile(const ResourceResolver* resolver) {
+    return load_overlay_profiles_cached(resolver).net;
+}
+
+std::string detect_manual_login_risk(std::string_view joined_lower,
+                                     const OverlayNetworkProfile& cfg) {
+    if (common::contains_any(joined_lower, cfg.remote_login_risk)) {
         return "remote_login";
     }
-    if (common::contains_any(joined_lower, kAccountRestrictRisk)) {
+    if (common::contains_any(joined_lower, cfg.account_restrict_risk)) {
         return "account_restricted";
     }
-    if (common::contains_any(joined_lower, kCaptchaRisk)) {
+    if (common::contains_any(joined_lower, cfg.captcha_risk)) {
         return "security_captcha";
     }
-    if (common::contains_any(joined_lower, kSoftManualLoginRisk)) {
+    if (common::contains_any(joined_lower, cfg.soft_manual_login_risk)) {
         return (joined_lower.find("验证码") != std::string_view::npos) ? "security_captcha" : "manual_login";
     }
     return {};
@@ -169,11 +226,14 @@ std::string detect_manual_login_risk(std::string_view joined_lower) {
 
 std::optional<Point> locate_safe_reconnect_button(const std::vector<OcrHit>& hits,
                                                   const CoordMapper& mapper,
-                                                  const perception::UiLexicon& lexicon) {
+                                                  const perception::UiLexicon& lexicon,
+                                                  const OverlayNetworkProfile& cfg) {
     const double vscale = clamp_vscale(mapper.vertical_scale());
     const double sc = std::max(0.25, mapper.scale());
     const Point center_pt = mapper.map_point({Anchor::Center, 0.0, 0.0});
-    const int button_min_y = map_centered_modal_point(mapper, kModalCenterX720, 390.0, vscale).y;
+    const int button_min_y = map_centered_modal_point(
+        mapper, cfg.modal_center_x_720, cfg.button_min_y_720, vscale,
+        cfg.modal_center_x_720, cfg.modal_center_y_720).y;
     const int left_exit_max_x = center_pt.x - static_cast<int>(std::lround(20.0 * sc));
     const int safe_right_min_x = center_pt.x - static_cast<int>(std::lround(5.0 * sc));
     const int forbid_x_margin = std::max(24, static_cast<int>(std::lround(100.0 * sc)));
@@ -191,10 +251,10 @@ std::optional<Point> locate_safe_reconnect_button(const std::vector<OcrHit>& hit
             continue;
         }
         const Point c = h.box.center();
-        if (c.y >= button_min_y && is_network_forbidden_button(t, lexicon)) {
+        if (c.y >= button_min_y && is_network_forbidden_button(t, lexicon, cfg)) {
             forbidden_centers.push_back(c);
             if (!left_exit_cx.has_value() && c.x < left_exit_max_x &&
-                common::contains_any(t, kLeftExitButtons)) {
+                common::contains_any(t, cfg.left_exit_btns)) {
                 left_exit_cx = c.x;
             }
         }
@@ -212,7 +272,7 @@ std::optional<Point> locate_safe_reconnect_button(const std::vector<OcrHit>& hit
         return true;
     };
 
-    const bool has_body = common::contains_any(joined, kDisconnectKeywords);
+    const bool has_body = common::contains_any(joined, cfg.disconnect_keywords);
     std::optional<Point> generic_btn;
     for (const auto& h : hits) {
         if (h.box.empty()) {
@@ -223,13 +283,13 @@ std::optional<Point> locate_safe_reconnect_button(const std::vector<OcrHit>& hit
             continue;
         }
         const std::string_view t = common::trim_ascii_view(h.text);
-        if (t.empty() || is_network_forbidden_button(t, lexicon)) {
+        if (t.empty() || is_network_forbidden_button(t, lexicon, cfg)) {
             continue;
         }
-        if (common::contains_any(t, kExplicitReconnectButtons) && safe_from_forbidden(c)) {
+        if (common::contains_any(t, cfg.explicit_reconnect_btns) && safe_from_forbidden(c)) {
             return c;
         }
-        if (!generic_btn.has_value() && common::contains_any(t, kGenericReconnectButtons) &&
+        if (!generic_btn.has_value() && common::contains_any(t, cfg.generic_reconnect_btns) &&
             safe_from_forbidden(c)) {
             generic_btn = c;
         }
@@ -250,11 +310,13 @@ std::optional<Point> locate_safe_reconnect_button(const std::vector<OcrHit>& hit
             continue;
         }
         const std::string_view t = common::trim_ascii_view(h.text);
-        if (t.empty() || is_network_forbidden_button(t, lexicon)) {
+        if (t.empty() || is_network_forbidden_button(t, lexicon, cfg)) {
             continue;
         }
         const std::string cjk = extract_cjk_only(t);
-        if ((cjk == kConfirmButtons[0] || cjk == kConfirmButtons[1]) && safe_from_forbidden(c)) {
+        const bool is_confirm = std::any_of(cfg.confirm_btns.begin(), cfg.confirm_btns.end(),
+                                            [&](const std::string& kw) { return !kw.empty() && cjk == kw; });
+        if (is_confirm && safe_from_forbidden(c)) {
             return c;
         }
     }
@@ -263,7 +325,9 @@ std::optional<Point> locate_safe_reconnect_button(const std::vector<OcrHit>& hit
         std::any_of(forbidden_centers.begin(), forbidden_centers.end(),
                     [left_exit_max_x](const Point& fc) { return fc.x >= left_exit_max_x; });
     if (left_exit_cx.has_value() && !right_has_forbidden) {
-        return map_centered_modal_point(mapper, kRightReconnectFallbackX720, kRightReconnectFallbackY720, vscale);
+        return map_centered_modal_point(
+            mapper, cfg.right_reconnect_fallback_x_720, cfg.right_reconnect_fallback_y_720, vscale,
+            cfg.modal_center_x_720, cfg.modal_center_y_720);
     }
     return std::nullopt;
 }
@@ -477,6 +541,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
         return res;
     }
 
+    const auto net_cfg = detail::load_overlay_network_profile(ctx.resolver);
     const NetworkCircuitConfig cfg = quota_->config();
     const double deadline = start_t + cfg.max_wait_seconds;
     ctx.clock.sleep_s(std::min(0.65, std::max(0.0, deadline - ctx.clock.now_s())));
@@ -538,7 +603,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
                 res.message = "overlay_guard: non-finite clock during retry";
                 return res;
             }
-            if ((cur_now - last_modal_click_at) >= 2.2) {
+            if ((cur_now - last_modal_click_at) >= net_cfg->retry_click_cooldown_s) {
                 int used = 0;
                 if (!quota_->try_consume(cur_now, &used)) {
                     res.circuit_open = true;
@@ -563,7 +628,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
         if (ctx.ocr.valid()) {
             const auto title_res = fp.get_ocr_roi(ctx.ocr, ctx.mapper->roi("title_btn"));
             if (title_res.ok()) {
-                if (const auto hit = perception::find_ocr_any(title_res.value, kTitleReentryKeywords);
+                if (const auto hit = perception::find_ocr_any(title_res.value, net_cfg->title_reentry_keywords);
                     hit.has_value()) {
                     ready_streak = 0;
                     const Point pt = !hit->box.empty() ? hit->box.center() : ctx.mapper->point("title_start_button");
@@ -577,7 +642,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
         }
 
         if (is_main_world_after_reconnect(ctx, fp)) {
-            if (++ready_streak >= 2) {
+            if (++ready_streak >= net_cfg->ready_streak_need) {
                 res.cleared = true;
                 res.message = "network_reconnected";
                 return res;

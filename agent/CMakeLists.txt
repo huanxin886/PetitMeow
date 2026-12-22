@@ -104,6 +104,7 @@ add_library(petit_common STATIC
     src/common/runtime/telemetry_redact.cpp
     src/common/runtime/coord_mapper.cpp
     src/common/runtime/resource_resolver.cpp
+    src/common/runtime/task_profile.cpp
     src/common/runtime/frame_stamp.cpp
     src/common/runtime/model_metrics.cpp
     src/common/runtime/op_tracer.cpp
@@ -917,6 +918,12 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_h1_hotfix_resolver
         SOURCES tests/test_h1_hotfix_resolver.cpp
         LIBS petit_common
+        COST 15
+    )
+    # Phase H2 L0 TaskProfileLoader 深度合并、自由覆写、同路径指纹缓存失效与 UiLexicon 并发安全单测
+    petit_add_host_test(test_h2_task_profiles
+        SOURCES tests/test_h2_task_profiles.cpp
+        LIBS petit_common petit_perception
         COST 15
     )
 endif()

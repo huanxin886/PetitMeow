@@ -4,6 +4,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,6 +16,96 @@
 #include "petit/json_lite.hpp"
 
 namespace petit::routine {
+
+namespace {
+
+struct RoutineCommonProfile {
+    double exit_subapp_close_x_threshold = 0.78;
+    double exit_subapp_timeout_s = 2.0;
+    common::Rect720 unity_kb_bottom_btn_roi{1120, 600, 160, 120};
+    std::vector<std::string> unity_kb_keywords = {"确定", "完成", "Done", "DONE"};
+    common::Rect720 left_memo_roi{16, 105, 385, 215};
+    common::Point720 left_memo_log_icon_pt{88.0, 138.0};
+    common::Point720 left_memo_app_fallback_pt{408.0, 413.0};
+    common::Point720 left_memo_close_fallback_pt{1212.0, 52.0};
+    std::vector<std::string> left_memo_no_track_kws = {
+        "暂无追踪", "查看备忘录", "未追踪", "获得", "钓获", "上鱼", "体力", "背包", "鱼线",
+    };
+    std::vector<std::string> left_memo_pinned_footprint_kws = {
+        "每日当季足迹", "当季足迹", "每日足迹", "每日當季足跡", "當季足跡",
+        "沙滩拾取", "沙灘拾取", "今日伐木", "星空街市", "收获10朵", "收穫10朵",
+    };
+};
+
+std::shared_ptr<const RoutineCommonProfile> load_routine_common_profile(const ResourceResolver* resolver) {
+    static const auto kDef = std::make_shared<const RoutineCommonProfile>();
+    if (resolver == nullptr) return kDef;
+    struct CacheEntry {
+        std::string fingerprint;
+        std::shared_ptr<const RoutineCommonProfile> prof;
+    };
+    static std::mutex g_mtx;
+    static CacheEntry g_cache;
+    const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/routine.json");
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        if (g_cache.fingerprint == fp && g_cache.prof != nullptr) {
+            return g_cache.prof;
+        }
+    }
+    const auto prof = common::TaskProfile::load(resolver, "task_profiles/routine.json");
+    const auto sec = prof.root().section("routine_common");
+    auto cfg = std::make_shared<RoutineCommonProfile>();
+    const RoutineCommonProfile def{};
+    cfg->exit_subapp_close_x_threshold =
+        sec.read_double("exit_subapp_close_x_threshold", def.exit_subapp_close_x_threshold, 0.30, 0.99);
+    cfg->exit_subapp_timeout_s =
+        sec.read_double("exit_subapp_timeout_s", def.exit_subapp_timeout_s, 0.25, 10.0);
+    cfg->unity_kb_bottom_btn_roi = sec.read_rect720("unity_kb_bottom_btn_roi", 1120, 600, 160, 120);
+    cfg->unity_kb_keywords = sec.read_string_list("unity_kb_keywords", def.unity_kb_keywords, true);
+    cfg->left_memo_roi = sec.read_rect720("left_memo_roi", 16, 105, 385, 215);
+    cfg->left_memo_log_icon_pt = sec.read_point720("left_memo_log_icon_pt", 88.0, 138.0);
+    cfg->left_memo_app_fallback_pt = sec.read_point720("left_memo_app_fallback_pt", 408.0, 413.0);
+    cfg->left_memo_close_fallback_pt = sec.read_point720("left_memo_close_fallback_pt", 1212.0, 52.0);
+    cfg->left_memo_no_track_kws = sec.read_string_list("left_memo_no_track_kws", def.left_memo_no_track_kws, true);
+    cfg->left_memo_pinned_footprint_kws =
+        sec.read_string_list("left_memo_pinned_footprint_kws", def.left_memo_pinned_footprint_kws, true);
+    std::shared_ptr<const RoutineCommonProfile> out = std::move(cfg);
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_cache.fingerprint = fp;
+        g_cache.prof = out;
+    }
+    return out;
+}
+
+} // namespace
+
+void sync_claim_vision_from_resolver(const ResourceResolver* resolver) {
+    static std::mutex g_mtx;
+    static std::string g_last_fp;
+    static bool g_initialized = false;
+    const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/l2_guards.json");
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        if (g_initialized && g_last_fp == fp) {
+            return;
+        }
+    }
+    if (resolver == nullptr) {
+        ClaimVision::reset_profile_defaults();
+    } else {
+        const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
+        if (prof.has_data()) {
+            ClaimVision::configure_from_profile(prof);
+        } else {
+            ClaimVision::reset_profile_defaults();
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_mtx);
+    g_last_fp = fp;
+    g_initialized = true;
+}
 
 void mark_capture_failed(ClaimTaskResult& res, std::string_view stage, std::string_view err) {
     res.ok = false;
@@ -155,12 +248,15 @@ void exit_subapp_to_world(TaskContext& ctx,
             return;
         }
     }
+    const auto rc = load_routine_common_profile(ctx.resolver);
     const bool closed = detail::close_subapp_and_phone_to_world(
-        ctx, in_subapp, /*close_phone_if_open=*/true, 0.78, 2.0, had_claim);
+        ctx, in_subapp, /*close_phone_if_open=*/true,
+        rc->exit_subapp_close_x_threshold, rc->exit_subapp_timeout_s, had_claim);
     if (!closed && !retry_warn_msg.empty() && !ctx.should_stop()) {
         detail::emit_warn(ctx, retry_warn_msg);
         (void)detail::close_subapp_and_phone_to_world(
-            ctx, in_subapp, /*close_phone_if_open=*/true, 0.78, 2.0, had_claim);
+            ctx, in_subapp, /*close_phone_if_open=*/true,
+            rc->exit_subapp_close_x_threshold, rc->exit_subapp_timeout_s, had_claim);
     }
 }
 
@@ -185,9 +281,13 @@ bool dismiss_unity_keyboard_bar_on_frame(TaskContext& ctx,
                                          const ImageView& fv,
                                          bool allow_wide_right_scan) {
     if (!ctx.touch || !ctx.clock || !ctx.mapper || fv.empty()) return false;
+    const auto rc = load_routine_common_profile(ctx.resolver);
+    const auto& kb_kws = rc->unity_kb_keywords;
 
-    const Rect bottom_btn_roi = detail::map_720(*ctx.mapper, 1120, 600, 160, 120);
-    if (auto hit = detail::find_ocr_roi(ctx, fv, bottom_btn_roi, {"确定", "完成", "Done"});
+    const Rect bottom_btn_roi = detail::map_720(
+        *ctx.mapper, rc->unity_kb_bottom_btn_roi.x, rc->unity_kb_bottom_btn_roi.y,
+        rc->unity_kb_bottom_btn_roi.w, rc->unity_kb_bottom_btn_roi.h);
+    if (auto hit = find_ocr_roi_vec(ctx, fv, bottom_btn_roi, kb_kws);
         hit.has_value() && !hit->box.empty()) {
         (void)ctx.touch->click(hit->box.center().x, hit->box.center().y);
         ctx.clock->sleep_s(0.35);
@@ -236,7 +336,7 @@ bool dismiss_unity_keyboard_bar_on_frame(TaskContext& ctx,
             const Rect right_roi = detail::map_720(*ctx.mapper, 1080, 0, 200, 720);
             const Rect bar_btn = Rect{right_roi.x, bar_top - step_y, right_roi.w, (bar_bot - bar_top) + step_y * 2}
                                      .clamped(fv.width(), fv.height());
-            if (auto hit = detail::find_ocr_roi(ctx, fv, bar_btn, {"确定", "完成", "Done"});
+            if (auto hit = find_ocr_roi_vec(ctx, fv, bar_btn, kb_kws);
                 hit.has_value() && !hit->box.empty()) {
                 (void)ctx.touch->click(hit->box.center().x, hit->box.center().y);
                 ctx.clock->sleep_s(0.35);
@@ -267,7 +367,9 @@ bool dismiss_unity_keyboard_bar_on_frame(TaskContext& ctx,
         for (const auto& h : detail::ocr_roi(ctx, fv, mid_right_roi)) {
             if (h.box.empty()) continue;
             const std::string_view sv = common::trim_ascii_view(h.text);
-            if (sv == "确定" || sv == "完成" || sv == "Done" || sv == "DONE") {
+            const bool matched = std::any_of(kb_kws.begin(), kb_kws.end(),
+                                             [&](const std::string& kw) { return !kw.empty() && sv == kw; });
+            if (matched) {
                 (void)ctx.touch->click(h.box.center().x, h.box.center().y);
                 ctx.clock->sleep_s(0.35);
                 return true;
@@ -293,7 +395,9 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
         !ctx.ocr || frame.empty()) {
         return false;
     }
-    const Rect left_memo_roi = map_720(*ctx.mapper, 16, 105, 385, 215);
+    const auto rc = routine::load_routine_common_profile(ctx.resolver);
+    const Rect left_memo_roi = map_720(
+        *ctx.mapper, rc->left_memo_roi.x, rc->left_memo_roi.y, rc->left_memo_roi.w, rc->left_memo_roi.h);
     const auto hits = ocr_roi(ctx, frame, left_memo_roi);
     if (hits.empty()) return false;
 
@@ -304,22 +408,15 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
     }
     if (texts.empty()) return false;
 
-    static const std::vector<std::string_view> kNoTrackKws = {
-        "暂无追踪", "查看备忘录", "未追踪", "获得", "钓获", "上鱼", "体力", "背包", "鱼线",
-    };
-    if (contains_any_keyword(texts, kNoTrackKws) || !is_main_world_hud(ctx, frame)) {
+    if (routine::contains_any_keyword_vec(texts, rc->left_memo_no_track_kws) || !is_main_world_hud(ctx, frame)) {
         return false;
     }
 
-    // 优先处理左上角图钉页（「每日当季足迹」等固定列表），点击左侧日志图标 (88,138) 收起。
-    static const std::vector<std::string_view> kPinnedFootprintKws = {
-        "每日当季足迹", "当季足迹", "每日足迹", "每日當季足跡", "當季足跡",
-        "沙滩拾取", "沙灘拾取", "今日伐木", "星空街市", "收获10朵", "收穫10朵",
-    };
-    if (contains_any_keyword(texts, kPinnedFootprintKws)) {
+    // 优先处理左上角图钉页（「每日当季足迹」等固定列表），点击左侧日志图标收起。
+    if (routine::contains_any_keyword_vec(texts, rc->left_memo_pinned_footprint_kws)) {
         ctx.touch->release_all();
         emit_info(ctx, "检测到左上角图钉固定任务栏（每日当季足迹），点击左侧日志图标 (88,138) 收起以避免文字遮挡……");
-        const Point log_icon_pt = map_pt_720(*ctx.mapper, 88, 138);
+        const Point log_icon_pt = map_pt_720(*ctx.mapper, rc->left_memo_log_icon_pt.x, rc->left_memo_log_icon_pt.y);
         (void)ctx.touch->click(log_icon_pt.x, log_icon_pt.y);
         ctx.clock->sleep_s(0.45);
         if (auto after = ctx.frames->capture(); after.ok() && !after.value.empty()) {
@@ -327,7 +424,7 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
             for (const auto& h : ocr_roi(ctx, after.value.view(), left_memo_roi)) {
                 if (h.text.size() >= 4) after_texts.push_back(h.text);
             }
-            if (!contains_any_keyword(after_texts, kPinnedFootprintKws)) {
+            if (!routine::contains_any_keyword_vec(after_texts, rc->left_memo_pinned_footprint_kws)) {
                 emit_ok(ctx, "已点击左侧日志图标收起「每日当季足迹」任务栏");
                 return true;
             }
@@ -344,7 +441,7 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
     }
     if (ctx.should_stop()) return false;
 
-    Point memo_pt = map_pt_720(*ctx.mapper, 408, 413);
+    Point memo_pt = map_pt_720(*ctx.mapper, rc->left_memo_app_fallback_pt.x, rc->left_memo_app_fallback_pt.y);
     if (auto pc = ctx.frames->capture(); pc.ok() && !pc.value.empty()) {
         if (auto mhit = find_ocr_roi(ctx, pc.value.view(), ctx.mapper->roi("phone_apps"), {"备忘录", "備忘錄"}); mhit) {
             memo_pt = mhit->box.center();
@@ -406,7 +503,8 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
             if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
                 routine::click_close_x_or_fallback(ctx, cc.value.view());
             } else {
-                const Point cx = map_pt_720(*ctx.mapper, 1212, 52);
+                const Point cx = map_pt_720(
+                    *ctx.mapper, rc->left_memo_close_fallback_pt.x, rc->left_memo_close_fallback_pt.y);
                 (void)ctx.touch->click(cx.x, cx.y);
             }
             ctx.clock->sleep_s(0.75);

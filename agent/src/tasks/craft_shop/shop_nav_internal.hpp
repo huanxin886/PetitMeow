@@ -34,11 +34,14 @@ bool cancel_modal_if_safe(TaskContext& ctx,
                           bool* out_net_aborted = nullptr,
                           NetworkRecoveryResult* out_net_res = nullptr);
 
-bool is_reward_visible(TaskContext& ctx, const ImageView& frame);
+bool is_reward_visible(TaskContext& ctx,
+                       const ImageView& frame,
+                       const ShopProfile* profile = nullptr);
 
 bool has_shop_ui_visible(TaskContext& ctx,
                          const ImageView& frame,
-                         std::vector<ShopTabDetection>* out_tabs = nullptr);
+                         std::vector<ShopTabDetection>* out_tabs = nullptr,
+                         const ShopProfile* profile = nullptr);
 
 // #932 自动寻路到格连室内商店并通过对话选项安全打开商店界面（严禁误点出售/送礼/聊天/离开）。
 bool try_auto_navigate_to_shop(TaskContext& ctx,
@@ -47,13 +50,15 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
                                std::vector<ShopTabDetection>& visible_tabs,
                                NetworkReconnectGuard& net_guard,
                                std::string& fatal_abort,
-                               ShopBulkBuyResult& res);
+                               ShopBulkBuyResult& res,
+                               const ShopProfile* profile = nullptr);
 
 // #1095 卡片缺失或瞬态变暗（售罄误判）时在当前视口复查最多 4 次，避免奖励动画刚关闭导致误跳过。
 std::optional<ShopCardHit> recheck_item_card(TaskContext& ctx,
                                              std::string_view item_name,
                                              std::optional<ShopCardHit> initial_hit,
-                                             Image& cur_frame);
+                                             Image& cur_frame,
+                                             const ShopProfile* profile = nullptr);
 
 // #1095 当弹窗静默关闭且未见「获得物品」结算画面时，只读复开弹窗用持有量增量核对成交（严禁补买）。
 bool verify_missing_reward_by_inventory(TaskContext& ctx,
@@ -64,6 +69,7 @@ bool verify_missing_reward_by_inventory(TaskContext& ctx,
                                         Image& cur_frame,
                                         NetworkReconnectGuard& net_guard,
                                         std::string& fatal_abort,
-                                        ShopBulkBuyResult& res);
+                                        ShopBulkBuyResult& res,
+                                        const ShopProfile* profile = nullptr);
 
 } // namespace petit::detail::shop

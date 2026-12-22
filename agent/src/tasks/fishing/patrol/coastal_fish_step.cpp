@@ -464,6 +464,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                      std::to_string(cfg.max_resupplies) + " 次）");
                         StaminaResupplyConfig rcfg{};
                         rcfg.recipe = cfg.resupply_recipe;
+                        rcfg.has_explicit_recipe = cfg.has_explicit_resupply_recipe;
                         rcfg.shop_loops = cfg.resupply_shop_loops;
                         rcfg.max_quality = cfg.resupply_max_quality;
                         rcfg.quick_eat_after = true;

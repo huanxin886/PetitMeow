@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/task_album_sync.hpp"
 
 namespace petit::album_sync_detail {
@@ -29,6 +30,31 @@ inline constexpr double kSettlePollIntervalS = 0.15;
 inline constexpr int kMaxSettlePolls = 3;
 inline constexpr int kMaxScrollTopSwipes = 18;
 inline constexpr int kMaxSidebarScrolls = 5;
+
+struct AlbumSyncProfile {
+    double min_name_ocr_score = kMinNameOcrScore;
+    double settle_poll_s = kSettlePollIntervalS;
+    int max_settle_polls = kMaxSettlePolls;
+    int max_scroll_top_swipes = kMaxScrollTopSwipes;
+    int max_sidebar_scrolls = kMaxSidebarScrolls;
+    std::vector<std::string> major_keywords = {"生物", "植物", "家具", "服饰", "菜肴", "杂物"};
+    std::vector<std::string> creature_tabs = {"水生", "陆地", "海岸"};
+};
+
+inline AlbumSyncProfile load_album_sync_profile(const ResourceResolver* resolver) {
+    AlbumSyncProfile ap{};
+    if (resolver == nullptr) return ap;
+    const auto prof = common::TaskProfile::load(resolver, "task_profiles/routine.json");
+    const auto sec = prof.root().section("album_sync");
+    ap.min_name_ocr_score = sec.read_double("min_name_ocr_score", kMinNameOcrScore, 0.0, 1.0);
+    ap.settle_poll_s = sec.read_double("settle_poll_s", kSettlePollIntervalS, 0.02, 2.0);
+    ap.max_settle_polls = sec.read_int("max_settle_polls", kMaxSettlePolls, 1, 20);
+    ap.max_scroll_top_swipes = sec.read_int("max_scroll_top_swipes", kMaxScrollTopSwipes, 1, 50);
+    ap.max_sidebar_scrolls = sec.read_int("max_sidebar_scrolls", kMaxSidebarScrolls, 1, 30);
+    ap.major_keywords = sec.read_string_list("major_keywords", ap.major_keywords, true);
+    ap.creature_tabs = sec.read_string_list("creature_tabs", ap.creature_tabs, true);
+    return ap;
+}
 
 struct SubHeaderInfo {
     std::string sub_name;

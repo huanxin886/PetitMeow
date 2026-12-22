@@ -568,6 +568,7 @@ struct PatrolFishingConfig {
     // #933 海岸钓鱼食物耗尽时自动触发格连采购+便携厨具烹饪补给（默认关闭）
     bool auto_resupply_food = false;
     std::string resupply_recipe = "肉饼蒸蛋";
+    bool has_explicit_resupply_recipe = false;
     int resupply_shop_loops = 10;          // [1, 50]
     std::string resupply_max_quality = "blue";
     int max_resupplies = 3;                // [1, 10]

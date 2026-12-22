@@ -220,45 +220,56 @@ std::optional<OcrHit> find_action_button(
     return best;
 }
 
-}  // namespace open_meteors_detail
-
-MeteorFilter OpenMeteorsConfig::parse_meteor_types(std::string_view raw) {
-    const std::string lower = common::to_lower_ascii(common::compact_ascii_ws(raw));
-    if (lower == "flying" || lower == "fly" || raw == "飞流星") return MeteorFilter::Flying;
-    if (lower == "drifting" || lower == "drift" || raw == "漂流星") return MeteorFilter::Drifting;
-    return MeteorFilter::All;
+OpenMeteorsProfile load_open_meteors_profile(const ResourceResolver* resolver) {
+    OpenMeteorsProfile mp{};
+    if (resolver == nullptr) return mp;
+    const auto prof = common::TaskProfile::load(resolver, "task_profiles/routine.json");
+    const auto sec = prof.root().section("open_meteors");
+    auto to_rect = [](common::Rect720 r) { return Rect{r.x, r.y, r.w, r.h}; };
+    auto to_pt = [](common::Point720 p) {
+        return Point{static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y))};
+    };
+    mp.hud_entry_roi = to_rect(sec.read_rect720("hud_entry_roi", 1060, 0, 220, 110));
+    mp.bag_header_roi = to_rect(sec.read_rect720("bag_header_roi", 840, 0, 270, 82));
+    mp.bag_footer_roi = to_rect(sec.read_rect720("bag_footer_roi", 840, 625, 360, 95));
+    mp.bag_grid_roi = to_rect(sec.read_rect720("bag_grid_roi", 870, 50, 325, 615));
+    mp.detail_open_roi = to_rect(sec.read_rect720("detail_open_roi", 560, 395, 340, 150));
+    mp.postcard_claim_roi = to_rect(sec.read_rect720("postcard_claim_roi", 450, 515, 380, 145));
+    mp.blocking_prompt_roi = to_rect(sec.read_rect720("blocking_prompt_roi", 300, 100, 680, 460));
+    mp.hud_fallback_pt = to_pt(sec.read_point720("hud_fallback_pt", 1210.0, 56.0));
+    mp.consumables_tab_pt = to_pt(sec.read_point720("consumables_tab_pt", 1222.0, 216.0));
+    mp.close_x_pt = to_pt(sec.read_point720("close_x_pt", 1222.0, 30.0));
+    mp.match_thr = sec.read_double("match_thr", kDefaultMatchThreshold, 0.40, 0.99);
+    mp.max_scroll_pages = sec.read_int("max_scroll_pages", kMaxScrollPages, 1, 50);
+    mp.max_open_failures = sec.read_int("max_open_failures", kMaxConsecutiveOpenFailures, 1, 20);
+    mp.postcard_timeout_s = sec.read_double("postcard_timeout_s", kPostcardTimeoutS, 1.0, 30.0);
+    mp.bag_tab_keywords = sec.read_string_list("bag_tab_keywords", mp.bag_tab_keywords, true);
+    mp.blocking_keywords = sec.read_string_list("blocking_keywords", mp.blocking_keywords, true);
+    return mp;
 }
 
-int OpenMeteorsConfig::parse_max_open(int raw) {
-    if (raw <= 0) return 0;
-    return std::min(raw, kHardMaxOpen);
-}
-
-OpenMeteorsConfig OpenMeteorsConfig::from_json(const JsonValue& p) {
-    OpenMeteorsConfig cfg;
-    if (!p.is_object()) return cfg;
-    if (const auto* v = p.find("meteor_types"); v && v->is_string()) {
-        cfg.meteor_types = parse_meteor_types(v->as_string());
-    }
-    if (const auto* v = p.find("max_open")) {
-        if (v->is_number()) {
-            cfg.max_open = parse_max_open(static_cast<int>(v->as_double()));
-        } else if (v->is_string()) {
-            cfg.max_open = parse_max_open(common::parse_int(common::trim_ascii_view(v->as_string())).value_or(0));
+bool contains_any_keyword_vec(const std::vector<OcrHit>& hits, const std::vector<std::string>& kws) {
+    if (kws.empty()) return false;
+    for (const auto& h : hits) {
+        const std::string norm = normalize_ocr_text(h.text);
+        if (norm.empty()) continue;
+        for (const auto& kw : kws) {
+            const std::string nkw = normalize_ocr_text(kw);
+            if (!nkw.empty() && norm.find(nkw) != std::string::npos) return true;
         }
     }
-    return cfg;
+    return false;
 }
 
-std::vector<MeteorCandidate> detect_meteors(
+std::vector<MeteorCandidate> detect_meteors_in_grid(
     const ImageView& frame_bgr,
     const ImageView* flying_tpl,
     const ImageView* drifting_tpl,
     MeteorFilter filter,
     double scale_x,
     double scale_y,
-    double threshold) {
-    using namespace open_meteors_detail;
+    double threshold,
+    const Rect& grid_roi_ref) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return {};
 
     const bool use_fly = kind_allowed(MeteorKind::Flying, filter) && flying_tpl != nullptr && !flying_tpl->empty();
@@ -268,7 +279,7 @@ std::vector<MeteorCandidate> detect_meteors(
     const double effective_threshold =
         (use_fly && use_dri) ? threshold : std::max(threshold, kSingleTemplateThreshold);
 
-    const Rect grid_roi = scale_rect_ref(kBagGridRoi, scale_x, scale_y, frame_bgr.width(), frame_bgr.height());
+    const Rect grid_roi = scale_rect_ref(grid_roi_ref, scale_x, scale_y, frame_bgr.width(), frame_bgr.height());
     if (grid_roi.empty()) return {};
 
     const Image grid_bgr = to_bgr24(frame_bgr.subview(grid_roi));
@@ -318,6 +329,49 @@ std::vector<MeteorCandidate> detect_meteors(
         return a.center.x < b.center.x;
     });
     return kept;
+}
+
+}  // namespace open_meteors_detail
+
+MeteorFilter OpenMeteorsConfig::parse_meteor_types(std::string_view raw) {
+    const std::string lower = common::to_lower_ascii(common::compact_ascii_ws(raw));
+    if (lower == "flying" || lower == "fly" || raw == "飞流星") return MeteorFilter::Flying;
+    if (lower == "drifting" || lower == "drift" || raw == "漂流星") return MeteorFilter::Drifting;
+    return MeteorFilter::All;
+}
+
+int OpenMeteorsConfig::parse_max_open(int raw) {
+    if (raw <= 0) return 0;
+    return std::min(raw, kHardMaxOpen);
+}
+
+OpenMeteorsConfig OpenMeteorsConfig::from_json(const JsonValue& p) {
+    OpenMeteorsConfig cfg;
+    if (!p.is_object()) return cfg;
+    if (const auto* v = p.find("meteor_types"); v && v->is_string()) {
+        cfg.meteor_types = parse_meteor_types(v->as_string());
+    }
+    if (const auto* v = p.find("max_open")) {
+        if (v->is_number()) {
+            cfg.max_open = parse_max_open(static_cast<int>(v->as_double()));
+        } else if (v->is_string()) {
+            cfg.max_open = parse_max_open(common::parse_int(common::trim_ascii_view(v->as_string())).value_or(0));
+        }
+    }
+    return cfg;
+}
+
+std::vector<MeteorCandidate> detect_meteors(
+    const ImageView& frame_bgr,
+    const ImageView* flying_tpl,
+    const ImageView* drifting_tpl,
+    MeteorFilter filter,
+    double scale_x,
+    double scale_y,
+    double threshold) {
+    return open_meteors_detail::detect_meteors_in_grid(
+        frame_bgr, flying_tpl, drifting_tpl, filter, scale_x, scale_y, threshold,
+        open_meteors_detail::kBagGridRoi);
 }
 
 std::optional<MeteorKind> classify_meteor_detail_title(const std::vector<OcrHit>& hits) {

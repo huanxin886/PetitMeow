@@ -141,7 +141,57 @@ bool CookStartButtonHit::dimmed() const {
            (yellow_ratio + dimmed_yellow_ratio) >= MobileCookingVision::kStartBtnYellowMinRatio;
 }
 
-// ---- MobileCookingVision 模板视觉与弹窗/结算检测实现 ----
+// ---- CookProfile & MobileCookingVision 模板视觉与弹窗/结算检测实现 ----
+
+CookProfile CookProfile::from_view(common::TaskProfileView view) {
+    CookProfile p{};
+    p.settle_s = view.read_double("settle_s", p.settle_s, 0.0, 10.0);
+    p.double_check_s = view.read_double("double_check_s", p.double_check_s, 0.0, 5.0);
+    p.poll_s = view.read_double("poll_s", p.poll_s, 0.005, 5.0);
+    p.stage2_poll_s = view.read_double("stage2_poll_s", p.stage2_poll_s, 0.005, 5.0);
+    p.skip_cd_s = view.read_double("skip_cd_s", p.skip_cd_s, 0.05, 10.0);
+    p.reward_cd_s = view.read_double("reward_cd_s", p.reward_cd_s, 0.05, 10.0);
+    p.post_click_timeout_s = view.read_double("post_click_timeout_s", p.post_click_timeout_s, 0.2, 60.0);
+    p.retry_after_s = view.read_double("retry_after_s", p.retry_after_s, 0.1, 30.0);
+    p.round_clear_timeout_s = view.read_double("round_clear_timeout_s", p.round_clear_timeout_s, 1.0, 120.0);
+    p.qty_click_delay_s = view.read_double("qty_click_delay_s", p.qty_click_delay_s, 0.0, 5.0);
+    p.miracle_feast_pause_s = view.read_double("miracle_feast_pause_s", p.miracle_feast_pause_s, 0.0, 15.0);
+    p.start_cc = view.read_double("start_cc", MobileCookingVision::kStartBtnCcThreshold, 0.10, 0.99);
+    p.reward_cont_cc = view.read_double("reward_cont_cc", CookingDetector::kRewardContinueCcThreshold, 0.10, 0.99);
+    p.reward_title_cc = view.read_double("reward_title_cc", CookingDetector::kRewardTitleCcThreshold, 0.10, 0.99);
+    return p;
+}
+
+CookProfile CookProfile::load(const ResourceResolver* resolver) {
+    const auto profile = common::TaskProfile::load(resolver, "task_profiles/craft_shop.json");
+    return from_view(profile.root().section("cook"));
+}
+
+void CookProfile::apply_defaults_to(AutoCookTaskConfig& cfg) const noexcept {
+    const AutoCookTaskConfig def{};
+    auto apply_if_default = [](double& field, double def_val, double prof_val) {
+        if (std::abs(field - def_val) <= 1e-9) {
+            field = prof_val;
+        }
+    };
+    apply_if_default(cfg.settle_s, def.settle_s, settle_s);
+    apply_if_default(cfg.double_check_s, def.double_check_s, double_check_s);
+    apply_if_default(cfg.poll_s, def.poll_s, poll_s);
+    apply_if_default(cfg.stage2_poll_s, def.stage2_poll_s, stage2_poll_s);
+    apply_if_default(cfg.skip_cooldown_s, def.skip_cooldown_s, skip_cd_s);
+    apply_if_default(cfg.reward_cooldown_s, def.reward_cooldown_s, reward_cd_s);
+    apply_if_default(cfg.post_click_timeout_s, def.post_click_timeout_s, post_click_timeout_s);
+    apply_if_default(cfg.retry_after_s, def.retry_after_s, retry_after_s);
+    apply_if_default(cfg.round_clear_timeout_s, def.round_clear_timeout_s, round_clear_timeout_s);
+    apply_if_default(cfg.quantity_click_delay_s, def.quantity_click_delay_s, qty_click_delay_s);
+    apply_if_default(cfg.miracle_feast_pause_s, def.miracle_feast_pause_s, miracle_feast_pause_s);
+}
+
+void MobileCookingVision::apply_profile(const CookProfile& profile) {
+    start_cc_threshold_ = std::clamp(profile.start_cc, 0.10, 0.99);
+    reward_cont_cc_threshold_ = std::clamp(profile.reward_cont_cc, 0.10, 0.99);
+    reward_title_cc_threshold_ = std::clamp(profile.reward_title_cc, 0.10, 0.99);
+}
 
 void MobileCookingVision::set_start_btn(const Image& img, double tpl_scale) {
     start_btn_variants_.clear();
@@ -195,7 +245,9 @@ void MobileCookingVision::set_showcase_leaves(const Image& img) {
     has_showcase_tpl_ = !img.empty();
 }
 
-Result<bool> MobileCookingVision::load_from_resolver(const ResourceResolver& resolver) {
+Result<bool> MobileCookingVision::load_from_resolver(const ResourceResolver& resolver,
+                                                     const CookProfile* profile) {
+    apply_profile(profile != nullptr ? *profile : CookProfile::load(&resolver));
     int loaded = 0;
     auto load_one = [&](std::string_view rel, auto setter) {
         if (auto p = resolver.resolve_image(rel); p.has_value()) {
@@ -263,7 +315,7 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
     for (const auto& v : start_btn_variants_) {
         const double eff_s = s * v.scale;
         const auto m = detail::match_template_in_roi_xy(
-            frame, roi, v.gray, eff_s, eff_s * vs, kStartBtnCcThreshold,
+            frame, roi, v.gray, eff_s, eff_s * vs, start_cc_threshold_,
             MatchMethod::CCoeffNormed, &crop_gray);
         if (!m.has_value() || (best_start.has_value() && m->score <= best_start->score)) continue;
 
@@ -311,7 +363,7 @@ std::optional<CookStartButtonHit> MobileCookingVision::detect_cook_button(const 
     for (const auto& v : insufficient_btn_variants_) {
         const double eff_s = s * v.scale;
         const auto m = detail::match_template_in_roi_xy(
-            frame, roi, v.gray, eff_s, eff_s * vs, kStartBtnCcThreshold,
+            frame, roi, v.gray, eff_s, eff_s * vs, start_cc_threshold_,
             MatchMethod::CCoeffNormed, &crop_gray);
         if (!m.has_value() || (best_insuff.has_value() && m->score <= best_insuff->score)) continue;
         if (patch_gray_std(crop_gray.view(), m->local_box) >= 10.0) {
@@ -503,7 +555,7 @@ std::optional<double> MobileCookingVision::detect_reward_title(const ImageView& 
         if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) continue;
 
         const MatchResult full = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
-        if (full.valid && full.score >= CookingDetector::kRewardTitleCcThreshold) {
+        if (full.valid && full.score >= reward_title_cc_threshold_) {
             const Rect local_box{full.location.x, full.location.y, tpl.width(), tpl.height()};
             if (has_gold_reward_title_ink(crop_bgr.subview(local_box))) {
                 if (!best_score.has_value() || full.score > *best_score) {
@@ -563,7 +615,7 @@ std::optional<CookHit> MobileCookingVision::detect_reward(const ImageView& frame
     Rect best_abs_box{};
     for (const auto& v : reward_cont_variants_) {
         const auto m = detail::match_template_in_roi(
-            frame, cont_roi, v.gray, s * v.scale, CookingDetector::kRewardContinueCcThreshold,
+            frame, cont_roi, v.gray, s * v.scale, reward_cont_cc_threshold_,
             MatchMethod::CCoeffNormed, &cont_gray);
         if (m.has_value() && m->score > best_cont_sc) {
             best_cont_sc = m->score;

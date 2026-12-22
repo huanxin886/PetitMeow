@@ -1,8 +1,11 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -77,15 +80,24 @@ struct BattlePassVerdict {
 
 // 单一真源 UI 词表中心：
 // - 内建全部静态默认词表；
-// - 支持通过 JSON 文本或文件动态追加词条（严禁外部配置删除/削弱内建付费与退出黑名单）。
+// - 支持通过 JSON 文本或文件动态追加或热更自由覆写词条（仅缺失字段安全回退内建默认值）。
 class UiLexicon {
 public:
     UiLexicon();
+    UiLexicon(const UiLexicon& other);
+    UiLexicon& operator=(const UiLexicon& other);
 
-    // 从 JSON 文本原子追加扩展词条；返回本次实际新增的去重词条总数。
+    // 全局运行期单例（默认与内建词表一致，AgentRuntime 初始化时按 l2_guards.json 同步热更覆写）。
+    [[nodiscard]] static UiLexicon& instance() noexcept;
+
+    // 从 JSON 文本原子加载覆盖词条：
+    // - replace_categories=false（默认）：追加去重词条，返回新增条数；
+    // - replace_categories=true（或 JSON 含 "replace": true / "mode": "replace"）：
+    //   允许自由覆写该分类词表（含删减或显式空数组 [] 清空），返回写入词条总数。
     // 顶层与可选 "categories" 对象均会合并校验并统一提交；任意分类值非法则整批拒绝（零脏写入）。
     // 未知键自动忽略，畸形 JSON 或非对象根返回 TaskInvalidConfig。
-    [[nodiscard]] Result<std::size_t> load_overrides_json(std::string_view json_text);
+    [[nodiscard]] Result<std::size_t> load_overrides_json(std::string_view json_text,
+                                                          bool replace_categories = false);
 
     // 从可选 JSON 文件有界读取（<= 1 MiB）并追加扩展词条；读取失败返回 StorageIoFailed，超限返回 TaskInvalidConfig。
     [[nodiscard]] Result<std::size_t> load_overrides_file(const std::filesystem::path& path);
@@ -95,7 +107,9 @@ public:
 
     // 返回某分类当前的全部词条（内建 + 动态追加，按 ASCII 小写规整规则保留原词文本）。
     [[nodiscard]] const std::vector<std::string>& keywords(LexiconCategory category) const;
-    [[nodiscard]] std::size_t override_count() const noexcept { return override_count_; }
+    [[nodiscard]] std::size_t override_count() const noexcept {
+        return override_count_.load(std::memory_order_acquire);
+    }
 
     // 通用只读匹配（ASCII 字母大小写不敏感，UTF-8 中文原样保留）。
     [[nodiscard]] bool contains_any(std::string_view text, LexiconCategory category) const;
@@ -153,15 +167,25 @@ private:
         std::vector<std::string> lower;
     };
 
-    void init_builtin_tables();
-    bool append_unique(LexiconCategory category, std::string_view word);
+    struct LexiconState {
+        std::vector<CategoryTable> tables;
+        std::size_t override_count = 0;
+    };
+
+    static std::shared_ptr<const LexiconState> build_builtin_state();
+    static bool append_unique_to(std::vector<CategoryTable>& tables,
+                                 LexiconCategory category,
+                                 std::string_view word);
+    [[nodiscard]] std::shared_ptr<const LexiconState> load_state() const;
+    [[nodiscard]] const LexiconState& pin_state_for_thread() const;
     static std::optional<LexiconCategory> parse_category_key(std::string_view key) noexcept;
 
-    std::vector<CategoryTable> tables_;
-    std::size_t override_count_ = 0;
+    mutable std::mutex mutex_;
+    std::shared_ptr<const LexiconState> state_;
+    std::atomic<std::size_t> override_count_{0};
 };
 
-// 全局只读内建默认词表实例（零可变全局状态，线程安全）。
+// 全局激活词表只读访问入口（委托 UiLexicon::instance()，未热更时与纯内建词表完全一致）。
 [[nodiscard]] const UiLexicon& default_ui_lexicon() noexcept;
 
 // 将字符串按中英文标点与空白清洗，用于敏感对话选项归一化匹配。

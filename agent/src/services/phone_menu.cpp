@@ -2,33 +2,91 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 
 namespace petit::services {
 
 namespace {
 
+struct PhoneMenuProfile {
+    double template_threshold = 0.78;
+    double close_x_720 = 83.0;
+    double close_y_720 = 71.0;
+    int open_attempts = 3;
+    double open_wait_s = 3.0;
+    int close_attempts = 2;
+    double close_poll_s = 0.30;
+    double render_poll_s = 0.25;
+    double main_world_grace_s = 0.75;
+};
+
+std::shared_ptr<const PhoneMenuProfile> load_phone_menu_profile(const ResourceResolver* resolver) {
+    static const auto kDef = std::make_shared<const PhoneMenuProfile>();
+    if (resolver == nullptr) {
+        return kDef;
+    }
+    struct CacheEntry {
+        std::string fingerprint;
+        std::shared_ptr<const PhoneMenuProfile> prof;
+    };
+    static std::mutex g_mtx;
+    static CacheEntry g_cache;
+    const std::string fp = common::TaskProfile::layer_fingerprint(resolver, "task_profiles/l2_guards.json");
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        if (g_cache.fingerprint == fp && g_cache.prof != nullptr) {
+            return g_cache.prof;
+        }
+    }
+    const auto prof = common::TaskProfile::load(resolver, "task_profiles/l2_guards.json");
+    const auto sec = prof.root().section("phone_menu");
+    auto cfg = std::make_shared<PhoneMenuProfile>();
+    cfg->template_threshold = sec.read_double("template_threshold", 0.78, 0.30, 0.99);
+    const auto close_pt = sec.read_point720("close_pt_720", 83.0, 71.0);
+    cfg->close_x_720 = close_pt.x;
+    cfg->close_y_720 = close_pt.y;
+    cfg->open_attempts = sec.read_int("open_attempts", 3, 1, 10);
+    cfg->open_wait_s = sec.read_double("open_wait_s", 3.0, 0.25, 15.0);
+    cfg->close_attempts = sec.read_int("close_attempts", 2, 1, 10);
+    cfg->close_poll_s = sec.read_double("close_poll_s", 0.30, 0.05, 2.0);
+    cfg->render_poll_s = sec.read_double("render_poll_s", 0.25, 0.05, 2.0);
+    cfg->main_world_grace_s = sec.read_double("main_world_grace_s", 0.75, 0.10, 5.0);
+    std::shared_ptr<const PhoneMenuProfile> out = std::move(cfg);
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_cache.fingerprint = fp;
+        g_cache.prof = out;
+    }
+    return out;
+}
+
 bool detect_phone_open_uncached(const ServiceContext& ctx, perception::FramePerception& fp) {
     if (!fp.has_frame() || ctx.mapper == nullptr) {
         return false;
     }
+    const auto cfg = load_phone_menu_profile(ctx.resolver);
+    const double tpl_thr = cfg->template_threshold;
     const ImageView& frame = fp.frame();
     const CoordMapper& mapper = *ctx.mapper;
 
     // 1. 视觉模板快速探测（优先回调，其次可选 ClaimVision 指针）。
-    if (ctx.find_phone_mail && ctx.find_phone_mail(frame, mapper, 0.78).has_value()) {
+    if (ctx.find_phone_mail && ctx.find_phone_mail(frame, mapper, tpl_thr).has_value()) {
         return true;
     }
-    if (ctx.find_phone_settings && ctx.find_phone_settings(frame, mapper, 0.78).has_value()) {
+    if (ctx.find_phone_settings && ctx.find_phone_settings(frame, mapper, tpl_thr).has_value()) {
         return true;
     }
     if (ctx.claim_vision != nullptr) {
-        if (ctx.claim_vision->find_phone_mail(frame, mapper, 0.78).has_value() ||
-            ctx.claim_vision->find_phone_settings(frame, mapper, 0.78).has_value()) {
+        if (ctx.claim_vision->find_phone_mail(frame, mapper, tpl_thr).has_value() ||
+            ctx.claim_vision->find_phone_settings(frame, mapper, tpl_thr).has_value()) {
             return true;
         }
     }
@@ -135,13 +193,14 @@ bool PhoneMenuService::wait_phone_render(
     if (!ctx.capture_frame || ctx.mapper == nullptr) {
         return false;
     }
+    const auto cfg = load_phone_menu_profile(ctx.resolver);
     const double start_t = ctx.clock.now_s();
     const double deadline = start_t + std::max(0.0, timeout_s);
     int stalled = 0;
     double prev_t = start_t;
 
     while (!ctx.should_stop() && ctx.clock.now_s() < deadline) {
-        ctx.clock.sleep_s(0.25);
+        ctx.clock.sleep_s(cfg->render_poll_s);
         if (ctx.should_stop()) {
             return false;
         }
@@ -161,7 +220,7 @@ bool PhoneMenuService::wait_phone_render(
         if (is_phone_menu_open(ctx, fp)) {
             return true;
         }
-        if ((now - start_t) >= 0.75 && is_main_world_hud(ctx, fp)) {
+        if ((now - start_t) >= cfg->main_world_grace_s && is_main_world_hud(ctx, fp)) {
             return false;
         }
     }
@@ -191,9 +250,10 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
         return res;
     }
 
+    const auto cfg = load_phone_menu_profile(ctx.resolver);
     const Point btn = ctx.mapper->point("phone_button");
     bool released_joystick = false;
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (int attempt = 0; attempt < cfg->open_attempts; ++attempt) {
         if (ctx.should_stop()) {
             res.error_code = ErrorCode::TaskCancelled;
             res.message = "phone_menu: stopped";
@@ -221,7 +281,7 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
             return res;
         }
         ++res.clicks;
-        if (wait_phone_render(ctx, fp, 3.0)) {
+        if (wait_phone_render(ctx, fp, cfg->open_wait_s)) {
             res.ok = true;
             res.phone_open = true;
             res.message = "phone_menu_opened";
@@ -269,9 +329,10 @@ PhoneMenuResult PhoneMenuService::close_phone_menu(
         return res;
     }
 
-    const Point close_pt = ctx.mapper->map_pt_720(83.0, 71.0);
+    const auto cfg = load_phone_menu_profile(ctx.resolver);
+    const Point close_pt = ctx.mapper->map_pt_720(cfg->close_x_720, cfg->close_y_720);
     bool released_joystick = false;
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < cfg->close_attempts; ++attempt) {
         if (ctx.should_stop()) {
             res.error_code = ErrorCode::TaskCancelled;
             res.message = "phone_menu: stopped";
@@ -306,7 +367,7 @@ PhoneMenuResult PhoneMenuService::close_phone_menu(
                 res.message = "phone_menu: stopped";
                 return res;
             }
-            ctx.clock.sleep_s(0.30);
+            ctx.clock.sleep_s(cfg->close_poll_s);
             auto pc = ctx.capture_into_perception(fp);
             if (pc.ok() && !is_phone_menu_open(ctx, fp)) {
                 res.ok = true;
@@ -452,6 +513,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
         }
     }
 
+    const auto cfg = load_phone_menu_profile(ctx.resolver);
     const double start_t = ctx.clock.now_s();
     const double deadline = start_t + std::clamp(opts.wait_timeout_s, 0.25, 4.0);
     bool retried_close_x = false;
@@ -459,7 +521,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
     double prev_t = start_t;
 
     while (!ctx.should_stop() && ctx.clock.now_s() < deadline) {
-        ctx.clock.sleep_s(0.25);
+        ctx.clock.sleep_s(cfg->render_poll_s);
         if (ctx.should_stop()) {
             res.error_code = ErrorCode::TaskCancelled;
             res.message = "phone_menu: stopped";
@@ -498,7 +560,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
             res.message = "returned_to_main_world";
             return res;
         }
-        if (res.closed_subapp && !retried_close_x && (now - start_t) >= 0.75 &&
+        if (res.closed_subapp && !retried_close_x && (now - start_t) >= cfg->main_world_grace_s &&
             still_in_subapp && still_in_subapp(fp.frame())) {
             retried_close_x = true;
             if (click_close_x_or_fallback(ctx, fp.frame(), opts.close_x_threshold)) {

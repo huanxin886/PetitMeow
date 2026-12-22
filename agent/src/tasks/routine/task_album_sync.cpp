@@ -26,7 +26,7 @@ Point album_category_tab_point_legacy_top(const CoordMapper& mapper, std::string
     return mapper.map_point(PointSpec{Anchor::TopCenter, dx, 44.0});
 }
 
-bool is_major_album_page(TaskContext& ctx, const ImageView& fv, std::string_view major) {
+bool is_major_album_page(TaskContext& ctx, const AlbumSyncProfile& ap, const ImageView& fv, std::string_view major) {
     if (fv.empty() || !ctx.ocr || !ctx.mapper) return false;
     const Rect sub_header_roi = album_sub_header_roi(*ctx.mapper);
     if (major == "creature") {
@@ -35,7 +35,7 @@ bool is_major_album_page(TaskContext& ctx, const ImageView& fv, std::string_view
         }
         const Rect tabs_roi = ctx.mapper->map_roi(RoiSpec{Anchor::TopCenter, -120.0, 15.0, 240.0, 60.0})
                                   .clamped(fv.width(), fv.height());
-        return detail::find_ocr_roi(ctx, fv, tabs_roi, {"水生", "陆地", "海岸"}).has_value();
+        return routine::find_ocr_roi_vec(ctx, fv, tabs_roi, ap.creature_tabs).has_value();
     }
     const char* kw = major_header_keyword(major);
     if (!kw || *kw == '\0') return false;
@@ -57,12 +57,13 @@ bool is_any_major_album_page(TaskContext& ctx, const ImageView& fv) {
         .has_value();
 }
 
-bool is_album_hub_page(TaskContext& ctx, const ImageView& fv) {
+bool is_album_hub_page(TaskContext& ctx, const AlbumSyncProfile& ap, const ImageView& fv) {
     if (fv.empty() || !ctx.ocr || !ctx.mapper) return false;
     const Rect full_roi{0, 0, fv.width(), fv.height()};
     const auto hits = ctx.ocr->recognize(fv, full_roi);
     int matched_majors = 0;
-    for (const char* kw : {"生物", "植物", "家具", "服饰", "菜肴", "杂物"}) {
+    for (const auto& kw : ap.major_keywords) {
+        if (kw.empty()) continue;
         for (const auto& h : hits) {
             if (h.text.find(kw) != std::string::npos) {
                 ++matched_majors;
@@ -73,18 +74,19 @@ bool is_album_hub_page(TaskContext& ctx, const ImageView& fv) {
     return matched_majors >= 2;
 }
 
-bool wait_for_major_album_page(TaskContext& ctx, std::string_view major, int attempts = 3, double interval_s = 0.50) {
+bool wait_for_major_album_page(TaskContext& ctx, const AlbumSyncProfile& ap, std::string_view major,
+                               int attempts = 3, double interval_s = 0.50) {
     for (int i = 0; i < attempts && !ctx.should_stop(); ++i) {
         if (i > 0) ctx.clock->sleep_s(interval_s);
         auto verify = ctx.frames->capture();
-        if (verify.ok() && !verify.value.empty() && is_major_album_page(ctx, verify.value.view(), major)) {
+        if (verify.ok() && !verify.value.empty() && is_major_album_page(ctx, ap, verify.value.view(), major)) {
             return true;
         }
     }
     return false;
 }
 
-bool enter_major_from_hub(TaskContext& ctx, const ImageView& hub_fv, std::string_view major) {
+bool enter_major_from_hub(TaskContext& ctx, const AlbumSyncProfile& ap, const ImageView& hub_fv, std::string_view major) {
     const char* kw = major_header_keyword(major);
     if (!kw || *kw == '\0') return false;
     const Rect full_roi{0, 0, hub_fv.width(), hub_fv.height()};
@@ -101,16 +103,16 @@ bool enter_major_from_hub(TaskContext& ctx, const ImageView& hub_fv, std::string
                          : album_major_card_point(*ctx.mapper, major);
     (void)ctx.touch->click(pt.x, pt.y);
     ctx.clock->sleep_s(0.85);
-    return wait_for_major_album_page(ctx, major, 3, 0.45);
+    return wait_for_major_album_page(ctx, ap, major, 3, 0.45);
 }
 
-bool return_to_album_hub(TaskContext& ctx) {
+bool return_to_album_hub(TaskContext& ctx, const AlbumSyncProfile& ap) {
     const Point back_pt = album_back_button_point(*ctx.mapper);
     for (int attempt = 0; attempt < 2 && !ctx.should_stop(); ++attempt) {
         (void)ctx.touch->click(back_pt.x, back_pt.y);
         ctx.clock->sleep_s(0.75);
         auto cap = ctx.frames->capture();
-        if (cap.ok() && !cap.value.empty() && is_album_hub_page(ctx, cap.value.view())) {
+        if (cap.ok() && !cap.value.empty() && is_album_hub_page(ctx, ap, cap.value.view())) {
             return true;
         }
     }
@@ -118,20 +120,20 @@ bool return_to_album_hub(TaskContext& ctx) {
 }
 
 // 入口确认与自动导航：已在目标大类页直接放行；在其它大类页先点返回回主桌；在主桌点目标卡片；否则开手机进万象收藏。
-bool ensure_major_album_page(TaskContext& ctx, std::string_view major) {
+bool ensure_major_album_page(TaskContext& ctx, const AlbumSyncProfile& ap, std::string_view major) {
     auto cap = ctx.frames->capture();
     if (!cap.ok() || cap.value.empty()) return false;
-    if (is_major_album_page(ctx, cap.value.view(), major)) return true;
+    if (is_major_album_page(ctx, ap, cap.value.view(), major)) return true;
 
     if (is_any_major_album_page(ctx, cap.value.view())) {
-        if (return_to_album_hub(ctx)) {
+        if (return_to_album_hub(ctx, ap)) {
             auto hc = ctx.frames->capture();
-            if (hc.ok() && !hc.value.empty() && enter_major_from_hub(ctx, hc.value.view(), major)) {
+            if (hc.ok() && !hc.value.empty() && enter_major_from_hub(ctx, ap, hc.value.view(), major)) {
                 return true;
             }
         }
-    } else if (is_album_hub_page(ctx, cap.value.view())) {
-        if (enter_major_from_hub(ctx, cap.value.view(), major)) return true;
+    } else if (is_album_hub_page(ctx, ap, cap.value.view())) {
+        if (enter_major_from_hub(ctx, ap, cap.value.view(), major)) return true;
     }
 
     if (major == "creature") {
@@ -141,7 +143,7 @@ bool ensure_major_album_page(TaskContext& ctx, std::string_view major) {
             const Point pt = !hit->box.empty() ? hit->box.center() : album_creature_card_point(*ctx.mapper);
             (void)ctx.touch->click(pt.x, pt.y);
             ctx.clock->sleep_s(0.85);
-            if (wait_for_major_album_page(ctx, major, 3, 0.45)) return true;
+            if (wait_for_major_album_page(ctx, ap, major, 3, 0.45)) return true;
         }
     }
 
@@ -155,8 +157,8 @@ bool ensure_major_album_page(TaskContext& ctx, std::string_view major) {
                 ctx.clock->sleep_s(1.05);
                 auto home_cap = ctx.frames->capture();
                 if (home_cap.ok() && !home_cap.value.empty()) {
-                    if (is_major_album_page(ctx, home_cap.value.view(), major)) return true;
-                    return enter_major_from_hub(ctx, home_cap.value.view(), major);
+                    if (is_major_album_page(ctx, ap, home_cap.value.view(), major)) return true;
+                    return enter_major_from_hub(ctx, ap, home_cap.value.view(), major);
                 }
             }
         }
@@ -203,13 +205,13 @@ bool select_creature_sub_category(TaskContext& ctx, std::string_view cat, AlbumS
     return check_active();
 }
 
-void scroll_category_to_top(TaskContext& ctx) {
+void scroll_category_to_top(TaskContext& ctx, const AlbumSyncProfile& ap) {
     const auto [from_pt, to_pt] = album_scroll_top_points(*ctx.mapper);
     Image prev;
     if (auto init = ctx.frames->capture(); init.ok() && !init.value.empty()) {
         prev = std::move(init.value);
     }
-    for (int i = 0; i < kMaxScrollTopSwipes && !ctx.should_stop(); ++i) {
+    for (int i = 0; i < ap.max_scroll_top_swipes && !ctx.should_stop(); ++i) {
         (void)ctx.touch->swipe(from_pt.x, from_pt.y, to_pt.x, to_pt.y, 220);
         ctx.clock->sleep_s(0.28);
         auto curr = ctx.frames->capture();
@@ -221,13 +223,13 @@ void scroll_category_to_top(TaskContext& ctx) {
     }
 }
 
-bool wait_until_grid_settled(TaskContext& ctx, double initial_settle_s, int& current_speed) {
+bool wait_until_grid_settled(TaskContext& ctx, const AlbumSyncProfile& ap, double initial_settle_s, int& current_speed) {
     ctx.clock->sleep_s(initial_settle_s);
     auto a = ctx.frames->capture();
     if (!a.ok() || a.value.empty()) return false;
     Image prev = std::move(a.value);
-    for (int poll = 0; poll < kMaxSettlePolls && !ctx.should_stop(); ++poll) {
-        ctx.clock->sleep_s(kSettlePollIntervalS);
+    for (int poll = 0; poll < ap.max_settle_polls && !ctx.should_stop(); ++poll) {
+        ctx.clock->sleep_s(ap.settle_poll_s);
         auto b = ctx.frames->capture();
         if (!b.ok() || b.value.empty()) return false;
         const double delta = album_grid_frame_delta(prev.view(), b.value.view());
@@ -315,13 +317,14 @@ double sidebar_strip_delta(const ImageView& a, const ImageView& b, const Sidebar
 }
 
 bool scan_extended_sub_grid(TaskContext& ctx,
+                            const AlbumSyncProfile& ap,
                             const AlbumSyncConfig& cfg,
                             NetworkReconnectGuard& net_guard,
                             std::string_view major,
                             const SubHeaderInfo& hdr,
                             int& current_speed,
                             AlbumSyncResult& res) {
-    scroll_category_to_top(ctx);
+    scroll_category_to_top(ctx, ap);
     std::unordered_set<std::string> sub_seen;
     std::vector<std::string> sub_unlocked;
     Image prev_frame;
@@ -357,7 +360,7 @@ bool scan_extended_sub_grid(TaskContext& ctx,
         }
 
         for (const auto& h : hits) {
-            if (h.text.empty() || h.score < kMinNameOcrScore) continue;
+            if (h.text.empty() || h.score < ap.min_name_ocr_score) continue;
             if (!is_valid_generic_item_name(h.text)) continue;
             if (!h.box.empty() && !is_album_card_unlocked_color(fv, h.box, *ctx.mapper)) {
                 continue;
@@ -383,7 +386,7 @@ bool scan_extended_sub_grid(TaskContext& ctx,
         const auto& prof = kSpeedProfiles[static_cast<std::size_t>(std::clamp(current_speed, 0, 3))];
         const auto [p_from, p_to] = album_swipe_down_points(*ctx.mapper, prof.swipe_dist_720);
         (void)ctx.touch->swipe(p_from.x, p_from.y, p_to.x, p_to.y, prof.swipe_ms);
-        (void)wait_until_grid_settled(ctx, prof.settle_s, current_speed);
+        (void)wait_until_grid_settled(ctx, ap, prof.settle_s, current_speed);
     }
 
     const int reported_collected = (hdr.collected >= 0) ? hdr.collected : static_cast<int>(sub_unlocked.size());
@@ -394,6 +397,7 @@ bool scan_extended_sub_grid(TaskContext& ctx,
 }
 
 bool scan_extended_major_category(TaskContext& ctx,
+                                  const AlbumSyncProfile& ap,
                                   const AlbumSyncConfig& cfg,
                                   NetworkReconnectGuard& net_guard,
                                   std::string_view major,
@@ -435,7 +439,7 @@ bool scan_extended_major_category(TaskContext& ctx,
             }
             return true;
         }
-        if (!scan_extended_sub_grid(ctx, cfg, net_guard, major, hdr, current_speed, res)) {
+        if (!scan_extended_sub_grid(ctx, ap, cfg, net_guard, major, hdr, current_speed, res)) {
             network_aborted = true;
             return false;
         }
@@ -471,7 +475,7 @@ bool scan_extended_major_category(TaskContext& ctx,
 
     if (sidebar.scrollable && !ctx.should_stop() && !network_aborted) {
         int sidebar_stuck = 0;
-        for (int scroll_i = 0; scroll_i < kMaxSidebarScrolls && !ctx.should_stop() && !network_aborted; ++scroll_i) {
+        for (int scroll_i = 0; scroll_i < ap.max_sidebar_scrolls && !ctx.should_stop() && !network_aborted; ++scroll_i) {
             auto before = ctx.frames->capture();
             if (!before.ok() || before.value.empty()) break;
 
@@ -521,6 +525,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         return res;
     }
 
+    const AlbumSyncProfile ap = load_album_sync_profile(ctx.resolver);
     HarvestCatalog local_catalog;
     const HarvestCatalog* catalog = injected_catalog;
     if (catalog == nullptr && ctx.resolver != nullptr) {
@@ -552,7 +557,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         const std::string target_major = major_for_category(cat);
         if (active_major != target_major) {
             if (cfg.verify_entry) {
-                if (!ensure_major_album_page(ctx, target_major)) {
+                if (!ensure_major_album_page(ctx, ap, target_major)) {
                     if (res.categories_scanned == 0) {
                         res.ok = false;
                         res.message = "未能进入万象收藏-" + std::string(major_header_keyword(target_major)) +
@@ -569,7 +574,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         if (is_extended_major_category(cat)) {
             ++res.categories_scanned;
             res.scanned_categories.push_back(cat);
-            if (!scan_extended_major_category(ctx, cfg, net_guard, cat, current_speed, res)) {
+            if (!scan_extended_major_category(ctx, ap, cfg, net_guard, cat, current_speed, res)) {
                 return res;
             }
             continue;
@@ -604,7 +609,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         res.scanned_categories.push_back(cat);
         scanned_creature_cats.push_back(cat);
 
-        scroll_category_to_top(ctx);
+        scroll_category_to_top(ctx, ap);
 
         Image prev_frame;
         int stable_streak = 0;
@@ -648,7 +653,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             const bool should_record = !(cat == cfg.resume_category && page < cfg.resume_page);
             if (should_record) {
                 for (const auto& h : hits) {
-                    if (h.text.empty() || h.score < kMinNameOcrScore) continue;
+                    if (h.text.empty() || h.score < ap.min_name_ocr_score) continue;
                     const std::string normalized = normalize_album_ocr_name(h.text, cat);
                     std::string resolved;
                     if (catalog != nullptr && !catalog->empty()) {
@@ -687,7 +692,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             const auto& prof = kSpeedProfiles[static_cast<std::size_t>(std::clamp(current_speed, 0, 3))];
             const auto [p_from, p_to] = album_swipe_down_points(*ctx.mapper, prof.swipe_dist_720);
             (void)ctx.touch->swipe(p_from.x, p_from.y, p_to.x, p_to.y, prof.swipe_ms);
-            (void)wait_until_grid_settled(ctx, prof.settle_s, current_speed);
+            (void)wait_until_grid_settled(ctx, ap, prof.settle_s, current_speed);
         }
     }
 

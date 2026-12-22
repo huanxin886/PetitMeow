@@ -36,14 +36,14 @@ void sleep_ctx(TaskContext& ctx, double seconds) {
         0.10);
 }
 
-bool is_bag_open(TaskContext& ctx, const ImageView& frame, double sx, double sy) {
+bool is_bag_open(TaskContext& ctx, const OpenMeteorsProfile& mp, const ImageView& frame, double sx, double sy) {
     if (!ctx.ocr || frame.empty()) return false;
-    const Rect header_roi = scale_rect_ref(kBagHeaderRoi, sx, sy, frame.width(), frame.height());
+    const Rect header_roi = scale_rect_ref(mp.bag_header_roi, sx, sy, frame.width(), frame.height());
     const auto header_hits = ctx.ocr->recognize(frame, header_roi);
-    if (contains_any_keyword(header_hits, {"消耗品", "工具", "材料", "家具", "服饰", "图鉴"})) {
+    if (contains_any_keyword_vec(header_hits, mp.bag_tab_keywords)) {
         return true;
     }
-    const Rect footer_roi = scale_rect_ref(kBagFooterRoi, sx, sy, frame.width(), frame.height());
+    const Rect footer_roi = scale_rect_ref(mp.bag_footer_roi, sx, sy, frame.width(), frame.height());
     const auto footer_hits = ctx.ocr->recognize(frame, footer_roi);
     if (contains_any_keyword(footer_hits, {"默认顺序", "按品质", "按数量", "按获取", "排序"})) {
         return true;
@@ -53,14 +53,14 @@ bool is_bag_open(TaskContext& ctx, const ImageView& frame, double sx, double sy)
     return contains_any_keyword(meal_hits, {"便携餐食包", "餐食包"});
 }
 
-bool is_consumables_tab_active(TaskContext& ctx, const ImageView& frame, double sx, double sy) {
+bool is_consumables_tab_active(TaskContext& ctx, const OpenMeteorsProfile& mp, const ImageView& frame, double sx, double sy) {
     if (!ctx.ocr || frame.empty()) return false;
-    const Rect header_roi = scale_rect_ref(kBagHeaderRoi, sx, sy, frame.width(), frame.height());
+    const Rect header_roi = scale_rect_ref(mp.bag_header_roi, sx, sy, frame.width(), frame.height());
     const auto header_hits = ctx.ocr->recognize(frame, header_roi);
     return contains_any_keyword(header_hits, {"消耗品"});
 }
 
-bool ensure_bag_consumables_open(TaskContext& ctx) {
+bool ensure_bag_consumables_open(TaskContext& ctx, const OpenMeteorsProfile& mp) {
     if (!ctx.frames || !ctx.touch || !ctx.ocr) return false;
     for (int attempt = 0; attempt < 4 && !ctx.should_stop(); ++attempt) {
         auto cap = ctx.frames->capture();
@@ -68,23 +68,23 @@ bool ensure_bag_consumables_open(TaskContext& ctx) {
         double sx = 1.0, sy = 1.0;
         compute_frame_scales(cap.value.view(), sx, sy);
 
-        if (is_consumables_tab_active(ctx, cap.value.view(), sx, sy)) {
+        if (is_consumables_tab_active(ctx, mp, cap.value.view(), sx, sy)) {
             return true;
         }
-        if (is_bag_open(ctx, cap.value.view(), sx, sy)) {
-            const Point tab_pt = scale_point_ref(kBagConsumablesTabPt, sx, sy, cap.value.width(), cap.value.height());
+        if (is_bag_open(ctx, mp, cap.value.view(), sx, sy)) {
+            const Point tab_pt = scale_point_ref(mp.consumables_tab_pt, sx, sy, cap.value.width(), cap.value.height());
             ctx.touch->click(tab_pt.x, tab_pt.y);
             sleep_ctx(ctx, 0.45);
             continue;
         }
 
         // 从主 HUD 打开背包。
-        const Rect hud_roi = scale_rect_ref(kBagHudEntryRoi, sx, sy, cap.value.width(), cap.value.height());
+        const Rect hud_roi = scale_rect_ref(mp.hud_entry_roi, sx, sy, cap.value.width(), cap.value.height());
         const auto hud_hits = ctx.ocr->recognize(cap.value.view(), hud_roi);
         const auto bag_btn = find_action_button(hud_hits, "背包");
         const Point bag_pt = (bag_btn.has_value() && !bag_btn->box.empty())
                                  ? bag_btn->box.center()
-                                 : scale_point_ref(kBagHudFallbackPt, sx, sy, cap.value.width(), cap.value.height());
+                                 : scale_point_ref(mp.hud_fallback_pt, sx, sy, cap.value.width(), cap.value.height());
         ctx.touch->click(bag_pt.x, bag_pt.y);
         sleep_ctx(ctx, 0.75);
     }
@@ -94,7 +94,7 @@ bool ensure_bag_consumables_open(TaskContext& ctx) {
     if (!cap.ok() || cap.value.empty()) return false;
     double sx = 1.0, sy = 1.0;
     compute_frame_scales(cap.value.view(), sx, sy);
-    return is_consumables_tab_active(ctx, cap.value.view(), sx, sy);
+    return is_consumables_tab_active(ctx, mp, cap.value.view(), sx, sy);
 }
 
 void scroll_bag_grid(TaskContext& ctx, const ImageView& frame, bool down) {
@@ -107,14 +107,14 @@ void scroll_bag_grid(TaskContext& ctx, const ImageView& frame, bool down) {
     sleep_ctx(ctx, 0.45);
 }
 
-void scroll_bag_to_top(TaskContext& ctx) {
+void scroll_bag_to_top(TaskContext& ctx, const OpenMeteorsProfile& mp) {
     if (!ctx.frames || !ctx.touch) return;
     for (int i = 0; i < 4 && !ctx.should_stop(); ++i) {
         auto before = ctx.frames->capture();
         if (!before.ok() || before.value.empty()) return;
         double sx = 1.0, sy = 1.0;
         compute_frame_scales(before.value.view(), sx, sy);
-        const Rect grid_roi = scale_rect_ref(kBagGridRoi, sx, sy, before.value.width(), before.value.height());
+        const Rect grid_roi = scale_rect_ref(mp.bag_grid_roi, sx, sy, before.value.width(), before.value.height());
         scroll_bag_grid(ctx, before.value.view(), /*down=*/false);
         auto after = ctx.frames->capture();
         if (!after.ok() || after.value.empty()) return;
@@ -124,15 +124,15 @@ void scroll_bag_to_top(TaskContext& ctx) {
     }
 }
 
-void close_bag_to_main_hud(TaskContext& ctx) {
+void close_bag_to_main_hud(TaskContext& ctx, const OpenMeteorsProfile& mp) {
     if (!ctx.frames || !ctx.touch || !ctx.ocr) return;
     for (int i = 0; i < 3 && !ctx.should_stop(); ++i) {
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) return;
         double sx = 1.0, sy = 1.0;
         compute_frame_scales(cap.value.view(), sx, sy);
-        if (!is_bag_open(ctx, cap.value.view(), sx, sy)) return;
-        const Point close_pt = scale_point_ref(kBagCloseXPt, sx, sy, cap.value.width(), cap.value.height());
+        if (!is_bag_open(ctx, mp, cap.value.view(), sx, sy)) return;
+        const Point close_pt = scale_point_ref(mp.close_x_pt, sx, sy, cap.value.width(), cap.value.height());
         ctx.touch->click(close_pt.x, close_pt.y);
         sleep_ctx(ctx, 0.45);
     }
@@ -184,9 +184,9 @@ enum class PostcardOutcome {
     Stopped,
 };
 
-PostcardOutcome wait_and_claim_postcard(TaskContext& ctx, MeteorKind expected_kind) {
+PostcardOutcome wait_and_claim_postcard(TaskContext& ctx, const OpenMeteorsProfile& mp, MeteorKind expected_kind) {
     const double started = clock_now_s(ctx);
-    const double deadline = started + kPostcardTimeoutS;
+    const double deadline = started + mp.postcard_timeout_s;
     bool clicked_claim = false;
     bool retried_open = false;
 
@@ -199,14 +199,14 @@ PostcardOutcome wait_and_claim_postcard(TaskContext& ctx, MeteorKind expected_ki
         double sx = 1.0, sy = 1.0;
         compute_frame_scales(fv, sx, sy);
 
-        const Rect prompt_roi = scale_rect_ref(kBlockingPromptRoi, sx, sy, fv.width(), fv.height());
+        const Rect prompt_roi = scale_rect_ref(mp.blocking_prompt_roi, sx, sy, fv.width(), fv.height());
         const auto prompt_hits = ctx.ocr->recognize(fv, prompt_roi);
-        if (has_meteor_blocking_prompt(prompt_hits)) {
+        if (contains_any_keyword_vec(prompt_hits, mp.blocking_keywords)) {
             dismiss_blocking_modal(ctx, fv, sx, sy);
             return PostcardOutcome::BlockedFull;
         }
 
-        const Rect claim_roi = scale_rect_ref(kPostcardClaimBtnRoi, sx, sy, fv.width(), fv.height());
+        const Rect claim_roi = scale_rect_ref(mp.postcard_claim_roi, sx, sy, fv.width(), fv.height());
         const auto claim_hits = ctx.ocr->recognize(fv, claim_roi);
         if (auto claim_btn = find_action_button(claim_hits, "领取", {"已领取", "无法领取"});
             claim_btn.has_value() && !claim_btn->box.empty()) {
@@ -222,7 +222,7 @@ PostcardOutcome wait_and_claim_postcard(TaskContext& ctx, MeteorKind expected_ki
             const Rect title_roi = scale_rect_ref(kDetailTitleRoi, sx, sy, fv.width(), fv.height());
             const auto title_hits = ctx.ocr->recognize(fv, title_roi);
             if (classify_meteor_detail_title(title_hits) == expected_kind) {
-                const Rect open_roi = scale_rect_ref(kDetailOpenBtnRoi, sx, sy, fv.width(), fv.height());
+                const Rect open_roi = scale_rect_ref(mp.detail_open_roi, sx, sy, fv.width(), fv.height());
                 const auto open_hits = ctx.ocr->recognize(fv, open_roi);
                 if (auto open_btn = find_action_button(open_hits, "打开");
                     open_btn.has_value() && !open_btn->box.empty()) {
@@ -256,11 +256,11 @@ PostcardOutcome wait_and_claim_postcard(TaskContext& ctx, MeteorKind expected_ki
         double sx = 1.0, sy = 1.0;
         compute_frame_scales(fv, sx, sy);
 
-        if (is_bag_open(ctx, fv, sx, sy)) {
+        if (is_bag_open(ctx, mp, fv, sx, sy)) {
             return PostcardOutcome::Claimed;
         }
         if (!retried_claim) {
-            const Rect claim_roi = scale_rect_ref(kPostcardClaimBtnRoi, sx, sy, fv.width(), fv.height());
+            const Rect claim_roi = scale_rect_ref(mp.postcard_claim_roi, sx, sy, fv.width(), fv.height());
             const auto claim_hits = ctx.ocr->recognize(fv, claim_roi);
             if (auto claim_btn = find_action_button(claim_hits, "领取", {"已领取", "无法领取"});
                 claim_btn.has_value() && !claim_btn->box.empty()) {
@@ -310,6 +310,7 @@ OpenMeteorsResult run_open_meteors(
         res.message = "【自动打开流星】运行上下文缺失，无法执行。";
         return res;
     }
+    routine::sync_claim_vision_from_resolver(ctx.resolver);
 
     Image loaded_fly;
     Image loaded_dri;
@@ -343,13 +344,14 @@ OpenMeteorsResult run_open_meteors(
         return res;
     }
 
+    const OpenMeteorsProfile mp = load_open_meteors_profile(ctx.resolver);
     const int limit = OpenMeteorsConfig::parse_max_open(cfg.max_open);
     const int effective_limit = (limit > 0) ? std::min(limit, OpenMeteorsConfig::kHardMaxOpen)
                                             : OpenMeteorsConfig::kHardMaxOpen;
 
     detail::emit_info(ctx, "开始执行【自动打开流星】……");
 
-    if (!ensure_bag_consumables_open(ctx)) {
+    if (!ensure_bag_consumables_open(ctx, mp)) {
         if (ctx.should_stop()) {
             res.stop_reason = "stopped";
             res.message = "【自动打开流星】已停止。";
@@ -358,11 +360,11 @@ OpenMeteorsResult run_open_meteors(
         res.stop_reason = "bag_open_failed";
         res.message = "未能打开背包或切换到「消耗品」页签，已安全退出。";
         detail::emit_err(ctx, res.message);
-        close_bag_to_main_hud(ctx);
+        close_bag_to_main_hud(ctx, mp);
         return res;
     }
 
-    scroll_bag_to_top(ctx);
+    scroll_bag_to_top(ctx, mp);
 
     std::vector<Point> skipped_points;
     int scroll_pages = 0;
@@ -397,9 +399,9 @@ OpenMeteorsResult run_open_meteors(
         double sx = 1.0, sy = 1.0;
         compute_frame_scales(cap.value.view(), sx, sy);
 
-        if (!is_bag_open(ctx, cap.value.view(), sx, sy)) {
+        if (!is_bag_open(ctx, mp, cap.value.view(), sx, sy)) {
             PETIT_DBG_LOG(ctx, "[METEOR] bag_not_open_reopen");
-            if (!ensure_bag_consumables_open(ctx)) {
+            if (!ensure_bag_consumables_open(ctx, mp)) {
                 stop_reason = ctx.should_stop() ? "stopped" : "bag_lost";
                 if (!ctx.should_stop()) {
                     detail::emit_warn(ctx, "【自动打开流星】背包界面丢失且重开失败，安全退出。");
@@ -416,14 +418,15 @@ OpenMeteorsResult run_open_meteors(
 
         const ImageView fly_view = (fly_ptr != nullptr && !fly_ptr->empty()) ? fly_ptr->view() : ImageView{};
         const ImageView dri_view = (dri_ptr != nullptr && !dri_ptr->empty()) ? dri_ptr->view() : ImageView{};
-        const auto candidates = detect_meteors(
+        const auto candidates = detect_meteors_in_grid(
             cap.value.view(),
             fly_view.empty() ? nullptr : &fly_view,
             dri_view.empty() ? nullptr : &dri_view,
             cfg.meteor_types,
             sx,
             sy,
-            kDefaultMatchThreshold);
+            mp.match_thr,
+            mp.bag_grid_roi);
 
         const int skip_rx = std::max(16, static_cast<int>(std::lround(24.0 * sx)));
         const int skip_ry = std::max(16, static_cast<int>(std::lround(24.0 * sy)));
@@ -437,11 +440,11 @@ OpenMeteorsResult run_open_meteors(
         }
 
         if (!next_cand.has_value()) {
-            if (scroll_pages >= kMaxScrollPages) {
+            if (scroll_pages >= mp.max_scroll_pages) {
                 stop_reason = "max_scroll_pages";
                 break;
             }
-            const Rect grid_roi = scale_rect_ref(kBagGridRoi, sx, sy, cap.value.width(), cap.value.height());
+            const Rect grid_roi = scale_rect_ref(mp.bag_grid_roi, sx, sy, cap.value.width(), cap.value.height());
             scroll_bag_grid(ctx, cap.value.view(), /*down=*/true);
             auto after = ctx.frames->capture();
             if (after.ok() && !after.value.empty() &&
@@ -502,13 +505,13 @@ OpenMeteorsResult run_open_meteors(
         // Stage 3: 在详情气泡内定位并点击「打开」。
         double dsx = 1.0, dsy = 1.0;
         compute_frame_scales(detail_frame.view(), dsx, dsy);
-        const Rect open_roi = scale_rect_ref(kDetailOpenBtnRoi, dsx, dsy, detail_frame.width(), detail_frame.height());
+        const Rect open_roi = scale_rect_ref(mp.detail_open_roi, dsx, dsy, detail_frame.width(), detail_frame.height());
         const auto open_hits = ctx.ocr->recognize(detail_frame.view(), open_roi);
         const auto open_btn = find_action_button(open_hits, "打开");
         if (!open_btn.has_value() || open_btn->box.empty()) {
             skipped_points.push_back(next_cand->center);
             ++consecutive_failures;
-            if (consecutive_failures >= kMaxConsecutiveOpenFailures) {
+            if (consecutive_failures >= mp.max_open_failures) {
                 stop_reason = "open_button_missing";
                 break;
             }
@@ -519,7 +522,7 @@ OpenMeteorsResult run_open_meteors(
         ctx.touch->click(open_pt.x, open_pt.y);
         sleep_ctx(ctx, 0.45);
 
-        const PostcardOutcome outcome = wait_and_claim_postcard(ctx, *confirmed_kind);
+        const PostcardOutcome outcome = wait_and_claim_postcard(ctx, mp, *confirmed_kind);
         if (outcome == PostcardOutcome::Stopped) {
             stop_reason = "stopped";
             break;
@@ -548,7 +551,7 @@ OpenMeteorsResult run_open_meteors(
 
         skipped_points.push_back(next_cand->center);
         ++consecutive_failures;
-        if (consecutive_failures >= kMaxConsecutiveOpenFailures) {
+        if (consecutive_failures >= mp.max_open_failures) {
             stop_reason = "postcard_timeout";
             break;
         }
@@ -557,7 +560,7 @@ OpenMeteorsResult run_open_meteors(
     if (ctx.should_stop()) {
         stop_reason = "stopped";
     } else {
-        close_bag_to_main_hud(ctx);
+        close_bag_to_main_hud(ctx, mp);
     }
 
     res.stop_reason = stop_reason;

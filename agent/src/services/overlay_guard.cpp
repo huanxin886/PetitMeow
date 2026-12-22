@@ -1,7 +1,6 @@
 #include "petit/services/overlay_guard.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -18,13 +17,46 @@ namespace petit::services {
 namespace {
 
 constexpr double kRewardOwnedMinScore = 0.70;
-constexpr std::array<std::string_view, 4> kPureExitConfirmKeywords = {
-    "确定退出游戏", "确认退出游戏", "是否退出游戏", "是否确认退出",
-};
 
-bool has_pure_exit_confirm(const std::vector<std::string>& texts) noexcept {
+bool has_pure_exit_confirm(const std::vector<std::string>& texts,
+                           const std::vector<std::string>& kws) noexcept {
     for (const auto& t : texts) {
-        if (common::contains_any(t, kPureExitConfirmKeywords)) return true;
+        if (common::contains_any(t, kws)) return true;
+    }
+    return false;
+}
+
+bool is_reward_owned_detail_hit_with(const OcrHit& hit, const Rect& owned_roi,
+                                     std::string_view owned_prefix, double min_score) {
+    if (hit.score < min_score || owned_roi.empty() || owned_prefix.empty()) return false;
+    if (!hit.box.empty()) {
+        const Point c = hit.box.center();
+        if (c.x < owned_roi.x || c.x >= owned_roi.right() || c.y < owned_roi.y || c.y >= owned_roi.bottom()) {
+            return false;
+        }
+    }
+    const std::string compact = common::compact_ascii_ws(hit.text);
+    if (compact.size() < owned_prefix.size() || compact.compare(0, owned_prefix.size(), owned_prefix) != 0) {
+        return false;
+    }
+    std::size_t pos = owned_prefix.size();
+    if (pos < compact.size()) {
+        if (compact[pos] == ':') pos += 1;
+        else if (pos + 3 <= compact.size() && compact.compare(pos, 3, "：") == 0) pos += 3;
+    }
+    while (pos < compact.size()) {
+        const unsigned char c = static_cast<unsigned char>(compact[pos]);
+        if ((c >= '0' && c <= '9') || c == ',') pos += 1;
+        else if (pos + 3 <= compact.size() && compact.compare(pos, 3, "，") == 0) pos += 3;
+        else return false;
+    }
+    return true;
+}
+
+bool has_reward_owned_detail_hits_with(const std::vector<OcrHit>& hits, const Rect& owned_roi,
+                                       std::string_view owned_prefix, double min_score) {
+    for (const auto& h : hits) {
+        if (is_reward_owned_detail_hit_with(h, owned_roi, owned_prefix, min_score)) return true;
     }
     return false;
 }
@@ -78,39 +110,11 @@ Rect reward_owned_detail_roi(const CoordMapper& mapper) {
 }
 
 bool is_reward_owned_detail_hit(const OcrHit& hit, const Rect& owned_roi) {
-    if (hit.score < kRewardOwnedMinScore || owned_roi.empty()) return false;
-    if (!hit.box.empty()) {
-        const Point c = hit.box.center();
-        if (c.x < owned_roi.x || c.x >= owned_roi.right() ||
-            c.y < owned_roi.y || c.y >= owned_roi.bottom()) {
-            return false;
-        }
-    }
-    const std::string compact = common::compact_ascii_ws(hit.text);
-    constexpr std::string_view kOwnedPrefix = "持有";
-    if (compact.size() < kOwnedPrefix.size() ||
-        compact.compare(0, kOwnedPrefix.size(), kOwnedPrefix) != 0) {
-        return false;
-    }
-    std::size_t pos = kOwnedPrefix.size();
-    if (pos < compact.size()) {
-        if (compact[pos] == ':') pos += 1;
-        else if (pos + 3 <= compact.size() && compact.compare(pos, 3, "：") == 0) pos += 3;
-    }
-    while (pos < compact.size()) {
-        const unsigned char c = static_cast<unsigned char>(compact[pos]);
-        if ((c >= '0' && c <= '9') || c == ',') pos += 1;
-        else if (pos + 3 <= compact.size() && compact.compare(pos, 3, "，") == 0) pos += 3;
-        else return false;
-    }
-    return true;
+    return is_reward_owned_detail_hit_with(hit, owned_roi, "持有", kRewardOwnedMinScore);
 }
 
 bool has_reward_owned_detail_hits(const std::vector<OcrHit>& hits, const Rect& owned_roi) {
-    for (const auto& h : hits) {
-        if (is_reward_owned_detail_hit(h, owned_roi)) return true;
-    }
-    return false;
+    return has_reward_owned_detail_hits_with(hits, owned_roi, "持有", kRewardOwnedMinScore);
 }
 
 // ---- OverlayGuard 核心评估与受控执行 ----
@@ -290,10 +294,13 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
     combined_texts.insert(combined_texts.end(), modal_texts.begin(), modal_texts.end());
     combined_texts.insert(combined_texts.end(), prompt_texts.begin(), prompt_texts.end());
 
+    const auto guard_cfg = detail::load_overlay_guard_profile(ctx.resolver);
+    const auto net_cfg = detail::load_overlay_network_profile(ctx.resolver);
+
     // 优先级 1：人工登录 / 异地顶号 / 验证码 / 账号封禁（0 点击 + 停机）。
     if (opts.check_network_modal && !combined_texts.empty()) {
         const std::string joined_lower = common::to_lower_ascii(join_texts(combined_texts));
-        if (const std::string risk_cat = detail::detect_manual_login_risk(joined_lower); !risk_cat.empty()) {
+        if (const std::string risk_cat = detail::detect_manual_login_risk(joined_lower, *net_cfg); !risk_cat.empty()) {
             verdict.kind = OverlayKind::NetworkFatalRisk;
             verdict.error_code = ErrorCode::GuardNetworkCircuitOpen;
             verdict.requires_stop = true;
@@ -312,7 +319,7 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
         // 仅在非通行证每日福利卡弹窗上过滤严格匹配的低天数续期提醒行，其余全部文本照常执行完整 BattlePassPayForbid 硬阻断。
         const std::vector<std::string> pay_check_texts =
             bp.is_battle_pass ? combined_texts : filter_daily_card_low_days_renewal_lines(combined_texts);
-        const bool has_pure_exit = has_pure_exit_confirm(combined_texts);
+        const bool has_pure_exit = has_pure_exit_confirm(combined_texts, guard_cfg->pure_exit_confirm_keywords);
         const bool has_strict_pay =
             lexicon.contains_any(pay_check_texts, perception::LexiconCategory::BattlePassPayForbid);
         if (has_pure_exit || has_strict_pay || (bp.is_battle_pass && bp.blocked_by_pay_forbid)) {
@@ -326,7 +333,7 @@ OverlayVerdict OverlayGuard::evaluate_overlay(
 
         // 优先级 3：网络断线重连弹窗（内部严格避开左侧退出/取消与付费按钮）。
         if (opts.check_network_modal) {
-            if (const auto btn = detail::locate_safe_reconnect_button(modal_hits, mapper, lexicon); btn.has_value()) {
+            if (const auto btn = detail::locate_safe_reconnect_button(modal_hits, mapper, lexicon, *net_cfg); btn.has_value()) {
                 verdict.kind = OverlayKind::NetworkDisconnect;
                 verdict.safe_to_act = true;
                 verdict.action_pt = *btn;
@@ -506,6 +513,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
     }
 
     policy.prepare_touch_safely(ctx.touch);
+    const auto guard_cfg = detail::load_overlay_guard_profile(ctx.resolver);
     const int tap_limit = std::clamp(max_taps, 1, 8);
     const Point blank_pt = reward_safe_blank_point(*ctx.mapper);
     const Rect owned_roi = reward_owned_detail_roi(*ctx.mapper);
@@ -513,7 +521,8 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
 
     bool had_prior_click = assume_already_clicked;
     int consecutive_popup_frames = 0;
-    const int max_rounds = tap_limit + kMaxRewardDetailRecoveries + 3;
+    const int max_detail_recoveries = guard_cfg->max_reward_detail_recoveries;
+    const int max_rounds = tap_limit + max_detail_recoveries + 3;
 
     for (int round = 0; round < max_rounds; ++round) {
         if (ctx.should_stop()) {
@@ -559,7 +568,9 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
             }
         }
 
-        const bool has_owned_detail = had_prior_click && has_reward_owned_detail_hits(owned_hits, owned_roi);
+        const bool has_owned_detail =
+            had_prior_click && has_reward_owned_detail_hits_with(
+                                   owned_hits, owned_roi, guard_cfg->reward_owned_prefix, guard_cfg->reward_owned_min_score);
         const bool has_reward_text =
             lexicon.contains_any(all_texts, perception::LexiconCategory::BlockingOverlayPrompt) ||
             lexicon.contains_any(all_texts, perception::LexiconCategory::BlockingOverlayTitle) ||
@@ -597,7 +608,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
         res.handled = true;
         if (has_owned_detail) {
             consecutive_popup_frames = 0;
-            if (res.detail_recoveries >= kMaxRewardDetailRecoveries) {
+            if (res.detail_recoveries >= max_detail_recoveries) {
                 res.error_code = ErrorCode::GuardOverlayTimeout;
                 res.message = "overlay_guard: reward item detail recovery limit exceeded";
                 return res;
@@ -612,8 +623,8 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
             ctx.emit_log("领奖后检测到物品详情「持有」，点击左侧空白 (" +
                          std::to_string(blank_pt.x) + "," + std::to_string(blank_pt.y) +
                          ") 关闭（第 " + std::to_string(res.detail_recoveries) + "/" +
-                         std::to_string(kMaxRewardDetailRecoveries) + " 次）");
-            ctx.clock.sleep_s(0.45);
+                         std::to_string(max_detail_recoveries) + " 次）");
+            ctx.clock.sleep_s(guard_cfg->dismiss_sleep_s);
             continue;
         }
 
@@ -623,7 +634,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
                 ++res.back_fallbacks;
                 had_prior_click = true;
                 ctx.emit_log("左侧空白点击后领奖弹窗仍未消失，已触发返回键兜底（第 1 次）");
-                ctx.clock.sleep_s(0.45);
+                ctx.clock.sleep_s(guard_cfg->dismiss_sleep_s);
                 continue;
             }
         }
@@ -641,7 +652,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
         }
         ++res.clicks;
         had_prior_click = true;
-        ctx.clock.sleep_s(0.45);
+        ctx.clock.sleep_s(guard_cfg->dismiss_sleep_s);
     }
 
     res.error_code = ErrorCode::GuardOverlayTimeout;
@@ -690,6 +701,7 @@ OverlayHandleResult OverlayGuard::handle_overlay(
         return handle_network_disconnect(ctx, fp, verdict, policy);
     }
 
+    const auto guard_cfg = detail::load_overlay_guard_profile(ctx.resolver);
     if (verdict.kind == OverlayKind::IncomingCall) {
         if (!policy.can_act_incoming_call()) {
             res.deferred_by_policy = true;
@@ -716,7 +728,7 @@ OverlayHandleResult OverlayGuard::handle_overlay(
         res.cleared = true;
         res.clicks = 1;
         res.message = "incoming_call_hung_up";
-        ctx.clock.sleep_s(0.25);
+        ctx.clock.sleep_s(guard_cfg->call_hangup_sleep_s);
         return res;
     }
 
@@ -743,19 +755,19 @@ OverlayHandleResult OverlayGuard::handle_overlay(
     res.clicks = 1;
 
     if (verdict.kind == OverlayKind::FriendSummary) {
-        ctx.clock.sleep_s(0.55);
+        ctx.clock.sleep_s(guard_cfg->friend_summary_sleep_s);
         res.cleared = true;
         res.message = "friend_summary_closed";
         return res;
     }
     if (verdict.kind == OverlayKind::GuideModal || verdict.kind == OverlayKind::BlankCloseOverlay) {
-        ctx.clock.sleep_s(0.45);
+        ctx.clock.sleep_s(guard_cfg->dismiss_sleep_s);
         res.cleared = true;
         res.message = (verdict.kind == OverlayKind::GuideModal) ? "guide_modal_closed" : "blank_close_dismissed";
         return res;
     }
 
-    ctx.clock.sleep_s(0.45);
+    ctx.clock.sleep_s(guard_cfg->dismiss_sleep_s);
     if (ctx.capture_frame) {
         const OverlayHandleResult post =
             dismiss_reward_popup_loop(ctx, fp, policy, /*max_taps=*/3, /*assume_already_clicked=*/true);

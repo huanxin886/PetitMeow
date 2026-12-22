@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,15 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         return res;
     }
 
+    routine::sync_claim_vision_from_resolver(ctx.resolver);
+    const auto prof = routine::load_routine_profile(ctx);
+    const auto sec = prof.root().section("claim_mail");
+    const double mail_tpl_thr = sec.read_double("mail_tpl_thr", 0.74, 0.30, 0.99);
+    const auto header_kws = sec.read_string_list("header_keywords", {"飞件箱", "日常飞件", "系统飞件"}, true);
+    const auto claim_kws = sec.read_string_list("claim_keywords", {"领取全部", "一键领取"}, true);
+    const auto delete_kws = sec.read_string_list("delete_keywords", {"删除已读"}, true);
+    const auto delete_confirm_kws = sec.read_string_list("delete_confirm_keywords", {"删除", "已读", "飞件", "邮件"}, true);
+
     NetworkReconnectGuard net_guard{};
     auto cap = ctx.frames->capture();
     if (!cap.ok()) {
@@ -46,9 +56,10 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         res.message = cap.error;
         return res;
     }
-    const Rect header_roi = detail::map_720(*ctx.mapper, 20, 15, 480, 120);
+    const Rect header_roi = sec.read_mapped_rect720(*ctx.mapper, "header_roi", 20, 15, 480, 120);
+    const Point phone_mail_fb = sec.read_mapped_point720(*ctx.mapper, "phone_mail_fallback_pt", 436.0, 653.0);
     auto in_mail = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, header_roi, {"飞件箱", "日常飞件", "系统飞件"}).has_value();
+        return routine::find_ocr_roi_vec(ctx, fv, header_roi, header_kws).has_value();
     };
 
     for (int enter_try = 0; enter_try < 2 && !in_mail(cap.value.view()); ++enter_try) {
@@ -68,9 +79,9 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         }
         auto pc = routine::capture_frame_checked(ctx, res, "飞件箱手机菜单");
         if (!pc.has_value()) return res;
-        Point mail_pt = detail::map_pt_720(*ctx.mapper, 436, 653);
+        Point mail_pt = phone_mail_fb;
         if (ctx.vision) {
-            if (auto found = ctx.vision->claim.find_phone_mail(pc->view(), *ctx.mapper, 0.74); found) {
+            if (auto found = ctx.vision->claim.find_phone_mail(pc->view(), *ctx.mapper, mail_tpl_thr); found) {
                 mail_pt = *found;
             }
         }
@@ -100,15 +111,21 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         }
     }
 
-    const Rect tabs_roi = detail::map_720(*ctx.mapper, 20, 60, 460, 75);
-    const Rect claim_roi = detail::map_720(*ctx.mapper, 240, 615, 260, 80);   // 手机「领取全部」(265,626,216,56)
-    const Rect del_roi = detail::map_720(*ctx.mapper, 20, 615, 240, 80);      // 手机「删除已读」(34,626,216,56)
-    const Rect confirm_roi = detail::map_720(*ctx.mapper, 380, 320, 520, 260);
+    const Rect tabs_roi = sec.read_mapped_rect720(*ctx.mapper, "tabs_roi", 20, 60, 460, 75);
+    const Rect claim_roi = sec.read_mapped_rect720(*ctx.mapper, "claim_roi", 240, 615, 260, 80);
+    const Rect del_roi = sec.read_mapped_rect720(*ctx.mapper, "del_roi", 20, 615, 240, 80);
+    const Rect confirm_roi = sec.read_mapped_rect720(*ctx.mapper, "confirm_roi", 380, 320, 520, 260);
+    const Rect del_dlg_roi = sec.read_mapped_rect720(*ctx.mapper, "del_dlg_roi", 320, 180, 640, 400);
+    const Point claim_fb = sec.read_mapped_point720(*ctx.mapper, "claim_fallback_pt", 326.0, 661.0);
+    const Point del_fb = sec.read_mapped_point720(*ctx.mapper, "del_fallback_pt", 125.0, 661.0);
 
-    struct TabSpec { const char* label; double fx; double fy; };
-    constexpr TabSpec kTabs[2] = {{"日常飞件", 122, 98}, {"系统飞件", 350, 98}};
+    struct TabSpec { const char* label; Point fb; };
+    const TabSpec tabs[2] = {
+        {"日常飞件", sec.read_mapped_point720(*ctx.mapper, "tab_daily_pt", 122.0, 98.0)},
+        {"系统飞件", sec.read_mapped_point720(*ctx.mapper, "tab_system_pt", 350.0, 98.0)},
+    };
 
-    for (const auto& tab : kTabs) {
+    for (const auto& tab : tabs) {
         PETIT_OP_ROUND(ctx);
         PETIT_OP_SPAN(common::OpCategory::Action, "claim_mail");
         if (ctx.should_stop() || !res.ok) break;
@@ -116,7 +133,7 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         if (!fc.has_value() || !in_mail(fc->view())) break;
 
         const auto th = detail::find_ocr_roi(ctx, fc->view(), tabs_roi, {tab.label});
-        if (!routine::click_target_checked(ctx, th, detail::map_pt_720(*ctx.mapper, tab.fx, tab.fy))) break;
+        if (!routine::click_target_checked(ctx, th, tab.fb)) break;
         ++res.tabs_visited;
         ctx.clock->sleep_s(0.5);
         if (ctx.should_stop()) break;
@@ -124,21 +141,21 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         auto mc = routine::capture_frame_checked(ctx, res, "飞件箱领取扫描");
         if (!mc.has_value() || !in_mail(mc->view())) break;
 
-        auto ch = detail::find_ocr_roi(ctx, mc->view(), claim_roi, {"领取全部", "一键领取"});
+        auto ch = routine::find_ocr_roi_vec(ctx, mc->view(), claim_roi, claim_kws);
         if (ch.has_value() && routine::has_reward_popup_overlay(ctx, mc->view())) {
             // 关键点击前核验遮挡弹窗：先清弹窗再重截帧重新定位，防穿透误点。
             if (routine::dismiss_reward_popup(ctx, res, "飞件箱领取前", 4, /*assume_clicked=*/false) < 0) break;
             if (ctx.should_stop()) break;
             mc = routine::capture_frame_checked(ctx, res, "飞件箱领取前复核");
             if (!mc.has_value() || !in_mail(mc->view())) break;
-            ch = detail::find_ocr_roi(ctx, mc->view(), claim_roi, {"领取全部", "一键领取"});
+            ch = routine::find_ocr_roi_vec(ctx, mc->view(), claim_roi, claim_kws);
         }
         if (ch.has_value()) {
-            const Point click_pt = !ch->box.empty() ? ch->box.center() : detail::map_pt_720(*ctx.mapper, 326, 661);
+            const Point click_pt = !ch->box.empty() ? ch->box.center() : claim_fb;
             const auto st = routine::click_and_verify_claim(
                 ctx, res, "飞件箱", click_pt, 0.55, claim_roi, mc->view(),
                 [&](const ImageView& pfv) {
-                    return !detail::find_ocr_roi(ctx, pfv, claim_roi, {"领取全部", "一键领取"}).has_value();
+                    return !routine::find_ocr_roi_vec(ctx, pfv, claim_roi, claim_kws).has_value();
                 });
             if (st == routine::ClaimVerifyStatus::Aborted) break;
             if (st == routine::ClaimVerifyStatus::Verified) {
@@ -153,17 +170,14 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
             auto dc = routine::capture_frame_checked(ctx, res, "飞件箱删除已读");
             if (!dc.has_value()) break;
             if (!ctx.should_stop() && in_mail(dc->view())) {
-                const auto dh = detail::find_ocr_roi(ctx, dc->view(), del_roi, {"删除已读"});
-                if (dh.has_value() &&
-                    routine::click_target_checked(ctx, dh, detail::map_pt_720(*ctx.mapper, 125, 661))) {
+                const auto dh = routine::find_ocr_roi_vec(ctx, dc->view(), del_roi, delete_kws);
+                if (dh.has_value() && routine::click_target_checked(ctx, dh, del_fb)) {
                     ctx.clock->sleep_s(0.45);
                     if (!ctx.should_stop()) {
                         auto cc = routine::capture_frame_checked(ctx, res, "飞件箱删除确认");
                         if (!cc.has_value()) break;
-                        const Rect del_dlg_roi = detail::map_720(*ctx.mapper, 320, 180, 640, 400);
                         const bool is_delete_confirm =
-                            detail::find_ocr_roi(ctx, cc->view(), del_dlg_roi, {"删除", "已读", "飞件", "邮件"})
-                                .has_value();
+                            routine::find_ocr_roi_vec(ctx, cc->view(), del_dlg_roi, delete_confirm_kws).has_value();
                         const auto confirm_hits = detail::ocr_roi(ctx, cc->view(), confirm_roi);
                         auto ok_btn = detail::find_ocr_any(confirm_hits, {"确认", "确定"}, /*exact=*/true);
                         if (!ok_btn.has_value()) {
@@ -203,7 +217,10 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
         return res;
     }
 
-    const Rect header_roi = detail::map_720(*ctx.mapper, 30, 15, 240, 85);
+    routine::sync_claim_vision_from_resolver(ctx.resolver);
+    const auto prof = routine::load_routine_profile(ctx);
+    const auto sec = prof.root().section("claim_events");
+    const Rect header_roi = sec.read_mapped_rect720(*ctx.mapper, "header_roi", 30, 15, 240, 85);
     auto in_events = [&](const ImageView& fv) {
         return detail::find_ocr_roi(ctx, fv, header_roi, {"活动中心"}).has_value();
     };
@@ -243,10 +260,12 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
     }
 
     const double s = std::max(0.25, ctx.mapper->scale());
-    const Rect pills_roi = detail::map_720(*ctx.mapper, 25, 145, 290, 480);   // 手机左侧活动胶囊 x=37..294
-    const Rect content_roi = detail::map_720(*ctx.mapper, 280, 100, 980, 600);
-    const Point cats[2] = {detail::map_pt_720(*ctx.mapper, 81, 120),
-                           detail::map_pt_720(*ctx.mapper, 169, 120)};
+    const Rect pills_roi = sec.read_mapped_rect720(*ctx.mapper, "pills_roi", 25, 145, 290, 480);
+    const Rect content_roi = sec.read_mapped_rect720(*ctx.mapper, "content_roi", 280, 100, 980, 600);
+    const Point cats[2] = {sec.read_mapped_point720(*ctx.mapper, "category_left_pt", 81.0, 120.0),
+                           sec.read_mapped_point720(*ctx.mapper, "category_right_pt", 169.0, 120.0)};
+    const double pill_dedup_dy = sec.read_double("pill_dedup_dy", 24.0, 4.0, 200.0);
+    const auto special_pill_kws = sec.read_string_list("special_pill_kws", {"七日", "七盏茶", "成长礼", "签到"}, true);
     const int max_rounds = std::clamp(cfg.max_rounds, 1, 30);
 
     for (const Point& cat_pt : cats) {
@@ -263,7 +282,7 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
         });
         std::vector<OcrHit> dedup;
         for (const auto& p : pills) {
-            if (!dedup.empty() && std::abs(p.box.y - dedup.back().box.y) < static_cast<int>(std::lround(24.0 * s))) {
+            if (!dedup.empty() && std::abs(p.box.y - dedup.back().box.y) < static_cast<int>(std::lround(pill_dedup_dy * s))) {
                 continue;
             }
             dedup.push_back(p);
@@ -271,7 +290,9 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
 
         for (const auto& pill : dedup) {
             if (ctx.should_stop() || !res.ok) break;
-            const bool special = detail::find_ocr_any({pill}, {"七日", "七盏茶", "成长礼", "签到"}).has_value();
+            const bool special =
+                !special_pill_kws.empty() &&
+                perception::find_ocr_any(std::span<const OcrHit>(&pill, 1), special_pill_kws).has_value();
             if (!special && !ClaimVision::has_red_dot(fc->view(), pill.box, s)) continue;
 
             if (!routine::click_target_checked(ctx, pill, pill.box.center())) break;
@@ -380,27 +401,40 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
 namespace {
 
 // 自动传送至星空街市（地图追踪 -> 艾莎莎尼 -> 对话选择去星空街市 -> 等待传送落地）。
-bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskResult* out_fatal = nullptr) {
-    const Rect hud_roi = detail::map_720(*ctx.mapper, 1060, 0, 180, 100);
-    const Rect header_roi = detail::map_720(*ctx.mapper, 20, 15, 420, 260);
+bool travel_to_bazaar(TaskContext& ctx,
+                      const common::TaskProfileView& sec,
+                      double nav_timeout_s = 70.0,
+                      ClaimTaskResult* out_fatal = nullptr) {
+    const Rect hud_roi = sec.read_mapped_rect720(*ctx.mapper, "hud_roi", 1060, 0, 180, 100);
+    const Rect header_roi = sec.read_mapped_rect720(*ctx.mapper, "header_roi", 20, 15, 420, 260);
     const Rect choice_roi = ctx.mapper->roi("dialogue_choice");
     const Rect interact_roi = ctx.mapper->roi("pickup_prompt");
     const Point interact_fb = ctx.mapper->bottom_anchored_point("interact_button");
-    const Point top_choice_fb = detail::map_pt_720(*ctx.mapper, 980, 326);
+    const Point top_choice_fb = sec.read_mapped_point720(*ctx.mapper, "top_choice_fallback_pt", 980.0, 326.0);
+    const std::string npc_name = sec.read_string("npc_name", "艾莎莎尼");
+    const double travel_wait_s = sec.read_double("travel_wait_s", 22.0, 3.0, 120.0);
+    const auto hud_kws = sec.read_string_list("hud_keywords", {"街市导览"}, true);
+    const auto header_kws = sec.read_string_list("header_keywords", {"街市导览", "每日交游"}, true);
+    const auto travel_choice_kws =
+        sec.read_string_list("travel_choice_keywords", {"去星空街市", "星空街市", "逛街"}, true);
+    const auto exit_choice_kws =
+        sec.read_string_list("exit_choice_keywords", {"有其他的事", "没什么事", "再见"}, true);
+    const std::vector<std::string> npc_kws =
+        (npc_name == "艾莎莎尼") ? std::vector<std::string>{"艾莎莎尼", "莎莎尼"} : std::vector<std::string>{npc_name};
 
     auto in_bazaar_now = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, hud_roi, {"街市导览"}).has_value() ||
-               detail::find_ocr_roi(ctx, fv, header_roi, {"街市导览", "每日交游"}).has_value();
+        return routine::find_ocr_roi_vec(ctx, fv, hud_roi, hud_kws).has_value() ||
+               routine::find_ocr_roi_vec(ctx, fv, header_roi, header_kws).has_value();
     };
 
     auto cap = ctx.frames->capture();
     if (!cap.ok()) return false;
     if (in_bazaar_now(cap.value.view())) return true;
 
-    detail::emit_info(ctx, "当前未处于星空街市，尝试自动寻路寻找「艾莎莎尼」并传送星空街市……");
+    detail::emit_info(ctx, "当前未处于星空街市，尝试自动寻路寻找「" + npc_name + "」并传送星空街市……");
 
     auto find_aisashani_interact = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, interact_roi, {"艾莎莎尼", "莎莎尼"});
+        return routine::find_ocr_roi_vec(ctx, fv, interact_roi, npc_kws);
     };
     std::uint64_t dlg_seq = 0;
     perception::FramePerception dlg_fp;
@@ -416,19 +450,18 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
 
     const bool already_near = find_aisashani_interact(cap.value.view()).has_value() ||
                               has_dialogue_open(cap.value.view()) ||
-                              detail::find_ocr_roi(ctx, cap.value.view(), choice_roi,
-                                                   {"去星空街市", "星空街市", "逛街"}).has_value();
+                              routine::find_ocr_roi_vec(ctx, cap.value.view(), choice_roi, travel_choice_kws).has_value();
     if (!already_near) {
-        const bool already_tracking = detail::is_already_tracking_on_hud(ctx, cap.value.view(), "艾莎莎尼");
+        const bool already_tracking = detail::is_already_tracking_on_hud(ctx, cap.value.view(), npc_name);
         const bool beacon_visible =
             (ctx.vision && ctx.vision->beacon.has_template() &&
              ctx.vision->beacon.detect(cap.value.view(), *ctx.mapper).has_value());
-        if (!already_tracking && !beacon_visible && !start_mobile_map_tracking(ctx, "艾莎莎尼")) {
-            detail::emit_warn(ctx, "未能通过地图追踪「艾莎莎尼」，取消自动传送星空街市");
+        if (!already_tracking && !beacon_visible && !start_mobile_map_tracking(ctx, npc_name)) {
+            detail::emit_warn(ctx, "未能通过地图追踪「" + npc_name + "」，取消自动传送星空街市");
             return false;
         }
         AutoNavigateConfig nav_cfg{};
-        nav_cfg.target_name = "艾莎莎尼";
+        nav_cfg.target_name = npc_name;
         nav_cfg.target_type = "npc";
         nav_cfg.timeout_s = std::clamp(nav_timeout_s, 15.0, 180.0);
         nav_cfg.auto_open_map_track = false;
@@ -444,7 +477,7 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
             return false;
         }
         if (!nav_res.arrived || ctx.should_stop()) {
-            detail::emit_warn(ctx, "自动寻路未能靠近「艾莎莎尼」，请检查地形或位置");
+            detail::emit_warn(ctx, "自动寻路未能靠近「" + npc_name + "」，请检查地形或位置");
             return false;
         }
     }
@@ -473,14 +506,14 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
             detail::emit_ok(ctx, "已成功传送到达星空街市");
             return true;
         }
-        if (auto opt = detail::find_ocr_roi(ctx, fv, choice_roi, {"去星空街市", "星空街市", "逛街"}); opt.has_value()) {
+        if (auto opt = routine::find_ocr_roi_vec(ctx, fv, choice_roi, travel_choice_kws); opt.has_value()) {
             detail::click_hit_or(ctx, opt, top_choice_fb);
             selected_bazaar = true;
             ctx.clock->sleep_s(0.90);
             continue;
         }
         if (!selected_bazaar &&
-            detail::find_ocr_roi(ctx, fv, choice_roi, {"有其他的事", "没什么事", "再见"}).has_value()) {
+            routine::find_ocr_roi_vec(ctx, fv, choice_roi, exit_choice_kws).has_value()) {
             (void)ctx.touch->click(top_choice_fb.x, top_choice_fb.y);
             selected_bazaar = true;
             ctx.clock->sleep_s(0.90);
@@ -496,7 +529,7 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskRe
             continue;
         }
         if (selected_bazaar) {
-            const double wait_deadline = ctx.clock->now_s() + 22.0;
+            const double wait_deadline = ctx.clock->now_s() + travel_wait_s;
             while (!ctx.should_stop() && ctx.clock->now_s() <= wait_deadline) {
                 ctx.clock->sleep_s(0.50);
                 if (auto wc = ctx.frames->capture(); wc.ok() && in_bazaar_now(wc.value.view())) {
@@ -530,12 +563,19 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
         res.ok = false;
         return res;
     }
-    const Rect header_roi = detail::map_720(*ctx.mapper, 20, 15, 420, 260);
-    const Rect hud_roi = detail::map_720(*ctx.mapper, 1060, 0, 180, 100);
-    const Rect cards_roi = detail::map_720(*ctx.mapper, 160, 320, 960, 330);
-    const Rect cap_roi = detail::map_720(*ctx.mapper, 750, 15, 340, 65);
+    routine::sync_claim_vision_from_resolver(ctx.resolver);
+    const auto prof = routine::load_routine_profile(ctx);
+    const auto sec = prof.root().section("claim_bazaar_daily");
+    const Rect header_roi = sec.read_mapped_rect720(*ctx.mapper, "header_roi", 20, 15, 420, 260);
+    const Rect hud_roi = sec.read_mapped_rect720(*ctx.mapper, "hud_roi", 1060, 0, 180, 100);
+    const Rect cards_roi = sec.read_mapped_rect720(*ctx.mapper, "cards_roi", 160, 320, 960, 330);
+    const Rect cap_roi = sec.read_mapped_rect720(*ctx.mapper, "cap_roi", 750, 15, 340, 65);
+    const double nav_timeout_s = sec.read_double("nav_timeout_s", 70.0, 15.0, 180.0);
+    const double close_x_thr = sec.read_double("close_x_thr", 0.75, 0.30, 0.99);
+    const auto hud_kws = sec.read_string_list("hud_keywords", {"街市导览"}, true);
+    const auto header_kws = sec.read_string_list("header_keywords", {"街市导览", "每日交游"}, true);
     auto is_in_guide = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, header_roi, {"街市导览", "每日交游"}).has_value();
+        return routine::find_ocr_roi_vec(ctx, fv, header_roi, header_kws).has_value();
     };
 
     NetworkReconnectGuard net_guard{};
@@ -572,16 +612,16 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
             if (!nc.ok()) { res.ok = false; return res; }
             cur_frame = std::move(nc.value);
         }
-        auto btn = detail::find_ocr_roi(ctx, cur_frame.view(), hud_roi, {"街市导览"});
+        auto btn = routine::find_ocr_roi_vec(ctx, cur_frame.view(), hud_roi, hud_kws);
         if (!btn.has_value()) {
             bool fatal = false;
             if (retry_after_net(cur_frame.view(), enter_try, fatal)) continue;
             if (fatal) return res;
-            if (travel_to_bazaar(ctx, 70.0, &res)) {
+            if (travel_to_bazaar(ctx, sec, nav_timeout_s, &res)) {
                 if (auto tc = ctx.frames->capture(); tc.ok()) {
                     cur_frame = std::move(tc.value);
                     in_guide = is_in_guide(cur_frame.view());
-                    if (!in_guide) btn = detail::find_ocr_roi(ctx, cur_frame.view(), hud_roi, {"街市导览"});
+                    if (!in_guide) btn = routine::find_ocr_roi_vec(ctx, cur_frame.view(), hud_roi, hud_kws);
                 }
             } else if (res.interrupt_reason == "network_fatal") {
                 return res;
@@ -620,7 +660,7 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
         }
     }
 
-    const Point tab_daily = detail::map_pt_720(*ctx.mapper, 145, 215);
+    const Point tab_daily = sec.read_mapped_point720(*ctx.mapper, "tab_daily_pt", 145.0, 215.0);
     (void)ctx.touch->click(tab_daily.x, tab_daily.y);
     ++res.tabs_visited;
     ctx.clock->sleep_s(0.45);
@@ -663,7 +703,7 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
             if (auto ch = detail::find_ocr_roi(ctx, ec.value.view(), cap_roi, {"上限"}); ch.has_value()) {
                 detail::emit_info(ctx, "星空街市交游进度：" + ch->text);
             }
-            routine::click_close_x_or_fallback(ctx, ec.value.view(), 0.75);
+            routine::click_close_x_or_fallback(ctx, ec.value.view(), close_x_thr);
         }
     }
     routine::finalize_claim_result(ctx, res, "星空街市每日交游领取失败", "星空街市每日交游领取完成");

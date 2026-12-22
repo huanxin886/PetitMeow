@@ -11,12 +11,38 @@
 namespace petit {
 
 // ============================================================================
-// CraftingVision
+// CraftProfile & CraftingVision
 // ============================================================================
 
+CraftProfile CraftProfile::from_view(common::TaskProfileView view) {
+    CraftProfile p{};
+    p.max_plus_clicks = view.read_int("max_plus_clicks", p.max_plus_clicks, 0, 20);
+    p.plus_settle_s = view.read_double("plus_settle_s", p.plus_settle_s, 0.0, 5.0);
+    p.post_confirm_settle_s = view.read_double("post_confirm_settle_s", p.post_confirm_settle_s, 0.0, 10.0);
+    p.wait_confirm_timeout_s = view.read_double("wait_confirm_timeout_s", p.wait_confirm_timeout_s, 0.1, 120.0);
+    p.round_timeout_s = view.read_double("round_timeout_s", p.round_timeout_s, 1.0, 300.0);
+    p.confirm_cc = view.read_double("confirm_cc", CraftingVision::kConfirmCcThreshold, 0.10, 0.99);
+    p.done_title_cc = view.read_double("done_title_cc", CraftingVision::kDoneTitleCcThreshold, 0.10, 0.99);
+    p.continue_cc = view.read_double("continue_cc", CraftingVision::kContinueCcThreshold, 0.10, 0.99);
+    return p;
+}
+
+CraftProfile CraftProfile::load(const ResourceResolver* resolver) {
+    const auto profile = common::TaskProfile::load(resolver, "task_profiles/craft_shop.json");
+    return from_view(profile.root().section("craft"));
+}
+
+void CraftingVision::apply_profile(const CraftProfile& profile) {
+    confirm_cc_threshold_ = std::clamp(profile.confirm_cc, 0.10, 0.99);
+    done_title_cc_threshold_ = std::clamp(profile.done_title_cc, 0.10, 0.99);
+    continue_cc_threshold_ = std::clamp(profile.continue_cc, 0.10, 0.99);
+}
+
 Result<bool> CraftingVision::load_from_resolver(const ResourceResolver& resolver,
-                                                const CookingDetector* shared_cooking) {
+                                                const CookingDetector* shared_cooking,
+                                                const CraftProfile* profile) {
     shared_cooking_ = shared_cooking;
+    apply_profile(profile != nullptr ? *profile : CraftProfile::load(&resolver));
     int loaded = 0;
 
     if (auto p = resolver.resolve_image("exploration/craft_confirm_btn.png"); p) {
@@ -238,7 +264,7 @@ std::optional<CraftingHit> CraftingVision::detect_confirm_button(const ImageView
     if (roi.empty()) return std::nullopt;
 
     const double s = std::max(0.25, mapper.scale() * confirm_tpl_scale_);
-    const auto m = detail::match_template_in_roi(frame_bgr, roi, confirm_gray_, s, kConfirmCcThreshold);
+    const auto m = detail::match_template_in_roi(frame_bgr, roi, confirm_gray_, s, confirm_cc_threshold_);
     if (!m.has_value()) {
         return std::nullopt;
     }
@@ -291,14 +317,14 @@ std::optional<CraftingHit> CraftingVision::detect_complete(const ImageView& fram
 
     // 1. 左上角金色「制作完成」横幅
     const double ts = std::max(0.25, mapper.scale() * done_title_tpl_scale_);
-    const auto t_m = detail::match_template_in_roi(frame_bgr, t_roi, done_title_gray_, ts, kDoneTitleCcThreshold);
+    const auto t_m = detail::match_template_in_roi(frame_bgr, t_roi, done_title_gray_, ts, done_title_cc_threshold_);
     if (!t_m.has_value() || !verify_gold_banner_patch(frame_bgr.subview(t_m->abs_box))) {
         return std::nullopt;
     }
 
     // 2. 右下深色「继续制作」胶囊按钮
     const double cs = std::max(0.25, mapper.scale() * continue_tpl_scale_);
-    const auto c_m = detail::match_template_in_roi(frame_bgr, c_roi, continue_gray_, cs, kContinueCcThreshold);
+    const auto c_m = detail::match_template_in_roi(frame_bgr, c_roi, continue_gray_, cs, continue_cc_threshold_);
     if (!c_m.has_value() || !verify_dark_pill_patch(frame_bgr.subview(c_m->abs_box))) {
         return std::nullopt;
     }
@@ -323,7 +349,7 @@ std::optional<CraftingHit> CraftingVision::detect_done_accept_only(const ImageVi
     if (t_roi.empty() || a_roi.empty()) return std::nullopt;
 
     const double ts = std::max(0.25, mapper.scale() * done_title_tpl_scale_);
-    const auto t_m = detail::match_template_in_roi(frame_bgr, t_roi, done_title_gray_, ts, kDoneTitleCcThreshold);
+    const auto t_m = detail::match_template_in_roi(frame_bgr, t_roi, done_title_gray_, ts, done_title_cc_threshold_);
     if (!t_m.has_value() || !verify_gold_banner_patch(frame_bgr.subview(t_m->abs_box))) {
         return std::nullopt;
     }

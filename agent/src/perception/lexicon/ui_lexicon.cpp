@@ -5,6 +5,7 @@
 #include <fstream>
 #include <ios>
 #include <span>
+#include <unordered_map>
 #include <utility>
 
 #include "petit/common/text/ascii_str.hpp"
@@ -219,38 +220,75 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
 
 } // namespace
 
-UiLexicon::UiLexicon() {
-    init_builtin_tables();
+UiLexicon::UiLexicon() : state_(build_builtin_state()), override_count_(0) {}
+
+UiLexicon::UiLexicon(const UiLexicon& other) {
+    auto st = other.load_state();
+    override_count_.store(st ? st->override_count : 0u, std::memory_order_release);
+    state_ = std::move(st);
 }
 
-void UiLexicon::init_builtin_tables() {
-    tables_.assign(kCategoryCount, CategoryTable{});
-    override_count_ = 0;
+UiLexicon& UiLexicon::operator=(const UiLexicon& other) {
+    if (this == &other) {
+        return *this;
+    }
+    auto st = other.load_state();
+    std::lock_guard<std::mutex> lk(mutex_);
+    override_count_.store(st ? st->override_count : 0u, std::memory_order_release);
+    state_ = std::move(st);
+    return *this;
+}
+
+UiLexicon& UiLexicon::instance() noexcept {
+    static UiLexicon g_instance;
+    return g_instance;
+}
+
+std::shared_ptr<const UiLexicon::LexiconState> UiLexicon::build_builtin_state() {
+    auto st = std::make_shared<LexiconState>();
+    st->tables.assign(kCategoryCount, CategoryTable{});
+    st->override_count = 0;
     for (std::size_t i = 0; i < kCategoryCount; ++i) {
         const auto cat = static_cast<LexiconCategory>(i);
         const auto words = builtin_words(cat);
-        tables_[i].raw.reserve(words.size());
-        tables_[i].lower.reserve(words.size());
+        st->tables[i].raw.reserve(words.size());
+        st->tables[i].lower.reserve(words.size());
         for (std::string_view w : words) {
-            (void)append_unique(cat, w);
+            (void)append_unique_to(st->tables, cat, w);
         }
     }
-    override_count_ = 0;
+    return st;
 }
 
-bool UiLexicon::append_unique(LexiconCategory category, std::string_view word) {
+bool UiLexicon::append_unique_to(std::vector<CategoryTable>& tables,
+                                 LexiconCategory category,
+                                 std::string_view word) {
     const std::string_view trimmed = common::trim_ascii_view(word);
     if (trimmed.empty()) {
         return false;
     }
     std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
-    CategoryTable& tbl = tables_[to_index(category)];
+    CategoryTable& tbl = tables[to_index(category)];
     if (std::find(tbl.lower.begin(), tbl.lower.end(), lower) != tbl.lower.end()) {
         return false;
     }
     tbl.raw.emplace_back(trimmed);
     tbl.lower.push_back(std::move(lower));
     return true;
+}
+
+std::shared_ptr<const UiLexicon::LexiconState> UiLexicon::load_state() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return state_;
+}
+
+const UiLexicon::LexiconState& UiLexicon::pin_state_for_thread() const {
+    // 不可变快照按调用线程钉住，确保并发热更替换 state_ 时，已返回的 const vector& / string_view 零悬空引用。
+    thread_local std::unordered_map<const UiLexicon*, std::shared_ptr<const LexiconState>> tls_pinned;
+    auto st = load_state();
+    auto& slot = tls_pinned[this];
+    slot = std::move(st);
+    return *slot;
 }
 
 std::optional<LexiconCategory> UiLexicon::parse_category_key(std::string_view key) noexcept {
@@ -302,7 +340,7 @@ std::optional<LexiconCategory> UiLexicon::parse_category_key(std::string_view ke
     return std::nullopt;
 }
 
-Result<std::size_t> UiLexicon::load_overrides_json(std::string_view json_text) {
+Result<std::size_t> UiLexicon::load_overrides_json(std::string_view json_text, bool replace_categories) {
     const auto parsed = parse_json(json_text);
     if (!parsed.ok()) {
         return Result<std::size_t>::failure(
@@ -315,7 +353,20 @@ Result<std::size_t> UiLexicon::load_overrides_json(std::string_view json_text) {
             "ui_lexicon: override json root must be an object");
     }
 
+    bool effective_replace = replace_categories;
+    if (const JsonValue* rep = parsed.value.find("replace"); rep != nullptr && rep->is_bool()) {
+        effective_replace = rep->as_bool();
+    } else if (const JsonValue* mode = parsed.value.find("mode"); mode != nullptr && mode->is_string()) {
+        const std::string mode_lc = common::to_lower_ascii(mode->as_string());
+        if (mode_lc == "replace") {
+            effective_replace = true;
+        } else if (mode_lc == "append") {
+            effective_replace = false;
+        }
+    }
+
     // 两阶段原子校验与暂存：任意分类格式非法即整批拒绝，杜绝部分脏写入。
+    std::array<bool, kCategoryCount> touched{};
     std::vector<std::pair<LexiconCategory, std::string>> staged;
     auto collect_object = [&](const JsonValue::Object& obj, bool skip_categories_key) -> Result<void> {
         for (const auto& [key, val] : obj) {
@@ -332,9 +383,12 @@ Result<std::size_t> UiLexicon::load_overrides_json(std::string_view json_text) {
                     ErrorCode::TaskInvalidConfig,
                     "ui_lexicon: category '" + key + "' must be an array of strings");
             }
+            touched[to_index(*cat)] = true;
             for (const JsonValue& item : val.as_array()) {
                 if (!item.is_string()) {
-                    continue;
+                    return Result<void>::failure(
+                        ErrorCode::TaskInvalidConfig,
+                        "ui_lexicon: category '" + key + "' contains non-string element");
                 }
                 staged.emplace_back(*cat, item.as_string());
             }
@@ -359,13 +413,28 @@ Result<std::size_t> UiLexicon::load_overrides_json(std::string_view json_text) {
         }
     }
 
-    // 追加语义：绝不清空或覆盖内建安全黑名单，仅一次性提交新的有效去重词条。
+    // 写时复制（Copy-on-Write）发布新不可变快照，读端完全无锁并发安全。
     std::size_t added = 0;
-    for (const auto& [cat, word] : staged) {
-        if (append_unique(cat, word)) {
-            ++added;
-            ++override_count_;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        auto next = std::make_shared<LexiconState>(*state_);
+        if (effective_replace) {
+            // 自由覆写语义：允许热更 JSON 替换、删减或以 [] 清空被声明的分类，未声明分类保持原样。
+            for (std::size_t i = 0; i < kCategoryCount; ++i) {
+                if (touched[i]) {
+                    next->tables[i].raw.clear();
+                    next->tables[i].lower.clear();
+                }
+            }
         }
+        for (const auto& [cat, word] : staged) {
+            if (append_unique_to(next->tables, cat, word)) {
+                ++added;
+                ++next->override_count;
+            }
+        }
+        override_count_.store(next->override_count, std::memory_order_release);
+        state_ = std::move(next);
     }
     return Result<std::size_t>::success(added);
 }
@@ -408,11 +477,14 @@ Result<std::size_t> UiLexicon::load_overrides_file(const std::filesystem::path& 
 }
 
 void UiLexicon::reset_overrides() {
-    init_builtin_tables();
+    auto next = build_builtin_state();
+    std::lock_guard<std::mutex> lk(mutex_);
+    override_count_.store(0u, std::memory_order_release);
+    state_ = std::move(next);
 }
 
 const std::vector<std::string>& UiLexicon::keywords(LexiconCategory category) const {
-    return tables_[to_index(category)].raw;
+    return pin_state_for_thread().tables[to_index(category)].raw;
 }
 
 bool UiLexicon::contains_any(std::string_view text, LexiconCategory category) const {
@@ -421,7 +493,8 @@ bool UiLexicon::contains_any(std::string_view text, LexiconCategory category) co
         return false;
     }
     const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
-    return common::contains_any(lower, tables_[to_index(category)].lower);
+    const auto st = load_state();
+    return common::contains_any(lower, st->tables[to_index(category)].lower);
 }
 
 bool UiLexicon::contains_any(const std::vector<std::string>& texts, LexiconCategory category) const {
@@ -429,7 +502,8 @@ bool UiLexicon::contains_any(const std::vector<std::string>& texts, LexiconCateg
     if (joined.empty()) {
         return false;
     }
-    return common::contains_any(joined, tables_[to_index(category)].lower);
+    const auto st = load_state();
+    return common::contains_any(joined, st->tables[to_index(category)].lower);
 }
 
 std::optional<std::string_view> UiLexicon::find_first_match(std::string_view text,
@@ -439,7 +513,7 @@ std::optional<std::string_view> UiLexicon::find_first_match(std::string_view tex
         return std::nullopt;
     }
     const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
-    const CategoryTable& tbl = tables_[to_index(category)];
+    const CategoryTable& tbl = pin_state_for_thread().tables[to_index(category)];
     for (std::size_t i = 0; i < tbl.lower.size(); ++i) {
         if (!tbl.lower[i].empty() && lower.find(tbl.lower[i]) != std::string::npos) {
             return std::string_view(tbl.raw[i]);
@@ -454,7 +528,7 @@ std::optional<std::string_view> UiLexicon::find_first_match(const std::vector<st
     if (joined.empty()) {
         return std::nullopt;
     }
-    const CategoryTable& tbl = tables_[to_index(category)];
+    const CategoryTable& tbl = pin_state_for_thread().tables[to_index(category)];
     for (std::size_t i = 0; i < tbl.lower.size(); ++i) {
         if (!tbl.lower[i].empty() && joined.find(tbl.lower[i]) != std::string::npos) {
             return std::string_view(tbl.raw[i]);
@@ -481,8 +555,9 @@ BattlePassVerdict UiLexicon::evaluate_battle_pass(const std::vector<std::string>
         return verdict;
     }
 
+    const auto st = load_state();
     auto find_in_joined = [&](LexiconCategory cat) -> std::optional<std::string_view> {
-        const CategoryTable& tbl = tables_[to_index(cat)];
+        const CategoryTable& tbl = st->tables[to_index(cat)];
         for (std::size_t i = 0; i < tbl.lower.size(); ++i) {
             if (!tbl.lower[i].empty() && joined.find(tbl.lower[i]) != std::string::npos) {
                 return std::string_view(tbl.raw[i]);
@@ -581,12 +656,13 @@ bool UiLexicon::is_guide_modal_button(std::string_view raw_text, bool has_guide_
         return false;
     }
     const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
-    const auto& strict_btns = tables_[to_index(LexiconCategory::GuideModalButton)].lower;
+    const auto st = load_state();
+    const auto& strict_btns = st->tables[to_index(LexiconCategory::GuideModalButton)].lower;
     if (std::find(strict_btns.begin(), strict_btns.end(), lower) != strict_btns.end()) {
         return true;
     }
     if (has_guide_context) {
-        const auto& ctx_btns = tables_[to_index(LexiconCategory::GuideModalContextButton)].lower;
+        const auto& ctx_btns = st->tables[to_index(LexiconCategory::GuideModalContextButton)].lower;
         if (std::find(ctx_btns.begin(), ctx_btns.end(), lower) != ctx_btns.end()) {
             return true;
         }
@@ -701,7 +777,8 @@ std::optional<std::string> UiLexicon::match_dialogue_blacklist(
     };
 
     if (include_default_blacklist) {
-        for (const auto& kw : tables_[to_index(LexiconCategory::DialogueChoiceBlacklist)].raw) {
+        const auto st = load_state();
+        for (const auto& kw : st->tables[to_index(LexiconCategory::DialogueChoiceBlacklist)].raw) {
             add_rule(kw);
         }
     }
@@ -727,8 +804,7 @@ std::optional<std::string> UiLexicon::match_dialogue_blacklist(
 }
 
 const UiLexicon& default_ui_lexicon() noexcept {
-    static const UiLexicon kDefault;
-    return kDefault;
+    return UiLexicon::instance();
 }
 
 } // namespace petit::perception

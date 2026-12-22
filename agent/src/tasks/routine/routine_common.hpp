@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/tasks_v2.hpp"
 #include "../task_internal.hpp"
@@ -16,6 +17,33 @@ class VirtualJoystick;
 } // namespace petit
 
 namespace petit::routine {
+
+// 按需加载 task_profiles/routine.json（仅在任务入口调用一次，严禁热循环读盘）。
+inline common::TaskProfile load_routine_profile(const TaskContext& ctx) {
+    return common::TaskProfile::load(ctx.resolver, "task_profiles/routine.json");
+}
+
+// 按需将 l2_guards.json 的 claim_vision 分节同步至 ClaimVision（按 resolver 签名缓存，零热循环读盘）。
+void sync_claim_vision_from_resolver(const ResourceResolver* resolver);
+
+// 按动态词表在 ROI 内检索首个 OCR 命中（兼容 TaskProfileView::read_string_list）。
+inline std::optional<OcrHit> find_ocr_roi_vec(TaskContext& ctx,
+                                              const ImageView& frame,
+                                              const Rect& roi,
+                                              const std::vector<std::string>& keywords,
+                                              bool exact = false) {
+    if (keywords.empty()) return std::nullopt;
+    return perception::find_ocr_any(detail::ocr_roi(ctx, frame, roi), keywords, exact);
+}
+
+inline bool contains_any_keyword_vec(const std::vector<std::string>& texts,
+                                     const std::vector<std::string>& keywords) noexcept {
+    if (keywords.empty()) return false;
+    for (const auto& t : texts) {
+        if (common::contains_any(t, keywords)) return true;
+    }
+    return false;
+}
 
 // 统一记录日常循环截屏失败状态，防止循环内 break 后沿用 ClaimTaskResult::ok 默认 true 假报成功。
 void mark_capture_failed(ClaimTaskResult& res, std::string_view stage, std::string_view err);

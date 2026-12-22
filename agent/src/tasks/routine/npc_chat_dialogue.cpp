@@ -79,6 +79,18 @@ bool boxes_nearly_same(const Rect& a, const Rect& b) noexcept {
 
 } // namespace
 
+NpcChatProfile load_npc_chat_profile(const TaskContext& ctx) {
+    NpcChatProfile p{};
+    const auto prof = load_routine_profile(ctx);
+    const auto sec = prof.root().section("npc_chat");
+    p.talk_keywords = sec.read_string_list("talk_keywords", p.talk_keywords, true);
+    p.menu_reclick_cooldown_s = sec.read_double("menu_reclick_cooldown_s", p.menu_reclick_cooldown_s, 0.2, 15.0);
+    p.max_cancel_streak = sec.read_int("max_cancel_streak", p.max_cancel_streak, 1, 15);
+    p.max_empty_choice_streak = sec.read_int("max_empty_choice_streak", p.max_empty_choice_streak, 1, 15);
+    p.max_nav_failures = sec.read_int("max_nav_failures", p.max_nav_failures, 1, 10);
+    return p;
+}
+
 std::string normalize_reply_key(std::string_view text) {
     std::string s = detail::compact_ascii_ws(text);
     static constexpr std::array<std::string_view, 10> kTailPunct = {

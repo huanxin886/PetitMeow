@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
@@ -196,6 +197,27 @@ struct RecipeSelectionResult {
     std::string stop_reason; // "", "already_selected", "selected", "recipe_unmastered", "recipe_not_found", "stopped"
 };
 
+struct CookProfile {
+    double settle_s = 0.35;
+    double double_check_s = 0.14;
+    double poll_s = 0.10;
+    double stage2_poll_s = 0.05;
+    double skip_cd_s = 1.2;
+    double reward_cd_s = 0.8;
+    double post_click_timeout_s = 4.5;
+    double retry_after_s = 1.8;
+    double round_clear_timeout_s = 22.0;
+    double qty_click_delay_s = 0.12;
+    double miracle_feast_pause_s = 1.5;
+    double start_cc = 0.72;
+    double reward_cont_cc = 0.72;
+    double reward_title_cc = 0.72;
+
+    [[nodiscard]] static CookProfile from_view(common::TaskProfileView view);
+    [[nodiscard]] static CookProfile load(const ResourceResolver* resolver);
+    void apply_defaults_to(AutoCookTaskConfig& cfg) const noexcept;
+};
+
 class MobileCookingVision {
 public:
     // 全部几何常量均依据移动端 1280x720 实机标定清单校准，按 CoordMapper 等比映射至 1080P/异形屏。
@@ -248,7 +270,13 @@ public:
     static constexpr double kQuantityPlusCrossMaxVal = 175.0;
     static constexpr double kQuantityPlusContrastMin = 45.0;
 
-    Result<bool> load_from_resolver(const ResourceResolver& resolver);
+    Result<bool> load_from_resolver(const ResourceResolver& resolver,
+                                    const CookProfile* profile = nullptr);
+
+    void apply_profile(const CookProfile& profile);
+    [[nodiscard]] double start_cc_threshold() const noexcept { return start_cc_threshold_; }
+    [[nodiscard]] double reward_cont_cc_threshold() const noexcept { return reward_cont_cc_threshold_; }
+    [[nodiscard]] double reward_title_cc_threshold() const noexcept { return reward_title_cc_threshold_; }
 
     // 单测与内存注入接口（默认 tpl_scale = 1.0，对应 720P 模板尺度）。
     void set_start_btn(const Image& img, double tpl_scale = 1.0);
@@ -337,6 +365,9 @@ private:
     bool has_reward_title_tpl_ = false;
     bool has_reward_cont_tpl_ = false;
     bool has_showcase_tpl_ = false;
+    double start_cc_threshold_ = kStartBtnCcThreshold;
+    double reward_cont_cc_threshold_ = CookingDetector::kRewardContinueCcThreshold;
+    double reward_title_cc_threshold_ = CookingDetector::kRewardTitleCcThreshold;
 };
 
 // ---- 3. 奇迹盛宴与背包满 OCR 识别及任务入口 ----

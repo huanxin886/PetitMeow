@@ -82,9 +82,34 @@ std::optional<EncyclopediaMainTarget> map_encyclopedia_main_target_named(const P
     return best;
 }
 
-bool is_encyclopedia_main_desk_frame(TaskContext& ctx, const ImageView& fv) {
-    const Rect header_roi = detail::map_720(*ctx.mapper, 20, 15, 220, 75);
-    for (const auto& h : detail::ocr_roi(ctx, fv, header_roi)) {
+struct EncProfile {
+    Rect header_roi, value_hdr_roi, main_badge_roi, confirm_roi, skip_roi, content_gift_roi, group_gift_roi;
+    Point skip_fb_pt, splash_click_pt, capsule_pt;
+    double main_badge_thr = 0.76;
+    int max_scroll_steps = 16;
+    int max_group_jumps = 8;
+};
+
+EncProfile load_enc_profile(const CoordMapper& m, common::TaskProfileView sec) {
+    EncProfile ep{};
+    ep.header_roi = sec.read_mapped_rect720(m, "header_roi", 20, 15, 220, 75);
+    ep.value_hdr_roi = sec.read_mapped_rect720(m, "value_hdr_roi", 20, 15, 280, 75);
+    ep.main_badge_roi = sec.read_mapped_rect720(m, "main_badge_roi", 10, 80, 1250, 620);
+    ep.confirm_roi = sec.read_mapped_rect720(m, "confirm_roi", 860, 610, 360, 100);
+    ep.skip_roi = sec.read_mapped_rect720(m, "skip_roi", 1080, 0, 200, 90);
+    ep.content_gift_roi = sec.read_mapped_rect720(m, "content_gift_roi", 60, 82, 1165, 526);
+    ep.group_gift_roi = sec.read_mapped_rect720(m, "group_gift_roi", 1100, 82, 130, 540);
+    ep.skip_fb_pt = sec.read_mapped_point720(m, "skip_fb_pt", 1195.0, 34.0);
+    ep.splash_click_pt = sec.read_mapped_point720(m, "splash_click_pt", 640.0, 660.0);
+    ep.capsule_pt = sec.read_mapped_point720(m, "capsule_pt", 180.0, 656.0);
+    ep.main_badge_thr = sec.read_double("main_badge_thr", 0.76, 0.30, 0.99);
+    ep.max_scroll_steps = sec.read_int("max_scroll_steps", 16, 1, 60);
+    ep.max_group_jumps = sec.read_int("max_group_jumps", 8, 1, 30);
+    return ep;
+}
+
+bool is_encyclopedia_main_desk_frame(TaskContext& ctx, const ImageView& fv, const EncProfile& ep) {
+    for (const auto& h : detail::ocr_roi(ctx, fv, ep.header_roi)) {
         if (h.text.find("万象收藏") != std::string::npos && h.text.find("收藏值") == std::string::npos) {
             return true;
         }
@@ -92,19 +117,15 @@ bool is_encyclopedia_main_desk_frame(TaskContext& ctx, const ImageView& fv) {
     return false;
 }
 
-bool is_encyclopedia_value_header_frame(TaskContext& ctx, const ImageView& fv) {
-    const Rect value_hdr_roi = detail::map_720(*ctx.mapper, 20, 15, 280, 75);
-    return detail::find_ocr_roi(ctx, fv, value_hdr_roi, {"收藏值"}).has_value();
+bool is_encyclopedia_value_header_frame(TaskContext& ctx, const ImageView& fv, const EncProfile& ep) {
+    return detail::find_ocr_roi(ctx, fv, ep.value_hdr_roi, {"收藏值"}).has_value();
 }
 
 // 跳过万象收藏值入口的新增记录提示页、单条结算页（「跳过」/「下一个」）与「确认」页。
-Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, double max_wait_s = 15.0) {
-    const Rect confirm_roi = detail::map_720(*ctx.mapper, 860, 610, 360, 100);
+Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res,
+                                      const EncProfile& ep, double max_wait_s = 15.0) {
     const Rect splash_roi = detail::map_720(*ctx.mapper, 260, 180, 760, 260);
-    const Rect skip_roi = detail::map_720(*ctx.mapper, 1080, 0, 200, 90);
     const Rect card_roi = detail::map_720(*ctx.mapper, 500, 350, 380, 260);
-    const Point skip_fb = detail::map_pt_720(*ctx.mapper, 1195, 34);
-    const Point splash_click = detail::map_pt_720(*ctx.mapper, 640, 660);
 
     const double deadline = ctx.clock->now_s() + max_wait_s;
     Image prev_frame;
@@ -126,14 +147,14 @@ Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, do
 
     while (!ctx.should_stop() && !frame.empty()) {
         const ImageView fv = frame.view();
-        if (is_encyclopedia_main_desk_frame(ctx, fv) || is_encyclopedia_value_header_frame(ctx, fv)) return frame;
+        if (is_encyclopedia_main_desk_frame(ctx, fv, ep) || is_encyclopedia_value_header_frame(ctx, fv, ep)) return frame;
 
         if (routine::has_reward_popup_overlay(ctx, fv)) {
             if (routine::dismiss_reward_popup(ctx, res, "万象收藏结算", 4, false) < 0) return {};
             if (!recapture_reset(true)) return {};
             continue;
         }
-        if (auto confirm_hit = detail::find_ocr_roi(ctx, fv, confirm_roi, {"确认"}, /*exact=*/true);
+        if (auto confirm_hit = detail::find_ocr_roi(ctx, fv, ep.confirm_roi, {"确认"}, /*exact=*/true);
             confirm_hit.has_value() && confirm_clicks < 4) {
             detail::click_hit_or(ctx, confirm_hit, confirm_hit->box.center());
             ++confirm_clicks;
@@ -141,18 +162,18 @@ Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, do
             if (!recapture_reset(true)) return {};
             continue;
         }
-        const auto skip_hit = detail::find_ocr_roi(ctx, fv, skip_roi, {"跳过", "Skip"});
+        const auto skip_hit = detail::find_ocr_roi(ctx, fv, ep.skip_roi, {"跳过", "Skip"});
         const auto card_hit = skip_hit.has_value()
                                   ? std::optional<OcrHit>{}
                                   : detail::find_ocr_roi(ctx, fv, card_roi, {"总计收藏值", "下一个"});
         if ((skip_hit.has_value() || card_hit.has_value()) && skip_attempts < 6) {
             if (skip_hit.has_value()) {
-                detail::click_hit_or(ctx, skip_hit, skip_fb);
+                detail::click_hit_or(ctx, skip_hit, ep.skip_fb_pt);
             } else if (skip_attempts >= 2 && card_hit.has_value() &&
                        card_hit->text.find("下一个") != std::string::npos) {
-                detail::click_hit_or(ctx, card_hit, skip_fb);
+                detail::click_hit_or(ctx, card_hit, ep.skip_fb_pt);
             } else {
-                (void)ctx.touch->click(skip_fb.x, skip_fb.y);
+                (void)ctx.touch->click(ep.skip_fb_pt.x, ep.skip_fb_pt.y);
             }
             ++skip_attempts;
             ctx.clock->sleep_s(0.75);
@@ -162,7 +183,7 @@ Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, do
         if (detail::find_ocr_roi(ctx, fv, splash_roi, {"新的万象记录", "万象记录", "稀有记录"}).has_value()) {
             quiet_polls = 0;
             if (++splash_polls >= 3 && splash_clicks < 6) {
-                (void)ctx.touch->click(splash_click.x, splash_click.y);
+                (void)ctx.touch->click(ep.splash_click_pt.x, ep.splash_click_pt.y);
                 ++splash_clicks;
                 splash_polls = 0;
                 ctx.clock->sleep_s(0.65);
@@ -185,7 +206,8 @@ Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, do
     return frame;
 }
 
-bool wait_encyclopedia_main_desk_after_close(TaskContext& ctx, ClaimTaskResult& res, double timeout_s = 2.5) {
+bool wait_encyclopedia_main_desk_after_close(TaskContext& ctx, ClaimTaskResult& res,
+                                             const EncProfile& ep, double timeout_s = 2.5) {
     if (!ctx.frames || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
     const double start_t = ctx.clock->now_s();
     const double deadline = start_t + std::clamp(timeout_s, 0.5, 4.0);
@@ -197,13 +219,13 @@ bool wait_encyclopedia_main_desk_after_close(TaskContext& ctx, ClaimTaskResult& 
         auto pc = ctx.frames->capture();
         if (!pc.ok() || pc.value.empty()) return false;
         const ImageView fv = pc.value.view();
-        if (is_encyclopedia_main_desk_frame(ctx, fv)) return true;
+        if (is_encyclopedia_main_desk_frame(ctx, fv, ep)) return true;
         if (routine::has_reward_popup_overlay(ctx, fv)) {
             if (routine::dismiss_reward_popup(ctx, res, "万象收藏回主桌", 4, false) < 0) return false;
             continue;
         }
         if (!retried_close_x && (ctx.clock->now_s() - start_t) >= 1.25 &&
-            (is_encyclopedia_value_header_frame(ctx, fv) ||
+            (is_encyclopedia_value_header_frame(ctx, fv, ep) ||
              detail::find_ocr_roi(ctx, fv, sub_hdr_roi, {"生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value())) {
             retried_close_x = true;
             routine::click_close_x_or_fallback(ctx, fv);
@@ -212,12 +234,12 @@ bool wait_encyclopedia_main_desk_after_close(TaskContext& ctx, ClaimTaskResult& 
     return false;
 }
 
-void close_encyclopedia_subpage_to_desk(TaskContext& ctx, ClaimTaskResult& res) {
+void close_encyclopedia_subpage_to_desk(TaskContext& ctx, ClaimTaskResult& res, const EncProfile& ep) {
     if (ctx.should_stop()) return;
     if (auto ec = ctx.frames->capture();
-        ec.ok() && !ec.value.empty() && !is_encyclopedia_main_desk_frame(ctx, ec.value.view())) {
+        ec.ok() && !ec.value.empty() && !is_encyclopedia_main_desk_frame(ctx, ec.value.view(), ep)) {
         routine::click_close_x_or_fallback(ctx, ec.value.view());
-        (void)wait_encyclopedia_main_desk_after_close(ctx, res, 2.5);
+        (void)wait_encyclopedia_main_desk_after_close(ctx, res, ep, 2.5);
     }
 }
 
@@ -254,10 +276,9 @@ int try_claim_encyclopedia_popup_btn(TaskContext& ctx,
 bool claim_encyclopedia_value_page(TaskContext& ctx,
                                    ClaimTaskResult& res,
                                    NetworkReconnectGuard& net_guard,
+                                   const EncProfile& ep,
                                    double s,
                                    int max_steps) {
-    const Rect confirm_roi = detail::map_720(*ctx.mapper, 860, 610, 360, 100);
-    const Rect skip_roi = detail::map_720(*ctx.mapper, 1080, 0, 200, 90);
     const Rect card_roi = detail::map_720(*ctx.mapper, 500, 350, 380, 260);
     const Rect splash_roi = detail::map_720(*ctx.mapper, 260, 180, 760, 260);
     const Rect claim_area = detail::map_720(*ctx.mapper, 100, 90, 1080, 600);
@@ -268,7 +289,7 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
     bool left_page = false;
     Image prev_frame;
 
-    Image frame = settle_encyclopedia_value_intro(ctx, res);
+    Image frame = settle_encyclopedia_value_intro(ctx, res, ep);
     if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止";
@@ -291,30 +312,30 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
         if (net_rc < 0) return false;
         if (net_rc > 0) { prev_frame = {}; quiet_empty_polls = 0; continue; }
 
-        if (is_encyclopedia_main_desk_frame(ctx, fv)) { left_page = true; break; }
+        if (is_encyclopedia_main_desk_frame(ctx, fv, ep)) { left_page = true; break; }
         if (routine::has_reward_popup_overlay(ctx, fv)) {
             if (routine::dismiss_reward_popup(ctx, res, "万象收藏值页", 4, false) < 0) return false;
             prev_frame = {};
             continue;
         }
-        if (!is_encyclopedia_value_header_frame(ctx, fv)) {
-            if (auto confirm_hit = detail::find_ocr_roi(ctx, fv, confirm_roi, {"确认"}, /*exact=*/true);
+        if (!is_encyclopedia_value_header_frame(ctx, fv, ep)) {
+            if (auto confirm_hit = detail::find_ocr_roi(ctx, fv, ep.confirm_roi, {"确认"}, /*exact=*/true);
                 confirm_hit.has_value()) {
                 detail::click_hit_or(ctx, confirm_hit, confirm_hit->box.center());
                 ctx.clock->sleep_s(0.75);
-                frame = settle_encyclopedia_value_intro(ctx, res);
+                frame = settle_encyclopedia_value_intro(ctx, res, ep);
                 prev_frame = {};
                 quiet_empty_polls = 0;
                 continue;
             }
             const bool is_settle =
-                detail::find_ocr_roi(ctx, fv, skip_roi, {"跳过", "Skip"}).has_value() ||
+                detail::find_ocr_roi(ctx, fv, ep.skip_roi, {"跳过", "Skip"}).has_value() ||
                 detail::find_ocr_roi(ctx, fv, card_roi, {"总计收藏值", "下一个"}).has_value() ||
                 detail::find_ocr_roi(ctx, fv, splash_roi, {"新的万象记录", "万象记录", "稀有记录"}).has_value();
             if (is_settle) {
                 if (resettle_count < 2) {
                     ++resettle_count;
-                    frame = settle_encyclopedia_value_intro(ctx, res);
+                    frame = settle_encyclopedia_value_intro(ctx, res, ep);
                     prev_frame = {};
                     quiet_empty_polls = 0;
                     continue;
@@ -410,7 +431,7 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
         break;
     }
 
-    if (!left_page) close_encyclopedia_subpage_to_desk(ctx, res);
+    if (!left_page) close_encyclopedia_subpage_to_desk(ctx, res, ep);
     return true;
 }
 
@@ -418,16 +439,14 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
 bool claim_encyclopedia_category_page(TaskContext& ctx,
                                       ClaimTaskResult& res,
                                       NetworkReconnectGuard& net_guard,
+                                      const EncProfile& ep,
                                       double s,
                                       int max_steps) {
     const Rect milestone_roi = detail::map_720(*ctx.mapper, 280, 608, 940, 98);
     const Rect capsule_roi = detail::map_720(*ctx.mapper, 50, 605, 315, 95);
-    const Rect content_gift_roi = detail::map_720(*ctx.mapper, 60, 82, 1165, 526);
-    const Rect group_gift_roi = detail::map_720(*ctx.mapper, 1100, 82, 130, 540);
     const Rect top_pill_roi = detail::map_720(*ctx.mapper, 340, 6, 600, 76);
     const Rect scroll_diff_roi = detail::map_720(*ctx.mapper, 60, 85, 1160, 520);
     const Rect claim_popup_roi = detail::map_720(*ctx.mapper, 100, 90, 1080, 600);
-    const Point capsule_pt = detail::map_pt_720(*ctx.mapper, 180, 656);
     const Point swipe_p1 = detail::map_pt_720(*ctx.mapper, 640, 540);
     const Point swipe_p2 = detail::map_pt_720(*ctx.mapper, 640, 180);
 
@@ -447,7 +466,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
         if (net_rc < 0) return false;
         if (net_rc > 0) { stall_count = 0; stalled_scroll_sig = {}; continue; }
 
-        if (is_encyclopedia_main_desk_frame(ctx, fv)) break;
+        if (is_encyclopedia_main_desk_frame(ctx, fv, ep)) break;
         if (routine::has_reward_popup_overlay(ctx, fv)) {
             if (routine::dismiss_reward_popup(ctx, res, "万象收藏分类页", 4, false) < 0) return false;
             continue;
@@ -477,16 +496,16 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                 }
             } else if (!ctx.vision->claim.find_gift_badges(fv, capsule_roi, s).empty()) {
                 expanded_bar_this_tab = true;
-                (void)ctx.touch->click(capsule_pt.x, capsule_pt.y);
+                (void)ctx.touch->click(ep.capsule_pt.x, ep.capsule_pt.y);
                 acted = true;
             }
 
             // 2. 全内容区小角标。
             if (!acted) {
-                for (const auto& b : ctx.vision->claim.find_gift_badges(fv, content_gift_roi, s)) {
+                for (const auto& b : ctx.vision->claim.find_gift_badges(fv, ep.content_gift_roi, s)) {
                     if (routine::point_in_tried(b.center, tried_content_badges, 18.0 * s)) continue;
                     tried_content_badges.push_back(b.center);
-                    const Image before_sig = ClaimVision::header_signature(fv, content_gift_roi);
+                    const Image before_sig = ClaimVision::header_signature(fv, ep.content_gift_roi);
                     const bool clicked = ctx.touch->click(
                         std::max(static_cast<int>(70 * s), b.center.x - static_cast<int>(16 * s)),
                         std::min(static_cast<int>(605 * s), b.center.y + static_cast<int>(16 * s)));
@@ -503,10 +522,10 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                         if (prc < 0) return false;
                         if (prc == 0) {
                             const bool still = routine::badge_near_point(
-                                ctx.vision->claim.find_gift_badges(pc->view(), content_gift_roi, s), b.center, 18.0 * s);
+                                ctx.vision->claim.find_gift_badges(pc->view(), ep.content_gift_roi, s), b.center, 18.0 * s);
                             verified = !still || !ClaimVision::is_same_header(
                                                      before_sig.view(),
-                                                     ClaimVision::header_signature(pc->view(), content_gift_roi).view());
+                                                     ClaimVision::header_signature(pc->view(), ep.content_gift_roi).view());
                         }
                     }
                     if (verified) ++res.claimed_count;
@@ -518,7 +537,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
 
             // 3. 右侧分组大礼盒与右下角悬浮橙色跳转按钮。
             if (!acted) {
-                for (const auto& g : ctx.vision->claim.find_encyclopedia_group_gifts(fv, group_gift_roi, s)) {
+                for (const auto& g : ctx.vision->claim.find_encyclopedia_group_gifts(fv, ep.group_gift_roi, s)) {
                     if (routine::point_in_tried(g.center, tried_group_gifts, 22.0 * s)) continue;
                     const Image before_scroll = ClaimVision::header_signature(fv, scroll_diff_roi);
                     if (!ctx.touch->click(g.center.x, g.center.y)) {
@@ -553,7 +572,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                     if (!ClaimVision::is_same_header(
                             before_scroll.view(), ClaimVision::header_signature(pfv, scroll_diff_roi).view())) {
                         // 悬浮跳转按钮触发列表滚屏：清空已试点继续扫新露出礼盒，不误计领取数。
-                        if (group_jump_count < 8) {
+                        if (group_jump_count < ep.max_group_jumps) {
                             ++group_jump_count;
                             tried_group_gifts.clear();
                             tried_content_badges.clear();
@@ -566,7 +585,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
                         break;
                     }
                     const bool still = routine::badge_near_point(
-                        ctx.vision->claim.find_encyclopedia_group_gifts(pfv, group_gift_roi, s), g.center, 22.0 * s);
+                        ctx.vision->claim.find_encyclopedia_group_gifts(pfv, ep.group_gift_roi, s), g.center, 22.0 * s);
                     tried_group_gifts.push_back(g.center);
                     if (!still) { ++res.claimed_count; group_jump_count = 0; }
                     acted = true;
@@ -603,7 +622,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
         if (selected_has_badge && !bar_expanded && !expanded_bar_this_tab &&
             detail::find_ocr_roi(ctx, fv, capsule_roi, {"收集度"}).has_value()) {
             expanded_bar_this_tab = true;
-            (void)ctx.touch->click(capsule_pt.x, capsule_pt.y);
+            (void)ctx.touch->click(ep.capsule_pt.x, ep.capsule_pt.y);
             ctx.clock->sleep_s(0.50);
             continue;
         }
@@ -622,7 +641,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
             stall_count = 0;
         }
 
-        if (!scroll_stalled && scroll_steps < 16) {
+        if (!scroll_stalled && scroll_steps < ep.max_scroll_steps) {
             stalled_scroll_sig = cur_scroll_sig.clone();
             (void)ctx.touch->swipe(swipe_p1.x, swipe_p1.y, swipe_p2.x, swipe_p2.y, 180);
             ++scroll_steps;
@@ -648,7 +667,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
         break;
     }
 
-    close_encyclopedia_subpage_to_desk(ctx, res);
+    close_encyclopedia_subpage_to_desk(ctx, res, ep);
     return true;
 }
 
@@ -661,25 +680,27 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         res.ok = false;
         return res;
     }
+    routine::sync_claim_vision_from_resolver(ctx.resolver);
+    const auto prof = routine::load_routine_profile(ctx);
+    const EncProfile ep = load_enc_profile(*ctx.mapper, prof.root().section("claim_encyclopedia"));
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect sub_header_roi = detail::map_720(*ctx.mapper, 70, 15, 220, 75);
-    const Rect main_badge_roi = detail::map_720(*ctx.mapper, 10, 80, 1250, 620);
     const int max_rounds = std::clamp(cfg.max_rounds, 1, 100);
 
     auto init_frame = routine::capture_frame_checked(ctx, res, "万象收藏入口");
     if (!init_frame.has_value()) return res;
     const ImageView init_fv = init_frame->view();
-    const bool in_main = is_encyclopedia_main_desk_frame(ctx, init_fv);
-    const bool in_value = !in_main && is_encyclopedia_value_header_frame(ctx, init_fv);
+    const bool in_main = is_encyclopedia_main_desk_frame(ctx, init_fv, ep);
+    const bool in_value = !in_main && is_encyclopedia_value_header_frame(ctx, init_fv, ep);
     const bool in_category =
         !in_main && !in_value &&
         detail::find_ocr_roi(ctx, init_fv, sub_header_roi, {"生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value();
 
     NetworkReconnectGuard net_guard{};
     if (in_value) {
-        if (!claim_encyclopedia_value_page(ctx, res, net_guard, s, max_rounds)) return res;
+        if (!claim_encyclopedia_value_page(ctx, res, net_guard, ep, s, max_rounds)) return res;
     } else if (in_category) {
-        if (!claim_encyclopedia_category_page(ctx, res, net_guard, s, max_rounds)) return res;
+        if (!claim_encyclopedia_category_page(ctx, res, net_guard, ep, s, max_rounds)) return res;
     } else if (!in_main && detail::open_phone_menu(ctx)) {
         if (auto pc = ctx.frames->capture(); pc.ok()) {
             if (auto app = detail::find_ocr_roi(ctx, pc.value.view(), ctx.mapper->roi("phone_apps"), {"万象收藏"}); app) {
@@ -705,15 +726,15 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
             if (routine::dismiss_reward_popup(ctx, res, "万象收藏主桌", 4, false) < 0) return res;
             continue;
         }
-        if (!is_encyclopedia_main_desk_frame(ctx, fv)) {
-            if (is_encyclopedia_value_header_frame(ctx, fv)) {
+        if (!is_encyclopedia_main_desk_frame(ctx, fv, ep)) {
+            if (is_encyclopedia_value_header_frame(ctx, fv, ep)) {
                 transition_retries = 0;
-                if (!claim_encyclopedia_value_page(ctx, res, net_guard, s, max_rounds)) return res;
+                if (!claim_encyclopedia_value_page(ctx, res, net_guard, ep, s, max_rounds)) return res;
                 continue;
             }
             if (detail::find_ocr_roi(ctx, fv, sub_header_roi, {"生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value()) {
                 transition_retries = 0;
-                if (!claim_encyclopedia_category_page(ctx, res, net_guard, s, max_rounds)) return res;
+                if (!claim_encyclopedia_category_page(ctx, res, net_guard, ep, s, max_rounds)) return res;
                 continue;
             }
             if (transition_retries < 3 && total_transition_waits < 12) {
@@ -728,7 +749,7 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         transition_retries = 0;
         if (!ctx.vision) break;
         std::optional<EncyclopediaMainTarget> tgt;
-        for (const auto& b : ctx.vision->claim.find_gift_badges(fv, main_badge_roi, s, 0.76)) {
+        for (const auto& b : ctx.vision->claim.find_gift_badges(fv, ep.main_badge_roi, s, ep.main_badge_thr)) {
             if (auto mapped = map_encyclopedia_main_target_named(b.center, *ctx.mapper); mapped) {
                 const std::string key = mapped->name + ":" +
                                         std::to_string(mapped->click_pt.x / 20) + ":" +
@@ -743,12 +764,12 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         ++res.tabs_visited;
         ctx.clock->sleep_s(0.65);
         const bool ok_sub = (tgt->name == "当前收藏值")
-                                ? claim_encyclopedia_value_page(ctx, res, net_guard, s, max_rounds)
-                                : claim_encyclopedia_category_page(ctx, res, net_guard, s, max_rounds);
+                                ? claim_encyclopedia_value_page(ctx, res, net_guard, ep, s, max_rounds)
+                                : claim_encyclopedia_category_page(ctx, res, net_guard, ep, s, max_rounds);
         if (!ok_sub) return res;
     }
 
-    auto in_main_desk = [&](const ImageView& fv) { return is_encyclopedia_main_desk_frame(ctx, fv); };
+    auto in_main_desk = [&](const ImageView& fv) { return is_encyclopedia_main_desk_frame(ctx, fv, ep); };
     routine::exit_subapp_to_world(ctx, res, {}, in_main_desk, /*pre_dismiss_before_exit=*/false);
     routine::finalize_claim_result(ctx, res, "万象收藏领取失败", "万象收藏领取完成");
     return res;

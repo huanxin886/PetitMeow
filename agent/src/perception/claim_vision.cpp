@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,50 @@ Image scale_image_if_needed(const Image& src, double ui_scale, InterpMode mode) 
     const int w = std::max(2, static_cast<int>(std::lround(src.width() * ui_scale)));
     const int h = std::max(2, static_cast<int>(std::lround(src.height() * ui_scale)));
     return resize(src.view(), w, h, mode);
+}
+
+struct ClaimVisionKeywords {
+    std::vector<std::string> forbid_claim;
+    std::vector<std::string> done_or_blocked;
+    std::vector<std::string> safe_claim;
+    std::vector<std::string> reward_popup_prompts;
+    std::vector<std::string> reward_popup_titles;
+    std::vector<std::string> redeem_retry;
+    std::vector<std::string> redeem_success;
+    std::vector<std::string> redeem_terminal;
+};
+
+const ClaimVisionKeywords& default_claim_keywords() {
+    static const ClaimVisionKeywords kDef{
+        {"购买", "充值", "前往", "去完成", "解锁", "兑换", "抽取", "祈愿"},
+        {"已领", "不可领", "未领", "无法领", "已签", "已获得", "已完成", "已兑换"},
+        {"一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取"},
+        {"点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续"},
+        {"获得物品", "恭喜获得"},
+        {"未开启", "尚未开启", "暂未开启", "未成功", "不成功", "频繁", "冷却",
+         "网络", "服务器", "连接", "超时", "繁忙", "重试", "稍后再试", "稍候再试",
+         "系统错误", "系统繁忙", "系统异常", "系统维护"},
+        {"兑换成功", "成功"},
+        {"已被使用", "已使用", "已兑换", "已领取", "已被领完", "已领完", "已用完",
+         "重复兑换", "过期", "失效", "不存在", "上限", "兑换码错误", "格式错误",
+         "输入错误", "有误", "不匹配", "重复", "无效", "已达上限"},
+    };
+    return kDef;
+}
+
+std::mutex& claim_keywords_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+std::shared_ptr<const ClaimVisionKeywords>& claim_keywords_slot() {
+    static auto slot = std::make_shared<const ClaimVisionKeywords>(default_claim_keywords());
+    return slot;
+}
+
+std::shared_ptr<const ClaimVisionKeywords> active_claim_keywords() {
+    std::lock_guard<std::mutex> lk(claim_keywords_mutex());
+    return claim_keywords_slot();
 }
 
 } // namespace
@@ -861,51 +907,58 @@ bool ClaimVision::is_frame_animating(const ImageView& prev_bgr, const ImageView&
     return (hot_pixels * kStep * kStep) >= 150;
 }
 
+void ClaimVision::configure_from_profile(const common::TaskProfile& profile) {
+    const auto sec = profile.root().section("claim_vision");
+    const auto& def = default_claim_keywords();
+    auto next = std::make_shared<ClaimVisionKeywords>();
+    next->forbid_claim = sec.read_string_list("forbid_claim_keywords", def.forbid_claim, true);
+    next->done_or_blocked = sec.read_string_list("done_or_blocked_keywords", def.done_or_blocked, true);
+    next->safe_claim = sec.read_string_list("safe_claim_whitelist", def.safe_claim, true);
+    next->reward_popup_prompts = sec.read_string_list("reward_popup_prompts", def.reward_popup_prompts, true);
+    next->reward_popup_titles = sec.read_string_list("reward_popup_titles", def.reward_popup_titles, true);
+    next->redeem_retry = sec.read_string_list("redeem_retry_keywords", def.redeem_retry, true);
+    next->redeem_success = sec.read_string_list("redeem_success_keywords", def.redeem_success, true);
+    next->redeem_terminal = sec.read_string_list("redeem_terminal_keywords", def.redeem_terminal, true);
+    std::lock_guard<std::mutex> lk(claim_keywords_mutex());
+    claim_keywords_slot() = std::move(next);
+}
+
+void ClaimVision::reset_profile_defaults() {
+    auto next = std::make_shared<const ClaimVisionKeywords>(default_claim_keywords());
+    std::lock_guard<std::mutex> lk(claim_keywords_mutex());
+    claim_keywords_slot() = std::move(next);
+}
+
 bool ClaimVision::is_forbidden_claim_text(std::string_view text) {
-    static const std::array<std::string_view, 8> kForbid = {
-        "购买", "充值", "前往", "去完成", "解锁", "兑换", "抽取", "祈愿",
-    };
-    for (const auto kw : kForbid) {
-        if (contains_sv(text, kw)) return true;
-    }
-    return false;
+    const auto kws = active_claim_keywords();
+    return common::contains_any(text, kws->forbid_claim);
 }
 
 bool ClaimVision::is_safe_claim_text(std::string_view text) {
     const std::string t = common::trim_ascii(text);
-    if (t.empty() || is_forbidden_claim_text(t)) return false;
-    // Astra 02-28：显式排除已领/不可领等静态终态词，防止 chars<=6 子串放行「已领取」「不可领取」「已签到」。
-    static const std::array<std::string_view, 8> kDoneOrBlocked = {
-        "已领", "不可领", "未领", "无法领", "已签", "已获得", "已完成", "已兑换",
-    };
-    for (const auto kw : kDoneOrBlocked) {
-        if (contains_sv(t, kw)) return false;
-    }
-    static const std::array<std::string_view, 7> kSafe = {
-        "一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取",
-    };
+    const auto kws = active_claim_keywords();
+    if (t.empty() || common::contains_any(t, kws->forbid_claim)) return false;
+    // 显式排除已领/不可领等静态终态词，防止 chars<=6 子串放行「已领取」「不可领取」「已签到」。
+    if (common::contains_any(t, kws->done_or_blocked)) return false;
     const std::size_t chars = common::utf8_codepoint_count(t);
-    for (const auto kw : kSafe) {
-        if (t == kw || (chars <= 6 && contains_sv(t, kw))) return true;
+    for (const auto& kw : kws->safe_claim) {
+        if (!kw.empty() && (t == kw || (chars <= 6 && contains_sv(t, kw)))) return true;
     }
     return false;
 }
 
 bool ClaimVision::is_reward_popup_prompt(const std::vector<OcrHit>& hits) {
-    static const std::array<std::string_view, 4> kPrompts = {
-        "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续",
-    };
+    const auto kws = active_claim_keywords();
     for (const auto& h : hits) {
-        for (const auto kw : kPrompts) {
-            if (contains_sv(h.text, kw)) return true;
-        }
+        if (common::contains_any(h.text, kws->reward_popup_prompts)) return true;
     }
     return false;
 }
 
 bool ClaimVision::is_reward_popup_title(const std::vector<OcrHit>& hits) {
+    const auto kws = active_claim_keywords();
     for (const auto& h : hits) {
-        if (contains_sv(h.text, "获得物品") || contains_sv(h.text, "恭喜获得")) return true;
+        if (common::contains_any(h.text, kws->reward_popup_titles)) return true;
     }
     return false;
 }
@@ -913,27 +966,11 @@ bool ClaimVision::is_reward_popup_title(const std::vector<OcrHit>& hits) {
 RedeemStatus ClaimVision::classify_redeem_result(std::string_view text) {
     const std::string t = common::trim_ascii(text);
     if (t.empty()) return RedeemStatus::Unknown;
+    const auto kws = active_claim_keywords();
     // 非终态优先豁免（特别是「未成功/不成功/未开启」避免误命中「成功」）。
-    static const std::array<std::string_view, 19> kRetry = {
-        "未开启", "尚未开启", "暂未开启", "未成功", "不成功",
-        "频繁", "冷却", "网络", "服务器", "连接", "超时",
-        "繁忙", "重试", "稍后再试", "稍候再试",
-        "系统错误", "系统繁忙", "系统异常", "系统维护",
-    };
-    for (const auto kw : kRetry) {
-        if (contains_sv(t, kw)) return RedeemStatus::Retryable;
-    }
-    if (contains_sv(t, "兑换成功") || contains_sv(t, "成功")) {
-        return RedeemStatus::Success;
-    }
-    static const std::array<std::string_view, 20> kTerm = {
-        "已被使用", "已使用", "已兑换", "已领取", "已被领完", "已领完", "已用完",
-        "重复兑换", "过期", "失效", "不存在", "上限", "兑换码错误",
-        "格式错误", "输入错误", "有误", "不匹配", "重复", "无效", "已达上限",
-    };
-    for (const auto kw : kTerm) {
-        if (contains_sv(t, kw)) return RedeemStatus::TerminalFailed;
-    }
+    if (common::contains_any(t, kws->redeem_retry)) return RedeemStatus::Retryable;
+    if (common::contains_any(t, kws->redeem_success)) return RedeemStatus::Success;
+    if (common::contains_any(t, kws->redeem_terminal)) return RedeemStatus::TerminalFailed;
     return RedeemStatus::Unknown;
 }
 

@@ -17,6 +17,7 @@
 #include "petit/common/runtime/log_context.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/task_descriptor.hpp"
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/dialogue_detector.hpp"
@@ -27,6 +28,7 @@
 #include "petit/maa_agent_adapters.hpp"
 #include "petit/model_metrics.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/rhythm_audio.hpp"
@@ -469,6 +471,21 @@ void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, st
         }
     } else {
         resolver = petit::ResourceResolver::from_environment(base_pi);
+    }
+
+    // 加载 L2 守卫/词表热更配置（task_profiles/l2_guards.json），支持自由覆写与缺省安全回退。
+    {
+        const auto l2_profile = petit::common::TaskProfile::load(&resolver, "task_profiles/l2_guards.json");
+        auto& lexicon = petit::perception::UiLexicon::instance();
+        lexicon.reset_overrides();
+        if (const auto lex_ov = l2_profile.root().section("ui_lexicon_overrides");
+            lex_ov.valid() && lex_ov.raw() != nullptr && !lex_ov.raw()->as_object().empty()) {
+            const auto ov_res = lexicon.load_overrides_json(lex_ov.raw()->dump(), /*replace_categories=*/true);
+            if (!ov_res.ok()) {
+                log_stderr("警告: 加载 l2_guards.json ui_lexicon_overrides 失败: " + ov_res.error);
+            }
+        }
+        petit::ClaimVision::configure_from_profile(l2_profile);
     }
 
     const auto result_dir_env = read_cfg("PETIT_RESULT_DIR", "");

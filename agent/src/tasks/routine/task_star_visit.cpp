@@ -1,9 +1,13 @@
 #include "petit/task_star_visit.hpp"
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
+#include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
+#include "routine_common.hpp"
 #include "../task_internal.hpp"
 
 namespace petit {
@@ -50,25 +54,31 @@ std::string mask_star_code(std::string_view normalized_code) {
            std::string(normalized_code.substr(normalized_code.size() - 2));
 }
 
-StarVisitStatus classify_star_visit_notice(std::string_view ocr_text) {
-    if (ocr_text.find("已在") != std::string_view::npos ||
-        ocr_text.find("当前星球") != std::string_view::npos ||
-        ocr_text.find("already on") != std::string_view::npos) {
+namespace {
+
+StarVisitStatus classify_star_visit_notice_with(std::string_view ocr_text,
+                                                const std::vector<std::string>& already_kws,
+                                                const std::vector<std::string>& offline_kws,
+                                                const std::vector<std::string>& visited_kws) {
+    if (common::contains_any(ocr_text, already_kws)) {
         return StarVisitStatus::AlreadyOnTarget;
     }
-    if (ocr_text.find("离线") != std::string_view::npos ||
-        ocr_text.find("已满") != std::string_view::npos ||
-        ocr_text.find("无法拜访") != std::string_view::npos ||
-        ocr_text.find("offline") != std::string_view::npos ||
-        ocr_text.find("full") != std::string_view::npos) {
+    if (common::contains_any(ocr_text, offline_kws)) {
         return StarVisitStatus::HostOfflineOrFull;
     }
-    if (ocr_text.find("欢迎来到") != std::string_view::npos ||
-        ocr_text.find("到达") != std::string_view::npos ||
-        ocr_text.find("Welcome") != std::string_view::npos) {
+    if (common::contains_any(ocr_text, visited_kws)) {
         return StarVisitStatus::Visited;
     }
     return StarVisitStatus::Failed;
+}
+
+} // namespace
+
+StarVisitStatus classify_star_visit_notice(std::string_view ocr_text) {
+    static const std::vector<std::string> kAlready = {"已在", "当前星球", "already on"};
+    static const std::vector<std::string> kOffline = {"离线", "已满", "无法拜访", "offline", "full"};
+    static const std::vector<std::string> kVisited = {"欢迎来到", "到达", "Welcome"};
+    return classify_star_visit_notice_with(ocr_text, kAlready, kOffline, kVisited);
 }
 
 StarVisitResult run_star_code_visit(TaskContext& ctx, const StarVisitConfig& cfg) {
@@ -109,11 +119,21 @@ StarVisitResult run_star_code_visit(TaskContext& ctx, const StarVisitConfig& cfg
         return res;
     }
 
-    const Rect notice_roi = detail::map_720(*ctx.mapper, 260, 140, 760, 440);
-    if (auto hit = detail::find_ocr_roi(ctx, cap.value.view(), notice_roi,
-                                        {"已在", "当前星球", "欢迎来到", "离线", "已满", "无法拜访"});
-        hit.has_value()) {
-        const auto st = classify_star_visit_notice(hit->text);
+    const auto prof = routine::load_routine_profile(ctx);
+    const auto sec = prof.root().section("star_visit");
+    const Rect notice_roi = sec.read_mapped_rect720(*ctx.mapper, "notice_roi", 260, 140, 760, 440);
+    const auto already_kws = sec.read_string_list("already_keywords", {"已在", "当前星球", "already on"}, true);
+    const auto offline_kws =
+        sec.read_string_list("offline_or_full_keywords", {"离线", "已满", "无法拜访", "offline", "full"}, true);
+    const auto visited_kws = sec.read_string_list("visited_keywords", {"欢迎来到", "到达", "Welcome"}, true);
+    std::vector<std::string> notice_kws;
+    notice_kws.reserve(already_kws.size() + visited_kws.size() + offline_kws.size());
+    notice_kws.insert(notice_kws.end(), already_kws.begin(), already_kws.end());
+    notice_kws.insert(notice_kws.end(), visited_kws.begin(), visited_kws.end());
+    notice_kws.insert(notice_kws.end(), offline_kws.begin(), offline_kws.end());
+
+    if (auto hit = routine::find_ocr_roi_vec(ctx, cap.value.view(), notice_roi, notice_kws); hit.has_value()) {
+        const auto st = classify_star_visit_notice_with(hit->text, already_kws, offline_kws, visited_kws);
         res.status = st;
         res.ok = (st == StarVisitStatus::AlreadyOnTarget || st == StarVisitStatus::Visited);
         res.message = "星码拜访[" + res.masked_code + "]状态判定：" + hit->text;
@@ -123,7 +143,7 @@ StarVisitResult run_star_code_visit(TaskContext& ctx, const StarVisitConfig& cfg
 
     // 点击星图/拜访入口（标准 1280x720 顶栏星图位）并等待界面响应，支持跳过动画。
     if (cfg.skip_animation) {
-        const Rect skip_roi = detail::map_720(*ctx.mapper, 1080, 20, 180, 90);
+        const Rect skip_roi = sec.read_mapped_rect720(*ctx.mapper, "skip_roi", 1080, 20, 180, 90);
         if (auto skip_hit = detail::find_ocr_roi(ctx, cap.value.view(), skip_roi, {"跳过", "Skip"});
             skip_hit.has_value()) {
             (void)ctx.touch->click(skip_hit->box.center().x, skip_hit->box.center().y);

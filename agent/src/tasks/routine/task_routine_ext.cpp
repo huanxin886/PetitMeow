@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -54,23 +53,54 @@ bool is_frame_or_hits_blocked_by_payment_or_exit(TaskContext& ctx,
     return false;
 }
 
-bool is_completed_today_hits(const std::vector<OcrHit>& hits) {
-    return perception::find_ocr_any(hits, {"今日已完成", "今日已达上限", "已达上限", "Completed today"})
-        .has_value();
+struct RoutineExtProfile {
+    Rect action_roi{};
+    Rect market_roi{};
+    double tap_sleep_s = 0.35;
+    std::vector<std::string> completed_today_kws = {"今日已完成", "今日已达上限", "已达上限", "Completed today"};
+    std::vector<std::string> star_anchor_kws = {"兑换星锚", "领取星锚", "星锚"};
+    std::vector<std::string> yunguo_kws = {"云果委托", "提交订单", "交付", "领取奖励"};
+    std::vector<std::string> crop_market_kws = {"高价收购", "溢价", "今日高价", "全部出售"};
+    std::vector<std::string> photo_78_kws = {"七八照相", "小角落", "下一个", "浏览"};
+    std::vector<std::string> rebel_stone_kws = {"反叛石", "采集", "收集"};
+    std::vector<std::string> npc_gift_kws = {"赠礼", "赠送", "送礼"};
+    std::vector<std::string> luca_tree_kws = {"露卡树", "浇水", "收获", "互动"};
+};
+
+RoutineExtProfile load_routine_ext_profile(const TaskContext& ctx) {
+    RoutineExtProfile rp{};
+    const auto prof = routine::load_routine_profile(ctx);
+    const auto sec = prof.root().section("routine_ext");
+    rp.action_roi = sec.read_mapped_rect720(*ctx.mapper, "action_roi", 80, 60, 1120, 620);
+    rp.market_roi = sec.read_mapped_rect720(*ctx.mapper, "market_roi", 120, 80, 1040, 560);
+    rp.tap_sleep_s = sec.read_double("tap_sleep_s", 0.35, 0.05, 5.0);
+    rp.completed_today_kws = sec.read_string_list("completed_today_kws", rp.completed_today_kws, true);
+    rp.star_anchor_kws = sec.read_string_list("star_anchor_kws", rp.star_anchor_kws, true);
+    rp.yunguo_kws = sec.read_string_list("yunguo_kws", rp.yunguo_kws, true);
+    rp.crop_market_kws = sec.read_string_list("crop_market_kws", rp.crop_market_kws, true);
+    rp.photo_78_kws = sec.read_string_list("photo_78_kws", rp.photo_78_kws, true);
+    rp.rebel_stone_kws = sec.read_string_list("rebel_stone_kws", rp.rebel_stone_kws, true);
+    rp.npc_gift_kws = sec.read_string_list("npc_gift_kws", rp.npc_gift_kws, true);
+    rp.luca_tree_kws = sec.read_string_list("luca_tree_kws", rp.luca_tree_kws, true);
+    return rp;
+}
+
+bool is_completed_today_hits(const std::vector<OcrHit>& hits, const std::vector<std::string>& kws) {
+    return !kws.empty() && perception::find_ocr_any(hits, kws).has_value();
 }
 
 /// 在全屏交互区识别并点击目标按钮，最多重复 max_clicks 次；点击前强制校验防付费护栏与断网守卫。
 int tap_ocr_action_loop(TaskContext& ctx,
+                        const RoutineExtProfile& rp,
                         NetworkReconnectGuard& net_guard,
                         ExtendedDailyResult& res,
                         bool& out_network_aborted,
                         std::string_view subtask_id,
-                        std::initializer_list<std::string_view> keywords,
+                        const std::vector<std::string>& keywords,
                         int max_clicks,
-                        bool skip_completed_today,
-                        std::initializer_list<std::string_view> required_context = {}) {
+                        bool skip_completed_today) {
+    if (keywords.empty()) return 0;
     int clicks = 0;
-    const Rect action_roi = detail::map_720(*ctx.mapper, 80, 60, 1120, 620);
     for (int i = 0; i < max_clicks; ++i) {
         if (ctx.should_stop()) break;
         auto cap = ctx.frames->capture();
@@ -86,15 +116,11 @@ int tap_ocr_action_loop(TaskContext& ctx,
             continue;
         }
 
-        const auto hits = detail::ocr_roi(ctx, fv, action_roi);
+        const auto hits = detail::ocr_roi(ctx, fv, rp.action_roi);
         if (is_frame_or_hits_blocked_by_payment_or_exit(ctx, subtask_id, fv, hits)) {
             break;
         }
-        if (required_context.size() > 0 && !perception::find_ocr_any(hits, required_context).has_value()) {
-            PETIT_DBG_LOG(ctx, "[DAILY_EXT] context_miss subtask=" + std::string(subtask_id));
-            break;
-        }
-        if (skip_completed_today && is_completed_today_hits(hits)) {
+        if (skip_completed_today && is_completed_today_hits(hits, rp.completed_today_kws)) {
             detail::emit_info(ctx, "扩展日常[" + std::string(subtask_id) + "]检测到今日已完成，安全跳过");
             break;
         }
@@ -108,12 +134,13 @@ int tap_ocr_action_loop(TaskContext& ctx,
         PETIT_DBG_LOG(ctx, "[DAILY_EXT] tap subtask=" + std::string(subtask_id) + " clicks=" +
                                std::to_string(clicks) + " pt=(" + std::to_string(pt.x) + "," +
                                std::to_string(pt.y) + ")");
-        ctx.clock->sleep_s(0.35);
+        ctx.clock->sleep_s(rp.tap_sleep_s);
     }
     return clicks;
 }
 
 bool execute_single_subtask(TaskContext& ctx,
+                            const RoutineExtProfile& rp,
                             NetworkReconnectGuard& net_guard,
                             ExtendedDailyResult& res,
                             bool& out_network_aborted,
@@ -122,17 +149,15 @@ bool execute_single_subtask(TaskContext& ctx,
     if (id == "star_anchor_limit") {
         const int cap = clamp_star_anchor_buy_count(cfg.star_anchor_limit, 0, 10);
         if (cap <= 0) return false;
-        // 严禁裸匹配「购买」「Buy」：必须先命中星锚页面上下文且通过完整防付费护栏。
-        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
-                                   {"兑换星锚", "领取星锚", "星锚"}, cap,
-                                   cfg.skip_completed_today, {"星锚"}) > 0;
+        return tap_ocr_action_loop(ctx, rp, net_guard, res, out_network_aborted, id,
+                                   rp.star_anchor_kws, cap, cfg.skip_completed_today) > 0;
     }
     if (id == "yunguo_commission") {
-        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
-                                   {"云果委托", "提交订单", "交付", "领取奖励"},
-                                   cfg.yunguo_max_orders, cfg.skip_completed_today) > 0;
+        return tap_ocr_action_loop(ctx, rp, net_guard, res, out_network_aborted, id,
+                                   rp.yunguo_kws, cfg.yunguo_max_orders, cfg.skip_completed_today) > 0;
     }
     if (id == "crop_market_compare") {
+        if (rp.crop_market_kws.empty()) return false;
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) return false;
         const ImageView fv = cap.value.view();
@@ -145,42 +170,37 @@ bool execute_single_subtask(TaskContext& ctx,
             cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) return false;
         }
-        const Rect market_roi = detail::map_720(*ctx.mapper, 120, 80, 1040, 560);
-        const auto hits = detail::ocr_roi(ctx, cap.value.view(), market_roi);
+        const auto hits = detail::ocr_roi(ctx, cap.value.view(), rp.market_roi);
         if (is_frame_or_hits_blocked_by_payment_or_exit(ctx, id, cap.value.view(), hits)) {
             return false;
         }
-        if (cfg.skip_completed_today && is_completed_today_hits(hits)) {
+        if (cfg.skip_completed_today && is_completed_today_hits(hits, rp.completed_today_kws)) {
             return false;
         }
-        const auto high_hit = perception::find_ocr_any(hits, {"高价收购", "溢价", "今日高价", "全部出售"});
+        const auto high_hit = perception::find_ocr_any(hits, rp.crop_market_kws);
         if (!high_hit.has_value() || high_hit->box.empty()) return false;
         const Point pt = high_hit->box.center();
         if (!ctx.touch->click(pt.x, pt.y)) return false;
         PETIT_DBG_LOG(ctx, "[DAILY_EXT] crop_market_click pt=(" + std::to_string(pt.x) + "," +
                                std::to_string(pt.y) + ")");
-        ctx.clock->sleep_s(0.35);
+        ctx.clock->sleep_s(rp.tap_sleep_s);
         return true;
     }
     if (id == "photo_78") {
-        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
-                                   {"七八照相", "小角落", "下一个", "浏览"},
-                                   cfg.photo_78_browse_count, cfg.skip_completed_today) > 0;
+        return tap_ocr_action_loop(ctx, rp, net_guard, res, out_network_aborted, id,
+                                   rp.photo_78_kws, cfg.photo_78_browse_count, cfg.skip_completed_today) > 0;
     }
     if (id == "rebel_stone") {
-        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
-                                   {"反叛石", "采集", "收集"}, 1,
-                                   cfg.skip_completed_today) > 0;
+        return tap_ocr_action_loop(ctx, rp, net_guard, res, out_network_aborted, id,
+                                   rp.rebel_stone_kws, 1, cfg.skip_completed_today) > 0;
     }
     if (id == "npc_gift") {
-        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
-                                   {"赠礼", "赠送", "送礼"}, 1,
-                                   cfg.skip_completed_today) > 0;
+        return tap_ocr_action_loop(ctx, rp, net_guard, res, out_network_aborted, id,
+                                   rp.npc_gift_kws, 1, cfg.skip_completed_today) > 0;
     }
     if (id == "luca_tree") {
-        return tap_ocr_action_loop(ctx, net_guard, res, out_network_aborted, id,
-                                   {"露卡树", "浇水", "收获", "互动"}, 1,
-                                   cfg.skip_completed_today) > 0;
+        return tap_ocr_action_loop(ctx, rp, net_guard, res, out_network_aborted, id,
+                                   rp.luca_tree_kws, 1, cfg.skip_completed_today) > 0;
     }
     return false;
 }
@@ -287,6 +307,7 @@ ExtendedDailyResult run_extended_daily(TaskContext& ctx, const ExtendedDailyConf
         return res;
     }
 
+    const RoutineExtProfile rp = load_routine_ext_profile(ctx);
     NetworkReconnectGuard net_guard{};
     bool network_aborted = false;
     for (const auto& id : planned) {
@@ -297,7 +318,7 @@ ExtendedDailyResult run_extended_daily(TaskContext& ctx, const ExtendedDailyConf
             res.message = "已手动停止";
             return res;
         }
-        if (execute_single_subtask(ctx, net_guard, res, network_aborted, cfg, id)) {
+        if (execute_single_subtask(ctx, rp, net_guard, res, network_aborted, cfg, id)) {
             ++res.subtasks_executed;
             res.executed_ids.push_back(id);
             detail::emit_info(ctx, "扩展日常子项[" + id + "]已完成界面交互");

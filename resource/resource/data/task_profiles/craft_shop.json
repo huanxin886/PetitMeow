@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "shop": {
+    "tabs_bar_roi": [450, 76, 800, 76],
+    "header_roi": [20, 15, 260, 68],
+    "coin_balance_roi": [980, 16, 200, 62],
+    "grid_roi": [485, 138, 735, 580],
+    "goodbye_choices_roi": [820, 95, 420, 425],
+    "goodbye_option_pt": [985, 386],
+    "max_scroll_steps_per_tab": 6,
+    "modal_open_timeout_s": 2.8,
+    "buy_settle_timeout_s": 5.0,
+    "reward_grace_after_close_s": 2.2,
+    "sold_out_keywords": ["售罄", "已售罄", "售完", "已售完", "已购完", "缺货", "库存不足", "已达上限", "sold out", "soldout"],
+    "insufficient_keywords": ["金币不足", "货币不足", "余额不足", "不足", "insufficient", "not enough", "cannot afford"],
+    "shop_pay_supplement": ["兑换", "星钻", "星石", "点券", "结晶", "祈愿", "抽取", "解锁", "补足", "top up", "top-up", "recharge", "exchange", "convert", "payment", "subscribe"],
+    "reward_overlay_keywords": ["获得物品", "点击屏幕继续", "点击继续", "item obtained", "items obtained", "tap to continue", "click to continue"],
+    "exit_overworld_keywords": ["活动中心", "足迹"],
+    "exit_menu_keywords": ["下次再来", "我想买", "我要卖"],
+    "exit_dialogue_keywords": ["格连", "再想想", "随时再来"]
+  },
+  "craft": {
+    "max_plus_clicks": 5,
+    "plus_settle_s": 0.12,
+    "post_confirm_settle_s": 0.35,
+    "wait_confirm_timeout_s": 8.0,
+    "round_timeout_s": 24.0,
+    "confirm_cc": 0.76,
+    "done_title_cc": 0.76,
+    "continue_cc": 0.76
+  },
+  "cook": {
+    "settle_s": 0.35,
+    "double_check_s": 0.14,
+    "poll_s": 0.10,
+    "stage2_poll_s": 0.05,
+    "skip_cd_s": 1.2,
+    "reward_cd_s": 0.8,
+    "post_click_timeout_s": 4.5,
+    "retry_after_s": 1.8,
+    "round_clear_timeout_s": 22.0,
+    "qty_click_delay_s": 0.12,
+    "miracle_feast_pause_s": 1.5,
+    "start_cc": 0.72,
+    "reward_cont_cc": 0.72,
+    "reward_title_cc": 0.72
+  },
+  "glen_sell": {
+    "forbidden_sell_rect_hardguard": [620, 625, 250, 90],
+    "grid_roi": [880, 35, 315, 610],
+    "undonated_badge_roi": [545, 80, 105, 45],
+    "stars_roi": [555, 115, 60, 75],
+    "slider_qty_roi": [625, 424, 220, 48],
+    "bubble_name_roi": [540, 120, 310, 120],
+    "overworld_hud_roi": [820, 0, 460, 140],
+    "slider_minus_pt": [623, 455],
+    "slider_plus_pt": [845, 455],
+    "slider_min_pt": [658, 480],
+    "undonated_keyword": "未捐赠",
+    "radiant_keyword": "焕彩",
+    "click_sleep_s": 0.32,
+    "adj_sleep_s": 0.16,
+    "deselect_sleep_s": 0.25
+  },
+  "stamina_resupply": {
+    "default_shop_items": "肉类,鸡蛋",
+    "shop_npc_name": "格连",
+    "default_recipe": "肉饼蒸蛋",
+    "return_target_name": "海岸"
+  }
+}

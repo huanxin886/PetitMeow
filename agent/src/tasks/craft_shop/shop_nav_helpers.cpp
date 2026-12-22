@@ -24,13 +24,48 @@ namespace petit {
 
 namespace {
 
-constexpr double kModalOpenTimeoutS = 2.8;
 constexpr int kCardRecheckRetries = 4;
 constexpr double kCardRecheckSleepS = 0.22;
 constexpr double kAutoNavTimeoutS = 90.0;
 constexpr double kAutoNavDialogueTimeoutS = 35.0;
 
 } // namespace
+
+// ============================================================================
+// ShopProfile
+// ============================================================================
+
+const ShopProfile& ShopProfile::defaults() {
+    static const ShopProfile kDefaults{};
+    return kDefaults;
+}
+
+ShopProfile ShopProfile::from_view(common::TaskProfileView view) {
+    ShopProfile p{};
+    p.tabs_bar_roi = view.read_rect720("tabs_bar_roi", 450, 76, 800, 76);
+    p.header_roi = view.read_rect720("header_roi", 20, 15, 260, 68);
+    p.coin_balance_roi = view.read_rect720("coin_balance_roi", 980, 16, 200, 62);
+    p.grid_roi = view.read_rect720("grid_roi", 485, 138, 735, 580);
+    p.goodbye_choices_roi = view.read_rect720("goodbye_choices_roi", 820, 95, 420, 425);
+    p.goodbye_option_pt = view.read_point720("goodbye_option_pt", 985.0, 386.0);
+    p.max_scroll_steps_per_tab = view.read_int("max_scroll_steps_per_tab", p.max_scroll_steps_per_tab, 0, 30);
+    p.modal_open_timeout_s = view.read_double("modal_open_timeout_s", p.modal_open_timeout_s, 0.2, 30.0);
+    p.buy_settle_timeout_s = view.read_double("buy_settle_timeout_s", p.buy_settle_timeout_s, 0.2, 60.0);
+    p.reward_grace_after_close_s = view.read_double("reward_grace_after_close_s", p.reward_grace_after_close_s, 0.0, 30.0);
+    p.sold_out_keywords = view.read_string_list("sold_out_keywords", p.sold_out_keywords, /*allow_empty=*/true);
+    p.insufficient_keywords = view.read_string_list("insufficient_keywords", p.insufficient_keywords, /*allow_empty=*/true);
+    p.shop_pay_supplement = view.read_string_list("shop_pay_supplement", p.shop_pay_supplement, /*allow_empty=*/true);
+    p.reward_overlay_keywords = view.read_string_list("reward_overlay_keywords", p.reward_overlay_keywords, /*allow_empty=*/true);
+    p.exit_overworld_keywords = view.read_string_list("exit_overworld_keywords", p.exit_overworld_keywords, /*allow_empty=*/true);
+    p.exit_menu_keywords = view.read_string_list("exit_menu_keywords", p.exit_menu_keywords, /*allow_empty=*/true);
+    p.exit_dialogue_keywords = view.read_string_list("exit_dialogue_keywords", p.exit_dialogue_keywords, /*allow_empty=*/true);
+    return p;
+}
+
+ShopProfile ShopProfile::load(const ResourceResolver* resolver) {
+    const auto profile = common::TaskProfile::load(resolver, "task_profiles/craft_shop.json");
+    return from_view(profile.root().section("shop"));
+}
 
 // ============================================================================
 // #932 对话选项分类与大世界 HUD 识别 + #1095 持有量提取与卡片局部帧差
@@ -204,20 +239,23 @@ bool cancel_modal_if_safe(TaskContext& ctx,
     return true;
 }
 
-bool is_reward_visible(TaskContext& ctx, const ImageView& frame) {
+bool is_reward_visible(TaskContext& ctx, const ImageView& frame, const ShopProfile* profile) {
     const CookingDetector* cook = (ctx.vision != nullptr) ? &ctx.vision->cooking : nullptr;
-    if (ShopVision::is_reward_overlay(frame, *ctx.mapper, cook, nullptr)) {
+    if (ShopVision::is_reward_overlay(frame, *ctx.mapper, cook, nullptr, profile)) {
         return true;
     }
     if (ctx.ocr != nullptr) {
         const Rect roi = detail::map_720(*ctx.mapper, 260.0, 80.0, 760.0, 620.0);
         const auto hits = detail::ocr_roi(ctx, frame, roi);
-        return ShopVision::is_reward_overlay(frame, *ctx.mapper, nullptr, &hits);
+        return ShopVision::is_reward_overlay(frame, *ctx.mapper, nullptr, &hits, profile);
     }
     return false;
 }
 
-bool has_shop_ui_visible(TaskContext& ctx, const ImageView& frame, std::vector<ShopTabDetection>* out_tabs) {
+bool has_shop_ui_visible(TaskContext& ctx,
+                         const ImageView& frame,
+                         std::vector<ShopTabDetection>* out_tabs,
+                         const ShopProfile* profile) {
     if (!ctx.mapper) return false;
     // #932 优先识别 3D 大世界 HUD 标记（活动中心 / 络米足迹 / 背包），严禁将大世界误判为商店界面。
     if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
@@ -231,7 +269,7 @@ bool has_shop_ui_visible(TaskContext& ctx, const ImageView& frame, std::vector<S
             return false;
         }
     }
-    const auto tab_hits = detail::ocr_roi(ctx, frame, ShopVision::tabs_bar_roi(*ctx.mapper));
+    const auto tab_hits = detail::ocr_roi(ctx, frame, ShopVision::tabs_bar_roi(*ctx.mapper, profile));
     for (const auto& h : tab_hits) {
         if (is_shop_overworld_hud_text(h.text)) {
             if (out_tabs != nullptr) out_tabs->clear();
@@ -241,7 +279,7 @@ bool has_shop_ui_visible(TaskContext& ctx, const ImageView& frame, std::vector<S
     const auto tabs = ShopVision::detect_tabs(frame, tab_hits, *ctx.mapper);
     if (out_tabs != nullptr) *out_tabs = tabs;
     if (!tabs.empty()) return true;
-    const auto hdr_hits = detail::ocr_roi(ctx, frame, ShopVision::header_roi(*ctx.mapper));
+    const auto hdr_hits = detail::ocr_roi(ctx, frame, ShopVision::header_roi(*ctx.mapper, profile));
     for (const auto& h : hdr_hits) {
         if (h.text.find("商店") != std::string::npos || h.text.find("格连") != std::string::npos) {
             return true;
@@ -256,7 +294,8 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
                                std::vector<ShopTabDetection>& visible_tabs,
                                NetworkReconnectGuard& net_guard,
                                std::string& fatal_abort,
-                               ShopBulkBuyResult& res) {
+                               ShopBulkBuyResult& res,
+                               const ShopProfile* profile) {
     const std::string npc_name = cfg.shop_npc_name.empty() ? "格连" : cfg.shop_npc_name;
     detail::emit_info(ctx, "未检测到商店界面，启动自动寻路前往「" + npc_name + "」商店");
 
@@ -293,14 +332,14 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
         poll_opts,
         [&](const Image& frame, perception::FramePerception& fp) -> detail::FramePollStep {
             const ImageView fv = frame.view();
-            if (has_shop_ui_visible(ctx, fv, &visible_tabs)) {
+            if (has_shop_ui_visible(ctx, fv, &visible_tabs, profile)) {
                 detail::emit_ok(ctx, "已通过自动寻路成功打开「" + npc_name + "」商店");
                 shop_opened = true;
                 return detail::FramePollStep::Done;
             }
 
             // 检查右侧对话选项（优先 Shop，其次 Submenu，严格跳过 Forbidden）
-            const auto choices = detail::ocr_roi(ctx, fv, ShopVision::goodbye_choices_roi(*ctx.mapper));
+            const auto choices = detail::ocr_roi(ctx, fv, ShopVision::goodbye_choices_roi(*ctx.mapper, profile));
             std::optional<Point> shop_pt;
             std::optional<Point> submenu_pt;
             for (const auto& h : choices) {
@@ -388,7 +427,7 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
 
     if (auto cap = ctx.frames->capture(); cap.ok()) {
         cur_frame = std::move(cap.value);
-        if (has_shop_ui_visible(ctx, cur_frame.view(), &visible_tabs)) {
+        if (has_shop_ui_visible(ctx, cur_frame.view(), &visible_tabs, profile)) {
             return true;
         }
     }
@@ -398,7 +437,8 @@ bool try_auto_navigate_to_shop(TaskContext& ctx,
 std::optional<ShopCardHit> recheck_item_card(TaskContext& ctx,
                                              std::string_view item_name,
                                              std::optional<ShopCardHit> initial_hit,
-                                             Image& cur_frame) {
+                                             Image& cur_frame,
+                                             const ShopProfile* profile) {
     if (initial_hit.has_value() && !initial_hit->sold_out) {
         return initial_hit;
     }
@@ -408,8 +448,8 @@ std::optional<ShopCardHit> recheck_item_card(TaskContext& ctx,
         auto cap = ctx.frames->capture();
         if (!cap.ok()) break;
         cur_frame = std::move(cap.value);
-        const auto grid_hits = detail::ocr_roi(ctx, cur_frame.view(), ShopVision::grid_roi(*ctx.mapper));
-        auto rescan = ShopVision::find_item_card_in_ocr(cur_frame.view(), grid_hits, item_name, *ctx.mapper);
+        const auto grid_hits = detail::ocr_roi(ctx, cur_frame.view(), ShopVision::grid_roi(*ctx.mapper, profile));
+        auto rescan = ShopVision::find_item_card_in_ocr(cur_frame.view(), grid_hits, item_name, *ctx.mapper, profile);
         if (rescan.has_value() && !rescan->sold_out) {
             return rescan;
         }
@@ -428,10 +468,12 @@ bool verify_missing_reward_by_inventory(TaskContext& ctx,
                                         Image& cur_frame,
                                         NetworkReconnectGuard& net_guard,
                                         std::string& fatal_abort,
-                                        ShopBulkBuyResult& res) {
+                                        ShopBulkBuyResult& res,
+                                        const ShopProfile* profile) {
     if (!before_stock.has_value() || expected_delta <= 0) {
         return false;
     }
+    const ShopProfile& prof = (profile != nullptr) ? *profile : ShopProfile::defaults();
 
     (void)ctx.touch->click(card.click_pt.x, card.click_pt.y);
     ctx.clock->sleep_s(0.35);
@@ -442,13 +484,13 @@ bool verify_missing_reward_by_inventory(TaskContext& ctx,
 
     detail::TaskServiceBundle poll_bundle(ctx);
     detail::FramePollOptions modal_opts{};
-    modal_opts.timeout_s = kModalOpenTimeoutS;
+    modal_opts.timeout_s = prof.modal_open_timeout_s;
     modal_opts.poll_interval_s = 0.20;
     auto m_poll = detail::poll_frame_with_guards(
         poll_bundle,
         modal_opts,
         [&](const Image& chk, perception::FramePerception&) -> bool {
-            if (is_reward_visible(ctx, chk.view())) {
+            if (is_reward_visible(ctx, chk.view(), &prof)) {
                 delayed_reward = true;
                 return true;
             }
@@ -527,7 +569,8 @@ bool verify_missing_reward_by_inventory(TaskContext& ctx,
             modal = m2;
         }
         const auto mhits = detail::ocr_roi(ctx, modal_frame.view(), modal->full_bbox);
-        const auto val = ShopVision::validate_modal_ocr(modal_frame.view(), *modal, mhits, target_name, std::nullopt);
+        const auto val = ShopVision::validate_modal_ocr(
+            modal_frame.view(), *modal, mhits, target_name, std::nullopt, &prof);
         // 即使金币不足导致 status==InsufficientCoins，只要商品名无误且持有量严格匹配，也可用于只读核对
         bool item_matches = (val.status == ShopModalCheckStatus::Valid);
         if (!item_matches && val.status != ShopModalCheckStatus::ItemNameMismatch &&
