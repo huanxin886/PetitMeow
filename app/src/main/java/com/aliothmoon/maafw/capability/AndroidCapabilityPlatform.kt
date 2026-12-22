@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.capability
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -51,7 +52,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -99,7 +99,7 @@ class AndroidCapabilityPlatform(
 ) : CapabilityPlatform {
 
     private val appContext: Context = context.applicationContext
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     override fun appFilesRoot(): File =
         appContext.getExternalFilesDir(null) ?: AppPaths.ROOT

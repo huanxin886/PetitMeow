@@ -1,8 +1,8 @@
 package io.github.huanxin886.petitmeow.core.logging
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -36,11 +36,7 @@ private const val OP_TRACER_MAX_TAG_LEN = 47
 private const val MAX_LOCAL_TEXT_LEN = 96
 private const val MAX_OPS_PER_SNAPSHOT = 64
 
-private val OP_TIMING_JSON = Json {
-    ignoreUnknownKeys = true
-    isLenient = true
-    coerceInputValues = true
-}
+private val OP_TIMING_JSON = AppJson.Lenient
 
 /** 单项操作耗时统计（兼容 `round_metrics.ops[]` 与 `task_timing.ops[]`）。 */
 @Serializable

@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.ai
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunSessionRecord
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -271,7 +271,7 @@ class AiLogDiagnostics(
         private const val MAX_SINGLE_LINE_CHARS = 500
         private const val MAX_BULLET_ITEMS = 8
 
-        private val JSON = Json { ignoreUnknownKeys = true }
+        private val JSON = AppJson.Lenient
         private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
         private val SYSTEM_PROMPT =

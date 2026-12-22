@@ -9,16 +9,18 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -36,7 +38,7 @@ import java.io.IOException
 class ScheduleStrategyStore(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     private val _isLoaded = MutableStateFlow(false)
     val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
@@ -125,10 +127,11 @@ class ScheduleStrategyStore(private val context: Context) {
         )
         val STRATEGIES_KEY = stringPreferencesKey("strategies")
         const val READ_RETRY_DELAY_MS = 30_000L
+        const val DEFAULT_LOAD_TIMEOUT_MS = 5_000L
 
         internal fun decodeStrategiesLenient(
             raw: String?,
-            json: Json = Json { ignoreUnknownKeys = true },
+            json: Json = AppJson.Lenient,
         ): List<ScheduleStrategy> {
             if (raw.isNullOrBlank()) return emptyList()
             val array = runCatching { json.parseToJsonElement(raw) as? JsonArray }
@@ -146,3 +149,12 @@ class ScheduleStrategyStore(private val context: Context) {
         }
     }
 }
+
+/**
+ * 等待规则表完成首次落盘读取；超过 [timeoutMs] 仍未就绪返回 `false`，避免调用方永久挂起。
+ *
+ * 作为同包扩展函数暴露，使真实实例与仅桩 [ScheduleStrategyStore.isLoaded] 的测试桩保持一致行为。
+ */
+suspend fun ScheduleStrategyStore.awaitLoaded(
+    timeoutMs: Long = ScheduleStrategyStore.DEFAULT_LOAD_TIMEOUT_MS,
+): Boolean = withTimeoutOrNull(timeoutMs) { isLoaded.first { it } } != null

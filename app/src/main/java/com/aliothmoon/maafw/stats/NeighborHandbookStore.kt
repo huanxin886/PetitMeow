@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
@@ -14,11 +15,7 @@ import timber.log.Timber
 
 const val NEIGHBOR_STORE_SCHEMA_VERSION = 1
 
-val NeighborStoreJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    prettyPrint = true
-}
+val NeighborStoreJson: Json = AppJson.Pretty
 
 enum class NeighborFilter {
     ALL,
@@ -344,6 +341,16 @@ object NeighborHandbookBus {
             synchronized(lock) { _state.value = active.state.value }
         }
         return ok
+    }
+
+    fun reload() {
+        val active = synchronized(lock) {
+            val current = store ?: return
+            current.reload()
+            _state.value = current.state.value
+            current
+        }
+        DailyTodoBus.syncSettledNeighbors(active.state.value.settledIds)
     }
 
     fun currentStore(): SettledNeighborsStore? = synchronized(lock) { store }

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.config.backup
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.config.withPasswordFieldsMarked
 import com.aliothmoon.maafw.config.withSecretsSealed
@@ -12,7 +13,6 @@ import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.newTaskInstanceId
 import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.util.UUID
 
 /**
@@ -63,13 +63,7 @@ data class BackupConfiguration(
 
 internal object ConfigBackupCodec {
 
-    private val json = Json {
-        prettyPrint = true
-        encodeDefaults = true
-        ignoreUnknownKeys = true
-        // 「加字段不升版本」的另一半：新版本给枚举加了值，旧版本读到的那一项回落默认，而不是整份认不出
-        coerceInputValues = true
-    }
+    private val json = AppJson.Pretty
 
     fun encode(backup: ConfigBackup): String = json.encodeToString(backup)
 

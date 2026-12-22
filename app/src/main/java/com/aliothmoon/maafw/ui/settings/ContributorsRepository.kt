@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.settings
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -13,7 +14,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -376,10 +376,7 @@ class ContributorsRepository internal constructor(
             runCatching { appContext.assets.open(BUNDLED_ASSET_NAME) }.getOrNull()
         }
 
-        private val jsonCodec = Json {
-            ignoreUnknownKeys = true
-            isLenient = true
-        }
+        private val jsonCodec = AppJson.Lenient
 
         internal fun decodeAndNormalizePayload(raw: String): ContributorsPayload? {
             if (raw.isBlank()) return null

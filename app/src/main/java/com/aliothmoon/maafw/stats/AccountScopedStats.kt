@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
@@ -21,10 +22,7 @@ import timber.log.Timber
 
 const val ACCOUNT_INDEX_SCHEMA_VERSION = 1
 
-val AccountStatsJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+val AccountStatsJson: Json = AppJson.DefaultEncoded
 
 /** 单个游戏账号索引项：仅存本地加盐哈希键与用户别名，严禁保存明文 UID。 */
 @Serializable

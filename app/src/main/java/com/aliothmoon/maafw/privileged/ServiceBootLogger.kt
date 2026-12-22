@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.privileged
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import android.os.Build
 import android.os.Process
@@ -23,7 +24,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.BufferedOutputStream
 import java.io.File
@@ -144,10 +144,7 @@ object ServiceBootLogger {
     private const val DEFAULT_MAX_MEMORY_EVENTS = 256
 
     private val timeFmt = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS")
-    private val json = Json {
-        encodeDefaults = true
-        ignoreUnknownKeys = true
-    }
+    private val json = AppJson.DefaultEncoded
 
     private data class StorageConfigSnapshot(
         val generation: Long,

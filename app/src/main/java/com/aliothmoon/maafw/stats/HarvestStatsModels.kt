@@ -1,14 +1,12 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 const val HARVEST_STATS_SCHEMA_VERSION = 1
 
-val HarvestStatsJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+val HarvestStatsJson: Json = AppJson.DefaultEncoded
 
 /** 单条未识别拾取记录（保留 OCR 原文供后续补词）。 */
 @Serializable

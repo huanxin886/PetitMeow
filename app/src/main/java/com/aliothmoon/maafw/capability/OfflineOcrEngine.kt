@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.capability
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -15,7 +16,6 @@ import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.LongByReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -201,7 +201,7 @@ class OfflineOcrEngine(
 
     private val lock = Any()
     private var cachedSession: Session? = null
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     fun isLibraryAvailable(): Boolean = runCatching { libraryLoader() != null }.getOrDefault(false)
 

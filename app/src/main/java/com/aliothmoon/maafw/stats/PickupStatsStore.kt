@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
@@ -16,11 +17,7 @@ import timber.log.Timber
 
 const val PICKUP_STATS_SCHEMA_VERSION = 1
 
-val PickupStatsJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    prettyPrint = true
-}
+val PickupStatsJson: Json = AppJson.Pretty
 
 enum class PickupSource(val wire: String) {
     PICKUP("pickup"),
@@ -493,6 +490,14 @@ object PickupStatsBus {
         val ok = active.clearToday()
         _state.value = active.state.value
         ok
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.reload()
+            _state.value = active.state.value
+        }
     }
 
     fun exportJson(): String = synchronized(lock) {

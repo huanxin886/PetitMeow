@@ -1,7 +1,7 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.maa.MaaMsg
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -87,10 +87,7 @@ object FocusParser {
     /** 闭括号必须转义：Android 的 ICU 正则不接受孤立的 `}`（与 RunPlanBuilder 同款坑） */
     internal val PLACEHOLDER = Regex("""\{([^{}]+)\}""")
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
+    private val json = AppJson.Lenient
 
     /** 返回 null 表示这条回调没有模板，按原始转储处理 */
     fun parse(message: String, detailsJson: String): FocusMessage? {

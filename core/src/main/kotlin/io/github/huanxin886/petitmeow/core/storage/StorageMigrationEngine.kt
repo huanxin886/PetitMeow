@@ -1,5 +1,6 @@
 package io.github.huanxin886.petitmeow.core.storage
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.io.File
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -7,7 +8,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /** 单个链式版本迁移步骤（强制 `toVersion == fromVersion + 1` 且可幂等重跑）。 */
 interface StorageMigrationStep {
@@ -90,11 +90,7 @@ class StorageMigrationEngine(
     private val maxRetainedSnapshots: Int = 3,
 ) {
     private val lock = Any()
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        prettyPrint = true
-    }
+    private val json = AppJson.Pretty
 
     private data class SnapshotEntry(
         val relativePath: String,

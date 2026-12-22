@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.dataset
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.capability.UidMasker
@@ -19,7 +20,6 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -540,7 +540,7 @@ class DatasetCaptureStore(
         private const val MAX_INDEX_LINES = 2000
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
-        private val META_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val META_JSON = AppJson.Lenient
         private val IPV4_RE = Regex(
             """(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])""",
         )

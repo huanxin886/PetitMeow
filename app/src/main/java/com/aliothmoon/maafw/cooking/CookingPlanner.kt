@@ -1,11 +1,11 @@
 package com.aliothmoon.maafw.cooking
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.io.File
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,7 +23,7 @@ import kotlinx.serialization.json.jsonObject
  */
 object CookingPlanner {
 
-    private val lenientJson = Json { ignoreUnknownKeys = true }
+    private val lenientJson = AppJson.Lenient
 
     /** PR #1277 / #1317：榨汁机不可放入的食材标签（鱼类、肉与非贝类海鲜；贝类、蛋、奶及其他厨具不受限）。 */
     val JUICER_BANNED_TAGS: Set<String> = setOf(

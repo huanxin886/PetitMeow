@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
+import com.aliothmoon.maafw.schedule.awaitLoaded
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.util.displayName
 import io.github.huanxin886.petitmeow.core.storage.StorageLayout
@@ -29,7 +30,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
 sealed interface ConfigReadResult {
@@ -87,7 +87,7 @@ class ConfigBackupService(
     private val storeReadyTimeoutMs: Long = STORE_READY_TIMEOUT_MS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onFailure: ((ConfigBackupFailure) -> Unit)? = null,
-    /** 可选统一存储布局提供器：开启全量备份/恢复时覆盖账本、实机校准与岛屿用户覆盖。 */
+    /** 可选统一存储布局提供器：开启全量备份/恢复时覆盖全量统计账本、花朵工作台、自定义序列、实机校准与岛屿用户覆盖。 */
     private val storageLayoutProvider: () -> StorageLayout? = { null },
     /** 全量用户数据恢复成功后触发各统计总线重载。 */
     private val onFullDataRestored: () -> Unit = {},
@@ -342,7 +342,7 @@ class ConfigBackupService(
     }
 
     private suspend fun awaitSchedulesLoaded(): Boolean =
-        withTimeoutOrNull(storeReadyTimeoutMs) { scheduleStore.isLoaded.first { it } } != null
+        scheduleStore.awaitLoaded(storeReadyTimeoutMs)
 
     private fun definition(): ProjectDefinition? =
         (projectRepository.state.value as? ProjectState.Ready)?.definition

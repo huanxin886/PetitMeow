@@ -1,11 +1,11 @@
 package com.aliothmoon.maafw.ai
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.graphics.Bitmap
 import com.aliothmoon.maafw.capability.UidMasker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -371,7 +371,7 @@ class AiVlmFallbackAdvisor(
         const val DEFAULT_JPEG_QUALITY = 75
         private const val ACTION_SAFE_CLOSE = "safe_close"
 
-        private val JSON = Json { ignoreUnknownKeys = true }
+        private val JSON = AppJson.Lenient
 
         // 所有中文关键词严格使用 \uXXXX 转义以通过 check_i18n_strings.py 门禁
         internal val CAPTCHA_RE = Regex(

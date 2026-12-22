@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.project.ZipSafety
@@ -15,7 +16,6 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.BufferedWriter
 import java.io.File
@@ -499,7 +499,7 @@ class RunSessionLogStore {
 
         val FILE_STAMP: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd${SEPARATOR}HHmmss")
-        val JSON = Json { ignoreUnknownKeys = true }
+        val JSON = AppJson.Lenient
 
         /** 03-14：按日历天数计算 DST 安全的清理截止时间戳（避免固定 `keepDays * 86400_000L` 在夏令时切换日偏差 1 小时） */
         internal fun computeCleanupCutoffMillis(
@@ -542,7 +542,7 @@ class RunSessionWriter internal constructor(
     private val onClose: () -> Unit = {},
 ) {
 
-    private val json = Json { encodeDefaults = true }
+    private val json = AppJson.DefaultEncoded
     private val closed = AtomicBoolean(false)
 
     fun write(records: List<RunSessionRecord>) {

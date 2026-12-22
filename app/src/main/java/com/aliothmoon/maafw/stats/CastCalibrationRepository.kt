@@ -1,12 +1,12 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.constant.AppPaths
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -54,7 +54,7 @@ object CastCalibrationRepository {
     private const val MAX_GAIN = 10.0
 
     private val lock = Any()
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     fun defaultFile(): File = AppPaths.storageLayout().castCalibrationFile
 

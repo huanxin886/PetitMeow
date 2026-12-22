@@ -1,11 +1,11 @@
 package com.aliothmoon.maafw.log
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.app.ApplicationExitInfo
 import android.os.Build
 import androidx.annotation.RequiresApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.Json
 
 /**
  * 系统记下的一次进程退出；App 查自己、特权进程查目标应用，两边共用
@@ -66,7 +66,7 @@ data class ProcessExitRecord(
 }
 
 /** 两端共用的线格式：旧特权进程少字段、新的多字段都得解得开 */
-private val wireJson = Json { ignoreUnknownKeys = true }
+private val wireJson = AppJson.Lenient
 
 private val wireSerializer = ListSerializer(ProcessExitRecord.serializer())
 

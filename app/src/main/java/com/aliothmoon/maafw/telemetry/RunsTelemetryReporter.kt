@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.telemetry
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.util.HttpClientHelper
@@ -351,11 +352,7 @@ internal class RunsTelemetryReporter(
         )
 
         @OptIn(ExperimentalSerializationApi::class)
-        internal val WIRE_JSON: Json = Json {
-            encodeDefaults = true
-            explicitNulls = true
-            ignoreUnknownKeys = true
-        }
+        internal val WIRE_JSON: Json = AppJson.DefaultEncoded
 
         fun defaultHttpTransport(httpClient: HttpClientHelper): suspend (String, Map<String, String>, ByteArray) -> Int =
             { url, headers, gzipBody ->

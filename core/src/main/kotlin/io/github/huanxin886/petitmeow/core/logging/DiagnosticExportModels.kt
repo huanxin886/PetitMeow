@@ -1,5 +1,6 @@
 package io.github.huanxin886.petitmeow.core.logging
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.security.MessageDigest
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -123,11 +124,7 @@ data class FallbackDisplayDiagnosticsJson(
  * - 旧日志回放如实输出 `post_timeout_inputs_detected=<n>`；未知则输出 `unknown`。
  */
 object DiagnosticExportFormatter {
-    private val prettyJson = Json {
-        prettyPrint = true
-        encodeDefaults = true
-        explicitNulls = true
-    }
+    private val prettyJson = AppJson.Pretty
     private val lineJson = Json {
         encodeDefaults = true
         explicitNulls = false

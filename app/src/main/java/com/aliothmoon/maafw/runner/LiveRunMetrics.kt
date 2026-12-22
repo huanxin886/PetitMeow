@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.notification.NotificationRuntimeEvent
 import com.aliothmoon.maafw.notification.NotificationRuntimeEventBus
@@ -18,7 +19,6 @@ import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -31,10 +31,7 @@ import kotlin.math.floor
 /** Prefix for structured agent telemetry metric lines emitted on stdout (`@@PETIT:METRIC@@ <json>`). */
 const val PETIT_METRIC_PREFIX = "@@PETIT:METRIC@@"
 
-private val METRIC_JSON = Json {
-    ignoreUnknownKeys = true
-    isLenient = true
-}
+private val METRIC_JSON = AppJson.Lenient
 
 private val KNOWN_METRIC_KEYS = setOf(
     "phase",

@@ -1,4 +1,5 @@
 package com.aliothmoon.maafw.schedule
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.MaaDispatchers
 
 import com.aliothmoon.maafw.constant.AppPaths
@@ -7,7 +8,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.File
 
@@ -68,7 +68,7 @@ class ScheduleTriggerLog(
     private val keepLines: Int = KEEP_LINES,
 ) {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     /**
      * 串行化所有写路径

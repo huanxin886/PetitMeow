@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.config
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.Serializer
@@ -21,7 +22,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 
 /** 配置主文件与 `.bak` 镜像的可观测健康状态：任何写失败或双损坏都必须显式可见。 */
@@ -114,11 +114,7 @@ object UserConfigurationSerializer : Serializer<UserConfiguration> {
 
     const val SCHEMA_VERSION = 1
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        coerceInputValues = true
-        encodeDefaults = true
-    }
+    private val json = AppJson.DefaultEncoded
 
     override val defaultValue: UserConfiguration = UserConfiguration()
 

@@ -16,8 +16,6 @@ import com.aliothmoon.maafw.maa.MaaAgentClientLibrary
 import com.aliothmoon.maafw.maa.MaaAgentClientLoader
 import com.aliothmoon.maafw.maa.MaaFrameworkLibrary
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
-import com.aliothmoon.maafw.maa.MaaGlobalOption
-import com.aliothmoon.maafw.maa.MaaLoggingLevel
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
@@ -31,7 +29,6 @@ import com.aliothmoon.maafw.remote.ExecAgentHost
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
-import com.sun.jna.Memory
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -50,7 +47,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonArray
 import timber.log.Timber
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -273,20 +269,8 @@ class LocalAccessibilityRunnerPort(
         val lib = MaaFrameworkLoader.library ?: return@withContext false
         val run = activeRun.get() ?: return@withContext false
         val ctrl = synchronized(run.lock) { run.controller } ?: return@withContext false
-        val buffer = lib.MaaImageBufferCreate() ?: return@withContext false
-        try {
-            if (lib.MaaControllerCachedImage(ctrl, buffer).toInt() == 0) return@withContext false
-            if (lib.MaaImageBufferIsEmpty(buffer).toInt() != 0) return@withContext false
-            val size = lib.MaaImageBufferGetEncodedSize(buffer)
-            if (size <= 0) return@withContext false
-            val data = lib.MaaImageBufferGetEncoded(buffer) ?: return@withContext false
-            File(path).apply { parentFile?.mkdirs() }.writeBytes(data.getByteArray(0, size.toInt()))
-            true
-        } catch (e: Throwable) {
+        MaaNativeHelpers.saveCachedImage(lib, ctrl, path) { e ->
             Timber.w(e, "LocalAccessibilityRunnerPort: saveCurrentFrame failed")
-            false
-        } finally {
-            runCatching { lib.MaaImageBufferDestroy(buffer) }
         }
     }
 
@@ -363,20 +347,17 @@ class LocalAccessibilityRunnerPort(
             )
             return RunnerCommandResult.Accepted
         }
-        val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
-        val normalizedOrigin = if (stopOrigin == StopOrigin.NONE || stopOrigin == StopOrigin.USER_CANCEL) {
-            StopOrigin.BUSINESS_FAILURE
-        } else {
-            stopOrigin
-        }
+        val normalized = RunOutcomeMapper.normalizeFailureStop(errorCode, reason, stopOrigin)
+        val normalizedCode = normalized.errorCode
+        val normalizedOrigin = normalized.stopOrigin
         run.failureStopRequested.set(true)
         run.failureStopCode.compareAndSet(null, normalizedCode)
-        if (reason.isNotBlank()) {
-            run.failureStopReason.compareAndSet(null, reason.trim())
+        if (normalized.reason.isNotEmpty()) {
+            run.failureStopReason.compareAndSet(null, normalized.reason)
         }
         run.failureStopOrigin.set(normalizedOrigin)
         synchronized(run.lock) {
-            run.coordinator?.markBusinessFailureStopRequested(normalizedCode, reason, normalizedOrigin)
+            run.coordinator?.markBusinessFailureStopRequested(normalizedCode, normalized.reason, normalizedOrigin)
         }
         _state.update { current ->
             if (current.activeExecution?.executionId == run.executionId && current.phase.isBusy) {
@@ -609,8 +590,14 @@ class LocalAccessibilityRunnerPort(
                         finalResult = ExecutionResult.Failed(agentFailureText(index))
                         return
                     }
-                    val connected = awaitAgentConnect(run, rpcLib, client, session)
-                    if (!connected) {
+                    val connectOutcome = awaitAgentConnect(run, rpcLib, client, session)
+                    if (connectOutcome != AgentConnectOutcome.CONNECTED) {
+                        Timber.w(
+                            "LocalAccessibilityRunnerPort: agent[%d] connect failed (%s): %s",
+                            index,
+                            connectOutcome,
+                            agent.childExec,
+                        )
                         runCatching { session.close() }
                         rpcLib.MaaAgentClientDestroy(client)
                         finalResult = when {
@@ -619,7 +606,8 @@ class LocalAccessibilityRunnerPort(
                                 errorCode = run.failureStopCode.get() ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
                                 stopOrigin = run.failureStopOrigin.get(),
                             )
-                            run.stopRequested.get() -> ExecutionResult.Cancelled(emptyList())
+                            connectOutcome == AgentConnectOutcome.CANCELLED || run.stopRequested.get() ->
+                                ExecutionResult.Cancelled(emptyList())
                             else -> ExecutionResult.Failed(agentFailureText(index))
                         }
                         return
@@ -779,62 +767,32 @@ class LocalAccessibilityRunnerPort(
         agentLib: MaaAgentClientLibrary,
         client: Pointer,
         session: AgentSession,
-    ): Boolean {
-        agentLib.MaaAgentClientSetTimeout(client, AGENT_CONNECT_STEP_MS)
-        val deadline = System.currentTimeMillis() + AGENT_CONNECT_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            if (run.isAnyStopRequested() || !session.isAlive()) return false
-            if (agentLib.MaaAgentClientConnect(client).toInt() != 0) return true
-            try {
-                Thread.sleep(AGENT_CONNECT_POLL_MS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return false
-            }
-        }
-        return false
-    }
+    ): AgentConnectOutcome = MaaNativeHelpers.awaitAgentConnect(
+        agentLib = agentLib,
+        client = client,
+        session = session,
+        timeoutMillis = AGENT_CONNECT_TIMEOUT_MS,
+        stopRequested = run::isAnyStopRequested,
+    )
 
     private fun readIdentifier(
         lib: MaaFrameworkLibrary,
         agentLib: MaaAgentClientLibrary,
         client: Pointer,
-    ): String? {
-        val buf = lib.MaaStringBufferCreate() ?: return null
-        return try {
-            if (agentLib.MaaAgentClientIdentifier(client, buf).toInt() == 0) {
-                null
-            } else {
-                lib.MaaStringBufferGet(buf)?.takeIf(String::isNotEmpty)
-            }
-        } finally {
-            lib.MaaStringBufferDestroy(buf)
-        }
-    }
+    ): String? = MaaNativeHelpers.readIdentifier(lib, agentLib, client)
 
     private fun applyGlobalOptions(
         lib: MaaFrameworkLibrary,
         logDir: String,
         debug: Boolean,
         saveOnError: Boolean,
-    ) {
-        val bytes = logDir.toByteArray(Charsets.UTF_8)
-        val strMem = Memory(bytes.size.toLong().coerceAtLeast(1L)).apply {
-            if (bytes.isNotEmpty()) write(0, bytes, 0, bytes.size)
-        }
-        lib.MaaGlobalSetOption(MaaGlobalOption.LOG_DIR, strMem, bytes.size.toLong())
-
-        val intMem = Memory(4L).apply {
-            setInt(0, if (debug) MaaLoggingLevel.INFO else MaaLoggingLevel.ERROR)
-        }
-        lib.MaaGlobalSetOption(MaaGlobalOption.STDOUT_LEVEL, intMem, 4L)
-
-        val debugMem = Memory(1L).apply { setByte(0, if (debug) 1 else 0) }
-        lib.MaaGlobalSetOption(MaaGlobalOption.DEBUG_MODE, debugMem, 1L)
-
-        val saveErrMem = Memory(1L).apply { setByte(0, if (saveOnError) 1 else 0) }
-        lib.MaaGlobalSetOption(MaaGlobalOption.SAVE_ON_ERROR, saveErrMem, 1L)
-    }
+    ) = MaaNativeHelpers.applyGlobalOptions(
+        lib = lib,
+        logDir = logDir,
+        debug = debug,
+        saveOnError = saveOnError,
+        applyDebugModeFlag = true,
+    )
 
     private fun agentFailureText(index: Int): UiText {
         val entry = agentRuntimes.getOrNull(index)
@@ -912,12 +870,11 @@ class LocalAccessibilityRunnerPort(
         val taskLabels = plan.taskLabelMap()
         val instanceLabels = plan.taskInstanceLabelMap()
 
-        fun releaseTouchesSafely() {
-            runCatching(releaseTouches).onFailure { err ->
-                Timber.w(err, "LocalAccessibilityRunnerPort: touch cleanup failed")
-                coordinator.recordCleanupError("touchCleanup: ${err.message ?: err.javaClass.simpleName}")
-            }
-        }
+        fun resolveLabel(spec: DispatchTaskSpec, item: SharedTaskQueueItem): String =
+            instanceLabels[spec.taskInstanceId]?.takeIf(String::isNotBlank)
+                ?: item.displayLabel.takeIf(String::isNotBlank)
+                ?: taskLabels[spec.taskName]?.takeIf(String::isNotBlank)
+                ?: spec.taskName
 
         fun recordOutcome(outcome: TaskOutcomeWire, label: String) {
             val taskResult = outcome.toTaskResult()
@@ -954,264 +911,96 @@ class LocalAccessibilityRunnerPort(
             )
         }
 
-        fun isTerminated(): Boolean = runState?.terminalCommitted?.get() == true
+        val queueItems = plan.tasks.map { task ->
+            SharedTaskQueueItem(
+                taskName = task.taskName,
+                entry = task.entry,
+                pipelineOverrides = task.pipelineOverrides,
+                taskInstanceId = task.taskInstanceId,
+                taskAttempt = task.taskAttempt,
+                providesWorldReady = task.providesWorldReady,
+                requiresWorldReady = task.requiresWorldReady,
+                taskCategory = task.taskCategory,
+                displayLabel = task.label,
+            )
+        }
 
-        val resilience = QueueResilienceTracker(
-            QueueResilienceConfig(
+        val summary = SharedTaskQueueExecutor.execute(
+            lib = lib,
+            initialTasker = tasker,
+            tasks = queueItems,
+            resilienceConfig = QueueResilienceConfig(
                 continueOnFailure = plan.continueOnFailure,
                 maxConsecutiveFailures = plan.maxConsecutiveFailures,
             ),
+            coordinator = coordinator,
+            resultChannel = resultChannel,
+            hasAgents = hasAgents,
+            receiptWaitMs = receiptWaitMs,
+            logTag = "LocalAccessibilityRunnerPort",
+            hooks = object : SharedTaskQueueHooks {
+                override fun isTerminated(): Boolean = runState?.terminalCommitted?.get() == true
+
+                override fun syncStopState(coordinator: RunDispatchCoordinator) {
+                    runState?.applyStopStateToCoordinator(coordinator)
+                }
+
+                override fun isAnyStopRequested(coordinator: RunDispatchCoordinator): Boolean =
+                    runState?.isAnyStopRequested() == true ||
+                        coordinator.isUserStopRequested() ||
+                        coordinator.isFailureStopRequested()
+
+                override fun onTaskStarting(spec: DispatchTaskSpec, item: SharedTaskQueueItem, totalTasks: Int) {
+                    val label = resolveLabel(spec, item)
+                    runState?.currentTaskLabel?.set(label)
+                    updateExecution(executionId) {
+                        it.copy(
+                            currentTaskName = spec.taskName,
+                            currentTaskInstanceId = spec.taskInstanceId,
+                            totalTaskCount = totalTasks,
+                        )
+                    }
+                    emit(
+                        executionId,
+                        label,
+                        RunnerEvent.Progress(
+                            taskName = spec.taskName,
+                            completed = spec.index,
+                            total = totalTasks,
+                            taskInstanceId = spec.taskInstanceId,
+                            taskAttempt = spec.taskAttempt,
+                        ),
+                    )
+                }
+
+                override fun onTaskSettled(spec: DispatchTaskSpec, item: SharedTaskQueueItem, outcome: TaskOutcomeWire) {
+                    val label = resolveLabel(spec, item)
+                    runState?.currentTaskLabel?.set(label)
+                    recordOutcome(outcome, label)
+                }
+
+                override fun releaseTouchesSafely(coordinator: RunDispatchCoordinator) {
+                    runCatching(releaseTouches).onFailure { err ->
+                        Timber.w(err, "LocalAccessibilityRunnerPort: touch cleanup failed")
+                        coordinator.recordCleanupError("touchCleanup: ${err.message ?: err.javaClass.simpleName}")
+                    }
+                }
+
+                override fun flushAgents() {
+                    flushAgents.invoke()
+                }
+
+                override fun logWarn(message: String) {
+                    Timber.w("%s", message)
+                }
+            },
         )
 
-        for ((index, task) in plan.tasks.withIndex()) {
-            // AR-068：看门狗或外部已逻辑终结本次运行时，旧 worker 必须立即封口退出，严禁继续 PostTask 或发触控。
-            if (isTerminated()) {
-                releaseTouchesSafely()
-                lib.MaaTaskerPostStop(tasker)
-                break
-            }
-            runState?.applyStopStateToCoordinator(coordinator)
-            val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
-            val resolvedInstanceId = coordinator.resolveTaskInstanceId(index, task.taskInstanceId, task.taskName)
-            val spec = DispatchTaskSpec(
-                index = index,
-                taskName = task.taskName,
-                entry = task.entry,
-                taskInstanceId = resolvedInstanceId,
-                taskAttempt = task.taskAttempt.coerceAtLeast(1),
-                providesWorldReady = task.providesWorldReady || fallbackDep.providesWorldReady,
-                requiresWorldReady = task.requiresWorldReady || fallbackDep.requiresWorldReady,
-                taskCategory = if (task.taskCategory != TaskCategory.BUSINESS) {
-                    task.taskCategory
-                } else {
-                    fallbackDep.category
-                },
-            )
-            val label = instanceLabels[resolvedInstanceId]?.takeIf(String::isNotBlank)
-                ?: task.label.takeIf(String::isNotBlank)
-                ?: taskLabels[task.taskName]?.takeIf(String::isNotBlank)
-                ?: task.taskName
-
-            var decision = coordinator.evaluateBeforeDispatch(spec, 0L)
-            if (decision is DispatchDecision.RequireLiveWorldProbe) {
-                val probeInstanceId = "$executionId:world_probe:${spec.index}"
-                val probeFile = resultChannel.prepareForTask(
-                    executionId = executionId,
-                    taskInstanceId = probeInstanceId,
-                    taskAttempt = 1,
-                    displayGeneration = 0L,
-                    taskName = WORLD_PROBE_ENTRY,
-                    entry = WORLD_PROBE_ENTRY,
-                )
-                val probeId = lib.MaaTaskerPostTask(tasker, WORLD_PROBE_ENTRY, WORLD_PROBE_OVERRIDE_JSON)
-                if (probeId != INVALID_ID && (isTerminated() || runState?.isAnyStopRequested() == true || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested())) {
-                    lib.MaaTaskerPostStop(tasker)
-                }
-                val probeStatus = if (probeId == INVALID_ID) MaaStatus.FAILED else lib.MaaTaskerWait(tasker, probeId)
-                flushAgents()
-                // AR-067/068：世界探针返回后先检查逻辑终结并同步最新停止位到 coordinator，再裁决是否放行主任务。
-                if (isTerminated()) {
-                    releaseTouchesSafely()
-                    lib.MaaTaskerPostStop(tasker)
-                    break
-                }
-                runState?.applyStopStateToCoordinator(coordinator)
-                val probeReceipt = if (probeId == INVALID_ID) {
-                    null
-                } else {
-                    resultChannel.readReceipt(
-                        executionId = executionId,
-                        taskInstanceId = probeInstanceId,
-                        taskAttempt = 1,
-                        resultFile = probeFile,
-                        awaitIfMissing = hasAgents,
-                        maxWaitMs = receiptWaitMs,
-                    )
-                }
-                if (isTerminated()) {
-                    releaseTouchesSafely()
-                    lib.MaaTaskerPostStop(tasker)
-                    break
-                }
-                runState?.applyStopStateToCoordinator(coordinator)
-                decision = coordinator.recordLiveWorldProbeResult(
-                    task = spec,
-                    probeTaskInstanceId = probeInstanceId,
-                    frameworkStatus = probeStatus,
-                    receipt = probeReceipt,
-                    currentDisplayGeneration = 0L,
-                )
-            }
-
-            when (decision) {
-                DispatchDecision.CancelRun -> {
-                    releaseTouchesSafely()
-                    lib.MaaTaskerPostStop(tasker)
-                    break
-                }
-
-                is DispatchDecision.BlockTask -> {
-                    if (decision.needTouchCleanup) releaseTouchesSafely()
-                    runState?.currentTaskLabel?.set(label)
-                    recordOutcome(decision.outcome, label)
-                    continue
-                }
-
-                DispatchDecision.ExecuteTask -> Unit
-                DispatchDecision.RequireLiveWorldProbe -> Unit
-            }
-
-            if (isTerminated()) {
-                releaseTouchesSafely()
-                lib.MaaTaskerPostStop(tasker)
-                break
-            }
-
-            runState?.currentTaskLabel?.set(label)
-            updateExecution(executionId) {
-                it.copy(
-                    currentTaskName = task.taskName,
-                    currentTaskInstanceId = resolvedInstanceId,
-                    totalTaskCount = plan.tasks.size,
-                )
-            }
-            emit(
-                executionId,
-                label,
-                RunnerEvent.Progress(
-                    taskName = task.taskName,
-                    completed = index,
-                    total = plan.tasks.size,
-                    taskInstanceId = resolvedInstanceId,
-                    taskAttempt = spec.taskAttempt,
-                ),
-            )
-
-            val resultFile = resultChannel.prepareForTask(
-                executionId = executionId,
-                taskInstanceId = resolvedInstanceId,
-                taskAttempt = spec.taskAttempt,
-                displayGeneration = 0L,
-                taskName = spec.taskName,
-                entry = spec.entry,
-            )
-
-            val overrides = JsonArray(task.pipelineOverrides).toString()
-            val taskId = lib.MaaTaskerPostTask(tasker, task.entry, overrides)
-            if (taskId == INVALID_ID) {
-                if (isTerminated()) {
-                    releaseTouchesSafely()
-                    lib.MaaTaskerPostStop(tasker)
-                    break
-                }
-                runState?.applyStopStateToCoordinator(coordinator)
-                val settled = coordinator.settlePostTaskRejected(spec, 0L)
-                if (settled.needTouchCleanup) releaseTouchesSafely()
-                recordOutcome(settled.outcome, label)
-                if (settled.haltRemainingTasks || lib.MaaTaskerStopping(tasker).toInt() != 0) break
-                continue
-            }
-            // v6.0 停机竞态防护（#1660 / 66ba63ed）：叫停若落在前置检查与 PostTask 之间，补发一次 PostStop
-            if (isTerminated() || runState?.isAnyStopRequested() == true || coordinator.isUserStopRequested() || coordinator.isFailureStopRequested()) {
-                lib.MaaTaskerPostStop(tasker)
-            }
-
-            val status = lib.MaaTaskerWait(tasker, taskId)
-            flushAgents()
-            if (isTerminated()) {
-                releaseTouchesSafely()
-                lib.MaaTaskerPostStop(tasker)
-                break
-            }
-            runState?.applyStopStateToCoordinator(coordinator)
-            val receipt = resultChannel.readReceipt(
-                executionId = executionId,
-                taskInstanceId = resolvedInstanceId,
-                taskAttempt = spec.taskAttempt,
-                resultFile = resultFile,
-                awaitIfMissing = hasAgents,
-                maxWaitMs = if (spec.providesWorldReady) {
-                    receiptWaitMs
-                } else {
-                    minOf(receiptWaitMs, AgentResultChannel.DEFAULT_NON_WORLD_RECEIPT_WAIT_MS)
-                },
-            )
-
-            val settled = coordinator.settleExecutedTask(
-                task = spec,
-                frameworkStatus = status,
-                receipt = receipt,
-                currentDisplayGeneration = 0L,
-            )
-            if (settled.needTouchCleanup) releaseTouchesSafely()
-            recordOutcome(settled.outcome, label)
-
-            val resilienceAction = resilience.onTaskSettled(
-                outcome = settled.outcome,
-                userCancelled = coordinator.isUserStopRequested(),
-                displayInvalid = coordinator.stopOrigin == StopOrigin.DISPLAY_INVALID,
-            )
-            when (resilienceAction) {
-                is QueueResilienceAction.TripCircuitBreaker -> {
-                    Timber.w(
-                        "LocalAccessibilityRunnerPort: queue circuit breaker tripped after %d/%d consecutive failures (%s)",
-                        resilienceAction.consecutiveFailures,
-                        resilienceAction.maxConsecutiveFailures,
-                        resilienceAction.failedTasks.joinToString(", "),
-                    )
-                    break
-                }
-
-                is QueueResilienceAction.ContinueAfterFailure -> {
-                    Timber.w(
-                        "LocalAccessibilityRunnerPort: task %s failed (%d/%d consecutive), continuing queue due to continueOnFailure",
-                        resilienceAction.taskName,
-                        resilienceAction.consecutiveFailures,
-                        resilienceAction.maxConsecutiveFailures,
-                    )
-                }
-
-                QueueResilienceAction.ResetAndContinue,
-                QueueResilienceAction.DefaultPolicy,
-                -> {
-                    if (settled.haltRemainingTasks) break
-                }
-            }
-
-            if (status == MaaStatus.CANCELLED || lib.MaaTaskerStopping(tasker).toInt() != 0) {
-                while (lib.MaaTaskerStopping(tasker).toInt() != 0) {
-                    runCatching { Thread.sleep(20L) }
-                }
-                if (coordinator.isUserStopRequested() && coordinator.primaryCauseEventId == null) {
-                    break
-                }
-            }
-        }
-
-        val summary = coordinator.buildRunSummary(currentDisplayGeneration = 0L)
-        val stopOrigin = StopOrigin.fromWire(summary.stopOrigin)
-        return when (summary.runOutcome) {
-            RunOutcome.CANCELLED -> ExecutionResult.Cancelled(
-                taskResults = taskResultsOut.toList(),
-                errorCode = summary.primaryErrorCode ?: RunErrorCode.TASK_CANCELLED,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-
-            RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(
-                taskResults = taskResultsOut.toList(),
-                errorCode = summary.primaryErrorCode,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-
-            else -> ExecutionResult.Completed(
-                taskResults = taskResultsOut.toList(),
-                errorCode = summary.primaryErrorCode,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-        }
+        return RunOutcomeMapper.mapRunSummary(
+            summary = summary,
+            fallbackTaskResults = taskResultsOut.toList(),
+            resolveAgentLaunchFailure = { idx -> agentFailureText(idx ?: 0) },
+        )
     }
 
     /**
@@ -1308,8 +1097,6 @@ class LocalAccessibilityRunnerPort(
         private const val INVALID_ID = 0L
         private const val FGS_READY_TIMEOUT_MS = 2_000L
         private const val AGENT_CONNECT_TIMEOUT_MS = 30_000L
-        private const val AGENT_CONNECT_STEP_MS = 1_500L
-        private const val AGENT_CONNECT_POLL_MS = 100L
         private const val AGENT_REQUEST_TIMEOUT_MS = -1L
 
         /** 看门狗自检间隔；与 native 查询的超时分开：查询本身也可能卡 */
@@ -1321,8 +1108,5 @@ class LocalAccessibilityRunnerPort(
 
         /** 连续几次探针超时才判死；比 false 多一拍，避免一次 binder 抖动就回收 */
         private const val WATCHDOG_UNRESPONSIVE_STREAK = 3
-        private const val WORLD_PROBE_ENTRY = "PetitStartGame"
-        private const val WORLD_PROBE_OVERRIDE_JSON =
-            """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":3.0,"hud_confirm_frames":1}}}]"""
     }
 }

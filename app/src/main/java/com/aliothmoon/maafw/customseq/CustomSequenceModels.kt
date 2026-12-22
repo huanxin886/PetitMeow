@@ -1,6 +1,6 @@
 package com.aliothmoon.maafw.customseq
 
-import kotlinx.serialization.json.Json
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -345,7 +345,7 @@ object ContentAreaCoordMapper {
  * 自定义动作序列 JSON 编解码器（Schema v1）。
  */
 object CustomSequenceCodec {
-    private val json = Json { isLenient = false }
+    private val json = AppJson.Strict
 
     fun encode(doc: CustomSequenceDocument): String {
         val obj = buildJsonObject {

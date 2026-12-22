@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.constant.DisplayMode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -207,7 +208,4 @@ object PrepareFailureCode {
 }
 
 /** 线格式的编解码；宽容未知字段，便于 app 与特权进程版本短暂不一致时不至于直接崩 */
-val runPlanWireJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+val runPlanWireJson: Json = AppJson.DefaultEncoded

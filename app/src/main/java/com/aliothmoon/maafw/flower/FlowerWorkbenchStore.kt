@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.flower
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
@@ -7,7 +8,6 @@ import java.io.File
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 
 /**
@@ -23,10 +23,7 @@ class FlowerWorkbenchStore(private val context: Context) {
         val collected: Set<String> = emptySet(),
     )
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = AppJson.DefaultEncoded
 
     private val ioLock = Any()
 

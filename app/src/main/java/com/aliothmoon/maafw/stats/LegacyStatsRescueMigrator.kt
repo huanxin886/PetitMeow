@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.storage.AppStorageRegistry
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
@@ -61,11 +62,7 @@ object LegacyStatsRescueMigrator {
 
     const val STEP_NAME = "v0_to_v1_unified_storage_and_legacy_stats_rescue"
 
-    private val prettyJson = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        prettyPrint = true
-    }
+    private val prettyJson = AppJson.Pretty
 
     /** 构造接入 [io.github.huanxin886.petitmeow.core.storage.StorageMigrationEngine] 的 `v0 -> v1` 迁移步骤。 */
     fun createMigrationStep(clock: () -> Long = System::currentTimeMillis): StorageMigrationStep =

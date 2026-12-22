@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -14,10 +15,7 @@ const val FISHING_STATS_SCHEMA_VERSION = 1
 /** 游戏内每日 06:00 刷新，与桌面端 `daily.clock.server_day_key` 对齐。 */
 const val GAME_DAY_RESET_HOUR = 6L
 
-val FishingStatsJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+val FishingStatsJson: Json = AppJson.DefaultEncoded
 
 /** 钓鱼模式枚举，[wire] 与 C++ `@@PETIT:METRIC@@` 及桌面端保持一致。 */
 @Serializable

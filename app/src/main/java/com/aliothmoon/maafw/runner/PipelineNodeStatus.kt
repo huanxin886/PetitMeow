@@ -1,7 +1,7 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.maa.MaaMsg
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -27,7 +27,7 @@ object PipelineNodeStatus {
 
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
-    private val JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val JSON = AppJson.Lenient
 }
 
 /** Live Update 状态句：focus 优先，否则当前 pipeline 节点，再否则普通日志 */

@@ -64,8 +64,7 @@ class ShizukuDownMonitor(
         if (AppShutdownCoordinator.isShuttingDown) return
         val ready = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
             appSettings.loaded.first { it }
-            store.isLoaded.first { it }
-        } != null
+        } != null && store.awaitLoaded(LOAD_TIMEOUT_MS)
         if (!ready) return
         if (appSettings.startupBackend.value != RemoteBackend.SHIZUKU) return
         val enabled = store.strategies.value.count { it.enabled }

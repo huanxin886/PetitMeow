@@ -14,11 +14,8 @@ import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.ScheduleNotice
 import com.aliothmoon.maafw.ui.schedule.asUiText
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.context.GlobalContext
 import timber.log.Timber
 
@@ -68,10 +65,7 @@ class ScheduleReceiver : BroadcastReceiver() {
                 val koin = GlobalContext.get()
                 val store: ScheduleStrategyStore = koin.get()
                 val alarms: ScheduleAlarmManager = koin.get()
-                val loaded = withTimeoutOrNull(STORE_READY_TIMEOUT_MS) {
-                    store.isLoaded.first { it }
-                }
-                if (loaded == null) {
+                if (!store.awaitLoaded(STORE_READY_TIMEOUT_MS)) {
                     // 规则读不出来算不出下一环，只能隔一会儿把这一次再投一遍；重试用尽就转慢速接链，
                     // 两样都不挂，这条链就断在这里
                     if (!alarms.scheduleRetry(strategyId, scheduledTime, retryCount)) {

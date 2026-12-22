@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.config.backup
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.util.int
 import com.aliothmoon.maafw.util.string
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -48,7 +48,7 @@ internal sealed interface ConfigImportParse {
  */
 internal object ConfigImportParser {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = AppJson.Lenient
 
     fun parse(
         text: String,

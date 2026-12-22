@@ -1,9 +1,9 @@
 package com.aliothmoon.maafw.log
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import androidx.core.content.edit
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * 特权进程被杀，凶手只记在系统日志里，死者自己读不了
@@ -62,6 +62,6 @@ internal class PrivilegedDeathForensics(
         const val MAX_AGE_MS = 24 * 60 * 60_000L
         private const val PREFS_NAME = "privileged_death_forensics"
         private const val KEY_PENDING = "pending_death"
-        private val json = Json { ignoreUnknownKeys = true }
+        private val json = AppJson.Lenient
     }
 }

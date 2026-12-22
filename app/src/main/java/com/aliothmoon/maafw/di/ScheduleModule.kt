@@ -11,8 +11,11 @@ import com.aliothmoon.maafw.schedule.WakeUnlockEngine
 import com.aliothmoon.maafw.schedule.ScheduleTriggerLog
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumProgressBus
+import com.aliothmoon.maafw.stats.DailyTodoBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestStatsBus
+import com.aliothmoon.maafw.stats.NeighborHandbookBus
+import com.aliothmoon.maafw.stats.PickupStatsBus
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
@@ -50,6 +53,12 @@ val scheduleModule = module {
                 FishingStatsBus.reload()
                 HarvestStatsBus.reload()
                 AlbumProgressBus.reload()
+                PickupStatsBus.reload()
+                // 先重载 DailyTodoBus 再重载 NeighborHandbookBus：
+                // NeighborHandbookBus.reload() 会调用 DailyTodoBus.syncSettledNeighbors() 并写盘，
+                // 若顺序反转会用恢复前内存里的旧待办覆写刚还原的 daily_todo.json。
+                DailyTodoBus.reload()
+                NeighborHandbookBus.reload()
             },
         )
     }

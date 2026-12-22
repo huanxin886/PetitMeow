@@ -1,9 +1,9 @@
 package com.aliothmoon.maafw.ui.options
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import androidx.annotation.StringRes
 import com.aliothmoon.maafw.R
 import java.util.Locale
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -81,7 +81,7 @@ data class ShopSelectedItem(
  */
 object ShopBuyCatalog {
 
-    private val lenientJson = Json { ignoreUnknownKeys = true }
+    private val lenientJson = AppJson.Lenient
 
     val PRESET_ITEMS: List<ShopPresetItem> = listOf(
         // 1. 备忘所需

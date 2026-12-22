@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.i18n.UiText
 import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
@@ -96,10 +97,7 @@ private val APP_LOG_BRACKET_LEVEL_RE = Regex(
 
 private const val APP_LOG_LEVEL_MARKER = "] "
 
-private val LENIENT_JSON = Json {
-    ignoreUnknownKeys = true
-    isLenient = true
-}
+private val LENIENT_JSON = AppJson.Lenient
 
 @OptIn(ExperimentalSerializationApi::class)
 private val PRETTY_JSON = Json {
@@ -107,9 +105,7 @@ private val PRETTY_JSON = Json {
     prettyPrintIndent = "  "
 }
 
-private val COMPACT_JSON = Json {
-    encodeDefaults = true
-}
+private val COMPACT_JSON = AppJson.DefaultEncoded
 
 enum class LogSeverityFilter {
     ALL,

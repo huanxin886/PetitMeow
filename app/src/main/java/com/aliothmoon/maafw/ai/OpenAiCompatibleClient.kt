@@ -1,9 +1,9 @@
 package com.aliothmoon.maafw.ai
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.util.await
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -553,7 +553,7 @@ class OpenAiCompatibleClient(
     }
 
     companion object {
-        private val JSON = Json { ignoreUnknownKeys = true }
+        private val JSON = AppJson.Lenient
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 

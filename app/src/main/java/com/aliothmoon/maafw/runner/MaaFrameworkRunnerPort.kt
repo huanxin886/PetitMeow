@@ -256,67 +256,14 @@ class MaaFrameworkRunnerPort(
         summary: RunSummaryWire,
         fallbackResults: List<TaskResult>,
     ): ExecutionResult {
-        val results = if (summary.taskOutcomes.isNotEmpty()) {
-            summary.taskOutcomes.map { it.toTaskResult() }
-        } else {
-            fallbackResults
-        }
         val pending = pendingFailureStop.get()?.takeIf { it.executionId == summary.executionId }
-        val stopOrigin = StopOrigin.fromWire(summary.stopOrigin)
-        if (summary.runOutcome == RunOutcome.CANCELLED && pending != null) {
-            return ExecutionResult.CompletedWithFailures(
-                taskResults = results,
-                errorCode = summary.primaryErrorCode ?: pending.errorCode,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = pending.stopOrigin,
-            )
-        }
-        return when (summary.runOutcome) {
-            RunOutcome.COMPLETED -> ExecutionResult.Completed(
-                taskResults = results,
-                errorCode = summary.primaryErrorCode,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-
-            RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(
-                taskResults = results,
-                errorCode = summary.primaryErrorCode,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-
-            RunOutcome.CANCELLED -> ExecutionResult.Cancelled(
-                taskResults = results,
-                errorCode = summary.primaryErrorCode ?: RunErrorCode.TASK_CANCELLED,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-
-            RunOutcome.AGENT_LAUNCH_FAILED -> ExecutionResult.Failed(
-                reason = agentLaunchFailure(summary.reason.toIntOrNull()),
-                taskResults = results,
-                errorCode = summary.primaryErrorCode ?: "AGENT_LAUNCH_FAILED",
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-
-            RunOutcome.PREPARE_FAILED -> ExecutionResult.Failed(
-                reason = withDebugHint(prepareFailureText(summary.reason)),
-                taskResults = results,
-                errorCode = summary.primaryErrorCode ?: summary.reason.ifBlank { "PREPARE_FAILED" },
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-
-            else -> ExecutionResult.Failed(
-                reason = if (summary.reason.isBlank()) uiTextOf(R.string.msg_fail_default) else uiTextFromFramework(summary.reason),
-                taskResults = results,
-                errorCode = summary.primaryErrorCode,
-                causeEventId = summary.primaryCauseEventId,
-                stopOrigin = stopOrigin,
-            )
-        }
+        return RunOutcomeMapper.mapRunSummary(
+            summary = summary,
+            fallbackTaskResults = fallbackResults,
+            pendingFailureStop = pending?.let { PendingFailureStopInfo(it.errorCode, it.stopOrigin) },
+            resolveAgentLaunchFailure = ::agentLaunchFailure,
+            resolvePrepareFailure = { reason -> withDebugHint(prepareFailureText(reason)) },
+        )
     }
 
     /**
@@ -502,35 +449,17 @@ class MaaFrameworkRunnerPort(
             // 同一 Stub 的回调按序到达，此刻 taskResults 已是全量，marker 与 state 用同一份结局
             val results = execution.taskResults
             val pending = pendingFailureStop.get()?.takeIf { it.executionId == executionId }
-            val result = when (outcome) {
-                RunOutcome.COMPLETED -> ExecutionResult.Completed(results)
-                RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(
-                    results,
-                    errorCode = execution.primaryErrorCode,
-                    causeEventId = execution.primaryCauseEventId,
-                    stopOrigin = execution.stopOrigin.takeIf { it != StopOrigin.NONE } ?: StopOrigin.BUSINESS_FAILURE,
-                )
-
-                RunOutcome.CANCELLED -> if (pending != null) {
-                    ExecutionResult.CompletedWithFailures(
-                        taskResults = results,
-                        errorCode = pending.errorCode,
-                        causeEventId = execution.primaryCauseEventId,
-                        stopOrigin = pending.stopOrigin,
-                    )
-                } else {
-                    ExecutionResult.Cancelled(results)
-                }
-                RunOutcome.AGENT_LAUNCH_FAILED -> ExecutionResult.Failed(agentLaunchFailure(reason?.toIntOrNull()), results)
-                RunOutcome.PREPARE_FAILED -> ExecutionResult.Failed(withDebugHint(prepareFailureText(reason)), results)
-                else -> ExecutionResult.Failed(
-                    reason = if (reason.isNullOrBlank()) uiTextOf(R.string.msg_fail_default) else uiTextFromFramework(reason),
-                    taskResults = results,
-                    errorCode = execution.primaryErrorCode,
-                    causeEventId = execution.primaryCauseEventId,
-                    stopOrigin = execution.stopOrigin.takeIf { it != StopOrigin.NONE } ?: StopOrigin.BUSINESS_FAILURE,
-                )
-            }
+            val result = RunOutcomeMapper.mapOutcomeCode(
+                outcome = outcome,
+                reason = reason,
+                taskResults = results,
+                primaryErrorCode = execution.primaryErrorCode,
+                primaryCauseEventId = execution.primaryCauseEventId,
+                stopOrigin = execution.stopOrigin,
+                pendingFailureStop = pending?.let { PendingFailureStopInfo(it.errorCode, it.stopOrigin) },
+                resolveAgentLaunchFailure = ::agentLaunchFailure,
+                resolvePrepareFailure = { r -> withDebugHint(prepareFailureText(r)) },
+            )
             emit(RunnerEvent.ExecutionFinished(result))
             _state.update { current ->
                 if (current.activeExecution?.executionId != executionId) return@update current

@@ -1,8 +1,8 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.ResourceDefinition
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -31,7 +31,7 @@ object PiAgentEnv {
     /** StaleAgentReaper 认孤儿的标记；改了会漏认旧版留下的 child */
     const val CLIENT_ENV_ENTRY = "$CLIENT_NAME_KEY=$CLIENT_NAME"
 
-    private val compact = Json { encodeDefaults = true }
+    private val compact = AppJson.DefaultEncoded
 
     fun build(
         projectVersion: String?,

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.capability
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -8,7 +9,6 @@ import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -52,10 +52,7 @@ class AgentProbeBridge(
     private val jpegToPngConverter: (File, File) -> Boolean = ::defaultJpegToPng,
     private val defaultTimeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = AppJson.DefaultEncoded
 
     fun agentBinaryFile(): File = File(nativeLibraryDirProvider(), AGENT_SO_NAME)
 

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.telemetry
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.capability.UidMasker
@@ -21,7 +22,6 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -669,12 +669,7 @@ class RunDiagnosticsStore(
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
         private val SAFE_LABEL_RE = Regex("""[^A-Za-z0-9._-]""")
 
-        internal val STORE_JSON = Json {
-            ignoreUnknownKeys = true
-            isLenient = true
-            prettyPrint = true
-            encodeDefaults = true
-        }
+        internal val STORE_JSON = AppJson.Pretty
 
         /** Safely builds the default app store under `<filesDir>/debug/runs/`, or null if [AppPaths] is uninitialized. */
         fun defaultOrNull(): RunDiagnosticsStore? = runCatching {

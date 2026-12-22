@@ -1,12 +1,12 @@
 package com.aliothmoon.maafw.ai
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.capability.RedeemCodeStore
 import com.aliothmoon.maafw.domain.SECRET_MASK
 import io.github.huanxin886.petitmeow.core.logging.RedactionProfile
 import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -184,7 +184,7 @@ class AiRedeemCodeExtractor(
     companion object {
         private const val MAX_ANNOUNCEMENT_CHARS = 6_000
         private const val MAX_CANDIDATES = 40
-        private val JSON = Json { ignoreUnknownKeys = true }
+        private val JSON = AppJson.Lenient
 
         // 先移除完整 URL（避免链接路径段被混合字母数字规则误判为兑换码）；其余 PII/凭据脱敏统一委托 UnifiedRedactor
         private val URL_RE = Regex("""(?i)\bhttps?://[^\s<>'"`)\]}]+""")

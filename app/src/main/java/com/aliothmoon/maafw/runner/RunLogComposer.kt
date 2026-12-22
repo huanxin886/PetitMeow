@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.i18n.UiText
@@ -8,7 +9,6 @@ import com.aliothmoon.maafw.i18n.uiTextFromProject
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.util.int
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -423,7 +423,7 @@ class RunLogComposer(
         fun String.stripAnsiEscapes(): String =
             if (contains('\u001B')) replace(ANSI_ESCAPE, "") else this
 
-        val LOG_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+        val LOG_JSON = AppJson.Lenient
     }
 }
 

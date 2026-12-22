@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ai
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.capability.CapabilityContext
 import com.aliothmoon.maafw.capability.CapabilityRegistry
 import com.aliothmoon.maafw.capability.CapabilityResult
@@ -12,7 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -675,7 +675,7 @@ class AiChatOrchestrator(
         private const val MAX_ARGS_SUMMARY_CHARS = 1_024
         private const val MAX_DISPLAY_SUMMARY_CHARS = 220
         private val EMPTY_JSON_OBJECT = JsonObject(emptyMap())
-        private val JSON = Json { ignoreUnknownKeys = true }
+        private val JSON = AppJson.Lenient
 
         private val SYSTEM_PROMPT =
             "You are the built-in PetitMeow assistant. " +

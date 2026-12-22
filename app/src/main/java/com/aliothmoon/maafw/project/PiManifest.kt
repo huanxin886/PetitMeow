@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.project
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
 import io.github.huanxin886.petitmeow.core.crypto.sha256WithSize
 import io.github.huanxin886.petitmeow.core.crypto.toLowerHex
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -73,7 +73,7 @@ data class PiManifest(
 
         private const val HASH_BUFFER_BYTES = 64 * 1024
 
-        private val parserJson = Json { ignoreUnknownKeys = true }
+        private val parserJson = AppJson.Lenient
 
         /** 与 build-logic `buildPiManifestFromZip` 逐字节一致的清单指纹算法 */
         fun computeManifestSha256(sortedEntries: List<PiManifestEntry>): String {

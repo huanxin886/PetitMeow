@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import android.content.Context
 import java.io.File
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import timber.log.Timber
 
 /** 317 种生物统一目录资源路径（与 C++ `resource/data/harvest_catalog.json` 同源）。 */
@@ -205,7 +205,7 @@ class HarvestCatalog(
     }
 
     companion object {
-        private val CatalogJson = Json { ignoreUnknownKeys = true }
+        private val CatalogJson = AppJson.Lenient
 
         private val TOAST_PREFIXES = listOf(
             "获得了", "獲得了", "获得", "獲得", "拾取了", "拾取", "采集了", "采集",

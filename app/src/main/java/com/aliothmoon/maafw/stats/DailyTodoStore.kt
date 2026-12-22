@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
@@ -19,11 +20,7 @@ import timber.log.Timber
 
 const val DAILY_TODO_SCHEMA_VERSION = 1
 
-val DailyTodoJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    prettyPrint = true
-}
+val DailyTodoJson: Json = AppJson.Pretty
 
 enum class TodoCadence(val wire: String) {
     DAILY("daily"),
@@ -645,6 +642,14 @@ object DailyTodoBus {
         synchronized(lock) {
             val active = store ?: return
             _state.value = active.snapshot()
+        }
+    }
+
+    fun reload() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.reload()
+            _state.value = active.state.value
         }
     }
 

@@ -1,10 +1,10 @@
 package com.aliothmoon.maafw.blueprint
 
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.project.UnsafeZipEntryException
 import com.aliothmoon.maafw.project.ZipSafety
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
@@ -921,11 +921,7 @@ class BlueprintPackStore(
         private val UID_PATTERN = Regex("(?i)(?:^|[^A-Za-z0-9])uid[_-]?\\d{6,}")
 
         @OptIn(ExperimentalSerializationApi::class)
-        private val storeJson = Json {
-            prettyPrint = true
-            encodeDefaults = true
-            ignoreUnknownKeys = true
-        }
+        private val storeJson = AppJson.Pretty
 
         fun blueprintsRoot(piRoot: File): File = File(File(piRoot, "overrides"), "blueprints")
 

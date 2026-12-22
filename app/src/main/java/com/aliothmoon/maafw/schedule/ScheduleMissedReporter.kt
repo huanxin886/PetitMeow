@@ -5,7 +5,6 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.ScheduleNotice
 import com.aliothmoon.maafw.ui.schedule.asUiText
-import kotlinx.coroutines.flow.first
 import timber.log.Timber
 
 /**
@@ -23,7 +22,10 @@ class ScheduleMissedReporter(
 
     /** 规则读盘之后调：漏掉的是哪条规则得在规则表里查得到，查不到的（已删）丢掉 */
     suspend fun reportMissed() {
-        store.isLoaded.first { it }
+        if (!store.awaitLoaded()) {
+            Timber.w("Timed out reading schedule rules; skipping missed-schedule report")
+            return
+        }
         val reported = alarms.drainMissed().mapNotNull { missed ->
             val strategy = store.findById(missed.strategyId) ?: return@mapNotNull null
             val reason = if (missed.rebooted) TriggerFailureReason.MISSED_REBOOTED else TriggerFailureReason.MISSED
