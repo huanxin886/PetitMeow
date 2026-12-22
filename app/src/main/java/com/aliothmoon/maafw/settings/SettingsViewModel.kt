@@ -88,6 +88,7 @@ class SettingsViewModel(
     private val deviceConfigProbe: DeviceConfigProbe? = null,
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
     private val hotfixUpdateService: HotfixUpdateService? = null,
+    private val resetAllDefaultsUseCase: ResetAllDefaultsUseCase? = null,
 ) : ViewModel() {
 
     private val updateOperation = MutableStateFlow(UpdatePanelState())
@@ -110,6 +111,9 @@ class SettingsViewModel(
 
     /** 多账号开关串行防抖任务：快速连续切换时取消前序未落盘操作，避免竞态 */
     private var multiAccountToggleJob: Job? = null
+
+    /** 防止连点重复并发触发全量重置 */
+    private var resetDefaultsJob: Job? = null
 
     private data class FrozenUpdateCandidate(
         val source: UpdateSource,
@@ -316,6 +320,8 @@ class SettingsViewModel(
         base.copy(fishDetLut = lut)
     }.combine(appSettings.experimentalTasksEnabled) { base, expTasks ->
         base.copy(experimentalTasksEnabled = expTasks)
+    }.combine(appSettings.volumeKeyEmergencyStop) { base, volumeEstop ->
+        base.copy(volumeKeyEmergencyStop = volumeEstop)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -532,6 +538,36 @@ class SettingsViewModel(
             is SettingsIntent.SetExperimentalTasksEnabled -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 appSettings.setExperimentalTasksEnabled(intent.enabled)
+            }
+
+            is SettingsIntent.SetVolumeKeyEmergencyStop -> viewModelScope.launch {
+                appSettings.setVolumeKeyEmergencyStop(intent.enabled)
+            }
+
+            SettingsIntent.ResetAllDefaults -> {
+                if (resetDefaultsJob?.isActive == true) return
+                val useCase = resetAllDefaultsUseCase ?: return
+                resetDefaultsJob = viewModelScope.launch {
+                    when (val outcome = useCase.execute()) {
+                        ResetAllDefaultsResult.Success -> {
+                            refreshAiModelVariants()
+                            refreshDeviceConfigReport()
+                            effectChannel.send(
+                                SettingsEffect.ShowMessage(uiTextOf(R.string.settings_reset_all_defaults_done)),
+                            )
+                        }
+
+                        ResetAllDefaultsResult.Busy -> {
+                            effectChannel.send(
+                                SettingsEffect.ShowMessage(uiTextOf(R.string.settings_reset_all_defaults_busy)),
+                            )
+                        }
+
+                        is ResetAllDefaultsResult.Failed -> {
+                            effectChannel.send(SettingsEffect.ShowMessage(outcome.message))
+                        }
+                    }
+                }
             }
 
             SettingsIntent.CheckUpdate -> {

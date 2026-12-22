@@ -107,6 +107,7 @@ internal object HookOrder {
     /** 要唤醒前的设备状态，又得赶在唤醒、盖屏保之前拦下；自动熄屏只采样，排它前后都行 */
     const val APP_BLACKLIST = 5
     const val WAKE_UNLOCK = 10
+    const val BLACK_SCREENSAVER = 18
     const val SCREEN_SAVER = 20
     const val CLOSE_APP = 30
 
@@ -265,6 +266,33 @@ class WakeUnlockHook(
 }
 
 /**
+ * 运行期自动启用内置漆黑屏保（纯黑 OLED 遮罩保持亮屏，绝不调用硬件 `setDisplayPowerSync(false)`）。
+ *
+ * 兼容后台虚拟屏与前台/无障碍双模式；仅当本轮 hook 亲自拉起屏保（[ScreenSaverShow.SHOWN]）时
+ * 才登记收尾撤除，用户手动开启的实例保持交由用户自行双击退出。
+ */
+class BlackScreensaverHook(
+    private val settings: AppSettingsGateway,
+    private val screenSaver: RunScreenSaver,
+) : RunEnvHook {
+
+    override val id: String = "black-screensaver"
+    override val anchor: Anchor = Anchor.BeforeDispatch
+    override val order: Int = HookOrder.BLACK_SCREENSAVER
+    override val gating: Boolean = false
+
+    override suspend fun engage(ctx: RunContext): EngageResult {
+        if (!settings.blackScreensaverAutoEnabled.value) return EngageResult.Skipped()
+
+        return when (screenSaver.show()) {
+            ScreenSaverShow.SHOWN -> EngageResult.Engaged(Release { screenSaver.hide() })
+            ScreenSaverShow.ALREADY_SHOWN -> EngageResult.Skipped()
+            ScreenSaverShow.FAILED -> EngageResult.Skipped()
+        }
+    }
+}
+
+/**
  * 后台模式运行期盖屏保
  *
  * 只在后台模式挂：前台模式采的是主屏，盖上去会被一起截进识别
@@ -281,6 +309,8 @@ class ScreenSaverHook(
 
     override suspend fun engage(ctx: RunContext): EngageResult {
         if (ctx.runMode != RunMode.BACKGROUND) return EngageResult.Skipped()
+        // 内置漆黑屏保自动模式开启时由 BlackScreensaverHook 接管并保持亮屏，避免叠加硬件熄屏遮罩
+        if (settings.blackScreensaverAutoEnabled.value) return EngageResult.Skipped()
         if (!settings.screenSaverEnabled.value) return EngageResult.Skipped()
 
         // 本轮由 ScreenPowerOffHook 关屏；开始时设备在用的不关屏，屏保照盖
@@ -504,6 +534,7 @@ class ScreenPowerOffHook(
     private val servicePort: PrivilegedServicePort,
     private val runQueued: () -> Boolean = { false },
     private val idleHandoff: QueuedIdleHandoff? = null,
+    private val settings: AppSettingsGateway? = null,
 ) : RunEnvHook {
 
     override val id: String = "screen-power-off"
@@ -512,6 +543,8 @@ class ScreenPowerOffHook(
     override val gating: Boolean = false
 
     override suspend fun engage(ctx: RunContext): EngageResult {
+        // 开启内置漆黑屏保自动模式时必须保持物理面板通电，绝不触发硬件断电以免 OEM 拦截触控或挂起虚拟屏
+        if (settings?.blackScreensaverAutoEnabled?.value == true) return EngageResult.Skipped()
         if (!ctx.wantsScreenPowerOff) return EngageResult.Skipped()
         if (!ctx.screenPowerOffPlanned) {
             ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_screen_power_off_skipped_awake))

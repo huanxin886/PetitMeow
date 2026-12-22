@@ -1183,7 +1183,7 @@
     <string name="msg_backend_accessibility_capture_denied">尚未授予螢幕錄制權限（MediaProjection），請先點擊授權</string>
 
     <string name="settings_about_independent_title">獨立開源聲明</string>
-    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基于 Aliothmoon/MaaFwApp 二次開发的獨立開源項目（AGPL-3.0-only），與上游項目及游戲官方無任何隶屬關系。預設關閉遙測與啟動自動聯網；僅在你主動開啟主遙測開關后才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「說明我們優化」開關后，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖并打 ZIP 上報，隨時可關閉撤回。</string>
+    <string name="settings_about_independent_notice">星佈喵 (PetitMeow) 是基於 Aliothmoon/MaaFwApp 二次開發的獨立開源項目（AGPL-3.0-only），與上游項目及遊戲官方無任何隸屬關係。預設關閉遙測與啟動自動聯網；僅在你主動開啟主遙測開關後才匿名上報崩潰堆棧與脫敏失敗摘要（預設零截圖與零帳號隱私）；僅在你額外單獨同意二級「幫助我們優化」開關後，才會在運行期 6 類場景採集右下角 UID 已塗黑的壓縮截圖並打 ZIP 上報，隨時可關閉撤回。</string>
 
     <string name="settings_petit_section">星佈喵工具與安全</string>
     <string name="settings_calibration_mode">實機框選 / 採圖校准模式</string>
@@ -3575,4 +3575,46 @@
     <string name="model_hotfix_toast_import_done_fmt">本地模型匯入完成：成功 %1$d 項，失敗 %2$d 項</string>
     <string name="model_hotfix_toast_rollback_single_fmt">已回滾單模型：%1$s</string>
     <string name="model_hotfix_toast_rollback_all_done">已全部回滾至內建模型</string>
+
+    <!-- 首頁更新與快捷入口、漆黑屏保、設定分組、全量預設設定重設及關於頁聲明 -->
+    <string name="home_builtin_resources">內置資源</string>
+    <string name="home_check_update">檢查更新</string>
+    <string name="home_update_channel">更新通道</string>
+    <string name="home_about_github_title">關於 GitHub</string>
+    <string name="home_about_github_body">從 GitHub 官方儲存庫下載資源。適合網路環境良好的使用者，可直接取得最新版本。</string>
+    <string name="home_about_mirror_title">關於 Mirror醬</string>
+    <string name="home_about_mirror_p1">Mirror醬 是一個第三方付費應用分發平台，提供高速穩定的下載通道，支援包括星佈喵在內的眾多開源專案。</string>
+    <string name="home_about_mirror_p2">需要說明的是，Mirror醬 並非由「星佈喵」收費，其營運成本由訂閱收入支撐，部分收益將回饋開源專案開發者。</string>
+    <string name="home_about_mirror_p3">歡迎前往官網訂閱 CDK 享受高速下載並支援專案持續開發；未填寫 CDK 時，可隨時切換至 GitHub 更新源免費下載。</string>
+    <string name="home_visit_official_site">前往官網</string>
+    <string name="home_resource_check_updates_available">偵測到 %1$d 項內置資源可更新</string>
+    <string name="home_resource_check_up_to_date">內置資源已是最新版本</string>
+    <string name="home_action_flower_workbench">種花工作台</string>
+    <string name="tasks_preview_collapse">收起預覽</string>
+    <string name="tasks_preview_expand">展開預覽</string>
+    <string name="tasks_black_screensaver">內置漆黑屏保</string>
+    <string name="tasks_black_screensaver_auto">運行中自動啟用漆黑屏保</string>
+    <string name="tasks_black_screensaver_hint">漆黑屏保運行中 · 保持亮屏防系統攔截 · 雙擊退出</string>
+    <string name="settings_section_tools">實用工具</string>
+    <string name="settings_section_resources_config_update">資源、設定與更新</string>
+    <string name="settings_app_auto_update">應用自動更新</string>
+    <string name="settings_app_auto_update_manual">手動檢查</string>
+    <string name="settings_app_auto_update_check">啟動檢查</string>
+    <string name="settings_app_auto_update_download">自動下載</string>
+    <string name="settings_volume_estop_summary">同時按音量 + / - 立即中止任務（需無障礙）</string>
+    <string name="settings_reset_all_defaults">重設全部預設設定</string>
+    <string name="settings_reset_all_defaults_summary">含全域設定、任務選項、外觀與實機框選校準</string>
+    <string name="settings_reset_all_defaults_dialog_title">重設全部預設設定？</string>
+    <string name="settings_reset_all_defaults_dialog_body">將把全部應用設定、任務選項與記住的參數、推理與 LUT 參數、主題/縮放/桌布、語言、拋竿校準快取、預覽版面及實機框選校準覆寫還原為出廠預設值。歷史釣魚與收穫統計、帳號檔案、藍圖與已填 Mirror醬 CDK 將完整保留。</string>
+    <string name="settings_reset_all_defaults_confirm">確認全部重設</string>
+    <string name="settings_reset_all_defaults_done">已重設全部預設設定（含實機框選校準）</string>
+    <string name="settings_reset_all_defaults_busy">任務運行中，請先停止任務再重設設定</string>
+    <string name="settings_reset_all_defaults_failed">重設全部預設設定失敗：%1$s</string>
+    <string name="settings_about_qq_group">交流QQ群</string>
+    <string name="settings_about_qq_group_copied">已複製交流QQ群號：%1$s</string>
+    <string name="settings_about_legal_title">獨立開源聲明與開源授權</string>
+    <string name="settings_about_legal_tab_all">全部內容</string>
+    <string name="settings_about_legal_tab_independent">獨立開源聲明</string>
+    <string name="settings_about_legal_tab_agpl">AGPL-3.0 開源授權</string>
+    <string name="settings_about_legal_tab_third_party">第三方元件授權</string>
 </resources>

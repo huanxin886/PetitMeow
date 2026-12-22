@@ -46,6 +46,14 @@ data class AppSettings(
     @PrefKey(default = "false")
     val screenSaverEnabled: String = "false",
 
+    /** 任务运行期间同时按下音量 + / - 组合键紧急停止任务；默认开启，需启用无障碍服务 */
+    @PrefKey(default = "true")
+    val volumeKeyEmergencyStop: String = "true",
+
+    /** 运行期间自动启用内置漆黑屏保（纯黑 OLED 遮罩保持亮屏，绝不切断硬件电源）；默认关闭 */
+    @PrefKey(default = "false")
+    val blackScreensaverAutoEnabled: String = "false",
+
     /**
      * 跑完自动强停目标应用的**全局**开关；开了就一律关，含手动 Start 那轮
      *

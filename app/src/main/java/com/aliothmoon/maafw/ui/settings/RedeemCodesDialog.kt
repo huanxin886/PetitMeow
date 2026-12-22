@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,13 +33,18 @@ import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +75,7 @@ import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.redeem.RedeemSyncResult
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.theme.cardBorderOf
@@ -97,58 +102,62 @@ private val RedeemDialogMaxWidth = 540.dp
 private val RedeemScrimColor = Color.Black.copy(alpha = 0.62f)
 
 /**
- * 按需在线兑换码同步、UTC+8 过期过滤与哈希分账号已兑记录管理弹窗。
- * 打开时仅做纯离线磁盘加载（零静默联网），仅用户点击“立即同步在线码”才发起 HTTPS 请求。
+ * 全屏二级页面：按需在线兑换码同步、UTC+8 过期过滤与哈希分账号已兑记录管理。
+ * 进入页面仅做纯离线磁盘加载（零静默联网），仅用户点击“立即同步在线码”才发起 HTTPS 请求。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RedeemCodesScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                ),
+                title = {
+                    Text(
+                        text = stringResource(R.string.redeem_sync_dialog_title),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = MaaIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                        )
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        RedeemCodesBody(
+            showSubtitle = true,
+            contentPadding = PaddingValues(
+                horizontal = MaaDesignTokens.Spacing.lg,
+                vertical = MaaDesignTokens.Spacing.md,
+            ),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        )
+    }
+}
+
+/**
+ * 弹窗兼容包装：复用 [RedeemCodesBody]，供仍以模态弹窗方式打开的旧入口或独立预览使用。
+ */
 @Composable
 internal fun RedeemCodesDialog(
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val repository: RedeemCodeSyncRepository = koinInject()
-    val appSettings: AppSettingsManager = koinInject()
-
-    val snapshot by repository.state.collectAsStateWithLifecycle()
-    val autoSyncBeforeRun by appSettings.redeemAutoSyncBeforeRun.collectAsStateWithLifecycle()
-    val selectedAccountSetting by appSettings.redeemSelectedAccountHash.collectAsStateWithLifecycle()
-
-    var syncing by remember { mutableStateOf(false) }
-    var activeFilter by rememberSaveable { mutableStateOf(RedeemFilterTab.PENDING) }
-    val listState = rememberLazyListState()
-
-    // 打开弹窗时仅从本地缓存/内置目录刷新视图，严禁自动联网。
-    LaunchedEffect(repository) {
-        withContext(Dispatchers.IO) {
-            repository.loadOfflineSnapshot()
-        }
-    }
-
-    val effectiveAccountHash = remember(selectedAccountSetting, snapshot) {
-        val resolved = RedeemCodeSyncRepository.resolveEffectiveAccountHash(selectedAccountSetting, snapshot)
-        if (resolved in snapshot.knownAccountHashes) resolved else RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH
-    }
-    val nowMs = remember(snapshot) { snapshot.nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis() }
-    val activeRecords = remember(snapshot, effectiveAccountHash) { snapshot.recordsFor(effectiveAccountHash) }
-    val activeCount = remember(snapshot, nowMs) { snapshot.activeCatalogEntries(nowMs).size }
-    val expiredCount = remember(snapshot, nowMs) { snapshot.expiredCatalogCount(nowMs) }
-
-    val filteredEntries = remember(snapshot, activeRecords, activeFilter, nowMs) {
-        snapshot.catalog.codes.filter { entry ->
-            val expired = RedeemCodeSyncRepository.isCodeExpired(entry, nowMs)
-            val record = activeRecords[entry.code.uppercase(Locale.ROOT)]
-            when (activeFilter) {
-                RedeemFilterTab.PENDING -> !expired && record == null
-                RedeemFilterTab.ALL -> true
-                RedeemFilterTab.DONE -> record != null
-                RedeemFilterTab.EXPIRED -> expired
-            }
-        }
-    }
-
-    val sourceLabel = redeemSourceLabel(snapshot.catalog.source)
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -217,273 +226,13 @@ internal fun RedeemCodesDialog(
                             }
                         }
 
-                        // 元信息与手动同步按钮
-                        Surface(
-                            shape = RoundedCornerShape(MaaTheme.style.radii.inner),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = cardBorderOf(MaterialTheme.colorScheme, MaaTheme.style),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.redeem_sync_meta_line_fmt,
-                                        sourceLabel,
-                                        activeCount,
-                                        expiredCount,
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                snapshot.catalog.fetchedAt?.takeIf(String::isNotBlank)?.let { ts ->
-                                    Text(
-                                        text = stringResource(R.string.redeem_sync_updated_at_fmt, ts),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                snapshot.catalog.author.takeIf(String::isNotBlank)?.let { author ->
-                                    Text(
-                                        text = stringResource(R.string.redeem_sync_author_fmt, author),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    MaaButton(
-                                        onClick = {
-                                            if (syncing) return@MaaButton
-                                            syncing = true
-                                            scope.launch {
-                                                val result = repository.syncOnlineCodes()
-                                                syncing = false
-                                                val msg = when (result) {
-                                                    is RedeemSyncResult.Success -> context.getString(
-                                                        R.string.redeem_sync_toast_success_fmt,
-                                                        result.activeCount,
-                                                        result.expiredFilteredCount,
-                                                    )
-
-                                                    is RedeemSyncResult.Failure -> context.getString(
-                                                        when (result.errorCode) {
-                                                            RedeemCodeSyncRepository.ERROR_INVALID_SCHEMA ->
-                                                                R.string.redeem_sync_toast_error_schema
-                                                            RedeemCodeSyncRepository.ERROR_RESPONSE_TOO_LARGE ->
-                                                                R.string.redeem_sync_toast_error_too_large
-                                                            RedeemCodeSyncRepository.ERROR_INVALID_URL ->
-                                                                R.string.redeem_sync_toast_error_invalid_url
-                                                            else -> R.string.redeem_sync_toast_error_network
-                                                        },
-                                                    )
-                                                }
-                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        enabled = !syncing,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        if (syncing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(stringResource(R.string.redeem_sync_action_syncing))
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Refresh,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(stringResource(R.string.redeem_sync_action_sync))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 运行前自动同步开关（默认关闭）
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.redeem_sync_auto_before_run_title),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = stringResource(R.string.redeem_sync_auto_before_run_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = autoSyncBeforeRun,
-                                onCheckedChange = { checked ->
-                                    scope.launch { appSettings.setRedeemAutoSyncBeforeRun(checked) }
-                                },
-                            )
-                        }
-
-                        // 哈希分账号桶切换（仅展示 default / acct_xxxx，绝无明文 UID）
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.redeem_sync_account_section_title),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                if (activeRecords.isNotEmpty()) {
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    repository.clearAccountRecords(effectiveAccountHash)
-                                                }
-                                                Toast.makeText(
-                                                    context,
-                                                    R.string.redeem_sync_account_cleared_toast,
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.redeem_sync_account_clear_records),
-                                            style = MaterialTheme.typography.labelMedium,
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = stringResource(R.string.redeem_sync_account_privacy_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                snapshot.knownAccountHashes.forEach { bucket ->
-                                    val label = if (bucket == RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH) {
-                                        stringResource(R.string.redeem_sync_account_default)
-                                    } else {
-                                        bucket
-                                    }
-                                    MaaChoiceChip(
-                                        label = label,
-                                        selected = bucket == effectiveAccountHash,
-                                        onClick = {
-                                            scope.launch { appSettings.setRedeemSelectedAccountHash(bucket) }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        // 筛选条
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            listOf(
-                                RedeemFilterTab.PENDING to R.string.redeem_sync_filter_pending,
-                                RedeemFilterTab.ALL to R.string.redeem_sync_filter_all,
-                                RedeemFilterTab.DONE to R.string.redeem_sync_filter_done,
-                                RedeemFilterTab.EXPIRED to R.string.redeem_sync_filter_expired,
-                            ).forEach { (tab, labelRes) ->
-                                MaaChoiceChip(
-                                    label = stringResource(labelRes),
-                                    selected = activeFilter == tab,
-                                    onClick = { activeFilter = tab },
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        // 兑换码列表
-                        if (filteredEntries.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f, fill = false)
-                                    .heightIn(min = 96.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.redeem_sync_empty_list),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f, fill = false)
-                                    .noticeLazyScrollbar(listState),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(filteredEntries, key = { it.code }) { entry ->
-                                    val expired = RedeemCodeSyncRepository.isCodeExpired(entry, nowMs)
-                                    val record = activeRecords[entry.code.uppercase(Locale.ROOT)]
-                                    RedeemCodeItemCard(
-                                        entry = entry,
-                                        expired = expired,
-                                        record = record,
-                                        onCopy = {
-                                            copyRedeemCodeToClipboard(context, entry.code)
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.redeem_sync_copied_toast, entry.code),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        },
-                                        onToggleStatus = {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    if (record == null) {
-                                                        repository.recordCodeOutcome(
-                                                            effectiveAccountHash,
-                                                            entry.code,
-                                                            RedeemCodeOutcome.REDEEMED,
-                                                        )
-                                                    } else {
-                                                        repository.clearCodeRecord(effectiveAccountHash, entry.code)
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                        RedeemCodesBody(
+                            showSubtitle = false,
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -495,6 +244,360 @@ internal fun RedeemCodesDialog(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 兑换码管理核心主体：统一装在单列 [LazyColumn] 内，确保全屏与紧凑横屏都能顺畅滚动全部区块与列表项。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RedeemCodesBody(
+    showSubtitle: Boolean,
+    contentPadding: PaddingValues,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repository: RedeemCodeSyncRepository = koinInject()
+    val appSettings: AppSettingsManager = koinInject()
+
+    val snapshot by repository.state.collectAsStateWithLifecycle()
+    val autoSyncBeforeRun by appSettings.redeemAutoSyncBeforeRun.collectAsStateWithLifecycle()
+    val selectedAccountSetting by appSettings.redeemSelectedAccountHash.collectAsStateWithLifecycle()
+
+    var syncing by remember { mutableStateOf(false) }
+    var activeFilter by rememberSaveable { mutableStateOf(RedeemFilterTab.PENDING) }
+    val listState = rememberLazyListState()
+
+    // 进入视图时仅从本地缓存/内置目录刷新，严禁自动联网。
+    LaunchedEffect(repository) {
+        withContext(Dispatchers.IO) {
+            repository.loadOfflineSnapshot()
+        }
+    }
+
+    val effectiveAccountHash = remember(selectedAccountSetting, snapshot) {
+        val resolved = RedeemCodeSyncRepository.resolveEffectiveAccountHash(selectedAccountSetting, snapshot)
+        if (resolved in snapshot.knownAccountHashes) resolved else RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH
+    }
+    val nowMs = remember(snapshot) { snapshot.nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis() }
+    val activeRecords = remember(snapshot, effectiveAccountHash) { snapshot.recordsFor(effectiveAccountHash) }
+    val activeCount = remember(snapshot, nowMs) { snapshot.activeCatalogEntries(nowMs).size }
+    val expiredCount = remember(snapshot, nowMs) { snapshot.expiredCatalogCount(nowMs) }
+
+    val filteredEntries = remember(snapshot, activeRecords, activeFilter, nowMs) {
+        snapshot.catalog.codes.filter { entry ->
+            val expired = RedeemCodeSyncRepository.isCodeExpired(entry, nowMs)
+            val record = activeRecords[entry.code.uppercase(Locale.ROOT)]
+            when (activeFilter) {
+                RedeemFilterTab.PENDING -> !expired && record == null
+                RedeemFilterTab.ALL -> true
+                RedeemFilterTab.DONE -> record != null
+                RedeemFilterTab.EXPIRED -> expired
+            }
+        }
+    }
+
+    val sourceLabel = redeemSourceLabel(snapshot.catalog.source)
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.noticeLazyScrollbar(listState),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (showSubtitle) {
+            item(key = "subtitle") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CardGiftcard,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.redeem_sync_dialog_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // 元信息与手动同步按钮
+        item(key = "meta") {
+            Surface(
+                shape = RoundedCornerShape(MaaTheme.style.radii.inner),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = cardBorderOf(MaterialTheme.colorScheme, MaaTheme.style),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.redeem_sync_meta_line_fmt,
+                            sourceLabel,
+                            activeCount,
+                            expiredCount,
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    snapshot.catalog.fetchedAt?.takeIf(String::isNotBlank)?.let { ts ->
+                        Text(
+                            text = stringResource(R.string.redeem_sync_updated_at_fmt, ts),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    snapshot.catalog.author.takeIf(String::isNotBlank)?.let { author ->
+                        Text(
+                            text = stringResource(R.string.redeem_sync_author_fmt, author),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MaaButton(
+                            onClick = {
+                                if (syncing) return@MaaButton
+                                syncing = true
+                                scope.launch {
+                                    val result = repository.syncOnlineCodes()
+                                    syncing = false
+                                    val msg = when (result) {
+                                        is RedeemSyncResult.Success -> context.getString(
+                                            R.string.redeem_sync_toast_success_fmt,
+                                            result.activeCount,
+                                            result.expiredFilteredCount,
+                                        )
+
+                                        is RedeemSyncResult.Failure -> context.getString(
+                                            when (result.errorCode) {
+                                                RedeemCodeSyncRepository.ERROR_INVALID_SCHEMA ->
+                                                    R.string.redeem_sync_toast_error_schema
+                                                RedeemCodeSyncRepository.ERROR_RESPONSE_TOO_LARGE ->
+                                                    R.string.redeem_sync_toast_error_too_large
+                                                RedeemCodeSyncRepository.ERROR_INVALID_URL ->
+                                                    R.string.redeem_sync_toast_error_invalid_url
+                                                else -> R.string.redeem_sync_toast_error_network
+                                            },
+                                        )
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = !syncing,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (syncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.redeem_sync_action_syncing))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.redeem_sync_action_sync))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 运行前自动同步开关（默认关闭）
+        item(key = "auto_sync") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.redeem_sync_auto_before_run_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.redeem_sync_auto_before_run_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autoSyncBeforeRun,
+                    onCheckedChange = { checked ->
+                        scope.launch { appSettings.setRedeemAutoSyncBeforeRun(checked) }
+                    },
+                )
+            }
+        }
+
+        // 哈希分账号桶切换（仅展示 default / acct_xxxx，绝无明文 UID）
+        item(key = "accounts") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.redeem_sync_account_section_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (activeRecords.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        repository.clearAccountRecords(effectiveAccountHash)
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        R.string.redeem_sync_account_cleared_toast,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.redeem_sync_account_clear_records),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.redeem_sync_account_privacy_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    snapshot.knownAccountHashes.forEach { bucket ->
+                        val label = if (bucket == RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH) {
+                            stringResource(R.string.redeem_sync_account_default)
+                        } else {
+                            bucket
+                        }
+                        MaaChoiceChip(
+                            label = label,
+                            selected = bucket == effectiveAccountHash,
+                            onClick = {
+                                scope.launch { appSettings.setRedeemSelectedAccountHash(bucket) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 筛选条
+        item(key = "filters") {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    RedeemFilterTab.PENDING to R.string.redeem_sync_filter_pending,
+                    RedeemFilterTab.ALL to R.string.redeem_sync_filter_all,
+                    RedeemFilterTab.DONE to R.string.redeem_sync_filter_done,
+                    RedeemFilterTab.EXPIRED to R.string.redeem_sync_filter_expired,
+                ).forEach { (tab, labelRes) ->
+                    MaaChoiceChip(
+                        label = stringResource(labelRes),
+                        selected = activeFilter == tab,
+                        onClick = { activeFilter = tab },
+                    )
+                }
+            }
+        }
+
+        item(key = "divider") {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        }
+
+        // 兑换码列表
+        if (filteredEntries.isEmpty()) {
+            item(key = "empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.redeem_sync_empty_list),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else {
+            items(filteredEntries, key = { it.code }) { entry ->
+                val expired = RedeemCodeSyncRepository.isCodeExpired(entry, nowMs)
+                val record = activeRecords[entry.code.uppercase(Locale.ROOT)]
+                RedeemCodeItemCard(
+                    entry = entry,
+                    expired = expired,
+                    record = record,
+                    onCopy = {
+                        copyRedeemCodeToClipboard(context, entry.code)
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.redeem_sync_copied_toast, entry.code),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    onToggleStatus = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                if (record == null) {
+                                    repository.recordCodeOutcome(
+                                        effectiveAccountHash,
+                                        entry.code,
+                                        RedeemCodeOutcome.REDEEMED,
+                                    )
+                                } else {
+                                    repository.clearCodeRecord(effectiveAccountHash, entry.code)
+                                }
+                            }
+                        }
+                    },
+                )
             }
         }
     }

@@ -423,7 +423,9 @@ fun TaskOptionSheet(
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
     onOpenBlueprintManager: (() -> Unit)? = null,
+    onOpenRedeemCodes: (() -> Unit)? = null,
 ) {
+    val resolvedOpenRedeemCodes = onOpenRedeemCodes ?: LocalOpenRedeemCodes.current
     MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
         Column(modifier = sheetModifier) {
             TaskOptionContent(
@@ -438,6 +440,7 @@ fun TaskOptionSheet(
                 onInspectDiagnostics = onInspectDiagnostics,
                 onOpenMapEditor = onOpenMapEditor,
                 onOpenBlueprintManager = onOpenBlueprintManager,
+                onOpenRedeemCodes = resolvedOpenRedeemCodes?.let { cb -> { onDismiss(); cb() } },
                 modifier = Modifier.weight(1f),
             )
             HorizontalDivider(
@@ -481,6 +484,7 @@ internal fun TaskOptionContent(
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
     onOpenBlueprintManager: (() -> Unit)? = null,
+    onOpenRedeemCodes: (() -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
     // MaaModalSheet 外层有 Spacing.lg 水平边距：外扩后再把内容 pad 回来，滚动条落在右侧留白槽里不压卡片描边
@@ -754,7 +758,7 @@ internal fun TaskOptionContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        FilledTonalButton(onClick = { showRedeemCodesDialog = true }) {
+                        FilledTonalButton(onClick = { onOpenRedeemCodes?.invoke() ?: run { showRedeemCodesDialog = true } }) {
                             Text(stringResource(R.string.tasks_detail_redeem_sync_action))
                         }
                     }

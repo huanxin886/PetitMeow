@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
+import com.aliothmoon.maafw.domain.ResolvedResource
 import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ResourceFileManager
@@ -46,6 +47,7 @@ import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,6 +68,9 @@ internal fun ResourceManagerDialog(
     locked: Boolean,
     onRestoreFullBundled: () -> Unit,
     onReportChanged: (ResourceInspectionReport) -> Unit = {},
+    resources: List<ResolvedResource> = emptyList(),
+    selectedResourceName: String? = null,
+    onSelectResource: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -223,7 +228,7 @@ internal fun ResourceManagerDialog(
     OpaqueTheme {
         AlertDialog(
             onDismissRequest = { if (!working) onDismiss() },
-            title = { Text(stringResource(R.string.resmgr_dialog_title)) },
+            title = { Text(stringResource(R.string.home_builtin_resources)) },
             text = {
                 Column(
                     modifier = Modifier
@@ -254,6 +259,28 @@ internal fun ResourceManagerDialog(
                                 modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
                             )
                         }
+                    }
+
+                    // 多服务器/资源预设时收口到统一内置资源弹窗内切换，保持首页概览卡单入口精简
+                    if (resources.size > 1 && onSelectResource != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_resource),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            MaaSingleChoiceFlow(
+                                options = resources.map { it.name to it.label },
+                                selected = selectedResourceName.orEmpty(),
+                                enabled = writeEnabled,
+                                onSelect = onSelectResource,
+                            )
+                        }
+                        HorizontalDivider()
                     }
 
                     report?.let { snap ->

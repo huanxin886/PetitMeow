@@ -377,6 +377,362 @@ private sealed interface LegalDocState {
 }
 
 /**
+ * 居中悬浮「独立开源声明与开源许可」四标签弹窗：
+ * 复用 [MaaFloatingNoticeDialog]（顶部胶囊标签 + 底部全宽确认按钮，与 [MaaAnnouncementDialog] 同规格），
+ * 提供「全部内容 / 独立开源声明 / AGPL-3.0 开源许可 / 第三方组件许可」四个标签页。
+ */
+@Composable
+fun MaaIndependentAndLicenseDialog(
+    onDismiss: () -> Unit,
+    fallbackLicense: String? = null,
+    title: String = stringResource(R.string.settings_about_legal_title),
+) {
+    val context = LocalContext.current
+    val tabAll = stringResource(R.string.settings_about_legal_tab_all)
+    val tabIndependent = stringResource(R.string.settings_about_legal_tab_independent)
+    val tabAgpl = stringResource(R.string.settings_about_legal_tab_agpl)
+    val tabThirdParty = stringResource(R.string.settings_about_legal_tab_third_party)
+    val independentNoticeText = stringResource(R.string.settings_about_independent_notice)
+    val independentBlocks = remember(independentNoticeText) {
+        parseNoticeMarkdownBlocks(independentNoticeText)
+    }
+    val tabs = remember(tabAll, tabIndependent, tabAgpl, tabThirdParty) {
+        listOf(
+            NoticeDialogTab(id = "all", label = tabAll),
+            NoticeDialogTab(id = "independent", label = tabIndependent),
+            NoticeDialogTab(id = "agpl", label = tabAgpl),
+            NoticeDialogTab(id = "third_party", label = tabThirdParty),
+        )
+    }
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var docState by remember(fallbackLicense) { mutableStateOf<LegalDocState>(LegalDocState.Loading) }
+    val allListState = rememberLazyListState()
+    val independentListState = rememberLazyListState()
+    val agplListState = rememberLazyListState()
+    val thirdPartyListState = rememberLazyListState()
+
+    LaunchedEffect(fallbackLicense) {
+        docState = LegalDocState.Loading
+        docState = withContext(MaaDispatchers.IO) {
+            val agplRaw = readLegalDocument(context, FILE_LICENSE)
+                ?: fallbackLicense?.takeIf(String::isNotBlank)
+            val thirdPartyRaw = readLegalDocument(context, FILE_THIRD_PARTY)
+            LegalDocState.Loaded(
+                agplParagraphs = agplRaw?.let(::parseLicenseParagraphs).orEmpty(),
+                agplLineCount = agplRaw?.let(::countExactLines) ?: 0,
+                isAgplV3 = agplRaw?.let(::isAgplV3FullText) == true,
+                thirdPartyBlocks = thirdPartyRaw?.let(::parseNoticeMarkdownBlocks).orEmpty(),
+            )
+        }
+    }
+
+    MaaFloatingNoticeDialog(
+        title = title,
+        icon = MaaIcons.License,
+        tabs = tabs,
+        selectedTabIndex = selectedTab,
+        onSelectTab = { selectedTab = it },
+        navStyle = NoticeNavStyle.TOP_PILLS,
+        confirmText = stringResource(R.string.notice_dialog_confirm),
+        onConfirm = onDismiss,
+        onDismissRequest = onDismiss,
+    ) {
+        when (selectedTab) {
+            1 -> IndependentNoticeBody(
+                blocks = independentBlocks,
+                listState = independentListState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                onExternalUrl = { context.openExternalUrlSafe(it) },
+            )
+
+            else -> when (val current = docState) {
+                LegalDocState.Loading -> LegalDocLoadingBody()
+
+                is LegalDocState.Loaded -> when (selectedTab) {
+                    0 -> AllLegalContentBody(
+                        independentTitle = tabIndependent,
+                        independentBlocks = independentBlocks,
+                        agplTitle = tabAgpl,
+                        agplParagraphs = current.agplParagraphs,
+                        agplLineCount = current.agplLineCount,
+                        isAgplV3 = current.isAgplV3,
+                        thirdPartyTitle = tabThirdParty,
+                        thirdPartyBlocks = current.thirdPartyBlocks,
+                        listState = allListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        onOpenLicenseTab = { selectedTab = 2 },
+                        onExternalUrl = { context.openExternalUrlSafe(it) },
+                    )
+
+                    2 -> AgplLicenseBody(
+                        paragraphs = current.agplParagraphs,
+                        lineCount = current.agplLineCount,
+                        isAgplV3 = current.isAgplV3,
+                        listState = agplListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        onExternalUrl = { context.openExternalUrlSafe(it) },
+                    )
+
+                    else -> ThirdPartyNoticesBody(
+                        blocks = current.thirdPartyBlocks,
+                        listState = thirdPartyListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        onOpenLicenseTab = { selectedTab = 2 },
+                        onExternalUrl = { context.openExternalUrlSafe(it) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegalDocLoadingBody() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 180.dp)
+            .padding(vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(28.dp),
+            strokeWidth = MaaDesignTokens.Border.spinner,
+        )
+        Text(
+            text = stringResource(R.string.notice_dialog_loading),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun IndependentNoticeBody(
+    blocks: List<NoticeBlock>,
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+    onExternalUrl: (String) -> Unit,
+) {
+    val bodyStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
+    )
+    val bodyColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.noticeLazyScrollbar(listState),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(end = 8.dp, bottom = 6.dp),
+    ) {
+        itemsIndexed(
+            items = blocks,
+            key = { idx, _ -> "ind_$idx" },
+        ) { _, block ->
+            NoticeMarkdownBlockView(
+                block = block,
+                bodyStyle = bodyStyle,
+                bodyColor = bodyColor,
+                highlightDates = false,
+                onExternalUrl = onExternalUrl,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AllLegalContentBody(
+    independentTitle: String,
+    independentBlocks: List<NoticeBlock>,
+    agplTitle: String,
+    agplParagraphs: List<LicenseParagraph>,
+    agplLineCount: Int,
+    isAgplV3: Boolean,
+    thirdPartyTitle: String,
+    thirdPartyBlocks: List<NoticeBlock>,
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+    onOpenLicenseTab: () -> Unit,
+    onExternalUrl: (String) -> Unit,
+) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val bodyColor = onSurface.copy(alpha = 0.88f)
+    val subColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val dividerColor = noticeSubtleDividerColor()
+    val noticeStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 14.5.sp,
+        lineHeight = 23.sp,
+    )
+    val thirdPartyStyle = MaterialTheme.typography.bodySmall.copy(
+        fontSize = 13.5.sp,
+        lineHeight = 21.sp,
+    )
+    val sectionTitleStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.Bold,
+    )
+    val badgeText = if (isAgplV3) {
+        stringResource(R.string.notice_dialog_license_badge, agplLineCount)
+    } else {
+        stringResource(R.string.notice_dialog_license_lines_badge, agplLineCount)
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.noticeLazyScrollbar(listState),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(end = 8.dp, bottom = 6.dp),
+    ) {
+        item(key = "all_ind_title") {
+            SelectionContainer {
+                Text(
+                    text = independentTitle,
+                    style = sectionTitleStyle,
+                    color = onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        itemsIndexed(
+            items = independentBlocks,
+            key = { idx, _ -> "all_ind_$idx" },
+        ) { _, block ->
+            NoticeMarkdownBlockView(
+                block = block,
+                bodyStyle = noticeStyle,
+                bodyColor = bodyColor,
+                highlightDates = false,
+                onExternalUrl = onExternalUrl,
+            )
+        }
+
+        item(key = "all_div_1") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .height(1.dp)
+                    .background(dividerColor),
+            )
+        }
+        item(key = "all_agpl_title") {
+            SelectionContainer {
+                Text(
+                    text = agplTitle,
+                    style = sectionTitleStyle,
+                    color = onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        if (agplParagraphs.isEmpty()) {
+            item(key = "all_agpl_empty") {
+                Text(
+                    text = stringResource(R.string.notice_dialog_license_load_failed),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = subColor,
+                )
+            }
+        } else {
+            item(key = "all_agpl_badge") {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = codeBg,
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = subColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+            itemsIndexed(
+                items = agplParagraphs,
+                key = { idx, _ -> "all_agpl_$idx" },
+            ) { _, paragraph ->
+                SelectionContainer {
+                    AgplParagraphView(
+                        paragraph = paragraph,
+                        primaryColor = primaryColor,
+                        codeBg = codeBg,
+                        onSurface = onSurface,
+                        bodyColor = bodyColor,
+                        subColor = subColor,
+                        onExternalUrl = onExternalUrl,
+                    )
+                }
+            }
+        }
+
+        item(key = "all_div_2") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .height(1.dp)
+                    .background(dividerColor),
+            )
+        }
+        item(key = "all_tp_title") {
+            SelectionContainer {
+                Text(
+                    text = thirdPartyTitle,
+                    style = sectionTitleStyle,
+                    color = onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        if (thirdPartyBlocks.isEmpty()) {
+            item(key = "all_tp_empty") {
+                Text(
+                    text = stringResource(R.string.notice_dialog_third_party_load_failed),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = subColor,
+                )
+            }
+        } else {
+            itemsIndexed(
+                items = thirdPartyBlocks,
+                key = { idx, _ -> "all_tp_$idx" },
+            ) { _, block ->
+                NoticeMarkdownBlockView(
+                    block = block,
+                    bodyStyle = thirdPartyStyle,
+                    bodyColor = bodyColor,
+                    highlightDates = false,
+                    onExternalUrl = onExternalUrl,
+                    onInternalLink = { target ->
+                        if (target.equals(FILE_LICENSE, ignoreCase = true) || target == "./$FILE_LICENSE") {
+                            onOpenLicenseTab()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
  * 居中悬浮开源许可弹窗：复用 [MaaFloatingNoticeDialog]，提供「AGPL-3.0-only 全文」与「第三方许可」双标签。
  *
  * 完整 661 行原文在 `MaaDispatchers.IO` 异步读盘并按段落切分到原生 `LazyColumn` + `SelectionContainer`，
@@ -429,24 +785,7 @@ fun MaaLicenseDialog(
         onDismissRequest = onDismiss,
     ) {
         when (val current = docState) {
-            LegalDocState.Loading -> Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 180.dp)
-                    .padding(vertical = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(28.dp),
-                    strokeWidth = MaaDesignTokens.Border.spinner,
-                )
-                Text(
-                    text = stringResource(R.string.notice_dialog_loading),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            LegalDocState.Loading -> LegalDocLoadingBody()
 
             is LegalDocState.Loaded -> {
                 if (selectedTab == 0) {
@@ -537,86 +876,107 @@ private fun AgplLicenseBody(
                 items = paragraphs,
                 key = { idx, _ -> "lic_$idx" },
             ) { _, paragraph ->
-                when (paragraph.kind) {
-                    LicenseParagraphKind.CenteredTitle -> Text(
-                        text = paragraph.text,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = onSurface,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp, bottom = 2.dp),
-                    )
-
-                    LicenseParagraphKind.CopyrightHeader -> Text(
-                        text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 19.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = subColor,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    LicenseParagraphKind.SectionHeading -> Text(
-                        text = paragraph.text,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = onSurface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                    )
-
-                    LicenseParagraphKind.SubClause -> Text(
-                        text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.8.sp,
-                            lineHeight = 20.sp,
-                        ),
-                        color = bodyColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp),
-                    )
-
-                    LicenseParagraphKind.NoticeTemplate -> Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = codeBg.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                                lineHeight = 17.5.sp,
-                            ),
-                            color = bodyColor,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        )
-                    }
-
-                    LicenseParagraphKind.Body -> Text(
-                        text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 20.5.sp,
-                        ),
-                        color = bodyColor,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                AgplParagraphView(
+                    paragraph = paragraph,
+                    primaryColor = primaryColor,
+                    codeBg = codeBg,
+                    onSurface = onSurface,
+                    bodyColor = bodyColor,
+                    subColor = subColor,
+                    onExternalUrl = onExternalUrl,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun AgplParagraphView(
+    paragraph: LicenseParagraph,
+    primaryColor: Color,
+    codeBg: Color,
+    onSurface: Color,
+    bodyColor: Color,
+    subColor: Color,
+    onExternalUrl: (String) -> Unit,
+) {
+    when (paragraph.kind) {
+        LicenseParagraphKind.CenteredTitle -> Text(
+            text = paragraph.text,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = onSurface,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 2.dp),
+        )
+
+        LicenseParagraphKind.CopyrightHeader -> Text(
+            text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = subColor,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        LicenseParagraphKind.SectionHeading -> Text(
+            text = paragraph.text,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = onSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+        )
+
+        LicenseParagraphKind.SubClause -> Text(
+            text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.8.sp,
+                lineHeight = 20.sp,
+            ),
+            color = bodyColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp),
+        )
+
+        LicenseParagraphKind.NoticeTemplate -> Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = codeBg.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.5.sp,
+                ),
+                color = bodyColor,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
+
+        LicenseParagraphKind.Body -> Text(
+            text = buildBareUrlText(paragraph.text, primaryColor, onExternalUrl),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                lineHeight = 20.5.sp,
+            ),
+            color = bodyColor,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

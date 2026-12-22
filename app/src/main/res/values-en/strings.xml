@@ -3591,4 +3591,46 @@
     <string name="model_hotfix_toast_import_done_fmt">Local model import complete: %1$d succeeded, %2$d failed</string>
     <string name="model_hotfix_toast_rollback_single_fmt">Rolled back model: %1$s</string>
     <string name="model_hotfix_toast_rollback_all_done">Rolled back all hotfix models to bundled</string>
+
+    <!-- Home update dialogs, pure-black screensaver, settings categories, reset all defaults & legal modal -->
+    <string name="home_builtin_resources">Built-in Resources</string>
+    <string name="home_check_update">Check Updates</string>
+    <string name="home_update_channel">Update Channel</string>
+    <string name="home_about_github_title">About GitHub</string>
+    <string name="home_about_github_body">Download updates and resources directly from the official GitHub repository. Ideal for users with reliable direct access to GitHub.</string>
+    <string name="home_about_mirror_title">About MirrorChyan</string>
+    <string name="home_about_mirror_p1">MirrorChyan is an independent third-party paid accelerated download service that provides fast and reliable mirror downloads for open-source projects including PetitMeow.</string>
+    <string name="home_about_mirror_p2">Please note that MirrorChyan is not charged by PetitMeow. Its operating costs are funded by CDK subscriptions, and part of the proceeds is shared back with open-source developers.</string>
+    <string name="home_about_mirror_p3">You can visit the official site to subscribe to a CDK for accelerated downloads and to support ongoing development, or switch to the GitHub source anytime for free downloads.</string>
+    <string name="home_visit_official_site">Visit Official Site</string>
+    <string name="home_resource_check_updates_available">%1$d built-in resource update(s) available</string>
+    <string name="home_resource_check_up_to_date">Built-in resources are up to date</string>
+    <string name="home_action_flower_workbench">Flower Workbench</string>
+    <string name="tasks_preview_collapse">Collapse Preview</string>
+    <string name="tasks_preview_expand">Expand Preview</string>
+    <string name="tasks_black_screensaver">Pure-Black Screensaver</string>
+    <string name="tasks_black_screensaver_auto">Auto Black Screensaver on Run</string>
+    <string name="tasks_black_screensaver_hint">Pure-black screensaver active · Screen stays on · Double-tap to exit</string>
+    <string name="settings_section_tools">Utilities</string>
+    <string name="settings_section_resources_config_update">Resources, Config &amp; Updates</string>
+    <string name="settings_app_auto_update">App Auto Update</string>
+    <string name="settings_app_auto_update_manual">Manual</string>
+    <string name="settings_app_auto_update_check">Check on Launch</string>
+    <string name="settings_app_auto_update_download">Auto Download</string>
+    <string name="settings_volume_estop_summary">Press Volume + / - together to stop immediately (Accessibility required)</string>
+    <string name="settings_reset_all_defaults">Reset All Default Settings</string>
+    <string name="settings_reset_all_defaults_summary">Includes global prefs, task options, theme &amp; device ROI calibrations</string>
+    <string name="settings_reset_all_defaults_dialog_title">Reset All Default Settings?</string>
+    <string name="settings_reset_all_defaults_dialog_body">Resets all app preferences, task option overrides, inference and LUT parameters, theme, scale, wallpaper, language, cast calibration cache, preview layout, and device ROI calibration overrides to factory defaults. Historical fishing and harvest statistics, account profiles, blueprints, and saved MirrorChyan CDK are preserved.</string>
+    <string name="settings_reset_all_defaults_confirm">Reset All</string>
+    <string name="settings_reset_all_defaults_done">All default settings reset (including device ROI calibrations)</string>
+    <string name="settings_reset_all_defaults_busy">Tasks are running. Please stop them before resetting settings.</string>
+    <string name="settings_reset_all_defaults_failed">Failed to reset all default settings: %1$s</string>
+    <string name="settings_about_qq_group">Community QQ Group</string>
+    <string name="settings_about_qq_group_copied">Copied QQ group: %1$s</string>
+    <string name="settings_about_legal_title">Independent Open-Source Notice &amp; Licenses</string>
+    <string name="settings_about_legal_tab_all">All</string>
+    <string name="settings_about_legal_tab_independent">Independent Notice</string>
+    <string name="settings_about_legal_tab_agpl">AGPL-3.0 License</string>
+    <string name="settings_about_legal_tab_third_party">Third-Party Notices</string>
 </resources>

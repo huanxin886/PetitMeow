@@ -48,6 +48,7 @@ data class SettingsUiState(
     val multiAccountStatsEnabled: Boolean = true,
     val fishDetLut: FishDetLutConfig = FishDetLutConfig(),
     val experimentalTasksEnabled: Boolean = false,
+    val volumeKeyEmergencyStop: Boolean = true,
 )
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -220,6 +221,9 @@ sealed interface SettingsIntent {
         val enabled: Boolean,
         val configurationLocked: Boolean = false,
     ) : SettingsIntent
+    data class SetVolumeKeyEmergencyStop(val enabled: Boolean) : SettingsIntent
+    /** 重置全部默认配置（含全局偏好、任务选项、壁纸/语言与实机框选校准，保留历史统计与 CDK） */
+    data object ResetAllDefaults : SettingsIntent
     data object CheckUpdate : SettingsIntent
     data object DownloadUpdate : SettingsIntent
     data object CancelDownload : SettingsIntent

@@ -33,6 +33,8 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("135", defaults.fishDetLutGainMaxPct)
         assertEquals("45", defaults.fishDetLutUpdateInterval)
         assertEquals("false", defaults.experimentalTasksEnabled)
+        assertEquals("true", defaults.volumeKeyEmergencyStop)
+        assertEquals("false", defaults.blackScreensaverAutoEnabled)
     }
 
     @Test
@@ -76,6 +78,14 @@ class AppSettingsDefaultsAndExportTest {
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
             AppSettingsSchema.themeStyle.name in portableKeys,
+        )
+        assertTrue(
+            "volumeKeyEmergencyStop must be portable across devices",
+            AppSettingsSchema.volumeKeyEmergencyStop.name in portableKeys,
+        )
+        assertTrue(
+            "blackScreensaverAutoEnabled must be portable across devices",
+            AppSettingsSchema.blackScreensaverAutoEnabled.name in portableKeys,
         )
     }
 
@@ -166,5 +176,18 @@ class AppSettingsDefaultsAndExportTest {
         assertTrue(gateway.experimentalTasksEnabled.value)
         gateway.setExperimentalTasksEnabled(false)
         assertFalse(gateway.experimentalTasksEnabled.value)
+
+        assertTrue(gateway.volumeKeyEmergencyStop.value)
+        gateway.setVolumeKeyEmergencyStop(false)
+        assertFalse(gateway.volumeKeyEmergencyStop.value)
+        gateway.setVolumeKeyEmergencyStop(true)
+        assertTrue(gateway.volumeKeyEmergencyStop.value)
+
+        assertFalse(gateway.blackScreensaverAutoEnabled.value)
+        gateway.setBlackScreensaverAutoEnabled(true)
+        assertTrue(gateway.blackScreensaverAutoEnabled.value)
+        gateway.resetAllDefaults()
+        assertTrue(gateway.volumeKeyEmergencyStop.value)
+        assertFalse(gateway.blackScreensaverAutoEnabled.value)
     }
 }

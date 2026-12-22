@@ -39,6 +39,7 @@ import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PermissionManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -323,6 +324,7 @@ class MaaFwApp : Application() {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
         val screenSaver = koin.get<ScreenSaverOverlayManager>()
+        val pureBlackScreensaver = koin.get<PureBlackScreensaverManager>()
         val floatingMinimap = koin.get<FloatingMinimapController>()
         AppShutdownCoordinator.registerRuntimeHooks(
             AppShutdownCoordinator.RuntimeHooks(
@@ -349,6 +351,7 @@ class MaaFwApp : Application() {
                         runCatching { overlayController.hideAll() }
                         runCatching { floatingMinimap.dismiss() }
                         runCatching { screenSaver.hide() }
+                        runCatching { pureBlackScreensaver.hide() }
                     }
                 },
                 stopForegroundServices = {

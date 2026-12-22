@@ -139,6 +139,7 @@ class RunForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        observeJob?.cancel()
         observeJob = null
         detachSafetyGuards()
         isMediaProjectionActive = false
@@ -148,17 +149,34 @@ class RunForegroundService : Service() {
     }
 
     private fun observe() {
-        attachSafetyGuards()
+        syncEmergencyStopGuard(appSettings.volumeKeyEmergencyStop.value)
         if (observeJob?.isActive == true) return
         observeJob = serviceScope.launch {
             launch { observeProgress() }
             launch { observeFocusNotifications() }
+            launch { observeVolumeKeyEmergencyStop() }
+        }
+    }
+
+    /** 实时跟随音量键急停设置：关闭时立即卸载监听让无障碍服务撤回按键拦截，开启时立刻重挂。 */
+    private suspend fun observeVolumeKeyEmergencyStop() {
+        appSettings.volumeKeyEmergencyStop.collect { enabled ->
+            syncEmergencyStopGuard(enabled)
+        }
+    }
+
+    private fun syncEmergencyStopGuard(enabled: Boolean) {
+        if (enabled) {
+            attachSafetyGuards()
+        } else {
+            detachSafetyGuards()
         }
     }
 
     private fun attachSafetyGuards() {
         // 运行期间启用音量上下键 300ms 组合急停（优先级高于面板切换）
         AccessibilityHelperService.setEmergencyStopListener {
+            if (!appSettings.volumeKeyEmergencyStop.value) return@setEmergencyStopListener
             if (!runnerPort.state.value.phase.isBusy) return@setEmergencyStopListener
             Timber.w("RunForegroundService: volume combo emergency stop triggered")
             AccessibilityHelperService.cancelActiveGestures()
@@ -282,6 +300,8 @@ class RunForegroundService : Service() {
         FOCUS_NOTIFICATION_ID_BASE + (focusNotificationSeq++ % FOCUS_NOTIFICATION_ID_SLOTS)
 
     private fun stopNow() {
+        observeJob?.cancel()
+        observeJob = null
         detachSafetyGuards()
         isMediaProjectionActive = false
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }

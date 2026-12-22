@@ -438,6 +438,8 @@ internal fun LivePreview(
     modifier: Modifier = Modifier,
     /** 卡片在 window 中的位置，给画中画的进入动画用 */
     onBoundsChanged: ((Rect?) -> Unit)? = null,
+    /** 非空时在预览卡片右下角展示「收起预览」胶囊，交由外层收起预览区以释放任务列表高度 */
+    onCollapse: (() -> Unit)? = null,
 ) {
     // 尺寸靠 aspectRatio 算而不是 BoxWithConstraints：后者是 SubcomposeLayout，
     // 测量期的首次组合撞上 movableContent 搬家会拿到已停用的节点（Apply is called on
@@ -455,6 +457,14 @@ internal fun LivePreview(
             MaaCardSurface(modifier = cardModifier.then(boundsReporting)) {
                 Box(Modifier.fillMaxSize()) {
                     LivePreviewIdleArt()
+                    if (onCollapse != null) {
+                        PreviewCollapsePill(
+                            onClick = onCollapse,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(MaaDesignTokens.Spacing.sm),
+                        )
+                    }
                 }
             }
             return@Box
@@ -472,6 +482,14 @@ internal fun LivePreview(
                         .align(Alignment.TopEnd)
                         .padding(MaaDesignTokens.Spacing.sm),
                 )
+                if (onCollapse != null) {
+                    PreviewCollapsePill(
+                        onClick = onCollapse,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(MaaDesignTokens.Spacing.sm),
+                    )
+                }
             }
         }
     }

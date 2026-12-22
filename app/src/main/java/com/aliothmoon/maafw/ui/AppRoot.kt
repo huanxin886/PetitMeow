@@ -9,7 +9,9 @@ import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -81,12 +83,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -118,6 +124,8 @@ import com.aliothmoon.maafw.map.IslandMapViewModel
 import com.aliothmoon.maafw.mcp.McpSettingsScreen
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverContent
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.ShizukuInstallHelper
@@ -190,6 +198,7 @@ import com.aliothmoon.maafw.ui.schedule.ScheduleAppBlacklistScreen
 import com.aliothmoon.maafw.ui.settings.ConfigBackupAction
 import com.aliothmoon.maafw.ui.settings.ConfigBackupController
 import com.aliothmoon.maafw.ui.settings.DeviceConfigWarningDialog
+import com.aliothmoon.maafw.ui.settings.RedeemCodesScreen
 import com.aliothmoon.maafw.ui.settings.SettingsScreen
 import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
 import com.aliothmoon.maafw.ui.tasks.ExperimentalTaskConfirmDialog
@@ -277,6 +286,7 @@ fun AppRoot(
     floatingMinimapNavigator: FloatingMinimapNavigator = koinInject(),
     servicePort: PrivilegedServicePort = koinInject(),
     screenSaverManager: ScreenSaverOverlayManager = koinInject(),
+    pureBlackScreensaverManager: PureBlackScreensaverManager = koinInject(),
     searchNavigator: SettingSearchNavigator = koinInject(),
     wallpaperStore: WallpaperStore = koinInject(),
 ) {
@@ -285,6 +295,7 @@ fun AppRoot(
     val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val islandMapState by islandMapViewModel.uiState.collectAsStateWithLifecycle()
     val isFloatingMinimapActive by floatingMinimapController.isShowing.collectAsStateWithLifecycle()
+    val blackScreensaverFallback by pureBlackScreensaverManager.inAppFallbackActive.collectAsStateWithLifecycle()
     // 触点与运行日志各自单独一条流，不并进 SessionUiState（见 SessionViewModel）
     // 刻意不用 by 解构：在这一层读就等于让整棵树跟着触摸与日志频率重组，
     // 往下传取值函数，读推迟到真正显示它们的叶子
@@ -477,6 +488,12 @@ fun AppRoot(
         val openFishingStats: () -> Unit = {
             navController.navigate(Routes.FISHING_STATS) { launchSingleTop = true }
         }
+        val openFlowerWorkbench: () -> Unit = {
+            navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true }
+        }
+        val openRedeemCodes: () -> Unit = {
+            navController.navigate(Routes.REDEEM_CODES) { launchSingleTop = true }
+        }
         val toggleFloatingMinimap: (Boolean) -> Unit = { enable ->
             if (!enable) {
                 floatingMinimapController.dismiss()
@@ -615,6 +632,7 @@ fun AppRoot(
                     // 控制层挂在 WindowManager 上、跨 Activity 存活，由 Application 级单例持有
                     SessionEffect.ShowOverlay -> overlayController.show()
                     SessionEffect.ShowScreenSaver -> screenSaverManager.show()
+                    SessionEffect.ShowBlackScreensaver -> pureBlackScreensaverManager.show()
 
                     SessionEffect.RestartApp -> Misc.restartApp(context)
 
@@ -793,6 +811,7 @@ fun AppRoot(
                         update = settingsState.update,
                         onSettingsIntent = settingsViewModel::onIntent,
                         onOpenFishingStats = openFishingStats,
+                        onOpenFlowerWorkbench = openFlowerWorkbench,
                         modifier = Modifier.fillMaxSize(),
                     )
                     TopDestination.Tasks -> TasksScreen(
@@ -858,6 +877,7 @@ fun AppRoot(
                         isFloatingMinimapActive = isFloatingMinimapActive,
                         onOpenMapEditor = openMapEditor,
                         onOpenBlueprintManager = { showBlueprintPackSheet = true },
+                        onOpenRedeemCodes = openRedeemCodes,
                         onToggleFloatingMinimap = toggleFloatingMinimap,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -888,7 +908,8 @@ fun AppRoot(
                         onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
                         onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
                         onOpenFishingStats = openFishingStats,
-                        onOpenFlowerWorkbench = { navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true } },
+                        onOpenFlowerWorkbench = openFlowerWorkbench,
+                        onOpenRedeemCodes = openRedeemCodes,
                         onStartGuidedTour = {
                             guidedTourStep = 0
                             guidedTourVisible = true
@@ -1078,6 +1099,9 @@ fun AppRoot(
                 subPage(Routes.FLOWER_WORKBENCH) {
                     FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
                 }
+                subPage(Routes.REDEEM_CODES) {
+                    RedeemCodesScreen(onBack = { navController.popBackStack() })
+                }
                 subPage(Routes.ISLAND_MAP_EDITOR) {
                     // 快照发起 SAF 导出时的目标 islandId，防选择器期间异步换岛或重建后写错岛
                     var pendingExportIslandId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1247,6 +1271,65 @@ fun AppRoot(
                 contentAlignment = Alignment.Center,
             ) {
                 previewContent()
+            }
+        }
+
+        // 未授悬浮窗权限或系统拒挂 Overlay 时的应用内全屏纯黑 OLED 屏保兜底层
+        if (blackScreensaverFallback) {
+            val hostView = LocalView.current
+            val fallbackLifecycleOwner = LocalLifecycleOwner.current
+            BackHandler(enabled = true) {
+                scope.launch { pureBlackScreensaverManager.hide() }
+            }
+            DisposableEffect(fallbackLifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    // 兜底层仅在 Activity 前台可见；切回桌面时立即释放，避免无可见遮罩仍长持 WakeLock
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        scope.launch { pureBlackScreensaverManager.hide() }
+                    }
+                }
+                fallbackLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { fallbackLifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            DisposableEffect(Unit) {
+                val window = context.findActivity()?.window
+                val prevBrightness = window?.attributes?.screenBrightness
+                val hadKeepScreenOn = window != null &&
+                    (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+                val insetsController = window?.let { WindowInsetsControllerCompat(it, hostView) }
+                if (window != null) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = PureBlackScreensaverManager.DIM_BRIGHTNESS
+                    }
+                    insetsController?.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    if (window != null) {
+                        if (!hadKeepScreenOn) {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        if (prevBrightness != null) {
+                            window.attributes = window.attributes.apply {
+                                screenBrightness = prevBrightness
+                            }
+                        }
+                        if (!previewFullscreen) {
+                            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(999f),
+            ) {
+                PureBlackScreensaverContent(
+                    onExit = { scope.launch { pureBlackScreensaverManager.hide() } },
+                )
             }
         }
 

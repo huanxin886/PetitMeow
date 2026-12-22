@@ -338,6 +338,65 @@ class EnvironmentHooksTest {
         assertEquals(1, saver.hidden)
     }
 
+    // ── 内置漆黑屏保 ────────────────────────────────────────────────
+
+    @Test
+    fun `black screensaver hook engages in both background and foreground modes and hides on release`() = runTest {
+        val blackSaver = RecordingScreenSaver()
+        val settings = FakeAppSettingsGateway().apply { blackScreensaverAutoEnabled.value = true }
+
+        val bgRelease = BlackScreensaverHook(settings, blackSaver).engage(context(RunMode.BACKGROUND)).releaseOrNull()
+        assertNotNull(bgRelease)
+        bgRelease!!(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+
+        val fgRelease = BlackScreensaverHook(settings, blackSaver).engage(context(RunMode.FOREGROUND)).releaseOrNull()
+        assertNotNull(fgRelease)
+        fgRelease!!(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+
+        assertEquals(2, blackSaver.shown)
+        assertEquals(2, blackSaver.hidden)
+    }
+
+    @Test
+    fun `already shown black screensaver is not hidden by hook release`() = runTest {
+        val blackSaver = RecordingScreenSaver(ScreenSaverShow.ALREADY_SHOWN)
+        val settings = FakeAppSettingsGateway().apply { blackScreensaverAutoEnabled.value = true }
+
+        assertNull(BlackScreensaverHook(settings, blackSaver).engage(context()).releaseOrNull())
+        assertEquals(0, blackSaver.hidden)
+    }
+
+    /** 内置漆黑屏保自动模式开启时，严禁同时触发硬件熄屏屏保或 setDisplayPowerSync(false) 断电 */
+    @Test
+    fun `black screensaver auto mode suppresses legacy screen saver and hardware screen power off`() = runTest {
+        val service = FakePrivilegedService()
+        val port = FakePrivilegedServicePort(service)
+        val legacySaver = RecordingScreenSaver()
+        val blackSaver = RecordingScreenSaver()
+        val settings = FakeAppSettingsGateway().apply {
+            screenSaverEnabled.value = true
+            blackScreensaverAutoEnabled.value = true
+        }
+        val ctx = scheduleContext(ScheduleRunOptions(hardwareScreenOff = true)).apply {
+            deviceAtStart.set(IDLE)
+        }
+
+        val blackRelease = BlackScreensaverHook(settings, blackSaver).engage(ctx).releaseOrNull()
+        assertNotNull(blackRelease)
+        assertTrue(ScreenSaverHook(settings, legacySaver).engage(ctx) is EngageResult.Skipped)
+        assertTrue(ScreenPowerOffHook(port, settings = settings).engage(ctx) is EngageResult.Skipped)
+
+        assertEquals(1, blackSaver.shown)
+        assertEquals(0, legacySaver.shown)
+        assertTrue(
+            "blackScreensaverAutoEnabled must NEVER call setDisplayPowerSync(false)",
+            service.displayPowerSyncCalls.isEmpty(),
+        )
+
+        blackRelease!!(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+        assertEquals(1, blackSaver.hidden)
+    }
+
     // ── 自动熄屏：采样必须发生在唤醒之前 ────────────────────────────
 
     /** 采样排在唤醒之前；手动发起人就在跟前，不采 */

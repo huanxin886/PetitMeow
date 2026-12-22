@@ -3577,4 +3577,46 @@
     <string name="model_hotfix_toast_import_done_fmt">本地模型导入完成：成功 %1$d 项，失败 %2$d 项</string>
     <string name="model_hotfix_toast_rollback_single_fmt">已回滚单模型：%1$s</string>
     <string name="model_hotfix_toast_rollback_all_done">已全部回滚至内置模型</string>
+
+    <!-- 首页更新与快捷入口、漆黑屏保、设置分组、全量默认配置重置及关于页声明 -->
+    <string name="home_builtin_resources">内置资源</string>
+    <string name="home_check_update">检查更新</string>
+    <string name="home_update_channel">更新通道</string>
+    <string name="home_about_github_title">关于 GitHub</string>
+    <string name="home_about_github_body">从 GitHub 官方仓库下载资源。适合网络环境良好的用户，可直接获取最新版本。</string>
+    <string name="home_about_mirror_title">关于 Mirror酱</string>
+    <string name="home_about_mirror_p1">Mirror酱 是一个第三方付费应用分发平台，提供高速稳定的国内下载通道，支持包括星布喵在内的众多开源项目。</string>
+    <string name="home_about_mirror_p2">需要说明的是，Mirror酱 并非由「星布喵」收费，其运营成本由订阅收入支撑，部分收益将回馈开源项目开发者。</string>
+    <string name="home_about_mirror_p3">欢迎前往官网订阅 CDK 享受高速下载并支持项目持续开发；未填写 CDK 时，可随时切换至 GitHub 更新源免费下载。</string>
+    <string name="home_visit_official_site">前往官网</string>
+    <string name="home_resource_check_updates_available">检测到 %1$d 项内置资源可更新</string>
+    <string name="home_resource_check_up_to_date">内置资源已是最新版本</string>
+    <string name="home_action_flower_workbench">种花工作台</string>
+    <string name="tasks_preview_collapse">收起预览</string>
+    <string name="tasks_preview_expand">展开预览</string>
+    <string name="tasks_black_screensaver">内置漆黑屏保</string>
+    <string name="tasks_black_screensaver_auto">运行中自动启用漆黑屏保</string>
+    <string name="tasks_black_screensaver_hint">漆黑屏保运行中 · 保持亮屏防系统拦截 · 双击退出</string>
+    <string name="settings_section_tools">实用工具</string>
+    <string name="settings_section_resources_config_update">资源、配置与更新</string>
+    <string name="settings_app_auto_update">应用自动更新</string>
+    <string name="settings_app_auto_update_manual">手动检查</string>
+    <string name="settings_app_auto_update_check">启动检查</string>
+    <string name="settings_app_auto_update_download">自动下载</string>
+    <string name="settings_volume_estop_summary">同时按音量 + / - 立即中止任务（需无障碍）</string>
+    <string name="settings_reset_all_defaults">重置全部默认配置</string>
+    <string name="settings_reset_all_defaults_summary">含全局设置、任务选项、外观与实机框选校准</string>
+    <string name="settings_reset_all_defaults_dialog_title">重置全部默认配置？</string>
+    <string name="settings_reset_all_defaults_dialog_body">将把全部应用设置、任务选项与记住的参数、推理与 LUT 参数、主题/缩放/壁纸、语言、抛竿校准缓存、预览布局及实机框选校准覆写恢复为出厂默认值。历史钓鱼与收获统计、账号档案、蓝图与已填 Mirror酱 CDK 将完整保留。</string>
+    <string name="settings_reset_all_defaults_confirm">确认全部重置</string>
+    <string name="settings_reset_all_defaults_done">已重置全部默认配置（含实机框选校准）</string>
+    <string name="settings_reset_all_defaults_busy">任务运行中，请先停止任务再重置配置</string>
+    <string name="settings_reset_all_defaults_failed">重置全部默认配置失败：%1$s</string>
+    <string name="settings_about_qq_group">交流QQ群</string>
+    <string name="settings_about_qq_group_copied">已复制交流QQ群号：%1$s</string>
+    <string name="settings_about_legal_title">独立开源声明与开源许可</string>
+    <string name="settings_about_legal_tab_all">全部内容</string>
+    <string name="settings_about_legal_tab_independent">独立开源声明</string>
+    <string name="settings_about_legal_tab_agpl">AGPL-3.0 开源许可</string>
+    <string name="settings_about_legal_tab_third_party">第三方组件许可</string>
 </resources>

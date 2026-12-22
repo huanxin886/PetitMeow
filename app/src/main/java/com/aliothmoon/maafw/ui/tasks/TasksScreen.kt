@@ -39,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,6 +105,7 @@ fun TasksScreen(
     isFloatingMinimapActive: Boolean = false,
     onOpenMapEditor: () -> Unit = {},
     onOpenBlueprintManager: () -> Unit = {},
+    onOpenRedeemCodes: () -> Unit = {},
     onToggleFloatingMinimap: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -153,6 +155,7 @@ fun TasksScreen(
                 isFloatingMinimapActive = isFloatingMinimapActive,
                 onOpenMapEditor = onOpenMapEditor,
                 onOpenBlueprintManager = onOpenBlueprintManager,
+                onOpenRedeemCodes = onOpenRedeemCodes,
                 onToggleFloatingMinimap = onToggleFloatingMinimap,
             )
         }
@@ -178,10 +181,12 @@ private fun TasksContent(
     isFloatingMinimapActive: Boolean,
     onOpenMapEditor: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
+    onOpenRedeemCodes: () -> Unit,
     onToggleFloatingMinimap: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showQuickOptions by rememberSaveable { mutableStateOf(false) }
+    var previewExpanded by rememberSaveable { mutableStateOf(true) }
     var minimapExpanded by rememberSaveable { mutableStateOf(false) }
     // 设置搜索点中的是快捷面板里的项：面板是本页的局部状态，只能由本页自己打开
     val searchLocation = pendingSearchLocation()
@@ -199,8 +204,12 @@ private fun TasksContent(
     val previewResolution = state.previewResolution
     // 坐标只在协程里读：预览随主导航滑动时它逐帧在变，进了组合就是逐帧整页重组 + 跨进程设参数
     val previewBounds = remember { mutableStateOf<Rect?>(null) }
+    LaunchedEffect(previewExpanded) {
+        if (!previewExpanded) previewBounds.value = null
+    }
     val pipEligible = pipOnHome &&
             isActivePage &&
+            previewExpanded &&
             previewContent != null &&
             previewResolution != null &&
             state.runMode == RunMode.BACKGROUND &&
@@ -255,19 +264,33 @@ private fun TasksContent(
                         .padding(top = MaaDesignTokens.Spacing.md),
                     verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
                 ) {
-                    LivePreview(
-                        resolution = state.previewResolution,
-                        running = state.runner.phase.isBusy,
-                        watchdogState = state.watchdogState,
-                        content = previewContent.takeUnless { pipActive },
-                        onEnterFullscreen = onEnterFullscreen,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(3f)
-                            .tourAnchor(TourAnchor.TASKS_PREVIEW),
-                        // 小窗里这张卡缩成了巴掌大，别拿它的坐标覆盖 sourceRectHint
-                        onBoundsChanged = { if (!pipActive) previewBounds.value = it },
-                    )
+                    if (previewExpanded) {
+                        LivePreview(
+                            resolution = state.previewResolution,
+                            running = state.runner.phase.isBusy,
+                            watchdogState = state.watchdogState,
+                            content = previewContent.takeUnless { pipActive },
+                            onEnterFullscreen = onEnterFullscreen,
+                            onCollapse = if (pipActive) null else {
+                                { previewExpanded = false }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(3f)
+                                .tourAnchor(TourAnchor.TASKS_PREVIEW),
+                            // 小窗里这张卡缩成了巴掌大，别拿它的坐标覆盖 sourceRectHint
+                            onBoundsChanged = { if (!pipActive) previewBounds.value = it },
+                        )
+                    } else if (!pipActive) {
+                        CollapsedPreviewBar(
+                            running = state.runner.phase.isBusy,
+                            watchdogState = state.watchdogState,
+                            onExpand = { previewExpanded = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tourAnchor(TourAnchor.TASKS_PREVIEW),
+                        )
+                    }
                     if (!pipActive) {
                         CompactMinimapShortcut(
                             state = islandMapState,
@@ -280,20 +303,22 @@ private fun TasksContent(
                             onToggleFloating = onToggleFloatingMinimap,
                         )
                     }
-                    TaskWorkspace(
-                        state = state,
-                        runLog = runLog,
-                        runLogRequest = runLogRequest,
-                        onExportLogs = onExportLogs,
-                        onIntent = onIntent,
-                        showLogToggle = true,
-                        backEnabled = backEnabled,
-                        onOpenMapEditor = onOpenMapEditor,
-                        onOpenBlueprintManager = onOpenBlueprintManager,
-                        modifier = Modifier
-                            .weight(7f)
-                            .tourAnchor(TourAnchor.TASKS_WORKSPACE),
-                    )
+                    CompositionLocalProvider(LocalOpenRedeemCodes provides onOpenRedeemCodes) {
+                        TaskWorkspace(
+                            state = state,
+                            runLog = runLog,
+                            runLogRequest = runLogRequest,
+                            onExportLogs = onExportLogs,
+                            onIntent = onIntent,
+                            showLogToggle = true,
+                            backEnabled = backEnabled,
+                            onOpenMapEditor = onOpenMapEditor,
+                            onOpenBlueprintManager = onOpenBlueprintManager,
+                            modifier = Modifier
+                                .weight(if (previewExpanded) 7f else 1f)
+                                .tourAnchor(TourAnchor.TASKS_WORKSPACE),
+                        )
+                    }
                 }
                 Spacer(Modifier.height(MaaDesignTokens.Spacing.xs))
                 RunnerToggleButton(

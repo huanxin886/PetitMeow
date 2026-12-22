@@ -579,6 +579,9 @@ class SessionViewModel(
             is SessionIntent.SetScreenSaverEnabled ->
                 appSettings.setScreenSaverEnabled(intent.enabled)
 
+            is SessionIntent.SetBlackScreensaverAutoEnabled ->
+                appSettings.setBlackScreensaverAutoEnabled(intent.enabled)
+
             is SessionIntent.SetCloseAppAfterTask ->
                 appSettings.setCloseAppAfterTask(intent.enabled)
 
@@ -620,6 +623,7 @@ class SessionViewModel(
             SessionIntent.ApplyForegroundResolution -> startPrecheckHelper.applyForegroundResolution()
             SessionIntent.ResetForegroundResolution -> startPrecheckHelper.resetForegroundResolution()
             SessionIntent.ShowScreenSaver -> emitEffect(SessionEffect.ShowScreenSaver)
+            SessionIntent.ShowBlackScreensaver -> emitEffect(SessionEffect.ShowBlackScreensaver)
             SessionIntent.CaptureVirtualDisplay -> startPrecheckHelper.captureVirtualDisplay()
             SessionIntent.CloseTargetApp ->
                 if (locked()) emitEffect(SessionEffect.ConfirmCloseTargetApp) else startPrecheckHelper.launchCloseTargetApp()

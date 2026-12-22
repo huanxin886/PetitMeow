@@ -44,6 +44,7 @@ internal data class QuickSnapshot(
     val touchPreviewEnabled: Boolean = true,
     val telemetryEnabled: Boolean = false,
     val telemetryAttachScreenshots: Boolean = false,
+    val blackScreensaverAutoEnabled: Boolean = false,
 )
 
 /** 提权相关几条流的一次快照；只为把外层 combine 的元数压回 5 以内 */
@@ -103,6 +104,7 @@ internal class SessionStateAssembler {
             appSettings.touchPreviewEnabled,
             appSettings.telemetryEnabled,
             appSettings.telemetryAttachScreenshots,
+            appSettings.blackScreensaverAutoEnabled,
             ::QuickSnapshot,
         ),
     ) { snapshot, quick -> snapshot.copy(quick = quick) }
@@ -126,6 +128,7 @@ internal class SessionStateAssembler {
             runMode = runMode,
             overlayControlMode = settings.overlayControlMode,
             screenSaverEnabled = settings.screenSaverEnabled,
+            blackScreensaverAutoEnabled = settings.quick.blackScreensaverAutoEnabled,
             closeAppAfterTask = settings.quick.closeAppAfterTask,
             touchPreviewEnabled = settings.quick.touchPreviewEnabled,
             telemetryEnabled = false,

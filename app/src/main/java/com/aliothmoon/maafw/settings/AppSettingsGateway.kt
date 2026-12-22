@@ -35,6 +35,22 @@ interface AppSettingsGateway {
     val screenSaverEnabled: StateFlow<Boolean>
     suspend fun setScreenSaverEnabled(enabled: Boolean)
 
+    /** 任务运行中同时按音量 + / - 紧急停止开关（默认开启，需无障碍服务） */
+    val volumeKeyEmergencyStop: StateFlow<Boolean>
+        get() = DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW
+    suspend fun setVolumeKeyEmergencyStop(enabled: Boolean) = Unit
+
+    /** 任务运行期自动启用内置漆黑屏保（纯黑遮罩保持亮屏，不触发硬件断电；默认关闭） */
+    val blackScreensaverAutoEnabled: StateFlow<Boolean>
+        get() = DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW
+    suspend fun setBlackScreensaverAutoEnabled(enabled: Boolean) = Unit
+
+    /**
+     * 原子重置全部持久化 app 设置为出厂默认并同步刷新内存 StateFlow；
+     * 保留用户已购 Mirror酱 CDK，绝不触碰任何历史统计数据。
+     */
+    suspend fun resetAllDefaults() = Unit
+
     /** 全局的跑完关目标应用；规则级同名开关在 ScheduleStrategy 上，本项优先 */
     val closeAppAfterTask: StateFlow<Boolean>
     suspend fun setCloseAppAfterTask(enabled: Boolean)
@@ -302,5 +318,7 @@ interface AppSettingsGateway {
         private val DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW = MutableStateFlow(false)
         private val DEFAULT_AUTO_CHECK_HOTFIX_FLOW = MutableStateFlow(false)
         private val DEFAULT_MIRRORCHYAN_HOTFIX_RID_FLOW = MutableStateFlow("")
+        private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
+        private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
     }
 }

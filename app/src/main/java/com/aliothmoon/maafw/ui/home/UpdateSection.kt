@@ -1,160 +1,313 @@
 package com.aliothmoon.maafw.ui.home
 
-import com.aliothmoon.maafw.update.CdkVerification
-import com.aliothmoon.maafw.update.UpdateCheckFailure
-import com.aliothmoon.maafw.settings.cdkDaysLeft
-import com.aliothmoon.maafw.settings.CDK_EXPIRY_WARNING_DAYS
-import com.aliothmoon.maafw.settings.CdkStatus
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.runtime.LaunchedEffect
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.asString
+import com.aliothmoon.maafw.project.HotfixOverlayManager
+import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.isBusy
+import com.aliothmoon.maafw.session.SessionIntent
+import com.aliothmoon.maafw.session.SessionUiState
+import com.aliothmoon.maafw.settings.AppSettingsGateway
+import com.aliothmoon.maafw.settings.CDK_EXPIRY_WARNING_DAYS
+import com.aliothmoon.maafw.settings.CdkStatus
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.UpdatePanelState
+import com.aliothmoon.maafw.settings.cdkDaysLeft
+import com.aliothmoon.maafw.settings.search.SettingAnchors
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
-import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.ITextFieldWithFocus
 import com.aliothmoon.maafw.ui.components.LocalCardRowBleed
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
-import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.horizontalBleed
 import com.aliothmoon.maafw.ui.components.updateSourceLabel
+import com.aliothmoon.maafw.ui.settings.ResourceManagerDialog
+import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
+import com.aliothmoon.maafw.ui.settings.search.anchorRevealToken
+import com.aliothmoon.maafw.update.CdkVerification
+import com.aliothmoon.maafw.update.HotfixUpdateService
+import com.aliothmoon.maafw.update.ModelHotfixUpdateService
 import com.aliothmoon.maafw.update.UpdateChannel
+import com.aliothmoon.maafw.update.UpdateCheckFailure
 import com.aliothmoon.maafw.update.UpdateSource
 import com.aliothmoon.maafw.update.formatSpeed
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
 import timber.log.Timber
 
 /** source 让 MirrorChyan 认出访问来自本应用 */
 private const val MIRRORCHYAN_SITE = "https://mirrorchyan.com/?source=PetitMeow"
 
-/** 概览行左侧标签；不用 MaaFieldLabel（组标题档），颜色跟 MaaInfoRow 的 onSurface 一致 */
+/** 概览行左侧标签：颜色与 MaaInfoRow 对齐，Arc 风格下退为 onSurfaceVariant 保持平账层次 */
 @Composable
 private fun UpdateRowLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurface,
+        color = if (MaaTheme.style.isArcFlatLedger) {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+    )
+}
+
+@Composable
+private fun OverviewSectionDivider() {
+    HorizontalDivider(
+        thickness = MaaDesignTokens.Separator.thickness,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
     )
 }
 
 /**
- * 概览卡里的更新区块（无独立卡头）：源/渠道/CDK 选择与检查、下载入口都在这；
- * 启动自检与自动下载两个开关留在设置页的更新卡
+ * 顶部概览卡内的统一更新与内置资源区块（无独立卡片外框）：
+ * - 分隔线后依次展示：App 版本 + 检查更新、内置资源 + 检查更新、分隔线、更新通道、更新源（附双蓝色 `!` 说明钮）与 CDK。
+ * - 启动自检与自动下载策略留在设置页。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun UpdateSection(
+    state: SessionUiState,
+    onIntent: (SessionIntent) -> Unit,
     update: UpdatePanelState,
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val hotfixUpdateService: HotfixUpdateService = koinInject()
+    val modelUpdateService: ModelHotfixUpdateService = koinInject()
+    val appSettings: AppSettingsGateway = koinInject()
+
     val settingsEnabled = !update.downloading
+    var githubInfoVisible by remember { mutableStateOf(false) }
     var mirrorInfoVisible by remember { mutableStateOf(false) }
+    var showResourceManager by remember { mutableStateOf(false) }
+    var checkingResources by remember { mutableStateOf(false) }
+    var resourceRefreshKey by remember { mutableIntStateOf(0) }
+    var installedHotfixVersion by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(resourceRefreshKey, state.projectState) {
+        installedHotfixVersion = withContext(Dispatchers.IO) {
+            runCatching { HotfixOverlayManager.readInstalledMeta()?.hotfixVersion }.getOrNull()
+        }
+    }
+
+    val resourceRevealToken = anchorRevealToken(SettingAnchors.RESOURCE)
+    LaunchedEffect(resourceRevealToken) {
+        if (resourceRevealToken != null) {
+            showResourceManager = true
+        }
+    }
+
+    val readyDef = (state.projectState as? ProjectState.Ready)?.definition
+    val projectVersion = readyDef?.version?.trim()?.takeIf { it.isNotEmpty() }
+    val effectiveResourceVersion = installedHotfixVersion?.trim()?.takeIf { it.isNotEmpty() } ?: projectVersion
+    val resourceLabel = state.environment?.resource?.label?.trim()?.takeIf { it.isNotEmpty() }
+    val resourceSummary = when {
+        resourceLabel != null && effectiveResourceVersion != null -> "$resourceLabel · $effectiveResourceVersion"
+        effectiveResourceVersion != null -> effectiveResourceVersion
+        resourceLabel != null -> resourceLabel
+        else -> stringResource(R.string.resmgr_source_bundled)
+    }
+    val githubRepository = readyDef?.metadata?.githubRepository ?: state.projectMetadata.githubRepository
+    val mirrorchyanRid = BuildConfig.MAFW_MIRRORCHYAN_RID.trim().ifEmpty {
+        state.projectMetadata.mirrorchyanRid.orEmpty()
+    }
+
+    fun triggerResourceCheck() {
+        if (checkingResources) return
+        checkingResources = true
+        scope.launch {
+            try {
+                when (
+                    val outcome = checkHomeBuiltinResourceUpdates(
+                        hotfixUpdateService = hotfixUpdateService,
+                        modelUpdateService = modelUpdateService,
+                        appSettings = appSettings,
+                        projectVersion = projectVersion,
+                        githubRepository = githubRepository,
+                        channel = update.channel,
+                    )
+                ) {
+                    is BuiltinResourceCheckOutcome.UpdatesAvailable -> {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.home_resource_check_updates_available, outcome.count),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        showResourceManager = true
+                    }
+
+                    BuiltinResourceCheckOutcome.UpToDate -> {
+                        Toast.makeText(
+                            context,
+                            R.string.home_resource_check_up_to_date,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+
+                    is BuiltinResourceCheckOutcome.Failed -> {
+                        Toast.makeText(
+                            context,
+                            formatBuiltinResourceCheckFailure(context, outcome),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            } finally {
+                checkingResources = false
+            }
+        }
+    }
+
+    OverviewSectionDivider()
+
+    // Row 3: App 版本 + 右侧蓝色检查更新
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
     ) {
-        UpdateRowLabel(stringResource(R.string.settings_update_source))
-        IconButton(
-            onClick = { mirrorInfoVisible = true },
-            modifier = Modifier.size(MaaDesignTokens.IconContainer.sm),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Info,
-                contentDescription = stringResource(R.string.settings_update_mirror_about),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        val selectedSource =
-            if (update.updateSource == UpdateSource.MIRRORCHYAN && !update.mirrorchyanAvailable) {
-                UpdateSource.GITHUB
-            } else {
-                update.updateSource
-            }
-        UpdateSource.entries.forEach { source ->
-            val chipEnabled = when (source) {
-                UpdateSource.MIRRORCHYAN -> settingsEnabled && update.mirrorchyanAvailable
-                UpdateSource.GITHUB -> settingsEnabled
-            }
-            MaaChoiceChip(
-                label = source.updateSourceLabel(),
-                selected = selectedSource == source,
-                enabled = chipEnabled,
-                role = Role.RadioButton,
-                onClick = { onSettingsIntent(SettingsIntent.SetUpdateSource(source)) },
-            )
-        }
-    }
-    if (!update.mirrorchyanAvailable) {
+        UpdateRowLabel(stringResource(R.string.settings_version_of, "App"))
         Text(
-            text = stringResource(R.string.settings_update_source_mirror_unavailable),
-            style = MaterialTheme.typography.bodySmall,
+            text = BuildConfig.VERSION_NAME,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-    } else if (update.updateSource == UpdateSource.MIRRORCHYAN) {
-        CdkInputBlock(update, settingsEnabled, onSettingsIntent)
+        InlineCheckUpdateAction(
+            checking = update.checking,
+            enabled = !update.downloading && !update.checking,
+            onClick = { onSettingsIntent(SettingsIntent.CheckUpdate) },
+        )
     }
+
+    UpdateStatus(update)
+    if (update.downloading) {
+        DownloadProgressRow(update, onSettingsIntent)
+    }
+
+    // Row 4: 内置资源（可点进统一资源管理弹窗） + 右侧蓝色检查更新
+    SettingSearchTarget(SettingAnchors.RESOURCE) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            UpdateRowLabel(stringResource(R.string.home_builtin_resources))
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(MaaTheme.style.radii.button))
+                    .clickable(role = Role.Button) { showResourceManager = true }
+                    .padding(
+                        horizontal = MaaDesignTokens.Spacing.xs,
+                        vertical = MaaDesignTokens.Spacing.xxs,
+                    ),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = resourceSummary,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = MaaIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                )
+            }
+            InlineCheckUpdateAction(
+                checking = checkingResources,
+                enabled = !checkingResources,
+                onClick = ::triggerResourceCheck,
+            )
+        }
+    }
+
+    OverviewSectionDivider()
+
+    // Row 5: 更新通道（正式版 / 公测版）
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
     ) {
-        UpdateRowLabel(stringResource(R.string.settings_update_channel))
+        UpdateRowLabel(stringResource(R.string.home_update_channel))
         Spacer(Modifier.weight(1f))
         listOf(
             UpdateChannel.STABLE to stringResource(R.string.settings_update_channel_stable),
@@ -169,45 +322,198 @@ internal fun UpdateSection(
             )
         }
     }
-    UpdateStatus(update)
-    if (update.downloading) {
-        DownloadProgressRow(update, onSettingsIntent)
-    } else {
-        MaaOutlinedButton(
-            onClick = { onSettingsIntent(SettingsIntent.CheckUpdate) },
-            enabled = !update.checking,
-            modifier = Modifier.fillMaxWidth(),
-            // 描边款 + 主色内容；整块填充在概览卡里太重
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = MaterialTheme.colorScheme.primary,
-            ),
+
+    // Row 6: 更新源（GitHub + 蓝色 ! / Mirror酱 + 蓝色 !）
+    val selectedSource =
+        if (update.updateSource == UpdateSource.MIRRORCHYAN && !update.mirrorchyanAvailable) {
+            UpdateSource.GITHUB
+        } else {
+            update.updateSource
+        }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+    ) {
+        UpdateRowLabel(stringResource(R.string.settings_update_source))
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
         ) {
-            // 检查中图标位换转圈；颜色跟 LocalContentColor 才能吃到禁用态透明度
-            // （strokeWidth 与 HomeScreen 的行内转圈同档）
-            if (update.checking) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                    strokeWidth = MaaDesignTokens.Border.marker,
-                    color = LocalContentColor.current,
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                )
-            }
-            Spacer(Modifier.width(MaaDesignTokens.Spacing.sm))
-            Text(
-                text = stringResource(
-                    if (update.checking) R.string.settings_update_checking
-                    else R.string.settings_update_check,
-                ),
+            UpdateSourceOptionWithInfo(
+                source = UpdateSource.GITHUB,
+                selected = selectedSource == UpdateSource.GITHUB,
+                enabled = settingsEnabled,
+                infoContentDescription = stringResource(R.string.home_about_github_title),
+                onSelect = { onSettingsIntent(SettingsIntent.SetUpdateSource(UpdateSource.GITHUB)) },
+                onInfoClick = { githubInfoVisible = true },
+            )
+            UpdateSourceOptionWithInfo(
+                source = UpdateSource.MIRRORCHYAN,
+                selected = selectedSource == UpdateSource.MIRRORCHYAN,
+                enabled = settingsEnabled && update.mirrorchyanAvailable,
+                infoContentDescription = stringResource(R.string.home_about_mirror_title),
+                onSelect = { onSettingsIntent(SettingsIntent.SetUpdateSource(UpdateSource.MIRRORCHYAN)) },
+                onInfoClick = { mirrorInfoVisible = true },
             )
         }
     }
+
+    if (!update.mirrorchyanAvailable) {
+        Text(
+            text = stringResource(R.string.settings_update_source_mirror_unavailable),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else if (update.updateSource == UpdateSource.MIRRORCHYAN) {
+        CdkInputBlock(update, settingsEnabled, onSettingsIntent)
+    }
+
+    if (githubInfoVisible) {
+        GitHubInfoDialog(
+            channel = update.channel,
+            repository = githubRepository,
+            onDismiss = { githubInfoVisible = false },
+        )
+    }
     if (mirrorInfoVisible) {
-        MirrorInfoDialog(onDismiss = { mirrorInfoVisible = false })
+        MirrorChyanInfoDialog(
+            channel = update.channel,
+            rid = mirrorchyanRid,
+            onDismiss = { mirrorInfoVisible = false },
+        )
+    }
+    if (showResourceManager) {
+        ResourceManagerDialog(
+            locked = state.runner.phase.isBusy,
+            onRestoreFullBundled = { onIntent(SessionIntent.ReinstallPi) },
+            resources = state.environment?.resourceCandidates.orEmpty(),
+            selectedResourceName = state.environment?.resource?.name,
+            onSelectResource = { onIntent(SessionIntent.SelectResource(it)) },
+            onReportChanged = {
+                resourceRefreshKey++
+                onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+                onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
+            },
+            onDismiss = {
+                showResourceManager = false
+                resourceRefreshKey++
+                onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+                onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
+            },
+        )
+    }
+}
+
+/** 行尾蓝色「检查更新」操作：避免 TextButton 40dp 最小高把紧凑概览行撑散 */
+@Composable
+private fun InlineCheckUpdateAction(
+    checking: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .alpha(if (enabled || checking) 1f else 0.45f)
+            .clip(RoundedCornerShape(MaaTheme.style.radii.button))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(
+                horizontal = MaaDesignTokens.Spacing.xs,
+                vertical = MaaDesignTokens.Spacing.xxs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+    ) {
+        if (checking) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = MaaDesignTokens.Border.spinner,
+                color = primary,
+            )
+            Text(
+                text = stringResource(R.string.settings_update_checking),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = primary,
+            )
+        } else {
+            Text(
+                text = stringResource(R.string.home_check_update),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateSourceOptionWithInfo(
+    source: UpdateSource,
+    selected: Boolean,
+    enabled: Boolean,
+    infoContentDescription: String,
+    onSelect: () -> Unit,
+    onInfoClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+    ) {
+        MaaChoiceChip(
+            label = source.updateSourceLabel(),
+            selected = selected,
+            enabled = enabled,
+            role = Role.RadioButton,
+            onClick = onSelect,
+        )
+        SourceInfoBadgeButton(
+            contentDescription = infoContentDescription,
+            onClick = onInfoClick,
+        )
+    }
+}
+
+/**
+ * 更新源旁的圆形蓝色 `!` 说明按钮：视觉圆径 16dp、主色与「检查更新」一致，
+ * 外层留 24dp 圆形点按热区兼顾可触达性与单排紧凑布局。
+ */
+@Composable
+private fun SourceInfoBadgeButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            )
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(MaaDesignTokens.IconSize.sm)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "!",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = MaterialTheme.colorScheme.onPrimary,
+            )
+        }
     }
 }
 
@@ -312,12 +618,14 @@ private fun CdkInputBlock(
         text = stringResource(R.string.settings_update_cdk_subscribe),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.clip(RoundedCornerShape(MaaTheme.style.radii.button)).clickable(role = Role.Button) {
-            val intent = Intent(Intent.ACTION_VIEW, MIRRORCHYAN_SITE.toUri())
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(intent) }
-                .onFailure { Timber.w(it, "No activity handles the MirrorChyan link") }
-        },
+        modifier = Modifier
+            .clip(RoundedCornerShape(MaaTheme.style.radii.button))
+            .clickable(role = Role.Button) {
+                val intent = Intent(Intent.ACTION_VIEW, MIRRORCHYAN_SITE.toUri())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(intent) }
+                    .onFailure { Timber.w(it, "No activity handles the MirrorChyan link") }
+            },
     )
 }
 
@@ -346,51 +654,6 @@ private fun CdkStatusLine(status: CdkStatus) {
         }
     }
     Text(text = text, style = MaterialTheme.typography.bodySmall, color = color)
-}
-
-/** Mirror酱 付费服务说明；正文里的品牌名带官网链接 */
-@Composable
-private fun MirrorInfoDialog(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val appLabel = remember(context) {
-        context.applicationInfo.loadLabel(context.packageManager).toString()
-    }
-    val cdkDesc = stringResource(R.string.settings_update_mirror_cdk_desc, appLabel)
-    val mirrorBrand = stringResource(R.string.settings_update_source_mirror)
-    val linkColor = MaterialTheme.colorScheme.primary
-    val cdkDescLinked = remember(cdkDesc, mirrorBrand, linkColor) {
-        buildAnnotatedString {
-            append(cdkDesc)
-            val start = cdkDesc.indexOf(mirrorBrand)
-            if (start >= 0) {
-                addLink(
-                    LinkAnnotation.Url(
-                        MIRRORCHYAN_SITE,
-                        TextLinkStyles(style = SpanStyle(color = linkColor)),
-                    ),
-                    start,
-                    start + mirrorBrand.length,
-                )
-            }
-        }
-    }
-OpaqueTheme {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text(mirrorBrand) },
-            text = {
-                Text(
-                    text = cdkDescLinked,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.dialog_confirm))
-                }
-            },
-        )
-}
 }
 
 @Composable

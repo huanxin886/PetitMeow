@@ -72,4 +72,7 @@ object Routes {
 
     /** 杂交种花工作台（多目标求解器、精确产出分布、库存推荐与自动摆阵参数） */
     const val FLOWER_WORKBENCH = "flower_workbench"
+
+    /** 兑换码中心（在线同步、自定义管理与批量兑换记录） */
+    const val REDEEM_CODES = "redeem_codes"
 }

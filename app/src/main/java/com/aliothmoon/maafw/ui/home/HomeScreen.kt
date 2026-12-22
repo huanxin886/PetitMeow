@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.home
 
+import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.settings.search.SettingAnchors
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import com.aliothmoon.maafw.ui.settings.search.anchorRevealToken
@@ -8,7 +9,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,26 +24,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.app.Activity
-import android.content.Intent
-import android.provider.Settings
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.CropFree
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.WarningAmber
-import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
-import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
-import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBar
@@ -64,7 +49,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.DiagnosticSeverity
 import com.aliothmoon.maafw.domain.OverlayControlMode
@@ -74,7 +58,6 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.project.ProjectState
-import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.session.ServiceStatus
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.StatusTone
@@ -97,7 +80,6 @@ import com.aliothmoon.maafw.ui.components.TourAnchor
 import com.aliothmoon.maafw.ui.components.tourAnchor
 import java.util.Locale
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
-import com.aliothmoon.maafw.ui.components.MaaSemanticOutlinedButton
 import com.aliothmoon.maafw.ui.components.LocalCardRowBleed
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.cardCollapseTransition
@@ -114,9 +96,8 @@ import com.aliothmoon.maafw.settings.UpdatePanelState
 import com.aliothmoon.maafw.ui.components.maaClickable
 
 /**
- * 首页版面对齐 MaaMeow：概览（含更新区块）-> 资源 -> 运行模式 -> 权限 -> 服务入口 -> 诊断
- * 资源选择、运行模式与更新源/渠道从设置页迁来，避免与任务页重复；
- * 启动自检与自动下载开关仍在设置页
+ * 首页版面对齐 MaaMeow：概览（含 App 版本 / 内置资源 / 更新通道 / 更新源）-> 收获统计 -> 控制器 -> 运行模式 -> 权限 -> 双排快捷操作 -> 诊断
+ * 启动自检与自动下载策略留在设置页
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,6 +107,7 @@ fun HomeScreen(
     update: UpdatePanelState,
     onSettingsIntent: (SettingsIntent) -> Unit,
     onOpenFishingStats: () -> Unit = {},
+    onOpenFlowerWorkbench: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // 取 app 标签（profile 的 app.label）而非 PI 的 name：后者是 PI 自己的标识符，不是对外呈现的名字
@@ -182,12 +164,11 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(style.sectionSpacing),
         ) {
             Box(modifier = Modifier.tourAnchor(TourAnchor.HOME_OVERVIEW)) {
-                OverviewCard(state, update, onSettingsIntent)
+                OverviewCard(state, onIntent, update, onSettingsIntent)
             }
             Box(modifier = Modifier.tourAnchor(TourAnchor.HOME_HARVEST_STATS)) {
                 FishingStatsHomeCard(onClick = onOpenFishingStats)
             }
-            SettingSearchTarget(SettingAnchors.RESOURCE) { ResourceCard(state, onIntent) }
             // 出不出卡得在锚点外判断：锚点的 Box 里空着也占一份 spacedBy 间距
             state.environment?.takeIf { it.controllerCandidates.size >= 2 }?.let { environment ->
                 SettingSearchTarget(SettingAnchors.CONTROLLER) { ControllerCard(environment, state, onIntent) }
@@ -200,7 +181,7 @@ fun HomeScreen(
                     PermissionCard(state, onIntent)
                 }
             }
-            ServiceActionButtons(state, onIntent)
+            ServiceActionButtons(state, onIntent, onOpenFlowerWorkbench)
             ProjectDiagnosticsCard(state)
         }
     }
@@ -225,6 +206,7 @@ fun HomeScreen(
 @Composable
 private fun OverviewCard(
     state: SessionUiState,
+    onIntent: (SessionIntent) -> Unit,
     update: UpdatePanelState,
     onSettingsIntent: (SettingsIntent) -> Unit,
 ) {
@@ -234,11 +216,6 @@ private fun OverviewCard(
     val abiMismatch = remember(context) { com.aliothmoon.maafw.util.AbiCompatibility.detectMissingX8664ForIoApp(context) }
     val isArc = MaaTheme.style.isArcFlatLedger
     val body: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
-        MaaInfoRow(
-            stringResource(R.string.home_display_resolution),
-            "${screen.width} × ${screen.height}",
-        )
-        MaaInfoRow(stringResource(R.string.settings_version), BuildConfig.VERSION_NAME)
         MaaLabeledControlRow(
             label = stringResource(R.string.home_service_status),
             labelStyle = MaterialTheme.typography.bodyMedium,
@@ -248,6 +225,10 @@ private fun OverviewCard(
                 MaterialTheme.colorScheme.onSurface
             },
             trailing = { ServiceStatusIndicator(status = state.serviceStatus) },
+        )
+        MaaInfoRow(
+            stringResource(R.string.home_display_resolution),
+            "${screen.width} × ${screen.height}",
         )
         if (abiMismatch != null) {
             Text(
@@ -261,7 +242,7 @@ private fun OverviewCard(
                 modifier = Modifier.padding(top = MaaDesignTokens.Spacing.xs),
             )
         }
-        UpdateSection(update, onSettingsIntent)
+        UpdateSection(state, onIntent, update, onSettingsIntent)
     }
     if (isArc) {
         MaaFlatLedgerSection(
@@ -872,409 +853,6 @@ private fun ExpandToggle(
     }
 }
 
-/** 服务与校准入口；无障碍模式下改为展示无障碍服务与 MediaProjection 授权按钮 */
-@Composable
-private fun ServiceActionButtons(state: SessionUiState, onIntent: (SessionIntent) -> Unit) {
-    val context = LocalContext.current
-    val backend = state.remoteAccess.configuredBackend
-    val isArc = MaaTheme.style.isArcFlatLedger
-
-    if (isArc) {
-        ArcServiceActionSection(state = state, onIntent = onIntent)
-        return
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md)) {
-        if (backend == RemoteBackend.ACCESSIBILITY) {
-            // 仅在无障碍模式下注册录屏授权回调，避免 Shizuku/Root 首屏多余挂载
-            val projectionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.StartActivityForResult(),
-            ) { result ->
-                if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                    ScreenCaptureSession.storeConsent(result.resultCode, result.data)
-                    RemoteAccessCoordinator.refresh()
-                    onIntent(SessionIntent.RefreshPermissions)
-                    Toast.makeText(context, R.string.accessibility_capture_granted, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, R.string.msg_backend_accessibility_capture_denied, Toast.LENGTH_SHORT).show()
-                }
-            }
-            Text(
-                text = stringResource(R.string.backend_accessibility_notice),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            MaaSemanticOutlinedButton(
-                onClick = {
-                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(intent) }
-                },
-                semantic = MaterialTheme.colorScheme.primary,
-                contentAlpha = 1f,
-                borderAlpha = 0.55f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(MaaDesignTokens.ButtonHeight.prominent),
-            ) {
-                Text(
-                    stringResource(
-                        if (state.remoteAccess.accessibilityAvailable) R.string.accessibility_service_ready
-                        else R.string.accessibility_open_settings,
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            MaaSemanticOutlinedButton(
-                onClick = {
-                    runCatching {
-                        projectionLauncher.launch(ScreenCaptureSession.createConsentIntent(context))
-                    }
-                },
-                semantic = MaterialTheme.colorScheme.secondary,
-                contentAlpha = 1f,
-                borderAlpha = 0.55f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(MaaDesignTokens.ButtonHeight.prominent),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ScreenShare,
-                    contentDescription = null,
-                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                )
-                Box(Modifier.size(MaaDesignTokens.Spacing.sm))
-                Text(
-                    stringResource(
-                        if (state.remoteAccess.accessibilityGranted) R.string.accessibility_capture_ready
-                        else R.string.accessibility_grant_capture,
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        } else {
-            val connected = state.privilegedServiceConnected
-            val connecting = state.privilegedService == PrivilegedServiceState.Connecting
-            val semantic = if (connected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-            MaaSemanticOutlinedButton(
-                onClick = { onIntent(SessionIntent.TogglePrivilegedService) },
-                enabled = !connecting,
-                semantic = semantic,
-                contentAlpha = if (connected) 0.82f else 1f,
-                borderAlpha = if (connected) 0.45f else 0.55f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(MaaDesignTokens.ButtonHeight.prominent),
-            ) {
-                if (connecting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                        strokeWidth = MaaDesignTokens.Border.marker,
-                        color = LocalContentColor.current,
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (connected) Icons.Outlined.LinkOff else Icons.Outlined.Link,
-                        contentDescription = null,
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                    )
-                }
-                Box(Modifier.size(MaaDesignTokens.Spacing.sm))
-                Text(
-                    stringResource(
-                        if (connected) R.string.home_service_disconnect else R.string.home_service_connect,
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            if (backend == RemoteBackend.SHIZUKU) {
-                MaaSemanticOutlinedButton(
-                    onClick = { onIntent(SessionIntent.OpenShizuku) },
-                    semantic = MaterialTheme.colorScheme.secondary,
-                    contentAlpha = 1f,
-                    borderAlpha = 0.55f,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(MaaDesignTokens.ButtonHeight.prominent),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Build,
-                        contentDescription = null,
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                    )
-                    Box(Modifier.size(MaaDesignTokens.Spacing.sm))
-                    Text(
-                        stringResource(R.string.permission_open_shizuku),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
-        MaaSemanticOutlinedButton(
-            onClick = { CalibrationActivity.launch(context) },
-            semantic = MaterialTheme.colorScheme.tertiary,
-            contentAlpha = 1f,
-            borderAlpha = 0.55f,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(MaaDesignTokens.ButtonHeight.prominent),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.CropFree,
-                contentDescription = null,
-                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-            )
-            Box(Modifier.size(MaaDesignTokens.Spacing.sm))
-            Text(
-                stringResource(R.string.settings_calibration_mode),
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
-}
-
-/** Arc 模式服务操作区：单区块至多 1 个实心蓝主 CTA，辅助入口收束为中性细线次操作行，消除三连全框按钮墙 */
-@Composable
-private fun ArcServiceActionSection(state: SessionUiState, onIntent: (SessionIntent) -> Unit) {
-    val context = LocalContext.current
-    val backend = state.remoteAccess.configuredBackend
-    val scheme = MaterialTheme.colorScheme
-    val secondaryHeight = 44.dp
-
-    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
-        if (backend == RemoteBackend.ACCESSIBILITY) {
-            val projectionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.StartActivityForResult(),
-            ) { result ->
-                if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                    ScreenCaptureSession.storeConsent(result.resultCode, result.data)
-                    RemoteAccessCoordinator.refresh()
-                    onIntent(SessionIntent.RefreshPermissions)
-                    Toast.makeText(context, R.string.accessibility_capture_granted, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, R.string.msg_backend_accessibility_capture_denied, Toast.LENGTH_SHORT).show()
-                }
-            }
-            Text(
-                text = stringResource(R.string.backend_accessibility_notice),
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
-            MaaButton(
-                onClick = {
-                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(intent) }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (state.remoteAccess.accessibilityAvailable) R.string.accessibility_service_ready
-                        else R.string.accessibility_open_settings,
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-            ArcSecondaryActionGroup(
-                actions = listOf(
-                    ArcSecondaryAction(
-                        icon = Icons.AutoMirrored.Outlined.ScreenShare,
-                        label = stringResource(
-                            if (state.remoteAccess.accessibilityGranted) R.string.accessibility_capture_ready
-                            else R.string.accessibility_grant_capture,
-                        ),
-                        onClick = {
-                            runCatching {
-                                projectionLauncher.launch(ScreenCaptureSession.createConsentIntent(context))
-                            }
-                        },
-                    ),
-                    ArcSecondaryAction(
-                        icon = Icons.Outlined.CropFree,
-                        label = stringResource(R.string.settings_calibration_mode),
-                        onClick = { CalibrationActivity.launch(context) },
-                    ),
-                ),
-                buttonHeight = secondaryHeight,
-            )
-        } else {
-            val connected = state.privilegedServiceConnected
-            val connecting = state.privilegedService == PrivilegedServiceState.Connecting
-            if (connected) {
-                MaaSemanticOutlinedButton(
-                    onClick = { onIntent(SessionIntent.TogglePrivilegedService) },
-                    enabled = !connecting,
-                    semantic = scheme.error,
-                    contentAlpha = 0.9f,
-                    borderAlpha = 0.5f,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    if (connecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                            strokeWidth = MaaDesignTokens.Border.marker,
-                            color = LocalContentColor.current,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.LinkOff,
-                            contentDescription = null,
-                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                        )
-                    }
-                    Box(Modifier.size(MaaDesignTokens.Spacing.sm))
-                    Text(
-                        stringResource(R.string.home_service_disconnect),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            } else {
-                MaaButton(
-                    onClick = { onIntent(SessionIntent.TogglePrivilegedService) },
-                    enabled = !connecting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    if (connecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                            strokeWidth = MaaDesignTokens.Border.marker,
-                            color = LocalContentColor.current,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.Link,
-                            contentDescription = null,
-                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-                        )
-                    }
-                    Box(Modifier.size(MaaDesignTokens.Spacing.sm))
-                    Text(
-                        stringResource(R.string.home_service_connect),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-            val secondaryActions = buildList {
-                if (backend == RemoteBackend.SHIZUKU) {
-                    add(
-                        ArcSecondaryAction(
-                            icon = Icons.Outlined.Build,
-                            label = stringResource(R.string.permission_open_shizuku),
-                            onClick = { onIntent(SessionIntent.OpenShizuku) },
-                        ),
-                    )
-                }
-                add(
-                    ArcSecondaryAction(
-                        icon = Icons.Outlined.CropFree,
-                        label = stringResource(R.string.settings_calibration_mode),
-                        onClick = { CalibrationActivity.launch(context) },
-                    ),
-                )
-            }
-            ArcSecondaryActionGroup(
-                actions = secondaryActions,
-                buttonHeight = secondaryHeight,
-            )
-        }
-    }
-}
-
-private val ArcSecondarySideBySideCutoff = 440.dp
-
-private data class ArcSecondaryAction(
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val label: String,
-    val onClick: () -> Unit,
-)
-
-/**
- * 窄屏手机（< 440dp）竖排全宽细线次按钮，避免「实机框选 / 采图校准模式」与英文长标签被硬裁切；
- * 宽屏/横屏（>= 440dp）自动并排以节省纵向空间
- */
-@Composable
-private fun ArcSecondaryActionGroup(
-    actions: List<ArcSecondaryAction>,
-    buttonHeight: androidx.compose.ui.unit.Dp,
-) {
-    if (actions.isEmpty()) return
-    val scheme = MaterialTheme.colorScheme
-    val compactHeight = 42.dp
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val sideBySide = actions.size >= 2 && maxWidth >= ArcSecondarySideBySideCutoff
-        if (sideBySide) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-            ) {
-                actions.forEach { action ->
-                    ArcSecondaryActionButton(
-                        action = action,
-                        contentColor = scheme.onSurface,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(buttonHeight),
-                    )
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-            ) {
-                actions.forEach { action ->
-                    ArcSecondaryActionButton(
-                        action = action,
-                        contentColor = scheme.onSurface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(compactHeight),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ArcSecondaryActionButton(
-    action: ArcSecondaryAction,
-    contentColor: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier,
-) {
-    MaaOutlinedButton(
-        onClick = action.onClick,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
-        contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
-        modifier = modifier,
-    ) {
-        Icon(
-            imageVector = action.icon,
-            contentDescription = null,
-            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-        )
-        Box(Modifier.size(MaaDesignTokens.Spacing.xs))
-        Text(
-            text = action.label,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 /** 项目加载失败或有诊断时才出现；正常态不占版面 */
 @Composable
 private fun ProjectDiagnosticsCard(state: SessionUiState) {
@@ -1457,8 +1035,7 @@ private fun OverlayModeCard(state: SessionUiState, onIntent: (SessionIntent) -> 
 }
 
 /**
- * controller 选择：PI 声明了不止一个 Adb controller 才出（如本地客户端与云游戏各一个），调用方判断；
- * 形态与 [ResourceCard] 一致
+ * controller 选择：PI 声明了不止一个 Adb controller 才出（如本地客户端与云游戏各一个），调用方判断
  */
 @Composable
 private fun ControllerCard(
@@ -1480,36 +1057,5 @@ private fun ControllerCard(
             enabled = !state.configurationLocked,
             onSelect = { onIntent(SessionIntent.SelectController(it)) },
         )
-    }
-}
-
-/**
- * 资源选择：MaaSingleChoiceFlow（描边胶囊，与悬浮窗/主题等单选项一致）
- */
-@Composable
-private fun ResourceCard(state: SessionUiState, onIntent: (SessionIntent) -> Unit) {
-    MaaCard(
-        title = stringResource(R.string.settings_resource),
-        collapsible = true,
-        initiallyExpanded = false,
-        summary = state.environment?.resource?.label,
-        revealToken = anchorRevealToken(SettingAnchors.RESOURCE),
-    ) {
-        val environment = state.environment
-        val candidates = environment?.resourceCandidates.orEmpty()
-        if (candidates.isEmpty()) {
-            Text(
-                text = stringResource(R.string.settings_no_resources),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            MaaSingleChoiceFlow(
-                options = candidates.map { it.name to it.label },
-                selected = environment?.resource?.name ?: "",
-                enabled = !state.configurationLocked,
-                onSelect = { onIntent(SessionIntent.SelectResource(it)) },
-            )
-        }
     }
 }
